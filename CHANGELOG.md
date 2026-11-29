@@ -148,8 +148,9 @@ cosign verify ghcr.io/craftsman-apps/ambit-console:0.6.0 \
   (#386), and the evidence export does not include injection records yet (#384).
 - A removed MCP app is not recorded when the controller was not running at the moment of the deletion (#376).
 - The Google presets need the product's MCP API enabled in the Google Cloud project of your OAuth client (for example
-  Gmail MCP API, `gmailmcp.googleapis.com`), next to the product's own API. Without it, the MCP server answers `401`
-  `invalid_token` although the sign-in works. See [MCP servers and apps](docs/presets.md).
+  Gmail MCP API, `gmailmcp.googleapis.com`), next to the product's own API, and Google may ask you to accept new terms
+  on its page. If the sign-in works but the MCP server answers `401` `invalid_token`, check this first. See
+  [MCP servers and apps](docs/presets.md).
 - winget and Scoop are still not available until the maintainers set them up; the release then skips them with a
   notice. On Windows, use `install.ps1` or npm.
 - The Databricks and PagerDuty presets passed live checks before, but their test accounts stopped working; they are

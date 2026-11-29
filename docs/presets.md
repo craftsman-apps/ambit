@@ -229,8 +229,8 @@ Maintainers: see [Preset testing](https://github.com/craftsman-apps/ambit/blob/m
 then Enable): the product's own API and its MCP API. The MCP APIs are Gmail MCP API (`gmailmcp.googleapis.com`),
 Google Calendar MCP API (`calendarmcp.googleapis.com`), Google Drive MCP API (`drivemcp.googleapis.com`), Google Docs
 MCP API (`docsmcp.googleapis.com`) and Google Sheets MCP API (`sheetsmcp.googleapis.com`). If Google shows new terms on
-an API's page, accept them there. When the MCP API is not enabled, the sign-in and the plain Google API still work, but
-the MCP server answers `401` with `error="invalid_token"` to every tool list and tool call.
+an API's page, accept them there. If the sign-in works but the MCP server answers `401` with `error="invalid_token"` to
+every tool list and tool call, check these two things first.
 
 Databricks and PagerDuty passed the live check on 2026-10-07, but are not offered in the console since 0.3.0: their
 test accounts stopped working (the Databricks trial ended; PagerDuty refuses the test account's token), so they could

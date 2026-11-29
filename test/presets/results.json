@@ -1,7 +1,7 @@
 {
-  "date": "2026-11-24T01:18:49.165609Z",
-  "commit": "3da495644ea4fe52441da25e222f71d954052c9b",
-  "catalogHash": "3a427b9b9fd0e710323895a8a722cda21ebdef2f221474e1330f8e333f12eff0",
+  "date": "2026-11-29T14:26:16.028366Z",
+  "commit": "724bf001e116e8765462a10c2f7b0c193120c10f",
+  "catalogHash": "08df9435f5d6eaa593369e89c10f6dc8fb8e519a26e88f1b8917b6c3af2c61a2",
   "presets": [
     {
       "preset": "github",
@@ -249,7 +249,8 @@
         "get_workflow_editor_link",
         "get_workflow_run_once_status",
         "invoke_process_planner",
-        "invoke_workflow_expert",
+        "invoke_workflow_reader",
+        "invoke_workflow_updater",
         "list_action_items",
         "list_actions",
         "list_agents_in_account",
@@ -317,11 +318,13 @@
         "create_page",
         "create_record_comment",
         "create_records_for_table",
+        "create_skill",
         "create_table",
         "delete_automation",
         "delete_interface",
         "delete_page",
         "delete_records_for_table",
+        "delete_skill",
         "delete_table",
         "describe_custom_element",
         "describe_page_element",
@@ -333,6 +336,7 @@
         "get_form_schema",
         "get_page_layout",
         "get_record_for_page",
+        "get_skill",
         "get_table_schema",
         "list_automation_runs",
         "list_automations",
@@ -344,6 +348,7 @@
         "list_records_for_page",
         "list_records_for_table",
         "list_secrets",
+        "list_skills",
         "list_tables_for_base",
         "list_views_for_table",
         "list_workspaces",
@@ -362,6 +367,7 @@
         "update_field",
         "update_page",
         "update_records_for_table",
+        "update_skill",
         "update_table",
         "update_view"
       ]
@@ -588,23 +594,28 @@
     },
     {
       "preset": "gmail",
-      "version": 1,
+      "version": 2,
       "pass": true,
       "tools": [
         "apply_sensitive_message_label",
         "apply_sensitive_thread_label",
         "create_draft",
+        "create_filter",
         "create_label",
+        "forward",
         "get_draft",
         "get_message",
         "get_thread",
         "label_message",
         "label_thread",
         "list_drafts",
+        "list_filters",
         "list_labels",
         "mark_message_spam",
         "mark_thread_spam",
+        "reply",
         "search_threads",
+        "send_message",
         "trash_message",
         "trash_thread",
         "unlabel_message",
@@ -613,12 +624,14 @@
         "unmark_thread_spam",
         "untrash_message",
         "untrash_thread",
+        "update_draft",
+        "update_label",
         "update_message_labels"
       ]
     },
     {
       "preset": "google-calendar",
-      "version": 1,
+      "version": 2,
       "pass": true,
       "tools": [
         "create_event",
@@ -634,7 +647,7 @@
     },
     {
       "preset": "google-drive",
-      "version": 1,
+      "version": 2,
       "pass": true,
       "tools": [
         "copy_file",
@@ -642,15 +655,21 @@
         "download_file_content",
         "get_file_metadata",
         "get_file_permissions",
+        "get_shared_drive_metadata",
+        "list_file_revisions",
         "list_recent_files",
+        "list_shared_drives",
         "read_file_content",
+        "request_access",
         "search_files",
+        "trash_file",
+        "update_file",
         "upload_file_revision"
       ]
     },
     {
       "preset": "google-docs",
-      "version": 1,
+      "version": 2,
       "pass": true,
       "tools": [
         "read_doc",
@@ -659,9 +678,12 @@
     },
     {
       "preset": "google-sheets",
-      "version": 1,
+      "version": 2,
       "pass": true,
       "tools": [
+        "append_values",
+        "batch_clear_values",
+        "copy_sheet_to_another_spreadsheet",
         "get_spreadsheet",
         "get_values",
         "insert_dimension",

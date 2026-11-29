@@ -61,7 +61,8 @@ get_user_context
 get_workflow_editor_link
 get_workflow_run_once_status
 invoke_process_planner
-invoke_workflow_expert
+invoke_workflow_reader
+invoke_workflow_updater
 list_action_items
 list_actions
 list_agents_in_account

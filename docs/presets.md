@@ -225,6 +225,21 @@ Maintainers: see [Preset testing](https://github.com/craftsman-apps/ambit/blob/m
 | google-docs | Google Docs | docsmcp.googleapis.com | yes | Google Workspace Developer Preview Program; Workspace organization (Internal consent screen) | 2026-10-08 |
 | google-sheets | Google Sheets | sheetsmcp.googleapis.com | yes | Google Workspace Developer Preview Program; Workspace organization (Internal consent screen) | 2026-10-08 |
 
+**The Google presets need an OAuth client marked for AI agents.** Google's MCP servers refuse tokens of an OAuth client
+that is not marked as one (enforced since November 2026). In the Google Cloud console, open Google Auth Platform, then
+Clients, choose your client, select **Use this client for an AI-powered agent**, and save. A client made before this
+option existed must be changed too. Google's console says that the change can take from 5 minutes to a few hours, and
+that it may not be possible to undo it. If you cannot select it, or the client also serves other apps, create a new
+client for Ambit with the option selected, and enter its Client ID and Client secret in Ambit. See Google's
+[Configure the Google Workspace MCP servers](https://developers.google.com/workspace/guides/configure-mcp-servers).
+
+**They also need two APIs each** in the Google Cloud project of your OAuth client (APIs & Services, Library,
+then Enable): the product's own API and its MCP API. The MCP APIs are Gmail MCP API (`gmailmcp.googleapis.com`),
+Google Calendar MCP API (`calendarmcp.googleapis.com`), Google Drive MCP API (`drivemcp.googleapis.com`), Google Docs
+MCP API (`docsmcp.googleapis.com`) and Google Sheets MCP API (`sheetsmcp.googleapis.com`). If Google shows new terms on
+an API's page, accept them there. If the sign-in works but the MCP server answers `401` with `error="invalid_token"` to
+every tool list and tool call, check these things first.
+
 Databricks and PagerDuty passed the live check on 2026-10-07, but are not offered in the console since 0.3.0: their
 test accounts stopped working (the Databricks trial ended; PagerDuty refuses the test account's token), so they could
 not be checked again before the release. A `Server` you already made from either preset is not changed. They come

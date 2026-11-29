@@ -228,8 +228,9 @@ Maintainers: see [Preset testing](https://github.com/craftsman-apps/ambit/blob/m
 **The Google presets need an OAuth client marked for AI agents.** Google's MCP servers refuse tokens of an OAuth client
 that is not marked as one (enforced since November 2026). In the Google Cloud console, open Google Auth Platform, then
 Clients, choose your client, select **Use this client for an AI-powered agent**, and save. A client made before this
-option existed must be changed too. The change can take from 5 minutes to a few hours to take effect, and Google warns
-that it may not be possible to undo it (use a client for MCP only, or make a new one). See Google's
+option existed must be changed too. Google's console says that the change can take from 5 minutes to a few hours, and
+that it may not be possible to undo it. If you cannot select it, or the client also serves other apps, create a new
+client for Ambit with the option selected, and enter its Client ID and Client secret in Ambit. See Google's
 [Configure the Google Workspace MCP servers](https://developers.google.com/workspace/guides/configure-mcp-servers).
 
 **They also need two APIs each** in the Google Cloud project of your OAuth client (APIs & Services, Library,

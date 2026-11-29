@@ -148,9 +148,9 @@ cosign verify ghcr.io/craftsman-apps/ambit-console:0.6.0 \
   (#386), and the evidence export does not include injection records yet (#384).
 - A removed MCP app is not recorded when the controller was not running at the moment of the deletion (#376).
 - **Google presets (also in 0.5.0): Google's MCP servers now refuse tokens of an OAuth client that is not marked
-  "Use this client for an AI-powered agent"** (Google Auth Platform, Clients). Mark your client, also one made before.
-  The product's MCP API (for example Gmail MCP API, `gmailmcp.googleapis.com`) must be enabled next to the product's
-  own API. If the sign-in works but the MCP server answers `401` `invalid_token`, check these first. The setup steps
+  "Use this client for an AI-powered agent"** (Google Auth Platform, Clients). Mark your client, also one made before,
+  or create a new client for Ambit with the option selected. Enable both the product's API and its MCP API (for
+  example Gmail MCP API, `gmailmcp.googleapis.com`) in the same Google Cloud project. If the sign-in works but the MCP server answers `401` `invalid_token`, check these first. The setup steps
   of the five Google presets (version 2) now say so; an app made from an older version shows that a newer version
   exists, with no other change. See [MCP servers and apps](docs/presets.md).
 - winget and Scoop are still not available until the maintainers set them up; the release then skips them with a

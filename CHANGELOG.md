@@ -150,8 +150,9 @@ cosign verify ghcr.io/craftsman-apps/ambit-console:0.6.0 \
 - **Google presets (also in 0.5.0): Google's MCP servers now refuse tokens of an OAuth client that is not marked
   "Use this client for an AI-powered agent"** (Google Auth Platform, Clients). Mark your client, also one made before.
   The product's MCP API (for example Gmail MCP API, `gmailmcp.googleapis.com`) must be enabled next to the product's
-  own API. If the sign-in works but the MCP server answers `401` `invalid_token`, check these first. See
-  [MCP servers and apps](docs/presets.md).
+  own API. If the sign-in works but the MCP server answers `401` `invalid_token`, check these first. The setup steps
+  of the five Google presets (version 2) now say so; an app made from an older version shows that a newer version
+  exists, with no other change. See [MCP servers and apps](docs/presets.md).
 - winget and Scoop are still not available until the maintainers set them up; the release then skips them with a
   notice. On Windows, use `install.ps1` or npm.
 - The Databricks and PagerDuty presets passed live checks before, but their test accounts stopped working; they are
@@ -159,6 +160,7 @@ cosign verify ghcr.io/craftsman-apps/ambit-console:0.6.0 \
 
 ### All changes
 
+- The setup steps of the Gmail, Google Calendar, Google Drive, Google Docs and Google Sheets presets (now version 2) say to select "Use this client for an AI-powered agent" on the OAuth client, also on a client made earlier: Google's MCP servers refuse the tokens of a client without it. Nothing else in the presets changes.
 - The access review export can be made as of an earlier time of the same day. When the rules changed during the date, Settings → Evidence lists the day's snapshots and lets you choose one. API: `GET /api/evidence/access.zip?date=D&at=T` (T is an RFC 3339 time inside the UTC day D; the whole ZIP is as of T) and the new `GET /api/evidence/access/snapshots?date=D`. Without `at`, the export is as before.
 - A collector that is down or slow no longer delays MCP app requests, approvals and denials in the console. Before, each decision could wait up to 5 seconds. The console now sends its audit records from a queue; a record that cannot be delivered is still counted (`ambit_console_audit_send_failures_total`, now with a `reason` label) and still raises the alert `AmbitConsoleAuditSendFailed`.
 - Removing an MCP app is now an audit record. When a `Server` is deleted, the controller writes a `removed` record (`ambit.kind = app-approval`) with the server, its request, who asked for it, and its image or URL; the Audit page shows it under MCP app requests and approvals. The record names the person when the console removed the app. A deletion by `kubectl`, or by Argo CD in GitOps mode, is recorded without a person (the Git history or the Kubernetes audit log names them). `docs/compliance.md` describes the limits.

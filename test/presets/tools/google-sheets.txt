@@ -1,3 +1,6 @@
+append_values
+batch_clear_values
+copy_sheet_to_another_spreadsheet
 get_spreadsheet
 get_values
 insert_dimension

@@ -8,11 +8,13 @@ create_interface
 create_page
 create_record_comment
 create_records_for_table
+create_skill
 create_table
 delete_automation
 delete_interface
 delete_page
 delete_records_for_table
+delete_skill
 delete_table
 describe_custom_element
 describe_page_element
@@ -24,6 +26,7 @@ get_custom_element_documentation
 get_form_schema
 get_page_layout
 get_record_for_page
+get_skill
 get_table_schema
 list_automation_runs
 list_automations
@@ -35,6 +38,7 @@ list_record_comments
 list_records_for_page
 list_records_for_table
 list_secrets
+list_skills
 list_tables_for_base
 list_views_for_table
 list_workspaces
@@ -53,5 +57,6 @@ update_custom_element_config
 update_field
 update_page
 update_records_for_table
+update_skill
 update_table
 update_view

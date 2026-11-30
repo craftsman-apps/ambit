@@ -16,9 +16,10 @@ check "one part" "f" f
 check "two parts, in matrix order" "a e" "e a"
 check "a repeated part runs once" "f" "f f"
 check "the three parts of the OAuth step" "g1 g2 g3" "g3 g1 g2"
-check "g is not a part any more (it is g1 to g3)" "" g
 rc=0; ./e2e-parts.sh "z" >/dev/null 2>&1 || rc=$?
 if [ "$rc" != 0 ]; then echo "ok   an unknown part is an error"; else echo "FAIL an unknown part gave exit 0"; fails=$((fails + 1)); fi
+rc=0; ./e2e-parts.sh "g" >/dev/null 2>&1 || rc=$?
+if [ "$rc" != 0 ]; then echo "ok   g is not a part any more (it is g1 to g3)"; else echo "FAIL g gave exit 0"; fails=$((fails + 1)); fi
 rc=0; ./e2e-parts.sh "f z" >/dev/null 2>&1 || rc=$?
 if [ "$rc" != 0 ]; then echo "ok   one unknown part among known ones is an error"; else echo "FAIL f z gave exit 0"; fails=$((fails + 1)); fi
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }

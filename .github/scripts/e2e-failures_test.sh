@@ -15,7 +15,8 @@ case $args in
     {"databaseId":2,"event":"merge_group","headBranch":"x","conclusion":"failure"},
     {"databaseId":3,"event":"merge_group","headBranch":"x","conclusion":"success"},
     {"databaseId":4,"event":"pull_request","headBranch":"x","conclusion":"failure"},
-    {"databaseId":5,"event":"push","headBranch":"main","conclusion":"failure"}]' ;;
+    {"databaseId":5,"event":"push","headBranch":"main","conclusion":"failure"},
+    {"databaseId":6,"event":"merge_group","headBranch":"x","conclusion":"success"}]' ;;
   "api repos/o/r/actions/runs/1/jobs"*) echo '{"jobs":[
     {"id":11,"name":"e2e (g2)","conclusion":"failure","started_at":"2026-11-30T00:00:00Z","completed_at":"2026-11-30T00:15:00Z","steps":[{"name":"Acceptance tests (part g2)","conclusion":"failure"}]},
     {"id":12,"name":"e2e (a)","conclusion":"success","started_at":"2026-11-30T00:00:00Z","completed_at":"2026-11-30T00:10:00Z","steps":[]},
@@ -24,6 +25,7 @@ case $args in
     {"id":21,"name":"e2e (g2)","conclusion":"failure","started_at":"2026-11-30T00:00:00Z","completed_at":"2026-11-30T00:15:00Z","steps":[]},
     {"id":22,"name":"build","conclusion":"failure","started_at":"2026-11-30T00:00:00Z","completed_at":"2026-11-30T00:05:00Z","steps":[{"name":"Go tests","conclusion":"failure"}]}]}' ;;
   "api repos/o/r/actions/runs/3/jobs"*) echo '{"jobs":[{"id":31,"name":"e2e (a)","conclusion":"success","started_at":"2026-11-30T00:00:00Z","completed_at":"2026-11-30T00:12:00Z","steps":[]}]}' ;;
+  "api repos/o/r/actions/runs/6/jobs"*) echo '{"jobs":[{"id":61,"name":"e2e (a)","conclusion":"success","started_at":"2026-11-30T00:00:00Z","completed_at":"2026-11-30T00:10:00Z","steps":[]}]}' ;;
   "api repos/o/r/actions/runs/5/jobs"*) echo '{"jobs":[{"id":51,"name":"e2e (c)","conclusion":"failure","started_at":"2026-11-30T00:00:00Z","completed_at":"2026-11-30T00:15:00Z","steps":[{"name":"Acceptance tests (part c)","conclusion":"failure"}]}]}' ;;
   # the log of job 11: the line is printed twice (stdout and stderr), a later line names another check
   "api repos/o/r/actions/jobs/11/logs") printf '%s\n' '2026-11-30T00:10:00.1Z FAIL 15 the key rotation' '2026-11-30T00:10:00.2Z E2E-FAIL step=oauth check=rotate:J2' '2026-11-30T00:10:00.3Z E2E-FAIL step=oauth check=rotate:J2' '2026-11-30T00:10:01.0Z E2E-FAIL step=oauth check=15' ;;
@@ -42,15 +44,17 @@ GH
 chmod +x "$bin/gh"
 out=$(GITHUB_REPOSITORY=o/r PATH="$bin:$PATH" ./e2e-failures.sh 10 2>&1)
 has() { grep -Eq "$1" <<<"$out"; }
-has '^Runs looked at: 4 .*3 failed'; ok "counts the runs: merge queue and main only, no pull request run" $?
+has '^Runs looked at: 5 .*3 failed'; ok "counts the runs: merge queue and main only, no pull request run" $?
 has 'rotate:J2 +1 +1 |oauth +rotate:J2'; ok "an e2e job is counted by the first E2E-FAIL line, once, not by the later 15" $?
 ! has 'oauth +15 '; ok "the later E2E-FAIL line of the same job is not a second failure" $?
 has '\(part_g2\) +kind: error|\(part_g2\) +Acceptance_tests|\(part_g2\) +-'; ok "a job without any line shows its failed step or -" $?
 has '\(part_c\) +13 '; ok "an old log is counted by its first FAIL line, as the part" $?
 has 'build +Go_tests'; ok "another failed job is counted by its name and failed step" $?
 ! has 'merge-gate'; ok "merge-gate is not a row" $?
-has 'e2e \(a\) +2 +12 +12'; ok "part times come from the passed jobs (10 and 12 minutes)" $?
+has 'e2e \(a\) +2 +11 +12'; ok "part times: the median of 10 and 12 minutes is 11; the job of a failed run is not counted" $?
 has 'median 30 min, longest 60 min'; ok "the queue: 30, 60 and 10 minutes; a pull request that never queued is left out" $?
+out2=$(GITHUB_REPOSITORY=o/r PATH="$bin:$PATH" ./e2e-failures.sh 2 2>&1); grep -q 'median 35 min, longest 60 min' <<<"$out2"; ok "N=2 takes the last two merged (60 and 10 minutes): median 35" $?
+GITHUB_REPOSITORY=o/r PATH="$bin:$PATH" ./e2e-failures.sh 0 >/dev/null 2>&1; [ $? -ne 0 ]; ok "N=0 is refused" $?
 # the E2E-FAIL line of test/lib.sh
 t=$(mktemp -d); trap 'rm -rf "$bin" "$t"' EXIT
 lib=$(cd ../../test && pwd)/lib.sh

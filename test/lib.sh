@@ -16,7 +16,7 @@ on_exit() {
   local rc=$1
   if [[ -z "$FINISHED" && $rc -eq 0 ]]; then echo "FAIL: the script stopped before its last check"; rc=1; fi
   # a command that failed under `set -e` (no fail() call) is a failure too: check=stopped
-  if [[ -z "$FINISHED" && $rc -ne 0 && -z "$E2E_REPORTED" ]]; then e2e_fail_line stopped; fi
+  if [[ -z "$FINISHED" && $rc -ne 0 && -z "$E2E_REPORTED" ]]; then e2e_fail_line stopped || true; fi
   rm -rf "$W"; exit "$rc"
 }
 trap 'on_exit $?' EXIT

@@ -57,7 +57,7 @@ The kind cluster lock (`/tmp/ambit-kind.lock`) is for local clusters and does no
 |---|---|---|
 | Draft pull request | The quick checks: `changes`, `build`, `image`, `cli-unit` on three systems, the `cli-*` jobs the path filter asks for. No quickstart, no e2e. | about 10 minutes: the slowest job is `cli-snapshot` (9 minutes), then `build` (5) and `image` (4) |
 | Pull request that is ready | The same, plus `quickstart` when the path filter asks for it. **No e2e** once the queue is on. | about 10 minutes, the same jobs plus `quickstart` (2 minutes) |
-| Merge queue (event `merge_group`) | Everything the path filter asks for: the quick checks, `quickstart`, and the full e2e (`e2e (a)` to `e2e (g)`, every part of the matrix in `.github/scripts/e2e-parts.sh`). | about 21 minutes: `image` (4) and then the slowest e2e part (17) |
+| Merge queue (event `merge_group`) | Everything the path filter asks for: the quick checks, `quickstart`, and the full e2e (`e2e (a)` to `e2e (g3)`, every part of the matrix in `.github/scripts/e2e-parts.sh`). | about 21 minutes: `image` (4) and then the slowest e2e part (17) |
 | A manual run (event `workflow_dispatch`) | Everything, for any branch, whatever files changed; with `-f parts=...` only the e2e parts you name. | about 21 minutes, as in the queue |
 
 The rule that keeps `main` safe: the one required check is `merge-gate`. On a queue branch it fails when e2e was skipped
@@ -84,6 +84,38 @@ check these four things in the repository rules: (1) the merge queue is required
 required check; (3) nobody can bypass the rules, administrators included; (4) a trusted person reviews changes to
 `.github/` (for example with a CODEOWNERS entry), because the queue runs the workflow and `merge-gate.sh` from the
 candidate commit itself, so a change to them is judged by the version it brings.
+
+## How long an e2e part takes
+
+Each part runs on its own runner and its own kind cluster. Measured in the merge-queue runs of 2026-11-26 to 2026-11-29
+(8 runs that passed; running time of the job, in minutes; the median, and in brackets the longest):
+
+| Part | Steps | Before | After |
+|---|---|---|---|
+| a | 0 1 2 3 3b 3c args, Playwright | 11 (15) | 11 (15) |
+| b | 8 fallback | 15 (16) | 15 (16) |
+| c | 10 keys 9 compress sa | 16 (17) | 16 (17) |
+| d | 12 ext savings evidence | 13 (15) | 13 (15) |
+| e | 4a 4b 4c 4d 5 6 7 guard fd platforms | 17 (18) | 17 (18) |
+| f | agents agentconn | 17 (18) | 17 (18) |
+| g | oauth | 32 (35) | removed |
+| g1 | oauth1: checks 1 to 10, 12, 14, 17, 18 | | 12 |
+| g2 | oauth2: check 15 (two waits of 5 minutes) | | 16 |
+| g3 | oauth3: checks 16, 19, 20 | | 13 |
+
+The OAuth step (`test/stepoauth.sh`) is one script that took 33 minutes. It runs as three parts now: `test/stepoauth1.sh`
+to `stepoauth3.sh` set `OAUTH_PART` and run it. Every part runs check 0 (the install), the set-up that the later checks share
+(`fd` in the script), and check 13 (the removal), so a part does not depend on another part. Without `OAUTH_PART`
+(`make test`, the default of `STEPS`) the script runs every check, in the old order. No check was removed or shortened. Check 15 alone
+is 12 minutes, because it waits twice for 5 minutes (the Gateway fetches the signing keys every 5 minutes); this is why g2
+is the longest of the three. To move a check to another part, change `SECTIONS` in `test/stepoauth.sh`, and run the part (see
+[Run the e2e before the queue](#run-the-e2e-before-the-queue)): `gh workflow run ci.yml --ref <branch> -f parts="g1 g2 g3"`.
+
+**Where the setup time goes**, per part (median of the 8 runs): about 2.5 minutes of the 11 to 17. The kind cluster 54 s (the node
+image pull is 6 s of it; the control plane takes 17 s to become ready), loading the images and `helm install` 70 s
+(helm itself 12 s), Hydra, PostgreSQL and the other services of a step are part of the step and are counted in the tests.
+The Docker Hub images are pulled in the background while the Ambit image loads, so they do not add to it. A prepared kind node image
+or preloaded images would save about 6 s, not the 2 minutes the change asked for; so there is none. The time is in the tests.
 
 ## Run the e2e before the queue
 

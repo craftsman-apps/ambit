@@ -52,25 +52,42 @@ const config: Config = {
   themeConfig: {
     image: 'img/ambit-social.png',
     metadata: [{name: 'description', content: 'The enterprise control proxy for AI agents. Give each agent an owner, allowed tools, an audit trail, and a kill switch.'}],
-    colorMode: {respectPrefersColorScheme: true, disableSwitch: false},   // owner: dark mode with a switch
+    colorMode: {defaultMode: 'dark', respectPrefersColorScheme: true, disableSwitch: false},   // owner: dark first, with a switch
     navbar: {
       logo: {alt: 'Ambit', src: 'brand/ambit-logo.svg', srcDark: 'brand/ambit-logo-dark.svg'},
       items: [
+        {type: 'html', position: 'left', value: '<span class="navbar-alpha">alpha</span>'},
         {type: 'docSidebar', sidebarId: 'docs', position: 'left', label: 'Docs'},
+        {to: '/docs/agents', label: 'Agents', position: 'left'},
+        {to: '/docs/compliance', label: 'Compliance', position: 'left'},
         {to: '/releases', label: 'Releases', position: 'left'},
         {href: 'https://github.com/craftsman-apps/ambit', label: 'GitHub', position: 'right'},
+        {to: '/docs/quick-start', label: 'Get started', position: 'right', className: 'navbar-go'},
       ],
     },
     footer: {
       style: 'light',
       links: [
+        {title: 'Product', items: [
+          {label: 'Quick start', to: '/docs/quick-start'},
+          {label: 'Install on your cluster', to: '/docs/install'},
+          {label: 'Agents', to: '/docs/agents'},
+          {label: 'Public front door', to: '/docs/front-door'},
+        ]},
+        {title: 'Trust', items: [
+          {label: 'Security policy', href: 'https://github.com/craftsman-apps/ambit/security/policy'},
+          {label: 'Compliance mapping', to: '/docs/compliance'},
+          {label: 'Performance', to: '/docs/performance'},
+          {label: 'Status', href: 'https://github.com/craftsman-apps/ambit#status-alpha'},
+        ]},
         {title: 'Project', items: [
           {label: 'GitHub', href: 'https://github.com/craftsman-apps/ambit'},
-          {label: 'Security policy', href: 'https://github.com/craftsman-apps/ambit/security/policy'},
+          {label: 'Releases', to: '/releases'},
+          {label: 'Changelog', href: 'https://github.com/craftsman-apps/ambit/blob/main/CHANGELOG.md'},
           {label: 'License (Apache-2.0)', href: 'https://github.com/craftsman-apps/ambit/blob/main/LICENSE'},
         ]},
       ],
-      copyright: 'Ambit is Alpha software. Apache-2.0.',
+      copyright: 'The enterprise control proxy for AI agents. Ambit is Alpha software. Apache-2.0.',
     },
   } satisfies Preset.ThemeConfig,
 };

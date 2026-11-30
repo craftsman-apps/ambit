@@ -2,7 +2,8 @@
 # The e2e matrix of ci.yml as a JSON array: e2e-parts.sh [PARTS]. PARTS is "all" (the default, also for an empty value)
 # or a space-separated list of part names such as "f" or "a e". Pull requests and merge groups always pass "all".
 # An unknown part name is an error, so a typo never runs an empty matrix. This list is the one place where the parts
-# are defined; .github/scripts/merge-gate_test.sh compares it with the legs the gate expects.
+# are defined; .github/scripts/merge-gate_test.sh compares it with the legs the gate expects. g1 to g3 are the three
+# parts of step oauth, which took 33 minutes as one part (test/stepoauth.sh says which checks are in which part).
 set -euo pipefail
 parts=${1:-all}; [ -n "${parts// /}" ] || parts=all
 all='[
@@ -12,7 +13,9 @@ all='[
   {"name":"f","steps":"agents agentconn","ui":false},
   {"name":"d","steps":"12 ext savings evidence","ui":false},
   {"name":"e","steps":"4a 4b 4c 4d 5 6 7 guard fd platforms","ui":false},
-  {"name":"g","steps":"oauth","ui":false}
+  {"name":"g1","steps":"oauth1","ui":false},
+  {"name":"g2","steps":"oauth2","ui":false},
+  {"name":"g3","steps":"oauth3","ui":false}
 ]'
 if [ "$parts" = all ]; then jq -c . <<<"$all"; exit 0; fi
 # shellcheck disable=SC2086

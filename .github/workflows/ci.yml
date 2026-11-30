@@ -246,6 +246,8 @@ jobs:
   # the `time` MCP server of test/mcp/objects.yaml, which `args` applies and waits for) and after every `helm upgrade`.
   # Measured 2026-10-19: step 8 takes 7 min, 10 and 12 4.5 min each, 4a 3.5 min, the others 20 s to 2 min; each part
   # adds about 2.5 min of setup.
+  # Step oauth took 33 min (2026-11-29); it runs as three parts, g1 to g3 (steps oauth1 to oauth3, test/stepoauth.sh), so that no part takes more than
+  # about 17 min. A part's setup (kind, image load, install) is about 2 min; a prepared node image would save less than 1 min of it (docs/maintainers/merging.md).
   e2e:
     name: e2e (${{ matrix.part.name }})
     needs: [changes, image]

@@ -35,7 +35,7 @@ export function manifests(checksumsText, version, {allowPrerelease = false} = {}
       `PackageLocale: en-US\nPublisher: Craftsman Apps\nPublisherUrl: https://github.com/craftsman-apps\n` +
       `PackageName: Ambit\nPackageUrl: https://ambitproject.dev\nLicense: Apache-2.0\n` +
       `LicenseUrl: https://github.com/craftsman-apps/ambit/blob/main/LICENSE\n` +
-      `ShortDescription: Ambit CLI - install, check and connect Ambit, the AI gateway for companies\n` +
+      `ShortDescription: Ambit CLI - install, check and connect Ambit, the enterprise control proxy for AI agents\n` +
       `Moniker: ambit\nTags:\n  - ai-gateway\n  - kubernetes\n  - mcp\n` +
       `ReleaseNotesUrl: https://github.com/craftsman-apps/ambit/releases/tag/v${version}\n` + tail('defaultLocale'),
   };

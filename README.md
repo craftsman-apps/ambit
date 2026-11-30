@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<p align="center"><b>Ambit is the AI access layer for enterprises.</b></p>
+<p align="center"><b>The enterprise control proxy for AI agents</b><br>Each agent has an owner, allowed tools, an audit record of every call, and a kill switch.</p>
 
 <p align="center"><a href="https://github.com/craftsman-apps/ambit/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/craftsman-apps/ambit?sort=semver"></a> <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/github/license/craftsman-apps/ambit"></a></p>
 
@@ -17,6 +17,8 @@
 </p>
 
 ## What Ambit is
+
+Ambit is built on agentgateway: a self-hosted control proxy that helps a company monitor, limit and audit the AI agents that call its tools. Each agent has an owner, a list of the tools it may use, and its own keys. With audit turned on (it is off by default), every call is recorded with the agent and its owner, and an admin can export evidence of a stop. An admin, or the owner of a person's agent, can stop the agent. Agents on hosted platforms that can call an HTTPS MCP address with an API key in the `x-api-key` or `Authorization: Bearer` header (the guides cover Grok Bot and Copilot Studio as examples) can connect through an optional public front door. Agents and the front door are experimental in 0.6, and the request shapes are tested on a test cluster, not yet with a live platform account.
 
 Ambit is a self-hosted gateway, built on agentgateway, ToolHive and other open-source projects, that controls a company's use of AI. It decides who may use which AI models and which work apps (through MCP), sets spending limits, keeps an audit record, and removes access when someone leaves the company.
 

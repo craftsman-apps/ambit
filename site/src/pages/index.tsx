@@ -44,16 +44,15 @@ export default function Home(): ReactNode {
   const {version} = useDocusaurusContext().siteConfig.customFields as {version: string};
   return (
     <Layout
-      title="The AI access layer for enterprises"
-      description="Ambit is a self-hosted gateway that decides who may use which AI models and work apps, sets spending limits, keeps an audit record, and removes access when someone leaves.">
+      title="The enterprise control proxy for AI agents"
+      description="The enterprise control proxy for AI agents. Each agent has an owner, allowed tools, an audit record of every call, and a kill switch.">
       <main className={styles.page}>
         <header className={styles.hero}>
           <div>
             <p className={styles.eyebrow}>{`Alpha · v${version} · Apache-2.0`}</p>
-            <h1>The AI access layer for enterprises.</h1>
+            <h1>The enterprise control proxy for AI agents.</h1>
             <p className={styles.lead}>
-              A self-hosted gateway that decides who may use which AI models and work apps, sets spending limits,
-              keeps an audit record, and removes access when someone leaves.
+              Each agent has an owner, allowed tools, an audit record of every call, and a kill switch.
             </p>
             <div className={styles.buttons}>
               <Link className={styles.primary} to="/docs/quick-start">Quick start</Link>

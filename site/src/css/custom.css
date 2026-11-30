@@ -34,6 +34,8 @@
 [data-theme='dark'] .navbar-alpha { color: #F0B85A; border-color: rgba(240, 184, 90, .45); }
 .navbar__link.navbar-go { background: #2563EB; color: #fff; border-radius: 4px; padding: 6px 14px; margin-left: 8px; font-weight: 600; }
 .navbar__link.navbar-go:hover { background: #1D4ED8; color: #fff; }
+/* The search box's keyboard hint (search plugin): its own light-mode grey is 1.5:1; use the muted text colour. */
+.navbar kbd[class*='searchHint'] { color: var(--ifm-color-emphasis-600); }
 /* GitHub-style themed images in docs pages (same files render correctly on GitHub) */
 [data-theme='light'] img[src$='#gh-dark-mode-only'],
 [data-theme='dark'] img[src$='#gh-light-mode-only'] { display: none; }

@@ -6,9 +6,17 @@ W=$(mktemp -d)
 # unset-variable error, which would turn a failed test green; this catches that on every bash.
 FINISHED=
 done_step() { FINISHED=1; echo "PASS: step $1"; }
+# Every failure also prints one line that a program can count (.github/scripts/e2e-failures.sh): E2E-FAIL step=<step> check=<id>.
+# The step is the name of the script that sourced this file (test/step12.sh: 12; test/stepoauth1.sh runs test/stepoauth.sh: oauth);
+# the check is the first word of the message of fail(), so start every message with the number or name of the check.
+E2E_STEP=$(basename "${BASH_SOURCE[1]:-$0}" .sh); E2E_STEP=${E2E_STEP#step}
+E2E_REPORTED=
+e2e_fail_line() { local c=${1%%[ :]*}; c=${c:-unknown}; E2E_REPORTED=1; echo "E2E-FAIL step=$E2E_STEP check=${c//[^A-Za-z0-9._\/-]/_}"; }
 on_exit() {
   local rc=$1
   if [[ -z "$FINISHED" && $rc -eq 0 ]]; then echo "FAIL: the script stopped before its last check"; rc=1; fi
+  # a command that failed under `set -e` (no fail() call) is a failure too: check=stopped
+  if [[ -z "$FINISHED" && $rc -ne 0 && -z "$E2E_REPORTED" ]]; then e2e_fail_line stopped || true; fi
   rm -rf "$W"; exit "$rc"
 }
 trap 'on_exit $?' EXIT
@@ -25,7 +33,7 @@ helm() {
   fi
 }
 pass() { echo "PASS $1"; }
-fail() { echo "FAIL $1"; [[ -t 1 ]] || echo "FAIL $1" >&2; exit 1; }  # also stderr: stdout may be captured
+fail() { echo "FAIL $1"; e2e_fail_line "$1"; [[ -t 1 ]] || { echo "FAIL $1" >&2; e2e_fail_line "$1" >&2; }; exit 1; }  # also stderr: stdout may be captured
 
 # hop METHOD URL [curl args]: one request with the shared cookie jar; sets CODE and LOC.
 hop() {

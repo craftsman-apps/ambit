@@ -9,6 +9,7 @@ route, and a restart of the console.
 Environment: as flow.py, plus GW_PORTS (comma separated local ports of the public Gateway pods), KEY (a valid MCP API key),
 ONE_TOOL (the tool name that the front-door server has) and KUBECTL."""
 import base64, json, os, subprocess, sys, time, urllib.parse
+import e2efail  # an E2E-FAIL line for every failed check (test/lib.sh)
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "flow.py")).read().split("# 1 · discovery and registration")[0]
 sys.argv = sys.argv[:1]
 exec(src)
@@ -298,5 +299,6 @@ if STOPCTL:
     check("7 ... and the other connection still works", all(tools(p, tokB["access_token"])[0] == 200 for p in PORTS))
 
 print()
+e2efail.report(fails)
 print("FAILED: " + ", ".join(fails) if fails else "all checks passed")
 sys.exit(1 if fails else 0)

@@ -6,6 +6,7 @@ the two lists differ, so a shape cannot be added to the guide without a test, no
 
 Environment: as gateway.py, plus GUIDE (the path of the guide)."""
 import os
+import e2efail  # an E2E-FAIL line for every failed check (test/lib.sh)
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gateway.py")).read().split("# 1 · no token")[0]
 exec(src)
 
@@ -153,5 +154,6 @@ named = re.findall(r"<!-- shape: ([a-z0-9-]+) -->", guide)
 check("20 the guide names every shape once, and every shape of the guide is tested here", sorted(named) == sorted(TESTED) and len(set(named)) == len(named), (sorted(set(named) ^ set(TESTED)), named))
 
 print()
+e2efail.report(fails)
 print("FAILED: " + ", ".join(fails) if fails else "all checks passed")
 sys.exit(1 if fails else 0)

@@ -68,6 +68,8 @@ jobs:
         run: .github/scripts/changes_test.sh
       - name: The release workflow's highest-tag guard passes its tests
         run: .github/scripts/highest-tag_test.sh
+      - name: The failure report of the e2e logs, and the E2E-FAIL line of the step scripts, pass their tests
+        run: .github/scripts/e2e-failures_test.sh
       - name: A merge group runs the same jobs as a pull request, and the merge gate counts skipped jobs correctly
         run: |
           .github/scripts/merge-gate_test.sh

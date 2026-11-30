@@ -142,6 +142,36 @@ matrix as passed when one leg was cancelled before it got a runner.
 A known gap: the check "preset versions bumped" runs on the pull request only. Two pull requests that change the same
 preset in the same way can pass it each and still change it twice without a second bump. The queue does not catch that.
 
+## Count the failures per step
+
+Every failure of an e2e step script prints one line that a program can read, next to the human line `FAIL ...`:
+
+```
+E2E-FAIL step=oauth check=16
+```
+
+`step` is the step script (`test/step<step>.sh`; the three parts of the OAuth step all say `oauth`). `check` is the first
+word of the message of `fail` in `test/lib.sh`, so a message must start with the number or the name of the check. The
+OAuth Python tests add a line for each check that failed (`check=rotate:J2`: the script, then the check). A command that
+stopped a step script without `fail` (for example a `kubectl` call under `set -e`) is `check=stopped`; the command and
+its error are in the lines above it. The same line is printed on standard error, so it can appear twice in a log.
+
+To see which steps fail most, run this script (it needs `gh`, logged in, and `jq`). It reads the last N runs of
+`ci.yml` in the merge queue and on `main` (the default is 30; GitHub keeps the logs for 90 days):
+
+```
+.github/scripts/e2e-failures.sh 30
+```
+
+It prints three tables: failures by step and check (a failed e2e job counts once, by its first `E2E-FAIL` line; a job from
+before the line existed is counted by its first `FAIL` line and shown as `(part <name>)`; `merge-gate` is left out because it
+fails whenever another job failed), the running time of each e2e part, and the minutes from joining the queue to the merge.
+
+**The rule: a step that fails twice gets an issue and a fix. It is not re-run blindly.** Run the script, find the step and
+check, and open a GitHub issue with the step, the check and the two run links. Then fix the cause, or fix the test if the
+test is wrong. Re-running a failed job without a reason hides the problem and spends minutes: one e2e part is 15 minutes
+and one full e2e run is about 50 minutes of Actions time.
+
 ## Settings for the queue
 
 Only the owner changes the repository rules. The recommended values:

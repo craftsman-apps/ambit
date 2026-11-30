@@ -112,7 +112,7 @@ d1=$(( $(hits mock-llm mock/shared) - b1 )); d2=$(( $(hits mock-classifier mock/
 pass "4 30 requests shared between two servers of mock/shared: $d1 and $d2"
 
 # 5 · the access log names the model that answered
-named() { [[ $(ask "$M" mock/fail500) == 200 ]] && kubectl -n "$NS" logs -l gateway.networking.k8s.io/gateway-name=ambit --tail=20 | grep -qF 'gen_ai.request.model=mock/backup'; }
+named() { [[ $(ask "$M" mock/fail500) == 200 ]] && grep -qF 'gen_ai.request.model=mock/backup' <<<"$(kubectl -n "$NS" logs -l gateway.networking.k8s.io/gateway-name=ambit --tail=20)"; }
 until_ok 20 "5 the gateway log does not name mock/backup as the answering model" named
 pass "5 the gateway's access log names mock/backup as the model that answered a request for mock/fail500"
 

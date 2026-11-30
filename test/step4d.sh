@@ -35,7 +35,7 @@ body=$(uv run --no-project python -c 'import json,sys;print(json.dumps({"id":"ke
 [[ $(api POST /api/sso/connectors "$body") == 201 ]] || fail "3 connect: $(cat "$W/api")"
 grep -qF "$SECRET" "$W/api" && fail "3 the response contains the client secret"
 [[ $(kubectl -n "$NS" get secret ambit-sso-keycloak2 -o jsonpath='{.data.clientSecret}' | base64 -d) == "$SECRET" ]] || fail "3 Secret content"
-kubectl -n "$NS" logs deploy/ambit-console --since=5m | grep -qF "$SECRET" && fail "3 the console logged the client secret"
+grep -qF "$SECRET" <<<"$(kubectl -n "$NS" logs deploy/ambit-console --since=5m)" && fail "3 the console logged the client secret"
 field 'd["values"]' >"$W/snippet.yaml"
 pass "3 client secret stored in ambit-sso-keycloak2; not in the response or the console log"
 

@@ -25,6 +25,9 @@ deploys nothing.
 1. Merge every pull request for the release into `main`, including its docs.
    Run `node site/scripts/changelog-assemble.mjs 0.2.0 2026-10-20` (your version and date). It moves the files in `changelog/unreleased/` into a new section of `CHANGELOG.md` and deletes them.
    In the same PR, update the version in `docs/install-by-hand.md` and `docs/install.md`; the site build fails otherwise.
+   The homepage shows the date of that heading as the release date: use the day you push the tag, and correct the
+   heading if the tag is pushed later. Also check the experimental features that the homepage names
+   (`site/src/components/home/HomeSections.tsx`, Security and the FAQ: "Experimental in 0.6.x").
    The site Releases section (one page per version) is generated from `CHANGELOG.md` (without "Unreleased") and appears at the next `v*` or `site-*` tag.
 2. Push the tag on that commit: `git tag v0.2.0 <commit>` then `git push origin v0.2.0`. The `release` workflow
    publishes the image, the charts and the CLI; the `site` workflow deploys ambitproject.dev from the same commit.

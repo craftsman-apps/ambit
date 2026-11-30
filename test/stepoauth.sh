@@ -121,6 +121,37 @@ kubectl -n "$NS" rollout status sts/ambit-hydra --timeout=300s >/dev/null
 pass "0 installed: PostgreSQL 17 and 15 with TLS only, Hydra on 17 (2 pods), ambit-auth (2 pods), the public Gateway with the sign-in host"
 cat "$W/ca.pem" "$W/dbca.pem" > "$W/allca.pem"
 HYIMG=$(kubectl -n "$NS" get sts ambit-hydra -o jsonpath='{.spec.template.spec.containers[?(@.name=="hydra")].image}')
+# helpers that checks 4, 6 and 16 share (check 16 may run without 4 and 6)
+chk() { # chk NAME DSN [replicas [ca secret]]: runs check-database; prints "ok" or "refused", the log in $W/chk-NAME
+  local n=chk-$1 ca=${4:-ambit-oauth-db-ca}
+  kubectl -n "$NS" delete pod "$n" --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$NS" apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata: { name: $n, labels: { ambitproject.dev/oauth-test: "true" } }
+spec:
+  restartPolicy: Never
+  containers:
+    - name: c
+      image: $IMG
+      imagePullPolicy: IfNotPresent
+      command: [/ambit-auth, check-database, --replicas=${3:-2}]
+      env: [{ name: DSN, value: "$2" }]
+      volumeMounts: [{ name: ca, mountPath: /ca }]
+  volumes: [{ name: ca, secret: { secretName: $ca, items: [{ key: ca.crt, path: ca.crt }] } }]
+EOF
+  wait_for 90 "[[ \$(kubectl -n '$NS' get pod $n -o jsonpath='{.status.phase}') == Succeeded || \$(kubectl -n '$NS' get pod $n -o jsonpath='{.status.phase}') == Failed ]]" || { echo hung; return; }
+  kubectl -n "$NS" logs "$n" > "$W/chk-$1" 2>&1 || true
+  [[ $(kubectl -n "$NS" get pod "$n" -o jsonpath='{.status.phase}') == Succeeded ]] && echo ok || echo refused
+}
+want() { # want NAME ok|refused PATTERN DSN [replicas [ca]]
+  local r; r=$(chk "$1" "$4" "${5:-2}" "${6:-ambit-oauth-db-ca}")
+  [[ "$r" == "$2" ]] || fail "4 $1: $r, want $2: $(tail -c 400 "$W/chk-$1")"
+  grep -q -- "$3" "$W/chk-$1" || fail "4 $1: the log must say '$3': $(tail -c 400 "$W/chk-$1")"
+  ! grep -qE "$HP|$SU|$SP" "$W/chk-$1" || fail "4 $1: the log repeats a password"
+}
+phase_of() { kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.phase}'; }
+await() { wait_for 120 "[[ \$(phase_of $1) == Succeeded || \$(phase_of $1) == Failed ]]" || fail "6 $1 did not finish"; phase_of "$1"; }
 
 if runs infra; then
 # --- 1 · the pods start one at a time, and each key set holds exactly one key that Ambit created
@@ -225,34 +256,6 @@ kubectl -n "$NS" delete pod -l "$L" --wait=false >/dev/null
 pass "3 Hydra's public port is open to the public Gateway and the controller only; the admin port to ambit-auth and the console only (ambit-auth also reaches the public port, for its authorize front, and the console, for the public key list)"
 
 # --- 4 · the database check, one pod per case (the init container of Hydra's pods, run alone)
-chk() { # chk NAME DSN [replicas [ca secret]]: runs check-database; prints "ok" or "refused", the log in $W/chk-NAME
-  local n=chk-$1 ca=${4:-ambit-oauth-db-ca}
-  kubectl -n "$NS" delete pod "$n" --ignore-not-found >/dev/null 2>&1 || true
-  kubectl -n "$NS" apply -f - >/dev/null <<EOF
-apiVersion: v1
-kind: Pod
-metadata: { name: $n, labels: { ambitproject.dev/oauth-test: "true" } }
-spec:
-  restartPolicy: Never
-  containers:
-    - name: c
-      image: $IMG
-      imagePullPolicy: IfNotPresent
-      command: [/ambit-auth, check-database, --replicas=${3:-2}]
-      env: [{ name: DSN, value: "$2" }]
-      volumeMounts: [{ name: ca, mountPath: /ca }]
-  volumes: [{ name: ca, secret: { secretName: $ca, items: [{ key: ca.crt, path: ca.crt }] } }]
-EOF
-  wait_for 90 "[[ \$(kubectl -n '$NS' get pod $n -o jsonpath='{.status.phase}') == Succeeded || \$(kubectl -n '$NS' get pod $n -o jsonpath='{.status.phase}') == Failed ]]" || { echo hung; return; }
-  kubectl -n "$NS" logs "$n" > "$W/chk-$1" 2>&1 || true
-  [[ $(kubectl -n "$NS" get pod "$n" -o jsonpath='{.status.phase}') == Succeeded ]] && echo ok || echo refused
-}
-want() { # want NAME ok|refused PATTERN DSN [replicas [ca]]
-  local r; r=$(chk "$1" "$4" "${5:-2}" "${6:-ambit-oauth-db-ca}")
-  [[ "$r" == "$2" ]] || fail "4 $1: $r, want $2: $(tail -c 400 "$W/chk-$1")"
-  grep -q -- "$3" "$W/chk-$1" || fail "4 $1: the log must say '$3': $(tail -c 400 "$W/chk-$1")"
-  ! grep -qE "$HP|$SU|$SP" "$W/chk-$1" || fail "4 $1: the log repeats a password"
-}
 want pg17 ok 'postgresMajor=17' "$(dsn 17)"
 want pg15 ok 'postgresMajor=15' "$(dsn 15)"
 for m in disable allow prefer require verify-ca; do
@@ -301,8 +304,6 @@ spec:
   volumes: [{ name: ca, secret: { secretName: ambit-oauth-db-ca, items: [{ key: ca.crt, path: ca.crt }] } }]
 EOF
 }
-phase_of() { kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.phase}'; }
-await() { wait_for 120 "[[ \$(phase_of $1) == Succeeded || \$(phase_of $1) == Failed ]]" || fail "6 $1 did not finish"; phase_of "$1"; }
 mig mig-a; mig mig-b
 pa=$(await mig-a); pb=$(await mig-b)
 # Hydra v26.2.0 can fail both runs of an empty database that start together (a race on its first table): what matters is that a

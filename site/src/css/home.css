@@ -1,3 +1,9 @@
+@import '@fontsource/hanken-grotesk/400.css';
+@import '@fontsource/hanken-grotesk/500.css';
+@import '@fontsource/hanken-grotesk/600.css';
+@import '@fontsource/hanken-grotesk/700.css';
+@import '@fontsource/martian-mono/400.css';
+@import '@fontsource/martian-mono/500.css';
 /* The homepage (src/pages/index.tsx), scoped under .ah so nothing here reaches the docs pages.
    The design is "Signal path" in the logo blue: dark graphite first, the brand blue for the signal, lamps,
    links and buttons; green, red and amber only for status (allowed, refused, alpha or stopping).
@@ -26,6 +32,10 @@
   --stop:#C7392B; --stop-dim:#F7E0DC; --stop-glow:rgba(199,57,43,.3);
   --warn:#965A06; --warn-dim:#F8ECD5;
   --shot:none;}
+/* The CSS minifier (cssnano discardUnused) drops an @font-face whose family no font-family declaration names; the
+   variables below are not enough, so the two families are named here once. */
+.ah{font-family:'Hanken Grotesk',ui-sans-serif,system-ui,-apple-system,sans-serif}
+.ah code{font-family:'Martian Mono',ui-monospace,SFMono-Regular,Menlo,monospace}
 /* Infima (the docs theme) styles these elements on every page; the homepage sets its own. */
 .ah :where(ul, ol){margin:0;padding:0}
 .ah :where(h1, h2, h3, h4){margin:0;color:inherit;font-family:inherit}
@@ -38,7 +48,7 @@
 .ah figure{margin:0}
 .ah [id]{scroll-margin-top:calc(var(--ifm-navbar-height) + 16px)}
 .ah *, .ah *::before, .ah *::after{box-sizing:border-box}
-.ah{--sans:"Hanken Grotesk",ui-sans-serif,system-ui,-apple-system,sans-serif;--mono:"Martian Mono",ui-monospace,SFMono-Regular,Menlo,monospace;margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:hidden}
+.ah{--sans:'Hanken Grotesk',ui-sans-serif,system-ui,-apple-system,sans-serif;--mono:'Martian Mono',ui-monospace,SFMono-Regular,Menlo,monospace;margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:hidden}
 .ah a{color:inherit;text-decoration:underline}
 .ah img{max-width:100%}
 .ah h1, .ah h2, .ah h3{margin:0;font-weight:600;letter-spacing:-.025em;line-height:1.06}

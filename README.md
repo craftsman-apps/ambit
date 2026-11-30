@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<p align="center"><b>The enterprise control proxy for AI agents</b><br>Each agent has an owner, allowed tools, an audit record of every call, and a kill switch.</p>
+<p align="center"><b>The enterprise control proxy for AI agents</b><br>Give each agent an owner, allowed tools, an audit trail, and a kill switch.</p>
 
 <p align="center"><a href="https://github.com/craftsman-apps/ambit/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/craftsman-apps/ambit?sort=semver"></a> <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/github/license/craftsman-apps/ambit"></a></p>
 

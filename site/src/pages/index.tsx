@@ -45,14 +45,14 @@ export default function Home(): ReactNode {
   return (
     <Layout
       title="The enterprise control proxy for AI agents"
-      description="The enterprise control proxy for AI agents. Each agent has an owner, allowed tools, an audit record of every call, and a kill switch.">
+      description="The enterprise control proxy for AI agents. Give each agent an owner, allowed tools, an audit trail, and a kill switch.">
       <main className={styles.page}>
         <header className={styles.hero}>
           <div>
             <p className={styles.eyebrow}>{`Alpha · v${version} · Apache-2.0`}</p>
             <h1>The enterprise control proxy for AI agents.</h1>
             <p className={styles.lead}>
-              Each agent has an owner, allowed tools, an audit record of every call, and a kill switch.
+              Give each agent an owner, allowed tools, an audit trail, and a kill switch.
             </p>
             <div className={styles.buttons}>
               <Link className={styles.primary} to="/docs/quick-start">Quick start</Link>

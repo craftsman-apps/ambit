@@ -109,7 +109,7 @@ sign_in keycloak user10 user10-test-pass
 [[ $(api GET /api/offboarding) == 200 ]] || fail "4 records: $(cat "$W/api")"
 rec=$(field '[(r["trigger"], r["completeSuccess"], [(g["connection"], g["revokedAtProvider"]) for g in r["grants"]], r["gatewayBlocked"]) for r in d["records"] if r["email"]=="user01@example.com"][0]')
 [[ "$rec" == "('scim PATCH active=false', True, [('saas', True)], True)" ]] || fail "4 record: $rec"
-kubectl -n "$NS" logs deploy/ambit-console --since=5m | grep -q 'offboarding: grant.*user01@example.com.*connection=saas revokedAtProvider=true' || fail "4 no log line for the revoked grant"
+grep -q 'offboarding: grant.*user01@example.com.*connection=saas revokedAtProvider=true' <<<"$(kubectl -n "$NS" logs deploy/ambit-console --since=5m)" || fail "4 no log line for the revoked grant"
 pass "4 record: $rec; log line per grant present"
 
 # 5 · reactivation lifts the gateway block

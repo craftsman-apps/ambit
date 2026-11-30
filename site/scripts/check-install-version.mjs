@@ -11,10 +11,17 @@ const PATTERNS = [`releases/download/v(${SEMVER})`, `--version (${SEMVER})`, `cm
 
 // latestRelease is the first "## <version> (YYYY-MM-DD)" heading; "## Unreleased" and prereleases ("0.3.0-rc.1") do not match.
 // The site build also reads it (docusaurus.config.ts) for the version on the homepage.
-export function latestRelease(changelog) {
-  const m = changelog.match(/^## (\d+\.\d+\.\d+) \(\d{4}-\d{2}-\d{2}\)/m);
+function latestHeading(changelog) {
+  const m = changelog.match(/^## (\d+\.\d+\.\d+) \((\d{4}-\d{2}-\d{2})\)/m);
   if (!m) throw new Error('CHANGELOG.md has no "## <version> (YYYY-MM-DD)" heading');
-  return m[1];
+  return m;
+}
+export function latestRelease(changelog) {
+  return latestHeading(changelog)[1];
+}
+// latestReleaseDate is the date of that heading; the homepage shows it next to the version.
+export function latestReleaseDate(changelog) {
+  return latestHeading(changelog)[2];
 }
 
 // installVersionProblems returns one message per problem. pages maps a file name to its text.

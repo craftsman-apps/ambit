@@ -9,7 +9,7 @@
   --ifm-color-primary-darkest: #1E3A8A; --ifm-color-primary-light: #3B82F6; --ifm-color-primary-lighter: #60A5FA;
   --ifm-color-primary-lightest: #93C5FD;
   --ifm-font-color-base: #16191D; --ifm-background-color: #F4F6F7; --ifm-background-surface-color: #FFFFFF;
-  --ifm-color-emphasis-600: #606A74; --ifm-toc-border-color: #DCE1E5; --ifm-hr-border-color: #DCE1E5;
+  --ifm-color-emphasis-600: #525B65; --ifm-toc-border-color: #DCE1E5; --ifm-hr-border-color: #DCE1E5;
   --ifm-global-radius: 4px; --ifm-global-shadow-lw: none; --ifm-global-shadow-md: none; --ifm-global-shadow-tl: none;
   --ifm-font-size-base: 17px;          /* owner: larger type (docs body 17 px) */
   --ifm-line-height-base: 1.7;
@@ -22,11 +22,20 @@
   --ifm-color-primary: #5B8DEF; --ifm-color-primary-dark: #4579E6; --ifm-color-primary-darker: #3A6FDE;
   --ifm-color-primary-darkest: #2E5CC0; --ifm-color-primary-light: #74A0F2; --ifm-color-primary-lighter: #8AAFF4;
   --ifm-color-primary-lightest: #A8C3F7;
-  --ifm-font-color-base: #E4E9EE; --ifm-background-color: #0D1114; --ifm-background-surface-color: #151A1E;
-  --ifm-toc-border-color: #2A3239; --ifm-hr-border-color: #2A3239;
-  --ifm-color-emphasis-600: #93A0AC; --ifm-code-background: #151A1E;
+  --ifm-font-color-base: #E4E9EE; --ifm-background-color: #141619; --ifm-background-surface-color: #1A1D21;
+  --ifm-toc-border-color: #2B3036; --ifm-hr-border-color: #2B3036;
+  --ifm-color-emphasis-600: #939CA6; --ifm-code-background: #1A1D21;
 }
 .navbar, .footer { box-shadow: none; border-bottom: 1px solid var(--ifm-toc-border-color); }
+/* Palette shared with the homepage (src/css/home.css): logo blue, graphite in dark mode. */
+/* Navbar: the alpha mark next to the logo and the "Get started" button. */
+.navbar-alpha { font: 500 10.5px/1 var(--ifm-font-family-monospace); color: #965A06; border: 1px solid rgba(150, 90, 6, .45);
+  padding: 4px 6px; border-radius: 3px; margin-left: 2px; }
+[data-theme='dark'] .navbar-alpha { color: #F0B85A; border-color: rgba(240, 184, 90, .45); }
+.navbar__link.navbar-go { background: #2563EB; color: #fff; border-radius: 4px; padding: 6px 14px; margin-left: 8px; font-weight: 600; }
+.navbar__link.navbar-go:hover { background: #1D4ED8; color: #fff; }
+/* The search box's keyboard hint (search plugin): its own light-mode grey is 1.5:1; use the muted text colour. */
+.navbar kbd[class*='searchHint'] { color: var(--ifm-color-emphasis-600); }
 /* GitHub-style themed images in docs pages (same files render correctly on GitHub) */
 [data-theme='light'] img[src$='#gh-dark-mode-only'],
 [data-theme='dark'] img[src$='#gh-light-mode-only'] { display: none; }

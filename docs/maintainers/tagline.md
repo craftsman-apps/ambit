@@ -12,8 +12,11 @@ Change all of these in one pull request:
 - `README.md`: the centered headline and sub-line at the top, and the first paragraph under "What Ambit is".
 - `docs/index.md`: the `description`, the first line and the first paragraph.
 - `site/docusaurus.config.ts`: `tagline` and the `description` metadata.
-- `site/src/pages/index.tsx`: `title`, `description`, the `h1` and the lead paragraph.
+- `site/src/pages/index.tsx`: `title` and `description`; `site/src/components/home/HomeSections.tsx`: the `h1` and the sub-line under it.
 - `docs/assets/brand/ambit-social.svg`, and the PNG made from it: `docs/assets/brand/ambit-social.png` and `site/static/img/ambit-social.png` (same file).
+  To make the PNG, open the SVG in Chrome at 1280 × 640 with Hanken Grotesk 600 and Martian Mono 400 loaded
+  (`site/node_modules/@fontsource/*/files/*-latin-*-normal.woff2`) and take a screenshot; without those fonts the text
+  falls back to a system font.
 - `charts/ambit/Chart.yaml`: `description`.
 - `scripts/npm/publish.mjs`, `scripts/homebrew/formula.mjs`, `scripts/scoop/manifest.mjs` (and its test), `scripts/winget/manifest.mjs`: the package descriptions.
 - The GitHub repository description: `gh repo edit craftsman-apps/ambit --description "<headline>. <sub-line>"`.

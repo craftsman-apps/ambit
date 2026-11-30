@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {PAGES, latestRelease, installVersionProblems} from './check-install-version.mjs';
+import {PAGES, latestRelease, latestReleaseDate, installVersionProblems} from './check-install-version.mjs';
 
 const read = f => readFileSync(new URL(`../../${f}`, import.meta.url), 'utf8');
 const CL = '# Changelog\n\n## Unreleased\n\n- x\n\n## 0.2.2 (2026-10-17)\n\n- y\n\n## 0.1.0 (2026-10-12)\n';
@@ -13,6 +13,11 @@ test('the real CHANGELOG and pages agree', () => {
 });
 test('Unreleased is skipped when picking the latest release', () => {
   assert.equal(latestRelease(CL), '0.2.2');
+});
+test('the date of the latest release comes from the same heading', () => {
+  assert.equal(latestReleaseDate(CL), '2026-10-17');
+  assert.equal(latestReleaseDate('## Unreleased\n\n## 1.0.0-rc.1 (2026-12-01)\n\n## 0.9.0 (2026-11-30)\n'), '2026-11-30');
+  assert.throws(() => latestReleaseDate('# Changelog\n\n## Unreleased\n'), /no "## <version> \(YYYY-MM-DD\)" heading/);
 });
 test('an old version fails and names file, line and version', () => {
   const p = installVersionProblems(CL, pages({'docs/install.md': 'a\nb\nhelm install --version 0.1.0\n' + good}));

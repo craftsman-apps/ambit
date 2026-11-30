@@ -8,7 +8,7 @@ For upgrade steps in detail, read [docs/upgrading.md](docs/upgrading.md).
 
 Each pull request adds a file in changelog/unreleased/ (see its README); the release assembles them here.
 
-## 0.6.0 (2026-11-27)
+## 0.6.0 (2026-11-29)
 
 **Everything new in 0.6.0 is experimental.** The agent API, the agent fields of keys and audit records, the public
 front door, OAuth sign-in, the injection guard, `Server.spec.frontDoor`, and every new Helm value, endpoint, alert

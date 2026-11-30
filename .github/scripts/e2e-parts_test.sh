@@ -9,12 +9,14 @@ check() { # check <name> <want names> <parts argument...>
   local got; got=$(./e2e-parts.sh "$@" 2>/dev/null | names)
   if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: want '$want', got '$got'"; fails=$((fails + 1)); fi
 }
-check "no argument: every part" "a b c f d e g"
-check "all: every part" "a b c f d e g" all
-check "empty value (a pull request): every part" "a b c f d e g" ""
+check "no argument: every part" "a b c f d e g1 g2 g3"
+check "all: every part" "a b c f d e g1 g2 g3" all
+check "empty value (a pull request): every part" "a b c f d e g1 g2 g3" ""
 check "one part" "f" f
 check "two parts, in matrix order" "a e" "e a"
 check "a repeated part runs once" "f" "f f"
+check "the three parts of the OAuth step" "g1 g2 g3" "g3 g1 g2"
+check "g is not a part any more (it is g1 to g3)" "" g
 rc=0; ./e2e-parts.sh "z" >/dev/null 2>&1 || rc=$?
 if [ "$rc" != 0 ]; then echo "ok   an unknown part is an error"; else echo "FAIL an unknown part gave exit 0"; fails=$((fails + 1)); fi
 rc=0; ./e2e-parts.sh "f z" >/dev/null 2>&1 || rc=$?

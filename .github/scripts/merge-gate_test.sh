@@ -71,7 +71,8 @@ all_legs | grep -v "e2e" > "$JOBS";                                      run 0 "
 { all_legs | grep -v "e2e"; echo "e2e (f)|cancelled"; } > "$JOBS";                              run 1 "a manual run of part f: leg f cancelled" JOBS_FILE="$JOBS" E2E_PARTS=f
 all_legs > "$JOBS";                                                     run 0 "E2E_PARTS with only spaces: every leg" JOBS_FILE="$JOBS" E2E_PARTS="  "
 all_legs | grep -v "e2e (f)" > "$JOBS";                                  run 1 "leg f is missing (a part the old gate did not know)" JOBS_FILE="$JOBS"
-all_legs | sed 's/e2e (g)|success/e2e (g)|failure/' > "$JOBS";           run 1 "leg g failed although e2e reports success" JOBS_FILE="$JOBS"
+all_legs | sed 's/e2e (g2)|success/e2e (g2)|failure/' > "$JOBS";         run 1 "leg g2 failed although e2e reports success" JOBS_FILE="$JOBS"
+{ all_legs | grep -v "e2e (g"; echo "e2e (g)|success"; } > "$JOBS";          run 1 "the old leg g does not stand for g1 to g3" JOBS_FILE="$JOBS"
 run 1 "the list of jobs cannot be read" JOBS_FILE=/nonexistent
 # every part of the matrix is a leg the gate requires: with any one leg of the matrix missing, the gate fails
 for part in $(./e2e-parts.sh | jq -r '.[].name'); do

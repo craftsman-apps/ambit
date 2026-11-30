@@ -61,6 +61,18 @@ pubpods() { kubectl -n "$NS" get pods -l gateway.networking.k8s.io/gateway-name=
 hydra_ready() { kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null; }
 IMG=$(kubectl -n "$NS" get deploy ambit-console -o jsonpath='{.spec.template.spec.containers[0].image}')
 
+# CI runs this step as three parts (the e2e parts g1 to g3: test/stepoauth1.sh to stepoauth3.sh), because the whole step took 33 minutes and a part
+# should take about 15. OAUTH_PART is 1, 2 or 3; empty runs everything, in the order of the file. "infra" is the checks 1 to 10, "fd" is the set-up
+# that every later check needs (a server on the front door, a key, the port-forwards, the helpers of the database checks). Check 0 (the install)
+# and check 13 (the removal) are in every part. The sections below are not indented, so that a check keeps its lines.
+case "${OAUTH_PART:-all}" in
+  all) SECTIONS=" infra 12 fd 14 15 16 17 18 19 20 " ;;
+  1) SECTIONS=" infra 12 fd 14 17 18 " ;;
+  2) SECTIONS=" fd 15 " ;;
+  3) SECTIONS=" fd 16 19 20 " ;;
+  *) echo "OAUTH_PART must be 1, 2 or 3 (or empty for every check)"; exit 1 ;;
+esac
+runs() { [[ "$SECTIONS" == *" $1 "* ]]; }
 # --- 0 · setup: certificates, two PostgreSQL servers with TLS only, their roles, the Secrets, the install
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=oauth-test-ca" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" -keyout "$W/dbca.key" -out "$W/dbca.pem" >/dev/null 2>&1
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=oauth-other-ca" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" -keyout "$W/other.key" -out "$W/other.pem" >/dev/null 2>&1
@@ -107,7 +119,10 @@ oaset --wait --timeout 8m
 kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=300s >/dev/null
 kubectl -n "$NS" rollout status sts/ambit-hydra --timeout=300s >/dev/null
 pass "0 installed: PostgreSQL 17 and 15 with TLS only, Hydra on 17 (2 pods), ambit-auth (2 pods), the public Gateway with the sign-in host"
+cat "$W/ca.pem" "$W/dbca.pem" > "$W/allca.pem"
+HYIMG=$(kubectl -n "$NS" get sts ambit-hydra -o jsonpath='{.spec.template.spec.containers[?(@.name=="hydra")].image}')
 
+if runs infra; then
 # --- 1 · the pods start one at a time, and each key set holds exactly one key that Ambit created
 t0=$(kubectl -n "$NS" get pod ambit-hydra-0 -o jsonpath='{.status.conditions[?(@.type=="Ready")].lastTransitionTime}')
 c1=$(kubectl -n "$NS" get pod ambit-hydra-1 -o jsonpath='{.metadata.creationTimestamp}')
@@ -270,7 +285,6 @@ pass "5 a Secret with sslmode=require stops the roll-out at the first pod with a
 
 # --- 6 · migrations: two runs at the same time on an empty database (Hydra v26.2.0 can fail one of them: that is why the pods start one at a time), then a repeat
 sec ambit-oauth-db-conc --from-literal=dsn="$(dsn 15 hydra "$HP" hydra_conc)"
-HYIMG=$(kubectl -n "$NS" get sts ambit-hydra -o jsonpath='{.spec.template.spec.containers[?(@.name=="hydra")].image}')
 mig() { # mig NAME: Hydra's migration against the empty database hydra_conc on PostgreSQL 15
   kubectl -n "$NS" apply -f - >/dev/null <<EOF
 apiVersion: v1
@@ -344,7 +358,9 @@ pass "9 one pod restarted, then both: the signing key is the same, and Hydra cre
 } > "$W/everything"
 for s in "$HP" "$SU" "$SP" "$SYS"; do ! grep -q "$s" "$W/everything" || fail "10 a password or key shows in the chart's objects or in a log"; done
 pass "10 the database password, the superuser password and the system secret are in no ConfigMap, StatefulSet, pod spec, Helm manifest or log"
+fi
 
+if runs 12; then
 # --- 12 · the sign-in itself: discovery, registration, the code flow at the company's identity provider, consent, tokens, refresh,
 #         stop and offboarding of a refresh, two sign-ins in one browser, what is refused, the limits, a restart (test/oauthtest/flow.py)
 kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=300s >/dev/null
@@ -352,7 +368,6 @@ PODS=($(pubpods)); PA=$(forward "${PODS[0]}")
 IDPP=$(freeport); kubectl -n "$NS" port-forward svc/ambit-oauth-idp "$IDPP:443" >/dev/null 2>&1 & echo $! >> "$W/pids"
 CONP=$(freeport); kubectl -n "$NS" port-forward svc/ambit-oauth-console "$CONP:8085" >/dev/null 2>&1 & echo $! >> "$W/pids"
 wait_for 60 '(exec 3<>"/dev/tcp/127.0.0.1/$IDPP") 2>/dev/null && (exec 3<>"/dev/tcp/127.0.0.1/$CONP") 2>/dev/null' || fail "12 port-forwards"
-cat "$W/ca.pem" "$W/dbca.pem" > "$W/allca.pem"
 flow() { GW_PORT=$PA IDP_PORT=$IDPP CA_FILE="$W/allca.pem" AUTH_HOST=$AUTH MCP_HOST=$PUB IDP_HOST=$IDPH CONSOLE_URL="http://127.0.0.1:$CONP" KUBECTL="kubectl -n $NS" KUBECTL_CONSOLE="kubectl -n $NS --as=system:serviceaccount:$NS:ambit-console --as-user-extra=authentication.kubernetes.io/pod-name=oauth-test" \
   "${PY[@]}" test/oauthtest/flow.py "$@" || fail "12 the sign-in checks failed (see FAIL lines above)"; }
 # the registration limit first, at its default of 10 per hour and address (the counter is per hour: nothing registered before)
@@ -364,11 +379,14 @@ wait_rl "$NS" "unit=HOUR requests_per_unit=1000"  # the Gateway counts registrat
 kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=300s >/dev/null
 flow
 pass "12 the sign-in flow and its refusals"
+fi
 
 # --- 14 · tokens at the public Gateway, with the real console behind ambit-auth (test/oauthtest/gateway.py)
 # The 401 challenge, the metadata, the consented scope and nothing else, changed and forged tokens, offboarding, the emergency block (also with
 # Hydra down), API keys on the same route, a restart of the console. A server on the front door, an AccessRule for everyone, and a key.
+if runs fd; then
 G=ambitproject.dev
+OAREG=(--set oauth.registration.dynamic.perSourcePerHour=1000 --set oauth.registration.dynamic.globalPerHour=1000 --set oauth.registration.dynamic.maxClients=5000)  # as in check 12, which a part may not run
 oaset_real --set oauth.registration.dynamic.perSourcePerHour=1000 --set oauth.registration.dynamic.globalPerHour=1000 --set oauth.registration.dynamic.maxClients=5000 --wait --timeout 8m
 wait_rl "$NS" "unit=HOUR requests_per_unit=1000"  # the Gateway counts registrations too: its limit must be the new one before the checks register
 kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=300s >/dev/null
@@ -400,6 +418,15 @@ PA=$(forward "${PODS[0]}"); PB=$(forward "${PODS[1]}")
 IDPP=$(freeport); kubectl -n "$NS" port-forward svc/ambit-oauth-idp "$IDPP:443" >/dev/null 2>&1 & echo $! >> "$W/pids"
 CONP=$(freeport); kubectl -n "$NS" port-forward svc/ambit-oauth-console "$CONP:8085" >/dev/null 2>&1 & echo $! >> "$W/pids"
 wait_for 60 '(exec 3<>"/dev/tcp/127.0.0.1/$IDPP") 2>/dev/null && (exec 3<>"/dev/tcp/127.0.0.1/$CONP") 2>/dev/null' || fail "14 port-forwards"
+dbo() { GW_PORT=$PA GW_PORTS="$PA,$PB" IDP_PORT=$IDPP CA_FILE="$W/allca.pem" AUTH_HOST=$AUTH MCP_HOST=$PUB IDP_HOST=$IDPH CONSOLE_URL="http://127.0.0.1:$CONP" KUBECTL="kubectl -n $NS" \
+  HTTP_TIMEOUT=60 KEY="$OKEY" ONE_TOOL=time_get_current_time "${PY[@]}" test/oauthtest/dbops.py "$@"; }
+now() { "${PY[@]}" -c 'import time;print("%.2f" % time.time())'; }
+live() { echo "$(kubectl -n "$NS" get svc ambit-pg17 -o jsonpath='{.spec.selector.app}')-0"; }  # the pod the name ambit-pg17 points to
+psq() { kubectl -n "$NS" exec "$(live)" -c postgres -- psql -q -At -U postgres -d hydra -c "$1"; }
+hydra_both_ready() { [[ "$(hydra_ready ambit-hydra-0)" == True && "$(hydra_ready ambit-hydra-1)" == True ]]; }
+jwks_ok() { [[ $(auth "$PA" GET /.well-known/jwks.json) == 200 ]]; }
+fi
+if runs 14; then
 # A token with a valid signature but two audiences: the test signs it with Hydra's own key (read through a port-forward to the Hydra pod, which the
 # NetworkPolicy does not stop) and a small signer built from test/oauthtest (check 3 of gateway.py, "audience").
 HAP=$(freeport); kubectl -n "$NS" port-forward pod/ambit-hydra-0 "$HAP:4445" >/dev/null 2>&1 & echo $! >> "$W/pids"
@@ -409,13 +436,17 @@ chmod 600 "$W/signing.jwk"; go build -o "$W/oauthmint" ./test/oauthtest || fail 
 GW_PORT=$PA GW_PORTS="$PA,$PB" IDP_PORT=$IDPP CA_FILE="$W/allca.pem" AUTH_HOST=$AUTH MCP_HOST=$PUB IDP_HOST=$IDPH CONSOLE_URL="http://127.0.0.1:$CONP" KUBECTL="kubectl -n $NS" \
   MINT="$W/oauthmint" SIGNING_JWK="$W/signing.jwk" STOPCTL="$PWD/test/oauthtest/stopctl.sh" ADMIN_PW="$PW" HTTP_TIMEOUT=90 KEY="$OKEY" ONE_TOOL=time_get_current_time "${PY[@]}" test/oauthtest/gateway.py || fail "14 the gateway checks failed (see FAIL lines above)"
 pass "14 tokens at the public Gateway"
+fi
 
+if runs 15; then
 # --- 15 · the emergency rotation of the signing keys (test/oauthtest/rotate.py): the JWKS failures J1 to J3, a rotation that fails while Hydra is down (E2),
 # the rotation itself with the check on every proxy (R0 to R7), and the time that it takes (a gateway fetches the keys every 5 minutes)
 GW_PORT=$PA GW_PORTS="$PA,$PB" IDP_PORT=$IDPP CA_FILE="$W/allca.pem" AUTH_HOST=$AUTH MCP_HOST=$PUB IDP_HOST=$IDPH CONSOLE_URL="http://127.0.0.1:$CONP" KUBECTL="kubectl -n $NS" \
   STOPCTL="$PWD/test/oauthtest/stopctl.sh" ADMIN_PW="$PW" HTTP_TIMEOUT=90 KEY="$OKEY" ONE_TOOL=time_get_current_time "${PY[@]}" test/oauthtest/rotate.py || fail "15 the signing key checks failed (see FAIL lines above)"
 pass "15 emergency rotation of the signing keys"
+fi
 
+if runs 16; then
 # --- 16 · PostgreSQL operations (docs/oauth.md, "Operations"): TLS only, the pool, a dump, a restore into another instance and a name moved
 #         to it, a crash, a 30 second outage, and what a rollback by `hydra migrate sql down` does. Names P1 to P6 are those of the design.
 #         What the people see is checked with real grants (test/oauthtest/dbops.py). Needs the real console (check 14).
@@ -424,13 +455,6 @@ kubectl -n "$NS" rollout status deploy/ambit-console --timeout=300s >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=300s >/dev/null
 reforward
 [[ ${#PODS[@]} -eq 2 && "${PODS[0]}" != "${PODS[1]}" ]] || fail "16 want two different public gateway pods, have: ${PODS[*]}"
-dbo() { GW_PORT=$PA GW_PORTS="$PA,$PB" IDP_PORT=$IDPP CA_FILE="$W/allca.pem" AUTH_HOST=$AUTH MCP_HOST=$PUB IDP_HOST=$IDPH CONSOLE_URL="http://127.0.0.1:$CONP" KUBECTL="kubectl -n $NS" \
-  HTTP_TIMEOUT=60 KEY="$OKEY" ONE_TOOL=time_get_current_time "${PY[@]}" test/oauthtest/dbops.py "$@"; }
-now() { "${PY[@]}" -c 'import time;print("%.2f" % time.time())'; }
-live() { echo "$(kubectl -n "$NS" get svc ambit-pg17 -o jsonpath='{.spec.selector.app}')-0"; }  # the pod the name ambit-pg17 points to
-psq() { kubectl -n "$NS" exec "$(live)" -c postgres -- psql -q -At -U postgres -d hydra -c "$1"; }
-hydra_both_ready() { [[ "$(hydra_ready ambit-hydra-0)" == True && "$(hydra_ready ambit-hydra-1)" == True ]]; }
-jwks_ok() { [[ $(auth "$PA" GET /.well-known/jwks.json) == 200 ]]; }
 dbo grants 4 "$W/g.json" 0 >/dev/null || fail "16 could not make four connections (grants) to keep"
 for i in 0 1 2 3; do [[ "$(dbo refresh "$W/g.json" $i)" == "200 " ]] || fail "16 grant $i does not refresh before the tests"; done
 
@@ -628,12 +652,15 @@ RF2=$(psq "select count(*) from hydra_oauth2_refresh"); FL2=$(psq "select count(
 [[ "$(dbo refresh "$W/g.json" 0)" == "400 invalid_grant" ]] || fail "16 after migrate down every grant must be refused with invalid_grant, got: $(dbo refresh "$W/g.json" 0)"
 dbo grants 1 "$W/g-new2.json" 20 >/dev/null || fail "16 a new sign-in must work after migrate down and up"
 pass "16 P2 \`hydra migrate sql down --steps 1\` then \`up\`: the clients stay ($CL1), the login and consent records and all $RF1 refresh tokens are gone, every grant must connect again, a new sign-in works. A rollback is a restore of the backup, not migrate down"
+fi
 
+if runs 17; then
 # --- 17 · the clean-up: `hydra janitor` (the CronJob, run once by hand) and the clients that nobody used (ambit-auth)
 # Rows are made old by SQL (a token lives 15 minutes and a refresh token 30 days: the test cannot wait): a grant whose tokens are 40 days old, and a
 # live grant whose login and consent record is two days old (10 minutes is the janitor's limit for a record): the janitor must remove the tokens of the
 # first and must not touch the second (the record of a sign-in holds the refresh token by a cascading rule of the database: if the janitor deleted
 # it, the connection would end), nor any grant younger than an hour.
+reforward  # the pods of the Gateway may have changed since the check before (this part may not run check 16, which did it)
 dbo grants 3 "$W/j.json" 30 >/dev/null || fail "17 could not make three connections"
 JLIVE=$("${PY[@]}" -c 'import json,sys;print(json.load(open(sys.argv[1]))[0]["cid"])' "$W/j.json")
 JOLD=$("${PY[@]}" -c 'import json,sys;print(json.load(open(sys.argv[1]))[2]["cid"])' "$W/j.json")
@@ -705,6 +732,8 @@ for i in 1 3 4; do [[ $(adm ambit-hydra-0 GET "/admin/clients/${IDS[$i]}") == 20
 [[ $(adm ambit-hydra-0 GET /admin/clients/admin-made-e2e) == 200 ]] || fail "17 a client that an admin made was deleted"
 adm ambit-hydra-0 DELETE /admin/clients/admin-made-e2e >/dev/null; for i in 1 3 4; do adm ambit-hydra-0 DELETE "/admin/clients/${IDS[$i]}" >/dev/null; done
 pass "17 ambit-auth deletes a registered client that was not used for 31 days, and one that was never used an hour after it registered (90 minutes here); it keeps one used 29 days ago, one that registered 30 minutes ago, one that a consent used and a client that an admin made (clean-up on start and every minute)"
+fi
+if runs 18; then
 # --- 18 · the emergency block as an object of its own (test/oauthtest/block.py): `ambit oauth block on` survives a Helm upgrade and an Argo CD-style re-apply of the chart
 # (the old kind of block, an edit of the chart's policy, does not: the test shows that first)
 # (--force-conflicts: Helm 4 applies server-side, and the test's Argo CD-style re-apply has taken some fields of the chart's policies; Argo CD users do not run helm upgrade)
@@ -714,6 +743,8 @@ GW_PORT=$PA GW_PORTS="$PA,$PB" IDP_PORT=$IDPP CA_FILE="$W/allca.pem" AUTH_HOST=$
   BLOCKCTL="$W/ambit" HELM_UPGRADE="helm upgrade ambit charts/ambit -n $NS --reuse-values --force-conflicts --wait --timeout 8m" HELM_TEMPLATE="helm template ambit charts/ambit -n $NS -f $W/release-values.yaml" \
   HTTP_TIMEOUT=90 KEY="$OKEY" ONE_TOOL=time_get_current_time "${PY[@]}" test/oauthtest/block.py || fail "18 the emergency block checks failed (see FAIL lines above)"
 pass "18 the emergency block (ambit oauth block on) survives a Helm upgrade and a re-apply of the chart; the old kind of block does not"
+fi
+if runs 19; then
 # --- 19 · rate limits of the sign-in host: separate buckets at the Gateway, by the address of the connection (test/oauthtest/limits.py)
 # The Gateway runs in PROXY protocol mode here, so the test can be any client address (a load balancer tells the Gateway the address in production).
 lim() { env GW_PORT=$PA GW_PORTS="$PA,$PB" IDP_PORT=$IDPP CA_FILE="$W/allca.pem" AUTH_HOST=$AUTH MCP_HOST=$PUB IDP_HOST=$IDPH CONSOLE_URL="http://127.0.0.1:$CONP" KUBECTL="kubectl -n $NS" \
@@ -759,11 +790,14 @@ wait_rl "$NS" "unit=HOUR requests_per_unit=1000"  # the Gateway counts registrat
 kubectl -n "$NS" rollout status deploy/ambit-public --timeout=300s >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=300s >/dev/null
 reforward
+fi
 
+if runs 20; then
 # --- 20 · the request shapes of the guide "Connect an OAuth MCP client" (docs/guides/oauth-mcp-client.md), each sent as the guide shows it
 env GW_PORT=$PA GW_PORTS="$PA,$PB" IDP_PORT=$IDPP CA_FILE="$W/allca.pem" AUTH_HOST=$AUTH MCP_HOST=$PUB IDP_HOST=$IDPH CONSOLE_URL="http://127.0.0.1:$CONP" KUBECTL="kubectl -n $NS" \
   HTTP_TIMEOUT=60 KEY="$OKEY" ONE_TOOL=time_get_current_time GUIDE="$PWD/docs/guides/oauth-mcp-client.md" "${PY[@]}" test/oauthtest/shapes.py || fail "20 the shape checks failed (see FAIL lines above)"
 pass "20 every request shape of the guide works as written"
+fi
 
 # --- 13 · off again: everything of OAuth goes, the front door stays
 # (--force-conflicts: check 18's Argo CD-style re-apply shares ownership of fields of the chart's policies; a change of one of them is then a conflict for Helm 4's server-side apply)
@@ -775,4 +809,4 @@ for o in service/ambit-hydra-public service/ambit-hydra-admin networkpolicy/ambi
 done
 l=$(kubectl -n "$NS" get gateway ambit-public -o jsonpath='{.spec.listeners[*].name}'); [[ "$l" == https ]] || fail "13 the sign-in listener is still on the Gateway: $l"
 pass "13 oauth.enabled=false removes Hydra, ambit-auth, their Services, policies, routes and the sign-in listener; the front door's own listener stays"
-done_step oauth
+done_step "oauth${OAUTH_PART:+ part $OAUTH_PART}"

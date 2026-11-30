@@ -26,7 +26,7 @@ export function formula(checksumsText, version, {allowPrerelease = false} = {}) 
     return `    ${cpu} do\n      url "${RELEASES}/v${version}/${archive}"\n      sha256 "${sum}"\n    end\n`;
   }).join('') + '  end\n').join('\n');
   return `class Ambit < Formula
-  desc "Install, check and validate Ambit, the open-source MCP and LLM gateway"
+  desc "Enterprise control proxy for AI agents: install, check and validate Ambit"
   homepage "https://ambitproject.dev"
   version "${version}"
   license "Apache-2.0"

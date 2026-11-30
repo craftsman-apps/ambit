@@ -24,7 +24,7 @@ export function manifest(checksumsText, version, {allowPrerelease = false} = {})
   }
   return JSON.stringify({
     version,
-    description: 'Ambit CLI: install, check and connect Ambit, the AI gateway for companies',
+    description: 'Ambit CLI: install, check and connect Ambit, the enterprise control proxy for AI agents',
     homepage: 'https://ambitproject.dev',
     license: 'Apache-2.0',
     architecture,

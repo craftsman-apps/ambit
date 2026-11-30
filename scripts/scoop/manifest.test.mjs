@@ -13,7 +13,7 @@ test('manifest pins both Windows archives of the release by their sha256', () =>
   const m = JSON.parse(manifest(sums, '0.5.0'));
   assert.deepEqual(m, {
     version: '0.5.0',
-    description: 'Ambit CLI: install, check and connect Ambit, the AI gateway for companies',
+    description: 'Ambit CLI: install, check and connect Ambit, the enterprise control proxy for AI agents',
     homepage: 'https://ambitproject.dev',
     license: 'Apache-2.0',
     architecture: {

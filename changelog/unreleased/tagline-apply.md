@@ -1,0 +1,1 @@
+- The new tagline of Ambit is "The enterprise control proxy for AI agents". It replaces "the AI access layer for enterprises" in the README, the documentation home page, the website and the package descriptions (npm, Homebrew, Scoop, winget, Helm chart).

@@ -5,7 +5,7 @@ import {latestRelease} from './scripts/check-install-version.mjs';
 
 const config: Config = {
   title: 'Ambit',
-  tagline: 'The AI access layer for enterprises.',
+  tagline: 'The enterprise control proxy for AI agents.',
   url: 'https://ambitproject.dev',
   baseUrl: '/',
   trailingSlash: false,
@@ -50,7 +50,7 @@ const config: Config = {
   ]],
   themeConfig: {
     image: 'img/ambit-social.png',
-    metadata: [{name: 'description', content: 'Ambit is a self-hosted gateway that controls a company\'s use of AI models and MCP servers.'}],
+    metadata: [{name: 'description', content: 'The enterprise control proxy for AI agents. Each agent has an owner, allowed tools, an audit record of every call, and a kill switch.'}],
     colorMode: {respectPrefersColorScheme: true, disableSwitch: false},   // owner: dark mode with a switch
     navbar: {
       logo: {alt: 'Ambit', src: 'brand/ambit-logo.svg', srcDark: 'brand/ambit-logo-dark.svg'},

@@ -105,7 +105,7 @@ export function build({dir, version, out, extractFn = extract, allowPrerelease =
   mkdirSync(join(main, 'bin'), {recursive: true});
   writeFileSync(join(main, 'bin', 'ambit.js'), LAUNCHER, {mode: 0o755});
   writeFileSync(join(main, 'package.json'), JSON.stringify({name: `${SCOPE}/ambit`, ...common(version),
-    description: 'Install, check and validate Ambit, the open-source MCP and LLM gateway. npx @craftsman-apps/ambit local up',
+    description: 'Install, check and validate Ambit, the enterprise control proxy for AI agents. npx @craftsman-apps/ambit local up',
     bin: {ambit: 'bin/ambit.js'}, files: ['bin'],
     optionalDependencies: Object.fromEntries(TARGETS.map(t => [t.name, version]))}, null, 2) + '\n');
   dirs.push(main);

@@ -3,7 +3,7 @@
 Headline: **The enterprise control proxy for AI agents**
 Sub-line: **Each agent has an owner, allowed tools, an audit record of every call, and a kill switch.**
 
-Do not use the old tagline wording ("access layer").
+Do not bring back the old tagline.
 
 ## Where it lives
 

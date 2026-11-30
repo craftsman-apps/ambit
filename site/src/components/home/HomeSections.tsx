@@ -24,7 +24,7 @@ export default function HomeSections({version, released}: {version: string; rele
         </div>
 
         <div className="wrap bus-wrap">
-          <div className="bus" role="img" aria-label="Diagram. Left: hosted platforms such as Grok Bot, Claude.ai, Copilot Studio, AWS AgentCore and Cloudflare Agents, and your own agents and coding tools such as Claude Code, Cursor and Codex. Middle: Ambit in your Kubernetes cluster, which runs five checks on every call: identify, allow, guard, audit and stop. Right: company tools over MCP, such as Slack, GitHub, Linear, Google Workspace and internal tools, and model providers.">
+          <div className="bus" role="img" aria-label="Diagram. Left: hosted platforms such as Grok Bot, Claude.ai, Copilot Studio, AWS AgentCore and Cloudflare Agents, and your own agents and coding tools such as Claude Code, Cursor and Codex. Middle: Ambit in your Kubernetes cluster, which runs five checks on every call: identify (key to agent and owner), allow (scope and access rules), guard (mask, check results), audit (every call, refusals too) and stop (kill switch, with proof). Right: company tools over MCP, such as Slack, GitHub, Linear, Google Workspace and internal tools, and model providers.">
             <svg className="wires" aria-hidden="true"></svg>
             <div className="end from">
               <p className="end-h">Agents and tools</p>
@@ -57,7 +57,7 @@ export default function HomeSections({version, released}: {version: string; rele
               <li>grok-bot · read_contact <span className="ok">200</span></li><li>user01 · claude-code · llm <span className="ok">200</span></li><li>nightly-report · create_issue <span className="no">403</span></li><li>user04 · cursor · llm <span className="ok">200</span></li><li>copilot-agent · search <span className="ok">200</span></li><li>grok-bot · stopped <span className="no">401</span></li>
             </ul></div>
           </div>
-          <p className="note">Every call passes the same five checks. Hosted platforms reach Ambit through its public front door (experimental). Audit lines are sample data.</p>
+          <div className="note-row"><p className="note">Every call passes the same five checks. Hosted platforms reach Ambit through its public front door (experimental). Audit lines are sample data.</p><button className="still-btn" type="button" data-still aria-pressed="false">Pause motion</button></div>
         </div>
       </section>
 
@@ -76,24 +76,20 @@ export default function HomeSections({version, released}: {version: string; rele
             </div>
             <div className="cmd" role="tabpanel" id="qs-mac" aria-labelledby="t-mac">
               <pre><span className="p">{"$ "}</span>{"brew install craftsman-apps/tap/ambit\n"}<span className="p">{"$ "}</span>{"ambit local up"}</pre>
-              <button className="copy" type="button" aria-label="Copy the commands" data-copy="brew install craftsman-apps/tap/ambit
-      ambit local up"><svg className="idle"><use href="#i-copy" /></svg><svg className="done"><use href="#i-check" /></svg></button>
+              <button className="copy" type="button" aria-label="Copy the commands" data-copy={"brew install craftsman-apps/tap/ambit\nambit local up"}><svg className="idle"><use href="#i-copy" /></svg><svg className="done"><use href="#i-check" /></svg></button>
             </div>
             <div className="cmd" role="tabpanel" id="qs-linux" aria-labelledby="t-linux" hidden>
               <pre><span className="p">{"$ "}</span>{"curl -fsSL https://ambitproject.dev/install.sh | sh\n"}<span className="p">{"$ "}</span>{"ambit local up"}</pre>
-              <button className="copy" type="button" aria-label="Copy the commands" data-copy="curl -fsSL https://ambitproject.dev/install.sh | sh
-      ambit local up"><svg className="idle"><use href="#i-copy" /></svg><svg className="done"><use href="#i-check" /></svg></button>
+              <button className="copy" type="button" aria-label="Copy the commands" data-copy={"curl -fsSL https://ambitproject.dev/install.sh | sh\nambit local up"}><svg className="idle"><use href="#i-copy" /></svg><svg className="done"><use href="#i-check" /></svg></button>
             </div>
             <div className="cmd" role="tabpanel" id="qs-win" aria-labelledby="t-win" hidden>
               <pre><span className="p">{"PS> "}</span>{"irm https://ambitproject.dev/install.ps1 | iex\n"}<span className="p">{"PS> "}</span>{"ambit local up"}</pre>
-              <button className="copy" type="button" aria-label="Copy the commands" data-copy="irm https://ambitproject.dev/install.ps1 | iex
-      ambit local up"><svg className="idle"><use href="#i-copy" /></svg><svg className="done"><use href="#i-check" /></svg></button>
+              <button className="copy" type="button" aria-label="Copy the commands" data-copy={"irm https://ambitproject.dev/install.ps1 | iex\nambit local up"}><svg className="idle"><use href="#i-copy" /></svg><svg className="done"><use href="#i-check" /></svg></button>
             </div>
             <div className="cmd" role="tabpanel" id="qs-helm" aria-labelledby="t-helm" hidden>
               <pre><span className="p">{"$ "}</span>{`helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version ${version} -n ambit-system --create-namespace --wait
 `}<span className="p">{"$ "}</span>{`helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version ${version} -n ambit-system -f values.yaml --wait --timeout 10m`}</pre>
-              <button className="copy" type="button" aria-label="Copy the commands" data-copy="helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version ${version} -n ambit-system --create-namespace --wait
-      helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version ${version} -n ambit-system -f values.yaml --wait --timeout 10m"><svg className="idle"><use href="#i-copy" /></svg><svg className="done"><use href="#i-check" /></svg></button>
+              <button className="copy" type="button" aria-label="Copy the commands" data-copy={`helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version ${version} -n ambit-system --create-namespace --wait\nhelm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version ${version} -n ambit-system -f values.yaml --wait --timeout 10m`}><svg className="idle"><use href="#i-copy" /></svg><svg className="done"><use href="#i-check" /></svg></button>
             </div>
           </div>
         </div>
@@ -129,7 +125,7 @@ export default function HomeSections({version, released}: {version: string; rele
                 <li><i></i><span><b>Someone asks for a server</b> as a container image, pinned by digest. A tag is refused.</span></li>
                 <li><i></i><span><b>An approver says yes.</b> Nobody can approve their own request.</span></li>
                 <li><i></i><span><b>ToolHive runs it as its own container.</b> Only Ambit can reach it.</span></li>
-                <li><i></i><span><b>Its tools are pinned.</b> A changed or new tool is hidden until an admin approves it again.</span></li>
+                <li><i></i><span><b>Its tools are pinned</b> when the guard is on: a changed or new tool is hidden until an admin approves it again.</span></li>
               </ol>
               <p className="honest"><b>Honest note:</b> the app presets (GitHub, Slack and others) connect to the vendors' hosted servers. ToolHive runs the servers you add from an image.</p>
               <p className="src">Sources: <Link to="/docs/guides/request-an-app">request an app</Link> · <Link to="/docs/concepts#server">concepts: Server</Link> · <Link to="/docs/presets">app presets</Link></p>
@@ -143,7 +139,7 @@ export default function HomeSections({version, released}: {version: string; rele
                 <div className="g"><i></i><b>8.3 s</b><span>Confirmed on every gateway</span></div>
               </div>
               <p className="zip"><code className="z">agent-stop.zip</code><code>timeline.csv</code><code>calls-after-request.csv</code><code>summary.csv</code></p>
-              <p className="say" style={{'fontSize': '15px'} as CSSProperties}>The file counts every call accepted after the request. When a person leaves, SCIM offboarding ends their sessions, keys, app grants and agents, and its export lists the calls accepted afterwards: an empty list is the good result.</p>
+              <p className="say" style={{'fontSize': '15px'} as CSSProperties}>The file counts every call accepted after the request. When a person leaves, SCIM offboarding ends their sessions, keys and app grants, stops the agents that act as them, and its export lists the calls accepted afterwards: an empty list is the good result.</p>
               <p className="src">Sources: <Link to="/docs/agents#stopping-an-agent">agents: stopping</Link> · <Link to="/docs/offboarding">offboarding</Link>. Measured on a test cluster; yours will differ. The docs also show the cases where a stop is slower.</p>
             </article>
           </div>
@@ -175,7 +171,7 @@ export default function HomeSections({version, released}: {version: string; rele
             <ol>
               <li><b>Sign-in, SCIM, audit log</b><p><span className="who">Ambit</span>Sign-in through Dex, offboarding by SCIM, and an audit log of every call. All Apache-2.0. <Link to="/docs/concepts">concepts</Link> <Link to="/docs/offboarding">offboarding</Link> <Link to="/docs/compliance">compliance</Link></p><p><span className="who">LiteLLM</span>SSO is free for up to 5 users. SCIM, JWT auth and the audit log of admin changes need Enterprise. Request and spend logs are free. <a href="https://docs.litellm.ai/docs/enterprise">enterprise</a> <a href="https://docs.litellm.ai/docs/proxy/audit_logs">audit_logs</a> <a href="https://docs.litellm.ai/docs/tutorials/scim_litellm">scim</a></p><p><span className="who">agentgateway</span>Checks tokens from your identity provider. No SCIM or user directory found; access logs go out over OTLP. <a href="https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/auth/about/">mcp auth</a> <a href="https://agentgateway.dev/docs/kubernetes/latest/documentation/observability/access-logs/">access logs</a></p></li>
               <li><b>Stop an agent, with proof</b><p><span className="who">Ambit</span>The stop is confirmed on every gateway; calls after the request are counted; an evidence file for the auditor. <Link to="/docs/agents#stopping-an-agent">agents: stopping</Link></p><p><span className="who">LiteLLM</span>The kill switch calls the agent's own runtime. "The agent stays registered and enabled" in LiteLLM. <a href="https://docs.litellm.ai/docs/a2a_kill_switch">a2a_kill_switch</a></p><p><span className="who">agentgateway</span>A2A proxying. No agent owner or kill switch in the documentation read. <a href="https://agentgateway.dev/docs/kubernetes/latest/documentation/agent/about/">a2a</a></p></li>
-              <li><b>Offboarding with proof</b><p><span className="who">Ambit</span>Sessions, keys, app grants and agents end. The export counts calls accepted afterwards; an empty list is the good result. <Link to="/docs/offboarding">offboarding</Link></p><p><span className="who">LiteLLM</span>SCIM deactivation blocks every key of the person (Enterprise). No proof export found. <a href="https://docs.litellm.ai/docs/tutorials/scim_litellm">scim</a></p><p><span className="who">agentgateway</span>No user directory, so nothing to offboard in the gateway itself. <a href="https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/auth/about/">mcp auth</a></p></li>
+              <li><b>Offboarding with proof</b><p><span className="who">Ambit</span>Sessions, keys and app grants end; the agents that act as the person stop. The export counts calls accepted afterwards; an empty list is the good result. <Link to="/docs/offboarding">offboarding</Link></p><p><span className="who">LiteLLM</span>SCIM deactivation blocks every key of the person (Enterprise). No proof export found. <a href="https://docs.litellm.ai/docs/tutorials/scim_litellm">scim</a></p><p><span className="who">agentgateway</span>No user directory, so nothing to offboard in the gateway itself. <a href="https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/auth/about/">mcp auth</a></p></li>
               <li><b>Deny by default</b><p><span className="who">Ambit</span>Nobody reaches a model or tool until an access rule names their group or them. <Link to="/docs/concepts#accessrule">concepts: AccessRule</Link></p><p><span className="who">LiteLLM</span>A key with no MCP setting inherits its team's access; allow_all_keys opens a server to every key. <a href="https://docs.litellm.ai/docs/mcp">mcp</a></p><p><span className="who">agentgateway</span>"By default, all tool access is allowed." You add CEL rules to limit it. <a href="https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/tool-access/">tool access</a></p></li>
               <li><b>MCP servers in your cluster</b><p><span className="who">Ambit</span>ToolHive runs each server you add as its own container, pinned by digest, after an approver says yes. <Link to="/docs/guides/request-an-app">request-an-app</Link> <Link to="/docs/concepts#server">concepts: Server</Link></p><p><span className="who">LiteLLM</span>stdio servers start as processes of the proxy, off unless LITELLM_ENABLE_MCP_STDIO=true. <a href="https://docs.litellm.ai/docs/mcp">mcp</a></p><p><span className="who">agentgateway</span>Standalone mode runs a stdio server as a subprocess. On Kubernetes you deploy servers yourself. <a href="https://agentgateway.dev/docs/standalone/latest/mcp/connect/stdio/">stdio</a></p></li>
               <li><b>Model providers</b><p><span className="who">Ambit</span>19 named providers, plus any OpenAI-compatible server you run. <Link to="/docs/providers">providers</Link></p><p><span className="who">LiteLLM</span>100+ providers. <a href="https://github.com/BerriAI/litellm">README</a></p><p><span className="who">agentgateway</span>Many providers; Ambit uses agentgateway for its model traffic. <a href="https://agentgateway.dev/docs/kubernetes/latest/">docs</a></p></li>
@@ -243,12 +239,12 @@ export default function HomeSections({version, released}: {version: string; rele
               <button role="tab" aria-selected="true" aria-controls="p1-a" id="p1-ta">Agents</button>
               <button role="tab" aria-selected="false" aria-controls="p1-b" id="p1-tb" tabIndex={-1}>Owner's consent</button>
             </div>
-            <figure className="win" role="tabpanel" id="p1-a" aria-labelledby="p1-ta">
+            <figure className="win" role="tabpanel" tabIndex={0} id="p1-a" aria-labelledby="p1-ta">
               <div className="win-bar"><span className="url">console / You / Agents</span><span className="tag">Sample data</span></div>
               <div className="shot" style={{'--x': '212', '--y': '60', '--w': '1068', '--h': '360'} as CSSProperties}><img src="/console/agents-list.png" width="1280" height="900" alt="Ambit console, Agents page: three agents with their owner, declared platform, kind, last use, tools and state." loading="lazy" /></div>
               <figcaption className="cap"><b>Agents page.</b> "Declared platform" is what the owner said; Ambit does not check it.</figcaption>
             </figure>
-            <figure className="win" role="tabpanel" id="p1-b" aria-labelledby="p1-tb" hidden>
+            <figure className="win" role="tabpanel" tabIndex={0} id="p1-b" aria-labelledby="p1-tb" hidden>
               <div className="win-bar"><span className="url">console / Grok Bot for sales</span><span className="tag">Sample data</span></div>
               <div className="shot" style={{'--x': '212', '--y': '186', '--w': '1068', '--h': '470'} as CSSProperties}><img src="/console/agents-consent.png" width="1280" height="969" alt="Ambit console, one agent: owner, kind, declared platform, the tools it may use, and a checkbox for each app sign-in of the owner that the agent may use." loading="lazy" /></div>
               <figcaption className="cap"><b>One agent.</b> The owner ticks which of their app sign-ins the agent may use.</figcaption>
@@ -265,7 +261,7 @@ export default function HomeSections({version, released}: {version: string; rele
             <p className="lede">People and agents reach models and work apps through one gateway. Rules come from your identity provider's groups.</p>
             <ul className="pts">
               <li><i className="lamp"></i><span><b>Access rules</b> map groups to models and MCP servers. An admin chooses which tools of each server a group may call.</span></li>
-              <li><i className="lamp"></i><span><b>A guard on results:</b> personal data in tool results is masked, and a prompt guard can mask or refuse patterns you choose.</span></li>
+              <li><i className="lamp"></i><span><b>A guard on results,</b> when you turn it on: personal data in tool results is masked, and a prompt guard can mask or refuse patterns you choose.</span></li>
               <li><i className="lamp"></i><span><b>MCP servers run by ToolHive</b> in your cluster. A person asks for an app; an admin approves it.</span></li>
               <li><i className="lamp"></i><span><b>Provider keys stay inside Ambit.</b> People sign in or use a personal key. Daily budgets per group and per person.</span></li>
             </ul>
@@ -276,7 +272,7 @@ export default function HomeSections({version, released}: {version: string; rele
               <button role="tab" aria-selected="true" aria-controls="p2-a" id="p2-ta">One decision</button>
               <button role="tab" aria-selected="false" aria-controls="p2-b" id="p2-tb" tabIndex={-1}>Audit: refused calls</button>
             </div>
-            <figure className="win" role="tabpanel" id="p2-a" aria-labelledby="p2-ta">
+            <figure className="win" role="tabpanel" tabIndex={0} id="p2-a" aria-labelledby="p2-ta">
               <div className="win-bar"><span className="url">what the gateway checks</span><span className="tag">Illustration</span></div>
               <div className="trace">
                 <div className="req">nightly-report → github · tools/call delete_repo</div>
@@ -290,7 +286,7 @@ export default function HomeSections({version, released}: {version: string; rele
               </div>
               <figcaption className="cap"><b>Illustration, not a screenshot.</b> The order of checks follows the docs; names are invented.</figcaption>
             </figure>
-            <figure className="win" role="tabpanel" id="p2-b" aria-labelledby="p2-tb" hidden>
+            <figure className="win" role="tabpanel" tabIndex={0} id="p2-b" aria-labelledby="p2-tb" hidden>
               <div className="win-bar"><span className="url">console / Evidence / Audit</span><span className="tag">Sample data</span></div>
               <div className="shot" style={{'--x': '212', '--y': '780', '--w': '1068', '--h': '430'} as CSSProperties}><img src="/console/audit-list.png" width="1280" height="1302" alt="Ambit console, Audit page: a table of calls with time, what was called, server or model, and outcome, including one refused with 403 and several marked would be refused." loading="lazy" /></div>
               <figcaption className="cap"><b>Audit.</b> Refused calls are recorded too. In audit-only mode, Ambit marks what it would have refused.</figcaption>
@@ -304,7 +300,7 @@ export default function HomeSections({version, released}: {version: string; rele
           <div>
             <p className="mk">03 Evidence</p>
             <h2>Prove it. Records an auditor can read.</h2>
-            <p className="lede">Every call is recorded with the person or agent who made it. Ambit records metadata and token counts, not the text of prompts or answers.</p>
+            <p className="lede">With the audit log turned on (it is off by default), every call is recorded with the person or agent who made it. Ambit records metadata and token counts, not the text of prompts or answers.</p>
             <ul className="pts">
               <li><i className="lamp"></i><span><b>An audit log</b> of every call, refusals included, with the agent, its declared platform and its owner when the key was issued.</span></li>
               <li><i className="lamp"></i><span><b>Evidence exports:</b> ZIP files for an access review, offboarding records and the audit log of a period.</span></li>
@@ -318,12 +314,12 @@ export default function HomeSections({version, released}: {version: string; rele
               <button role="tab" aria-selected="true" aria-controls="p3-a" id="p3-ta">One agent's calls</button>
               <button role="tab" aria-selected="false" aria-controls="p3-b" id="p3-tb" tabIndex={-1}>Stopped, confirmed</button>
             </div>
-            <figure className="win" role="tabpanel" id="p3-a" aria-labelledby="p3-ta">
+            <figure className="win" role="tabpanel" tabIndex={0} id="p3-a" aria-labelledby="p3-ta">
               <div className="win-bar"><span className="url">console / Evidence / Audit</span><span className="tag">Sample data</span></div>
               <div className="shot" style={{'--x': '212', '--y': '60', '--w': '1068', '--h': '560'} as CSSProperties}><img src="/console/audit-agent.png" width="1280" height="900" alt="Ambit console, Audit page filtered to one person: a tool call by the agent grok-bot-x7k2pq with its mode, declared platform, owner at issue and owner now." loading="lazy" /></div>
               <figcaption className="cap"><b>Audit for one agent.</b> The record keeps the owner at the time the key was issued and the owner now.</figcaption>
             </figure>
-            <figure className="win" role="tabpanel" id="p3-b" aria-labelledby="p3-tb" hidden>
+            <figure className="win" role="tabpanel" tabIndex={0} id="p3-b" aria-labelledby="p3-tb" hidden>
               <div className="win-bar"><span className="url">console / Grok Bot for sales</span><span className="tag">Sample data</span></div>
               <div className="shot" style={{'--x': '212', '--y': '186', '--w': '1068', '--h': '300'} as CSSProperties}><img src="/console/agents-stopped.png" width="1280" height="939" alt="Ambit console, one agent in state Stopped: stopped at 10:00:08 UTC, confirmed on every gateway 8 seconds after the request, keys deleted." loading="lazy" /></div>
               <figcaption className="cap"><b>Stopped.</b> "Confirmed on every gateway 8 seconds after the request (measured)."</figcaption>
@@ -348,19 +344,19 @@ export default function HomeSections({version, released}: {version: string; rele
             <button role="tab" aria-selected="false" aria-controls="s4" id="ts4" tabIndex={-1}><span className="n"></span><i className="bar"></i><b>Check the record</b><span className="t">Audit shows each call the agent made, with its owner then and now.</span></button>
           </div>
           <div className="stop-screens">
-            <figure className="win" role="tabpanel" id="s1" aria-labelledby="ts1">
+            <figure className="win" role="tabpanel" tabIndex={0} id="s1" aria-labelledby="ts1">
               <div className="win-bar"><span className="url">console / You / Agents / Grok Bot for sales</span><span className="tag">Sample data</span></div>
               <div className="shot" style={{'--x': '0', '--y': '0', '--w': '1280', '--h': '640'} as CSSProperties}><img src="/console/agents-stop-confirm.png" width="1280" height="1095" alt="Ambit console: a red box asks to confirm the stop of Grok Bot for sales and explains that its keys are deleted and cannot be brought back." loading="lazy" /></div>
             </figure>
-            <figure className="win" role="tabpanel" id="s2" aria-labelledby="ts2" hidden>
+            <figure className="win" role="tabpanel" tabIndex={0} id="s2" aria-labelledby="ts2" hidden>
               <div className="win-bar"><span className="url">console / You / Agents / Grok Bot for sales</span><span className="tag">Sample data</span></div>
               <div className="shot" style={{'--x': '0', '--y': '0', '--w': '1280', '--h': '640'} as CSSProperties}><img src="/console/agents-stopping.png" width="1280" height="900" alt="Ambit console: the agent is in state Stopping; the keys are being deleted." loading="lazy" /></div>
             </figure>
-            <figure className="win" role="tabpanel" id="s3" aria-labelledby="ts3" hidden>
+            <figure className="win" role="tabpanel" tabIndex={0} id="s3" aria-labelledby="ts3" hidden>
               <div className="win-bar"><span className="url">console / You / Agents / Grok Bot for sales</span><span className="tag">Sample data</span></div>
               <div className="shot" style={{'--x': '0', '--y': '0', '--w': '1280', '--h': '640'} as CSSProperties}><img src="/console/agents-stopped.png" width="1280" height="939" alt="Ambit console: the agent is Stopped, confirmed on every gateway 8 seconds after the request." loading="lazy" /></div>
             </figure>
-            <figure className="win" role="tabpanel" id="s4" aria-labelledby="ts4" hidden>
+            <figure className="win" role="tabpanel" tabIndex={0} id="s4" aria-labelledby="ts4" hidden>
               <div className="win-bar"><span className="url">console / Evidence / Audit</span><span className="tag">Sample data</span></div>
               <div className="shot" style={{'--x': '0', '--y': '0', '--w': '1280', '--h': '640'} as CSSProperties}><img src="/console/audit-agent.png" width="1280" height="900" alt="Ambit console, Audit page: calls of one person and their agent." loading="lazy" /></div>
             </figure>
@@ -418,7 +414,7 @@ export default function HomeSections({version, released}: {version: string; rele
             <div>
               <h3>Stopping an agent: what a client saw</h3>
               <p className="unit">seconds after the stop request, client calls every 25 ms</p>
-              <div className="tl" role="img" aria-label="Timeline: at 0 seconds the stop is requested; at 0.92 seconds the first call is refused; at 8.3 seconds the console reports stopped.">
+              <div className="tl" role="img" aria-label="Timeline: at 0 seconds the stop is requested; at 0.92 seconds the first call is refused, after 36 calls were accepted; at 8.3 seconds the console reports stopped.">
                 <div className="line"></div><div className="s1"></div><div className="s2"></div>
                 <span className="pt" style={{'left': '0'} as CSSProperties}></span>
                 <span className="pt red" style={{'left': 'calc(.92 / 9 * 100%)'} as CSSProperties}></span>
@@ -448,7 +444,7 @@ export default function HomeSections({version, released}: {version: string; rele
               <h2>Written for the security review.</h2>
               <p className="lede">What Ambit does, and what it does not do yet. You can check each line in the docs or in the code.</p>
               <ul className="chk">
-                <li><b>Read the code your keys pass through.</b> All of it is Apache-2.0, in one repository.</li>
+                <li><b>Read the code your keys pass through.</b> Ambit is Apache-2.0, in one repository; agentgateway and the other projects it is built on are open source too.</li>
                 <li><b>Dated releases</b> with a changelog and upgrade notes for each version.</li>
                 <li><b>Private vulnerability reports,</b> as described in SECURITY.md.</li>
                 <li><b>A compliance mapping</b> to SOC 2, ISO/IEC 27001 and the EU AI Act controls, with "your part" for each.</li>
@@ -459,7 +455,7 @@ export default function HomeSections({version, released}: {version: string; rele
               <h3>Alpha. Read this before you rely on it.</h3>
               <ul>
                 <li><i></i><span><b>Alpha.</b> The API is <code>v1alpha1</code> and can change between releases.</span></li>
-                <li><i></i><span><b>Experimental in 0.6.x:</b> agents, the public front door and OAuth sign-in. They may change in 0.7.0, with an upgrade note.</span></li>
+                <li><i></i><span><b>Experimental in 0.6.x:</b> agents, the public front door, OAuth sign-in and the injection guard. They may change in 0.7.0, with an upgrade note.</span></li>
                 <li><i></i><span><b>No SOC 2 report or ISO certificate,</b> and none planned now. Ambit runs in your cluster, so your audit covers it.</span></li>
                 <li><i></i><span><b>Hosted platforms are not yet tested with live accounts.</b> Their setups are tested with the request shapes the platforms send.</span></li>
               </ul>
@@ -472,9 +468,9 @@ export default function HomeSections({version, released}: {version: string; rele
             <div className="ctl"><span className="h"><i className="lamp"></i>Self-hosted</span><p>Runs only in your Kubernetes cluster. There is no hosted service.</p><Link to="/docs/install">install</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Provider keys</span><p>Model provider keys stay inside Ambit. People and agents use their own Ambit keys instead.</p><Link to="/docs/providers">providers</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Own keys</span><p>A key per person and per agent, shown once, with an end date and optional source ranges.</p><Link to="/docs/api-keys">api keys</Link></div>
-            <div className="ctl"><span className="h"><i className="lamp"></i>Audit</span><p>Every call is recorded, refusals included. No text of prompts or answers is stored.</p><Link to="/docs/compliance">compliance</Link></div>
-            <div className="ctl"><span className="h"><i className="lamp"></i>Offboarding</span><p>SCIM deactivation ends sessions, keys and app grants. First refusal about 350 ms later (median).</p><Link to="/docs/offboarding">offboarding</Link></div>
-            <div className="ctl"><span className="h"><i className="lamp"></i>Supply chain</span><p>Images signed with cosign (keyless). CLI archives carry build attestations you can verify.</p><Link to="/docs/compliance">verify</Link></div>
+            <div className="ctl"><span className="h"><i className="lamp"></i>Audit</span><p>Every call is recorded, refusals included, once the audit log is on (it is off by default). No text of prompts or answers is stored.</p><Link to="/docs/compliance">compliance</Link></div>
+            <div className="ctl"><span className="h"><i className="lamp"></i>Offboarding</span><p>SCIM deactivation ends sessions, keys and app grants. A revoked key is refused about 350 ms later (median).</p><Link to="/docs/offboarding">offboarding</Link></div>
+            <div className="ctl"><span className="h"><i className="lamp"></i>Supply chain</span><p>The Ambit console image is signed with cosign (keyless). CLI archives carry build attestations you can verify.</p><Link to="/docs/compliance">verify</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Stop with proof</span><p>A stop is shown as done only after every gateway confirmed it. Limits are measured and published.</p><Link to="/docs/agents#stopping-an-agent">agents</Link></div>
           </div>
         </div>
@@ -492,8 +488,8 @@ export default function HomeSections({version, released}: {version: string; rele
             <details><summary>Does it need Kubernetes?</summary><div className="a"><p>Yes. Ambit runs only in a Kubernetes cluster and installs with Helm. To try it on a laptop, <code>ambit local up</code> creates a small kind cluster in Docker; you do not need kubectl or Helm for that.</p></div></details>
             <details><summary>How is it different from agentgateway?</summary><div className="a"><p>Ambit is built on agentgateway. agentgateway moves the traffic and checks tokens. Ambit adds what a company needs around it: access rules from your identity provider, a console, agents with owners and scopes, per-person app sign-in, budgets, the audit log, and offboarding, in one Helm chart.</p></div></details>
             <details><summary>How is it different from LiteLLM?</summary><div className="a"><p>LiteLLM is an older and wider AI gateway, with a very large list of models and a paid tier for features such as SSO and audit logs. Ambit is narrower: it is built for Kubernetes, denies by default, keeps every feature under one open licence, and focuses on MCP tools, agents and evidence for auditors.</p><p>The two can work together: Ambit can use a LiteLLM server as an OpenAI-compatible model backend.</p></div></details>
-            <details><summary>Which agents and platforms work?</summary><div className="a"><p>Coding tools such as Claude Code, Cursor and Codex, and SDKs, call models and MCP servers through Ambit with a personal key or a company token. <code>ambit connect</code> writes their settings.</p><p>For hosted platforms, the docs have setups for Grok Bot, Copilot Studio, AWS AgentCore, Cloudflare Agents and a shared Claude.ai team key. These are tested with the requests the platforms send, not yet with live accounts.</p></div></details>
-            <details><summary>What is experimental?</summary><div className="a"><p>In 0.6.x: agents, the public front door for hosted platforms, and OAuth sign-in. They may change in 0.7.0, with a note in the upgrade guide. They do not change without a note inside 0.6.x. The rest of Ambit is alpha: the API is <code>v1alpha1</code>.</p></div></details>
+            <details><summary>Which agents and platforms work?</summary><div className="a"><p>Coding tools such as Claude Code, Cursor and Codex, and SDKs, call models and MCP servers through Ambit with a personal key or a company token. <code>ambit connect</code> writes their settings (for Cursor it prints the steps).</p><p>For hosted platforms, the docs have setups for Grok Bot, Copilot Studio, AWS AgentCore, Cloudflare Agents and a shared Claude.ai team key. These are tested with the requests the platforms send, not yet with live accounts.</p></div></details>
+            <details><summary>What is experimental?</summary><div className="a"><p>In 0.6.x: agents, the public front door for hosted platforms, OAuth sign-in and the injection guard. They may change in 0.7.0, with a note in the upgrade guide. They do not change without a note inside 0.6.x. The rest of Ambit is alpha: the API is <code>v1alpha1</code>.</p></div></details>
             <details><summary>Does Ambit slow down calls?</summary><div className="a"><p>A little. On a test cluster it added about 1.3 ms at the median to a model call with a personal key, and 1.5 to 4.0 ms to an MCP tool call through the guard. <Link to="/docs/performance">The method</Link> shows how to measure it on your cluster.</p></div></details>
             <details><summary>Does Ambit store our prompts?</summary><div className="a"><p>No. Ambit records metadata and token counts: who called what, when, and the result. It does not store the text of prompts or answers. If you need the content, record it elsewhere.</p></div></details>
           </div>

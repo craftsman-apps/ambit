@@ -13,8 +13,9 @@ export function attach(root: HTMLElement): () => void {
   let reduce = false;
   try { reduce = matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { /* old browser: animate */ }
 
+  const stops: Array<() => void> = [];
   // Tabs: [data-tabs] holds role=tab buttons whose aria-controls name the panels. data-auto=<ms> advances on its own
-  // until the reader picks a tab.
+  // until the reader points at it, focuses it, picks a tab or pauses the motion.
   root.querySelectorAll<HTMLElement>('[data-tabs]').forEach((list) => {
     const tabs = Array.from(list.querySelectorAll<HTMLElement>('[role="tab"]'));
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -29,16 +30,20 @@ export function attach(root: HTMLElement): () => void {
       if (focus) btn.focus();
     };
     const stopAuto = () => { if (timer) { clearInterval(timer); timer = undefined; } list.classList.add('paused'); };
+    stops.push(stopAuto);
     tabs.forEach((t, i) => {
       on(t, 'click', () => { stopAuto(); select(t, false); });
       on(t, 'keydown', (e: KeyboardEvent) => {
-        const d = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
-        if (!d) return;
+        const n = tabs.length;
+        const j = e.key === 'ArrowRight' ? (i + 1) % n : e.key === 'ArrowLeft' ? (i - 1 + n) % n
+          : e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : -1;
+        if (j < 0) return;
         e.preventDefault(); stopAuto();
-        select(tabs[(i + d + tabs.length) % tabs.length], true);
+        select(tabs[j], true);
       });
     });
     const ms = parseInt(list.getAttribute('data-auto') || '0', 10);
+    if (ms) { on(list, 'focusin', stopAuto); on(list, 'pointerenter', stopAuto); }
     if (ms && !reduce) {
       timer = setInterval(() => {
         const i = tabs.findIndex((t) => t.getAttribute('aria-selected') === 'true');
@@ -48,11 +53,25 @@ export function attach(root: HTMLElement): () => void {
     } else if (ms) list.classList.add('paused');
   });
 
-  // Copy buttons: data-copy holds the text.
+  // Pause motion (WCAG 2.2.2): freezes the CSS animations, which also stops the hero pulses, and the slideshow.
+  root.querySelectorAll<HTMLElement>('[data-still]').forEach((b) => {
+    on(b, 'click', () => {
+      const still = root.classList.toggle('still');
+      b.setAttribute('aria-pressed', String(still));
+      b.textContent = still ? 'Play motion' : 'Pause motion';
+      if (still) stops.forEach((f) => f());
+    });
+  });
+
+  // Copy buttons: data-copy holds the text. The label says "Copied" for a moment, for screen readers too.
   root.querySelectorAll<HTMLElement>('[data-copy]').forEach((b) => {
+    const label = b.getAttribute('aria-label') || '';
     on(b, 'click', () => {
       const text = b.getAttribute('data-copy') || '';
-      const done = () => { b.classList.add('ok'); setTimeout(() => b.classList.remove('ok'), 1600); };
+      const done = () => {
+        b.classList.add('ok'); b.setAttribute('aria-label', 'Copied');
+        setTimeout(() => { b.classList.remove('ok'); b.setAttribute('aria-label', label); }, 1600);
+      };
       // The site is served over HTTPS, where the Clipboard API is available; without it the button does nothing.
       navigator.clipboard?.writeText(text).then(done, () => {});
     });
@@ -79,6 +98,7 @@ function wires(bus: HTMLElement, core: HTMLElement, reduce: boolean, on: (el: Ev
   let rxg: SVGElement | null = null;
   let lit: HTMLElement[] = [];
   let raf = 0;
+  let alive = true;
   const mk = (n: string, a: Record<string, string | number>, p: Element = svg) => {
     const e = document.createElementNS(NS, n);
     for (const k in a) e.setAttribute(k, String(a[k]));
@@ -88,6 +108,8 @@ function wires(bus: HTMLElement, core: HTMLElement, reduce: boolean, on: (el: Ev
   const port = (c: HTMLElement) => c.closest('[data-port]') || c;
 
   function lay() {
+    if (!alive) return;
+    lit.forEach((e) => e.classList.remove('on'));
     svg.textContent = ''; ws.clear(); pz = {}; rxg = null; lit = [];
     // the pulse inside the box runs the width of the gate row, on the lamp line
     const w = gates.offsetWidth;
@@ -118,7 +140,7 @@ function wires(bus: HTMLElement, core: HTMLElement, reduce: boolean, on: (el: Ev
   lay();
   on(window, 'resize', lay);
   document.fonts?.ready.then(lay);
-  if (reduce) return () => {};
+  if (reduce) return () => { alive = false; };
 
   const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
   const pick = (list: HTMLElement[], c: number) => {
@@ -163,5 +185,5 @@ function wires(bus: HTMLElement, core: HTMLElement, reduce: boolean, on: (el: Ev
     raf = requestAnimationFrame(tick);
   };
   raf = requestAnimationFrame(tick);
-  return () => cancelAnimationFrame(raf);
+  return () => { alive = false; cancelAnimationFrame(raf); };
 }

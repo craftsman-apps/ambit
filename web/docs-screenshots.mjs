@@ -1,9 +1,8 @@
 // Regenerates the console screenshots the documentation uses. No cluster and no sign-in: the Vite dev
 // server serves web/, and Playwright answers every /api call with made-up data (people at example.com).
 //   cd web && npm ci && npx vite --port 5173 &      (then, from web/)
-//   BASE=http://localhost:5173 node docs-screenshots.mjs      (writes into ../docs/assets/console and ../site/static/img)
-// Images: docs/assets/console/server-request-{form,approve}.png (1280x800, docs/guides/request-an-app.md),
-// site/static/img/console-{light,dark}.png (the Audit page, 2x, site/src/pages/index.tsx).
+//   BASE=http://localhost:5173 node docs-screenshots.mjs      (writes into ../docs/assets/console)
+// Images: docs/assets/console/server-request-{form,approve}.png (1280x800, docs/guides/request-an-app.md).
 import { chromium } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 
@@ -28,18 +27,14 @@ const servers = [{ name: "time", displayName: "Time", image: timeImage, url: "",
   tools: [{ name: "get_current_time", description: "Get the current time" }, { name: "convert_time", description: "Convert a time between time zones" }],
   requestedBy: "user07@example.com", approvedBy: "user10@example.com", gitManaged: false, rules: ["engineering-time"], changedTools: [] }];
 const connections = [{ name: "atlassian", displayName: "Atlassian", state: "not-connected", revocable: false, connectURL: "/auth/connect/atlassian", servers: [] }];
-const calls = [[7, 8], [5, 119], [5, 119], [3, 194], [0, 229]].map(([s, out], i) => ({
-  time: t(0, 7, 47, [8, 5, 5, 3, 0][i]), email: "user01@example.com", route: "/v1/chat/completions llm", method: "", server: "", tool: "", model: "nvidia/nemotron-3-super-120b-a12b:free",
-  status: "200", error: "", inputTokens: 22, outputTokens: [137, 119, 119, 194, 229][i], router: "", label: "", labelReason: "" }));
-
-async function open(browser, { me, viewport, scale = 1, dark = false }, path) {
-  const ctx = await browser.newContext({ viewport, deviceScaleFactor: scale, colorScheme: dark ? "dark" : "light" });
+async function open(browser, { me, viewport }, path) {
+  const ctx = await browser.newContext({ viewport });
   const page = await ctx.newPage();
   const unmocked = [];
   await page.route("**/api/**", (route) => {
     const p = new URL(route.request().url()).pathname;
     const body = { "/api/me": me, "/api/config": { mode: "direct" }, "/api/servers": servers, "/api/server-requests": requests,
-      "/api/connections": connections, "/api/audit": { calls, limited: false }, "/api/changes": [] }[p];
+      "/api/connections": connections, "/api/changes": [] }[p];
     if (body === undefined) { unmocked.push(p); return route.fulfill({ status: 404, json: { error: "not mocked" } }); }
     return route.fulfill({ json: body });
   });
@@ -68,21 +63,6 @@ const browser = await chromium.launch({ channel: process.env.CI ? undefined : "c
   await page.getByText("Waiting for an approver").waitFor();
   await page.screenshot({ path: root("docs/assets/console/server-request-approve.png") });
   console.log("approve unmocked:", unmocked.join(",") || "none");
-  await ctx.close();
-}
-// The Audit page for the landing page: the content area (without the left navigation and top bar), 2x.
-for (const dark of [false, true]) {
-  const { ctx, page, unmocked } = await open(browser, { me: user("user10@example.com", "admin"), viewport: { width: 1443, height: 900 }, scale: 2, dark }, "/audit");
-  await page.fill("#audit-email", "user01@example.com");
-  await page.fill("#audit-from", "2026-09-13");
-  await page.fill("#audit-to", "2026-10-13");
-  await page.getByRole("button", { name: "Search" }).click();
-  await page.locator("tbody tr").first().waitFor();
-  const box = await page.locator("section h1").boundingBox();
-  const table = await page.locator("table").boundingBox();
-  const y = box.y - 6; // 7px margin at the left and right, the table's last row at the bottom
-  await page.screenshot({ path: root(`site/static/img/console-${dark ? "dark" : "light"}.png`), clip: { x: box.x - 7, y, width: 1205, height: table.y + table.height + 12 - y } });
-  console.log("audit unmocked:", unmocked.join(",") || "none");
   await ctx.close();
 }
 await browser.close();

@@ -1,7 +1,7 @@
 # The tagline
 
 Headline: **The enterprise control proxy for AI agents**
-Sub-line: **Each agent has an owner, allowed tools, an audit record of every call, and a kill switch.**
+Sub-line: **Give each agent an owner, allowed tools, an audit trail, and a kill switch.**
 
 Do not bring back the old tagline.
 

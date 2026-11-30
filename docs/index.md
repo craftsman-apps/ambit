@@ -1,12 +1,12 @@
 ---
 title: Ambit documentation
-description: The enterprise control proxy for AI agents. Each agent has an owner, allowed tools, an audit record of every call, and a kill switch.
+description: The enterprise control proxy for AI agents. Give each agent an owner, allowed tools, an audit trail, and a kill switch.
 slug: /
 ---
 
 # Ambit documentation
 
-**The enterprise control proxy for AI agents.** Each agent has an owner, allowed tools, an audit record of every call, and a kill switch.
+**The enterprise control proxy for AI agents.** Give each agent an owner, allowed tools, an audit trail, and a kill switch.
 
 Ambit is built on agentgateway: a self-hosted control proxy that helps a company monitor, limit and audit the AI agents that call its tools. Each agent has an owner, a list of the tools it may use, and its own keys. With audit turned on (it is off by default), every call is recorded with the agent and its owner, and an admin can export evidence of a stop. An admin, or the owner of a person's agent, can stop the agent. Agents on hosted platforms that can call an HTTPS MCP address with an API key in the `x-api-key` or `Authorization: Bearer` header (the guides cover Grok Bot and Copilot Studio as examples) can connect through an optional public front door. Agents and the front door are experimental in 0.6, and the request shapes are tested on a test cluster, not yet with a live platform account.
 

@@ -50,7 +50,7 @@ const config: Config = {
   ]],
   themeConfig: {
     image: 'img/ambit-social.png',
-    metadata: [{name: 'description', content: 'The enterprise control proxy for AI agents. Each agent has an owner, allowed tools, an audit record of every call, and a kill switch.'}],
+    metadata: [{name: 'description', content: 'The enterprise control proxy for AI agents. Give each agent an owner, allowed tools, an audit trail, and a kill switch.'}],
     colorMode: {respectPrefersColorScheme: true, disableSwitch: false},   // owner: dark mode with a switch
     navbar: {
       logo: {alt: 'Ambit', src: 'brand/ambit-logo.svg', srcDark: 'brand/ambit-logo-dark.svg'},

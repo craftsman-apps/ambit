@@ -12,6 +12,7 @@ E1 the block holds all the time and is independent of the rotation.
 
 Environment: as gateway.py, plus STOPCTL and ADMIN_PW (test/oauthtest/stopctl.sh)."""
 import os
+import e2efail  # an E2E-FAIL line for every failed check (test/lib.sh)
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gateway.py")).read().split("# 1 · no token")[0]
 exec(src)
 
@@ -185,5 +186,6 @@ code, st1 = ctl_json("keys")
 check("E1 the status shows the new keys and the time of the rotation", code == "200" and "lastRotation" in st1 and sorted(st1.get("published", [])) == new_kids and kidA not in st1.get("published", []), (code, st1))
 
 print()
+e2efail.report(fails)
 print("FAILED: " + ", ".join(fails) if fails else "all checks passed")
 sys.exit(1 if fails else 0)

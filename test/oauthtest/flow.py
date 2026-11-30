@@ -10,6 +10,7 @@ Environment: GW_PORT (the public Gateway, https), IDP_HOST (the identity provide
 (a command that runs kubectl in the right namespace; used for the stop list and restarts)."""
 import base64, hashlib, http.client, http.cookiejar, json, os, re, secrets, socket, ssl, subprocess, sys, time
 import urllib.parse, urllib.request
+import e2efail  # an E2E-FAIL line for every failed check (test/lib.sh)
 
 GW = int(os.environ["GW_PORT"]); IDP_PORT = int(os.environ["IDP_PORT"]); CA = os.environ["CA_FILE"]
 AUTH = os.environ["AUTH_HOST"]; MCP = os.environ["MCP_HOST"]; IDP = os.environ["IDP_HOST"]; CONSOLE = os.environ["CONSOLE_URL"]
@@ -240,6 +241,7 @@ def limits_only():
         codes.append(st)
     check("8 registration limit: 10 per hour per address, counted in Valkey by both replicas; X-Forwarded-For, X-Real-IP, Forwarded and X-Ambit-Client-Address from the caller change nothing",
           codes[:10].count(201) >= 9 and 429 in codes[9:] and codes[-1] == 429 and codes.count(201) <= 10, codes)
+    e2efail.report(fails)
     print("FAILED: " + ", ".join(fails) if fails else "all checks passed")
     sys.exit(1 if fails else 0)
 
@@ -493,5 +495,6 @@ st, h, body, url = fin
 check("9 the sign-in that was open during the restart of both ambit-auth pods reaches the consent page", urllib.parse.urlparse(url).path == "/consent" and st == 200, (st, url))
 
 print()
+e2efail.report(fails)
 print("FAILED: " + ", ".join(fails) if fails else "all checks passed")
 sys.exit(1 if fails else 0)

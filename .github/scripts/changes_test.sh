@@ -25,6 +25,7 @@ check "web file a CLI test reads" "build cli_unit cli_kind quickstart e2e" web/s
 check "chart" "build cli_unit cli_kind quickstart e2e" charts/ambit/values.yaml charts/ambit/templates/console.yaml
 check "Dockerfile" "build cli_kind quickstart e2e" Dockerfile
 check "e2e step script" "build e2e" test/step5.sh test/keycloak/values-sso.yaml
+check "the failure report script and its test" "" .github/scripts/e2e-failures.sh .github/scripts/e2e-failures_test.sh
 check "quickstart script" "build quickstart" test/quickstart.sh
 check "cli-local script" "build cli_kind" test/cli-local.sh
 check "alert rules" "build" test/alerts/tests.yaml

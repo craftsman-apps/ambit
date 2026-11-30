@@ -10,6 +10,7 @@ N1e status names it; N1f `off` lifts it.
 Environment: as gateway.py, plus BLOCKCTL (the ambit binary), NS, HELM_UPGRADE (a command that runs the Helm upgrade of the release) and HELM_TEMPLATE (a command
 that prints the manifests of the chart with the release's values; its AgentgatewayPolicy objects are applied the way Argo CD applies them)."""
 import os, re
+import e2efail  # an E2E-FAIL line for every failed check (test/lib.sh)
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gateway.py")).read().split("# 1 · no token")[0]
 exec(src)
 
@@ -138,5 +139,6 @@ rc, text = ambit("oauth", "block", "status")
 check("N1f status says that tokens are not blocked", "not blocked" in text, text[-200:])
 
 print()
+e2efail.report(fails)
 print("FAILED: " + ", ".join(fails) if fails else "all checks passed")
 sys.exit(1 if fails else 0)

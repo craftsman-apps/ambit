@@ -17,6 +17,7 @@ balancer would tell the Gateway. What is checked (MINOR 3 of the design review, 
 Environment: as gateway.py, plus LIM_DISCOVERY, LIM_SIGNIN, LIM_TOKEN, LIM_REGISTRATION (the limits the chart was installed with) and the mode as
 the first argument."""
 import os, sys
+import e2efail  # an E2E-FAIL line for every failed check (test/lib.sh)
 ARGV = sys.argv[:]  # the code below clears sys.argv
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gateway.py")).read().split("# 1 · no token")[0]
 exec(src)
@@ -469,5 +470,6 @@ else:
     sys.exit("unknown mode " + MODE)
 
 print()
+e2efail.report(fails)
 print("FAILED: " + ", ".join(fails) if fails else "all checks passed")
 sys.exit(1 if fails else 0)

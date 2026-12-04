@@ -492,3 +492,18 @@ func TestServerRequestErrorsNameTheirFieldAndSayWhy(t *testing.T) {
 		}
 	}
 }
+
+// /servers/new is the page that adds a server, so no server may be named "new": a server with that name could not be opened.
+func TestServerNamedNewIsRefusedAndTheDisplayNameNewGetsASuffix(t *testing.T) {
+	h, _, a := serversFixture(t)
+	user01 := user(a, "user01@example.com", RoleViewer)
+	r := do(t, h, "POST", "/api/server-requests", user01, RequestInput{ServerName: "new", Image: echoDigest})
+	got := decodeAs[struct{ Error, Field string }](t, r.Body.String())
+	if r.Code != http.StatusBadRequest || got.Field != "serverName" || !strings.Contains(got.Error, "reserved") {
+		t.Errorf("explicit name: %d %s", r.Code, r.Body)
+	}
+	r = do(t, h, "POST", "/api/server-requests", user01, RequestInput{DisplayName: "New", Image: echoDigest})
+	if name := decodeAs[RequestView](t, r.Body.String()).ServerName; r.Code != http.StatusCreated || !regexp.MustCompile(`^new-[a-z0-9]{4}$`).MatchString(name) {
+		t.Errorf("display name New: %d %s", r.Code, r.Body)
+	}
+}

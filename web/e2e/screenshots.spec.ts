@@ -41,7 +41,7 @@ test("console screenshots", async ({ page }) => {
   }
   await goTo(page, /MCP servers/);
   if (await page.getByTestId("request-jira").count() === 0) {
-    await page.getByRole("button", { name: "Request a server" }).click();
+    await page.getByRole("link", { name: "Request a server" }).click();
     await page.getByLabel("Name", { exact: true }).fill("Jira");
     await page.getByLabel("Already running elsewhere, reached by URL").check();
     await page.getByLabel("Server URL").fill("https://mcp.atlassian.example/v1/mcp");

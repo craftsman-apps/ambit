@@ -362,6 +362,9 @@ func (c *Catalog) validateRequest(r *http.Request, in *RequestInput) error {
 		return err
 	}
 	taken := func(name string) (bool, error) {
+		if name == reservedServerName { // a derived name from the display name "New" gets a suffix
+			return true, nil
+		}
 		var existing v1.Server
 		switch err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: name}, &existing); {
 		case err == nil:
@@ -370,6 +373,9 @@ func (c *Catalog) validateRequest(r *http.Request, in *RequestInput) error {
 			return false, err
 		}
 		return slices.ContainsFunc(qs, func(q v1.ServerRequest) bool { return q.Spec.ServerName == name && q.Status.Decision == "" }), nil
+	}
+	if in.ServerName == reservedServerName {
+		return badField("serverName", "The server name %q is reserved: the console page /servers/%s adds a server. Choose another name.", reservedServerName, reservedServerName)
 	}
 	if in.ServerName != "" { // an explicit name (an API call, a script): taken is an error
 		if t, err := taken(in.ServerName); err != nil {
@@ -386,6 +392,9 @@ func (c *Catalog) validateRequest(r *http.Request, in *RequestInput) error {
 	in.ServerName = name
 	return err
 }
+
+// reservedServerName cannot be a server's name: its page (/servers/new) is the page that adds a server.
+const reservedServerName = "new"
 
 func defaultTransport(in RequestInput) string {
 	switch {

@@ -139,6 +139,10 @@ export function ruleProblems(v: RuleFormValues, naming: boolean): Problem[] {
   return ps;
 }
 
+// The browser chooses the operation ID, so a retry of the same form repeats the same addition. getRandomValues works on
+// plain HTTP; randomUUID needs a secure context.
+export const newOperation = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+
 export type AppForm = { displayName: string; authorizationURL: string; tokenURL: string; clientID: string; clientSecret: string };
 
 // An app (an OAuth app that people connect with their own account): a name, the two provider URLs and the client.

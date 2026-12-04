@@ -618,6 +618,20 @@ test.describe("right column of a list page", () => {
     for (let i = 0; i < 8; i++) { await page.keyboard.press("Tab"); expect(await inDialog()).toBe(true); }
   });
 
+  test("768 to 1279 px: a summary is a tab stop and a tabindex -1 button is not, so Tab wraps at the right place", async ({ page }) => {
+    await open(page, "/access-rules", TABLET);
+    await page.getByRole("row", { name: /eng/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Rule details" });
+    await expect(dialog).toBeVisible();
+    // The last tab stop is a <summary>; a button with tabindex -1 comes after it.
+    await dialog.evaluate((d) => { d.insertAdjacentHTML("beforeend", '<details><summary id="last">More</summary></details><button tabindex="-1">Not a tab stop</button>'); });
+    await dialog.locator("#last").focus();
+    await page.keyboard.press("Tab");
+    await expect(dialog.getByRole("button", { name: "Close rule details" })).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(dialog.locator("#last")).toBeFocused();
+  });
+
   test("768 to 1279 px: focus the content already took stays; Esc returns it to the button that opened the drawer", async ({ page }) => {
     await open(page, "/servers", TABLET);
     const opener = page.getByRole("button", { name: "Request a server" });

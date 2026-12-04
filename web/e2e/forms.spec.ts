@@ -253,6 +253,33 @@ test("app: one name field with any characters; the object name is shown, and wha
   expect(sent[0].body).toMatchObject({ name: "jira-cloud-eu", displayName: "Jira Cloud (EU) ✓", authorizationURL: "https://auth.example.com/authorize", clientID: "id" });
 });
 
+test("app: a retry after a failed save sends the same name, even when the app list now has it", async ({ page }) => {
+  const sent = await setup(page, { answers: { "/api/apps": [{ status: 500, body: { error: "the cluster did not answer" } }, { status: 201, body: {} }] } });
+  await appsMocks(page);
+  await signIn(page);
+  await page.goto("/settings/apps");
+  await page.getByRole("button", { name: "Add an app" }).click();
+  await page.getByRole("button", { name: "Custom app…" }).click();
+  const form = page.getByRole("form", { name: "Add an app" });
+  await form.getByLabel("Name users see").fill("Jira Cloud");
+  await form.getByLabel("Authorization URL").fill("https://auth.example.com/authorize");
+  await form.getByLabel("Token URL").fill("https://auth.example.com/token");
+  await form.getByLabel("Client ID").fill("id");
+  await form.getByLabel("Client secret").fill("secret-not-real");
+  await form.getByRole("button", { name: "Add app" }).click();
+  await expect(form.getByTestId("form-error")).toContainText("The cluster did not answer");
+  // The first request did create the app: the list now has it, so a fresh choice would be jira-cloud-xxxx.
+  await page.route("**/api/apps", (r) => r.request().method() === "GET"
+    ? r.fulfill({ json: { callbackURL: "https://console.example.com/connections/callback", apps: [{ name: "jira-cloud", displayName: "Jira Cloud", authorizationURL: "", tokenURL: "", revocationURL: "", clientID: "c", scopes: [], ready: "True", message: "", gitManaged: false, createdBy: "x", bound: true }] } })
+    : r.fallback());
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange"))); // the list is read again
+  await expect(form.getByTestId("saved-as")).toContainText("already used");
+  await form.getByRole("button", { name: "Add app" }).click();
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent[1].body.name).toBe(sent[0].body.name);
+  expect(sent[0].body.name).toBe("jira-cloud");
+});
+
 test("app from a preset: the same name field, the preset's own values, and the object name it sends", async ({ page }) => {
   const sent = await setup(page);
   await appsMocks(page);

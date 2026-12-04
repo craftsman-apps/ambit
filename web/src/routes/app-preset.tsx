@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { PullRequestNotice } from "@/components/pull-request";
 import { Shell } from "@/components/shell";
 import { Field, NameField, SubmitBar, inputClass, useCreateForm } from "@/components/form";
-import { presetProblems, savedAs } from "@/lib/forms";
+import { newOperation, presetProblems, savedAs } from "@/lib/forms";
 
 const field = "w-full rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-body outline-none focus:border-accent";
 async function get<T>(url: string): Promise<T> {
@@ -14,8 +14,6 @@ async function get<T>(url: string): Promise<T> {
   if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `${url} returned ${r.status}`);
   return r.json();
 }
-// getRandomValues works on plain HTTP; randomUUID needs a secure context.
-export const newOperation = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 function CopyLine({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);

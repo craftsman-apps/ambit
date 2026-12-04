@@ -24,7 +24,8 @@ export const EditRulePage = () => <RulePage name={useParams({ from: "/access-rul
 
 function RulePage({ name, search }: { name?: string; search: RuleFormSearch }) {
   const navigate = useNavigate();
-  const admin = useMe().data?.role === "admin";
+  const me = useMe();
+  const admin = me.data?.role === "admin";
   const config = useConfig();
   const d = useDetail(useRules(), (r) => r.name === name, name ?? "");
   // Cancel and Save return to the list with the same filter and the rule selected.
@@ -34,7 +35,7 @@ function RulePage({ name, search }: { name?: string; search: RuleFormSearch }) {
   return (
     <Shell crumb={<Crumbs items={[{ label: "Govern" }, list, ...(name ? [{ label: name }, { label: "Edit" }] : [{ label: "New rule" }])]} />}>
       <DetailPage ready nav={[]}>
-        {!admin ? <p role="alert">Only admins can create or change access rules.</p>
+        {me.isPending ? null : !admin ? <p role="alert">Only admins can create or change access rules.</p>
           : !name ? form()
           : <DetailGate state={d.state} kind="rule" name={name} error={d.error} onRetry={d.retry} listHref="/access-rules">
               {d.item && (d.item.gitManaged && config.data?.mode !== "gitops"

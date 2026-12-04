@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { isProposed, sendJSON, useConfig, type PresetView, type PullRequest, type Unfinished } from "@/api";
@@ -6,9 +6,8 @@ import { Button } from "@/components/ui/button";
 import { PullRequestNotice } from "@/components/pull-request";
 import { Shell, Status } from "@/components/shell";
 import { Field, NameField, SubmitBar, inputClass, useCreateForm } from "@/components/form";
-import { appProblems, savedAs } from "@/lib/forms";
+import { appProblems, newOperation, savedAs } from "@/lib/forms";
 import { cn } from "@/lib/utils";
-import { newOperation } from "@/routes/app-preset";
 
 type AppView = { name: string; displayName: string; authorizationURL: string; tokenURL: string; revocationURL: string; clientID: string;
   scopes: string[]; ready: string; message: string; gitManaged: boolean; createdBy: string;
@@ -30,10 +29,13 @@ function AppForm({ callbackURL, taken, onDone }: { callbackURL: string; taken: R
   const [f, setF] = useState({ displayName: "", authorizationURL: "", tokenURL: "", revocationURL: "", clientID: "", clientSecret: "", scopes: "" });
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
   const [pr, setPR] = useState<PullRequest | null>(null);
+  // The object name is made from the display name here (the same rule as the "Saved as" line shows); the server checks it.
+  // The name that was sent stays while the display name stays: a refetch that now lists the app as used must not make a retry send another name (and create a second app).
+  const sent = useRef<{ display: string; name: string } | null>(null);
+  const name = sent.current?.display === f.displayName ? sent.current.name : savedAs(f.displayName, 40, "app", taken, operation);
   const save = useMutation({
-    // The object name is made from the display name here (the same rule as the "Saved as" line shows); the server checks it.
-    mutationFn: () => sendJSON("POST", "/api/apps", { ...f, displayName: f.displayName.trim(), name: savedAs(f.displayName, 40, "app", taken, operation),
-      scopes: f.scopes.split(/[\s,]+/).filter(Boolean) } satisfies AppInput),
+    mutationFn: () => { sent.current = { display: f.displayName, name }; return sendJSON("POST", "/api/apps", { ...f, displayName: f.displayName.trim(), name,
+      scopes: f.scopes.split(/[\s,]+/).filter(Boolean) } satisfies AppInput); },
     onSuccess: (res) => { qc.invalidateQueries({ queryKey: ["apps"] }); qc.invalidateQueries({ queryKey: ["connections"] }); if (isProposed(res)) setPR(res.pullRequest); else onDone(); },
   });
   const form = useCreateForm({ problems: appProblems(f), mutation: save, values: f, send: () => save.mutate(), fields: ["displayName", "name"] });

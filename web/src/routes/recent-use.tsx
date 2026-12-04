@@ -19,7 +19,7 @@ type Answer = { summary: Summary; tools?: Breakdown };
 export function RecentUse({ kind, value }: { kind: "model" | "server"; value: string }) {
   const admin = useMe().data?.role === "admin";
   const keys = useAllKeys(); // the same cached answer the menu reads: it says whether the console has an audit trail
-  const trail = keys.data?.settings.lastUsedAvailable;
+  const trail = keys.data?.settings?.lastUsedAvailable;
   const enc = encodeURIComponent(value);
   const q = useQuery({
     queryKey: ["recent-use", kind, value], enabled: admin && trail !== false && !keys.isLoading, retry: false, staleTime: 5 * 60_000, refetchOnWindowFocus: false,

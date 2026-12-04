@@ -3,11 +3,11 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { ApiError, getJSON, useMe, useModels, useServers } from "@/api";
 import { DayBars, dayName, type BarDay } from "@/components/day-bars";
-import { errorText } from "@/components/detail";
+import { errorText, Problems } from "@/components/detail";
 import { Shell } from "@/components/shell";
 import { Button } from "@/components/ui/button";
 import { useAllKeys } from "@/lib/overview-data";
-import { nextTabId } from "@/lib/tool-setup";
+import { Tabs } from "@/components/tabs";
 import { cn } from "@/lib/utils";
 import {
   FILTER_LABELS, FILTER_OF, FILTERS, INGRESS, MAX_DAYS, MCP, OUTCOMES, PRESETS, WHO, answerDays, apiQuery, auditSearchFor, dayCount, filterProblem,
@@ -46,10 +46,10 @@ export function UsagePage() {
   }, [problemsKey, rawKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const set = (next: UsageState) => { setNotes([]); navigate({ to: "/usage", search: toSearch(next) as never }); };
 
-  const summary = useQuery({ queryKey: ["usage", "summary", apiQuery(st, {}, true)], enabled: admin, retry: false,
+  const summary = useQuery({ queryKey: ["usage", "summary", apiQuery(st, {}, true)], enabled: admin, retry: false, staleTime: 60_000, // the answer is expensive to compute: a window focus does not ask again
     queryFn: () => getJSON<SummaryAnswer>(`/api/usage/summary?${apiQuery(st, {}, true)}`) });
   const keys = useAllKeys();
-  const models = useModels(), servers = useServers();
+  const models = useModels({ enabled: admin }), servers = useServers({ enabled: admin });
   const ready = summary.data?.summary === true ? summary.data : undefined;
   const days = summary.data?.from && summary.data.to ? answerDays(summary.data) : undefined;
   const lookups: Lookups = {
@@ -69,9 +69,7 @@ export function UsagePage() {
           <>
             <Controls st={st} set={set} ready={!!ready} />
             <Filters st={st} set={set} keys={(keys.data?.keys ?? []).map((k) => ({ id: k.id, name: k.name, prefix: k.prefix, owner: k.owner }))} />
-            {notes.length > 0 && (
-              <ul className="space-y-1" role="status" data-testid="usage-problems">{notes.map((p) => <li key={p} className="rounded-md border border-warn bg-warn-soft p-2.5">{p}</li>)}</ul>
-            )}
+            <Problems items={notes} />
             <Body summary={summary} st={st} set={set} lookups={lookups} />
           </>
         )}
@@ -89,7 +87,9 @@ function Controls({ st, set, ready }: { st: UsageState; set: (s: UsageState) => 
   const [from, setFrom] = useState(st.range.kind === "custom" ? st.range.from : "");
   const [to, setTo] = useState(st.range.kind === "custom" ? st.range.to : "");
   const [why, setWhy] = useState("");
-  useEffect(() => { if (st.range.kind === "custom") { setCustom(true); setFrom(st.range.from); setTo(st.range.to); } }, [st.range]);
+  // The effect depends on the two days (strings), not on the range object: that is new at each render and would reset typed days.
+  const rf = st.range.kind === "custom" ? st.range.from : "", rt = st.range.kind === "custom" ? st.range.to : "";
+  useEffect(() => { if (rf) { setCustom(true); setFrom(rf); setTo(rt); } }, [rf, rt]);
   const limit = new Date().toISOString().slice(0, 10); // any day up to today, whatever period is open
   const apply = () => {
     const problem = !validDay(from) || !validDay(to) ? "Give both days, like 2026-12-01."
@@ -343,22 +343,6 @@ function Read<T>({ q, children }: { q: UseQueryResult<T>; children: (d: T) => Re
   return <>{children(q.data!)}</>;
 }
 
-function Tabs<T extends string>({ id, label, tabs, value, onChange, children }: { id: string; label: string; tabs: readonly (readonly [T, string])[]; value: T; onChange: (t: T) => void; children: ReactNode }) {
-  return (
-    <>
-      <div role="tablist" aria-label={label} className="mb-3 flex flex-wrap gap-1 border-b border-line"
-        onKeyDown={(e) => { const next = nextTabId(tabs.map(([t]) => t), value, e.key); if (!next) return; e.preventDefault(); onChange(next as T); document.getElementById(`${id}-tab-${next}`)?.focus(); }}>
-        {tabs.map(([t, name]) => (
-          <button key={t} id={`${id}-tab-${t}`} role="tab" type="button" aria-selected={t === value} aria-controls={`${id}-panel`} tabIndex={t === value ? 0 : -1} onClick={() => onChange(t)}
-            className={cn("-mb-px border-b-2 px-3 py-1.5 text-body focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent max-md:min-h-11",
-              t === value ? "border-accent font-medium text-ink" : "border-transparent text-muted hover:text-ink")}>{name}</button>
-        ))}
-      </div>
-      <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-tab-${value}`} tabIndex={0} className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">{children}</div>
-    </>
-  );
-}
-
 // ---- The daily chart ----
 
 const hatch = (color: string): React.CSSProperties => ({ backgroundImage: `repeating-linear-gradient(135deg, ${color} 0 3px, transparent 3px 6px)`, boxShadow: `inset 0 0 0 1px ${color}` });
@@ -434,7 +418,7 @@ function ChartCard({ a, st }: { a: Summary; st: UsageState }) {
 // ---- Breakdown cards ----
 
 type Days = { from: string; to: string };
-const useBreakdown = (st: UsageState, by: string) => useQuery({ queryKey: ["usage", "breakdown", by, apiQuery(st, {})], retry: false,
+const useBreakdown = (st: UsageState, by: string) => useQuery({ queryKey: ["usage", "breakdown", by, apiQuery(st, {})], retry: false, staleTime: 60_000,
   queryFn: () => getJSON<Breakdown>(`/api/usage/breakdown?${apiQuery(st, { by })}`) });
 const csvLink = (st: UsageState, by: string) => (
   <a href={`/api/usage/breakdown?${apiQuery(st, { by, format: "csv" })}`} download className={cn(link, "text-small")} data-testid={`csv-${by}`}>Download CSV</a>
@@ -453,7 +437,7 @@ function McpCard({ st, set, days, lookups }: { st: UsageState; set: (s: UsageSta
   const q = useBreakdown(st, st.mcp);
   return (
     <Card id="mcp" title="MCP tool calls" action={csvLink(st, st.mcp)}>
-      <Tabs id="mcp" label="MCP tool calls by" tabs={MCP} value={st.mcp} onChange={(mcp) => set({ ...st, mcp })}>
+      <Tabs id="mcp" label="MCP tool calls by" listClassName="mb-3" tabs={MCP} value={st.mcp} onChange={(mcp) => set({ ...st, mcp })}>
         <Read q={q}>{(d) => <Table d={d} by={st.mcp} st={st} set={set} days={days} lookups={lookups} figures="calls" empty="No MCP tool calls in this period." />}</Read>
       </Tabs>
     </Card>
@@ -464,7 +448,7 @@ function WhoCard({ st, set, days, lookups }: { st: UsageState; set: (s: UsageSta
   const q = useBreakdown(st, st.who);
   return (
     <Card id="who" title="Who" action={csvLink(st, st.who)}>
-      <Tabs id="who" label="Usage by" tabs={WHO} value={st.who} onChange={(who) => set({ ...st, who })}>
+      <Tabs id="who" label="Usage by" listClassName="mb-3" tabs={WHO} value={st.who} onChange={(who) => set({ ...st, who })}>
         <p className="mb-2 text-small text-muted" data-testid="retention-note">
           Each person's email and each key's ID are kept in this summary for the evidence retention (default 1 year), as the audit records are.{" "}
           <Link to="/settings/evidence" className={link}>See Evidence export</Link>

@@ -321,7 +321,7 @@ test("input mistakes are shown with their reason and nothing is sent: a pasted k
 
 test("a bad address is cleaned: a key value, a key that is not an ID and bad dates are dropped, named, and never sent", async ({ page }) => {
   const seen = await open(page, fresh(), "/usage?model=ambit_abcdefghijklmnopqrs&key=notanid&from=2026-13-01&to=zzz");
-  const problems = page.getByTestId("usage-problems");
+  const problems = page.getByTestId("problems");
   await expect(problems).toContainText("The model filter in the address was dropped: A key value is never accepted here.");
   await expect(problems).toContainText("The key filter in the address was dropped: A key is a key ID.");
   await expect(problems).toContainText("The dates in the address are not a period");
@@ -333,7 +333,7 @@ test("a bad address is cleaned: a key value, a key that is not an ID and bad dat
   expect(page.url()).not.toContain("ambit_");
   await expect(problems).toContainText("The dates in the address are not a period");
   await page.getByRole("button", { name: "7 d" }).click();
-  await expect(page.getByTestId("usage-problems")).toHaveCount(0); // a change by the person clears the notes
+  await expect(page.getByTestId("problems")).toHaveCount(0); // a change by the person clears the notes
 });
 
 test("breakdowns: each tab asks for its own `by`; the key tab shows names; empty names are told in words", async ({ page }) => {
@@ -506,6 +506,7 @@ test("a person who is not an admin is told, and no usage request is made", async
   s.me = { ...s.me, role: "viewer" };
   const seen = await open(page, s);
   await expect(page.getByTestId("usage-forbidden")).toHaveText("Only admins can see Usage.");
+  expect(seen.filter((u) => u.startsWith("/api/admin/keys"))).toEqual([]); // the lookups are read for admins only (the menu itself reads models and servers)
   expect(seen.filter((u) => u.startsWith("/api/usage"))).toEqual([]);
 });
 
@@ -528,6 +529,27 @@ test("a long custom period (400 days) draws one bar a day, with names for every 
   expect(await noSideways(page)).toBe(true);
   await page.setViewportSize(PHONE);
   expect(await noSideways(page)).toBe(true);
+  // dense bars keep a visible top line on the MCP segment and no side border (the outline is the 3:1 distinction)
+  const mcp = page.getByTestId("usage-bars").getByRole("listitem").last().locator("span.border-accent-text");
+  expect(await mcp.first().evaluate((e) => { const c = getComputedStyle(e); return [c.borderTopWidth, c.borderLeftWidth, c.borderBottomWidth]; })).toEqual(["2px", "0px", "0px"]);
+});
+
+test("a window focus does not ask the summary or the breakdowns again within a minute (the answer is costly)", async ({ page }) => {
+  const seen = await open(page, fresh(), "/usage?period=7d");
+  await expect(page.getByTestId("table-model")).toBeVisible();
+  const before = seen.length;
+  await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); window.dispatchEvent(new Event("focus")); });
+  await page.waitForTimeout(500);
+  expect(seen.slice(before).filter((u) => u.startsWith("/api/usage/"))).toEqual([]);
+});
+
+test("days typed in the custom form stay when the page draws again (compare changes the address, not the days)", async ({ page }) => {
+  await open(page, fresh(), `/usage?from=${day(9)}&to=${day(2)}`);
+  const first = page.getByLabel("First day (UTC)");
+  await first.fill(day(5));
+  await page.getByLabel("Compare with the previous period").click();
+  await expect(page).toHaveURL(/compare=false/);
+  await expect(first).toHaveValue(day(5));
 });
 
 test("an Outcome filter leaves out the Refused and Errors links (they would open another slice than the figure shows)", async ({ page }) => {
@@ -542,7 +564,7 @@ test("an Outcome filter leaves out the Refused and Errors links (they would open
 
 test("a key value in a repeated parameter or in another parameter is removed from the address too", async ({ page }) => {
   await open(page, fresh(), "/usage?model=ambit_abcdefghijklmnopqrstu&model=gpt&compare=ambit_abcdefghijklmnopqrstu");
-  await expect(page.getByTestId("usage-problems")).toContainText("A key value");
+  await expect(page.getByTestId("problems")).toContainText("A key value");
   await expect(page).toHaveURL(/\/usage\?model=gpt$/);
   expect(page.url()).not.toContain("ambit_");
 });

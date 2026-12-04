@@ -5,6 +5,15 @@ import { Button } from "@/components/ui/button";
 import { Shell } from "@/components/shell";
 import { day, isServiceAccount, statusText, type KeyList } from "@/routes/keys";
 
+// The history of a key made by the command (ambit key create) holds JSON; the other details are plain text.
+const detailLabels: Record<string, string> = { via: "Via", machine: "Computer", name: "Key name", scope: "Opens", days: "Days", request: "Request", from: "Asked from", forwardedFor: "Forwarded for (not verified)" };
+function detailText(d: string): string {
+  if (!d.startsWith("{")) return d;
+  try {
+    const o = JSON.parse(d) as Record<string, unknown>;
+    return Object.entries(o).filter(([, v]) => v !== "" && v != null).map(([k, v]) => `${detailLabels[k] ?? k}: ${String(v)}`).join("; ");
+  } catch { return d; }
+}
 type KeyEvent = { at: string; actor: string; action: string; keyId: string; email: string; detail: string };
 async function get<T>(url: string): Promise<T> {
   const r = await fetch(url, { credentials: "same-origin" });
@@ -73,7 +82,7 @@ export function SettingsKeysPage() {
             <tbody>
               {events.data.events.map((e, i) => (
                 <tr key={i} className="border-b border-line-soft">
-                  <td className="py-1.5 font-mono text-small">{e.at.replace("T", " ").slice(0, 16)}</td><td>{e.actor}</td><td>{e.action}</td><td>{e.email}</td><td>{e.detail}</td>
+                  <td className="py-1.5 font-mono text-small">{e.at.replace("T", " ").slice(0, 16)}</td><td>{e.actor}</td><td>{e.action}</td><td>{e.email}</td><td>{detailText(e.detail)}</td>
                 </tr>))}
             </tbody>
           </table>

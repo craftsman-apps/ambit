@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"mime"
 	"net/http"
 	"os"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/craftsman-apps/ambit/internal/identity"
 	"golang.org/x/time/rate"
 )
 
@@ -62,7 +64,7 @@ func keyStatus(k Key, now time.Time) (status, because string) {
 	return "active", because
 }
 
-func (c *Catalog) registerKeys(mux *http.ServeMux, read func(func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc,
+func (c *Catalog) registerKeys(mux *http.ServeMux, auth *Auth, read func(func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc,
 	allow func(string, func(http.ResponseWriter, *http.Request, Session), ...string) http.HandlerFunc) {
 	if c.Keys == nil {
 		return
@@ -80,7 +82,15 @@ func (c *Catalog) registerKeys(mux *http.ServeMux, read func(func(http.ResponseW
 		writeJSON(w, http.StatusOK, c.keySettings())
 	}))
 	mux.HandleFunc("GET /api/keys", read(c.myKeys))
-	mux.HandleFunc("POST /api/keys", allow("", c.createKey))
+	createKey := allow("", c.createKey)
+	mux.HandleFunc("POST /api/keys", func(w http.ResponseWriter, r *http.Request) {
+		if g, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok { // `ambit key create`: the grant of a device sign-in
+			c.createKeyWithGrant(w, r, auth, g)
+			return
+		}
+		createKey(w, r)
+	})
+	c.registerCLISignIn(mux, allow)
 	mux.HandleFunc("DELETE /api/keys/{id}", allow("", func(w http.ResponseWriter, r *http.Request, s Session) { c.revokeKey(w, r, s, false) }))
 	// The key itself is the only credential: no session wrapper, and the cookie is never read (D13).
 	selfLimit := rate.NewLimiter(rate.Every(2*time.Second), 10) // 30 a minute after a burst of 10, per console process
@@ -264,17 +274,26 @@ func (c *Catalog) allKeys(w http.ResponseWriter, r *http.Request, _ Session) {
 }
 
 func (c *Catalog) createKey(w http.ResponseWriter, r *http.Request, s Session) {
-	var in struct {
-		Name  string `json:"name"`
-		Scope Scope  `json:"scope"`
-		Days  int    `json:"days"`
+	in, ok := decodeKeyRequest(w, r)
+	if !ok {
+		return
 	}
+	c.createdKey(w, r, s, in)
+}
+
+// decodeKeyRequest reads {name, scope, days}.
+func decodeKeyRequest(w http.ResponseWriter, r *http.Request) (cliKeyRequest, bool) {
+	var in cliKeyRequest
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, "send {name, scope, days} as JSON")
-		return
+		return in, false
 	}
+	return in, true
+}
+
+func (c *Catalog) createdKey(w http.ResponseWriter, r *http.Request, s Session, in cliKeyRequest) {
 	plain, k, err := c.Keys.Create(r.Context(), s, in.Name, in.Scope, in.Days)
 	if err != nil {
 		keyErr(w, err)
@@ -283,6 +302,33 @@ func (c *Catalog) createKey(w http.ResponseWriter, r *http.Request, s Session) {
 	w.Header().Set("Cache-Control", "no-store") // the answer holds the key, shown once
 	writeJSON(w, http.StatusCreated, map[string]any{"key": plain, "view": c.views(r.Context(), []Key{k}, false, false)[0],
 		"urls": map[string]string{"llm": c.LLMURL, "mcp": c.MCPURL}})
+}
+
+// createKeyWithGrant is POST /api/keys for the CLI: the bearer is the grant of a device sign-in, which works once, only
+// here, and only for the key the person approved. The session cookie is not read. A grant that is unknown, used or
+// expired, or of a person whose session ended since (sign-out, offboarding), is "sign-in expired".
+func (c *Catalog) createKeyWithGrant(w http.ResponseWriter, r *http.Request, auth *Auth, grant string) {
+	w.Header().Set("Cache-Control", "no-store")
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
+		writeErr(w, http.StatusUnsupportedMediaType, "send application/json")
+		return
+	}
+	in, ok := decodeKeyRequest(w, r)
+	if !ok {
+		return
+	}
+	s, want, via, ok := c.cliSignIn().Consume(grant)
+	if !ok || !auth.Sessions.Valid(s.ID) || time.Now().Unix() > s.Exp || identity.IsService(s.Email) {
+		writeErr(w, http.StatusUnauthorized, errCLIExpired)
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if in != want {
+		writeErr(w, http.StatusForbidden, "this sign-in approved a different key; run the command again")
+		return
+	}
+	// The history of the new key links it to the request, and so to the address that started it.
+	c.createdKey(w, r.WithContext(withCreateDetail(r.Context(), via.detail())), s, in)
 }
 
 func (c *Catalog) revokeKey(w http.ResponseWriter, r *http.Request, s Session, admin bool) {

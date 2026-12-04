@@ -15,7 +15,7 @@ description: Every command, flag and exit code of the ambit CLI, the checks of a
 | `--context <name>` | the current context | kubeconfig context |
 | `-n`, `--namespace <name>` | `ambit-system` | namespace of the Ambit releases |
 | `--yes` | off | do not ask for confirmation. Required without a terminal. |
-| `--output text\|json` | `text` | `json` only for `ambit check`, `ambit status` (also `ambit local status`) and `ambit version`. Then stdout holds only the JSON; other lines go to stderr. A failure prints `{"error": {"what", "why", "next", "code"}}` on stdout, with `code` the exit code. |
+| `--output text\|json` | `text` | `json` only for `ambit check`, `ambit status` (also `ambit local status`), `ambit version` and `ambit key create`. Then stdout holds only the JSON; other lines go to stderr. A failure prints `{"error": {"what", "why", "next", "code"}}` on stdout, with `code` the exit code. |
 | `--no-color` | off | no colour. Colour is used only on a terminal, and never when `NO_COLOR` is set. |
 | `--verbose` | off | also print the logs of the Helm and kind libraries |
 
@@ -167,6 +167,44 @@ ambit key set --url <address> [--key-file <path>] [--key-store keychain|file] [-
 ```
 
 Stores a key for the address without connecting a tool, so that `ambit key print --url <address>` prints it. Use it for a helper that runs `ambit key print`, for example the `headersHelper` of a managed Claude Desktop ([Claude Desktop with Ambit's MCP tools](guides/claude-desktop-mcp.md)). The key comes from `--key-file`, else `AMBIT_API_KEY`, else a hidden prompt, and must be in the Ambit format. A key already stored for the address is replaced; when the old key was in the other store, it is deleted there. It prints `✓ key for <address> stored in <store>`, and never the key. A file that holds the key and that `ambit connect` wrote for the address (the opencode 2 and Kilo Code key files, the `claude-desktop-mcp` and Hermes header files) gets the new key too, with the line `✓ wrote the new key to <file>`; a file that was changed after connect keeps its content, with a warning. A running opencode service keeps the old key until you run `opencode service restart`; restart Kilo Code, and run `/reload-mcp` in Hermes. Hermes and pi read the key with `ambit key print`, so their model calls use the new key without a change. A later `ambit connect` to the same address reuses the key. `ambit disconnect --all` deletes a stored key that no tool uses.
+
+## ambit key create
+
+```sh
+ambit key create --console-url <console address> [--name <name>] [--scope llm|mcp|both] [--expires 30d|90d|365d] [--show] [--url <address>] [--key-store keychain|file] [--no-browser]
+```
+
+Creates a personal key for you and stores it, so that you do not open the browser, copy the key and run `ambit key set`. It makes the same key as **Keys > Create key** in the console, with the same choices and the same rules (the inactivity limit and the longest end date that your administrator set). The key is stored like `ambit key set` stores it: in the keychain, or in the key file where there is no Secret Service. You can use it at once: `ambit key print --url <address>` prints it, and `ambit connect` reuses it. A key already stored for the address is replaced; the old key is not revoked and works until it ends or you revoke it. It works with any console, also the one of `ambit local up` (`--console-url http://console.localtest.me:8080`).
+
+The command cannot sign in to the console by itself, so you confirm it in the browser (device sign-in):
+
+1. The command prints `Open <console>/cli and enter the code ABCD-2345`, and opens the page in your browser when it runs on a terminal (not with `--no-browser`). The page address holds no code.
+2. On the page, type the code. The page shows what the command asks for (key name, scope, end date), the name of the computer (`cli <host>`, which the command sends itself and which the console cannot check) and the time of the request. Choose **Confirm** only if you started the command yourself, just now. **Deny** ends it.
+3. The command waits up to 10 minutes. After your confirmation it makes the key at once, and the sign-in ends. Nothing about the sign-in is stored on your computer.
+
+The sign-in lets the command make this one key only: it works once, for 5 minutes, only for the name, scope and end date that you saw. If the code is not confirmed in 10 minutes, or the request is gone, the command prints `sign-in expired` and exits with 1: run it again. A wrong code typed in the console is refused; after 5 wrong codes in 10 minutes you must wait. The console records who opened, confirmed or denied a request in **Settings → All keys** (the history, which administrators see), with the computer name and the key name, and never the code.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--console-url <address>` | none, required | The console address, for example `https://console.example.com`. `http://` is accepted only for `localhost`, `127.0.0.1` and `localtest.me` names (a local install), because the key would cross the network unencrypted. |
+| `--name <name>` | `ambit CLI on <this computer>` | The name of the key, 1 to 100 characters. The name is shown on the console page and kept in the history, so a value that looks like a key or a token is refused (exit 2). The command prints who confirmed the request (`key "..." created for <address>`); `--output json` has it as `owner`. |
+| `--scope llm\|mcp\|both` | `both` | What the key opens. Repeat the flag or separate with commas: `--scope llm,mcp` is `both`. |
+| `--expires 30d\|90d\|365d` | `90d` | The end date, counted from now: 30, 90 or 365 days, as in the console. The console refuses a date later than its longest end date; the command then says so, and `--expires 30d` is the safest. |
+| `--show` | off | Print the key once, on standard output, and nothing else there. Without it, the key is printed nowhere. |
+| `--url <address>` | the LLM address that the console reports (the MCP address for `--scope mcp`) | The address to store the key for. |
+| `--key-store keychain\|file` | keychain | Where to store the key, as in `ambit key set`. |
+| `--no-browser` | off | Do not open the browser. |
+| `--keyring-service <name>` | `ambit` | The keychain service name. |
+
+All other lines (the code, progress, the result) go to standard error, so `KEY=$(ambit key create --console-url <address> --show)` holds only the key. The key is never in a web address, a log, an error message, `--verbose` output or `--output json`, unless you add `--show`: then `--output json` prints `{"id", "name", "scope", "url", "store", "expires", "until"}` and the field `key` on standard output. `ambit key create` never prints the sign-in secret either.
+
+If the key is made but cannot be stored (for example you denied the keychain), the command exits with 1 and does not lose the key silently: it prints the key ID and says to revoke the key in the console (`<console>/keys`) and run the command again, or to use `--key-store file`. With `--show`, the key is printed before the error, so that you can still save it (with `--output json` it is printed on standard error, because standard output holds the one JSON document).
+
+| Case | Exit |
+|---|---|
+| The key is made and stored | 0 |
+| Missing or bad `--console-url`, `--url`, `--name`, `--scope`, `--expires` or `--key-store`; a positional argument | 2 |
+| The sign-in was denied, expired or failed; the console refused the key (keys switched off, name or end date not allowed, too many keys, not allowed for you); the console cannot be reached; the key is made but cannot be stored | 1 |
 
 `connect`, `disconnect`, `key set` and `key print` print text only: `--output json` is a usage error (exit 2). They use the exit codes 0, 1 and 2, and never 3. A failure, including an error text from the operating system, goes through the same redaction as the other commands.
 

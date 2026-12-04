@@ -89,7 +89,7 @@ func TestUnknownFlagIsUsageError(t *testing.T) {
 func TestJSONOnlyForCheckAndVersion(t *testing.T) {
 	dir := t.TempDir()
 	code, s := runCLI(t, &fakeHelm{}, "validate", dir, "--output", "json")
-	if code != 2 || !strings.Contains(s, "only `ambit check`, `ambit status` and `ambit version` print JSON") {
+	if code != 2 || !strings.Contains(s, "only `ambit check`, `ambit status`, `ambit version` and `ambit key create` print JSON") {
 		t.Fatalf("code %d, output %q", code, s)
 	}
 	if code, _ := runCLI(t, &fakeHelm{}, "version", "--output", "yaml"); code != 2 {

@@ -27,6 +27,9 @@ const defaultKeychainService = "ambit"
 // keyPrintPath is the command path of `ambit key print`.
 const keyPrintPath = "ambit key print"
 
+// keyCreatePath is the command path of `ambit key create`: with --show its standard output carries only the key.
+const keyCreatePath = "ambit key create"
+
 // connectDeps is where connect, disconnect and key print keep their data. Tests replace it with in-memory stores.
 type connectDeps struct {
 	Keychain, File  connect.Store
@@ -43,6 +46,8 @@ type connectDeps struct {
 	ReadSecret      func(ctx context.Context, prompt string) (string, error) // nil: there is no terminal to ask in
 	SaveState       func(st *connect.State, path string) error               // nil: st.Save; tests replace it to interrupt connect
 	OpenCodeVersion func() (string, error)                                   // the output of `opencode --version`
+	SignIn          consoleSignIn                                            // the console sign-in of ambit key create; nil: none
+	OpenBrowser     func(url string) error                                   // nil: the browser is not opened
 }
 
 func (d *connectDeps) save(st *connect.State) error {
@@ -77,6 +82,7 @@ func (a *app) connectEnv(service string) (*connectDeps, error) {
 	if runtime.GOOS == "windows" {
 		d.ScriptPolicy = connect.PowerShellPolicy
 	}
+	d.SignIn, d.OpenBrowser = deviceSignIn{HTTP: gatewayClient, Every: cliPollEvery, Limit: cliSignInLimit}, openBrowser
 	if a.stdinTTY() {
 		fd := int(a.in.(*os.File).Fd())
 		d.ReadSecret = func(ctx context.Context, prompt string) (string, error) {
@@ -171,7 +177,7 @@ this command: the keychain keeps the key from other users and from config files,
 	print.Flags().StringVar(&urlFlag, "url", "", "LLM gateway address, for example https://llm.example.com")
 	print.Flags().BoolVar(&reveal, "reveal", false, "print on a terminal too")
 	addKeyringFlag(print, &service)
-	key.AddCommand(print, a.keySetCmd())
+	key.AddCommand(print, a.keySetCmd(), a.keyCreateCmd())
 	return key
 }
 
@@ -205,7 +211,6 @@ ambit disconnect --all deletes a stored key that no tool uses.`,
 // runKeySet stores the new key, saves the state file, then deletes the old key from the other store, so that the
 // state file names the store that holds the key at every step.
 func (a *app) runKeySet(ctx context.Context, f connectFlags) error {
-	p := a.printer()
 	if f.url == "" {
 		return out.Usage("--url", "is required", "ambit key set --url https://llm.example.com")
 	}
@@ -234,10 +239,23 @@ func (a *app) runKeySet(ctx context.Context, f connectFlags) error {
 	if err != nil {
 		return err
 	}
+	if stored, err := a.storeKey(d, st, url, key, f.keyStore, f.consoleURL); err != nil {
+		if !stored {
+			return &out.Error{What: "store the key", Why: err.Error(), Next: "unlock your keychain, or run the command again with --key-store file", Code: out.ExitFailed}
+		}
+		return err
+	}
+	return a.renewKeyFiles(d, st, url, key)
+}
+
+// storeKey stores the key for url, records the store in the state file (Set: it stays until disconnect --all), and
+// deletes the old key from the other store. stored is false when the key reached no store at all.
+func (a *app) storeKey(d *connectDeps, st *connect.State, url, key, mode, consoleURL string) (stored bool, err error) {
+	p := a.printer()
 	old, hadOld := d.store(st, url)
-	store, warning, err := connect.Put(d.Keychain, d.File, d.GOOS, f.keyStore, url, key)
+	store, warning, err := connect.Put(d.Keychain, d.File, d.GOOS, mode, url, key)
 	if err != nil {
-		return &out.Error{What: "store the key", Why: err.Error(), Next: "unlock your keychain, or run the command again with --key-store file", Code: out.ExitFailed}
+		return false, err
 	}
 	if warning != "" {
 		p.Line("%s %s", p.Mark("warn"), warning)
@@ -245,21 +263,21 @@ func (a *app) runKeySet(ctx context.Context, f connectFlags) error {
 	kr := st.Keys[url]
 	oldStore := kr.Store
 	kr.Store, kr.Set = store, true
-	if f.consoleURL != "" {
-		kr.ConsoleURL = strings.TrimRight(f.consoleURL, "/")
+	if consoleURL != "" {
+		kr.ConsoleURL = strings.TrimRight(consoleURL, "/")
 	}
 	st.SetKey(url, kr)
 	if err := d.save(st); err != nil {
-		return err
+		return true, err
 	}
 	if hadOld && oldStore != store {
 		if err := old.Delete(url); err != nil {
-			return &out.Error{What: "delete the old key of " + url + " from " + storeName(d.GOOS, oldStore, d.File, url), Why: err.Error(),
+			return true, &out.Error{What: "delete the old key of " + url + " from " + storeName(d.GOOS, oldStore, d.File, url), Why: err.Error(),
 				Next: "unlock your keychain and delete it there; the new key is stored", Code: out.ExitFailed}
 		}
 	}
 	p.Line("%s key for %s stored in %s", p.Mark("ok"), url, storeName(d.GOOS, store, d.File, url))
-	return a.renewKeyFiles(d, st, url, key)
+	return true, nil
 }
 
 // renewKeyFiles writes the new key into the files that hold the key and that connect wrote for url (the opencode 2 and

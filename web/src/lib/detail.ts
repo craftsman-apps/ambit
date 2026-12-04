@@ -11,6 +11,9 @@ export const kinds = {
   call: { param: "call", listLabel: "Audit", word: "call" },
   // An access rule has a quick look (its panel) and no page yet.
   rule: { param: "rule", listLabel: "Access rules", word: "access rule" },
+  // A key: the page is My keys (/keys/<id>), the quick look is on All keys (?key=<id>). The URL holds the key ID.
+  key: { param: "key", listLabel: "Keys", word: "key" },
+  account: { param: "account", listLabel: "Service accounts", word: "service account" },
 } as const;
 export type Kind = keyof typeof kinds;
 

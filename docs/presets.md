@@ -170,11 +170,11 @@ the running server.
 A per-user server has no shared account, so Ambit cannot list its tools by itself. An admin lends their own
 account for this.
 
-- On the Servers page, an admin clicks "Use my account to read tools". Only that admin, from their own
+- On the server's page (click the server's name on the Servers page), an admin clicks "Use my account to read tools" in the Tools section. Only that admin, from their own
   session, can give this consent.
 - The console lists the server's tools with that account and shows names, descriptions and the server's own
   hints (`read-only`, `can delete or change data`). The hints are claims of the server, not checked by Ambit.
-- Every admin can see the tool descriptions on the Servers page, with "Tools read with <email>'s account" and
+- Every admin can see the tool descriptions on the server's page, with "Tools read with <email>'s account" and
   the time. The consent button says so.
 - There is one reader per server. A new consent replaces the old one.
 - Consent ends when the reader disconnects the app, reconnects it, is offboarded, or when the server URL

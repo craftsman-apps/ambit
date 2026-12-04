@@ -66,6 +66,15 @@ With `evidence.enabled`, the console creates one more ClickHouse table, `ambit_c
 - With an external ClickHouse the console user needs the same rights as for Savings (`CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT`, `SELECT`). If the creation fails, the Savings page shows the error and the console retries.
 - `GET /api/usage` is deprecated and is removed in the next release. Use `GET /api/usage/summary` and `GET /api/usage/breakdown`.
 
+## To the release with the model and MCP server pages (0.7.0)
+
+Nothing to do when you upgrade. The console changes:
+
+- **A row opens a quick look, the name opens a page.** Models and MCP servers have a page each (`/models/<name>`, `/servers/<name>`). A row click opens a quick look on the right; the name opens the page. See [Look at one model or MCP server in the console](guides/console.md).
+- **Edit price, Change key and Delete moved from the Models list to the model's page.** The list keeps the read-only columns and a **Test** link. The list also shows the reason when a model is Degraded.
+- **The expanding row of the MCP servers list is gone.** The tools, **Use my account to read tools** and **Approve new definitions** (now **Approve changed tools**) are on the server's page.
+- **One more field in the API.** `GET /api/servers` gives `frontDoor` (true when the server is on the public front door).
+
 ## To the release with agents (0.6.0)
 
 This release adds [agents](agents.md): records, keys with a scope and source ranges, and audit fields. **The agent API, the

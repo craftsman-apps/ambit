@@ -118,8 +118,8 @@ prices, that name counts as having no price.
 
 ## Prices
 
-Admins edit a model's price on the Models page (Direct mode saves it; GitOps mode opens a pull request). The
-page also **suggests** a price from [LiteLLM's model price list](https://github.com/BerriAI/litellm), which
+Admins edit a model's price on the model's page with **Edit price** (Direct mode saves it; GitOps mode opens a pull request). The
+editor also **suggests** a price from [LiteLLM's model price list](https://github.com/BerriAI/litellm), which
 nothing applies until an admin clicks **Use this price**. Self-hosted models (`spec.baseURL`) get no suggestion.
 
 - **Built in:** each Ambit release carries a copy of the list (regenerated with `hack/prices.py`), so

@@ -1,29 +1,113 @@
-import { useMe, useModels, useRequests, useRules, useServers } from "@/api";
+import { useConfig, useConnections, useMe, useModels, useMyAccess, useRequests, useRules, useServers } from "@/api";
+import { sortItems, type Area, type AttentionItem, type Kind, type SectionId, type Severity } from "@/lib/overview";
+import type { KeyView } from "@/routes/keys";
+import {
+  useAgentList, useAllKeys, useBudgets, useDependencies, useIsAdmin, useOwnKeys, useUnfinishedApps, useUnfinishedModels,
+} from "@/lib/overview-data";
 
-// What waits for the signed-in person or needs attention, in one list. The menu turns it into badges; the Overview
-// can use the same list (issue #507), so both say the same.
-//   waiting    something waits for this person (a server request, for people who can decide it)
-//   attention  something is not working: ready is not "True" (a rule that is not applied, a model that is not ready,
-//              a server that is not ready), or a server's tools changed since approval. One rule for all three
-//              kinds, the same as the Needs attention filter of the Access rules page and the Overview card.
-export type SectionId = "govern" | "evidence" | "you" | "settings";
-export type Severity = "waiting" | "attention";
-export type AttentionItem = { path: string; section: SectionId; severity: Severity; count: number; words: string };
+export type { AttentionItem, Area, Kind, SectionId, Severity } from "@/lib/overview";
+
+// What needs the signed-in person, in one list (issue #507). The Overview strip, the menu badges (#493) and the cards'
+// status words all read this list, so their counts agree. One item per kind and severity; `count` is the objects in it.
+// Who sees what: an admin sees every source; an approver also the server requests that wait; everyone sees the problems of
+// their own models and tools, connections, keys and agents. A person who is not an admin never triggers an admin endpoint.
+//   fails  a model, server, part of Ambit, agent stop, connection or access rule that is not working
+//   waits  a server request, changed tools, an unfinished add, an agent without an owner, a change that is not applied
+//   soon   a key (agent, service account or the person's own) that stops within 7 days
+//   near   a budget at 80% or more today
+
+type Text = [one: string, many: string]; // "{n}" is the count
+const KIND: Record<Kind, { area: Area; section: SectionId; path: string; text: Text; words: Text }> = {
+  health: { area: "health", section: "settings", path: "/settings/dependencies", text: ["A part of Ambit is not answering", "{n} parts of Ambit are not answering"], words: ["1 not answering", "{n} not answering"] },
+  model: { area: "models", section: "govern", path: "/models", text: ["A model is not working", "{n} models are not working"], words: ["1 need attention", "{n} need attention"] },
+  server: { area: "servers", section: "govern", path: "/servers", text: ["An MCP server is not ready", "{n} MCP servers are not ready"], words: ["1 not ready", "{n} not ready"] },
+  "server-tools": { area: "servers", section: "govern", path: "/servers", text: ["An MCP server has changed tools; the gateway hides them until you approve them again", "{n} MCP servers have changed tools; the gateway hides them until you approve them again"], words: ["1 with changed tools", "{n} with changed tools"] },
+  request: { area: "servers", section: "govern", path: "/servers", text: ["An MCP server request waits for an approver", "{n} MCP server requests wait for an approver"], words: ["1 request waiting for an approver", "{n} requests waiting for an approver"] },
+  unfinished: { area: "models", section: "govern", path: "/models", text: ["A model was not added completely", "{n} models were not added completely"], words: ["1 not finished", "{n} not finished"] },
+  "unfinished-app": { area: "servers", section: "settings", path: "/settings/apps", text: ["An app was not added completely", "{n} apps were not added completely"], words: ["1 not finished", "{n} not finished"] },
+  agent: { area: "agents", section: "you", path: "/agents", text: ["An agent's stop is not confirmed by every gateway", "{n} agents' stops are not confirmed by every gateway"], words: ["1 stop not confirmed", "{n} stops not confirmed"] },
+  "agent-orphan": { area: "agents", section: "you", path: "/agents", text: ["An agent has lost its owner", "{n} agents have lost their owner"], words: ["1 without an owner", "{n} without an owner"] },
+  connection: { area: "agents", section: "you", path: "/connections", text: ["One of your connections is broken; your agent cannot use it until you reconnect", "{n} of your connections are broken; your agent cannot use them until you reconnect"], words: ["1 broken", "{n} broken"] },
+  "key-agent": { area: "agents", section: "you", path: "/agents", text: ["An agent key stops within 7 days", "{n} agent keys stop within 7 days"], words: ["1 key stops soon", "{n} keys stop soon"] },
+  "key-service": { area: "agents", section: "settings", path: "/settings/service-accounts", text: ["A service account key stops within 7 days", "{n} service account keys stop within 7 days"], words: ["1 key stops soon", "{n} keys stop soon"] },
+  "key-own": { area: "agents", section: "you", path: "/keys", text: ["One of your keys stops within 7 days", "{n} of your keys stop within 7 days"], words: ["1 key stops soon", "{n} keys stop soon"] },
+  budget: { area: "budgets", section: "govern", path: "/budgets", text: ["A budget is at 80% or more of today's limit", "{n} budgets are at 80% or more of today's limit"], words: ["1 near its limit", "{n} near their limit"] },
+  change: { area: "rules", section: "govern", path: "/access-rules", text: ["An access change is not active yet", "{n} access changes are not active yet"], words: ["1 not active yet", "{n} not active yet"] },
+  rule: { area: "rules", section: "govern", path: "/access-rules", text: ["An access rule is not applied", "{n} access rules are not applied"], words: ["1 need attention", "{n} need attention"] },
+};
+
+const SEVERITY_OF: Record<Kind, Severity> = {
+  health: "fails", model: "fails", server: "fails", "server-tools": "waits", request: "waits", unfinished: "waits", "unfinished-app": "waits",
+  agent: "fails", "agent-orphan": "waits", connection: "fails", "key-agent": "soon", "key-service": "soon", "key-own": "soon", budget: "near",
+  change: "waits", rule: "fails",
+};
+
+// The keys of a key list. Array.isArray, because an answer that is a bare array has a `keys` method, not a list.
+const keysOf = (l?: { keys?: KeyView[] }) => (Array.isArray(l?.keys) ? l!.keys : []);
+
+const SERVICE_DOMAIN = "@svc.ambit.internal"; // the same rule as isServiceAccount in routes/keys.tsx
 
 export function useAttention(): AttentionItem[] {
-  const role = useMe().data?.role;
+  const me = useMe().data;
+  const role = me?.role;
+  const admin = useIsAdmin();
   const rules = useRules().data ?? [];
   const models = useModels().data ?? [];
   const servers = useServers().data ?? [];
   const requests = useRequests().data ?? [];
-  const waiting = role === "admin" || role === "approver" ? requests.filter((q) => !q.decision && !q.state).length : 0;
+  const access = useMyAccess().data;
+  const config = useConfig().data;
+  const conns = useConnections().data ?? [];
+  const deps = useDependencies().data ?? [];
+  const budgets = useBudgets().data ?? [];
+  const agents = useAgentList().data?.agents ?? [];
+  const allKeys = keysOf(useAllKeys().data);
+  const ownKeys = keysOf(useOwnKeys().data);
+  const unfinishedModels = useUnfinishedModels().data ?? [];
+  const unfinishedApps = useUnfinishedApps().data ?? [];
+
   const items: AttentionItem[] = [];
-  const add = (path: string, severity: Severity, count: number, words: string) => {
-    if (count > 0) items.push({ path, section: "govern", severity, count, words: `${count} ${words}` });
+  const add = (kind: Kind, names: string[], severity: Severity = SEVERITY_OF[kind]) => {
+    if (names.length === 0) return;
+    const k = KIND[kind], n = names.length;
+    const [one, many] = k.text, [wone, wmany] = k.words;
+    items.push({ kind, area: k.area, severity, section: k.section, path: k.path, count: n, names,
+      line: n === 1 ? one : many.replace("{n}", String(n)), words: n === 1 ? wone : wmany.replace("{n}", String(n)), cta: n === 1 ? "Open" : `Review ${n}` });
   };
-  add("/models", "attention", models.filter((m) => m.ready !== "True").length, "need attention");
-  add("/access-rules", "attention", rules.filter((r) => r.ready !== "True").length, "need attention");
-  add("/servers", "waiting", waiting, waiting === 1 ? "request waiting for an approver" : "requests waiting for an approver");
-  add("/servers", "attention", servers.filter((s) => s.ready !== "True" || s.changedTools.length > 0).length, "need attention");
-  return items;
+  const label = (x: { displayName?: string; name: string }) => x.displayName || x.name;
+
+  // A person who is not an admin sees the models and servers their rules give them, not the whole list.
+  const mine = <T extends { name: string; displayName?: string }>(all: T[], names: string[] | undefined) =>
+    admin ? all : all.filter((x) => names?.includes(x.name) || names?.includes(x.displayName ?? ""));
+  add("health", deps.filter((d) => !d.healthy).map((d) => d.name));
+  add("model", mine(models, access?.models).filter((m) => m.ready !== "True").map(label));
+  add("server", mine(servers, access?.servers?.map((s) => s.server)).filter((s) => s.ready !== "True").map(label));
+  if (admin) add("server-tools", servers.filter((s) => s.changedTools.length > 0).map(label));
+  if (admin || role === "approver") add("request", requests.filter((q) => !q.decision && !q.state).map(label));
+  add("unfinished", unfinishedModels.map((u) => u.model ?? u.operation));
+  add("unfinished-app", unfinishedApps.map((u) => u.app ?? u.operation));
+  add("agent", agents.filter((a) => a.stopNotConfirmedAt && a.state !== "stopped").map(label));
+  add("agent-orphan", agents.filter((a) => a.orphanedAt).map(label));
+  add("connection", conns.filter((c) => c.state === "broken").map(label));
+  if (admin) {
+    const soon = allKeys.filter((k) => k.status === "stops-soon");
+    add("key-agent", soon.filter((k) => k.agent).map((k) => k.agent!));
+    add("key-service", soon.filter((k) => !k.agent && k.owner?.endsWith(SERVICE_DOMAIN)).map((k) => k.name));
+  }
+  add("key-own", ownKeys.filter((k) => k.status === "stops-soon" && !k.agent).map((k) => k.name));
+  const near = budgets.filter((b) => (b.groupLimit && b.groupUsed >= 0.8 * b.groupLimit) || (b.userLimit && b.users.some((u) => u.used >= 0.8 * b.userLimit!))
+    || (Number(b.groupDollarLimit) > 0 && b.groupSpent >= 0.8 * Number(b.groupDollarLimit)));
+  add("budget", near.map((b) => b.group));
+  if (admin && config?.pending) add("change", [config.pending.step || "pending"], config.pending.error ? "fails" : "waits");
+  if (admin) add("rule", rules.filter((r) => r.ready !== "True").map(label));
+  return sortItems(items);
+}
+
+// Personal keys of other people that stop within 7 days: a count only (owner decision), shown in the strip's footer for
+// admins. Nothing here is an action for the admin, so it is not an item in the list above.
+export function usePersonalKeysStopping(): number {
+  const me = useMe().data;
+  const keys = keysOf(useAllKeys().data);
+  if (me?.role !== "admin") return 0;
+  return keys.filter((k) => k.status === "stops-soon" && !k.agent && !k.owner?.endsWith(SERVICE_DOMAIN) && k.owner !== me.email).length;
 }

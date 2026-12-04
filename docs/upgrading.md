@@ -2,11 +2,69 @@
 
 For what each release changes, read the [release notes](https://ambitproject.dev/releases). Before an upgrade, `ambit status` shows the installed versions, the settings and the workloads (add `--local` for a cluster that `ambit local up` made); after it, run it again.
 
-`ambit upgrade -f values.yaml` does the upgrade in the right order (the dependency CRDs, `ambit-crds`, `ambit`) and
-lists the sections below that apply to your upgrade. It writes ordinary Helm releases, so `ambit upgrade` and
-`helm upgrade` are interchangeable, and `helm rollback` works on both. A release left in `pending-install` or
-`pending-upgrade` (a laptop that stopped in the middle of an upgrade) is refused; see
-[ambit upgrade](cli.md#ambit-upgrade) for `--recover-pending`.
+## Update in one step
+
+```sh
+ambit upgrade
+```
+
+`ambit update` is the same command. It looks for a newer release, updates this CLI with the package manager that installed
+it (Homebrew, npm, Scoop or winget; for a downloaded file or `npx` it prints the exact command and stops), asks first, and
+lets the new CLI upgrade the cluster. The cluster step does the upgrade in the right order (the dependency CRDs,
+`ambit-crds`, `ambit`), **keeps the Helm values that you set** (the question lists their names), and lists the sections
+below that apply to your upgrade. It writes ordinary Helm releases, so `ambit upgrade` and `helm upgrade` are
+interchangeable, and `helm rollback` works on both. `ambit upgrade --dry-run` shows what would change and changes nothing.
+A release left in `pending-install` or `pending-upgrade` (a laptop that stopped in the middle of an upgrade) is refused,
+because someone else may still be working on it; see [ambit upgrade](cli.md#ambit-upgrade) for `--recover-pending`. Only on a
+cluster that `ambit local up` made (`--local`) is such a release recovered without a flag.
+
+After `ambit upgrade` (or `ambit update`), run `ambit connect <tool> --url <llm address>` again, without `--model` and with the other flags you used before (for example `--mcp-url`: a connect without it takes the MCP entry out), to refresh the model list of a coding tool that does not read it from the gateway (opencode, Kilo Code, pi): it writes the models that your key may use now. See [Which models a tool shows](guides/coding-tools.md#which-models-a-tool-shows).
+
+Which values stay:
+
+| You run | The values |
+|---|---|
+| `ambit upgrade` (or `--reuse-values`) | the values stored in the release stay |
+| `ambit upgrade -f values.yaml` | the files **replace** all values (a value that is not in them goes back to the default). Use this when a file in your repository is the one source of your values (GitOps). |
+| `ambit upgrade --reuse-values -f change.yaml` | the stored values stay, and the file changes what it names |
+
+## A local install: upgrade, and change one setting
+
+A cluster that `ambit local up` made is upgraded with `--local` (whatever your current kubectl context is):
+
+```sh
+ambit status --local        # what runs now, and which version
+ambit upgrade --local       # the CLI first, then the cluster; your settings stay
+```
+
+It upgrades both charts, usually in under a minute, and keeps your servers, access rules, agents and audit records.
+**Do not use `ambit local up` for this.** It creates and repairs the cluster, and it applies its quick-start values every
+time, so a value that you changed later (for example `protection.enabled`) is reset.
+
+To change one setting on a local install, put it in a small file and layer it over the stored values. This example turns
+on the guard, which masks card numbers, emails and national IDs in tool results (the quick-start install has it off, so
+the masking that [Concepts](concepts.md#masking) describes does not happen until you do):
+
+```sh
+cat > guard.yaml <<'EOF'
+protection:
+  enabled: true
+EOF
+ambit upgrade --local --reuse-values -f guard.yaml
+```
+
+Without `--reuse-values`, `-f` replaces all values: your other settings would go back to the defaults of the chart. After
+the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard` runs. To turn it off again, put
+`enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
+on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
+
+## To the release with the Usage summary (0.7.0)
+
+With `evidence.enabled`, the console creates one more ClickHouse table, `ambit_calls_daily_v2`, and a materialized view, when it starts. No action is needed. Two things to know:
+
+- **The table holds personal data**: each person's email and the ID of the key they used. It is kept for `evidence.retention` (default one year), the same as the raw records. It counts from the day the console creates it, with no backfill. See [Usage](usage.md) and [Offboarding](offboarding.md#stored-usage-data-of-the-person).
+- With an external ClickHouse the console user needs the same rights as for Savings (`CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT`, `SELECT`). If the creation fails, the Savings page shows the error and the console retries.
+- `GET /api/usage` is deprecated and is removed in the next release. Use `GET /api/usage/summary` and `GET /api/usage/breakdown`.
 
 ## To the release with the model and MCP server pages (0.7.0)
 
@@ -127,7 +185,7 @@ attributes (`ambit.agent`, `ambit.agent_mode`, `ambit.agent_owner_at_issue`, `am
 - **More new Helm values, all optional:** `llm.promptGuard` (the prompt guard on the model path, `enabled: false` by
   default, so nothing changes until you turn it on), `evidence.exports.enabled` (default `true`),
   `evidence.exports.maxRows` (default `5000000`) and `evidence.exports.maxDays` (default `366`). Access reviews
-  (Settings → Evidence) cover dates from the upgrade on, and only with `evidence.enabled`.
+  (Settings → Evidence export) cover dates from the upgrade on, and only with `evidence.enabled`.
 - **Some answers change.** A model request with no key or an empty token gets 403 with the message "authorization
   failed: no Ambit key or token was sent", in Anthropic's error format for `/v1/messages` and OpenAI's for the other paths. A prompt guard refusal is a JSON error (code
   `prompt_guard`), no longer plain text. In audit-only mode, the summary's "refused" count no longer includes prompt

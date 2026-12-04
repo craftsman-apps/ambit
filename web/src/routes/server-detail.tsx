@@ -81,7 +81,7 @@ export function ServerQuickLook({ name, onClose, waiting }: { name: string; onCl
     </p>
   );
   return (
-    <QuickLook key={name} label={`Quick look: ${name}`} fullPage={pageHref(name)} onClose={onClose} top={bar}>
+    <QuickLook key={name} fullPage={pageHref(name)} onClose={onClose} top={bar}>
       <DetailGate state={d.state} kind="server" name={name} error={d.error} onRetry={d.retry} listHref="/servers">
         {d.item && <ServerTop s={d.item} test={<LinkButton to={pageHref(name)} hash="test">Test</LinkButton>} />}
       </DetailGate>

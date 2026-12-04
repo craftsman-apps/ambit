@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { goTo } from "./nav";
 
 // The Agents page against a real console (make test-ui): the bootstrap admin makes an agent for themselves, makes a key
 // (shown once), revokes it and deletes the agent. The mocked screens and filters are in agents.spec.ts.
@@ -31,7 +32,7 @@ test("agents: create, key shown once, revoke, delete", async ({ page }) => {
   await signInAsAdmin(page);
   const display = uniqueName();
   try {
-    await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Agents" }).click();
+    await goTo(page, "Agents");
     await expect(page).toHaveURL(/\/agents$/);
     await page.getByRole("button", { name: "New agent" }).click();
     const form = page.getByRole("form", { name: "New agent" });
@@ -94,9 +95,7 @@ test("Audit has the agent, platform and entrance filters", async ({ page }) => {
   await page.goto("/audit");
   await expect(page.locator("#audit-agent")).toBeVisible();
   await expect(page.locator("#audit-platform")).toBeVisible();
-  await expect(page.locator("#audit-ingress")).toBeDisabled(); // it only narrows another filter
-  await page.locator("#audit-agent").fill("no-such-agent-aaaaaa");
-  await expect(page.locator("#audit-ingress")).toBeEnabled();
+  await expect(page.locator("#audit-ingress")).toBeEnabled(); // alone it lists every call through that entrance
 });
 
 test("agents: stop is confirmed by the gateways, then start; the connection boxes are there", async ({ page }) => {

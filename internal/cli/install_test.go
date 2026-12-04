@@ -25,6 +25,7 @@ import (
 	"github.com/craftsman-apps/ambit/internal/cli/checks"
 	"github.com/craftsman-apps/ambit/internal/cli/helmx"
 	"github.com/craftsman-apps/ambit/internal/cli/kube"
+	"github.com/craftsman-apps/ambit/internal/cli/local"
 )
 
 // The target of these tests: context prod-eu on https://1.2.3.4:6443. Nothing is ever sent there: the clients
@@ -48,6 +49,9 @@ type installRig struct {
 	stdin   string
 	results map[string][]checks.Result // by group
 	checked []map[string]bool
+	update  *fakeUpdate // the release lookup and package manager of ambit upgrade
+	args    []string    // the arguments of the process, which a CLI update passes on
+	local   *local.Env  // for ambit upgrade --local
 }
 
 func newInstallRig(t *testing.T, objs ...runtime.Object) *installRig {
@@ -83,7 +87,10 @@ func (r *installRig) path(name string) string { return filepath.Join(r.dir, name
 func (r *installRig) run(args ...string) (int, string) {
 	r.t.Helper()
 	var b bytes.Buffer
-	a := &app{in: strings.NewReader(r.stdin), out: &b, errw: &b, testTTY: r.tty,
+	if r.update == nil { // never the network: the CLI is the latest release
+		r.update = &fakeUpdate{latest: version}
+	}
+	a := &app{in: strings.NewReader(r.stdin), out: &b, errw: &b, testTTY: r.tty, testUpdate: r.update.env(), args: r.args, testLocalEnv: r.local,
 		newHelm:  func(helmx.Options) (helmx.Client, error) { return r.helm, nil },
 		testKube: &kube.Clients{Kube: r.kube, Ctrl: r.ctrl},
 		testChecks: func(g map[string]bool) []checks.Result {

@@ -13,7 +13,7 @@ test.describe("click rule", () => {
     await page.goto("/models");
     await expect(row(page, "z-ai-glm-5-3")).toBeVisible();
     await expect(row(page, "z-ai-glm-5-3").getByRole("button")).toHaveCount(0); // no Edit price, Change key or Delete in the list
-    await row(page, "z-ai-glm-5-3").getByText("GLM 5.3").click();
+    await row(page, "z-ai-glm-5-3").locator("td").nth(1).click();
     await expect(page).toHaveURL(/\/models\?model=z-ai-glm-5-3$/);
     const p = panel(page);
     await expect(p.getByRole("heading", { level: 2, name: "GLM 5.3" })).toBeVisible();
@@ -23,7 +23,7 @@ test.describe("click rule", () => {
     await expect(p.getByTestId("section-test")).toHaveCount(0); // the page has it, the panel does not
     await expect(p.getByRole("link", { name: "Open full page →" })).toHaveAttribute("href", "/models/z-ai-glm-5-3");
     await snap(page, "console-quick-look");
-    await row(page, "z-ai-glm-5-3").getByRole("link", { name: "z-ai-glm-5-3", exact: true }).click();
+    await row(page, "z-ai-glm-5-3").locator('a[href$="/models/z-ai-glm-5-3"]').click();
     await expect(page).toHaveURL(/\/models\/z-ai-glm-5-3$/);
     await expect(page.getByRole("heading", { level: 1, name: "GLM 5.3" })).toBeVisible();
   });
@@ -41,9 +41,9 @@ test.describe("click rule", () => {
   test("one Back closes the panel, however many rows were looked at", async ({ page }) => {
     await setup(page);
     await page.goto("/models");
-    await row(page, "z-ai-glm-5-3").getByText("GLM 5.3").click();
-    await row(page, "free-model").getByText("Free model").click();
-    await row(page, "gpt").getByText("GPT", { exact: true }).click();
+    await row(page, "z-ai-glm-5-3").locator("td").nth(1).click();
+    await row(page, "free-model").locator("td").nth(1).click();
+    await row(page, "gpt").locator("td").nth(1).click();
     await expect(page).toHaveURL(/\?model=gpt$/);
     await page.goBack();
     await expect(page).toHaveURL(/\/models$/);
@@ -53,7 +53,7 @@ test.describe("click rule", () => {
   test("Esc on a quick look opened by a direct link stays on the list, also after another row was chosen", async ({ page }) => {
     await setup(page);
     await page.goto("/models?model=z-ai-glm-5-3");
-    await row(page, "free-model").getByText("Free model").click();
+    await row(page, "free-model").locator("td").nth(1).click();
     await expect(page).toHaveURL(/\?model=free-model$/);
     await row(page, "free-model").focus();
     await page.keyboard.press("Escape");
@@ -82,8 +82,42 @@ test.describe("click rule", () => {
     await page.setViewportSize({ width: 390, height: 800 });
     await setup(page);
     await page.goto("/models");
-    await row(page, "z-ai-glm-5-3").getByText("GLM 5.3").click();
+    await row(page, "z-ai-glm-5-3").locator("td").nth(1).click();
     await expect(page).toHaveURL(/\/models\/z-ai-glm-5-3$/);
+  });
+});
+
+test.describe("tablet and phone", () => {
+  test("on a tablet the quick look is a drawer: a row click opens it, focus is in it, Esc closes it once and returns to the list", async ({ page }) => {
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await setup(page);
+    await page.goto("/models");
+    await row(page, "z-ai-glm-5-3").locator("td").nth(1).click();
+    const drawer = page.getByRole("dialog");
+    await expect(drawer).toHaveAccessibleName("Quick look: z-ai-glm-5-3");
+    await expect(drawer.getByRole("heading", { name: "GLM 5.3" })).toBeVisible();
+    await expect(drawer.getByRole("button", { name: /^Close/ })).toHaveCount(1); // the drawer's own; the panel draws none
+    await expect(drawer.getByRole("button", { name: /^Close/ })).toBeFocused();
+    await page.keyboard.press("ArrowDown"); // from the drawer's button nothing moves; from the heading the arrows follow
+    await drawer.getByRole("heading", { name: "GLM 5.3" }).focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(page).toHaveURL(/\?model=free-model$/);
+    await expect(drawer.getByRole("heading", { name: "Free model" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page).toHaveURL(/\/models$/);
+    await page.goBack(); // one step back left the list: Esc went through history once, not twice
+    await expect(page).not.toHaveURL(/\/models/);
+  });
+
+  test("on a phone a quick-look link shows the list only; a row click opens the page", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await setup(page);
+    await page.goto("/models?model=z-ai-glm-5-3");
+    await expect(page.getByRole("heading", { name: "Models", exact: true })).toBeVisible();
+    await expect(page.locator("[data-quick-look]")).toHaveCount(0);
+    await row(page, "free-model").locator("td").nth(1).click();
+    await expect(page).toHaveURL(/\/models\/free-model$/);
   });
 });
 
@@ -115,7 +149,7 @@ test.describe("keyboard", () => {
   test("Enter on the name link opens the page, not the panel", async ({ page }) => {
     await setup(page);
     await page.goto("/models");
-    await row(page, "z-ai-glm-5-3").getByRole("link", { name: "z-ai-glm-5-3", exact: true }).focus();
+    await row(page, "z-ai-glm-5-3").locator('a[href$="/models/z-ai-glm-5-3"]').focus();
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/\/models\/z-ai-glm-5-3$/);
     await expect(panel(page)).toHaveCount(0);

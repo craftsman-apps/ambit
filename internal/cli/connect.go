@@ -312,11 +312,20 @@ func (a *app) renewKeyFiles(d *connectDeps, st *connect.State, url, key string) 
 func (a *app) connectCmd() *cobra.Command {
 	var f connectFlags
 	c := &cobra.Command{
-		Use:   "connect <claude-code|codex|opencode|cursor|claude-desktop-mcp|hermes|kilocode|pi> --url <address> [--model <model id>]",
+		Use:   "connect <claude-code|codex|opencode|cursor|claude-desktop-mcp|hermes|kilocode|pi> --url <address> [--model <model id>]...",
 		Short: "Point a coding tool at Ambit and store the key in your keychain",
 		Long: `Adds Ambit's entries to the tool's user config file, stores the key in the operating system keychain, and ends
 with one test call in the tool's own request format. The key is never written to a config file: the tool runs
 "ambit key print" to read it.
+
+--model names the model that the tool sends. Repeat it for several models; the first is the default. Without
+--model, connect reads the models that the key may use from the gateway (GET /v1/models) and uses all of them.
+opencode, Kilo Code and pi get every model in their config file, because they do not read the list themselves.
+Claude Code, Hermes Agent and Codex get the default model only: Claude Code and Hermes Agent read the list from the
+gateway, and Codex has no model list for a custom provider (use codex -m <model ID>). Cursor gets one model name
+step for each model. Run connect again, with the same other flags (for example --mcp-url), to add models or take them
+out: the list in the file is replaced. In opencode, Kilo Code and pi, a model that you picked in the tool among the
+models of the list stays the default. --dry-run needs --model.
 
 Only user-level files are changed: ~/.claude/settings.json, ~/.codex/config.toml, ~/.config/opencode/opencode.json
 and, for opencode 1, a function in your shell profile; ~/.hermes/config.yaml, ~/.config/kilo/kilo.jsonc, and
@@ -344,7 +353,7 @@ hidden prompt. ambit disconnect removes exactly what connect added.`,
 	}
 	fl := c.Flags()
 	fl.StringVar(&f.url, "url", "", "LLM gateway address, for example https://llm.example.com; the MCP address for claude-desktop-mcp (required)")
-	fl.StringVar(&f.model, "model", "", "model ID that the tool sends (required except for cursor and claude-desktop-mcp)")
+	fl.StringArrayVar(&f.models, "model", nil, "model ID that the tool sends; repeat the flag for several models, the first is the default (none: every model the key may use, read from the gateway)")
 	fl.StringVar(&f.consoleURL, "console-url", "", "console address; disconnect prints the key page of the console from it")
 	fl.StringVar(&f.keyFile, "key-file", "", "read the key from this file (else AMBIT_API_KEY, else a hidden prompt)")
 	fl.BoolVar(&f.replaceKey, "replace-key", false, "ask for a new key even if one is stored for this address")

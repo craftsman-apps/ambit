@@ -42,7 +42,12 @@ async function setup(page: Page, o: { role?: string; config: Config; summary?: o
   await page.route("**/api/me", (r) => json(r, { email: "user10@example.com", name: "User10", role: o.role ?? "admin", bootstrap: false }));
   await page.route("**/api/keys*", (r) => json(r, { settings: { enabled: true }, keys: [] }));
   await page.route("**/api/config", (r) => json(r, o.config));
-  await page.route("**/api/audit?*", (r) => json(r, { email: "user01@example.com", calls: o.calls ?? calls, limited: false }));
+  // The server leaves out protocol messages (protocol=false) and filters by outcome; the mock does the same.
+  await page.route("**/api/audit?*", (r) => {
+    const q = new URL(r.request().url()).searchParams;
+    const list = ((o.calls ?? calls) as { method?: string; outcome?: string }[]).filter((c) => (q.get("protocol") !== "false" || c.method !== "tools/list") && (!q.get("outcome") || c.outcome === q.get("outcome")));
+    return json(r, { email: "user01@example.com", calls: list, total: list.length, limited: false });
+  });
   await page.route("**/api/audit/would-refuse*", (r) => { o.seen?.push(new URL(r.request().url()).search); return json(r, o.summary ?? summary); });
 }
 
@@ -134,7 +139,7 @@ test("Add model in GitOps mode: the caveat says the key is not in Git; Bedrock a
   await form.getByLabel("API key").fill("sk-not-a-real-key");
   await form.getByRole("button", { name: "Create model" }).click();
   await expect(page.getByText("Pull request #3 opened")).toBeVisible();
-  expect(sent).toMatchObject({ name: "m1", provider: "OpenAI", model: "gpt-4o", credentials: "entered", apiKey: "sk-not-a-real-key" });
+  expect(sent).toMatchObject({ displayName: "m1", provider: "OpenAI", model: "gpt-4o", credentials: "entered", apiKey: "sk-not-a-real-key" });
   expect(sent.operation).toMatch(/^[a-z0-9]{6,32}$/);
 });
 
@@ -194,12 +199,14 @@ test("the list tells a real refusal, a verdict and a missing mark apart", async 
 test("the filter keeps only the calls the rules would refuse", async ({ page }) => {
   await setup(page, { config: audit });
   await search(page);
-  await page.getByLabel("Only calls the rules would refuse").check();
+  await page.locator("#audit-outcome").selectOption("would-refuse");
+  await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByText("Would be refused (200)")).toHaveCount(2);
   await expect(page.getByText("Mark missing")).toHaveCount(0);
   await expect(page.getByText("Refused (403)")).toHaveCount(0);
   await expect(page.getByText("Would use another model")).toHaveCount(0);
-  await page.getByLabel("Only calls the rules would refuse").uncheck();
+  await page.locator("#audit-outcome").selectOption("");
+  await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByText("Mark missing")).toHaveCount(1);
 });
 
@@ -208,7 +215,7 @@ test("CSV has the outcome, the mark and the rules version", async ({ page }) => 
   await search(page);
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export CSV" }).click()]);
   const lines = readFileSync(await download.path(), "utf8").trim().split("\n");
-  expect(lines[0]).toBe("time_utc,email,what,server_or_model,outcome,status,reason,input_tokens,output_tokens,mark,rules_version,result_bytes_in,result_bytes_out,compression,injection,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress");
+  expect(lines[0]).toBe("time_utc,email,what,server_or_model,outcome,status,reason,input_tokens,output_tokens,mark,rules_version,result_bytes_in,result_bytes_out,compression,injection,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,call_id");
   expect(lines[1]).toContain('"Would be refused","200"');
   expect(lines[1]).toContain('"refuse:model","3f9a1c2b7d10"');
   expect(lines.find((l) => l.includes("authorization failed"))).toContain('"Refused","403"');
@@ -301,7 +308,7 @@ test("in enforce mode the Audit page is as before", async ({ page }) => {
   await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByText("OK (200)")).toBeVisible();
   await expect(page.getByText("Refused by policy (403)")).toBeVisible();
-  await expect(page.getByLabel("Only calls the rules would refuse")).toHaveCount(0);
+  await expect(page.locator('#audit-outcome option[value="would-refuse"]')).toHaveCount(0); // no audit-only verdicts to filter by
 });
 
 test("the pages say what happens to what no rule names, by mode", async ({ page }) => {
@@ -422,10 +429,10 @@ test("CSV has the compression columns at the end", async ({ page }) => {
   await search(page);
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export CSV" }).click()]);
   const lines = readFileSync(await download.path(), "utf8").trim().split("\n");
-  expect(lines[0]).toBe("time_utc,email,what,server_or_model,outcome,status,reason,input_tokens,output_tokens,mark,rules_version,result_bytes_in,result_bytes_out,compression,injection,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress");
-  expect(lines[1]).toMatch(/"38093","10035","shorten logs 14",""(?:,"[^"]*"){8}$/);
-  expect(lines[2]).toMatch(/"","","",""(?:,"[^"]*"){8}$/);
-  expect(lines[3]).toMatch(/"3000","1800","lossless json 0; lossless yaml 0",""(?:,"[^"]*"){8}$/);
+  expect(lines[0]).toBe("time_utc,email,what,server_or_model,outcome,status,reason,input_tokens,output_tokens,mark,rules_version,result_bytes_in,result_bytes_out,compression,injection,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,call_id");
+  expect(lines[1]).toMatch(/"38093","10035","shorten logs 14",""(?:,"[^"]*"){9}$/);
+  expect(lines[2]).toMatch(/"","","",""(?:,"[^"]*"){9}$/);
+  expect(lines[3]).toMatch(/"3000","1800","lossless json 0; lossless yaml 0",""(?:,"[^"]*"){9}$/);
 });
 
 // #82: what the injection guard found in a tool result is tagged on the row of its call (rule names, never the text),
@@ -472,7 +479,7 @@ test("CSV has the injection column at the end", async ({ page }) => {
   await search(page);
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export CSV" }).click()]);
   const lines = readFileSync(await download.path(), "utf8").trim().split("\n");
-  expect(lines[1]).toMatch(/"masked: chatml-marker; ignore-previous-instructions"(?:,"[^"]*"){8}$/);
-  expect(lines[2]).toMatch(/""(?:,"[^"]*"){8}$/);
-  expect(lines[3]).toMatch(/"rejected: hide-from-user"(?:,"[^"]*"){8}$/);
+  expect(lines[1]).toMatch(/"masked: chatml-marker; ignore-previous-instructions"(?:,"[^"]*"){9}$/);
+  expect(lines[2]).toMatch(/""(?:,"[^"]*"){9}$/);
+  expect(lines[3]).toMatch(/"rejected: hide-from-user"(?:,"[^"]*"){9}$/);
 });

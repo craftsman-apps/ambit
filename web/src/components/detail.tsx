@@ -8,7 +8,7 @@
 //
 // The pieces:
 //   useQuickLook(kind, names)  list side: URL (?model=), Back, keyboard, row props
-//   QuickLook                  the panel shell
+//   QuickLook                  the panel content (SideLayout is the column or the drawer around it)
 //   Crumbs                     linked breadcrumbs for the top bar (Shell's crumb prop)
 //   DetailPage, PageNav        the page layout and its in-page section links
 //   DetailHeader, Menu         section 1
@@ -19,6 +19,7 @@ import { Link, useNavigate, useRouter, useRouterState, useSearch } from "@tansta
 import type { UseQueryResult } from "@tanstack/react-query";
 import { ApiError } from "@/api";
 import { Button } from "@/components/ui/button";
+import { useLayout } from "@/lib/panels";
 import { cn } from "@/lib/utils";
 import { deletedText, forbiddenText, kinds, neighbour, notFoundText, type Kind } from "@/lib/detail";
 
@@ -30,13 +31,8 @@ export const useDeleted = () => useContext(DetailState).deleted;
 // Enter on a row asks for focus to move to the panel heading once the panel shows.
 const panelFocus = { pending: false };
 
-const phone = () => typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;
 const isField = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input, textarea, select, [contenteditable='true']");
 const focusRow = (name: string) => setTimeout(() => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(name)}"]`)?.focus(), 0);
-
-// The grid of a list page with a quick look on the right.
-// Under 768 px the panel goes below the list (a direct quick-look link must not make the page scroll sideways).
-export const quickLookGrid = "grid min-h-full grid-cols-1 md:grid-cols-[1fr_320px] min-[1440px]:grid-cols-[1fr_380px]";
 
 // ---- List side: URL, Back, keyboard -------------------------------------------------------------------------------
 
@@ -45,25 +41,32 @@ export const quickLookGrid = "grid min-h-full grid-cols-1 md:grid-cols-[1fr_320p
 //  - Enter on a row opens it and moves focus to the panel heading. Up and Down, from a row or the heading, select the
 //    previous or next row and the panel follows. Esc closes it and returns focus to the row.
 //  - At phone width a panel is just a page: a row click opens the full page.
+// The panel itself sits in the list's SideLayout (components/side-layout.tsx): beside the list when wide, in a drawer on
+// a tablet, not drawn on a phone. SideLayout owns its width, its close-on-Esc drawer and its accessible name.
 // opts.page false: the kind has no page, so a row click at phone width keeps the panel. opts.drop: query parameters
 // that a row click removes (the access rules list drops ?edit=, so the form closes when another rule is chosen).
 export function useQuickLook(kind: Kind, names: string[], pagePath: (name: string) => string, opts: { page?: boolean; drop?: string[] } = {}) {
   const { param } = kinds[kind];
   const search = useSearch({ strict: false }) as Record<string, unknown>;
   const selected = typeof search[param] === "string" ? (search[param] as string) : undefined;
+  const layout = useLayout();
   const navigate = useNavigate();
   const router = useRouter();
   // This list pushed the entry that shows the panel: closing goes Back instead of adding another entry.
   const pushed = useRouterState({ select: (s) => (s.location.state as { quickLook?: boolean }).quickLook === true });
 
   const open = (name: string, byKeyboard = false) => {
-    if (opts.page !== false && phone()) { navigate({ to: pagePath(name) } as never); return; }
+    if (opts.page !== false && layout === "phone") { navigate({ to: pagePath(name) } as never); return; }
     panelFocus.pending = byKeyboard;
     const without = (p: Record<string, unknown>) => Object.fromEntries(Object.entries(p).filter(([k]) => !opts.drop?.includes(k)));
     navigate({ search: ((p: Record<string, unknown>) => ({ ...without(p), [param]: name })) as never, replace: selected !== undefined, state: { quickLook: selected === undefined || pushed } as never, resetScroll: false });
   };
+  // Esc can reach close() twice (this list and the tablet drawer both listen); the guard lets it run once per selection.
+  const closed = useRef<string | undefined>(undefined);
+  useEffect(() => { closed.current = undefined; }, [selected]);
   const close = () => {
-    if (selected === undefined) return;
+    if (selected === undefined || closed.current === selected) return;
+    closed.current = selected;
     if (pushed) router.history.back();
     else navigate({ search: ((p: Record<string, unknown>) => ({ ...p, [param]: undefined })) as never, replace: true, state: {} as never, resetScroll: false });
     focusRow(selected);
@@ -80,7 +83,11 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
       } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && t.closest("[data-row], [data-detail-title]")) {
         e.preventDefault();
         const next = neighbour(names, selected, e.key === "ArrowDown" ? 1 : -1);
-        if (next && next !== selected) { open(next); focusRow(next); }
+        if (next && next !== selected) {
+          // In the tablet drawer (modal) focus stays in the panel: the new heading takes it. Elsewhere it follows to the row.
+          open(next, layout === "tablet");
+          if (layout !== "tablet") focusRow(next);
+        }
       }
     };
     document.addEventListener("keydown", onKey);
@@ -89,31 +96,33 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
 
   return {
     selected, open, close,
-    // Spread on the row's <tr>: reachable with Tab, opens with Enter or a click; links and buttons inside keep their own click.
+    // Spread on the row's <tr>: reachable with Tab, opens with Enter, Space or a click; links and buttons inside keep their own click.
     rowProps: (name: string) => ({
       tabIndex: 0, "data-row": name, "aria-current": selected === name ? ("true" as const) : undefined,
       onClick: (e: React.MouseEvent) => { if (!(e.target as HTMLElement).closest("a, button, input, select, textarea, summary")) open(name); },
-      onKeyDown: (e: React.KeyboardEvent) => { if (e.key === "Enter" && e.target === e.currentTarget) { e.preventDefault(); open(name, true); } },
+      onKeyDown: (e: React.KeyboardEvent) => { if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) { e.preventDefault(); open(name, true); } },
     }),
     rowClass: (name: string) => cn("cursor-pointer border-b border-line-soft align-top hover:bg-sunken focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent",
       selected === name && "bg-selected shadow-[inset_2px_0_0_var(--color-accent)]"),
   };
 }
 
-// The panel shell: a close button, a link to the full page, and the object's sections (1 to 4) inside.
-// top: a bar above the toolbar (the servers page says how many requests wait for an approver).
-export function QuickLook({ label, fullPage, onClose, top, children }: { label: string; fullPage: string; onClose: () => void; top?: ReactNode; children: ReactNode }) {
+// The panel content: a close button, a link to the full page, and the object's sections (1 to 4) inside. The list puts it
+// in SideLayout's `side` and gives SideLayout the accessible name ("Quick look: <name>"), the width and the drawer.
+// top: a bar above the toolbar (the servers panel says how many requests wait for an approver).
+export function QuickLook({ fullPage, onClose, top, children }: { fullPage: string; onClose: () => void; top?: ReactNode; children: ReactNode }) {
+  const drawer = useLayout() === "tablet"; // the drawer has its own close button
   return (
-    <aside aria-label={label} className="min-w-0 border-t border-line bg-sunken p-5 md:border-l md:border-t-0" data-quick-look>
+    <div className="min-w-0" data-quick-look>
       <InPanel.Provider value={true}>
         {top}
         <div className="mb-3 flex items-center justify-between gap-2 text-small">
           <Link to={fullPage} className="text-accent-text underline">Open full page →</Link>
-          <button type="button" onClick={onClose} className="rounded-md border border-line bg-surface px-2 py-0.5 text-ink focus-visible:outline-2 focus-visible:outline-accent">Close <span className="text-muted">Esc</span></button>
+          {!drawer && <button type="button" onClick={onClose} className="rounded-md border border-line bg-surface px-2 py-0.5 text-ink focus-visible:outline-2 focus-visible:outline-accent">Close <span className="text-muted">Esc</span></button>}
         </div>
         {children}
       </InPanel.Provider>
-    </aside>
+    </div>
   );
 }
 
@@ -166,11 +175,12 @@ export function PageNav({ items }: { items: [id: string, label: string][] }) {
 
 // The object's name as a heading. h1 on a page, h2 in the panel; tabIndex -1 so Enter on a row can move focus here.
 // level and className: for a panel that is not a QuickLook shell (the access rules panel).
-export function TitleHeading({ children, level, className }: { children: ReactNode; level?: 1 | 2; className?: string }) {
+// takesFocus false: this heading is a placeholder (the loading skeleton), so it leaves the pending focus to the real one.
+export function TitleHeading({ children, level, className, takesFocus = true }: { children: ReactNode; level?: 1 | 2; className?: string; takesFocus?: boolean }) {
   const inPanel = useContext(InPanel);
   const ref = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    if ((inPanel || level === 2) && panelFocus.pending) { panelFocus.pending = false; ref.current?.focus(); }
+    if (takesFocus && (inPanel || level === 2) && panelFocus.pending) { panelFocus.pending = false; ref.current?.focus(); }
   });
   const H = (level ?? (inPanel ? 2 : 1)) === 2 ? "h2" : "h1";
   return <H ref={ref} tabIndex={-1} data-detail-title className={cn(className ?? "text-h1 font-semibold tracking-tight", "outline-none focus-visible:outline-2 focus-visible:outline-accent")}>{children}</H>;
@@ -269,10 +279,11 @@ function ErrorWithRetry({ error, onRetry, what }: { error: unknown; onRetry: () 
 }
 
 // Loading: the header and three grey lines, never a blank area.
-export function DetailSkeleton() {
+// level: 2 for a panel that is not inside QuickLook (the access rules panel), so the page keeps its one h1.
+export function DetailSkeleton({ level }: { level?: 1 | 2 } = {}) {
   return (
     <div role="status" aria-label="Loading" aria-busy="true">
-      <header className="mb-4"><TitleHeading>Loading…</TitleHeading></header>
+      <header className="mb-4"><TitleHeading level={level} takesFocus={false}>Loading…</TitleHeading></header>
       <Lines />
     </div>
   );

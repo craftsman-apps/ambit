@@ -14,7 +14,7 @@ Think of Ambit as a building with one front desk. Every request to a model or to
 | Object | What it says | Main fields |
 |---|---|---|
 | `Model` | One model that clients may ask for, and where its provider credentials are. | `provider`, `model`, `credentialsRef`, `price`, `displayName` |
-| `AccessRule` | Who may use which models and which MCP servers. Rules only grant access. Nothing is allowed by default. | `groups`, `users` or `allSignedIn`, `models`, `servers` |
+| `AccessRule` | Who may use which models and which MCP servers. Rules only grant access. Nothing is allowed by default. | `groups`, `users` or `allSignedIn`, `models`, `servers`, `displayName` |
 | `Server` | One MCP server that clients may use. | `url` (a remote server) or `image` (run by ToolHive), `transport`, `mcpPort`, `connection`, `displayName` |
 | `Budget` | A daily limit for one identity-provider group, and for each person in it. | `group`, `groupRequestsPerDay`, `groupDollarsPerDay`, `userRequestsPerDay`, `userDollarsPerDay` |
 | `ModelRouter` | One model name (for example `auto`) that picks a `Model` for each request. | `model`, `default`, `classifier`, `routes` |
@@ -44,6 +44,21 @@ A change to an `AccessRule` (create, edit or delete) does not take effect in the
 
 These times are from runs on a kind cluster with the mock model (agentgateway v1.7.0, 2026-11-26), not guarantees. A test or a script that checks a deletion must repeat its call until it gets 403 and give up after a few seconds, not read the answer of the first call. This is what `test/step3.sh` does.
 
+### Names: the display name and the object name
+
+Every object has two names. The **display name** (`spec.displayName`) is what a person types in the console and what the console shows. It can have any characters: spaces, accents, symbols, other scripts. It has 1 to 100 characters and no line break. The **object name** (`metadata.name`) is the name that `kubectl`, the CLI, URLs and the API use. Kubernetes allows only lowercase letters, digits and dashes there, so the console makes it from the display name:
+
+| You type | Saved as |
+|---|---|
+| `z-ai/glm-5.3` | `z-ai-glm-5-3` |
+| `Zürich team` | `zurich-team` |
+| `Finance: payments / Q4` | `finance-payments-q4` |
+| `日本語` (no letter or digit that can be used) | `model-k3x9`, `server-k3x9`, `rule-k3x9`, `agent-k3x9` or `account-k3x9`: a fixed word and four random letters or digits |
+
+The console shows the object name under the field before you save ("Saved as ..."). When that name is already used, it adds a dash and four letters or digits (`z-ai-glm-5-3-k3x9`) and says so in the form. The longest object name is 63 characters for models and access rules, and 40 for MCP servers, service accounts and itself-mode agents; a longer display name is cut. The API still accepts an explicit `name` (`serverName` for a server request); then it uses exactly that name and answers 409 when it is taken. Without a name, it derives one from `displayName` the same way as the form.
+
+When the console refuses a form, the answer is `400` with `{"error": "<what is wrong and what to do>", "field": "<the form field>"}`. The browser shows the text next to that field.
+
 ### Server
 
 A `Server` is either a remote MCP server (`url`) or a container image that ToolHive runs inside your cluster (`image`, pinned by digest). A server with `connection` is either a remote server (`url`) or an image that talks HTTP (`transport: streamable-http` or `sse`). It cannot be an image that speaks `stdio`, because ToolHive's proxy cannot pass a per-person token to a stdio process. See [Run a server from an image](presets.md#run-a-server-from-an-image). Ambit also keeps the definition of each tool when it first sees it (tool pinning). The definition covers the name, description, title, input and output schema, and the standard annotations (`title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`); `_meta`, icons and other annotations are not covered. A tool whose definition changes later, and a new tool, is hidden and refused until an admin approves it again. A shared server (no `connection`) whose tools have not been read yet has nothing approved, so all its tools are hidden and refused until Ambit reads them. A server with `connection` is different: until an admin's account reads its tools (see [The tool reader](presets.md#the-tool-reader)), its tools are usable without pinning, and the server shows `ToolsPinned=False`, reason `NotPinned` ("Tool pinning off" on the Servers page). When the guard cannot read a `Server`, its tools are hidden and refused. An admin can also set `resultCompression` on a `Server` to make its tool results smaller (see [Compressing tool results](#compressing-tool-results)). An admin can put a server on the [public front door](front-door.md#choose-the-servers) with `frontDoor` (experimental): `enabled: true` and, as a written acknowledgment that the server's errors and notifications are not masked, `acceptUnmaskedServerMessages: true`. See [MCP servers and apps](presets.md).
@@ -68,7 +83,7 @@ Ambit accepts three kinds of identity.
 |---|---|---|
 | Company token | Your identity provider signs people in through a Dex connector, or the gateway trusts the provider's tokens directly (`llm.jwt` and `mcp.jwt`). | People and scripts that can refresh a sign-in |
 | Ambit's own Dex | The bundled Dex with the bootstrap admin (`admin@ambit.local`). Set `llm.jwt.dex` and `mcp.jwt.dex` to `true`. | The quick start and first setup |
-| Personal API key | A person creates it in the console (**Keys**). It starts with `ambit_`. | Claude Code, Cursor, SDKs and MCP clients that cannot refresh a sign-in |
+| Personal API key | A person creates it in the console (**My keys**). It starts with `ambit_`. | Claude Code, Cursor, SDKs and MCP clients that cannot refresh a sign-in |
 | Service account key | An admin creates a [service account](service-accounts.md) (`<name>@svc.ambit.internal`, one group) and its keys in the console. | CI jobs and background agents |
 | Agent key (experimental) | A person, or an admin for an itself-mode agent, creates an [agent](agents.md) and its keys. The key carries a scope of servers and tools, optional source ranges, and the agent's name and declared platform for the audit. | Hosted assistants such as Grok Bot, Copilot Studio and AgentCore |
 

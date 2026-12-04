@@ -155,7 +155,7 @@ function ModelTop({ m, test, actions, menu }: { m: ModelView; test: React.ReactN
 export function ModelQuickLook({ name, onClose }: { name: string; onClose: () => void }) {
   const d = useDetail(useModels(), (m) => m.name === name, name);
   return (
-    <QuickLook key={name} label={`Quick look: ${name}`} fullPage={pageHref(name)} onClose={onClose}>
+    <QuickLook key={name} fullPage={pageHref(name)} onClose={onClose}>
       <DetailGate state={d.state} kind="model" name={name} error={d.error} onRetry={d.retry} listHref="/models">
         {d.item && <ModelTop m={d.item} test={<LinkButton to={pageHref(name)} hash="test">Test</LinkButton>} />}
       </DetailGate>

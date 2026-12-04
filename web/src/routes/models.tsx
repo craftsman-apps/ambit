@@ -2,8 +2,9 @@ import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useConfig, useMe, useModels } from "@/api";
 import { Button } from "@/components/ui/button";
-import { quickLookGrid, useQuickLook } from "@/components/detail";
+import { useQuickLook } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
+import { SideLayout } from "@/components/side-layout";
 import { closedWording } from "@/lib/audit-mode";
 import { degradedReason } from "@/lib/model-detail";
 import { providerName } from "@/lib/providers";
@@ -23,7 +24,8 @@ export function ModelsPage() {
   const ql = useQuickLook("model", (q.data ?? []).map((m) => m.name), pageOf);
   return (
     <Shell crumb="Govern / Models">
-      <div className={ql.selected ? quickLookGrid : undefined}>
+      <SideLayout kind="models" label={`Quick look: ${ql.selected ?? ""}`} open={ql.selected !== undefined} onClose={ql.close} phone="hidden"
+        side={ql.selected !== undefined ? <ModelQuickLook name={ql.selected} onClose={ql.close} /> : null}>
         <section className="min-w-0 p-5">
           <h1 className="text-h1 font-semibold tracking-tight">Models</h1>
           <p className="mb-4 text-muted">{closedWording(audit).models}</p>
@@ -44,7 +46,7 @@ export function ModelsPage() {
             <tbody>
               {q.data?.map((m) => (
                 <tr key={m.name} {...ql.rowProps(m.name)} className={ql.rowClass(m.name)} data-testid={`model-${m.name}`}>
-                  <td className="px-3 py-2.5"><Link to={pageOf(m.name)} className="font-mono text-accent-text underline">{m.name}</Link><span className="block text-small text-muted">{m.displayName}</span></td>
+                  <td className="px-3 py-2.5"><Link to={pageOf(m.name)} className="text-accent-text underline">{m.displayName || m.name}</Link>{m.displayName && m.displayName !== m.name && <span className="block font-mono text-small text-muted">{m.name}</span>}</td>
                   <td className="px-3 py-2.5 font-mono text-small">{m.model}</td>
                   <td className="px-3 py-2.5">{providerName[m.provider] ?? m.provider}</td>
                   <td className="px-3 py-2.5">{m.allSignedIn ? "Everyone signed in" : m.allowedGroups.length || m.allowedUsers.length ? <>
@@ -65,8 +67,7 @@ export function ModelsPage() {
           </table></div>
           <p className="mt-3 text-small text-muted">Price suggestions come from LiteLLM's model price list (<a className="underline" href="/api/prices/licence">LiteLLM licence</a>).</p>
         </section>
-        {ql.selected && <ModelQuickLook name={ql.selected} onClose={ql.close} />}
-      </div>
+      </SideLayout>
     </Shell>
   );
 }

@@ -67,7 +67,7 @@ curl -s -o /dev/null -w 'User04 LLM key: HTTP %{http_code}\n' http://llm.localte
 mcp "$USER04_MCP_KEY" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 ```
 
-The first command prints `User04 LLM key: HTTP 200`. The second lists the tool `time_get_current_time`. In the console, **Settings** and **Keys** list User04's keys as **Active**, and User04's browser is signed in.
+The first command prints `User04 LLM key: HTTP 200`. The second lists the tool `time_get_current_time`. In the console, **Settings → All keys** lists User04's keys as **Active**, and User04's browser is signed in.
 
 ## 3. Deactivate User04
 
@@ -131,7 +131,7 @@ Ambit keeps a record of each offboarding. As an admin, open **Settings** and **O
 
 ## 4. Prove it to an auditor
 
-In the console, open **Settings → Evidence**. In **Offboarding**, set both dates to today and select **Download**. In `offboarding.csv` of the ZIP file, the row for `user04@example.com` has `gateway_blocked` `true` and `accepted_calls_after` `0`: from 5 seconds after the offboarding (calls already in flight) until the export, the gateway accepted no call of User04 that the audit store kept. `first_refused_call_after` has the time of the first refused request from the [Check it works](#check-it-works) step. These three columns come from the audit store: without `evidence.enabled: true` they are empty, and the manifest says why. The page shows the ZIP's SHA-256; send it to the auditor with the file. What each column means is in [Offboarding](../offboarding.md#prove-it-to-an-auditor-the-offboarding-export).
+In the console, open **Settings → Evidence export**. In **Offboarding**, set both dates to today and select **Download**. In `offboarding.csv` of the ZIP file, the row for `user04@example.com` has `gateway_blocked` `true` and `accepted_calls_after` `0`: from 5 seconds after the offboarding (calls already in flight) until the export, the gateway accepted no call of User04 that the audit store kept. `first_refused_call_after` has the time of the first refused request from the [Check it works](#check-it-works) step. These three columns come from the audit store: without `evidence.enabled: true` they are empty, and the manifest says why. The page shows the ZIP's SHA-256; send it to the auditor with the file. What each column means is in [Offboarding](../offboarding.md#prove-it-to-an-auditor-the-offboarding-export).
 
 ## Their agents
 

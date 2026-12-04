@@ -37,7 +37,7 @@ const what: Record<ExportInfo["name"], { title: string; proves: string }> = {
   audit: { title: "Audit log", proves: "Every call through the gateway in a period, by whom, with what result, refused calls and wrong keys included, with the records per day and the MCP app requests and decisions." },
 };
 
-// Settings → Evidence (issue #89): one ZIP per export (CSV files and manifest.json with the SHA-256 of each file),
+// Settings → Evidence export (issue #89): one ZIP per export (CSV files and manifest.json with the SHA-256 of each file),
 // for an auditor. Admins only.
 export function EvidencePage() {
   const qc = useQueryClient();
@@ -85,10 +85,10 @@ export function EvidencePage() {
   }
 
   return (
-    <Shell crumb="Settings / Evidence">
+    <Shell crumb="Settings / Evidence export">
       <section className="max-w-5xl space-y-5 p-5">
         <div>
-          <h1 className="text-h1 font-semibold tracking-tight">Evidence</h1>
+          <h1 className="text-h1 font-semibold tracking-tight">Evidence export</h1>
           <p className="text-muted">Download one ZIP file per export for your auditor. Each holds CSV files and a manifest.json with the number of rows and the SHA-256 of each file, so the auditor can check each file against it. A file the console could not finish has no manifest and does not open. Dates are whole UTC days, both included.</p>
           <p className="mt-2 text-small text-warn" data-testid="personal-data">This file contains personal data. Store and share it under your company's data rules. Ambit's retention does not apply to downloaded files.</p>
         </div>

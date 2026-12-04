@@ -20,7 +20,7 @@ The quick look is the top of the page, drawn by the same code, so the two never 
 
 ![Models with a quick look on the right: the facts of GLM 5.3 and the access rule that lets people in.](../assets/console/console-quick-look.png)
 
-At phone width (under 768 px) a row click opens the full page, because a side panel would be a page anyway.
+On a wide screen (1280 px or wider) the quick look is a column beside the list; you can drag its left edge to change its width. On a tablet (768 to 1279 px) it opens as a drawer over the list, with its own close button, and Esc closes it. On a phone (under 768 px) a row click opens the full page, because a side panel would be a page anyway.
 
 ## Address and Back button
 
@@ -34,7 +34,7 @@ At phone width (under 768 px) a row click opens the full page, because a side pa
 | Key | What it does |
 |---|---|
 | Tab | Reaches each row, then the links and buttons in it. |
-| Enter on a row | Opens the quick look and moves focus to its heading. |
+| Enter or Space on a row | Opens the quick look and moves focus to its heading. |
 | Enter on the name | Opens the full page. |
 | Up and Down | While a quick look is open and focus is on a row or on the quick look heading: select the previous or next row. The quick look follows. |
 | Esc | Closes the quick look and returns focus to the row. |

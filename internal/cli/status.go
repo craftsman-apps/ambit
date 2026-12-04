@@ -224,7 +224,11 @@ func printOverview(p *out.Printer, o checks.Overview) {
 		p.Line("  installed: ambit %s%s (%s)", v.Ambit, crds, v.Status)
 		switch {
 		case version != "dev" && semverLess(v.Ambit, version):
-			p.Line("  the cluster runs an older version than this CLI: run ambit upgrade --reuse-values")
+			cmd := "ambit upgrade"
+			if o.Local != nil {
+				cmd = "ambit upgrade --local" + nameArg(o.Local.Name)
+			}
+			p.Line("  the cluster runs an older version than this CLI: run %s", cmd)
 		case version != "dev" && semverLess(version, v.Ambit):
 			p.Line("  the cluster runs a newer version than this CLI: update the CLI")
 		}

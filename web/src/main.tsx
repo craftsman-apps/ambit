@@ -16,7 +16,7 @@ import { OffboardingPage } from "@/routes/offboarding";
 import { EvidencePage } from "@/routes/evidence";
 import { AppsPage } from "@/routes/apps";
 import { AppPresetPage } from "@/routes/app-preset";
-import { AuditPage, UsagePage } from "@/routes/audit";
+import { AuditPage, UsagePage, auditSearch } from "@/routes/audit";
 import { SavingsPage } from "@/routes/savings";
 import { BudgetsPage } from "@/routes/budgets";
 import { DependenciesPage } from "@/routes/dependencies";
@@ -75,16 +75,18 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/keys", component: SettingsKeysPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/service-accounts", component: ServiceAccountsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/audit", component: AuditPage,
-    validateSearch: (s: Record<string, unknown>): { agent?: string; platform?: string } => ({
-      agent: typeof s.agent === "string" ? s.agent : undefined, platform: typeof s.platform === "string" ? s.platform : undefined,
-    }),
+    validateSearch: auditSearch,
   }),
   createRoute({ getParentRoute: () => rootRoute, path: "/usage", component: UsagePage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/savings", component: SavingsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/budgets", component: BudgetsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/dependencies", component: DependenciesPage }),
 ]);
-const router = createRouter({ routeTree });
+// Every value in the address is text. The router's default reads page=2 as a number and a model called 1e3 as 1000.
+const router = createRouter({ routeTree,
+  // A value in quotes is read as the text inside them: the router's old links wrote a name like 123 or true as "123".
+  parseSearch: (s) => Object.fromEntries([...new URLSearchParams(s.startsWith("?") ? s.slice(1) : s)].map(([k, v]) => [k, v.startsWith('"') ? ((): string => { try { const j = JSON.parse(v); return typeof j === "string" ? j : v; } catch { return v; } })() : v])),
+  stringifySearch: (o) => { const p = new URLSearchParams(); for (const [k, v] of Object.entries(o)) if (v !== undefined) p.set(k, typeof v === "string" ? v : JSON.stringify(v)); const r = p.toString(); return r ? `?${r}` : ""; } });
 
 declare module "@tanstack/react-router" {
   interface Register {

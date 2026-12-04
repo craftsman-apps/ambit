@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"encoding/json"
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/auditsql"
 	"net/http"
@@ -191,7 +192,7 @@ func TestInvalidKeySQLSelectsOnlySixFields(t *testing.T) {
 	}
 }
 
-// email and invalidKey are two search modes: exactly one is given.
+// Searching calls, requests with an invalid key and MCP app approvals are three modes; filters of the call search do not mix with the other two.
 func TestAuditSearchModes(t *testing.T) {
 	a := OpenAudit(ClickHouse{Addr: "127.0.0.1:1", Password: "x"}) // nothing listens here
 	mux := http.NewServeMux()
@@ -201,7 +202,7 @@ func TestAuditSearchModes(t *testing.T) {
 		}
 	})
 	for u, code := range map[string]int{
-		"/api/audit": http.StatusBadRequest,
+		"/api/audit": http.StatusBadGateway, // no email: all calls (#480)
 		"/api/audit?email=user01%40example.com&invalidKey=true": http.StatusBadRequest,
 		"/api/audit?invalidKey=yes":                             http.StatusBadRequest,
 		"/api/audit?invalidKey=true":                            http.StatusBadGateway, // reaches the store
@@ -209,7 +210,7 @@ func TestAuditSearchModes(t *testing.T) {
 		"/api/audit?agent=grok-y":                            http.StatusBadGateway,
 		"/api/audit?platform_declared=grok&ingress=public":   http.StatusBadGateway,
 		"/api/audit?email=user01%40example.com&agent=grok-y": http.StatusBadGateway,
-		"/api/audit?ingress=public":                          http.StatusBadRequest,
+		"/api/audit?ingress=public":                          http.StatusBadGateway, // alone: every call through that entrance
 		"/api/audit?agent=Grok%20Y":                          http.StatusBadRequest,
 		"/api/audit?agent=grok-y&ingress=both":               http.StatusBadRequest,
 		"/api/audit?invalidKey=true&agent=grok-y":            http.StatusBadRequest,
@@ -288,4 +289,103 @@ func topLevelCommas(s string) int {
 		}
 	}
 	return n
+}
+
+// A search with no email lists all calls: it reaches the store (here: not running, so 502) instead of being refused (#480, #491).
+// Each filter is checked as a parameter before the store is asked.
+func TestAuditSearchWithoutEmailAndFilterChecks(t *testing.T) {
+	a := OpenAudit(ClickHouse{Addr: "127.0.0.1:1", Password: "x"}) // nothing listens here
+	mux := http.NewServeMux()
+	a.register(mux, func(h func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			h(w, r, Session{Email: "user10@example.com", Role: RoleAdmin})
+		}
+	})
+	secret := "ambit_" + strings.Repeat("aB3dE5gH7j", 4) + "xyz" // the shape of a key (49 characters)
+	for u, want := range map[string]int{
+		"/api/audit":                                     http.StatusBadGateway, // no email, no filter: all calls
+		"/api/audit?model=mock%2Fecho":                   http.StatusBadGateway,
+		"/api/audit?server=time&tool=get_current_time":   http.StatusBadGateway,
+		"/api/audit?outcome=refused":                     http.StatusBadGateway,
+		"/api/audit?outcome=would-refuse":                http.StatusBadGateway,
+		"/api/audit?key=abcdefghij23":                    http.StatusBadGateway, // a key ID
+		"/api/audit?ingress=public":                      http.StatusBadGateway, // alone since 0.7.0
+		"/api/audit?identity=service-account":            http.StatusBadGateway,
+		"/api/audit?limit=100&offset=200&protocol=false": http.StatusBadGateway,
+		"/api/audit?key=" + secret:                       http.StatusBadRequest, // a pasted key is never sent on
+		"/api/audit?key=ABCDEFGHIJ23":                    http.StatusBadRequest, // not a key ID
+		"/api/audit?key=abcdefghij2":                     http.StatusBadRequest,
+		"/api/audit?model=" + secret:                     http.StatusBadRequest, // a key in any text filter is refused
+		"/api/audit?tool=x" + secret:                     http.StatusBadRequest,
+		"/api/audit?server=" + secret:                    http.StatusBadRequest,
+		"/api/audit?email=" + secret:                     http.StatusBadRequest,
+		"/api/audit?outcome=ok":                          http.StatusBadRequest,
+		"/api/audit?ingress=elsewhere":                   http.StatusBadRequest,
+		"/api/audit?identity=robot":                      http.StatusBadRequest,
+		"/api/audit?model=" + strings.Repeat("m", 201):   http.StatusBadRequest,
+		"/api/audit?tool=a%00b":                          http.StatusBadRequest,
+		"/api/audit?limit=0":                             http.StatusBadRequest,
+		"/api/audit?limit=1001":                          http.StatusBadRequest,
+		"/api/audit?limit=x":                             http.StatusBadRequest,
+		"/api/audit?offset=-1":                           http.StatusBadRequest,
+		"/api/audit?invalidKey=true&model=x":             http.StatusBadRequest,
+		"/api/audit?invalidKey=true&email=a%40b.c":       http.StatusBadRequest,
+		"/api/audit?approvals=true&server=x":             http.StatusBadRequest,
+		"/api/audit?approvals=true&ingress=public":       http.StatusBadRequest,
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("GET", u, nil))
+		if rec.Code != want {
+			t.Errorf("%s: %d %s, want %d", u, rec.Code, rec.Body.String(), want)
+		}
+		if strings.Contains(rec.Body.String(), secret) {
+			t.Errorf("%s: the answer repeats the key", u)
+		}
+	}
+}
+
+// callFilter: each filter is read as it is written, the paging has bounds, and a key value is refused.
+func TestCallFilterParsing(t *testing.T) {
+	f, limit, err := callFilter(url.Values{"model": {"mock/echo"}, "server": {"time"}, "tool": {"get_current_time"}, "outcome": {"failed"},
+		"key": {"abcdefghij23"}, "agent": {"grok-bot"}, "ingress": {"public"}, "identity": {"service-account"}, "protocol": {"false"}, "limit": {"100"}, "offset": {"300"}})
+	want := CallFilter{Model: "mock/echo", Server: "time", Tool: "get_current_time", Outcome: "failed", Key: "abcdefghij23", Agent: "grok-bot",
+		Ingress: "public", Identity: "service account", CallsOnly: true, Offset: 300}
+	if err != nil || f != want || limit != 100 {
+		t.Fatalf("%+v %d %v", f, limit, err)
+	}
+	if f, limit, err = callFilter(url.Values{}); err != nil || f != (CallFilter{}) || limit != 1000 {
+		t.Fatalf("defaults: %+v %d %v", f, limit, err)
+	}
+	// A model name keeps its characters: slashes, colons, spaces and non-ASCII letters are legal there.
+	if f, _, err = callFilter(url.Values{"model": {"anthropic/claude 5:é"}}); err != nil || f.Model != "anthropic/claude 5:é" {
+		t.Fatalf("%+v %v", f, err)
+	}
+	_, _, err = callFilter(url.Values{"key": {"ambit_" + strings.Repeat("Q", 43)}})
+	if err == nil || strings.Contains(err.Error(), "QQQ") {
+		t.Fatalf("a key value must be refused without being repeated: %v", err)
+	}
+}
+
+// The list and its count use one filter, and every filter is a parameter.
+func TestCallsSQLSharesTheFilterWithTheCount(t *testing.T) {
+	for _, p := range []string{"{email:String}", "{agent:String}", "{platform:String}", "{ingress:String}", "{model:String}", "{server:String}", "{tool:String}",
+		"{outcome:String}", "{key:String}", "{identity:String}", "{calls_only:UInt8}", "{from:DateTime64(9)}", "{to:DateTime64(9)}"} {
+		if !strings.Contains(callsSQL, p) || !strings.Contains(callsCountSQL, p) {
+			t.Errorf("a query does not use %s", p)
+		}
+	}
+	if !strings.Contains(callsSQL, "LIMIT {limit:UInt32} OFFSET {offset:UInt32}") || strings.Contains(callsCountSQL, "LIMIT") {
+		t.Error("paging belongs to the list only")
+	}
+	if !strings.Contains(callsSQL, "LogAttributes['ambit.call_id']") {
+		t.Error("the call ID is not read")
+	}
+}
+
+// The call ID is in the answer (the panel and the Audit link use it) and the CSV of the page reads it from there.
+func TestCallJSONHasCallID(t *testing.T) {
+	b, _ := json.Marshal(Call{CallID: "c-123"})
+	if !strings.Contains(string(b), `"callId":"c-123"`) {
+		t.Fatal(string(b))
+	}
 }

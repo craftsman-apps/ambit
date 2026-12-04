@@ -9,7 +9,7 @@ test.describe("MCP server page", () => {
   test("a row click opens the quick look and the expanding row is gone; the name opens the page with the tools and their states", async ({ page }) => {
     await setup(page);
     await page.goto("/servers");
-    await row(page, "github").getByText("GitHub", { exact: true }).click();
+    await row(page, "github").locator("td").nth(1).click();
     await expect(page).toHaveURL(/\/servers\?server=github$/);
     await expect(row(page, "github")).not.toHaveAttribute("aria-expanded", /.*/);
     const p = panel(page);
@@ -18,7 +18,7 @@ test.describe("MCP server page", () => {
     await expect(p.getByTestId("problems")).toContainText("Tools changed since approval: create_issue");
     await expect(p).toContainText("Each person signs in to github with their own account");
     await expect(p.getByTestId("section-tools")).toHaveCount(0);
-    await row(page, "github").getByRole("link", { name: "github", exact: true }).click();
+    await row(page, "github").locator('a[href$="/servers/github"]').first().click();
     await expect(page).toHaveURL(/\/servers\/github$/);
     await expect(page.getByTestId("tool-list_issues")).toContainText("Approved");
     await expect(page.getByTestId("tool-create_issue")).toContainText("Changed or new: waiting for approval");
@@ -72,7 +72,7 @@ test.describe("MCP server page", () => {
     await page.goto("/servers?server=time");
     await page.getByRole("button", { name: "Request a server" }).click();
     await page.getByLabel("Name", { exact: true }).fill("draft-name");
-    await row(page, "github").getByText("GitHub", { exact: true }).click();
+    await row(page, "github").locator("td").nth(1).click();
     await expect(page.getByLabel("Name", { exact: true })).toHaveValue("draft-name");
     await page.getByRole("button", { name: "Cancel" }).click();
     await expect(panel(page).getByRole("heading", { name: "GitHub" })).toBeVisible();
@@ -101,7 +101,7 @@ test.describe("MCP server page", () => {
     await setup(page);
     await page.goto("/servers");
     await expect(page.getByRole("heading", { name: /Waiting for an approver/ })).toBeVisible();
-    await row(page, "time").getByText("Time", { exact: true }).click();
+    await row(page, "time").locator("td").nth(1).click();
     await expect(page.getByTestId("waiting-bar")).toContainText("1 request waiting for an approver");
     await page.getByTestId("waiting-bar").getByRole("button", { name: "Show" }).click();
     await expect(page.getByRole("heading", { name: /Waiting for an approver/ })).toBeVisible();

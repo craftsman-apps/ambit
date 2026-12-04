@@ -175,13 +175,30 @@ func (g *GitHub) api(ctx context.Context, method, path string, in, out any) erro
 type FileChange struct {
 	Path    string
 	Content []byte
+	// MustBeNew makes the call fail with ErrAlreadyInRepo when the file exists: a create must not replace a merged
+	// object that the cluster does not show yet (Argo CD has not synced it).
+	MustBeNew bool
 }
+
+// ErrAlreadyInRepo means a create found the file already in the repository.
+var ErrAlreadyInRepo = errors.New("the repository already has a file for this object")
 
 // OpenPullRequest commits the change on a new branch off the base branch and opens a pull request.
 // ponytail: one file per pull request, which is all the console proposes today; use the Git data
 // API (trees) when a change needs several files in one commit.
 func (g *GitHub) OpenPullRequest(ctx context.Context, branch, title, body string, f FileChange) (PullRequest, error) {
 	repo := "/repos/" + g.Repository
+	var existing struct {
+		SHA string `json:"sha"`
+	}
+	contents := repo + "/contents/" + escapePath(f.Path)
+	err := g.api(ctx, http.MethodGet, contents+"?ref="+url.QueryEscape(g.Branch), nil, &existing)
+	if err != nil && !isNotFound(err) {
+		return PullRequest{}, fmt.Errorf("read %s: %w", f.Path, err)
+	}
+	if f.MustBeNew && existing.SHA != "" {
+		return PullRequest{}, fmt.Errorf("%s: %w", f.Path, ErrAlreadyInRepo)
+	}
 	var ref struct {
 		Object struct {
 			SHA string `json:"sha"`
@@ -192,14 +209,6 @@ func (g *GitHub) OpenPullRequest(ctx context.Context, branch, title, body string
 	}
 	if err := g.api(ctx, http.MethodPost, repo+"/git/refs", map[string]string{"ref": "refs/heads/" + branch, "sha": ref.Object.SHA}, nil); err != nil {
 		return PullRequest{}, fmt.Errorf("create branch %s: %w", branch, err)
-	}
-	var existing struct {
-		SHA string `json:"sha"`
-	}
-	contents := repo + "/contents/" + escapePath(f.Path)
-	err := g.api(ctx, http.MethodGet, contents+"?ref="+url.QueryEscape(g.Branch), nil, &existing)
-	if err != nil && !isNotFound(err) {
-		return PullRequest{}, fmt.Errorf("read %s: %w", f.Path, err)
 	}
 	change := map[string]any{"message": title, "branch": branch}
 	if existing.SHA != "" {

@@ -88,5 +88,5 @@ export async function signInIfLive(page: Page) {
   await expect(page.getByTestId("signed-in-as")).toHaveText("Signed in as admin (bootstrap)");
 }
 
-export const panel = (page: Page) => page.locator("aside[data-quick-look]");
+export const panel = (page: Page) => page.locator("[data-quick-look]");
 export const row = (page: Page, name: string) => page.locator(`[data-row="${name}"]`);

@@ -202,6 +202,9 @@ type ModelList struct {
 // +kubebuilder:validation:XValidation:rule="!(has(self.allSignedIn) && self.allSignedIn) || ((!has(self.groups) || size(self.groups) == 0) && (!has(self.users) || size(self.users) == 0))",message="allSignedIn: true allows everyone; do not also set groups or users"
 // +kubebuilder:validation:XValidation:rule="(has(self.models) && size(self.models) > 0) || (has(self.servers) && size(self.servers) > 0)",message="name at least one model or server"
 type AccessRuleSpec struct {
+	// DisplayName is shown in the console. Without it the console shows the object name.
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
 	// Groups from the identity provider's "groups" claim. A member of any listed group is allowed.
 	// +optional
 	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9][A-Za-z0-9._@/-]*$`
@@ -638,8 +641,8 @@ type ServerRequestSpec struct {
 // ServerRequestStatus records the decision. Once made, it cannot change.
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.decision) || (has(self.decision) && self.decision == oldSelf.decision)",message="a decision cannot be changed"
 type ServerRequestStatus struct {
-	// Empty while the request waits for an approver.
-	// +kubebuilder:validation:Enum=Approved;Denied
+	// Empty while the request waits for an approver. Withdrawn: the requester took the request back.
+	// +kubebuilder:validation:Enum=Approved;Denied;Withdrawn
 	// +optional
 	Decision string `json:"decision,omitempty"`
 	// +optional

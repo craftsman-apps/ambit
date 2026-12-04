@@ -2,7 +2,7 @@ import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
 const sidebars: SidebarsConfig = {
   docs: [
     'index',
-    {type: 'category', label: 'Getting started', collapsed: false, items: ['quick-start', 'guides/coding-tools', 'concepts', 'install']},
+    {type: 'category', label: 'Getting started', collapsed: false, items: ['quick-start', 'guides/coding-tools', 'concepts', 'console', 'install']},
     {type: 'category', label: 'Guides', collapsed: false, items: [
       'guides/models-per-team', 'guides/console', 'guides/mcp-apps', 'guides/request-an-app', 'guides/claude-desktop', 'guides/claude-desktop-mcp', 'guides/spending-limits', 'guides/someone-leaves', 'guides/access-review', 'guides/audit-only', 'guides/sandbox-openshell',
     ]},
@@ -10,7 +10,7 @@ const sidebars: SidebarsConfig = {
       'guides/agents/grok-bot', 'guides/agents/copilot-studio', 'guides/agents/agentcore', 'guides/agents/cloudflare', 'guides/oauth-mcp-client',
     ]},
     {type: 'category', label: 'Reference', collapsed: false, items: [
-      'cli', 'install-by-hand', 'providers', 'api-keys', 'agents', 'front-door', 'oauth', 'service-accounts', 'presets', 'budgets', 'routing', 'savings', 'offboarding', 'alerts', 'compliance', 'performance', 'upgrading',
+      'cli', 'install-by-hand', 'providers', 'api-keys', 'agents', 'front-door', 'oauth', 'service-accounts', 'presets', 'budgets', 'routing', 'usage', 'savings', 'offboarding', 'alerts', 'compliance', 'audit', 'performance', 'upgrading',
     ]},
   ],
 };

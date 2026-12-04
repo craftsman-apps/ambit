@@ -3,10 +3,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { getJSON, sendJSON, useConnections, useGroups, useMe, useServers, type ServerView } from "@/api";
 import { Button } from "@/components/ui/button";
+import { Field, FieldError, NameField, SubmitBar, useCreateForm } from "@/components/form";
 import { Shell } from "@/components/shell";
+import { agentProblems, keyProblems, savedAs } from "@/lib/forms";
 import { CopyBlock, FirstUse, day, field, statusText, type KeySettings, type KeyView } from "@/routes/keys";
 import {
-  headerLines, knownPlatforms, lastUseByAgent, modeText, NAME_RE, parseRanges, PLATFORM_RE, platformText, scopeSummary, stateText, stopNotes, toggleName, toggleScope, toolsUsed, utcTime,
+  headerLines, knownPlatforms, lastUseByAgent, modeText, parseRanges, PLATFORM_RE, platformText, scopeSummary, stateText, stopNotes, toggleName, toggleScope, toolsUsed, utcTime,
   type AgentSettings, type AgentView,
 } from "@/lib/agents";
 
@@ -77,20 +79,20 @@ function ScopePicker({ value, onChange }: { value: string[]; onChange: (v: strin
 }
 
 // The platform the agent says it is. It is never checked: no rule, limit or bill uses it.
-function PlatformField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+function PlatformField({ value, onChange, error }: { value: string; onChange: (v: string) => void; error?: string }) {
   const isKnown = knownPlatforms.some(([v]) => v === value);
   const [custom, setCustom] = useState(!isKnown);
-  const bad = value !== "" && !PLATFORM_RE.test(value);
   return (
     <div className="space-y-1">
-      <label className="block"><span className="mb-1 block text-muted">Declared platform</span>
-        <select className={field} value={custom ? "__custom" : value} onChange={(e) => { if (e.target.value === "__custom") { setCustom(true); onChange(""); } else { setCustom(false); onChange(e.target.value); } }}>
+      <Field name="platformChoice" label="Declared platform">
+        {(p) => <select {...p} className={field} value={custom ? "__custom" : value} onChange={(e) => { if (e.target.value === "__custom") { setCustom(true); onChange(""); } else { setCustom(false); onChange(e.target.value); } }}>
           {knownPlatforms.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
           <option value="__custom">Another platform…</option>
-        </select></label>
-      {custom && <label className="block"><span className="mb-1 block text-muted">Platform name</span>
-        <input className={field} value={value} maxLength={40} aria-invalid={bad} onChange={(e) => onChange(e.target.value)} placeholder="my-platform" required /></label>}
-      {bad && <p className="text-small text-bad" role="alert">Use lower-case letters, digits and . _ - (at most 40 characters), starting with a letter or digit.</p>}
+        </select>}
+      </Field>
+      {custom && <Field name="platform" label="Platform name" error={error}>
+        {(p) => <input {...p} className={field} value={value} maxLength={40} onChange={(e) => onChange(e.target.value)} placeholder="my-platform" />}
+      </Field>}
       <p className="text-small text-muted">What the owner says the agent is. Ambit does not check it, and no rule, limit or bill uses it. Audit shows it as “declared”.</p>
     </div>
   );
@@ -103,20 +105,22 @@ function NewAgent({ admin, settings, onClose }: { admin: boolean; settings: Agen
   const [displayName, setDisplayName] = useState("");
   const [platform, setPlatform] = useState("other");
   const [scope, setScope] = useState<string[]>([]);
-  const [name, setName] = useState("");
   const [group, setGroup] = useState("");
   const [owner, setOwner] = useState("");
   const itself = mode === "itself";
+  // The name is a display name with any characters. The console makes the agent's name from it: a person's agent gets
+  // it with six random letters, an itself-mode agent's account name is the plain name (a suffix when it was used before).
   const create = useMutation({
     mutationFn: () => sendJSON("POST", "/api/agents", itself
-      ? { mode, name, displayName: displayName.trim(), platform, scope, group: group.trim(), owner: owner.trim() }
+      ? { mode, displayName: displayName.trim(), platform, scope, group: group.trim(), owner: owner.trim() }
       : { displayName: displayName.trim(), platform, scope }) as Promise<AgentView>,
     onSuccess: (a) => { qc.invalidateQueries({ queryKey: agentsKey }); onClose(a.name); },
   });
-  const badName = itself && name !== "" && !NAME_RE.test(name);
-  const noPlatform = !PLATFORM_RE.test(platform);
+  const f = useCreateForm({ problems: agentProblems({ displayName, platform, itself, group }), mutation: create, values: { mode, displayName, platform, scope, group, owner },
+    send: () => create.mutate(), fields: ["displayName", "name", "platform", "group", "owner", "scope"] });
+  const e = f.errors;
   return (
-    <form className="space-y-3 rounded-md border border-line p-4" aria-label="New agent" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
+    <form className="space-y-3 rounded-md border border-line p-4" aria-label="New agent" {...f.form}>
       <h2 className="font-semibold">New agent</h2>
       {admin && (
         <fieldset className="space-y-1" aria-label="Kind of agent">
@@ -127,30 +131,25 @@ function NewAgent({ admin, settings, onClose }: { admin: boolean; settings: Agen
             <span><strong>Itself.</strong> A shared agent that acts as a service account, with an owner who is accountable for it. Only admins make these.</span></label>
         </fieldset>
       )}
-      <label className="block"><span className="mb-1 block text-muted">Name</span>
-        <input className={field} value={displayName} maxLength={100} onChange={(e) => setDisplayName(e.target.value)} placeholder="Grok Bot for sales" required /></label>
-      <PlatformField value={platform} onChange={setPlatform} />
+      <NameField value={displayName} onChange={setDisplayName} error={e.displayName ?? e.name} placeholder="Grok Bot for sales"
+        naming={itself ? { max: 40, fallback: "agent", taken: new Set() } : undefined} />
+      <PlatformField value={platform} onChange={setPlatform} error={e.platform} />
       {itself && (
         <div className="space-y-3">
-          <label className="block"><span className="mb-1 block text-muted">Account name</span>
-            <input className={field} value={name} maxLength={40} required aria-invalid={badName} onChange={(e) => setName(e.target.value)} placeholder="nightly-report" /></label>
-          <p className="text-small text-muted">Calls are recorded as <span className="font-mono">{(name || "<name>") + "@svc.ambit.internal"}</span>. Lower-case letters, digits and -. The name cannot be used again.</p>
-          {badName && <p className="text-small text-bad" role="alert">Use lower-case letters, digits and -, starting and ending with a letter or digit.</p>}
-          <label className="block"><span className="mb-1 block text-muted">Group</span>
-            <input className={field} value={group} list="agent-groups" required onChange={(e) => setGroup(e.target.value)} placeholder="ops" />
-            <datalist id="agent-groups">{groups.data?.filter((g) => !["ambit-admins", "ambit-approvers"].includes(g.name)).map((g) => <option key={g.name} value={g.name} />)}</datalist></label>
-          <p className="text-small text-muted">The agent gets what AccessRules and Budgets give this group, and then only what its scope names.</p>
-          <label className="block"><span className="mb-1 block text-muted">Owner (optional)</span>
-            <input className={field} value={owner} onChange={(e) => setOwner(e.target.value)} placeholder="a person's email, or group:platform. Empty: you" /></label>
+          <p className="text-small text-muted">Calls are recorded as <span className="font-mono">{(displayName.trim() ? savedAs(displayName, 40, "agent", new Set()) : "<name>") + "@svc.ambit.internal"}</span>. The name cannot be used again.</p>
+          <Field name="group" label="Group" error={e.group} hint="The agent gets what AccessRules and Budgets give this group, and then only what its scope names.">
+            {(p) => <><input {...p} className={field} value={group} list="agent-groups" onChange={(ev) => setGroup(ev.target.value)} placeholder="ops" />
+              <datalist id="agent-groups">{groups.data?.filter((g) => !["ambit-admins", "ambit-approvers"].includes(g.name)).map((g) => <option key={g.name} value={g.name} />)}</datalist></>}
+          </Field>
+          <Field name="owner" label="Owner" optional error={e.owner}>
+            {(p) => <input {...p} className={field} value={owner} onChange={(ev) => setOwner(ev.target.value)} placeholder="a person's email, or group:platform. Empty: you" />}
+          </Field>
         </div>
       )}
       <ScopePicker value={scope} onChange={setScope} />
+      <FieldError error={e.scope} />
       <p className="text-small text-muted">You can make up to {settings.maxPerPerson} agents for yourself. A key for the agent comes next.</p>
-      {create.isError && <p className="text-bad" role="alert">{create.error.message}</p>}
-      <div className="flex gap-2">
-        <Button type="submit" className="w-auto" disabled={create.isPending || badName || noPlatform}>Create agent</Button>
-        <Button type="button" variant="outline" className="w-auto" onClick={() => onClose()}>Cancel</Button>
-      </div>
+      <SubmitBar label="Create agent" verb="create the agent" pending={create.isPending} problems={f.problems} formError={f.formError} onCancel={() => onClose()} />
     </form>
   );
 }
@@ -184,26 +183,26 @@ function NewKey({ a, maxDays, admin, onClose, onBusy }: { a: AgentView; maxDays:
     onSuccess: (c) => { setCreated(c); qc.invalidateQueries({ queryKey: agentsKey }); },
     onSettled: () => onBusy(false),
   });
+  const f = useCreateForm({ problems: keyProblems({ name }), mutation: create, values: { name, days, ranges }, send: () => create.mutate(), fields: ["name", "days", "sourceRanges"] });
   // The key is shown only here: while it is being made, the form cannot be closed (the key would be lost).
   if (created) return <KeyShown created={created} admin={admin} onDone={() => { setCreated(null); create.reset(); onClose(); }} />;
   return (
-    <form className="space-y-3 rounded-md border border-line p-4" aria-label="New key for the agent" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
+    <form className="space-y-3 rounded-md border border-line p-4" aria-label="New key for the agent" {...f.form}>
       <h3 className="font-semibold">New key</h3>
       <div className="grid grid-cols-2 gap-3">
-        <label className="block"><span className="mb-1 block text-muted">Key name</span>
-          <input className={field} value={name} maxLength={100} onChange={(e) => setName(e.target.value)} placeholder="grok connector" required /></label>
-        <label className="block"><span className="mb-1 block text-muted">End date</span>
-          <select className={field} value={days} onChange={(e) => setDays(e.target.value)}>
-            {options.map((d) => <option key={d} value={d}>{d} days from now</option>)}</select></label>
+        <Field name="name" label="Key name" error={f.errors.name}>
+          {(p) => <input {...p} className={field} value={name} onChange={(e) => setName(e.target.value)} placeholder="grok connector" autoComplete="off" />}
+        </Field>
+        <Field name="days" label="End date" error={f.errors.days}>
+          {(p) => <select {...p} className={field} value={days} onChange={(e) => setDays(e.target.value)}>
+            {options.map((d) => <option key={d} value={d}>{d} days from now</option>)}</select>}
+        </Field>
       </div>
-      <label className="block"><span className="mb-1 block text-muted">Source address ranges (optional)</span>
-        <textarea className={field} rows={2} value={ranges} onChange={(e) => setRanges(e.target.value)} placeholder="203.0.113.0/24" /></label>
-      <p className="text-small text-muted">One range per line, at most 10. With ranges, the key works only from an address inside one of them. Set them only when you know the address the gateway sees: behind a load balancer that hides the client address, every request looks like one address.</p>
-      {create.isError && <p className="text-bad" role="alert">{create.error.message}</p>}
-      <div className="flex gap-2">
-        <Button type="submit" className="w-auto" disabled={create.isPending}>Create key</Button>
-        <Button type="button" variant="outline" className="w-auto" disabled={create.isPending} onClick={onClose}>Cancel</Button>
-      </div>
+      <Field name="sourceRanges" label="Source address ranges" optional error={f.errors.sourceRanges}
+        hint="One range per line, at most 10. With ranges, the key works only from an address inside one of them. Set them only when you know the address the gateway sees: behind a load balancer that hides the client address, every request looks like one address.">
+        {(p) => <textarea {...p} className={field} rows={2} value={ranges} onChange={(e) => setRanges(e.target.value)} placeholder="203.0.113.0/24" />}
+      </Field>
+      <SubmitBar label="Create key" verb="create the key" pending={create.isPending} problems={f.problems} formError={f.formError} onCancel={onClose} cancelDisabled={create.isPending} />
     </form>
   );
 }

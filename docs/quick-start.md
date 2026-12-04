@@ -60,7 +60,7 @@ Go:
 go install github.com/craftsman-apps/ambit/cmd/ambit@v0.6.0
 ```
 
-Check the CLI: `ambit version` prints `ambit 0.6.0`. If no CLI release is published yet, the install scripts say so (`No Ambit CLI release is published yet`) and install nothing. Releases with a `-` in the tag, such as `v0.2.0-rc.1`, are published on GitHub only, not to Homebrew or npm.
+Check the CLI: `ambit version` prints `ambit 0.6.0`. To update it later, run `ambit upgrade` (see [Update later](#update-later)). If no CLI release is published yet, the install scripts say so (`No Ambit CLI release is published yet`) and install nothing. Releases with a `-` in the tag, such as `v0.2.0-rc.1`, are published on GitHub only, not to Homebrew or npm.
 
 The [release page](https://github.com/craftsman-apps/ambit/releases) also has an archive for each system. The binaries are not signed by Apple or Microsoft. A binary installed with the commands above runs without a warning. An archive that you download with a web browser can show a warning: on macOS, open System Settings, then Privacy & Security, and choose "Open Anyway" for `ambit`; on Windows, choose "More info" and then "Run anyway". To check that an archive was built by this project's release workflow: `gh attestation verify ambit_linux_amd64.tar.gz --repo craftsman-apps/ambit`.
 
@@ -204,6 +204,17 @@ ambit local down
 ```
 
 It asks before it deletes the kind cluster, and it deletes only a cluster that `ambit local up` created.
+
+## Update later
+
+```sh
+ambit upgrade --local
+```
+
+`ambit update` is the same command. It looks for a newer release, updates the CLI with the package manager that installed it
+(or prints the command), asks first, then upgrades the local cluster and **keeps the settings you changed**. Use it, not
+`ambit local up`, to upgrade: `ambit local up` applies its own quick-start values again and resets them. To change one
+setting, for example to turn the guard on, see [A local install: upgrade, and change one setting](upgrading.md#a-local-install-upgrade-and-change-one-setting).
 
 ## Windows, and systems that are not tested
 

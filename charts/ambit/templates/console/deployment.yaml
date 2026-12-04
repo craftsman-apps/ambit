@@ -104,6 +104,10 @@ spec:
             # MCP app requests and decisions go to otel_logs through the collector, like the gateway's records.
             - { name: AMBIT_OTLP_ENDPOINT, value: "ambit-otel-collector:4317" }
             - { name: AMBIT_CLICKHOUSE_ADDR, value: {{ include "ambit.clickhouse.http" . | quote }} }
+            {{- if eq (toString $exports.enabled) "false" }}
+            # The Usage summary table keeps each person's email and key ID for the raw records' retention (the exports block sets it too).
+            - { name: AMBIT_EVIDENCE_RETENTION, value: {{ .Values.evidence.retention | default "8760h" | quote }} }
+            {{- end }}
             - { name: AMBIT_SUMMARY_RETENTION, value: {{ .Values.evidence.summaryRetention | default "26280h" | quote }} }
             {{- with (.Values.console.savings | default dict).referenceInputPricePerMillion }}
             - { name: AMBIT_SAVINGS_REFERENCE_PRICE, value: {{ . | quote }} }

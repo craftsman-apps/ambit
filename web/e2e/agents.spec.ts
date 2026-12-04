@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { goTo } from "./nav";
 
 // The Agents page and the Audit filters for agents (docs/agents.md, experimental). Every API answer is a mock
 // (page.route) and the clock is fixed, so this needs no data: it runs against `npm run dev` with
@@ -63,8 +64,9 @@ async function setup(page: Page, o: Setup = {}) {
     if (p === "/api/agents" && m === "GET") return json(route, { agents: role === "admin" ? agents : agents.filter((a) => a.owner === email), settings });
     if (p === "/api/agents" && m === "POST") {
       const b = req.postDataJSON();
-      const a = agent({ name: b.mode === "itself" ? b.name : "grok-bot-x7k2pq", displayName: b.displayName, platform: b.platform, scope: b.scope, mode: b.mode ?? "person",
-        owner: b.owner || email, group: b.group, identity: b.mode === "itself" ? `${b.name}@svc.ambit.internal` : undefined, createdBy: email });
+      const made = String(b.displayName).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, ""); // the console makes the name
+      const a = agent({ name: b.mode === "itself" ? made : "grok-bot-x7k2pq", displayName: b.displayName, platform: b.platform, scope: b.scope, mode: b.mode ?? "person",
+        owner: b.owner || email, group: b.group, identity: b.mode === "itself" ? `${made}@svc.ambit.internal` : undefined, createdBy: email });
       agents.push(a);
       return json(route, a, 201);
     }
@@ -136,7 +138,6 @@ const sent = async (seen: NonNullable<Setup["seen"]>, method: string, path: stri
   await expect.poll(find).toBeTruthy();
   return find();
 };
-const nav = (page: Page) => page.getByRole("navigation", { name: "Console" });
 
 test("empty states: no agents, agents switched off", async ({ page }) => {
   await setup(page);
@@ -203,7 +204,7 @@ test("create an agent, make a key: the key is shown once", async ({ page }) => {
   const seen: Setup["seen"] = [];
   await setup(page, { seen });
   await page.goto("/agents");
-  await nav(page).getByRole("link", { name: "Agents" }).click();
+  await goTo(page, "Agents");
   await expect(page).toHaveURL(/\/agents$/);
   await page.getByRole("button", { name: "New agent" }).click();
   const form = page.getByRole("form", { name: "New agent" });
@@ -257,7 +258,7 @@ test("create an agent, make a key: the key is shown once", async ({ page }) => {
   await expect(page.getByTestId("agents-empty")).toBeVisible();
 });
 
-test("a bad platform name disables Create; a console error is shown", async ({ page }) => {
+test("a bad platform name is explained and Create sends nothing; a console error is shown", async ({ page }) => {
   await setup(page);
   await page.goto("/agents");
   await page.getByRole("button", { name: "New agent" }).click();
@@ -266,13 +267,14 @@ test("a bad platform name disables Create; a console error is shown", async ({ p
   await form.getByLabel("Declared platform").selectOption("__custom");
   await form.getByLabel("Platform name").fill("My Bot");
   await expect(form.getByRole("alert")).toContainText("lower-case letters");
-  await expect(form.getByRole("button", { name: "Create agent" })).toBeDisabled();
+  await form.getByRole("button", { name: "Create agent" }).click();
+  await expect(form.getByRole("alert")).toContainText("lower-case letters"); // still shown; nothing was sent
   await form.getByLabel("Platform name").fill("my-bot");
-  await expect(form.getByRole("button", { name: "Create agent" })).toBeEnabled();
+  await expect(form.getByRole("alert")).toHaveCount(0);
   // the limit of the console: 409
   await page.route("**/api/agents", (r) => r.request().method() === "POST" ? r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "agent limit reached" }) }) : r.fallback());
   await form.getByRole("button", { name: "Create agent" }).click();
-  await expect(form.getByRole("alert")).toContainText("agent limit reached");
+  await expect(form.getByRole("alert")).toContainText("Agent limit reached.");
 });
 
 test("admins make an itself-mode agent with an account name, group and owner", async ({ page }) => {
@@ -285,14 +287,13 @@ test("admins make an itself-mode agent with an account name, group and owner", a
   await form.getByLabel("Itself.", { exact: false }).check();
   await form.getByLabel("Name", { exact: true }).fill("Nightly report");
   await form.getByLabel("Declared platform").selectOption("agentcore");
-  await form.getByLabel("Account name").fill("nightly-report");
   await expect(form).toContainText("nightly-report@svc.ambit.internal");
   await form.getByLabel("Group").fill("ops");
   await form.getByLabel("Owner (optional)").fill("group:platform");
   await form.getByLabel("All tools of wiki").check();
   await form.getByRole("button", { name: "Create agent" }).click();
   expect(await sent(seen, "POST", "/api/agents")).toEqual({
-    mode: "itself", name: "nightly-report", displayName: "Nightly report", platform: "agentcore", scope: ["wiki"], group: "ops", owner: "group:platform" });
+    mode: "itself", displayName: "Nightly report", platform: "agentcore", scope: ["wiki"], group: "ops", owner: "group:platform" });
   await expect(page.getByTestId("agent-calls-as")).toHaveText("nightly-report@svc.ambit.internal");
   await expect(page.getByTestId("agent-kind")).toContainText("Itself (service account)");
 });
@@ -347,7 +348,7 @@ test("Audit filters: agent, declared platform and entrance; the agent badge; own
   const params = () => new URLSearchParams(lastAudit(seen).search);
   const search = () => page.getByRole("button", { name: "Search" }).click();
   await page.goto("/audit");
-  await expect(page.locator("#audit-ingress")).toBeDisabled(); // it only narrows another filter
+  await expect(page.locator("#audit-ingress")).toBeEnabled(); // alone it lists every call through that entrance
 
   // one person: their own call and the call their agent made
   await page.locator("#audit-email").fill("user09@example.com");
@@ -365,9 +366,7 @@ test("Audit filters: agent, declared platform and entrance; the agent badge; own
 
   // one agent, without an email: an itself-mode agent; the owner is shown once when it did not change
   await page.locator("#audit-email").fill("");
-  await expect(page.locator("#audit-email")).toHaveAttribute("required", "");
   await page.locator("#audit-agent").fill("nightly-report");
-  await expect(page.locator("#audit-email")).not.toHaveAttribute("required");
   await search();
   const second = page.getByRole("row", { name: /tools\/call · search/ });
   await expect(second).toHaveCount(1);
@@ -397,8 +396,8 @@ test("Audit filters: agent, declared platform and entrance; the agent badge; own
   expect(download.suggestedFilename()).toMatch(/^audit-grok-/);
   const text = (await (await import("node:fs/promises")).readFile((await download.path())!, "utf8"));
   const [head, row1] = text.split("\n");
-  expect(head.endsWith(",agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress")).toBe(true);
-  expect(row1.endsWith('"grok-bot-x7k2pq","person","user09@example.com","user02@example.com","grok","","","public"')).toBe(true);
+  expect(head.endsWith(",agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,call_id")).toBe(true);
+  expect(row1.endsWith('"grok-bot-x7k2pq","person","user09@example.com","user02@example.com","grok","","","public",""')).toBe(true);
 });
 
 test("Audit: switching to another search sends only what applies to it", async ({ page }) => {
@@ -457,7 +456,7 @@ test("an admin can revoke a key of another person's agent", async ({ page }) => 
   await expect(page.getByRole("button", { name: "Change" })).toHaveCount(0); // only the owner changes a person-mode agent
 });
 
-test("Audit: a link from the Agents page searches at once; an empty answer names the filters; ingress alone is not sent", async ({ page }) => {
+test("Audit: a link from the Agents page searches at once; an empty answer names the filters", async ({ page }) => {
   const seen: Setup["seen"] = [];
   await setup(page, { role: "admin", seen, calls: [] });
   await page.goto("/audit?agent=grok-bot-x7k2pq");
@@ -465,7 +464,7 @@ test("Audit: a link from the Agents page searches at once; an empty answer names
   await expect(page.getByText("No calls of the agent grok-bot-x7k2pq in this period.")).toBeVisible();
   expect(lastAudit(seen).search).toContain("agent=grok-bot-x7k2pq");
 
-  // an email alone still works as before, and the entrance is cleared when no filter is left for it to narrow
+  // an email alone still works as before
   await page.locator("#audit-agent").fill("");
   await page.locator("#audit-email").fill("user01@example.com");
   await page.getByRole("button", { name: "Search" }).click();

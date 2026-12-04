@@ -7,8 +7,11 @@ import { GroupField } from "@/components/group-field";
 import { PeopleField } from "@/components/people-field";
 import { PullRequestNotice } from "@/components/pull-request";
 import { Button } from "@/components/ui/button";
+import { FieldError, NameField, SubmitBar, useCreateForm } from "@/components/form";
+import { ruleProblems } from "@/lib/forms";
 import { DetailSkeleton, TitleHeading, useQuickLook } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
+import { SideLayout } from "@/components/side-layout";
 import { cn } from "@/lib/utils";
 import { closedWording } from "@/lib/audit-mode";
 
@@ -37,7 +40,8 @@ export function AccessRulesPage() {
 
   const columns = useMemo(() => col.columns([
     col.accessor("name", { header: "Rule", cell: (c) => (
-      <><span className="whitespace-nowrap font-mono">{c.getValue()}</span>
+      <><span className="whitespace-nowrap">{c.row.original.displayName || c.getValue()}</span>
+        {c.row.original.displayName && c.row.original.displayName !== c.getValue() && <span className="block font-mono text-small text-muted">{c.getValue()}</span>}
         {c.row.original.ready === "False" && <span className="block text-small text-muted">{c.row.original.message}</span>}</>) }),
     col.accessor(who, { id: "who", header: "Who", cell: (c) => c.row.original.allSignedIn ? c.getValue() : <>
       {c.row.original.groups.map((g, i, a) => <Fragment key={g}><span className="whitespace-nowrap">{g}{i < a.length - 1 && ","}</span> </Fragment>)}
@@ -51,12 +55,16 @@ export function AccessRulesPage() {
   const data = useMemo(() => (rules.data ?? []).filter((r) => filter === "all" || r.ready !== "True"), [rules.data, filter]);
   const table = useTable({ features, columns, data }, (state) => state);
   const attention = (rules.data ?? []).filter((r) => r.ready !== "True").length;
-  // Rows are reachable with Tab; Enter opens the panel, the arrows and Esc work (issue 479). There is no rule page yet.
+  // Rows are reachable with Tab; Enter or Space opens the panel, the arrows and Esc work (issue 479). There is no rule page yet.
   const ql = useQuickLook("rule", table.getRowModel().rows.map((r) => r.original.name), () => "/access-rules", { page: false, drop: ["edit"] });
 
   return (
     <Shell crumb="Govern / Access rules">
-      <div className="grid min-h-full grid-cols-[1fr_272px] min-[1440px]:grid-cols-[1fr_380px]">
+      <SideLayout kind="rules" label="Rule details" open={!!(edit || selected)} onClose={() => navigate({ search: {} })}
+        side={edit ? <RuleForm name={edit === "new" ? undefined : edit} repository={config.data?.repository} onDone={(n) => navigate({ search: n ? { rule: n } : {} })} />
+          : selected ? <RuleDetailPanel name={selected} isAdmin={isAdmin} gitops={gitops} repository={config.data?.repository}
+              onEdit={() => navigate({ search: { edit: selected } })} onDeleted={() => navigate({ search: {} })} />
+          : <p className="text-muted">Select a rule to see who it lets in and the policy the gateway enforces.</p>}>
         <section className="min-w-0 p-5">
           <div className="mb-4 flex items-end justify-between gap-3">
             <div>
@@ -110,13 +118,7 @@ export function AccessRulesPage() {
             </tbody>
           </table>
         </section>
-        <aside className="border-l border-line bg-sunken p-5">
-          {edit ? <RuleForm name={edit === "new" ? undefined : edit} repository={config.data?.repository} onDone={(n) => navigate({ search: n ? { rule: n } : {} })} />
-            : selected ? <RuleDetailPanel name={selected} isAdmin={isAdmin} gitops={gitops} repository={config.data?.repository}
-                onEdit={() => navigate({ search: { edit: selected } })} onDeleted={() => navigate({ search: {} })} />
-            : <p className="text-muted">Select a rule to see who it lets in and the policy the gateway enforces.</p>}
-        </aside>
-      </div>
+      </SideLayout>
     </Shell>
   );
 }
@@ -131,13 +133,14 @@ function RuleDetailPanel({ name, isAdmin, gitops, repository, onEdit, onDeleted 
     mutationFn: () => sendJSON("DELETE", `/api/access-rules/${encodeURIComponent(name)}`),
     onSuccess: (res) => { qc.invalidateQueries(); if (isProposed(res)) setPR(res.pullRequest); else onDeleted(); },
   });
-  if (q.isPending) return <DetailSkeleton />;
+  if (q.isPending) return <DetailSkeleton level={2} />;
   if (q.isError) return <p className="text-bad">{q.error.message}</p>;
   const r = q.data;
   return (
     <div className="space-y-5">
       <div>
-        <TitleHeading level={2} className="font-mono text-h2 font-medium">{r.name}</TitleHeading>
+        <TitleHeading level={2} className="text-h2 font-medium">{r.displayName || r.name}</TitleHeading>
+        {r.displayName && <p className="font-mono text-small text-muted">{r.name}</p>}
         <p className="text-small text-muted">AccessRule · {r.gitManaged ? "managed in Git" : r.createdBy ? `created in the console by ${r.createdBy}` : "applied directly to the cluster (for example with kubectl)"}</p>
       </div>
       <dl className="grid grid-cols-[76px_1fr] gap-x-3 gap-y-2">
@@ -187,6 +190,8 @@ function RuleForm({ name, repository, onDone }: { name?: string; repository?: st
   const qc = useQueryClient();
   const init = existing.data;
   const [ruleName, setRuleName] = useState("");
+  const rules = useRules();
+  const taken = useMemo(() => new Set(rules.data?.map((x) => x.name)), [rules.data]);
   const [everyone, setEveryone] = useState<boolean | null>(null);
   const [groups, setGroups] = useState<string[] | null>(null);
   const [users, setUsers] = useState<string[] | null>(null);
@@ -205,24 +210,21 @@ function RuleForm({ name, repository, onDone }: { name?: string; repository?: st
   const save = useMutation({
     mutationFn: (body: RuleInput) =>
       name ? sendJSON("PUT", `/api/access-rules/${encodeURIComponent(name)}`, body) : sendJSON("POST", "/api/access-rules", body),
-    onSuccess: (res) => { qc.invalidateQueries(); if (isProposed(res)) setPR(res.pullRequest); else onDone(name ?? ruleName); },
+    onSuccess: (res) => { qc.invalidateQueries(); if (isProposed(res)) setPR(res.pullRequest); else onDone(name ?? (res as RuleView).name); },
   });
+  const problems = ruleProblems({ displayName: ruleName, allSignedIn, groups: chosenGroups, users: chosenUsers, models: chosen, servers: chosenServers.length }, !name);
+  const f = useCreateForm({ problems, mutation: save, values: { ruleName, allSignedIn, chosenGroups, chosenUsers, chosen, chosenServers },
+    send: () => save.mutate({ ...(name ? {} : { displayName: ruleName.trim() }), allSignedIn,
+      groups: allSignedIn ? [] : chosenGroups, users: allSignedIn ? [] : chosenUsers, models: chosen, servers: chosenServers }),
+    fields: ["displayName", "name", "who", "canUse"] });
   if (name && existing.isPending) return null;
   if (pr) return <PullRequestNotice pr={pr} repository={repository} onDone={() => onDone(name)} />;
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    save.mutate({ ...(name ? {} : { name: ruleName }), allSignedIn,
-      groups: allSignedIn ? [] : chosenGroups, users: allSignedIn ? [] : chosenUsers, models: chosen, servers: chosenServers });
-  };
   const field = "w-full rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-body outline-none focus:border-accent";
   return (
-    <form onSubmit={submit} className="space-y-4">
+    <form {...f.form} aria-label={name ? `Edit ${name}` : "New access rule"} className="space-y-4">
       <h2 className="text-h2 font-semibold">{name ? `Edit ${name}` : "New access rule"}</h2>
-      {!name && (
-        <label className="block"><span className="mb-1 block text-muted">Name</span>
-          <input id="rule-name" className={field} value={ruleName} onChange={(e) => setRuleName(e.target.value)} placeholder="finance-payments" required /></label>
-      )}
-      <fieldset className="space-y-1.5">
+      {!name && <NameField value={ruleName} onChange={setRuleName} error={f.errors.displayName ?? f.errors.name} placeholder="Finance payments" naming={{ max: 63, fallback: "rule", taken }} />}
+      <fieldset className="space-y-1.5" tabIndex={-1} aria-invalid={f.errors.who ? true : undefined} aria-describedby={f.errors.who ? "rule-who-error" : undefined}>
         <legend className="mb-1 text-muted">Who</legend>
         <label className="flex items-center gap-2"><input id="who-some" type="radio" checked={!allSignedIn} onChange={() => setEveryone(false)} /> Groups and people</label>
         {!allSignedIn && (
@@ -234,8 +236,9 @@ function RuleForm({ name, repository, onDone }: { name?: string; repository?: st
           </div>
         )}
         <label className="flex items-center gap-2"><input id="who-everyone" type="radio" checked={allSignedIn} onChange={() => setEveryone(true)} /> Everyone signed in <span className="text-muted">(not service accounts)</span></label>
+        <FieldError id="rule-who-error" error={f.errors.who} />
       </fieldset>
-      <fieldset>
+      <fieldset tabIndex={-1} aria-invalid={f.errors.canUse ? true : undefined} aria-describedby={f.errors.canUse ? "rule-canuse-error" : undefined}>
         <legend className="mb-1 text-muted">Can use</legend>
         {models.data?.map((m) => (
           <label key={m.name} className="flex items-center gap-2 py-0.5">
@@ -280,11 +283,8 @@ function RuleForm({ name, repository, onDone }: { name?: string; repository?: st
           <p className="mt-1 rounded-md border border-warn bg-warn-soft p-2 text-small">This rule grants {toolCount} tools. Agents choose tools less reliably above about {TOOL_BUDGET}; consider only the tools this group needs.</p>
         )}
       </fieldset>
-      {save.isError && <p className="rounded-md border border-bad p-2 text-bad">{save.error.message}</p>}
-      <div className="flex gap-2">
-        <Button type="submit" className="w-auto" disabled={save.isPending}>{name ? "Save changes" : "Create rule"}</Button>
-        <Button type="button" variant="outline" className="w-auto" onClick={() => onDone(name)}>Cancel</Button>
-      </div>
+      <FieldError id="rule-canuse-error" error={f.errors.canUse} />
+      <SubmitBar label={name ? "Save changes" : "Create rule"} verb={name ? "save the rule" : "create the rule"} pending={save.isPending} problems={f.problems} formError={f.formError} onCancel={() => onDone(name)} />
       <p className="text-small text-muted">{repository ? "Saving opens a pull request; the change applies once it is merged." : "The change reaches the gateway within seconds."}</p>
     </form>
   );

@@ -5,6 +5,8 @@ import { sendJSON, useMe, useModels, useMyAccess } from "@/api";
 import { cn } from "@/lib/utils";
 import { FIRST_USE_TIMEOUT_MS, firstUseLine, keySetCommand, nextTabId, shellNames, toolTabs, usableModelIds, type Block, type Scope, type Shell as ShellName } from "@/lib/tool-setup";
 import { Button } from "@/components/ui/button";
+import { Field, SubmitBar, useCreateForm } from "@/components/form";
+import { keyProblems } from "@/lib/forms";
 import { Shell } from "@/components/shell";
 
 export type KeyView = { id: string; name: string; prefix: string; scope: "llm" | "mcp" | "both"; created: string;
@@ -187,21 +189,24 @@ function CreateKey({ settings, onClose }: { settings: KeySettings; onClose: () =
     mutationFn: () => sendJSON("POST", "/api/keys", { name: name.trim(), scope, days: Number(days) }) as Promise<Created>,
     onSuccess: (c) => { setCreated(c); qc.invalidateQueries({ queryKey: ["keys"] }); },
   });
+  const f = useCreateForm({ problems: keyProblems({ name }), mutation: create, values: { name, scope, days }, send: () => create.mutate(), fields: ["name", "scope", "days"] });
   if (created) return <KeyCreated created={created} onDone={() => { setCreated(null); create.reset(); onClose(); }} />;
   return (
-    <form className="space-y-3 rounded-md border border-line p-4" aria-label="New key" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
+    <form className="space-y-3 rounded-md border border-line p-4" aria-label="New key" {...f.form}>
       <h2 className="font-semibold">New key</h2>
-      <label className="block"><span className="mb-1 block text-muted">Name</span>
-        <input className={field} value={name} maxLength={100} onChange={(e) => setName(e.target.value)} placeholder="my laptop" required /></label>
+      <Field name="name" label="Name" error={f.errors.name} hint="Any characters. It helps you tell your keys apart.">
+        {(p) => <input {...p} className={field} value={name} onChange={(e) => setName(e.target.value)} placeholder="my laptop" autoComplete="off" />}
+      </Field>
       <div className="grid grid-cols-2 gap-3">
-        <label className="block"><span className="mb-1 block text-muted">Scope</span>
-          <select className={field} value={scope} onChange={(e) => setScope(e.target.value)}>
-            <option value="llm">LLM</option><option value="mcp">MCP</option><option value="both">LLM and MCP</option></select></label>
-        <label className="block"><span className="mb-1 block text-muted">End date</span>
-          <select className={field} value={days} onChange={(e) => setDays(e.target.value)}>
-            {options.map((d) => <option key={d} value={d}>{d} days from now</option>)}</select></label>
+        <Field name="scope" label="Scope" error={f.errors.scope}>
+          {(p) => <select {...p} className={field} value={scope} onChange={(e) => setScope(e.target.value)}>
+            <option value="llm">LLM</option><option value="mcp">MCP</option><option value="both">LLM and MCP</option></select>}
+        </Field>
+        <Field name="days" label="End date" error={f.errors.days}>
+          {(p) => <select {...p} className={field} value={days} onChange={(e) => setDays(e.target.value)}>
+            {options.map((d) => <option key={d} value={d}>{d} days from now</option>)}</select>}
+        </Field>
       </div>
-      {create.isError && <p className="text-bad" role="alert">{create.error.message}</p>}
       {create.isError && create.error.message.startsWith("Sign in again") && (
         // sessions from before the upgrade carry no sign-in time; signing out and in again gives one
         <Button type="button" variant="outline" className="w-auto" onClick={async () => {
@@ -209,10 +214,7 @@ function CreateKey({ settings, onClose }: { settings: KeySettings; onClose: () =
           window.location.assign("/login");
         }}>Sign out and sign in again</Button>
       )}
-      <div className="flex gap-2">
-        <Button type="submit" className="w-auto" disabled={create.isPending}>Create</Button>
-        <Button type="button" variant="outline" className="w-auto" onClick={onClose}>Cancel</Button>
-      </div>
+      <SubmitBar label="Create" verb="create the key" pending={create.isPending} problems={f.problems} formError={f.formError} onCancel={onClose} />
     </form>
   );
 }
@@ -232,11 +234,11 @@ export function KeysPage() {
   });
   const enabled = q.data?.settings.enabled;
   return (
-    <Shell crumb="You / Keys">
+    <Shell crumb="You / My keys">
       <section className="max-w-4xl space-y-4 p-5">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h1 className="text-h1 font-semibold tracking-tight">Keys</h1>
+            <h1 className="text-h1 font-semibold tracking-tight">My keys</h1>
             <p className="text-muted">Personal keys for tools that call the gateway, such as Claude Code or Cursor. A key acts as you, and stops on its end date.</p>
             <p className="text-muted">A key is not a service account: for a CI job or a background agent, ask an admin for a <a className="underline" href="https://ambitproject.dev/docs/service-accounts" target="_blank" rel="noreferrer">service account</a>.</p>
           </div>

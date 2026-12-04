@@ -25,11 +25,13 @@ func envInt(name string, def int) int {
 
 // seedSQL writes n records of one day: 55% LLM (a third of them through the router "auto"), 40% MCP tools/call, 5%
 // guard compression records. Each has the attributes of the gateway's access log (about 25 keys with values that do
-// not repeat), so the map column is as heavy as in production. The rows offset..offset+n of total spread over the day.
+// not repeat), so the map column is as heavy as in production. The person is independent of the other attributes (#494:
+// the Usage summary has one row for each combination), and a third of the calls carry the person's key ID. The rows
+// offset..offset+n of total spread over the day.
 // groups: how many groups exist; a person is in one or two of them.
 func seedSQL(day string, offset, n, total, groups int) string {
 	return fmt.Sprintf(`INSERT INTO otel_logs (Timestamp, LogAttributes)
-WITH number + %[3]d AS i, i %% 1000 AS u, intDiv(i, 1000) AS k,
+WITH number + %[3]d AS i, cityHash64(i, 11) %% 1000 AS u, intDiv(i, 1000) AS k,
      if(u %% 10 = 0, concat('["g', toString(u %% %[4]d), '","g', toString((u * 7 + 1) %% %[4]d), '"]'), concat('["g', toString(u %% %[4]d), '"]')) AS groups,
      arrayElement(['gemma','claude-sonnet','gemini-pro','gpt-small','llama','qwen','mistral','claude-haiku'], 1 + (i %% 8)) AS model,
      cityHash64(i) AS h
@@ -49,7 +51,8 @@ SELECT toDateTime64('%[1]s 00:00:00', 9, 'UTC') + toIntervalMillisecond(intDiv((
     'gen_ai.tool.name', if(i %% 20 >= 11 AND i %% 20 < 19, concat('tool_', toString(i %% 30)), ''),
     'ambit.kind', if(i %% 20 = 19, 'compression', ''), 'ambit.compress.type', arrayElement(['json','table','yaml','logs','test'], 1 + (i %% 5)),
     'ambit.compress.mode', 'lossless', 'ambit.compress.bytes_in', toString(8192 + h %% 400000), 'ambit.compress.bytes_out', toString(4000 + h %% 150000),
-    'ambit.compress.omitted', '0'
+    'ambit.compress.omitted', '0',
+    'ambit.key_id', if(h %% 10 < 3, concat('k', toString(u)), '')
   )
 FROM numbers(%[2]d)`, day, n, offset, groups, total)
 }
@@ -60,7 +63,7 @@ func TestQueryCost(t *testing.T) {
 	}
 	a := clickhouseTestDB(t, "savings_bench")
 	ctx := context.Background()
-	if err := EnsureSummaries(ctx, a.DB, 1095); err != nil {
+	if err := EnsureSummaries(ctx, a.DB, 1095, 365); err != nil {
 		t.Fatal(err)
 	}
 	perDay, block, groups := envInt("AMBIT_SAVINGS_BENCH_PER_DAY", 300_000), 20_000, envInt("AMBIT_SAVINGS_BENCH_GROUPS", 20)
@@ -98,6 +101,48 @@ func TestQueryCost(t *testing.T) {
 			t.Logf("new summary queries: %d LLM rows, %d compression rows", len(l), len(c))
 		}
 	}
+	// #494: the Usage summary (ambit_calls_daily_v2) against the same answer from otel_logs. The summary is read as the
+	// endpoints read it: the rows of the 30 days, and one breakdown by person.
+	scanSQL := `SELECT toString(day), kind, model, outcome, sum(calls), sum(would_refuse), sum(input_tokens), sum(output_tokens), sum(cached_input_tokens), sum(duration_ms)
+FROM (` + callsSelect(" AND Timestamp >= {from:DateTime64(9)} AND Timestamp < {to:DateTime64(9)}") + `) GROUP BY day, kind, model, outcome`
+	for i := 0; i < 3; i++ {
+		ctx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_comment": "usage-v2-scan"}), clickhouse.WithParameters(clickhouse.Parameters{
+			"from": from.Format("2006-01-02 15:04:05.000000000"), "to": to.Add(time.Hour).Format("2006-01-02 15:04:05.000000000")}))
+		rows, err := a.DB.QueryContext(ctx, scanSQL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for rows.Next() {
+			n++
+		}
+		rows.Close()
+		if i == 0 {
+			t.Logf("usage from otel_logs: %d rows", n)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		ctx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_comment": "usage-v2-summary"}))
+		r, err := a.UsageRows(ctx, from, to, UsageFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			t.Logf("usage summary rows: %d (table rows: see test/stepsavings.sh output)", len(r))
+		}
+	}
+	for _, by := range []string{"person", "model", "tool"} {
+		for i := 0; i < 3; i++ {
+			ctx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_comment": "usage-v2-by-" + by}))
+			r, err := a.UsageDimRows(ctx, by, from, to, UsageFilter{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				t.Logf("usage breakdown by %s: %d rows", by, len(r))
+			}
+		}
+	}
 	for i := 0; i < 3; i++ { // the Usage page after issue #215
 		ctx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"log_comment": "usage-new"}))
 		u, err := a.Usage(ctx, from, to.Add(time.Hour), nil)
@@ -117,7 +162,7 @@ func TestSummaryCardinality(t *testing.T) {
 	}
 	a := clickhouseTestDB(t, "savings_bench_card")
 	ctx := context.Background()
-	if err := EnsureSummaries(ctx, a.DB, 1095); err != nil {
+	if err := EnsureSummaries(ctx, a.DB, 1095, 365); err != nil {
 		t.Fatal(err)
 	}
 	end := time.Now().UTC().Truncate(24 * time.Hour)

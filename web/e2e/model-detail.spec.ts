@@ -10,7 +10,7 @@ test.describe("model page", () => {
     await setup(page);
     await page.goto("/models");
     await expect(row(page, "free-model")).toContainText("The provider rejected the key (401)");
-    await row(page, "free-model").getByText("Free model").click();
+    await row(page, "free-model").locator("td").nth(1).click();
     await expect(panel(page).getByTestId("problems")).toContainText("Degraded: The provider rejected the key (401)");
     await page.goto("/models/free-model");
     await expect(page.getByTestId("problems")).toContainText("Degraded: The provider rejected the key (401)");

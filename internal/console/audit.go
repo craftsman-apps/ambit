@@ -204,6 +204,7 @@ const callsWhere = `WHERE LogAttributes['ambit.kind'] = '' -- gateway records on
   AND ({server:String} = '' OR LogAttributes['mcp.target'] = {server:String})
   AND ({tool:String} = '' OR LogAttributes['gen_ai.tool.name'] = {tool:String})
   AND ({key:String} = '' OR LogAttributes['ambit.key_id'] = {key:String})
+  AND ({call:String} = '' OR LogAttributes['ambit.call_id'] = {call:String})
   AND ({identity:String} = '' OR LogAttributes['ambit.identity'] = {identity:String})
   AND ({guard:String} = '' OR ({guard:String} = 'any' AND match(LogAttributes['ambit.promptGuard'], ':(reject|audit|mask)"'))) -- a guard acted: rejected, would have rejected (audit mode) or masked
   AND ({calls_only:UInt8} = 0 OR LogAttributes['mcp.method.name'] IN ('', 'tools/call')) -- not the protocol messages
@@ -252,13 +253,13 @@ WHERE LogAttributes['ambit.kind'] = '' AND LogAttributes['jwt.email'] = {email:S
 // CallFilter narrows Calls. An empty field does not filter. Agent is an agent's name, Platform a declared platform, Ingress
 // private or public; Model, Server and Tool are names as the rows show them (an unknown name gives no calls); Outcome is
 // allowed, refused, failed or would-refuse; Key is a key ID, never a key; Identity is the recorded kind of the caller
-// (key, service account or jwt); CallsOnly leaves out protocol messages (tools/list, initialize and the like). Offset skips
+// (key, service account or jwt); Call is a call ID (the call panel reads one call by it; an unknown ID gives no calls); CallsOnly leaves out protocol messages (tools/list, initialize and the like). Offset skips
 // that many of the newest calls (paging). Guard is "any": only calls the prompt guard acted on (rejected, would have
 // rejected in audit mode, or masked); it is how the Overview counts guard findings.
 type CallFilter struct {
-	Agent, Platform, Ingress, Model, Server, Tool, Outcome, Key, Identity, Guard string
-	CallsOnly                                                                    bool
-	Offset                                                                       int
+	Agent, Platform, Ingress, Model, Server, Tool, Outcome, Key, Identity, Guard, Call string
+	CallsOnly                                                                          bool
+	Offset                                                                             int
 }
 
 // subjects reads the token subjects seen with an email: two steps, because ClickHouse 26.3 fails on IN (subquery) inside
@@ -289,7 +290,7 @@ func (f CallFilter) params(email string, subs []string, from, to time.Time) clic
 		calls = "1"
 	}
 	return clickhouse.Parameters{"email": chString(email), "subs": arrayLiteral(subs), "agent": f.Agent, "platform": f.Platform, "ingress": f.Ingress,
-		"model": chString(f.Model), "server": chString(f.Server), "tool": chString(f.Tool), "outcome": f.Outcome, "key": f.Key, "identity": f.Identity, "guard": f.Guard, "calls_only": calls,
+		"model": chString(f.Model), "server": chString(f.Server), "tool": chString(f.Tool), "outcome": f.Outcome, "key": f.Key, "identity": f.Identity, "guard": f.Guard, "call": chString(f.Call), "calls_only": calls,
 		"from": from.UTC().Format("2006-01-02 15:04:05.000000000"), "to": to.UTC().Format("2006-01-02 15:04:05.000000000")}
 }
 
@@ -713,11 +714,11 @@ var identities = map[string]string{"": "", "key": "key", "service-account": "ser
 // newest calls. A key must be a key ID: a pasted key is refused without being repeated.
 func callFilter(q url.Values) (CallFilter, int, error) {
 	f := CallFilter{Agent: q.Get("agent"), Platform: q.Get("platform_declared"), Ingress: q.Get("ingress"), Model: q.Get("model"),
-		Server: q.Get("server"), Tool: q.Get("tool"), Outcome: q.Get("outcome"), Key: q.Get("key"), Identity: q.Get("identity"), Guard: q.Get("guard")}
+		Server: q.Get("server"), Tool: q.Get("tool"), Outcome: q.Get("outcome"), Key: q.Get("key"), Identity: q.Get("identity"), Guard: q.Get("guard"), Call: q.Get("call")}
 	if f.Guard != "" && f.Guard != "any" {
 		return f, 0, fmt.Errorf("guard is any")
 	}
-	for _, v := range []string{q.Get("email"), f.Agent, f.Platform, f.Model, f.Server, f.Tool} {
+	for _, v := range []string{q.Get("email"), f.Agent, f.Platform, f.Model, f.Server, f.Tool, f.Call} {
 		if keyShaped.MatchString(v) {
 			return f, 0, errKeyValue
 		}
@@ -728,9 +729,9 @@ func callFilter(q url.Values) (CallFilter, int, error) {
 	if f.Ingress != "" && f.Ingress != "private" && f.Ingress != "public" {
 		return f, 0, fmt.Errorf("ingress is private or public")
 	}
-	for _, v := range []string{f.Model, f.Server, f.Tool} {
+	for _, v := range []string{f.Model, f.Server, f.Tool, f.Call} {
 		if !callName(v) {
-			return f, 0, fmt.Errorf("model, server and tool are names of at most 200 characters, without control characters")
+			return f, 0, fmt.Errorf("model, server, tool and call are at most 200 characters, without control characters")
 		}
 	}
 	if !slices.Contains([]string{"", "allowed", "refused", "failed", "would-refuse"}, f.Outcome) {
@@ -847,7 +848,7 @@ func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter
 		}
 		// limited: more calls match than this answer holds (the next page, or a narrower period).
 		writeJSON(w, http.StatusOK, map[string]any{"email": email, "agent": f.Agent, "platform_declared": f.Platform, "ingress": f.Ingress,
-			"model": f.Model, "server": f.Server, "tool": f.Tool, "outcome": f.Outcome, "key": f.Key, "identity": q.Get("identity"),
+			"model": f.Model, "server": f.Server, "tool": f.Tool, "call": f.Call, "outcome": f.Outcome, "key": f.Key, "identity": q.Get("identity"),
 			"from": from, "to": to, "calls": calls, "total": total, "limit": limit, "offset": f.Offset, "limited": more})
 	}))
 	// Deprecated since 0.7.0 (docs/usage.md): GET /api/usage/summary answers the same question and more. It stays one release.

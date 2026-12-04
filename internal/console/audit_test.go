@@ -368,6 +368,15 @@ func TestCallFilterParsing(t *testing.T) {
 	if _, _, err = callFilter(url.Values{"guard": {"reject"}}); err == nil {
 		t.Fatal("guard=reject must be refused")
 	}
+	// call is a call ID (the call panel's lookup); a key-shaped or control-character value is refused.
+	if f, _, err = callFilter(url.Values{"call": {"0a1b2c3d4e5f"}}); err != nil || f.Call != "0a1b2c3d4e5f" || !strings.Contains(callsSQL, "{call:String}") || !strings.Contains(callsCountSQL, "{call:String}") {
+		t.Fatalf("call: %+v %v", f, err)
+	}
+	for _, bad := range []string{"ambit_" + strings.Repeat("Q", 43), "a\nb", strings.Repeat("x", 201)} {
+		if _, _, err = callFilter(url.Values{"call": {bad}}); err == nil || strings.Contains(err.Error(), "QQQ") {
+			t.Fatalf("call %q must be refused: %v", bad, err)
+		}
+	}
 	_, _, err = callFilter(url.Values{"key": {"ambit_" + strings.Repeat("Q", 43)}})
 	if err == nil || strings.Contains(err.Error(), "QQQ") {
 		t.Fatalf("a key value must be refused without being repeated: %v", err)

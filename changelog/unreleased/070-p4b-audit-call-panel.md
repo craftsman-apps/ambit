@@ -1,0 +1,2 @@
+- On **Audit**, each call is now one line. Click a call to open a **call panel** with everything about it: who made it (a person, a service account, or an agent with its owner then and now), what it was called with, the entrance, the server or model (as links to their pages), the outcome and the reason, the audit-only verdict and the rules version, the guard results, the tokens and the call ID. The call ID is in the address (`?call=`), so you can send a link to one call.
+- The Audit API has a new filter `call=<call ID>`: it returns that one call, or no call.

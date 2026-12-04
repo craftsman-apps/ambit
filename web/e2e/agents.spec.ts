@@ -27,7 +27,7 @@ const servers = [
 ];
 const call = (time: string, extra: Record<string, unknown> = {}) => ({
   time, email: "user09@example.com", route: "ambit/mcp", method: "tools/call", server: "crm", tool: "read_contact", model: "", status: "200", error: "",
-  inputTokens: 0, outputTokens: 0, router: "", label: "", labelReason: "", ...extra });
+  callId: `call-${time}`, inputTokens: 0, outputTokens: 0, router: "", label: "", labelReason: "", ...extra });
 const agentCall = (time: string, extra: Record<string, unknown> = {}) => call(time, {
   agent: "grok-bot-x7k2pq", agentMode: "person", agentOwnerAtIssue: "user09@example.com", agentOwnerNow: "user09@example.com", platformDeclared: "grok", ingress: "private", ...extra });
 
@@ -356,9 +356,16 @@ test("Audit filters: agent, declared platform and entrance; the agent badge; own
   const first = page.getByRole("row", { name: /tools\/call · read_contact/ });
   await expect(first.getByTestId("agent-badge")).toHaveText("agent");
   await expect(first.getByTestId("ingress-badge")).toHaveText("public");
-  await expect(first.getByTestId("agent-detail")).toContainText("grok-bot-x7k2pq (person mode)");
-  await expect(first.getByTestId("agent-detail")).toContainText("declared platform: Grok Bot");
-  await expect(first.getByTestId("agent-detail")).toContainText("owner at issue: user09@example.com · owner now: user02@example.com");
+  await expect(first.getByTestId("agent-detail")).toHaveCount(0); // a row is one line; the agent's facts are in the call panel
+  await first.locator("td").first().click();
+  const panel = page.locator("[data-quick-look]");
+  await expect(panel).toContainText("Agent grok-bot-x7k2pq (person mode)");
+  await expect(panel).toContainText("Declared platform");
+  await expect(panel).toContainText("Grok Bot");
+  await expect(panel).toContainText("Owner when the key was made");
+  await expect(panel).toContainText("user09@example.com");
+  await expect(panel).toContainText("Owner now");
+  await expect(panel).toContainText("user02@example.com");
   const plainRow = page.getByRole("row", { name: /tools\/call · search/ });
   await expect(plainRow).toHaveCount(1);
   await expect(plainRow.getByTestId("agent-badge")).toHaveCount(0);
@@ -370,9 +377,10 @@ test("Audit filters: agent, declared platform and entrance; the agent badge; own
   await search();
   const second = page.getByRole("row", { name: /tools\/call · search/ });
   await expect(second).toHaveCount(1);
-  await expect(second.getByTestId("agent-detail")).toContainText("nightly-report (itself mode)");
-  await expect(second.getByTestId("agent-detail")).toContainText("declared platform: AWS AgentCore");
-  await expect(second.getByTestId("agent-detail")).not.toContainText("owner now");
+  await second.locator("td").first().click();
+  await expect(page.locator("[data-quick-look]")).toContainText("Agent nightly-report (itself mode)");
+  await expect(page.locator("[data-quick-look]")).toContainText("AWS AgentCore");
+  await expect(page.locator("[data-quick-look]")).toContainText("group:platform");
   await expect(second.getByTestId("ingress-badge")).toHaveCount(0);
   expect(params().get("email")).toBeNull();
 
@@ -397,7 +405,7 @@ test("Audit filters: agent, declared platform and entrance; the agent badge; own
   const text = (await (await import("node:fs/promises")).readFile((await download.path())!, "utf8"));
   const [head, row1] = text.split("\n");
   expect(head.endsWith(",agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,call_id")).toBe(true);
-  expect(row1.endsWith('"grok-bot-x7k2pq","person","user09@example.com","user02@example.com","grok","","","public",""')).toBe(true);
+  expect(row1.endsWith('"grok-bot-x7k2pq","person","user09@example.com","user02@example.com","grok","","","public","call-2026-11-25T09:00:00Z"')).toBe(true); // the call ID is the last column
 });
 
 test("Audit: switching to another search sends only what applies to it", async ({ page }) => {

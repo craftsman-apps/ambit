@@ -114,7 +114,7 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
 // The panel content: a close button, a link to the full page, and the object's sections (1 to 4) inside. The list puts it
 // in SideLayout's `side` and gives SideLayout the accessible name ("Quick look: <name>"), the width and the drawer.
 // top: a bar above the toolbar (the servers panel says how many requests wait for an approver).
-// fullPage: left out for a kind that has no page (All keys: the other person's key has no page of its own).
+// fullPage: left out for a kind that has no page (an Audit call; All keys: the other person's key).
 export function QuickLook({ fullPage, onClose, top, children }: { fullPage?: string; onClose: () => void; top?: ReactNode; children: ReactNode }) {
   const drawer = useLayout() === "tablet"; // the drawer has its own close button
   return (

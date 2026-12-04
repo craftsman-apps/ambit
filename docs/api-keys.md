@@ -20,6 +20,8 @@ that person's token: the same access rules, budgets, audit records and offboardi
 
 ## Create and use a key
 
+In a terminal you can make the key with `ambit key create --console-url <console address>`: you confirm a code on the console page `/cli`, and the CLI stores the key in your keychain (see [`ambit key create`](cli.md#ambit-key-create)). The same key can be made in the console:
+
 1. Sign in to the console and open **Keys**.
 2. Give the key a name, choose the scope and the end date, and create it.
 3. Copy the key, choose the tab for your tool and copy its snippet. The console fills in your company's addresses and
@@ -89,6 +91,16 @@ opencode and Cursor. The model list on the screen shows only the models your acc
 key, the console shows "Waiting for the first request with this key…" and then "First request seen at HH:MM". This
 uses the same last-use data as the **Last used** column. Without the audit trail the console shows no line. After 5
 minutes without a request it says "No request seen yet. Check the steps above, or see Audit."
+
+## How `ambit key create` signs in
+
+The key API of the console accepts only a person who is signed in the browser. The CLI has no browser session, so `ambit key create` uses a device sign-in:
+
+1. The CLI asks the console for a request (`POST /auth/cli/start`, no sign-in needed) and sends the key it wants (name, scope, end date) and the computer name. The console checks the key rules at once, so a refused request fails before you open a browser. The answer holds a code (8 letters and digits without look-alikes, shown as `ABCD-2345`) and a secret that only the CLI knows.
+2. In the console you open `/cli` and type the code. The page shows the key, the computer name (self-reported: the console cannot check it) and the time, and you confirm or deny. Only the browser session that typed the code can answer.
+3. The CLI asks for the answer with the secret in the body of `POST /auth/cli/poll`. After a confirmation it receives a grant once. The CLI sends it to `POST /api/keys`, and the key is made for you, with the same rules as in the console.
+
+The code, the secret and the grant are never in a web address, and the console logs none of them. A request lives 10 minutes. A grant lives 5 minutes, works once, works only for the key you saw, and only at `POST /api/keys`. It ends when your console session ends (sign-out, offboarding). A code can be looked up 5 times; a session may type 5 wrong codes in 10 minutes, and all sessions together 30. The console keeps requests in memory: a restart ends the open ones, and you run the command again. A person who tricks you into confirming a code that is not yours gets a key that acts as you, which is why the page says to confirm only a command you started yourself, just now. The history in **Settings > Keys** records who opened, confirmed or denied a request (`cli-signin-open`, `cli-signin-confirm`, `cli-signin-deny`) and the key that was made.
 
 ## Where the Ambit CLI keeps the key
 

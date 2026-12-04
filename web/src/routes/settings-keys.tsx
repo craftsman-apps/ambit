@@ -1,93 +1,206 @@
-import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { sendJSON, useConfig } from "@/api";
+import { useEffect, useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { useConfig } from "@/api";
 import { Button } from "@/components/ui/button";
+import { errorText, useQuickLook } from "@/components/detail";
 import { Shell } from "@/components/shell";
-import { day, isServiceAccount, statusText, type KeyList } from "@/routes/keys";
+import { SideLayout } from "@/components/side-layout";
+import { accountName, actionCodes, actionLabel, countText, day, filterHistory, filterKeys, filtering, historyRows, keyKind, keyKinds, keyNotes, noFilter, noHistoryFilter, pageCount, pageOf,
+  settingsGroups, type HistoryFilter, type HistoryRow, type KeyFilter } from "@/lib/key-detail";
+import { statusText, scopeName, type KeyView } from "@/routes/keys";
+import { KeyQuickLook, OwnerCell, useAdminKeys, useKeyEvents } from "@/routes/key-detail";
 
-// The history of a key made by the command (ambit key create) holds JSON; the other details are plain text.
-const detailLabels: Record<string, string> = { via: "Via", machine: "Computer", name: "Key name", scope: "Opens", days: "Days", request: "Request", from: "Asked from", forwardedFor: "Forwarded for (not verified)" };
-function detailText(d: string): string {
-  if (!d.startsWith("{")) return d;
-  try {
-    const o = JSON.parse(d) as Record<string, unknown>;
-    return Object.entries(o).filter(([, v]) => v !== "" && v != null).map(([k, v]) => `${detailLabels[k] ?? k}: ${String(v)}`).join("; ");
-  } catch { return d; }
-}
-type KeyEvent = { at: string; actor: string; action: string; keyId: string; email: string; detail: string };
-async function get<T>(url: string): Promise<T> {
-  const r = await fetch(url, { credentials: "same-origin" });
-  if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `${url} returned ${r.status}`);
-  return r.json();
+// All keys (Settings, admins): the settings in words, every key in a table with a quick look (?key=<key ID>), and the
+// History of key changes in words. The settings are Helm values: read-only here.
+
+const th = "px-3 py-2.5 text-left font-mono text-label font-medium uppercase tracking-[.1em] text-muted";
+const control = "rounded-md border border-line bg-surface px-2.5 py-1.5 text-body outline-none focus:border-accent";
+const linkClass = "text-accent-text underline";
+const ROWS = 200; // the table draws this many keys at a time
+
+function Settings({ settings }: { settings: Parameters<typeof settingsGroups>[0] }) {
+  return (
+    <section aria-labelledby="key-settings" className="space-y-3">
+      <h2 id="key-settings" className="font-semibold">Settings</h2>
+      <div className="grid gap-x-10 gap-y-4 md:grid-cols-2">
+        {settingsGroups(settings).map((g) => (
+          <div key={g.title} data-testid={`settings-${g.title.toLowerCase().replace(/ /g, "-")}`}>
+            <h3 className="mb-1.5 text-muted">{g.title}</h3>
+            <dl className="grid grid-cols-[minmax(8rem,13rem)_1fr] gap-x-3 gap-y-1.5">
+              {g.rows.map(([label, value]) => <div key={label} className="contents"><dt className="text-muted">{label}</dt><dd>{value}</dd></div>)}
+            </dl>
+          </div>
+        ))}
+      </div>
+      <p className="text-small text-muted" data-testid="how-to-change">
+        <span className="font-medium text-ink">How to change.</span> These are Helm values; this page cannot change them. Set them in the Helm values and upgrade the release
+        (with the Ambit CLI: <span className="font-mono">ambit upgrade --reuse-values -f change.yaml</span>, where the file holds only the values you change).
+        {settingsGroups(settings).map((g) => (
+          <span key={g.title} className="block">{g.title}: {g.values.map((v, i) => <span key={v}>{i > 0 && ", "}<span className="font-mono">{v}</span></span>)}.{" "}
+            <a className={linkClass} href={g.docs} target="_blank" rel="noopener noreferrer">Documentation</a></span>))}
+      </p>
+    </section>
+  );
 }
 
-// Admin view (read-only settings; they are Helm values), every key, and the history of key changes.
+function Filters({ filter, onChange }: { filter: KeyFilter; onChange: (f: KeyFilter) => void }) {
+  return (
+    <form role="search" aria-label="Filter keys" className="flex flex-wrap items-end gap-3" onSubmit={(e) => e.preventDefault()}>
+      <label className="block"><span className="mb-1 block text-small text-muted">Search by key name</span>
+        <input type="search" className={`${control} w-48`} value={filter.q} onChange={(e) => onChange({ ...filter, q: e.target.value })} autoComplete="off" /></label>
+      <label className="block"><span className="mb-1 block text-small text-muted">Kind</span>
+        <select className={control} value={filter.kind} onChange={(e) => onChange({ ...filter, kind: e.target.value as KeyFilter["kind"] })}>
+          <option value="">All kinds</option>{keyKinds.map((k) => <option key={k} value={k}>{k.charAt(0).toUpperCase() + k.slice(1)}</option>)}</select></label>
+      <label className="block"><span className="mb-1 block text-small text-muted">Status</span>
+        <select className={control} value={filter.status} onChange={(e) => onChange({ ...filter, status: e.target.value as KeyFilter["status"] })}>
+          <option value="">Any status</option><option value="active">Active</option><option value="stops-soon">Stops soon</option><option value="stopped">Stopped</option></select></label>
+      <label className="block"><span className="mb-1 block text-small text-muted">Owner</span>
+        <input type="search" className={`${control} w-48`} value={filter.owner} onChange={(e) => onChange({ ...filter, owner: e.target.value })} placeholder="ana@example.com" autoComplete="off" /></label>
+      {filtering(filter) && <Button type="button" variant="outline" className="w-auto" onClick={() => onChange(noFilter)}>Clear filters</Button>}
+    </form>
+  );
+}
+
+function KeyRow({ k, ql, available }: { k: KeyView; ql: ReturnType<typeof useQuickLook>; available: boolean }) {
+  const notes = keyNotes(k, available, Date.now()).filter((n) => !n.startsWith("End date lowered"));
+  return (
+    <tr {...ql.rowProps(k.id)} className={ql.rowClass(k.id)} data-testid={`key-row-${k.id}`}>
+      <td className="px-3 py-2.5 [overflow-wrap:anywhere]"><OwnerCell k={k} /></td>
+      <td className="px-3 py-2.5 [overflow-wrap:anywhere]">{k.name}</td>
+      <td className="whitespace-nowrap px-3 py-2.5">{keyKind(k)}</td>
+      <td className="whitespace-nowrap px-3 py-2.5">{scopeName[k.scope]}</td>
+      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-small">{k.prefix}</td>
+      <td className="px-3 py-2.5">{statusText(k)}{notes.map((n) => <span key={n} className="block text-small text-warn">{n}</span>)}</td>
+      <td className="whitespace-nowrap px-3 py-2.5">{day(k.until)}</td>
+      <td className="whitespace-nowrap px-3 py-2.5">{k.lastUsed ? day(k.lastUsed) : available ? "not yet" : "unknown"}</td>
+    </tr>
+  );
+}
+
+function KeysTable() {
+  const keys = useAdminKeys();
+  const [filter, setFilter] = useState<KeyFilter>(noFilter);
+  const [limit, setLimit] = useState(ROWS);
+  const all = keys.data?.keys ?? [];
+  const shown = filterKeys(all, filter);
+  const available = keys.data?.settings.lastUsedAvailable ?? false;
+  const ql = useQuickLook("key", shown.map((k) => k.id), () => "/settings/keys", { page: false });
+  useEffect(() => setLimit(ROWS), [filter]);
+  return (
+    <SideLayout kind="keys" label={`Quick look: ${ql.selected ?? ""}`} open={ql.selected !== undefined} onClose={ql.close} phone="below"
+      side={ql.selected !== undefined ? <KeyQuickLook id={ql.selected} onClose={ql.close} /> : null}>
+      <div className="min-w-0 space-y-3 p-5">
+        <div className="flex flex-wrap items-baseline gap-x-4">
+          <h2 className="font-semibold">Keys</h2>
+          {keys.data && <p role="status" data-testid="key-count" className="text-muted">{countText(shown.length, all.length)}</p>}
+        </div>
+        {keys.isError && <p className="text-bad" role="alert">{errorText(keys.error, "all keys")}</p>}
+        <Filters filter={filter} onChange={setFilter} />
+        {keys.data && all.length === 0 && <p className="text-muted">Nobody has a key.</p>}
+        {all.length > 0 && (
+          <div className="relative overflow-x-auto"><table className="w-full border-collapse text-left">
+            <caption className="sr-only">Every key. A row opens the key in a panel.</caption>
+            <thead><tr className="border-b border-line">
+              <th scope="col" className={th}>Owner</th><th scope="col" className={th}>Name</th><th scope="col" className={th}>Kind</th><th scope="col" className={th}>Scope</th>
+              <th scope="col" className={th}>Starts with</th><th scope="col" className={th}>Status</th><th scope="col" className={th}>Stops on</th><th scope="col" className={th}>Last used</th></tr></thead>
+            <tbody>
+              {shown.slice(0, limit).map((k) => <KeyRow key={k.id} k={k} ql={ql} available={available} />)}
+              {shown.length === 0 && <tr><td colSpan={8} className="px-3 py-6 text-muted">No key matches the filters.</td></tr>}
+            </tbody>
+          </table></div>
+        )}
+        {shown.length > limit && <Button variant="outline" className="w-auto" onClick={() => setLimit(limit + ROWS)}>Show {Math.min(ROWS, shown.length - limit)} more keys</Button>}
+      </div>
+    </SideLayout>
+  );
+}
+
+// ---- History ----
+
+function KeyCell({ r, live }: { r: HistoryRow; live: Set<string> }) {
+  if (!r.keyId) return <span className="text-muted">–</span>;
+  const label = r.keyName ? <>{r.keyName} <span className="font-mono text-small text-muted">{r.keyPrefix}</span></> : <span className="font-mono text-small">Key {r.keyId}</span>;
+  return live.has(r.keyId) ? <Link to="/settings/keys" search={{ key: r.keyId }} className={linkClass}>{label}</Link> : <>{label} <span className="text-muted">(deleted)</span></>;
+}
+function OwnerText({ owner }: { owner: string }) {
+  const account = accountName(owner);
+  return account ? <Link to={`/settings/service-accounts/${encodeURIComponent(account)}`} className={linkClass}>{owner}</Link> : <>{owner || <span className="text-muted">–</span>}</>;
+}
+
+function History() {
+  const events = useKeyEvents();
+  const keys = useAdminKeys();
+  const [filter, setFilter] = useState<HistoryFilter>(noHistoryFilter);
+  const [page, setPage] = useState(0);
+  const rows = historyRows(events.data?.events ?? [], keys.data?.keys ?? []);
+  const shown = filterHistory(rows, filter);
+  const pages = pageCount(shown.length);
+  const at = Math.min(page, pages - 1);
+  const live = new Set((keys.data?.keys ?? []).map((k) => k.id));
+  const present = actionCodes.filter((c) => rows.some((r) => r.code === c));
+  const change = (f: HistoryFilter) => { setFilter(f); setPage(0); };
+  return (
+    <section aria-labelledby="key-history-title" className="space-y-3 p-5 pt-0">
+      <div className="flex flex-wrap items-baseline gap-x-4">
+        <h2 id="key-history-title" className="font-semibold">History</h2>
+        {events.data && <p role="status" data-testid="history-count" className="text-muted">{shown.length === rows.length ? `${rows.length} changes` : `${shown.length} of ${rows.length} changes`}</p>}
+      </div>
+      <p className="text-small text-muted">The newest 500 changes of all keys, newest first. It never shows a key or its hash. Times are UTC.</p>
+      {events.isError && <p className="text-bad" role="alert">{errorText(events.error, "the key history")}</p>}
+      <form role="search" aria-label="Filter the history" className="flex flex-wrap items-end gap-3" onSubmit={(e) => e.preventDefault()}>
+        <label className="block"><span className="mb-1 block text-small text-muted">Action</span>
+          <select className={control} value={filter.action} onChange={(e) => change({ ...filter, action: e.target.value })}>
+            <option value="">All actions</option>{present.map((c) => <option key={c} value={c}>{actionLabel(c)}</option>)}</select></label>
+        <label className="block"><span className="mb-1 block text-small text-muted">Owner</span>
+          <input type="search" className={`${control} w-48`} value={filter.owner} onChange={(e) => change({ ...filter, owner: e.target.value })} placeholder="ana@example.com" autoComplete="off" /></label>
+        {(filter.action || filter.owner) && <Button type="button" variant="outline" className="w-auto" onClick={() => change(noHistoryFilter)}>Clear filters</Button>}
+      </form>
+      {events.data && rows.length === 0 && <p className="text-muted">No changes recorded.</p>}
+      {rows.length > 0 && (
+        <div className="relative overflow-x-auto"><table className="w-full border-collapse text-left" data-testid="history-table">
+          <caption className="sr-only">History of key changes</caption>
+          <thead><tr className="border-b border-line">
+            <th scope="col" className={th}>When</th><th scope="col" className={th}>Who</th><th scope="col" className={th}>Action</th>
+            <th scope="col" className={th}>Key</th><th scope="col" className={th}>Owner</th><th scope="col" className={th}>Detail</th></tr></thead>
+          <tbody>
+            {pageOf(shown, at).map((r) => (
+              <tr key={r.key} className="border-b border-line-soft align-top">
+                <td className="whitespace-nowrap px-3 py-2.5 font-mono text-small">{r.when}</td>
+                <td className="px-3 py-2.5 [overflow-wrap:anywhere]">{r.who}{r.reason && <span className="block text-small text-muted">{r.reason}</span>}</td>
+                <td className="px-3 py-2.5">{r.action}</td>
+                <td className="px-3 py-2.5 [overflow-wrap:anywhere]"><KeyCell r={r} live={live} /></td>
+                <td className="px-3 py-2.5 [overflow-wrap:anywhere]"><OwnerText owner={r.owner} /></td>
+                <td className="px-3 py-2.5 text-muted [overflow-wrap:anywhere]">{r.detail}</td>
+              </tr>))}
+            {shown.length === 0 && <tr><td colSpan={6} className="px-3 py-6 text-muted">No change matches the filters.</td></tr>}
+          </tbody>
+        </table></div>
+      )}
+      {pages > 1 && (
+        <nav aria-label="History pages" className="flex items-center gap-3">
+          <Button variant="outline" className="w-auto" disabled={at === 0} onClick={() => setPage(at - 1)}>Newer</Button>
+          <span className="text-muted" data-testid="history-page">Page {at + 1} of {pages}</span>
+          <Button variant="outline" className="w-auto" disabled={at >= pages - 1} onClick={() => setPage(at + 1)}>Older</Button>
+        </nav>
+      )}
+    </section>
+  );
+}
+
 export function SettingsKeysPage() {
-  const keys = useQuery({ queryKey: ["admin-keys"], queryFn: () => get<KeyList>("/api/admin/keys") });
-  const events = useQuery({ queryKey: ["admin-key-events"], queryFn: () => get<{ events: KeyEvent[] | null }>("/api/admin/key-events") });
-  const qc = useQueryClient();
-  const [confirm, setConfirm] = useState<string | null>(null);
-  const revoke = useMutation({
-    mutationFn: (id: string) => sendJSON("DELETE", `/api/admin/keys/${encodeURIComponent(id)}`),
-    onSuccess: () => { setConfirm(null); qc.invalidateQueries({ queryKey: ["admin-keys"] }); qc.invalidateQueries({ queryKey: ["admin-key-events"] }); qc.invalidateQueries({ queryKey: ["keys"] }); },
-  });
-  const s = keys.data?.settings;
+  const keys = useAdminKeys();
   const config = useConfig();
   return (
     <Shell crumb="Settings / All keys">
-      <section className="max-w-4xl space-y-5 p-5">
-        <h1 className="text-h1 font-semibold tracking-tight">All keys</h1>
-        {s && (
-          <div className="space-y-1">
-            <dl className="grid grid-cols-[170px_1fr] gap-x-3 gap-y-1.5">
-              <dt className="text-muted">Personal keys</dt><dd>{s.enabled ? "On" : "Off"}</dd>
-              <dt className="text-muted">Inactivity limit</dt><dd>{s.inactivityDays} days</dd>
-              <dt className="text-muted">Longest end date</dt><dd>{s.maxDays} days</dd>
-            </dl>
-            <p className="text-small text-muted">Set in the Helm values (apiKeys.*)</p>
-          </div>
-        )}
-        {config.data?.mode === "gitops" && <p className="text-muted">Keys are written by the console directly, not through Git.</p>}
-        {keys.isError && <p className="text-bad" role="alert">{keys.error.message}</p>}
-        {revoke.isError && <p className="text-bad" role="alert">{revoke.error.message}</p>}
-        <h2 className="font-semibold">All keys</h2>
-        {keys.data?.keys.length === 0 && <p className="text-muted">Nobody has a key.</p>}
-        {!!keys.data?.keys.length && (
-          <table className="w-full border-collapse text-left">
-            <thead><tr className="border-b border-line text-muted"><th className="py-1.5 font-normal">Owner</th><th className="font-normal">Name</th>
-              <th className="font-normal">Starts with</th><th className="font-normal">Status</th><th className="font-normal">Stops on</th><th className="font-normal">Last used</th><th /></tr></thead>
-            <tbody>
-              {keys.data.keys.map((k) => (
-                <tr key={k.id} className="border-b border-line-soft">
-                  <td className="py-1.5">{k.owner}{isServiceAccount(k.owner) && <span className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-mono text-small text-muted">service account</span>}</td><td>{k.name}</td><td className="font-mono text-small">{k.prefix}</td>
-                  <td>{statusText(k)}</td><td>{day(k.until)}</td><td>{k.lastUsed ? day(k.lastUsed) : "unknown"}</td>
-                  <td className="text-right">
-                    {confirm === k.id ? (
-                      <span className="inline-flex gap-2" role="alert">
-                        <Button className="w-auto py-1" disabled={revoke.isPending} onClick={() => revoke.mutate(k.id)}>Revoke key</Button>
-                        <Button variant="outline" className="w-auto py-1" onClick={() => setConfirm(null)}>Keep it</Button>
-                      </span>
-                    ) : <Button variant="outline" className="w-auto py-1" onClick={() => setConfirm(k.id)}>Revoke</Button>}
-                  </td>
-                </tr>))}
-            </tbody>
-          </table>
-        )}
-        <h2 className="font-semibold">History</h2>
-        {events.isError && <p className="text-bad" role="alert">{events.error.message}</p>}
-        {!events.data?.events?.length ? <p className="text-muted">No changes recorded.</p> : (
-          <table className="w-full border-collapse text-left">
-            <thead><tr className="border-b border-line text-muted"><th className="py-1.5 font-normal">When</th><th className="font-normal">Who</th>
-              <th className="font-normal">Action</th><th className="font-normal">Owner</th><th className="font-normal">Detail</th></tr></thead>
-            <tbody>
-              {events.data.events.map((e, i) => (
-                <tr key={i} className="border-b border-line-soft">
-                  <td className="py-1.5 font-mono text-small">{e.at.replace("T", " ").slice(0, 16)}</td><td>{e.actor}</td><td>{e.action}</td><td>{e.email}</td><td>{detailText(e.detail)}</td>
-                </tr>))}
-            </tbody>
-          </table>
-        )}
-      </section>
+      <div className="space-y-6">
+        <div className="max-w-5xl space-y-5 p-5 pb-0">
+          <h1 className="text-h1 font-semibold tracking-tight">All keys</h1>
+          {keys.data && <Settings settings={keys.data.settings} />}
+          {config.data?.mode === "gitops" && <p className="text-muted">Keys are written by the console directly, not through Git.</p>}
+        </div>
+        <KeysTable />
+        <History />
+      </div>
     </Shell>
   );
 }

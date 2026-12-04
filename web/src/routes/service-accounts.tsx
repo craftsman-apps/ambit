@@ -1,31 +1,34 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { sendJSON, useConfig, useGroups } from "@/api";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { getJSON, sendJSON, useConfig, useGroups } from "@/api";
 import { ciTabs } from "@/lib/tool-setup";
 import { Button } from "@/components/ui/button";
 import { Field, NameField, SubmitBar, useCreateForm } from "@/components/form";
 import { accountProblems, keyProblems, savedAs } from "@/lib/forms";
+import { errorText } from "@/components/detail";
 import { Shell } from "@/components/shell";
-import { ConnectTool, CopyBlock, FirstUse, day, field, scopeName, statusText, type KeyView, type URLs } from "@/routes/keys";
+import { ConnectTool, CopyBlock, FirstUse, day, field, type KeyView, type URLs } from "@/routes/keys";
 
 // Settings → Service accounts (admins only): non-human identities <name>@svc.ambit.internal for CI jobs and agents.
 // The console has each key's hash only; a new key is shown once, here, and never again.
 
-type Settings = { enabled: boolean; maxDays: number; exposureDays: number; lastUsedAvailable: boolean };
-type Account = { name: string; displayName: string; identity: string; group: string; description: string; created: string; createdBy: string;
+export type Settings = { enabled: boolean; maxDays: number; exposureDays: number; lastUsedAvailable: boolean };
+export type Account = { name: string; displayName: string; identity: string; group: string; groupSeen: string | null; description: string; created: string; createdBy: string;
   keys: KeyView[]; warnings: string[] };
-type AccountList = { settings: Settings; accounts: Account[]; urls: URLs };
+export type AccountList = { settings: Settings; accounts: Account[]; urls: URLs };
 type Created = { key: string; view: KeyView; urls: URLs };
 
 const DOMAIN = "@svc.ambit.internal";
-
-async function get<T>(url: string): Promise<T> {
-  const r = await fetch(url, { credentials: "same-origin" });
-  if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `${url} returned ${r.status}`);
-  return r.json();
+const th = "px-3 py-2.5 text-left font-mono text-label font-medium uppercase tracking-[.1em] text-muted";
+// The newest use of any key of the account; "not yet" when none was used, "unknown" without the audit trail.
+export function lastUse(a: Account, available: boolean): string {
+  const t = a.keys.map((k) => k.lastUsed).filter((x): x is string => !!x).sort().pop();
+  return t ? day(t) : available ? "not yet" : "unknown";
 }
-const useAccounts = () => useQuery({ queryKey: ["service-accounts"], queryFn: () => get<AccountList>("/api/admin/service-accounts") });
-const live = (a: Account) => a.keys.filter((k) => k.status !== "stopped");
+
+export const useAccounts = () => useQuery({ queryKey: ["service-accounts"], queryFn: () => getJSON<AccountList>("/api/admin/service-accounts") });
+export const live = (a: Account) => a.keys.filter((k) => k.status !== "stopped");
 
 function NewAccount({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
@@ -64,7 +67,7 @@ function NewAccount({ onClose }: { onClose: () => void }) {
 }
 
 // New key, or rotation when the account has one live key: after the new key is shown, offer to revoke the old one.
-function NewKey({ account, settings, onClose }: { account: Account; settings: Settings; onClose: () => void }) {
+export function NewKey({ account, settings, onClose }: { account: Account; settings: Settings; onClose: () => void }) {
   const qc = useQueryClient();
   const options = [30, 90, 365].filter((d) => d <= settings.maxDays);
   const old = live(account).length === 1 ? live(account)[0] : null;
@@ -125,89 +128,15 @@ function NewKey({ account, settings, onClose }: { account: Account; settings: Se
   );
 }
 
-function AccountCard({ a, settings }: { a: Account; settings: Settings }) {
-  const qc = useQueryClient();
-  const [adding, setAdding] = useState(false);
-  const [confirmKey, setConfirmKey] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const refresh = () => { qc.invalidateQueries({ queryKey: ["service-accounts"] }); qc.invalidateQueries({ queryKey: ["admin-keys"] }); qc.invalidateQueries({ queryKey: ["admin-key-events"] }); };
-  const revoke = useMutation({
-    mutationFn: (id: string) => sendJSON("DELETE", `/api/admin/keys/${encodeURIComponent(id)}`),
-    onSuccess: () => { setConfirmKey(null); refresh(); },
-  });
-  // 503 "try again": the account is deleted but a key delete failed; one retry after the Retry-After time
-  const remove = useMutation({
-    mutationFn: async () => {
-      try { return await sendJSON("DELETE", `/api/admin/service-accounts/${encodeURIComponent(a.name)}`); }
-      catch (e) {
-        if (!(e instanceof Error) || !/try again/.test(e.message)) throw e;
-        await new Promise((r) => setTimeout(r, 15_000));
-        return sendJSON("DELETE", `/api/admin/service-accounts/${encodeURIComponent(a.name)}`);
-      }
-    },
-    onSuccess: refresh,
-  });
-  const n = live(a).length;
-  return (
-    <section aria-label={`Service account ${a.identity}`} data-testid={`sa-${a.name}`} className="space-y-3 border-b border-line py-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h2 className="font-medium">{a.displayName || <span className="font-mono">{a.identity}</span>}</h2>
-        <span className="text-muted">group <span className="font-mono text-ink">{a.group}</span> · created {day(a.created)} by {a.createdBy}</span>
-      </div>
-      {a.displayName && <p className="font-mono text-small text-muted">{a.identity}</p>}
-      {a.description && <p>{a.description}</p>}
-      {a.warnings.map((w) => <p key={w} role="status" className="rounded-md bg-warn-soft px-2 py-1 text-warn">! {w}</p>)}
-      <div className="flex items-center justify-between">
-        <h3 className="text-muted">Keys</h3>
-        {settings.enabled && !adding && n < 2 && (
-          <Button variant="outline" className="w-auto py-1" onClick={() => setAdding(true)}>{n === 1 ? "Rotate key" : "New key"}</Button>
-        )}
-      </div>
-      {adding && <NewKey account={a} settings={settings} onClose={() => setAdding(false)} />}
-      {revoke.isError && <p className="text-bad" role="alert">{revoke.error.message}</p>}
-      {a.keys.length === 0 ? <p className="text-muted">No keys.</p> : (
-        <table className="w-full border-collapse text-left">
-          <thead><tr className="border-b border-line text-muted"><th className="py-1.5 font-normal">Starts with</th><th className="font-normal">Name</th>
-            <th className="font-normal">Scope</th><th className="font-normal">Status</th><th className="font-normal">Stops on</th><th className="font-normal">Last used</th>
-            <th className="font-normal">Issued by</th><th /></tr></thead>
-          <tbody>
-            {a.keys.map((k) => (
-              <tr key={k.id} className="border-b border-line-soft">
-                <td className="py-1.5 font-mono text-small">{k.prefix}</td><td>{k.name}</td><td>{scopeName[k.scope]}</td><td>{statusText(k)}</td>
-                <td>{day(k.until)}</td><td>{k.lastUsed ? day(k.lastUsed) : settings.lastUsedAvailable ? "not yet" : "unknown"}</td><td>{k.issuedBy}</td>
-                <td className="text-right">
-                  {confirmKey === k.id ? (
-                    <span className="inline-flex gap-2" role="alert">
-                      <Button className="w-auto py-1" disabled={revoke.isPending} onClick={() => revoke.mutate(k.id)}>Revoke key</Button>
-                      <Button variant="outline" className="w-auto py-1" onClick={() => setConfirmKey(null)}>Keep it</Button>
-                    </span>
-                  ) : <Button variant="outline" className="w-auto py-1" onClick={() => setConfirmKey(k.id)}>Revoke</Button>}
-                </td>
-              </tr>))}
-          </tbody>
-        </table>
-      )}
-      <div className="flex justify-end">
-        {confirmDelete ? (
-          <div role="alertdialog" aria-label="Delete service account" className="space-y-2 rounded-md border border-bad p-3">
-            <p>Delete <span className="font-mono">{a.identity}</span> and its {n} live {n === 1 ? "key" : "keys"}? Jobs that use them stop within a second. The name cannot be used again.</p>
-            {remove.isError && <p className="text-bad" role="alert">{remove.error.message}</p>}
-            <div className="flex gap-2">
-              <Button className="w-auto py-1" disabled={remove.isPending} onClick={() => remove.mutate()}>Delete service account</Button>
-              <Button variant="outline" className="w-auto py-1" onClick={() => setConfirmDelete(false)}>Keep it</Button>
-            </div>
-          </div>
-        ) : <Button variant="outline" className="w-auto py-1" onClick={() => setConfirmDelete(true)}>Delete service account</Button>}
-      </div>
-    </section>
-  );
-}
-
+// Settings → Service accounts: a table. A row opens the account's page (/settings/service-accounts/<name>): facts,
+// warnings, keys (New key, Rotate key, Revoke), history and Delete.
 export function ServiceAccountsPage() {
   const q = useAccounts();
   const config = useConfig();
+  const navigate = useNavigate();
   const [creating, setCreating] = useState(false);
   const s = q.data?.settings;
+  const available = !!s?.lastUsedAvailable;
   return (
     <Shell crumb="Settings / Service accounts">
       <section className="max-w-5xl space-y-4 p-5">
@@ -232,9 +161,31 @@ export function ServiceAccountsPage() {
         {config.data?.mode === "gitops" && <p className="text-muted">Service accounts and their keys are written by the console directly, not through Git. What they may use comes from AccessRules and Budgets, which go through pull requests.</p>}
         {q.data && !s?.enabled && <p className="text-muted">Service accounts are switched off. Existing keys are kept and refused by the gateways; revoking and deleting still work.</p>}
         {creating && <NewAccount onClose={() => setCreating(false)} />}
-        {q.isError && <p className="text-bad" role="alert">{q.error.message}</p>}
+        {q.isError && <p className="text-bad" role="alert">{errorText(q.error, "service accounts")}</p>}
         {q.data?.accounts.length === 0 && <p className="text-muted">No service accounts.</p>}
-        <div>{q.data?.accounts.map((a) => <AccountCard key={a.name} a={a} settings={q.data.settings} />)}</div>
+        {!!q.data?.accounts.length && (
+          <div className="relative overflow-x-auto"><table className="w-full border-collapse text-left">
+            <caption className="sr-only">Service accounts. A row opens the account's page.</caption>
+            <thead><tr className="border-b border-line">
+              <th scope="col" className={th}>Identity</th><th scope="col" className={th}>Group</th><th scope="col" className={th}>Live keys</th>
+              <th scope="col" className={th}>Last used</th><th scope="col" className={th}>Warnings</th></tr></thead>
+            <tbody>
+              {q.data.accounts.map((a) => {
+                const href = `/settings/service-accounts/${encodeURIComponent(a.name)}`;
+                return (
+                  <tr key={a.name} data-testid={`sa-${a.name}`} className="cursor-pointer border-b border-line-soft align-top hover:bg-sunken"
+                    onClick={(e) => { if (!(e.target as HTMLElement).closest("a")) navigate({ to: href }); }}>
+                    <td className="px-3 py-2.5"><Link to={href} className="text-accent-text underline">{a.displayName || a.identity}</Link>
+                      {a.displayName && <span className="block font-mono text-small text-muted">{a.identity}</span>}</td>
+                    <td className="px-3 py-2.5 font-mono text-small">{a.group}</td>
+                    <td className="px-3 py-2.5 tabular-nums">{live(a).length}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5">{lastUse(a, available)}</td>
+                    <td className="px-3 py-2.5">{a.warnings.length ? <span className="text-warn">{a.warnings.length === 1 ? "1 warning" : `${a.warnings.length} warnings`}</span> : <span className="text-muted">none</span>}</td>
+                  </tr>);
+              })}
+            </tbody>
+          </table></div>
+        )}
       </section>
     </Shell>
   );

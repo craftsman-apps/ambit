@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { sendJSON, useMe, useModels, useMyAccess } from "@/api";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { sendJSON, useModels, useMyAccess } from "@/api";
 import { cn } from "@/lib/utils";
-import { FIRST_USE_TIMEOUT_MS, firstUseLine, keySetCommand, nextTabId, shellNames, toolTabs, usableModelIds, type Block, type Scope, type Shell as ShellName } from "@/lib/tool-setup";
+import { FIRST_USE_TIMEOUT_MS, firstUseLine, nextTabId, shellNames, toolTabs, usableModelIds, type Block, type Scope, type Shell as ShellName } from "@/lib/tool-setup";
 import { Button } from "@/components/ui/button";
 import { Field, SubmitBar, useCreateForm } from "@/components/form";
 import { keyProblems } from "@/lib/forms";
+import { keyNotes } from "@/lib/key-detail";
 import { Shell } from "@/components/shell";
 
 export type KeyView = { id: string; name: string; prefix: string; scope: "llm" | "mcp" | "both"; created: string;
@@ -21,8 +22,6 @@ export type URLs = { llm: string; mcp: string };
 // urls: the gateway addresses for the setup steps. The list never holds a plain key.
 export type KeyList = { settings: KeySettings; keys: KeyView[]; urls?: URLs };
 type Created = { key: string; view: KeyView; urls: URLs };
-// Where the key goes in the steps of a key that is no longer shown: the person puts in the key they saved.
-const KEY_PLACEHOLDER = "ambit_...";
 
 async function get<T>(url: string): Promise<T> {
   const r = await fetch(url, { credentials: "same-origin" });
@@ -102,7 +101,7 @@ export function ConnectTool({ urls, keyText, scope, tabsFor = toolTabs, title = 
     <CopyBlock text={b.shells ? b.shells[shell] : b.text} testId={`snippet-${tab.id}-${i}`} label={b.label} /></div>;
   return (
     <>
-      <h3 className="pt-1 font-semibold">{title}</h3>
+      {title && <h3 className="pt-1 font-semibold">{title}</h3>}
       {scope !== "mcp" && pickModel && (
         <label className="flex items-center gap-2"><span className="text-muted">Model name</span>
           {ids.length ? <select className={cn(field, "w-auto")} value={model} onChange={(e) => setChosen(e.target.value)}>
@@ -142,36 +141,6 @@ function KeyCreated({ created, onDone }: { created: Created; onDone: () => void 
       <FirstUse id={created.view.id} />
       <Button className="w-auto" onClick={onDone}>Done</Button>
     </div>
-  );
-}
-
-// An existing key: its facts and the setup steps again. The console has only the key's hash, so the steps show
-// KEY_PLACEHOLDER where the person puts in the key they saved.
-function KeyDetail({ k, urls, lastUsedAvailable, onClose }: { k: KeyView; urls: URLs; lastUsedAvailable: boolean; onClose: () => void }) {
-  const me = useMe();
-  const facts: [string, string][] = [
-    ["Scope", scopeName[k.scope]], ["Starts with", k.prefix], ["Status", statusText(k)], ["Created", day(k.created)],
-    ["End date", day(k.expires)], ["Stops on", day(k.until)],
-    ["Last used", k.lastUsed ? day(k.lastUsed) : lastUsedAvailable ? "not yet" : "unknown"],
-    ["Owner", me.data?.email ?? ""],
-  ];
-  return (
-    <section aria-label={`Key ${k.name}`} data-testid="key-detail" className="space-y-3 rounded-md border border-line p-4">
-      <div className="flex items-start justify-between gap-4">
-        <h2 className="font-semibold">Key ‘{k.name}’</h2>
-        <Button variant="outline" className="w-auto py-1" onClick={onClose}>Close</Button>
-      </div>
-      <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
-        {facts.map(([t, v]) => <div key={t} className="contents"><dt className="text-muted">{t}</dt>
-          <dd data-testid={`key-${t.toLowerCase().replace(/ /g, "-")}`} className={t === "Starts with" ? "font-mono text-small" : ""}>{v}</dd></div>)}
-      </dl>
-      <p>The console showed this key once, when it was created, and cannot show it again. Where the steps below show <span className="font-mono">{KEY_PLACEHOLDER}</span>, put in the key you saved. {k.agent ? <>This key belongs to the agent <span className="font-mono">{k.agent}</span> and carries its scope. If you lost it, revoke this key and create a new key for the agent on the <Link to="/agents" search={{ agent: k.agent }} className="underline">Agents page</Link>; a key created on this page has no scope.</> : "If you lost it, revoke this key and create a new one."}</p>
-      <div className="space-y-1">
-        <CopyBlock text={keySetCommand(urls, k.scope)} testId="key-set-command" label="Store the key you saved in your keychain (ambit CLI)" />
-        <p className="text-small text-muted">It asks for the key (the input is hidden). After it, ambit connect and ambit key print use the stored key.</p>
-      </div>
-      <ConnectTool urls={urls} keyText={KEY_PLACEHOLDER} scope={k.scope} />
-    </section>
   );
 }
 
@@ -219,20 +188,13 @@ function CreateKey({ settings, onClose }: { settings: KeySettings; onClose: () =
   );
 }
 
+// My keys: the person's own keys. A row opens the key's page (/keys/<key ID>): facts, the setup steps, Revoke.
 export function KeysPage() {
   const q = useKeys();
-  const qc = useQueryClient();
-  const { key: shown } = useSearch({ from: "/keys" });
-  const navigate = useNavigate({ from: "/keys" });
-  const show = (id?: string) => navigate({ search: id ? { key: id } : {} });
-  const detail = q.data?.keys.find((k) => k.id === shown);
+  const navigate = useNavigate();
   const [creating, setCreating] = useState(false);
-  const [confirm, setConfirm] = useState<string | null>(null);
-  const revoke = useMutation({
-    mutationFn: (id: string) => sendJSON("DELETE", `/api/keys/${encodeURIComponent(id)}`),
-    onSuccess: () => { setConfirm(null); qc.invalidateQueries({ queryKey: ["keys"] }); },
-  });
   const enabled = q.data?.settings.enabled;
+  const available = q.data?.settings.lastUsedAvailable ?? false;
   return (
     <Shell crumb="You / My keys">
       <section className="max-w-4xl space-y-4 p-5">
@@ -246,31 +208,21 @@ export function KeysPage() {
         </div>
         {q.data && !enabled && <p className="text-muted">Keys are switched off by your administrator.</p>}
         {creating && q.data && <CreateKey settings={q.data.settings} onClose={() => setCreating(false)} />}
-        {detail && q.data?.urls && !creating && <KeyDetail key={detail.id} k={detail} urls={q.data.urls} lastUsedAvailable={q.data.settings.lastUsedAvailable} onClose={() => show()} />}
-        {shown && q.data && !detail && <p className="text-muted" role="status">This key does not exist any more.</p>}
         {q.isError && <p className="text-bad" role="alert">{q.error.message}</p>}
-        {revoke.isError && <p className="text-bad" role="alert">{revoke.error.message}</p>}
         {q.data?.keys.length === 0 && <p className="text-muted">You have no keys.</p>}
         {!!q.data?.keys.length && (
           <table className="w-full border-collapse text-left">
             <thead><tr className="border-b border-line text-muted">
               <th className="py-1.5 font-normal">Name</th><th className="font-normal">Scope</th><th className="font-normal">Starts with</th>
-              <th className="font-normal">Status</th><th className="font-normal">Stops on</th><th className="font-normal">Last used</th><th /></tr></thead>
+              <th className="font-normal">Status</th><th className="font-normal">Stops on</th><th className="font-normal">Last used</th></tr></thead>
             <tbody>
               {q.data.keys.map((k) => (
-                <tr key={k.id} className="border-b border-line-soft">
-                  <td className="py-1.5"><button type="button" className="text-left text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-accent"
-                    aria-current={k.id === shown ? "true" : undefined} onClick={() => { setCreating(false); show(k.id); }}>{k.name}</button></td><td>{scopeName[k.scope]}</td>
-                  <td className="font-mono text-small">{k.prefix}</td><td>{statusText(k)}</td><td>{day(k.until)}</td>
-                  <td>{k.lastUsed ? day(k.lastUsed) : "unknown"}</td>
-                  <td className="text-right">
-                    {confirm === k.id ? (
-                      <span className="inline-flex gap-2" role="alert">
-                        <Button className="w-auto py-1" disabled={revoke.isPending} onClick={() => revoke.mutate(k.id)}>Revoke key</Button>
-                        <Button variant="outline" className="w-auto py-1" onClick={() => setConfirm(null)}>Keep it</Button>
-                      </span>
-                    ) : <Button variant="outline" className="w-auto py-1" onClick={() => setConfirm(k.id)}>Revoke</Button>}
-                  </td>
+                <tr key={k.id} data-testid={`key-row-${k.id}`} className="cursor-pointer border-b border-line-soft hover:bg-sunken"
+                  onClick={(e) => { if (!(e.target as HTMLElement).closest("a")) navigate({ to: `/keys/${encodeURIComponent(k.id)}` }); }}>
+                  <td className="py-1.5"><Link to={`/keys/${encodeURIComponent(k.id)}`} className="text-accent-text underline-offset-2 hover:underline">{k.name}</Link></td><td>{scopeName[k.scope]}</td>
+                  <td className="font-mono text-small">{k.prefix}</td>
+                  <td>{statusText(k)}{keyNotes(k, available, Date.now()).filter((n) => !n.startsWith("Stops soon")).map((n) => <span key={n} className="block text-small text-warn">{n}</span>)}</td>
+                  <td>{day(k.until)}</td><td>{k.lastUsed ? day(k.lastUsed) : "unknown"}</td>
                 </tr>))}
             </tbody>
           </table>

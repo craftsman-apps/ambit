@@ -54,6 +54,14 @@ pass "2 no token -> 401 or 403 (the Require rule answers 403: JWT auth is permis
 grep -q '"code":"model_authorization_denied"' "$W/llm" || fail "3 denial has no reason: $(cat "$W/llm")"
 pass "3 user01 (eng) -> nemotron-super: 403 model_authorization_denied"
 
+# 3b · #490: the model list is per person: GET /v1/models holds only the models the caller may use, so a tool never lists
+#      a model that then answers 403
+list_ids() { command curl -s -H "Authorization: Bearer $1" "${LLM%/chat/completions}/models" | uv run --no-project python -c 'import json,sys;print(" ".join(sorted(m["id"] for m in json.load(sys.stdin)["data"])))'; }
+la=$(list_ids "$A"); lm=$(list_ids "$M")
+[[ " $la " == *" $GEMMA "* && " $la " != *" $NEMO "* ]] || fail "3b user01's model list must hold gemma and not nemotron-super: $la"
+[[ " $lm " == *" $GEMMA "* && " $lm " == *" $NEMO "* ]] || fail "3b user09's model list must hold gemma and nemotron-super: $lm"
+pass "3b /v1/models: user01 (eng) lists gemma only; user09 (ml-research) lists gemma and nemotron-super"
+
 # 4-5 · allowed calls reach OpenRouter (free models)
 if $HAVE_KEY; then
   c=$(llm "$A" "$GEMMA"); reached_provider "$c" || fail "4 user01 -> gemma: $c $(head -c 200 "$W/llm")"

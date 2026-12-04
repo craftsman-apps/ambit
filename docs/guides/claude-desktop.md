@@ -18,7 +18,7 @@ Anthropic's page [Deploy Claude Desktop on 3P with an LLM gateway](https://claud
 | What Claude Desktop needs | What Ambit does | Checked |
 |---|---|---|
 | `POST /v1/messages`, with streaming and tool use (required) | Serves it for models of your `Model` objects. | `curl`, 2026-10-15 |
-| `GET /v1/models` (optional). If it exists, Claude Desktop lists the models it returns. If not, you set `inferenceModels`. | Serves it. It returns the models that exist in the cluster, as `{"data":[{"id":...}]}`. | `curl`, 2026-10-15 |
+| `GET /v1/models` (optional). If it exists, Claude Desktop lists the models it returns. If not, you set `inferenceModels`. | Serves it. It returns the models that the key may use under the access rules, as `{"data":[{"id":...}]}`. | `curl`, 2026-10-15 |
 | The credential as `Authorization: Bearer <key>` (default) or `x-api-key: <key>` (setting `inferenceGatewayAuthScheme`) | Accepts both. A personal key starts with `ambit_`. | `curl`, 2026-10-15 |
 | `cache_control` fields should reach the provider | Ambit forwards the request to the provider. Whether a provider uses the fields depends on the provider and the model. | Request with `cache_control` accepted; no cache hit seen with the free model |
 
@@ -137,7 +137,7 @@ When the key ends or is revoked, the gateway answers 403 and the person stores a
 
 ## Models
 
-If the gateway serves `GET /v1/models`, Claude Desktop lists the models it returns. Ambit returns only the models of its `Model` objects, so with one model the list is one entry. To choose the list yourself, set `inferenceModels`. Each `name` must be the exact ID that `/v1/models` returns ([`inferenceModels`](https://claude.com/docs/third-party/claude-desktop/configuration#inferencemodels)):
+If the gateway serves `GET /v1/models`, Claude Desktop lists the models it returns. Ambit returns only the models that the person's key may use under the access rules, so with one allowed model the list is one entry. To choose the list yourself, set `inferenceModels`. Each `name` must be the exact ID that `/v1/models` returns ([`inferenceModels`](https://claude.com/docs/third-party/claude-desktop/configuration#inferencemodels)):
 
 ```json
 [

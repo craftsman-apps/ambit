@@ -30,6 +30,10 @@ const (
 	AppPullRequestOpened = apprecord.PullRequestOpened
 	AppDenied            = apprecord.Denied
 	AppToolsApproved     = apprecord.ToolsApproved
+	AppAdded             = apprecord.Added
+	AppWithdrawn         = apprecord.Withdrawn
+	AppAddRefused        = apprecord.AddRefused
+	AppWithdrawRefused   = apprecord.WithdrawRefused
 	AppApproveRefused    = apprecord.ApproveRefused
 	AppDenyRefused       = apprecord.DenyRefused
 	AppToolsRefused      = apprecord.ToolsRefused
@@ -40,6 +44,8 @@ var eventReason = map[string]string{
 	AppRequested: "ServerRequested", AppApproved: "ServerRequestApproved", AppPullRequestOpened: "ServerRequestPullRequestOpened",
 	AppDenied: "ServerRequestDenied", AppToolsApproved: "ToolsApproved", AppApproveRefused: "ServerRequestApproveRefused",
 	AppDenyRefused: "ServerRequestDenyRefused", AppToolsRefused: "ToolsApproveRefused",
+	AppAdded: "ServerAddedDirectly", AppWithdrawn: "ServerRequestWithdrawn", AppAddRefused: "ServerAddRefused",
+	AppWithdrawRefused: "ServerRequestWithdrawRefused",
 }
 
 func refusedAction(action string) bool { return apprecord.Refused(action) }

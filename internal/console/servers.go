@@ -29,6 +29,7 @@ const (
 	requestedByKey = apprecord.AnnRequestedBy
 	approvedByKey  = apprecord.AnnApprovedBy
 	requestKey     = apprecord.AnnRequest
+	addedByKey     = apprecord.AnnAddedBy
 )
 
 var (
@@ -54,7 +55,9 @@ type ServerView struct {
 	ToolsReadMessage string `json:"toolsReadMessage,omitempty"`
 	RequestedBy      string `json:"requestedBy"`
 	ApprovedBy       string `json:"approvedBy"`
-	GitManaged       bool   `json:"gitManaged"`
+	// AddedBy is the admin who added the server directly, with no request and no approval; then RequestedBy and ApprovedBy are empty.
+	AddedBy    string `json:"addedBy"`
+	GitManaged bool   `json:"gitManaged"`
 	// Rules that name this server.
 	Rules []string `json:"rules"`
 	// ChangedTools changed since approval (or are new); the gateway hides and refuses them.
@@ -173,7 +176,7 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 	for _, s := range servers {
 		v := ServerView{Name: s.Name, DisplayName: s.Spec.DisplayName, Image: s.Spec.Image, URL: s.Spec.URL, Connection: s.Spec.Connection, Transport: s.Spec.Transport,
 			Ready: "Unknown", Tools: s.Status.Tools, RequestedBy: s.Annotations[requestedByKey], ApprovedBy: s.Annotations[approvedByKey],
-			GitManaged: gitManaged(s.Annotations), Rules: []string{}, ChangedTools: changedTools(s),
+			AddedBy: s.Annotations[addedByKey], GitManaged: gitManaged(s.Annotations), Rules: []string{}, ChangedTools: changedTools(s),
 			ToolPinningOff: s.Spec.Connection != "" && len(s.Status.ApprovedTools) == 0}
 		if v.Tools == nil {
 			v.Tools = []v1.Tool{}
@@ -350,6 +353,16 @@ func (c *Catalog) validateRequest(r *http.Request, in RequestInput) error {
 	return nil
 }
 
+func defaultTransport(in RequestInput) string {
+	switch {
+	case in.Transport != "":
+		return in.Transport
+	case in.URL != "":
+		return "streamable-http"
+	}
+	return "stdio"
+}
+
 // createRequest lets anyone signed in ask for a server; nothing runs until an approver approves.
 func (c *Catalog) createRequest(w http.ResponseWriter, r *http.Request, s Session) {
 	var in RequestInput
@@ -360,12 +373,7 @@ func (c *Catalog) createRequest(w http.ResponseWriter, r *http.Request, s Sessio
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	transport := in.Transport
-	if transport == "" && in.URL != "" {
-		transport = "streamable-http"
-	} else if transport == "" {
-		transport = "stdio"
-	}
+	transport := defaultTransport(in)
 	q := &v1.ServerRequest{
 		ObjectMeta: metav1.ObjectMeta{GenerateName: in.ServerName + "-", Namespace: c.Namespace},
 		Spec: v1.ServerRequestSpec{ServerName: in.ServerName, Reason: in.Reason, RequestedBy: s.Email,
@@ -383,6 +391,21 @@ func (c *Catalog) createRequest(w http.ResponseWriter, r *http.Request, s Sessio
 // pending loads a request that still waits for a decision by someone other than the requester.
 // A refused attempt is recorded as refused (approve-refused or deny-refused).
 func (c *Catalog) pending(w http.ResponseWriter, r *http.Request, s Session, refused string) (*v1.ServerRequest, bool) {
+	q, ok := c.waiting(w, r, s, refused)
+	if !ok {
+		return nil, false
+	}
+	// Separation of duties: nobody approves their own request, admins included.
+	if q.Spec.RequestedBy == s.Email {
+		c.recordApp(r.Context(), requestEvent(refused, s, q, "own request"), q)
+		writeErr(w, http.StatusForbidden, "you made this request, so another approver must decide on it")
+		return nil, false
+	}
+	return q, true
+}
+
+// waiting loads a request that still waits for a decision, whoever asks; the refusals are recorded as refused.
+func (c *Catalog) waiting(w http.ResponseWriter, r *http.Request, s Session, refused string) (*v1.ServerRequest, bool) {
 	var q v1.ServerRequest
 	if err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: r.PathValue("name")}, &q); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -400,14 +423,8 @@ func (c *Catalog) pending(w http.ResponseWriter, r *http.Request, s Session, ref
 		return nil, false
 	}
 	if q.Status.Decision != "" {
-		c.recordApp(r.Context(), requestEvent(refused, s, &q, "already "+lower(q.Status.Decision)), &q)
-		writeErr(w, http.StatusConflict, fmt.Sprintf("this request was already %s by %s", lower(q.Status.Decision), q.Status.DecidedBy))
-		return nil, false
-	}
-	// Separation of duties: nobody approves their own request, admins included.
-	if q.Spec.RequestedBy == s.Email {
-		c.recordApp(r.Context(), requestEvent(refused, s, &q, "own request"), &q)
-		writeErr(w, http.StatusForbidden, "you made this request, so another approver must decide on it")
+		c.recordApp(r.Context(), requestEvent(refused, s, &q, "already "+strings.ToLower(q.Status.Decision)), &q)
+		writeErr(w, http.StatusConflict, fmt.Sprintf("this request was already %s by %s", strings.ToLower(q.Status.Decision), q.Status.DecidedBy))
 		return nil, false
 	}
 	return &q, true
@@ -445,13 +462,6 @@ func (c *Catalog) refuseTools(ctx context.Context, s Session, name, reason strin
 	c.recordApp(ctx, AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: name, Reason: reason}, obj)
 }
 
-func lower(decision string) string {
-	if decision == "Approved" {
-		return "approved"
-	}
-	return "denied"
-}
-
 // decide records the decision on the request. The request's status can change only once (CRD rule),
 // and the resourceVersion check makes a second, concurrent decision fail instead of overwrite.
 func (c *Catalog) decide(w http.ResponseWriter, r *http.Request, s Session, q *v1.ServerRequest, decision, comment string) bool {
@@ -459,7 +469,7 @@ func (c *Catalog) decide(w http.ResponseWriter, r *http.Request, s Session, q *v
 	q.Status = v1.ServerRequestStatus{Decision: decision, DecidedBy: s.Email, DecidedAt: &now, Comment: comment, PullRequest: q.Status.PullRequest}
 	if err := c.Client.Status().Update(r.Context(), q); err != nil {
 		if apierrors.IsConflict(err) {
-			c.recordApp(r.Context(), requestEvent(map[string]string{"Approved": AppApproveRefused, "Denied": AppDenyRefused}[decision], s, q, "someone else decided first"), q)
+			c.recordApp(r.Context(), requestEvent(map[string]string{"Approved": AppApproveRefused, "Denied": AppDenyRefused, "Withdrawn": AppWithdrawRefused}[decision], s, q, "someone else decided first"), q)
 			writeErr(w, http.StatusConflict, "someone else decided on this request first; reload")
 			return false
 		}
@@ -535,6 +545,82 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 		"requestedBy", q.Spec.RequestedBy, "approvedBy", s.Email)
 	c.recordApp(r.Context(), requestEvent(AppApproved, s, q, in.Comment), q)
 	writeJSON(w, http.StatusOK, requestView(*q))
+}
+
+// withdrawRequest lets the requester take back a request that still waits. It is recorded like a decision (Withdrawn),
+// so the request stays as the record. Only the requester may withdraw: an approver who disagrees denies.
+func (c *Catalog) withdrawRequest(w http.ResponseWriter, r *http.Request, s Session) {
+	var in DecisionInput
+	if !decodeInto(w, r, &in) {
+		return
+	}
+	q, ok := c.waiting(w, r, s, AppWithdrawRefused)
+	if !ok {
+		return
+	}
+	if q.Spec.RequestedBy != s.Email {
+		c.recordApp(r.Context(), requestEvent(AppWithdrawRefused, s, q, "not the requester"), q)
+		writeErr(w, http.StatusForbidden, "only the person who made this request can withdraw it")
+		return
+	}
+	if !c.decide(w, r, s, q, "Withdrawn", in.Comment) {
+		return
+	}
+	slog.Info("server request withdrawn", "request", q.Name, "server", q.Spec.ServerName, "by", s.Email)
+	c.recordApp(r.Context(), requestEvent(AppWithdrawn, s, q, in.Comment), q)
+	writeJSON(w, http.StatusOK, requestView(*q))
+}
+
+// addServer lets an admin add a server directly, with no second person: the power an admin already has with kubectl,
+// written to Audit as "added" so it shows. In GitOps mode it opens the pull request instead. A request from anyone else
+// still needs another approver (createRequest).
+func (c *Catalog) addServer(w http.ResponseWriter, r *http.Request, s Session) {
+	if s.Role != RoleAdmin {
+		c.recordApp(r.Context(), AppEvent{Action: AppAddRefused, Actor: s.Email, Role: s.Role, Reason: "role " + s.Role + " may not add servers directly"}, nil)
+		writeErr(w, http.StatusForbidden, "only admins can add a server directly; ask for it with a server request")
+		return
+	}
+	var in RequestInput
+	if !decodeInto(w, r, &in) {
+		return
+	}
+	if err := c.validateRequest(r, in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	srv := &v1.Server{
+		ObjectMeta: metav1.ObjectMeta{Name: in.ServerName, Namespace: c.Namespace, Annotations: map[string]string{addedByKey: s.Email}},
+		Spec:       v1.ServerSpec{Image: in.Image, URL: in.URL, Connection: in.Connection, Transport: defaultTransport(in), DisplayName: in.DisplayName},
+	}
+	ev := AppEvent{Action: AppAdded, Actor: s.Email, Role: s.Role, Server: in.ServerName, Image: in.Image, URL: in.URL, Comment: in.Reason}
+	if c.GitOps != nil {
+		manifest, err := Manifest("Server", srv.Name, srv.Labels, srv.Annotations, srv.Spec)
+		if err != nil {
+			serverErr(w, err)
+			return
+		}
+		pr, err := c.GitOps.Propose(r.Context(), "add", "Server", "servers", srv.Name, s.Email, manifest)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "could not open a pull request in "+c.GitOps.Repository+": "+err.Error())
+			return
+		}
+		ev.PullRequest = pr.URL
+		slog.Info("server added directly; pull request opened", "server", srv.Name, "by", s.Email, "url", pr.URL)
+		c.recordApp(r.Context(), ev, nil)
+		writeJSON(w, http.StatusAccepted, Proposed{PullRequest: pr})
+		return
+	}
+	if err := c.Client.Create(r.Context(), srv); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			writeErr(w, http.StatusConflict, fmt.Sprintf("a server named %q already exists", srv.Name))
+			return
+		}
+		apiErr(w, err)
+		return
+	}
+	slog.Info("server added directly", "server", srv.Name, "image", in.Image, "url", in.URL, "connection", in.Connection, "by", s.Email)
+	c.recordApp(r.Context(), ev, srv)
+	writeJSON(w, http.StatusCreated, map[string]string{"name": srv.Name})
 }
 
 func (c *Catalog) denyRequest(w http.ResponseWriter, r *http.Request, s Session) {

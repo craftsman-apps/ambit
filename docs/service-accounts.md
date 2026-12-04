@@ -38,7 +38,9 @@ an admin.
 ![Settings → Service accounts](assets/console/service-accounts.png)
 
 1. In the console, open **Settings → Service accounts** and choose **New service account**.
-2. Enter a name (lowercase letters, digits and `-`, 1 to 40 characters). The page shows the identity as you type.
+2. Enter a name with any characters (for example `GitHub CI, release`). The page shows the account name the console makes
+   from it (lowercase letters, digits and `-`, at most 40 characters; a short code is added when it is taken) and the
+   identity as you type.
 3. Enter the group. A group of its own, such as `eng-ci`, is best (see [Budgets](#budgets)). The console role groups
    `ambit-admins` and `ambit-approvers` are not allowed.
 4. Enter a description that says which job uses it, for example "GitHub Actions, repository web, release job".
@@ -50,8 +52,8 @@ The same through the API (an admin's console session):
 
 | Method and path | Body | Answer |
 |---|---|---|
-| `GET /api/admin/service-accounts` | | `{settings, accounts: [{name, identity, group, description, created, createdBy, keys, warnings}]}` |
-| `POST /api/admin/service-accounts` | `{name, group, description}` | `201 {account}` |
+| `GET /api/admin/service-accounts` | | `{settings, accounts: [{name, displayName, identity, group, description, created, createdBy, keys, warnings}]}` |
+| `POST /api/admin/service-accounts` | `{displayName, group, description}`; `name` is optional and, when given, is used as it is | `201 {account}` |
 | `POST /api/admin/service-accounts/{name}/keys` | `{name, scope, days}` | `201 {key, view, urls}`; the key is in this answer only |
 | `DELETE /api/admin/keys/{id}` | | `204`: revoke one key (the same endpoint as for personal keys) |
 | `DELETE /api/admin/service-accounts/{name}` | | `204`: delete every key, then the account |

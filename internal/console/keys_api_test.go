@@ -335,6 +335,16 @@ func TestKeyListWithoutLastUse(t *testing.T) {
 	if do(t, h, "GET", "/api/keys", ck, nil); queries != 1 {
 		t.Fatalf("the Keys page lost its last use (%d queries)", queries)
 	}
+	// the menu and the Overview read only the status of every key: no audit query for them either
+	admin := f.cookie("root@acme.com", RoleAdmin)
+	queries = 0
+	r = do(t, h, "GET", "/api/admin/keys?lastUsed=false", admin, nil)
+	if r.Code != 200 || !strings.Contains(r.Body.String(), `"lastUsed":null`) || queries != 0 {
+		t.Fatalf("admin lastUsed=false queried the audit %d times: %d %s", queries, r.Code, r.Body.String())
+	}
+	if do(t, h, "GET", "/api/admin/keys", admin, nil); queries != 1 {
+		t.Fatalf("All keys lost its last use (%d queries)", queries)
+	}
 }
 
 // Sessions created before the upgrade carry no sign-in time: the person is told to sign in again.

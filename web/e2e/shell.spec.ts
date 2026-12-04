@@ -74,10 +74,10 @@ test.describe("menu: sections and pages", () => {
     await expect(pages(page)).toHaveText(["Sign-in", "Apps", "All keys", "Service accounts", "Offboarding", "Evidence export", "Dependencies"]);
   });
 
-  test("the Overview cards use the menu order: Models, Access rules, MCP servers", async ({ page }) => {
+  test("the Overview cards keep the menu's order for the areas they share: Models, MCP servers, then Budgets (e2e/overview.spec.ts has the rest)", async ({ page }) => {
     await open(page, "/");
-    const cards = page.getByTestId("overview-cards").getByRole("link");
-    await expect(cards).toHaveText([/^Models/, /^Access rules/, /^MCP servers/]);
+    const cards = page.getByTestId("overview-cards").getByRole("heading", { level: 2 });
+    await expect(cards).toHaveText(["Health", "Models", "MCP servers", "Refusals and guard", "Agents and keys", "Budgets"]);
   });
 
   test("a viewer sees only Govern and You, without Budgets", async ({ page }) => {

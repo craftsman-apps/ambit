@@ -1,96 +1,145 @@
 import { Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
-import { useConfig, useConnections, useMe, useModels, useMyAccess, useRequests, useRules, useServers } from "@/api";
+import { ApiError, useConfig, useConnections, useMe, useModels, useMyAccess, useRequests, useRules, useServers } from "@/api";
 import { Card } from "@/components/ui/card";
+import { ChartCard, callRow, NeedsYou, OverviewCard, SetupList, type Step } from "@/components/overview";
 import { Shell } from "@/components/shell";
 import { closedWording } from "@/lib/audit-mode";
+import { useAttentionState, usePersonalKeysStopping } from "@/lib/attention";
+import { cardStatus, lastDay, nameList, risen, setupDone, setupSteps, totalItems, type Area, type AttentionItem } from "@/lib/overview";
+import { useAgentList, useBudgets, useDependencies, useGuardCount, useRefusals, useUsageSummary } from "@/lib/overview-data";
+
+// Overview (issue #507, design "Tidy board"): does something need me, does Ambit work, is anything unusual. No filters and
+// no period control; every number links to the page that has it and comes from the same endpoint, so the numbers are equal.
+// Admin: the "Needs you" strip (or the setup list of a new install), the 7-day chart, six cards. A person who is not an
+// admin gets their own areas (no Health card, no chart; "My usage" brings it later).
+
+// One row of a card per item of its area: the words, then what they are about.
+const rowsOf = (items: AttentionItem[], area: Area) => items.filter((i) => i.area === area).map((i) => <><span className="font-medium">{i.words}</span> · <span className="text-muted">{nameList(i.names)}</span></>);
 
 export function HomePage() {
-  const me = useMe();
-  const rules = useRules();
+  const me = useMe().data;
+  const admin = me?.role === "admin";
+  const approver = me?.role === "approver";
+  const { items, pending, failed, retry: retryAttention } = useAttentionState();
+  const personalKeys = usePersonalKeysStopping();
   const models = useModels();
-  const config = useConfig();
+  const rules = useRules();
   const servers = useServers();
   const requests = useRequests();
   const access = useMyAccess();
   const conns = useConnections();
-  const broken = (conns.data ?? []).filter((c) => c.state === "broken");
-  const u = me.data;
-  const waiting = (requests.data ?? []).filter((q) => !q.decision).length;
-  const attention = (rules.data ?? []).filter((r) => r.ready !== "True").length;
+  const config = useConfig();
+  const deps = useDependencies();
+  const budgets = useBudgets();
+  const agents = useAgentList();
+  const usage = useUsageSummary();
+  const refused = useRefusals();
+  const guard = useGuardCount();
+  const now = new Date();
+  const audit = config.data?.accessMode === "audit";
+  const a = access.data;
+  const waiting = items.find((i) => i.kind === "request")?.count ?? 0; // the strip's count: an approver's own request is not theirs to decide
   const closed = (models.data ?? []).filter((m) => !m.allSignedIn && m.allowedGroups.length === 0 && m.allowedUsers.length === 0).length;
-  const admin = u?.role === "admin";
-  // Admins see budgets at 80% or more today; the budgets endpoint is admin-only.
-  const budgets = useQuery({
-    queryKey: ["budgets"], enabled: admin,
-    queryFn: async () => { const r = await fetch("/api/budgets", { credentials: "same-origin" }); return r.ok ? r.json() as Promise<{ group: string; groupLimit: number | null; groupUsed: number; userLimit: number | null; users: { used: number }[] }[]> : []; },
-  });
-  const nearLimit = (budgets.data ?? []).filter((b) =>
-    (b.groupLimit && b.groupUsed >= 0.8 * b.groupLimit) || (b.userLimit && b.users.some((x) => x.used >= 0.8 * b.userLimit!)));
-  const changed = (servers.data ?? []).filter((s) => s.changedTools.length > 0);
-  const todo = [
-    changed.length > 0 && { to: "/servers", text: `${changed.map((s) => s.name).join(", ")}: tools changed since approval; the gateway hides them until an admin approves them again` },
-    waiting > 0 && { to: "/servers", text: `${waiting} server request${waiting === 1 ? "" : "s"} waiting for an approver` },
-    nearLimit.length > 0 && { to: "/budgets", text: `${nearLimit.map((b) => b.group).join(", ")}: at 80% or more of today's budget` },
-    attention > 0 && { to: "/access-rules", text: `${attention} access rule${attention === 1 ? "" : "s"} not applied; open them to see why` },
-  ].filter(Boolean) as { to: string; text: string }[];
+  const status = (area: Area, empty = false, extra = false) => cardStatus(items, area, empty, extra);
+  const noAudit = (e: unknown) => e instanceof ApiError && e.status === 404;
+
+  // Setup list: a new install has no model, no rule, no first call, or still the bootstrap sign-in.
+  const summary = usage.data;
+  const callsKnown = !!summary?.totals;
+  const steps = setupSteps({ models: models.data?.length ?? 0, rules: rules.data?.length ?? 0, servers: servers.data?.length ?? 0,
+    calls: callsKnown ? summary!.totals.requests : null, signIn: !me?.bootstrap });
+  const stepList: Step[] = steps.map((s) => s.id === "call" && !callsKnown ? { ...s, note: "Ambit cannot see calls: there is no audit trail." } : s);
+  const ready = models.isSuccess && rules.isSuccess && servers.isSuccess && (usage.isSuccess || usage.isError);
+  // Seven quiet days must not send an established install back to setup: when only the first call is missing and something
+  // needs you, the strip is shown.
+  const onlyCallMissing = steps.filter((x) => !x.done && !x.optional).every((x) => x.id === "call");
+  const newInstall = admin && ready && !setupDone(steps, callsKnown) && !(onlyCallMissing && items.length > 0);
+
+  const retry = (...q: { refetch: () => unknown }[]) => () => q.forEach((x) => x.refetch());
+  const st = (...q: { isPending: boolean; isError: boolean; error: unknown; refetch: () => unknown }[]) => ({
+    loading: q.some((x) => x.isPending), error: q.find((x) => x.isError)?.error, retry: retry(...q.filter((x) => x.isError)) });
+
+  // The 7 UTC days of the chart end the day before the answer's `to`; the browser's clock only serves until the answer is in.
+  const today = usage.data?.to ? lastDay(usage.data.to) : now.toISOString().slice(0, 10);
+  // The prompt guard row: the count, or "1+" when the count could not be made but a call was found.
+  const guardLine = guard.data?.total != null
+    ? guard.data.total > 0 ? `${guard.data.total} call${guard.data.total === 1 ? "" : "s"} changed by the prompt guard (24 h)` : null
+    : (guard.data?.calls?.length ?? 0) > 0 ? "1+ calls changed by the prompt guard (24 h)" : null;
+
+  const downParts = (deps.data ?? []).filter((d) => !d.healthy);
+  const nearBudgets = items.find((i) => i.kind === "budget");
+  const refusedNow = usage.data?.totals?.refused ?? 0;
+  const refusedBefore = usage.data?.previous?.totals?.refused ?? 0;
+
   return (
     <Shell crumb="Govern / Overview">
-      <section className="max-w-4xl space-y-4 p-5">
+      <section className="max-w-6xl space-y-4 p-5" data-testid="overview">
         <div>
           <h1 className="text-h1 font-semibold tracking-tight">Overview</h1>
-          <p className="text-muted" data-testid="signed-in-as">Signed in as {u?.bootstrap ? "admin (bootstrap)" : u?.name || u?.email}</p>
+          <p className="text-muted" data-testid="signed-in-as">Signed in as {me?.bootstrap ? "admin (bootstrap)" : me?.name || me?.email}</p>
         </div>
-        {admin && (
-          <Card data-testid="attention" className={todo.length ? "border-warn" : undefined}>
-            <h2 className="mb-1 font-semibold">Needs your attention</h2>
-            {todo.length === 0 ? <p className="text-muted">Nothing. Every rule is applied, no tool changed, and no budget is near its limit.</p> : (
-              <ul className="space-y-1">
-                {todo.map((t) => <li key={t.text}><Link to={t.to} className="text-accent-text underline">{t.text}</Link></li>)}
-              </ul>
-            )}
-          </Card>
-        )}
-        {broken.length > 0 && (
-          <Card className="border-bad" data-testid="broken-connections">
-            <b>Reconnect needed:</b> {broken.map((c) => c.displayName).join(", ")}. Your agent cannot use {broken.length === 1 ? "it" : "them"} until you reconnect.{" "}
-            <Link to="/connections" className="text-accent-text underline">My connections</Link>
-          </Card>
-        )}
-        {u?.bootstrap && (
+
+        {me?.bootstrap && (
           <Card className="border-warn bg-warn-soft">You are using the bootstrap admin. Connect your company identity provider, then turn this account off.</Card>
         )}
-        <div className="grid grid-cols-1 gap-3 min-[640px]:grid-cols-3" data-testid="overview-cards">
-          <Link to="/models" className="rounded-md border border-line p-4 hover:bg-sunken">
-            <div className="font-mono text-label uppercase tracking-[.12em] text-muted">Models</div>
-            <div className="mt-1 text-2xl font-semibold tabular-nums">{models.data?.length ?? "–"}</div>
-            <div className="text-small text-muted">{closedWording(config.data?.accessMode === "audit").count(closed)}</div>
-          </Link>
-          <Link to="/access-rules" className="rounded-md border border-line p-4 hover:bg-sunken">
-            <div className="font-mono text-label uppercase tracking-[.12em] text-muted">Access rules</div>
-            <div className="mt-1 text-2xl font-semibold tabular-nums">{rules.data?.length ?? "–"}</div>
-            <div className={attention ? "text-small text-bad" : "text-small text-muted"}>{attention} need attention</div>
-          </Link>
-          <Link to="/servers" className="rounded-md border border-line p-4 hover:bg-sunken">
-            <div className="font-mono text-label uppercase tracking-[.12em] text-muted">MCP servers</div>
-            <div className="mt-1 text-2xl font-semibold tabular-nums">{servers.data?.length ?? "–"}</div>
-            <div className={waiting ? "text-small text-warn" : "text-small text-muted"}>{waiting} waiting for an approver</div>
-          </Link>
+
+        {newInstall ? <SetupList steps={stepList} /> : (me && <NeedsYou items={items} total={totalItems(items)} personalKeys={personalKeys} loading={pending} failed={failed} onRetry={retryAttention} />)}
+
+        {admin && <ChartCard data={usage.data} today={today} state={noAudit(usage.error) ? { error: usage.error } : st(usage)} />}
+
+        <div className="grid auto-rows-fr grid-cols-1 gap-3 min-[640px]:grid-cols-2 min-[1100px]:grid-cols-3" data-testid="overview-cards">
+          {admin && (
+            <OverviewCard id="health" title="Health" status={status("health")} state={st(deps)} footer={{ to: "/settings/dependencies", label: "Dependencies" }}
+              main={<>{(deps.data ?? []).length - downParts.length}<span className="text-body font-normal text-muted"> of {(deps.data ?? []).length}</span></>}
+              caption="parts of Ambit answer" rows={downParts.map((d) => <><span className="font-medium">{d.name}</span> · <span className="text-muted">{d.detail}</span></>)}
+              quiet="Everything answers." />
+          )}
+          <OverviewCard id="models" title="Models" state={st(models)} footer={{ to: "/models", label: "Models" }}
+            status={status("models", admin ? (models.data?.length ?? 0) === 0 : (a?.models?.length ?? 0) === 0)}
+            main={admin ? models.data?.length : a?.models?.length}
+            caption={admin ? closedWording(audit).count(closed) : "you can use"}
+            rows={rowsOf(items, "models")}
+            quiet={(admin ? (models.data?.length ?? 0) === 0 : (a?.models?.length ?? 0) === 0) ? (admin ? "No models yet." : "No model is open to you yet. Ask an admin for an access rule.") : "All models are ready."} />
+          <OverviewCard id="servers" title="MCP servers" state={st(servers, requests)} footer={{ to: "/servers", label: "MCP servers" }}
+            status={status("servers", admin ? (servers.data?.length ?? 0) === 0 : (a?.servers?.length ?? 0) === 0)}
+            main={admin ? servers.data?.length : a?.servers?.length}
+            caption={admin || approver ? `${waiting} waiting for an approver` : "you can use"}
+            rows={rowsOf(items, "servers")}
+            quiet={(admin ? (servers.data?.length ?? 0) === 0 : (a?.servers?.length ?? 0) === 0) ? "No MCP servers yet." : "All servers are ready."} />
+          {admin && (
+            <OverviewCard id="refusals" title="Refusals and guard" footer={{ to: "/audit", label: "Audit", search: { outcome: "refused" } }}
+              state={noAudit(refused.error) ? { error: refused.error } : st(refused, guard)}
+              status={noAudit(refused.error) ? "Empty" : cardStatus([], "rules", false, risen(refusedNow, refusedBefore))}
+              main={refused.data?.total ?? ((refused.data?.calls?.length ?? 0) >= 5 ? "5+" : refused.data?.calls?.length)} caption="refused calls, last 24 hours"
+              rows={[...(refused.data?.calls ?? []).slice(0, guardLine ? 3 : 4).map((c) => callRow(c, now)), ...(guardLine ? [guardLine] : [])]}
+              quiet="No call was refused." />
+          )}
+          <OverviewCard id="agents" title="Agents and keys" state={st(agents)} footer={{ to: "/agents", label: "Agents" }}
+            status={status("agents", (agents.data?.agents?.length ?? 0) === 0)} main={agents.data?.agents?.length}
+            caption={admin ? "agents" : "your agents"} rows={rowsOf(items, "agents")}
+            quiet={(agents.data?.agents?.length ?? 0) === 0 ? "No agents yet." : "No agent or key needs you."} />
+          {admin && (
+            <OverviewCard id="budgets" title="Budgets" state={noAudit(budgets.error) ? {} : st(budgets)} footer={{ to: "/budgets", label: "Budgets" }}
+              status={status("budgets", (budgets.data?.length ?? 0) === 0)} main={budgets.data?.length}
+              caption={`${nearBudgets?.count ?? 0} at 80% or more of today's limit`} rows={rowsOf(items, "budgets")}
+              quiet={(budgets.data?.length ?? 0) === 0 ? "No budgets yet." : "No budget is near its limit."} />
+          )}
         </div>
-        {access.data && (
+
+        {!admin && a && (
           <Card data-testid="my-access">
             <h2 className="mb-1 font-semibold">What you can use</h2>
             <p className="mb-3 text-small text-muted">
-              From the access rules that name your groups{access.data.groups.length ? <> ({access.data.groups.join(", ")})</> : " (you have none)"}, your email address, or everyone signed in.
+              From the access rules that name your groups{a.groups.length ? <> ({a.groups.join(", ")})</> : " (you have none)"}, your email address, or everyone signed in.
               If a tool you need is missing, ask an admin for a rule; the gateway reports tools you may not use as unknown.
             </p>
             <dl className="grid grid-cols-[96px_1fr] gap-x-3 gap-y-1.5">
               <dt className="text-muted">Models</dt>
-              <dd>{access.data.models.length ? access.data.models.join(", ") : <span className="text-muted">None</span>}</dd>
+              <dd>{a.models.length ? a.models.join(", ") : <span className="text-muted">None</span>}</dd>
               <dt className="text-muted">MCP tools</dt>
               <dd>
-                {access.data.servers.length === 0 && <span className="text-muted">None</span>}
-                {access.data.servers.map((s) => (
+                {a.servers.length === 0 && <span className="text-muted">None</span>}
+                {a.servers.map((s) => (
                   <span key={s.server} className="block">
                     <span className="font-mono">{s.server}</span>: {s.allTools ? "all tools" : s.tools.map((t) => `${s.server}_${t}`).join(", ")}
                     <span className="text-small text-muted"> · rule {s.rules.join(", ")}</span>
@@ -98,6 +147,7 @@ export function HomePage() {
                 ))}
               </dd>
             </dl>
+            <p className="mt-2 text-small"><Link to="/connections" className="text-accent-text underline">My connections</Link> · <Link to="/keys" className="text-accent-text underline">My keys</Link></p>
           </Card>
         )}
       </section>

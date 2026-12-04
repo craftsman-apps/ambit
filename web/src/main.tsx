@@ -13,7 +13,7 @@ import { OffboardingPage } from "@/routes/offboarding";
 import { EvidencePage } from "@/routes/evidence";
 import { AppsPage } from "@/routes/apps";
 import { AppPresetPage } from "@/routes/app-preset";
-import { AuditPage, UsagePage } from "@/routes/audit";
+import { AuditPage, UsagePage, auditSearch } from "@/routes/audit";
 import { SavingsPage } from "@/routes/savings";
 import { BudgetsPage } from "@/routes/budgets";
 import { DependenciesPage } from "@/routes/dependencies";
@@ -58,9 +58,7 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/keys", component: SettingsKeysPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/service-accounts", component: ServiceAccountsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/audit", component: AuditPage,
-    validateSearch: (s: Record<string, unknown>): { agent?: string; platform?: string } => ({
-      agent: typeof s.agent === "string" ? s.agent : undefined, platform: typeof s.platform === "string" ? s.platform : undefined,
-    }),
+    validateSearch: auditSearch,
   }),
   createRoute({ getParentRoute: () => rootRoute, path: "/usage", component: UsagePage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/savings", component: SavingsPage }),

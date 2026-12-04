@@ -1,0 +1,197 @@
+import { readFileSync } from "node:fs";
+import { expect, test, type Page, type Route } from "@playwright/test";
+
+// Audit search (#480, #491): no email needed, filters, key picked by name, paging and the search in the address. Every
+// API answer is a mock (page.route) and the clock is fixed, so this needs no data: it runs against `npm run dev` with
+// AMBIT_URL=http://localhost:5173. Against a console (make test-ui) it first signs in as the bootstrap admin.
+const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
+const NOW = new Date("2026-12-04T10:00:00Z");
+
+const call = (i: number, extra: Record<string, unknown> = {}) => ({
+  time: new Date(NOW.getTime() - i * 60_000).toISOString(), email: "user01@example.com", route: "ambit/llm", method: "", server: "", tool: "", model: "mock/echo", status: "200", error: "",
+  inputTokens: 10, outputTokens: 5, router: "", label: "", labelReason: "", callId: `call-${i}`, ...extra,
+});
+const keys = [
+  { id: "aaaaaaaaaaaa", name: "laptop", prefix: "ambit_bQUr", owner: "user01@example.com" },
+  { id: "bbbbbbbbbbbb", name: "ci", prefix: "ambit_x9Kp", owner: "svc-ci@svc.ambit.internal" },
+  { id: "cccccccccccc", name: "laptop", prefix: "ambit_Zt3m", owner: "user02@example.com" },
+];
+
+type Seen = URLSearchParams[];
+// total calls exist; the mock pages them like the console does.
+async function setup(page: Page, o: { total?: number; seen?: Seen; calls?: (q: URLSearchParams) => Record<string, unknown>[] } = {}) {
+  await page.clock.setFixedTime(NOW);
+  const json = (route: Route, body: unknown) => route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
+  const total = o.total ?? 250;
+  await page.route("**/api/**", (r) => json(r, []));
+  await page.route("**/api/me", (r) => json(r, { email: "user10@example.com", name: "User10", role: "admin", bootstrap: false }));
+  await page.route("**/api/keys*", (r) => json(r, { settings: { enabled: true }, keys: [] }));
+  await page.route("**/api/config", (r) => json(r, { mode: "direct", accessMode: "enforce" }));
+  await page.route("**/api/admin/keys", (r) => json(r, { settings: { enabled: true }, keys }));
+  await page.route("**/api/audit?*", (r) => {
+    const q = new URL(r.request().url()).searchParams;
+    o.seen?.push(q);
+    const off = Number(q.get("offset") ?? 0), lim = Number(q.get("limit") ?? 1000);
+    const calls = o.calls ? o.calls(q) : Array.from({ length: Math.max(0, Math.min(lim, total - off)) }, (_, i) => call(off + i));
+    const all = o.calls && o.total === undefined ? calls.length : total;
+    return json(r, { calls, total: all, limit: lim, offset: off, limited: off + calls.length < all });
+  });
+}
+
+test.use({ viewport: { width: 1280, height: 900 }, colorScheme: "light" });
+test.beforeEach(async ({ page }) => {
+  if (!password) return;
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with bootstrap admin" }).click();
+  await page.getByLabel("Email Address").fill("admin@ambit.local");
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Login" }).click();
+  await expect(page.getByTestId("signed-in-as")).toHaveText("Signed in as admin (bootstrap)");
+});
+
+const search = (page: Page) => page.getByRole("button", { name: "Search" }).click();
+
+test("a search with no email lists all calls, 100 to a page, for yesterday and today", async ({ page }) => {
+  const seen: Seen = [];
+  await setup(page, { seen });
+  await page.goto("/audit");
+  await expect(page.locator("#audit-email")).not.toHaveAttribute("required", "");
+  await expect(page.locator("#audit-from")).toHaveValue("2026-12-03");
+  await expect(page.locator("#audit-to")).toHaveValue("2026-12-04");
+  await search(page);
+  await expect(page.getByTestId("audit-count")).toContainText("250 calls, showing 1–100.");
+  await expect(page.getByRole("row")).toHaveCount(101); // the header and 100 calls
+  const q = seen.at(-1)!;
+  expect([q.get("email"), q.get("limit"), q.get("offset"), q.get("protocol"), q.get("from"), q.get("to")]).toEqual([null, "100", "0", "false", "2026-12-03", "2026-12-05"]);
+});
+
+test("each filter is sent under its name and kept in the address", async ({ page }) => {
+  const seen: Seen = [];
+  await setup(page, { seen, total: 3 });
+  await page.goto("/audit");
+  await page.locator("#audit-email").fill("user01@example.com");
+  await page.locator("#audit-model").fill("mock/echo");
+  await page.locator("#audit-server").fill("github");
+  await page.locator("#audit-tool").fill("create_issue");
+  await page.locator("#audit-outcome").selectOption("refused");
+  await page.locator("#audit-key").selectOption({ label: "ci" });
+  await page.locator("#audit-identity").selectOption("service-account");
+  await page.locator("#audit-agent").fill("grok-bot-x7k2pq");
+  await page.locator("#audit-ingress").selectOption("public");
+  await search(page);
+  await expect(page.getByTestId("audit-count")).toBeVisible();
+  const q = seen.at(-1)!;
+  expect(Object.fromEntries(["email", "model", "server", "tool", "outcome", "key", "identity", "agent", "ingress"].map((k) => [k, q.get(k)]))).toEqual({
+    email: "user01@example.com", model: "mock/echo", server: "github", tool: "create_issue", outcome: "refused", key: "bbbbbbbbbbbb", identity: "service-account", agent: "grok-bot-x7k2pq", ingress: "public" });
+  const url = new URL(page.url());
+  expect(Object.fromEntries(url.searchParams)).toMatchObject({ email: "user01@example.com", model: "mock/echo", server: "github", tool: "create_issue", outcome: "refused", key: "bbbbbbbbbbbb", identity: "service-account", agent: "grok-bot-x7k2pq", ingress: "public", from: "2026-12-03", to: "2026-12-04" });
+});
+
+test("the Key list shows names; the owner and prefix only tell apart the same name; no field takes a key", async ({ page }) => {
+  await setup(page, { total: 1 });
+  await page.goto("/audit");
+  await expect(page.locator("#audit-key option")).toHaveCount(4);
+  const options = await page.locator("#audit-key option").allTextContents();
+  expect(options).toEqual(["Any key", "ci", "laptop (user01@example.com, ambit_bQUr)", "laptop (user02@example.com, ambit_Zt3m)"]);
+  await expect(page.locator("#audit-key")).toHaveJSProperty("tagName", "SELECT"); // a list, not a text box
+});
+
+test("a key pasted into the address is not sent, is removed from the address and is not shown", async ({ page }) => {
+  const seen: Seen = [];
+  await setup(page, { seen, total: 1 });
+  const secret = "ambit_" + "aB3dE5gH7j".repeat(4) + "xyz";
+  await page.goto(`/audit?key=${secret}&model=mock%2Fecho`);
+  await expect(page.getByTestId("bad-key")).toBeVisible();
+  await expect(page.getByTestId("audit-count")).toBeVisible();
+  expect(seen.length).toBeGreaterThan(0);
+  for (const q of seen) { expect(q.get("key")).toBeNull(); expect(q.toString()).not.toContain("aB3dE5gH7j"); }
+  expect(seen.at(-1)!.get("model")).toBe("mock/echo");
+  await expect.poll(() => page.url()).not.toContain("aB3dE5gH7j");
+  await expect(page.locator("body")).not.toContainText(secret);
+  expect(await page.locator("#audit-key").inputValue()).toBe("");
+});
+
+test("pages: Next and Previous, the page in the address, and Back works", async ({ page }) => {
+  const seen: Seen = [];
+  await setup(page, { seen });
+  await page.goto("/audit");
+  await search(page);
+  await expect(page.getByTestId("audit-page")).toHaveText("Page 1 of 3");
+  await expect(page.getByRole("button", { name: "Previous" })).toBeDisabled();
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect(page.getByTestId("audit-page")).toHaveText("Page 2 of 3");
+  expect(seen.at(-1)!.get("offset")).toBe("100");
+  expect(new URL(page.url()).searchParams.get("page")).toBe("2");
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect(page.getByTestId("audit-page")).toHaveText("Page 3 of 3");
+  await expect(page.getByTestId("audit-count")).toContainText("250 calls, showing 201–250.");
+  await expect(page.getByRole("button", { name: "Next" })).toBeDisabled();
+  await page.goBack();
+  await expect(page.getByTestId("audit-page")).toHaveText("Page 2 of 3");
+  await page.getByRole("button", { name: "Previous" }).click();
+  await expect(page.getByTestId("audit-page")).toHaveText("Page 1 of 3");
+});
+
+test("an address opened in a new tab shows the same form and the same results", async ({ page, context }) => {
+  const seen: Seen = [];
+  await setup(page, { seen, total: 3 });
+  await page.goto("/audit");
+  await page.locator("#audit-model").fill("mock/echo");
+  await page.locator("#audit-outcome").selectOption("failed");
+  await page.locator("#audit-key").selectOption({ label: "ci" });
+  await search(page);
+  await expect(page.getByTestId("audit-count")).toBeVisible();
+  const link = page.url();
+  const other = await context.newPage();
+  const seen2: Seen = [];
+  await setup(other, { seen: seen2, total: 3 });
+  await other.goto(link);
+  await expect(other.locator("#audit-model")).toHaveValue("mock/echo");
+  await expect(other.locator("#audit-outcome")).toHaveValue("failed");
+  await expect(other.locator("#audit-key")).toHaveValue("bbbbbbbbbbbb");
+  await expect(other.getByTestId("audit-count")).toBeVisible();
+  expect(seen2.at(-1)!.toString()).toBe(seen.at(-1)!.toString());
+});
+
+test("Export CSV holds every page of the current filters, with the call ID", async ({ page }) => {
+  const seen: Seen = [];
+  await setup(page, { seen, total: 1200 });
+  await page.goto("/audit?model=mock%2Fecho&from=2026-12-03&to=2026-12-04");
+  await expect(page.getByTestId("audit-count")).toContainText("1,200 calls");
+  const before = seen.length;
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export CSV" }).click()]);
+  const lines = readFileSync(await download.path(), "utf8").trim().split("\n");
+  expect(lines).toHaveLength(1201); // the header and 1,200 calls
+  expect(lines[0].endsWith(",ingress,call_id")).toBe(true);
+  expect(lines[1].endsWith('"call-0"')).toBe(true);
+  const exportQueries = seen.slice(before);
+  expect(exportQueries.map((q) => [q.get("model"), q.get("limit"), q.get("offset")])).toEqual([["mock/echo", "1000", "0"], ["mock/echo", "1000", "1000"]]);
+  expect(download.suggestedFilename()).toBe("audit-mock_echo-2026-12-03-2026-12-04.csv");
+});
+
+test("an empty answer names the filters; a key that is not in the list still shows its ID", async ({ page }) => {
+  await setup(page, { total: 0 });
+  await page.goto("/audit?server=github&tool=create_issue&key=zzzzzzzzzzzz&outcome=refused");
+  await expect(page.getByText("No calls to the server github, of the tool create_issue, made with the key zzzzzzzzzzzz, with the outcome Refused by policy in this period.")).toBeVisible();
+  await expect(page.locator("#audit-key")).toHaveValue("zzzzzzzzzzzz");
+});
+
+// The picture of the Audit guide (AMBIT_SCREENSHOTS_DIR writes it).
+test("screenshot: all calls, with the filters and the pages", async ({ page }) => {
+  const dir = process.env.AMBIT_SCREENSHOTS_DIR;
+  const mcp = (i: number, extra: Record<string, unknown>) => call(i, { route: "ambit/mcp", method: "tools/call", model: "", inputTokens: 0, outputTokens: 0, ...extra });
+  const calls = [
+    mcp(1, { server: "github", tool: "create_issue", email: "user01@example.com" }),
+    call(2, { email: "user02@example.com", inputTokens: 1210, outputTokens: 388 }),
+    mcp(3, { server: "github", tool: "create_issue", email: "user01@example.com", status: "403", error: "authorization denied for tool create_issue" }),
+    mcp(4, { server: "time", tool: "get_current_time", email: "svc-ci@svc.ambit.internal", identity: "service account", keyId: "bbbbbbbbbbbb" }),
+    call(5, { email: "user01@example.com", model: "gpt-4o", status: "403", error: "model not allowed", inputTokens: 0, outputTokens: 0 }),
+    call(6, { email: "user02@example.com", model: "mock/echo", router: "auto", inputTokens: 640, outputTokens: 120 }),
+  ];
+  await setup(page, { calls: () => calls, total: 523 });
+  await page.goto("/audit?from=2026-12-03&to=2026-12-04");
+  await expect(page.getByTestId("audit-count")).toContainText("523 calls");
+  if (!dir) return;
+  await page.waitForLoadState("networkidle");
+  await page.screenshot({ path: `${dir}/audit-search.png`, fullPage: true });
+});

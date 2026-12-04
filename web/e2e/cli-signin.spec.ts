@@ -145,10 +145,8 @@ test("the Continue button waits for a code", async ({ page }) => {
   expect(calls.lookups).toEqual([]);
 });
 
-// The sideways scroll at 390 px comes from the shell (the same on the Keys page) and is fixed in PR #499. Until that is
-// in main these two are marked fixme; change test.fixme to test then.
 for (const scheme of ["light", "dark"] as const) {
-  test.fixme(`on a phone (390 px, ${scheme}) nothing is cut off and the buttons can be reached`, async ({ page }) => {
+  test(`on a phone (390 px, ${scheme}) nothing is cut off and the buttons can be reached`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });
     await page.setViewportSize({ width: 390, height: 844 });
     await setup(page);
@@ -170,7 +168,7 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
-test("the History in Settings > Keys labels what the command's requests carry, and says the forwarded address is not verified", async ({ page }) => {
+test("the History in Settings > All keys labels what the command's requests carry, and says the forwarded address is not verified", async ({ page }) => {
   const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
   await page.route("**/api/**", (r) => json(r, []));
   await page.route("**/api/me", (r) => json(r, { email: "admin@example.com", name: "Admin", role: "admin", bootstrap: false }));

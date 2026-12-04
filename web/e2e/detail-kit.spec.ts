@@ -230,6 +230,20 @@ test.describe("access rules rows", () => {
 });
 
 test.describe("agents (issue 482)", () => {
+  test("the access rule panel links the service account of an agent to its page; other accounts, and people, stay text (issue 537, agents)", async ({ page }) => {
+    await setup(page);
+    await page.route("**/api/access-rules/ops-nightly", (route) => route.fulfill({ json: { name: "ops-nightly", groups: [], allSignedIn: false, models: [], servers: [], ready: "True", reason: "", message: "",
+      gitManaged: false, createdBy: "", effective: [], effectiveServers: [], users: ["a@example.com", "nightly-report@svc.ambit.internal", "ghost-ci@svc.ambit.internal"] } }));
+    await page.goto("/access-rules?rule=ops-nightly");
+    const people = page.getByText("People:"); // the rules panel is a SideLayout, not a QuickLook
+    await expect(people).toContainText("a@example.com, nightly-report@svc.ambit.internal, ghost-ci@svc.ambit.internal");
+    await expect(people.getByRole("link")).toHaveCount(1); // not the person, and not an account that no agent uses
+    await expect(people.getByRole("link", { name: "nightly-report@svc.ambit.internal" })).toHaveAttribute("href", "/agents/nightly-report");
+    await people.getByRole("link").click();
+    await expect(page).toHaveURL(/\/agents\/nightly-report$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Nightly report" })).toBeVisible();
+  });
+
   test("a row click opens the quick look; the name opens the page; the table keeps only read-only columns", async ({ page }) => {
     await setup(page);
     await page.goto("/agents");

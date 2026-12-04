@@ -74,10 +74,10 @@ test.describe("menu: sections and pages", () => {
     await expect(pages(page)).toHaveText(["Sign-in", "Apps", "All keys", "Service accounts", "Offboarding", "Evidence export", "Dependencies"]);
   });
 
-  test("the Overview cards use the menu order: Models, Access rules, MCP servers", async ({ page }) => {
+  test("the Overview cards keep the menu's order for the areas they share: Models, MCP servers, then Budgets (e2e/overview.spec.ts has the rest)", async ({ page }) => {
     await open(page, "/");
-    const cards = page.getByTestId("overview-cards").getByRole("link");
-    await expect(cards).toHaveText([/^Models/, /^Access rules/, /^MCP servers/]);
+    const cards = page.getByTestId("overview-cards").getByRole("heading", { level: 2 });
+    await expect(cards).toHaveText(["Health", "Models", "MCP servers", "Refusals and guard", "Agents and keys", "Budgets"]);
   });
 
   test("a viewer sees only Govern and You, without Budgets", async ({ page }) => {
@@ -593,6 +593,43 @@ test.describe("right column of a list page", () => {
     await page.evaluate(() => { document.addEventListener("keydown", (e) => { if (e.key === "Escape") (window as unknown as { escPrevented: boolean }).escPrevented = e.defaultPrevented; }); });
     await page.keyboard.press("Escape");
     expect(await page.evaluate(() => (window as unknown as { escPrevented: boolean }).escPrevented)).toBe(true);
+  });
+
+  test("768 to 1279 px: Tab from a heading that is not a tab stop stays in the drawer (issue 524)", async ({ page }) => {
+    await open(page, "/access-rules", TABLET);
+    await page.getByRole("row", { name: /eng/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Rule details" });
+    await expect(dialog).toBeVisible();
+    const inDialog = () => page.evaluate(() => !!document.activeElement?.closest("[role=dialog]"));
+    // A heading with tabIndex -1 after the last control: Tab wraps to the first control (the close button).
+    await dialog.evaluate((d) => { const h = document.createElement("h2"); h.id = "after"; h.tabIndex = -1; h.textContent = "After"; d.appendChild(h); h.focus(); });
+    await page.keyboard.press("Tab");
+    await expect(dialog.getByRole("button", { name: "Close rule details" })).toBeFocused();
+    // One before the first control: Shift+Tab wraps to the last control.
+    await dialog.evaluate((d) => { const h = document.createElement("h2"); h.tabIndex = -1; h.textContent = "Before"; d.prepend(h); h.focus(); });
+    await page.keyboard.press("Shift+Tab");
+    expect(await inDialog()).toBe(true);
+    await expect(dialog.getByRole("button", { name: "Close rule details" })).not.toBeFocused();
+    // The real case: the rule heading takes focus on Enter, and Tab from it never leaves the dialog.
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("row", { name: /eng/ })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(dialog.getByRole("heading", { name: "eng" })).toBeFocused();
+    for (let i = 0; i < 8; i++) { await page.keyboard.press("Tab"); expect(await inDialog()).toBe(true); }
+  });
+
+  test("768 to 1279 px: a summary is a tab stop and a tabindex -1 button is not, so Tab wraps at the right place", async ({ page }) => {
+    await open(page, "/access-rules", TABLET);
+    await page.getByRole("row", { name: /eng/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Rule details" });
+    await expect(dialog).toBeVisible();
+    // The last tab stop is a <summary>; a button with tabindex -1 comes after it.
+    await dialog.evaluate((d) => { d.insertAdjacentHTML("beforeend", '<details><summary id="last">More</summary></details><button tabindex="-1">Not a tab stop</button>'); });
+    await dialog.locator("#last").focus();
+    await page.keyboard.press("Tab");
+    await expect(dialog.getByRole("button", { name: "Close rule details" })).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(dialog.locator("#last")).toBeFocused();
   });
 
   test("768 to 1279 px: focus the content already took stays; Esc returns it to the button that opened the drawer", async ({ page }) => {

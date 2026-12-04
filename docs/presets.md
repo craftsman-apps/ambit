@@ -19,7 +19,9 @@ Open Apps, then "Add an app". There are four screens.
    - "At <vendor>": numbered steps to register an OAuth app. The steps contain the callback URL of your Ambit
      install, with a Copy button.
    - "In Ambit": values the preset needs from you (for example your Salesforce My Domain or ServiceNow
-     instance name), a name, the name users see, the client ID and the client secret. "Advanced" shows the
+     instance name), the name users see (any characters; the form shows the Kubernetes name the console
+     makes from it, for example `jira-cloud`), the client ID and the client secret. A mistake is shown next to
+     its field with the reason, and the button says what is still to do. "Advanced" shows the
      MCP server URL and the scopes. Changing either is allowed; the app is then a custom app. The screen says
      whether Ambit can revoke a person's access at that vendor when they leave (see
      [offboarding.md](offboarding.md)).

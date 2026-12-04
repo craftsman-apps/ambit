@@ -87,7 +87,7 @@ test("group field suggests known groups, adds and removes chips, and explains wh
   const made = await page.request.post("/api/access-rules", { data: { name: "ui-test-known-group", groups: ["e2e-payments-team"], models: ["nemotron-3-super"] } });
   expect(made.status()).toBe(201);
   try {
-    await page.goto("/access-rules?edit=new");
+    await page.goto("/access-rules/new");
     await expect(page.getByTestId("groups-help")).toContainText("Groups come from your identity provider. Ambit does not create them.");
     await expect(page.getByRole("link", { name: "Groups and console roles" })).toHaveAttribute("href", "https://ambitproject.dev/docs/install#groups-and-console-roles");
     const box = page.getByRole("combobox", { name: "Group names" });
@@ -116,7 +116,7 @@ test("group field suggests known groups, adds and removes chips, and explains wh
 test("a rule can name people by email, alone or with groups", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
   try {
-    await page.goto("/access-rules?edit=new");
+    await page.goto("/access-rules/new");
     await expect(page.getByTestId("people-help")).toHaveText("Prefer groups; use people for exceptions.");
     await page.getByLabel("Name", { exact: true }).fill("ui-test-people");
     const box = page.getByRole("textbox", { name: "Email addresses" });
@@ -142,7 +142,7 @@ test("creating a rule that duplicates another rule shows the refusal", async ({ 
   const made = await page.request.post("/api/access-rules", { data: { name: "ui-test-dup-a", groups: ["e2e-dup"], models: ["nemotron-3-super"] } });
   expect(made.status()).toBe(201);
   try {
-    await page.goto("/access-rules?edit=new");
+    await page.goto("/access-rules/new");
     await page.getByLabel("Name", { exact: true }).fill("ui-test-dup-b");
     await page.getByRole("combobox", { name: "Group names" }).fill("e2e-dup");
     await page.getByRole("combobox", { name: "Group names" }).press("Enter");
@@ -243,7 +243,7 @@ test("Audit lists MCP app requests and refused approvals", async ({ page }) => {
 
 test("rules form offers each server's tools", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.goto("/access-rules?edit=new");
+  await page.goto("/access-rules/new");
   await page.getByLabel(/^time\b/).check();
   await page.getByLabel("Only these tools").check();
   await expect(page.getByLabel("convert_time")).toBeVisible();
@@ -352,8 +352,8 @@ test("Apps page adds an app for per-user sign-in and removes it", async ({ page 
   await page.getByRole("button", { name: "Custom app…" }).click();
   await expect(page.getByText(/\/connections\/callback/)).toBeVisible();
   const name = `ui-app-${Date.now().toString(36)}`;
-  await page.getByLabel("Name", { exact: true }).fill(name);
-  await page.getByLabel("Name users see").fill("UI Test App");
+  await page.getByLabel("Name users see").fill(`UI app ${name.slice(7)}`); // the console makes the object name from it: ui-app-<time>
+  await expect(page.getByTestId("saved-as-name")).toHaveText(name);
   await page.getByLabel("Authorization URL").fill("https://auth.example.com/authorize");
   await page.getByLabel("Token URL").fill("https://auth.example.com/token");
   await page.getByLabel(/Revocation URL/).fill("https://api.github.com/applications/ui-client/grant");
@@ -361,7 +361,7 @@ test("Apps page adds an app for per-user sign-in and removes it", async ({ page 
   await page.getByLabel("Client secret").fill("ui-secret-not-shown");
   await page.getByRole("button", { name: "Add app" }).click();
   const row = page.getByTestId(`app-${name}`);
-  await expect(row.getByText("UI Test App")).toBeVisible();
+  await expect(row.getByText(`UI app ${name.slice(7)}`)).toBeVisible();
   await expect(page.getByText("ui-secret-not-shown")).toHaveCount(0);
   await expect(row.getByRole("cell", { name: "Yes", exact: true })).toBeVisible();
   await row.getByRole("button", { name: "Remove" }).click();
@@ -540,7 +540,8 @@ test("admin adds an app from a preset, reads its tools with their own account, a
   await page.getByPlaceholder(/Search/).fill("who am i");
   await page.getByRole("link", { name: /Who am I \(test preset\)/ }).click();
   await expect(page.getByText("/connections/callback").first()).toBeVisible();
-  await page.getByLabel("Name", { exact: true }).fill(name);
+  await page.getByLabel("Name users see").fill(name); // the object name is made from it: the same text
+  await expect(page.getByTestId("saved-as-name")).toHaveText(name);
   await page.getByLabel("Client ID").fill("ambit-connect");
   await page.getByLabel("Client secret").fill("saas-test-client-secret");
   await snap(page, "2-add-from-preset");

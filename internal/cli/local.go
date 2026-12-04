@@ -80,7 +80,7 @@ func (a *app) localCmd() *cobra.Command {
 			return local.Password(cmd.Context(), a.printer(), e, f.name)
 		}),
 	}
-	cmd.AddCommand(up, down, password)
+	cmd.AddCommand(up, down, password, a.localStatusCmd(&f))
 	return cmd
 }
 
@@ -105,7 +105,7 @@ func (a *app) localEnv(f localFlags) (*local.Env, error) {
 	logw := a.printer().Verbose()
 	return &local.Env{
 		Store: store, Kind: kindx.New(nilIfDiscard(logw)), ContainerID: kindx.ContainerID, Containers: kindx.Containers,
-		Docker: local.ReadDockerInfo, PortFree: local.PortFree,
+		Docker: local.ReadDockerInfo, PortFree: local.PortFree, ContainerRunning: kindx.Running,
 		OpenOps: func(kubeconfig, kctx string) (local.Ops, error) {
 			return local.OpenOps(kubeconfig, kctx, logw, f.registryConfig)
 		},

@@ -20,10 +20,10 @@ import (
 )
 
 type checkFlags struct {
-	pre, local, production, noProduction, deep, failOnUnknown bool
-	valuesFile                                                string
-	name                                                      string
-	httpPort, httpsPort                                       int
+	pre, local, production, noProduction, deep, failOnUnknown, summary bool
+	valuesFile                                                         string
+	name                                                               string
+	httpPort, httpsPort                                                int
 }
 
 // selectGroups decides which groups run (spec 4.3 and 11 decision 1).
@@ -57,7 +57,8 @@ Exit code 1 when a check failed (or, with --fail-on-unknown, could not look).`,
 	}
 	fl := cmd.Flags()
 	fl.BoolVar(&f.pre, "pre", false, "run the pre-install checks")
-	fl.BoolVar(&f.local, "local", false, "with --pre: also the Docker and port checks of ambit local up")
+	fl.BoolVar(&f.local, "local", false, "with --pre: also the Docker and port checks of ambit local up; with --summary: read the kind cluster of ambit local up")
+	fl.BoolVar(&f.summary, "summary", false, "print only the summary (what runs and how it is set); fast, read-only, no checks (same as ambit status)")
 	fl.BoolVar(&f.production, "production", false, "run the production checklist (default when console.url is not localtest.me)")
 	fl.BoolVar(&f.noProduction, "no-production", false, "skip the production checklist")
 	fl.BoolVar(&f.deep, "deep", false, "one test call per model, and an audit-record check (costs a few tokens; needs AMBIT_TOKEN)")
@@ -70,6 +71,9 @@ Exit code 1 when a check failed (or, with --fail-on-unknown, could not look).`,
 }
 
 func (a *app) check(ctx context.Context, f checkFlags) error {
+	if f.summary {
+		return a.summary(ctx, f)
+	}
 	p := a.printer()
 	logw := p.Verbose()
 	var valuesFile map[string]any
@@ -109,8 +113,16 @@ func (a *app) check(ctx context.Context, f checkFlags) error {
 	}
 	token := os.Getenv("AMBIT_TOKEN")
 	p.Redactor().Add(token)
+	if a.testKube != nil {
+		c.Kube, c.Ctrl = a.testKube.Kube, a.testKube.Ctrl
+	}
 	e := a.checksEnv(c, h, valuesFile)
 	e.Deep, e.Token = f.deep, token
+	if !f.pre && a.g.output != "json" {
+		// The summary comes first; the checklist follows. A pre-install check asks about a machine, not an install.
+		printOverview(p, checks.Summarize(ctx, e, c.Server))
+		p.Line("")
+	}
 
 	installed, consoleURL := false, ""
 	if r, err := h.Get("ambit"); err == nil && r != nil {

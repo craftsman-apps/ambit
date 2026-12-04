@@ -114,12 +114,26 @@ test("stackDays: one entry for each day; model parts, MCP calls and the rest add
   assert.equal(stackDays("2026-12-01", 1, daily, models, series)[0].prev, undefined);
 });
 
-test("rowName and rowFilter: empty names are told in words; Other and unknown people cannot be filters; the private entrance filters as private", () => {
+test("rowName and rowFilter: empty names are told in words; Other, unknown people, the private entrance and key values cannot be filters", () => {
   assert.equal(rowName("person", { name: "" }), "(no person)");
   assert.equal(rowName("ingress", { name: "" }), "private");
   assert.equal(rowName("model", { name: "x", other: true }), "Other");
   assert.equal(rowFilter("person", { name: "" }), undefined);
-  assert.equal(rowFilter("ingress", { name: "" }), "private");
+  assert.equal(rowFilter("ingress", { name: "" }), undefined, "the private entrance has no value to filter by");
+  assert.equal(rowFilter("ingress", { name: "public" }), "public");
+  assert.equal(rowFilter("person", { name: "abc-subject" }), undefined, "a token subject is not an email");
+  assert.equal(rowFilter("person", { name: "a@example.com" }), "a@example.com");
+  assert.equal(rowFilter("model", { name: "ambit_abcdefghijklmnop" }), undefined, "a key value never goes into an address");
+  assert.equal(rowFilter("key", { name: "notanid" }), undefined);
   assert.equal(rowFilter("model", { name: "gpt" }), "gpt");
   assert.equal(rowFilter("model", { name: "Other", other: true }), undefined);
+});
+
+test("stackDays: a model called constructor or __proto__ is a model like any other", () => {
+  const models = [{ day: "2026-12-01", model: "constructor", ...base({ requests: 4 }) }, { day: "2026-12-01", model: "__proto__", ...base({ requests: 3 }) }];
+  const daily = [{ day: "2026-12-01", kind: "llm", ...base({ requests: 7 }) }];
+  const d = stackDays("2026-12-01", 1, daily, models, modelSeries(models, []))[0];
+  assert.equal(d.models.constructor, 4);
+  assert.equal(d.models["__proto__"], 3);
+  assert.equal(d.rest, 0);
 });

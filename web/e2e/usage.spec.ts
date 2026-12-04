@@ -99,7 +99,8 @@ async function mock(page: Page, s: State): Promise<string[]> {
         if (u.searchParams.get("format") === "csv") return route.fulfill({ status: 200, contentType: "text/csv; charset=utf-8", headers: { "Content-Disposition": `attachment; filename="usage-by-${by}.csv"` }, body: "x\r\n" });
         const bad = s.breakdownStatus[by];
         if (bad) return json(route, { error: "The audit store did not answer." }, bad);
-        return json(route, { by, from: "", to: "", countedSince: s.countedSince, filters: "none", top: by === "model" ? 2 : 10, names: by === "model" ? 5 : names[by].length, rows: s.empty ? [] : names[by], costNote: "" });
+        const rows = by === "model" && s.keyModel ? [{ name: "ambit_abcdefghijklmnopqrstu", ...fig({ requests: 1, refused: 1 }) }, ...names[by]] : names[by];
+        return json(route, { by, from: "", to: "", countedSince: s.countedSince, filters: "none", top: by === "model" ? 2 : 10, names: by === "model" ? 5 : rows.length, rows: s.empty ? [] : rows, costNote: "" });
       }
       default: return json(route, p.startsWith("/api/") ? [] : {});
     }
@@ -325,6 +326,12 @@ test("a bad address is cleaned: a key value, a key that is not an ID and bad dat
   await expect(page.getByTestId("tiles")).toBeVisible();
   expect(summaryCalls(seen)[0]).toBe("/api/usage/summary?period=30d&compare=true");
   expect(JSON.stringify(seen)).not.toContain("ambit_abcdefghijklmnopqrs");
+  // the address is cleaned at once (a shared link or the history never holds a key value); the notes stay on the page
+  await expect(page).toHaveURL(/\/usage$/);
+  expect(page.url()).not.toContain("ambit_");
+  await expect(problems).toContainText("The dates in the address are not a period");
+  await page.getByRole("button", { name: "7 d" }).click();
+  await expect(page.getByTestId("usage-problems")).toHaveCount(0); // a change by the person clears the notes
 });
 
 test("breakdowns: each tab asks for its own `by`; the key tab shows names; empty names are told in words", async ({ page }) => {
@@ -334,6 +341,7 @@ test("breakdowns: each tab asks for its own `by`; the key tab shows names; empty
   expect(asked("model")).toBe(true); expect(asked("server")).toBe(true); expect(asked("person")).toBe(true);
   expect(asked("tool")).toBe(false); // a tab is read when it opens
   await expect(page.getByTestId("row-person").nth(1)).toContainText("(no person)");
+  await expect(page.getByTestId("row-person").nth(1).getByRole("link")).toHaveCount(0);
   for (const [tab, by] of [["Group", "group"], ["Key", "key"], ["Agent", "agent"], ["Entrance", "ingress"]] as const) {
     await page.getByRole("tab", { name: tab, exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`who=${by}`));
@@ -347,6 +355,10 @@ test("breakdowns: each tab asks for its own `by`; the key tab shows names; empty
   await expect(page.getByTestId("row-key").nth(1)).toContainText("zzzzzzzzzzzz"); // a deleted key: the ID
   await page.getByRole("tab", { name: "Entrance", exact: true }).click();
   await expect(page.getByTestId("row-ingress").first()).toContainText("private");
+  // the private entrance has no value that a filter or Audit can match, so its row has no actions; "public" has
+  await expect(page.getByTestId("row-ingress").first().getByRole("link")).toHaveCount(0);
+  await expect(page.getByTestId("row-ingress").first().getByRole("button")).toHaveCount(0);
+  await expect(page.getByTestId("row-ingress").nth(1).getByRole("button", { name: "Filter by public" })).toBeVisible();
   await page.getByRole("tab", { name: "Group", exact: true }).click();
   await expect(page.getByTestId("row-group").first().getByRole("link", { name: /Audit/ })).toHaveCount(0); // Audit has no group filter
 });
@@ -497,10 +509,53 @@ test("the phone: 390 px, no sideways scroll, two tiles in a row, every card reac
   expect(await noSideways(page)).toBe(true);
 });
 
-test("a long custom period (400 days) draws one bar a day, with names for every few days", async ({ page }) => {
+test("a long custom period (400 days) draws one bar a day, with names for every few days, also on a phone", async ({ page }) => {
   await open(page, fresh(), `/usage?from=${day(399)}&to=${TODAY}`);
   await expect(page.getByTestId("usage-bars").getByRole("listitem")).toHaveCount(400);
   expect(await noSideways(page)).toBe(true);
+  await page.setViewportSize(PHONE);
+  expect(await noSideways(page)).toBe(true);
+});
+
+test("an Outcome filter leaves out the Refused and Errors links (they would open another slice than the figure shows)", async ({ page }) => {
+  await open(page, fresh(), "/usage?period=7d&outcome=allowed");
+  await expect(tile(page, "requests").getByRole("link")).toHaveCount(1);
+  await expect(tile(page, "refused").getByRole("link")).toHaveCount(0);
+  await expect(tile(page, "errors").getByRole("link")).toHaveCount(0);
+  await page.goto("/usage?period=7d&outcome=refused");
+  await expect(tile(page, "refused").getByRole("link")).toHaveCount(1); // the same outcome: the link is the same slice
+  await expect(tile(page, "errors").getByRole("link")).toHaveCount(0);
+});
+
+test("a value that looks like a key is shown but never becomes a filter or a link", async ({ page }) => {
+  const s = fresh();
+  s.keyModel = true;
+  await open(page, s, "/usage?period=7d");
+  const row = page.getByTestId("row-model").filter({ hasText: "ambit_abcdefghijklmnopqrstu" });
+  await expect(row).toBeVisible();
+  await expect(row.getByRole("link")).toHaveCount(0);
+  await expect(row.getByRole("button")).toHaveCount(0);
+});
+
+test("a past custom period: the days can still be changed up to today, and no bar is 'so far'", async ({ page }) => {
+  await open(page, fresh(), `/usage?from=${day(20)}&to=${day(15)}`);
+  await expect(page.getByLabel("Last day (UTC, included)")).toHaveAttribute("max", TODAY);
+  await expect(page.getByTestId("usage-bars").getByRole("listitem").last()).not.toHaveAttribute("aria-label", /so far/);
+});
+
+test("compare when the previous period starts before the first counted day: the note says the changes are not complete", async ({ page }) => {
+  const s = fresh();
+  s.countedSince = day(10);
+  await open(page, s, "/usage?period=7d");
+  await expect(page.getByTestId("counted-since")).toContainText("The previous period starts before that day");
+  await expect(page.getByTestId("counted-since")).not.toContainText("no person");
+});
+
+test("the daily figures hold every number of the chart: each model, MCP calls and the previous period", async ({ page }) => {
+  await open(page, fresh(), "/usage?period=7d");
+  await page.getByTestId("daily-figures").getByText("Daily figures").click();
+  const head = page.getByTestId("daily-figures").getByRole("columnheader");
+  await expect(head).toHaveText(["Day", "Requests", "gpt", "claude (no price)", "MCP tool calls", "Previous period", "Refused", "Errors"]);
 });
 
 for (const scheme of ["light", "dark"] as const) {

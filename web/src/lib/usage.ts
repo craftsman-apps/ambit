@@ -201,7 +201,7 @@ export function stackDays(from: string, count: number, daily: DayRow[], models: 
     const rows = daily.filter((r) => r.day === day);
     const total = rows.reduce((n, r) => n + r.requests, 0);
     const mcp = rows.filter((r) => r.kind === "mcp").reduce((n, r) => n + r.requests, 0);
-    const per: Record<string, number> = {};
+    const per: Record<string, number> = Object.create(null); // a model may be called "constructor"
     for (const m of models) if (m.day === day) { const key = inSeries.has(m.model) ? m.model : "\u0000other"; per[key] = (per[key] ?? 0) + m.requests; }
     const byModel = Object.values(per).reduce((n, v) => n + v, 0);
     const prevDay = previous ? addDays(previous.from, k) : undefined;
@@ -221,11 +221,16 @@ export function rowName(by: string, r: Pick<BreakdownRow, "name" | "other">): st
   return by === "ingress" ? "private" : by === "person" ? "(no person)" : "(none)";
 }
 export const FILTER_OF: Record<string, FilterName> = { model: "model", person: "email", group: "group", key: "key", agent: "agent", ingress: "ingress", server: "server", tool: "tool" };
-// The value a filter takes for a row, or undefined when the row cannot be a filter (Other; a person that is not known).
+// The value a filter takes for a row, or undefined when the row cannot be a filter or an Audit link:
+//  - Other, and a call with no value;
+//  - the private entrance (its calls have no entrance logged, and `ingress=private` matches the word, not the empty value);
+//  - a person that has no email (the name is then a token subject, and the email filter finds a subject only from an email);
+//  - a value the filters would refuse (a key value among them: it never goes into an address, even when a call logged one as a model name).
 export function rowFilter(by: string, r: BreakdownRow): string | undefined {
-  if (r.other) return undefined;
-  if (by === "ingress") return r.name === "" ? "private" : r.name;
-  return r.name === "" ? undefined : r.name;
+  const name = FILTER_OF[by];
+  if (r.other || r.name === "" || !name) return undefined;
+  if (by === "person" && !r.name.includes("@")) return undefined;
+  return filterProblem(name, r.name) === "" ? r.name : undefined;
 }
 
 export { usd };

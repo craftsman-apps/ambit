@@ -32,8 +32,17 @@ export function UsagePage() {
   const given = useSearch({ strict: false }) as Record<string, string | undefined>;
   const navigate = useNavigate();
   const st = readSearch(given);
-  const set = (next: UsageState) => navigate({ to: "/usage", search: toSearch(next) as never });
   const admin = me?.role === "admin";
+  // A part of the address that is not valid (a pasted key above all) is removed from the address at once and named here, so
+  // it is not kept in a shared link or in the history. The notes stay until the person changes something.
+  const [notes, setNotes] = useState<string[]>([]);
+  const problemsKey = JSON.stringify(st.problems);
+  useEffect(() => {
+    if (st.problems.length === 0) return;
+    setNotes(st.problems);
+    navigate({ to: "/usage", search: toSearch(st) as never, replace: true });
+  }, [problemsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const set = (next: UsageState) => { setNotes([]); navigate({ to: "/usage", search: toSearch(next) as never }); };
 
   const summary = useQuery({ queryKey: ["usage", "summary", apiQuery(st, {}, true)], enabled: admin, retry: false,
     queryFn: () => getJSON<SummaryAnswer>(`/api/usage/summary?${apiQuery(st, {}, true)}`) });
@@ -56,10 +65,10 @@ export function UsagePage() {
         </div>
         {me && !admin ? <p role="alert" data-testid="usage-forbidden">Only admins can see Usage.</p> : (
           <>
-            <Controls st={st} set={set} today={days?.to} ready={!!ready} />
+            <Controls st={st} set={set} ready={!!ready} />
             <Filters st={st} set={set} keys={(keys.data?.keys ?? []).map((k) => ({ id: k.id, name: k.name, prefix: k.prefix, owner: k.owner }))} />
-            {st.problems.length > 0 && (
-              <ul className="space-y-1" role="status" data-testid="usage-problems">{st.problems.map((p) => <li key={p} className="rounded-md border border-warn bg-warn-soft p-2.5">{p}</li>)}</ul>
+            {notes.length > 0 && (
+              <ul className="space-y-1" role="status" data-testid="usage-problems">{notes.map((p) => <li key={p} className="rounded-md border border-warn bg-warn-soft p-2.5">{p}</li>)}</ul>
             )}
             <Body summary={summary} st={st} set={set} lookups={lookups} />
           </>
@@ -73,13 +82,13 @@ type Lookups = { keyName: (id: string) => { name: string; detail?: string }; mod
 
 // ---- Period, compare, export ----
 
-function Controls({ st, set, today, ready }: { st: UsageState; set: (s: UsageState) => void; today?: string; ready: boolean }) {
+function Controls({ st, set, ready }: { st: UsageState; set: (s: UsageState) => void; ready: boolean }) {
   const [custom, setCustom] = useState(st.range.kind === "custom");
   const [from, setFrom] = useState(st.range.kind === "custom" ? st.range.from : "");
   const [to, setTo] = useState(st.range.kind === "custom" ? st.range.to : "");
   const [why, setWhy] = useState("");
   useEffect(() => { if (st.range.kind === "custom") { setCustom(true); setFrom(st.range.from); setTo(st.range.to); } }, [st.range]);
-  const limit = today ?? new Date().toISOString().slice(0, 10);
+  const limit = new Date().toISOString().slice(0, 10); // any day up to today, whatever period is open
   const apply = () => {
     const problem = !validDay(from) || !validDay(to) ? "Give both days, like 2026-12-01."
       : from > to ? "The first day is after the last day."
@@ -189,7 +198,7 @@ function Filters({ st, set, keys }: { st: UsageState; set: (s: UsageState) => vo
 // ---- The page body: the states of the summary, then the cards ----
 
 function Body({ summary, st, set, lookups }: { summary: UseQueryResult<SummaryAnswer>; st: UsageState; set: (s: UsageState) => void; lookups: Lookups }) {
-  if (summary.isLoading) return <p className="text-muted" role="status" data-testid="usage-loading">Loading…</p>;
+  if (summary.isPending) return <p className="text-muted" role="status" data-testid="usage-loading">Loading…</p>;
   if (summary.isError) {
     const e = summary.error;
     const none = e instanceof ApiError && e.status === 404;
@@ -241,15 +250,18 @@ function Board({ a, st, set, lookups }: { a: Summary; st: UsageState; set: (s: U
   const days = answerDays(a);
   const audit = (extra: Partial<Record<FilterName, string>> = {}) => auditSearchFor(st, days, extra).search;
   const empty = a.totals.requests === 0;
-  const early = days.from < a.countedSince;
+  // The first day of the table is partial, so a period that starts on it or before it is not complete; with compare, the previous period too.
+  const early = days.from <= a.countedSince;
+  const prevEarly = !early && !!a.previous && answerDays(a.previous).from <= a.countedSince;
   return (
     <>
-      <p className={cn("text-small", early ? "text-warn" : "text-muted")} data-testid="counted-since">
+      <p className={cn("text-small", early || prevEarly ? "text-warn" : "text-muted")} data-testid="counted-since">
         Counted since {a.countedSince}.{" "}
-        {early ? "Days before it have no person, key, agent, tool or refusal figures, and that first day is partial. " : ""}
+        {early ? "That first day is partial and days before it have no person, key, agent, tool or refusal figures. " : ""}
+        {prevEarly ? "The previous period starts before that day, so its figures are not complete and the changes against it are too low or too high. " : ""}
         The period is {days.from === days.to ? days.from : `${days.from} to ${days.to}`} ({n(a.days)} day{a.days === 1 ? "" : "s"}){st.compare && a.previous ? `, compared with ${answerDays(a.previous).from} to ${answerDays(a.previous).to}` : ""}.
       </p>
-      <Tiles list={tiles(a.totals, a.previous?.totals)} audit={audit} unpricedModels={a.unpricedModels} lookups={lookups} />
+      <Tiles list={tiles(a.totals, a.previous?.totals)} audit={audit} outcomeFilter={st.filters.outcome} unpricedModels={a.unpricedModels} lookups={lookups} />
       {empty ? (
         <p className="rounded-md border border-line bg-surface p-4 text-muted" role="status" data-testid="usage-empty">
           {Object.keys(st.filters).length > 0 ? "No calls match these filters in this period. Remove a filter or choose a longer period."
@@ -271,7 +283,7 @@ function Board({ a, st, set, lookups }: { a: Summary; st: UsageState; set: (s: U
 
 // ---- Tiles ----
 
-function Tiles({ list, audit, unpricedModels, lookups }: { list: Tile[]; audit: (e?: Partial<Record<FilterName, string>>) => Record<string, string>; unpricedModels: string[]; lookups: Lookups }) {
+function Tiles({ list, audit, outcomeFilter, unpricedModels, lookups }: { list: Tile[]; outcomeFilter?: string; audit: (e?: Partial<Record<FilterName, string>>) => Record<string, string>; unpricedModels: string[]; lookups: Lookups }) {
   return (
     <ul aria-label="Totals" className="grid grid-cols-2 gap-3 min-[700px]:grid-cols-3 min-[1100px]:grid-cols-6" data-testid="tiles">
       {list.map((t) => (
@@ -290,7 +302,8 @@ function Tiles({ list, audit, unpricedModels, lookups }: { list: Tile[]; audit: 
                 <span key={m}>{i > 0 && ", "}{lookups.model(m) ? <Link to={lookups.model(m)!} className={link}>{m}</Link> : m}</span>
               ))}</span>
           )}
-          {t.audit && (
+          {/* with an Outcome filter, the Refused and Errors links would open another slice than the figure shows: they are left out */}
+          {t.audit && !(t.outcome && outcomeFilter && outcomeFilter !== t.outcome) && (
             <Link to="/audit" search={(t.outcome ? { ...audit(), outcome: t.outcome } : audit()) as never} className={cn(link, "mt-auto pt-2 text-small")}
               aria-label={`${t.label}: see these calls in Audit`}>Audit</Link>
           )}
@@ -317,7 +330,7 @@ function Card({ id, title, action, children }: { id: string; title: string; acti
 
 // A card reads its own breakdown: while it loads and when it fails, only this card says so.
 function Read<T>({ q, children }: { q: UseQueryResult<T>; children: (d: T) => ReactNode }) {
-  if (q.isLoading) return <p className="text-muted" role="status" data-testid="card-loading">Loading…</p>;
+  if (q.isPending) return <p className="text-muted" role="status" data-testid="card-loading">Loading…</p>;
   if (q.isError) return (
     <div className="space-y-2" role="alert" data-testid="card-error">
       <p className="text-bad">{errorText(q.error, "this")}</p>
@@ -353,7 +366,7 @@ function ChartCard({ a, st }: { a: Summary; st: UsageState }) {
   const series = modelSeries(a.models, a.unpricedModels);
   const from = a.from.slice(0, 10);
   const stack = stackDays(from, a.days, a.daily, a.models, series, a.previous ? { from: a.previous.from.slice(0, 10), daily: a.previous.daily } : undefined);
-  const today = answerDays(a).to;
+  const today = new Date().toISOString().slice(0, 10); // only the real UTC today is "so far"
   const barDays: BarDay[] = stack.map((d) => {
     return {
       day: d.day, total: d.total, prev: d.prev, today: d.day === today,
@@ -386,22 +399,30 @@ function ChartCard({ a, st }: { a: Summary; st: UsageState }) {
       )}
       <details className="mt-3" data-testid="daily-figures">
         <summary className="cursor-pointer text-accent-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-text">Daily figures</summary>
-        <table className="mt-2 w-full border-collapse text-body">
-          <caption className="sr-only">Calls per UTC day</caption>
-          <thead><tr className="border-b border-line"><th className={th}>Day</th><th className={cn(th, "text-right")}>Requests</th><th className={cn(th, "text-right")}>MCP tool calls</th>
-            <th className={cn(th, "text-right")}>Refused</th><th className={cn(th, "text-right")}>Errors</th></tr></thead>
-          <tbody>
-            {stack.map((d) => {
-              const rows = a.daily.filter((r) => r.day === d.day);
-              return (
-                <tr key={d.day} className="border-b border-line-soft">
-                  <td className="px-3 py-1.5 font-mono">{d.day}</td><td className={num}>{n(d.total)}</td><td className={num}>{n(d.mcp)}</td>
-                  <td className={num}>{n(rows.reduce((x, r) => x + r.refused, 0))}</td><td className={num}>{n(rows.reduce((x, r) => x + r.failed, 0))}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <div className="relative mt-2 overflow-x-auto" role="region" aria-label="Calls per UTC day: the figures of the chart" tabIndex={0}>
+          <table className="table w-full min-w-[32rem] max-w-none overflow-visible border-collapse text-body [overflow-wrap:normal]">
+            <caption className="sr-only">Calls per UTC day: by model, MCP tool calls, other calls and the previous period</caption>
+            <thead><tr className="border-b border-line"><th className={th}>Day</th><th className={cn(th, "text-right")}>Requests</th>
+              {series.map((s) => <th key={s.key} className={cn(th, "text-right")}>{s.label}{s.unpriced ? " (no price)" : ""}</th>)}
+              <th className={cn(th, "text-right")}>MCP tool calls</th>{rest > 0 && <th className={cn(th, "text-right")}>Other calls</th>}
+              {a.previous && <th className={cn(th, "text-right")}>Previous period</th>}
+              <th className={cn(th, "text-right")}>Refused</th><th className={cn(th, "text-right")}>Errors</th></tr></thead>
+            <tbody>
+              {stack.map((d) => {
+                const rows = a.daily.filter((r) => r.day === d.day);
+                return (
+                  <tr key={d.day} className="border-b border-line-soft">
+                    <td className="whitespace-nowrap px-3 py-1.5 font-mono">{d.day}</td><td className={num}>{n(d.total)}</td>
+                    {series.map((s) => <td key={s.key} className={num}>{n(d.models[s.key] ?? 0)}</td>)}
+                    <td className={num}>{n(d.mcp)}</td>{rest > 0 && <td className={num}>{n(d.rest)}</td>}
+                    {a.previous && <td className={num}>{n(d.prev ?? 0)}</td>}
+                    <td className={num}>{n(rows.reduce((x, r) => x + r.refused, 0))}</td><td className={num}>{n(rows.reduce((x, r) => x + r.failed, 0))}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </details>
     </Card>
   );
@@ -459,7 +480,7 @@ function Table({ d, by, st, set, days, lookups, figures, empty }: { d: Breakdown
   const filterName = FILTER_OF[by];
   return (
     <>
-      <div className="relative overflow-x-auto">
+      <div className="relative overflow-x-auto" role="region" aria-label={`Usage by ${by}, scrolls sideways when narrow`} tabIndex={0}>
       {/* class "table": the phone rule of index.css makes a table a scrolling block; here the wrapper scrolls and the table keeps its columns */}
       <table className="table w-full min-w-[32rem] max-w-none overflow-visible border-collapse [overflow-wrap:normal] text-body" data-testid={`table-${by}`}>
         <caption className="sr-only">Usage by {by}, the top {d.top} by requests</caption>
@@ -490,7 +511,7 @@ function Row({ r, by, d, st, set, days, lookups, llm, filterName }: { r: Breakdo
     : agent ? <Link to={agent} search={{ agent: value } as never} className={link}>{name}</Link> : <span className={r.name === "" ? "text-muted" : undefined}>{name}</span>;
   // What a click on the row adds: its value (a tool also names its server). The Audit link carries the same, minus the group:
   // Audit has no group filter.
-  const patch: Partial<Record<FilterName, string>> = !value ? {} : by === "tool" ? { tool: value, ...(r.server ? { server: r.server } : {}) } : { [filterName]: value };
+  const patch: Partial<Record<FilterName, string>> = !value ? {} : by === "tool" ? { tool: value, ...(r.server && filterProblem("server", r.server) === "" ? { server: r.server } : {}) } : { [filterName]: value };
   const already = value !== undefined && Object.entries(patch).every(([k, v]) => st.filters[k as FilterName] === v);
   const canAudit = !r.other && by !== "group" && value !== undefined;
   return (

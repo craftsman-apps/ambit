@@ -26,7 +26,7 @@ export function DayBars({ days, ariaLabel, testId, itemTestId, height = "h-24" }
   const values = n <= 14;
   const step = values ? 1 : Math.ceil(n / 8);
   return (
-    <ul className={n <= 14 ? "grid items-end gap-1.5 sm:gap-3" : "grid items-end gap-px"} style={{ gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))` }}
+    <ul className={n <= 14 ? "grid items-end gap-1.5 sm:gap-3" : n <= 62 ? "grid items-end gap-px" : "grid items-end gap-0"} style={{ gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))` }}
       aria-label={ariaLabel} data-testid={testId}>
       {days.map((d, k) => {
         const named = (n - 1 - k) % step === 0; // counted from the last day, so the last day always has its name

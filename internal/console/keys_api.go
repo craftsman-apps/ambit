@@ -270,7 +270,9 @@ func (c *Catalog) allKeys(w http.ResponseWriter, r *http.Request, _ Session) {
 		keyErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"settings": c.keySettings(), "keys": c.views(r.Context(), keys, true, true)})
+	// ?lastUsed=false (the menu and the Overview, which read only the status) skips the audit query, as for /api/keys.
+	lastUsed := r.URL.Query().Get("lastUsed") != "false"
+	writeJSON(w, http.StatusOK, map[string]any{"settings": c.keySettings(), "keys": c.views(r.Context(), keys, true, lastUsed)})
 }
 
 func (c *Catalog) createKey(w http.ResponseWriter, r *http.Request, s Session) {

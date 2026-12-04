@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -360,6 +361,13 @@ func TestCallFilterParsing(t *testing.T) {
 	if f, _, err = callFilter(url.Values{"model": {"anthropic/claude 5:é"}}); err != nil || f.Model != "anthropic/claude 5:é" {
 		t.Fatalf("%+v %v", f, err)
 	}
+	// guard=any is the one guard filter (the Overview's count of guard findings); any other value is refused.
+	if f, _, err = callFilter(url.Values{"guard": {"any"}}); err != nil || f.Guard != "any" {
+		t.Fatalf("guard=any: %+v %v", f, err)
+	}
+	if _, _, err = callFilter(url.Values{"guard": {"reject"}}); err == nil {
+		t.Fatal("guard=reject must be refused")
+	}
 	_, _, err = callFilter(url.Values{"key": {"ambit_" + strings.Repeat("Q", 43)}})
 	if err == nil || strings.Contains(err.Error(), "QQQ") {
 		t.Fatalf("a key value must be refused without being repeated: %v", err)
@@ -369,7 +377,7 @@ func TestCallFilterParsing(t *testing.T) {
 // The list and its count use one filter, and every filter is a parameter.
 func TestCallsSQLSharesTheFilterWithTheCount(t *testing.T) {
 	for _, p := range []string{"{email:String}", "{agent:String}", "{platform:String}", "{ingress:String}", "{model:String}", "{server:String}", "{tool:String}",
-		"{outcome:String}", "{key:String}", "{identity:String}", "{calls_only:UInt8}", "{from:DateTime64(9)}", "{to:DateTime64(9)}"} {
+		"{outcome:String}", "{key:String}", "{identity:String}", "{guard:String}", "{calls_only:UInt8}", "{from:DateTime64(9)}", "{to:DateTime64(9)}"} {
 		if !strings.Contains(callsSQL, p) || !strings.Contains(callsCountSQL, p) {
 			t.Errorf("a query does not use %s", p)
 		}
@@ -379,6 +387,24 @@ func TestCallsSQLSharesTheFilterWithTheCount(t *testing.T) {
 	}
 	if !strings.Contains(callsSQL, "LogAttributes['ambit.call_id']") {
 		t.Error("the call ID is not read")
+	}
+}
+
+// guard=any keeps the calls a guard acted on (reject, audit, mask) and leaves out "allow" and no record. ClickHouse's match()
+// and Go's regexp are both RE2, so the pattern of callsWhere is tried here on the field's real values.
+func TestGuardFilterPattern(t *testing.T) {
+	m := regexp.MustCompile(`match\(LogAttributes\['ambit\.promptGuard'\], '([^']+)'\)`).FindStringSubmatch(callsWhere)
+	if m == nil {
+		t.Fatal("callsWhere has no guard filter")
+	}
+	re := regexp.MustCompile(m[1])
+	for field, want := range map[string]bool{
+		`["request:regex:reject"]`: true, `["request:regex:audit"]`: true, `["response:pii:mask"]`: true,
+		`["request:regex:allow","request:pii:mask"]`: true, `["request:regex:allow"]`: false, `[]`: false, ``: false,
+	} {
+		if got := re.MatchString(field); got != want {
+			t.Errorf("%q: matched %v, want %v", field, got, want)
+		}
 	}
 }
 

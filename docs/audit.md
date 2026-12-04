@@ -47,7 +47,7 @@ Each call is one line in the table: the time, what it was, the server or model, 
 
 ![The call panel next to the Audit table: an MCP call with its injection finding and its compressed result.](assets/console/audit-call.png)
 
-The call ID is in the address (`?call=<id>`), so you can send a link to one call. The page finds the call in the period of the search (the two days in the dates): if you open a link to an old call, set **From** and **To** to include it. A call from before 0.5.0 has no call ID and no panel.
+The call ID is in the address (`?call=<id>`), so you can send a link to one call. The page finds the call in the period of the search (the two days in the dates): if you open a link to an old call, set **From** and **To** to include it. The gateway gives a call ID to MCP tool calls. Any other call (a model request, a refused call, a call from before 0.5.0) has none; the panel names it by its time instead (`call=at-2026-12-04T09:58:00.123456789Z`), shows "no call ID", and a link to it finds it by that time.
 
 ## The search is in the address
 

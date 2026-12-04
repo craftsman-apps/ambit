@@ -5,7 +5,7 @@ import { Link } from "@tanstack/react-router";
 import { useModels } from "@/api";
 import { DetailGate, DetailHeader, Facts, Problems, QuickLook, Section, TitleHeading, useDetail } from "@/components/detail";
 import { Status } from "@/components/shell";
-import { compressionLines, callFacts, failed, injectionTag, modeHelp, refused, target, what, type Call } from "@/lib/audit-call";
+import { compressionLines, callFacts, callKey, callWindow, failed, injectionTag, modeHelp, refused, target, what, type Call } from "@/lib/audit-call";
 import { guardLabel, outcomeLabel } from "@/lib/audit-mode";
 
 const linkClass = "text-accent-text underline";
@@ -44,7 +44,7 @@ function CallTop({ c }: { c: Call }) {
   if (c.server || c.model) items.splice(at, 0, [c.server ? "MCP server" : "Model", <Where c={c} />]);
   return (
     <>
-      <DetailHeader title={what(c)} name={c.callId ?? ""} status={<OutcomeCell c={c} note />} />
+      <DetailHeader title={what(c)} name={c.callId || "no call ID"} status={<OutcomeCell c={c} note />} />
       <Problems items={c.error ? [`Reason: ${c.error}`] : []} tone={refused(c) ? "bad" : "warn"} />
       <Facts items={items} />
       {c.injection && (
@@ -66,22 +66,25 @@ function CallTop({ c }: { c: Call }) {
 
 // q: the search's period, because a call is read by its ID inside it. A call that is on the page already is shown at once and read again.
 export function AuditCallPanel({ id, onClose, from, to, row }: { id: string; onClose: () => void; from: string; to: string; row?: Call }) {
+  const byTime = id.startsWith("at-"); // a call with no call ID is found by its time: one millisecond holds a few calls at most
   const q = useQuery({
-    queryKey: ["audit-call", id, from, to], retry: false, initialData: row ? { calls: [row] } : undefined, staleTime: row ? Infinity : 0, // a row on the page is the whole call
+    // gcTime 0: a miss (the record had not arrived yet) is not kept for the next time the call is opened
+    queryKey: ["audit-call", id, from, to], retry: false, gcTime: 0, initialData: row ? { calls: [row] } : undefined, staleTime: row ? Infinity : 0, // a row on the page is the whole call
     queryFn: async () => {
-      const r = await fetch(`/api/audit?${new URLSearchParams({ call: id, from, to, limit: "1" })}`, { credentials: "same-origin" });
+      const p: Record<string, string> = byTime ? { ...callWindow(id.slice(3)), limit: "100" } : { call: id, from, to, limit: "1" };
+      const r = await fetch(`/api/audit?${new URLSearchParams(p)}`, { credentials: "same-origin" });
       if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `The call could not be read (${r.status})`);
       return r.json() as Promise<{ calls: Call[] }>;
     },
     select: (d) => d.calls,
   });
-  const d = useDetail(q, (c) => c.callId === id, id);
+  const d = useDetail(q, (c) => callKey(c) === id, id);
   return (
     <QuickLook key={id} onClose={onClose}>
       {d.state === "notFound" ? (
         <div className="space-y-2">
           <TitleHeading>Call not found</TitleHeading>
-          <p role="alert">No call with this ID is in the period of this search ({from} to {to}, UTC). Set the dates to include it. Audit keeps calls for a year.</p>
+          <p role="alert">{byTime ? "No call at this time was found." : `No call with this ID is in the period of this search (${from} to ${to}, UTC). Set the dates to include it, and press Search.`} Audit keeps calls for a year.</p>
         </div>
       ) : (
         <DetailGate state={d.state} kind="call" name={id} error={d.error} onRetry={d.retry} listHref="/audit">

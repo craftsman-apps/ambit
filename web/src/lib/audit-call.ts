@@ -90,3 +90,12 @@ export function callFacts(c: Call): [label: string, value: string][] {
   ];
   return f.filter((x): x is [string, string] => !!x[1]);
 }
+
+// What names a call in the address and in a row. The gateway gives a call ID to MCP tool calls only; any other call (an LLM
+// request, a refused call, a protocol message) is named by its time, as the API wrote it ("at-2026-12-04T09:58:00.123456789Z").
+export const callKey = (c: Call) => c.callId || `at-${c.time}`;
+// The period that holds exactly one millisecond, for the API to find a call by its time: [from, to).
+export function callWindow(time: string): { from: string; to: string } {
+  const ms = Date.parse(time);
+  return { from: new Date(ms).toISOString(), to: new Date(ms + 1).toISOString() };
+}

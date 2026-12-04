@@ -9,7 +9,7 @@ import { useConfig } from "@/api";
 import { csvRow } from "@/lib/csv";
 import { knownPlatforms } from "@/lib/agents";
 import { isStale, switchCheck, utcMinute, type WouldRefuse } from "@/lib/audit-mode";
-import { injectionTag, modeHelp, outcome, target, utc, what, type Call } from "@/lib/audit-call";
+import { callKey, injectionTag, modeHelp, outcome, target, utc, what, type Call } from "@/lib/audit-call";
 import { AuditCallPanel, OutcomeCell } from "@/routes/audit-call";
 
 // One step of an MCP app's request and approval (issue #112): who did what, on which server, and why it was refused.
@@ -153,13 +153,13 @@ export function AuditPage() {
   const hasInjection = all.some((c) => c.injection);
   const hasVerdicts = all.some((c) => c.outcome === "would-refuse" || c.outcome === "other-model" || c.outcome === "mark-missing");
   const shown = all.filter((c) => !onlyInjection || q?.invalidKey || c.injection); // the injection findings are read after the page is chosen: this page only
-  const ql = useQuickLook("call", shown.flatMap((c) => c.callId ? [c.callId] : []), () => "/audit", { page: false });
+  const ql = useQuickLook("call", shown.map(callKey), () => "/audit", { page: false });
   const go = (f: Form, p: number, proto: boolean) => navigate({ search: toAddress(f, p, proto) });
   const search = (e: React.FormEvent) => {
     e.preventDefault();
     setDroppedKey(false);
     // The same search again must ask again (after an error, or for new calls), not reuse the answer.
-    if (JSON.stringify(toAddress(form, 1, protocol)) === JSON.stringify(toAddress(q ?? blank(), page, protocol)) && q) (q.approvals ? apps : res).refetch(); else go(form, 1, protocol);
+    if (JSON.stringify(toAddress(form, 1, protocol)) === JSON.stringify(toAddress(q ?? blank(), page, protocol)) && q) (q.approvals ? apps : res).refetch(); else navigate({ search: { ...toAddress(form, 1, protocol), call: given.call } }); // an open call stays open: its period may be what changed
   };
   // The export holds exactly the current filters: every page of them, up to 10,000 calls.
   const exportCsv = async () => {
@@ -188,7 +188,7 @@ export function AuditPage() {
   return (
     <Shell crumb="Evidence / Audit">
       <SideLayout kind="audit" label={`Call: ${ql.selected ?? ""}`} open={ql.selected !== undefined} onClose={ql.close} defaultWidth={380}
-        side={ql.selected !== undefined && q && !addr?.badKey && !q.approvals && !q.invalidKey ? <AuditCallPanel id={ql.selected} onClose={ql.close} from={q.from} to={nextDay(q.to)} row={all.find((c) => c.callId === ql.selected)} /> : null}>
+        side={ql.selected !== undefined && q && !addr?.badKey && !q.approvals && !q.invalidKey ? <AuditCallPanel id={ql.selected} onClose={ql.close} from={q.from} to={nextDay(q.to)} row={all.find((c) => callKey(c) === ql.selected)} /> : null}>
       <section className="min-w-0 space-y-4 p-5">
         <div>
           <h1 className="text-h1 font-semibold tracking-tight">Audit</h1>
@@ -246,7 +246,7 @@ export function AuditPage() {
                 <thead><tr className="border-b border-line"><th className={th}>Time (UTC)</th><th className={th}>What</th><th className={th}>{q.invalidKey ? "Client" : "Server / model"}</th><th className={th}>Outcome</th><th className={th}>Tokens</th></tr></thead>
                 <tbody>
                   {shown.map((c, i) => (
-                    <tr key={c.callId || i} {...(c.callId ? ql.rowProps(c.callId) : {})} className={c.callId ? ql.rowClass(c.callId) : "border-b border-line-soft"} data-testid="audit-row">
+                    <tr key={callKey(c) + i} {...ql.rowProps(callKey(c))} className={ql.rowClass(callKey(c))} data-testid="audit-row">
                       <td className="whitespace-nowrap px-3 py-2 font-mono text-small">{utc(c.time)}</td>
                       <td className="whitespace-nowrap px-3 py-2 font-mono">{what(c)}{c.identity === "service account" && (
                         <span data-testid="sa-badge" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted" title={`Called with the service account key ${c.keyId ?? ""}`}>service account</span>)}

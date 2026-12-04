@@ -1,7 +1,7 @@
 // The call panel's facts (issue 480). Pure functions, so they run without a browser.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { callFacts, whoText, what, outcome } from "../src/lib/audit-call.ts";
+import { callFacts, callKey, callWindow, whoText, what, outcome } from "../src/lib/audit-call.ts";
 
 const base = { time: "2026-12-04T09:58:00Z", email: "user01@example.com", route: "ambit/llm", method: "", server: "", tool: "", model: "", status: "200", error: "", inputTokens: 0, outputTokens: 0, router: "", label: "", labelReason: "" };
 const facts = (c) => Object.fromEntries(callFacts(c));
@@ -42,4 +42,13 @@ test("a refused call in audit-only mode: the verdict and the rules version", () 
   assert.equal(f["Prompt guard"], "Would have refused it (audit-only mode)");
   assert.equal(what(c), "tools/call · delete_repo");
   assert.equal(outcome({ ...base, status: "403", error: "x" }), "Refused by policy");
+});
+
+test("callKey: the call ID, or the time for a call that has none; callWindow holds that time in one millisecond", () => {
+  assert.equal(callKey({ ...base, callId: "abc" }), "abc");
+  const t = "2026-12-04T09:58:00.123456789Z";
+  assert.equal(callKey({ ...base, time: t }), "at-" + t);
+  const w = callWindow(t);
+  assert.deepEqual(w, { from: "2026-12-04T09:58:00.123Z", to: "2026-12-04T09:58:00.124Z" });
+  assert.ok(Date.parse(w.from) <= Date.parse(t) && Date.parse(t) < Date.parse(w.to));
 });

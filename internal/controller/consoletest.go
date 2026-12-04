@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"context"
 	"strings"
 
 	"github.com/craftsman-apps/ambit/internal/identity"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // The console test key (docs/maintainers/console-test-key.md). A test key may reach only the targets in its own list,
@@ -39,6 +41,28 @@ func AddConsoleTestClause(objs []*unstructured.Unstructured) {
 		}
 		_ = unstructured.SetNestedStringSlice(o.Object, []string{"(" + e[0] + ")" + consoleTestMCPSuffix}, path...)
 	}
+}
+
+// ConsoleTestLiveMissing returns the MCP access policies of the list whose live object does not carry the clause: absent,
+// not made by Ambit (applyAll leaves such an object alone, so the clause is not in force), or without the clause.
+func ConsoleTestLiveMissing(ctx context.Context, live client.Reader, ns string, objs []*unstructured.Unstructured) []string {
+	var missing []string
+	for _, o := range objs {
+		if !isMCPAccessPolicy(o) {
+			continue
+		}
+		cur := &unstructured.Unstructured{}
+		cur.SetGroupVersionKind(o.GroupVersionKind())
+		if err := live.Get(ctx, client.ObjectKey{Namespace: ns, Name: o.GetName()}, cur); err != nil || !ownedByAmbit(cur) {
+			missing = append(missing, o.GetName())
+			continue
+		}
+		e, _, _ := unstructured.NestedStringSlice(cur.Object, "spec", "backend", "mcp", "authorization", "policy", "matchExpressions")
+		if len(e) != 1 || !strings.HasSuffix(e[0], consoleTestMCPSuffix) {
+			missing = append(missing, o.GetName())
+		}
+	}
+	return missing
 }
 
 // ConsoleTestMCPMissing returns the MCP access policies of the list that do not carry the clause (the inventory check).

@@ -475,7 +475,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	var stalled *metav1.Condition
 	if stall == nil {
 		r.gateRetry = 0
-		if err := r.publishMode(ctx, mode, version, len(ConsoleTestMCPMissing(res.Objects)) == 0); err != nil {
+		if err := r.publishMode(ctx, mode, version, len(ConsoleTestMCPMissing(res.Objects)) == 0 && len(ConsoleTestLiveMissing(ctx, r.Live, r.Namespace, res.Objects)) == 0); err != nil {
 			return reconcile.Result{}, err
 		}
 		r.Snapshots.Observe(ctx, mode, version, rules.Items) // the rules that now decide requests

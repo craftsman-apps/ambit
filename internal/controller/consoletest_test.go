@@ -107,3 +107,33 @@ func TestPublishModeWritesTheConsoleTestMark(t *testing.T) {
 		t.Errorf("the mark stays although the clause is missing: %v", got.Data)
 	}
 }
+
+// The clause counts as in force only when the live object is Ambit's own and carries it. A policy by the same name that
+// Ambit did not create is left alone by the apply, so it must keep the mark away.
+func TestLiveConsoleTestClauseNeedsAnObjectAmbitOwnsWithTheClause(t *testing.T) {
+	desired := policyWith(MCPBackendName+"-access", "mcp", `mcp.tool.target == "time"`)
+	AddConsoleTestClause([]*unstructured.Unstructured{desired})
+	live := func(managed bool, expr string) client.Reader {
+		o := policyWith(MCPBackendName+"-access", "mcp", expr)
+		o.SetNamespace("ns")
+		if managed {
+			o.SetLabels(map[string]string{"app.kubernetes.io/managed-by": "ambit"})
+		}
+		return fake.NewClientBuilder().WithObjects(o).Build()
+	}
+	objs := []*unstructured.Unstructured{desired}
+	with := policyExpr(t, desired)
+	for name, tc := range map[string]struct {
+		r    client.Reader
+		miss bool
+	}{
+		"Ambit's own, with the clause":                 {live(true, with), false},
+		"Ambit's own, without the clause":              {live(true, `mcp.tool.target == "time"`), true},
+		"not made by Ambit, with a copy of the clause": {live(false, with), true},
+		"absent": {fake.NewClientBuilder().Build(), true},
+	} {
+		if got := ConsoleTestLiveMissing(t.Context(), tc.r, "ns", objs); (len(got) > 0) != tc.miss {
+			t.Errorf("%s: missing %v", name, got)
+		}
+	}
+}

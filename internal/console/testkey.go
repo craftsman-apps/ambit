@@ -123,6 +123,7 @@ type TestKey struct {
 	key   Key
 	plain string
 	once  sync.Once
+	err   error // the result of the first Close
 }
 
 func (t *TestKey) Key() Key       { return t.key }
@@ -135,22 +136,26 @@ func (t *TestKey) LogValue() slog.Value       { return slog.StringValue("[consol
 // that left must not stop it), the delete names the Secret's UID only (a refresh or repair may have changed its version),
 // and it needs no leadership term (a delete only reduces access). It is safe to call twice.
 func (t *TestKey) Close(ctx context.Context) error {
-	var err error
 	t.once.Do(func() {
-		defer t.svc.testLimits.give(t.key.Email)
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		uid := typesUID(t.key.UID)
 		for try := 0; try < 3; try++ {
-			if err = t.svc.Client.Delete(ctx, t.key.Secret(t.svc.Namespace), client.Preconditions{UID: &uid}); err == nil || apierrors.IsNotFound(err) {
-				err = nil
+			if err := t.svc.Client.Delete(ctx, t.key.Secret(t.svc.Namespace), client.Preconditions{UID: &uid}); err == nil || apierrors.IsNotFound(err) {
+				t.err = nil
+				t.svc.testLimits.give(t.key.Email)
 				return
+			} else {
+				t.err = err
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
-		slog.Error("a console test key could not be deleted; it ends at its own end time and the repair deletes it", "key", t.key.ID, "err", err)
+		// The key is still there. Its slot stays taken until the key ends by itself, so a failing delete cannot let the
+		// installation hold more than the limit of live test keys.
+		slog.Error("a console test key could not be deleted; it ends at its own end time and the repair deletes it", "key", t.key.ID, "err", t.err)
+		time.AfterFunc(testKeyLife, func() { t.svc.testLimits.give(t.key.Email) })
 	})
-	return err
+	return t.err
 }
 
 // CreateTest makes the test key of one press. The checks run in this order, and the first failure stops: keys on, a person

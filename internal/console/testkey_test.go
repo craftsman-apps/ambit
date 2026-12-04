@@ -276,6 +276,33 @@ func TestTestPressLimits(t *testing.T) {
 	})
 }
 
+// noDelete is a client whose Delete always fails.
+type noDelete struct{ client.Client }
+
+func (noDelete) Delete(context.Context, client.Object, ...client.DeleteOption) error {
+	return errors.New("the API server refused the delete")
+}
+
+// A delete that fails leaves a live key. Its slot stays taken, so failing deletes cannot raise the number of live test
+// keys above the limit, and a second Close reports the same failure.
+func TestFailedDeleteKeepsTheSlotAndReportsTheError(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTestKeySvc(t)
+	s.Client = noDelete{s.Client}
+	for i := 0; i < testConcurrent; i++ {
+		tk, err := s.CreateTest(ctx, user01(), oneTool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tk.Close(ctx) == nil || tk.Close(ctx) == nil {
+			t.Fatal("a failed delete must be reported, also by the second Close")
+		}
+	}
+	if _, err := s.CreateTest(ctx, user01(), oneTool); !errors.Is(err, ErrTestBusy) {
+		t.Fatalf("with %d undeleted test keys the person's slots must stay taken, got %v", testConcurrent, err)
+	}
+}
+
 func TestCloseDeletesInTheHardCases(t *testing.T) {
 	for name, hard := range map[string]func(t *testing.T, s *KeyService, id string) context.Context{
 		"the client left (the request context is cancelled)": func(t *testing.T, s *KeyService, id string) context.Context {

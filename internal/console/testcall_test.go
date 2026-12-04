@@ -519,3 +519,12 @@ func TestATestKeyPrintsAsAFixedText(t *testing.T) {
 		t.Errorf("slog prints the key: %s", b.String())
 	}
 }
+
+// A tool name that echoes the key is redacted before the server prefix is removed: for a server named "ambit" the prefix
+// of the key is the prefix of the name.
+func TestListToolsRedactsAnEchoedKeyAfterTheServerPrefix(t *testing.T) {
+	got := listedName("ambit", "ambit_"+strings.Repeat("A1b2", 11))
+	if strings.Contains(got, "A1b2A1b2") || got != "[key]" {
+		t.Fatalf("got %q", got)
+	}
+}

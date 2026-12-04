@@ -375,10 +375,16 @@ func (g *GatewayClient) listTools(ctx context.Context, key *TestKey, session, se
 	}
 	names := make([]string, len(l.Tools))
 	for i, t := range l.Tools {
-		names[i] = clean(strings.TrimPrefix(t.Name, server+"_"), 60)
+		names[i] = listedName(server, t.Name)
 	}
 	res.Text = fmt.Sprintf("%d read-only tool%s: %s.", len(names), map[bool]string{true: "", false: "s"}[len(names) == 1], strings.Join(names, ", "))
 	return res
+}
+
+// listedName is a tool's name as the page shows it: redacted first (the server prefix may be part of an echoed key),
+// then without the server prefix.
+func listedName(server, wire string) string {
+	return strings.TrimPrefix(clean(wire, 120), server+"_")
 }
 
 func (g *GatewayClient) callTool(ctx context.Context, key *TestKey, session, server, tool string, res TestResult) TestResult {

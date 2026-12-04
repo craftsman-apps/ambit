@@ -212,11 +212,11 @@ wait_for 60 'try_tools "$MK"; [[ "$TOOLS" == "$JWT_TOOLS" ]]' || fail "8 key too
 pass "8 MCP: a key gets its owner's tools ($JWT_TOOLS)"
 
 # 8b · #484: the console test buttons make a key for one press, the real gateway answers it with the owner's rights, and no key
-# is left. user09 (group eng) may use only get_current_time of the time server; the server is not named by any rule for
-# anyone else. The buttons are a console API (the key never reaches this script), so the scope is shown by what the gateway
-# answers to the console's own key: the listed tool is answered, and the tool list holds only what the rules allow.
+# is left. user01 (group eng) may use only get_current_time of the time server (see step4a) and not the everything server.
+# The buttons are a console API (the key never reaches this script), so the scope is shown by what the gateway answers to the
+# console's own key: the allowed tool is answered, the tool list holds only what the rules allow.
 press() { api POST "/api/test/server/$1/$2" "$3"; }  # press SERVER tools|call JSON -> HTTP status, body in $W/api
-sign_in keycloak user09 user09-test-pass
+sign_in keycloak user01 user01-test-pass
 # 503 until the controller has published that the test-key rule is in force for the current rules (up to the activation time)
 wait_for 150 '[[ $(press time tools "{}") != 503 ]]' || fail "8b the test buttons stay 'gateway not ready': $(cat "$W/api")"
 [[ $(press time tools "{}") == 200 ]] || fail "8b List tools: $(cat "$W/api")"
@@ -224,14 +224,16 @@ wait_for 150 '[[ $(press time tools "{}") != 503 ]]' || fail "8b the test button
 LT=$(field 'd["text"]')
 [[ "$LT" == *get_current_time* && "$LT" != *convert_time* ]] || fail "8b List tools shows more than the rules allow: $LT"
 [[ $(press time call '{"tool":"get_current_time"}') == 200 && $(field 'd["outcome"]') == answered ]] || fail "8b Call a tool: $(cat "$W/api")"
-[[ $(press time call '{"tool":"convert_time"}') == 400 ]] || fail "8b the console called a tool that is not in the read-only list: $(cat "$W/api")"
+# convert_time is read-only, so the console may send it, but the key has user01's rights and the gateway refuses it
+CT=$(press time call '{"tool":"convert_time"}')
+[[ "$CT" == 400 || ( "$CT" == 200 && $(field 'd["outcome"]') != answered ) ]] || fail "8b a tool the person's rules do not allow was answered: $CT $(cat "$W/api")"
 # a server that no rule names for this person: refused by the gateway (or not tested at all when it has no read-only tool)
 EV=$(press everything tools "{}")
 [[ "$EV" == 409 || ( "$EV" == 200 && $(field 'd["outcome"]') != answered ) ]] || fail "8b a press on a server the person may not use was answered: $EV $(cat "$W/api")"
 sign_in local admin@ambit.local "$PW"
 [[ $(api GET /api/admin/keys) == 200 ]] || fail "8b all keys: $(cat "$W/api")"
 [[ $(field 'sum(1 for k in d.get("keys", d) if k.get("consoleTest"))') == 0 ]] || fail "8b a console test key is left after the presses: $(head -c 600 "$W/api")"
-pass "8b console test buttons: List tools and Call a tool answered with the owner's rights, a tool outside the read-only list is not called, no key is left"
+pass "8b console test buttons: List tools and Call a tool answered with the owner's rights, a tool the rules do not allow is not answered, no key is left"
 
 # 10 · mixed credentials: user09's key in x-api-key plus user01's JWT in Authorization is served as user09
 sign_in keycloak user09 user09-test-pass

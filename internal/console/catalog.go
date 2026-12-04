@@ -35,6 +35,8 @@ type Catalog struct {
 	Namespace string
 	// GitOps is set in GitOps mode: changes become pull requests instead of cluster writes.
 	GitOps *GitOps
+	// Version is the installed Ambit version, reported by /api/config.
+	Version string
 	// ArgoApplication (namespace/name) is the Argo CD Application that syncs the repository; the change
 	// timeline reads its sync status. Empty skips that step.
 	ArgoApplication string
@@ -99,6 +101,8 @@ type Config struct {
 	RulesVersion string       `json:"rulesVersion,omitempty"`
 	RulesSince   string       `json:"rulesSince,omitempty"`
 	Pending      *PendingMode `json:"pending,omitempty"`
+	// Version is the installed Ambit version (the chart's appVersion); the Help menu shows it and links its release notes.
+	Version string `json:"version,omitempty"`
 }
 
 // PendingMode is the controller's "pending" entry of ambit-access-mode.
@@ -363,9 +367,9 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 }
 
 func (c *Catalog) config(w http.ResponseWriter, r *http.Request, s Session) {
-	cfg := Config{Mode: "direct", Namespace: c.Namespace}
+	cfg := Config{Mode: "direct", Namespace: c.Namespace, Version: c.Version}
 	if c.GitOps != nil {
-		cfg = Config{Mode: "gitops", Namespace: c.Namespace, Repository: c.GitOps.Repository, Branch: c.GitOps.Branch}
+		cfg = Config{Mode: "gitops", Namespace: c.Namespace, Repository: c.GitOps.Repository, Branch: c.GitOps.Branch, Version: c.Version}
 	}
 	cm := c.accessModeData(r)
 	cfg.AccessMode = cm.Data["mode"]

@@ -63,6 +63,8 @@ type Catalog struct {
 	LastUsed    func(ctx context.Context, ids []string, from time.Time) (map[string]time.Time, error)
 	// Groups remembers group names seen at sign-in for the access rule form; nil suggests only names in rules.
 	Groups *GroupStore
+	// Approvers remembers who signed in as an approver or admin, for the request form's warning; nil means nobody is known.
+	Approvers *ApproverStore
 	// Conns serves "My connections" and the connect flow; nil when no grants namespace is configured.
 	Conns *Connections
 	// SCIM receives users from the identity provider and offboards deactivated ones; nil without Conns.
@@ -260,6 +262,9 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 	}))
 	mux.HandleFunc("GET /api/server-requests", read(c.listRequests))
 	mux.HandleFunc("POST /api/server-requests", allow("", c.createRequest))
+	mux.HandleFunc("GET /api/server-requests/approvers", read(c.listApprovers))
+	mux.HandleFunc("POST /api/server-requests/{name}/withdraw", allow("", c.withdrawRequest))
+	mux.HandleFunc("POST /api/servers", allow("", c.addServer))
 	mux.HandleFunc("POST /api/server-requests/{name}/approve", decide(AppApproveRefused, c.approveRequest))
 	mux.HandleFunc("POST /api/server-requests/{name}/deny", decide(AppDenyRefused, c.denyRequest))
 	mux.HandleFunc("GET /api/me/access", read(c.myAccess))

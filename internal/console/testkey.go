@@ -244,11 +244,13 @@ func (s *KeyService) repairTestKeys(ctx context.Context, secs []corev1.Secret, r
 	var errs []error
 	for i := range secs {
 		sec := &secs[i]
-		if sec.Labels[keyTestLabel] != "true" {
+		k, err := KeyFromSecret(sec)
+		// A test key is found by the mark in its data (the selector of the person's list and of the refresh) or by the label:
+		// a key with only one of the two is not from a press and is deleted.
+		if sec.Labels[keyTestLabel] != "true" && (err != nil || k.Test == nil) {
 			continue
 		}
 		created := sec.CreationTimestamp.Time
-		k, err := KeyFromSecret(sec)
 		if err == nil && k.Test != nil && now.Sub(created) <= testRepairAge && !k.Until.After(created.Add(testKeyLife+time.Minute)) {
 			continue
 		}

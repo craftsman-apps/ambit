@@ -197,13 +197,22 @@ func (c *Catalog) testModel(w http.ResponseWriter, r *http.Request, s Session) {
 	defer cancel()
 	key, err := c.Keys.CreateTest(ctx, s, TestKeySpec{Kind: "model", Object: m.Name, Scope: ScopeLLM, Targets: []string{"model:" + m.Name}})
 	if err != nil {
+		c.recordRefused(r.Context(), s, "model", m.Name, "call", "", err)
 		keyErr(w, err)
 		return
 	}
+	// Close runs also when the call panics: the key and its slot must not outlive the press.
+	closed := false
+	defer func() {
+		if !closed {
+			_ = key.Close(r.Context())
+		}
+	}()
 	start := time.Now()
 	res := c.TestCalls.Gateway.runModelTest(ctx, key, &m, c.accessModeNow(ctx) == "audit")
 	res.MS, res.KeyID = time.Since(start).Milliseconds(), key.Key().ID
 	closeErr := key.Close(r.Context())
+	closed = true
 	c.recordTest(r.Context(), s, "model", m.Name, "call", "", key.Key(), res, closeErr)
 	writeJSON(w, http.StatusOK, res)
 }

@@ -413,6 +413,42 @@ func TestRepairDeletesALongLivedKeyWithTheTestLabel(t *testing.T) {
 	}
 }
 
+// The person's list and the refresh hide a key by the test mark in its data. The repair must find the same keys: a key that
+// has the mark but no test label (planted by someone who can write key Secrets) is deleted too, whatever its end date.
+func TestRepairDeletesALongLivedKeyThatHasTheTestMarkButNoLabel(t *testing.T) {
+	ctx := context.Background()
+	s, clk := newTestKeySvc(t)
+	tk, err := s.CreateTest(ctx, user01("eng"), oneTool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := secretOf(t, s, tk.Key().ID)
+	k, err := KeyFromSecret(&cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.Until, k.Expires, k.Ceiling = t0.AddDate(10, 0, 0), t0.AddDate(10, 0, 0), t0.AddDate(10, 0, 0)
+	planted := k.Secret("ambit-system")
+	delete(planted.Labels, keyTestLabel)
+	planted.ResourceVersion, planted.UID, planted.CreationTimestamp = cur.ResourceVersion, cur.UID, metav1.NewTime(t0)
+	if err := s.Client.Update(ctx, planted); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.List(ctx, "user01@acme.com"); err != nil || len(got) != 0 {
+		t.Fatalf("the person's list must hide a key with the test mark: %v %v", got, err)
+	}
+	clk.Set(t0.Add(48 * time.Hour))
+	if _, err := s.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Client.Get(ctx, client.ObjectKey{Namespace: "ambit-system", Name: "ambit-key-" + k.ID}, &corev1.Secret{}); err == nil {
+		t.Error("a key with the test mark and no label survived the repair")
+	}
+	if ev, _ := keyChanges(s); !slices.ContainsFunc(ev, func(e KeyEvent) bool { return e.Action == "repair-delete" && e.KeyID == k.ID }) {
+		t.Errorf("no repair-delete event: %+v", ev)
+	}
+}
+
 func TestOffboardingDeletesTestKeysToo(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newTestKeySvc(t)

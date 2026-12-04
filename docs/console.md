@@ -56,6 +56,42 @@ You see your own areas: the models and MCP servers your access rules give you, y
 
 On a phone the cards are one column and show the title, the status word, the number and the link; the problems are in **Needs you**. The chart is shown with rounded totals. In the strip, in the cards and in the chart link, every button and link can be reached with the Tab key.
 
+## The Usage page
+
+![The Usage page at 1280 pixels wide: period buttons, six tiles with changes from the previous period, a chart of requests per day stacked by model with one model marked "no price", and the cards LLM by model, MCP tool calls and Who.](assets/console/usage.png)
+
+**Evidence → Usage** (admins only) shows how the gateway was used. It reads the audit trail, so it needs `evidence.enabled`; without it the page says so. All days are UTC days. The numbers come from the usage summary (see [Usage](usage.md)), and the page never reads the raw records.
+
+- **Period.** **24 h** (yesterday and today), **7 d**, **30 d** (the default) or **Custom** with a first and a last day (at most 1,100 days). The summary is per day, so a period is always whole days.
+- **Compare with the previous period.** On by default. Every tile shows the change (`▲ 12%`) against the same number of days before, and the chart draws the previous period as a dashed outline over each bar. More refused calls are shown in red and fewer errors in green; every other change is grey, because a busier week is not a problem. Each change is also written for screen readers.
+- **Filters.** Choose a kind (group, person, model, MCP server, tool, outcome, key, agent, entrance), give a value and press **Add filter**; each filter is a chip that you remove with its **×**. A **Filter** button on a table row adds that row as a filter. A key is picked **by name**: the address holds the key ID, and a key value is never accepted, neither in the field nor in the address. A mistake is shown with its reason next to the field. The period, the compare switch, the filters and the open tabs are all in the address, so a link shows the same page and Back works.
+- **Six tiles.** Requests (model requests and tool calls), Tokens, Estimated cost, Refused, Errors and Average time. Requests, Refused and Errors have an **Audit** link with the same period and filters. A model without a price is never counted as `$0`: the cost tile names it and says what share of the tokens has no price, and the chart hatches it and tags it **no price**.
+- **Requests per day.** One bar per day, stacked by model (the five with most requests, then **Other models**), with MCP tool calls as an outlined segment on top. **Daily figures** opens the same numbers as a table.
+- **LLM by model.** Requests, refused, errors, tokens and cost for each model. A model name opens its page when the model exists.
+- **MCP tool calls.** Tabs **Server** and **Tool**: calls, refused and errors. A server or tool opens the server page.
+- **Who.** Tabs **Person**, **Group**, **Key**, **Agent** and **Entrance**. A person who is in two groups counts in both group rows. A call with no known person is shown as `(no person)`, and a call on the private entrance as `private`.
+- **Download CSV** on the page and on each card gives the table that the card shows, for the same period and filters. The first line of the file names the period, the filters and the day counting began.
+- **Audit links.** Every row and every tile of Refused, Errors and Requests opens [Audit](audit.md) with the same period and filters (`model`, `server`, `tool`, `outcome`, `key`, `agent`, `ingress`, `email`). Audit has no group filter, so a group filter is left out of these links, and the page says so.
+
+**Counted since.** The page says on which day the usage summary began (`Counted since 2026-10-20`). It has no history before that day: earlier days have no person, key, agent, tool or refusal figures, and the first day is partial. When the period starts earlier, the note turns into a warning.
+
+**Personal data.** The summary holds each person's email and the ID of the key they used. It keeps them for the evidence retention, `evidence.retention` (default one year), the same as the audit records, and the Who card says so. See [Offboarding](offboarding.md#stored-usage-data-of-the-person) to delete one person's rows.
+
+**When something is missing.**
+
+| You see | It means |
+|---|---|
+| **Not known: the console has no audit trail** | `evidence.enabled` is off. |
+| A note, and a table of LLM requests per group and day | The usage summary table does not exist yet (the console creates it after the collector created its tables). The tiles, chart, filters and CSV come when it exists. |
+| **No calls in this period** | Nothing went through the gateway on these days. With filters the page says that no call matches them. |
+| An error inside one card, with **Retry** | That one read failed. The other cards are not affected. |
+
+On a phone (390 pixels) the tiles are two in a row, the tables scroll inside their card, and the chart names fewer days. The page works with the keyboard: the tabs move with the arrow keys, Home and End, and every control is a button, a link or a form field.
+
+![The Usage page in the dark color mode.](assets/console/usage-dark.png)
+
+![The Usage page on a phone: tiles two in a row, the chart, and the cards one under the other.](assets/console/usage-phone.png)
+
 ## The menu
 
 ![The console at 1280 pixels wide: a narrow rail with four sections on the left, the pages of Govern next to it, and the list of access rules with the rule details on the right.](assets/console/menu.png)

@@ -25,6 +25,9 @@
   --color-warn: #8a5a06;
   --color-warn-soft: #fbf0dc;
   --color-bad: #a7392f;
+  /* Chart series of the Usage page: five models and "other". Each is 3:1 or more against the surface (non-text contrast);
+     the legend and the figures carry the names, so colour is not the only signal. */
+  --color-s1: #2563eb; --color-s2: #0e7490; --color-s3: #b45309; --color-s4: #7c3aed; --color-s5: #be185d; --color-s-other: #606a74;
   --radius-md: 4px;
 
   /* Type scale, decided 2026-10-14 (option C). 1rem = 16px. Use as text-body, text-small, text-label, text-h2, text-h1. */
@@ -61,6 +64,7 @@
     --color-warn: #e0a845;
     --color-warn-soft: #2a2113;
     --color-bad: #ef8578;
+    --color-s1: #5b8def; --color-s2: #2dd4bf; --color-s3: #f59e0b; --color-s4: #a78bfa; --color-s5: #f472b6; --color-s-other: #8e99a4;
     color-scheme: dark;
   }
 }
@@ -83,6 +87,7 @@
   --color-warn: #e0a845;
   --color-warn-soft: #2a2113;
   --color-bad: #ef8578;
+  --color-s1: #5b8def; --color-s2: #2dd4bf; --color-s3: #f59e0b; --color-s4: #a78bfa; --color-s5: #f472b6; --color-s-other: #8e99a4;
   color-scheme: dark;
 }
 

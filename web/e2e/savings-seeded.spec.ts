@@ -32,7 +32,17 @@ test("Savings and Usage on seeded records", async ({ page }) => {
 
   await goTo(page, "Usage");
   await expect(page.getByRole("heading", { name: "Usage", level: 1 })).toBeVisible();
-  await expect(page.getByRole("table").locator("tbody tr").first()).toBeVisible();
-  expect(new Set(await page.getByRole("table").locator("tbody tr td:nth-child(2)").allInnerTexts())).toEqual(new Set(["eng", "support", "ml-research"]));
+  // The seeded records reach the usage summary through its view: the Group tab lists the groups. If the summary table does
+  // not exist yet, the page shows the old answer (requests per group and day) with a note.
+  await expect(page.getByTestId("tiles").or(page.getByTestId("usage-fallback"))).toBeVisible();
+  const groups = new Set(["eng", "support", "ml-research"]);
+  if (await page.getByTestId("tiles").isVisible()) {
+    await page.getByRole("tab", { name: "Group", exact: true }).click();
+    await expect(page.getByTestId("table-group")).toBeVisible();
+    const names = new Set(await page.getByTestId("row-group").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-name"))));
+    for (const g of groups) expect(names.has(g)).toBe(true);
+  } else {
+    expect(new Set(await page.getByTestId("usage-fallback").locator("tbody tr td:nth-child(2)").allInnerTexts())).toEqual(groups);
+  }
   if (dir) await page.screenshot({ path: `${dir}/usage-after.png`, fullPage: true });
 });

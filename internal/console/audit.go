@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
@@ -103,12 +105,13 @@ type Call struct {
 	// mask, allow, or empty (no guard ran). From the ambit.promptGuard field: never the matched text.
 	PromptGuard string `json:"promptGuard"`
 	// Compression is what the guard did to the tool result (#203); nil when it did not compress it, or when no record
-	// of it arrived. CallID (ambit.call_id) links the guard's records to this call; it is not in the answer.
+	// of it arrived.
 	Compression *Compression `json:"compression,omitempty"`
 	// Injection is what the injection guard (protection.injectionGuard) found in the result; nil when it found nothing, or
 	// when no record of it arrived. From the guard's records, joined by the call ID; never the matched text.
 	Injection *Injection `json:"injection,omitempty"`
-	CallID    string     `json:"-"`
+	// CallID (ambit.call_id) links the guard's records to this call and names it in the call panel; empty before 0.5.0.
+	CallID string `json:"callId,omitempty"`
 	// The agent of the call (docs/agents.md, experimental), read from a verified key or token; empty for a person's own
 	// key or token. PlatformDeclared is what the agent's record says it is, never a proof. AgentOwnerAtIssue is the
 	// owner when the credential was issued; AgentOwnerNow is added when the console reads (the agent's record today;
@@ -170,21 +173,20 @@ func routerOf(requested, model string) string {
 
 const status = auditsql.Status
 
-var callsSQL = withClassify(`{classify}
-SELECT Timestamp,
-       -- the person asked for; for an agent or platform search the principal the gateway logged
-       if({email:String} != '', {email:String}, LogAttributes['jwt.email']), LogAttributes['route'], LogAttributes['mcp.method.name'], LogAttributes['mcp.target'],
-       LogAttributes['gen_ai.tool.name'],
-       -- a model the gateway refused itself has no gen_ai.request.model; agentgateway v1.7.0 logs the name asked for
-       if(LogAttributes['gen_ai.request.model'] != '', LogAttributes['gen_ai.request.model'], LogAttributes['agw.ai.original_model']),
-       {status}, LogAttributes['error'],
-       toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens']), toInt64OrZero(LogAttributes['gen_ai.usage.output_tokens']),
-       LogAttributes['ambit.router'], LogAttributes['ambit.route'], LogAttributes['ambit.routeReason'],
-       LogAttributes['ambit.key_id'], LogAttributes['ambit.identity'], LogAttributes['jwt.sub'],
-       LogAttributes['ambit.accessMode'], c_mark, LogAttributes['ambit.rulesVersion'], c_outcome, LogAttributes['url.path'],
-       ` + promptGuardSQL + `, LogAttributes['ambit.call_id'], ` + agentColumns + `
-FROM otel_logs
-WHERE LogAttributes['ambit.kind'] = '' -- gateway records only: guard and console records (ambit.kind set) are not calls
+// callModelSQL is the model a call row shows: the answering model, or for a call the gateway refused itself the name asked
+// for (agentgateway v1.7.0 logs it as agw.ai.original_model).
+const callModelSQL = `if(LogAttributes['gen_ai.request.model'] != '', LogAttributes['gen_ai.request.model'], LogAttributes['agw.ai.original_model'])`
+
+// refusedSQL and failedSQL are the console's reading of a record outside audit-only mode (the same rules as the Audit
+// page): refused by policy is 401, 403, a 429 with the budget's "rate limit" reason, or a tool refusal; failed is any other
+// error or status of 400 and up.
+const refusedSQL = `(c_status IN ('401', '403') OR (c_status = '429' AND match(LogAttributes['error'], '(?i)rate limit'))
+       OR match(LogAttributes['error'], 'Unknown tool|authorization denied for tool|changed since it was approved'))`
+const failedSQL = `(NOT ` + refusedSQL + ` AND (LogAttributes['error'] != '' OR toUInt16OrZero(c_status) >= 400))`
+
+// callsWhere is the filter of the call list and of its count, so the total and the rows cannot disagree. Every filter is a
+// server-side parameter; an empty one does not filter.
+const callsWhere = `WHERE LogAttributes['ambit.kind'] = '' -- gateway records only: guard and console records (ambit.kind set) are not calls
   AND ({email:String} = '' OR LogAttributes['jwt.email'] = {email:String}
        -- Some refusals (e.g. a model the user may not use) are logged with the token's subject but
        -- without the email attribute; match them through the subjects seen with this email.
@@ -192,9 +194,40 @@ WHERE LogAttributes['ambit.kind'] = '' -- gateway records only: guard and consol
   AND ({agent:String} = '' OR LogAttributes['ambit.agent'] = {agent:String})
   AND ({platform:String} = '' OR LogAttributes['ambit.platform_declared'] = {platform:String})
   AND ({ingress:String} = '' OR LogAttributes['ambit.ingress'] = {ingress:String})
-  AND Timestamp >= {from:DateTime64(9)} AND Timestamp < {to:DateTime64(9)}
+  AND ({model:String} = '' OR ` + callModelSQL + ` = {model:String} OR LogAttributes['ambit.router'] = {model:String})
+  AND ({server:String} = '' OR LogAttributes['mcp.target'] = {server:String})
+  AND ({tool:String} = '' OR LogAttributes['gen_ai.tool.name'] = {tool:String})
+  AND ({key:String} = '' OR LogAttributes['ambit.key_id'] = {key:String})
+  AND ({identity:String} = '' OR LogAttributes['ambit.identity'] = {identity:String})
+  AND ({calls_only:UInt8} = 0 OR LogAttributes['mcp.method.name'] IN ('', 'tools/call')) -- not the protocol messages
+  AND ({outcome:String} = '' OR ({outcome:String} = 'refused' AND ` + refusedSQL + `)
+       OR ({outcome:String} = 'failed' AND ` + failedSQL + `)
+       OR ({outcome:String} = 'allowed' AND NOT ` + refusedSQL + ` AND NOT ` + failedSQL + `)
+       OR ({outcome:String} = 'would-refuse' AND c_outcome = 'would-refuse'))
+  AND Timestamp >= {from:DateTime64(9)} AND Timestamp < {to:DateTime64(9)}`
+
+var callsSQL = withClassify(`{classify}
+SELECT Timestamp,
+       -- the person asked for; for an agent or platform search the principal the gateway logged
+       if({email:String} != '', {email:String}, LogAttributes['jwt.email']), LogAttributes['route'], LogAttributes['mcp.method.name'], LogAttributes['mcp.target'],
+       LogAttributes['gen_ai.tool.name'],
+       -- a model the gateway refused itself has no gen_ai.request.model
+       ` + callModelSQL + `,
+       {status}, LogAttributes['error'],
+       toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens']), toInt64OrZero(LogAttributes['gen_ai.usage.output_tokens']),
+       LogAttributes['ambit.router'], LogAttributes['ambit.route'], LogAttributes['ambit.routeReason'],
+       LogAttributes['ambit.key_id'], LogAttributes['ambit.identity'], LogAttributes['jwt.sub'],
+       LogAttributes['ambit.accessMode'], c_mark, LogAttributes['ambit.rulesVersion'], c_outcome, LogAttributes['url.path'],
+       ` + promptGuardSQL + `, LogAttributes['ambit.call_id'], ` + agentColumns + `
+FROM otel_logs
+` + callsWhere + `
 ORDER BY Timestamp DESC
-LIMIT {limit:UInt32}`)
+LIMIT {limit:UInt32} OFFSET {offset:UInt32}`)
+
+// callsCountSQL counts all the calls callsSQL could return, without its limit.
+var callsCountSQL = withClassify(`{classify}
+SELECT count() FROM otel_logs
+` + callsWhere)
 
 // invalidKeySQL lists requests made with a key that is wrong, revoked or expired: they have no person. Only these
 // fields are read; the access log never holds a key or the Authorization header.
@@ -209,32 +242,70 @@ LIMIT {limit:UInt32}`
 const subsSQL = `SELECT DISTINCT LogAttributes['jwt.sub'] FROM otel_logs
 WHERE LogAttributes['ambit.kind'] = '' AND LogAttributes['jwt.email'] = {email:String} AND LogAttributes['jwt.sub'] != '' LIMIT 100`
 
-// CallFilter narrows Calls to one agent, one declared platform, or one Gateway (private or public). Empty: no filter.
-type CallFilter struct{ Agent, Platform, Ingress string }
+// CallFilter narrows Calls. An empty field does not filter. Agent is an agent's name, Platform a declared platform, Ingress
+// private or public; Model, Server and Tool are names as the rows show them (an unknown name gives no calls); Outcome is
+// allowed, refused, failed or would-refuse; Key is a key ID, never a key; Identity is the recorded kind of the caller
+// (key, service account or jwt); CallsOnly leaves out protocol messages (tools/list, initialize and the like). Offset skips
+// that many of the newest calls (paging).
+type CallFilter struct {
+	Agent, Platform, Ingress, Model, Server, Tool, Outcome, Key, Identity string
+	CallsOnly                                                             bool
+	Offset                                                                int
+}
 
-// Calls lists the gateway calls of one user, or of one agent or declared platform (email empty), in [from, to), newest first.
-func (a *Audit) Calls(ctx context.Context, email string, from, to time.Time, limit int, f CallFilter) ([]Call, error) {
-	// Two steps: ClickHouse 26.3 fails on IN (subquery) inside OR over map keys ("Not-ready Set").
+// subjects reads the token subjects seen with an email: two steps, because ClickHouse 26.3 fails on IN (subquery) inside
+// OR over map keys ("Not-ready Set").
+func (a *Audit) subjects(ctx context.Context, email string) ([]string, error) {
 	var subs []string
-	if email != "" {
-		srows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"email": email})), subsSQL)
-		if err != nil {
+	if email == "" {
+		return subs, nil
+	}
+	srows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"email": email})), subsSQL)
+	if err != nil {
+		return nil, err
+	}
+	defer srows.Close()
+	for srows.Next() {
+		var s string
+		if err := srows.Scan(&s); err != nil {
 			return nil, err
 		}
-		for srows.Next() {
-			var s string
-			if err := srows.Scan(&s); err != nil {
-				srows.Close()
-				return nil, err
-			}
-			subs = append(subs, s)
-		}
-		srows.Close()
+		subs = append(subs, s)
 	}
-	ctx = clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{
-		"email": email, "subs": arrayLiteral(subs), "agent": f.Agent, "platform": f.Platform, "ingress": f.Ingress,
-		"from": from.UTC().Format("2006-01-02 15:04:05.000000000"), "to": to.UTC().Format("2006-01-02 15:04:05.000000000"),
-		"limit": strconv.Itoa(limit)}))
+	return subs, srows.Err()
+}
+
+func (f CallFilter) params(email string, subs []string, from, to time.Time) clickhouse.Parameters {
+	calls := "0"
+	if f.CallsOnly {
+		calls = "1"
+	}
+	return clickhouse.Parameters{"email": email, "subs": arrayLiteral(subs), "agent": f.Agent, "platform": f.Platform, "ingress": f.Ingress,
+		"model": f.Model, "server": f.Server, "tool": f.Tool, "outcome": f.Outcome, "key": f.Key, "identity": f.Identity, "calls_only": calls,
+		"from": from.UTC().Format("2006-01-02 15:04:05.000000000"), "to": to.UTC().Format("2006-01-02 15:04:05.000000000")}
+}
+
+// CountCalls counts the calls Calls would list for the same filter, without paging.
+func (a *Audit) CountCalls(ctx context.Context, email string, from, to time.Time, f CallFilter) (uint64, error) {
+	subs, err := a.subjects(ctx, email)
+	if err != nil {
+		return 0, err
+	}
+	var n uint64
+	err = a.DB.QueryRowContext(clickhouse.Context(ctx, clickhouse.WithParameters(f.params(email, subs, from, to))), callsCountSQL).Scan(&n)
+	return n, err
+}
+
+// Calls lists the gateway calls in [from, to), newest first, narrowed by the email (empty: everyone's) and the filter. It
+// returns at most limit calls after the first f.Offset.
+func (a *Audit) Calls(ctx context.Context, email string, from, to time.Time, limit int, f CallFilter) ([]Call, error) {
+	subs, err := a.subjects(ctx, email)
+	if err != nil {
+		return nil, err
+	}
+	p := f.params(email, subs, from, to)
+	p["limit"], p["offset"] = strconv.Itoa(limit), strconv.Itoa(f.Offset)
+	ctx = clickhouse.Context(ctx, clickhouse.WithParameters(p))
 	rows, err := a.DB.QueryContext(ctx, callsSQL)
 	if err != nil {
 		return nil, err
@@ -267,7 +338,7 @@ func (a *Audit) Calls(ctx context.Context, email string, from, to time.Time, lim
 const injectionSQL = `SELECT LogAttributes['ambit.call_id'] AS id, LogAttributes['ambit.injection.rule'] AS rule,
        argMin(LogAttributes['ambit.injection.mode'], Timestamp), argMin(LogAttributes['ambit.injection.action'], Timestamp)
 FROM otel_logs
-WHERE LogAttributes['ambit.kind'] = 'injection' AND LogAttributes['jwt.email'] = {email:String}
+WHERE LogAttributes['ambit.kind'] = 'injection' AND ({email:String} = '' OR LogAttributes['jwt.email'] = {email:String})
   AND Timestamp >= {from:DateTime64(9)} AND has({ids:Array(String)}, LogAttributes['ambit.call_id'])
 GROUP BY id, rule
 ORDER BY id, rule`
@@ -603,6 +674,65 @@ func (a *Audit) agentOwnerNow(ctx context.Context) func(string) string {
 // filterValue: an agent name or a declared platform in a query (empty allowed).
 var filterValue = regexp.MustCompile(`^[a-z0-9._-]{0,64}$`)
 
+// keyID is the form of a key's ID (newKeyID): 12 lower-case base32 characters. A key's secret (ambit_ and 43 more
+// characters) never matches it, so a pasted key is refused and never reaches a query, a log or a URL.
+var keyID = regexp.MustCompile(`^[a-z2-7]{12}$`)
+
+// callName is a model, server or tool name: free text, except control characters, at most 200 characters. It reaches
+// ClickHouse as a parameter, never as SQL text.
+func callName(v string) bool {
+	return len(v) <= 200 && !strings.ContainsFunc(v, unicode.IsControl)
+}
+
+const (
+	defaultCallLimit = 1000 // what the API always returned; the Audit page asks for 100
+	maxCallLimit     = 1000
+)
+
+// identities maps the identity filter's values to what the gateway records in ambit.identity.
+var identities = map[string]string{"": "", "key": "key", "service-account": "service account", "jwt": "jwt"}
+
+// callFilter reads the filters and the paging of GET /api/audit. limit defaults to 1,000 (at most 1,000); offset skips the
+// newest calls. A key must be a key ID: a pasted key is refused without being repeated.
+func callFilter(q url.Values) (CallFilter, int, error) {
+	f := CallFilter{Agent: q.Get("agent"), Platform: q.Get("platform_declared"), Ingress: q.Get("ingress"), Model: q.Get("model"),
+		Server: q.Get("server"), Tool: q.Get("tool"), Outcome: q.Get("outcome"), Key: q.Get("key"), Identity: q.Get("identity")}
+	if !filterValue.MatchString(f.Agent) || !filterValue.MatchString(f.Platform) {
+		return f, 0, fmt.Errorf("agent and platform_declared are names (letters, digits, . _ -)")
+	}
+	if f.Ingress != "" && f.Ingress != "private" && f.Ingress != "public" {
+		return f, 0, fmt.Errorf("ingress is private or public")
+	}
+	for _, v := range []string{f.Model, f.Server, f.Tool} {
+		if !callName(v) {
+			return f, 0, fmt.Errorf("model, server and tool are names of at most 200 characters, without control characters")
+		}
+	}
+	if !slices.Contains([]string{"", "allowed", "refused", "failed", "would-refuse"}, f.Outcome) {
+		return f, 0, fmt.Errorf("outcome is allowed, refused, failed or would-refuse")
+	}
+	if f.Key != "" && !keyID.MatchString(f.Key) {
+		return f, 0, fmt.Errorf("key is a key ID chosen from the list of keys (12 characters), never a key; do not paste a key into a search or a link")
+	}
+	id, ok := identities[f.Identity]
+	if !ok {
+		return f, 0, fmt.Errorf("identity is key, service-account or jwt")
+	}
+	f.Identity = id
+	f.CallsOnly = q.Get("protocol") == "false"
+	limit := defaultCallLimit
+	for name, dst := range map[string]*int{"limit": &limit, "offset": &f.Offset} {
+		if v := q.Get(name); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 || (name == "limit" && (n < 1 || n > maxCallLimit)) || (name == "offset" && n > 1_000_000) {
+				return f, 0, fmt.Errorf("limit is 1 to %d and offset is 0 or more", maxCallLimit)
+			}
+			*dst = n
+		}
+	}
+	return f, limit, nil
+}
+
 func period(r *http.Request) (time.Time, time.Time, error) {
 	parse := func(v string, def time.Time) (time.Time, error) {
 		if v == "" {
@@ -631,25 +761,22 @@ func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter
 	mux.HandleFunc("GET /api/audit", admin(func(w http.ResponseWriter, r *http.Request, s Session) {
 		q := r.URL.Query()
 		email, invalid, approvals := q.Get("email"), q.Get("invalidKey"), q.Get("approvals")
-		f := CallFilter{Agent: q.Get("agent"), Platform: q.Get("platform_declared"), Ingress: q.Get("ingress")}
-		if !filterValue.MatchString(f.Agent) || !filterValue.MatchString(f.Platform) || (f.Ingress != "" && f.Ingress != "private" && f.Ingress != "public") {
-			writeErr(w, http.StatusBadRequest, "agent and platform_declared are names (letters, digits, . _ -); ingress is private or public")
+		f, limit, err := callFilter(q)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		selective := email != "" || f.Agent != "" || f.Platform != ""
+		narrowed := f != CallFilter{Offset: f.Offset, CallsOnly: f.CallsOnly} // any filter besides paging and protocol messages
 		if approvals != "" {
-			if approvals != "true" || invalid != "" || f.Agent != "" || f.Platform != "" || f.Ingress != "" {
+			if approvals != "true" || invalid != "" || narrowed {
 				writeErr(w, http.StatusBadRequest, "give approvals=true, with an optional email")
 				return
 			}
 		} else if invalid != "" {
-			if invalid != "true" || selective || f.Ingress != "" {
-				writeErr(w, http.StatusBadRequest, "give invalidKey=true alone, or email, agent or platform_declared")
+			if invalid != "true" || narrowed || email != "" {
+				writeErr(w, http.StatusBadRequest, "give invalidKey=true alone")
 				return
 			}
-		} else if !selective {
-			writeErr(w, http.StatusBadRequest, "give email, agent, platform_declared or invalidKey=true (ingress only narrows one of them)")
-			return
 		}
 		from, to, err := period(r)
 		if err != nil {
@@ -674,7 +801,12 @@ func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter
 			writeJSON(w, http.StatusOK, map[string]any{"invalidKey": true, "from": from, "to": to, "calls": calls, "limited": len(calls) == 1000})
 			return
 		}
-		calls, err := a.Calls(r.Context(), email, from, to, 1000, f)
+		calls, err := a.Calls(r.Context(), email, from, to, limit, f)
+		if err != nil {
+			storeErr(w, err)
+			return
+		}
+		total, err := a.CountCalls(r.Context(), email, from, to, f)
 		if err != nil {
 			storeErr(w, err)
 			return
@@ -684,8 +816,10 @@ func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter
 				calls[i].AgentOwnerNow = owner(calls[i].Agent)
 			}
 		}
+		// limited: more calls match than this answer holds (the next page, or a narrower period).
 		writeJSON(w, http.StatusOK, map[string]any{"email": email, "agent": f.Agent, "platform_declared": f.Platform, "ingress": f.Ingress,
-			"from": from, "to": to, "calls": calls, "limited": len(calls) == 1000})
+			"model": f.Model, "server": f.Server, "tool": f.Tool, "outcome": f.Outcome, "key": f.Key, "identity": q.Get("identity"),
+			"from": from, "to": to, "calls": calls, "total": total, "limit": limit, "offset": f.Offset, "limited": total > uint64(f.Offset+len(calls))})
 	}))
 	mux.HandleFunc("GET /api/usage", admin(func(w http.ResponseWriter, r *http.Request, _ Session) {
 		from, to, err := period(r)

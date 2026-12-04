@@ -172,5 +172,8 @@ export function agentProblems(v: { displayName: string; platform: string; itself
 // A key form: a name (a label, any characters), and for a service account's key what it is for.
 export function keyProblems(v: { name: string }): Problem[] {
   const p = displayNameProblem(v.name, "name", "Key name", "key name");
-  return p ? [p] : [];
+  if (p) return [p];
+  if (v.name.toLowerCase().includes("ambit_"))
+    return [{ field: "name", label: "Key name", message: 'The key name looks like a key (it has "ambit_" in it). Never type a key into the console. Give the key a name that tells what it is for.' }];
+  return [];
 }

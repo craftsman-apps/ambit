@@ -115,6 +115,7 @@ func TestKeyFormsAcceptAnyNameAndExplainEachMistake(t *testing.T) {
 	}{
 		{"no name", map[string]any{"name": " ", "scope": "llm", "days": 30}, "name", "Give a key name."},
 		{"a name that is too long", map[string]any{"name": strings.Repeat("k", 101), "scope": "llm", "days": 30}, "name", "at most 100 characters (you typed 101)"},
+		{"a name that is a pasted key", map[string]any{"name": "ambit_" + strings.Repeat("A", 43), "scope": "llm", "days": 30}, "name", "looks like a key"},
 		{"no scope", map[string]any{"name": "k", "days": 30}, "scope", "Choose what the key is for"},
 		{"an end date that is not offered", map[string]any{"name": "k", "scope": "llm", "days": 45}, "days", "30, 90 or 365 days"},
 		{"an end date past the limit (service accounts allow 90 days here)", map[string]any{"name": "k", "scope": "llm", "days": 365}, "days", "longest end date"},

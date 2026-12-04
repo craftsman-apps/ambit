@@ -83,6 +83,7 @@ function NewKey({ account, settings, onClose }: { account: Account; settings: Se
     mutationFn: () => sendJSON("DELETE", `/api/admin/keys/${encodeURIComponent(old!.id)}`),
     onSuccess: () => { setOldGone(true); refresh(); },
   });
+  const f = useCreateForm({ problems: keyProblems({ name }), mutation: create, values: { name, scope, days }, send: () => create.mutate(), fields: ["name", "scope", "days"] });
   if (created) {
     return (
       <div className="space-y-3 rounded-md border border-line p-4">
@@ -103,7 +104,6 @@ function NewKey({ account, settings, onClose }: { account: Account; settings: Se
       </div>
     );
   }
-  const f = useCreateForm({ problems: keyProblems({ name }), mutation: create, values: { name, scope, days }, send: () => create.mutate(), fields: ["name", "scope", "days"] });
   return (
     <form className="space-y-3 rounded-md border border-line p-4" aria-label={old ? "Rotate key" : "New key"} {...f.form}>
       <h3 className="font-semibold">{old ? "Rotate key: create the new key" : "New key"}</h3>

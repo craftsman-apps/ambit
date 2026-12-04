@@ -201,6 +201,8 @@ test("access rule: a display name, and who and what must be chosen, each with it
   await form.getByRole("button", { name: "Create rule" }).click();
   await expect(form.getByRole("alert").filter({ hasText: "Choose who the rule lets in: a group, a person, or everyone signed in." })).toBeVisible();
   await expect(form.getByRole("alert").filter({ hasText: "Choose at least one model or MCP server the rule gives access to." })).toBeVisible();
+  await expect(form.getByRole("group", { name: "Who" })).toBeFocused(); // no field is wrong before it: the focus goes to the first group with a mistake
+  await expect(form.getByRole("group", { name: "Who" })).toHaveAttribute("aria-invalid", "true");
   await snap(page, "form-rule-errors");
   await form.getByLabel("Everyone signed in").check();
   await form.getByLabel(/nemotron-3-super/).check();

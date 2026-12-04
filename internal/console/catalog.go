@@ -439,6 +439,10 @@ func (c *Catalog) propose(w http.ResponseWriter, r *http.Request, s Session, ver
 		writeErr(w, http.StatusBadRequest, invalid.Error())
 		return
 	}
+	if errors.Is(err, ErrAlreadyInRepo) {
+		writeErr(w, http.StatusConflict, "The repository "+c.GitOps.Repository+" already has a file for "+name+": a pull request for it may be merged and not yet applied. Wait for the sync, or choose another name.")
+		return
+	}
 	if err != nil {
 		slog.Error("open pull request", "kind", kind, "name", name, "err", err)
 		writeErr(w, http.StatusBadGateway, "could not open a pull request in "+c.GitOps.Repository+": "+err.Error())

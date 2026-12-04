@@ -224,7 +224,7 @@ function RuleForm({ name, repository, onDone }: { name?: string; repository?: st
     <form {...f.form} aria-label={name ? `Edit ${name}` : "New access rule"} className="space-y-4">
       <h2 className="text-h2 font-semibold">{name ? `Edit ${name}` : "New access rule"}</h2>
       {!name && <NameField value={ruleName} onChange={setRuleName} error={f.errors.displayName ?? f.errors.name} placeholder="Finance payments" naming={{ max: 63, fallback: "rule", taken }} />}
-      <fieldset className="space-y-1.5">
+      <fieldset className="space-y-1.5" tabIndex={-1} aria-invalid={f.errors.who ? true : undefined} aria-describedby={f.errors.who ? "rule-who-error" : undefined}>
         <legend className="mb-1 text-muted">Who</legend>
         <label className="flex items-center gap-2"><input id="who-some" type="radio" checked={!allSignedIn} onChange={() => setEveryone(false)} /> Groups and people</label>
         {!allSignedIn && (
@@ -236,9 +236,9 @@ function RuleForm({ name, repository, onDone }: { name?: string; repository?: st
           </div>
         )}
         <label className="flex items-center gap-2"><input id="who-everyone" type="radio" checked={allSignedIn} onChange={() => setEveryone(true)} /> Everyone signed in <span className="text-muted">(not service accounts)</span></label>
-        <FieldError error={f.errors.who} />
+        <FieldError id="rule-who-error" error={f.errors.who} />
       </fieldset>
-      <fieldset>
+      <fieldset tabIndex={-1} aria-invalid={f.errors.canUse ? true : undefined} aria-describedby={f.errors.canUse ? "rule-canuse-error" : undefined}>
         <legend className="mb-1 text-muted">Can use</legend>
         {models.data?.map((m) => (
           <label key={m.name} className="flex items-center gap-2 py-0.5">
@@ -283,7 +283,7 @@ function RuleForm({ name, repository, onDone }: { name?: string; repository?: st
           <p className="mt-1 rounded-md border border-warn bg-warn-soft p-2 text-small">This rule grants {toolCount} tools. Agents choose tools less reliably above about {TOOL_BUDGET}; consider only the tools this group needs.</p>
         )}
       </fieldset>
-      <FieldError error={f.errors.canUse} />
+      <FieldError id="rule-canuse-error" error={f.errors.canUse} />
       <SubmitBar label={name ? "Save changes" : "Create rule"} verb={name ? "save the rule" : "create the rule"} pending={save.isPending} problems={f.problems} formError={f.formError} onCancel={() => onDone(name)} />
       <p className="text-small text-muted">{repository ? "Saving opens a pull request; the change applies once it is merged." : "The change reaches the gateway within seconds."}</p>
     </form>

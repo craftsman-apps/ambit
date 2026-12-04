@@ -110,6 +110,10 @@ test("keyProblems: a key name is a label with any characters", () => {
   assert.equal(keyProblems({ name: "k".repeat(101) })[0].message, "The key name is too long: at most 100 characters (you typed 101).");
 });
 
+test("keyProblems: a pasted key is refused as a name", () => {
+  assert.match(keyProblems({ name: "ambit_" + "A".repeat(43) })[0].message, /looks like a key/);
+});
+
 test("listLabels and sentence", () => {
   const p = (label) => ({ field: label, label, message: "" });
   assert.equal(listLabels([]), "");

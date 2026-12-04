@@ -77,6 +77,10 @@ func checkKeyRequest(name string, scope Scope, days, maxDays int) (string, error
 	if err != nil {
 		return "", err
 	}
+	// A pasted key would be stored in the key's record and listed as its name: refuse it.
+	if strings.Contains(strings.ToLower(name), "ambit_") {
+		return "", badField("name", "The key name looks like a key (it has \"ambit_\" in it). Never type a key into the console. Give the key a name that tells what it is for.")
+	}
 	if scope != ScopeLLM && scope != ScopeMCP && scope != ScopeBoth {
 		return "", badField("scope", "Choose what the key is for: LLM calls, MCP calls, or both.")
 	}

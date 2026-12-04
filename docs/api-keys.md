@@ -20,7 +20,7 @@ that person's token: the same access rules, budgets, audit records and offboardi
 
 ## Create and use a key
 
-1. Sign in to the console and open **Keys**.
+1. Sign in to the console and open **My keys**.
 2. Give the key a name, choose the scope and the end date, and create it.
 3. Copy the key, choose the tab for your tool and copy its snippet. The console fills in your company's addresses and
    the model name you choose. The tabs are Claude Code, Codex, opencode, Hermes Agent, Kilo Code, pi, Cursor, SDK
@@ -130,7 +130,7 @@ tool uses it. The key itself stays valid at the gateway until you revoke it (nex
 
 ## Revoke a key
 
-In the console, open **Keys** and revoke the key. The gateway then refuses it. Do this when you disconnect for good,
+In the console, open **My keys** and revoke the key. The gateway then refuses it. Do this when you disconnect for good,
 when a computer is lost, or when you think someone else has the key.
 
 From the CLI, `ambit disconnect <tool> --revoke` (or `--all --revoke`) revokes each key it deletes. It sends the key
@@ -176,7 +176,7 @@ sign in again.
 
 ## What admins see
 
-Under **Settings → Keys**, admins see:
+Under **Settings → All keys**, admins see:
 
 - every key with its owner, status, end date and last use (last use needs the audit trail, otherwise it shows
   as unknown);
@@ -253,9 +253,9 @@ ID, never the key.
 ## Keys of agents
 
 A key can belong to an [agent](agents.md): created through `POST /api/agents/{name}/keys`, MCP only, with the agent's scope
-and optional source ranges in its metadata. It is a key of its owner in every other way: it is listed in **Keys**, counts
+and optional source ranges in its metadata. It is a key of its owner in every other way: it is listed in **My keys**, counts
 among the 20 keys of a person, is revoked in the same way, and is deleted when the person is offboarded. Agent keys end
-after at most `agents.keyMaxDays` (default 90) days. The **Keys** list shows the agent's name for such a key.
+after at most `agents.keyMaxDays` (default 90) days. The **My keys** list shows the agent's name for such a key.
 
 ## Operations
 

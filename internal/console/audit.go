@@ -365,7 +365,7 @@ func (a *Audit) addInjection(ctx context.Context, email string, from time.Time, 
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"email": email, "ids": arrayLiteral(ids),
+	rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"email": chString(email), "ids": arrayLiteral(ids),
 		"from": from.UTC().Format("2006-01-02 15:04:05.000000000")})), injectionSQL)
 	if err != nil {
 		return err
@@ -419,7 +419,7 @@ func (a *Audit) addCompression(ctx context.Context, email string, from time.Time
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"email": email, "ids": arrayLiteral(ids),
+	rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"email": chString(email), "ids": arrayLiteral(ids),
 		"from": from.UTC().Format("2006-01-02 15:04:05.000000000")})), compressionSQL)
 	if err != nil {
 		return err

@@ -107,7 +107,7 @@ export const auditSearch = (s: Record<string, unknown>): AuditSearch => Object.f
 type Form = { invalidKey: boolean; approvals: boolean; email: string; agent: string; platform: string; ingress: string; model: string; server: string; tool: string;
   outcome: string; key: string; identity: string; from: string; to: string };
 const pageSize = 100;
-const maxPage = 10_000; // the API's offset ends at 1,000,000
+const maxPage = 10_001; // the API's offset ends at 1,000,000
 const exportMax = 10_000;
 const okName = (v?: string) => (v && /^[a-z0-9._-]{1,64}$/.test(v) ? v : undefined); // the console's rule; a bad link value is ignored
 const okKey = (v?: string) => (v && /^[a-z2-7]{12}$/.test(v) ? v : undefined); // a key ID; anything else (a key included) is dropped
@@ -182,7 +182,12 @@ export function AuditPage() {
     queryFn: () => get<{ keys: KeyChoice[] }>("/api/admin/keys") });
   const keyList = (Array.isArray(keys.data?.keys) ? [...keys.data.keys] : []).sort((a, b) => (a.name || a.prefix).localeCompare(b.name || b.prefix));
   // A key in the address that is not a key ID (a pasted key) is removed from the address at once and never sent.
-  useEffect(() => { if (addr?.badKey) { setDroppedKey(true); navigate({ search: { ...given, key: undefined }, replace: true }); } }, [addr?.badKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!addr?.badKey) return;
+    setDroppedKey(true);
+    const clean = Object.fromEntries(Object.entries(given).map(([k, v]) => [k, k === "key" || keyShaped(v as string | undefined) ? undefined : v]));
+    navigate({ search: clean, replace: true });
+  }, [addr?.badKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const res = useQuery({
     queryKey: ["audit", q, page, protocol], enabled: !!q && !q.approvals, retry: false, placeholderData: keepPreviousData,
     queryFn: () => get<{ calls: Call[]; limited: boolean; total?: number | null }>(`/api/audit?${callsParams(q!, (page - 1) * pageSize, pageSize, protocol)}`),
@@ -210,14 +215,14 @@ export function AuditPage() {
     try {
       // The end is fixed when the export starts, so calls that arrive meanwhile cannot shift the pages.
       const end = new Date(Math.min(Date.parse(nextDay(q!.to) + "T00:00:00Z"), Date.now() + 1000)).toISOString();
-      const rows: Call[] = []; let n = 0;
+      const rows: Call[] = []; let n = 0, capped = false;
       for (let off = 0; off < exportMax; off += 1000) {
         const r = await get<{ calls: Call[]; total?: number | null; limited?: boolean }>(`/api/audit?${callsParams(q!, off, 1000, protocol, end)}`);
-        rows.push(...r.calls); n = r.total ?? rows.length;
+        rows.push(...r.calls); n = r.total ?? rows.length; capped = !!r.limited;
         if (q!.invalidKey || r.calls.length < 1000 || !r.limited) break;
       }
       download(`audit-${q!.invalidKey ? "invalid-key" : ([q!.email, q!.agent, q!.platform, q!.model, q!.server, q!.tool, q!.key].find(Boolean) ?? "all-calls").replace(/[^\w@.-]/g, "_")}-${q!.from}-${q!.to}.csv`, csv(rows.filter((c) => !onlyInjection || c.injection)));
-      setExporting(n > rows.length ? `The file holds the newest ${num(rows.length)} of ${num(n)} calls. Narrow the period or the filters for the rest.` : "");
+      setExporting(n > rows.length || (capped && rows.length >= exportMax) ? `The file holds the newest ${num(rows.length)}${n > rows.length ? ` of ${num(n)}` : ""} calls; more match. Narrow the period or the filters for the rest.` : "");
     } catch (e) { setExporting(`Export failed: ${(e as Error).message}`); }
   };
   // A pasted key is not kept in a field (it would go into the address and the history).
@@ -253,8 +258,8 @@ export function AuditPage() {
               {keyList.map((k) => <option key={k.id} value={k.id}>{keyText(k, keyList)}</option>)}</select></label>
             <label><span className="mb-1 block text-muted">Called with</span><select id="audit-identity" className={field} value={form.identity} onChange={set("identity")}>
               <option value="">Anything</option>{identities.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select></label>
-            <label><span className="mb-1 block text-muted">Agent (optional)</span><input id="audit-agent" className={field} value={form.agent} pattern="[a-z0-9._\-]{0,64}" title="The agent's name: lower-case letters, digits and . _ -" onChange={(e) => setForm({ ...form, agent: e.target.value.trim() })} placeholder="grok-bot-for-sales-x7k2pq" /></label>
-            <label><span className="mb-1 block text-muted" title="What the agent's owner said it is. Ambit does not check it.">Declared platform (optional)</span><input id="audit-platform" className={field} value={form.platform} list="audit-platforms" pattern="[a-z0-9._\-]{0,64}" title="A platform name: lower-case letters, digits and . _ -" onChange={(e) => setForm({ ...form, platform: e.target.value.trim() })} placeholder="grok" />
+            <label><span className="mb-1 block text-muted">Agent (optional)</span><input id="audit-agent" className={field} value={form.agent} pattern="[a-z0-9._\-]{0,64}" title="The agent's name: lower-case letters, digits and . _ -" onChange={set("agent")} placeholder="grok-bot-for-sales-x7k2pq" /></label>
+            <label><span className="mb-1 block text-muted" title="What the agent's owner said it is. Ambit does not check it.">Declared platform (optional)</span><input id="audit-platform" className={field} value={form.platform} list="audit-platforms" pattern="[a-z0-9._\-]{0,64}" title="A platform name: lower-case letters, digits and . _ -" onChange={set("platform")} placeholder="grok" />
               <datalist id="audit-platforms">{knownPlatforms.map(([v]) => <option key={v} value={v} />)}</datalist></label>
             <label><span className="mb-1 block text-muted">Entrance</span><select id="audit-ingress" className={field} value={form.ingress} onChange={set("ingress")}>
               <option value="">Any</option><option value="private">Private</option><option value="public">Public</option></select></label></>}
@@ -273,8 +278,7 @@ export function AuditPage() {
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-small text-muted">
               <span data-testid="audit-count">
                 {q.invalidKey ? `${all.length} requests with an invalid key${res.data.limited ? " — showing the newest 1,000; narrow the period" : ""}.`
-                  : <>{total == null ? `${num(all.length)}${more ? "+" : ""} ${all.length === 1 && !more ? "call" : "calls"} (the total is not known)` : `${num(total)} ${total === 1 ? "call" : "calls"}`}{all.length > 0 && (more || page > 1) ? `, showing ${num((page - 1) * pageSize + 1)}–${num((page - 1) * pageSize + all.length)}` : ""}.
-                    {" "}On this page: {all.filter(refused).length} refused by policy, {all.filter(failed).length} failed.</>}
+                  : <>{total == null ? `${num(all.length)}${more ? "+" : ""} ${all.length === 1 && !more ? "call" : "calls"} (the total is not known)` : `${num(total)} ${total === 1 ? "call" : "calls"}`}{all.length > 0 && (more || page > 1) ? `, showing ${num((page - 1) * pageSize + 1)}–${num((page - 1) * pageSize + all.length)}` : ""}.</>}
               </span>
               {calls && (hasInjection || onlyInjection) && <label className="inline-flex items-center gap-1.5"><input id="audit-injection" type="checkbox" checked={onlyInjection} onChange={(e) => setOnlyInjection(e.target.checked)} />
                 Only results with an injection finding</label>}

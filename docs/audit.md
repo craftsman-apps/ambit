@@ -55,7 +55,7 @@ Example: `/audit?server=github&outcome=refused&from=2026-12-03&to=2026-12-04` li
 
 ## Export CSV
 
-**Export CSV** exports exactly the current filters: all pages of the search, not only the page you see, up to the newest 10,000 calls. The export ends at the moment you press the button, so calls that arrive during it do not shift its pages. If **Only results with an injection finding** is ticked, the file holds only those calls. If there are more, the page says so; narrow the period or the filters. The last column is `call_id`.
+**Export CSV** exports exactly the current filters: all pages of the search, not only the page you see, up to the newest 10,000 calls. The export ends at the moment you press the button, so new calls do not shift its pages (a call the collector stores late, with an older time, can still move the pages by one). If **Only results with an injection finding** is ticked, the file holds only those calls. If there are more, the page says so; narrow the period or the filters. The last column is `call_id`.
 
 ## Two other searches
 

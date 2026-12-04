@@ -67,7 +67,8 @@ const routeTree = rootRoute.addChildren([
 ]);
 // Every value in the address is text. The router's default reads page=2 as a number and a model called 1e3 as 1000.
 const router = createRouter({ routeTree,
-  parseSearch: (s) => Object.fromEntries(new URLSearchParams(s.startsWith("?") ? s.slice(1) : s)),
+  // A value in quotes is read as the text inside them: the router's old links wrote a name like 123 or true as "123".
+  parseSearch: (s) => Object.fromEntries([...new URLSearchParams(s.startsWith("?") ? s.slice(1) : s)].map(([k, v]) => [k, v.startsWith('"') ? ((): string => { try { const j = JSON.parse(v); return typeof j === "string" ? j : v; } catch { return v; } })() : v])),
   stringifySearch: (o) => { const p = new URLSearchParams(); for (const [k, v] of Object.entries(o)) if (v !== undefined) p.set(k, typeof v === "string" ? v : JSON.stringify(v)); const r = p.toString(); return r ? `?${r}` : ""; } });
 
 declare module "@tanstack/react-router" {

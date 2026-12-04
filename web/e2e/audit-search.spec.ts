@@ -196,6 +196,21 @@ test("text that looks like a number or a key stays as typed; a pasted key is not
   for (const s2 of seen) expect(s2.toString()).not.toContain("aB3dE5gH7j");
 });
 
+test("a key pasted into the agent field or into any address value is dropped; links in the old quoted form still work", async ({ page }) => {
+  const seen: Seen = [];
+  await setup(page, { seen, total: 1 });
+  const secret = "ambit_" + "aB3dE5gH7j".repeat(4) + "xyz";
+  await page.goto("/audit?agent=true&from=2026-12-03&to=2026-12-04");
+  await page.locator("#audit-agent").fill(secret.toLowerCase());
+  await expect(page.locator("#audit-agent")).toHaveValue("true");
+  await expect(page.getByTestId("bad-key")).toBeVisible();
+  await page.goto(`/audit?model=${secret}&agent=%22true%22`); // %22true%22 is how the router once wrote an agent called true
+  await expect(page.getByTestId("bad-key")).toBeVisible();
+  await expect(page.locator("#audit-agent")).toHaveValue("true");
+  await expect.poll(() => page.url()).not.toContain("aB3dE5gH7j");
+  for (const q of seen) expect(q.toString()).not.toContain("aB3dE5gH7j");
+});
+
 test("a page past the last one still shows Previous; when the count fails the calls and the pages still work", async ({ page }) => {
   await setup(page, { total: 50 });
   await page.goto("/audit?page=2&from=2026-12-03&to=2026-12-04");

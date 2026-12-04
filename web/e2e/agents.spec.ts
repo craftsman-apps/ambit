@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { goTo } from "./nav";
 
 // The Agents page and the Audit filters for agents (docs/agents.md, experimental). Every API answer is a mock
 // (page.route) and the clock is fixed, so this needs no data: it runs against `npm run dev` with
@@ -137,7 +138,6 @@ const sent = async (seen: NonNullable<Setup["seen"]>, method: string, path: stri
   await expect.poll(find).toBeTruthy();
   return find();
 };
-const nav = (page: Page) => page.getByRole("navigation", { name: "Console" });
 
 test("empty states: no agents, agents switched off", async ({ page }) => {
   await setup(page);
@@ -204,7 +204,7 @@ test("create an agent, make a key: the key is shown once", async ({ page }) => {
   const seen: Setup["seen"] = [];
   await setup(page, { seen });
   await page.goto("/agents");
-  await nav(page).getByRole("link", { name: "Agents" }).click();
+  await goTo(page, "Agents");
   await expect(page).toHaveURL(/\/agents$/);
   await page.getByRole("button", { name: "New agent" }).click();
   const form = page.getByRole("form", { name: "New agent" });

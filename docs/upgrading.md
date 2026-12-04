@@ -176,7 +176,7 @@ attributes (`ambit.agent`, `ambit.agent_mode`, `ambit.agent_owner_at_issue`, `am
 - **More new Helm values, all optional:** `llm.promptGuard` (the prompt guard on the model path, `enabled: false` by
   default, so nothing changes until you turn it on), `evidence.exports.enabled` (default `true`),
   `evidence.exports.maxRows` (default `5000000`) and `evidence.exports.maxDays` (default `366`). Access reviews
-  (Settings → Evidence) cover dates from the upgrade on, and only with `evidence.enabled`.
+  (Settings → Evidence export) cover dates from the upgrade on, and only with `evidence.enabled`.
 - **Some answers change.** A model request with no key or an empty token gets 403 with the message "authorization
   failed: no Ambit key or token was sent", in Anthropic's error format for `/v1/messages` and OpenAI's for the other paths. A prompt guard refusal is a JSON error (code
   `prompt_guard`), no longer plain text. In audit-only mode, the summary's "refused" count no longer includes prompt

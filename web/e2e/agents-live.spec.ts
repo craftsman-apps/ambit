@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { goTo } from "./nav";
 
 // The Agents page against a real console (make test-ui): the bootstrap admin makes an agent for themselves, makes a key
 // (shown once), revokes it and deletes the agent. The mocked screens and filters are in agents.spec.ts.
@@ -31,7 +32,7 @@ test("agents: create, key shown once, revoke, delete", async ({ page }) => {
   await signInAsAdmin(page);
   const display = uniqueName();
   try {
-    await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Agents" }).click();
+    await goTo(page, "Agents");
     await expect(page).toHaveURL(/\/agents$/);
     await page.getByRole("button", { name: "New agent" }).click();
     const form = page.getByRole("form", { name: "New agent" });

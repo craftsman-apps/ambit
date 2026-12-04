@@ -234,11 +234,11 @@ export function KeysPage() {
   });
   const enabled = q.data?.settings.enabled;
   return (
-    <Shell crumb="You / Keys">
+    <Shell crumb="You / My keys">
       <section className="max-w-4xl space-y-4 p-5">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h1 className="text-h1 font-semibold tracking-tight">Keys</h1>
+            <h1 className="text-h1 font-semibold tracking-tight">My keys</h1>
             <p className="text-muted">Personal keys for tools that call the gateway, such as Claude Code or Cursor. A key acts as you, and stops on its end date.</p>
             <p className="text-muted">A key is not a service account: for a CI job or a background agent, ask an admin for a <a className="underline" href="https://ambitproject.dev/docs/service-accounts" target="_blank" rel="noreferrer">service account</a>.</p>
           </div>

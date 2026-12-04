@@ -35,15 +35,15 @@ export function FieldError({ id, error }: { id?: string; error?: string }) {
 }
 
 // A display name with the object name the console makes from it ("Saved as z-ai-glm-5-3").
-export function NameField({ value, onChange, error, label = "Name", placeholder, hint, naming }: {
-  value: string; onChange: (v: string) => void; error?: string; label?: string; placeholder?: string; hint?: React.ReactNode;
+export function NameField({ value, onChange, error, label = "Name", placeholder, hint, naming, autoFocus }: {
+  autoFocus?: boolean; value: string; onChange: (v: string) => void; error?: string; label?: string; placeholder?: string; hint?: React.ReactNode;
   naming?: { max: number; fallback: string; taken: ReadonlySet<string>; opSuffix?: string };
 }) {
   const note = naming ? savedAsNote(value, naming.max, naming.fallback, naming.taken, naming.opSuffix) : null;
   return (
     <div>
       <Field name="displayName" label={label} error={error} hint={hint ?? "Any characters. This is the name the console shows."}>
-        {(p) => <input {...p} className={proseInputClass} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} autoComplete="off" />}
+        {(p) => <input {...p} className={proseInputClass} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} autoComplete="off" autoFocus={autoFocus} />}
       </Field>
       {note && (
         <p className="mt-1 text-small text-muted" data-testid="saved-as">

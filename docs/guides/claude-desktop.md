@@ -33,7 +33,7 @@ What to know before you start:
 ## Before you start
 
 1. An Ambit install with a model and an access rule that allows the person's group, as in the [Quick start](../quick-start.md) or [Different models for different teams](models-per-team.md).
-2. A personal API key with the scope **LLM** (or **LLM and MCP**). Make it in the console under **Keys**, as in [Connect your coding agents](coding-tools.md#before-you-start). The console shows the key once.
+2. A personal API key with the scope **LLM** (or **LLM and MCP**). Make it in the console under **My keys**, as in [Connect your coding agents](coding-tools.md#before-you-start). The console shows the key once.
 3. The LLM address of your install. These examples use the quick-start address `http://llm.localtest.me:8080` and the model `nvidia/nemotron-3-super-120b-a12b:free`. Replace both.
 4. Claude Desktop, installed from [claude.com/download](https://claude.com/download). Third-party mode needs a version that has the keys below; the keys were added in versions 1.2581.0 to 2.110.0 ([configuration reference](https://claude.com/docs/third-party/claude-desktop/configuration)).
 

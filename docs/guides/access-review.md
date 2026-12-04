@@ -27,7 +27,7 @@ For each group that appears in your AccessRules, export the member list from you
 
 ## 2. Export the access review from Ambit
 
-In the console, open **Settings → Evidence**. In **Access review**, the date is the last day of the last full quarter. Change it if needed and select **Download**.
+In the console, open **Settings → Evidence export**. In **Access review**, the date is the last day of the last full quarter. Change it if needed and select **Download**.
 
 If the rules changed during that date, the page shows the day's snapshots under the date (new in 0.6.0, experimental: the `at` parameter and the snapshot list may change in 0.7.0). By default the export is as of the end of the day; choose a time to get the rules, the keys and the people seen as of that snapshot (the ZIP is then named `ambit-access-<date>-T<hhmmss>Z.zip` and the manifest says `at`).
 

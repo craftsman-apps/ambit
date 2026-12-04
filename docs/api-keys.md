@@ -35,7 +35,7 @@ Clients can send the key as `Authorization: Bearer <key>` or as `x-api-key: <key
 gateways. Clients send the **provider's model ID** (for example `google/gemma-4-31b-it:free`), not the name of
 the Model object.
 
-With the `ambit` CLI you do not need to copy the snippets: `ambit connect <tool> --url <llm> --model <model>`
+With the `ambit` CLI you do not need to copy the snippets: `ambit connect <tool> --url <llm> [--model <model>]...`
 writes the settings for Claude Code, Codex, opencode, Hermes Agent, Kilo Code and pi, and keeps the key in the keychain
 of your computer; opencode 2 and Kilo Code read it from a file that only you can read (see
 [Where the Ambit CLI keeps the key](#where-the-ambit-cli-keeps-the-key)).

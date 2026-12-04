@@ -5,7 +5,8 @@
     "ANTHROPIC_MODEL": "nvidia/nemotron-3-super-120b-a12b:free",
     "ANTHROPIC_DEFAULT_OPUS_MODEL": "nvidia/nemotron-3-super-120b-a12b:free",
     "ANTHROPIC_DEFAULT_SONNET_MODEL": "nvidia/nemotron-3-super-120b-a12b:free",
-    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "nvidia/nemotron-3-super-120b-a12b:free"
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "nvidia/nemotron-3-super-120b-a12b:free",
+    "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1"
   },
   "theme": "dark",
   "apiKeyHelper": "'/opt/homebrew/bin/ambit' key print --url 'https://llm.example.com'"

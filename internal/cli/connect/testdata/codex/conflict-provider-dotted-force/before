@@ -1,0 +1,6 @@
+model_providers.ambit.name = "Mine"
+model_providers.ambit.base_url = "https://old.example.com/v1"
+model_providers.other.base_url = "https://other.example.com/v1"
+
+[tools]
+web_search = true

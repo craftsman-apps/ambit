@@ -77,7 +77,8 @@ still be accepted. It never says that no call is accepted: the console measures 
 When the stop is confirmed, the page shows the time and how many seconds after the request it was confirmed, as the console
 measured it. If a gateway has not confirmed after 60 seconds, the page says so, and says that the steps are repeated until it
 does. If the stop list is full, it says that too. Admins get a link to the **stop evidence** (`agent-stop.zip`): the time of
-each step, each gateway's confirmation and the calls accepted after the request, counted.
+each step, each gateway's confirmation and the calls with the agent's name after the request (accepted and refused), counted. A call
+with a key that was already deleted is not in it.
 
 ![A stopped agent: the time, the seconds until every gateway confirmed (measured), and the Start button.](assets/console/agents-stopped.png)
 
@@ -245,10 +246,15 @@ An OAuth access token is checked offline by the gateway; once OAuth exists, a to
 no stop policy applies.
 
 **Evidence.** `GET /api/evidence/agent-stop/<agent>.zip` (admins, needs `evidence.enabled`) holds `timeline.csv` (request, keys deleted,
-grants revoked, each Gateway's acknowledgment, stopped, with seconds from the request), `calls-after-request.csv` (every call that
-carries the agent's name from the request on, with its status) and `summary.csv`: **the measured number of accepted calls after the
-request, and the time to the first refused call**, per Gateway. There is no "expected 0" column. A call with a key that was already
-deleted is logged as an invalid key without the agent's name, so it is not in the file; a refusal by the stop policy is.
+grants revoked, each Gateway's acknowledgment, stopped, with seconds from the request; the row "reported as not confirmed after 60 s" is
+there only when that report was made), `calls-after-request.csv` (every call that carries the agent's name from the request on, with its
+status) and `summary.csv`: **the measured number of accepted calls after the request, and the time to the first refused call**, per
+Gateway, with a `note` column that says what each row counts. There is no "expected 0" column.
+
+An empty `first_refused_call_seconds_from_request` does **not** mean that no call was refused. A call with a key that was already deleted is
+logged as an invalid key without the agent's name, so it is not in the file. The keys are deleted first (step S2), usually before the stop
+policy applies, so in the normal case the file has no refused call. Only a call refused by the stop policy while it still carried the
+agent's name (status 401 or 403) is counted. The `note` of an empty cell says this.
 
 **When the owner leaves.** [Offboarding](offboarding.md) stops all of the person's person-mode agents with this state machine.
 Their itself-mode agents are marked **orphaned**: they keep working for `agents.orphanDays` (7), with `orphanedAt` in the

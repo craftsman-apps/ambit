@@ -140,15 +140,26 @@ func normaliseCode(s string) string {
 	return b.String()
 }
 
-// plainText says whether s is shown safely: every character is printable. That leaves out control characters, zero-width
-// and other format characters, bidirectional marks and line separators.
+// plainText says whether s is shown safely. Names may contain any characters a person types: letters, marks, numbers,
+// punctuation, symbols and space separators (a no-break space, an ideographic space). It leaves out control characters,
+// line and paragraph separators, bidirectional marks and other format characters (zero-width space, word joiner, byte
+// order mark). The zero-width joiner is allowed only inside an emoji sequence (a symbol, then the joiner, then a symbol).
 func plainText(s string) bool {
-	for _, r := range s {
-		if !unicode.IsPrint(r) {
+	rs := []rune(s)
+	for i, r := range rs {
+		switch {
+		case unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S, unicode.Zs):
+		case r == '\u200d' && i > 0 && i+1 < len(rs) && emojiPart(rs[i-1]) && unicode.Is(unicode.So, rs[i+1]):
+		default:
 			return false
 		}
 	}
 	return true
+}
+
+// emojiPart says whether r can come before the joiner in an emoji sequence: a symbol, or a variation selector or skin tone.
+func emojiPart(r rune) bool {
+	return unicode.In(r, unicode.So, unicode.Sk) || (r >= 0xfe00 && r <= 0xfe0f)
 }
 
 // machineName is what the CLI sends: "cli " and the host name, in the characters a host name has.
@@ -266,16 +277,22 @@ func (s *CLISignIn) Lookup(sess Session, typed string) (cliView, cliInfo, error)
 	if s.opens[who] = recent(s.opens[who], now, cliOpenWindow); len(s.opens[who]) == 0 {
 		delete(s.opens, who)
 	}
-	if len(s.wrong[who]) >= cliWrongBySess || len(s.wrongAll) >= cliWrongTotal || len(s.opens[who]) >= cliOpenBudget {
+	if len(s.wrong[who]) >= cliWrongBySess || len(s.wrongAll) >= cliWrongTotal {
 		return cliView{}, cliInfo{}, ErrTooFast
 	}
 	r := s.byCode(normaliseCode(typed))
 	if r != nil && r.state == "pending" && (r.viewer == "" || r.viewer == sessionID) {
+		first := r.lookups == 0
+		if first && len(s.opens[who]) >= cliOpenBudget {
+			return cliView{}, cliInfo{}, ErrTooFast // the budget is for new codes: typing a code again costs nothing
+		}
 		if r.lookups++; r.lookups <= cliMaxLookups {
 			r.viewer = sessionID
-			s.opens[who] = append(s.opens[who], now)
+			if first {
+				s.opens[who] = append(s.opens[who], now)
+			}
 			info := r.info()
-			info.First = r.lookups == 1
+			info.First = first
 			return cliView{ID: r.id, Name: r.want.Name, Scope: r.want.Scope, Days: r.want.Days, Machine: r.machine, Asked: r.created, Expires: r.expires}, info, nil
 		}
 		r.state = "cancelled"

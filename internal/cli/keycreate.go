@@ -185,8 +185,7 @@ func (a *app) runKeyCreate(ctx context.Context, f keyCreateFlags) error {
 	switch {
 	case !f.nameSet:
 		host, _ := os.Hostname()
-		name = "ambit CLI on " + strings.TrimSpace(host)
-		name = strings.TrimSpace(strings.TrimSuffix(name[:min(len(name), 70)], " on"))
+		name = "ambit CLI on " + hostPart(host)
 	case name == "":
 		return out.Usage("--name", "must not be empty", example+` --name "work laptop"`)
 	case len(name) > maxKeyName:
@@ -226,9 +225,9 @@ func (a *app) runKeyCreate(ctx context.Context, f keyCreateFlags) error {
 	return a.keepKey(d, f, console, scope, addr, created)
 }
 
-// machineName is what the console shows as the computer: "cli " and the host name, cut to what the console accepts
-// (letters, digits, dot, dash, underscore; at most 60 characters). Other characters become a dash.
-func machineName(host string) string {
+// hostPart is the host name in the characters the console accepts for a computer name (letters, digits, dot, dash,
+// underscore; at most 60). Other characters become a dash, so that an odd host name cannot make the request fail.
+func hostPart(host string) string {
 	var b strings.Builder
 	for _, r := range strings.TrimSpace(host) {
 		if b.Len() == 60 {
@@ -241,10 +240,13 @@ func machineName(host string) string {
 		}
 	}
 	if b.Len() == 0 {
-		b.WriteString("unknown")
+		return "unknown"
 	}
-	return "cli " + b.String()
+	return b.String()
 }
+
+// machineName is what the console shows as the computer: "cli " and the host name.
+func machineName(host string) string { return "cli " + hostPart(host) }
 
 // requestKey signs in and sends POST /api/keys. The key is in the answer only; it never goes into a URL, and the
 // request is not sent on to another address.

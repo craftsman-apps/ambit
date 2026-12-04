@@ -729,3 +729,53 @@ func TestCLIStartAcceptsAHostName(t *testing.T) {
 		t.Fatal(r.Code, r.Body.String())
 	}
 }
+
+// Typing a code again does not use the budget of new codes: re-entering a code cannot lock a person out.
+func TestCLIRepeatLookupsDoNotSpendTheBudget(t *testing.T) {
+	f := newCLIFixture(t)
+	a := f.cookie("user09@acme.com", RoleViewer)
+	codes := []string{}
+	for i := 0; i < 11; i++ {
+		f.advance(10 * time.Second)
+		_, s := f.start(t, wantKey)
+		codes = append(codes, s.UserCode)
+	}
+	for i := 0; i < cliMaxLookups; i++ { // one code, as often as a code may be looked up: only the first spends
+		if r := f.call(t, "POST", "/api/cli/lookup", a, map[string]any{"code": codes[0]}); r.Code != 200 {
+			t.Fatalf("code 0, try %d: %d", i, r.Code)
+		}
+	}
+	for i := 1; i < 10; i++ { // 10 codes in all: the budget
+		if r := f.call(t, "POST", "/api/cli/lookup", a, map[string]any{"code": codes[i]}); r.Code != 200 {
+			t.Fatalf("code %d: %d", i, r.Code)
+		}
+	}
+	if r := f.call(t, "POST", "/api/cli/lookup", a, map[string]any{"code": codes[10]}); r.Code != 429 {
+		t.Fatalf("the 11th code: %d", r.Code)
+	}
+	// With the budget spent, the person can still open a code they looked up before, and decide it.
+	if r := f.call(t, "POST", "/api/cli/lookup", a, map[string]any{"code": codes[1]}); r.Code != 200 {
+		t.Fatalf("a code looked up before: %d", r.Code)
+	}
+}
+
+// Names may contain any characters (#474); only characters that hide or fake text are refused.
+func TestCLINamesAllowAnyPrintableText(t *testing.T) {
+	ok := []string{"Büro-Laptop", "내 노트북", "仕事用　ノート", "work\u00a0laptop", "Zoë's Mac (2)", "laptop 💻", "family 👨\u200d👩\u200d👧", "heart \u2764\ufe0f\u200d\U0001f525", "é", "a/b:c#d"}
+	bad := []string{"a\u200bb", "a\u2060b", "a\ufeffb", "a\u202eb", "a\u2066b", "a\u200eb", "a\u061cb", "a\u2028b", "a\u2029b", "a\tb", "a\nb", "\u200dx", "a\u200db", "a \u200d b", "x\u200d"}
+	for _, n := range ok {
+		if !plainText(n) {
+			t.Errorf("%q is refused", n)
+		}
+	}
+	for _, n := range bad {
+		if plainText(n) {
+			t.Errorf("%q is accepted", n)
+		}
+	}
+	f := newCLIFixture(t)
+	body := map[string]any{"name": "仕事用\u3000ノート 👨\u200d👩\u200d👧", "scope": "llm", "days": 30, "machine": "cli m"}
+	if r, _ := f.start(t, body); r.Code != 200 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+}

@@ -302,3 +302,11 @@ func TestMachineNameFitsWhatTheConsoleAccepts(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultNameFromAnOddHostName(t *testing.T) {
+	for host, want := range map[string]string{"Büro PC": "B-ro-PC", "mac\n": "mac", "": "unknown", strings.Repeat("é", 80): strings.Repeat("-", 60)} {
+		if got := "ambit CLI on " + hostPart(host); got != "ambit CLI on "+want {
+			t.Errorf("%q: %q", host, got)
+		}
+	}
+}

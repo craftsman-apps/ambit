@@ -154,3 +154,24 @@ for (const scheme of ["light", "dark"] as const) {
     }
   });
 }
+
+test("the History in Settings > Keys labels what the command's requests carry, and says the forwarded address is not verified", async ({ page }) => {
+  const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+  await page.route("**/api/**", (r) => json(r, []));
+  await page.route("**/api/me", (r) => json(r, { email: "admin@example.com", name: "Admin", role: "admin", bootstrap: false }));
+  await page.route("**/api/config", (r) => json(r, { mode: "direct", accessMode: "enforce" }));
+  await page.route("**/api/keys*", (r) => json(r, { settings: { enabled: true }, keys: [] }));
+  await page.route("**/api/admin/keys", (r) => json(r, { settings: { enabled: true }, keys: [] }));
+  const detail = JSON.stringify({ via: "cli", machine: "cli work-mac", request: "req-0123456789", from: "203.0.113.7", forwardedFor: "198.51.100.9" });
+  await page.route("**/api/admin/key-events", (r) => json(r, { events: [
+    { at: "2026-12-04T10:00:00Z", actor: "person@example.com", action: "create", keyId: "k1", email: "person@example.com", detail },
+    { at: "2026-12-04T09:00:00Z", actor: "person@example.com", action: "revoke", keyId: "k0", email: "person@example.com", detail: "plain text stays" },
+  ] }));
+  await page.goto("/settings/keys");
+  const row = page.getByRole("row", { name: /create/ });
+  await expect(row).toContainText("Forwarded for (not verified): 198.51.100.9");
+  await expect(row).toContainText("Asked from: 203.0.113.7");
+  await expect(row).toContainText("Request: req-0123456789");
+  await expect(row).not.toContainText("forwardedFor");
+  await expect(page.getByRole("row", { name: /revoke/ })).toContainText("plain text stays");
+});

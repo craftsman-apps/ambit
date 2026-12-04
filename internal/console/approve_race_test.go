@@ -287,3 +287,19 @@ func TestAddOfAServerAlreadyInGitIsRefused(t *testing.T) {
 		}
 	})
 }
+
+// A comment that the CRD would refuse is refused before the Server is created, not after.
+func TestApprovalWithATooLongCommentCreatesNothing(t *testing.T) {
+	h, c, a := raceFixture(t, nil, interceptor.Funcs{})
+	name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
+	r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{Comment: strings.Repeat("a", 2001)})
+	if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "at most 2000") {
+		t.Fatalf("approve: %d %s", r.Code, r.Body)
+	}
+	if _, ok := getServer(t, c, "everything"); ok {
+		t.Fatal("a Server was created")
+	}
+	if q := requestOf(t, c, name); q.Status.PullRequestBy != "" || q.Status.Decision != "" {
+		t.Fatalf("status %+v", q.Status)
+	}
+}

@@ -70,7 +70,7 @@ Write a comment if you want the requester to know why. The comment is optional, 
 
 A decision cannot be changed. If two approvers decide at the same moment, the second one gets the message "someone else decided on this request first".
 
-Approval takes the request first and creates the `Server` second. So when a deny or a withdrawal arrives at the same moment, exactly one of them wins: either the `Server` is created and the request says **Approved**, or nothing is created and the request says **Denied** or **Withdrawn**. A deny or a withdrawal that arrives while an approval is running gets the message "this request is being approved by ... right now". If the `Server` cannot be created, the request goes back to **Waiting for an approver**. If the console stops in the middle of an approval, the request can be decided again after 2 minutes.
+Approval takes the request first and creates the `Server` second. So when a deny or a withdrawal arrives at the same moment, exactly one of them wins: either the `Server` is created and the request says **Approved**, or nothing is created and the request says **Denied** or **Withdrawn**. A deny or a withdrawal that arrives while an approval is running gets the message "this request is being approved by ... right now". If the `Server` cannot be created, the request goes back to **Waiting for an approver**. If the console stops in the middle of an approval, the request can be decided again after 10 minutes.
 
 If the name of the server was taken by someone else after the request was sent, approval fails with "a server named ... already exists; deny this request".
 

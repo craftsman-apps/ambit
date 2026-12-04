@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/apprecord"
@@ -505,7 +506,7 @@ func (c *Catalog) refuseTools(ctx context.Context, s Session, name, reason strin
 // resourceVersion that was read, so a deny or withdraw written in between makes the claim fail; one that comes later
 // finds the claim (waiting) and is refused. A decision cannot be undone once written (CRD rule), which is why the claim,
 // which can be released, comes first. A claim older than claimTTL (the console stopped before it finished) is ignored.
-const claimTTL = 2 * time.Minute
+const claimTTL = 10 * time.Minute
 
 // claimedBy is who is approving the request right now, or "".
 func claimedBy(q *v1.ServerRequest) string {
@@ -521,7 +522,8 @@ func claimedBy(q *v1.ServerRequest) string {
 func (c *Catalog) claim(w http.ResponseWriter, r *http.Request, s Session, q *v1.ServerRequest) (release func(), ok bool) {
 	prev := q.Status
 	now := metav1.Now()
-	q.Status.PullRequestBy, q.Status.DecidedAt = s.Email, &now
+	// The branch of an earlier, closed pull request goes too: followPR must not credit this approver for it.
+	q.Status.PullRequestBy, q.Status.PullRequestBranch, q.Status.DecidedAt = s.Email, "", &now
 	if err := c.Client.Status().Update(r.Context(), q); err != nil {
 		q.Status = prev
 		if apierrors.IsConflict(err) {
@@ -563,6 +565,11 @@ func (c *Catalog) decide(w http.ResponseWriter, r *http.Request, s Session, q *v
 func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Session) {
 	var in DecisionInput
 	if !decodeInto(w, r, &in) {
+		return
+	}
+	// Checked before the claim: the decision is written after the Server exists, and the CRD refuses a longer comment.
+	if n := utf8.RuneCountInString(in.Comment); n > 2000 {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("The comment is too long: at most 2000 characters (you typed %d).", n))
 		return
 	}
 	q, ok := c.pending(w, r, s, AppApproveRefused)

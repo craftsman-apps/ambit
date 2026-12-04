@@ -1,0 +1,576 @@
+package console
+
+import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+type cliFixture struct {
+	*keysFixture
+	clk *syncClock
+}
+
+func newCLIFixture(t *testing.T) *cliFixture {
+	f := &cliFixture{keysFixture: newKeysFixture(t), clk: &syncClock{t: t0}}
+	f.keys.Now = f.clk.Now
+	return f
+}
+
+func (f *cliFixture) advance(d time.Duration) { f.clk.Set(f.clk.Now().Add(d)) }
+
+type cliStart struct {
+	UserCode, DeviceSecret, VerificationURL string
+	ExpiresIn, Interval                     int
+}
+
+var wantKey = map[string]any{"name": "laptop", "scope": "both", "days": 90, "machine": "cli work-mac"}
+
+func (f *cliFixture) start(t *testing.T, body map[string]any) (*httptest.ResponseRecorder, cliStart) {
+	t.Helper()
+	r := f.call(t, "POST", "/auth/cli/start", nil, body)
+	var s cliStart
+	json.Unmarshal(r.Body.Bytes(), &s)
+	return r, s
+}
+
+func (f *cliFixture) poll(t *testing.T, secret string) (*httptest.ResponseRecorder, map[string]any) {
+	t.Helper()
+	r := f.call(t, "POST", "/auth/cli/poll", nil, map[string]any{"deviceSecret": secret})
+	var m map[string]any
+	json.Unmarshal(r.Body.Bytes(), &m)
+	return r, m
+}
+
+// approve runs start, lookup and confirm; it returns the secret and the cookie of the person.
+func (f *cliFixture) approve(t *testing.T, email string) (secret string, ck *http.Cookie) {
+	t.Helper()
+	r, s := f.start(t, wantKey)
+	if r.Code != 200 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	ck = f.cookie(email, RoleViewer)
+	l := f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": s.UserCode})
+	var v cliView
+	json.Unmarshal(l.Body.Bytes(), &v)
+	if l.Code != 200 || v.ID == "" {
+		t.Fatal(l.Code, l.Body.String())
+	}
+	if c := f.call(t, "POST", "/api/cli/requests/"+v.ID+"/confirm", ck, map[string]any{}); c.Code != 204 {
+		t.Fatal(c.Code, c.Body.String())
+	}
+	return s.DeviceSecret, ck
+}
+
+func (f *cliFixture) grant(t *testing.T, email string) (grant string, ck *http.Cookie) {
+	t.Helper()
+	secret, ck := f.approve(t, email)
+	r, m := f.poll(t, secret)
+	g, _ := m["grant"].(string)
+	if r.Code != 200 || !strings.HasPrefix(g, "ambitgrant_") {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	return g, ck
+}
+
+func (f *cliFixture) createWith(t *testing.T, grant string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	b, _ := json.Marshal(body)
+	req := httptest.NewRequest("POST", "/api/keys", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+grant)
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, req)
+	return w
+}
+
+var keyBody = map[string]any{"name": "laptop", "scope": "both", "days": 90}
+
+func TestCLISignInMakesAKeyForThePersonWhoConfirmed(t *testing.T) {
+	f := newCLIFixture(t)
+	r, s := f.start(t, wantKey)
+	if r.Code != 200 || r.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal(r.Code, r.Header(), r.Body.String())
+	}
+	if !regexp.MustCompile(`^[BCDFGHJKMNPQRSTVWXZ2-9]{4}-[BCDFGHJKMNPQRSTVWXZ2-9]{4}$`).MatchString(s.UserCode) || len(s.DeviceSecret) < 40 ||
+		s.VerificationURL != "http://example.com/cli" || s.ExpiresIn != 600 || s.Interval != 3 {
+		t.Fatalf("start: %+v", s)
+	}
+	if strings.Contains(s.VerificationURL, s.UserCode) || strings.Contains(s.VerificationURL, "?") {
+		t.Fatal("the page address carries the code")
+	}
+	if _, m := f.poll(t, s.DeviceSecret); m["status"] != "pending" {
+		t.Fatalf("before the confirm: %v", m)
+	}
+	// The person types the code: lower case and without the dash are the same code.
+	ck := f.cookie("user09@acme.com", RoleViewer)
+	l := f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": strings.ToLower(strings.ReplaceAll(s.UserCode, "-", " "))})
+	if l.Code != 200 || l.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal(l.Code, l.Body.String())
+	}
+	var v cliView
+	json.Unmarshal(l.Body.Bytes(), &v)
+	if v.Name != "laptop" || v.Scope != ScopeBoth || v.Days != 90 || v.Machine != "cli work-mac" || !v.Asked.Equal(t0) {
+		t.Fatalf("what the page shows: %+v", v)
+	}
+	if strings.Contains(l.Body.String(), s.UserCode) || strings.Contains(l.Body.String(), s.DeviceSecret) {
+		t.Fatal("the lookup answer holds the code or the secret")
+	}
+	f.advance(2 * time.Second)
+	if _, m := f.poll(t, s.DeviceSecret); m["status"] != "pending" {
+		t.Fatalf("before the confirm: %v", m)
+	}
+	if c := f.call(t, "POST", "/api/cli/requests/"+v.ID+"/confirm", ck, map[string]any{}); c.Code != 204 {
+		t.Fatal(c.Code, c.Body.String())
+	}
+	f.advance(2 * time.Second)
+	r, m := f.poll(t, s.DeviceSecret)
+	grant, _ := m["grant"].(string)
+	if r.Code != 200 || m["status"] != "approved" || m["expiresIn"] != float64(300) || grant == "" || r.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	// The grant is delivered once.
+	f.advance(2 * time.Second)
+	if r, _ := f.poll(t, s.DeviceSecret); r.Code != http.StatusGone {
+		t.Fatalf("second poll after the grant: %d", r.Code)
+	}
+	// The key is made for the person who confirmed, with the same answer as in the console, and no cookie.
+	c := f.createWith(t, grant, keyBody)
+	if c.Code != http.StatusCreated || c.Header().Get("Cache-Control") != "no-store" || !strings.Contains(c.Body.String(), `"key":"ambit_`) {
+		t.Fatal(c.Code, c.Body.String())
+	}
+	var created createdKey
+	json.Unmarshal(c.Body.Bytes(), &created)
+	if created.URLs["llm"] != "http://llm.localtest.me:8080" || created.View["scope"] != "both" {
+		t.Fatalf("%+v", created)
+	}
+	list := f.call(t, "GET", "/api/keys", ck, nil).Body.String()
+	if !strings.Contains(list, created.View["id"].(string)) || strings.Contains(list, created.Key) {
+		t.Fatal(list)
+	}
+	if other := f.call(t, "GET", "/api/keys", f.cookie("user10@acme.com", RoleViewer), nil).Body.String(); strings.Contains(other, created.View["id"].(string)) {
+		t.Fatal("the key shows for another person")
+	}
+}
+
+func TestCLIGrantWorksOnce(t *testing.T) {
+	f := newCLIFixture(t)
+	g, _ := f.grant(t, "user09@acme.com")
+	if r := f.createWith(t, g, keyBody); r.Code != 201 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	r := f.createWith(t, g, keyBody)
+	if r.Code != 401 || !strings.Contains(r.Body.String(), "Sign-in expired, run the command again.") {
+		t.Fatal(r.Code, r.Body.String())
+	}
+}
+
+func TestCLIGrantIsOnlyForTheKeyThePersonSaw(t *testing.T) {
+	f := newCLIFixture(t)
+	g, _ := f.grant(t, "user09@acme.com")
+	for _, body := range []map[string]any{
+		{"name": "other", "scope": "both", "days": 90},
+		{"name": "laptop", "scope": "llm", "days": 90},
+		{"name": "laptop", "scope": "both", "days": 365},
+	} {
+		g, _ := f.grant(t, "user09@acme.com")
+		if r := f.createWith(t, g, body); r.Code != 403 {
+			t.Fatalf("%v: %d %s", body, r.Code, r.Body.String())
+		}
+	}
+	// A refused try spends the grant.
+	g2, _ := f.grant(t, "user09@acme.com")
+	f.createWith(t, g2, map[string]any{"name": "other", "scope": "both", "days": 90})
+	if r := f.createWith(t, g2, keyBody); r.Code != 401 {
+		t.Fatal("a grant survived a refused try:", r.Code)
+	}
+	// The name is trimmed like the console trims it.
+	if r := f.createWith(t, g, map[string]any{"name": "  laptop ", "scope": "both", "days": 90}); r.Code != 201 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+}
+
+func TestCLIGrantExpiresAfterFiveMinutes(t *testing.T) {
+	f := newCLIFixture(t)
+	g, _ := f.grant(t, "user09@acme.com")
+	f.advance(5*time.Minute + time.Second)
+	if r := f.createWith(t, g, keyBody); r.Code != 401 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	g, _ = f.grant(t, "user09@acme.com")
+	f.advance(4*time.Minute + 59*time.Second)
+	if r := f.createWith(t, g, keyBody); r.Code != 201 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+}
+
+func TestCLIGrantOpensNothingElse(t *testing.T) {
+	f := newCLIFixture(t)
+	g, ck := f.grant(t, "user09@acme.com")
+	made := f.create(t, ck, "llm", 30)
+	id := made.View["id"].(string)
+	for _, c := range []struct{ method, path string }{
+		{"GET", "/api/keys"}, {"GET", "/api/me"}, {"GET", "/api/models"}, {"DELETE", "/api/keys/" + id},
+		{"DELETE", "/api/keys/self"}, {"POST", "/api/cli/lookup"}, {"GET", "/api/admin/keys"},
+	} {
+		req := httptest.NewRequest(c.method, c.path, strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+g)
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, req)
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s with a grant: %d", c.method, c.path, w.Code)
+		}
+	}
+	if r := f.createWith(t, g, keyBody); r.Code != 201 { // none of those spent the grant
+		t.Fatal(r.Code, r.Body.String())
+	}
+}
+
+func TestCLIGrantIgnoresTheCookie(t *testing.T) {
+	f := newCLIFixture(t)
+	g, _ := f.grant(t, "user09@acme.com")
+	b, _ := json.Marshal(keyBody)
+	req := httptest.NewRequest("POST", "/api/keys", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+g)
+	req.AddCookie(f.cookie("admin@acme.com", RoleAdmin))
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, req)
+	if w.Code != 201 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if !strings.Contains(f.call(t, "GET", "/api/keys", f.cookie("user09@acme.com", RoleViewer), nil).Body.String(), `"scope":"both"`) {
+		t.Fatal("the key is not the person's who confirmed")
+	}
+	if strings.Contains(f.call(t, "GET", "/api/keys", f.cookie("admin@acme.com", RoleAdmin), nil).Body.String(), `"scope":"both"`) {
+		t.Fatal("the key went to the owner of the cookie")
+	}
+}
+
+func TestCLIGrantEndsWithTheSession(t *testing.T) {
+	f := newCLIFixture(t)
+	g, ck := f.grant(t, "user09@acme.com")
+	var s Session
+	f.auth.codec.Decode(ck.Value, &s)
+	f.auth.Sessions.Remove(s.ID) // sign-out, or offboarding
+	if r := f.createWith(t, g, keyBody); r.Code != 401 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+}
+
+func TestCLIRequestExpires(t *testing.T) {
+	f := newCLIFixture(t)
+	_, s := f.start(t, wantKey)
+	ck := f.cookie("user09@acme.com", RoleViewer)
+	f.advance(10*time.Minute + time.Second)
+	if r := f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": s.UserCode}); r.Code != 404 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	r, _ := f.poll(t, s.DeviceSecret)
+	if r.Code != http.StatusGone || !strings.Contains(r.Body.String(), "Sign-in expired, run the command again.") {
+		t.Fatal(r.Code, r.Body.String())
+	}
+}
+
+func TestCLIPollWithAnUnknownSecretIsExpired(t *testing.T) {
+	f := newCLIFixture(t)
+	f.start(t, wantKey)
+	if r, _ := f.poll(t, "not-the-secret"); r.Code != http.StatusGone {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	if r, _ := f.poll(t, ""); r.Code != http.StatusGone {
+		t.Fatal(r.Code, r.Body.String())
+	}
+}
+
+func TestCLIPollTooOftenIsSlowedDown(t *testing.T) {
+	f := newCLIFixture(t)
+	_, s := f.start(t, wantKey)
+	f.advance(2 * time.Second)
+	f.poll(t, s.DeviceSecret)
+	r, _ := f.poll(t, s.DeviceSecret)
+	if r.Code != 429 || r.Header().Get("Retry-After") == "" {
+		t.Fatal(r.Code, r.Header())
+	}
+}
+
+func TestCLIDenyEndsTheRequest(t *testing.T) {
+	f := newCLIFixture(t)
+	_, s := f.start(t, wantKey)
+	ck := f.cookie("user09@acme.com", RoleViewer)
+	var v cliView
+	json.Unmarshal(f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": s.UserCode}).Body.Bytes(), &v)
+	if r := f.call(t, "POST", "/api/cli/requests/"+v.ID+"/deny", ck, map[string]any{}); r.Code != 204 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	r, _ := f.poll(t, s.DeviceSecret)
+	if r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "Sign-in denied.") {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	if r, _ := f.poll(t, s.DeviceSecret); r.Code != http.StatusGone {
+		t.Fatal(r.Code)
+	}
+	// A denied request cannot be confirmed afterwards.
+	if r := f.call(t, "POST", "/api/cli/requests/"+v.ID+"/confirm", ck, map[string]any{}); r.Code != 404 {
+		t.Fatal(r.Code)
+	}
+}
+
+func TestCLIOnlyTheSessionThatTypedTheCodeCanDecide(t *testing.T) {
+	f := newCLIFixture(t)
+	_, s := f.start(t, wantKey)
+	a, b := f.cookie("user09@acme.com", RoleViewer), f.cookie("user10@acme.com", RoleViewer)
+	var v cliView
+	json.Unmarshal(f.call(t, "POST", "/api/cli/lookup", a, map[string]any{"code": s.UserCode}).Body.Bytes(), &v)
+	if r := f.call(t, "POST", "/api/cli/requests/"+v.ID+"/confirm", b, map[string]any{}); r.Code != 404 {
+		t.Fatal("another session confirmed:", r.Code)
+	}
+	if r := f.call(t, "POST", "/api/cli/lookup", b, map[string]any{"code": s.UserCode}); r.Code != 404 {
+		t.Fatal("another session looked the code up:", r.Code)
+	}
+	if r := f.call(t, "POST", "/api/cli/requests/"+v.ID+"/confirm", nil, nil); r.Code != 401 {
+		t.Fatal("no session:", r.Code)
+	}
+	// The same session may look again (a reload), and decide.
+	if r := f.call(t, "POST", "/api/cli/lookup", a, map[string]any{"code": s.UserCode}); r.Code != 200 {
+		t.Fatal(r.Code)
+	}
+	if r := f.call(t, "POST", "/api/cli/requests/"+v.ID+"/confirm", a, map[string]any{}); r.Code != 204 {
+		t.Fatal(r.Code)
+	}
+	if r := f.call(t, "POST", "/api/cli/requests/"+v.ID+"/confirm", a, map[string]any{}); r.Code != 404 {
+		t.Fatal("confirmed twice:", r.Code)
+	}
+}
+
+func TestCLIConfirmWithoutTheCodeIsRefused(t *testing.T) {
+	f := newCLIFixture(t)
+	f.start(t, wantKey)
+	ck := f.cookie("user09@acme.com", RoleViewer)
+	for _, id := range []string{"", "x", "AAAAAAAAAAAAAAAA"} {
+		if r := f.call(t, "POST", "/api/cli/requests/"+id+"/confirm", ck, map[string]any{}); r.Code == 204 {
+			t.Fatalf("confirmed id %q", id)
+		}
+	}
+}
+
+func TestCLIWrongCodesAreLimitedPerSessionAndInTotal(t *testing.T) {
+	f := newCLIFixture(t)
+	_, s := f.start(t, wantKey)
+	a := f.cookie("user09@acme.com", RoleViewer)
+	for i := 0; i < 5; i++ {
+		if r := f.call(t, "POST", "/api/cli/lookup", a, map[string]any{"code": "BBBB-BBBB"}); r.Code != 404 {
+			t.Fatalf("try %d: %d", i, r.Code)
+		}
+	}
+	if r := f.call(t, "POST", "/api/cli/lookup", a, map[string]any{"code": s.UserCode}); r.Code != 429 {
+		t.Fatalf("the right code after 5 wrong ones: %d", r.Code)
+	}
+	// Another session is not stopped by it ...
+	if r := f.call(t, "POST", "/api/cli/lookup", f.cookie("user10@acme.com", RoleViewer), map[string]any{"code": s.UserCode}); r.Code != 200 {
+		t.Fatalf("another session: %d", r.Code)
+	}
+	// ... until all sessions together typed 30 wrong ones.
+	for i := 0; i < 6; i++ {
+		c := f.cookie("many"+string(rune('a'+i))+"@acme.com", RoleViewer)
+		for j := 0; j < 5; j++ {
+			f.call(t, "POST", "/api/cli/lookup", c, map[string]any{"code": "CCCC-CCCC"})
+		}
+	}
+	_, s2 := f.start(t, wantKey)
+	if r := f.call(t, "POST", "/api/cli/lookup", f.cookie("user11@acme.com", RoleViewer), map[string]any{"code": s2.UserCode}); r.Code != 429 {
+		t.Fatalf("after 30 wrong codes: %d", r.Code)
+	}
+	f.advance(10*time.Minute + time.Second) // the window is over
+	_, s3 := f.start(t, wantKey)
+	if r := f.call(t, "POST", "/api/cli/lookup", a, map[string]any{"code": s3.UserCode}); r.Code != 200 {
+		t.Fatalf("after the window: %d", r.Code)
+	}
+}
+
+func TestCLICodeIsCancelledAfterTooManyLookups(t *testing.T) {
+	f := newCLIFixture(t)
+	_, s := f.start(t, wantKey)
+	ck := f.cookie("user09@acme.com", RoleViewer)
+	for i := 0; i < 5; i++ {
+		if r := f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": s.UserCode}); r.Code != 200 {
+			t.Fatalf("lookup %d: %d", i, r.Code)
+		}
+	}
+	if r := f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": s.UserCode}); r.Code != 404 {
+		t.Fatalf("sixth lookup: %d", r.Code)
+	}
+	if r, _ := f.poll(t, s.DeviceSecret); r.Code != http.StatusGone {
+		t.Fatalf("poll of a cancelled request: %d", r.Code)
+	}
+}
+
+func TestCLIStartRefusals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body map[string]any
+		code int
+		want string
+	}{
+		"unknown scope":    {map[string]any{"name": "x", "scope": "admin", "days": 30, "machine": "m"}, 400, "llm, mcp or both"},
+		"days 60":          {map[string]any{"name": "x", "scope": "llm", "days": 60, "machine": "m"}, 400, "30, 90 or 365"},
+		"empty name":       {map[string]any{"name": " ", "scope": "llm", "days": 30, "machine": "m"}, 400, "name"},
+		"long name":        {map[string]any{"name": strings.Repeat("a", 101), "scope": "llm", "days": 30, "machine": "m"}, 400, "name"},
+		"control in name":  {map[string]any{"name": "a\x1b[31mb", "scope": "llm", "days": 30, "machine": "m"}, 400, "control"},
+		"bidi in name":     {map[string]any{"name": "a\u202eb", "scope": "llm", "days": 30, "machine": "m"}, 400, "control"},
+		"no machine":       {map[string]any{"name": "x", "scope": "llm", "days": 30}, 400, "machine"},
+		"long machine":     {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": strings.Repeat("m", 65)}, 400, "machine"},
+		"control machine":  {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "a\nb"}, 400, "machine"},
+		"unknown field":    {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "m", "role": "admin"}, 400, "JSON"},
+		"too long for set": {map[string]any{"name": "x", "scope": "llm", "days": 365, "machine": "m"}, 400, "at most 90 days"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCLIFixture(t)
+			f.keys.Settings.MaxDays = 90
+			r, _ := f.start(t, tc.body)
+			if r.Code != tc.code || !strings.Contains(r.Body.String(), tc.want) {
+				t.Fatal(r.Code, r.Body.String())
+			}
+		})
+	}
+}
+
+func TestCLIStartWhenKeysAreOffAndOtherContentTypes(t *testing.T) {
+	f := newCLIFixture(t)
+	f.keys.Settings.Enabled = false
+	if r, _ := f.start(t, wantKey); r.Code != 409 || !strings.Contains(r.Body.String(), "keys are switched off") {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	req := httptest.NewRequest("POST", "/auth/cli/start", strings.NewReader("name=x"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, req)
+	if w.Code != 415 {
+		t.Fatal(w.Code)
+	}
+	req = httptest.NewRequest("POST", "/auth/cli/poll", strings.NewReader(strings.Repeat("a", 5000)))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	f.h.ServeHTTP(w, req)
+	if w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+}
+
+func TestCLIStartIsLimited(t *testing.T) {
+	f := newCLIFixture(t)
+	for i := 0; i < 6; i++ {
+		if r, _ := f.start(t, wantKey); r.Code != 200 {
+			t.Fatalf("start %d: %d", i, r.Code)
+		}
+	}
+	if r, _ := f.start(t, wantKey); r.Code != 429 {
+		t.Fatal("a seventh start at once:", r.Code)
+	}
+	f.advance(10 * time.Second)
+	if r, _ := f.start(t, wantKey); r.Code != 200 {
+		t.Fatal("after ten seconds:", r.Code)
+	}
+}
+
+func TestCLICodeAlphabet(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 3000; i++ {
+		c := newCLICode()
+		if len(c) != cliCodeLength || strings.ContainsAny(c, "AEIOULY01") {
+			t.Fatalf("code %q", c)
+		}
+		seen[c] = true
+	}
+	if len(seen) < 2990 {
+		t.Fatalf("%d different codes in 3000", len(seen))
+	}
+	if normaliseCode(" bcdf-2345 ") != "BCDF2345" || showCode("BCDF2345") != "BCDF-2345" {
+		t.Fatal("code format")
+	}
+}
+
+func TestCLIStepsAreInTheKeyHistory(t *testing.T) {
+	f := newCLIFixture(t)
+	secret, _ := f.approve(t, "user09@acme.com")
+	_, s := f.start(t, wantKey)
+	ck := f.cookie("user09@acme.com", RoleViewer)
+	var v cliView
+	json.Unmarshal(f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": s.UserCode}).Body.Bytes(), &v)
+	f.call(t, "POST", "/api/cli/requests/"+v.ID+"/deny", ck, map[string]any{})
+	_, m := f.poll(t, secret)
+	f.createWith(t, m["grant"].(string), keyBody)
+	body := f.call(t, "GET", "/api/admin/key-events", f.cookie("admin@acme.com", RoleAdmin), nil).Body.String()
+	for _, want := range []string{"cli-signin-open", "cli-signin-confirm", "cli-signin-deny", `cli work-mac`, "laptop"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the key history lacks %q:\n%s", want, body)
+		}
+	}
+	for _, secret := range []string{s.UserCode, s.DeviceSecret, secret, strings.ReplaceAll(s.UserCode, "-", "")} {
+		if strings.Contains(body, secret) {
+			t.Errorf("the key history holds a code or a secret")
+		}
+	}
+}
+
+func TestCLISignInLogsHoldNoCodeSecretGrantOrKey(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(old)
+	f := newCLIFixture(t)
+	r, s := f.start(t, wantKey)
+	secret, ck := f.approve(t, "user09@acme.com")
+	_, m := f.poll(t, secret)
+	grant := m["grant"].(string)
+	c := f.createWith(t, grant, keyBody)
+	f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": "BBBB-BBBB"})
+	var created createdKey
+	json.Unmarshal(c.Body.Bytes(), &created)
+	if logs.Len() == 0 || !strings.Contains(logs.String(), "cli sign-in started") {
+		t.Fatalf("no log line for the start:\n%s", logs.String())
+	}
+	for _, secret := range []string{s.UserCode, strings.ReplaceAll(s.UserCode, "-", ""), s.DeviceSecret, secret, grant, created.Key, "BBBBBBBB", "BBBB-BBBB", r.Body.String()} {
+		if secret != "" && strings.Contains(logs.String(), secret) {
+			t.Fatalf("the log holds %q:\n%s", secret, logs.String())
+		}
+	}
+}
+
+func TestCLISessionFromBeforeTheUpgradeCannotConfirm(t *testing.T) {
+	f := newCLIFixture(t)
+	_, s := f.start(t, wantKey)
+	old := Session{ID: randomString(), Email: "user09@acme.com", Role: RoleViewer, Exp: time.Now().Add(time.Hour).Unix()}
+	f.auth.Sessions.Add(old.ID, old.Email, old.Exp)
+	ck := &http.Cookie{Name: SessionCookie, Value: f.auth.codec.Encode(old)}
+	var v cliView
+	json.Unmarshal(f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": s.UserCode}).Body.Bytes(), &v)
+	r := f.call(t, "POST", "/api/cli/requests/"+v.ID+"/confirm", ck, map[string]any{})
+	if r.Code != 401 || !strings.Contains(r.Body.String(), "Sign in again to create keys") {
+		t.Fatal(r.Code, r.Body.String())
+	}
+}
+
+func TestCLIRoutesNeedAJSONBodyAndASessionWhereTheySay(t *testing.T) {
+	f := newCLIFixture(t)
+	if r := f.call(t, "POST", "/api/cli/lookup", nil, map[string]any{"code": "X"}); r.Code != 401 {
+		t.Fatal("lookup without a session:", r.Code)
+	}
+	req := httptest.NewRequest("POST", "/api/cli/lookup", strings.NewReader("code=X"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(f.cookie("user09@acme.com", RoleViewer))
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, req)
+	if w.Code != 415 {
+		t.Fatal("a form post:", w.Code)
+	}
+	if r := f.call(t, "GET", "/auth/cli/start", nil, nil); r.Code == 200 {
+		t.Fatal("GET start")
+	}
+}

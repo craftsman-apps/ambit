@@ -18,7 +18,7 @@ type fakeSignIn struct {
 	err error
 }
 
-func (f fakeSignIn) Authorize(_ context.Context, _ string, req *http.Request) error {
+func (f fakeSignIn) Authorize(_ context.Context, _ string, _ signInRequest, req *http.Request) error {
 	if f.err != nil {
 		return f.err
 	}
@@ -32,6 +32,7 @@ type keyConsole struct {
 	mu      sync.Mutex
 	urls    []string
 	grants  []string
+	auths   []string // the Authorization header of each request
 	bodies  []map[string]any
 	status  int    // 0: 201 with a key
 	message string // the error text of a failure
@@ -48,6 +49,7 @@ func newKeyConsole(t *testing.T, llm string) *keyConsole {
 		defer c.mu.Unlock()
 		c.urls = append(c.urls, r.Method+" "+r.URL.String())
 		c.grants = append(c.grants, r.Header.Get("X-Test-Grant"))
+		c.auths = append(c.auths, r.Header.Get("Authorization"))
 		var in map[string]any
 		json.NewDecoder(r.Body).Decode(&in)
 		c.bodies = append(c.bodies, in)

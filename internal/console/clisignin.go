@@ -1,0 +1,469 @@
+package console
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"golang.org/x/time/rate"
+)
+
+// Device sign-in for `ambit key create`. The CLI has no console session, so the person confirms in the console, where
+// they are signed in already:
+//
+//  1. POST /auth/cli/start (no session): the CLI sends the key it wants. The answer holds a user code (typed in the
+//     console, never put in a link) and a device secret that only the CLI knows.
+//  2. The person opens /cli, types the code (POST /api/cli/lookup), sees what will happen, and confirms or denies
+//     (POST /api/cli/requests/{id}/confirm or /deny).
+//  3. POST /auth/cli/poll (no session): the CLI sends the device secret in the body. After a confirm, the first poll
+//     gets a grant: random, valid 5 minutes, used once, accepted only by POST /api/keys, and only for the exact key the
+//     person saw.
+//
+// Everything is in memory, as the session store is (one console replica): a restart ends the open requests, and the CLI
+// says "sign-in expired". Codes, secrets and grants are compared in constant time; secrets and grants are kept as hashes.
+const (
+	cliRequestTTL  = 10 * time.Minute
+	cliGrantTTL    = 5 * time.Minute
+	cliPollEvery   = 3 * time.Second
+	cliMinPollGap  = time.Second
+	cliMaxLookups  = 5 // lookups of one code, right or wrong session, before the code is cancelled
+	cliWrongWindow = 10 * time.Minute
+	cliWrongBySess = 5  // wrong codes one session may type in the window
+	cliWrongTotal  = 30 // wrong codes all sessions together may type in the window
+	cliMaxName     = 100
+	cliMaxMachine  = 64
+	cliGrantPrefix = "ambitgrant_"
+
+	// cliCodeAlphabet has no vowels (no words), no 0/O, 1/I/L: a code read aloud or copied by eye is not mistaken.
+	cliCodeAlphabet = "BCDFGHJKMNPQRSTVWXZ23456789"
+	cliCodeLength   = 8
+
+	errCLIExpired = "Sign-in expired, run the command again."
+)
+
+// cliKeyRequest is the key the CLI asks for, and what the person approves.
+type cliKeyRequest struct {
+	Name  string `json:"name"`
+	Scope Scope  `json:"scope"`
+	Days  int    `json:"days"`
+}
+
+type cliRequest struct {
+	id      string
+	code    string // as typed after normalising: letters and digits only
+	secret  [32]byte
+	want    cliKeyRequest
+	machine string
+	created time.Time
+	expires time.Time
+	state   string // pending, approved, denied, delivered
+	lookups int
+	viewer  string  // session ID that looked the code up; only that session can decide
+	sess    Session // the person who approved
+	polled  time.Time
+}
+
+type cliGrant struct {
+	hash    [32]byte
+	sess    Session
+	want    cliKeyRequest
+	expires time.Time
+}
+
+// CLISignIn holds the open requests and grants.
+type CLISignIn struct {
+	now      func() time.Time
+	mu       sync.Mutex
+	requests []*cliRequest
+	grants   []*cliGrant
+	starts   *rate.Limiter
+	wrong    map[string][]time.Time // wrong codes by session ID
+	wrongAll []time.Time
+}
+
+func NewCLISignIn(now func() time.Time) *CLISignIn {
+	return &CLISignIn{now: now, starts: rate.NewLimiter(rate.Every(10*time.Second), 6), wrong: map[string][]time.Time{}}
+}
+
+func hash(s string) [32]byte { return sha256.Sum256([]byte(s)) }
+
+func randomToken(n int) string {
+	b := make([]byte, n)
+	rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// newCLICode returns a code of cliCodeLength characters from the alphabet, without bias (rejection sampling).
+func newCLICode() string {
+	out := make([]byte, 0, cliCodeLength)
+	const limit = 256 - 256%len(cliCodeAlphabet)
+	buf := make([]byte, 16)
+	for len(out) < cliCodeLength {
+		rand.Read(buf)
+		for _, b := range buf {
+			if int(b) < limit && len(out) < cliCodeLength {
+				out = append(out, cliCodeAlphabet[int(b)%len(cliCodeAlphabet)])
+			}
+		}
+	}
+	return string(out)
+}
+
+func showCode(code string) string { return code[:cliCodeLength/2] + "-" + code[cliCodeLength/2:] }
+
+// normaliseCode keeps letters and digits, upper case, so "abcd 2345" and "ABCD-2345" are the same code.
+func normaliseCode(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// plainText says whether s is shown safely: no control characters and no characters that reorder text.
+func plainText(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) || (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) || r == 0x200E || r == 0x200F {
+			return false
+		}
+	}
+	return true
+}
+
+// prune drops what is over. Call it holding mu.
+func (s *CLISignIn) prune(now time.Time) {
+	s.requests = slices.DeleteFunc(s.requests, func(r *cliRequest) bool {
+		return !now.Before(r.expires) || r.state == "delivered" || r.state == "cancelled"
+	})
+	s.grants = slices.DeleteFunc(s.grants, func(g *cliGrant) bool { return !now.Before(g.expires) })
+}
+
+// Start opens a request; ErrTooFast when too many were opened lately.
+func (s *CLISignIn) Start(want cliKeyRequest, machine string) (userCode, secret string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	s.prune(now)
+	if !s.starts.AllowN(now, 1) { // at most 6 a minute, so at most 60 requests are open
+		return "", "", ErrTooFast
+	}
+	secret = randomToken(32)
+	r := &cliRequest{id: randomToken(12), code: newCLICode(), secret: hash(secret), want: want, machine: machine, created: now,
+		expires: now.Add(cliRequestTTL), state: "pending"}
+	for s.byCode(r.code) != nil { // a clash of two 38-bit codes: draw again
+		r.code = newCLICode()
+	}
+	s.requests = append(s.requests, r)
+	return showCode(r.code), secret, nil
+}
+
+// byCode finds the request of a code, comparing every code so that the time does not tell which one is close.
+func (s *CLISignIn) byCode(code string) *cliRequest {
+	var found *cliRequest
+	for _, r := range s.requests {
+		if subtle.ConstantTimeCompare([]byte(r.code), []byte(code)) == 1 {
+			found = r
+		}
+	}
+	return found
+}
+
+func (s *CLISignIn) bySecret(secret string) *cliRequest {
+	h := hash(secret)
+	var found *cliRequest
+	for _, r := range s.requests {
+		if subtle.ConstantTimeCompare(r.secret[:], h[:]) == 1 {
+			found = r
+		}
+	}
+	return found
+}
+
+func (s *CLISignIn) byID(id string) *cliRequest {
+	var found *cliRequest
+	for _, r := range s.requests {
+		if subtle.ConstantTimeCompare([]byte(r.id), []byte(id)) == 1 {
+			found = r
+		}
+	}
+	return found
+}
+
+// recent keeps the times inside the window.
+func recent(times []time.Time, now time.Time) []time.Time {
+	return slices.DeleteFunc(times, func(t time.Time) bool { return now.Sub(t) >= cliWrongWindow })
+}
+
+// cliView is what the console page shows of a request. It holds no code and no secret.
+type cliView struct {
+	ID      string    `json:"id"`
+	Name    string    `json:"name"`
+	Scope   Scope     `json:"scope"`
+	Days    int       `json:"days"`
+	Machine string    `json:"machine"`
+	Asked   time.Time `json:"asked"`
+	Expires time.Time `json:"expires"`
+}
+
+// Lookup finds the request of a typed code for the session. A wrong code counts against the session and against all
+// sessions together; ErrTooFast then. A code that was looked up too often is cancelled.
+func (s *CLISignIn) Lookup(sessionID, typed string) (cliView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	s.prune(now)
+	s.wrongAll = recent(s.wrongAll, now)
+	s.wrong[sessionID] = recent(s.wrong[sessionID], now)
+	if len(s.wrong[sessionID]) >= cliWrongBySess || len(s.wrongAll) >= cliWrongTotal {
+		return cliView{}, ErrTooFast
+	}
+	r := s.byCode(normaliseCode(typed))
+	if r != nil && r.state == "pending" && (r.viewer == "" || r.viewer == sessionID) {
+		if r.lookups++; r.lookups <= cliMaxLookups {
+			r.viewer = sessionID
+			return cliView{ID: r.id, Name: r.want.Name, Scope: r.want.Scope, Days: r.want.Days, Machine: r.machine, Asked: r.created, Expires: r.expires}, nil
+		}
+		r.state = "cancelled"
+	}
+	s.wrong[sessionID] = append(s.wrong[sessionID], now)
+	s.wrongAll = append(s.wrongAll, now)
+	return cliView{}, ErrNotFound
+}
+
+// Decide records the person's answer. Only the session that looked the code up may answer, once.
+func (s *CLISignIn) Decide(sess Session, id string, approve bool) (cliKeyRequest, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	s.prune(now)
+	r := s.byID(id)
+	if r == nil || r.state != "pending" || r.viewer != sess.ID {
+		return cliKeyRequest{}, "", ErrNotFound
+	}
+	if !approve {
+		r.state = "denied"
+		return r.want, r.machine, nil
+	}
+	r.state, r.sess = "approved", sess
+	return r.want, r.machine, nil
+}
+
+// Poll answers the CLI. "pending" waits; "approved" carries the grant, once. Unknown, expired and delivered requests
+// are all ErrNotFound, and a denied one is ErrNotAllowed.
+func (s *CLISignIn) Poll(secret string) (status, grant string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	s.prune(now)
+	r := s.bySecret(secret)
+	if r == nil {
+		return "", "", ErrNotFound
+	}
+	switch r.state {
+	case "denied":
+		r.state = "delivered"
+		return "", "", ErrNotAllowed
+	case "approved":
+		grant = cliGrantPrefix + randomToken(32)
+		s.grants = append(s.grants, &cliGrant{hash: hash(grant), sess: r.sess, want: r.want, expires: now.Add(cliGrantTTL)})
+		r.state = "delivered"
+		return "approved", grant, nil
+	}
+	if !r.polled.IsZero() && now.Sub(r.polled) < cliMinPollGap {
+		return "", "", ErrTooFast
+	}
+	r.polled = now
+	return "pending", "", nil
+}
+
+// Consume takes the grant: it is gone after the first call, whatever the call does next.
+func (s *CLISignIn) Consume(grant string) (Session, cliKeyRequest, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.prune(s.now())
+	h := hash(grant)
+	idx := -1
+	for i, g := range s.grants {
+		if subtle.ConstantTimeCompare(g.hash[:], h[:]) == 1 {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		return Session{}, cliKeyRequest{}, false
+	}
+	g := s.grants[idx]
+	s.grants = slices.Delete(s.grants, idx, idx+1)
+	return g.sess, g.want, true
+}
+
+// cliSignIn returns the device sign-in of the catalog.
+func (c *Catalog) cliSignIn() *CLISignIn {
+	c.cliOnce.Do(func() {
+		if c.CLI == nil {
+			c.CLI = NewCLISignIn(c.Keys.now)
+		}
+	})
+	return c.CLI
+}
+
+// checkKeyRequest is the key service's own rules (keys on, scope, end date, name), so that a request the console would
+// refuse fails at the start, with the console's reason.
+func (c *Catalog) checkKeyRequest(want cliKeyRequest) error {
+	s := c.Keys.Settings
+	switch {
+	case !s.Enabled:
+		return ErrKeysOff
+	case want.Name == "" || len(want.Name) > cliMaxName || !plainText(want.Name):
+		return fmt.Errorf("%w: the name must have 1 to %d characters and no control characters", ErrBadInput, cliMaxName)
+	case want.Scope != ScopeLLM && want.Scope != ScopeMCP && want.Scope != ScopeBoth:
+		return fmt.Errorf("%w: the scope must be llm, mcp or both", ErrBadInput)
+	case !slices.Contains([]int{30, 90, 365}, want.Days):
+		return fmt.Errorf("%w: the end date must be 30, 90 or 365 days", ErrBadInput)
+	case want.Days > s.MaxDays:
+		return fmt.Errorf("%w: this console allows keys of at most %d days", ErrBadInput, s.MaxDays)
+	}
+	return nil
+}
+
+func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
+	allow func(string, func(http.ResponseWriter, *http.Request, Session), ...string) http.HandlerFunc) {
+	decode := func(w http.ResponseWriter, r *http.Request, v any) bool {
+		if mt := strings.SplitN(r.Header.Get("Content-Type"), ";", 2)[0]; strings.TrimSpace(mt) != "application/json" {
+			writeErr(w, http.StatusUnsupportedMediaType, "send application/json")
+			return false
+		}
+		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		d.DisallowUnknownFields()
+		if d.Decode(v) != nil {
+			writeErr(w, http.StatusBadRequest, "send valid JSON")
+			return false
+		}
+		return true
+	}
+	noStore := func(w http.ResponseWriter) { w.Header().Set("Cache-Control", "no-store") }
+
+	mux.HandleFunc("POST /auth/cli/start", func(w http.ResponseWriter, r *http.Request) {
+		noStore(w)
+		var in struct {
+			cliKeyRequest
+			Machine string `json:"machine"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		in.Name, in.Machine = strings.TrimSpace(in.Name), strings.TrimSpace(in.Machine)
+		if in.Machine == "" || len(in.Machine) > cliMaxMachine || !plainText(in.Machine) {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("the machine name must have 1 to %d characters and no control characters", cliMaxMachine))
+			return
+		}
+		if err := c.checkKeyRequest(in.cliKeyRequest); err != nil {
+			keyErr(w, err)
+			return
+		}
+		code, secret, err := c.cliSignIn().Start(in.cliKeyRequest, in.Machine)
+		if err != nil {
+			keyErr(w, err)
+			return
+		}
+		slog.Info("cli sign-in started", "machine", in.Machine, "name", in.Name, "scope", in.Scope, "days", in.Days) // no code, no secret
+		writeJSON(w, http.StatusOK, map[string]any{"userCode": code, "deviceSecret": secret, "verificationUrl": c.consoleURL(r) + "/cli",
+			"expiresIn": int(cliRequestTTL.Seconds()), "interval": int(cliPollEvery.Seconds())})
+	})
+
+	mux.HandleFunc("POST /auth/cli/poll", func(w http.ResponseWriter, r *http.Request) {
+		noStore(w)
+		var in struct {
+			DeviceSecret string `json:"deviceSecret"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		status, grant, err := c.cliSignIn().Poll(in.DeviceSecret)
+		switch {
+		case err == ErrNotFound:
+			writeErr(w, http.StatusGone, errCLIExpired)
+		case err == ErrNotAllowed:
+			writeErr(w, http.StatusForbidden, "Sign-in denied.")
+		case err == ErrTooFast:
+			w.Header().Set("Retry-After", "2")
+			writeErr(w, http.StatusTooManyRequests, "poll less often")
+		case status == "approved":
+			writeJSON(w, http.StatusOK, map[string]any{"status": status, "grant": grant, "expiresIn": int(cliGrantTTL.Seconds())})
+		default:
+			writeJSON(w, http.StatusOK, map[string]any{"status": "pending"})
+		}
+	})
+
+	mux.HandleFunc("POST /api/cli/lookup", allow("", func(w http.ResponseWriter, r *http.Request, s Session) {
+		noStore(w)
+		var in struct {
+			Code string `json:"code"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		v, err := c.cliSignIn().Lookup(s.ID, in.Code)
+		switch err {
+		case nil:
+			c.Keys.Record(context.WithoutCancel(r.Context()), s.Email, "cli-signin-open", cliDetail(v.Machine, cliKeyRequest{v.Name, v.Scope, v.Days}, v.ID))
+			writeJSON(w, http.StatusOK, v)
+		case ErrNotFound:
+			writeErr(w, http.StatusNotFound, "This code was not found or has expired. Check the code in your terminal, or run the command again.")
+		default:
+			keyErr(w, err)
+		}
+	}))
+	decide := func(approve bool) http.HandlerFunc {
+		return allow("", func(w http.ResponseWriter, r *http.Request, s Session) {
+			noStore(w)
+			if s.SignedIn == 0 { // a session from before the sign-in times: Create would refuse it, so do not let the person approve
+				keyErr(w, ErrSignInAgain)
+				return
+			}
+			want, machine, err := c.cliSignIn().Decide(s, r.PathValue("id"), approve)
+			if err != nil {
+				writeErr(w, http.StatusNotFound, "This request was not found or has expired. Run the command again.")
+				return
+			}
+			action := "cli-signin-deny"
+			if approve {
+				action = "cli-signin-confirm"
+			}
+			c.Keys.Record(context.WithoutCancel(r.Context()), s.Email, action, cliDetail(machine, want, r.PathValue("id")))
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
+	mux.HandleFunc("POST /api/cli/requests/{id}/confirm", decide(true))
+	mux.HandleFunc("POST /api/cli/requests/{id}/deny", decide(false))
+}
+
+// cliDetail is the history text of a sign-in step: the machine name is self-reported, the request ID is not secret.
+func cliDetail(machine string, want cliKeyRequest, id string) string {
+	b, _ := json.Marshal(map[string]any{"machine": machine, "name": want.Name, "scope": want.Scope, "days": want.Days, "request": id})
+	return string(b)
+}
+
+// consoleURL is the address people use for this console: the configured one, else the address of the request.
+func (c *Catalog) consoleURL(r *http.Request) string {
+	if c.PublicURL != "" {
+		return strings.TrimRight(c.PublicURL, "/")
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
+}

@@ -20,11 +20,20 @@ import (
 	"github.com/craftsman-apps/ambit/internal/cli/out"
 )
 
+// signInRequest is the key the person is asked to approve, and the ways to talk to them.
+type signInRequest struct {
+	Name, Scope, Machine string
+	Days                 int
+	Say                  func(format string, a ...any) // tells the person what to do next
+	Hide                 func(secret string)           // registers a secret, so that no output shows it
+	OpenBrowser          func(url string) error        // nil: do not open a browser
+}
+
 // consoleSignIn is how the CLI signs in to a console. Authorize puts the credential of the signed-in person on a
 // request to the console's key API. It returns errSignInExpired when the person did not finish the sign-in in time.
 // The credential is held in memory for this one request: nothing is stored on the machine.
 type consoleSignIn interface {
-	Authorize(ctx context.Context, console string, req *http.Request) error
+	Authorize(ctx context.Context, console string, want signInRequest, req *http.Request) error
 }
 
 var errSignInExpired = errors.New("sign-in expired")
@@ -38,7 +47,7 @@ const (
 type keyCreateFlags struct {
 	console, name, expires, url, keyStore, service string
 	scope                                          []string
-	show                                           bool
+	show, noBrowser                                bool
 }
 
 // keyCreated is the console's answer to POST /api/keys; Key is the only time the console shows the key.
@@ -86,6 +95,7 @@ The console may allow a shorter end date than 90 days; it refuses a longer one.`
 	fl.StringSliceVar(&f.scope, "scope", nil, "what the key opens: llm, mcp or both; repeat or separate with commas (default: both)")
 	fl.StringVar(&f.expires, "expires", "", "end date: 30d, 90d or 365d from now; the console may allow fewer (default: 90d)")
 	fl.BoolVar(&f.show, "show", false, "print the key once, on standard output (otherwise it is not printed)")
+	fl.BoolVar(&f.noBrowser, "no-browser", false, "do not open the console in a browser; only print its address and the code")
 	fl.StringVar(&f.url, "url", "", "address to store the key for (default: the LLM address the console reports; the MCP address for --scope mcp)")
 	fl.StringVar(&f.keyStore, "key-store", "", "keychain or file (default: keychain; the file only where there is no Secret Service)")
 	addKeyringFlag(c, &f.service)
@@ -176,7 +186,14 @@ func (a *app) runKeyCreate(ctx context.Context, f keyCreateFlags) error {
 	if d.SignIn == nil {
 		return &out.Error{What: "sign in to the console", Why: "cannot sign in to the console from this build", Next: "create the key in the console (" + console + "/keys), then run ambit key set --url <llm address>", Code: out.ExitFailed}
 	}
-	created, err := a.requestKey(ctx, d, console, name, scope, days)
+	host, _ := os.Hostname()
+	want := signInRequest{Name: name, Scope: scope, Days: days, Machine: "cli " + strings.TrimSpace(host), Say: func(format string, a2 ...any) {
+		a.printer().Line(format, a2...)
+	}, Hide: a.printer().Redactor().Add}
+	if a.tty && !f.noBrowser {
+		want.OpenBrowser = d.OpenBrowser
+	}
+	created, err := a.requestKey(ctx, d, console, want)
 	if err != nil {
 		return err
 	}
@@ -185,17 +202,21 @@ func (a *app) runKeyCreate(ctx context.Context, f keyCreateFlags) error {
 
 // requestKey signs in and sends POST /api/keys. The key is in the answer only; it never goes into a URL, and the
 // request is not sent on to another address.
-func (a *app) requestKey(ctx context.Context, d *connectDeps, console, name, scope string, days int) (*keyCreated, error) {
+func (a *app) requestKey(ctx context.Context, d *connectDeps, console string, want signInRequest) (*keyCreated, error) {
 	fail := func(why, next string) error {
 		return &out.Error{What: "create the key", Why: why, Next: next, Code: out.ExitFailed}
 	}
-	body, _ := json.Marshal(map[string]any{"name": name, "scope": scope, "days": days})
+	body, _ := json.Marshal(map[string]any{"name": want.Name, "scope": want.Scope, "days": want.Days})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, console+"/api/keys", bytes.NewReader(body))
 	if err != nil {
 		return nil, fail(err.Error(), "")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if err := d.SignIn.Authorize(ctx, console, req); err != nil {
+	if err := d.SignIn.Authorize(ctx, console, want, req); err != nil {
+		var oe *out.Error
+		if errors.As(err, &oe) {
+			return nil, oe
+		}
 		if errors.Is(err, errSignInExpired) {
 			return nil, &out.Error{What: "sign in to the console", Why: "sign-in expired: it was not finished in time", Next: "run ambit key create again", Code: out.ExitFailed}
 		}
@@ -229,7 +250,7 @@ func (a *app) requestKey(ctx context.Context, d *connectDeps, console, name, sco
 	case http.StatusUnauthorized:
 		return nil, fail(msg+"; your console sign-in expired", "run ambit key create again")
 	case http.StatusBadRequest:
-		return nil, fail(msg+" (the console may allow a shorter end date than "+strconv.Itoa(days)+" days)", "check --scope and --name, or try --expires 30d")
+		return nil, fail(msg+" (the console may allow a shorter end date than "+strconv.Itoa(want.Days)+" days)", "check --scope and --name, or try --expires 30d")
 	case http.StatusConflict:
 		return nil, fail(msg, "if the name is the problem, use another --name")
 	case http.StatusTooManyRequests:

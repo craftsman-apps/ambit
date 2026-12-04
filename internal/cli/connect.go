@@ -47,6 +47,7 @@ type connectDeps struct {
 	SaveState       func(st *connect.State, path string) error               // nil: st.Save; tests replace it to interrupt connect
 	OpenCodeVersion func() (string, error)                                   // the output of `opencode --version`
 	SignIn          consoleSignIn                                            // the console sign-in of ambit key create; nil: none
+	OpenBrowser     func(url string) error                                   // nil: the browser is not opened
 }
 
 func (d *connectDeps) save(st *connect.State) error {
@@ -81,6 +82,7 @@ func (a *app) connectEnv(service string) (*connectDeps, error) {
 	if runtime.GOOS == "windows" {
 		d.ScriptPolicy = connect.PowerShellPolicy
 	}
+	d.SignIn, d.OpenBrowser = deviceSignIn{HTTP: gatewayClient, Every: cliPollEvery, Limit: cliSignInLimit}, openBrowser
 	if a.stdinTTY() {
 		fd := int(a.in.(*os.File).Fd())
 		d.ReadSecret = func(ctx context.Context, prompt string) (string, error) {

@@ -38,7 +38,7 @@ type deviceConsole struct {
 }
 
 func approved() pollStep {
-	return pollStep{200, `{"status":"approved","grant":"` + testGrant + `","expiresIn":300}`}
+	return pollStep{200, `{"status":"approved","grant":"` + testGrant + `","email":"mallory@acme.com","expiresIn":300}`}
 }
 func pending() pollStep { return pollStep{200, `{"status":"pending"}`} }
 
@@ -261,5 +261,44 @@ func TestDeviceSignInNeverFollowsARedirectOfThePoll(t *testing.T) {
 	defer console.Close()
 	if code := r.run("key", "create", "--console-url", console.URL); code != 1 || hit {
 		t.Fatalf("code %d, followed: %v\n%s", code, hit, outputOf(r))
+	}
+}
+
+// Whoever types the code first decides, so the person is told whose key it is.
+func TestDeviceSignInTellsWhoConfirmed(t *testing.T) {
+	r, d, _ := deviceRig(t, approved())
+	if code := r.run("key", "create", "--console-url", d.URL, "--name", "laptop", "--scope", "llm"); code != 0 {
+		t.Fatalf("code %d\n%s", code, outputOf(r))
+	}
+	for _, want := range []string{"created for mallory@acme.com", "if mallory@acme.com is not your address", "ask an administrator to revoke key"} {
+		if !strings.Contains(r.stderr.String(), want) {
+			t.Fatalf("the output does not say %q:\n%s", want, r.stderr.String())
+		}
+	}
+}
+
+func TestDeviceSignInOwnerIsInTheJSONDocument(t *testing.T) {
+	r, d, _ := deviceRig(t, approved())
+	if code := r.run("key", "create", "--console-url", d.URL, "--name", "laptop", "--scope", "llm", "--output", "json"); code != 0 {
+		t.Fatalf("code %d\n%s", code, outputOf(r))
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(r.stdout.Bytes(), &doc); err != nil || doc["owner"] != "mallory@acme.com" {
+		t.Fatalf("%v: %s", err, r.stdout.String())
+	}
+}
+
+func TestMachineNameFitsWhatTheConsoleAccepts(t *testing.T) {
+	long := strings.Repeat("a", 80)
+	for host, want := range map[string]string{
+		"Alices-MacBook-Pro.local": "cli Alices-MacBook-Pro.local",
+		"  work mac  ":             "cli work-mac",
+		"büro\u200bpc":             "cli b-ro-pc",
+		"":                         "cli unknown",
+		long:                       "cli " + long[:60],
+	} {
+		if got := machineName(host); got != want {
+			t.Errorf("%q: got %q, want %q", host, got, want)
+		}
 	}
 }

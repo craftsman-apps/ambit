@@ -317,7 +317,7 @@ func (c *Catalog) createKeyWithGrant(w http.ResponseWriter, r *http.Request, aut
 	if !ok {
 		return
 	}
-	s, want, ok := c.cliSignIn().Consume(grant)
+	s, want, via, ok := c.cliSignIn().Consume(grant)
 	if !ok || !auth.Sessions.Valid(s.ID) || time.Now().Unix() > s.Exp || identity.IsService(s.Email) {
 		writeErr(w, http.StatusUnauthorized, errCLIExpired)
 		return
@@ -327,7 +327,8 @@ func (c *Catalog) createKeyWithGrant(w http.ResponseWriter, r *http.Request, aut
 		writeErr(w, http.StatusForbidden, "this sign-in approved a different key; run the command again")
 		return
 	}
-	c.createdKey(w, r, s, in)
+	// The history of the new key links it to the request, and so to the address that started it.
+	c.createdKey(w, r.WithContext(withCreateDetail(r.Context(), via.detail())), s, in)
 }
 
 func (c *Catalog) revokeKey(w http.ResponseWriter, r *http.Request, s Session, admin bool) {

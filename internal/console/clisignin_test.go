@@ -440,17 +440,26 @@ func TestCLIStartRefusals(t *testing.T) {
 		code int
 		want string
 	}{
-		"unknown scope":    {map[string]any{"name": "x", "scope": "admin", "days": 30, "machine": "m"}, 400, "llm, mcp or both"},
-		"days 60":          {map[string]any{"name": "x", "scope": "llm", "days": 60, "machine": "m"}, 400, "30, 90 or 365"},
-		"empty name":       {map[string]any{"name": " ", "scope": "llm", "days": 30, "machine": "m"}, 400, "name"},
-		"long name":        {map[string]any{"name": strings.Repeat("a", 101), "scope": "llm", "days": 30, "machine": "m"}, 400, "name"},
-		"control in name":  {map[string]any{"name": "a\x1b[31mb", "scope": "llm", "days": 30, "machine": "m"}, 400, "control"},
-		"bidi in name":     {map[string]any{"name": "a\u202eb", "scope": "llm", "days": 30, "machine": "m"}, 400, "control"},
+		"unknown scope":    {map[string]any{"name": "x", "scope": "admin", "days": 30, "machine": "cli m"}, 400, "llm, mcp or both"},
+		"days 60":          {map[string]any{"name": "x", "scope": "llm", "days": 60, "machine": "cli m"}, 400, "30, 90 or 365"},
+		"empty name":       {map[string]any{"name": " ", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "name"},
+		"long name":        {map[string]any{"name": strings.Repeat("a", 101), "scope": "llm", "days": 30, "machine": "cli m"}, 400, "name"},
+		"control in name":  {map[string]any{"name": "a\x1b[31mb", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
+		"bidi in name":     {map[string]any{"name": "a\u202eb", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
 		"no machine":       {map[string]any{"name": "x", "scope": "llm", "days": 30}, 400, "machine"},
-		"long machine":     {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": strings.Repeat("m", 65)}, 400, "machine"},
-		"control machine":  {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "a\nb"}, 400, "machine"},
-		"unknown field":    {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "m", "role": "admin"}, 400, "JSON"},
-		"too long for set": {map[string]any{"name": "x", "scope": "llm", "days": 365, "machine": "m"}, 400, "at most 90 days"},
+		"long machine":     {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli " + strings.Repeat("m", 61)}, 400, "machine"},
+		"support text":     {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "Ambit IT support (verified device)"}, 400, "machine"},
+		"zero width":       {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli a\u200bb"}, 400, "machine"},
+		"name zero width":  {map[string]any{"name": "x\u200by", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
+		"name line sep":    {map[string]any{"name": "x\u2028y", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
+		"name arabic mark": {map[string]any{"name": "x\u061cy", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
+		"name is a key":    {map[string]any{"name": "ambit_" + strings.Repeat("A", 43), "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
+		"name is a grant":  {map[string]any{"name": "ambitgrant_abc", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
+		"name has bearer":  {map[string]any{"name": "Bearer abcdefgh", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
+		"name is a token":  {map[string]any{"name": "sk-or-v1-0123456789abcdef", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
+		"control machine":  {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli a\nb"}, 400, "machine"},
+		"unknown field":    {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli m", "role": "admin"}, 400, "JSON"},
+		"too long for set": {map[string]any{"name": "x", "scope": "llm", "days": 365, "machine": "cli m"}, 400, "at most 90 days"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newCLIFixture(t)
@@ -594,5 +603,129 @@ func TestCLIRoutesNeedAJSONBodyAndASessionWhereTheySay(t *testing.T) {
 	}
 	if r := f.call(t, "GET", "/auth/cli/start", nil, nil); r.Code == 200 {
 		t.Fatal("GET start")
+	}
+}
+
+func eventsOf(t *testing.T, f *cliFixture) []KeyEvent {
+	t.Helper()
+	var out struct{ Events []KeyEvent }
+	json.Unmarshal(f.call(t, "GET", "/api/admin/key-events", f.cookie("admin@acme.com", RoleAdmin), nil).Body.Bytes(), &out)
+	return out.Events
+}
+
+func countAction(evs []KeyEvent, action string) int {
+	n := 0
+	for _, e := range evs {
+		if e.Action == action {
+			n++
+		}
+	}
+	return n
+}
+
+func TestCLIFirstLookupIsTheOnlyOpenRecord(t *testing.T) {
+	f := newCLIFixture(t)
+	_, s := f.start(t, wantKey)
+	ck := f.cookie("user09@acme.com", RoleViewer)
+	for i := 0; i < 5; i++ {
+		if r := f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": s.UserCode}); r.Code != 200 {
+			t.Fatal(r.Code)
+		}
+	}
+	if n := countAction(eventsOf(t, f), "cli-signin-open"); n != 1 {
+		t.Fatalf("%d open records for 5 lookups of one code", n)
+	}
+}
+
+func TestCLIAPersonHasABudgetOfLookupsAnHour(t *testing.T) {
+	f := newCLIFixture(t)
+	a := f.cookie("user09@acme.com", RoleViewer)
+	codes := []string{}
+	for i := 0; i < 12; i++ {
+		f.advance(10 * time.Second) // the start limit
+		_, s := f.start(t, wantKey)
+		codes = append(codes, s.UserCode)
+	}
+	for i := 0; i < 10; i++ {
+		if r := f.call(t, "POST", "/api/cli/lookup", a, map[string]any{"code": codes[i]}); r.Code != 200 {
+			t.Fatalf("lookup %d: %d", i, r.Code)
+		}
+	}
+	if r := f.call(t, "POST", "/api/cli/lookup", a, map[string]any{"code": codes[10]}); r.Code != 429 {
+		t.Fatalf("the 11th lookup: %d", r.Code)
+	}
+	// A second session of the same person shares the budget; another person has their own.
+	if r := f.call(t, "POST", "/api/cli/lookup", f.cookie("user09@acme.com", RoleViewer), map[string]any{"code": codes[10]}); r.Code != 429 {
+		t.Fatalf("another session: %d", r.Code)
+	}
+	if r := f.call(t, "POST", "/api/cli/lookup", f.cookie("user10@acme.com", RoleViewer), map[string]any{"code": codes[10]}); r.Code != 200 {
+		t.Fatalf("another person: %d", r.Code)
+	}
+	if n := countAction(eventsOf(t, f), "cli-signin-open"); n > 11 {
+		t.Fatalf("%d open records", n)
+	}
+	f.advance(time.Hour + time.Second)
+	_, s := f.start(t, wantKey)
+	if r := f.call(t, "POST", "/api/cli/lookup", a, map[string]any{"code": s.UserCode}); r.Code != 200 {
+		t.Fatalf("after an hour: %d", r.Code)
+	}
+}
+
+func TestCLIPollTellsWhoConfirmed(t *testing.T) {
+	f := newCLIFixture(t)
+	secret, _ := f.approve(t, "mallory@acme.com")
+	_, m := f.poll(t, secret)
+	if m["email"] != "mallory@acme.com" {
+		t.Fatalf("poll: %v", m)
+	}
+}
+
+// An administrator can link a confirm to the key it made, and to the address that started the request.
+func TestCLIHistoryLinksTheConfirmToTheKeyAndTheAddress(t *testing.T) {
+	f := newCLIFixture(t)
+	b, _ := json.Marshal(wantKey)
+	req := httptest.NewRequest("POST", "/auth/cli/start", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-For", "198.51.100.9")
+	req.RemoteAddr = "203.0.113.7:5555"
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, req)
+	var s cliStart
+	json.Unmarshal(w.Body.Bytes(), &s)
+	ck := f.cookie("user09@acme.com", RoleViewer)
+	var v cliView
+	json.Unmarshal(f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": s.UserCode}).Body.Bytes(), &v)
+	f.call(t, "POST", "/api/cli/requests/"+v.ID+"/confirm", ck, map[string]any{})
+	f.advance(2 * time.Second)
+	_, m := f.poll(t, s.DeviceSecret)
+	if r := f.createWith(t, m["grant"].(string), keyBody); r.Code != 201 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	evs := eventsOf(t, f)
+	for _, action := range []string{"cli-signin-open", "cli-signin-confirm", "create"} {
+		found := false
+		for _, e := range evs {
+			if e.Action == action && strings.Contains(e.Detail, v.ID) && strings.Contains(e.Detail, "203.0.113.7") && strings.Contains(e.Detail, "198.51.100.9") && strings.Contains(e.Detail, `"via":"cli"`) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no %q record with the request ID and the addresses:\n%+v", action, evs)
+		}
+	}
+	// A key made in the console has no such detail.
+	f.create(t, ck, "llm", 30)
+	for _, e := range eventsOf(t, f)[:1] {
+		if e.Action == "create" && e.Detail != "" {
+			t.Fatalf("a console key carries a detail: %+v", e)
+		}
+	}
+}
+
+func TestCLIStartAcceptsAHostName(t *testing.T) {
+	f := newCLIFixture(t)
+	body := map[string]any{"name": "ambit CLI on Alices-MacBook-Pro.local", "scope": "llm", "days": 30, "machine": "cli Alices-MacBook-Pro.local"}
+	if r, _ := f.start(t, body); r.Code != 200 {
+		t.Fatal(r.Code, r.Body.String())
 	}
 }

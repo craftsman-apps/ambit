@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -29,6 +30,7 @@ type signInRequest struct {
 	Say                  func(format string, a ...any) // tells the person what to do next
 	Hide                 func(secret string)           // registers a secret, so that no output shows it
 	OpenBrowser          func(url string) error        // nil: do not open a browser
+	Who                  func(email string)            // the person who confirmed the request, as the console reports it; may be nil
 }
 
 // consoleSignIn is how the CLI signs in to a console. Authorize puts the credential of the signed-in person on a
@@ -54,8 +56,9 @@ type keyCreateFlags struct {
 
 // keyCreated is the console's answer to POST /api/keys; Key is the only time the console shows the key.
 type keyCreated struct {
-	Key  string `json:"key"`
-	View struct {
+	Key   string `json:"key"`
+	Owner string `json:"-"` // who confirmed the request, as the console reported it
+	View  struct {
 		ID      string    `json:"id"`
 		Name    string    `json:"name"`
 		Scope   string    `json:"scope"`
@@ -208,9 +211,10 @@ func (a *app) runKeyCreate(ctx context.Context, f keyCreateFlags) error {
 		return &out.Error{What: "sign in to the console", Why: "cannot sign in to the console from this build", Next: "create the key in the console (" + console + "/keys), then run ambit key set --url <llm address>", Code: out.ExitFailed}
 	}
 	host, _ := os.Hostname()
-	want := signInRequest{Name: name, Scope: scope, Days: days, Machine: "cli " + strings.TrimSpace(host), Say: func(format string, a2 ...any) {
+	var owner string
+	want := signInRequest{Name: name, Scope: scope, Days: days, Machine: machineName(host), Say: func(format string, a2 ...any) {
 		a.printer().Line(format, a2...)
-	}, Hide: a.printer().Redactor().Add}
+	}, Hide: a.printer().Redactor().Add, Who: func(email string) { owner = email }}
 	if a.tty && !f.noBrowser {
 		want.OpenBrowser = d.OpenBrowser
 	}
@@ -218,7 +222,28 @@ func (a *app) runKeyCreate(ctx context.Context, f keyCreateFlags) error {
 	if err != nil {
 		return err
 	}
+	created.Owner = owner
 	return a.keepKey(d, f, console, scope, addr, created)
+}
+
+// machineName is what the console shows as the computer: "cli " and the host name, cut to what the console accepts
+// (letters, digits, dot, dash, underscore; at most 60 characters). Other characters become a dash.
+func machineName(host string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(host) {
+		if b.Len() == 60 {
+			break
+		}
+		if r < 128 && (r == '.' || r == '-' || r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	if b.Len() == 0 {
+		b.WriteString("unknown")
+	}
+	return "cli " + b.String()
 }
 
 // requestKey signs in and sends POST /api/keys. The key is in the answer only; it never goes into a URL, and the
@@ -330,10 +355,16 @@ func (a *app) keepKey(d *connectDeps, f keyCreateFlags, console, scope, addr str
 		return lost("store the key", err.Error(), "")
 	}
 	line := fmt.Sprintf("key %q created (ID %s, scope %s, ends %s)", c.View.Name, c.View.ID, c.View.Scope, c.View.Expires.UTC().Format("2006-01-02"))
+	if c.Owner != "" {
+		line = fmt.Sprintf("key %q created for %s (ID %s, scope %s, ends %s)", c.View.Name, c.Owner, c.View.ID, c.View.Scope, c.View.Expires.UTC().Format("2006-01-02"))
+	}
 	if c.View.Until.Before(c.View.Expires) && !c.View.Until.IsZero() {
 		line += fmt.Sprintf("; stops %s without a console sign-in", c.View.Until.UTC().Format("2006-01-02"))
 	}
 	p.Line("%s %s", p.Mark("ok"), line)
+	if c.Owner != "" {
+		p.Line("if %s is not your address, someone else confirmed your request: do not use this key, ask an administrator to revoke key %s, and run ambit key create again", c.Owner, c.View.ID)
+	}
 	stored, err := a.storeKey(d, st, url, c.Key, f.keyStore, console)
 	if err != nil {
 		if !stored {
@@ -357,6 +388,9 @@ func (a *app) keepKey(d *connectDeps, f keyCreateFlags, console, scope, addr str
 	if a.g.output == "json" { // after the last step that can fail: one document on standard output
 		doc := map[string]any{"id": c.View.ID, "name": c.View.Name, "scope": c.View.Scope, "url": url, "store": st.Keys[url].Store,
 			"expires": c.View.Expires.UTC(), "until": c.View.Until.UTC()}
+		if c.Owner != "" {
+			doc["owner"] = c.Owner
+		}
 		if f.show {
 			doc["key"] = c.Key
 		}

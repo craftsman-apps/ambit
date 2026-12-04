@@ -54,7 +54,7 @@ export function CLIPage() {
           <div ref={panel} tabIndex={-1} className="space-y-3 rounded-md border border-line p-4 outline-none" role="group" aria-labelledby="cli-request-title">
             <h2 id="cli-request-title" className="font-semibold">A command asks to create a key for you</h2>
             <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
-              <dt className="text-muted">Key name</dt><dd data-testid="cli-name">{request.name}</dd>
+              <dt className="text-muted">Key name</dt><dd><span data-testid="cli-name">{request.name}</span> <span className="text-small text-muted">(sent by the command)</span></dd>
               <dt className="text-muted">Opens</dt><dd>{scopeName[request.scope]}</dd>
               <dt className="text-muted">Valid for</dt><dd>{request.days} days</dd>
               <dt className="text-muted">Computer</dt><dd data-testid="cli-machine"><span className="font-mono">{request.machine}</span> <span className="text-small text-muted">(the command sends this name itself; Ambit cannot check it)</span></dd>

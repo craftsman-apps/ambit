@@ -78,6 +78,7 @@ func (d deviceSignIn) Authorize(ctx context.Context, console string, want signIn
 		var ans struct {
 			Status string `json:"status"`
 			Grant  string `json:"grant"`
+			Email  string `json:"email"`
 		}
 		code, msg, err := postJSON(ctx, &hc, console+"/auth/cli/poll", map[string]any{"deviceSecret": st.DeviceSecret}, &ans)
 		switch {
@@ -87,6 +88,9 @@ func (d deviceSignIn) Authorize(ctx context.Context, console string, want signIn
 			}
 		case code == http.StatusOK && ans.Status == "approved" && ans.Grant != "":
 			want.Hide(ans.Grant)
+			if want.Who != nil {
+				want.Who(ans.Email)
+			}
 			req.Header.Set("Authorization", "Bearer "+ans.Grant)
 			return nil
 		case code == http.StatusOK:

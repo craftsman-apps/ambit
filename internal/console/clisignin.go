@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -39,10 +41,11 @@ const (
 	cliMinPollGap  = time.Second
 	cliMaxLookups  = 5 // lookups of one code, right or wrong session, before the code is cancelled
 	cliWrongWindow = 10 * time.Minute
+	cliOpenWindow  = time.Hour
+	cliOpenBudget  = 10  // successful lookups one person may make per hour: each first lookup writes a history record
 	cliWrongBySess = 5   // wrong codes one person (all their sessions together) may type in the window
 	cliWrongTotal  = 200 // wrong codes all people together: a backstop; at 38 bits a code is not guessed by this
 	cliMaxName     = 100
-	cliMaxMachine  = 64
 	cliGrantPrefix = "ambitgrant_"
 
 	// cliCodeAlphabet has no vowels (no words), no 0/O, 1/I/L: a code read aloud or copied by eye is not mistaken.
@@ -65,6 +68,8 @@ type cliRequest struct {
 	secret  [32]byte
 	want    cliKeyRequest
 	machine string
+	from    string // the client address of the start, as the console saw it
+	fwd     string // X-Forwarded-For of the start, as reported by a proxy (not trusted)
 	created time.Time
 	expires time.Time
 	state   string // pending, approved, denied, delivered
@@ -79,6 +84,7 @@ type cliGrant struct {
 	sess    Session
 	want    cliKeyRequest
 	expires time.Time
+	via     cliInfo // the request the grant came from, for the history
 }
 
 // CLISignIn holds the open requests and grants.
@@ -89,11 +95,12 @@ type CLISignIn struct {
 	grants   []*cliGrant
 	starts   *rate.Limiter
 	wrong    map[string][]time.Time // wrong codes by person (email)
+	opens    map[string][]time.Time // successful lookups by person (email)
 	wrongAll []time.Time
 }
 
 func NewCLISignIn(now func() time.Time) *CLISignIn {
-	return &CLISignIn{now: now, starts: rate.NewLimiter(rate.Every(10*time.Second), 6), wrong: map[string][]time.Time{}}
+	return &CLISignIn{now: now, starts: rate.NewLimiter(rate.Every(10*time.Second), 6), wrong: map[string][]time.Time{}, opens: map[string][]time.Time{}}
 }
 
 func hash(s string) [32]byte { return sha256.Sum256([]byte(s)) }
@@ -133,15 +140,22 @@ func normaliseCode(s string) string {
 	return b.String()
 }
 
-// plainText says whether s is shown safely: no control characters and no characters that reorder text.
+// plainText says whether s is shown safely: every character is printable. That leaves out control characters, zero-width
+// and other format characters, bidirectional marks and line separators.
 func plainText(s string) bool {
 	for _, r := range s {
-		if unicode.IsControl(r) || (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) || r == 0x200E || r == 0x200F {
+		if !unicode.IsPrint(r) {
 			return false
 		}
 	}
 	return true
 }
+
+// machineName is what the CLI sends: "cli " and the host name, in the characters a host name has.
+var machineName = regexp.MustCompile(`^cli [A-Za-z0-9._-]{1,60}$`)
+
+// keyShapedName matches a key or a token: a name is shown, logged and kept in the history, so it must not hold one.
+var keyShapedName = regexp.MustCompile(`(?i)ambit_[0-9A-Za-z]{43}|ambitgrant_|bearer\s|sk-or-v1-`)
 
 // prune drops what is over. Call it holding mu.
 func (s *CLISignIn) prune(now time.Time) {
@@ -152,7 +166,7 @@ func (s *CLISignIn) prune(now time.Time) {
 }
 
 // Start opens a request; ErrTooFast when too many were opened lately.
-func (s *CLISignIn) Start(want cliKeyRequest, machine string) (userCode, secret string, err error) {
+func (s *CLISignIn) Start(want cliKeyRequest, machine, from, fwd string) (userCode, secret string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -161,7 +175,7 @@ func (s *CLISignIn) Start(want cliKeyRequest, machine string) (userCode, secret 
 		return "", "", ErrTooFast
 	}
 	secret = randomToken(32)
-	r := &cliRequest{id: randomToken(12), code: newCLICode(), secret: hash(secret), want: want, machine: machine, created: now,
+	r := &cliRequest{id: randomToken(12), code: newCLICode(), secret: hash(secret), want: want, machine: machine, from: from, fwd: fwd, created: now,
 		expires: now.Add(cliRequestTTL), state: "pending"}
 	for s.byCode(r.code) != nil { // a clash of two 38-bit codes: draw again
 		r.code = newCLICode()
@@ -203,8 +217,25 @@ func (s *CLISignIn) byID(id string) *cliRequest {
 }
 
 // recent keeps the times inside the window.
-func recent(times []time.Time, now time.Time) []time.Time {
-	return slices.DeleteFunc(times, func(t time.Time) bool { return now.Sub(t) >= cliWrongWindow })
+func recent(times []time.Time, now time.Time, window time.Duration) []time.Time {
+	return slices.DeleteFunc(times, func(t time.Time) bool { return now.Sub(t) >= window })
+}
+
+// cliInfo is what the history records of a request. It holds no code and no secret.
+type cliInfo struct {
+	ID, Machine, From, Forwarded string
+	Want                         cliKeyRequest
+	First                        bool // the first successful lookup of the request
+}
+
+func (i cliInfo) detail() string {
+	b, _ := json.Marshal(map[string]any{"via": "cli", "machine": i.Machine, "name": i.Want.Name, "scope": i.Want.Scope, "days": i.Want.Days,
+		"request": i.ID, "from": i.From, "forwardedFor": i.Forwarded})
+	return string(b)
+}
+
+func (r *cliRequest) info() cliInfo {
+	return cliInfo{ID: r.id, Machine: r.machine, From: r.from, Forwarded: r.fwd, Want: r.want}
 }
 
 // cliView is what the console page shows of a request. It holds no code and no secret.
@@ -219,81 +250,89 @@ type cliView struct {
 }
 
 // Lookup finds the request of a typed code for the session. A wrong code counts against the person (every session of
-// the same email shares the budget, so more sessions give no more tries) and against all people together; ErrTooFast then. A code that was looked up too often is cancelled.
-func (s *CLISignIn) Lookup(sess Session, typed string) (cliView, error) {
+// the same email shares the budget, so more sessions give no more tries) and against all people together; ErrTooFast
+// then. A person may also make only cliOpenBudget successful lookups an hour, so that the history records of the
+// first lookups stay as few as key creations. A code that was looked up too often is cancelled.
+func (s *CLISignIn) Lookup(sess Session, typed string) (cliView, cliInfo, error) {
 	sessionID, who := sess.ID, strings.ToLower(sess.Email)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
 	s.prune(now)
-	s.wrongAll = recent(s.wrongAll, now)
-	if s.wrong[who] = recent(s.wrong[who], now); len(s.wrong[who]) == 0 {
+	s.wrongAll = recent(s.wrongAll, now, cliWrongWindow)
+	if s.wrong[who] = recent(s.wrong[who], now, cliWrongWindow); len(s.wrong[who]) == 0 {
 		delete(s.wrong, who)
 	}
-	if len(s.wrong[who]) >= cliWrongBySess || len(s.wrongAll) >= cliWrongTotal {
-		return cliView{}, ErrTooFast
+	if s.opens[who] = recent(s.opens[who], now, cliOpenWindow); len(s.opens[who]) == 0 {
+		delete(s.opens, who)
+	}
+	if len(s.wrong[who]) >= cliWrongBySess || len(s.wrongAll) >= cliWrongTotal || len(s.opens[who]) >= cliOpenBudget {
+		return cliView{}, cliInfo{}, ErrTooFast
 	}
 	r := s.byCode(normaliseCode(typed))
 	if r != nil && r.state == "pending" && (r.viewer == "" || r.viewer == sessionID) {
 		if r.lookups++; r.lookups <= cliMaxLookups {
 			r.viewer = sessionID
-			return cliView{ID: r.id, Name: r.want.Name, Scope: r.want.Scope, Days: r.want.Days, Machine: r.machine, Asked: r.created, Expires: r.expires}, nil
+			s.opens[who] = append(s.opens[who], now)
+			info := r.info()
+			info.First = r.lookups == 1
+			return cliView{ID: r.id, Name: r.want.Name, Scope: r.want.Scope, Days: r.want.Days, Machine: r.machine, Asked: r.created, Expires: r.expires}, info, nil
 		}
 		r.state = "cancelled"
 	}
 	s.wrong[who] = append(s.wrong[who], now)
 	s.wrongAll = append(s.wrongAll, now)
-	return cliView{}, ErrNotFound
+	return cliView{}, cliInfo{}, ErrNotFound
 }
 
 // Decide records the person's answer. Only the session that looked the code up may answer, once.
-func (s *CLISignIn) Decide(sess Session, id string, approve bool) (cliKeyRequest, string, error) {
+func (s *CLISignIn) Decide(sess Session, id string, approve bool) (cliInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
 	s.prune(now)
 	r := s.byID(id)
 	if r == nil || r.state != "pending" || r.viewer != sess.ID {
-		return cliKeyRequest{}, "", ErrNotFound
+		return cliInfo{}, ErrNotFound
 	}
 	if !approve {
 		r.state = "denied"
-		return r.want, r.machine, nil
+		return r.info(), nil
 	}
 	r.state, r.sess = "approved", sess
-	return r.want, r.machine, nil
+	return r.info(), nil
 }
 
-// Poll answers the CLI. "pending" waits; "approved" carries the grant, once. Unknown, expired and delivered requests
+// Poll answers the CLI. "pending" waits; "approved" carries the grant once, and the email of the person who confirmed. Unknown, expired and delivered requests
 // are all ErrNotFound, and a denied one is ErrNotAllowed.
-func (s *CLISignIn) Poll(secret string) (status, grant string, err error) {
+func (s *CLISignIn) Poll(secret string) (status, grant, email string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
 	s.prune(now)
 	r := s.bySecret(secret)
 	if r == nil {
-		return "", "", ErrNotFound
+		return "", "", "", ErrNotFound
 	}
 	switch r.state {
 	case "denied":
 		r.state = "delivered"
-		return "", "", ErrNotAllowed
+		return "", "", "", ErrNotAllowed
 	case "approved":
 		grant = cliGrantPrefix + randomToken(32)
-		s.grants = append(s.grants, &cliGrant{hash: hash(grant), sess: r.sess, want: r.want, expires: now.Add(cliGrantTTL)})
+		s.grants = append(s.grants, &cliGrant{hash: hash(grant), sess: r.sess, want: r.want, expires: now.Add(cliGrantTTL), via: r.info()})
 		r.state = "delivered"
-		return "approved", grant, nil
+		return "approved", grant, r.sess.Email, nil
 	}
 	if !r.polled.IsZero() && now.Sub(r.polled) < cliMinPollGap {
-		return "", "", ErrTooFast
+		return "", "", "", ErrTooFast
 	}
 	r.polled = now
-	return "pending", "", nil
+	return "pending", "", "", nil
 }
 
 // Consume takes the grant: it is gone after the first call, whatever the call does next.
-func (s *CLISignIn) Consume(grant string) (Session, cliKeyRequest, bool) {
+func (s *CLISignIn) Consume(grant string) (Session, cliKeyRequest, cliInfo, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.prune(s.now())
@@ -305,11 +344,11 @@ func (s *CLISignIn) Consume(grant string) (Session, cliKeyRequest, bool) {
 		}
 	}
 	if idx < 0 {
-		return Session{}, cliKeyRequest{}, false
+		return Session{}, cliKeyRequest{}, cliInfo{}, false
 	}
 	g := s.grants[idx]
 	s.grants = slices.Delete(s.grants, idx, idx+1)
-	return g.sess, g.want, true
+	return g.sess, g.want, g.via, true
 }
 
 // cliSignIn returns the device sign-in of the catalog.
@@ -330,7 +369,9 @@ func (c *Catalog) checkKeyRequest(want cliKeyRequest) error {
 	case !s.Enabled:
 		return ErrKeysOff
 	case want.Name == "" || len(want.Name) > cliMaxName || !plainText(want.Name):
-		return fmt.Errorf("%w: the name must have 1 to %d characters and no control characters", ErrBadInput, cliMaxName)
+		return fmt.Errorf("%w: the name must have 1 to %d characters, all printable", ErrBadInput, cliMaxName)
+	case keyShapedName.MatchString(want.Name):
+		return fmt.Errorf("%w: the name must not look like a key or a token", ErrBadInput)
 	case want.Scope != ScopeLLM && want.Scope != ScopeMCP && want.Scope != ScopeBoth:
 		return fmt.Errorf("%w: the scope must be llm, mcp or both", ErrBadInput)
 	case !slices.Contains([]int{30, 90, 365}, want.Days):
@@ -368,20 +409,21 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 			return
 		}
 		in.Name, in.Machine = strings.TrimSpace(in.Name), strings.TrimSpace(in.Machine)
-		if in.Machine == "" || len(in.Machine) > cliMaxMachine || !plainText(in.Machine) {
-			writeErr(w, http.StatusBadRequest, fmt.Sprintf("the machine name must have 1 to %d characters and no control characters", cliMaxMachine))
+		if !machineName.MatchString(in.Machine) {
+			writeErr(w, http.StatusBadRequest, `the machine name must be "cli " and a host name (letters, digits, dot, dash, underscore; at most 60)`)
 			return
 		}
 		if err := c.checkKeyRequest(in.cliKeyRequest); err != nil {
 			keyErr(w, err)
 			return
 		}
-		code, secret, err := c.cliSignIn().Start(in.cliKeyRequest, in.Machine)
+		from, fwd := clientAddress(r)
+		code, secret, err := c.cliSignIn().Start(in.cliKeyRequest, in.Machine, from, fwd)
 		if err != nil {
 			keyErr(w, err)
 			return
 		}
-		slog.Info("cli sign-in started", "machine", in.Machine, "scope", in.Scope, "days", in.Days) // no code, no secret, no key name (it is free text)
+		slog.Info("cli sign-in started", "machine", in.Machine, "scope", in.Scope, "days", in.Days, "from", from, "forwardedFor", fwd) // no code, no secret
 		writeJSON(w, http.StatusOK, map[string]any{"userCode": code, "deviceSecret": secret, "verificationUrl": c.consoleURL(r) + "/cli",
 			"expiresIn": int(cliRequestTTL.Seconds()), "interval": int(cliPollEvery.Seconds())})
 	})
@@ -394,7 +436,7 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 		if !decode(w, r, &in) {
 			return
 		}
-		status, grant, err := c.cliSignIn().Poll(in.DeviceSecret)
+		status, grant, email, err := c.cliSignIn().Poll(in.DeviceSecret)
 		switch {
 		case err == ErrNotFound:
 			writeErr(w, http.StatusGone, errCLIExpired)
@@ -404,7 +446,7 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 			w.Header().Set("Retry-After", "2")
 			writeErr(w, http.StatusTooManyRequests, "poll less often")
 		case status == "approved":
-			writeJSON(w, http.StatusOK, map[string]any{"status": status, "grant": grant, "expiresIn": int(cliGrantTTL.Seconds())})
+			writeJSON(w, http.StatusOK, map[string]any{"status": status, "grant": grant, "email": email, "expiresIn": int(cliGrantTTL.Seconds())})
 		default:
 			writeJSON(w, http.StatusOK, map[string]any{"status": "pending"})
 		}
@@ -418,10 +460,12 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 		if !decode(w, r, &in) {
 			return
 		}
-		v, err := c.cliSignIn().Lookup(s, in.Code)
+		v, info, err := c.cliSignIn().Lookup(s, in.Code)
 		switch err {
 		case nil:
-			c.Keys.Record(context.WithoutCancel(r.Context()), s.Email, "cli-signin-open", cliDetail(v.Machine, cliKeyRequest{v.Name, v.Scope, v.Days}, v.ID))
+			if info.First { // one record for each request, however often the person looks again
+				c.Keys.Record(context.WithoutCancel(r.Context()), s.Email, "cli-signin-open", info.detail())
+			}
 			writeJSON(w, http.StatusOK, v)
 		case ErrNotFound:
 			writeErr(w, http.StatusNotFound, "This code was not found or has expired. Check the code in your terminal, or run the command again.")
@@ -436,7 +480,7 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 				keyErr(w, ErrSignInAgain)
 				return
 			}
-			want, machine, err := c.cliSignIn().Decide(s, r.PathValue("id"), approve)
+			info, err := c.cliSignIn().Decide(s, r.PathValue("id"), approve)
 			if err != nil {
 				writeErr(w, http.StatusNotFound, "This request was not found or has expired. Run the command again.")
 				return
@@ -445,7 +489,7 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 			if approve {
 				action = "cli-signin-confirm"
 			}
-			c.Keys.Record(context.WithoutCancel(r.Context()), s.Email, action, cliDetail(machine, want, r.PathValue("id")))
+			c.Keys.Record(context.WithoutCancel(r.Context()), s.Email, action, info.detail())
 			w.WriteHeader(http.StatusNoContent)
 		})
 	}
@@ -453,10 +497,21 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 	mux.HandleFunc("POST /api/cli/requests/{id}/deny", decide(false))
 }
 
-// cliDetail is the history text of a sign-in step: the machine name is self-reported, the request ID is not secret.
-func cliDetail(machine string, want cliKeyRequest, id string) string {
-	b, _ := json.Marshal(map[string]any{"machine": machine, "name": want.Name, "scope": want.Scope, "days": want.Days, "request": id})
-	return string(b)
+// clientAddress is the address of the caller as the console sees it, and the X-Forwarded-For header as a proxy
+// reported it (not trusted: anyone can send it). Both are only for the history and the log.
+func clientAddress(r *http.Request) (from, forwarded string) {
+	from = r.RemoteAddr
+	if h, _, err := net.SplitHostPort(from); err == nil {
+		from = h
+	}
+	forwarded = r.Header.Get("X-Forwarded-For")
+	if len(forwarded) > 200 {
+		forwarded = forwarded[:200]
+	}
+	if !plainText(forwarded) {
+		forwarded = "(not printable)"
+	}
+	return from, forwarded
 }
 
 // consoleURL is the address people use for this console: the configured one, else the address of the request.

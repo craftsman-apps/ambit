@@ -2,7 +2,7 @@
 
 The **Usage** page (**Evidence → Usage**, admins only) shows how the gateway was used: requests, tokens, estimated cost, refused calls and errors, by day, model, person, group, key, agent, entrance, MCP server and tool. It reads the audit trail in ClickHouse (`evidence.enabled: true`). Without it, the API says that the audit store did not answer.
 
-This page describes the two API endpoints for usage figures, and the table behind them. The Usage page in the console still shows the older table (requests and tokens per group and day) and moves to these endpoints in a later release.
+This page describes the two API endpoints for usage figures, and the table behind them. The **Recent use** sections of the [model page and the MCP server page](guides/console.md#the-model-page) read the two endpoints for the last 7 days (`period=7d`) with the `model` or `server` filter, so their calls equal the Audit total for the same filter and days. The Usage page in the console still shows the older table (requests and tokens per group and day) and moves to these endpoints in a later release.
 
 ## The summary table
 

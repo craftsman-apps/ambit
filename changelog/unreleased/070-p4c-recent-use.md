@@ -1,0 +1,1 @@
+- The model page and the MCP server page have a **Recent use** section (admins): the calls, tokens and estimated cost of a model for the last 7 days, or the calls of a server and the calls per tool. **Open in Audit** opens Audit with the same filter and the same days, so the numbers match. Without an audit trail the section says "Not known: the console has no audit trail."

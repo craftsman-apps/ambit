@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams, useSearch } from "@tanstack/react-router";
-import { isProposed, sendJSON, useConfig, type EffectiveAccess, type PresetAddInput, type PresetView, type PullRequest, type ServerView } from "@/api";
+import { isProposed, sendJSON, useConfig, useServers, type EffectiveAccess, type PresetAddInput, type PresetView, type PullRequest, type ServerView } from "@/api";
 import { Button } from "@/components/ui/button";
 import { PullRequestNotice } from "@/components/pull-request";
 import { Shell } from "@/components/shell";
+import { Field, NameField, SubmitBar, inputClass, useCreateForm } from "@/components/form";
+import { newOperation, presetProblems, savedAs } from "@/lib/forms";
 
 const field = "w-full rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-body outline-none focus:border-accent";
 async function get<T>(url: string): Promise<T> {
@@ -12,8 +14,6 @@ async function get<T>(url: string): Promise<T> {
   if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `${url} returned ${r.status}`);
   return r.json();
 }
-// getRandomValues works on plain HTTP; randomUUID needs a secure context.
-const newOperation = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 function CopyLine({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -31,24 +31,34 @@ function SetupForm({ p, onAdded }: { p: PresetView; onAdded: (app: string) => vo
   const qc = useQueryClient();
   const repository = useConfig().data?.repository;
   const [operation] = useState(newOperation); // one per form: a retry reuses it
-  const [f, setF] = useState({ name: p.id, displayName: p.displayName, clientID: "", clientSecret: "" });
+  const [f, setF] = useState({ displayName: p.displayName, clientID: "", clientSecret: "" });
+  // The object name is made from the display name (the "Saved as" line shows it). An app and its server share it, so both lists count as used.
+  const apps = useQuery({ queryKey: ["apps"], queryFn: () => get<{ apps: { name: string }[] }>("/api/apps") });
+  const servers = useServers();
+  const taken = new Set([...(apps.data?.apps ?? []), ...(servers.data ?? [])].map((x) => x.name));
+  // The name sent with this operation stays while the display name stays: a refetch that now lists the new app as used must not change the retry's name.
+  const sent = useRef<{ display: string; name: string } | null>(null);
+  const name = sent.current?.display === f.displayName ? sent.current.name : savedAs(f.displayName, 40, "app", taken, operation);
   const [values, setValues] = useState<Record<string, string>>({});
   const [serverURL, setServerURL] = useState(p.serverURL);
   const [scopes, setScopes] = useState((p.scopes ?? []).join(" "));
   const [pr, setPR] = useState<PullRequest | null>(null);
   const custom = serverURL !== p.serverURL || scopes !== (p.scopes ?? []).join(" ");
   const add = useMutation({
-    mutationFn: () => sendJSON("POST", "/api/apps/from-preset", {
-      operation, preset: p.id, version: p.version, ...f, values,
+    mutationFn: () => { sent.current = { display: f.displayName, name }; return sendJSON("POST", "/api/apps/from-preset", {
+      operation, preset: p.id, version: p.version, ...f, displayName: f.displayName.trim(), name, values,
       overrides: custom ? { serverURL: serverURL !== p.serverURL ? serverURL : undefined, scopes: scopes.split(/\s+/).filter(Boolean) } : undefined,
-    } satisfies PresetAddInput),
-    onSuccess: (res) => { qc.invalidateQueries({ queryKey: ["apps"] }); if (isProposed(res)) setPR(res.pullRequest); else onAdded(f.name); },
+    } satisfies PresetAddInput); },
+    onSuccess: (res) => { qc.invalidateQueries({ queryKey: ["apps"] }); if (isProposed(res)) setPR(res.pullRequest); else onAdded(name); },
   });
-  if (pr) return <PullRequestNotice pr={pr} repository={repository} onDone={() => onAdded(f.name)} />;
+  const form = useCreateForm({ problems: presetProblems({ ...f, placeholders: p.placeholders ?? [], values }), mutation: add, values: { f, values, serverURL, scopes },
+    send: () => add.mutate(), fields: ["displayName", "name"] });
+  if (pr) return <PullRequestNotice pr={pr} repository={repository} onDone={() => onAdded(name)} />;
+  const e = form.errors;
   const steps = (p.setup ?? "").split(/\n(?=\d+\.\s)/).map((s) => s.replace(/^\d+\.\s*/, ""));
   const callback = p.setup.match(/https?:\/\/\S+\/connections\/callback/)?.[0] ?? "";
   return (
-    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (!add.isPending) add.mutate(); }} aria-label={`Add ${p.displayName}`}>
+    <form {...form.form} className="space-y-4" aria-label={`Add ${p.displayName}`}>
       <section className="space-y-2 rounded-md border border-line p-4">
         <h2 className="font-semibold">At {p.displayName}</h2>
         <ol className="list-decimal space-y-1 pl-5">{steps.map((s, i) => <li key={i}>{s}</li>)}</ol>
@@ -57,19 +67,21 @@ function SetupForm({ p, onAdded }: { p: PresetView; onAdded: (app: string) => vo
       <section className="space-y-3 rounded-md border border-line p-4">
         <h2 className="font-semibold">In Ambit</h2>
         {(p.placeholders ?? []).map((ph) => (
-          <label key={ph.name} className="block"><span className="mb-1 block text-muted">{ph.label}</span>
-            <input id={`ph-${ph.name}`} className={field} placeholder={ph.example} required value={values[ph.name] ?? ""}
-              onChange={(e) => setValues({ ...values, [ph.name]: e.target.value })} /></label>
+          <Field key={ph.name} name={ph.name} label={ph.label} error={e[ph.name]}>
+            {(fp) => <input {...fp} className={inputClass} placeholder={ph.example} value={values[ph.name] ?? ""} onChange={(ev) => setValues({ ...values, [ph.name]: ev.target.value })} />}
+          </Field>
         ))}
         <div className="grid grid-cols-2 gap-3">
-          <label className="block"><span className="mb-1 block text-muted">Name</span>
-            <input id="preset-name" className={field} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required /></label>
-          <label className="block"><span className="mb-1 block text-muted">Name users see</span>
-            <input id="preset-display" className={field + " font-sans"} value={f.displayName} onChange={(e) => setF({ ...f, displayName: e.target.value })} required /></label>
-          <label className="block"><span className="mb-1 block text-muted">{p.clientIDLabel}</span>
-            <input id="preset-client-id" aria-label="Client ID" className={field} value={f.clientID} onChange={(e) => setF({ ...f, clientID: e.target.value })} required /></label>
-          <label className="block"><span className="mb-1 block text-muted">{p.clientSecretLabel}</span>
-            <input id="preset-client-secret" aria-label="Client secret" type="password" autoComplete="new-password" className={field} value={f.clientSecret} onChange={(e) => setF({ ...f, clientSecret: e.target.value })} required /></label>
+          <div className="col-span-2">
+            <NameField label="Name users see" value={f.displayName} onChange={(v) => setF({ ...f, displayName: v })} error={e.displayName ?? e.name}
+              naming={{ max: 40, fallback: "app", taken, opSuffix: operation }} />
+          </div>
+          <Field name="clientID" label={p.clientIDLabel} error={e.clientID}>
+            {(fp) => <input {...fp} aria-label="Client ID" className={inputClass} value={f.clientID} onChange={(ev) => setF({ ...f, clientID: ev.target.value })} />}
+          </Field>
+          <Field name="clientSecret" label={p.clientSecretLabel} error={e.clientSecret}>
+            {(fp) => <input {...fp} aria-label="Client secret" type="password" autoComplete="new-password" className={inputClass} value={f.clientSecret} onChange={(ev) => setF({ ...f, clientSecret: ev.target.value })} />}
+          </Field>
         </div>
         <details>
           <summary className="cursor-pointer text-accent-text">Advanced: server URL and scopes</summary>
@@ -86,8 +98,7 @@ function SetupForm({ p, onAdded }: { p: PresetView; onAdded: (app: string) => vo
             : `${p.displayName} offers no way to revoke a user's access. Ambit deletes its copy; access ends when the token expires.`}
         </p>
         <p className="text-small text-muted">The secret goes straight into a Kubernetes Secret. It is never shown again and never goes to Git.</p>
-        {add.isError && <p className="text-bad" role="alert">{add.error.message}</p>}
-        <Button type="submit" className="w-auto" disabled={add.isPending}>Add {p.displayName}</Button>
+        <SubmitBar label={`Add ${p.displayName}`} verb={`add ${p.displayName}`} pending={add.isPending} problems={form.problems} formError={form.formError} />
       </section>
     </form>
   );

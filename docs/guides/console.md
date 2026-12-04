@@ -94,6 +94,24 @@ Adding a server is a page of its own, `/servers/new`, not part of the column. An
 
 The console has no way to remove a server yet, so the page has no danger zone.
 
+## Access rules: the panel and the form pages
+
+On **Access rules**, a click on a row opens the rule's panel: who it lets in, what they can use, its status and the policy the gateway enforces. Every model and MCP server name in the panel is a link to its page (`/models/<name>`, `/servers/<name>`).
+
+![Access rules with the panel of the rule engineering: the model and server names are links.](../assets/console/menu.png)
+
+**New rule** and **Edit** (admins) open a full-width page, because the form has room-hungry parts: the tool list of each MCP server and the argument limits.
+
+- **New rule** is `/access-rules/new`. Give the rule a name (any characters; the console shows the Kubernetes name it makes from it), choose who it lets in, and choose the models and MCP tools. **Create rule** saves it.
+- **Edit** is `/access-rules/<name>/edit`, where `<name>` is the object name. The form has the same fields as the new page, without the name.
+- **Cancel** and **Save changes** return to the list with the same filter, and the rule selected.
+- **New rule with this model** (or **with this MCP server**), on a model or server that no rule names, opens the new page with that model or server already chosen: `/access-rules/new?model=<name>`.
+- The old address `/access-rules?edit=<name>` still works: it opens the edit page.
+
+![The edit page of the rule eng-time: who, the models, and the tools of the time server with an argument limit.](../assets/console/rule-form-edit.png)
+
+Mistakes are shown next to the field with the reason, and the button says what is still to do. A rule that is managed in Git shows the same behaviour as in the panel: read-only in direct mode, and **Save changes** opens a pull request in GitOps mode. A rule that someone deleted while you edit it keeps its form, under a banner, with **Save changes** off. The page is for admins only.
+
 ## What the pages say when something is not normal
 
 | Situation | What you see |

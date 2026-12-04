@@ -116,7 +116,7 @@ Esc closes either panel.
 | 768 to 1279 pixels | A rail; the pages of a section open in a layer | A drawer over the list, with a close button |
 | Under 768 pixels | A **Menu** button in the top bar opens a drawer | Below the list |
 
-- **The right column** (on Access rules: the details and the form of a rule; on MCP servers: the requests that wait for an approver) is resizable like the menu. Drag its left edge, or focus it ("Resize rule details") and use the arrow keys; double-click resets it. Its width is remembered for each kind of column, not for each page.
+- **The right column** (on Access rules: the details of a rule; on MCP servers: the requests that wait for an approver) is resizable like the menu. Drag its left edge, or focus it ("Resize rule details") and use the arrow keys; double-click resets it. Its width is remembered for each kind of column, not for each page.
 - **The drawer** of the menu (phone) and of the right column (tablet) closes with the close button, Esc, a tap on the dimmed page, or by choosing a page. The focus moves into the drawer and stays in it while it is open, and goes back to the button, or to the row, that opened it.
 - **Tables** that are wider than the screen scroll inside their own frame; the page itself never scrolls sideways, also not at 400 % zoom.
 - Buttons and menu rows are at least 44 pixels high on a phone.

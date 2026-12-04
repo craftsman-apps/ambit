@@ -6,6 +6,7 @@ import { ApiError } from "@/api";
 import { LoginPage } from "@/routes/login";
 import { HomePage } from "@/routes/home";
 import { AccessRulesPage } from "@/routes/access-rules";
+import { EditRulePage, NewRulePage, ruleFormSearch } from "@/routes/access-rule-form";
 import { ModelsPage } from "@/routes/models";
 import { ModelPage } from "@/routes/model-detail";
 import { ServersPage } from "@/routes/servers";
@@ -45,11 +46,14 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/login", component: LoginPage }),
   createRoute({
     getParentRoute: () => rootRoute, path: "/access-rules", component: AccessRulesPage,
-    validateSearch: (s: Record<string, unknown>): { rule?: string; edit?: string } => ({
+    validateSearch: (s: Record<string, unknown>): { rule?: string; edit?: string; filter?: string } => ({
       rule: typeof s.rule === "string" ? s.rule : undefined,
-      edit: typeof s.edit === "string" ? s.edit : undefined,
+      edit: typeof s.edit === "string" ? s.edit : undefined, // an old link: the list sends it to the form page
+      filter: typeof s.filter === "string" ? s.filter : undefined,
     }),
   }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/access-rules/new", component: NewRulePage, validateSearch: ruleFormSearch }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/access-rules/$name/edit", component: EditRulePage, validateSearch: ruleFormSearch }),
   createRoute({
     getParentRoute: () => rootRoute, path: "/models", component: ModelsPage,
     validateSearch: (s: Record<string, unknown>): { model?: string } => ({ model: objectName(s.model) }),

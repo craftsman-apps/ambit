@@ -273,8 +273,8 @@ Records written before this release do not have them, and keep exporting with em
 
 The **Audit** page (**Evidence → Audit**, admins) has the fields **Agent**, **Declared platform** and **Entrance** (private
 or public) next to **Email**. Every field is optional and they can be combined (see [Audit](audit.md)). A call made with an agent's
-key has an **agent** badge. Under it the row says which agent (and its mode), the declared platform, the owner when the key
-was issued and, if the agent was moved since, the owner now. A call that came in through the public entrance has a
+key has an **agent** badge. Click the row to open the [call panel](audit.md#the-call-panel): it says which agent (and its
+mode), the declared platform, the owner when the key was issued and the owner now. A call that came in through the public entrance has a
 **public** badge. **Export CSV** has the same eight columns as `calls.csv`, after the columns it had before, and `call_id` last. **Search Audit for
 this agent** on the agent's page opens the search for it.
 

@@ -1,0 +1,93 @@
+// The Audit call panel (issue 480): a click on a row opens it (?call=<call ID>). It holds every fact of the call, so a row is one
+// line. Built on the detail kit; a call has no page of its own, so there is no "Open full page" link.
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { useModels } from "@/api";
+import { DetailGate, DetailHeader, Facts, Problems, QuickLook, Section, TitleHeading, useDetail } from "@/components/detail";
+import { Status } from "@/components/shell";
+import { compressionLines, callFacts, failed, injectionTag, modeHelp, refused, target, what, type Call } from "@/lib/audit-call";
+import { guardLabel, outcomeLabel } from "@/lib/audit-mode";
+
+const linkClass = "text-accent-text underline";
+
+// The Outcome of a call, with the status the person got. An audit-only verdict (would be refused, mark missing) is shown with it.
+export function OutcomeCell({ c, note = false }: { c: Call; note?: boolean }) {
+  const g = guardLabel(c.promptGuard, c.status);
+  if (g) return <Status ready={g.tone === "bad" ? "False" : "Unknown"} text={g.text} />;
+  const o = outcomeLabel(c.outcome, c.status);
+  if (o) return <>
+    <Status ready={o.tone === "bad" ? "False" : "Unknown"} text={o.text} />
+    {note && o.note && <span className="block text-small text-muted">{o.note}</span>}
+    {note && c.outcome === "would-refuse" && <span className="block text-small text-muted">Served in audit-only mode; judged when it was served ({c.mark})</span>}
+  </>;
+  return refused(c) ? <Status ready="False" text={`Refused by policy (${c.status})`} />
+    : failed(c) ? <Status ready="Unknown" text={`Failed (${c.status})`} /> : <Status ready="True" text={`OK (${c.status})`} />;
+}
+
+// The server and the model are links to their pages. The model of a call is the name clients send, so the page is found by it.
+function Where({ c }: { c: Call }) {
+  const models = useModels().data ?? [];
+  const m = models.find((x) => x.model === c.model);
+  return (
+    <>
+      {c.server && <Link to={`/servers/${encodeURIComponent(c.server)}`} className={`font-mono ${linkClass}`}>{c.server}</Link>}
+      {!c.server && c.model && (m ? <Link to={`/models/${encodeURIComponent(m.name)}`} className={`font-mono ${linkClass}`}>{c.model}</Link> : <span className="font-mono">{c.model}</span>)}
+      {c.router && <span className="block text-small text-muted">{target(c)}</span>}
+    </>
+  );
+}
+
+function CallTop({ c }: { c: Call }) {
+  const facts = callFacts(c);
+  const at = facts.findIndex(([l]) => l === "What") + 1; // the server or model comes right after what the call was
+  const items: [string, React.ReactNode][] = facts.map(([l, v]) => [l, l === "Call ID" || l === "Request path" ? <span className="font-mono">{v}</span> : v]);
+  if (c.server || c.model) items.splice(at, 0, [c.server ? "MCP server" : "Model", <Where c={c} />]);
+  return (
+    <>
+      <DetailHeader title={what(c)} name={c.callId ?? ""} status={<OutcomeCell c={c} note />} />
+      <Problems items={c.error ? [`Reason: ${c.error}`] : []} tone={refused(c) ? "bad" : "warn"} />
+      <Facts items={items} />
+      {c.injection && (
+        <Section id="injection" title="Injection guard">
+          <p><span data-testid="injection-tag" className={`rounded border border-line px-1 text-small ${injectionTag[c.injection.action].tone}`} title={injectionTag[c.injection.action].help}>{injectionTag[c.injection.action].text}</span></p>
+          <p className="mt-1 text-muted" data-testid="injection-rules">Rules: {c.injection.rules.join(", ")}</p>
+          <p className="mt-1 text-small text-muted">Mode: {c.injection.mode}. Records name the rules and never hold the text of a result.</p>
+        </Section>
+      )}
+      {c.compression && (
+        <Section id="compression" title="Result compression">
+          <p><span data-testid="compression-tag" className="rounded border border-line px-1 text-small text-muted" title={modeHelp[c.compression.mode]}>{c.compression.mode === "shorten" ? "shortened" : "compressed"}</span></p>
+          {compressionLines(c.compression).map((l, i) => <p key={i} className="mt-1 text-muted">{l}</p>)}
+        </Section>
+      )}
+    </>
+  );
+}
+
+// q: the search's period, because a call is read by its ID inside it. A call that is on the page already is shown at once and read again.
+export function AuditCallPanel({ id, onClose, from, to, row }: { id: string; onClose: () => void; from: string; to: string; row?: Call }) {
+  const q = useQuery({
+    queryKey: ["audit-call", id, from, to], retry: false, initialData: row ? { calls: [row] } : undefined, staleTime: row ? Infinity : 0, // a row on the page is the whole call
+    queryFn: async () => {
+      const r = await fetch(`/api/audit?${new URLSearchParams({ call: id, from, to, limit: "1" })}`, { credentials: "same-origin" });
+      if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `The call could not be read (${r.status})`);
+      return r.json() as Promise<{ calls: Call[] }>;
+    },
+    select: (d) => d.calls,
+  });
+  const d = useDetail(q, (c) => c.callId === id, id);
+  return (
+    <QuickLook key={id} onClose={onClose}>
+      {d.state === "notFound" ? (
+        <div className="space-y-2">
+          <TitleHeading>Call not found</TitleHeading>
+          <p role="alert">No call with this ID is in the period of this search ({from} to {to}, UTC). Set the dates to include it. Audit keeps calls for a year.</p>
+        </div>
+      ) : (
+        <DetailGate state={d.state} kind="call" name={id} error={d.error} onRetry={d.retry} listHref="/audit">
+          {d.item && <CallTop c={d.item} />}
+        </DetailGate>
+      )}
+    </QuickLook>
+  );
+}

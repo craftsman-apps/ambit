@@ -34,6 +34,21 @@ No field in the console accepts a key, and the other fields refuse text that loo
 
 A key that was deleted is not in the list. Its calls are still in Audit: open a link with its ID, and the list shows "Key abcdefghij23 (not in the list)".
 
+## The call panel
+
+Each call is one line in the table: the time, what it was, the server or model, the outcome and the tokens, with short badges (service account, agent, public, injection, shortened). Click a row, or focus it with Tab and press Enter, to open the **call panel** on the right (on a tablet it is a drawer; on a phone it is under the table). **Esc** closes it, and **Up** and **Down** move to the call before or after. The panel holds every fact of the call:
+
+- the time (UTC), and who made it: a person, a service account, or an agent with its mode, its declared platform (what the owner said; Ambit does not check it), the owner when the key was made, and the owner now;
+- what it was called with (a personal or agent key, a service account key, a sign-in token) and the key ID, never a key;
+- the entrance (private or public), the request, and the **MCP server** or **model**, each a link to its page;
+- the outcome and the reason, and, in [audit-only mode](guides/audit-only.md), the verdict and the version of the rules;
+- what the prompt guard did, the injection rules that found something, and the result compression lines (never the content of a result);
+- the tokens, and the call ID.
+
+![The call panel next to the Audit table: an MCP call with its injection finding and its compressed result.](assets/console/audit-call.png)
+
+The call ID is in the address (`?call=<id>`), so you can send a link to one call. The page finds the call in the period of the search (the two days in the dates): if you open a link to an old call, set **From** and **To** to include it. A call from before 0.5.0 has no call ID and no panel.
+
 ## The search is in the address
 
 Every field of the search, the period and the page are in the address of the page, so you can send a link, open it in another tab and get the same form and the same results. **Back** goes to the earlier search. The names are the same as in the API:
@@ -46,6 +61,7 @@ Every field of the search, the period and the page are in the address of the pag
 | `platform` | The declared platform |
 | `from`, `to` | Days (UTC), `2026-12-03` |
 | `page` | The page, from 1 |
+| `call` | A call ID: opens the call panel (see above). Searching again closes it |
 | `protocol` | `true` shows protocol messages |
 | `mode` | `invalid` (requests with an invalid key) or `approvals` (MCP app requests and approvals) |
 
@@ -73,6 +89,7 @@ Choose another **Search** mode to list the requests made with an **invalid key**
 | `ingress` | `private` or `public` |
 | `model`, `server`, `tool` | A name, at most 200 characters, exactly as the call rows show it |
 | `outcome` | `allowed`, `refused`, `failed` or `would-refuse` |
+| `call` | A call ID (the `callId` of a call): exactly one call, or none. Give a `from` and a `to` that include its time. The console uses it to open the call panel |
 | `key` | A **key ID**: 12 characters from `a-z` and `2-7`. Take it from `GET /api/admin/keys` (`id`). Anything else, a key included, gives `400` and is not repeated in the answer. The text filters (`email`, `agent`, `platform_declared`, `model`, `server`, `tool`) refuse a value that holds a key (`ambit_` and more characters) in the same way |
 | `identity` | `service-account`, `key` or `jwt` |
 | `guard` | `any` lists only the calls the prompt guard acted on: it rejected them, would have rejected them (audit-only mode) or masked them. The Overview uses it to count guard findings |

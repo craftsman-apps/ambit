@@ -1,0 +1,45 @@
+// The call panel's facts (issue 480). Pure functions, so they run without a browser.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { callFacts, whoText, what, outcome } from "../src/lib/audit-call.ts";
+
+const base = { time: "2026-12-04T09:58:00Z", email: "user01@example.com", route: "ambit/llm", method: "", server: "", tool: "", model: "", status: "200", error: "", inputTokens: 0, outputTokens: 0, router: "", label: "", labelReason: "" };
+const facts = (c) => Object.fromEntries(callFacts(c));
+
+test("an LLM call: time, who, entrance, tokens, key; nothing empty", () => {
+  const f = facts({ ...base, model: "gpt-4o", callId: "c1", inputTokens: 120, outputTokens: 40, keyId: "aaaaaaaaaaaa", identity: "key", ingress: "private", path: "/v1/chat/completions" });
+  assert.equal(f["Time (UTC)"], "2026-12-04 09:58:00");
+  assert.equal(f.Who, "user01@example.com");
+  assert.equal(f["Called with"], "A personal or agent key, key ID aaaaaaaaaaaa");
+  assert.equal(f.Entrance, "Private");
+  assert.equal(f.Tokens, "120 in / 40 out");
+  assert.equal(f["Call ID"], "c1");
+  assert.equal(f["Audit-only verdict"], undefined);
+  assert.equal(f["Owner now"], undefined);
+});
+
+test("an agent call: the agent, its mode, the platform and the owner then and now", () => {
+  const c = { ...base, agent: "grok-bot", agentMode: "itself", agentOwnerAtIssue: "a@x", agentOwnerNow: "", platformDeclared: "grok" };
+  assert.equal(whoText(c), "Agent grok-bot (itself mode)");
+  const f = facts(c);
+  assert.equal(f["Owner when the key was made"], "a@x");
+  assert.equal(f["Owner now"], "not known (the agent was removed)");
+  assert.match(f["Declared platform"], /^Grok Bot \(what the owner said/);
+});
+
+test("a service account, an invalid key and a call with no person", () => {
+  assert.equal(whoText({ ...base, identity: "service account", email: "ci@svc.ambit.internal" }), "Service account ci@svc.ambit.internal");
+  assert.match(whoText({ ...base, identity: "invalid key", email: "" }), /^No person: the key was wrong/);
+  assert.equal(facts({ ...base, identity: "invalid key", email: "", clientAddress: "10.0.0.1" })["From address"], "10.0.0.1");
+  assert.equal(whoText({ ...base, email: "" }), "No person");
+});
+
+test("a refused call in audit-only mode: the verdict and the rules version", () => {
+  const c = { ...base, route: "ambit/mcp", method: "tools/call", tool: "delete_repo", status: "403", error: "authorization denied for tool delete_repo", mark: "refuse:tool", rulesVersion: "3f9a1c2b7d10", outcome: "would-refuse", promptGuard: "audit" };
+  const f = facts(c);
+  assert.equal(f["Audit-only verdict"], "refuse:tool (rules version 3f9a1c2b7d10)");
+  assert.equal(f.What, "tools/call · delete_repo");
+  assert.equal(f["Prompt guard"], "Would have refused it (audit-only mode)");
+  assert.equal(what(c), "tools/call · delete_repo");
+  assert.equal(outcome({ ...base, status: "403", error: "x" }), "Refused by policy");
+});

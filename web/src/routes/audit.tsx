@@ -2,48 +2,16 @@ import { useEffect, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
+import { useQuickLook } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
+import { SideLayout } from "@/components/side-layout";
 import { useConfig } from "@/api";
 import { csvRow } from "@/lib/csv";
-import { knownPlatforms, platformText } from "@/lib/agents";
-import { guardLabel, isStale, outcomeLabel, switchCheck, utcMinute, type Outcome, type WouldRefuse } from "@/lib/audit-mode";
+import { knownPlatforms } from "@/lib/agents";
+import { isStale, switchCheck, utcMinute, type WouldRefuse } from "@/lib/audit-mode";
+import { injectionTag, modeHelp, outcome, target, utc, what, type Call } from "@/lib/audit-call";
+import { AuditCallPanel, OutcomeCell } from "@/routes/audit-call";
 
-type Call = { time: string; email: string; route: string; method: string; server: string; tool: string; model: string; status: string; error: string; inputTokens: number; outputTokens: number; router: string; label: string; labelReason: string;
-  // Audit-only mode: the verdict written when the request was served, the rules it was judged by, and its class.
-  accessMode?: string; mark?: string; rulesVersion?: string; outcome?: Outcome;
-  // The request path (/v1/models is a model list), and for a request with an invalid key the address it came from.
-  path?: string; identity?: string; clientAddress?: string; keyId?: string;
-  // What the prompt guard did: reject, audit (would refuse), mask, allow, or empty.
-  promptGuard?: string;
-  // What the guard did to the tool result (#203); absent when it did not compress it or its record did not arrive.
-  compression?: Compression;
-  // What the injection guard found in the tool result (protection.injectionGuard): the strongest action and the rule names; never the text.
-  injection?: Injection;
-  // The agent whose key or token made the call (docs/agents.md, experimental). The platform is what the owner declared, never a proof.
-  agent?: string; agentMode?: "person" | "itself"; agentOwnerAtIssue?: string; agentOwnerNow?: string; platformDeclared?: string;
-  grantId?: string; tokenIssuer?: string; ingress?: "private" | "public";
-  // The call's ID (ambit.call_id), absent before 0.5.0: the call panel and links name a call by it.
-  callId?: string };
-type Injection = { action: "found" | "masked" | "rejected"; mode: string; rules: string[] };
-type Compression = { mode: string; bytesIn: number; bytesOut: number; match: string;
-  parts: { part: number; type: string; bytesIn: number; bytesOut: number; omitted: number }[] };
-const injectionTag: Record<Injection["action"], { text: string; help: string; tone: string }> = {
-  found: { text: "injection found", help: "Prompt-injection text was found in the result (audit mode: the result was not changed)", tone: "text-warn" },
-  masked: { text: "injection masked", help: "Prompt-injection text was replaced or removed before the client got the result", tone: "text-warn" },
-  rejected: { text: "injection refused", help: "The result was withheld because it held prompt-injection text", tone: "text-bad" },
-};
-const kb = (n: number) => n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} KB`;
-const modeHelp: Record<string, string> = { shorten: "shorten: parts were left out", lossless: "lossless: same information, fewer bytes" };
-// "Result shortened: 37.2 KB → 9.8 KB (shorten, logs, 14 parts left out)", one line per compressed text.
-const compressionLines = (z: Compression) => z.parts.map((p) => `${z.parts.length > 1 ? `Text ${p.part + 1}: r` : "R"}esult ${z.mode === "shorten" ? "shortened" : "compressed"}: ${kb(p.bytesIn)} → ${kb(p.bytesOut)} (${z.mode}, ${p.type}${z.mode === "shorten" ? `, ${p.omitted} ${p.omitted === 1 ? "part" : "parts"} left out` : ""})`);
-// A routed call shows the router and the model that answered, e.g. "auto → mock/echo (coding)".
-const target = (c: Call) => c.identity === "invalid key" ? `from ${c.clientAddress || "an unknown address"}` : c.router ? `${c.router} → ${c.model}${c.label || c.labelReason ? ` (${c.label || c.labelReason})` : ""}` : (c.server || c.model);
-// "Agent grok-bot-x7k2pq (person mode), declared platform Grok Bot, owner at issue a@b; owner now c@d" (the owner now only when it differs).
-// The platform is what the owner declared; Ambit does not check it.
-const agentLine = (c: Call) => [`${c.agent} (${c.agentMode === "itself" ? "itself mode" : "person mode"})`,
-  c.platformDeclared ? `declared platform: ${platformText(c.platformDeclared)}` : "",
-  c.agentOwnerAtIssue ? `owner at issue: ${c.agentOwnerAtIssue}` : "",
-  c.agentOwnerNow && c.agentOwnerNow !== c.agentOwnerAtIssue ? `owner now: ${c.agentOwnerNow}` : ""].filter(Boolean).join(" · ");
 // One step of an MCP app's request and approval (issue #112): who did what, on which server, and why it was refused.
 type AppEvent = { time: string; action: string; actor: string; role: string; server: string; request: string; requestedBy: string;
   image: string; url: string; comment: string; pullRequest: string; tools: string[]; reason: string };
@@ -64,23 +32,6 @@ async function get<T>(url: string): Promise<T> {
 const field = "w-full min-w-0 rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-body outline-none focus:border-accent";
 const th = "px-3 py-2 text-left font-mono text-label font-medium uppercase tracking-[.1em] text-muted";
 const today = () => new Date().toISOString().slice(0, 10);
-// A refusal by policy: no or bad token, a rule or offboarding said no, over budget, or a tool the
-// person may not use (logged as "authorization denied for tool" since agentgateway v1.7.0, "Unknown tool" before)
-// or that changed since it was approved.
-// A 429 is a refusal only when the gateway's budget said so ("rate limit exceeded"); without that
-// reason it came from the model provider (its own limit), which is a failure, not a policy decision.
-const refused = (c: Call) => ["401", "403"].includes(c.status) || (c.status === "429" && /rate limit/i.test(c.error))
-  || /Unknown tool|authorization denied for tool|changed since it was approved/.test(c.error);
-const failed = (c: Call) => !refused(c) && (c.error !== "" || Number(c.status) >= 400);
-const utc = (t: string) => new Date(t).toISOString().replace("T", " ").slice(0, 19);
-const what = (c: Call) => c.method ? `${c.method}${c.tool ? ` · ${c.tool}` : ""}` : c.path === "/v1/models" ? "Model list"
-  : c.identity === "invalid key" ? c.path || c.route : c.model || /llm$/.test(c.route) ? "LLM request" : c.route;
-// In audit-only mode the server classifies a record (outcome); the page's own reading applies to every other record.
-const outcome = (c: Call) => {
-  const o = guardLabel(c.promptGuard, c.status) ?? outcomeLabel(c.outcome, c.status);
-  if (o) return o.text.replace(/ \(\d+\)$/, "");
-  return refused(c) ? "Refused by policy" : failed(c) ? "Failed" : "OK";
-};
 
 function csv(calls: Call[]) {
   // The compression columns are at the end, so existing spreadsheets keep their positions (#203).
@@ -100,7 +51,7 @@ function download(name: string, text: string) {
 
 // The search state is in the address (#480): every field of the form, the period and the page, so a search can be shared
 // and Back works. A key is its ID, never the key itself.
-const searchKeys = ["email", "agent", "platform", "ingress", "model", "server", "tool", "outcome", "key", "identity", "from", "to", "page", "mode", "protocol"] as const;
+const searchKeys = ["email", "agent", "platform", "ingress", "model", "server", "tool", "outcome", "key", "identity", "from", "to", "page", "mode", "protocol", "call"] as const;
 export type AuditSearch = Partial<Record<(typeof searchKeys)[number], string>>;
 export const auditSearch = (s: Record<string, unknown>): AuditSearch => Object.fromEntries(searchKeys.map((k) => [k, typeof s[k] === "string" ? s[k] : undefined])) as AuditSearch;
 
@@ -128,7 +79,7 @@ const date = (v: string | undefined, def: string) => {
 function fromAddress(g: AuditSearch): { form: Form; page: number; protocol: boolean; badKey: boolean } | null {
   if (!Object.values(g).some((v) => v !== undefined)) return null;
   const d = blank();
-  return { badKey: (g.key !== undefined && !okKey(g.key)) || [g.email, g.model, g.server, g.tool, g.agent, g.platform].some(keyShaped),
+  return { badKey: (g.key !== undefined && !okKey(g.key)) || [g.email, g.model, g.server, g.tool, g.agent, g.platform, g.call].some(keyShaped),
     page: Math.min(maxPage, Math.max(1, Math.floor(Number(g.page)) || 1)), protocol: g.protocol === "true", form: {
     invalidKey: g.mode === "invalid", approvals: g.mode === "approvals", email: keyShaped(g.email) ? "" : g.email ?? "", agent: okName(g.agent) ?? "", platform: okName(g.platform) ?? "",
     ingress: oneOf(g.ingress, ["private", "public"]), model: noText(g.model), server: noText(g.server), tool: noText(g.tool),
@@ -172,7 +123,7 @@ export function AuditPage() {
   const q = addr?.form ?? null;
   const page = addr?.page ?? 1, protocol = addr?.protocol ?? false;
   const [form, setForm] = useState<Form>(addr?.form ?? blank());
-  const addrKey = JSON.stringify(given);
+  const addrKey = JSON.stringify({ ...given, call: undefined }); // opening or closing the call panel does not reset the form
   useEffect(() => { setForm(fromAddress(JSON.parse(addrKey))?.form ?? blank()); }, [addrKey]); // Back and Forward change the form too
   const [droppedKey, setDroppedKey] = useState(false);
   const [onlyInjection, setOnlyInjection] = useState(false);
@@ -202,6 +153,7 @@ export function AuditPage() {
   const hasInjection = all.some((c) => c.injection);
   const hasVerdicts = all.some((c) => c.outcome === "would-refuse" || c.outcome === "other-model" || c.outcome === "mark-missing");
   const shown = all.filter((c) => !onlyInjection || q?.invalidKey || c.injection); // the injection findings are read after the page is chosen: this page only
+  const ql = useQuickLook("call", shown.flatMap((c) => c.callId ? [c.callId] : []), () => "/audit", { page: false });
   const go = (f: Form, p: number, proto: boolean) => navigate({ search: toAddress(f, p, proto) });
   const search = (e: React.FormEvent) => {
     e.preventDefault();
@@ -235,7 +187,9 @@ export function AuditPage() {
   const keyMissing = form.key !== "" && !keyList.some((k) => k.id === form.key);
   return (
     <Shell crumb="Evidence / Audit">
-      <section className="space-y-4 p-5">
+      <SideLayout kind="audit" label={`Call: ${ql.selected ?? ""}`} open={ql.selected !== undefined} onClose={ql.close} defaultWidth={380}
+        side={ql.selected !== undefined && q && !addr?.badKey && !q.approvals && !q.invalidKey ? <AuditCallPanel id={ql.selected} onClose={ql.close} from={q.from} to={nextDay(q.to)} row={all.find((c) => c.callId === ql.selected)} /> : null}>
+      <section className="min-w-0 space-y-4 p-5">
         <div>
           <h1 className="text-h1 font-semibold tracking-tight">Audit</h1>
           <p className="text-muted">Every call made through the gateway, including the ones it refused, and every request for an MCP app and its decision. Search with no filter lists all calls of the period, newest first. Kept for a year. Dates and times are UTC.</p>
@@ -292,26 +246,18 @@ export function AuditPage() {
                 <thead><tr className="border-b border-line"><th className={th}>Time (UTC)</th><th className={th}>What</th><th className={th}>{q.invalidKey ? "Client" : "Server / model"}</th><th className={th}>Outcome</th><th className={th}>Tokens</th></tr></thead>
                 <tbody>
                   {shown.map((c, i) => (
-                    <tr key={c.callId || i} className="border-b border-line-soft align-top">
+                    <tr key={c.callId || i} {...(c.callId ? ql.rowProps(c.callId) : {})} className={c.callId ? ql.rowClass(c.callId) : "border-b border-line-soft"} data-testid="audit-row">
                       <td className="whitespace-nowrap px-3 py-2 font-mono text-small">{utc(c.time)}</td>
-                      <td className="px-3 py-2 font-mono">{what(c)}{c.identity === "service account" && (
+                      <td className="whitespace-nowrap px-3 py-2 font-mono">{what(c)}{c.identity === "service account" && (
                         <span data-testid="sa-badge" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted" title={`Called with the service account key ${c.keyId ?? ""}`}>service account</span>)}
                         {c.agent && <span data-testid="agent-badge" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted"
                           title={`Called with a key of the agent ${c.agent} (${c.agentMode === "itself" ? "itself mode" : "person mode"})`}>agent</span>}
                         {c.ingress === "public" && <span data-testid="ingress-badge" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted" title="The call came in through the public entrance">public</span>}
-                        {c.agent && <span data-testid="agent-detail" className="block font-sans text-small text-muted">{agentLine(c)}</span>}
-                        {c.injection && <>
-                          <span data-testid="injection-tag" className={`ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small ${injectionTag[c.injection.action].tone}`} title={injectionTag[c.injection.action].help}>{injectionTag[c.injection.action].text}</span>
-                          <span data-testid="injection-rules" className="block font-sans text-small text-muted">Rules: {c.injection.rules.join(", ")}</span>
-                        </>}
-                        {c.compression && <>
-                          <span data-testid="compression-tag" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted" title={modeHelp[c.compression.mode]}>{c.compression.mode === "shorten" ? "shortened" : "compressed"}</span>
-                          {compressionLines(c.compression).map((l, j) => <span key={j} className="block font-sans text-small text-muted">{l}</span>)}
-                        </>}</td>
-                      <td className="px-3 py-2 font-mono text-small">{target(c)}</td>
-                      <td className="px-3 py-2"><OutcomeCell c={c} />
-                        {c.error && <span className="block text-small text-muted">{c.error}</span>}</td>
-                      <td className="px-3 py-2 font-mono text-small tabular-nums">{c.inputTokens || c.outputTokens ? `${c.inputTokens} in / ${c.outputTokens} out` : ""}</td>
+                        {c.injection && <span data-testid="injection-tag" className={`ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small ${injectionTag[c.injection.action].tone}`} title={injectionTag[c.injection.action].help}>{injectionTag[c.injection.action].text}</span>}
+                        {c.compression && <span data-testid="compression-tag" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted" title={modeHelp[c.compression.mode]}>{c.compression.mode === "shorten" ? "shortened" : "compressed"}</span>}</td>
+                      <td className="max-w-64 truncate px-3 py-2 font-mono text-small" title={target(c)}>{target(c)}</td>
+                      <td className="whitespace-nowrap px-3 py-2"><OutcomeCell c={c} /></td>
+                      <td className="whitespace-nowrap px-3 py-2 font-mono text-small tabular-nums">{c.inputTokens || c.outputTokens ? `${c.inputTokens} in / ${c.outputTokens} out` : ""}</td>
                     </tr>
                   ))}
                   {shown.length === 0 && <tr><td colSpan={5} className="px-3 py-6 text-muted">{q.invalidKey ? "No requests with an invalid key in this period." : `No calls${describe(q, keyList) ? " " + describe(q, keyList) : ""} in this period.`}</td></tr>}
@@ -329,6 +275,7 @@ export function AuditPage() {
           </>
         )}
       </section>
+      </SideLayout>
     </Shell>
   );
 }
@@ -361,20 +308,6 @@ function AppEvents({ events, limited, onExport }: { events: AppEvent[]; limited:
       </table>
     </div>
   </>;
-}
-
-// The Outcome cell. An audit-only verdict (would be refused, mark missing) is shown with the status the person got.
-function OutcomeCell({ c }: { c: Call }) {
-  const g = guardLabel(c.promptGuard, c.status);
-  if (g) return <Status ready={g.tone === "bad" ? "False" : "Unknown"} text={g.text} />;
-  const o = outcomeLabel(c.outcome, c.status);
-  if (o) return <>
-    <Status ready={o.tone === "bad" ? "False" : "Unknown"} text={o.text} />
-    {o.note && <span className="block text-small text-muted">{o.note}</span>}
-    {c.outcome === "would-refuse" && <span className="block text-small text-muted">Served in audit-only mode; judged when it was served ({c.mark})</span>}
-  </>;
-  return refused(c) ? <Status ready="False" text={`Refused by policy (${c.status})`} />
-    : failed(c) ? <Status ready="Unknown" text={`Failed (${c.status})`} /> : <Status ready="True" text={`OK (${c.status})`} />;
 }
 
 const num = (n: number) => n.toLocaleString("en-US");

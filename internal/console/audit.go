@@ -202,7 +202,7 @@ const callsWhere = `WHERE LogAttributes['ambit.kind'] = '' -- gateway records on
   AND ({ingress:String} = '' OR LogAttributes['ambit.ingress'] = {ingress:String})
   AND ({model:String} = '' OR ` + callModelSQL + ` = {model:String} OR LogAttributes['ambit.router'] = {model:String})
   AND ({server:String} = '' OR LogAttributes['mcp.target'] = {server:String})
-  AND ({tool:String} = '' OR LogAttributes['gen_ai.tool.name'] != {tool:String})
+  AND ({tool:String} = '' OR LogAttributes['gen_ai.tool.name'] = {tool:String})
   AND ({key:String} = '' OR LogAttributes['ambit.key_id'] = {key:String})
   AND ({call:String} = '' OR LogAttributes['ambit.call_id'] = {call:String})
   AND ({identity:String} = '' OR LogAttributes['ambit.identity'] = {identity:String})

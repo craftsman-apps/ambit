@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { sendJSON, useModels, useMyAccess } from "@/api";
 import { cn } from "@/lib/utils";
 import { FIRST_USE_TIMEOUT_MS, firstUseLine, nextTabId, shellNames, toolTabs, usableModelIds, type Block, type Scope, type Shell as ShellName } from "@/lib/tool-setup";
 import { Button } from "@/components/ui/button";
 import { Field, SubmitBar, useCreateForm } from "@/components/form";
 import { keyProblems } from "@/lib/forms";
-import { keyNotes } from "@/lib/key-detail";
+import { addressDropped, addressDroppedText, keyNotes } from "@/lib/key-detail";
 import { Shell } from "@/components/shell";
 
 export type KeyView = { id: string; name: string; prefix: string; scope: "llm" | "mcp" | "both"; created: string;
@@ -193,6 +193,7 @@ export function KeysPage() {
   const q = useKeys();
   const navigate = useNavigate();
   const [creating, setCreating] = useState(false);
+  const dropped = useRouterState({ select: (s) => !!(s.location.state as unknown as Record<string, unknown>)[addressDropped] });
   const enabled = q.data?.settings.enabled;
   const available = q.data?.settings.lastUsedAvailable ?? false;
   return (
@@ -206,6 +207,7 @@ export function KeysPage() {
           </div>
           {enabled && !creating && <Button className="w-auto shrink-0" onClick={() => setCreating(true)}>Create key</Button>}
         </div>
+        {dropped && <p role="status" data-testid="address-dropped">{addressDroppedText}</p>}
         {q.data && !enabled && <p className="text-muted">Keys are switched off by your administrator.</p>}
         {creating && q.data && <CreateKey settings={q.data.settings} onClose={() => setCreating(false)} />}
         {q.isError && <p className="text-bad" role="alert">{q.error.message}</p>}

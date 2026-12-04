@@ -23,7 +23,7 @@ import { BudgetsPage } from "@/routes/budgets";
 import { DependenciesPage } from "@/routes/dependencies";
 import { KeysPage } from "@/routes/keys";
 import { KeyPage } from "@/routes/key-detail";
-import { keyIdOf } from "@/lib/key-detail";
+import { addressDropped, keyIdOf } from "@/lib/key-detail";
 import { CLIPage } from "@/routes/cli";
 import { AgentsPage } from "@/routes/agents";
 import { SettingsKeysPage } from "@/routes/settings-keys";
@@ -42,7 +42,15 @@ const queryClient = new QueryClient({ defaultOptions: { queries: { retry: (n, e)
 // The router reads ?model=123 and ?server=true as a number and a boolean; an object name is always text.
 const objectName = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : undefined);
 
-const rootRoute = createRootRoute({ component: Outlet });
+// To /keys with a flag in the history state (never the value): My keys says why the address was changed.
+const dropFromAddress = () => redirect({ to: "/keys", search: {}, replace: true, state: { [addressDropped]: true } as never });
+
+// Every address under /keys/ that is not exactly /keys/<key ID> (a key, a key and more path, a broken escape) goes first; the root route
+// runs even when no route matches the rest of the path.
+const rootRoute = createRootRoute({
+  component: Outlet,
+  beforeLoad: ({ location }) => { if (location.pathname.startsWith("/keys/") && !/^\/keys\/[a-z2-7]{12}\/?$/.test(location.pathname)) throw dropFromAddress(); },
+});
 const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/", component: HomePage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/login", component: LoginPage }),
@@ -72,17 +80,24 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/evidence", component: EvidencePage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/apps", component: AppsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/apps/add/$id", component: AppPresetPage }),
-  // A key's page is /keys/<key ID>. An old link /keys?key=<key ID> goes there; a value that is not a key ID (a key, say) is dropped.
+  // A key's page is /keys/<key ID>. An old link /keys?key=<key ID> goes there. The console never takes a key in an address: a value that is
+  // not a key ID is replaced at once (history.replaceState, by the router's replace) with /keys and a short message, so it stays neither
+  // in the address bar nor in the Back history.
   createRoute({
     getParentRoute: () => rootRoute, path: "/keys", component: KeysPage,
     validateSearch: (s: Record<string, unknown>): { key?: string } => ({ key: typeof s.key === "string" ? s.key : undefined }),
     beforeLoad: ({ search }) => {
       if (search.key === undefined) return;
       const id = keyIdOf(search.key);
-      throw id ? redirect({ to: "/keys/$id", params: { id }, replace: true }) : redirect({ to: "/keys", search: {}, replace: true });
+      throw id ? redirect({ to: "/keys/$id", params: { id }, replace: true }) : dropFromAddress();
     },
   }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/keys/$id", component: KeyPage }),
+  createRoute({
+    getParentRoute: () => rootRoute, path: "/keys/$id", component: KeyPage,
+    beforeLoad: ({ params, location }) => {
+      if ("key" in (location.search as Record<string, unknown>)) throw redirect({ to: "/keys/$id", params: { id: params.id }, replace: true });
+    },
+  }),
   createRoute({
     getParentRoute: () => rootRoute, path: "/agents", component: AgentsPage,
     validateSearch: (s: Record<string, unknown>): { agent?: string } => ({ agent: typeof s.agent === "string" ? s.agent : undefined }),

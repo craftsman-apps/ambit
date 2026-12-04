@@ -13,6 +13,9 @@ export const scopeWords = { llm: "LLM", mcp: "MCP", both: "LLM and MCP" } as con
 
 // A key ID is 12 characters of lowercase letters and 2 to 7. Anything else in an address (a key, say) is not an ID and is never echoed.
 export const keyIdOf = (v: unknown) => typeof v === "string" && /^[a-z2-7]{12}$/.test(v) ? v : undefined;
+// The history state flag that /keys gets when the address held something that is not a key ID, and what the page says then.
+export const addressDropped = "addressDropped";
+export const addressDroppedText = "The address held something that is not a key ID, so the console removed it. The console never takes a key in an address; open a key from the list.";
 // A service account name: lowercase letters, digits and "-".
 export const accountNameOf = (v: unknown) => typeof v === "string" && /^[a-z0-9-]{1,60}$/.test(v) ? v : undefined;
 

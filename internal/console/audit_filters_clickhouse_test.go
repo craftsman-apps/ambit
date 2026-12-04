@@ -3,9 +3,13 @@ package console
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -181,5 +185,33 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 		if b, a2 := got[0], got[1]; b.CallID != "call-b" || b.Compression != nil || b.Injection != nil || a2.CallID != "call-a" || a2.Compression == nil || a2.Compression.BytesIn != 900 {
 			t.Errorf("email %q: call-b %+v %+v, call-a %+v", email, b.Compression, b.Injection, a2.Compression)
 		}
+	}
+
+	// The endpoint over the same data: no email, the first and the second page, the total, an unknown model.
+	mux := http.NewServeMux()
+	a.register(mux, func(h func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			h(w, r, Session{Email: "user10@example.com", Role: RoleAdmin})
+		}
+	})
+	get := func(q string) (int, map[string]any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/audit?from="+from.Format(time.RFC3339)+"&to="+to.Format(time.RFC3339)+"&"+q, nil))
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+	code, p1 := get("limit=1&offset=0")
+	_, p2 := get("limit=1&offset=1")
+	c1, c2 := p1["calls"].([]any), p2["calls"].([]any)
+	if code != 200 || len(c1) != 1 || len(c2) != 1 || c1[0].(map[string]any)["time"] == c2[0].(map[string]any)["time"] || p1["total"] != float64(19) || p1["limited"] != true || p2["offset"] != float64(1) {
+		t.Errorf("pages over HTTP: %d %v %v", code, p1, p2)
+	}
+	if _, none := get("model=nothing"); none["total"] != float64(0) || len(none["calls"].([]any)) != 0 || none["limited"] != false {
+		t.Errorf("unknown model over HTTP: %v", none)
+	}
+	if code, _ := get("key=ambit_" + strings.Repeat("Q", 43)); code != http.StatusBadRequest {
+		t.Errorf("a key value over HTTP: %d", code)
 	}
 }

@@ -175,7 +175,7 @@ export function toolTabs({ llm, mcp, key, model, models }: Setup, scope: Scope):
     ], steps: [
       "In Cursor, open Settings, then Models.",
       "Under API Keys, turn on \"OpenAI API Key\" and paste the key. Turn on \"Override OpenAI Base URL\" and paste the address.",
-      `Add ${ms.length > 1 ? "each model name" : "the model name"} with \"Add model\". Cursor has no settings file for this.`,
+      "Add the model name with \"Add model\". Cursor has no settings file for this.", // the same text as connect.CursorGuide (cursor_test.go checks it); with several models, add each Model name
     ] };
     if (!isPublicHttps(llm)) {
       cursor.warning = `Cursor sends its requests from Cursor's servers, not from your computer. The LLM address ${llm} is not a public HTTPS address, so Cursor cannot reach it. The address must be public HTTPS.`;

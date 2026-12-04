@@ -28,8 +28,11 @@ const DetailState = createContext({ deleted: false });
 // True on a page whose object was deleted while it was open: buttons that change the object are disabled.
 export const useDeleted = () => useContext(DetailState).deleted;
 
-// Enter on a row asks for focus to move to the panel heading once the panel shows.
-const panelFocus = { pending: false };
+// Enter on a row asks for focus to move to the panel heading once the panel shows (wantPanelFocus).
+// pending is a time limit: a request that no heading took in time (the panel is slow to load) is dropped, so it cannot
+// pull focus away later.
+const panelFocus = { until: 0 };
+const wantPanelFocus = () => { panelFocus.until = Date.now() + 2000; };
 
 const isField = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input, textarea, select, [contenteditable='true']");
 const focusRow = (name: string) => setTimeout(() => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(name)}"]`)?.focus(), 0);
@@ -57,7 +60,8 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
 
   const open = (name: string, byKeyboard = false) => {
     if (opts.page !== false && layout === "phone") { navigate({ to: pagePath(name) } as never); return; }
-    panelFocus.pending = byKeyboard;
+    if (byKeyboard && name === selected) { document.querySelector<HTMLElement>("[data-detail-title]")?.focus(); return; } // already open: nothing navigates, so move focus now
+    if (byKeyboard) wantPanelFocus();
     const without = (p: Record<string, unknown>) => Object.fromEntries(Object.entries(p).filter(([k]) => !opts.drop?.includes(k)));
     navigate({ search: ((p: Record<string, unknown>) => ({ ...without(p), [param]: name })) as never, replace: selected !== undefined, state: { quickLook: selected === undefined || pushed } as never, resetScroll: false });
   };
@@ -73,7 +77,7 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
   };
 
   useEffect(() => {
-    if (selected === undefined) return;
+    if (selected === undefined || (layout === "phone" && opts.page !== false)) return; // on a phone the panel is not drawn
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || isField(e.target)) return;
       const t = e.target as HTMLElement;
@@ -180,7 +184,7 @@ export function TitleHeading({ children, level, className, takesFocus = true }: 
   const inPanel = useContext(InPanel);
   const ref = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    if (takesFocus && (inPanel || level === 2) && panelFocus.pending) { panelFocus.pending = false; ref.current?.focus(); }
+    if (takesFocus && (inPanel || level === 2) && Date.now() < panelFocus.until) { panelFocus.until = 0; ref.current?.focus(); }
   });
   const H = (level ?? (inPanel ? 2 : 1)) === 2 ? "h2" : "h1";
   return <H ref={ref} tabIndex={-1} data-detail-title className={cn(className ?? "text-h1 font-semibold tracking-tight", "outline-none focus-visible:outline-2 focus-visible:outline-accent")}>{children}</H>;

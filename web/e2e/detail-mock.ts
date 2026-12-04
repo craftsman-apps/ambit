@@ -19,7 +19,7 @@ export const server = (o: Record<string, unknown> & { name: string }) => ({
   displayName: "", image: "", url: "", connection: "", transport: "stdio", ready: "True", message: "", tools: [], requestedBy: "", approvedBy: "", gitManaged: false,
   rules: [], changedTools: [], toolPinningOff: false, frontDoor: false, ...o });
 export const timeSrv = server({ name: "time", displayName: "Time", image: "ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad14086b356790d2d61d06cab221b85950805427be9d06d949",
-  tools: [{ name: "get_current_time", description: "Get the current time" }, { name: "convert_time", description: "Convert a time between zones" }],
+  tools: [{ name: "get_current_time", description: "Get the current time", readOnlyHint: true }, { name: "convert_time", description: "Convert a time between zones" }],
   requestedBy: "user07@example.com", approvedBy: "user10@example.com", rules: ["eng-time"] });
 export const github = server({ name: "github", displayName: "GitHub", url: "https://mcp.github.example/mcp", connection: "github", transport: "streamable-http", ready: "False", message: "Waiting for the pod",
   tools: [{ name: "list_issues" }, { name: "create_issue" }], changedTools: ["create_issue"], reader: "user10@example.com", toolsRead: "True", toolsReadAt: "2026-12-01T09:00:00Z", approvedBy: "user10@example.com" });

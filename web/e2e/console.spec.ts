@@ -198,7 +198,8 @@ test("Models and MCP servers: the quick look and the page show real objects and 
   await snap(page, "5-model-page");
   await page.goto("/servers/time");
   await expect(page.getByTestId("tool-get_current_time")).toContainText("Approved");
-  await expect(page.getByTestId("server-snippet")).toContainText(/"name":"time_[a-z_]+"/); // the first tool that is safe with no arguments; the server may list more than one
+  // the call line names a tool only when the server marks one as read-only, so the test does not pin which
+  await expect(page.getByTestId("server-snippet")).toContainText('"method":"tools/list"');
   await snap(page, "6-server-page");
 });
 

@@ -30,7 +30,7 @@ A section with no data in the current release is left out. "Who can use it" is n
    export function AgentQuickLook({ name, onClose }: { name: string; onClose: () => void }) {
      const d = useDetail(useAgents(), (a) => a.name === name, name);
      return (
-       <QuickLook key={name} label={`Quick look: ${name}`} fullPage={`/agents/${encodeURIComponent(name)}`} onClose={onClose}>
+       <QuickLook key={name} fullPage={`/agents/${encodeURIComponent(name)}`} onClose={onClose}>
          <DetailGate state={d.state} kind="agent" name={name} error={d.error} onRetry={d.retry} listHref="/agents">
            {d.item && <AgentTop a={d.item} />}
          </DetailGate>

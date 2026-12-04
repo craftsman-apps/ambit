@@ -163,9 +163,10 @@ export function ModelQuickLook({ name, onClose }: { name: string; onClose: () =>
   );
 }
 
-type Budget = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupDollarLimit: string; userDollarLimit: string };
+type Budget = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupDollarLimit: string; userDollarLimit: string; groupMinuteLimit?: number | null; userMinuteLimit?: number | null };
 const limits = (b: Budget) => [b.groupLimit != null && `${b.groupLimit} requests a day for the group`, b.userLimit != null && `${b.userLimit} for each person`,
-  b.groupDollarLimit && `$${b.groupDollarLimit} a day for the group`, b.userDollarLimit && `$${b.userDollarLimit} for each person`].filter(Boolean).join(", ");
+  b.groupDollarLimit && `$${b.groupDollarLimit} a day for the group`, b.userDollarLimit && `$${b.userDollarLimit} for each person`,
+  b.groupMinuteLimit != null && `${b.groupMinuteLimit} requests a minute for the group`, b.userMinuteLimit != null && `${b.userMinuteLimit} a minute for each person`].filter(Boolean).join(", ");
 
 // Section 5: the price. Section 5b: the budgets of the groups that can use the model. Budgets are for admins, so the
 // query is off for everyone else (a section whose query is off shows its children).
@@ -183,6 +184,7 @@ function PriceAndBudgets({ m }: { m: ModelView }) {
         {!admin ? <Empty>Only admins can see budgets.</Empty>
           : applies.length === 0 ? <Empty>No budget applies to the groups that use this model. <Link to="/budgets" className={linkClass}>Budgets</Link></Empty>
           : <ul className="space-y-1">{applies.map((b) => <li key={b.name}><Link to="/budgets" hash={b.group} className={`font-mono ${linkClass}`}>{b.group}</Link> <span className="text-muted">{limits(b)}</span></li>)}</ul>}
+        {admin && <p className="mt-2 text-small text-muted">A budget limits the people in its group. A person who is let in by name can also be limited by the budgets of the groups they belong to.</p>}
       </Section>
     </>
   );

@@ -5,8 +5,11 @@ import { ruleWho, shellUrl, sq, type RuleUse } from "./detail.ts"; // relative w
 // What a rule lets the person use of one server: its tools, or "all tools".
 export const rulesNamingServer = (rules: RuleView[], server: string): RuleUse[] =>
   rules.flatMap((r) => {
-    const sa = r.servers.find((s) => s.name === server);
-    return sa ? [{ rule: r.name, what: sa.tools?.length ? sa.tools.join(", ") : "all tools", who: ruleWho(r) }] : [];
+    const sa = r.servers.filter((s) => s.name === server); // a rule may name one server in more than one entry
+    if (sa.length === 0) return [];
+    const all = sa.some((s) => !s.tools?.length);
+    const limited = sa.some((s) => s.arguments?.length) ? " (with limits on the arguments)" : "";
+    return [{ rule: r.name, what: (all ? "all tools" : [...new Set(sa.flatMap((s) => s.tools ?? []))].join(", ")) + limited, who: ruleWho(r) }];
   });
 
 // The state of one tool of a server. The controller lists a tool in changedTools when its definition differs from the
@@ -32,10 +35,10 @@ export function serverProblems(s: ServerView): string[] {
 export const hostOf = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 export const runsText = (s: Pick<ServerView, "url" | "image">) => s.url ? `Reached by URL ${s.url}` : `Image ${s.image}`;
 
-// The tool a test call uses: the first one the server marks read-only, else the first one it does not mark as
-// destructive. A test call sends no arguments, so it must not be a tool that changes data.
-export const pickTool = (tools: Tool[]): string | undefined =>
-  (tools.find((t) => t.readOnlyHint) ?? tools.find((t) => !t.destructiveHint))?.name;
+// The tool a test call uses: the first one the server marks read-only, and no other. A test call sends no arguments,
+// so it must not change data; MCP assumes a tool that is not marked read-only may be destructive (destructiveHint
+// defaults to true), so an unmarked tool is not chosen either.
+export const pickTool = (tools: Tool[]): string | undefined => tools.find((t) => t.readOnlyHint)?.name;
 
 // The test under "Test this server": initialize, list the tools, call one. Clients see a tool as <server>_<tool>.
 export function serverSnippet(mcp: string, server: string, tool?: string) {

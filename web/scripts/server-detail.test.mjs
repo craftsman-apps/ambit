@@ -39,11 +39,19 @@ test("serverSnippet: a server with no tools read yet has no call line", () => {
   assert.doesNotMatch(s, /tools\/call/);
 });
 
-test("pickTool: a read-only tool first, then one not marked destructive, never a destructive one", () => {
+test("pickTool: only a tool marked read-only; an unmarked tool may be destructive (the MCP default), so it is not chosen", () => {
   assert.equal(pickTool([{ name: "a" }, { name: "b", readOnlyHint: true }]), "b");
-  assert.equal(pickTool([{ name: "del", destructiveHint: true }, { name: "x" }]), "x");
-  assert.equal(pickTool([{ name: "del", destructiveHint: true }]), undefined);
+  assert.equal(pickTool([{ name: "del", destructiveHint: true }, { name: "x" }]), undefined);
+  assert.equal(pickTool([{ name: "x" }]), undefined);
   assert.equal(pickTool([]), undefined);
+});
+test("rulesNamingServer: a rule that names the server twice shows both entries; argument limits are told", () => {
+  const rules = [
+    rule({ name: "two", groups: ["eng"], servers: [{ name: "time", tools: ["a"] }, { name: "time", tools: ["b", "a"] }] }),
+    rule({ name: "one-all", groups: ["eng"], servers: [{ name: "time", tools: ["a"] }, { name: "time" }] }),
+    rule({ name: "args", groups: ["eng"], servers: [{ name: "time", tools: ["a"], arguments: [{ tool: "a" }] }] }),
+  ];
+  assert.deepEqual(rulesNamingServer(rules, "time").map((r) => r.what), ["a, b", "all tools", "a (with limits on the arguments)"]);
 });
 
 test("serverProblems: a ready server has none; each problem has its own line", () => {

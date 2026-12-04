@@ -72,12 +72,12 @@ function ServerTop({ s, test }: { s: ServerView; test: React.ReactNode }) {
 }
 
 // waiting: requests that wait for an approver; the queue is the column when no server is selected, so say so here.
-export function ServerQuickLook({ name, onClose, waiting }: { name: string; onClose: () => void; waiting: number }) {
+export function ServerQuickLook({ name, onClose, onShowQueue, waiting }: { name: string; onClose: () => void; onShowQueue: () => void; waiting: number }) {
   const d = useDetail(useServers(), (s) => s.name === name, name);
   const bar = waiting > 0 && (
     <p className="mb-3 flex items-center justify-between gap-2 rounded-md border border-warn bg-warn-soft px-2.5 py-1.5 text-small" data-testid="waiting-bar">
       <span>{waiting} {waiting === 1 ? "request" : "requests"} waiting for an approver</span>
-      <button type="button" onClick={onClose} className="text-accent-text underline">Show</button>
+      <button type="button" onClick={onShowQueue} className="text-accent-text underline">Show</button>
     </p>
   );
   return (
@@ -135,7 +135,7 @@ function TestServer({ s }: { s: ServerView }) {
   const tool = pickTool(s.tools);
   return (
     <Section id="test" title="Test this server" query={keys}>
-      <p className="mb-2">Run this in a terminal. It opens an MCP session, lists the tools the key's owner may use, and {tool ? <>calls the tool <span className="font-mono">{s.name}_{tool}</span> with no arguments (delete the last line if you do not want that call)</> : "does not call a tool (this server has no tool that is safe to call with no arguments); add a call for a tool you know is safe"}. Paste an <span className="font-mono">ambit_</span> key when it asks (it is not shown). You make a key on <Link to="/keys" className={linkClass}>Keys</Link>.</p>
+      <p className="mb-2">Run this in a terminal. It opens an MCP session, lists the tools the key's owner may use, and {tool ? <>calls the tool <span className="font-mono">{s.name}_{tool}</span> with no arguments (delete the last line if you do not want that call)</> : "does not call a tool (this server marks no tool as read-only); add a call for a tool you know is safe"}. Paste an <span className="font-mono">ambit_</span> key when it asks (it is not shown). You make a key on <Link to="/keys" className={linkClass}>Keys</Link>.</p>
       <CopyBlock text={serverSnippet(mcp, s.name, tool)} testId="server-snippet" label="Test calls (curl)" />
       <table className="mt-3 w-full border-collapse text-small">
         <caption className="sr-only">What each answer means</caption>

@@ -44,7 +44,8 @@ export function ServersPage() {
       <SideLayout kind="servers" label={quick ? `Quick look: ${ql.selected}` : "Waiting for an approver"}
         open={ql.selected !== undefined || asking || queueOpen}
         onClose={() => { if (asking || queueOpen) { setAsking(false); setQueueOpen(false); } else ql.close(); }}
-        side={quick ? <ServerQuickLook name={ql.selected!} onClose={ql.close} waiting={waiting.length} /> : <div className="space-y-5">
+        side={quick ? <ServerQuickLook name={ql.selected!} onClose={ql.close} waiting={waiting.length}
+          onShowQueue={() => { if (tablet) setQueueOpen(true); else ql.close(); }} /> : <div className="space-y-5">
           {asking && <RequestForm onDone={() => setAsking(false)} onSent={() => { if (ql.selected) ql.close(); }} />}
           <div>
             <h2 className="mb-2 text-h2 font-semibold">Waiting for an approver <span className="font-mono text-muted">{waiting.length}</span></h2>

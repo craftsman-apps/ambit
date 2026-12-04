@@ -89,12 +89,18 @@ test.describe("MCP server page", () => {
     await expect(panel(page)).toHaveCount(0);
   });
 
-  test("the test call uses a tool that is safe with no arguments", async ({ page }) => {
-    const safe = server({ name: "db", displayName: "DB", tools: [{ name: "drop_table", destructiveHint: true }, { name: "list_tables", readOnlyHint: true }] });
-    await setup(page, { servers: [safe] });
+  test("the test call uses only a tool the server marks as read-only; with none marked it calls nothing", async ({ page }) => {
+    const safe = server({ name: "db", displayName: "DB", tools: [{ name: "drop_table", destructiveHint: true }, { name: "write_row" }, { name: "list_tables", readOnlyHint: true }] });
+    const unmarked = server({ name: "plain", displayName: "Plain", tools: [{ name: "write_row" }, { name: "drop_table", destructiveHint: true }] });
+    await setup(page, { servers: [safe, unmarked] });
     await page.goto("/servers/db");
     await expect(page.getByTestId("server-snippet")).toContainText('"name":"db_list_tables"');
     await expect(page.getByTestId("server-snippet")).not.toContainText("drop_table");
+    await expect(page.getByTestId("server-snippet")).not.toContainText("write_row");
+    await page.goto("/servers/plain");
+    await expect(page.getByTestId("server-snippet")).toContainText('"method":"tools/list"');
+    await expect(page.getByTestId("server-snippet")).not.toContainText("tools/call");
+    await expect(page.getByTestId("section-test")).toContainText("this server marks no tool as read-only");
   });
 
   test("the approver queue stays in the column; with a server selected, a bar says how many requests wait and Show returns to the queue", async ({ page }) => {

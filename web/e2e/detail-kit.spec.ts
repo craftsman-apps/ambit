@@ -110,6 +110,40 @@ test.describe("tablet and phone", () => {
     await expect(page).not.toHaveURL(/\/models/);
   });
 
+  test("on a tablet, Show in the server panel opens the approver queue in the drawer", async ({ page }) => {
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await setup(page);
+    await page.goto("/servers?server=time");
+    await page.getByTestId("waiting-bar").getByRole("button", { name: "Show" }).click();
+    await expect(page.getByRole("dialog", { name: "Waiting for an approver" })).toBeVisible();
+  });
+
+  test("on a tablet, Esc on a rule opened by the arrows closes in one step and focus returns to the rule that was selected last", async ({ page }) => {
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await setup(page);
+    await page.goto("/access-rules");
+    await row(page, "eng-models").focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("dialog").getByRole("heading", { name: "eng-models" }).focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(page).toHaveURL(/\?rule=eng-time$/);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page).toHaveURL(/\/access-rules$/);
+    await expect(row(page, "eng-time")).toBeFocused();
+    await page.goBack();
+    await expect(page).not.toHaveURL(/rule=/); // no blank entry was left behind: Back left the page
+  });
+
+  test("on a phone the hidden models panel does not take the arrow keys", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await setup(page);
+    await page.goto("/models?model=free-model");
+    await row(page, "z-ai-glm-5-3").focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(page).toHaveURL(/\/models\?model=free-model$/);
+  });
+
   test("on a phone a quick-look link shows the list only; a row click opens the page", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 });
     await setup(page);
@@ -144,6 +178,14 @@ test.describe("keyboard", () => {
     await expect(panel(page)).toHaveCount(0);
     await expect(row(page, "free-model")).toBeFocused();
     await expect(page).toHaveURL(/\/models$/);
+  });
+
+  test("Enter on the row that is already open moves focus to the panel heading again", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models?model=z-ai-glm-5-3");
+    await row(page, "z-ai-glm-5-3").focus();
+    await page.keyboard.press("Enter");
+    await expect(panel(page).getByRole("heading", { name: "GLM 5.3" })).toBeFocused();
   });
 
   test("Enter on the name link opens the page, not the panel", async ({ page }) => {

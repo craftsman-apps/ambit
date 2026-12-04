@@ -78,6 +78,17 @@ extra=$(field "sorted({k for c in $(since) for k, v in c.items() if v not in (''
 [[ $(api GET "/api/audit?invalidKey=true&email=user01@example.com") == 400 ]] || fail "1b email and invalidKey together were accepted"
 pass "1b invalid-key search: the 403 on /v1/chat/completions, no person, only time, route, path, status, error and client address"
 
+# 1c · A5: a search needs no email; filters, the total and the pages (#480)
+[[ $(api GET "/api/audit?from=$day&to=$next&limit=2") == 200 && $(field 'len(d["calls"]) == 2 and d["total"] >= 2 and d["limit"] == 2 and d["limited"]') == True ]] || fail "1c a search without an email must list all calls, 2 to a page: $(head -c 300 "$W/api")"
+[[ $(api GET "/api/audit?server=time&tool=convert_time&from=$day&to=$next") == 200 && $(field 'len(d["calls"]) >= 1 and d["total"] == len(d["calls"]) and all(c["server"] == "time" and c["tool"] == "convert_time" for c in d["calls"])') == True ]] || fail "1c the server and tool filters: $(head -c 300 "$W/api")"
+[[ $(api GET "/api/audit?model=no-such-model&from=$day&to=$next") == 200 && $(field 'd["calls"] == [] and d["total"] == 0') == True ]] || fail "1c an unknown model must give an empty answer, not an error: $(head -c 300 "$W/api")"
+first=$(api GET "/api/audit?from=$day&to=$next&limit=1&offset=0" >/dev/null; field 'd["calls"][0]["time"] + d["calls"][0]["route"]')
+[[ $(api GET "/api/audit?from=$day&to=$next&limit=1&offset=1") == 200 && $(field 'len(d["calls"]) == 1 and d["offset"] == 1') == True && "$(field 'd["calls"][0]["time"] + d["calls"][0]["route"]')" != "$first" ]] || fail "1c the second page must start at the second call: $(head -c 300 "$W/api")"
+[[ $(api GET "/api/audit?outcome=refused&email=user01@example.com&from=$day&to=$next") == 200 && $(field 'len(d["calls"]) >= 1 and all(c["status"] in ("401", "403", "404", "429") or c["error"] for c in d["calls"])') == True ]] || fail "1c the outcome filter: $(head -c 300 "$W/api")"
+[[ $(api GET "/api/audit?identity=service-account&from=$day&to=$next") == 200 && $(field 'all(c["identity"] == "service account" for c in d["calls"])') == True ]] || fail "1c the service account filter"
+[[ $(api GET "/api/audit?outcome=bogus") == 400 && $(api GET "/api/audit?key=ambit_$(printf 'A%.0s' $(seq 43))") == 400 ]] || fail "1c a bad outcome or a key value was accepted"
+pass "1c audit search without an email: all calls in pages with the total, server and tool filters, an unknown model gives no calls, a key value is refused"
+
 # 2 · the period filter works; only admins may search
 [[ $(api GET "/api/audit?email=user01@example.com&from=2026-03-01&to=2026-04-01") == 200 && $(field 'len(d["calls"])') == 0 ]] || fail "2 March should be empty"
 sign_in keycloak user01 user01-test-pass

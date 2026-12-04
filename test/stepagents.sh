@@ -121,7 +121,8 @@ wait_for 120 '[[ $(arecs "$A1") -ge 3 ]]' || fail "7 no Audit records for agent 
 [[ $(field 'sum(1 for c in d["calls"] if c.get("agent","")!="'"$A1"'")') == 0 ]] || fail "7 the agent filter returned other calls"
 wait_for 60 '[[ $(api GET "/api/audit?platform_declared=agentcore&from=$day&to=$next") == 200 && $(field "sum(1 for c in d[\"calls\"] if c.get(\"agent\")==\"$NIGHTLY\" and c.get(\"agentMode\")==\"itself\")") -ge 1 ]]' || fail "7 platform filter: $(head -c 800 "$W/api")"
 [[ $(api GET "/api/audit?email=user09@example.com&from=$day&to=$next") == 200 ]] && [[ $(field 'sum(1 for c in d["calls"] if c.get("agent","")=="" and c["identity"]=="jwt")') -ge 1 ]] || fail "7 the owner's own token calls carry no agent: $(head -c 600 "$W/api")"
-[[ $(api GET "/api/audit?ingress=public&from=$day&to=$next") == 400 ]] || fail "7 ingress alone must be refused"
+[[ $(api GET "/api/audit?ingress=public&from=$day&to=$next") == 200 && $(field 'all(c.get("ingress") == "public" for c in d["calls"])') == True ]] || fail "7 ingress alone lists the calls of that entrance: $(head -c 300 "$W/api")"
+[[ $(api GET "/api/audit?key=ambit_$(printf 'A%.0s' $(seq 43))&from=$day&to=$next") == 400 ]] || fail "7 a key value must be refused as a key filter"
 command curl -s -b "$W/jar" -o "$W/audit.zip" "$BASE/api/evidence/audit.zip?from=$day&to=$next"
 unzip -p "$W/audit.zip" calls.csv | A1="$A1" python3 -c '
 import csv, sys, os

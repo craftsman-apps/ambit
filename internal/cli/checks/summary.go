@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	ambitv1alpha1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/cli/helmx"
 )
 
 // Overview is what `ambit status` and the top of `ambit check` print (#471): what this Ambit is and how it is set,
@@ -43,10 +45,13 @@ type SummaryCluster struct {
 }
 
 type SummaryVersions struct {
-	Installed bool   `json:"installed"`
-	Ambit     string `json:"ambit,omitempty"`  // chart version of the release ambit
-	CRDs      string `json:"crds,omitempty"`   // chart version of the release ambit-crds
-	Status    string `json:"status,omitempty"` // Helm's status of the release ambit
+	Installed  bool   `json:"installed"`
+	Ambit      string `json:"ambit,omitempty"`  // chart version of the release ambit
+	CRDs       string `json:"crds,omitempty"`   // chart version of the release ambit-crds
+	Status     string `json:"status,omitempty"` // Helm's status of the release ambit
+	CRDsStatus string `json:"crdsStatus,omitempty"`
+	// Error: the releases could not be read (no permission, or Helm failed); Installed is then unknown, not false.
+	Error string `json:"error,omitempty"`
 }
 
 type SummaryComponent struct {
@@ -103,7 +108,7 @@ type SummaryLocal struct {
 // Summarize reads the overview of the cluster e points at. server is the API server address, for the first line.
 // It runs no check and opens no port-forward; each part that cannot be read says so instead of failing the rest.
 func Summarize(ctx context.Context, e *Env, server string) Overview {
-	s := Overview{Cluster: SummaryCluster{Context: e.Context, Server: server, Namespace: e.Namespace}}
+	s := Overview{Cluster: SummaryCluster{Context: e.Context, Server: RedactURL(server), Namespace: e.Namespace}}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
@@ -115,31 +120,46 @@ func Summarize(ctx context.Context, e *Env, server string) Overview {
 		s.Cluster.Error = err.Error()
 		return s
 	}
-	app, err := e.Helm.Get("ambit")
-	if err == nil {
-		if app != nil {
-			s.Versions = SummaryVersions{Installed: true, Ambit: app.ChartVersion, Status: app.Status}
-			if r, cerr := e.Helm.Get("ambit-crds"); cerr == nil && r != nil {
-				s.Versions.CRDs = r.ChartVersion
-			}
-		}
-	}
-	if err != nil {
-		if !denied(err) { // a read error is not "not installed", and it may mean that the cluster does not answer
-			s.Cluster.Error = err.Error()
-			return s
-		}
-		s.Problems = append(s.Problems, "cannot read the Helm releases (no permission to get Secrets in "+e.Namespace+")")
-	}
 	s.Cluster.Reachable = true
-	if !s.Versions.Installed && err == nil {
-		return s
+
+	// Helm has no context to cancel, so a stalled read is given up after the deadline.
+	var app, crds *helmx.Release
+	var aerr, cerr error
+	if !within(ctx, func() { app, aerr = e.Helm.Get("ambit"); crds, cerr = e.Helm.Get("ambit-crds") }) {
+		aerr = fmt.Errorf("no answer from the cluster within 20 seconds")
 	}
-	if s.Versions.Installed && s.Versions.Status != "deployed" {
-		s.Problems = append(s.Problems, fmt.Sprintf("the release ambit is %s", s.Versions.Status))
+	if aerr == nil {
+		aerr = cerr
 	}
-	if s.Versions.Installed && s.Versions.CRDs != "" && s.Versions.CRDs != s.Versions.Ambit {
-		s.Problems = append(s.Problems, fmt.Sprintf("ambit-crds %s and ambit %s are at different versions", s.Versions.CRDs, s.Versions.Ambit))
+	switch {
+	case aerr != nil:
+		if denied(aerr) {
+			s.Versions.Error = "no permission to get Secrets in " + e.Namespace + ", where Helm keeps the releases"
+		} else {
+			s.Versions.Error = firstLine(aerr.Error())
+		}
+		s.Problems = append(s.Problems, "cannot read the Helm releases: "+s.Versions.Error)
+	case app == nil && crds == nil:
+		return s // not installed
+	default:
+		if crds != nil {
+			s.Versions.CRDs, s.Versions.CRDsStatus = crds.ChartVersion, crds.Status
+		}
+		if app != nil {
+			s.Versions.Installed, s.Versions.Ambit, s.Versions.Status = true, app.ChartVersion, app.Status
+		}
+		switch {
+		case app == nil:
+			s.Problems = append(s.Problems, "the release ambit is missing; only ambit-crds is installed")
+		case app.Status != "deployed":
+			s.Problems = append(s.Problems, fmt.Sprintf("the release ambit is %s", app.Status))
+		}
+		if crds != nil && crds.Status != "deployed" {
+			s.Problems = append(s.Problems, fmt.Sprintf("the release ambit-crds is %s", crds.Status))
+		}
+		if app != nil && crds != nil && crds.ChartVersion != app.ChartVersion {
+			s.Problems = append(s.Problems, fmt.Sprintf("ambit-crds %s and ambit %s are at different versions", crds.ChartVersion, app.ChartVersion))
+		}
 	}
 
 	s.Components = components(ctx, e)
@@ -148,7 +168,10 @@ func Summarize(ctx context.Context, e *Env, server string) Overview {
 			s.Problems = append(s.Problems, fmt.Sprintf("%s is not ready (%d of %d)", c.Name, c.Current, c.Want))
 		}
 	}
-	if _, all, verr := e.values(); verr == nil {
+	// Not e.values(): that caches its error for the checks that run after the summary.
+	var all map[string]any
+	var verr error
+	if within(ctx, func() { all, verr = e.Helm.Values("ambit", true) }) && verr == nil && s.Versions.Installed {
 		s.Settings = settings(all)
 	}
 	s.Objects = objects(ctx, e)
@@ -156,6 +179,35 @@ func Summarize(ctx context.Context, e *Env, server string) Overview {
 		s.Problems = append(s.Problems, fmt.Sprintf("%d Models, Servers or AccessRules are not Ready", s.Objects.NotReady))
 	}
 	s.Agents = agents(ctx, e)
+	return s
+}
+
+// within runs f and reports whether it ended before ctx did. A call that never returns keeps its goroutine until the
+// process ends, which is the end of the command.
+func within(ctx context.Context, f func()) bool {
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// RedactURL hides a password in the address, so a summary never prints one (a kubeconfig server or a console URL may carry it).
+func RedactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	return u.Redacted()
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
 	return s
 }
 
@@ -188,7 +240,7 @@ func settings(all map[string]any) *SummarySettings {
 		Guard: boolean(all, "protection.enabled"), InjectionGuard: boolean(all, "protection.injectionGuard.enabled"),
 		Audit: boolean(all, "evidence.enabled"), Limits: boolean(all, "limits.enabled"), FrontDoor: boolean(all, "frontDoor.enabled"),
 		OAuth: boolean(all, "oauth.enabled"), Agents: boolean(all, "agents.enabled"), AccessMode: str(all, "access.mode"),
-		ConsoleURL: str(all, "console.url"),
+		ConsoleURL: RedactURL(str(all, "console.url")),
 	}
 	if s.InjectionGuard {
 		s.InjectionGuardMode = str(all, "protection.injectionGuard.mode")

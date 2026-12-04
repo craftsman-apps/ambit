@@ -19,7 +19,8 @@ func ReadStatus(ctx context.Context, e *Env, name string, httpPort, httpsPort in
 		l.Next = dockerNext() + ", then run " + up
 		return l
 	}
-	l.PortsInUse = !e.PortFree(httpPort) || !e.PortFree(httpsPort)
+	httpBusy, httpsBusy := !e.PortFree(httpPort), !e.PortFree(httpsPort)
+	l.PortsInUse = httpBusy || httpsBusy
 	exists, err := e.Kind.Exists(name)
 	if err != nil {
 		l.DockerError = err.Error()
@@ -51,6 +52,7 @@ func ReadStatus(ctx context.Context, e *Env, name string, httpPort, httpsPort in
 	default:
 		l.Cluster = "not created by ambit local up"
 	}
-	l.PortsByAmbit = l.PortsInUse && l.Created
+	// Both ports must be busy: with one free, the cluster was made with other ports and the busy one is another program's.
+	l.PortsByAmbit = httpBusy && httpsBusy && l.Created
 	return l
 }

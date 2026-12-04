@@ -3,7 +3,9 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -91,10 +93,10 @@ func (a *app) summary(ctx context.Context, f checkFlags) error {
 	if err != nil {
 		return err
 	}
-	switch {
-	case f.local:
-	case !o.Cluster.Reachable || !o.Versions.Installed:
-		// Nothing to show in the current context. A cluster of ambit local up is shown instead of only an error.
+	read := o.Cluster.Reachable // the cluster that the user pointed at answered
+	// Nothing to show in the default context: a cluster of ambit local up is shown instead of only an error. A
+	// context that the user named is never replaced.
+	if !f.local && a.g.context == "" && (!o.Cluster.Reachable || !o.Versions.Installed) {
 		if le, lerr := a.localEnv(localFlags{name: f.name}); lerr == nil {
 			if st, serr := le.Store.Read(f.name); serr == nil && st != nil {
 				was := "the current context " + displayContext(o.Cluster.Context)
@@ -117,7 +119,9 @@ func (a *app) summary(ctx context.Context, f checkFlags) error {
 	} else {
 		printOverview(p, o)
 	}
-	if !o.Cluster.Reachable {
+	// The exit code is about the cluster the user pointed at: a local cluster that is shown instead (and is down)
+	// does not turn a successful read of the current context into a failure.
+	if !o.Cluster.Reachable && !read {
 		return exitCode(out.ExitFailed)
 	}
 	return nil
@@ -137,7 +141,18 @@ func (a *app) localInfo(ctx context.Context, f checkFlags, o checks.Overview) *c
 	if err != nil {
 		return &checks.SummaryLocal{Name: f.name, Cluster: "unknown", DockerError: err.Error()}
 	}
-	l := local.ReadStatus(ctx, le, f.name, f.httpPort, f.httpsPort)
+	// docker and kind calls have no deadline of their own: a stalled Docker ends here, not never.
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	done := make(chan checks.SummaryLocal, 1)
+	go func() { done <- local.ReadStatus(ctx, le, f.name, f.httpPort, f.httpsPort) }()
+	var l checks.SummaryLocal
+	select {
+	case l = <-done:
+	case <-ctx.Done():
+		l = checks.SummaryLocal{Name: f.name, Cluster: "unknown", HTTPPort: f.httpPort, HTTPSPort: f.httpsPort,
+			DockerError: "Docker did not answer within 20 seconds", Next: "run docker ps; when it answers, run ambit status --local again"}
+	}
 	if o.Settings != nil {
 		l.ConsoleURL = o.Settings.ConsoleURL
 	}
@@ -150,7 +165,8 @@ func (a *app) overview(ctx context.Context, kctx string, isLocal bool) (checks.O
 	logw := a.printer().Verbose()
 	c, err := kube.Connect(kube.Target{Kubeconfig: a.g.kubeconfig, Context: kctx, Log: logw})
 	if err != nil {
-		if !isLocal && (a.g.kubeconfig != "" || a.g.context != "") {
+		_, statErr := os.Stat(a.g.kubeconfig)
+		if (!isLocal && (a.g.kubeconfig != "" || a.g.context != "")) || (isLocal && a.g.kubeconfig != "" && statErr != nil) {
 			return checks.Overview{}, explicitTargetError(a.g.kubeconfig, a.g.context, err)
 		}
 		return checks.Overview{Cluster: checks.SummaryCluster{Context: kctx, Namespace: a.g.namespace, Error: err.Error()}}, nil
@@ -193,9 +209,13 @@ func printOverview(p *out.Printer, o checks.Overview) {
 	v := o.Versions
 	switch {
 	case !c.Reachable:
-	case !v.Installed:
+	case v.Error != "":
+		p.Line("  installed: unknown (cannot read the Helm releases: %s)", v.Error)
+	case !v.Installed && v.CRDs == "":
 		p.Line("  Ambit is not installed in namespace %s", c.Namespace)
 		p.Line("  next: ambit install -f values.yaml (ambit local up for a local try)")
+	case !v.Installed:
+		p.Line("  Ambit is not installed in namespace %s; only ambit-crds %s is (%s)", c.Namespace, v.CRDs, v.CRDsStatus)
 	default:
 		crds := ""
 		if v.CRDs != "" {

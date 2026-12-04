@@ -11,6 +11,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/craftsman-apps/ambit/internal/cli/checks"
 	"github.com/craftsman-apps/ambit/internal/cli/helmx"
@@ -55,6 +56,11 @@ func newStatusRig(t *testing.T, objs ...runtime.Object) *statusRig {
 	r.helm.values = map[string]map[string]any{"ambit/all": {"console": map[string]any{"url": "http://console.localtest.me:8080"},
 		"protection": map[string]any{"enabled": false}, "agents": map[string]any{"enabled": true}, "evidence": map[string]any{"enabled": true}, "access": map[string]any{"mode": "enforce"}}}
 	return r
+}
+
+// down makes the API server not answer.
+func (r *statusRig) down(msg string) {
+	r.kube.PrependReactor("get", "namespaces", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New(msg) })
 }
 
 func (r *statusRig) run(args ...string) (int, string) {
@@ -158,7 +164,7 @@ func TestStatusNotInstalledExitsZero(t *testing.T) {
 // A cluster that cannot be read: the reason and the context it tried, exit 1.
 func TestStatusUnreachableExitsOne(t *testing.T) {
 	r := newStatusRig(t)
-	r.helm.err = errors.New("dial tcp 1.2.3.4:6443: i/o timeout")
+	r.down("dial tcp 1.2.3.4:6443: i/o timeout")
 	os.Remove(r.store.Path("ambit")) // no cluster of ambit local up to show instead
 	code, s := r.run("status")
 	if code != 1 || !strings.Contains(s, "context prod-eu (https://1.2.3.4:6443): not reachable") || !strings.Contains(s, "i/o timeout") {
@@ -203,7 +209,7 @@ func TestLocalStatusNameFlag(t *testing.T) {
 func TestLocalStatusDockerStopped(t *testing.T) {
 	r := newStatusRig(t)
 	r.docker = func() local.DockerInfo { return local.DockerInfo{Err: "Cannot connect to the Docker daemon"} }
-	r.helm.err = errors.New("dial tcp 127.0.0.1:50123: connect: connection refused")
+	r.down("dial tcp 127.0.0.1:50123: connect: connection refused")
 	code, s := r.run("local", "status")
 	if code != 1 || !strings.Contains(s, "Docker: not running") || !strings.Contains(s, ", then run ambit local up") || r.kind.calls != 0 {
 		t.Fatalf("exit %d, kind calls %d\n%s", code, r.kind.calls, s)
@@ -213,7 +219,7 @@ func TestLocalStatusDockerStopped(t *testing.T) {
 func TestLocalStatusNodeStopped(t *testing.T) {
 	r := newStatusRig(t)
 	r.running = false
-	r.helm.err = errors.New("connection refused")
+	r.down("connection refused")
 	code, s := r.run("local", "status")
 	if code != 1 || !strings.Contains(s, "kind cluster ambit: stopped") || !strings.Contains(s, "docker start ambit-control-plane") {
 		t.Fatalf("exit %d\n%s", code, s)
@@ -279,4 +285,77 @@ type labelOps struct{ local.Ops }
 
 func (labelOps) NodeLabels(context.Context) (map[string]map[string]string, error) {
 	return map[string]map[string]string{"ambit-control-plane": {kindx.Label: kindx.LabelValue}}, nil
+}
+
+// A context that the user named is never replaced by the local cluster.
+func TestStatusNamedContextIsNotReplaced(t *testing.T) {
+	r := newStatusRig(t)
+	r.down("dial tcp 1.2.3.4:6443: i/o timeout")
+	code, s := r.run("status", "--context", "prod-eu")
+	if code != 1 || strings.Contains(s, "kind cluster") || !strings.Contains(s, "context prod-eu") {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+}
+
+// A successful read of the current context stays exit 0 when a stale state file points to a local cluster that is down.
+func TestStatusStaleLocalStateKeepsExitZero(t *testing.T) {
+	r := newStatusRig(t)
+	r.helm.releases, r.helm.list = map[string]*helmx.Release{}, nil
+	r.localHelm = &fakeHelm{}
+	r.kind.exists = false // the state file is left over; the cluster is gone
+	code, s := r.run("status")
+	if code != 0 || !strings.Contains(s, "kind cluster ambit: absent") {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+}
+
+// A Helm read error on a cluster that answers is not exit 1 and not "not installed".
+func TestStatusHelmErrorOnAReachableCluster(t *testing.T) {
+	r := newStatusRig(t)
+	r.helm.err = errors.New("storage driver: 500 Internal Server Error")
+	code, s := r.run("status")
+	if code != 0 || strings.Contains(s, "not installed") || !strings.Contains(s, "installed: unknown (cannot read the Helm releases: storage driver: 500") ||
+		!strings.Contains(s, "Components: 2 of 2 ready") {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+}
+
+func TestStatusLocalMissingKubeconfigIsUsageError(t *testing.T) {
+	r := newStatusRig(t)
+	var b bytes.Buffer
+	a := &app{in: strings.NewReader(""), out: &b, errw: &b, newHelm: func(helmx.Options) (helmx.Client, error) { return r.helm, nil },
+		testLocalEnv: &local.Env{Store: r.store, Kind: r.kind, Docker: r.docker, PortFree: func(int) bool { return true }}}
+	root := a.root()
+	root.SetArgs([]string{"local", "status", "--kubeconfig", r.dir + "/does-not-exist"})
+	root.SetOut(&b)
+	root.SetErr(&b)
+	if code := a.exit(root.Execute()); code != 2 {
+		t.Fatalf("exit %d\n%s", code, b.String())
+	}
+}
+
+func TestStatusNeverPrintsAPasswordOfTheServerAddress(t *testing.T) {
+	r := newStatusRig(t)
+	r.helm.values["ambit/all"]["console"] = map[string]any{"url": "https://admin:s3cr3t-pw@console.example.com"}
+	if _, s := r.run("status"); strings.Contains(s, "s3cr3t-pw") || !strings.Contains(s, "console: https://admin:xxxxx@console.example.com") {
+		t.Fatalf("output:\n%s", s)
+	}
+}
+
+// One busy port is not "in use by Ambit": the cluster may have been made with other ports.
+func TestLocalStatusOneBusyPort(t *testing.T) {
+	r := newStatusRig(t)
+	var b bytes.Buffer
+	a := &app{in: strings.NewReader(""), out: &b, errw: &b, newHelm: func(helmx.Options) (helmx.Client, error) { return r.helm, nil },
+		testKube: &kube.Clients{Kube: r.kube, Ctrl: r.ctrl},
+		testLocalEnv: &local.Env{Store: r.store, Kind: r.kind, Docker: r.docker, PortFree: func(p int) bool { return p != 8080 },
+			ContainerID: func(string) (string, error) { return "abc", nil }, OpenOps: func(_, _ string) (local.Ops, error) { return labelOps{}, nil }}}
+	root := a.root()
+	root.SetArgs([]string{"local", "status", "--kubeconfig", r.kc})
+	root.SetOut(&b)
+	root.SetErr(&b)
+	a.exit(root.Execute())
+	if s := b.String(); !strings.Contains(s, "ports 8080 and 8443: in use\n") {
+		t.Fatalf("output:\n%s", s)
+	}
 }

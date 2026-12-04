@@ -190,7 +190,7 @@ func (a *app) finishCheck(ctx context.Context, f checkFlags, groups map[string]b
 		if server == "" {
 			p.Line("Checking no cluster, namespace %s", a.g.namespace)
 		} else {
-			p.Line("Checking context %s (%s), namespace %s", kctx, server, a.g.namespace)
+			p.Line("Checking context %s (%s), namespace %s", kctx, checks.RedactURL(server), a.g.namespace)
 		}
 		checks.Print(p, results)
 	}

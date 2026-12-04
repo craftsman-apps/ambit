@@ -267,11 +267,11 @@ Run `ambit check` for the details.
 | Objects | the number of Models, Servers and AccessRules | live objects |
 | Agents | the number of agents and the names of the stopped ones | the agent records (ConfigMaps) |
 
-The last lines list what is wrong (a release that is not `deployed`, two charts at different versions, a workload that is not ready, an object that is not Ready) and point to `ambit check` for the details. A part that the CLI is not allowed to read is left out or shown as `?`; it is not a problem of the install. The summary never prints a Secret, a key or a password: it reads only names, numbers and switches. The agent count comes from the records that the console writes; the CLI cannot check their signature, so it is what the cluster holds.
+The last lines list what is wrong (a release that is not `deployed`, two charts at different versions, a workload that is not ready, an object that is not Ready) and point to `ambit check` for the details. A part that the CLI is not allowed to read is left out or shown as `?`; it is not a problem of the install. The summary never prints a Secret, a key or a password: it reads only names, numbers and switches, and it hides a password in a URL. When the Helm releases cannot be read (no permission, or an error), the versions are `unknown` and the line says why; the workloads are still shown. A read that does not answer within 20 seconds is given up. The agent count comes from the records that the console writes; the CLI cannot check their signature, so it is what the cluster holds.
 
 **Exit code.** 0 when the cluster could be read, also when something is wrong or Ambit is not installed. 1 when the cluster cannot be read (the line says why). 2 for a `--context` or `--kubeconfig` that you named and that cannot be used, and for flags that do not fit a summary.
 
-**A local install.** Without Ambit in the current context, `ambit status` shows the cluster that `ambit local up` made (the state file for `--name` exists), and says so, instead of only "not reachable". `--local` reads that cluster whatever the current context is: it uses the context `kind-<name>`. It cannot be used with `--context`. The summary then has local lines:
+**A local install.** Without Ambit in the current context (and without `--context`), `ambit status` shows the cluster that `ambit local up` made (the state file for `--name` exists), and says so, instead of only "not reachable". The exit code is then about the current context: a local cluster that is down does not turn a successful read into exit 1. A `--context` that you name is never replaced. `--local` reads that cluster whatever the current context is: it uses the context `kind-<name>`. It cannot be used with `--context`. The summary then has local lines:
 
 ```text
 Cluster
@@ -282,6 +282,8 @@ Cluster
   console URL: http://console.localtest.me:8080
 ```
 
+The line for the ports says `in use by Ambit` only when both are in use and the cluster is yours; one busy port is `in use`, because the cluster may have been made with other ports. To prove that `ambit local up` made the cluster, the status uses the same ownership check as `ambit check --local`, which can complete the state file of an `ambit local up` that was stopped early; it changes nothing else.
+
 When Docker is stopped, or the kind node container is stopped, the line `next:` names the one command that fixes it: `start Docker Desktop, then run ambit local up`, or `docker start ambit-control-plane`. When there is no such cluster, it says `ambit local up`.
 
 | Flag | Meaning |
@@ -290,7 +292,7 @@ When Docker is stopped, or the kind node container is stopped, the line `next:` 
 | `--name <name>` | with `--local`: name of the kind cluster (default `ambit`) |
 | `--port`, `--https-port` | with `--local`: the host ports to look at (defaults `8080` and `8443`) |
 
-`--output json` prints one object: `cluster` (`context`, `server`, `namespace`, `reachable`, `error`), `versions`, `components`, `settings`, `objects` (a count that cannot be read is `null`), `agents`, `local` and `problems`.
+`--output json` prints one object: `cluster` (`context`, `server`, `namespace`, `reachable`, `error`), `versions`, `components`, `settings`, `objects` (a count that cannot be read is `null`), `agents`, `local` and `problems`. When the cluster cannot be read, the object is still printed (`cluster.reachable` is `false`, `cluster.error` says why) and the exit code is 1; it is not the `{"error": ...}` document of a failed command.
 
 ## ambit init
 

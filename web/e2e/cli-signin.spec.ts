@@ -4,8 +4,21 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 // cluster: run it against `npm run dev` on your own port, for example
 //   npx vite --port 5191 --strictPort &  AMBIT_URL=http://localhost:5191 npx playwright test e2e/cli-signin.spec.ts
 // (always with the file path, never with a word filter).
+// Against a console (make test-ui) it first signs in as the bootstrap admin (AMBIT_ADMIN_PASSWORD), like agents.spec.ts;
+// every API answer below is still a mock.
+const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
 const request = { id: "req-0123456789", name: "work laptop", scope: "both", days: 90, machine: "cli work-mac.local", asked: "2026-12-04T10:00:00Z" };
 const notFound = { error: "This code was not found or has expired. Check the code in your terminal, or run the command again." };
+
+test.beforeEach(async ({ page }) => {
+  if (!password) return;
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with bootstrap admin" }).click();
+  await page.getByLabel("Email Address").fill("admin@ambit.local");
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Login" }).click();
+  await expect(page.getByTestId("signed-in-as")).toHaveText("Signed in as admin (bootstrap)");
+});
 
 type Calls = { lookups: string[]; decisions: string[] };
 

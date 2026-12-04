@@ -58,6 +58,14 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release with the Usage summary (0.7.0)
+
+With `evidence.enabled`, the console creates one more ClickHouse table, `ambit_calls_daily_v2`, and a materialized view, when it starts. No action is needed. Two things to know:
+
+- **The table holds personal data**: each person's email and the ID of the key they used. It is kept for `evidence.retention` (default one year), the same as the raw records. It counts from the day the console creates it, with no backfill. See [Usage](usage.md) and [Offboarding](offboarding.md#stored-usage-data-of-the-person).
+- With an external ClickHouse the console user needs the same rights as for Savings (`CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT`, `SELECT`). If the creation fails, the Savings page shows the error and the console retries.
+- `GET /api/usage` is deprecated and is removed in the next release. Use `GET /api/usage/summary` and `GET /api/usage/breakdown`.
+
 ## To the release with agents (0.6.0)
 
 This release adds [agents](agents.md): records, keys with a scope and source ranges, and audit fields. **The agent API, the

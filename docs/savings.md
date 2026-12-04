@@ -25,7 +25,7 @@ The console keeps three small summary tables in ClickHouse, filled by materializ
 | `ambit_compress_daily_v1` | UTC day, group, server, type | compressed texts, bytes before, bytes after, cuts |
 | `ambit_classifier_daily_v1` | UTC day, group, router | classifier calls, input tokens, output tokens |
 
-The page reads about 30 days of summary rows instead of every record of the month. The summaries hold counts only: no email, no tool content, no prompt. Group names are the only identifying text in them.
+The page reads about 30 days of summary rows instead of every record of the month. The summaries hold counts only: no email, no tool content, no prompt. Group names are the only identifying text in them. (The [Usage](usage.md) page has a table of its own that does hold emails and key IDs.)
 
 - **Counted since.** The views see only records written after the console created them. There is no backfill, because a copy from `otel_logs` cannot be exact (the table has no insert time, so a copy can miss records or count one twice). The page shows the date the counting began: the day the views were created, or the day of the oldest summary row if that is earlier. Compression has no earlier history anyway.
 - **Retention.** `evidence.summaryRetention`, default `26280h` (three years). It is rounded up to whole days and must be at least `24h`. A new value applies at the next console start. Raw records follow `evidence.retention`.
@@ -110,6 +110,6 @@ A person in two groups counts toward **both** groups, as on the Usage page. So t
 
 ## What the page does not show
 
-- Savings per person. The summaries hold no email and no key ID. The guard's records in `otel_logs` do name the caller (unless `protection.compressionAudit.caller` is `false`), but the page does not read them per person.
+- Savings per person. The Savings summaries hold no email and no key ID. The guard's records in `otel_logs` do name the caller (unless `protection.compressionAudit.caller` is `false`), but the page does not read them per person.
 - Savings of tool results that were not compressed, or that Ambit could not record. Records are sent on a best-effort basis: when the collector cannot be reached or the guard's queue (1,000 records) is full, the record is dropped and `ambit_guard_record_dropped_total` goes up. The page cannot see drops, so its totals can be incomplete. The alert `AmbitGuardRecordsDropped` (with `alerts.enabled`) tells you.
 - Compression of `structuredContent`, which the guard never changes, and savings of clients that do not send the text (see [Measured savings](concepts.md#measured-savings)).

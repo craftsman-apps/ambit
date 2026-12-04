@@ -170,12 +170,12 @@ The command cannot sign in to the console by itself, so you confirm it in the br
 2. On the page, type the code. The page shows what the command asks for (key name, scope, end date), the name of the computer (`cli <host>`, which the command sends itself and which the console cannot check) and the time of the request. Choose **Confirm** only if you started the command yourself, just now. **Deny** ends it.
 3. The command waits up to 10 minutes. After your confirmation it makes the key at once, and the sign-in ends. Nothing about the sign-in is stored on your computer.
 
-The sign-in lets the command make this one key only: it works once, for 5 minutes, only for the name, scope and end date that you saw. If the code is not confirmed in 10 minutes, or the request is gone, the command prints `sign-in expired` and exits with 1: run it again. A wrong code typed in the console is refused; after 5 wrong codes in 10 minutes a session must wait. The console records who opened, confirmed or denied a request in **Settings > Keys** (the history, which administrators see), with the computer name and the key name, and never the code.
+The sign-in lets the command make this one key only: it works once, for 5 minutes, only for the name, scope and end date that you saw. If the code is not confirmed in 10 minutes, or the request is gone, the command prints `sign-in expired` and exits with 1: run it again. A wrong code typed in the console is refused; after 5 wrong codes in 10 minutes you must wait. The console records who opened, confirmed or denied a request in **Settings > Keys** (the history, which administrators see), with the computer name and the key name, and never the code.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--console-url <address>` | none, required | The console address, for example `https://console.example.com`. |
-| `--name <name>` | `ambit CLI on <this computer>` | The name of the key, 1 to 100 characters. |
+| `--console-url <address>` | none, required | The console address, for example `https://console.example.com`. `http://` is accepted only for `localhost`, `127.0.0.1` and `localtest.me` names (a local install), because the key would cross the network unencrypted. |
+| `--name <name>` | `ambit CLI on <this computer>` | The name of the key, 1 to 100 characters. The name is shown on the console page and kept in the history, so a value that looks like a key or a token is refused (exit 2). |
 | `--scope llm\|mcp\|both` | `both` | What the key opens. Repeat the flag or separate with commas: `--scope llm,mcp` is `both`. |
 | `--expires 30d\|90d\|365d` | `90d` | The end date, counted from now: 30, 90 or 365 days, as in the console. The console refuses a date later than its longest end date; the command then says so, and `--expires 30d` is the safest. |
 | `--show` | off | Print the key once, on standard output, and nothing else there. Without it, the key is printed nowhere. |
@@ -186,7 +186,7 @@ The sign-in lets the command make this one key only: it works once, for 5 minute
 
 All other lines (the code, progress, the result) go to standard error, so `KEY=$(ambit key create --console-url <address> --show)` holds only the key. The key is never in a web address, a log, an error message, `--verbose` output or `--output json`, unless you add `--show`: then `--output json` prints `{"id", "name", "scope", "url", "store", "expires", "until"}` and the field `key` on standard output. `ambit key create` never prints the sign-in secret either.
 
-If the key is made but cannot be stored (for example you denied the keychain), the command exits with 1 and does not lose the key silently: it prints the key ID and says to revoke the key in the console (`<console>/keys`) and run the command again, or to use `--key-store file`. With `--show`, the key is printed before the error, so that you can still save it.
+If the key is made but cannot be stored (for example you denied the keychain), the command exits with 1 and does not lose the key silently: it prints the key ID and says to revoke the key in the console (`<console>/keys`) and run the command again, or to use `--key-store file`. With `--show`, the key is printed before the error, so that you can still save it (with `--output json` it is printed on standard error, because standard output holds the one JSON document).
 
 | Case | Exit |
 |---|---|

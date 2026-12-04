@@ -243,3 +243,23 @@ func TestDeviceSignInJSONAndVerboseShowNoSecret(t *testing.T) {
 		}
 	}
 }
+
+// A console that answers the start and then redirects the poll must not get the device secret a second time.
+func TestDeviceSignInNeverFollowsARedirectOfThePoll(t *testing.T) {
+	r, _, _ := deviceRig(t, approved())
+	var hit bool
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit = true }))
+	defer elsewhere.Close()
+	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/auth/cli/start" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"userCode":"` + testUserCode + `","deviceSecret":"` + testSecret + `","expiresIn":600,"interval":3}`))
+			return
+		}
+		http.Redirect(w, req, elsewhere.URL+req.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer console.Close()
+	if code := r.run("key", "create", "--console-url", console.URL); code != 1 || hit {
+		t.Fatalf("code %d, followed: %v\n%s", code, hit, outputOf(r))
+	}
+}

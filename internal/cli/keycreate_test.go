@@ -6,6 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -211,6 +214,9 @@ func TestKeyCreateRefusals(t *testing.T) {
 		"empty name":       {[]string{"key", "create", "--console-url", "https://c.example.com", "--name", "  "}, "--name"},
 		"long name":        {[]string{"key", "create", "--console-url", "https://c.example.com", "--name", strings.Repeat("a", 101)}, "100"},
 		"positional":       {[]string{"key", "create", "https://c.example.com"}, ""},
+		"plain http":       {[]string{"key", "create", "--console-url", "http://console.example.com"}, "https://"},
+		"empty name flag":  {[]string{"key", "create", "--console-url", "https://c.example.com", "--name", ""}, "--name"},
+		"key as the name":  {[]string{"key", "create", "--console-url", "https://c.example.com", "--name", testAmbitKey}, "looks like a key"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
@@ -437,5 +443,35 @@ func TestKeyCreateDefaultNameNamesTheMachine(t *testing.T) {
 	}
 	if name, _ := c.bodies[0]["name"].(string); !strings.HasPrefix(name, "ambit CLI") || len(name) > 100 {
 		t.Fatalf("name: %q", name)
+	}
+}
+
+func TestKeyCreateAllowsPlainHTTPOnlyForThisComputer(t *testing.T) {
+	for host, want := range map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true, "console.localtest.me": true, "x.localhost": true,
+		"console.example.com": false, "10.0.0.5": false, "evil-localtest.me": false, "localtest.me.evil.com": false} {
+		if got := isLocalConsole(host); got != want {
+			t.Errorf("%s: %v", host, got)
+		}
+	}
+}
+
+func TestKeyCreateJSONIsOneDocumentWhenAKeyFileCannotBeWritten(t *testing.T) {
+	if os.Getuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("a read-only folder stops only other users")
+	}
+	r, c, llm := keyRig(t)
+	r.opencode = "opencode v2.2.5"
+	r.write(".config/opencode/opencode.json", seedOpenCode)
+	r.env["AMBIT_API_KEY"] = otherAmbitKey
+	if code := r.run("connect", "opencode", "--url", llm, "--model", "m", "--yes"); code != 0 {
+		t.Fatalf("connect: code %d\n%s", code, outputOf(r))
+	}
+	dir := filepath.Dir(r.openCodeKeyPath())
+	os.Chmod(dir, 0o500)
+	defer os.Chmod(dir, 0o700)
+	code := r.run("key", "create", "--console-url", c.URL, "--output", "json", "--show")
+	var doc map[string]any
+	if code != 1 || json.Unmarshal(r.stdout.Bytes(), &doc) != nil || doc["error"] == nil || doc["key"] != nil || strings.Contains(r.stdout.String(), testAmbitKey) {
+		t.Fatalf("code %d, stdout must be one JSON error document:\n%s", code, r.stdout.String())
 	}
 }

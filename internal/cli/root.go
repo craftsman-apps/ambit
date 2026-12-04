@@ -87,7 +87,7 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func (a *app) printer() *out.Printer {
 	if a.p == nil {
 		w := a.out
-		if a.cmd == keyPrintPath || a.cmd == keyCreatePath {
+		if a.cmd == keyPrintPath || (a.cmd == keyCreatePath && a.g.output != "json") {
 			w = a.errw // standard output carries only the key, so a tool that reads it never gets an error text
 		}
 		a.p = out.New(out.Options{Out: w, Err: a.errw, TTY: a.tty, NoColor: a.g.noColor,

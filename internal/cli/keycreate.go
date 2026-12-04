@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,7 +49,7 @@ const (
 type keyCreateFlags struct {
 	console, name, expires, url, keyStore, service string
 	scope                                          []string
-	show, noBrowser                                bool
+	show, noBrowser, nameSet                       bool
 }
 
 // keyCreated is the console's answer to POST /api/keys; Key is the only time the console shows the key.
@@ -86,6 +88,7 @@ The console may allow a shorter end date than 90 days; it refuses a longer one.`
 		Args:        cobra.NoArgs,
 		Annotations: map[string]string{jsonAllowed: "true"},
 		RunE: run(func(cmd *cobra.Command, _ []string) error {
+			f.nameSet = cmd.Flags().Changed("name")
 			return a.runKeyCreate(cmd.Context(), f)
 		}),
 	}
@@ -142,6 +145,19 @@ func parseKeyDays(s string) (int, error) {
 	return n, nil
 }
 
+// isLocalConsole says whether a plain http console address is safe: it does not leave this computer.
+func isLocalConsole(host string) bool {
+	host = strings.ToLower(host)
+	return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "localtest.me" || strings.HasSuffix(host, ".localtest.me") || strings.HasSuffix(host, ".localhost")
+}
+
+// secretPatternIn says whether s holds an Ambit key or another token that the CLI would redact.
+func secretPatternIn(s string) bool {
+	return ambitKeyAnywhere.MatchString(s) || strings.Contains(strings.ToLower(s), "bearer ") || strings.Contains(s, "sk-or-v1-")
+}
+
+var ambitKeyAnywhere = regexp.MustCompile(`ambit_[0-9A-Za-z]{43}`)
+
 func (a *app) runKeyCreate(ctx context.Context, f keyCreateFlags) error {
 	const example = "ambit key create --console-url https://console.example.com"
 	if f.console == "" {
@@ -150,6 +166,9 @@ func (a *app) runKeyCreate(ctx context.Context, f keyCreateFlags) error {
 	console, err := connect.NormalizeURL(f.console)
 	if err != nil {
 		return out.Usage("--console-url "+f.console, err.Error(), example)
+	}
+	if u, _ := url.Parse(console); u.Scheme != "https" && !isLocalConsole(u.Hostname()) {
+		return out.Usage("--console-url "+f.console, "must start with https:// (the key would cross the network unencrypted); http:// is allowed only for localhost and localtest.me", example)
 	}
 	scope, err := parseKeyScope(f.scope)
 	if err != nil {
@@ -161,7 +180,7 @@ func (a *app) runKeyCreate(ctx context.Context, f keyCreateFlags) error {
 	}
 	name := strings.TrimSpace(f.name)
 	switch {
-	case f.name == "":
+	case !f.nameSet:
 		host, _ := os.Hostname()
 		name = "ambit CLI on " + strings.TrimSpace(host)
 		name = strings.TrimSpace(strings.TrimSuffix(name[:min(len(name), 70)], " on"))
@@ -169,6 +188,8 @@ func (a *app) runKeyCreate(ctx context.Context, f keyCreateFlags) error {
 		return out.Usage("--name", "must not be empty", example+` --name "work laptop"`)
 	case len(name) > maxKeyName:
 		return out.Usage("--name", fmt.Sprintf("must have at most %d characters", maxKeyName), example)
+	case secretPatternIn(name):
+		return out.Usage("--name", "looks like a key or a token; the name is shown and kept in the console's history", example+` --name "work laptop"`)
 	}
 	var addr string
 	if f.url != "" {
@@ -266,13 +287,14 @@ func (a *app) requestKey(ctx context.Context, d *connectDeps, console string, wa
 func (a *app) keepKey(d *connectDeps, f keyCreateFlags, console, scope, addr string, c *keyCreated) error {
 	p := a.printer()
 	shown := false
+	var showErr error // standard output could not take the key
 	show := func() {
 		if f.show && !shown {
 			shown = true
 			if a.g.output == "json" { // the failure path only: standard output is for the one JSON document
 				fmt.Fprintf(a.errw, "key: %s\n", c.Key)
-			} else {
-				fmt.Fprintln(a.out, c.Key)
+			} else if _, err := fmt.Fprintln(a.out, c.Key); err != nil {
+				showErr = err
 			}
 		}
 	}
@@ -325,7 +347,14 @@ func (a *app) keepKey(d *connectDeps, f keyCreateFlags, console, scope, addr str
 			p.Line("the key follows on standard output; it is shown only once")
 		}
 		show()
-	} else {
+		if showErr != nil {
+			return &out.Error{What: "print the key", Why: showErr.Error() + "; the key (ID " + c.View.ID + ") is stored, but was not delivered to standard output", Next: "run ambit key print --url " + url + " --reveal", Code: out.ExitFailed}
+		}
+	}
+	if err := a.renewKeyFiles(d, st, url, c.Key); err != nil {
+		return err
+	}
+	if a.g.output == "json" { // after the last step that can fail: one document on standard output
 		doc := map[string]any{"id": c.View.ID, "name": c.View.Name, "scope": c.View.Scope, "url": url, "store": st.Keys[url].Store,
 			"expires": c.View.Expires.UTC(), "until": c.View.Until.UTC()}
 		if f.show {
@@ -333,9 +362,7 @@ func (a *app) keepKey(d *connectDeps, f keyCreateFlags, console, scope, addr str
 		}
 		enc := json.NewEncoder(a.out)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(doc); err != nil {
-			return err
-		}
+		return enc.Encode(doc)
 	}
-	return a.renewKeyFiles(d, st, url, c.Key)
+	return nil
 }

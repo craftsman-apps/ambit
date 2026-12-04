@@ -352,16 +352,34 @@ func TestCLIOnlyTheSessionThatTypedTheCodeCanDecide(t *testing.T) {
 
 func TestCLIConfirmWithoutTheCodeIsRefused(t *testing.T) {
 	f := newCLIFixture(t)
-	f.start(t, wantKey)
+	_, s := f.start(t, wantKey)
 	ck := f.cookie("user09@acme.com", RoleViewer)
 	for _, id := range []string{"", "x", "AAAAAAAAAAAAAAAA"} {
 		if r := f.call(t, "POST", "/api/cli/requests/"+id+"/confirm", ck, map[string]any{}); r.Code == 204 {
 			t.Fatalf("confirmed id %q", id)
 		}
 	}
+	// A request cannot be confirmed by its ID by a session that did not type the code.
+	other := f.cookie("user10@acme.com", RoleViewer)
+	var v cliView
+	json.Unmarshal(f.call(t, "POST", "/api/cli/lookup", other, map[string]any{"code": s.UserCode}).Body.Bytes(), &v)
+	if r := f.call(t, "POST", "/api/cli/requests/"+v.ID+"/confirm", ck, map[string]any{}); r.Code != 404 {
+		t.Fatal("a session that never typed the code confirmed the request:", r.Code)
+	}
 }
 
-func TestCLIWrongCodesAreLimitedPerSessionAndInTotal(t *testing.T) {
+func TestCLIAnotherSessionOfTheSamePersonCannotDecide(t *testing.T) {
+	f := newCLIFixture(t)
+	_, s := f.start(t, wantKey)
+	a, b := f.cookie("user09@acme.com", RoleViewer), f.cookie("user09@acme.com", RoleViewer)
+	var v cliView
+	json.Unmarshal(f.call(t, "POST", "/api/cli/lookup", a, map[string]any{"code": s.UserCode}).Body.Bytes(), &v)
+	if r := f.call(t, "POST", "/api/cli/requests/"+v.ID+"/confirm", b, map[string]any{}); r.Code != 404 {
+		t.Fatal("another session of the same email confirmed:", r.Code)
+	}
+}
+
+func TestCLIWrongCodesAreLimitedPerPersonAndInTotal(t *testing.T) {
 	f := newCLIFixture(t)
 	_, s := f.start(t, wantKey)
 	a := f.cookie("user09@acme.com", RoleViewer)
@@ -377,16 +395,20 @@ func TestCLIWrongCodesAreLimitedPerSessionAndInTotal(t *testing.T) {
 	if r := f.call(t, "POST", "/api/cli/lookup", f.cookie("user10@acme.com", RoleViewer), map[string]any{"code": s.UserCode}); r.Code != 200 {
 		t.Fatalf("another session: %d", r.Code)
 	}
-	// ... until all sessions together typed 30 wrong ones.
-	for i := 0; i < 6; i++ {
-		c := f.cookie("many"+string(rune('a'+i))+"@acme.com", RoleViewer)
+	// ... but more sessions of the same person give no more tries.
+	if r := f.call(t, "POST", "/api/cli/lookup", f.cookie("user09@acme.com", RoleViewer), map[string]any{"code": s.UserCode}); r.Code != 429 {
+		t.Fatalf("a second session of the same person: %d", r.Code)
+	}
+	// Other people are not blocked by it, and the backstop for all people together is high: 40 people use up their 5.
+	for i := 0; i < 40; i++ {
+		c := f.cookie("many"+string(rune('a'+i%26))+string(rune('a'+i/26))+"@acme.com", RoleViewer)
 		for j := 0; j < 5; j++ {
 			f.call(t, "POST", "/api/cli/lookup", c, map[string]any{"code": "CCCC-CCCC"})
 		}
 	}
 	_, s2 := f.start(t, wantKey)
 	if r := f.call(t, "POST", "/api/cli/lookup", f.cookie("user11@acme.com", RoleViewer), map[string]any{"code": s2.UserCode}); r.Code != 429 {
-		t.Fatalf("after 30 wrong codes: %d", r.Code)
+		t.Fatalf("after 200 wrong codes: %d", r.Code)
 	}
 	f.advance(10*time.Minute + time.Second) // the window is over
 	_, s3 := f.start(t, wantKey)

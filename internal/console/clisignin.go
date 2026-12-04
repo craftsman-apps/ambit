@@ -39,8 +39,8 @@ const (
 	cliMinPollGap  = time.Second
 	cliMaxLookups  = 5 // lookups of one code, right or wrong session, before the code is cancelled
 	cliWrongWindow = 10 * time.Minute
-	cliWrongBySess = 5  // wrong codes one session may type in the window
-	cliWrongTotal  = 30 // wrong codes all sessions together may type in the window
+	cliWrongBySess = 5   // wrong codes one person (all their sessions together) may type in the window
+	cliWrongTotal  = 200 // wrong codes all people together: a backstop; at 38 bits a code is not guessed by this
 	cliMaxName     = 100
 	cliMaxMachine  = 64
 	cliGrantPrefix = "ambitgrant_"
@@ -88,7 +88,7 @@ type CLISignIn struct {
 	requests []*cliRequest
 	grants   []*cliGrant
 	starts   *rate.Limiter
-	wrong    map[string][]time.Time // wrong codes by session ID
+	wrong    map[string][]time.Time // wrong codes by person (email)
 	wrongAll []time.Time
 }
 
@@ -218,16 +218,19 @@ type cliView struct {
 	Expires time.Time `json:"expires"`
 }
 
-// Lookup finds the request of a typed code for the session. A wrong code counts against the session and against all
-// sessions together; ErrTooFast then. A code that was looked up too often is cancelled.
-func (s *CLISignIn) Lookup(sessionID, typed string) (cliView, error) {
+// Lookup finds the request of a typed code for the session. A wrong code counts against the person (every session of
+// the same email shares the budget, so more sessions give no more tries) and against all people together; ErrTooFast then. A code that was looked up too often is cancelled.
+func (s *CLISignIn) Lookup(sess Session, typed string) (cliView, error) {
+	sessionID, who := sess.ID, strings.ToLower(sess.Email)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
 	s.prune(now)
 	s.wrongAll = recent(s.wrongAll, now)
-	s.wrong[sessionID] = recent(s.wrong[sessionID], now)
-	if len(s.wrong[sessionID]) >= cliWrongBySess || len(s.wrongAll) >= cliWrongTotal {
+	if s.wrong[who] = recent(s.wrong[who], now); len(s.wrong[who]) == 0 {
+		delete(s.wrong, who)
+	}
+	if len(s.wrong[who]) >= cliWrongBySess || len(s.wrongAll) >= cliWrongTotal {
 		return cliView{}, ErrTooFast
 	}
 	r := s.byCode(normaliseCode(typed))
@@ -238,7 +241,7 @@ func (s *CLISignIn) Lookup(sessionID, typed string) (cliView, error) {
 		}
 		r.state = "cancelled"
 	}
-	s.wrong[sessionID] = append(s.wrong[sessionID], now)
+	s.wrong[who] = append(s.wrong[who], now)
 	s.wrongAll = append(s.wrongAll, now)
 	return cliView{}, ErrNotFound
 }
@@ -378,7 +381,7 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 			keyErr(w, err)
 			return
 		}
-		slog.Info("cli sign-in started", "machine", in.Machine, "name", in.Name, "scope", in.Scope, "days", in.Days) // no code, no secret
+		slog.Info("cli sign-in started", "machine", in.Machine, "scope", in.Scope, "days", in.Days) // no code, no secret, no key name (it is free text)
 		writeJSON(w, http.StatusOK, map[string]any{"userCode": code, "deviceSecret": secret, "verificationUrl": c.consoleURL(r) + "/cli",
 			"expiresIn": int(cliRequestTTL.Seconds()), "interval": int(cliPollEvery.Seconds())})
 	})
@@ -415,7 +418,7 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 		if !decode(w, r, &in) {
 			return
 		}
-		v, err := c.cliSignIn().Lookup(s.ID, in.Code)
+		v, err := c.cliSignIn().Lookup(s, in.Code)
 		switch err {
 		case nil:
 			c.Keys.Record(context.WithoutCancel(r.Context()), s.Email, "cli-signin-open", cliDetail(v.Machine, cliKeyRequest{v.Name, v.Scope, v.Days}, v.ID))

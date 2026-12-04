@@ -126,12 +126,16 @@ type Call struct {
 	GrantID           string `json:"grantId,omitempty"`
 	TokenIssuer       string `json:"tokenIssuer,omitempty"`
 	Ingress           string `json:"ingress,omitempty"`
+	// ConsoleTest is true for a call made with a console test key (a test button press): ambit.console_test is "1".
+	// It is the only call the console itself makes for a person; the Audit page tags it and the export has a column.
+	ConsoleTest bool `json:"consoleTest,omitempty"`
 }
 
 // agentColumns are the access-log attributes of an agent call, in the order of Call's agent fields; they come last in
 // every query that reads calls.
 const agentColumns = `LogAttributes['ambit.agent'], LogAttributes['ambit.agent_mode'], LogAttributes['ambit.agent_owner_at_issue'],
-       LogAttributes['ambit.platform_declared'], LogAttributes['ambit.grant_id'], LogAttributes['ambit.token_issuer'], LogAttributes['ambit.ingress']`
+       LogAttributes['ambit.platform_declared'], LogAttributes['ambit.grant_id'], LogAttributes['ambit.token_issuer'], LogAttributes['ambit.ingress'],
+       LogAttributes['ambit.console_test'] = '1'`
 
 // Compression is the guard's records of one call's result: one part per compressed text, and the sums.
 type Compression struct {
@@ -326,7 +330,7 @@ func (a *Audit) Calls(ctx context.Context, email string, from, to time.Time, lim
 		var requested string
 		if err := rows.Scan(&c.Time, &c.Email, &c.Route, &c.Method, &c.Server, &c.Tool, &c.Model, &c.Status, &c.Error, &c.InputTokens, &c.OutputTokens,
 			&requested, &c.Label, &c.LabelReason, &c.KeyID, &c.Identity, &c.Subject, &c.AccessMode, &c.Mark, &c.RulesVersion, &c.Outcome, &c.Path, &c.PromptGuard, &c.CallID,
-			&c.Agent, &c.AgentMode, &c.AgentOwnerAtIssue, &c.PlatformDeclared, &c.GrantID, &c.TokenIssuer, &c.Ingress); err != nil {
+			&c.Agent, &c.AgentMode, &c.AgentOwnerAtIssue, &c.PlatformDeclared, &c.GrantID, &c.TokenIssuer, &c.Ingress, &c.ConsoleTest); err != nil {
 			return nil, err
 		}
 		c.Router = routerOf(requested, c.Model)

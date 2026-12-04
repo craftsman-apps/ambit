@@ -75,7 +75,9 @@ var callsHeader = []string{"time", "email", "what", "target", "outcome", "status
 	"client_address", "prompt_guard", "call_id",
 	// Agents (experimental in 0.6.x), appended: the columns before them keep their place. agent_owner_at_issue is the
 	// owner when the key or token was issued; agent_owner_now is the agent's record today (empty: no record).
-	"agent", "agent_mode", "agent_owner_at_issue", "agent_owner_now", "platform_declared", "grant_id", "token_issuer", "ingress"}
+	"agent", "agent_mode", "agent_owner_at_issue", "agent_owner_now", "platform_declared", "grant_id", "token_issuer", "ingress",
+	// 0.7.0, appended: true for a call made by a console test button.
+	"console_test"}
 
 var appHeader = []string{"time", "action", "actor", "role", "server", "request", "requested_by", "image", "url", "tools", "comment",
 	"refused_reason", "pull_request"}
@@ -301,7 +303,7 @@ func (c *Catalog) writeCalls(ctx context.Context, w *csvWriter, query string, pa
 		if err := rows.Scan(&k.Time, &k.Email, &k.Route, &k.Method, &k.Server, &k.Tool, &k.Model, &k.Status, &k.Error, &k.InputTokens, &k.OutputTokens,
 			&requested, &k.Label, &k.LabelReason, &k.KeyID, &k.Identity, &k.Subject, &k.AccessMode, &k.Mark, &k.RulesVersion, &k.Outcome, &k.Path,
 			&k.PromptGuard, &k.ClientAddress, &k.CallID,
-			&k.Agent, &k.AgentMode, &k.AgentOwnerAtIssue, &k.PlatformDeclared, &k.GrantID, &k.TokenIssuer, &k.Ingress); err != nil {
+			&k.Agent, &k.AgentMode, &k.AgentOwnerAtIssue, &k.PlatformDeclared, &k.GrantID, &k.TokenIssuer, &k.Ingress, &k.ConsoleTest); err != nil {
 			return err
 		}
 		k.Router = routerOf(requested, k.Model)
@@ -312,7 +314,7 @@ func (c *Catalog) writeCalls(ctx context.Context, w *csvWriter, query string, pa
 		if err := w.Row(append(prefix, csvTime(k.Time), k.Email, callWhat(k), callTarget(k), callOutcome(k), k.Status, k.Error, k.InputTokens, k.OutputTokens,
 			k.Mark, cmp.Or(k.RulesVersion, "unknown"), k.Identity, k.KeyID, k.Subject, k.Route, k.Method, k.Server, k.Tool, k.Model, k.Router,
 			k.Path, k.AccessMode, k.ClientAddress, k.PromptGuard, k.CallID,
-			k.Agent, k.AgentMode, k.AgentOwnerAtIssue, k.AgentOwnerNow, k.PlatformDeclared, k.GrantID, k.TokenIssuer, k.Ingress)...); err != nil {
+			k.Agent, k.AgentMode, k.AgentOwnerAtIssue, k.AgentOwnerNow, k.PlatformDeclared, k.GrantID, k.TokenIssuer, k.Ingress, k.ConsoleTest)...); err != nil {
 			return err
 		}
 	}

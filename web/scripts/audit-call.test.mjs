@@ -52,3 +52,8 @@ test("callKey: the call ID, or the time for a call that has none; callWindow hol
   assert.deepEqual(w, { from: "2026-12-04T09:58:00.123Z", to: "2026-12-04T09:58:00.124Z" });
   assert.ok(Date.parse(w.from) <= Date.parse(t) && Date.parse(t) < Date.parse(w.to));
 });
+
+test("a call made by a console test button says so in the call panel; a normal call has no Test line", () => {
+  assert.match(facts({ ...base, method: "tools/call", server: "time", tool: "get_current_time", consoleTest: true }).Test, /test button in the console/);
+  assert.equal(facts(base).Test, undefined);
+});

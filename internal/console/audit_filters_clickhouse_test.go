@@ -71,6 +71,11 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 		14: llm("mock/echo", "ana@example.com", "200", rec{"ambit.router": "auto"}),
 		// Audit-only mode: served, and the rules would have refused it.
 		15: llm("gpt-4o", "ana@example.com", "200", rec{"ambit.accessMode": "audit", "ambit.wouldRefuse": "refuse:model"}),
+		// A name with a backslash and an n in it is a name, not a newline.
+		16: llm(`demo\net`, "ana@example.com", "200", nil),
+		// Audit-only mode: a 429 the provider answered is "Refused (429)" on the page, as the classifier says; a 200 with an error is a failure.
+		17: llm("gpt-4o", "bob@example.com", "429", rec{"error": "provider overloaded", "ambit.accessMode": "audit", "ambit.wouldRefuse": "allow"}),
+		18: llm("gpt-4o", "bob@example.com", "200", rec{"error": "stream cut", "ambit.accessMode": "audit", "ambit.wouldRefuse": "allow"}),
 	}
 	for i, r := range rows {
 		exec(db, "INSERT INTO otel_logs (Timestamp, LogAttributes) VALUES (?, ?)", base.Add(time.Duration(i)*time.Second), map[string]string(r))
@@ -102,11 +107,12 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 		}
 	}
 
-	check("no email, no filter: every call, not the guard and console records", "", CallFilter{}, 15, 14, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
-	check("email", "ana@example.com", CallFilter{}, 15, 14, 11, 6, 5, 3, 2, 0)
+	check("no email, no filter: every call, not the guard and console records", "", CallFilter{}, 18, 17, 16, 15, 14, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+	check("email", "ana@example.com", CallFilter{}, 16, 15, 14, 11, 6, 5, 3, 2, 0)
 	check("model", "", CallFilter{Model: "mock/echo"}, 14, 9, 4, 1, 0)
 	check("model that was refused by the gateway itself", "", CallFilter{Model: "secret-model"}, 11)
 	check("model asked for through a router", "", CallFilter{Model: "auto"}, 14)
+	check("a name with a backslash and an n", "", CallFilter{Model: `demo\net`}, 16)
 	check("unknown model: empty, not an error", "", CallFilter{Model: "nothing"})
 	check("server", "", CallFilter{Server: "github"}, 8, 7)
 	check("tool", "", CallFilter{Tool: "get_current_time"}, 6, 5)
@@ -118,9 +124,9 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	check("agent", "", CallFilter{Agent: "grok-bot"}, 5)
 	check("ingress", "", CallFilter{Ingress: "public"}, 5)
 	check("service accounts", "", CallFilter{Identity: "service account"}, 4)
-	check("outcome refused", "", CallFilter{Outcome: "refused"}, 11, 9, 8, 2)
-	check("outcome failed", "", CallFilter{Outcome: "failed"}, 10, 3)
-	check("outcome allowed", "", CallFilter{Outcome: "allowed"}, 15, 14, 7, 6, 5, 4, 1, 0)
+	check("outcome refused", "", CallFilter{Outcome: "refused"}, 17, 11, 9, 8, 2)
+	check("outcome failed", "", CallFilter{Outcome: "failed"}, 18, 10, 3)
+	check("outcome allowed", "", CallFilter{Outcome: "allowed"}, 16, 14, 7, 6, 5, 4, 1, 0)
 	check("outcome would-refuse", "", CallFilter{Outcome: "would-refuse"}, 15)
 	check("outcome and server", "", CallFilter{Outcome: "refused", Server: "github"}, 8)
 	check("calls only: no tools/list", "", CallFilter{Server: "time", CallsOnly: true}, 5)
@@ -137,8 +143,8 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 			break
 		}
 		total, _ := a.CountCalls(ctx, "", from, to, f)
-		if total != 14 {
-			t.Errorf("offset %d: total %d, want 14", off, total)
+		if total != 17 {
+			t.Errorf("offset %d: total %d, want 17", off, total)
 		}
 		var p []int
 		for _, c := range calls {
@@ -146,7 +152,7 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 		}
 		pages = append(pages, p)
 	}
-	if fmt.Sprint(pages) != "[[15 14 11] [10 9 8] [7 6 5] [4 3 2] [1 0]]" {
+	if fmt.Sprint(pages) != "[[18 17 16] [15 14 11] [10 9 8] [7 6 5] [4 3 2] [1 0]]" {
 		t.Errorf("pages %v", pages)
 	}
 
@@ -154,5 +160,26 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	calls, _ := a.Calls(ctx, "", from, to, 100, CallFilter{Key: "aaaaaaaaaaaa", Outcome: "allowed", Model: "mock/echo"})
 	if len(calls) != 1 || calls[0].CallID != "call-0" || calls[0].Compression == nil {
 		t.Errorf("call ID or compression record: %+v", calls)
+	}
+
+	// Guard records join a call by its ID and by the caller: one with no email (compressionAudit.caller false) is never tied to
+	// the person of the gateway row, in a search with an email or without one.
+	t0 := base.Add(100 * time.Second)
+	put := func(i int, r rec) {
+		exec(db, "INSERT INTO otel_logs (Timestamp, LogAttributes) VALUES (?, ?)", t0.Add(time.Duration(i)*time.Second), map[string]string(r))
+	}
+	put(0, mcp("time", "get_current_time", "tools/call", "ana@example.com", "200", rec{"ambit.call_id": "call-a"}))
+	put(1, mcp("time", "get_current_time", "tools/call", "ana@example.com", "200", rec{"ambit.call_id": "call-b"}))
+	put(2, rec{"ambit.kind": "compression", "ambit.call_id": "call-a", "jwt.email": "ana@example.com", "ambit.compress.part": "0", "ambit.compress.mode": "shorten", "ambit.compress.type": "logs", "ambit.compress.bytes_in": "900", "ambit.compress.bytes_out": "300"})
+	put(3, rec{"ambit.kind": "compression", "ambit.call_id": "call-b", "ambit.compress.part": "0", "ambit.compress.mode": "shorten", "ambit.compress.type": "logs", "ambit.compress.bytes_in": "900", "ambit.compress.bytes_out": "300"})
+	put(4, rec{"ambit.kind": "injection", "ambit.call_id": "call-b", "ambit.injection.rule": "chatml-marker", "ambit.injection.mode": "enforce", "ambit.injection.action": "masked"})
+	for _, email := range []string{"", "ana@example.com"} {
+		got, err := a.Calls(ctx, email, t0.Add(-time.Second), t0.Add(time.Minute), 10, CallFilter{Tool: "get_current_time"})
+		if err != nil || len(got) != 2 {
+			t.Fatalf("email %q: %+v %v", email, got, err)
+		}
+		if b, a2 := got[0], got[1]; b.CallID != "call-b" || b.Compression != nil || b.Injection != nil || a2.CallID != "call-a" || a2.Compression == nil || a2.Compression.BytesIn != 900 {
+			t.Errorf("email %q: call-b %+v %+v, call-a %+v", email, b.Compression, b.Injection, a2.Compression)
+		}
 	}
 }

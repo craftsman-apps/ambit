@@ -19,10 +19,11 @@ const keys = [
 
 type Seen = URLSearchParams[];
 // total calls exist; the mock pages them like the console does.
-async function setup(page: Page, o: { total?: number; seen?: Seen; calls?: (q: URLSearchParams) => Record<string, unknown>[] } = {}) {
+async function setup(page: Page, o: { total?: number; noTotal?: boolean; seen?: Seen; calls?: (q: URLSearchParams) => Record<string, unknown>[] } = {}) {
   await page.clock.setFixedTime(NOW);
   const json = (route: Route, body: unknown) => route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
   const total = o.total ?? 250;
+  const countFails = o.noTotal === true;
   await page.route("**/api/**", (r) => json(r, []));
   await page.route("**/api/me", (r) => json(r, { email: "user10@example.com", name: "User10", role: "admin", bootstrap: false }));
   await page.route("**/api/keys*", (r) => json(r, { settings: { enabled: true }, keys: [] }));
@@ -34,7 +35,7 @@ async function setup(page: Page, o: { total?: number; seen?: Seen; calls?: (q: U
     const off = Number(q.get("offset") ?? 0), lim = Number(q.get("limit") ?? 1000);
     const calls = o.calls ? o.calls(q) : Array.from({ length: Math.max(0, Math.min(lim, total - off)) }, (_, i) => call(off + i));
     const all = o.calls && o.total === undefined ? calls.length : total;
-    return json(r, { calls, total: all, limit: lim, offset: off, limited: off + calls.length < all });
+    return json(r, { calls, total: countFails ? null : all, limit: lim, offset: off, limited: off + calls.length < all });
   });
 }
 
@@ -174,6 +175,54 @@ test("an empty answer names the filters; a key that is not in the list still sho
   await page.goto("/audit?server=github&tool=create_issue&key=zzzzzzzzzzzz&outcome=refused");
   await expect(page.getByText("No calls to the server github, of the tool create_issue, made with the key zzzzzzzzzzzz, with the outcome Refused by policy in this period.")).toBeVisible();
   await expect(page.locator("#audit-key")).toHaveValue("zzzzzzzzzzzz");
+});
+
+test("text that looks like a number or a key stays as typed; a pasted key is not kept in any field", async ({ page }) => {
+  const seen: Seen = [];
+  await setup(page, { seen, total: 1 });
+  await page.goto("/audit?model=1e3&tool=null&to=2026-13-01&from=2026-12-03");
+  await expect(page.getByTestId("audit-count")).toBeVisible();
+  const q = seen.at(-1)!;
+  expect([q.get("model"), q.get("tool")]).toEqual(["1e3", "null"]); // not 1000, and not dropped
+  expect(q.get("to")).toBe("2026-12-05"); // an impossible date falls back to today
+  const secret = "ambit_" + "aB3dE5gH7j".repeat(4) + "xyz";
+  await page.locator("#audit-model").fill(secret);
+  await expect(page.locator("#audit-model")).toHaveValue("1e3"); // not kept
+  await expect(page.getByTestId("bad-key")).toBeVisible();
+  await page.locator("#audit-email").fill(`x${secret}`);
+  await expect(page.locator("#audit-email")).toHaveValue("");
+  await page.goto(`/audit?server=${secret}`);
+  await expect(page.locator("#audit-server")).toHaveValue("");
+  for (const s2 of seen) expect(s2.toString()).not.toContain("aB3dE5gH7j");
+});
+
+test("a page past the last one still shows Previous; when the count fails the calls and the pages still work", async ({ page }) => {
+  await setup(page, { total: 50 });
+  await page.goto("/audit?page=2&from=2026-12-03&to=2026-12-04");
+  await expect(page.getByRole("button", { name: "Previous" })).toBeEnabled();
+  await expect(page.getByTestId("audit-count")).toContainText("50 calls");
+  const other = await page.context().newPage();
+  await setup(other, { total: 250, noTotal: true });
+  await other.goto("/audit?from=2026-12-03&to=2026-12-04");
+  await expect(other.getByTestId("audit-count")).toContainText("100+ calls (the total is not known)");
+  await expect(other.getByRole("button", { name: "Next" })).toBeEnabled();
+  await other.getByRole("button", { name: "Next" }).click();
+  await expect(other.getByTestId("audit-page")).toHaveText("Page 2");
+});
+
+test("the export ends where the search ended when it started, and follows the injection checkbox", async ({ page }) => {
+  const seen: Seen = [];
+  const withFinding = (i: number) => call(i, { method: "tools/call", server: "web", tool: "fetch_page", injection: { action: "masked", mode: "enforce", rules: ["chatml-marker"] } });
+  await setup(page, { seen, calls: () => [withFinding(1), call(2)] });
+  await page.goto("/audit?from=2026-12-03&to=2026-12-08"); // the end is in the future: the export stops at "now"
+  await expect(page.getByTestId("audit-count")).toBeVisible();
+  await page.getByLabel("Only results with an injection finding").check();
+  const before = seen.length;
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export CSV" }).click()]);
+  const lines = readFileSync(await download.path(), "utf8").trim().split("\n");
+  expect(lines).toHaveLength(2); // the header and the one call with a finding
+  const to = seen[before].get("to")!;
+  expect(to.startsWith("2026-12-04T10:00:0")).toBe(true); // the clock is fixed at 10:00:00 on the 4th, so "now" is the end
 });
 
 // The picture of the Audit guide (AMBIT_SCREENSHOTS_DIR writes it).

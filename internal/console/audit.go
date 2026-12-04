@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -177,12 +178,17 @@ const status = auditsql.Status
 // for (agentgateway v1.7.0 logs it as agw.ai.original_model).
 const callModelSQL = `if(LogAttributes['gen_ai.request.model'] != '', LogAttributes['gen_ai.request.model'], LogAttributes['agw.ai.original_model'])`
 
-// refusedSQL and failedSQL are the console's reading of a record outside audit-only mode (the same rules as the Audit
-// page): refused by policy is 401, 403, a 429 with the budget's "rate limit" reason, or a tool refusal; failed is any other
-// error or status of 400 and up.
-const refusedSQL = `(c_status IN ('401', '403') OR (c_status = '429' AND match(LogAttributes['error'], '(?i)rate limit'))
+// The outcome filter follows the Outcome column of the Audit page. An audit-mode record the classifier judged (refused,
+// would-refuse, other-model, mark-missing, no-mark) has that outcome; every other record (outside audit-only mode, or served
+// and allowed) is read as the page reads it: refused by policy is 401, 403, a 429 with the budget's "rate limit" reason, or
+// a tool refusal; failed is any other error or a status of 400 and up; the rest is OK.
+const plainSQL = `c_outcome IN ('n/a', 'allow')`
+const policyRefusedSQL = `(c_status IN ('401', '403') OR (c_status = '429' AND match(LogAttributes['error'], '(?i)rate limit'))
        OR match(LogAttributes['error'], 'Unknown tool|authorization denied for tool|changed since it was approved'))`
-const failedSQL = `(NOT ` + refusedSQL + ` AND (LogAttributes['error'] != '' OR toUInt16OrZero(c_status) >= 400))`
+const errorSQL = `(LogAttributes['error'] != '' OR toUInt16OrZero(c_status) >= 400)`
+const refusedSQL = `(c_outcome = 'refused' OR (` + plainSQL + ` AND ` + policyRefusedSQL + `))`
+const failedSQL = `(` + plainSQL + ` AND NOT ` + policyRefusedSQL + ` AND ` + errorSQL + `)`
+const allowedSQL = `(` + plainSQL + ` AND NOT ` + policyRefusedSQL + ` AND NOT ` + errorSQL + `)`
 
 // callsWhere is the filter of the call list and of its count, so the total and the rows cannot disagree. Every filter is a
 // server-side parameter; an empty one does not filter.
@@ -202,7 +208,7 @@ const callsWhere = `WHERE LogAttributes['ambit.kind'] = '' -- gateway records on
   AND ({calls_only:UInt8} = 0 OR LogAttributes['mcp.method.name'] IN ('', 'tools/call')) -- not the protocol messages
   AND ({outcome:String} = '' OR ({outcome:String} = 'refused' AND ` + refusedSQL + `)
        OR ({outcome:String} = 'failed' AND ` + failedSQL + `)
-       OR ({outcome:String} = 'allowed' AND NOT ` + refusedSQL + ` AND NOT ` + failedSQL + `)
+       OR ({outcome:String} = 'allowed' AND ` + allowedSQL + `)
        OR ({outcome:String} = 'would-refuse' AND c_outcome = 'would-refuse'))
   AND Timestamp >= {from:DateTime64(9)} AND Timestamp < {to:DateTime64(9)}`
 
@@ -221,7 +227,7 @@ SELECT Timestamp,
        ` + promptGuardSQL + `, LogAttributes['ambit.call_id'], ` + agentColumns + `
 FROM otel_logs
 ` + callsWhere + `
-ORDER BY Timestamp DESC
+ORDER BY Timestamp DESC, LogAttributes['ambit.call_id'] DESC -- the second key keeps calls of the same instant in one order from page to page
 LIMIT {limit:UInt32} OFFSET {offset:UInt32}`)
 
 // callsCountSQL counts all the calls callsSQL could return, without its limit.
@@ -260,7 +266,7 @@ func (a *Audit) subjects(ctx context.Context, email string) ([]string, error) {
 	if email == "" {
 		return subs, nil
 	}
-	srows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"email": email})), subsSQL)
+	srows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"email": chString(email)})), subsSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -280,8 +286,8 @@ func (f CallFilter) params(email string, subs []string, from, to time.Time) clic
 	if f.CallsOnly {
 		calls = "1"
 	}
-	return clickhouse.Parameters{"email": email, "subs": arrayLiteral(subs), "agent": f.Agent, "platform": f.Platform, "ingress": f.Ingress,
-		"model": f.Model, "server": f.Server, "tool": f.Tool, "outcome": f.Outcome, "key": f.Key, "identity": f.Identity, "calls_only": calls,
+	return clickhouse.Parameters{"email": chString(email), "subs": arrayLiteral(subs), "agent": f.Agent, "platform": f.Platform, "ingress": f.Ingress,
+		"model": chString(f.Model), "server": chString(f.Server), "tool": chString(f.Tool), "outcome": f.Outcome, "key": f.Key, "identity": f.Identity, "calls_only": calls,
 		"from": from.UTC().Format("2006-01-02 15:04:05.000000000"), "to": to.UTC().Format("2006-01-02 15:04:05.000000000")}
 }
 
@@ -335,12 +341,12 @@ func (a *Audit) Calls(ctx context.Context, email string, from, to time.Time, lim
 // injectionSQL reads the injection guard's records of the given calls by the same person: one row per call and rule, so a
 // record delivered twice counts once. Like the compression records it is written up to a few seconds after its call, and
 // with protection.compressionAudit.caller false it has no email and is not shown.
-const injectionSQL = `SELECT LogAttributes['ambit.call_id'] AS id, LogAttributes['ambit.injection.rule'] AS rule,
+const injectionSQL = `SELECT LogAttributes['ambit.call_id'] AS id, LogAttributes['ambit.injection.rule'] AS rule, LogAttributes['jwt.email'] AS who,
        argMin(LogAttributes['ambit.injection.mode'], Timestamp), argMin(LogAttributes['ambit.injection.action'], Timestamp)
 FROM otel_logs
 WHERE LogAttributes['ambit.kind'] = 'injection' AND ({email:String} = '' OR LogAttributes['jwt.email'] = {email:String})
   AND Timestamp >= {from:DateTime64(9)} AND has({ids:Array(String)}, LogAttributes['ambit.call_id'])
-GROUP BY id, rule
+GROUP BY id, rule, who
 ORDER BY id, rule`
 
 // injectionRank orders the actions: the strongest one is shown for the call.
@@ -366,12 +372,12 @@ func (a *Audit) addInjection(ctx context.Context, email string, from time.Time, 
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, rule, mode, action string
-		if err := rows.Scan(&id, &rule, &mode, &action); err != nil {
+		var id, rule, who, mode, action string
+		if err := rows.Scan(&id, &rule, &who, &mode, &action); err != nil {
 			return err
 		}
 		c := byID[id]
-		if c == nil {
+		if c == nil || who == "" || who != c.Email { // a record without the caller (caller: false) is never tied to a person
 			continue
 		}
 		if c.Injection == nil {
@@ -390,14 +396,14 @@ func (a *Audit) addInjection(ctx context.Context, email string, from time.Time, 
 // period's start without an end; the call IDs bound the scan. With protection.compressionAudit.caller false the
 // records have no email and are not shown.
 // Every field comes from the same (the first) copy of a record.
-const compressionSQL = `SELECT LogAttributes['ambit.call_id'] AS id, toInt64OrZero(LogAttributes['ambit.compress.part']) AS part,
+const compressionSQL = `SELECT LogAttributes['ambit.call_id'] AS id, toInt64OrZero(LogAttributes['ambit.compress.part']) AS part, LogAttributes['jwt.email'] AS who,
        argMin(LogAttributes['ambit.compress.mode'], Timestamp), argMin(LogAttributes['ambit.compress.type'], Timestamp),
        argMin(toInt64OrZero(LogAttributes['ambit.compress.bytes_in']), Timestamp), argMin(toInt64OrZero(LogAttributes['ambit.compress.bytes_out']), Timestamp),
        argMin(toInt64OrZero(LogAttributes['ambit.compress.omitted']), Timestamp)
 FROM otel_logs
 WHERE LogAttributes['ambit.kind'] = 'compression' AND ({email:String} = '' OR LogAttributes['jwt.email'] = {email:String})
   AND Timestamp >= {from:DateTime64(9)} AND has({ids:Array(String)}, LogAttributes['ambit.call_id'])
-GROUP BY id, part
+GROUP BY id, part, who
 ORDER BY id, part`
 
 // addCompression sets Compression on the calls that have records. Calls from before 0.5.0 have no call ID.
@@ -420,13 +426,13 @@ func (a *Audit) addCompression(ctx context.Context, email string, from time.Time
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, mode string
+		var id, who, mode string
 		var p CompressionPart
-		if err := rows.Scan(&id, &p.Part, &mode, &p.Type, &p.BytesIn, &p.BytesOut, &p.Omitted); err != nil {
+		if err := rows.Scan(&id, &p.Part, &who, &mode, &p.Type, &p.BytesIn, &p.BytesOut, &p.Omitted); err != nil {
 			return err
 		}
 		c := byID[id]
-		if c == nil {
+		if c == nil || who == "" || who != c.Email { // a record without the caller (caller: false) is never tied to a person
 			continue
 		}
 		if c.Compression == nil {
@@ -489,6 +495,10 @@ func (a *Audit) KeysLastUsed(ctx context.Context, ids []string, from time.Time) 
 	}
 	return out, rows.Err()
 }
+
+// chString writes a String parameter value: ClickHouse reads the value of an HTTP parameter in its escaped text format,
+// where \n is a newline, so a backslash in a name (a model or tool called demo\net) is doubled to arrive as it is written.
+func chString(v string) string { return strings.ReplaceAll(v, `\`, `\\`) }
 
 // arrayLiteral writes an Array(String) parameter value: quoted, with \ and ' escaped.
 func arrayLiteral(items []string) string {
@@ -678,6 +688,11 @@ var filterValue = regexp.MustCompile(`^[a-z0-9._-]{0,64}$`)
 // characters) never matches it, so a pasted key is refused and never reaches a query, a log or a URL.
 var keyID = regexp.MustCompile(`^[a-z2-7]{12}$`)
 
+// keyShaped is a key's secret (ambit_ and letters or digits) wherever it appears in a value. No filter takes one.
+var keyShaped = regexp.MustCompile(`ambit_[0-9A-Za-z]{10,}`)
+
+var errKeyValue = errors.New("a filter holds something that looks like a key; keys are never searched for. Choose a key by its name (key= takes a key ID), and do not paste a key into a search or a link")
+
 // callName is a model, server or tool name: free text, except control characters, at most 200 characters. It reaches
 // ClickHouse as a parameter, never as SQL text.
 func callName(v string) bool {
@@ -697,6 +712,11 @@ var identities = map[string]string{"": "", "key": "key", "service-account": "ser
 func callFilter(q url.Values) (CallFilter, int, error) {
 	f := CallFilter{Agent: q.Get("agent"), Platform: q.Get("platform_declared"), Ingress: q.Get("ingress"), Model: q.Get("model"),
 		Server: q.Get("server"), Tool: q.Get("tool"), Outcome: q.Get("outcome"), Key: q.Get("key"), Identity: q.Get("identity")}
+	for _, v := range []string{q.Get("email"), f.Agent, f.Platform, f.Model, f.Server, f.Tool} {
+		if keyShaped.MatchString(v) {
+			return f, 0, errKeyValue
+		}
+	}
 	if !filterValue.MatchString(f.Agent) || !filterValue.MatchString(f.Platform) {
 		return f, 0, fmt.Errorf("agent and platform_declared are names (letters, digits, . _ -)")
 	}
@@ -712,7 +732,7 @@ func callFilter(q url.Values) (CallFilter, int, error) {
 		return f, 0, fmt.Errorf("outcome is allowed, refused, failed or would-refuse")
 	}
 	if f.Key != "" && !keyID.MatchString(f.Key) {
-		return f, 0, fmt.Errorf("key is a key ID chosen from the list of keys (12 characters), never a key; do not paste a key into a search or a link")
+		return f, 0, errKeyValue
 	}
 	id, ok := identities[f.Identity]
 	if !ok {
@@ -806,10 +826,14 @@ func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter
 			storeErr(w, err)
 			return
 		}
-		total, err := a.CountCalls(r.Context(), email, from, to, f)
-		if err != nil {
-			storeErr(w, err)
-			return
+		// The total is for the page's count line; if only the count fails, the calls are still right, so they are returned
+		// (total null) and the failure is logged.
+		var total any
+		more := len(calls) == limit
+		if n, err := a.CountCalls(r.Context(), email, from, to, f); err != nil {
+			slog.Warn("audit count failed", "err", err)
+		} else {
+			total, more = n, n > uint64(f.Offset+len(calls))
 		}
 		if owner := a.agentOwnerNow(r.Context()); owner != nil {
 			for i := range calls {
@@ -819,7 +843,7 @@ func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter
 		// limited: more calls match than this answer holds (the next page, or a narrower period).
 		writeJSON(w, http.StatusOK, map[string]any{"email": email, "agent": f.Agent, "platform_declared": f.Platform, "ingress": f.Ingress,
 			"model": f.Model, "server": f.Server, "tool": f.Tool, "outcome": f.Outcome, "key": f.Key, "identity": q.Get("identity"),
-			"from": from, "to": to, "calls": calls, "total": total, "limit": limit, "offset": f.Offset, "limited": total > uint64(f.Offset+len(calls))})
+			"from": from, "to": to, "calls": calls, "total": total, "limit": limit, "offset": f.Offset, "limited": more})
 	}))
 	mux.HandleFunc("GET /api/usage", admin(func(w http.ResponseWriter, r *http.Request, _ Session) {
 		from, to, err := period(r)

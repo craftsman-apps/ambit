@@ -65,7 +65,10 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/budgets", component: BudgetsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/dependencies", component: DependenciesPage }),
 ]);
-const router = createRouter({ routeTree });
+// Every value in the address is text. The router's default reads page=2 as a number and a model called 1e3 as 1000.
+const router = createRouter({ routeTree,
+  parseSearch: (s) => Object.fromEntries(new URLSearchParams(s.startsWith("?") ? s.slice(1) : s)),
+  stringifySearch: (o) => { const p = new URLSearchParams(); for (const [k, v] of Object.entries(o)) if (v !== undefined) p.set(k, typeof v === "string" ? v : JSON.stringify(v)); const r = p.toString(); return r ? `?${r}` : ""; } });
 
 declare module "@tanstack/react-router" {
   interface Register {

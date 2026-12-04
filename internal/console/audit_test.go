@@ -315,6 +315,10 @@ func TestAuditSearchWithoutEmailAndFilterChecks(t *testing.T) {
 		"/api/audit?key=" + secret:                       http.StatusBadRequest, // a pasted key is never sent on
 		"/api/audit?key=ABCDEFGHIJ23":                    http.StatusBadRequest, // not a key ID
 		"/api/audit?key=abcdefghij2":                     http.StatusBadRequest,
+		"/api/audit?model=" + secret:                     http.StatusBadRequest, // a key in any text filter is refused
+		"/api/audit?tool=x" + secret:                     http.StatusBadRequest,
+		"/api/audit?server=" + secret:                    http.StatusBadRequest,
+		"/api/audit?email=" + secret:                     http.StatusBadRequest,
 		"/api/audit?outcome=ok":                          http.StatusBadRequest,
 		"/api/audit?ingress=elsewhere":                   http.StatusBadRequest,
 		"/api/audit?identity=robot":                      http.StatusBadRequest,

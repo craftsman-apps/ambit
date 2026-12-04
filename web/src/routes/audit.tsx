@@ -101,16 +101,13 @@ function download(name: string, text: string) {
 // The search state is in the address (#480): every field of the form, the period and the page, so a search can be shared
 // and Back works. A key is its ID, never the key itself.
 const searchKeys = ["email", "agent", "platform", "ingress", "model", "server", "tool", "outcome", "key", "identity", "from", "to", "page", "mode", "protocol"] as const;
-// The router reads the address as JSON where it can: page=2 is a number and protocol=true a boolean, and any text that looks
-// like a number or a boolean arrives as one, so a text filter is turned back into its text.
-export type AuditSearch = Partial<Record<Exclude<(typeof searchKeys)[number], "page" | "protocol">, string> & { page: number; protocol: true }>;
-export const auditSearch = (s: Record<string, unknown>): AuditSearch => ({
-  ...Object.fromEntries(searchKeys.filter((k) => k !== "page" && k !== "protocol").map((k) => [k, typeof s[k] === "string" ? s[k] : typeof s[k] === "number" || typeof s[k] === "boolean" ? String(s[k]) : undefined])),
-  page: Number.isInteger(Number(s.page)) && Number(s.page) > 1 ? Number(s.page) : undefined, protocol: s.protocol === true || s.protocol === "true" ? true : undefined }) as AuditSearch;
+export type AuditSearch = Partial<Record<(typeof searchKeys)[number], string>>;
+export const auditSearch = (s: Record<string, unknown>): AuditSearch => Object.fromEntries(searchKeys.map((k) => [k, typeof s[k] === "string" ? s[k] : undefined])) as AuditSearch;
 
 type Form = { invalidKey: boolean; approvals: boolean; email: string; agent: string; platform: string; ingress: string; model: string; server: string; tool: string;
   outcome: string; key: string; identity: string; from: string; to: string };
 const pageSize = 100;
+const maxPage = 10_000; // the API's offset ends at 1,000,000
 const exportMax = 10_000;
 const okName = (v?: string) => (v && /^[a-z0-9._-]{1,64}$/.test(v) ? v : undefined); // the console's rule; a bad link value is ignored
 const okKey = (v?: string) => (v && /^[a-z2-7]{12}$/.test(v) ? v : undefined); // a key ID; anything else (a key included) is dropped
@@ -119,15 +116,21 @@ const outcomes: [string, string][] = [["allowed", "OK"], ["refused", "Refused by
 const identities: [string, string][] = [["service-account", "Service accounts"], ["key", "Personal and agent keys"], ["jwt", "Sign-in tokens"]];
 const yesterday = () => new Date(Date.now() - 864e5).toISOString().slice(0, 10);
 const blank = (): Form => ({ invalidKey: false, approvals: false, email: "", agent: "", platform: "", ingress: "", model: "", server: "", tool: "", outcome: "", key: "", identity: "", from: yesterday(), to: today() });
-const noText = (v?: string) => (v && v.length <= 200 && !/[\u0000-\u001f\u007f]/.test(v) ? v : "");
-const date = (v: string | undefined, def: string) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : def);
+// A key's secret, wherever it is in a value: no field takes one, and one in a link is dropped.
+const keyShaped = (v?: string) => !!v && /ambit_[0-9A-Za-z]{10,}/.test(v);
+const noText = (v?: string) => (v && v.length <= 200 && !/[\u0000-\u001f\u007f]/.test(v) && !keyShaped(v) ? v : "");
+const date = (v: string | undefined, def: string) => {
+  const t = v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(v + "T00:00:00Z") : null;
+  return t && !isNaN(t.getTime()) && t.toISOString().slice(0, 10) === v ? v! : def; // 2026-13-01 and 2026-02-30 are not days
+};
 
 // What the address says. null: no search in it (the page waits for Search).
 function fromAddress(g: AuditSearch): { form: Form; page: number; protocol: boolean; badKey: boolean } | null {
   if (!Object.values(g).some((v) => v !== undefined)) return null;
   const d = blank();
-  return { badKey: g.key !== undefined && !okKey(g.key), page: g.page ?? 1, protocol: g.protocol === true, form: {
-    invalidKey: g.mode === "invalid", approvals: g.mode === "approvals", email: g.email ?? "", agent: okName(g.agent) ?? "", platform: okName(g.platform) ?? "",
+  return { badKey: (g.key !== undefined && !okKey(g.key)) || [g.email, g.model, g.server, g.tool, g.agent, g.platform].some(keyShaped),
+    page: Math.min(maxPage, Math.max(1, Math.floor(Number(g.page)) || 1)), protocol: g.protocol === "true", form: {
+    invalidKey: g.mode === "invalid", approvals: g.mode === "approvals", email: keyShaped(g.email) ? "" : g.email ?? "", agent: okName(g.agent) ?? "", platform: okName(g.platform) ?? "",
     ingress: oneOf(g.ingress, ["private", "public"]), model: noText(g.model), server: noText(g.server), tool: noText(g.tool),
     outcome: oneOf(g.outcome, [...outcomes.map(([v]) => v), "would-refuse"]), key: okKey(g.key) ?? "", identity: oneOf(g.identity, identities.map(([v]) => v)),
     from: date(g.from, d.from), to: date(g.to, d.to) } };
@@ -138,17 +141,17 @@ function toAddress(f: Form, page: number, protocol: boolean): AuditSearch {
   if (f.invalidKey) return { ...a, mode: "invalid" };
   if (f.approvals) return { ...a, mode: "approvals", email: f.email.trim() || undefined };
   for (const k of ["email", "agent", "platform", "ingress", "model", "server", "tool", "outcome", "key", "identity"] as const) a[k] = f[k].trim() || undefined;
-  if (protocol) a.protocol = true;
-  if (page > 1) a.page = page;
+  if (protocol) a.protocol = "true";
+  if (page > 1) a.page = String(page);
   return a;
 }
 // The request for one page of a search. Protocol messages (tools/list, initialize) are left out unless asked for.
-const callsParams = (q: Form, offset: number, limit: number, protocol: boolean) => new URLSearchParams({
+const callsParams = (q: Form, offset: number, limit: number, protocol: boolean, until?: string) => new URLSearchParams({
   ...(q.invalidKey ? { invalidKey: "true" } : {
     ...(q.email && { email: q.email }), ...(q.agent && { agent: q.agent }), ...(q.platform && { platform_declared: q.platform }), ...(q.ingress && { ingress: q.ingress }),
     ...(q.model && { model: q.model }), ...(q.server && { server: q.server }), ...(q.tool && { tool: q.tool }), ...(q.outcome && { outcome: q.outcome }),
     ...(q.key && { key: q.key }), ...(q.identity && { identity: q.identity }), ...(!protocol && { protocol: "false" }), limit: String(limit), offset: String(offset) }),
-  from: q.from, to: nextDay(q.to) });
+  from: q.from, to: until ?? nextDay(q.to) });
 type KeyChoice = { id: string; name: string; prefix: string; owner?: string };
 // A key is picked by its name. Its owner and prefix are added only to tell apart keys with the same name.
 const keyText = (k: KeyChoice, all: KeyChoice[]) => `${k.name || k.prefix}${all.filter((o) => o.name === k.name).length > 1 ? ` (${[k.owner, k.prefix].filter(Boolean).join(", ")})` : ""}`;
@@ -182,14 +185,15 @@ export function AuditPage() {
   useEffect(() => { if (addr?.badKey) { setDroppedKey(true); navigate({ search: { ...given, key: undefined }, replace: true }); } }, [addr?.badKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const res = useQuery({
     queryKey: ["audit", q, page, protocol], enabled: !!q && !q.approvals, retry: false, placeholderData: keepPreviousData,
-    queryFn: () => get<{ calls: Call[]; limited: boolean; total?: number }>(`/api/audit?${callsParams(q!, (page - 1) * pageSize, pageSize, protocol)}`),
+    queryFn: () => get<{ calls: Call[]; limited: boolean; total?: number | null }>(`/api/audit?${callsParams(q!, (page - 1) * pageSize, pageSize, protocol)}`),
   });
   const apps = useQuery({
     queryKey: ["audit-approvals", q], enabled: !!q?.approvals, retry: false,
     queryFn: () => get<{ events: AppEvent[]; limited: boolean }>(`/api/audit?${new URLSearchParams({ approvals: "true", email: q!.email, from: q!.from, to: nextDay(q!.to) })}`),
   });
   const all = res.data?.calls ?? [];
-  const total = res.data?.total ?? all.length;
+  const total = res.data?.total; // null when the count failed: the calls are right, the total is not known
+  const more = !!res.data?.limited;
   const hasInjection = all.some((c) => c.injection);
   const hasVerdicts = all.some((c) => c.outcome === "would-refuse" || c.outcome === "other-model" || c.outcome === "mark-missing");
   const shown = all.filter((c) => !onlyInjection || q?.invalidKey || c.injection); // the injection findings are read after the page is chosen: this page only
@@ -204,18 +208,24 @@ export function AuditPage() {
   const exportCsv = async () => {
     setExporting("Exporting…");
     try {
+      // The end is fixed when the export starts, so calls that arrive meanwhile cannot shift the pages.
+      const end = new Date(Math.min(Date.parse(nextDay(q!.to) + "T00:00:00Z"), Date.now() + 1000)).toISOString();
       const rows: Call[] = []; let n = 0;
       for (let off = 0; off < exportMax; off += 1000) {
-        const r = await get<{ calls: Call[]; total?: number }>(`/api/audit?${callsParams(q!, off, 1000, protocol)}`);
-        rows.push(...r.calls); n = r.total ?? r.calls.length;
-        if (r.total === undefined || r.calls.length < 1000 || rows.length >= r.total) break;
+        const r = await get<{ calls: Call[]; total?: number | null; limited?: boolean }>(`/api/audit?${callsParams(q!, off, 1000, protocol, end)}`);
+        rows.push(...r.calls); n = r.total ?? rows.length;
+        if (q!.invalidKey || r.calls.length < 1000 || !r.limited) break;
       }
-      download(`audit-${q!.invalidKey ? "invalid-key" : ([q!.email, q!.agent, q!.platform, q!.model, q!.server, q!.tool, q!.key].find(Boolean) ?? "all-calls").replace(/[^\w@.-]/g, "_")}-${q!.from}-${q!.to}.csv`, csv(rows));
+      download(`audit-${q!.invalidKey ? "invalid-key" : ([q!.email, q!.agent, q!.platform, q!.model, q!.server, q!.tool, q!.key].find(Boolean) ?? "all-calls").replace(/[^\w@.-]/g, "_")}-${q!.from}-${q!.to}.csv`, csv(rows.filter((c) => !onlyInjection || c.injection)));
       setExporting(n > rows.length ? `The file holds the newest ${num(rows.length)} of ${num(n)} calls. Narrow the period or the filters for the rest.` : "");
     } catch (e) { setExporting(`Export failed: ${(e as Error).message}`); }
   };
-  const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm({ ...form, [k]: e.target.value.trim() });
-  const lastPage = Math.max(1, Math.ceil(total / pageSize));
+  // A pasted key is not kept in a field (it would go into the address and the history).
+  const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+    if (keyShaped(e.target.value)) { setDroppedKey(true); return; }
+    setForm({ ...form, [k]: e.target.value.trim() });
+  };
+  const lastPage = Math.min(maxPage, Math.max(1, Math.ceil((total ?? 0) / pageSize)));
   const calls = !q?.invalidKey;
   const keyMissing = form.key !== "" && !keyList.some((k) => k.id === form.key);
   return (
@@ -230,7 +240,7 @@ export function AuditPage() {
             <select id="audit-mode" className={field} value={form.approvals ? "approvals" : form.invalidKey ? "invalid" : "email"} onChange={(e) => setForm({ ...form, invalidKey: e.target.value === "invalid", approvals: e.target.value === "approvals" })}>
               <option value="email">Calls</option><option value="invalid">Requests with an invalid key</option><option value="approvals">MCP app requests and approvals</option>
             </select></label>
-          {!form.invalidKey && <label><span className="mb-1 block text-muted">Email (optional)</span><input id="audit-email" className={field} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="user01@acme.com" /></label>}
+          {!form.invalidKey && <label><span className="mb-1 block text-muted">Email (optional)</span><input id="audit-email" className={field} value={form.email} onChange={set("email")} placeholder="user01@acme.com" /></label>}
           {!form.invalidKey && !form.approvals && <>
             <label><span className="mb-1 block text-muted">Model (optional)</span><input id="audit-model" className={field} maxLength={200} value={form.model} onChange={set("model")} placeholder="mock/echo" /></label>
             <label><span className="mb-1 block text-muted">MCP server (optional)</span><input id="audit-server" className={field} maxLength={200} value={form.server} onChange={set("server")} placeholder="github" /></label>
@@ -252,7 +262,7 @@ export function AuditPage() {
           <label><span className="mb-1 block text-muted">To (UTC, inclusive)</span><input id="audit-to" type="date" className={field} value={form.to} onChange={(e) => setForm({ ...form, to: e.target.value })} /></label>
           <Button type="submit" className="w-auto" disabled={res.isFetching || apps.isFetching}>{res.isFetching || apps.isFetching ? "Searching…" : "Search"}</Button>
         </form>
-        {droppedKey && <p className="text-bad" role="alert" data-testid="bad-key">The link held a key, or something that is not a key ID. It was removed and not sent: a key in a link or a search box would leak. Pick the key by its name from the Key list.</p>}
+        {droppedKey && <p className="text-bad" role="alert" data-testid="bad-key">Something that looks like a key was removed and not sent: a key in a link or a search box would leak. Pick a key by its name from the Key list.</p>}
         <WouldRefuseSummary />
         {q?.approvals && apps.isError && !apps.isFetching && <p className="text-bad" role="alert">{apps.error.message}</p>}
         {q?.approvals && apps.data && !apps.isError && <AppEvents events={apps.data.events} limited={apps.data.limited}
@@ -263,11 +273,11 @@ export function AuditPage() {
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-small text-muted">
               <span data-testid="audit-count">
                 {q.invalidKey ? `${all.length} requests with an invalid key${res.data.limited ? " — showing the newest 1,000; narrow the period" : ""}.`
-                  : <>{num(total)} {total === 1 ? "call" : "calls"}{total > all.length && all.length > 0 ? `, showing ${num((page - 1) * pageSize + 1)}–${num((page - 1) * pageSize + all.length)}` : ""}.
+                  : <>{total == null ? `${num(all.length)}${more ? "+" : ""} ${all.length === 1 && !more ? "call" : "calls"} (the total is not known)` : `${num(total)} ${total === 1 ? "call" : "calls"}`}{all.length > 0 && (more || page > 1) ? `, showing ${num((page - 1) * pageSize + 1)}–${num((page - 1) * pageSize + all.length)}` : ""}.
                     {" "}On this page: {all.filter(refused).length} refused by policy, {all.filter(failed).length} failed.</>}
               </span>
               {calls && (hasInjection || onlyInjection) && <label className="inline-flex items-center gap-1.5"><input id="audit-injection" type="checkbox" checked={onlyInjection} onChange={(e) => setOnlyInjection(e.target.checked)} />
-                Only results with an injection finding (this page)</label>}
+                Only results with an injection finding</label>}
               {calls && <label className="inline-flex items-center gap-1.5"><input id="audit-protocol" type="checkbox" checked={protocol} onChange={(e) => go(q, 1, e.target.checked)} />
                 Show protocol messages</label>}
               <Button variant="outline" className="ml-auto w-auto" disabled={all.length === 0 || !!exporting && exporting === "Exporting…"} onClick={exportCsv}>Export CSV</Button>
@@ -304,11 +314,11 @@ export function AuditPage() {
                 </tbody>
               </table>
             </div>
-            {calls && total > pageSize && (
+            {calls && (more || page > 1) && (
               <nav className="flex items-center gap-3" aria-label="Pages of calls">
                 <Button variant="outline" className="w-auto" disabled={page <= 1 || res.isFetching} onClick={() => go(q, page - 1, protocol)}>Previous</Button>
-                <span className="text-small text-muted" data-testid="audit-page">Page {page} of {num(lastPage)}</span>
-                <Button variant="outline" className="w-auto" disabled={page >= lastPage || res.isFetching} onClick={() => go(q, page + 1, protocol)}>Next</Button>
+                <span className="text-small text-muted" data-testid="audit-page">{total == null ? `Page ${page}` : `Page ${page} of ${num(lastPage)}`}</span>
+                <Button variant="outline" className="w-auto" disabled={!more || page >= maxPage || res.isFetching} onClick={() => go(q, page + 1, protocol)}>Next</Button>
               </nav>)}
             {all.some((c) => c.method === "tools/call") && <p className="text-small text-muted">The injection guard is a tripwire: a result without an "injection" tag may still hold wording the rules do not know. Records name the rules and never hold the text of a result.</p>}
             {shown.some((c) => c.method === "tools/call") && <p className="text-small text-muted">A tool call without a "shortened" or "compressed" tag has no compression record. Records are best effort: if the server compresses results, check <code>ambit_guard_record_dropped_total</code>. Ambit never stores the content of a result.</p>}

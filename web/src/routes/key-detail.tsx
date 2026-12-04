@@ -33,6 +33,7 @@ export function OwnerCell({ k }: { k: KeyView }) {
   return (
     <>
       {account ? <Link to={`/settings/service-accounts/${encodeURIComponent(account)}`} className={linkClass}>{k.owner}</Link> : k.owner}
+      {k.consoleTest && <span className="block">Console test key for <span className="font-mono">{k.consoleTest}</span>: made for one press of a test button, deleted after it, and valid 5 minutes at most</span>}
       {k.agent && <span className="block">Agent <Link to="/agents" search={{ agent: k.agent }} className={`font-mono ${linkClass}`}>{k.agent}</Link></span>}
     </>
   );

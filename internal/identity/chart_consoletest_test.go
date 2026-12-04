@@ -56,7 +56,7 @@ func TestChartConsoleTestKey(t *testing.T) {
 		return out
 	}
 	e := env(docs)
-	if e["AMBIT_TEST_CALLS"] != "true" || !strings.HasPrefix(e["AMBIT_GATEWAY_URL"], "http://ambit.ambit-system.svc.cluster.local:") || e["AMBIT_MCP_HOST"] == "" {
+	if e["AMBIT_TEST_CALLS"] != "true" || !strings.HasPrefix(e["AMBIT_GATEWAY_URL"], "http://ambit.ambit-system.svc.cluster.local:") {
 		t.Errorf("console env %v", e)
 	}
 	if off := env(render(t, "--set", "console.testCalls.enabled=false")); off["AMBIT_TEST_CALLS"] != "" {

@@ -3,7 +3,7 @@
 
 export type KeyLike = { id: string; name: string; prefix: string; scope: "llm" | "mcp" | "both"; created: string; expires: string; until: string;
   owner?: string; lastUsed: string | null; status: "active" | "stops-soon" | "stopped"; stopsBecause: "inactivity" | "end-date";
-  issuedBy?: string; exposed?: string; agent?: string; sourceRanges?: string[] };
+  issuedBy?: string; exposed?: string; agent?: string; sourceRanges?: string[]; consoleTest?: string };
 export type KeyEventView = { at: string; actor: string; action: string; keyId: string; email: string; detail: string; keyName?: string; keyPrefix?: string };
 
 export const SERVICE_DOMAIN = "@svc.ambit.internal";

@@ -1,15 +1,16 @@
 // The MCP server page (/servers/<name>) and its quick look (?server=<name> on the list). Sections 1 to 4 are the quick
 // look; the page adds the tools, the test and the history. Built on the detail kit (components/detail.tsx).
-// Not built yet, so left out (they need other work): List tools and Call a tool buttons (#484), Recent use (#480).
+// Not built yet, so left out (they need other work): Recent use (#480).
 // There is no Danger zone: the console has no way to remove a server yet.
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { sendJSON, useConfig, useConnections, useMe, useRequests, useRules, useServers, type RequestView, type ServerView } from "@/api";
+import { useState } from "react";
+import { sendJSON, useConfig, useConnections, useMe, useRequests, useRules, useServers, type RequestView, type ServerView, type TestResult } from "@/api";
 import { Button } from "@/components/ui/button";
-import { Crumbs, DetailGate, DetailHeader, DetailPage, Empty, Facts, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
+import { Crumbs, DetailGate, DetailHeader, DetailPage, Empty, errorText, Facts, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { noRuleText } from "@/lib/detail";
-import { pickTool, rulesNamingServer, serverProblems, serverResults, serverSnippet, toolState, toolStateText } from "@/lib/server-detail";
+import { pickTool, readOnlyTools, rulesNamingServer, serverProblems, serverResults, serverSnippet, testNote, toolState, toolStateText } from "@/lib/server-detail";
 import { CopyBlock, useKeys } from "@/routes/keys";
 
 const linkClass = "text-accent-text underline";
@@ -128,13 +129,56 @@ function Tools({ s }: { s: ServerView }) {
   );
 }
 
-// Section 6: the call to copy. The MCP address is the gateway's; the key is typed hidden.
+// The buttons List tools and Call a tool. The console makes the key, uses it once and deletes it; the browser never gets it.
+// The answer is plain words from the console (data-testid test-result), read out when it arrives.
+function TestButtons({ s }: { s: ServerView }) {
+  const on = useConfig().data?.testCalls;
+  const deleted = useDeleted();
+  const tools = readOnlyTools(s);
+  const [tool, setTool] = useState("");
+  const chosen = tools.includes(tool) ? tool : tools[0] ?? "";
+  const base = `/api/test/server/${encodeURIComponent(s.name)}`;
+  const press = useMutation<TestResult, Error, "tools" | "call">({
+    mutationFn: (kind) => sendJSON("POST", `${base}/${kind}`, kind === "call" ? { tool: chosen } : {}),
+  });
+  const can = !!on && tools.length > 0 && !deleted && !press.isPending;
+  return (
+    <div className="mb-4" data-testid="test-buttons">
+      <p className="mb-2 text-muted">{testNote(on, tools)}</p>
+      {!!on && tools.length > 0 && (
+        <div className="flex flex-wrap items-end gap-3">
+          <Button variant="outline" className="w-auto" disabled={!can} onClick={() => press.mutate("tools")}>List tools</Button>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="grid text-small text-muted">Tool
+              <select className="h-9 rounded-md border border-line bg-surface px-2 font-mono text-small text-text" value={chosen} onChange={(e) => setTool(e.target.value)} disabled={press.isPending}>
+                {tools.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </label>
+            <Button variant="outline" className="w-auto" disabled={!can} onClick={() => press.mutate("call")}>Call a tool</Button>
+          </div>
+        </div>
+      )}
+      <div role="status" aria-live="polite" className="mt-3 min-h-6" data-testid="test-result">
+        {press.isPending && <span className="text-muted">Checking...</span>}
+        {press.isError && <span className="text-bad">{errorText(press.error, "this test")}</span>}
+        {press.data && !press.isPending && (
+          <span className={press.data.outcome === "answered" ? "" : press.data.outcome === "refused" ? "text-warn" : "text-bad"}>
+            <span className="font-medium">{press.data.outcome === "answered" ? "Answered. " : press.data.outcome === "refused" ? "Refused. " : "Failed. "}</span>{press.data.text}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Section 6: the buttons, and the call to copy. The MCP address is the gateway's; the key is typed hidden.
 function TestServer({ s }: { s: ServerView }) {
   const keys = useKeys(false);
   const mcp = keys.data?.urls?.mcp ?? "http://<gateway address>/mcp";
   const tool = pickTool(s.tools);
   return (
     <Section id="test" title="Test this server" query={keys}>
+      <TestButtons s={s} />
       <p className="mb-2">Run this in a terminal. It opens an MCP session, lists the tools the key's owner may use, and {tool ? <>calls the tool <span className="font-mono">{s.name}_{tool}</span> with no arguments (delete the last line if you do not want that call)</> : "does not call a tool (this server marks no tool as read-only); add a call for a tool you know is safe"}. Paste an <span className="font-mono">ambit_</span> key when it asks (it is not shown). You make a key on <Link to="/keys" className={linkClass}>Keys</Link>.</p>
       <CopyBlock text={serverSnippet(mcp, s.name, tool)} testId="server-snippet" label="Test calls (curl)" />
       <table className="mt-3 w-full border-collapse text-small">

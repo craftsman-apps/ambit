@@ -14,7 +14,8 @@ export type KeyView = { id: string; name: string; prefix: string; scope: "llm" |
   expires: string; until: string; owner?: string; lastUsed: string | null;
   status: "active" | "stops-soon" | "stopped"; stopsBecause: "inactivity" | "end-date";
   issuedBy?: string; exposed?: string; // service account keys only
-  agent?: string; sourceRanges?: string[] }; // agent keys only (docs/agents.md)
+  agent?: string; sourceRanges?: string[]; // agent keys only (docs/agents.md)
+  consoleTest?: string }; // "server/<name>" on a console test key; only admins see these (docs/api-keys.md, "Console test keys")
 // A key's owner is a service account when its identity is in this domain (only service account keys carry it).
 export const isServiceAccount = (owner?: string) => !!owner?.endsWith("@svc.ambit.internal");
 export type KeySettings = { enabled: boolean; inactivityDays: number; maxDays: number; lastUsedAvailable: boolean };

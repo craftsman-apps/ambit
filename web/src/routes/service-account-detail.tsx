@@ -124,7 +124,7 @@ function AccountBody({ a, list }: { a: Account; list: AccountList }) {
       ]} />
       <Keys a={a} list={list} adding={adding} onAdd={setAdding} />
       <Section id="history" title="History" query={events}>
-        <KeyHistory rows={mine} />
+        <KeyHistory rows={mine} of="account" />
       </Section>
       {!deleted && (
         <DangerZone>

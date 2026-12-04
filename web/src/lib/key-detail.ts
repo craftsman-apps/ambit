@@ -66,14 +66,14 @@ export type SettingsGroup = { title: string; rows: [string, string][]; values: s
 export function settingsGroups(s: KeySettingsAnswer): SettingsGroup[] {
   const out: SettingsGroup[] = [{ title: "Personal keys", docs: "https://ambitproject.dev/docs/api-keys#settings",
     values: ["apiKeys.enabled", "apiKeys.inactivityDays", "apiKeys.maxDays"], rows: [
-      ["Personal keys", s.enabled ? "On" : "Off: every key is refused"],
+      ["Status", s.enabled ? "On" : "Off: every key is refused"],
       ["Inactivity limit", `${days(s.inactivityDays)} without a console sign-in`],
       ["Longest end date", days(s.maxDays)]] }];
   if (s.serviceAccounts) {
     const a = s.serviceAccounts;
     out.push({ title: "Service account keys", docs: "https://ambitproject.dev/docs/service-accounts#settings",
       values: ["serviceAccounts.enabled", "serviceAccounts.maxDays", "serviceAccounts.exposureDays"], rows: [
-        ["Service accounts", a.enabled ? "On" : "Off: their keys are refused"],
+        ["Status", a.enabled ? "On" : "Off: their keys are refused"],
         ["Longest end date", days(a.maxDays)],
         ["After the issuer is offboarded", exposureWords(a.exposureDays)]] });
   }

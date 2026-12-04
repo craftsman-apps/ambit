@@ -164,8 +164,8 @@ export function KeyPage() {
 // ---- The quick look on All keys (admins) -----------------------------------------------------------------------------------
 
 // A key's own history as a list: the panel is narrow, so each row stacks.
-export function KeyHistory({ rows }: { rows: HistoryRow[] }) {
-  if (rows.length === 0) return <Empty>No change of this key is recorded. The History keeps the newest 500 changes of all keys.</Empty>;
+export function KeyHistory({ rows, of = "key" }: { rows: HistoryRow[]; of?: "key" | "account" }) {
+  if (rows.length === 0) return <Empty>No change of this {of} is recorded. The History keeps the newest 500 changes of all keys.</Empty>;
   return (
     <ol className="space-y-2.5" data-testid="key-history">
       {rows.map((r) => (

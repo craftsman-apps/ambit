@@ -32,8 +32,11 @@ test("service accounts: create, key shown once, rotate, delete", async ({ page }
     await page.getByLabel("Description").fill("Playwright run");
     await page.getByRole("button", { name: "Create", exact: true }).click();
     const card = page.getByTestId(`sa-${name}`);
-    await expect(card).toContainText(identity);
+    await expect(card).toContainText(identity); // the table row; it opens the account's page
     await expect(card).toContainText("eng");
+    await card.getByRole("link", { name }).click();
+    await expect(page).toHaveURL(new RegExp(`/settings/service-accounts/${name}$`));
+    await expect(page.getByTestId("sa-group-seen")).toBeVisible();
 
     // first key: shown once, with the CI snippets; the workflow never holds the key
     await card.getByRole("button", { name: "New key" }).click();
@@ -70,11 +73,13 @@ test("service accounts: create, key shown once, rotate, delete", async ({ page }
     // the All keys row (the key name is only there; History rows name the account too)
     await expect(page.getByRole("row", { name: new RegExp(identity) }).filter({ hasText: "gha-2" })).toContainText("service account");
     await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/settings/service-accounts/${name}$`));
 
     // delete: the confirmation names the identity and the live keys; the name is then taken for good
     await card.getByRole("button", { name: "Delete service account" }).click();
     await expect(page.getByRole("alertdialog", { name: "Delete service account" })).toContainText(`${identity} and its 1 live key`);
     await page.getByRole("alertdialog").getByRole("button", { name: "Delete service account" }).click();
+    await expect(page).toHaveURL(/\/settings\/service-accounts$/); // back to the table
     await expect(card).toHaveCount(0);
     const again = await page.request.post("/api/admin/service-accounts", { data: { name, group: "eng", description: "" } });
     expect(again.status()).toBe(409);

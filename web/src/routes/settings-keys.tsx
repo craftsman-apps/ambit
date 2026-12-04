@@ -65,8 +65,8 @@ function KeyRow({ k, ql, available }: { k: KeyView; ql: ReturnType<typeof useQui
   const notes = keyNotes(k, available, Date.now()).filter((n) => !n.startsWith("End date lowered"));
   return (
     <tr {...ql.rowProps(k.id)} className={ql.rowClass(k.id)} data-testid={`key-row-${k.id}`}>
-      <td className="px-3 py-2.5 [overflow-wrap:anywhere]"><OwnerCell k={k} /></td>
-      <td className="px-3 py-2.5 [overflow-wrap:anywhere]">{k.name}</td>
+      <td className="min-w-[9rem] px-3 py-2.5 [overflow-wrap:anywhere]"><OwnerCell k={k} /></td>
+      <td className="min-w-[7rem] px-3 py-2.5 [overflow-wrap:anywhere]">{k.name}</td>
       <td className="whitespace-nowrap px-3 py-2.5">{keyKind(k)}</td>
       <td className="whitespace-nowrap px-3 py-2.5">{scopeName[k.scope]}</td>
       <td className="whitespace-nowrap px-3 py-2.5 font-mono text-small">{k.prefix}</td>

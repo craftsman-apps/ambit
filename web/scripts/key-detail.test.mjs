@@ -67,10 +67,10 @@ test("filterKeys: kind, status, owner and the key name; the count says shown of 
 test("settingsGroups: two groups, every value in words, the Helm value names", () => {
   const [p, s] = settingsGroups({ enabled: true, inactivityDays: 30, maxDays: 365, serviceAccounts: { enabled: false, maxDays: 90, exposureDays: 0 } });
   assert.equal(p.title, "Personal keys");
-  assert.deepEqual(p.rows, [["Personal keys", "On"], ["Inactivity limit", "30 days without a console sign-in"], ["Longest end date", "365 days"]]);
+  assert.deepEqual(p.rows, [["Status", "On"], ["Inactivity limit", "30 days without a console sign-in"], ["Longest end date", "365 days"]]);
   assert.deepEqual(p.values, ["apiKeys.enabled", "apiKeys.inactivityDays", "apiKeys.maxDays"]);
   assert.equal(s.title, "Service account keys");
-  assert.deepEqual(s.rows, [["Service accounts", "Off: their keys are refused"], ["Longest end date", "90 days"], ["After the issuer is offboarded", "The key stops at once"]]);
+  assert.deepEqual(s.rows, [["Status", "Off: their keys are refused"], ["Longest end date", "90 days"], ["After the issuer is offboarded", "The key stops at once"]]);
   assert.deepEqual(s.values, ["serviceAccounts.enabled", "serviceAccounts.maxDays", "serviceAccounts.exposureDays"]);
   assert.equal(settingsGroups({ enabled: false, inactivityDays: 1, maxDays: 30 }).length, 1); // an older answer has no service account settings
   assert.equal(settingsGroups({ enabled: false, inactivityDays: 1, maxDays: 30 })[0].rows[0][1], "Off: every key is refused");

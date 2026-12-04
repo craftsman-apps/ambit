@@ -13,6 +13,8 @@ const a11y = async (page: import("@playwright/test").Page) => {
   await page.addStyleTag({ content: "*, *::before, *::after { transition: none !important; animation: none !important; }" });
   return new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
 };
+// The docs pictures show an admin whose own keys are fine: no "stops soon" banner above the page.
+const calm = { myKeys: myKeys().filter((k) => k.status !== "stops-soon") };
 const KEY_SHAPED = /ambit_[0-9A-Za-z]{10,}/;
 
 test.describe("My keys", () => {
@@ -173,7 +175,7 @@ test.describe("All keys", () => {
   });
 
   test("a row opens the panel (?key=<key ID>): facts, this key's history, owner links, Show calls", async ({ page }) => {
-    await keysSetup(page);
+    await keysSetup(page, calm);
     await page.goto("/settings/keys");
     await row(page, ids.gha).locator("td").nth(1).click();
     await expect(page).toHaveURL(new RegExp(`/settings/keys\\?key=${ids.gha}$`));
@@ -187,12 +189,13 @@ test.describe("All keys", () => {
     await expect(p.getByRole("link", { name: "Open full page →" })).toHaveCount(0); // another person's key has no page
     await expect(p.getByTestId("key-history").getByRole("listitem")).toHaveCount(1);
     await expect(p.getByTestId("key-history")).toContainText("Key created");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await snap(page, "console-all-keys-panel");
     expect(await p.innerText()).not.toMatch(KEY_SHAPED);
     // an agent key: the owner cell links to the agent
     await row(page, ids.grok).locator("td").nth(1).click();
     await expect(p.getByTestId("key-owner").getByRole("link", { name: "grok-bot" })).toHaveAttribute("href", "/agents?agent=grok-bot");
     await expect(p.getByTestId("key-ranges")).toHaveText("203.0.113.0/24");
-    await snap(page, "console-all-keys-panel");
   });
 
   test("the panel of a key made by the command line shows the sign-in steps and the forwarded address as not verified", async ({ page }) => {
@@ -268,7 +271,7 @@ test.describe("All keys", () => {
 
 test.describe("History", () => {
   test("readable columns, one-line dates, plain-word actions, the key as a link, who and why", async ({ page }) => {
-    await keysSetup(page);
+    await keysSetup(page, calm);
     await page.goto("/settings/keys");
     const t = page.getByTestId("history-table");
     await expect(page.getByTestId("history-count")).toHaveText("10 changes");
@@ -352,7 +355,7 @@ test.describe("History", () => {
 
 test.describe("Service accounts", () => {
   test("a table of identity, group, live keys, last used and warnings; a row opens the page", async ({ page }) => {
-    await keysSetup(page);
+    await keysSetup(page, calm);
     await page.goto("/settings/service-accounts");
     await expect(page.getByTestId("sa-ci-deploy")).toBeVisible();
     const headers = await page.getByRole("columnheader").allInnerTexts();
@@ -367,13 +370,14 @@ test.describe("Service accounts", () => {
     await expect(page.getByTestId("sa-nightly-eval").locator("td").nth(3)).toHaveText("not yet");
     await expect(page.getByTestId("sa-two-keys").locator("td").nth(4)).toHaveText("none");
     await expect(page.getByRole("button", { name: "New key" })).toHaveCount(0); // the old cards are gone
+    await snap(page, "service-accounts");
     await ci.locator("td").nth(1).click();
     await expect(page).toHaveURL(/\/settings\/service-accounts\/ci-deploy$/);
     await expect(page.getByRole("heading", { level: 1, name: "CI deploy (production)" })).toBeVisible();
   });
 
   test("the page: facts, warnings (the group not seen, #327), keys, history", async ({ page }) => {
-    await keysSetup(page);
+    await keysSetup(page, calm);
     await page.goto("/settings/service-accounts/nightly-eval");
     await expect(page.getByTestId("problems")).toContainText('Group "ml" was last seen at a sign-in on 2026-10-05 (61 days ago)');
     await expect(page.getByTestId("sa-group-seen")).toHaveText("A person signed in with this group on 2026-10-05.");

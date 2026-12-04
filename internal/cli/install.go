@@ -252,7 +252,7 @@ func (a *app) applyAndCheck(ctx context.Context, p *out.Printer, c *kube.Clients
 		return err
 	}
 	if all, err := h.Values(names.app, true); err == nil {
-		if console, _ := all["console"].(map[string]any); strings.Contains(fmt.Sprint(console["url"]), "localtest.me") {
+		if console, _ := all["console"].(map[string]any); isLocaltestURL(fmt.Sprint(console["url"])) {
 			// The same rule as ambit check: a local try has no production checklist.
 			p.Line("Production checklist: skipped, because console.url is under localtest.me (ambit check --production shows it)")
 			p.Line("%s Ambit %s is %s in context %s, namespace %s", p.Mark("ok"), chartVersion(charts), done, c.Context, ns)

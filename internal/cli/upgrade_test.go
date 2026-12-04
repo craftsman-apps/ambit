@@ -105,6 +105,18 @@ func TestUpgradeSkipsTheProductionChecklistOnALocalInstall(t *testing.T) {
 	}
 }
 
+// The host must be localtest.me or under it: a production name that only contains it still gets the checklist.
+func TestUpgradeKeepsTheProductionChecklistForANameThatContainsLocaltest(t *testing.T) {
+	r := newInstallRig(t)
+	r.helm.list = installed("0.4.0", "deployed", time.Now())
+	r.helm.values = map[string]map[string]any{"ambit/all": {"console": map[string]any{"url": "http://console.localtest.me.example.com"}}}
+	r.results[checks.GroupProduction] = []checks.Result{{ID: "P2", Status: checks.Fail, Message: "bootstrap admin is on"}}
+	code, s := r.run("upgrade", "--yes")
+	if code != 3 || strings.Contains(s, "Production checklist: skipped") || !strings.Contains(s, "P2") {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+}
+
 // --reuse-values: the stored values decide (Helm's --reset-then-reuse-values); the Secret names come from them.
 func TestUpgradeReuseValues(t *testing.T) {
 	r := newInstallRig(t)
@@ -332,6 +344,28 @@ func TestUpgradeCLIUpdateKeepsTheExitCodeOfTheNewCLI(t *testing.T) {
 	}
 }
 
+// The binary that takes over must report exactly the new version: 0.7.0-rc.1 is not 0.7.0.
+func TestUpgradeCLIUpdateRefusesAnotherVersionOfTheNewCLI(t *testing.T) {
+	r := updateRig(t, "0.7.0")
+	r.update.versionOut = "ambit version 0.7.0-rc.1\n"
+	code, s := r.run("upgrade")
+	if code != 1 || !strings.Contains(s, "the CLI was not updated to 0.7.0") || len(r.update.runs) != 2 || r.wrote() {
+		t.Fatalf("exit %d, commands %v\n%s", code, r.update.runs, s)
+	}
+}
+
+// A "--" at the end of the arguments: --skip-cli goes before it, or the new CLI reads it as an argument.
+func TestUpgradeCLIUpdateKeepsSkipCLIBeforeDashDash(t *testing.T) {
+	r := updateRig(t, "0.6.0")
+	r.args = []string{"update", "--context", "prod-eu", "--"}
+	if code, s := r.run("upgrade"); code != 0 {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+	if got := r.update.runs[len(r.update.runs)-1]; got != "/opt/homebrew/bin/ambit update --context prod-eu --skip-cli --" {
+		t.Fatalf("the new CLI ran %q", got)
+	}
+}
+
 // Nothing runs until the person says yes.
 func TestUpgradeCLIUpdateDeclined(t *testing.T) {
 	r := updateRig(t, "0.6.0")
@@ -459,6 +493,25 @@ func TestUpgradeLocalNeedsAClusterOfLocalUp(t *testing.T) {
 	r, _ = localUpgradeRig(t)
 	if code, s := r.run("upgrade", "--local", "--context", "prod-eu", "--yes"); code != 2 || !strings.Contains(s, "--local and --context") {
 		t.Fatalf("--context: exit %d\n%s", code, s)
+	}
+}
+
+// ambit local up and down take the lock of the cluster; --local takes it too, so a second run does not mark the pending
+// revision of the first one as failed.
+func TestUpgradeLocalWaitsForTheLockOfLocalUp(t *testing.T) {
+	r, _ := localUpgradeRig(t)
+	unlock, err := r.local.Store.Lock("ambit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.helm.list = installed("0.4.0", "pending-upgrade", time.Now())
+	code, s := r.run("upgrade", "--local", "--yes")
+	if code != 1 || !strings.Contains(s, "is running") || r.wrote() {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+	unlock()
+	if code, s := r.run("upgrade", "--local", "--yes"); code != 0 {
+		t.Fatalf("after the lock is free: exit %d\n%s", code, s)
 	}
 }
 

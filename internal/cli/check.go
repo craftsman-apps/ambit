@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -38,7 +37,7 @@ func selectGroups(f checkFlags, installed bool, consoleURL string) (map[string]b
 		return g, nil
 	}
 	g[checks.GroupHealth] = true
-	g[checks.GroupProduction] = f.production || (!f.noProduction && !strings.Contains(consoleURL, "localtest.me"))
+	g[checks.GroupProduction] = f.production || (!f.noProduction && !isLocaltestURL(consoleURL))
 	return g, nil
 }
 

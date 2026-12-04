@@ -2,3 +2,4 @@
 - `ambit upgrade -f values.yaml --reuse-values` now works: the file goes on top of the stored values, so you can change one setting without resetting the others. `-f` alone still replaces all values.
 - `ambit upgrade --local` upgrades the cluster that `ambit local up` made and keeps your settings; `ambit local up` still resets them. A release left pending by a stopped run is recovered automatically only on such a cluster.
 - `ambit upgrade` and `ambit install` skip the production checklist when `console.url` is under `localtest.me`, as `ambit check` does.
+- Helm now acts on the cluster of your kubeconfig and context only: the `HELM_KUBEAPISERVER`, `HELM_KUBETOKEN` and the other `HELM_KUBE*` cluster variables no longer send `ambit install` or `ambit upgrade` to a different cluster than the one the CLI shows.

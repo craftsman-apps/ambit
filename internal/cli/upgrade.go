@@ -127,7 +127,7 @@ func (a *app) updateCLI(ctx context.Context, f upgradeFlags) (bool, error) {
 	if err != nil {
 		return true, &out.Error{What: "the CLI was updated, but ambit is not found in PATH", Why: err.Error(), Next: "open a new terminal, then run ambit upgrade"}
 	}
-	if o, err := u.Output(ctx, next, "--version"); err != nil || !strings.Contains(o, latest) {
+	if o, err := u.Output(ctx, next, "--version"); err != nil || reportedVersion(o) != latest {
 		return true, &out.Error{What: "the CLI was not updated to " + latest, Why: fmt.Sprintf("%s reports %q", next, strings.TrimSpace(o)),
 			Next: "the package manager may not have " + latest + " yet; wait a few minutes, then run ambit upgrade again"}
 	}
@@ -136,7 +136,7 @@ func (a *app) updateCLI(ctx context.Context, f upgradeFlags) (bool, error) {
 		args = []string{"upgrade"}
 	}
 	p.Line("The CLI is now %s. Upgrading the cluster with it:", latest)
-	if err := u.Run(ctx, next, append(append([]string{}, args...), "--skip-cli")...); err != nil {
+	if err := u.Run(ctx, next, withSkipCLI(args)...); err != nil {
 		var ec interface{ ExitCode() int }
 		if errors.As(err, &ec) {
 			return true, exitCode(ec.ExitCode()) // the new CLI printed its own error
@@ -170,9 +170,11 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 			return out.Usage("--local and --context", "--local reads the context "+local.KubeContext(f.name), "pass --name to choose another local cluster")
 		}
 		a.g.context = local.KubeContext(f.name)
-		if err := a.proveLocal(ctx, f.name); err != nil {
+		unlock, err := a.proveLocal(ctx, f.name)
+		if err != nil {
 			return err
 		}
+		defer unlock() // ambit local up and down for this cluster wait, and the other way round
 		owned = true
 	}
 	c, h, err := a.target(f.registryConfig)
@@ -386,24 +388,30 @@ func keptLine(paths []string) string {
 
 // proveLocal checks that name is a kind cluster that ambit local up created, with Docker running: the same proof as
 // ambit local up, ambit local down and ambit status --local. Without it, --local touches nothing.
-func (a *app) proveLocal(ctx context.Context, name string) error {
+func (a *app) proveLocal(ctx context.Context, name string) (func(), error) {
 	le, err := a.localEnv(localFlags{name: name})
 	if err != nil {
-		return err
+		return nil, err
 	}
+	// The lock of ambit local up: a pending release of this cluster is then not the work of a run that is still going.
+	unlock, err := le.Store.Lock(name)
+	if err != nil {
+		return nil, err
+	}
+	fail := func(err error) (func(), error) { unlock(); return nil, err }
 	if _, err := le.ReadyDocker(); err != nil {
-		return err
+		return fail(err)
 	}
 	own, err := le.Owner(ctx, name)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	switch own.Verdict {
 	case local.Owned:
-		return nil
+		return unlock, nil
 	case local.Absent:
-		return &out.Error{What: fmt.Sprintf("there is no kind cluster named %q", name), Why: "--local upgrades a cluster that ambit local up created",
-			Next: "ambit local up" + nameArg(name)}
+		return fail(&out.Error{What: fmt.Sprintf("there is no kind cluster named %q", name), Why: "--local upgrades a cluster that ambit local up created",
+			Next: "ambit local up" + nameArg(name)})
 	}
-	return own.Refusal(name)
+	return fail(own.Refusal(name))
 }

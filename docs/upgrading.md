@@ -14,8 +14,9 @@ lets the new CLI upgrade the cluster. The cluster step does the upgrade in the r
 `ambit-crds`, `ambit`), **keeps the Helm values that you set** (the question lists their names), and lists the sections
 below that apply to your upgrade. It writes ordinary Helm releases, so `ambit upgrade` and `helm upgrade` are
 interchangeable, and `helm rollback` works on both. `ambit upgrade --dry-run` shows what would change and changes nothing.
-A release left in `pending-install` or `pending-upgrade` (a laptop that stopped in the middle of an upgrade) is refused;
-see [ambit upgrade](cli.md#ambit-upgrade) for `--recover-pending`.
+A release left in `pending-install` or `pending-upgrade` (a laptop that stopped in the middle of an upgrade) is refused,
+because someone else may still be working on it; see [ambit upgrade](cli.md#ambit-upgrade) for `--recover-pending`. Only on a
+cluster that `ambit local up` made (`--local`) is such a release recovered without a flag.
 
 Which values stay:
 

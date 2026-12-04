@@ -246,3 +246,65 @@ func TestApplyReuseValuesWithOverlay(t *testing.T) {
 		t.Fatalf("overlay = %v, %v", v, err)
 	}
 }
+
+// -f alone replaces all values: also a file with no values. Helm keeps the stored values when the new ones are empty,
+// unless ResetValues is set.
+func TestApplyWithoutReuseReplacesAllValuesAlsoWhenEmpty(t *testing.T) {
+	c := pendingRelease(t, relcommon.StatusDeployed) // stored: greeting one
+	if _, err := c.Apply(context.Background(), "interop", "testdata/interop", "", map[string]any{}, ApplyOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := c.Values("interop", false); len(v) != 0 {
+		t.Fatalf("user values = %v; want none (the stored ones are replaced)", v)
+	}
+}
+
+// Get returns the highest revision: the release Secrets are listed in name order, where v9 comes after v10.
+func TestGetReturnsTheHighestRevision(t *testing.T) {
+	c := memClient(t)
+	for i := 1; i <= 10; i++ {
+		if _, err := c.Apply(context.Background(), "interop", "testdata/interop", "", map[string]any{"greeting": "g"}, ApplyOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r, err := c.Get("interop"); err != nil || r == nil || r.Revision != 10 {
+		t.Fatalf("Get = %+v, %v; want revision 10", r, err)
+	}
+}
+
+// After a pending revision is marked failed, Helm reuses the values of the deployed revision. Values shows those, so
+// the CLI checks the values that Helm applies.
+func TestValuesOfAPendingReleaseAreThoseOfTheDeployedRevision(t *testing.T) {
+	c := pendingRelease(t, relcommon.StatusDeployed) // revision 1: greeting one, deployed
+	if _, err := c.Apply(context.Background(), "interop", "testdata/interop", "", map[string]any{"greeting": "two"}, ApplyOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	s := c.(*sdk)
+	// revision 1 is deployed again, revision 2 is pending (it carries greeting two)
+	r1, _ := s.cfg.Releases.Get("interop", 1)
+	r1.(*rel.Release).Info.Status = relcommon.StatusDeployed
+	s.cfg.Releases.Update(r1)
+	r2, _ := s.cfg.Releases.Get("interop", 2)
+	r2.(*rel.Release).Info.Status = relcommon.StatusPendingUpgrade
+	s.cfg.Releases.Update(r2)
+	if v, err := c.Values("interop", false); err != nil || v["greeting"] != "one" {
+		t.Fatalf("values = %v, %v; want greeting one (revision 1, deployed)", v, err)
+	}
+}
+
+// Helm would let HELM_KUBEAPISERVER win over the kubeconfig: the CLI shows and checks one cluster, so Helm must use it.
+func TestNewIgnoresTheHelmClusterOverrides(t *testing.T) {
+	t.Setenv("HELM_KUBEAPISERVER", "https://staging.example.com")
+	t.Setenv("HELM_KUBETOKEN", "token-123456")
+	t.Setenv("HELM_KUBEASUSER", "someone")
+	kc := filepath.Join(t.TempDir(), "kubeconfig")
+	os.WriteFile(kc, []byte("apiVersion: v1\nkind: Config\ncurrent-context: c\nclusters:\n- {name: c, cluster: {server: 'https://127.0.0.1:1'}}\ncontexts:\n- {name: c, context: {cluster: c, user: u}}\nusers:\n- {name: u, user: {}}\n"), 0o600)
+	c, err := New(Options{Kubeconfig: kc, Context: "c", Namespace: "ambit-system"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := c.(*sdk).settings
+	if s.KubeAPIServer != "" || s.KubeToken != "" || s.KubeAsUser != "" {
+		t.Fatalf("settings = %q %q %q; the environment must not select the cluster", s.KubeAPIServer, s.KubeToken, s.KubeAsUser)
+	}
+}

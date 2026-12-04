@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/craftsman-apps/ambit/internal/cli/checks"
 )
 
 // releasesURL is where the latest release is read, as install.sh reads it. AMBIT_DOWNLOAD_BASE replaces it (a mirror).
@@ -72,11 +74,11 @@ func latestRelease(ctx context.Context, base string) (string, error) {
 	resp.Body.Close()
 	loc, err := resp.Location()
 	if err != nil {
-		return "", fmt.Errorf("%s answered %d without a release", base, resp.StatusCode)
+		return "", fmt.Errorf("%s answered %d without a release", checks.RedactURL(base), resp.StatusCode)
 	}
 	m := tagPattern.FindStringSubmatch(path.Clean(loc.Path))
 	if m == nil {
-		return "", fmt.Errorf("%s points to %s, which is not a release tag", base, (&url.URL{Path: loc.Path}).String())
+		return "", fmt.Errorf("%s points to %s, which is not a release tag", checks.RedactURL(base), (&url.URL{Path: loc.Path}).String())
 	}
 	return m[1], nil
 }
@@ -113,4 +115,35 @@ func (a *app) updateEnv() *updateEnv {
 			return string(b), err
 		},
 	}
+}
+
+var versionOutput = regexp.MustCompile(`(?m)^ambit version (\S+)\s*$`)
+
+// reportedVersion is the version in the output of `ambit --version`; empty when the output is not that.
+func reportedVersion(o string) string {
+	if m := versionOutput.FindStringSubmatch(o); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// withSkipCLI adds --skip-cli to args, before a "--" that ends the flags (after it the flag would be an argument).
+func withSkipCLI(args []string) []string {
+	out := append([]string{}, args...)
+	for i, a := range out {
+		if a == "--" {
+			return append(out[:i], append([]string{"--skip-cli"}, out[i:]...)...)
+		}
+	}
+	return append(out, "--skip-cli")
+}
+
+// isLocaltestURL is true for a URL whose host is localtest.me or a name under it (not a name that only contains it).
+func isLocaltestURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "localtest.me" || strings.HasSuffix(h, ".localtest.me")
 }

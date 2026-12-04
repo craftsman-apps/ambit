@@ -101,6 +101,10 @@ type sdk struct {
 func New(o Options) (Client, error) {
 	s := cli.New()
 	s.KubeConfig, s.KubeContext = o.Kubeconfig, o.Context
+	// Helm reads HELM_KUBEAPISERVER and the other HELM_KUBE* variables from the environment and lets them override the
+	// kubeconfig. The CLI shows and checks the cluster of the kubeconfig, so Helm must act on that one and no other.
+	s.KubeAPIServer, s.KubeToken, s.KubeAsUser, s.KubeAsGroups = "", "", "", nil
+	s.KubeCaFile, s.KubeTLSServerName, s.KubeInsecureSkipTLSVerify = "", "", false
 	s.SetNamespace(o.Namespace) // the kube client puts objects without a namespace here, not in the kubeconfig default
 	if o.RegistryConfig != "" {
 		s.RegistryConfig = o.RegistryConfig
@@ -129,21 +133,17 @@ func New(o Options) (Client, error) {
 }
 
 func (h *sdk) Get(name string) (*Release, error) {
-	hist := action.NewHistory(h.cfg)
-	hist.Max = 1
-	rs, err := hist.Run(name)
+	// Last sorts by revision. The history list does not: the Secrets come in name order, so v9 comes after v10.
+	last, err := h.cfg.Releases.Last(name)
 	if errors.Is(err, driver.ErrReleaseNotFound) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if len(rs) == 0 {
-		return nil, nil
-	}
-	r, ok := rs[len(rs)-1].(*rel.Release)
+	r, ok := last.(*rel.Release)
 	if !ok {
-		return nil, fmt.Errorf("release %s: unexpected type %T", name, rs[len(rs)-1])
+		return nil, fmt.Errorf("release %s: unexpected type %T", name, last)
 	}
 	return toRelease(r), nil
 }
@@ -180,6 +180,8 @@ func (h *sdk) Apply(ctx context.Context, name, ref, version string, vals map[str
 	up.Namespace, up.Version = h.ns, version
 	if o.ResetThenReuseValues {
 		up.ResetThenReuseValues = true
+	} else {
+		up.ResetValues = true // replace all values; without it Helm keeps the stored ones when the new ones are empty
 	}
 	up.ServerSideApply = "false"
 	up.WaitStrategy = kube.HookOnlyStrategy
@@ -300,6 +302,16 @@ func (h *sdk) Render(_ context.Context, name, ref, version string, vals map[stri
 func (h *sdk) Values(name string, all bool) (map[string]any, error) {
 	g := action.NewGetValues(h.cfg)
 	g.AllValues = all
+	// After a pending revision is marked failed, Helm reuses the values of the deployed revision, not of the pending one.
+	if last, err := h.cfg.Releases.Last(name); err == nil {
+		if r, ok := last.(*rel.Release); ok && r.Info != nil && r.Info.Status.IsPending() {
+			if d, err := h.cfg.Releases.Deployed(name); err == nil {
+				if dr, ok := d.(*rel.Release); ok {
+					g.Version = dr.Version
+				}
+			}
+		}
+	}
 	v, err := g.Run(name)
 	if v == nil && err == nil {
 		v = map[string]any{}

@@ -87,7 +87,7 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func (a *app) printer() *out.Printer {
 	if a.p == nil {
 		w := a.out
-		if a.cmd == keyPrintPath {
+		if a.cmd == keyPrintPath || a.cmd == keyCreatePath {
 			w = a.errw // standard output carries only the key, so a tool that reads it never gets an error text
 		}
 		a.p = out.New(out.Options{Out: w, Err: a.errw, TTY: a.tty, NoColor: a.g.noColor,
@@ -150,7 +150,7 @@ func (a *app) root() *cobra.Command {
 			case "text":
 			case "json":
 				if cmd.Annotations[jsonAllowed] != "true" {
-					return out.Usage("--output json", "only `ambit check`, `ambit status` and `ambit version` print JSON", cmd.CommandPath()+" --output text")
+					return out.Usage("--output json", "only `ambit check`, `ambit status`, `ambit version` and `ambit key create` print JSON", cmd.CommandPath()+" --output text")
 				}
 			default:
 				return out.Usage("--output "+a.g.output, "must be text or json", cmd.CommandPath()+" --output text")

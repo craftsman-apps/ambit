@@ -49,6 +49,7 @@ type connectRig struct {
 	profile   string                             // the PowerShell profile path; "" means there is no PowerShell
 	policy    func() (string, error)             // the PowerShell execution policy; nil means it is not asked
 	opencode  string                             // what opencode --version prints; "" means opencode is not installed
+	signIn    consoleSignIn                      // the console sign-in of ambit key create; nil means there is none
 }
 
 func newRig(t *testing.T) *connectRig {
@@ -81,8 +82,8 @@ func (r *connectRig) run(args ...string) int {
 			}
 			return r.profile, nil
 		},
-		ScriptPolicy: r.policy,
-		HTTP:         func(string) *http.Client { return http.DefaultClient }, CallLimit: 300 * time.Millisecond, CallEvery: 20 * time.Millisecond,
+		ScriptPolicy: r.policy, SignIn: r.signIn,
+		HTTP: func(string) *http.Client { return http.DefaultClient }, CallLimit: 300 * time.Millisecond, CallEvery: 20 * time.Millisecond,
 		OpenCodeVersion: func() (string, error) {
 			if r.opencode == "" {
 				return "", errors.New(`exec: "opencode": executable file not found in $PATH`)

@@ -1,0 +1,320 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/craftsman-apps/ambit/internal/cli/connect"
+	"github.com/craftsman-apps/ambit/internal/cli/out"
+)
+
+// consoleSignIn is how the CLI signs in to a console. Authorize puts the credential of the signed-in person on a
+// request to the console's key API. It returns errSignInExpired when the person did not finish the sign-in in time.
+// The credential is held in memory for this one request: nothing is stored on the machine.
+type consoleSignIn interface {
+	Authorize(ctx context.Context, console string, req *http.Request) error
+}
+
+var errSignInExpired = errors.New("sign-in expired")
+
+const (
+	defaultKeyDays = 90 // the console form's default
+	maxKeyName     = 100
+	keyAnswerLimit = 64 << 10
+)
+
+type keyCreateFlags struct {
+	console, name, expires, url, keyStore, service string
+	scope                                          []string
+	show                                           bool
+}
+
+// keyCreated is the console's answer to POST /api/keys; Key is the only time the console shows the key.
+type keyCreated struct {
+	Key  string `json:"key"`
+	View struct {
+		ID      string    `json:"id"`
+		Name    string    `json:"name"`
+		Scope   string    `json:"scope"`
+		Expires time.Time `json:"expires"`
+		Until   time.Time `json:"until"`
+	} `json:"view"`
+	URLs struct {
+		LLM string `json:"llm"`
+		MCP string `json:"mcp"`
+	} `json:"urls"`
+}
+
+func (a *app) keyCreateCmd() *cobra.Command {
+	var f keyCreateFlags
+	c := &cobra.Command{
+		Use:   "create --console-url <console address>",
+		Short: "Create a personal key from the terminal and store it in your keychain",
+		Long: `Creates a personal key for you through the console, with the same choices as Keys > Create key, and stores it
+the way "ambit key set" does (keychain, or the key file where there is no Secret Service). You can use it at once:
+"ambit key print --url <address>" prints it, and "ambit connect" reuses it.
+
+The key is shown only with --show, once, on standard output. Without --show it is not printed anywhere: not on the
+screen, not in --output json, not in --verbose output. If the key cannot be stored, the command says so and prints the
+key ID, so that you can revoke the key in the console.
+
+The command signs you in to the console first. The sign-in lasts for this command only; nothing is saved.
+The console may allow a shorter end date than 90 days; it refuses a longer one.`,
+		Example: `  ambit key create --console-url https://console.example.com
+  ambit key create --console-url http://console.localtest.me:8080 --name "work laptop" --scope llm --expires 30d`,
+		Args:        cobra.NoArgs,
+		Annotations: map[string]string{jsonAllowed: "true"},
+		RunE: run(func(cmd *cobra.Command, _ []string) error {
+			return a.runKeyCreate(cmd.Context(), f)
+		}),
+	}
+	fl := c.Flags()
+	fl.StringVar(&f.console, "console-url", "", "console address, for example https://console.example.com (required)")
+	fl.StringVar(&f.name, "name", "", `name of the key (default: "ambit CLI on <this computer>")`)
+	fl.StringSliceVar(&f.scope, "scope", nil, "what the key opens: llm, mcp or both; repeat or separate with commas (default: both)")
+	fl.StringVar(&f.expires, "expires", "", "end date: 30d, 90d or 365d from now; the console may allow fewer (default: 90d)")
+	fl.BoolVar(&f.show, "show", false, "print the key once, on standard output (otherwise it is not printed)")
+	fl.StringVar(&f.url, "url", "", "address to store the key for (default: the LLM address the console reports; the MCP address for --scope mcp)")
+	fl.StringVar(&f.keyStore, "key-store", "", "keychain or file (default: keychain; the file only where there is no Secret Service)")
+	addKeyringFlag(c, &f.service)
+	return c
+}
+
+// parseKeyScope turns --scope values into the console's scope: llm, mcp or both.
+func parseKeyScope(values []string) (string, error) {
+	bad := out.Usage("--scope", "must be llm, mcp or both (repeat it, or separate with commas, for llm and mcp)", "ambit key create --console-url <address> --scope llm,mcp")
+	if len(values) == 0 {
+		return "both", nil
+	}
+	var llm, mcp bool
+	for _, v := range values {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "llm":
+			llm = true
+		case "mcp":
+			mcp = true
+		case "both":
+			llm, mcp = true, true
+		default:
+			return "", bad
+		}
+	}
+	switch {
+	case llm && mcp:
+		return "both", nil
+	case llm:
+		return "llm", nil
+	}
+	return "mcp", nil
+}
+
+// parseKeyDays accepts what the console form offers: 30, 90 or 365 days, written 30d or 30.
+func parseKeyDays(s string) (int, error) {
+	if s == "" {
+		return defaultKeyDays, nil
+	}
+	n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(s), "d"))
+	if err != nil || !slices.Contains([]int{30, 90, 365}, n) {
+		return 0, out.Usage("--expires "+s, "must be 30d, 90d or 365d", "ambit key create --console-url <address> --expires 30d")
+	}
+	return n, nil
+}
+
+func (a *app) runKeyCreate(ctx context.Context, f keyCreateFlags) error {
+	const example = "ambit key create --console-url https://console.example.com"
+	if f.console == "" {
+		return out.Usage("--console-url", "is required", example)
+	}
+	console, err := connect.NormalizeURL(f.console)
+	if err != nil {
+		return out.Usage("--console-url "+f.console, err.Error(), example)
+	}
+	scope, err := parseKeyScope(f.scope)
+	if err != nil {
+		return err
+	}
+	days, err := parseKeyDays(f.expires)
+	if err != nil {
+		return err
+	}
+	name := strings.TrimSpace(f.name)
+	switch {
+	case f.name == "":
+		host, _ := os.Hostname()
+		name = "ambit CLI on " + strings.TrimSpace(host)
+		name = strings.TrimSpace(strings.TrimSuffix(name[:min(len(name), 70)], " on"))
+	case name == "":
+		return out.Usage("--name", "must not be empty", example+` --name "work laptop"`)
+	case len(name) > maxKeyName:
+		return out.Usage("--name", fmt.Sprintf("must have at most %d characters", maxKeyName), example)
+	}
+	var addr string
+	if f.url != "" {
+		if addr, err = connect.NormalizeURL(f.url); err != nil {
+			return out.Usage("--url "+f.url, err.Error(), example+" --url https://llm.example.com")
+		}
+	}
+	if f.keyStore != "" && f.keyStore != connect.StoreKeychain && f.keyStore != connect.StoreFile {
+		return out.Usage("--key-store "+f.keyStore, "must be keychain or file", "ambit key create --help")
+	}
+	d, err := a.connectEnv(f.service)
+	if err != nil {
+		return err
+	}
+	if d.SignIn == nil {
+		return &out.Error{What: "sign in to the console", Why: "cannot sign in to the console from this build", Next: "create the key in the console (" + console + "/keys), then run ambit key set --url <llm address>", Code: out.ExitFailed}
+	}
+	created, err := a.requestKey(ctx, d, console, name, scope, days)
+	if err != nil {
+		return err
+	}
+	return a.keepKey(d, f, console, scope, addr, created)
+}
+
+// requestKey signs in and sends POST /api/keys. The key is in the answer only; it never goes into a URL, and the
+// request is not sent on to another address.
+func (a *app) requestKey(ctx context.Context, d *connectDeps, console, name, scope string, days int) (*keyCreated, error) {
+	fail := func(why, next string) error {
+		return &out.Error{What: "create the key", Why: why, Next: next, Code: out.ExitFailed}
+	}
+	body, _ := json.Marshal(map[string]any{"name": name, "scope": scope, "days": days})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, console+"/api/keys", bytes.NewReader(body))
+	if err != nil {
+		return nil, fail(err.Error(), "")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if err := d.SignIn.Authorize(ctx, console, req); err != nil {
+		if errors.Is(err, errSignInExpired) {
+			return nil, &out.Error{What: "sign in to the console", Why: "sign-in expired: it was not finished in time", Next: "run ambit key create again", Code: out.ExitFailed}
+		}
+		return nil, &out.Error{What: "sign in to the console", Why: err.Error(), Next: "run ambit key create again", Code: out.ExitFailed}
+	}
+	hc := *d.HTTP(console)
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, fail(err.Error(), "check --console-url "+console)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, keyAnswerLimit))
+	if resp.StatusCode == http.StatusCreated {
+		var c keyCreated
+		if json.Unmarshal(raw, &c) != nil || !ambitKeyFormat.MatchString(c.Key) {
+			return nil, fail("the console answered without a valid key", "check --console-url "+console+"; look for the new key in "+console+"/keys and revoke it")
+		}
+		a.printer().Redactor().Add(c.Key)
+		return &c, nil
+	}
+	var e struct {
+		Error string `json:"error"`
+	}
+	json.Unmarshal(raw, &e)
+	msg := e.Error
+	if msg == "" {
+		msg = "the console answered " + resp.Status
+	}
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+		return nil, fail(msg+"; your console sign-in expired", "run ambit key create again")
+	case http.StatusBadRequest:
+		return nil, fail(msg+" (the console may allow a shorter end date than "+strconv.Itoa(days)+" days)", "check --scope and --name, or try --expires 30d")
+	case http.StatusConflict:
+		return nil, fail(msg, "if the name is the problem, use another --name")
+	case http.StatusTooManyRequests:
+		return nil, fail(msg, "try again later, or revoke keys you do not use in the console: "+console+"/keys")
+	case http.StatusForbidden, http.StatusServiceUnavailable:
+		return nil, fail(msg, "")
+	}
+	return nil, fail(msg+" ("+resp.Status+")", "")
+}
+
+// keepKey stores the new key like ambit key set, and prints the result (progress on standard error, so that with --show standard output carries the key alone). The key exists in the console now: whatever
+// goes wrong from here, the error names its ID, and with --show the key is printed first, so it is never lost silently.
+func (a *app) keepKey(d *connectDeps, f keyCreateFlags, console, scope, addr string, c *keyCreated) error {
+	p := a.printer()
+	shown := false
+	show := func() {
+		if f.show && !shown {
+			shown = true
+			if a.g.output == "json" { // the failure path only: standard output is for the one JSON document
+				fmt.Fprintf(a.errw, "key: %s\n", c.Key)
+			} else {
+				fmt.Fprintln(a.out, c.Key)
+			}
+		}
+	}
+	lost := func(what, why, next string) error {
+		show()
+		state := "it is not stored"
+		if f.show {
+			state = "it is shown above, but not stored"
+		}
+		return &out.Error{What: what, Why: fmt.Sprintf("%s; the key (ID %s) was created in the console and %s", why, c.View.ID, state),
+			Next: next + " To start again, revoke the key in the console (" + console + "/keys) and run ambit key create again.", Code: out.ExitFailed}
+	}
+	if addr == "" {
+		addr = c.URLs.LLM
+		if scope == "mcp" {
+			addr = c.URLs.MCP
+		}
+	}
+	if addr == "" {
+		return lost("find the address to store the key for", "the console reports none", "Or run it again with --url <address>.")
+	}
+	url, err := connect.NormalizeURL(addr)
+	if err != nil {
+		return lost("store the key", "the address of the console is not usable: "+err.Error(), "Or run it again with --url <address>.")
+	}
+	unlock, err := connect.LockState(d.StatePath)
+	if err != nil {
+		return lost("store the key", "cannot change "+d.StatePath+": "+err.Error(), "")
+	}
+	defer unlock()
+	st, err := connect.LoadState(d.StatePath)
+	if err != nil {
+		return lost("store the key", err.Error(), "")
+	}
+	line := fmt.Sprintf("key %q created (ID %s, scope %s, ends %s)", c.View.Name, c.View.ID, c.View.Scope, c.View.Expires.UTC().Format("2006-01-02"))
+	if c.View.Until.Before(c.View.Expires) && !c.View.Until.IsZero() {
+		line += fmt.Sprintf("; stops %s without a console sign-in", c.View.Until.UTC().Format("2006-01-02"))
+	}
+	p.Line("%s %s", p.Mark("ok"), line)
+	stored, err := a.storeKey(d, st, url, c.Key, f.keyStore, console)
+	if err != nil {
+		if !stored {
+			return lost("store the key", err.Error(), "Or run it again with --key-store file.")
+		}
+		show()
+		return err
+	}
+	if a.g.output != "json" {
+		if f.show {
+			p.Line("the key follows on standard output; it is shown only once")
+		}
+		show()
+	} else {
+		doc := map[string]any{"id": c.View.ID, "name": c.View.Name, "scope": c.View.Scope, "url": url, "store": st.Keys[url].Store,
+			"expires": c.View.Expires.UTC(), "until": c.View.Until.UTC()}
+		if f.show {
+			doc["key"] = c.Key
+		}
+		enc := json.NewEncoder(a.out)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(doc); err != nil {
+			return err
+		}
+	}
+	return a.renewKeyFiles(d, st, url, c.Key)
+}

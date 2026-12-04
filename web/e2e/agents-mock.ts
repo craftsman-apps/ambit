@@ -32,7 +32,7 @@ export const agentCall = (time: string, extra: Record<string, unknown> = {}) => 
 
 export type Setup = { confirmAfter?: number; startError?: string; connections?: object[]; saMaxDays?: number; keyDelayMs?: number; maxDays?: number; role?: "admin" | "viewer"; agents?: Agent[]; keys?: Key[]; enabled?: boolean; lastUsedAvailable?: boolean; calls?: object[]; auditError?: string;
   // The summary of last use and tools used (GET /api/usage/agents, issue 407): the agents it has, or an error status; useDelayMs holds the answer back.
-  use?: { name: string; lastUsed: string | null; calls: number; tools: { server: string; tool: string; calls: number }[]; toolsMore: number }[]; useAvailable?: boolean; useSummary?: boolean; useStatus?: number; useDelayMs?: number;
+  use?: { name: string; lastUsed: string | null; calls: number; tools: { server: string; tool: string; calls: number }[]; toolsMore: number }[]; useAvailable?: boolean; useSummary?: boolean; useSince?: string; useStatus?: number; useDelayMs?: number;
   // The agent is gone for GET /api/agents/{name} once value is true (deleted while the page is open); oneStatus: every such read fails with it.
   drop?: { name: string; value: boolean }; oneStatus?: number;
   seen?: { method: string; path: string; search: string; body?: unknown }[] };
@@ -76,7 +76,7 @@ export async function setup(page: Page, o: Setup = {}) {
     if (p === "/api/usage/agents") {
       if (o.useDelayMs) await new Promise((r) => setTimeout(r, o.useDelayMs));
       if (o.useStatus) return json(route, { error: "the audit store (ClickHouse) did not answer" }, o.useStatus);
-      return json(route, { available: o.useAvailable ?? true, summary: o.useSummary ?? true, days: 30, agents: o.useAvailable === false ? [] : (o.use ?? []) });
+      return json(route, { available: o.useAvailable ?? true, summary: o.useSummary ?? true, countedSince: o.useSince ?? "2026-01-01", days: 30, agents: o.useAvailable === false ? [] : (o.use ?? []) });
     }
     const one = p.match(/^\/api\/agents\/([^/]+)$/);
     if (one) {

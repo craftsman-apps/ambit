@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Field, SubmitBar, useCreateForm } from "@/components/form";
 import { Crumbs, DetailGate, DetailHeader, DetailPage, DangerZone, Empty, Facts, Menu, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { Shell } from "@/components/shell";
-import { agentPath, agentBanners, agentHistory, agentUsable, callsAs, evidenceAvailable, evidenceHref, evidenceText, stateTone, toolLabel, type AgentUseAnswer } from "@/lib/agent-detail";
+import { agentPath, agentBanners, agentHistory, agentUsable, callsAs, evidenceAvailable, evidenceHref, evidenceText, stateTone, toolLabel, countedSinceNote, type AgentUseAnswer } from "@/lib/agent-detail";
 import { headerLines, modeText, parseRanges, platformText, stateText, toggleName, utcTime, type AgentSettings, type AgentView } from "@/lib/agents";
 import { keyProblems } from "@/lib/forms";
 import { CopyBlock, FirstUse, day, field, statusText, type KeySettings, type KeyView } from "@/routes/keys";
@@ -308,6 +308,7 @@ function ToolsUsed({ a, admin }: { a: AgentView; admin: boolean }) {
         {q.data && !q.data.available && <p className="text-muted" role="status" data-testid="no-audit-trail">Not known: the console has no audit trail (ClickHouse is not set up).</p>}
         {q.data?.available && <p data-testid="last-used">Last used: {mine?.lastUsed ? utcTime(mine.lastUsed) : <span className="text-muted">not yet</span>}</p>}
         {q.data?.available && !q.data.summary && <p className="text-muted" role="status" data-testid="no-tool-counts">The tools are not counted yet: the console creates its usage summary after the audit trail is set up. The last use above is known.</p>}
+        {q.data?.available && q.data.summary && countedSinceNote(q.data.countedSince, q.data.days, new Date()) && <p className="text-small text-muted" data-testid="counted-since">{countedSinceNote(q.data.countedSince, q.data.days, new Date())}</p>}
         {q.data?.available && q.data.summary && (!mine || mine.calls === 0) && <Empty>No tool call by this agent in the last {q.data.days} days.</Empty>}
         {mine && mine.tools.length > 0 && (
           <ul className="space-y-0.5">{mine.tools.map((t) => <li key={`${t.server}/${t.tool}`}><span className="font-mono">{toolLabel(t)}</span> <span className="text-muted">× {t.calls}</span></li>)}</ul>)}

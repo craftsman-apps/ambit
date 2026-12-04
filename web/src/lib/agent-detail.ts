@@ -52,7 +52,15 @@ export const evidenceText = "Times of each step, the confirmation of each gatewa
 
 export type AgentUse = { name: string; lastUsed: string | null; calls: number; tools: { server: string; tool: string; calls: number }[]; toolsMore: number };
 // available: false when the console has no audit trail. summary: false when the usage summary table does not exist yet, so the tools are unknown (last use is still known).
-export type AgentUseAnswer = { available: boolean; summary: boolean; days: number; agents: AgentUse[] };
+export type AgentUseAnswer = { available: boolean; summary: boolean; countedSince?: string; days: number; agents: AgentUse[] };
 
 // "crm · read_contact"
 export const toolLabel = (t: { server: string; tool: string }) => (t.server ? `${t.server} · ${t.tool}` : t.tool);
+
+// The tool counts have no backfill: they start on the day the console created its usage summary. When that day is inside the
+// period, a count of zero or a short list is not the whole period, and the page says from which day it counts.
+export function countedSinceNote(countedSince: string | undefined, days: number, now: Date): string | null {
+  if (!countedSince) return null;
+  const first = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - (days - 1))).toISOString().slice(0, 10);
+  return countedSince > first ? `The tools are counted since ${countedSince}, the day the console began to count them.` : null;
+}

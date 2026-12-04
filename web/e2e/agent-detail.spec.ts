@@ -77,6 +77,12 @@ test.describe("the page of an active agent", () => {
     await page.goto("/agents/grok-bot-x7k2pq");
     await expect(page.getByTestId("no-audit-trail")).toContainText("Not known: the console has no audit trail");
 
+    // the counting began inside the 30 days (no backfill): the page says from which day it counts, and still says no call was counted
+    await page.unrouteAll();
+    await setup(page, { agents: [mine()], useSince: new Date(Date.now() - 2 * 864e5).toISOString().slice(0, 10), use: [{ name: "grok-bot-x7k2pq", lastUsed: "2026-11-24T08:32:00Z", calls: 0, tools: [], toolsMore: 0 }] });
+    await page.goto("/agents/grok-bot-x7k2pq");
+    await expect(page.getByTestId("counted-since")).toContainText("The tools are counted since");
+
     // the summary table is not there yet: the last use is known, the tools are not, and the page does not say "no calls"
     await page.unrouteAll();
     await setup(page, { agents: [mine()], useSummary: false, use: [{ name: "grok-bot-x7k2pq", lastUsed: "2026-11-24T08:32:00Z", calls: 0, tools: [], toolsMore: 0 }] });

@@ -1,7 +1,7 @@
 // The agent page's helpers (issue 482): banner lines, stop history, facts, evidence link.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentBanners, agentHistory, agentUsable, callsAs, evidenceAvailable, evidenceHref, stateTone, toolLabel } from "../src/lib/agent-detail.ts";
+import { agentBanners, agentHistory, agentUsable, callsAs, countedSinceNote, evidenceAvailable, evidenceHref, stateTone, toolLabel } from "../src/lib/agent-detail.ts";
 
 const agent = (o) => ({ name: "grok-bot-x7k2pq", displayName: "Grok Bot", owner: "user09@example.com", mode: "person", platform: "grok", scope: [], connectionConsent: [],
   state: "active", rev: 1, created: "2026-11-20T09:00:00Z", createdBy: "user09@example.com", manageable: true, ...o });
@@ -79,4 +79,12 @@ test("the page never promises that no call is accepted after a stop", () => {
   const all = [agent({ state: "stopping", stopRequestedAt: "2026-11-26T09:00:00Z", stopNotConfirmedAt: "2026-11-26T09:01:00Z", stopUnlisted: true }),
     agent({ state: "stopping", stopRequestedAt: "2026-11-26T09:00:00Z" }), agent({ state: "stopped", stopRequestedAt: "2026-11-26T09:00:00Z", stoppedAt: "2026-11-26T09:00:08Z" })];
   assert.doesNotMatch(JSON.stringify(all.map((a) => [agentBanners(a), agentHistory(a)])), /zero|no call|0 calls/i);
+});
+
+test("countedSinceNote: only when the counting began inside the period", () => {
+  const now = new Date("2026-12-05T10:00:00Z"); // the 30 days are 2026-11-06 to 2026-12-05
+  assert.equal(countedSinceNote("2026-11-06", 30, now), null);
+  assert.equal(countedSinceNote("2026-01-01", 30, now), null);
+  assert.match(countedSinceNote("2026-12-04", 30, now), /counted since 2026-12-04/);
+  assert.equal(countedSinceNote(undefined, 30, now), null);
 });

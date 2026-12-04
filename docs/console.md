@@ -41,6 +41,8 @@ Ambit remembers the width and the collapsed state in this browser (local storage
 
 When the page list is hidden, choose a section button to see its pages in a **layer** over the page. Click it, tap it, or press Enter on it: it does not need the mouse to hover. Esc closes the layer and puts the focus back on the section button; choosing a page, clicking outside or moving the focus out of the layer also closes it. Hovering over a rail button shows its name in a tooltip; Esc hides the tooltip.
 
+![The console at 1024 pixels wide: only the rail is shown, and the pages of Evidence (Audit, Usage, Savings) are open in a layer over the page.](assets/console/menu-rail.png)
+
 ## Help and account
 
 At the bottom of the rail:
@@ -52,7 +54,7 @@ Esc closes either panel.
 
 ## Tablets and phones
 
-![The console at 390 pixels wide: the page list of Access rules, with the Menu button in the top bar and the rule details below the list.](assets/console/menu-phone.png)
+![The console at 390 pixels wide: the menu is open as a drawer over the Access rules page, with the rail on the left and the pages of Govern next to it.](assets/console/menu-phone.png)
 
 | Width | Menu | Right column of a list page |
 |---|---|---|

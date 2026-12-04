@@ -1,12 +1,16 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/craftsman-apps/ambit/internal/cli/checks"
 	"github.com/craftsman-apps/ambit/internal/cli/helmx"
+	"github.com/craftsman-apps/ambit/internal/cli/local"
 )
 
 func installed(version, status string, updated time.Time) []helmx.Release {
@@ -44,18 +48,72 @@ func TestUpgradeHappyPath(t *testing.T) {
 	}
 }
 
-// 3.3 values rule: neither -f nor --reuse-values → exit 2; both → exit 2.
-func TestUpgradeValuesRule(t *testing.T) {
+// Owner decision (#462): without -f the stored values stay. -f alone replaces them. -f with --reuse-values layers.
+func TestUpgradeValuesRules(t *testing.T) {
+	stored := map[string]map[string]any{"ambit/user": {"protection": map[string]any{"enabled": true}, "limits": map[string]any{"enabled": true}}}
+	r := newInstallRig(t)
+	r.helm.list, r.helm.values = installed("0.5.0", "deployed", time.Now()), stored
+	code, s := r.run("upgrade", "--yes")
+	if code != 0 || !strings.Contains(s, "Your 2 settings are kept: limits.enabled, protection.enabled.") {
+		t.Fatalf("no flags: exit %d\n%s", code, s)
+	}
+	if o := r.helm.applyOpts[1]; !o.ResetThenReuseValues || r.helm.applyVals[1] != nil {
+		t.Fatalf("no flags: apply = %+v %+v", o, r.helm.applyVals[1])
+	}
+
+	// -f alone: the file replaces all values, as before.
+	r = newInstallRig(t)
+	r.helm.list, r.helm.values = installed("0.5.0", "deployed", time.Now()), stored
+	if code, s := r.run("upgrade", "-f", r.path("values.yaml"), "--yes"); code != 0 || strings.Contains(s, "settings are kept") {
+		t.Fatalf("-f: exit %d\n%s", code, s)
+	}
+	if o := r.helm.applyOpts[1]; o.ResetThenReuseValues || r.helm.applyVals[1] == nil {
+		t.Fatalf("-f: apply = %+v %+v", o, r.helm.applyVals[1])
+	}
+
+	// -f with --reuse-values: the stored values stay and the file goes on top (a usage error before 0.7.0).
+	r = newInstallRig(t)
+	r.helm.list, r.helm.values = installed("0.5.0", "deployed", time.Now()), stored
+	os.WriteFile(r.path("one.yaml"), []byte("protection:\n  enabled: false\n"), 0o600)
+	if code, s := r.run("upgrade", "-f", r.path("one.yaml"), "--reuse-values", "--yes"); code != 0 {
+		t.Fatalf("-f --reuse-values: exit %d\n%s", code, s)
+	}
+	o, v := r.helm.applyOpts[1], r.helm.applyVals[1]
+	if !o.ResetThenReuseValues || v["protection"].(map[string]any)["enabled"] != false || v["limits"] != nil {
+		t.Fatalf("-f --reuse-values: apply = %+v, only the file must go on top: %+v", o, v)
+	}
+}
+
+// ambit update is the same command as ambit upgrade.
+func TestUpdateIsUpgrade(t *testing.T) {
 	r := newInstallRig(t)
 	r.helm.list = installed("0.4.0", "deployed", time.Now())
-	if code, s := r.run("upgrade", "--yes"); code != 2 || !strings.Contains(s, "--reuse-values") {
-		t.Fatalf("neither: exit %d\n%s", code, s)
+	if code, s := r.run("update", "--yes"); code != 0 || !strings.Contains(s, "✓ Ambit 0.5.0 is upgraded") {
+		t.Fatalf("exit %d\n%s", code, s)
 	}
-	if code, s := r.run("upgrade", "-f", r.path("values.yaml"), "--reuse-values", "--yes"); code != 2 || !strings.Contains(s, "cannot be used together") {
-		t.Fatalf("both: exit %d\n%s", code, s)
+}
+
+// A local try has no production checklist (the rule of ambit check): the upgrade is green without exit 3.
+func TestUpgradeSkipsTheProductionChecklistOnALocalInstall(t *testing.T) {
+	r := newInstallRig(t)
+	r.helm.list = installed("0.4.0", "deployed", time.Now())
+	r.helm.values = map[string]map[string]any{"ambit/all": {"console": map[string]any{"url": "http://console.localtest.me:8080"}}}
+	r.results[checks.GroupProduction] = []checks.Result{{ID: "P2", Status: checks.Fail, Message: "bootstrap admin is on"}}
+	code, s := r.run("upgrade", "--yes")
+	if code != 0 || !strings.Contains(s, "Production checklist: skipped") || strings.Contains(s, "P2") {
+		t.Fatalf("exit %d\n%s", code, s)
 	}
-	if r.wrote() {
-		t.Fatal("a refused upgrade wrote")
+}
+
+// The host must be localtest.me or under it: a production name that only contains it still gets the checklist.
+func TestUpgradeKeepsTheProductionChecklistForANameThatContainsLocaltest(t *testing.T) {
+	r := newInstallRig(t)
+	r.helm.list = installed("0.4.0", "deployed", time.Now())
+	r.helm.values = map[string]map[string]any{"ambit/all": {"console": map[string]any{"url": "http://console.localtest.me.example.com"}}}
+	r.results[checks.GroupProduction] = []checks.Result{{ID: "P2", Status: checks.Fail, Message: "bootstrap admin is on"}}
+	code, s := r.run("upgrade", "--yes")
+	if code != 3 || strings.Contains(s, "Production checklist: skipped") || !strings.Contains(s, "P2") {
+		t.Fatalf("exit %d\n%s", code, s)
 	}
 }
 
@@ -192,4 +250,302 @@ func TestUpgradeLinksNameEachVersionOnce(t *testing.T) {
 	if len(got) != 2 || !strings.HasSuffix(got[1], "service accounts (0.5.0): https://ambitproject.dev/docs/upgrading#to-the-release-with-service-accounts-050") {
 		t.Fatalf("links = %q", got)
 	}
+}
+
+// fakeUpdate is the release lookup and the package manager of ambit upgrade: it records every command it was asked to run.
+type fakeUpdate struct {
+	latest     string
+	latestErr  error
+	exe        string
+	goos       string
+	lookups    int
+	runs       []string         // "name arg arg": each command run, the package manager and the new ambit
+	runErr     map[string]error // by command name
+	versionOut string           // what the new ambit prints for --version
+	noPath     bool             // ambit is not in PATH
+}
+
+func (f *fakeUpdate) env() *updateEnv {
+	return &updateEnv{
+		Latest: func(context.Context) (string, error) { f.lookups++; return f.latest, f.latestErr },
+		Executable: func() (string, error) {
+			if f.exe == "" {
+				return "/opt/homebrew/Cellar/ambit/0.5.0/bin/ambit", nil
+			}
+			return f.exe, nil
+		},
+		LookPath: func(string) (string, error) {
+			if f.noPath {
+				return "", errors.New("not found")
+			}
+			return "/opt/homebrew/bin/ambit", nil
+		},
+		Run: func(_ context.Context, name string, args ...string) error {
+			f.runs = append(f.runs, strings.Join(append([]string{name}, args...), " "))
+			return f.runErr[name]
+		},
+		Output: func(_ context.Context, name string, args ...string) (string, error) {
+			f.runs = append(f.runs, strings.Join(append([]string{name}, args...), " "))
+			return f.versionOut, nil
+		},
+		GOOS: func() string {
+			if f.goos == "" {
+				return "darwin"
+			}
+			return f.goos
+		}(),
+	}
+}
+
+type exitErr int
+
+func (e exitErr) Error() string { return "exit status" }
+func (e exitErr) ExitCode() int { return int(e) }
+
+func updateRig(t *testing.T, latest string) *installRig {
+	r := newInstallRig(t) // the CLI is 0.5.0
+	r.helm.list = installed("0.5.0", "deployed", time.Now())
+	r.update = &fakeUpdate{latest: latest, versionOut: "ambit version " + latest + "\n"}
+	r.tty, r.stdin = true, "y\n"
+	return r
+}
+
+// The CLI is old and was installed with Homebrew: it asks, runs brew, and the new CLI does the cluster step with the
+// same arguments. This process writes nothing to the cluster.
+func TestUpgradeUpdatesTheCLIThenTheNewCLIDoesTheCluster(t *testing.T) {
+	r := updateRig(t, "0.6.0")
+	r.args = []string{"update", "--context", "prod-eu", "-n", "ambit-system"}
+	code, s := r.run("upgrade")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+	for _, want := range []string{"ambit 0.6.0 is available (this CLI is 0.5.0).", "Update the CLI (Homebrew): brew upgrade craftsman-apps/tap/ambit",
+		"Then the new CLI upgrades the cluster to 0.6.0 and keeps your settings.", "Update the CLI? [y/N]", "The CLI is now 0.6.0."} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in\n%s", want, s)
+		}
+	}
+	want := []string{"brew upgrade craftsman-apps/tap/ambit", "/opt/homebrew/bin/ambit --version",
+		"/opt/homebrew/bin/ambit update --context prod-eu -n ambit-system --skip-cli"}
+	if strings.Join(r.update.runs, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("commands run:\n%s\nwant:\n%s", strings.Join(r.update.runs, "\n"), strings.Join(want, "\n"))
+	}
+	if r.wrote() {
+		t.Fatal("the old CLI wrote to the cluster")
+	}
+}
+
+// What the new CLI exits with is what the command exits with (its own error text was already printed).
+func TestUpgradeCLIUpdateKeepsTheExitCodeOfTheNewCLI(t *testing.T) {
+	r := updateRig(t, "0.6.0")
+	r.update.runErr = map[string]error{"/opt/homebrew/bin/ambit": exitErr(3)}
+	if code, _ := r.run("upgrade"); code != 3 {
+		t.Fatalf("exit %d, want 3", code)
+	}
+}
+
+// The binary that takes over must report exactly the new version: 0.7.0-rc.1 is not 0.7.0.
+func TestUpgradeCLIUpdateRefusesAnotherVersionOfTheNewCLI(t *testing.T) {
+	r := updateRig(t, "0.7.0")
+	r.update.versionOut = "ambit version 0.7.0-rc.1\n"
+	code, s := r.run("upgrade")
+	if code != 1 || !strings.Contains(s, "the CLI was not updated to 0.7.0") || len(r.update.runs) != 2 || r.wrote() {
+		t.Fatalf("exit %d, commands %v\n%s", code, r.update.runs, s)
+	}
+}
+
+// A "--" at the end of the arguments: --skip-cli goes before it, or the new CLI reads it as an argument.
+func TestUpgradeCLIUpdateKeepsSkipCLIBeforeDashDash(t *testing.T) {
+	r := updateRig(t, "0.6.0")
+	r.args = []string{"update", "--context", "prod-eu", "--"}
+	if code, s := r.run("upgrade"); code != 0 {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+	if got := r.update.runs[len(r.update.runs)-1]; got != "/opt/homebrew/bin/ambit update --context prod-eu --skip-cli --" {
+		t.Fatalf("the new CLI ran %q", got)
+	}
+}
+
+// Nothing runs until the person says yes.
+func TestUpgradeCLIUpdateDeclined(t *testing.T) {
+	r := updateRig(t, "0.6.0")
+	r.stdin = "n\n"
+	code, s := r.run("upgrade")
+	if code == 0 || len(r.update.runs) != 0 || r.wrote() {
+		t.Fatalf("exit %d, commands %v\n%s", code, r.update.runs, s)
+	}
+	r = updateRig(t, "0.6.0")
+	r.tty, r.stdin = false, ""
+	if code, s := r.run("upgrade"); code != 2 || len(r.update.runs) != 0 {
+		t.Fatalf("without a terminal and without --yes: exit %d, commands %v\n%s", code, r.update.runs, s)
+	}
+}
+
+// A CLI that cannot update itself prints the exact command and stops with exit 1; the cluster is not touched.
+func TestUpgradeCLIThatCannotUpdateItself(t *testing.T) {
+	r := updateRig(t, "0.6.0")
+	r.update.exe, r.update.goos = "/home/a/.local/bin/ambit", "linux"
+	code, s := r.run("upgrade", "--yes")
+	if code != 1 || !strings.Contains(s, "this ambit cannot update itself") || !strings.Contains(s, "curl -fsSL https://ambitproject.dev/install.sh | sh") ||
+		!strings.Contains(s, "ambit upgrade --skip-cli") || len(r.update.runs) != 0 || r.wrote() {
+		t.Fatalf("exit %d, commands %v\n%s", code, r.update.runs, s)
+	}
+}
+
+// The package manager does not have the release yet: the cluster is not upgraded to the old version in its name.
+func TestUpgradeCLIUpdateThatDidNotUpdate(t *testing.T) {
+	r := updateRig(t, "0.6.0")
+	r.update.versionOut = "ambit version 0.5.0\n"
+	code, s := r.run("upgrade", "--yes")
+	if code != 1 || !strings.Contains(s, "the CLI was not updated to 0.6.0") || len(r.update.runs) != 2 || r.wrote() {
+		t.Fatalf("exit %d, commands %v\n%s", code, r.update.runs, s)
+	}
+	r = updateRig(t, "0.6.0")
+	r.update.runErr = map[string]error{"brew": errors.New("exit status 1")}
+	if code, s := r.run("upgrade", "--yes"); code != 1 || !strings.Contains(s, "the CLI was not updated") || len(r.update.runs) != 1 {
+		t.Fatalf("brew failed: exit %d, commands %v\n%s", code, r.update.runs, s)
+	}
+	r = updateRig(t, "0.6.0")
+	r.update.noPath = true
+	if code, s := r.run("upgrade", "--yes"); code != 1 || !strings.Contains(s, "ambit is not found in PATH") {
+		t.Fatalf("no ambit in PATH: exit %d\n%s", code, s)
+	}
+}
+
+// A dry run shows the CLI and the cluster plan and runs nothing.
+func TestUpgradeCLIUpdateDryRun(t *testing.T) {
+	r := updateRig(t, "0.6.0")
+	code, s := r.run("upgrade", "--dry-run")
+	if code != 0 || len(r.update.runs) != 0 || r.wrote() || !strings.Contains(s, "brew upgrade craftsman-apps/tap/ambit") || !strings.Contains(s, "dry run") {
+		t.Fatalf("exit %d, commands %v\n%s", code, r.update.runs, s)
+	}
+}
+
+// No newer release, no answer, --skip-cli and a development build: the cluster is upgraded to this CLI's version.
+func TestUpgradeWithoutACLIUpdate(t *testing.T) {
+	for name, c := range map[string]struct {
+		latest  string
+		err     error
+		args    []string
+		lookups int
+		note    string
+	}{
+		"latest":   {latest: "0.5.0", lookups: 1},
+		"newer":    {latest: "0.4.0", lookups: 1},
+		"offline":  {err: errors.New("dial tcp: no route to host"), lookups: 1, note: "Could not look for a newer release (dial tcp: no route to host)"},
+		"skip-cli": {latest: "0.6.0", args: []string{"--skip-cli"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := updateRig(t, c.latest)
+			r.update.latestErr = c.err
+			code, s := r.run(append([]string{"upgrade", "--yes"}, c.args...)...)
+			if code != 0 || r.update.lookups != c.lookups || len(r.update.runs) != 0 || !strings.Contains(s, "✓ Ambit 0.5.0 is upgraded") || !strings.Contains(s, c.note) {
+				t.Fatalf("exit %d, lookups %d, commands %v\n%s", code, r.update.lookups, r.update.runs, s)
+			}
+		})
+	}
+}
+
+// localUpgradeRig is a rig whose kubeconfig has the context kind-ambit, with a local environment of fakes.
+func localUpgradeRig(t *testing.T) (*installRig, *statusKind) {
+	r := newInstallRig(t)
+	os.WriteFile(r.kc, []byte(localKubeconfig), 0o600)
+	k := &statusKind{exists: true}
+	store := local.Store{Dir: t.TempDir()}
+	store.Write(local.State{Name: "ambit", Status: "ready", ContainerID: "abc"})
+	r.local = &local.Env{Store: store, Kind: k, ContainerID: func(string) (string, error) { return "abc", nil },
+		OpenOps: func(_, _ string) (local.Ops, error) { return labelOps{}, nil },
+		Docker: func() local.DockerInfo {
+			return local.ParseDockerInfo([]byte(`{"ServerVersion":"29.1.0","OperatingSystem":"Docker Desktop","MemTotal":8217030656}`))
+		}}
+	r.helm.list = installed("0.4.0", "deployed", time.Now())
+	return r, k
+}
+
+func TestUpgradeLocal(t *testing.T) {
+	r, _ := localUpgradeRig(t)
+	code, s := r.run("upgrade", "--local", "--yes")
+	if code != 0 || !strings.Contains(s, "in context kind-ambit (https://127.0.0.1:50123)") || !strings.Contains(s, "✓ Ambit 0.5.0 is upgraded in context kind-ambit") {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+	if len(r.helm.applied) != 2 {
+		t.Fatalf("applied %v", r.helm.applied)
+	}
+}
+
+// --local touches nothing unless both marks of ambit local up are there.
+func TestUpgradeLocalNeedsAClusterOfLocalUp(t *testing.T) {
+	r, k := localUpgradeRig(t)
+	k.exists = false
+	if code, s := r.run("upgrade", "--local", "--yes"); code != 1 || !strings.Contains(s, `there is no kind cluster named "ambit"`) || !strings.Contains(s, "next: ambit local up") || r.wrote() {
+		t.Fatalf("absent: exit %d\n%s", code, s)
+	}
+	r, _ = localUpgradeRig(t)
+	r.local.OpenOps = func(_, _ string) (local.Ops, error) { return noLabelOps{}, nil } // no ownership label on the node
+	if code, s := r.run("upgrade", "--local", "--yes"); code != 1 || !strings.Contains(s, "was not created by ambit local up") || r.wrote() {
+		t.Fatalf("not owned: exit %d\n%s", code, s)
+	}
+	r, _ = localUpgradeRig(t)
+	r.local.Docker = func() local.DockerInfo { return local.DockerInfo{Err: "Cannot connect to the Docker daemon"} }
+	if code, s := r.run("upgrade", "--local", "--yes"); code != 1 || !strings.Contains(s, "Docker is not running") || r.wrote() {
+		t.Fatalf("Docker stopped: exit %d\n%s", code, s)
+	}
+	r, _ = localUpgradeRig(t)
+	if code, s := r.run("upgrade", "--local", "--context", "prod-eu", "--yes"); code != 2 || !strings.Contains(s, "--local and --context") {
+		t.Fatalf("--context: exit %d\n%s", code, s)
+	}
+}
+
+// ambit local up and down take the lock of the cluster; --local takes it too, so a second run does not mark the pending
+// revision of the first one as failed.
+func TestUpgradeLocalWaitsForTheLockOfLocalUp(t *testing.T) {
+	r, _ := localUpgradeRig(t)
+	unlock, err := r.local.Store.Lock("ambit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.helm.list = installed("0.4.0", "pending-upgrade", time.Now())
+	code, s := r.run("upgrade", "--local", "--yes")
+	if code != 1 || !strings.Contains(s, "is running") || r.wrote() {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+	unlock()
+	if code, s := r.run("upgrade", "--local", "--yes"); code != 0 {
+		t.Fatalf("after the lock is free: exit %d\n%s", code, s)
+	}
+}
+
+// #107 item 3: a release left pending is recovered on its own only on a cluster that ambit local up made (proof of
+// ownership). On any other cluster it is refused, or with --recover-pending marked failed after the age guard and a question.
+func TestUpgradePendingRecoveryIsLimitedToLocalClusters(t *testing.T) {
+	r, _ := localUpgradeRig(t)
+	r.helm.list = installed("0.4.0", "pending-upgrade", time.Now().Add(-time.Minute)) // one minute old: no age guard on a local cluster
+	if code, s := r.run("upgrade", "--local", "--yes"); code != 0 || !r.helm.applyOpts[0].RecoverPending || !strings.Contains(s, "it is marked failed and upgraded") {
+		t.Fatalf("local: exit %d, options %+v\n%s", code, r.helm.applyOpts, s)
+	}
+	r = newInstallRig(t)
+	r.helm.list = installed("0.4.0", "pending-upgrade", time.Now().Add(-time.Minute))
+	if code, s := r.run("upgrade", "--yes"); code != 1 || !strings.Contains(s, "pending-upgrade") || r.wrote() {
+		t.Fatalf("other cluster: exit %d\n%s", code, s)
+	}
+	if code, s := r.run("upgrade", "--recover-pending", "--yes"); code != 1 || !strings.Contains(s, "wait until") || r.wrote() { // younger than 15 minutes
+		t.Fatalf("other cluster, --recover-pending, too young: exit %d\n%s", code, s)
+	}
+}
+
+// Ambit is not in the current context but a cluster of ambit local up exists: the error names --local.
+func TestUpgradeNotInstalledPointsToLocal(t *testing.T) {
+	r, _ := localUpgradeRig(t)
+	r.helm.list = nil
+	code, s := r.run("upgrade", "--yes")
+	if code != 1 || !strings.Contains(s, "a cluster of ambit local up exists: ambit upgrade --local") {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+}
+
+// labelOps without the label: the node is not one of ambit local up.
+type noLabelOps struct{ local.Ops }
+
+func (noLabelOps) NodeLabels(context.Context) (map[string]map[string]string, error) {
+	return map[string]map[string]string{"ambit-control-plane": {}}, nil
 }

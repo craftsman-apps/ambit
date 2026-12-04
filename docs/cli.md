@@ -5,7 +5,7 @@ description: Every command, flag and exit code of the ambit CLI, the checks of a
 
 # CLI reference
 
-`ambit` starts a local Ambit on kind, installs, upgrades and uninstalls Ambit on any cluster, checks an install, validates Ambit objects in files, and connects coding tools to Ambit. To install it, see [Quick start](quick-start.md). This page describes release 0.6.0.
+`ambit` starts a local Ambit on kind, installs, upgrades (also under the name `ambit update`) and uninstalls Ambit on any cluster, checks an install, validates Ambit objects in files, and connects coding tools to Ambit. To install it, see [Quick start](quick-start.md). This page describes release 0.6.0.
 
 ## Global flags
 
@@ -26,7 +26,7 @@ description: Every command, flag and exit code of the ambit CLI, the checks of a
 | 0 | The command did what it says. For `ambit check`: no check failed (warnings and unknown results are allowed). For `ambit status`: the cluster could be read. |
 | 1 | A step failed, or (for `ambit check`) at least one check failed, or (for `ambit status`) the cluster cannot be read. |
 | 2 | Usage error: a bad flag, a missing file, a `--context` or `--kubeconfig` that you named and that does not exist (also for `ambit check`), or no `--yes` where the command must ask but there is no terminal. |
-| 3 | `ambit install` and `ambit upgrade` only: Ambit is installed and its workloads are ready, but a production check failed. |
+| 3 | `ambit install` and `ambit upgrade` (`ambit update`) only: Ambit is installed and its workloads are ready, but a production check failed. |
 
 Every failure of `ambit local up` and the other commands prints a line `✗ <what> — <why>` and, on the next line, `next:` with the command to run or a page to read. If Docker is not running, `ambit local up` stops before it changes anything: the line reads `✗ Docker is not running — <why>`, and `next:` says `start Docker Desktop` (macOS and Windows) or `start Docker: sudo systemctl start docker` (Linux). If Docker does not answer `docker info` in 15 seconds (the CLI asks twice), the line reads `✗ Docker is not responding — Docker did not answer in 15s (it may be busy)`, and `next:` says to run `docker info` and then run the command again.
 
@@ -36,7 +36,7 @@ The CLI never prints the OpenRouter key, the admin password or tokens: one outpu
 
 ## ambit local up
 
-Creates a local Ambit on a kind cluster, or repairs one that `ambit local up` created. Press Ctrl+C once to stop (the command says how to remove a cluster it created); press it a second time to end the process at once. Steps: preflight (the `L` checks below), cluster, the third-party CRDs, the charts `ambit-crds` and `ambit` (with progress every 10 seconds), a model, the access rule `everyone-local`, a test call, and a summary. See [Install locally by hand](install-by-hand.md) for each object.
+Creates a local Ambit on a kind cluster, or repairs one that `ambit local up` created. It applies the quick-start values on every run, so a Helm value that you changed later (for example `protection.enabled`) is reset. To upgrade a local install and keep your settings, use [`ambit upgrade --local`](#ambit-upgrade). Press Ctrl+C once to stop (the command says how to remove a cluster it created); press it a second time to end the process at once. Steps: preflight (the `L` checks below), cluster, the third-party CRDs, the charts `ambit-crds` and `ambit` (with progress every 10 seconds), a model, the access rule `everyone-local`, a test call, and a summary. See [Install locally by hand](install-by-hand.md) for each object.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -78,7 +78,7 @@ Prints the password of `admin@ambit.local` of the local cluster. Flag: `--name`.
 
 The status of the local Ambit: the same as `ambit check --summary --local` (and `ambit status --local`), see [ambit status](#ambit-status). Flags: `--name`, `--port`, `--https-port`, `--output json`. It adds the local lines (Docker, the kind cluster, the host ports) to the summary of the cluster `kind-<name>`, whatever the current context is.
 
-`local up` repair, `local down` and `local password` act only on a cluster with both marks of `ambit local up`, a state file and a node label; see [A cluster that ambit did not create](install-by-hand.md#a-cluster-that-ambit-did-not-create).
+`local up` repair, `local down`, `local password` and `ambit upgrade --local` act only on a cluster with both marks of `ambit local up`, a state file and a node label; see [A cluster that ambit did not create](install-by-hand.md#a-cluster-that-ambit-did-not-create).
 
 ## ambit connect
 
@@ -239,7 +239,7 @@ Cluster
 Versions
   ambit CLI 0.7.0
   installed: ambit 0.6.0, ambit-crds 0.6.0 (deployed)
-  the cluster runs an older version than this CLI: run ambit upgrade --reuse-values
+  the cluster runs an older version than this CLI: run ambit upgrade
 Components: 7 of 8 ready
   ✓ ambit-console 1/1
   ✗ ambit-guard 0/1
@@ -382,20 +382,41 @@ Would create or update Secret ambit-sso key clientSecret, from ./sso-secret.txt
 
 ## ambit upgrade
 
-Upgrades Ambit to the CLI's own version: the dependency CRDs, then the releases of the charts `ambit-crds` and `ambit`. The releases are found by chart name, so an install made with `helm install` and other release names is upgraded under its own names. `ambit upgrade` and `helm upgrade` are interchangeable: a team can use both on the same install.
+One command for the whole update: this CLI, then the cluster. `ambit update` is the same command under a second name. It keeps your settings: the Helm values that you or an earlier run set (for example `protection.enabled`, `limits.enabled`, `frontDoor.*`) stay.
 
 ```sh
-ambit upgrade (-f values.yaml... | --reuse-values) [--secret-file ...] [--dry-run] [--timeout 10m] [--recover-pending] [--yes]
+ambit upgrade [-f values.yaml...] [--reuse-values] [--local [--name <name>]] [--skip-cli] [--secret-file ...] [--dry-run] [--timeout 10m] [--recover-pending] [--yes]
 ```
+
+**Step 1, the CLI.** It looks up the latest release (one request to `https://github.com/craftsman-apps/ambit/releases/latest`; `AMBIT_DOWNLOAD_BASE` replaces the address, as for the install script). When it is newer than this CLI, `ambit upgrade` says how this CLI was installed (it reads the path of the running file) and shows the command:
+
+| Installed with | Command |
+|---|---|
+| Homebrew | `brew upgrade craftsman-apps/tap/ambit` |
+| npm (global) | `npm install -g @craftsman-apps/ambit@<version>` |
+| Scoop | `scoop update ambit` |
+| winget | `winget upgrade CraftsmanApps.Ambit` |
+| install script, a downloaded file, `go install`, `npx` | none: it prints the exact command (`curl -fsSL https://ambitproject.dev/install.sh | sh`, `irm https://ambitproject.dev/install.ps1 | iex`, `go install ...@v<version>`, `npx @craftsman-apps/ambit@latest upgrade`) and stops with exit 1 |
+
+For a package manager it asks `Update the CLI? [y/N]` (`--yes` skips it; without a terminal `--yes` is required), runs the command, checks that the new `ambit` in your `PATH` reports the new version, and runs it with the same arguments plus `--skip-cli`. The new CLI does step 2, so the cluster is upgraded with the charts of the new version. If the package manager does not have the release yet (a Homebrew formula is updated after the release), it stops with exit 1 and says so; the cluster is not touched. Without an answer from GitHub, it says so and goes on with step 2 at the version of this CLI. `--skip-cli` (or a development build) skips step 1: the cluster is upgraded to the version of this CLI.
+
+**Step 2, the cluster.** It upgrades the dependency CRDs and the Helm releases of the charts `ambit-crds` and `ambit` (found by chart name) to this CLI's version. The releases are found by chart name, so an install made with `helm install` and other release names is upgraded under its own names. `ambit upgrade` and `helm upgrade` are interchangeable: a team can use both on the same install.
 
 | Flag | Meaning |
 |---|---|
-| `-f`, `--values <file>` | values file; may repeat. One of `-f` and `--reuse-values` is required, so a forgotten `-f` never keeps old settings silently. |
-| `--reuse-values` | keep the values stored in the release, on top of the new chart's defaults (Helm's `--reset-then-reuse-values`) |
+| (no `-f`) | keep the values stored in the release, on top of the new chart's defaults (Helm's `--reset-then-reuse-values`). The question names the settings that stay (their names, never their values). |
+| `--reuse-values` | the same as no `-f`; kept so that older commands work |
+| `-f`, `--values <file>` | values file; may repeat. **Alone, the files replace all values**, as before 0.7.0: a value that is not in the files goes back to the chart's default. |
+| `-f` with `--reuse-values` | the files go on top of the stored values: one value changes and the rest stays. New in 0.7.0 (it was a usage error before). |
+| `--local` | the kind cluster that `ambit local up` made (the context `kind-<name>`), whatever the current context is; `--name` chooses it (default `ambit`). It needs Docker running and both marks of `ambit local up` (see below); it cannot be used with `--context`. |
+| `--skip-cli` | do not look for a newer CLI |
 | `--recover-pending` | mark a release left in `pending-install` or `pending-upgrade` as failed, then upgrade (see below). It asks first. |
-| `--secret-file`, `--dry-run`, `--timeout`, `--chart-repo`, `--registry-config` | as for `ambit install` |
+| `--dry-run` | show what would change and change nothing. With a newer CLI it shows the command of step 1 and stops: the new CLI shows the cluster changes (`ambit upgrade --dry-run` again). Otherwise it renders both charts and lets the API server validate them. |
+| `--secret-file`, `--timeout`, `--chart-repo`, `--registry-config` | as for `ambit install` |
 
-Steps: the target and the question (`Upgrade Ambit 0.4.0 → 0.5.0 in context prod-eu (https://1.2.3.4:6443), namespace ambit-system`, then `Upgrade? [y/N]`; the target is printed also with `--yes`), the preflight, the Secrets, the dependency CRDs (as for install: a newer Gateway API CRD is left alone, an existing CRD that differs is changed only after a question), `ambit-crds`, `ambit`, the wait and the production checks, with the exit codes of install. Before the question it lists the sections of [Upgrading](upgrading.md) for every release between the installed version and the new one. Upgrading to the installed version applies it again (a repair), and says so. It stops with exit 1 when Ambit is not installed in the namespace (`use ambit install`), when Argo CD or another tool manages it, and when the installed chart is newer than the CLI (`use an ambit CLI of version X, or helm rollback`).
+Steps: the target and the question (`Upgrade Ambit 0.4.0 → 0.5.0 in context prod-eu (https://1.2.3.4:6443), namespace ambit-system`, the line `Your 3 settings are kept: limits.enabled, ...`, then `Upgrade? [y/N]`; the target is printed also with `--yes`), the preflight, the Secrets, the dependency CRDs (as for install: a newer Gateway API CRD is left alone, an existing CRD that differs is changed only after a question), `ambit-crds`, `ambit`, the wait and the production checks, with the exit codes of install. Before the question it lists the sections of [Upgrading](upgrading.md) for every release between the installed version and the new one. Upgrading to the installed version applies it again (a repair), and says so. It stops with exit 1 when Ambit is not installed in the namespace (`use ambit install`; when a cluster of `ambit local up` exists, the line says `ambit upgrade --local`), when Argo CD or another tool manages it, and when the installed chart is newer than the CLI (`use an ambit CLI of version X, or helm rollback`). The production checklist is skipped when `console.url` is under `localtest.me` (a local try), as in `ambit check`.
+
+**A local install.** `ambit upgrade --local` is the update command for a cluster that `ambit local up` made: it upgrades both charts, keeps your settings and leaves the model, the rule and your objects as they are. `ambit local up` creates and repairs such a cluster, and applies its quick-start values every time, so it resets a value that you changed; use `ambit upgrade --local` to upgrade. `--local` acts only on a cluster with both marks of `ambit local up`, a state file and a node label (the check of `ambit local down`); on another cluster it stops. On such a cluster a release left in `pending-install` or `pending-upgrade` by an earlier, stopped run is marked failed and upgraded without `--recover-pending` and without the 15-minute wait, as `ambit local up` does it: nobody else works on that cluster. `--local` takes the lock `<name>.lock` of `ambit local up` for the whole run, so a second `upgrade --local`, `local up` or `local down` for the same name stops at once (exit 1) instead of marking the first run's revision as failed. This recovery is available only there. Helm acts on the cluster of your kubeconfig and context: the Helm variables `HELM_KUBEAPISERVER`, `HELM_KUBETOKEN`, `HELM_KUBEASUSER`, `HELM_KUBEASGROUPS`, `HELM_KUBECAFILE`, `HELM_KUBETLS_SERVER_NAME` and `HELM_KUBEINSECURE_SKIP_TLS_VERIFY` are ignored.
 
 A release that a stopped run left in `pending-install` or `pending-upgrade` is refused, because another person or a CI job may be in the middle of an upgrade:
 
@@ -404,7 +425,7 @@ A release that a stopped run left in `pending-install` or `pending-upgrade` is r
   next: check that no helm or ambit command is working on it (helm history ambit -n ambit-system), then: ambit upgrade --recover-pending
 ```
 
-`--recover-pending` refuses while the pending revision is younger than 15 minutes (longer than the default `--timeout`), and says when to try again; there is no flag to skip this. Then it shows the revision, Helm's note on it and its age, and asks `Mark revision 8 of ambit as failed and upgrade? [y/N]` (`--yes` without a terminal goes on). It writes `marked failed by ambit upgrade --recover-pending` on that revision. Helm keeps no lock of its own, so check first that no one else is upgrading.
+On any other cluster, `--recover-pending` refuses while the pending revision is younger than 15 minutes (longer than the default `--timeout`), and says when to try again; there is no flag to skip this. Then it shows the revision, Helm's note on it and its age, and asks `Mark revision 8 of ambit as failed and upgrade? [y/N]` (`--yes` without a terminal goes on). It writes `marked failed by ambit upgrade --recover-pending` on that revision. Helm keeps no lock of its own, so check first that no one else is upgrading.
 
 There is no `ambit rollback`: `helm rollback ambit <revision> -n ambit-system` works on releases the CLI wrote, with Helm 3 and Helm 4. Where a release needs extra steps for a rollback, [Upgrading](upgrading.md) lists them.
 

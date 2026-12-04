@@ -52,9 +52,10 @@ func parseApprovers(raw string) []KnownApprover {
 	return out
 }
 
-// RecordAsync records an approver or admin sign-in in the background; sign-in never waits for it. A viewer is not recorded.
+// RecordAsync records a sign-in in the background; sign-in never waits for it. A viewer is not listed, and a person who
+// signs in as a viewer after being an approver is dropped from the list.
 func (a *ApproverStore) RecordAsync(ctx context.Context, s Session) {
-	if s.Role != RoleApprover && s.Role != RoleAdmin || s.Email == "" {
+	if s.Email == "" {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
@@ -67,8 +68,8 @@ func (a *ApproverStore) RecordAsync(ctx context.Context, s Session) {
 	}()
 }
 
-// Record notes that email signed in now with role, and drops people not seen within approverWindow. It retries an update
-// conflict up to 3 times.
+// Record notes that email signed in now with role (a viewer is removed from the list instead), and drops people not seen
+// within approverWindow. It retries an update conflict up to 3 times.
 func (a *ApproverStore) Record(ctx context.Context, email, role string) error {
 	var err error
 	for range 3 {
@@ -90,10 +91,17 @@ func (a *ApproverStore) recordOnce(ctx context.Context, email, role string) erro
 		return err
 	}
 	now := a.now().UTC()
-	known := slices.DeleteFunc(parseApprovers(cm.Data["approvers"]), func(k KnownApprover) bool {
+	old := parseApprovers(cm.Data["approvers"])
+	known := slices.DeleteFunc(slices.Clone(old), func(k KnownApprover) bool {
 		return k.Email == email || now.Sub(k.LastSeen) > approverWindow
 	})
-	known = append(known, KnownApprover{Email: email, Role: role, LastSeen: now})
+	if role == RoleViewer {
+		if create || len(known) == len(old) { // nothing to remove: no write for every viewer's sign-in
+			return nil
+		}
+	} else {
+		known = append(known, KnownApprover{Email: email, Role: role, LastSeen: now})
+	}
 	raw, _ := json.Marshal(known)
 	cm.Data = map[string]string{"approvers": string(raw)}
 	if create {
@@ -119,19 +127,29 @@ func (a *ApproverStore) Others(ctx context.Context, email string) ([]KnownApprov
 	return out, nil
 }
 
+// ApproverView is a person who could decide on a request. The sign-in time stays inside the store: everyone signed in may
+// read this list, and it does not need to say when an admin was last active.
+type ApproverView struct {
+	Email string `json:"email"`
+	Role  string `json:"role"`
+}
+
 // ApproversView answers GET /api/server-requests/approvers. An empty list means nobody else is known to be able to decide on
 // the caller's request: the form warns, and an admin can add the server directly.
 type ApproversView struct {
-	Approvers []KnownApprover `json:"approvers"`
+	Approvers []ApproverView `json:"approvers"`
 }
 
 func (c *Catalog) listApprovers(w http.ResponseWriter, r *http.Request, s Session) {
-	out := []KnownApprover{}
+	out := []ApproverView{}
 	if c.Approvers != nil {
-		var err error
-		if out, err = c.Approvers.Others(r.Context(), s.Email); err != nil {
+		others, err := c.Approvers.Others(r.Context(), s.Email)
+		if err != nil {
 			serverErr(w, err)
 			return
+		}
+		for _, k := range others {
+			out = append(out, ApproverView{Email: k.Email, Role: k.Role})
 		}
 	}
 	writeJSON(w, http.StatusOK, ApproversView{Approvers: out})

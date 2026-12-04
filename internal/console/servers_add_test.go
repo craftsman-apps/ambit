@@ -217,6 +217,58 @@ func TestDecidedRequestCannotBeWithdrawn(t *testing.T) {
 	}
 }
 
+// A person who signs in as a viewer after being an approver no longer counts, and a viewer's sign-in writes nothing.
+func TestDemotedApproverNoLongerCounts(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(groupScheme(t)).Build()
+	store := &ApproverStore{Client: c, Namespace: testNS}
+	ctx := t.Context()
+	if err := store.Record(ctx, "user05@example.com", RoleViewer); err != nil { // never listed: no ConfigMap is made
+		t.Fatal(err)
+	}
+	var cm corev1.ConfigMap
+	if err := c.Get(ctx, client.ObjectKey{Namespace: testNS, Name: approversConfigMap}, &cm); err == nil {
+		t.Fatal("a viewer's sign-in wrote the list")
+	}
+	for _, who := range []string{"user11@example.com", "user12@example.com"} {
+		if err := store.Record(ctx, who, RoleApprover); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Record(ctx, "User11@Example.com", RoleViewer); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Others(ctx, "someone@example.com"); err != nil || len(got) != 1 || got[0].Email != "user12@example.com" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// Email casing from the identity provider must not turn a person into someone else: no self-approval, and the requester can withdraw.
+func TestOwnRequestIgnoresEmailCasing(t *testing.T) {
+	h, _, a := serversFixture(t)
+	asked := user(a, "user11@example.com", RoleApprover)
+	req := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", asked, RequestInput{ServerName: "everything", Image: echoDigest}).Body.String())
+	again := user(a, "User11@Example.com", RoleApprover) // the same person, signed in with other casing
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/approve", again, DecisionInput{}); r.Code != http.StatusForbidden {
+		t.Fatalf("self-approval with other casing: %d %s", r.Code, r.Body)
+	}
+	if r := do(t, h, "POST", "/api/server-requests/"+req.Name+"/withdraw", again, DecisionInput{}); r.Code != http.StatusOK {
+		t.Fatalf("withdraw with other casing: %d %s", r.Code, r.Body)
+	}
+}
+
+// The refused attempt names the server the person wanted, when the body says so.
+func TestRefusedDirectAddNamesTheServer(t *testing.T) {
+	h, _, a, sink := appAuditFixture(t, nil)
+	do(t, h, "POST", "/api/servers", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest})
+	if got := sink.last(); got["ambit.app.action"] != "add-refused" || got["mcp.target"] != "everything" {
+		t.Errorf("%v", got)
+	}
+	do(t, h, "POST", "/api/servers", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "Not A Name!", Image: echoDigest})
+	if got := sink.last(); got["ambit.app.action"] != "add-refused" || got["mcp.target"] != "" {
+		t.Errorf("%v", got)
+	}
+}
+
 // The warning: who else could decide on a request. The caller never counts, a viewer is never recorded, and a person not
 // seen for 90 days no longer counts.
 func TestApproversAnswerWhoElseCouldDecide(t *testing.T) {
@@ -226,7 +278,7 @@ func TestApproversAnswerWhoElseCouldDecide(t *testing.T) {
 	store := &ApproverStore{Client: c, Namespace: testNS, Now: func() time.Time { return now }}
 	h := NewServer(a, testSPA, LoginOptions{}, &Catalog{Client: c, Namespace: testNS, Approvers: store})
 	admin, user01 := user(a, "admin@ambit.local", RoleAdmin), user(a, "user01@example.com", RoleViewer)
-	ask := func(ck *http.Cookie) []KnownApprover {
+	ask := func(ck *http.Cookie) []ApproverView {
 		r := do(t, h, "GET", "/api/server-requests/approvers", ck, nil)
 		if r.Code != http.StatusOK {
 			t.Fatalf("approvers: %d %s", r.Code, r.Body)

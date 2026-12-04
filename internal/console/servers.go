@@ -396,7 +396,7 @@ func (c *Catalog) pending(w http.ResponseWriter, r *http.Request, s Session, ref
 		return nil, false
 	}
 	// Separation of duties: nobody approves their own request, admins included.
-	if q.Spec.RequestedBy == s.Email {
+	if strings.EqualFold(q.Spec.RequestedBy, s.Email) {
 		c.recordApp(r.Context(), requestEvent(refused, s, q, "own request"), q)
 		writeErr(w, http.StatusForbidden, "you made this request, so another approver must decide on it")
 		return nil, false
@@ -558,7 +558,7 @@ func (c *Catalog) withdrawRequest(w http.ResponseWriter, r *http.Request, s Sess
 	if !ok {
 		return
 	}
-	if q.Spec.RequestedBy != s.Email {
+	if !strings.EqualFold(q.Spec.RequestedBy, s.Email) {
 		c.recordApp(r.Context(), requestEvent(AppWithdrawRefused, s, q, "not the requester"), q)
 		writeErr(w, http.StatusForbidden, "only the person who made this request can withdraw it")
 		return
@@ -576,7 +576,13 @@ func (c *Catalog) withdrawRequest(w http.ResponseWriter, r *http.Request, s Sess
 // still needs another approver (createRequest).
 func (c *Catalog) addServer(w http.ResponseWriter, r *http.Request, s Session) {
 	if s.Role != RoleAdmin {
-		c.recordApp(r.Context(), AppEvent{Action: AppAddRefused, Actor: s.Email, Role: s.Role, Reason: "role " + s.Role + " may not add servers directly"}, nil)
+		// The server name is best effort: the refusal does not depend on the body.
+		var asked RequestInput
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&asked)
+		if !serverNameRE.MatchString(asked.ServerName) {
+			asked.ServerName = ""
+		}
+		c.recordApp(r.Context(), AppEvent{Action: AppAddRefused, Actor: s.Email, Role: s.Role, Server: asked.ServerName, Reason: "role " + s.Role + " may not add servers directly"}, nil)
 		writeErr(w, http.StatusForbidden, "only admins can add a server directly; ask for it with a server request")
 		return
 	}

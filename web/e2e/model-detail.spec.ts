@@ -85,6 +85,6 @@ test.describe("model page", () => {
     await page.goto("/models?model=free-model");
     const who = panel(page).getByTestId("section-who");
     await expect(who).toContainText("No access rule names this model. It is closed to everyone until an access rule names it.");
-    await expect(who.getByRole("link", { name: "New access rule" })).toHaveAttribute("href", /edit=new/);
+    await expect(who.getByRole("link", { name: "New rule with this model" })).toHaveAttribute("href", "/access-rules/new?model=free-model");
   });
 });

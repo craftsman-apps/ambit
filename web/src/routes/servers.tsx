@@ -1,7 +1,9 @@
-import { Fragment, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { sendJSON, useConfig, useConnections, useMe, useRequests, useServers, type RequestInput, type RequestView, type ServerView } from "@/api";
 import { Button } from "@/components/ui/button";
+import { Field, inputClass, NameField, SubmitBar, useCreateForm } from "@/components/form";
+import { serverProblems } from "@/lib/forms";
 import { Shell, Status } from "@/components/shell";
 import { cn } from "@/lib/utils";
 import { closedWording } from "@/lib/audit-mode";
@@ -63,7 +65,7 @@ export function ServersPage() {
                 <tbody>
                   {decided.map((q) => (
                     <tr key={q.name} className="border-b border-line-soft align-top">
-                      <td className="whitespace-nowrap px-3 py-2 font-mono">{q.serverName}</td>
+                      <td className="whitespace-nowrap px-3 py-2">{q.displayName || q.serverName}{q.displayName && <span className="block font-mono text-small text-muted">{q.serverName}</span>}</td>
                       <td className={cn("px-3 py-2", q.decision === "Denied" && "text-bad")}>{q.decision || (q.state === "PullRequestOpen" ? "Pull request open" : "Pull request state unknown")}</td>
                       <td className="px-3 py-2 text-muted">{q.decision ? `asked by ${q.requestedBy}, ${q.decision.toLowerCase()} by ${q.decidedBy}` : `asked by ${q.requestedBy}; the Server appears when the pull request is merged`}{q.comment && `: “${q.comment}”`}
                         {q.pullRequest && <> · <a className="text-accent-text underline" href={q.pullRequest} target="_blank" rel="noopener noreferrer">pull request</a></>}</td>
@@ -109,7 +111,7 @@ function ServerRow({ s, open, onToggle }: { s: ServerView; open: boolean; onTogg
   return (
     <>
       <tr onClick={onToggle} aria-expanded={open} className={cn("cursor-pointer border-b border-line-soft align-top hover:bg-sunken", open && "bg-selected")}>
-        <td className="whitespace-nowrap px-3 py-2.5"><span className="font-mono">{s.name}</span><span className="block text-small text-muted">{s.displayName}</span></td>
+        <td className="whitespace-nowrap px-3 py-2.5"><span>{s.displayName || s.name}</span>{s.displayName && s.displayName !== s.name && <span className="block font-mono text-small text-muted">{s.name}</span>}</td>
         <td className="min-w-[8.5rem] px-3 py-2.5 font-mono text-small [overflow-wrap:anywhere]" title={s.image || s.url}>{runs(s)}
           {s.connection && <span className="block font-sans text-small text-muted">each user's own {s.connection} account</span>}</td>
         <td className="px-3 py-2.5 tabular-nums">{s.tools.length || <span className="text-muted">–</span>}</td>
@@ -178,8 +180,8 @@ function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDeci
   const own = q.requestedBy === me;
   return (
     <div className="rounded-md border border-line bg-surface p-3" data-testid={`request-${q.serverName}`}>
-      <p className="font-mono font-medium">{q.serverName}</p>
-      <p className="text-small text-muted">{q.displayName && `${q.displayName} · `}asked by {q.requestedBy} · {q.transport}</p>
+      <p className="font-medium">{q.displayName || q.serverName}</p>
+      <p className="text-small text-muted">{q.displayName && <><span className="font-mono">{q.serverName}</span> · </>}asked by {q.requestedBy} · {q.transport}</p>
       <p className="mt-1 break-all font-mono text-small">{q.url || q.image}</p>
       {q.connection && <p className="text-small text-muted">Each user signs in to {app} with their own account.</p>}
       {q.reason && <p className="mt-2">“{q.reason}”</p>}
@@ -204,52 +206,59 @@ function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDeci
 function RequestForm({ onDone }: { onDone: () => void }) {
   const qc = useQueryClient();
   const conns = useConnections();
+  const servers = useServers();
+  const requests = useRequests();
   const [remote, setRemote] = useState(false);
   const [f, setF] = useState<RequestInput>({ serverName: "", displayName: "", image: "", url: "", connection: "", transport: "stdio", reason: "" });
   const set = (k: keyof RequestInput) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
   const where = (r: boolean) => { setRemote(r); setF({ ...f, image: "", url: "", connection: "", transport: r ? "streamable-http" : "stdio" }); };
+  // The console makes the server's name from the display name; the form sends only the display name.
   const send = useMutation({
-    mutationFn: () => sendJSON("POST", "/api/server-requests", f),
+    mutationFn: () => sendJSON("POST", "/api/server-requests", { ...f, serverName: undefined, displayName: f.displayName.trim() }),
     onSuccess: () => { qc.invalidateQueries(); onDone(); },
   });
+  const taken = useMemo(() => new Set([...(servers.data ?? []).map((s) => s.name), ...(requests.data ?? []).filter((q) => !q.decision).map((q) => q.serverName)]), [servers.data, requests.data]);
+  const problems = serverProblems({ displayName: f.displayName, image: f.image, url: f.url, remote, transport: f.transport, reason: f.reason });
+  const form = useCreateForm({ problems, mutation: send, values: { f, remote }, send: () => send.mutate(),
+    fields: ["displayName", "serverName", "transport", "reason", ...(remote ? ["url", "connection"] : ["image"])] }); // only the fields on the screen
+  const e = form.errors;
   return (
-    <form onSubmit={(e) => { e.preventDefault(); send.mutate(); }} className="space-y-3 rounded-md border border-line bg-surface p-4">
+    <form {...form.form} aria-label="Request a server" className="space-y-3 rounded-md border border-line bg-surface p-4">
       <h2 className="text-h2 font-semibold">Request a server</h2>
-      <label className="block"><span className="mb-1 block text-muted">Name</span>
-        <input id="req-name" className={field} value={f.serverName} onChange={set("serverName")} placeholder={remote ? "jira" : "postgres-readonly"} required /></label>
-      <label className="block"><span className="mb-1 block text-muted">Display name</span>
-        <input id="req-display" className={cn(field, "font-sans")} value={f.displayName} onChange={set("displayName")} placeholder={remote ? "Jira" : "Postgres (read-only)"} /></label>
+      <NameField value={f.displayName} onChange={(v) => setF({ ...f, displayName: v })} error={e.displayName ?? e.serverName}
+        placeholder={remote ? "Jira" : "Postgres (read-only)"} naming={{ max: 40, fallback: "server", taken }} />
       <fieldset className="space-y-1">
         <legend className="mb-1 text-muted">Where it runs</legend>
         <label className="flex items-center gap-2"><input type="radio" name="req-where" checked={!remote} onChange={() => where(false)} /> In the cluster, from a container image</label>
         <label className="flex items-center gap-2"><input type="radio" name="req-where" checked={remote} onChange={() => where(true)} /> Already running elsewhere, reached by URL</label>
       </fieldset>
       {!remote && (
-        <label className="block"><span className="mb-1 block text-muted">Image, pinned by digest</span>
-          <input id="req-image" className={field} value={f.image} onChange={set("image")} placeholder="ghcr.io/org/server@sha256:…" required /></label>
+        <Field name="image" label="Image, pinned by digest" error={e.image}>
+          {(p) => <input {...p} className={inputClass} value={f.image} onChange={set("image")} placeholder="ghcr.io/org/server@sha256:…" />}
+        </Field>
       )}
       {remote && (
         <>
-          <label className="block"><span className="mb-1 block text-muted">Server URL</span>
-            <input id="req-url" className={field} value={f.url} onChange={set("url")} placeholder="https://mcp.example.com/mcp" required /></label>
-          <label className="block"><span className="mb-1 block text-muted">Sign-in for each user</span>
-            <select id="req-connection" className={cn(field, "font-sans")} value={f.connection} onChange={set("connection")}>
+          <Field name="url" label="Server URL" error={e.url}>
+            {(p) => <input {...p} className={inputClass} value={f.url} onChange={set("url")} placeholder="https://mcp.example.com/mcp" />}
+          </Field>
+          <Field name="connection" label="Sign-in for each user" error={e.connection}>
+            {(p) => <select {...p} className={cn(inputClass, "font-sans")} value={f.connection} onChange={set("connection")}>
               <option value="">None: the server needs no user sign-in</option>
               {conns.data?.map((c) => <option key={c.name} value={c.name}>{c.displayName} (each user connects their own account)</option>)}
-            </select></label>
+            </select>}
+          </Field>
         </>
       )}
-      <label className="block"><span className="mb-1 block text-muted">Transport</span>
-        <select id="req-transport" className={field} value={f.transport} onChange={set("transport")}>
+      <Field name="transport" label="Transport" error={e.transport}>
+        {(p) => <select {...p} className={inputClass} value={f.transport} onChange={set("transport")}>
           {!remote && <option value="stdio">stdio</option>}<option value="streamable-http">streamable-http</option><option value="sse">sse</option>
-        </select></label>
-      <label className="block"><span className="mb-1 block text-muted">Why your team needs it</span>
-        <textarea id="req-reason" className={cn(field, "font-sans")} rows={3} value={f.reason} onChange={set("reason")} /></label>
-      {send.isError && <p className="rounded-md border border-bad p-2 text-bad">{send.error.message}</p>}
-      <div className="flex gap-2">
-        <Button type="submit" className="w-auto" disabled={send.isPending}>Send request</Button>
-        <Button type="button" variant="outline" className="w-auto" onClick={onDone}>Cancel</Button>
-      </div>
+        </select>}
+      </Field>
+      <Field name="reason" label="Why your team needs it" optional error={e.reason}>
+        {(p) => <textarea {...p} className={cn(inputClass, "font-sans")} rows={3} value={f.reason} onChange={set("reason")} />}
+      </Field>
+      <SubmitBar label="Send request" verb="send the request" pending={send.isPending} problems={form.problems} formError={form.formError} onCancel={onDone} />
     </form>
   );
 }

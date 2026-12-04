@@ -25,12 +25,11 @@ An admin can also **add a server directly**, with no request and no second perso
 
 Open **MCP servers** in the console and choose **Request a server**. Fill in the form:
 
-![The MCP servers page, signed in as a person with the role viewer. The Request a server form is open at the right, filled in for a server named jira that is reached by URL, with the sign-in for each user set to Atlassian and a reason in the last field.](../assets/console/server-request-form.png)
+![The MCP servers page, signed in as a person with the role viewer. The Request a server form is open at the right, filled in for a server named Jira Cloud (saved as jira-cloud) that is reached by URL, with the sign-in for each user set to Atlassian and a reason in the last field.](../assets/console/server-request-form.png)
 
 | Field | What to enter |
 |---|---|
-| **Name** | The name the server gets: lowercase letters, digits and dashes, at most 40 characters. Clients see its tools as `<name>_<tool>`. |
-| **Display name** | A readable name for the console. Optional. |
+| **Name** | Any characters, for example `Jira Cloud` or `Zürich: Kalender`, at most 100. The form shows the server name the console makes from it ("Saved as `jira-cloud`"): lowercase letters, digits and dashes, at most 40 characters. Clients see its tools as `<server name>_<tool>`. When the server name is already used, the console adds four letters or digits and says so. See [Names](../concepts.md#names-the-display-name-and-the-object-name). |
 | **Where it runs** | **In the cluster, from a container image:** Ambit starts the image. Or **Already running elsewhere, reached by URL:** Ambit only connects to it. |
 | **Image, pinned by digest** | For an image. It must look like `ghcr.io/org/server@sha256:<64 hex characters>`. A tag is refused, because a tag can later point to different code. |
 | **Server URL** | For a server reached by URL. It must look like `https://host/path`, without a query string or fragment. Plain `http` is accepted only for services inside the cluster (`*.svc`) and for `localhost`. |
@@ -40,12 +39,13 @@ Open **MCP servers** in the console and choose **Request a server**. Fill in the
 
 Choose **Send request**. The console records your email address from your sign-in as the requester. You cannot type another name.
 
-The console refuses a request when:
+The form shows each mistake next to its field, with the reason, as soon as you leave the field or type a value that cannot be right. The **Send request** button stays available; when something is missing, a line under it says what ("To send the request, still to do: Name and Image"), and choosing it shows every mistake at once. The console also refuses a request, and shows its reason in the form, when:
 
-- the name is already used by a server, or by another request that still waits for a decision;
 - both an image and a URL are given, or neither;
 - the image is not pinned by a digest, or the URL is not valid;
 - the connection you chose does not exist.
+
+A name that is already used is not a mistake: the console adds a short code to the server name.
 
 A request cannot be changed after it is sent. If something is wrong, ask for the server again with the corrected values. An approver can deny the first request.
 

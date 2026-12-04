@@ -248,6 +248,23 @@ func TestPullRequestWritesOneFileOnANewBranch(t *testing.T) {
 	}
 }
 
+func TestCreateDoesNotReplaceAFileThatIsAlreadyInGit(t *testing.T) {
+	gh, fake := githubFixture(t, map[string]string{"ambit/accessrules/finance.yaml": "merged, not yet synced"})
+	g := &GitOps{Repo: gh, Branch: "main", Dir: "ambit"}
+	manifest, _ := Manifest("AccessRule", "finance", nil, nil, map[string]any{"groups": []string{"other"}, "models": []string{"gemma"}})
+	_, err := g.Propose(t.Context(), "create", "AccessRule", "accessrules", "finance", "user10@example.com", manifest)
+	if !errors.Is(err, ErrAlreadyInRepo) {
+		t.Fatalf("create over a file in Git: %v, want ErrAlreadyInRepo", err)
+	}
+	if len(fake.fileCommits) != 0 || len(fake.prs) != 0 {
+		t.Fatalf("nothing may be written: commits %v, prs %v", fake.fileCommits, fake.prs)
+	}
+	// An update of the same file is what it was.
+	if _, err := g.Propose(t.Context(), "update", "AccessRule", "accessrules", "finance", "user10@example.com", manifest); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+}
+
 func TestDeleteNeedsTheFileInGit(t *testing.T) {
 	gh, fake := githubFixture(t, map[string]string{"ambit/accessrules/eng-time.yaml": "old"})
 	g := &GitOps{Repo: gh, Branch: "main", Dir: "ambit"}

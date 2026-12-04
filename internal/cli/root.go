@@ -51,6 +51,10 @@ type app struct {
 	stdinBuf   *bufio.Reader
 	// testPrompter answers the questions of ambit init in tests.
 	testPrompter prompter
+	// testUpdate replaces the release lookup and the package manager of ambit upgrade in tests. args are the arguments
+	// of the process, which the CLI passes on to the new binary after it updated itself.
+	testUpdate *updateEnv
+	args       []string
 }
 
 // stdin is standard input as one buffered reader for every question of a command.
@@ -68,7 +72,7 @@ func (e exitCode) Error() string { return fmt.Sprintf("exit %d", int(e)) }
 
 // Main runs the CLI and returns the process exit code.
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	a := &app{in: stdin, out: stdout, errw: stderr, newHelm: helmx.New}
+	a := &app{in: stdin, out: stdout, errw: stderr, newHelm: helmx.New, args: args}
 	if f, ok := stdout.(*os.File); ok {
 		a.tty = term.IsTerminal(int(f.Fd()))
 	}

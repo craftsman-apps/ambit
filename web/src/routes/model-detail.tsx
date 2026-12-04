@@ -129,7 +129,7 @@ function WhoCanUse({ m }: { m: ModelView }) {
   return (
     <Section id="who" title="Who can use it" query={rules}>
       {named.length === 0
-        ? <Empty>{noRuleText("model", audit)} {admin && <Link to="/access-rules" search={{ edit: "new" }} className={linkClass}>New access rule</Link>}</Empty>
+        ? <Empty>{noRuleText("model", audit)} {admin && <Link to="/access-rules/new" search={{ model: m.name }} className={linkClass}>New rule with this model</Link>}</Empty>
         : <ul className="space-y-1">{named.map((r) => <li key={r.rule}><Link to="/access-rules" search={{ rule: r.rule }} className={`font-mono ${linkClass}`}>{r.rule}</Link> <span className="text-muted">lets in {r.who}</span></li>)}</ul>}
     </Section>
   );

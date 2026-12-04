@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
-const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]';
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"], summary';
 
 // A panel that slides over the page from one side (issue #481): the menu on a phone (left) and the right column on
 // a tablet (right). It is a modal dialog for screen readers: focus moves in (to the element marked data-autofocus,
@@ -23,14 +23,17 @@ export function Drawer({ side, label, onClose, children, className, id }: {
   const key = (e: KeyboardEvent) => {
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close.current(); return; }
     if (e.key !== "Tab") return;
-    const items = [...(box.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].filter((el) => el.offsetParent !== null);
+    const items = [...(box.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].filter((el) => el.offsetParent !== null && el.tabIndex >= 0); // not a control that tabIndex -1 takes out of the Tab order
     if (!items.length) return;
     const [a, z] = [items[0], items[items.length - 1]];
-    const inside = box.current?.contains(document.activeElement);
+    const active = document.activeElement;
+    const inside = box.current?.contains(active);
     // Focus that fell out of the drawer (the focused button was removed) comes back in.
     if (!inside) { e.preventDefault(); (e.shiftKey ? z : a).focus(); }
-    else if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus(); }
-    else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); }
+    // Focus on something that is not a tab stop (a heading with tabIndex -1) counts by its place: before the first
+    // control, Shift+Tab wraps; after the last control, Tab wraps.
+    else if (e.shiftKey && (active === a || a.compareDocumentPosition(active as Node) & Node.DOCUMENT_POSITION_PRECEDING)) { e.preventDefault(); z.focus(); }
+    else if (!e.shiftKey && (active === z || z.compareDocumentPosition(active as Node) & Node.DOCUMENT_POSITION_FOLLOWING)) { e.preventDefault(); a.focus(); }
   };
   useEffect(() => {
     document.addEventListener("keydown", key);

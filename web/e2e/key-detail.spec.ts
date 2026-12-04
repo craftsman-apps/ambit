@@ -68,9 +68,21 @@ test.describe("My keys", () => {
     await expect(page.getByTestId("address-dropped")).toContainText("not a key ID");
     await expect(page.getByRole("heading", { level: 1, name: "My keys" })).toBeVisible();
     await gone(page);
-    await page.goBack(); // the entry with the key was replaced, not added
+    await page.goBack(); // the entry with the key was replaced, not added: Back is the first /keys, which has no message
     await expect(page).toHaveURL(/\/keys$/);
+    await expect(page.getByRole("heading", { level: 1, name: "My keys" })).toBeVisible();
+    await expect(page.getByTestId("address-dropped")).toHaveCount(0);
     await gone(page);
+  });
+
+  test("a key with more path after it is dropped too", async ({ page }) => {
+    await keysSetup(page, { role: "viewer" });
+    for (const path of [`/keys/${secret}/extra`, `/keys/${secret}/`]) {
+      await page.goto(path);
+      await expect(page).toHaveURL(/\/keys$/);
+      await expect(page.getByTestId("address-dropped")).toBeVisible();
+      await gone(page);
+    }
   });
 
   test("a key in ?key= is dropped the same way, on /keys and on a key's page", async ({ page }) => {

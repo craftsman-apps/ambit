@@ -45,7 +45,12 @@ const objectName = (v: unknown) => (typeof v === "string" ? v : typeof v === "nu
 // To /keys with a flag in the history state (never the value): My keys says why the address was changed.
 const dropFromAddress = () => redirect({ to: "/keys", search: {}, replace: true, state: { [addressDropped]: true } as never });
 
-const rootRoute = createRootRoute({ component: Outlet });
+// Every address under /keys/ that is not exactly /keys/<key ID> (a key, a key and more path, a broken escape) goes first; the root route
+// runs even when no route matches the rest of the path.
+const rootRoute = createRootRoute({
+  component: Outlet,
+  beforeLoad: ({ location }) => { if (location.pathname.startsWith("/keys/") && !/^\/keys\/[a-z2-7]{12}\/?$/.test(location.pathname)) throw dropFromAddress(); },
+});
 const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/", component: HomePage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/login", component: LoginPage }),
@@ -90,7 +95,6 @@ const routeTree = rootRoute.addChildren([
   createRoute({
     getParentRoute: () => rootRoute, path: "/keys/$id", component: KeyPage,
     beforeLoad: ({ params, location }) => {
-      if (!keyIdOf(params.id)) throw dropFromAddress();
       if ("key" in (location.search as Record<string, unknown>)) throw redirect({ to: "/keys/$id", params: { id: params.id }, replace: true });
     },
   }),

@@ -65,6 +65,22 @@ confirms), and marks the **itself-mode agents they own as orphaned**: such an ag
 that an admin can move it to a new owner (`PUT /api/agents/{name}/owner`); then it is stopped. The offboarding record shows
 `agentsStopped` and `agentsOrphaned`. Like the key deletion, the step is repeated while the identity provider retries.
 
+## Stored usage data of the person
+
+Offboarding stops a person's access. It does not delete what Ambit already stored about their calls. With `evidence.enabled`, the person's emails and token subjects are in two places in ClickHouse, and both age out with `evidence.retention` (default one year):
+
+- the raw records, `otel.otel_logs` (email, subject and key ID in `LogAttributes`);
+- the [Usage](usage.md) summary table, `otel.ambit_calls_daily_v2` (columns `email`, `subject` and `key_id`). The three summary tables behind [Savings](savings.md) hold no email.
+
+Ambit does not delete these rows when a person leaves, because the Audit and Usage pages exist to show what that person did. If your data rules require deletion earlier, run both statements (an admin of the ClickHouse; replace the email and the subject):
+
+```sql
+ALTER TABLE otel.otel_logs DELETE WHERE LogAttributes['jwt.email'] = 'person@example.com';
+ALTER TABLE otel.ambit_calls_daily_v2 DELETE WHERE email = 'person@example.com';
+```
+
+A refusal that the gateway logged with the token's subject and no email has no email in either place; delete it by `LogAttributes['jwt.sub']` and `subject`. The deletion removes these calls from the totals of the Usage and Audit pages.
+
 ## Prove it to an auditor: the offboarding export
 
 **Settings → Evidence → Offboarding** exports the offboarding records of a period as one ZIP file (admins only; see [Evidence exports](compliance.md#evidence-exports)). `offboarding.csv` has one row per record, with three columns from the audit store:

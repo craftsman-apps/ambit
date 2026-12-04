@@ -228,10 +228,16 @@ LT=$(field 'd["text"]')
 # a server that no rule names for this person: refused by the gateway (or not tested at all when it has no read-only tool)
 EV=$(press everything tools "{}")
 [[ "$EV" == 409 || ( "$EV" == 200 && $(field 'd["outcome"]') != answered ) ]] || fail "8b a press on a server the person may not use was answered: $EV $(cat "$W/api")"
+# Send test call on the mock model (the rule keys-everyone-mock allows it to everyone; no real provider is called). The probe waits until
+# the gateway has loaded the key, then one chat call is sent through the LLM route.
+mpress() { api POST "/api/test/model/$1/call" "{}"; }  # mpress MODEL -> HTTP status, body in $W/api
+# the controller publishes both readiness marks together, so the wait above covers this button too; the person has 6 presses a minute
+[[ $(mpress mock-echo) == 200 && $(field 'd["outcome"]') == answered ]] || fail "8b Send test call on mock-echo: $(cat "$W/api")"
+[[ $(field 'd["text"]') == mock-echo\ answered* ]] || fail "8b the model answer: $(cat "$W/api")"
 sign_in local admin@ambit.local "$PW"
 [[ $(api GET /api/admin/keys) == 200 ]] || fail "8b all keys: $(cat "$W/api")"
 [[ $(field 'sum(1 for k in d.get("keys", d) if k.get("consoleTest"))') == 0 ]] || fail "8b a console test key is left after the presses: $(head -c 600 "$W/api")"
-pass "8b console test buttons: List tools and Call a tool answered with the owner's rights, a tool outside the read-only list is not called, no key is left"
+pass "8b console test buttons: List tools, Call a tool and Send test call answered with the owner's rights, a tool outside the read-only list is not called, no key is left"
 
 # 10 · mixed credentials: user09's key in x-api-key plus user01's JWT in Authorization is served as user09
 sign_in keycloak user09 user09-test-pass

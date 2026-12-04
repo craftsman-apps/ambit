@@ -3,6 +3,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { sendJSON, useConfig, useConnections, useMe, useRequests, useServers, type RequestInput, type RequestView, type ServerView } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Shell, Status } from "@/components/shell";
+import { SideLayout } from "@/components/side-layout";
+import { useLayout } from "@/lib/panels";
 import { cn } from "@/lib/utils";
 import { closedWording } from "@/lib/audit-mode";
 
@@ -24,20 +26,35 @@ export function ServersPage() {
   const requests = useRequests();
   const [open, setOpen] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const tablet = useLayout() === "tablet";
   const waiting = (requests.data ?? []).filter((q) => !q.decision && !q.state);
   const decided = (requests.data ?? []).filter((q) => q.decision || q.state);
   const canDecide = me.data?.role === "admin" || me.data?.role === "approver";
 
   return (
     <Shell crumb="Govern / MCP servers">
-      <div className="grid min-h-full grid-cols-[1fr_256px] min-[1440px]:grid-cols-[1fr_340px]">
+      <SideLayout kind="servers" label="Waiting for an approver" open={asking || queueOpen} onClose={() => { setAsking(false); setQueueOpen(false); }}
+        side={<div className="space-y-5">
+          {asking && <RequestForm onDone={() => setAsking(false)} />}
+          <div>
+            <h2 className="mb-2 text-h2 font-semibold">Waiting for an approver <span className="font-mono text-muted">{waiting.length}</span></h2>
+            {waiting.length === 0 && <p className="text-muted">Nothing is waiting.</p>}
+            <div className="space-y-3">
+              {waiting.map((q) => <PendingCard key={q.name} q={q} me={me.data?.email ?? ""} canDecide={canDecide} />)}
+            </div>
+          </div>
+        </div>}>
         <section className="min-w-0 space-y-6 p-5">
           <div className="flex items-end justify-between gap-3">
             <div>
               <h1 className="text-h1 font-semibold tracking-tight">MCP servers</h1>
               <p className="text-muted">{words.servers}</p>
             </div>
-            <Button className="w-auto whitespace-nowrap" onClick={() => setAsking(true)}>Request a server</Button>
+            <div className="flex gap-2">
+              {tablet && <Button variant="outline" className="w-auto whitespace-nowrap" onClick={() => setQueueOpen(true)}>Waiting for an approver {waiting.length}</Button>}
+              <Button className="w-auto whitespace-nowrap" onClick={() => setAsking(true)}>Request a server</Button>
+            </div>
           </div>
           {servers.isError && <p className="text-bad">{servers.error.message}</p>}
           <div className="overflow-x-auto"><table className="w-full border-collapse [&_td]:px-1.5 [&_th]:px-1.5 min-[1440px]:[&_td]:px-3 min-[1440px]:[&_th]:px-3">
@@ -75,17 +92,7 @@ export function ServersPage() {
             </div>
           )}
         </section>
-        <aside className="space-y-5 border-l border-line bg-sunken p-5">
-          {asking && <RequestForm onDone={() => setAsking(false)} />}
-          <div>
-            <h2 className="mb-2 text-h2 font-semibold">Waiting for an approver <span className="font-mono text-muted">{waiting.length}</span></h2>
-            {waiting.length === 0 && <p className="text-muted">Nothing is waiting.</p>}
-            <div className="space-y-3">
-              {waiting.map((q) => <PendingCard key={q.name} q={q} me={me.data?.email ?? ""} canDecide={canDecide} />)}
-            </div>
-          </div>
-        </aside>
-      </div>
+      </SideLayout>
     </Shell>
   );
 }

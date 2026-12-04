@@ -1,0 +1,529 @@
+import { expect, test, type Page, type Route } from "@playwright/test";
+import { menu } from "./nav";
+
+// The console shell (issue #493): sections rail and page list, collapse and resize, layers on a tablet, the drawer on
+// a phone, the right column at three widths, the Help and account panels. Every /api call is answered here with made-up
+// data (people at example.com), so these tests need no sign-in and send nothing to the cluster; they run against
+// any console build: `AMBIT_URL=http://localhost:5173 npx playwright test shell` against `npx vite --port 5173`.
+
+const WIDE = { width: 1280, height: 800 };
+const TABLET = { width: 1024, height: 768 };
+const PHONE = { width: 390, height: 844 };
+
+const rule = { name: "eng", groups: ["eng"], users: [], allSignedIn: false, models: ["gpt"], servers: [], ready: "True", reason: "", message: "", gitManaged: false, createdBy: "admin@example.com" };
+const waiting = { name: "req-jira", serverName: "jira", displayName: "Jira", image: "", url: "https://mcp.example.com/mcp", connection: "", transport: "streamable-http", reason: "Triage tickets.",
+  requestedBy: "user08@example.com", requestedAt: "2026-10-12T09:00:00Z", decision: "", decidedBy: "", decidedAt: null, comment: "", pullRequest: "", state: "", note: "" };
+
+async function mock(page: Page, role: "admin" | "viewer" = "admin", version = "0.7.0") {
+  const data: Record<string, unknown> = {
+    "/api/me": { email: `user10@example.com`, name: "user10", role, groups: ["eng"], bootstrap: false },
+    "/api/config": { mode: "direct", accessMode: "enforce", version },
+    "/api/access-rules": [rule],
+    "/api/access-rules/eng": { ...rule, effective: [{ model: "gpt", modelName: "gpt-x", cel: "jwt.groups.exists(g, g == 'eng')" }], effectiveServers: [] },
+    "/api/server-requests": [waiting],
+    "/api/me/access": { groups: ["eng"], models: ["gpt"], servers: [] },
+    "/api/agents": { agents: [], settings: { enabled: true, maxTotal: 50, maxPerPerson: 10, keyMaxDays: 90 } },
+    "/api/admin/keys": { settings: { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: true }, keys: [] },
+    "/api/admin/service-accounts": { settings: { enabled: true, maxDays: 90 }, accounts: [], urls: { llm: "http://llm.example.com", mcp: "http://mcp.example.com/mcp" } },
+    "/api/offboarding": { scimURL: "https://console.example.com/scim/v2", records: [] },
+    "/api/evidence": { exports: [], running: false, maxDays: 366, maxRows: 1000000, retention: "8760h", retentionFrom: "helm", history: [] },
+    "/api/login-options": { bootstrap: false, namespace: "ambit-system", sso: [] },
+    "/api/apps": { callbackURL: "https://console.example.com/callback", apps: [] },
+    "/api/keys": { settings: { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: true }, keys: [], urls: { llm: "http://llm.example.com", mcp: "http://mcp.example.com/mcp" } },
+  };
+  await page.route(/\/(api|auth)\//, (route: Route) => {
+    const p = new URL(route.request().url()).pathname;
+    if (p in data) return route.fulfill({ json: data[p] });
+    return route.fulfill({ status: p.startsWith("/api/") && !p.includes(".") ? 200 : 404, json: [] });
+  });
+}
+async function open(page: Page, path: string, size = WIDE, role: "admin" | "viewer" = "admin") {
+  await page.setViewportSize(size);
+  await mock(page, role);
+  await page.goto(path);
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+}
+const section = (page: Page, name: string) => menu(page).getByRole("button", { name: new RegExp(`^${name}`) });
+const pages = (page: Page) => menu(page).getByRole("link");
+const saved = (page: Page, key: string) => page.evaluate((k) => localStorage.getItem(k), key);
+const noSidewaysScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+
+test.describe("menu: sections and pages", () => {
+  test("an admin sees four sections, and each lists its pages in the designed order", async ({ page }) => {
+    await open(page, "/");
+    await expect(menu(page).locator("button[aria-pressed]")).toHaveText([/^Govern/, /^Evidence/, /^You/, /^Settings/]);
+    await expect(pages(page)).toHaveText([/^Overview/, /^Models/, /^Access rules/, /^MCP servers/, /^Budgets/]);
+    await section(page, "Evidence").click();
+    await expect(pages(page)).toHaveText(["Audit", "Usage", "Savings"]);
+    await section(page, "You").click();
+    await expect(pages(page)).toHaveText(["My connections", "My keys", "Agents"]);
+    await section(page, "Settings").click();
+    await expect(pages(page)).toHaveText(["Sign-in", "Apps", "All keys", "Service accounts", "Offboarding", "Evidence export", "Dependencies"]);
+  });
+
+  test("the Overview cards use the menu order: Models, Access rules, MCP servers", async ({ page }) => {
+    await open(page, "/");
+    const cards = page.getByTestId("overview-cards").getByRole("link");
+    await expect(cards).toHaveText([/^Models/, /^Access rules/, /^MCP servers/]);
+  });
+
+  test("a viewer sees only Govern and You, without Budgets", async ({ page }) => {
+    await open(page, "/", WIDE, "viewer");
+    await expect(menu(page).locator("button[aria-pressed]")).toHaveText([/^Govern/, /^You/]);
+    await expect(pages(page)).toHaveText([/^Overview/, /^Models/, /^Access rules/, /^MCP servers/]);
+  });
+
+  test("exactly one link has aria-current, and the list follows the page across sections", async ({ page }) => {
+    await open(page, "/models");
+    const current = menu(page).locator("[aria-current='page']");
+    await expect(current).toHaveCount(1);
+    await expect(current).toHaveText("Models");
+    await expect(section(page, "Govern")).toHaveAttribute("aria-pressed", "true");
+    // Looking at another section does not change the page; its list has no current link.
+    await section(page, "Settings").click();
+    await expect(section(page, "Settings")).toHaveAttribute("aria-pressed", "true");
+    await expect(menu(page).locator("[aria-current='page']")).toHaveCount(0);
+    await menu(page).getByRole("link", { name: "Apps" }).click();
+    await expect(page).toHaveURL(/\/settings\/apps$/);
+    await expect(section(page, "Settings")).toHaveAttribute("aria-pressed", "true");
+    await expect(menu(page).locator("[aria-current='page']")).toHaveText("Apps");
+    // A link in the page (not in the menu) to a page of another section brings that section's list back.
+    await page.goto("/");
+    await section(page, "You").click();
+    await page.getByRole("main").getByRole("link", { name: /^Models/ }).click();
+    await expect(page).toHaveURL(/\/models$/);
+    await expect(section(page, "Govern")).toHaveAttribute("aria-pressed", "true");
+    await expect(menu(page).locator("[aria-current='page']")).toHaveText("Models");
+  });
+
+  test("a page opened by its address shows its own section", async ({ page }) => {
+    await open(page, "/settings/keys");
+    await expect(section(page, "Settings")).toHaveAttribute("aria-pressed", "true");
+    await expect(menu(page).locator("[aria-current='page']")).toHaveText("All keys");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("All keys");
+  });
+
+  test("the two key pages and the export page have their own names", async ({ page }) => {
+    await open(page, "/keys");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("My keys");
+    await open(page, "/settings/evidence");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Evidence export");
+  });
+
+  test("badges say their words: waiting requests on the page and its section", async ({ page }) => {
+    await open(page, "/");
+    await expect(menu(page).getByRole("link", { name: /^MCP servers\s*,\s*1 request waiting for an approver/ })).toBeVisible();
+    await expect(section(page, "Govern")).toContainText("1 thing needs you");
+    await expect(section(page, "Evidence")).not.toContainText("need");
+  });
+});
+
+test.describe("menu: collapse and resize (1280 px)", () => {
+  test("the collapse button turns the page list into a rail and the choice is remembered", async ({ page }) => {
+    await open(page, "/models");
+    const button = menu(page).getByRole("button", { name: "Collapse menu" });
+    await expect(button).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator("#menu-pages")).toBeVisible();
+    await button.click();
+    await expect(page.locator("#menu-pages")).toHaveCount(0);
+    await expect(menu(page).getByRole("button", { name: "Expand menu" })).toHaveAttribute("aria-expanded", "false");
+    await page.reload();
+    await expect(page.locator("#menu-pages")).toHaveCount(0);
+    await menu(page).getByRole("button", { name: "Expand menu" }).click();
+    await page.reload();
+    await expect(page.locator("#menu-pages")).toBeVisible();
+    await expect(menu(page).getByRole("button", { name: "Collapse menu" })).toBeVisible();
+  });
+
+  test("the handle is a separator: arrow keys, Home and End, collapse below the minimum, double click reset", async ({ page }) => {
+    await open(page, "/models");
+    const handle = menu(page).getByRole("separator", { name: "Resize menu" });
+    await expect(handle).toHaveAttribute("aria-valuenow", "208");
+    await handle.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(handle).toHaveAttribute("aria-valuenow", "224");
+    await page.keyboard.press("Shift+ArrowRight");
+    await expect(handle).toHaveAttribute("aria-valuenow", "288");
+    await page.keyboard.press("End");
+    await expect(handle).toHaveAttribute("aria-valuenow", "320");
+    await page.keyboard.press("ArrowRight");
+    await expect(handle).toHaveAttribute("aria-valuenow", "320"); // the maximum holds
+    await page.keyboard.press("Home");
+    await expect(handle).toHaveAttribute("aria-valuenow", "160");
+    await page.keyboard.press("ArrowLeft"); // below the minimum: collapsed
+    await expect(handle).toHaveAttribute("aria-valuenow", "0");
+    await expect(page.locator("#menu-pages")).toHaveCount(0);
+    await page.keyboard.press("ArrowRight"); // from the rail: opens at the minimum
+    await expect(handle).toHaveAttribute("aria-valuenow", "160");
+    await handle.dblclick();
+    await expect(handle).toHaveAttribute("aria-valuenow", "208");
+  });
+
+  test("dragging the handle sets the width, the limits hold, the width is remembered", async ({ page }) => {
+    await open(page, "/models");
+    const handle = menu(page).getByRole("separator", { name: "Resize menu" });
+    const box = (await handle.boundingBox())!;
+    const y = box.y + box.height / 2, x = box.x + box.width / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 60, y, { steps: 5 });
+    await page.mouse.up();
+    await expect(handle).toHaveAttribute("aria-valuenow", "268");
+    await expect(page.locator("#menu-pages")).toHaveCSS("width", "268px");
+    await page.reload();
+    await expect(menu(page).getByRole("separator", { name: "Resize menu" })).toHaveAttribute("aria-valuenow", "268");
+    // Far to the right: stops at the maximum.
+    const b2 = (await handle.boundingBox())!;
+    await page.mouse.move(b2.x + b2.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(b2.x + 400, y, { steps: 5 });
+    await page.mouse.up();
+    await expect(handle).toHaveAttribute("aria-valuenow", "320");
+    // Far to the left: collapses into the rail.
+    const b3 = (await handle.boundingBox())!;
+    await page.mouse.move(b3.x + b3.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(b3.x - 300, y, { steps: 8 });
+    await page.mouse.up();
+    await expect(handle).toHaveAttribute("aria-valuenow", "0");
+    await page.reload();
+    await expect(page.locator("#menu-pages")).toHaveCount(0);
+    // Dragging the rail open expands it.
+    const b4 = (await menu(page).getByRole("separator", { name: "Resize menu" }).boundingBox())!;
+    await page.mouse.move(b4.x + b4.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(b4.x + 200, y, { steps: 5 });
+    await page.mouse.up();
+    await expect(page.locator("#menu-pages")).toBeVisible();
+  });
+
+  test("a damaged saved value is ignored", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("ambit-menu", '{"width":"wide","collapsed":3}'));
+    await open(page, "/models");
+    await expect(menu(page).getByRole("separator", { name: "Resize menu" })).toHaveAttribute("aria-valuenow", "208");
+  });
+});
+
+test.describe("menu: layers (rail only)", () => {
+  async function checkLayer(page: Page, size: { width: number; height: number }, collapse: boolean, how: "click" | "enter" | "tap") {
+    await open(page, "/models", size);
+    if (collapse) await menu(page).getByRole("button", { name: "Collapse menu" }).click();
+    await expect(page.locator("#menu-pages")).toHaveCount(0);
+    const button = section(page, "Evidence");
+    await expect(page.locator("#menu-layer")).toHaveCount(0);
+    if (how === "click") await button.click();
+    else if (how === "tap") await button.tap();
+    else { await button.focus(); await page.keyboard.press("Enter"); }
+    const layer = page.locator("#menu-layer");
+    await expect(layer).toBeVisible();
+    await expect(button).toHaveAttribute("aria-expanded", "true");
+    await expect(layer.getByRole("link")).toHaveText(["Audit", "Usage", "Savings"]);
+    await expect(layer.getByRole("link").first()).toBeFocused();
+    // Esc closes it and returns focus to the section button.
+    await page.keyboard.press("Escape");
+    await expect(layer).toHaveCount(0);
+    await expect(button).toBeFocused();
+    // Open again; choosing a page closes the layer and opens the page.
+    await button.click();
+    await layer.getByRole("link", { name: "Usage" }).click();
+    await expect(page).toHaveURL(/\/usage$/);
+    await expect(layer).toHaveCount(0);
+  }
+  test("tablet width: a rail by default; a section's pages open on click", async ({ page }) => checkLayer(page, TABLET, false, "click"));
+  test("tablet width: the layer opens on Enter", async ({ page }) => checkLayer(page, TABLET, false, "enter"));
+  test("collapsed at 1280 px: the layer opens on click", async ({ page }) => checkLayer(page, WIDE, true, "click"));
+  test("collapsed at 1280 px: the layer opens on Enter", async ({ page }) => checkLayer(page, WIDE, true, "enter"));
+
+  test.describe("touch", () => {
+    test.use({ hasTouch: true });
+    test("tablet width: the layer opens on tap", async ({ page }) => checkLayer(page, TABLET, false, "tap"));
+  });
+
+  test("tablet width: no collapse button and no resize handle; a click outside closes the layer", async ({ page }) => {
+    await open(page, "/models", TABLET);
+    await expect(menu(page).getByRole("button", { name: /menu$/ })).toHaveCount(0);
+    await expect(menu(page).getByRole("separator")).toHaveCount(0);
+    await section(page, "Govern").click();
+    await expect(page.locator("#menu-layer")).toBeVisible();
+    await page.getByRole("heading", { level: 1 }).click();
+    await expect(page.locator("#menu-layer")).toHaveCount(0);
+  });
+
+  test("tabbing out of the layer closes it", async ({ page }) => {
+    await open(page, "/models", TABLET);
+    await section(page, "You").click();
+    const links = page.locator("#menu-layer").getByRole("link");
+    await expect(links.first()).toBeFocused();
+    for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+    await expect(page.locator("#menu-layer")).toHaveCount(0);
+  });
+
+  test("the rail has tooltips on hover and keyboard focus, and Esc hides them", async ({ page }) => {
+    await open(page, "/models", TABLET);
+    await menu(page).getByRole("button", { name: "Help" }).hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Help");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await page.mouse.move(700, 400);
+    await section(page, "Govern").focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("tooltip")).toHaveText("Govern, 1 thing needs you");
+  });
+
+  test("the rail buttons that show a tooltip also carry the same words as their names", async ({ page }) => {
+    await open(page, "/models", TABLET);
+    for (const name of ["Help", "Account"]) await expect(menu(page).getByRole("button", { name, exact: true })).toBeVisible();
+  });
+});
+
+test.describe("menu: Help and account", () => {
+  test("Help lists the website, GitHub and the docs, with the installed version", async ({ page }) => {
+    await open(page, "/");
+    const button = menu(page).getByRole("button", { name: "Help" });
+    await button.click();
+    await expect(button).toHaveAttribute("aria-expanded", "true");
+    const links = menu(page).getByRole("link", { name: /\(opens in a new tab\)/ });
+    await expect(links).toHaveCount(5);
+    const target = async (name: string) => menu(page).getByRole("link", { name: new RegExp(`^${name}`) });
+    await expect(await target("Documentation")).toHaveAttribute("href", "https://ambitproject.dev/docs");
+    await expect(await target("Website")).toHaveAttribute("href", "https://ambitproject.dev");
+    await expect(await target("GitHub")).toHaveAttribute("href", "https://github.com/craftsman-apps/ambit");
+    await expect(await target("Report an issue")).toHaveAttribute("href", "https://github.com/craftsman-apps/ambit/issues/new/choose");
+    await expect(await target("Release notes")).toHaveAttribute("href", "https://github.com/craftsman-apps/ambit/releases/tag/v0.7.0");
+    for (let i = 0; i < 5; i++) {
+      await expect(links.nth(i)).toHaveAttribute("target", "_blank");
+      await expect(links.nth(i)).toHaveAttribute("rel", /noopener/);
+      await expect(links.nth(i)).toHaveAttribute("rel", /noreferrer/);
+    }
+    await expect(page.getByTestId("ambit-version")).toHaveText("Ambit 0.7.0");
+    await page.keyboard.press("Escape");
+    await expect(links).toHaveCount(0);
+    await expect(button).toBeFocused();
+  });
+
+  test("the Help links send nothing from the console", async ({ page }) => {
+    const sent: string[] = [];
+    page.on("request", (r) => { if (!new URL(r.url()).host.startsWith("localhost") && !r.url().includes(new URL(page.url() || "http://x").host)) sent.push(r.url()); });
+    await open(page, "/");
+    await menu(page).getByRole("button", { name: "Help" }).click();
+    expect(sent.filter((u) => /ambitproject|github/.test(u))).toEqual([]);
+  });
+
+  test("the account panel shows the person, the color mode switch and Sign out; a click outside closes it", async ({ page }) => {
+    await open(page, "/");
+    const button = menu(page).getByRole("button", { name: "Account" });
+    await button.click();
+    await expect(menu(page).getByText("user10@example.com")).toBeVisible();
+    await expect(menu(page).getByText("admin", { exact: true })).toBeVisible();
+    await menu(page).getByRole("button", { name: "Dark" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect(menu(page).getByRole("button", { name: "Sign out" })).toBeVisible();
+    await expect(menu(page).locator("form[action='/auth/logout']")).toHaveAttribute("method", "post");
+    await page.getByRole("heading", { level: 1 }).click();
+    await expect(menu(page).getByRole("button", { name: "Sign out" })).toHaveCount(0);
+    await button.click();
+    await page.keyboard.press("Escape");
+    await expect(button).toBeFocused();
+    await expect(menu(page).getByRole("button", { name: "Sign out" })).toHaveCount(0);
+  });
+
+  test("an install that reports no version shows none", async ({ page }) => {
+    await page.setViewportSize(WIDE);
+    await mock(page, "admin", "");
+    await page.goto("/");
+    await menu(page).getByRole("button", { name: "Help" }).click();
+    await expect(page.getByTestId("ambit-version")).toHaveCount(0);
+    await expect(menu(page).getByRole("link", { name: /^Release notes/ })).toHaveAttribute("href", "https://github.com/craftsman-apps/ambit/releases");
+  });
+});
+
+test.describe("phone width (390 px)", () => {
+  test("the menu is a drawer: a button opens it, Esc closes it, focus goes in and comes back", async ({ page }) => {
+    await open(page, "/models", PHONE);
+    await expect(menu(page)).toHaveCount(0);
+    const button = page.getByRole("button", { name: "Menu", exact: true });
+    await expect(button).toHaveAttribute("aria-expanded", "false");
+    await button.click();
+    const dialog = page.getByRole("dialog", { name: "Menu" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute("aria-modal", "true");
+    await expect(dialog.getByRole("navigation", { name: "Console" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Close menu" })).toBeFocused();
+    await expect(page.locator("body")).toHaveCSS("overflow", "hidden");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(button).toBeFocused();
+    await expect(page.locator("body")).not.toHaveCSS("overflow", "hidden");
+  });
+
+  test("focus stays inside the drawer, a tap outside closes it, choosing a page closes it", async ({ page }) => {
+    await open(page, "/models", PHONE);
+    const button = page.getByRole("button", { name: "Menu", exact: true });
+    await button.click();
+    const dialog = page.getByRole("dialog", { name: "Menu" });
+    for (let i = 0; i < 25; i++) {
+      await page.keyboard.press("Tab");
+      expect(await page.evaluate(() => !!document.activeElement?.closest("[role=dialog]"))).toBe(true);
+    }
+    for (let i = 0; i < 25; i++) {
+      await page.keyboard.press("Shift+Tab");
+      expect(await page.evaluate(() => !!document.activeElement?.closest("[role=dialog]"))).toBe(true);
+    }
+    await page.getByTestId("drawer-scrim").click({ position: { x: 360, y: 400 } });
+    await expect(dialog).toHaveCount(0);
+    await expect(button).toBeFocused();
+    await button.click();
+    await dialog.getByRole("link", { name: "Access rules" }).click();
+    await expect(page).toHaveURL(/\/access-rules$/);
+    await expect(dialog).toHaveCount(0);
+  });
+
+  test("the drawer shows both columns; a section button switches the list; rows are at least 44 px high", async ({ page }) => {
+    await open(page, "/models", PHONE);
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Menu" });
+    await expect(dialog.getByRole("link")).toHaveText([/^Overview/, /^Models/, /^Access rules/, /^MCP servers/, /^Budgets/]);
+    await dialog.getByRole("button", { name: /^Settings/ }).click();
+    await expect(dialog.getByRole("link")).toHaveCount(7);
+    const boxes = [
+      ...(await dialog.getByRole("link").all()), ...(await dialog.getByRole("button", { name: /^(Govern|Evidence|You|Settings)/ }).all()),
+      dialog.getByRole("button", { name: "Close menu" }),
+    ];
+    for (const b of boxes) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expect(page.getByRole("button", { name: "Menu", exact: true })).toHaveCount(1);
+  });
+
+  test("the Help and account panels open inside the drawer", async ({ page }) => {
+    await open(page, "/models", PHONE);
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Menu" });
+    await dialog.getByRole("button", { name: "Help" }).click();
+    await expect(dialog.getByRole("link", { name: /^GitHub/ })).toBeVisible();
+    await page.keyboard.press("Escape"); // closes the panel first
+    await expect(dialog.getByRole("link", { name: /^GitHub/ })).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Account" }).click();
+    await expect(dialog.getByRole("button", { name: "Sign out" })).toBeVisible();
+    const box = (await dialog.getByRole("button", { name: "Sign out" }).boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(PHONE.width);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+  });
+
+  test("the page never scrolls sideways on any page", async ({ page }) => {
+    await page.setViewportSize(PHONE);
+    await mock(page);
+    for (const path of ["/", "/models", "/access-rules?rule=eng", "/servers", "/budgets", "/audit", "/usage", "/savings", "/connections", "/keys", "/agents",
+      "/settings/sign-in", "/settings/apps", "/settings/keys", "/settings/service-accounts", "/settings/offboarding", "/settings/evidence", "/settings/dependencies"]) {
+      await page.goto(path);
+      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      expect(await noSidewaysScroll(page), `${path} scrolls sideways`).toBe(true);
+    }
+  });
+
+  test("a phone screen at 400% zoom (a 320 px wide window) does not scroll sideways either", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await mock(page);
+    for (const path of ["/", "/access-rules", "/servers"]) {
+      await page.goto(path);
+      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      expect(await noSidewaysScroll(page), `${path} scrolls sideways`).toBe(true);
+    }
+  });
+});
+
+test.describe("right column of a list page", () => {
+  const aside = (page: Page, name: string) => page.getByRole("complementary", { name });
+
+  test("1280 px: beside the list; the handle resizes it with keys, drag and double click; the width is remembered per kind", async ({ page }) => {
+    await open(page, "/access-rules");
+    await expect(aside(page, "Rule details")).toBeVisible();
+    const handle = page.getByRole("separator", { name: "Resize rule details" });
+    await expect(handle).toHaveAttribute("aria-valuenow", "340");
+    await handle.focus();
+    await page.keyboard.press("ArrowLeft"); // the handle moves left: wider
+    await expect(handle).toHaveAttribute("aria-valuenow", "356");
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    await expect(handle).toHaveAttribute("aria-valuenow", "324");
+    await page.keyboard.press("Home");
+    await expect(handle).toHaveAttribute("aria-valuenow", "240");
+    await page.keyboard.press("ArrowRight");
+    await expect(handle).toHaveAttribute("aria-valuenow", "240"); // the minimum holds
+    await page.keyboard.press("End");
+    const max = Number(await handle.getAttribute("aria-valuenow"));
+    expect(max).toBeGreaterThan(400);
+    expect(max).toBeLessThanOrEqual(640);
+    await handle.dblclick();
+    await expect(handle).toHaveAttribute("aria-valuenow", "340");
+    // Drag: 80 px to the left makes it 80 px wider.
+    const box = (await handle.boundingBox())!;
+    const y = box.y + 200, x = box.x + box.width / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 80, y, { steps: 5 });
+    await page.mouse.up();
+    await expect(handle).toHaveAttribute("aria-valuenow", "420");
+    await expect(aside(page, "Rule details")).toHaveCSS("width", "420px");
+    expect(await saved(page, "ambit-side-rules")).toBe("420");
+    await page.reload();
+    await expect(page.getByRole("separator", { name: "Resize rule details" })).toHaveAttribute("aria-valuenow", "420");
+    // Another kind of column has its own width.
+    await page.goto("/servers");
+    await expect(page.getByRole("separator", { name: "Resize waiting for an approver" })).toHaveAttribute("aria-valuenow", "340");
+  });
+
+  test("768 to 1279 px: a drawer over the list; a row opens it; Esc, the close button and Enter work; focus returns to the row", async ({ page }) => {
+    await open(page, "/access-rules", TABLET);
+    await expect(aside(page, "Rule details")).toHaveCount(0);
+    const row = page.getByRole("row", { name: /eng/ });
+    await row.click();
+    const dialog = page.getByRole("dialog", { name: "Rule details" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("heading", { name: "eng" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Close rule details" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(row).toBeFocused();
+    await expect(page).toHaveURL(/\/access-rules$/);
+    await page.keyboard.press("Enter"); // the row is a control: Enter opens it
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Close rule details" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(row).toBeFocused();
+  });
+
+  test("768 to 1279 px: the server queue opens from a button in a drawer", async ({ page }) => {
+    await open(page, "/servers", TABLET);
+    await expect(aside(page, "Waiting for an approver")).toHaveCount(0);
+    await page.getByRole("button", { name: /^Waiting for an approver 1/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Waiting for an approver" });
+    await expect(dialog.getByText("jira", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await page.getByRole("button", { name: "Request a server" }).click();
+    await expect(page.getByRole("dialog", { name: "Waiting for an approver" }).getByLabel(/name/i).first()).toBeVisible();
+  });
+
+  test("under 768 px: the server queue is a section below the list, there is no handle", async ({ page }) => {
+    await open(page, "/servers", PHONE);
+    const queue = aside(page, "Waiting for an approver");
+    await expect(queue).toBeVisible();
+    await expect(queue.getByText("jira", { exact: true })).toBeVisible();
+    await expect(page.getByRole("separator", { name: /^Resize waiting/ })).toHaveCount(0);
+    const [q, h] = [(await queue.boundingBox())!, (await page.getByRole("heading", { level: 1 }).boundingBox())!];
+    expect(q.y).toBeGreaterThan(h.y);
+    expect(q.x).toBeLessThan(40);
+    expect(await noSidewaysScroll(page)).toBe(true);
+  });
+
+  test("the list keeps its state when the window changes width", async ({ page }) => {
+    await open(page, "/access-rules");
+    await page.getByRole("button", { name: /Needs attention/ }).click();
+    await expect(page.getByRole("button", { name: /Needs attention/ })).toHaveAttribute("aria-pressed", "true");
+    await page.setViewportSize(TABLET);
+    await expect(menu(page).getByRole("separator")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Needs attention/ })).toHaveAttribute("aria-pressed", "true");
+  });
+});

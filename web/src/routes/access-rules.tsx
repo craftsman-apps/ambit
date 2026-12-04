@@ -8,6 +8,7 @@ import { PeopleField } from "@/components/people-field";
 import { PullRequestNotice } from "@/components/pull-request";
 import { Button } from "@/components/ui/button";
 import { Shell, Status } from "@/components/shell";
+import { SideLayout } from "@/components/side-layout";
 import { cn } from "@/lib/utils";
 import { closedWording } from "@/lib/audit-mode";
 
@@ -53,7 +54,11 @@ export function AccessRulesPage() {
 
   return (
     <Shell crumb="Govern / Access rules">
-      <div className="grid min-h-full grid-cols-[1fr_272px] min-[1440px]:grid-cols-[1fr_380px]">
+      <SideLayout kind="rules" label="Rule details" open={!!(edit || selected)} onClose={() => navigate({ search: {} })} defaultWidth={340}
+        side={edit ? <RuleForm name={edit === "new" ? undefined : edit} repository={config.data?.repository} onDone={(n) => navigate({ search: n ? { rule: n } : {} })} />
+          : selected ? <RuleDetailPanel name={selected} isAdmin={isAdmin} gitops={gitops} repository={config.data?.repository}
+              onEdit={() => navigate({ search: { edit: selected } })} onDeleted={() => navigate({ search: {} })} />
+          : <p className="text-muted">Select a rule to see who it lets in and the policy the gateway enforces.</p>}>
         <section className="min-w-0 p-5">
           <div className="mb-4 flex items-end justify-between gap-3">
             <div>
@@ -97,7 +102,8 @@ export function AccessRulesPage() {
             </thead>
             <tbody>
               {table.getRowModel().rows.map((row) => (
-                <tr key={row.id} onClick={() => navigate({ search: { rule: row.original.name } })}
+                <tr key={row.id} onClick={() => navigate({ search: { rule: row.original.name } })} tabIndex={0}
+                  onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); navigate({ search: { rule: row.original.name } }); } }}
                   className={cn("cursor-pointer border-b border-line-soft align-top hover:bg-sunken",
                     selected === row.original.name && "bg-selected shadow-[inset_2px_0_0_var(--color-accent)]")}>
                   {row.getAllCells().map((c) => <td key={c.id} className="px-3 py-2.5"><table.FlexRender cell={c} /></td>)}
@@ -109,13 +115,7 @@ export function AccessRulesPage() {
             </tbody>
           </table>
         </section>
-        <aside className="border-l border-line bg-sunken p-5">
-          {edit ? <RuleForm name={edit === "new" ? undefined : edit} repository={config.data?.repository} onDone={(n) => navigate({ search: n ? { rule: n } : {} })} />
-            : selected ? <RuleDetailPanel name={selected} isAdmin={isAdmin} gitops={gitops} repository={config.data?.repository}
-                onEdit={() => navigate({ search: { edit: selected } })} onDeleted={() => navigate({ search: {} })} />
-            : <p className="text-muted">Select a rule to see who it lets in and the policy the gateway enforces.</p>}
-        </aside>
-      </div>
+      </SideLayout>
     </Shell>
   );
 }

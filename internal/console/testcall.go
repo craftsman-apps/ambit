@@ -1,0 +1,439 @@
+package console
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/otlplog"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// The test buttons of the server page (docs/maintainers/console-test-key.md). The console makes a test key (testkey.go),
+// calls the gateway with it as any client would, shows the answer in plain words, and deletes the key.
+
+const (
+	testPressLimit  = 60 * time.Second
+	testMCPTimeout  = 15 * time.Second
+	testTextLimit   = 300
+	testReplyLimit  = 200
+	testMaxResponse = 1 << 20
+)
+
+// A new key may not be loaded by the gateway yet (tests shorten these).
+var testWaitForKey, testWaitStep = 10 * time.Second, 500 * time.Millisecond
+
+// TestResult is the answer to a press: plain words, never the key.
+type TestResult struct {
+	Kind    string `json:"kind"`    // "tools" or "call"
+	Outcome string `json:"outcome"` // answered, refused, failed
+	Text    string `json:"text"`
+	MS      int64  `json:"ms"`
+	KeyID   string `json:"keyId,omitempty"`
+}
+
+// TestCalls is the part of the console that calls the gateway for a test; nil on the Catalog switches the buttons off.
+type TestCalls struct {
+	Gateway *GatewayClient
+}
+
+// GatewayClient calls the gateway's Service in this cluster. It is its own HTTP client: it uses no proxy (the key must never
+// go through one) and follows no redirect (Go would copy the key's header to the target), and it verifies the certificate
+// for the route's host name; there is no setting to skip that.
+type GatewayClient struct {
+	base *url.URL
+	host string // the route's host name: the Host header and the TLS server name
+	path string // the MCP path
+	hc   *http.Client
+}
+
+var clusterHost = regexp.MustCompile(`\.svc(\.cluster\.local)?$`)
+
+// NewGatewayClient refuses an address that is not a Service of this cluster, so a wrong setting can never send a key
+// outside it. rawURL is the Service address (the chart derives it; it is not an operator setting), mcpURL is the MCP URL
+// the chart shows to people (only its host name and path are used).
+func NewGatewayClient(rawURL, mcpURL string) (*GatewayClient, error) {
+	return newGatewayClient(rawURL, mcpURL, false)
+}
+
+func newGatewayClient(rawURL, mcpURL string, anyHost bool) (*GatewayClient, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+		return nil, fmt.Errorf("the gateway address %q is not a http or https URL", rawURL)
+	}
+	if !anyHost && !clusterHost.MatchString(u.Hostname()) {
+		return nil, fmt.Errorf("the gateway address %q is not a Service of this cluster (*.svc or *.svc.cluster.local)", rawURL)
+	}
+	m, err := url.Parse(mcpURL)
+	if err != nil || m.Hostname() == "" {
+		return nil, fmt.Errorf("the MCP URL %q is not a URL", mcpURL)
+	}
+	tr := &http.Transport{
+		Proxy:                 nil, // never a proxy, although HTTPS_PROXY may be set for the price list
+		TLSClientConfig:       &tls.Config{ServerName: m.Hostname(), MinVersion: tls.VersionTLS12},
+		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: testMCPTimeout,
+		DisableKeepAlives:     true,
+	}
+	hc := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &GatewayClient{base: &url.URL{Scheme: u.Scheme, Host: u.Host}, host: m.Hostname(), path: cmpPath(m.Path), hc: hc}, nil
+}
+
+func cmpPath(p string) string {
+	if p == "" {
+		return "/mcp"
+	}
+	return p
+}
+
+// secretShape is what a key looks like; it is cut out of every text that comes from outside.
+var secretShape = regexp.MustCompile(`ambit_[0-9A-Za-z]{10,}`)
+
+// clean makes text from outside safe to show: no key, one line, not too long, valid text.
+func clean(s string, limit int) string {
+	s = secretShape.ReplaceAllString(s, "[key]")
+	s = strings.ToValidUTF8(s, "")
+	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
+		s = s[:i]
+	}
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) > limit {
+		s = string([]rune(s)[:limit]) + "..."
+	}
+	return s
+}
+
+// gwReply is one answer of the gateway to a JSON-RPC request.
+type gwReply struct {
+	status  int
+	session string
+	rpc     struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+}
+
+// post sends one JSON-RPC request with the key. The body is built with json.Marshal. The key goes out in one header.
+func (g *GatewayClient) post(ctx context.Context, key *TestKey, session string, id int, method string, params any) (gwReply, error) {
+	body := map[string]any{"jsonrpc": "2.0", "method": method}
+	if id != 0 {
+		body["id"] = id
+	}
+	if params != nil {
+		body["params"] = params
+	}
+	b, err := json.Marshal(body)
+	if err != nil {
+		return gwReply{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, testMCPTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.base.String()+g.path, bytes.NewReader(b))
+	if err != nil {
+		return gwReply{}, errors.New("the request could not be made")
+	}
+	g.headers(req, key, session)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := g.hc.Do(req)
+	if err != nil {
+		return gwReply{}, errUnreachable(err)
+	}
+	defer resp.Body.Close()
+	out := gwReply{status: resp.StatusCode, session: resp.Header.Get("Mcp-Session-Id")}
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, testMaxResponse))
+	if resp.StatusCode == http.StatusOK && id != 0 {
+		_ = json.Unmarshal(jsonOf(resp.Header.Get("Content-Type"), data), &out.rpc)
+	}
+	return out, nil
+}
+
+func (g *GatewayClient) headers(req *http.Request, key *TestKey, session string) {
+	req.Host = g.host
+	req.Header.Set("x-api-key", key.reveal())
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if session != "" {
+		req.Header.Set("Mcp-Session-Id", session)
+	}
+}
+
+// errUnreachable never wraps the error of net/http: it can hold the URL, and the text must hold nothing else than a class.
+func errUnreachable(err error) error {
+	var tlsErr *tls.CertificateVerificationError
+	if errors.As(err, &tlsErr) {
+		return errors.New("the console cannot reach the gateway securely: its certificate cannot be verified")
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("the gateway did not answer in time")
+	}
+	return errors.New("the gateway did not answer")
+}
+
+// jsonOf returns the JSON of an answer that is plain JSON or a server-sent event stream (the first data line).
+func jsonOf(contentType string, data []byte) []byte {
+	if !strings.HasPrefix(contentType, "text/event-stream") {
+		return data
+	}
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 64*1024), testMaxResponse)
+	for sc.Scan() {
+		if d, ok := strings.CutPrefix(sc.Text(), "data:"); ok && strings.TrimSpace(d) != "" {
+			return []byte(strings.TrimSpace(d))
+		}
+	}
+	return nil
+}
+
+// open opens an MCP session. The gateway answers 403 for a key it has not loaded yet, and `initialize` has no check of the
+// person's rules and counts against no budget, so it is repeated (and only it) until the key is 10 seconds old.
+func (g *GatewayClient) open(ctx context.Context, key *TestKey) (string, gwReply, error) {
+	start := time.Now()
+	for {
+		r, err := g.post(ctx, key, "", 1, "initialize", map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{},
+			"clientInfo": map[string]any{"name": "ambit-console", "version": "1"}})
+		if err != nil || r.status != http.StatusForbidden || time.Since(start) > testWaitForKey {
+			return r.session, r, err
+		}
+		select {
+		case <-ctx.Done():
+			return "", r, ctx.Err()
+		case <-time.After(testWaitStep):
+		}
+	}
+}
+
+// closeSession ends the MCP session, so the gateway and the server behind it do not keep it open. A failure is not an error.
+func (g *GatewayClient) closeSession(ctx context.Context, key *TestKey, session string) {
+	if session == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, g.base.String()+g.path, nil)
+	if err != nil {
+		return
+	}
+	g.headers(req, key, session)
+	if resp, err := g.hc.Do(req); err == nil {
+		resp.Body.Close()
+	}
+}
+
+// readOnlyTools are the tools of a server that the console may test: the ones the server marks read-only, and not the
+// ones that are new or changed (the gateway hides them until an admin approves them). A server's hint is its own claim;
+// the guarantee is that a test key cannot call a tool the server does not mark read-only.
+func readOnlyTools(s *v1.Server) []string {
+	changed := changedTools(*s)
+	var out []string
+	for _, t := range s.Status.Tools {
+		if t.ReadOnlyHint != nil && *t.ReadOnlyHint && !slices.Contains(changed, t.Name) {
+			out = append(out, t.Name)
+		}
+	}
+	return out
+}
+
+type testBody struct {
+	Tool string `json:"tool"`
+}
+
+func decodeTestBody(w http.ResponseWriter, r *http.Request) (testBody, bool) {
+	var in testBody
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, `send {} or {"tool": "<name>"}`)
+		return in, false
+	}
+	return in, true
+}
+
+func (c *Catalog) registerTestCalls(mux *http.ServeMux, allow func(string, func(http.ResponseWriter, *http.Request, Session), ...string) http.HandlerFunc) {
+	if c.TestCalls == nil || c.Keys == nil {
+		return
+	}
+	mux.HandleFunc("POST /api/test/server/{name}/tools", allow("", func(w http.ResponseWriter, r *http.Request, s Session) { c.testServer(w, r, s, "tools") }))
+	mux.HandleFunc("POST /api/test/server/{name}/call", allow("", func(w http.ResponseWriter, r *http.Request, s Session) { c.testServer(w, r, s, "call") }))
+}
+
+// testServer is List tools (kind "tools") and Call a tool (kind "call").
+func (c *Catalog) testServer(w http.ResponseWriter, r *http.Request, s Session, kind string) {
+	w.Header().Set("Cache-Control", "no-store")
+	in, ok := decodeTestBody(w, r)
+	if !ok {
+		return
+	}
+	var srv v1.Server
+	if err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: r.PathValue("name")}, &srv); err != nil {
+		if apierrors.IsNotFound(err) {
+			writeErr(w, http.StatusNotFound, "no such server")
+			return
+		}
+		serverErr(w, err)
+		return
+	}
+	safe := readOnlyTools(&srv)
+	if len(safe) == 0 {
+		writeErr(w, http.StatusConflict, "This server marks no tool as read-only, so the console does not test it. Use the test snippet.")
+		return
+	}
+	targets := safe
+	if kind == "call" {
+		// The browser's choice of a tool is never trusted: only a tool the server marks read-only, and the key names that one tool.
+		if !slices.Contains(safe, in.Tool) {
+			writeErr(w, http.StatusBadRequest, "This tool is not marked read-only by the server, so the console does not call it.")
+			return
+		}
+		targets = []string{in.Tool}
+	}
+	entries := make([]string, len(targets))
+	for i, t := range targets {
+		entries[i] = "tool:" + srv.Name + "/" + t
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), testPressLimit)
+	defer cancel()
+	key, err := c.Keys.CreateTest(ctx, s, TestKeySpec{Kind: "server", Object: srv.Name, Scope: ScopeMCP, Targets: entries})
+	if err != nil {
+		keyErr(w, err)
+		return
+	}
+	start := time.Now()
+	res := c.TestCalls.Gateway.runServerTest(ctx, key, srv.Name, kind, in.Tool)
+	res.MS, res.KeyID = time.Since(start).Milliseconds(), key.Key().ID
+	closeErr := key.Close(r.Context())
+	c.recordTest(r.Context(), s, srv.Name, kind, in.Tool, key.Key(), res, closeErr)
+	writeJSON(w, http.StatusOK, res)
+}
+
+// runServerTest opens a session, lists the tools or calls one, and closes the session. Every text that comes from the gateway
+// or the server is cleaned (no key, one line, cut).
+func (g *GatewayClient) runServerTest(ctx context.Context, key *TestKey, server, kind, tool string) TestResult {
+	res := TestResult{Kind: kind, Outcome: "failed"}
+	session, r, err := g.open(ctx, key)
+	if err != nil {
+		res.Text = clean(err.Error(), testTextLimit)
+		return res
+	}
+	defer g.closeSession(ctx, key, session)
+	switch {
+	case r.status == http.StatusForbidden || r.status == http.StatusUnauthorized:
+		res.Outcome, res.Text = "refused", "The gateway did not accept the test key. Wait a moment and try again. If it happens again, tell an administrator."
+		return res
+	case r.status != http.StatusOK || r.rpc.Error != nil:
+		res.Text = "The gateway could not open a session with " + server + "."
+		return res
+	}
+	if _, err := g.post(ctx, key, session, 0, "notifications/initialized", nil); err != nil {
+		res.Text = clean(err.Error(), testTextLimit)
+		return res
+	}
+	if kind == "tools" {
+		return g.listTools(ctx, key, session, server, res)
+	}
+	return g.callTool(ctx, key, session, server, tool, res)
+}
+
+func (g *GatewayClient) listTools(ctx context.Context, key *TestKey, session, server string, res TestResult) TestResult {
+	r, err := g.post(ctx, key, session, 2, "tools/list", nil)
+	if err != nil {
+		res.Text = clean(err.Error(), testTextLimit)
+		return res
+	}
+	var l struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if r.status != http.StatusOK || r.rpc.Error != nil || json.Unmarshal(r.rpc.Result, &l) != nil {
+		res.Text = "The gateway could not list the tools of " + server + "."
+		return res
+	}
+	res.Outcome = "answered"
+	if len(l.Tools) == 0 {
+		res.Outcome = "refused"
+		res.Text = "No tool of " + server + " is open to you: no access rule names a read-only tool of this server for you."
+		return res
+	}
+	names := make([]string, len(l.Tools))
+	for i, t := range l.Tools {
+		names[i] = clean(strings.TrimPrefix(t.Name, server+"_"), 60)
+	}
+	res.Text = fmt.Sprintf("%d read-only tool%s: %s.", len(names), map[bool]string{true: "", false: "s"}[len(names) == 1], strings.Join(names, ", "))
+	return res
+}
+
+func (g *GatewayClient) callTool(ctx context.Context, key *TestKey, session, server, tool string, res TestResult) TestResult {
+	t0 := time.Now()
+	r, err := g.post(ctx, key, session, 3, "tools/call", map[string]any{"name": server + "_" + tool, "arguments": map[string]any{}})
+	if err != nil {
+		res.Text = clean(err.Error(), testTextLimit)
+		return res
+	}
+	took := fmt.Sprintf("%.1f s", time.Since(t0).Seconds())
+	if r.status == http.StatusForbidden || (r.rpc.Error != nil) {
+		res.Outcome, res.Text = "refused", tool+" is not allowed for you: no access rule lets you use this tool, or the tool needs a sign-in of yours at the server (My connections)."
+		return res
+	}
+	var c struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if r.status != http.StatusOK || json.Unmarshal(r.rpc.Result, &c) != nil {
+		res.Text = "The gateway could not call " + tool + "."
+		return res
+	}
+	first := ""
+	for _, p := range c.Content {
+		if p.Text != "" {
+			first = clean(p.Text, testReplyLimit)
+			break
+		}
+	}
+	if c.IsError {
+		res.Text = tool + " returned an error: " + first + " (The test sends no arguments.)"
+		return res
+	}
+	res.Outcome = "answered"
+	res.Text = tool + " answered in " + took
+	if first != "" {
+		res.Text += ": " + first
+	}
+	return res
+}
+
+// recordTest writes the Audit record of one press: who, which server and tool, the key ID, the outcome, and whether the key was
+// deleted. It never holds the key or its hash. Without an Audit store the console logs one line. A failure never changes the answer.
+func (c *Catalog) recordTest(ctx context.Context, s Session, server, kind, tool string, k Key, res TestResult, closeErr error) {
+	deleted := closeErr == nil
+	slog.Info("console test", "person", s.Email, "server", server, "action", kind, "tool", tool, "key", k.ID, "outcome", res.Outcome, "ms", res.MS, "keyDeleted", deleted)
+	if c.AppAudit == nil {
+		return
+	}
+	rec := otlplog.Record(time.Now().UTC(), "console-test",
+		otlplog.Str("ambit.kind", "console-test"), otlplog.Str("ambit.actor", s.Email), otlplog.Str("ambit.actor.role", s.Role),
+		otlplog.Str("mcp.target", server), otlplog.Str("ambit.test.action", kind), otlplog.Str("ambit.test.tool", tool),
+		otlplog.Str("ambit.test.key_id", k.ID), otlplog.Str("ambit.test.created", k.Created.Format(time.RFC3339)),
+		otlplog.Str("ambit.test.outcome", res.Outcome), otlplog.Str("ambit.test.key_deleted", fmt.Sprint(deleted)))
+	c.AppAudit.exp.Send(rec)
+}

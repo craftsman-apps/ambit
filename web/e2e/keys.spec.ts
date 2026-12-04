@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { goTo } from "./nav";
 
 const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
 
@@ -15,7 +16,6 @@ async function signInAsAdmin(page: Page) {
   expect((await page.request.post("/api/test/keys/reset-limits", { data: {} })).status()).toBe(204);
 }
 
-const nav = (page: Page) => page.getByRole("navigation", { name: "Console" });
 type KeyRow = { id: string; name: string };
 const listKeys = async (page: Page): Promise<KeyRow[]> => (await (await page.request.get("/api/keys")).json()).keys;
 const revokeAll = async (page: Page) => { for (const k of (await listKeys(page)).filter((k) => k.name.startsWith("e2e"))) await page.request.delete(`/api/keys/${k.id}`); };
@@ -25,7 +25,7 @@ const createViaAPI = (page: Page, name: string) =>
 test("create a key, see it once, revoke it", async ({ page }) => {
   await signInAsAdmin(page);
   try {
-    await nav(page).getByRole("link", { name: "Keys", exact: true }).first().click();
+    await goTo(page, "My keys");
     await page.getByRole("button", { name: "Create key" }).click();
     await page.getByLabel("Name").fill("e2e laptop");
     await page.getByLabel("Scope").selectOption("both");
@@ -53,7 +53,7 @@ test("create a key, see it once, revoke it", async ({ page }) => {
 
 test("admins see every key and the settings read-only", async ({ page }) => {
   await signInAsAdmin(page);
-  await nav(page).getByRole("link", { name: "Keys", exact: true }).last().click();
+  await goTo(page, "All keys");
   await expect(page).toHaveURL(/\/settings\/keys$/);
   await expect(page.getByText("Inactivity limit")).toBeVisible();
   await expect(page.getByRole("spinbutton")).toHaveCount(0); // settings are not editable
@@ -89,7 +89,7 @@ test("the hourly limit shows its message", async ({ page }) => {
       if (r.status() === 429) break;
       expect(r.status()).toBe(201);
     }
-    await nav(page).getByRole("link", { name: "Keys", exact: true }).first().click();
+    await goTo(page, "My keys");
     await page.getByRole("button", { name: "Create key" }).click();
     await page.getByLabel("Name").fill("e2e eleventh");
     await page.getByRole("button", { name: "Create", exact: true }).click();

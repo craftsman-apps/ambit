@@ -59,7 +59,7 @@ export function RecentUse({ kind, value }: { kind: "model" | "server"; value: st
                 </tbody>
               </table>
             )}
-            {s.countedSince && s.countedSince > answerDays(s.from, s.to).from && <p className="mb-2 text-small text-warn">Counted since {s.countedSince}: earlier days of this period are not in the figures.</p>}
+            {s.countedSince && s.countedSince >= answerDays(s.from, s.to).from && <p className="mb-2 text-small text-warn">Counted since {s.countedSince} (that day only partly): earlier calls are in Audit but not in these figures.</p>}
             <p>{link(filter)} <span className="text-muted">The same days and filter: Audit shows the same calls.</span></p>
           </>
         )}

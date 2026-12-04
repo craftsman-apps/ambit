@@ -32,7 +32,7 @@ export function PriceEditor({ m, onDone }: { m: ModelView; onDone: () => void })
   const [pr, setPR] = useState<PullRequest | null>(null);
   const save = useMutation({
     mutationFn: (body: object) => sendJSON("PUT", `/api/models/${encodeURIComponent(m.name)}/price`, body),
-    onSuccess: (res) => { qc.invalidateQueries({ queryKey: ["models"] }); if (isProposed(res)) setPR(res.pullRequest); else onDone(); },
+    onSuccess: (res) => { qc.invalidateQueries({ queryKey: ["models"] }); qc.invalidateQueries({ queryKey: ["recent-use"] }); if (isProposed(res)) setPR(res.pullRequest); else onDone(); },
   });
   if (pr) return <PullRequestNotice pr={pr} repository={repository} onDone={onDone} />;
   const s = info.data?.suggestion;

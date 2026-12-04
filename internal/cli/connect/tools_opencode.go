@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -124,7 +125,7 @@ func opencodeSets(in Input, container string) []Set {
 	if in.KeyFile != "" {
 		apiKey = fileRef(in.KeyFile, in.GOOS)
 	}
-	models := `"models":{` + marshalString(in.Model) + `:{"name":` + marshalString(in.Model) + `}}`
+	models := `"models":` + modelsMap(in.ModelIDs())
 	provider := `{"npm":"@ai-sdk/openai-compatible","name":"Ambit","options":{"baseURL":` + marshalString(in.URL+"/v1") +
 		`,"apiKey":` + marshalString(apiKey) + `},` + models + `}`
 	if container == "providers" {
@@ -146,6 +147,7 @@ func PlanOpenCode(in Input) (*Plan, error) {
 		return nil, fmt.Errorf("%s is not valid JSON — %w", in.Path, err)
 	}
 	sets := opencodeSets(in, opencodeContainer(d, in))
+	modelValue := sets[1].Value
 	decidedModel := false
 	already := false
 	if in.Prev != nil {
@@ -159,6 +161,11 @@ func PlanOpenCode(in Input) (*Plan, error) {
 			return nil, err
 		}
 	}
+	// A model that is still there now was not written by Ambit's last connect: if it is one of Ambit's models, the
+	// person picked it in the tool, and it stays.
+	all := sets
+	sets = keepPicked(d, sets, "ambit/", in.ModelIDs())
+	pickedKept := len(sets) < len(all)
 	// After the earlier connect's entries are out: an opencode 2 connect's own `providers` entry is no reason to
 	// refuse opencode 1 (#305).
 	if in.KeyFile == "" && opencodeV2(d) {
@@ -173,7 +180,7 @@ func PlanOpenCode(in Input) (*Plan, error) {
 			removed = append(removed, "/"+c+"/ambit") // it may hold a plain-text key: it stays in the backup only
 		}
 	}
-	if m, ok := d.Get("model"); ok && !decidedModel && !jsonEqual(m, sets[1].Value) {
+	if m, ok := d.Get("model"); ok && !decidedModel && !pickedKept && !isAmbitModel(m) && !jsonEqual(m, modelValue) {
 		p.Conflicts = append(p.Conflicts, Conflict{What: "model is set to another value", Why: "opencode would keep using it instead of Ambit's"})
 	}
 	if len(p.Conflicts) > 0 && !in.Force {
@@ -188,11 +195,13 @@ func PlanOpenCode(in Input) (*Plan, error) {
 	for _, ptr := range removed {
 		d.Delete(splitPointer(ptr)...)
 	}
+	dropAmbitModel(d, sets)
 	entries, err := d.Apply(sets)
 	if err != nil {
 		return nil, err
 	}
 	p.After = d.Bytes()
+	p.Already = in.Exists && bytes.Equal(p.After, in.File) // a kept pick can leave the file as it is
 	p.Record = FileRecord{Path: in.Path, Entries: entries, Seed: seed, RemovedSecrets: removed, Created: !in.Exists}
 	if in.Prev != nil && in.Exists {
 		p.Record.Created, p.Record.Dirs, p.Record.Seed = in.Prev.Created, in.Prev.Dirs, in.Prev.Seed

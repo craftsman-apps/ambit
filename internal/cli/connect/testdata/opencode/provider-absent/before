@@ -1,4 +1,4 @@
 {
   "theme": "dark",
-  "model": "ambit/old"
+  "model": "openai/gpt-old"
 }

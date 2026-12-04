@@ -344,7 +344,7 @@ hidden prompt. ambit disconnect removes exactly what connect added.`,
 	}
 	fl := c.Flags()
 	fl.StringVar(&f.url, "url", "", "LLM gateway address, for example https://llm.example.com; the MCP address for claude-desktop-mcp (required)")
-	fl.StringVar(&f.model, "model", "", "model ID that the tool sends (required except for cursor and claude-desktop-mcp)")
+	fl.StringArrayVar(&f.models, "model", nil, "model ID that the tool sends; repeat the flag for several models, the first is the default (none: every model the key may use, read from the gateway)")
 	fl.StringVar(&f.consoleURL, "console-url", "", "console address; disconnect prints the key page of the console from it")
 	fl.StringVar(&f.keyFile, "key-file", "", "read the key from this file (else AMBIT_API_KEY, else a hidden prompt)")
 	fl.BoolVar(&f.replaceKey, "replace-key", false, "ask for a new key even if one is stored for this address")

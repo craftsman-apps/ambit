@@ -1,6 +1,8 @@
 package connect
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/craftsman-apps/ambit/internal/cli/out"
@@ -24,9 +26,10 @@ type Input struct {
 	Path      string // the config file
 	File      []byte // its content when Exists
 	Exists    bool
-	URL       string // normalised
-	Model     string
-	AmbitPath string // from BinEnv.Path
+	URL       string   // normalised
+	Model     string   // the default model: Models[0]
+	Models    []string // every model to write into a tool that needs a list (empty: only Model)
+	AmbitPath string   // from BinEnv.Path
 	GOOS      string
 	Force     bool
 	Getenv    func(string) string
@@ -34,6 +37,65 @@ type Input struct {
 	Shell     string      // the opencode wrapper: bash, zsh, fish or powershell
 	KeyFile   string      // opencode 2 and Kilo Code: the file the provider reads the key from
 	MCPURL    string      // hermes, kilocode, pi: the MCP gateway address (normalised), or empty for no MCP entry
+}
+
+// ModelIDs are the models a tool that needs a list gets: Models, else the one Model.
+func (in Input) ModelIDs() []string {
+	if len(in.Models) > 0 {
+		return in.Models
+	}
+	return []string{in.Model}
+}
+
+// keepPicked takes out of sets the default-model entry (the key "model", or "defaultModel" in pi's settings) when
+// the file already names one of Ambit's models there: the person picked it in the tool, and a new connect keeps the
+// pick instead of reporting a conflict. prefix is "ambit/" where the value is provider/model, else "".
+func keepPicked(d *Doc, sets []Set, prefix string, ids []string) []Set {
+	for i, s := range sets {
+		if len(s.Path) != 1 || (s.Path[0] != "model" && s.Path[0] != "defaultModel") {
+			continue
+		}
+		raw, ok := d.Get(s.Path...)
+		var cur string
+		if !ok || json.Unmarshal([]byte(raw), &cur) != nil || !strings.HasPrefix(cur, prefix) || !slices.Contains(ids, strings.TrimPrefix(cur, prefix)) {
+			continue
+		}
+		return slices.Delete(slices.Clone(sets), i, i+1)
+	}
+	return sets
+}
+
+// dropAmbitModel deletes a current "ambit/<model>" default model that a set is about to replace. It is Ambit's own
+// value, not the person's, so Apply must insert the entry fresh: disconnect then removes it instead of restoring it.
+func dropAmbitModel(d *Doc, sets []Set) {
+	for _, s := range sets {
+		if len(s.Path) != 1 || s.Path[0] != "model" {
+			continue
+		}
+		if raw, ok := d.Get("model"); ok && isAmbitModel(raw) && !jsonEqual(raw, s.Value) {
+			d.Delete("model")
+		}
+	}
+}
+
+// isAmbitModel reports whether raw (the JSON text of a current value) is "ambit/<model>": a model of Ambit's own
+// provider in opencode and Kilo Code. Replacing it is no conflict.
+func isAmbitModel(raw string) bool {
+	var v string
+	return json.Unmarshal([]byte(raw), &v) == nil && strings.HasPrefix(v, "ambit/")
+}
+
+// modelsMap is the JSON object of the models of an opencode-style provider: {"id":{"name":"id"},...}.
+func modelsMap(ids []string) string {
+	var b strings.Builder
+	b.WriteString("{")
+	for i, id := range ids {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString(marshalString(id) + `:{"name":` + marshalString(id) + `}`)
+	}
+	return b.String() + "}"
 }
 
 // Plan is the result of planning a connect.

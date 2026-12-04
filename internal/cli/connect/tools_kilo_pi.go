@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"bytes"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,10 @@ func planJSON(in Input, sets []Set, user string) (*Plan, error) {
 	}
 	already := false
 	decided := map[string]bool{}
+	prefix := "ambit/"
+	if user == "pi" {
+		prefix = ""
+	}
 	if in.Prev != nil {
 		// Entries an earlier connect wrote are ours: take them out, and write them again below.
 		already = in.Exists && claudeAlready(d, sets)
@@ -29,6 +34,9 @@ func planJSON(in Input, sets []Set, user string) (*Plan, error) {
 			return nil, err
 		}
 	}
+	// A default model that is still there now was not written by Ambit's last connect: if it is one of Ambit's
+	// models, the person picked it in the tool, and it stays.
+	sets = keepPicked(d, sets, prefix, in.ModelIDs())
 	p := &Plan{}
 	var removed []string
 	for _, s := range sets {
@@ -41,7 +49,7 @@ func planJSON(in Input, sets []Set, user string) (*Plan, error) {
 		case strings.HasPrefix(s.Value, "{"):
 			p.Conflicts = append(p.Conflicts, Conflict{What: dotted(ptr) + " already exists", Why: "Ambit adds an entry of that name"})
 			removed = append(removed, ptr)
-		case !decided[ptr]:
+		case !decided[ptr] && !(prefix != "" && ptr == "/model" && isAmbitModel(got)):
 			p.Conflicts = append(p.Conflicts, Conflict{What: dotted(ptr) + " is set to another value", Why: user + " would keep using it instead of Ambit's"})
 		}
 	}
@@ -57,11 +65,15 @@ func planJSON(in Input, sets []Set, user string) (*Plan, error) {
 	for _, ptr := range removed {
 		d.Delete(splitPointer(ptr)...)
 	}
+	if prefix != "" {
+		dropAmbitModel(d, sets)
+	}
 	entries, err := d.Apply(sets)
 	if err != nil {
 		return nil, fmt.Errorf("%s — %w", in.Path, err)
 	}
 	p.After = d.Bytes()
+	p.Already = in.Exists && bytes.Equal(p.After, in.File) // a kept pick can leave the file as it is
 	p.Record = FileRecord{Path: in.Path, Entries: entries, Seed: seed, RemovedSecrets: removed, Created: !in.Exists}
 	if in.Prev != nil && in.Exists {
 		p.Record.Created, p.Record.Dirs, p.Record.Seed = in.Prev.Created, in.Prev.Dirs, in.Prev.Seed
@@ -98,7 +110,7 @@ func PlanKilo(in Input) (*Plan, error) {
 	ref := fileRef(in.KeyFile, in.GOOS)
 	sets := []Set{
 		{Path: []string{"provider", "ambit"}, Value: `{"npm":"@ai-sdk/openai-compatible","name":"Ambit","options":{"baseURL":` +
-			marshalString(in.URL+"/v1") + `,"apiKey":` + marshalString(ref) + `},"models":{` + marshalString(in.Model) + `:{"name":` + marshalString(in.Model) + `}}}`},
+			marshalString(in.URL+"/v1") + `,"apiKey":` + marshalString(ref) + `},"models":` + modelsMap(in.ModelIDs()) + `}`},
 		{Path: []string{"model"}, Value: marshalString("ambit/" + in.Model)},
 	}
 	if in.MCPURL != "" {
@@ -133,7 +145,20 @@ func PlanPiModels(in Input) (*Plan, error) {
 		return nil, err
 	}
 	return planJSON(in, []Set{{Path: []string{"providers", "ambit"}, Value: `{"baseUrl":` + marshalString(in.URL+"/v1") +
-		`,"api":"openai-completions","apiKey":` + marshalString(piKeyCommand(in)) + `,"models":[{"id":` + marshalString(in.Model) + `}]}`}}, "pi")
+		`,"api":"openai-completions","apiKey":` + marshalString(piKeyCommand(in)) + `,"models":` + piModels(in.ModelIDs()) + `}`}}, "pi")
+}
+
+// piModels is the JSON array of pi's models: [{"id":"..."},...].
+func piModels(ids []string) string {
+	var b strings.Builder
+	b.WriteString("[")
+	for i, id := range ids {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString(`{"id":` + marshalString(id) + `}`)
+	}
+	return b.String() + "]"
 }
 
 // PlanPiSettings plans the default provider and model in pi's settings.json.

@@ -126,7 +126,7 @@ function PageLinks({ section, badges, onNavigate, large }: { section: Section; b
       <ul aria-labelledby={heading}>
         {section.pages.filter((p) => !p.admin || me?.role === "admin").map((p) => (
           <li key={p.to}>
-            <Link to={p.to} onClick={onNavigate} activeOptions={{ exact: true, includeSearch: false }}
+            <Link to={p.to} onClick={onNavigate} activeOptions={{ exact: p.to === "/", includeSearch: false }}
               className={cn("group mx-2 my-px flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-muted hover:bg-hover hover:text-ink", ring, large && "min-h-11")}
               activeProps={{ className: "bg-surface font-medium text-ink shadow-[0_0_0_1px_var(--color-line)]" }}>
               <p.icon className="size-4 shrink-0 group-aria-[current=page]:text-accent-text" />

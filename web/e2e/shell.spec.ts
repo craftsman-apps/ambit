@@ -73,6 +73,22 @@ test.describe("menu: sections and pages", () => {
     await expect(pages(page)).toHaveText([/^Overview/, /^Models/, /^Access rules/, /^MCP servers/]);
   });
 
+  test("a sub-page keeps its menu item highlighted: exactly one link has aria-current, and Overview is not it", async ({ page }) => {
+    await page.setViewportSize(WIDE);
+    await mock(page, "admin");
+    await page.goto("/settings/apps/add/github");
+    await expect(menu(page)).toBeVisible();
+    const current = menu(page).locator("[aria-current='page']");
+    await expect(current).toHaveCount(1);
+    await expect(current).toHaveText("Apps");
+    await expect(section(page, "Settings")).toHaveAttribute("aria-pressed", "true");
+    // The home page is the one exact match: no other page makes Overview current.
+    await page.goto("/models");
+    await expect(menu(page).locator("[aria-current='page']")).toHaveText("Models");
+    await page.goto("/");
+    await expect(menu(page).locator("[aria-current='page']")).toHaveText("Overview");
+  });
+
   test("exactly one link has aria-current, and the list follows the page across sections", async ({ page }) => {
     await open(page, "/models");
     const current = menu(page).locator("[aria-current='page']");

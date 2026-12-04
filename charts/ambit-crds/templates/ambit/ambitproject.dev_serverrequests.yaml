@@ -238,10 +238,11 @@ spec:
               decidedBy:
                 type: string
               decision:
-                description: Empty while the request waits for an approver.
+                description: 'Empty while the request waits for an approver. Withdrawn: the requester took the request back.'
                 enum:
                 - Approved
                 - Denied
+                - Withdrawn
                 type: string
               pullRequest:
                 description: 'PullRequest is set in GitOps mode: approval opens it, and the Server appears when it is merged.'

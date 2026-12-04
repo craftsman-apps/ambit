@@ -47,8 +47,8 @@ const agentLine = (c: Call) => [`${c.agent} (${c.agentMode === "itself" ? "itsel
 // One step of an MCP app's request and approval (issue #112): who did what, on which server, and why it was refused.
 type AppEvent = { time: string; action: string; actor: string; role: string; server: string; request: string; requestedBy: string;
   image: string; url: string; comment: string; pullRequest: string; tools: string[]; reason: string };
-const actionLabel: Record<string, string> = { requested: "Requested", approved: "Approved", denied: "Denied", "pull-request-opened": "Approved; pull request opened",
-  "tools-approved": "Changed tools approved", removed: "Removed", "approve-refused": "Approve refused", "deny-refused": "Deny refused", "tools-approve-refused": "Tool approval refused" };
+const actionLabel: Record<string, string> = { requested: "Requested", approved: "Approved", denied: "Denied", withdrawn: "Withdrawn", added: "Added, no approval", "pull-request-opened": "Approved; pull request opened",
+  "tools-approved": "Changed tools approved", removed: "Removed", "approve-refused": "Approve refused", "deny-refused": "Deny refused", "withdraw-refused": "Withdraw refused", "add-refused": "Add refused", "tools-approve-refused": "Tool approval refused" };
 const appWhat = (e: AppEvent) => e.image || e.url || (e.tools.length ? e.tools.join(", ") : "");
 function appCsv(events: AppEvent[]) {
   const rows = events.map((e) => csvRow([utc(e.time), e.action, e.actor, e.role, e.server, e.request, e.requestedBy, appWhat(e), e.comment, e.reason, e.pullRequest]));

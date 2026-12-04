@@ -33,22 +33,24 @@ type failingDelete struct{ memStore }
 func (failingDelete) Delete(string) error { return errors.New("keyring is locked") }
 
 type connectRig struct {
-	t         *testing.T
-	kc, file  memStore
-	statePath string
-	home      string
-	env       map[string]string // the environment the commands see
-	secret    string            // what the hidden prompt returns; "" means there is no terminal to ask in
-	stdout    bytes.Buffer
-	stderr    bytes.Buffer
-	tty       bool
-	stdin     string
-	lockedKC  bool                               // deleting from the keychain fails
-	keychain  connect.Store                      // replaces the keychain when set
-	saveState func(*connect.State, string) error // replaces saving the state file when set
-	profile   string                             // the PowerShell profile path; "" means there is no PowerShell
-	policy    func() (string, error)             // the PowerShell execution policy; nil means it is not asked
-	opencode  string                             // what opencode --version prints; "" means opencode is not installed
+	t           *testing.T
+	kc, file    memStore
+	statePath   string
+	home        string
+	env         map[string]string // the environment the commands see
+	secret      string            // what the hidden prompt returns; "" means there is no terminal to ask in
+	stdout      bytes.Buffer
+	stderr      bytes.Buffer
+	tty         bool
+	stdin       string
+	lockedKC    bool                               // deleting from the keychain fails
+	keychain    connect.Store                      // replaces the keychain when set
+	saveState   func(*connect.State, string) error // replaces saving the state file when set
+	profile     string                             // the PowerShell profile path; "" means there is no PowerShell
+	policy      func() (string, error)             // the PowerShell execution policy; nil means it is not asked
+	opencode    string                             // what opencode --version prints; "" means opencode is not installed
+	openBrowser func(string) error                 // nil: the browser is not opened
+	signIn      consoleSignIn                      // the console sign-in of ambit key create; nil means there is none
 }
 
 func newRig(t *testing.T) *connectRig {
@@ -81,8 +83,8 @@ func (r *connectRig) run(args ...string) int {
 			}
 			return r.profile, nil
 		},
-		ScriptPolicy: r.policy,
-		HTTP:         func(string) *http.Client { return http.DefaultClient }, CallLimit: 300 * time.Millisecond, CallEvery: 20 * time.Millisecond,
+		ScriptPolicy: r.policy, SignIn: r.signIn, OpenBrowser: r.openBrowser,
+		HTTP: func(string) *http.Client { return http.DefaultClient }, CallLimit: 300 * time.Millisecond, CallEvery: 20 * time.Millisecond,
 		OpenCodeVersion: func() (string, error) {
 			if r.opencode == "" {
 				return "", errors.New(`exec: "opencode": executable file not found in $PATH`)

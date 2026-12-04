@@ -170,6 +170,19 @@ func (s *KeyService) opCtx(req context.Context) (context.Context, context.Cancel
 	return ctx, func() { stop(); cancel() }, nil
 }
 
+type createDetailKey struct{}
+
+// withCreateDetail makes the history record of the key that Create makes carry detail (the device sign-in request that
+// led to it).
+func withCreateDetail(ctx context.Context, detail string) context.Context {
+	return context.WithValue(ctx, createDetailKey{}, detail)
+}
+
+func createDetail(ctx context.Context) string {
+	d, _ := ctx.Value(createDetailKey{}).(string)
+	return d
+}
+
 func (s *KeyService) Create(ctx context.Context, sess Session, name string, scope Scope, days int) (string, Key, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -280,7 +293,7 @@ func (s *KeyService) createLocked(ctx context.Context, sess Session, name string
 	}
 	k.UID, k.ResourceVersion = string(sec.UID), sec.ResourceVersion
 	s.created[email] = append(recent, now)
-	s.event(ctx, email, "create", k.ID, email, "")
+	s.event(ctx, email, "create", k.ID, email, createDetail(ctx))
 	return plain, k, nil
 }
 

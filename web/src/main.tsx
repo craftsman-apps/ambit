@@ -21,6 +21,7 @@ import { SavingsPage } from "@/routes/savings";
 import { BudgetsPage } from "@/routes/budgets";
 import { DependenciesPage } from "@/routes/dependencies";
 import { KeysPage } from "@/routes/keys";
+import { CLIPage } from "@/routes/cli";
 import { AgentsPage } from "@/routes/agents";
 import { SettingsKeysPage } from "@/routes/settings-keys";
 import { ServiceAccountsPage } from "@/routes/service-accounts";
@@ -72,6 +73,7 @@ const routeTree = rootRoute.addChildren([
     getParentRoute: () => rootRoute, path: "/agents", component: AgentsPage,
     validateSearch: (s: Record<string, unknown>): { agent?: string } => ({ agent: typeof s.agent === "string" ? s.agent : undefined }),
   }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/cli", component: CLIPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/keys", component: SettingsKeysPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/service-accounts", component: ServiceAccountsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/audit", component: AuditPage,

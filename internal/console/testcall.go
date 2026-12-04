@@ -57,10 +57,12 @@ type TestCalls struct {
 // go through one) and follows no redirect (Go would copy the key's header to the target), and it verifies the certificate
 // for the route's host name; there is no setting to skip that.
 type GatewayClient struct {
-	base *url.URL
-	host string // the route's host name: the Host header and the TLS server name
-	path string // the MCP path
-	hc   *http.Client
+	base    *url.URL
+	host    string // the MCP route's host name: the Host header and the TLS server name
+	path    string // the MCP path
+	hc      *http.Client
+	llmHost string // the same for the LLM route (the model test button); "" when the install has no LLM URL
+	llmHC   *http.Client
 }
 
 var clusterHost = regexp.MustCompile(`\.svc(\.cluster\.local)?$`)
@@ -68,11 +70,24 @@ var clusterHost = regexp.MustCompile(`\.svc(\.cluster\.local)?$`)
 // NewGatewayClient refuses an address that is not a Service of this cluster, so a wrong setting can never send a key
 // outside it. rawURL is the Service address (the chart derives it; it is not an operator setting), mcpURL is the MCP URL
 // the chart shows to people (only its host name and path are used).
-func NewGatewayClient(rawURL, mcpURL string) (*GatewayClient, error) {
-	return newGatewayClient(rawURL, mcpURL, false)
+func NewGatewayClient(rawURL, mcpURL, llmURL string) (*GatewayClient, error) {
+	return newGatewayClient(rawURL, mcpURL, llmURL, false)
 }
 
-func newGatewayClient(rawURL, mcpURL string, anyHost bool) (*GatewayClient, error) {
+// newHTTPClient is an HTTP client for one route host: no proxy, no redirect, the certificate checked for that host name.
+func newHTTPClient(serverName string) *http.Client {
+	tr := &http.Transport{
+		Proxy:                 nil, // never a proxy, although HTTPS_PROXY may be set for the price list
+		TLSClientConfig:       &tls.Config{ServerName: serverName, MinVersion: tls.VersionTLS12},
+		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: testMCPTimeout,
+		DisableKeepAlives:     true,
+	}
+	return &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func newGatewayClient(rawURL, mcpURL, llmURL string, anyHost bool) (*GatewayClient, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		return nil, fmt.Errorf("the gateway address %q is not a http or https URL", rawURL)
@@ -84,16 +99,15 @@ func newGatewayClient(rawURL, mcpURL string, anyHost bool) (*GatewayClient, erro
 	if err != nil || m.Hostname() == "" {
 		return nil, fmt.Errorf("the MCP URL %q is not a URL", mcpURL)
 	}
-	tr := &http.Transport{
-		Proxy:                 nil, // never a proxy, although HTTPS_PROXY may be set for the price list
-		TLSClientConfig:       &tls.Config{ServerName: m.Hostname(), MinVersion: tls.VersionTLS12},
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: testMCPTimeout,
-		DisableKeepAlives:     true,
+	g := &GatewayClient{base: &url.URL{Scheme: u.Scheme, Host: u.Host}, host: m.Hostname(), path: cmpPath(m.Path), hc: newHTTPClient(m.Hostname())}
+	if llmURL != "" {
+		l, err := url.Parse(llmURL)
+		if err != nil || l.Hostname() == "" {
+			return nil, fmt.Errorf("the LLM URL %q is not a URL", llmURL)
+		}
+		g.llmHost, g.llmHC = l.Hostname(), newHTTPClient(l.Hostname())
 	}
-	hc := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &GatewayClient{base: &url.URL{Scheme: u.Scheme, Host: u.Host}, host: m.Hostname(), path: cmpPath(m.Path), hc: hc}, nil
+	return g, nil
 }
 
 func cmpPath(p string) string {
@@ -273,6 +287,7 @@ func (c *Catalog) registerTestCalls(mux *http.ServeMux, allow func(string, func(
 	}
 	mux.HandleFunc("POST /api/test/server/{name}/tools", allow("", func(w http.ResponseWriter, r *http.Request, s Session) { c.testServer(w, r, s, "tools") }))
 	mux.HandleFunc("POST /api/test/server/{name}/call", allow("", func(w http.ResponseWriter, r *http.Request, s Session) { c.testServer(w, r, s, "call") }))
+	c.registerTestModel(mux, allow)
 }
 
 // testServer is List tools (kind "tools") and Call a tool (kind "call").
@@ -320,7 +335,7 @@ func (c *Catalog) testServer(w http.ResponseWriter, r *http.Request, s Session, 
 	res := c.TestCalls.Gateway.runServerTest(ctx, key, srv.Name, kind, in.Tool)
 	res.MS, res.KeyID = time.Since(start).Milliseconds(), key.Key().ID
 	closeErr := key.Close(r.Context())
-	c.recordTest(r.Context(), s, srv.Name, kind, in.Tool, key.Key(), res, closeErr)
+	c.recordTest(r.Context(), s, "server", srv.Name, kind, in.Tool, key.Key(), res, closeErr)
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -430,15 +445,15 @@ func (g *GatewayClient) callTool(ctx context.Context, key *TestKey, session, ser
 
 // recordTest writes the Audit record of one press: who, which server and tool, the key ID, the outcome, and whether the key was
 // deleted. It never holds the key or its hash. Without an Audit store the console logs one line. A failure never changes the answer.
-func (c *Catalog) recordTest(ctx context.Context, s Session, server, kind, tool string, k Key, res TestResult, closeErr error) {
+func (c *Catalog) recordTest(ctx context.Context, s Session, objKind, object, kind, tool string, k Key, res TestResult, closeErr error) {
 	deleted := closeErr == nil
-	slog.Info("console test", "person", s.Email, "server", server, "action", kind, "tool", tool, "key", k.ID, "outcome", res.Outcome, "ms", res.MS, "keyDeleted", deleted)
+	slog.Info("console test", "person", s.Email, "object", objKind+"/"+object, "action", kind, "tool", tool, "key", k.ID, "outcome", res.Outcome, "ms", res.MS, "keyDeleted", deleted)
 	if c.AppAudit == nil {
 		return
 	}
 	rec := otlplog.Record(time.Now().UTC(), "console-test",
 		otlplog.Str("ambit.kind", "console-test"), otlplog.Str("ambit.actor", s.Email), otlplog.Str("ambit.actor.role", s.Role),
-		otlplog.Str("mcp.target", server), otlplog.Str("ambit.test.action", kind), otlplog.Str("ambit.test.tool", tool),
+		otlplog.Str("mcp.target", map[bool]string{true: object, false: ""}[objKind == "server"]), otlplog.Str("ambit.test.object", objKind+"/"+object), otlplog.Str("ambit.test.action", kind), otlplog.Str("ambit.test.tool", tool),
 		otlplog.Str("ambit.test.key_id", k.ID), otlplog.Str("ambit.test.created", k.Created.Format(time.RFC3339)),
 		otlplog.Str("ambit.test.outcome", res.Outcome), otlplog.Str("ambit.test.key_deleted", fmt.Sprint(deleted)))
 	c.AppAudit.exp.Send(rec)

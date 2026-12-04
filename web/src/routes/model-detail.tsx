@@ -1,17 +1,17 @@
 // The model page (/models/<name>) and its quick look (?model=<name> on the list): sections 1 to 4 are the quick look,
 // the page adds price and budgets, the test call and the danger zone. Built on the detail kit (components/detail.tsx).
-// Not built yet, so left out (they need other work): Send test call (#484), History (a model has no change record).
+// Not built yet, so left out (they need other work): History (a model has no change record).
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { getJSON, isProposed, sendJSON, useConfig, useMe, useModels, useRules, type ModelPrice, type ModelView, type PriceInfo, type PullRequest } from "@/api";
+import { getJSON, isProposed, sendJSON, useConfig, useMe, useModels, useRules, type ModelPrice, type ModelView, type PriceInfo, type PullRequest, type TestResult } from "@/api";
 import { Button } from "@/components/ui/button";
-import { Crumbs, DangerZone, DetailGate, DetailHeader, DetailPage, Empty, Facts, Menu, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
+import { Crumbs, DangerZone, DetailGate, DetailHeader, DetailPage, Empty, errorText, Facts, Menu, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { PullRequestNotice } from "@/components/pull-request";
 import { Shell, Status } from "@/components/shell";
 import { providerName } from "@/lib/providers";
 import { noRuleText } from "@/lib/detail";
-import { keySource, modelProblems, modelResults, modelSnippet, rulesNamingModel } from "@/lib/model-detail";
+import { keySource, modelProblems, modelResults, modelSnippet, modelTestNote, rulesNamingModel } from "@/lib/model-detail";
 import { CopyBlock, useKeys } from "@/routes/keys";
 import { RecentUse } from "@/routes/recent-use";
 import { KeyFields, emptyKeys, keyBody, type KeyValues } from "@/routes/add-model";
@@ -192,11 +192,34 @@ function PriceAndBudgets({ m }: { m: ModelView }) {
 }
 
 // Section 6: the call to copy. The model is the name clients send, never the object name.
+function SendTestCall({ m }: { m: ModelView }) {
+  const on = useConfig().data?.testModels;
+  const deleted = useDeleted();
+  const press = useMutation<TestResult, Error, void>({ mutationFn: () => sendJSON("POST", `/api/test/model/${encodeURIComponent(m.name)}/call`, {}) });
+  const can = !!on && !m.model.includes("*") && !deleted && !press.isPending;
+  return (
+    <div className="mb-4" data-testid="test-buttons">
+      <p className="mb-2 text-muted">{modelTestNote(on, m.model)}</p>
+      {!!on && !m.model.includes("*") && <Button variant="outline" className="w-auto" disabled={!can} onClick={() => press.mutate()}>Send test call</Button>}
+      <div role="status" aria-live="polite" className="mt-3 min-h-6" data-testid="test-result">
+        {press.isPending && <span className="text-muted">Checking...</span>}
+        {press.isError && <span className="text-bad">{errorText(press.error, "this test")}</span>}
+        {press.data && !press.isPending && (
+          <span className={press.data.outcome === "answered" ? "" : press.data.outcome === "refused" ? "text-warn" : "text-bad"}>
+            <span className="font-medium">{press.data.outcome === "answered" ? "Answered. " : press.data.outcome === "refused" ? "Refused. " : "Failed. "}</span>{press.data.text}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function TestModel({ m }: { m: ModelView }) {
   const keys = useKeys(false);
   const llm = keys.data?.urls?.llm ?? "http://<gateway address>";
   return (
     <Section id="test" title="Test this model" query={keys}>
+      <SendTestCall m={m} />
       <p className="mb-2">Run this in a terminal. It sends one small call as the key's owner and may cost a few tokens. Paste an <span className="font-mono">ambit_</span> key when it asks (it is not shown). You make a key on <Link to="/keys" className={linkClass}>Keys</Link>.</p>
       <CopyBlock text={modelSnippet(llm, m.model)} testId="model-snippet" label="Test call (curl)" />
       <table className="mt-3 w-full border-collapse text-small">

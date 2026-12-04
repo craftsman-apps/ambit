@@ -32,6 +32,28 @@ test.describe("model page", () => {
     await expect(page.getByTestId("model-snippet")).toContainText('"model":"nvidia/nemotron-3-ultra-550b-a55b:free"');
   });
 
+  test("Send test call: keyboard use, the answer is announced, a refusal says so, no key reaches the browser, and with the button off the page says why", async ({ page }) => {
+    const seen: NonNullable<Setup["seen"]> = [];
+    await setup(page, { seen, testCalls: true, testModels: true });
+    await page.goto("/models/z-ai-glm-5-3");
+    const result = page.getByTestId("test-result");
+    await expect(result).toHaveAttribute("role", "status");
+    await page.getByRole("button", { name: "Send test call" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(result).toContainText("Answered. glm answered in 0.8 s: ok.");
+    expect(seen.filter((x) => x.method === "POST").map((x) => x.path)).toEqual(["/api/test/model/z-ai-glm-5-3/call"]);
+    const held = await page.evaluate(async () => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie, location.href, await indexedDB.databases?.()]));
+    expect(held).not.toMatch(/ambit_[0-9A-Za-z]{10,}/);
+    await setup(page, { testCalls: true, testModels: true, testAnswer: { status: 200, body: { kind: "model", outcome: "refused", text: "No access rule lets you use GLM.", ms: 5, keyId: "k4" } } });
+    await page.goto("/models/z-ai-glm-5-3");
+    await page.getByRole("button", { name: "Send test call" }).click();
+    await expect(result).toContainText("Refused. No access rule lets you use GLM.");
+    await setup(page, { testCalls: true, testModels: false });
+    await page.goto("/models/z-ai-glm-5-3");
+    await expect(page.getByRole("button", { name: "Send test call" })).toHaveCount(0);
+    await expect(page.getByTestId("test-buttons")).toContainText("The test button is off on this installation");
+  });
+
   test("the list's Test link opens the page at its test section", async ({ page }) => {
     await setup(page);
     await page.goto("/models");

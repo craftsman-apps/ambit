@@ -618,8 +618,8 @@ func TestAuditModeWritesTrueAndTheRuleSuffix(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, _ = genGet(ctx, ns, "AgentgatewayModel", "gemma")
-	if e, _, _ := unstructured.NestedStringSlice(m.Object, "spec", "policies", "authorization", "policy", "matchExpressions"); len(e) != 1 || e[0] != "true" {
-		t.Errorf("audit mode expression %q, want [true]", e)
+	if e, _, _ := unstructured.NestedStringSlice(m.Object, "spec", "policies", "authorization", "policy", "matchExpressions"); len(e) != 1 || !strings.HasPrefix(e[0], "(true) && (") || !strings.Contains(e[0], `"model:gemma"`) {
+		t.Errorf("audit mode expression %q, want true with only the test-key clause", e)
 	}
 	c := ruleReady(t, ns, "eng")
 	if c.Status != metav1.ConditionTrue || c.Reason != "Compiled" || c.Message != "applied to every listed model and server; audit-only mode: recorded, not enforced" {

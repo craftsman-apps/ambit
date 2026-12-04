@@ -23,6 +23,15 @@ The trade-off: a new code path in the console makes keys and uses them. We accep
 | One new access-log attribute, `ambit.console_test`, and the Audit records of presses | chart `evidence/collector.yaml`, `internal/controller/accesslog.go`, `internal/console/audit.go`, a recorder like `AppRecorder` |
 | The buttons and result texts | `web/src/routes/model-detail.tsx`, `server-detail.tsx`, `web/src/lib/model-detail.ts`, `server-detail.ts` |
 
+### Step 2 as built (the model button)
+
+- **Files:** `internal/console/testmodel.go` (the endpoint `POST /api/test/model/{name}/call` and the flow), `internal/controller/consoletest.go` (`AddConsoleTestLLMClause`, the inventory `ConsoleTestLLMMissing` and the live check `ConsoleTestLLMLiveMissing`), `charts/ambit/templates/llm.yaml` (the LLM route accepts a test key on `/v1/chat/completions` only).
+- **The contract tag is now `consoleTestClause:2`**, so the first reconcile after the upgrade passes the activation gate. The mark `consoleTestLLM` is separate from `consoleTestMCP`; the model button reads only the first, the server buttons only the second.
+- **Per object:** a model object (and each endpoint object) gets the clause for `"model:" + modelOf(object)`; a fallback copy (`ambitproject.dev/fallback-target`) gets the refusal and does not use `modelOf()` (fix C); every router line gets the refusal. The failover virtual model has no policy of its own; its targets are the objects above.
+- **Flow (fix B):** the probe is `GET /v1/models?client_version=probe`, repeated only while the answer is 403 (every 500 ms, until the key is 10 seconds old); then one `POST /v1/chat/completions` with the Model's own name, `max_tokens` 32 and the fixed prompt "Reply with the single word: ok". The chat call is never repeated. The browser sends nothing but the Model's name in the path.
+- **A wildcard Model** (a name with `*`) is not tested: the console has no one name to send (409, and the button is off).
+- **Audit-only mode:** a 200 carries an added sentence that the gateway answers even when the rules would refuse; the console does not compute what the rules would have said.
+
 ## How the key is made
 
 1. The person presses a button. The browser sends `POST` with a JSON body and the session cookie (the same rules as every other console write: `Content-Type: application/json` is required and the cookie is `SameSite=Lax`). The body holds only `{"tool": "<name>"}` for **Call a tool** and is empty for the other two; unknown fields are refused.

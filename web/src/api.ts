@@ -87,6 +87,7 @@ export type Config = {
   accessMode: "enforce" | "audit"; modeSince?: string; rulesVersion?: string; rulesSince?: string;
   pending?: { mode: string; rulesVersion: string; step: string; error?: string; objects?: string[] };
   version?: string; // the installed Ambit version
+  testModels?: boolean; // "Send test call" on the model page works too
   testCalls?: boolean; // the test buttons of the server page work (console.testCalls.enabled, keys on)
 };
 // The answer to a press of a test button (docs/maintainers/console-test-key.md): plain words, never a key.

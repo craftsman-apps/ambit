@@ -37,7 +37,7 @@ export const requests = [
     requestedAt: "2026-12-02T10:00:00Z", decision: "", decidedBy: "", decidedAt: null, comment: "", pullRequest: "", state: "", note: "" },
 ];
 
-export type Setup = { role?: "admin" | "approver" | "viewer"; approvers?: { email: string; role: string }[]; gitops?: boolean; requests?: object[]; models?: object[]; servers?: object[]; modelsDelayMs?: number; modelsStatus?: number; rulesFail?: { value: boolean }; seen?: { method: string; path: string; body?: unknown }[]; dropAfter?: { name: string; value: boolean }; testCalls?: boolean; testAnswer?: { status: number; body: object } };
+export type Setup = { role?: "admin" | "approver" | "viewer"; approvers?: { email: string; role: string }[]; gitops?: boolean; requests?: object[]; models?: object[]; servers?: object[]; modelsDelayMs?: number; modelsStatus?: number; rulesFail?: { value: boolean }; seen?: { method: string; path: string; body?: unknown }[]; dropAfter?: { name: string; value: boolean }; testCalls?: boolean; testModels?: boolean; testAnswer?: { status: number; body: object } };
 
 export async function setup(page: Page, o: Setup = {}) {
   const role = o.role ?? "admin";
@@ -49,7 +49,11 @@ export async function setup(page: Page, o: Setup = {}) {
     const m = req.method();
     o.seen?.push({ method: m, path: p, body: m === "GET" ? undefined : req.postDataJSON() });
     if (p === "/api/me") return json(route, { email, name: email.split("@")[0], role, groups: ["eng"], bootstrap: false });
-    if (p === "/api/config") return json(route, { mode: o.gitops ? "gitops" : "direct", accessMode: "enforce", repository: "acme/platform", testCalls: o.testCalls });
+    if (p === "/api/config") return json(route, { mode: o.gitops ? "gitops" : "direct", accessMode: "enforce", repository: "acme/platform", testCalls: o.testCalls, testModels: o.testModels });
+    if (/^\/api\/test\/model\/[^/]+\/call$/.test(p) && m === "POST") {
+      const a = o.testAnswer ?? { status: 200, body: { kind: "model", outcome: "answered", text: "glm answered in 0.8 s: ok. A test call may cost a few tokens.", ms: 800, keyId: "k3" } };
+      return json(route, a.body, a.status);
+    }
     if (/^\/api\/test\/server\/[^/]+\/(tools|call)$/.test(p) && m === "POST") {
       const a = o.testAnswer ?? { status: 200, body: { kind: p.endsWith("/tools") ? "tools" : "call", outcome: "answered", text: p.endsWith("/tools") ? "2 tools: get_current_time, convert_time." : "get_current_time answered.", ms: 12, keyId: "k1" } };
       return json(route, a.body, a.status);

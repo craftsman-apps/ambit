@@ -2,11 +2,13 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/craftsman-apps/ambit/internal/identity"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -177,9 +179,27 @@ func ConsoleTestLLMLiveMissing(ctx context.Context, live client.Reader, ns strin
 		}
 		cur := &unstructured.Unstructured{}
 		cur.SetGroupVersionKind(o.GroupVersionKind())
-		if err := live.Get(ctx, client.ObjectKey{Namespace: ns, Name: o.GetName()}, cur); err != nil || !ownedByAmbit(cur) || !llmClauseOK(cur) {
+		// The live object must be the same kind of object: a model object whose authorization block is gone has no clause to
+		// check, and is not "outside the scope" of the clause.
+		if err := live.Get(ctx, client.ObjectKey{Namespace: ns, Name: o.GetName()}, cur); err != nil || !ownedByAmbit(cur) ||
+			llmModelObject(o) != llmModelObject(cur) || !llmClauseOK(cur) {
 			missing = append(missing, o.GetName())
 		}
 	}
+	// The chart's LLM auth policy must be the one that lets a test key use the chat path only (it deploys with the chart, and the
+	// gateway may still serve the older one for a moment after an upgrade).
+	pol := &unstructured.Unstructured{}
+	pol.SetGroupVersionKind(schema.GroupVersionKind{Group: "agentgateway.dev", Version: "v1alpha1", Kind: "AgentgatewayPolicy"})
+	if err := live.Get(ctx, client.ObjectKey{Namespace: ns, Name: LLMAuthPolicy}, pol); err != nil || !llmAuthLimitsTestKeys(pol) {
+		missing = append(missing, LLMAuthPolicy)
+	}
 	return missing
+}
+
+// LLMAuthPolicy is the chart's AgentgatewayPolicy of the LLM route (charts/ambit/templates/llm.yaml).
+const LLMAuthPolicy = "ambit-llm-auth"
+
+func llmAuthLimitsTestKeys(p *unstructured.Unstructured) bool {
+	e, _, _ := unstructured.NestedStringSlice(p.Object, "spec", "traffic", "authorization", "policy", "matchExpressions")
+	return slices.Contains(e, identity.NoConsoleTest+` || request.path == "/v1/chat/completions"`)
 }

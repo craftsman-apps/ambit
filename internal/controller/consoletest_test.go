@@ -218,22 +218,44 @@ func TestConsoleTestLLMMarkIsWrittenAndRemovedByItself(t *testing.T) {
 func TestLiveLLMClauseNeedsObjectsAmbitOwns(t *testing.T) {
 	desired := agentgatewayModel(model("a", "model-a"), Access{AllSignedIn: true}, route)
 	AddConsoleTestLLMClause([]*unstructured.Unstructured{desired})
-	mk := func(managed bool, e string) client.Reader {
+	llmAuth := func(expr string) *unstructured.Unstructured {
+		o := policyWith(LLMAuthPolicy, "traffic", expr)
+		o.SetNamespace("ns")
+		return o
+	}
+	goodAuth := llmAuth(identity.NoConsoleTest + ` || request.path == "/v1/chat/completions"`)
+	mk := func(managed bool, e string, auth *unstructured.Unstructured) client.Reader {
 		o := desired.DeepCopy()
 		o.SetNamespace("ns")
-		_ = unstructured.SetNestedStringSlice(o.Object, []string{e}, modelAuthPath...)
+		if e == "" { // the authorization block is gone
+			unstructured.RemoveNestedField(o.Object, "spec", "policies", "authorization")
+		} else {
+			_ = unstructured.SetNestedStringSlice(o.Object, []string{e}, modelAuthPath...)
+		}
 		o.SetLabels(map[string]string{})
 		o.SetOwnerReferences(nil)
 		if managed {
 			o.SetLabels(map[string]string{"app.kubernetes.io/managed-by": "ambit"})
 		}
-		return fake.NewClientBuilder().WithObjects(o).Build()
+		b := fake.NewClientBuilder().WithObjects(o)
+		if auth != nil {
+			b = b.WithObjects(auth)
+		}
+		return b.Build()
 	}
 	with := expr(t, desired)
 	for name, tc := range map[string]struct {
 		r    client.Reader
 		miss bool
-	}{"own with clause": {mk(true, with), false}, "own without": {mk(true, "true"), true}, "foreign with a copy": {mk(false, with), true}, "absent": {fake.NewClientBuilder().Build(), true}} {
+	}{
+		"own with clause":                    {mk(true, with, goodAuth), false},
+		"own without the clause":             {mk(true, "true", goodAuth), true},
+		"foreign with a copy":                {mk(false, with, goodAuth), true},
+		"absent":                             {fake.NewClientBuilder().WithObjects(goodAuth).Build(), true},
+		"the authorization block is gone":    {mk(true, "", goodAuth), true},
+		"the LLM auth policy is the old one": {mk(true, with, llmAuth(`request.path in ["/v1/chat/completions", "/v1/embeddings"]`)), true},
+		"no LLM auth policy":                 {mk(true, with, nil), true},
+	} {
 		if got := ConsoleTestLLMLiveMissing(t.Context(), tc.r, "ns", []*unstructured.Unstructured{desired}); (len(got) > 0) != tc.miss {
 			t.Errorf("%s: %v", name, got)
 		}

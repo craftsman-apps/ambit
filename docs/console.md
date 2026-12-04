@@ -27,7 +27,7 @@ Admins also see a note at the bottom when personal keys of other people stop wit
 
 ### The 7-day chart
 
-The chart shows the calls of the last 7 days, one bar per day (UTC days): LLM calls in the dark colour and MCP tool calls in the light colour, with the total above each bar. Today is marked **so far**. Next to it are the estimated cost, the share of tokens without a model price, and the failed calls. **Open Usage** opens the Usage page. The numbers come from the same summary as Usage, so each day is the same number there. Only admins see the chart.
+The chart shows the calls of the last 7 days, one bar per day (UTC days): LLM calls as a filled bar and MCP tool calls as a lighter, outlined bar on top of it, with the total above each bar. Today is marked **so far**. Next to it are the estimated cost, the share of tokens without a model price, and the failed calls. **Open Usage** opens the Usage page. The numbers come from the same summary as Usage, so each day is the same number there. Only admins see the chart.
 
 ### The six cards
 

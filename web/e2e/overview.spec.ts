@@ -262,6 +262,41 @@ test("an admin asks for every agent and the admin endpoints", async ({ page }) =
   for (const p of ["/api/dependencies", "/api/budgets", "/api/admin/keys", "/api/usage/summary?period=7d&compare=true", "/api/agents?all=true"]) expect(seen.some((u) => u === p)).toBe(true);
 });
 
+test("a viewer sees problems of the models they may use by name only; a display name of someone else's model does not count", async ({ page }) => {
+  const s = fresh();
+  s.me = { ...s.me, role: "viewer" };
+  s.models = [model("prod", { ready: "True" }), model("other", { displayName: "prod", ready: "False" })];
+  s.access = { groups: [], models: ["prod"], servers: [] };
+  await open(page, s);
+  await expect(strip(page).getByTestId("need-model")).toHaveCount(0);
+});
+
+test("an approver's own request is not theirs to decide; a viewer is warned about their own agent key", async ({ page }) => {
+  const s = fresh();
+  s.me = { ...s.me, role: "approver" };
+  s.requests = [{ ...request("jira"), requestedBy: "user10@example.com" }, request("linear")];
+  s.ownKeys = [key("bot-key", { agent: "bot", status: "stops-soon" })];
+  await open(page, s);
+  await expect(strip(page).getByTestId("need-request")).toContainText("An MCP server request waits for an approver: linear");
+  await expect(strip(page).getByTestId("need-key-agent")).toContainText("An agent key stops within 7 days: bot");
+});
+
+test("a budget counts as near its limit by a person's dollars too", async ({ page }) => {
+  const s = fresh();
+  s.budgets = [{ ...budget("eng", 1), userDollarLimit: "10", users: [{ email: "a@example.com", used: 1, spent: 9 }] }];
+  await open(page, s);
+  await expect(strip(page).getByTestId("need-budget")).toContainText("eng");
+});
+
+test("seven quiet days do not send an established install back to the setup list while something needs you", async ({ page }) => {
+  const s = fresh();
+  s.daily = []; s.previous = [];
+  s.models = [model("gpt", { ready: "False" })];
+  await open(page, s);
+  await expect(page.getByTestId("setup-list")).toHaveCount(0);
+  await expect(strip(page).getByTestId("need-model")).toBeVisible();
+});
+
 // ---- Menu badges read the same list ----
 
 test("the menu badges add up to the strip's count", async ({ page }) => {

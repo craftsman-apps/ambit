@@ -58,13 +58,16 @@ export function useAttention(): AttentionItem[] {
   const access = useMyAccess().data;
   const config = useConfig().data;
   const conns = useConnections().data ?? [];
-  const deps = useDependencies().data ?? [];
-  const budgets = useBudgets().data ?? [];
+  // A disabled query still returns what an earlier admin session cached in this tab, so admin data is read only for an admin.
+  const adminList = <T,>(d: T[] | undefined): T[] => (admin && Array.isArray(d) ? d : []);
+  const deps = adminList(useDependencies().data);
+  const budgets = adminList(useBudgets().data);
+  const allKeysData = useAllKeys().data;
+  const allKeys = admin ? keysOf(allKeysData) : [];
   const agents = useAgentList().data?.agents ?? [];
-  const allKeys = keysOf(useAllKeys().data);
   const ownKeys = keysOf(useOwnKeys().data);
-  const unfinishedModels = useUnfinishedModels().data ?? [];
-  const unfinishedApps = useUnfinishedApps().data ?? [];
+  const unfinishedModels = adminList(useUnfinishedModels().data);
+  const unfinishedApps = adminList(useUnfinishedApps().data);
 
   const items: AttentionItem[] = [];
   const add = (kind: Kind, names: string[], severity: Severity = SEVERITY_OF[kind]) => {
@@ -77,13 +80,12 @@ export function useAttention(): AttentionItem[] {
   const label = (x: { displayName?: string; name: string }) => x.displayName || x.name;
 
   // A person who is not an admin sees the models and servers their rules give them, not the whole list.
-  const mine = <T extends { name: string; displayName?: string }>(all: T[], names: string[] | undefined) =>
-    admin ? all : all.filter((x) => names?.includes(x.name) || names?.includes(x.displayName ?? ""));
+  const mine = <T extends { name: string }>(all: T[], names: string[] | undefined) => (admin ? all : all.filter((x) => names?.includes(x.name)));
   add("health", deps.filter((d) => !d.healthy).map((d) => d.name));
   add("model", mine(models, access?.models).filter((m) => m.ready !== "True").map(label));
   add("server", mine(servers, access?.servers?.map((s) => s.server)).filter((s) => s.ready !== "True").map(label));
   if (admin) add("server-tools", servers.filter((s) => s.changedTools.length > 0).map(label));
-  if (admin || role === "approver") add("request", requests.filter((q) => !q.decision && !q.state).map(label));
+  if (admin || role === "approver") add("request", requests.filter((q) => !q.decision && !q.state && (admin || q.requestedBy !== me?.email)).map(label)); // an approver cannot decide their own request
   add("unfinished", unfinishedModels.map((u) => u.model ?? u.operation));
   add("unfinished-app", unfinishedApps.map((u) => u.app ?? u.operation));
   add("agent", agents.filter((a) => a.stopNotConfirmedAt && a.state !== "stopped").map(label));
@@ -95,8 +97,10 @@ export function useAttention(): AttentionItem[] {
     add("key-service", soon.filter((k) => !k.agent && k.owner?.endsWith(SERVICE_DOMAIN)).map((k) => k.name));
   }
   add("key-own", ownKeys.filter((k) => k.status === "stops-soon" && !k.agent).map((k) => k.name));
+  if (!admin) add("key-agent", ownKeys.filter((k) => k.status === "stops-soon" && k.agent).map((k) => k.agent!)); // an admin has them in the list of all keys
   const near = budgets.filter((b) => (b.groupLimit && b.groupUsed >= 0.8 * b.groupLimit) || (b.userLimit && b.users.some((u) => u.used >= 0.8 * b.userLimit!))
-    || (Number(b.groupDollarLimit) > 0 && b.groupSpent >= 0.8 * Number(b.groupDollarLimit)));
+    || (Number(b.groupDollarLimit) > 0 && b.groupSpent >= 0.8 * Number(b.groupDollarLimit))
+    || (Number(b.userDollarLimit) > 0 && b.users.some((u) => u.spent >= 0.8 * Number(b.userDollarLimit))));
   add("budget", near.map((b) => b.group));
   if (admin && config?.pending) add("change", [config.pending.step || "pending"], config.pending.error ? "fails" : "waits");
   if (admin) add("rule", rules.filter((r) => r.ready !== "True").map(label));

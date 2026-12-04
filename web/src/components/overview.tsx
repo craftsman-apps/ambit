@@ -185,16 +185,16 @@ export function ChartCard({ data, state, today }: { data?: UsageSummary; state: 
                     className="flex min-w-0 flex-col items-center gap-1 text-center text-small">
                     <span className="tabular-nums text-muted" aria-hidden="true">{compact(d.total)}</span>
                     <span className="flex h-24 w-full max-w-12 flex-col justify-end border-b border-line" aria-hidden="true">
-                      {d.mcp > 0 && <span className="block min-h-px bg-accent-text/55" style={{ height: `${(d.mcp / max) * 100}%` }} />}
-                      {d.llm > 0 && <span className="block min-h-px border-t border-surface bg-accent" style={{ height: `${(d.llm / max) * 100}%` }} />}
+                      {d.mcp > 0 && <span className="block min-h-1 border-2 border-accent-text bg-accent-text/20" style={{ height: `${(d.mcp / max) * 100}%` }} />}
+                      {d.llm > 0 && <span className="block min-h-px bg-accent-text" style={{ height: `${(d.llm / max) * 100}%` }} />}
                     </span>
                     <span className="block h-9 text-muted" aria-hidden="true">{dayName(d.day)}{d.today && <span className="block">so far</span>}</span>
                   </li>
                 ))}
               </ul>
               <p className="mt-2 flex flex-wrap gap-x-4 text-small text-muted">
-                <span><i className="mr-1 inline-block size-2.5 bg-accent align-baseline" aria-hidden="true" />LLM calls {llm.toLocaleString("en-US")}</span>
-                <span><i className="mr-1 inline-block size-2.5 bg-accent-text/55 align-baseline" aria-hidden="true" />MCP tool calls {mcp.toLocaleString("en-US")}</span>
+                <span><i className="mr-1 inline-block size-2.5 bg-accent-text align-baseline" aria-hidden="true" />LLM calls {llm.toLocaleString("en-US")}</span>
+                <span><i className="mr-1 inline-block size-2.5 border-2 border-accent-text bg-accent-text/20 align-baseline" aria-hidden="true" />MCP tool calls {mcp.toLocaleString("en-US")}</span>
               </p>
             </div>
             <dl className="grid content-start gap-y-2 text-body" data-testid="chart-rows">

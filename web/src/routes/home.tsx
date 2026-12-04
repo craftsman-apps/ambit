@@ -51,7 +51,10 @@ export function HomePage() {
     calls: callsKnown ? summary!.totals.requests : null, signIn: !me?.bootstrap });
   const stepList: Step[] = steps.map((s) => s.id === "call" && !callsKnown ? { ...s, note: "Ambit cannot see calls: there is no audit trail." } : s);
   const ready = models.isSuccess && rules.isSuccess && servers.isSuccess && (usage.isSuccess || usage.isError);
-  const newInstall = admin && ready && !setupDone(steps, callsKnown);
+  // Seven quiet days must not send an established install back to setup: when only the first call is missing and something
+  // needs you, the strip is shown.
+  const onlyCallMissing = steps.filter((x) => !x.done && !x.optional).every((x) => x.id === "call");
+  const newInstall = admin && ready && !setupDone(steps, callsKnown) && !(onlyCallMissing && items.length > 0);
 
   const retry = (...q: { refetch: () => unknown }[]) => () => q.forEach((x) => x.refetch());
   const st = (...q: { isPending: boolean; isError: boolean; error: unknown; refetch: () => unknown }[]) => ({
@@ -104,17 +107,17 @@ export function HomePage() {
             <OverviewCard id="refusals" title="Refusals and guard" footer={{ to: "/audit", label: "Audit", search: { outcome: "refused" } }}
               state={noAudit(refused.error) ? { error: refused.error } : st(refused, guard)}
               status={noAudit(refused.error) ? "Empty" : cardStatus([], "rules", false, risen(refusedNow, refusedBefore))}
-              main={refused.data?.total ?? refused.data?.calls?.length} caption="refused calls, last 24 hours"
+              main={refused.data?.total ?? ((refused.data?.calls?.length ?? 0) >= 5 ? "5+" : refused.data?.calls?.length)} caption="refused calls, last 24 hours"
               rows={[...(refused.data?.calls ?? []).slice(0, guard.data?.total ? 3 : 4).map((c) => callRow(c, now)),
                 ...(guard.data?.total ? [`${guard.data.total} call${guard.data.total === 1 ? "" : "s"} changed by the prompt guard (24 h)`] : [])]}
               quiet="No call was refused." />
           )}
-          <OverviewCard id="agents" title="Agents and keys" state={st(agents, conns)} footer={{ to: "/agents", label: "Agents" }}
+          <OverviewCard id="agents" title="Agents and keys" state={st(agents)} footer={{ to: "/agents", label: "Agents" }}
             status={status("agents", (agents.data?.agents?.length ?? 0) === 0)} main={agents.data?.agents?.length}
             caption={admin ? "agents" : "your agents"} rows={rowsOf(items, "agents")}
             quiet={(agents.data?.agents?.length ?? 0) === 0 ? "No agents yet." : "No agent or key needs you."} />
           {admin && (
-            <OverviewCard id="budgets" title="Budgets" state={st(budgets)} footer={{ to: "/budgets", label: "Budgets" }}
+            <OverviewCard id="budgets" title="Budgets" state={noAudit(budgets.error) ? {} : st(budgets)} footer={{ to: "/budgets", label: "Budgets" }}
               status={status("budgets", (budgets.data?.length ?? 0) === 0)} main={budgets.data?.length}
               caption={`${nearBudgets?.count ?? 0} at 80% or more of today's limit`} rows={rowsOf(items, "budgets")}
               quiet={(budgets.data?.length ?? 0) === 0 ? "No budgets yet." : "No budget is near its limit."} />

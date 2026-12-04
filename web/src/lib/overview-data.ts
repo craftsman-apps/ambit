@@ -20,8 +20,8 @@ export function useDependencies() {
     queryFn: () => getJSON<Dependency[]>("/api/dependencies") });
 }
 
-export type BudgetLite = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupUsed: number; users: { used: number }[];
-  groupDollarLimit: string; groupSpent: number; ready: string };
+export type BudgetLite = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupUsed: number; users: { used: number; spent: number }[];
+  groupDollarLimit: string; userDollarLimit: string; groupSpent: number; ready: string };
 export const useBudgets = () => useQuery({ queryKey: ["budgets"], enabled: useIsAdmin(), retry: 1, staleTime: 30_000, queryFn: () => getJSON<BudgetLite[]>("/api/budgets") });
 
 export type AgentList = { agents: AgentView[]; settings: AgentSettings };

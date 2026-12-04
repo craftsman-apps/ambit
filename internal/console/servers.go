@@ -618,8 +618,13 @@ func (c *Catalog) addServer(w http.ResponseWriter, r *http.Request, s Session) {
 	if !decodeInto(w, r, &in) {
 		return
 	}
-	if err := c.validateRequest(r, in); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	if err := c.validateRequest(r, &in); err != nil {
+		var fe *fieldError
+		if errors.As(err, &fe) {
+			writeFieldErr(w, fe)
+		} else {
+			serverErr(w, err)
+		}
 		return
 	}
 	srv := &v1.Server{

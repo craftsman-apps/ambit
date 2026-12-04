@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { sendJSON } from "@/api";
 import { Button } from "@/components/ui/button";
@@ -16,16 +16,18 @@ export function CLIPage() {
   const [done, setDone] = useState<"confirmed" | "denied" | null>(null);
   const result = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  const focus = (el: React.RefObject<HTMLDivElement | null>) => setTimeout(() => el.current?.focus(), 0);
+  // After each step, keyboard and screen reader users are taken to the new content.
+  useEffect(() => { if (request) panel.current?.focus(); }, [request]);
+  useEffect(() => { if (done) result.current?.focus(); }, [done]);
   const lookup = useMutation({
     gcTime: 0,
     mutationFn: () => sendJSON("POST", "/api/cli/lookup", { code: code.trim() }) as Promise<CLIRequest>,
-    onSuccess: (r) => { setRequest(r); focus(panel); },
+    onSuccess: (r) => setRequest(r),
   });
   const decide = useMutation({
     gcTime: 0,
     mutationFn: (approve: boolean) => sendJSON("POST", `/api/cli/requests/${encodeURIComponent(request!.id)}/${approve ? "confirm" : "deny"}`, {}).then(() => approve),
-    onSuccess: (approve) => { setDone(approve ? "confirmed" : "denied"); setRequest(null); setCode(""); focus(result); },
+    onSuccess: (approve) => { setDone(approve ? "confirmed" : "denied"); setRequest(null); setCode(""); },
   });
   return (
     <Shell crumb="You / Sign in a command">
@@ -39,7 +41,7 @@ export function CLIPage() {
           {done === "denied" && <p className="rounded-md border border-line p-3" data-testid="cli-denied">Denied. The command stops, and no key is created.</p>}
         </div>
         {!request && !done && (
-          <form className="space-y-3 rounded-md border border-line p-4" aria-label="Code" onSubmit={(e) => { e.preventDefault(); lookup.mutate(); }}>
+          <form className="space-y-3 rounded-md border border-line p-4" aria-label="Enter the code" onSubmit={(e) => { e.preventDefault(); lookup.mutate(); }}>
             <label className="block"><span className="mb-1 block text-muted">Code</span>
               <input className={`${field} font-mono uppercase tracking-widest`} value={code} onChange={(e) => setCode(e.target.value)} maxLength={16}
                 placeholder="ABCD-2345" autoComplete="off" autoCapitalize="characters" spellCheck={false} autoFocus required aria-describedby="cli-code-help" /></label>

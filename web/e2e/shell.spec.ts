@@ -488,7 +488,8 @@ test.describe("phone width (390 px)", () => {
     expect(box.height).toBeGreaterThanOrEqual(44);
   });
 
-  test("the page never scrolls sideways on any page", async ({ page }) => {
+  for (const scheme of ["light", "dark"] as const) test(`the page never scrolls sideways on any page (${scheme})`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
     await page.setViewportSize(PHONE);
     await mock(page);
     for (const path of ["/", "/models", "/access-rules?rule=eng", "/servers", "/budgets", "/audit", "/usage", "/savings", "/connections", "/keys", "/agents",
@@ -496,7 +497,7 @@ test.describe("phone width (390 px)", () => {
       await page.goto(path);
       await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
       await page.waitForLoadState("networkidle");
-      expect(await noSidewaysScroll(page), `${path} scrolls sideways`).toBe(true);
+      expect(await noSidewaysScroll(page), `${path} scrolls sideways (${scheme})`).toBe(true);
     }
   });
 

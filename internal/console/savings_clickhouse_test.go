@@ -101,10 +101,10 @@ func guardRecord(server, typ, groups string, in, out int) map[string]string {
 func TestSummariesOnClickHouse(t *testing.T) {
 	a := clickhouseTestDB(t, "savings_test")
 	ctx := context.Background()
-	if err := EnsureSummaries(ctx, a.DB, 365); err != nil {
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnsureSummaries(ctx, a.DB, 400); err != nil { // idempotent, and a changed retention is applied
+	if err := EnsureSummaries(ctx, a.DB, 400, 400); err != nil { // idempotent, and a changed retention is applied
 		t.Fatalf("second run: %v", err)
 	}
 	d1, d2 := time.Date(2026, 10, 30, 23, 59, 59, 0, time.UTC), time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
@@ -283,7 +283,7 @@ func TestSinceIsTheViewCreationDay(t *testing.T) {
 		before = today
 	}
 	insertLog(t, a, before, llm("user1@example.com", `["eng"]`, "gemma", "", 100, 10)) // before the views exist
-	if err := EnsureSummaries(ctx, a.DB, 365); err != nil {
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
 		t.Fatal(err)
 	}
 	insertLog(t, a, now, llm("user2@example.com", `["eng"]`, "gemma", "", 200, 20))

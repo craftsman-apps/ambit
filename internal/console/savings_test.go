@@ -240,13 +240,13 @@ func (f *fakeDB) ExecContext(_ context.Context, q string, _ ...any) (sql.Result,
 // retention changes only the TTL statements.
 func TestEnsureSummaries(t *testing.T) {
 	a, b := &fakeDB{}, &fakeDB{}
-	if err := EnsureSummaries(context.Background(), a, 1095); err != nil {
+	if err := EnsureSummaries(context.Background(), a, 1095, 365); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnsureSummaries(context.Background(), b, 365); err != nil {
+	if err := EnsureSummaries(context.Background(), b, 365, 400); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.stmts) != 9 { // three tables and views, three TTL statements
+	if len(a.stmts) != 12 { // three tables and views, three TTL statements, then the usage table, its view and its TTL
 		t.Fatalf("%d statements", len(a.stmts))
 	}
 	for _, q := range a.stmts[:6] {
@@ -261,6 +261,11 @@ func TestEnsureSummaries(t *testing.T) {
 		!strings.Contains(a.stmts[8], classifierTable) {
 		t.Errorf("TTL statements: %q / %q", a.stmts[6], b.stmts[8])
 	}
+	// ambit_calls_daily_v2 follows the raw retention (the second number), not the summary retention.
+	if !strings.Contains(a.stmts[9], callsTable) || !strings.Contains(a.stmts[9], "TTL day + INTERVAL 365 DAY") || !strings.Contains(b.stmts[9], "TTL day + INTERVAL 400 DAY") ||
+		!strings.Contains(a.stmts[11], "MODIFY TTL day + INTERVAL 365 DAY") {
+		t.Errorf("usage table TTL: %q / %q", a.stmts[9], a.stmts[11])
+	}
 	for _, q := range a.stmts {
 		if strings.Contains(q, "{days}") {
 			t.Errorf("placeholder left: %.80s", q)
@@ -274,7 +279,7 @@ func TestSummaryFailureShownOnThePage(t *testing.T) {
 	a := &Audit{}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.sumMu.Lock()
-	a.sum = summaryState{err: EnsureSummaries(ctx, db, 30)}
+	a.sum = summaryState{err: EnsureSummaries(ctx, db, 30, 30)}
 	a.sumMu.Unlock()
 	cancel()
 	rec := httptest.NewRecorder()
@@ -295,7 +300,7 @@ func TestRunSummariesRetries(t *testing.T) {
 	}}
 	a := &Audit{DB: nil}
 	done := make(chan struct{})
-	go func() { a.runSummaries(t.Context(), db, 30, time.Millisecond); close(done) }()
+	go func() { a.runSummaries(t.Context(), db, 30, 30, time.Millisecond); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):

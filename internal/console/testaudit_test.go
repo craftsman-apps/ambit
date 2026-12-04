@@ -112,7 +112,9 @@ func TestRefusedPressesAreRecorded(t *testing.T) {
 
 type panicTransport struct{}
 
-func (panicTransport) RoundTrip(*http.Request) (*http.Response, error) { panic("the gateway client broke") }
+func (panicTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	panic("the gateway client broke")
+}
 
 // If the call panics, the key is still deleted and its slot is given back (otherwise two panics would end the person's presses).
 func TestAPanicDuringThePressStillDeletesTheKey(t *testing.T) {

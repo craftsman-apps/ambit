@@ -159,6 +159,10 @@ export const useRule = (name?: string) =>
   useQuery({ queryKey: ["rule", name], enabled: !!name, queryFn: () => getJSON<RuleDetail>(`/api/access-rules/${encodeURIComponent(name!)}`) });
 export const useServers = () => useQuery({ queryKey: ["servers"], queryFn: () => getJSON<ServerView[]>("/api/servers") });
 export const useRequests = () => useQuery({ queryKey: ["server-requests"], queryFn: () => getJSON<RequestView[]>("/api/server-requests") });
+// The other approvers and admins who signed in to the console in the last 90 days (never the caller). Empty: nobody else
+// is known who could decide, so a request would wait. Ambit has no user directory; it knows only people who signed in.
+export type Approvers = { approvers: { email: string; role: "admin" | "approver" }[] };
+export const useApprovers = () => useQuery({ queryKey: ["approvers"], queryFn: () => getJSON<Approvers>("/api/server-requests/approvers") });
 export const useMyAccess = () => useQuery({ queryKey: ["my-access"], queryFn: () => getJSON<MyAccess>("/api/me/access") });
 export const useConfig = () => useQuery({ queryKey: ["config"], staleTime: 60_000, refetchInterval: 60_000, queryFn: () => getJSON<Config>("/api/config") });
 export const useChanges = (enabled: boolean) =>

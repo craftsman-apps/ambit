@@ -31,6 +31,7 @@ async function setup(page: Page, o: { answers?: Record<string, Answer[]>; models
     if (p === "/api/access-rules") return json(route, o.rules ?? []);
     if (p === "/api/groups") return json(route, [{ name: "ops", source: "rules" }]);
     if (p === "/api/connections") return json(route, []);
+    if (p === "/api/server-requests/approvers") return json(route, { approvers: [{ email: "user09@example.com", role: "approver" }] });
     if (p === "/api/server-requests") return json(route, []);
     if (p === "/api/admin/service-accounts") return json(route, { settings: { enabled: true, maxDays: 90 }, accounts: [], urls: {} });
     if (p === "/api/settings/keys") return json(route, { enabled: true, inactivityDays: 30, maxDays: 365, lastUsedAvailable: true });
@@ -157,7 +158,7 @@ test("MCP server request: a name with symbols, the saved name, and the image and
   const sent = await setup(page, { servers: [{ name: "postgres-read-only", displayName: "Postgres", image: "", url: "", connection: "", transport: "stdio", ready: "True", message: "", tools: [], rules: [], changedTools: [], toolPinningOff: false }] });
   await signIn(page);
   await page.goto("/servers");
-  await page.getByRole("button", { name: "Request a server" }).click();
+  await page.getByRole("link", { name: "Request a server" }).click();
   const form = page.getByRole("form", { name: "Request a server" });
   await form.getByLabel("Name", { exact: true }).fill("Postgres (read-only)");
   await expect(form.getByTestId("saved-as")).toContainText("The name postgres-read-only is already used, so the console adds four letters or digits.");
@@ -182,7 +183,7 @@ test("MCP server request: the server's reason for a rejected request is shown in
   await setup(page, { answers: { "/api/server-requests": [{ status: 400, body: { error: "There is no sign-in app named \"jira\". An admin adds apps under Settings, Apps.", field: "connection" } }] } });
   await signIn(page);
   await page.goto("/servers");
-  await page.getByRole("button", { name: "Request a server" }).click();
+  await page.getByRole("link", { name: "Request a server" }).click();
   const form = page.getByRole("form", { name: "Request a server" });
   await form.getByLabel("Name", { exact: true }).fill("Jira");
   await form.getByLabel("Image, pinned by digest").fill(digest);

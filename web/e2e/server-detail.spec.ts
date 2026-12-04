@@ -67,24 +67,15 @@ test.describe("MCP server page", () => {
     await expect(page.getByTestId("section-who")).toContainText("No access rule names this MCP server. It is closed to everyone until an access rule names it.");
   });
 
-  test("Request a server works while a quick look is open and keeps its draft when another row is chosen", async ({ page }) => {
+  test("Request a server from the list opens the full-width page; after sending, the queue shows the new request and no quick look is open", async ({ page }) => {
     await setup(page);
     await page.goto("/servers?server=time");
-    await page.getByRole("button", { name: "Request a server" }).click();
-    await page.getByLabel("Name", { exact: true }).fill("draft-name");
-    await row(page, "github").locator("td").nth(1).click();
-    await expect(page.getByLabel("Name", { exact: true })).toHaveValue("draft-name");
-    await page.getByRole("button", { name: "Cancel" }).click();
-    await expect(panel(page).getByRole("heading", { name: "GitHub" })).toBeVisible();
-  });
-
-  test("after a request is sent, the quick look closes so the queue shows the new request", async ({ page }) => {
-    await setup(page);
-    await page.goto("/servers?server=time");
-    await page.getByRole("button", { name: "Request a server" }).click();
+    await page.getByRole("link", { name: "Request a server" }).click();
+    await expect(page).toHaveURL(/\/servers\/new\?how=request$/);
     await page.getByLabel("Name", { exact: true }).fill("new-one");
     await page.getByLabel("Image, pinned by digest").fill("ghcr.io/example/mcp-new@sha256:" + "a".repeat(64));
     await page.getByRole("button", { name: "Send request" }).click();
+    await expect(page).toHaveURL(/\/servers$/);
     await expect(page.getByRole("heading", { name: /Waiting for an approver/ })).toBeVisible();
     await expect(panel(page)).toHaveCount(0);
   });

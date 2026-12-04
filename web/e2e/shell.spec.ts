@@ -505,7 +505,7 @@ test.describe("phone width (390 px)", () => {
     await page.emulateMedia({ colorScheme: scheme });
     await page.setViewportSize(PHONE);
     await mock(page);
-    for (const path of ["/", "/models", "/access-rules?rule=eng", "/servers", "/budgets", "/audit", "/usage", "/savings", "/connections", "/keys", "/agents",
+    for (const path of ["/", "/models", "/access-rules?rule=eng", "/servers", "/servers/new", "/budgets", "/audit", "/usage", "/savings", "/connections", "/keys", "/agents",
       "/settings/sign-in", "/settings/apps", "/settings/keys", "/settings/service-accounts", "/settings/offboarding", "/settings/evidence", "/settings/dependencies"]) {
       await page.goto(path);
       await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
@@ -595,23 +595,25 @@ test.describe("right column of a list page", () => {
     expect(await page.evaluate(() => (window as unknown as { escPrevented: boolean }).escPrevented)).toBe(true);
   });
 
-  test("768 to 1279 px: focus the content already took stays; Esc returns it to the button that opened the drawer", async ({ page }) => {
+  test("768 to 1279 px: Esc closes the queue drawer and returns focus to the button that opened it", async ({ page }) => {
     await open(page, "/servers", TABLET);
-    const opener = page.getByRole("button", { name: "Request a server" });
+    const opener = page.getByRole("button", { name: /^Waiting for an approver 1/ });
     await opener.click();
     const dialog = page.getByRole("dialog", { name: "Waiting for an approver" });
-    await expect(dialog.locator("[data-field='displayName']")).toBeFocused(); // the form moved focus to its first field: the drawer's own close button did not take it
+    await expect(dialog).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     await expect(opener).toBeFocused();
   });
 
-  test("under 768 px: Request a server brings its form into view with the first field focused", async ({ page }) => {
+  test("under 768 px: Request a server opens the full-width page with the first field focused", async ({ page }) => {
     await open(page, "/servers", PHONE);
-    await page.getByRole("button", { name: "Request a server" }).click();
+    await page.getByRole("link", { name: "Request a server" }).click();
+    await expect(page).toHaveURL(/\/servers\/new/);
     const field = page.locator("[data-field='displayName']");
     await expect(field).toBeFocused();
     await expect(field).toBeInViewport();
+    expect(await noSidewaysScroll(page)).toBe(true);
   });
 
   test("768 to 1279 px: the server queue opens from a button in a drawer", async ({ page }) => {
@@ -622,8 +624,6 @@ test.describe("right column of a list page", () => {
     await expect(dialog.getByText("jira", { exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
-    await page.getByRole("button", { name: "Request a server" }).click();
-    await expect(page.getByRole("dialog", { name: "Waiting for an approver" }).getByLabel(/name/i).first()).toBeVisible();
   });
 
   test("under 768 px: the server queue is a section below the list, there is no handle", async ({ page }) => {

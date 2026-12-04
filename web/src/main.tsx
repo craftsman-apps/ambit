@@ -9,6 +9,7 @@ import { AccessRulesPage } from "@/routes/access-rules";
 import { ModelsPage } from "@/routes/models";
 import { ModelPage } from "@/routes/model-detail";
 import { ServersPage } from "@/routes/servers";
+import { ServerNewPage } from "@/routes/server-new";
 import { ServerPage } from "@/routes/server-detail";
 import { SSOPage } from "@/routes/sso";
 import { ConnectionsPage } from "@/routes/connections";
@@ -57,6 +58,10 @@ const routeTree = rootRoute.addChildren([
   createRoute({
     getParentRoute: () => rootRoute, path: "/servers", component: ServersPage,
     validateSearch: (s: Record<string, unknown>): { server?: string } => ({ server: objectName(s.server) }),
+  }),
+  createRoute({
+    getParentRoute: () => rootRoute, path: "/servers/new", component: ServerNewPage,
+    validateSearch: (s: Record<string, unknown>): { how?: "request" } => ({ how: s.how === "request" ? "request" : undefined }),
   }),
   createRoute({ getParentRoute: () => rootRoute, path: "/servers/$name", component: ServerPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/sign-in", component: SSOPage }),

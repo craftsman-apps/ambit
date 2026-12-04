@@ -43,7 +43,7 @@ async function open(browser, { me, viewport }, path) {
   await page.route("**/api/**", (route) => {
     const p = new URL(route.request().url()).pathname;
     const body = { "/api/me": me, "/api/config": { mode: "direct" }, "/api/servers": servers, "/api/server-requests": requests,
-      "/api/connections": connections, "/api/changes": [], "/api/access-rules": rules, "/api/access-rules/engineering": ruleDetail,
+      "/api/connections": connections, "/api/server-requests/approvers": { approvers: [{ email: "user10@example.com", role: "approver" }] }, "/api/changes": [], "/api/access-rules": rules, "/api/access-rules/engineering": ruleDetail,
       "/api/models": [], "/api/keys": { settings: { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: true }, keys: [], urls: { llm: "", mcp: "" } } }[p];
     if (body === undefined) { unmocked.push(p); return route.fulfill({ status: 404, json: { error: "not mocked" } }); }
     return route.fulfill({ json: body });
@@ -57,7 +57,7 @@ const browser = await chromium.launch({ channel: process.env.CI ? undefined : "c
 
 { // The form, signed in as a viewer.
   const { ctx, page, unmocked } = await open(browser, { me: user("user08@example.com", "viewer"), viewport: { width: 1280, height: 960 } }, "/servers");
-  await page.getByRole("button", { name: "Request a server" }).click();
+  await page.getByRole("link", { name: "Request a server" }).click();
   const form = page.getByRole("form", { name: "Request a server" });
   await form.getByLabel("Name", { exact: true }).fill("Jira Cloud");
   await form.getByLabel("Already running elsewhere, reached by URL").check();

@@ -6,16 +6,13 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { sendJSON, useConfig, useConnections, useMe, useRequests, useRules, useServers, type RequestView, type ServerView } from "@/api";
 import { Button } from "@/components/ui/button";
-import { Crumbs, DetailGate, DetailHeader, DetailPage, Empty, Facts, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
+import { LinkButton, linkClass, Crumbs, DetailGate, DetailHeader, DetailPage, Empty, Facts, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { noRuleText } from "@/lib/detail";
 import { pickTool, rulesNamingServer, serverProblems, serverResults, serverSnippet, toolState, toolStateText } from "@/lib/server-detail";
 import { CopyBlock, useKeys } from "@/routes/keys";
 
-const linkClass = "text-accent-text underline";
 const pageHref = (name: string) => `/servers/${encodeURIComponent(name)}`;
-const LinkButton = ({ children, ...p }: React.ComponentProps<typeof Link>) =>
-  <Button asChild variant="outline" className="w-auto"><Link {...p}>{children}</Link></Button>;
 const when = (iso: string | null | undefined) => (iso ? new Date(iso).toISOString().slice(0, 10) : "");
 
 function useServerActions(name: string) {

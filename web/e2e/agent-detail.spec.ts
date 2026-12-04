@@ -107,6 +107,33 @@ test.describe("the page of an active agent", () => {
     await expect(section(page, "used")).toContainText("No tool call by this agent in the last 30 days.");
   });
 
+  test("the audit store is not read again by a refresh of the list, a return to the window, or a stop (a clock that runs on its own)", async ({ page }) => {
+    await page.clock.install();
+    const seen: Setup["seen"] = [];
+    const calls = (path: string) => seen.filter((s) => s.path === path).length;
+    await setup(page, { agents: [mine()], keys: [key({ id: "k1", agent: "grok-bot-x7k2pq" })], use, seen });
+    await page.goto("/agents");
+    await expect(page.getByTestId("agent-row-grok-bot-x7k2pq")).toBeVisible();
+    await expect.poll(() => calls("/api/usage/agents")).toBe(1);
+    const list = calls("/api/agents");
+    await page.clock.runFor(61_000); // the list asks again every minute
+    await expect.poll(() => calls("/api/agents")).toBeGreaterThan(list);
+    await page.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
+    await page.clock.runFor(1_000);
+    expect(calls("/api/usage/agents")).toBe(1);
+
+    // the page: Tools used is read once; a stop, and the polls that follow it, do not read it again
+    await page.goto("/agents/grok-bot-x7k2pq");
+    await expect(section(page, "used")).toContainText("Last used: 2026-11-24 08:32:00 UTC");
+    const used = calls("/api/usage/agents");
+    await page.getByRole("button", { name: "Stop agent" }).click();
+    await page.getByRole("alertdialog", { name: "Stop agent" }).getByRole("button", { name: "Stop agent" }).click();
+    await sent(seen, "POST", "/api/agents/grok-bot-x7k2pq/stop");
+    for (let i = 0; i < 4; i++) await page.clock.runFor(2_000); // the page asks again every 2 seconds while it stops
+    await expect(page.getByTestId("problems").or(page.getByText("Stopped: confirmed on every gateway"))).toBeVisible();
+    expect(calls("/api/usage/agents")).toBe(used);
+  });
+
   test("Stop: the confirm names the agent and promises nothing; Stopped shows only after the console confirmed, with the measured time; then Start", async ({ page }) => {
     const seen: Setup["seen"] = [];
     await setup(page, { agents: [mine()], keys: [key({ id: "k1", agent: "grok-bot-x7k2pq" })], seen });
@@ -482,7 +509,7 @@ test.describe("states of the kit", () => {
   test("not allowed is told in words, never as a raw 403", async ({ page }) => {
     await setup(page, { agents: [mine()], oneStatus: 403 });
     await page.goto("/agents/grok-bot-x7k2pq");
-    await expect(page.getByText("Only admins can see the agents.")).toBeVisible();
+    await expect(page.getByText("You can see only the agents you own. Admins can see every agent.")).toBeVisible();
     await expect(page.locator("body")).not.toContainText(/403|forbidden/);
   });
 

@@ -8,18 +8,15 @@ import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { getJSON, sendJSON, useConnections, useMe } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Field, SubmitBar, useCreateForm } from "@/components/form";
-import { Crumbs, DetailGate, DetailHeader, DetailPage, DangerZone, Empty, Facts, Menu, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
+import { LinkButton, linkClass, Crumbs, DetailGate, DetailHeader, DetailPage, DangerZone, Empty, Facts, Menu, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { Shell } from "@/components/shell";
 import { agentPath, agentBanners, agentHistory, agentUsable, callsAs, evidenceAvailable, evidenceHref, evidenceText, stateTone, toolLabel, countedSinceNote, type AgentUseAnswer } from "@/lib/agent-detail";
 import { headerLines, modeText, parseRanges, platformText, stateText, toggleName, utcTime, type AgentSettings, type AgentView } from "@/lib/agents";
 import { keyProblems } from "@/lib/forms";
 import { CopyBlock, FirstUse, day, field, statusText, type KeySettings, type KeyView } from "@/routes/keys";
 
-const linkClass = "text-accent-text underline";
 const th = "py-1.5 pr-3 font-normal";
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
-const LinkButton = ({ children, ...p }: React.ComponentProps<typeof Link>) =>
-  <Button asChild variant="outline" className="w-auto"><Link {...p}>{children}</Link></Button>;
 
 // ---- Reads -------------------------------------------------------------------------------------------------------
 
@@ -41,10 +38,12 @@ export const useAgent = (name: string) => useQuery({ queryKey: [...agentsKey, "o
   refetchInterval: (q) => (q.state.data?.state === "stopping" && q.state.errorUpdateCount < 3 ? 2_000 : false),
   queryFn: () => getJSON<AgentDetailData>(`/api/agents/${encodeURIComponent(name)}`) });
 // The settings (agents switched on, the longest key) are the same for everyone: read them from the caller's own list, which is short.
-const useAgentSettings = () => useQuery({ queryKey: [...agentsKey, "settings"], queryFn: async () => (await getJSON<AgentList>("/api/agents")).settings });
+export const useAgentSettings = () => useAgents(false).data?.settings;
 
 // Last use and tools used per agent (issue 407). One request for the agents the person may see; an admin adds all=true, or names one agent.
-export const useAgentUse = (o: { admin: boolean; agent?: string }) => useQuery({ queryKey: [...agentsKey, "use", o.admin, o.agent ?? ""], retry: false, staleTime: 30_000,
+// Its own key, not under agentsKey: an action that invalidates the agents (stop, key, move) must not read the audit store again,
+// and neither does a refresh of the list or a return to the window.
+export const useAgentUse = (o: { admin: boolean; agent?: string }) => useQuery({ queryKey: ["agent-use", o.admin, o.agent ?? ""], retry: false, staleTime: 30_000, refetchOnWindowFocus: false,
   queryFn: () => getJSON<AgentUseAnswer>(`/api/usage/agents${o.agent ? `?agent=${encodeURIComponent(o.agent)}` : o.admin ? "?all=true" : ""}`) });
 
 // ---- Sections 1 to 4 ----------------------------------------------------------------------------------------------
@@ -357,10 +356,10 @@ function Controls({ a, name }: { a: AgentDetailData; name: string }) {
     mutationFn: () => sendJSON("DELETE", `/api/agents/${encodeURIComponent(name)}`),
     onSuccess: () => { qc.removeQueries({ queryKey: [...agentsKey, "one", name] }); qc.invalidateQueries({ queryKey: agentsKey }); navigate({ to: "/agents" }); },
   });
-  const enabled = settings.data?.enabled ?? true;
+  const enabled = settings?.enabled ?? true;
   const usable = agentUsable(a, enabled);
   const mayAct = a.manageable || admin; // the owner (person mode) or an admin
-  const maxDays = Math.min(settings.data?.keyMaxDays ?? 90, limits.data ?? Infinity);
+  const maxDays = Math.min(settings?.keyMaxDays ?? 90, limits.data ?? Infinity);
   const keys = a.keys ?? [];
   const live = keys.filter((k) => k.status !== "stopped");
   const orphanMove = admin && enabled && a.orphanedAt && a.mode === "itself" && (a.state === "active" || a.state === "pending");

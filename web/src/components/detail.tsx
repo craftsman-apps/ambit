@@ -14,14 +14,19 @@
 //   DetailHeader, Menu         section 1
 //   Problems, Facts, Section, Empty, DangerZone    sections 2 to 9
 //   useDetail, DetailGate      loading, not found, not allowed, error and deleted states
-import { createContext, useContext, useEffect, useRef, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { Link, useNavigate, useRouter, useRouterState, useSearch } from "@tanstack/react-router";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { ApiError } from "@/api";
 import { Button } from "@/components/ui/button";
 import { useLayout } from "@/lib/panels";
 import { cn } from "@/lib/utils";
-import { deletedText, forbiddenText, kinds, neighbour, notFoundText, type Kind } from "@/lib/detail";
+import { deletedText, forbiddenKindText, forbiddenText, kinds, neighbour, notFoundText, type Kind } from "@/lib/detail";
+
+// The link of the detail views, and a link that looks like the outline buttons next to it.
+export const linkClass = "text-accent-text underline";
+export const LinkButton = ({ children, ...p }: ComponentProps<typeof Link>) =>
+  <Button asChild variant="outline" className="w-auto"><Link {...p}>{children}</Link></Button>;
 
 const InPanel = createContext(false);
 const DeletedContext = createContext({ deleted: false });
@@ -330,7 +335,7 @@ export function DetailGate({ state, kind, name, error, onRetry, listHref, childr
   const back = <Link to={listHref} className="text-accent-text underline">Back to {kinds[kind].listLabel}</Link>;
   if (state === "loading") return <DetailSkeleton />;
   if (state === "error") return <div className="space-y-2"><ErrorWithRetry error={error} onRetry={onRetry} />{back}</div>;
-  if (state === "forbidden") return <div className="space-y-2"><p role="alert">{forbiddenText(`the ${kinds[kind].listLabel.toLowerCase()}`)}</p>{back}</div>;
+  if (state === "forbidden") return <div className="space-y-2"><p role="alert">{forbiddenKindText(kind)}</p>{back}</div>;
   if (state === "notFound") return <div className="space-y-2"><TitleHeading>{name}</TitleHeading><p role="alert">{notFoundText(kind, name)}</p>{back}</div>;
   return (
     <DeletedContext.Provider value={{ deleted: state === "deleted" }}>

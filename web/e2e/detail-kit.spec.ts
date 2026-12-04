@@ -326,7 +326,7 @@ test.describe("agents (issue 482)", () => {
     await page.unrouteAll();
     await setup(page, { agentsStatus: 403 });
     await page.goto("/agents/grok-bot-x7k2pq");
-    await expect(page.getByText("Only admins can see the agents.")).toBeVisible();
+    await expect(page.getByText("You can see only the agents you own. Admins can see every agent.")).toBeVisible();
     await expect(page.locator("body")).not.toContainText(/403|forbidden/);
 
     await page.unrouteAll();

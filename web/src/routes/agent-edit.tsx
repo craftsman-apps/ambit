@@ -11,7 +11,7 @@ import { PlatformField, ScopePicker } from "@/components/agent-fields";
 import { agentPath, agentUsable } from "@/lib/agent-detail";
 import { agentProblems } from "@/lib/forms";
 import type { AgentView } from "@/lib/agents";
-import { agentsKey, useAgent, useAgents } from "@/routes/agent-detail";
+import { agentsKey, useAgent, useAgentSettings } from "@/routes/agent-detail";
 
 function EditForm({ a }: { a: AgentView }) {
   const qc = useQueryClient();
@@ -42,7 +42,7 @@ function EditForm({ a }: { a: AgentView }) {
 export function AgentEditPage() {
   const { name } = useParams({ from: "/agents/$name/edit" });
   const d = useDetail(useAgent(name), name);
-  const enabled = useAgents(false).data?.settings.enabled ?? true;
+  const enabled = useAgentSettings()?.enabled ?? true;
   const a = d.item;
   const blocked = a && !a.manageable ? "Only the owner of this agent, or an admin for an itself-mode agent, can change it."
     : a && !agentUsable(a, enabled) ? `This agent cannot be changed now: ${enabled ? "it is not active" : "agents are switched off by your administrator"}.` : "";

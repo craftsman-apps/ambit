@@ -18,6 +18,8 @@ export const notFoundText = (kind: Kind, name: string) => `There is no ${kinds[k
 export const deletedText = (kind: Kind) => `This ${kinds[kind].word} was deleted. Its actions are off.`;
 // A refused read is told in words; the raw "403" or "only admins can see this" never reaches the person.
 export const forbiddenText = (what: string) => `Only admins can see ${what}.`;
+// The same for a kind of object: agents are not admin-only (a person sees their own), so they have their own words.
+export const forbiddenKindText = (kind: Kind) => kind === "agent" ? "You can see only the agents you own. Admins can see every agent." : forbiddenText(`the ${kinds[kind].listLabel.toLowerCase()}`);
 
 // The row that comes before (-1) or after (+1) the selected one. It stops at the ends and does not wrap, so a person
 // who holds the key down does not loop. With nothing selected, Down picks the first row and Up the last.

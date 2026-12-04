@@ -130,6 +130,15 @@ func ContainerID(container string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// Running reports whether a container runs, as `docker inspect` says.
+func Running(container string) (bool, error) {
+	out, err := exec.Command("docker", "inspect", "--format", "{{.State.Running}}", container).Output()
+	if err != nil {
+		return false, fmt.Errorf("docker inspect %s: %w", container, err)
+	}
+	return strings.TrimSpace(string(out)) == "true", nil
+}
+
 // NodeLabelKey is the Docker label kind puts on every node container of a cluster; its value is the cluster name.
 const NodeLabelKey = "io.x-k8s.kind.cluster"
 

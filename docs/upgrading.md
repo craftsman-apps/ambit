@@ -1,6 +1,6 @@
 # Upgrading
 
-For what each release changes, read the [release notes](https://ambitproject.dev/releases).
+For what each release changes, read the [release notes](https://ambitproject.dev/releases). Before an upgrade, `ambit status` shows the installed versions, the settings and the workloads (add `--local` for a cluster that `ambit local up` made); after it, run it again.
 
 `ambit upgrade -f values.yaml` does the upgrade in the right order (the dependency CRDs, `ambit-crds`, `ambit`) and
 lists the sections below that apply to your upgrade. It writes ordinary Helm releases, so `ambit upgrade` and

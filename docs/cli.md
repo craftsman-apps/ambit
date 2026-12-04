@@ -15,7 +15,7 @@ description: Every command, flag and exit code of the ambit CLI, the checks of a
 | `--context <name>` | the current context | kubeconfig context |
 | `-n`, `--namespace <name>` | `ambit-system` | namespace of the Ambit releases |
 | `--yes` | off | do not ask for confirmation. Required without a terminal. |
-| `--output text\|json` | `text` | `json` only for `ambit check` and `ambit version`. Then stdout holds only the JSON; other lines go to stderr. A failure prints `{"error": {"what", "why", "next", "code"}}` on stdout, with `code` the exit code. |
+| `--output text\|json` | `text` | `json` only for `ambit check`, `ambit status` (also `ambit local status`) and `ambit version`. Then stdout holds only the JSON; other lines go to stderr. A failure prints `{"error": {"what", "why", "next", "code"}}` on stdout, with `code` the exit code. |
 | `--no-color` | off | no colour. Colour is used only on a terminal, and never when `NO_COLOR` is set. |
 | `--verbose` | off | also print the logs of the Helm and kind libraries |
 
@@ -23,8 +23,8 @@ description: Every command, flag and exit code of the ambit CLI, the checks of a
 
 | Code | Meaning |
 |---|---|
-| 0 | The command did what it says. For `ambit check`: no check failed (warnings and unknown results are allowed). |
-| 1 | A step failed, or (for `ambit check`) at least one check failed. |
+| 0 | The command did what it says. For `ambit check`: no check failed (warnings and unknown results are allowed). For `ambit status`: the cluster could be read. |
+| 1 | A step failed, or (for `ambit check`) at least one check failed, or (for `ambit status`) the cluster cannot be read. |
 | 2 | Usage error: a bad flag, a missing file, a `--context` or `--kubeconfig` that you named and that does not exist (also for `ambit check`), or no `--yes` where the command must ask but there is no terminal. |
 | 3 | `ambit install` and `ambit upgrade` only: Ambit is installed and its workloads are ready, but a production check failed. |
 
@@ -73,6 +73,10 @@ Deletes the kind cluster that `ambit local up` created, after it asks (`--yes` s
 ## ambit local password
 
 Prints the password of `admin@ambit.local` of the local cluster. Flag: `--name`.
+
+## ambit local status
+
+The status of the local Ambit: the same as `ambit check --summary --local` (and `ambit status --local`), see [ambit status](#ambit-status). Flags: `--name`, `--port`, `--https-port`, `--output json`. It adds the local lines (Docker, the kind cluster, the host ports) to the summary of the cluster `kind-<name>`, whatever the current context is.
 
 `local up` repair, `local down` and `local password` act only on a cluster with both marks of `ambit local up`, a state file and a node label; see [A cluster that ambit did not create](install-by-hand.md#a-cluster-that-ambit-did-not-create).
 
@@ -171,12 +175,13 @@ Stores a key for the address without connecting a tool, so that `ambit key print
 
 Reads the cluster and prints one line per check: `✓` pass, `!` warning, `✗` failed, `?` unknown (the CLI could not look: a missing permission or an endpoint that does not answer; the line names the permission), `-` n/a (the check does not apply). It changes no object. Two checks are active and say so: the health probes open a port-forward to a pod, and `--deep` sends one test call per model.
 
-Without flags it runs the checks that apply: the pre-install group when Ambit is not installed; else the health group, and the production group unless `console.url` is under `localtest.me`.
+Without flags it first prints the summary (see [ambit status](#ambit-status)), then runs the checks that apply: the pre-install group when Ambit is not installed; else the health group, and the production group unless `console.url` is under `localtest.me`. `--pre` prints no summary, and `--output json` prints only the list of results, so a script that reads it does not change.
 
 | Flag | Meaning |
 |---|---|
 | `--pre` | the pre-install group |
-| `--local` | also the local group (Docker and ports, as `ambit local up` checks them); with `--name`, `--port`, `--https-port` |
+| `--summary` | print only the summary, run no check: the same as [`ambit status`](#ambit-status). It cannot be used with `--pre`, `--production`, `--no-production`, `--deep`, `--fail-on-unknown` or `-f` (exit 2). |
+| `--local` | with `--pre` (or alone): also the local group (Docker and ports, as `ambit local up` checks them). With `--summary`: read the kind cluster that `ambit local up` made, whatever the current context is. Works without `--pre`. With `--name`, `--port`, `--https-port` |
 | `-f`, `--values <file>` | values file for the pre-install checks R4 and R5 |
 | `--production` / `--no-production` | run or skip the production group |
 | `--deep` | one test call per Ready model (a few tokens each) and an audit-record check (the OpenTelemetry Collector's count of records sent to ClickHouse must grow within 60 s of a test call). Reads a gateway token from `AMBIT_TOKEN`. |
@@ -223,6 +228,71 @@ Without flags it runs the checks that apply: the pre-install group when Ambit is
 ### Permissions
 
 `ambit check` needs read access (`get`, `list`) to the Ambit objects (Models, Servers, AccessRules), Deployments, Pods, PodDisruptionBudgets and StorageClasses in the namespace, to CustomResourceDefinitions, and `get` on Secrets in the namespace: Helm keeps the release values in Secrets, P3 reads the TLS certificate, and P10 checks that each credentials Secret exists (without reading its values). The active checks need `create` on `pods/portforward`: the health probes, and P4 and P11 with `--deep`, which read the collector's metrics on port 8888 (one test call serves both). The mark-missing line under P11 needs `create` on `pods/exec` in the ClickHouse pod: it runs one `SELECT` there with the pod's own credentials, so the CLI never reads the ClickHouse password. With an external ClickHouse, or without that permission, the line is `?`; the Audit page shows the same count. R2 uses SelfSubjectAccessReviews, which every signed-in user may create. Without a permission, the check is `?` and names what is missing, for example `cannot get secrets in ambit-system`.
+
+## ambit status
+
+Prints what this Ambit is and how it is set, on one screen. It is `ambit check --summary`: fast, read-only, it opens no port-forward, runs no check and changes nothing. `ambit check` prints the same summary before its checklist.
+
+```text
+Cluster
+  context prod-eu (https://1.2.3.4:6443), namespace ambit-system: reachable
+Versions
+  ambit CLI 0.7.0
+  installed: ambit 0.6.0, ambit-crds 0.6.0 (deployed)
+  the cluster runs an older version than this CLI: run ambit upgrade --reuse-values
+Components: 7 of 8 ready
+  ✓ ambit-console 1/1
+  ✗ ambit-guard 0/1
+Settings
+  guard: on, injection guard audit
+  audit: on
+  limits: off
+  front door: off
+  OAuth: off
+  access mode: enforce
+  console: https://console.example.com
+Objects: 3 models, 2 servers, 5 access rules
+Agents: 4 (1 stopped: grok-bot-x7k2pq)
+1 problem(s) found:
+  ✗ ambit-guard is not ready (0 of 1)
+Run `ambit check` for the details.
+```
+
+| Part | What it shows | Read from |
+|---|---|---|
+| Cluster | the context, the API server, the namespace, and whether the cluster answers. When it does not, the reason. | kubeconfig, one API call |
+| Versions | the CLI, the installed charts `ambit` and `ambit-crds` with Helm's status, and a line when the cluster is older or newer than the CLI | Helm releases |
+| Components | every Deployment and StatefulSet in the namespace: ready replicas and wanted replicas | live objects |
+| Settings | guard (and the injection guard), audit, limits, front door, OAuth, access mode, the console URL, and the public URL when the front door is on | the computed Helm values |
+| Objects | the number of Models, Servers and AccessRules | live objects |
+| Agents | the number of agents and the names of the stopped ones | the agent records (ConfigMaps) |
+
+The last lines list what is wrong (a release that is not `deployed`, two charts at different versions, a workload that is not ready, an object that is not Ready) and point to `ambit check` for the details. A part that the CLI is not allowed to read is left out or shown as `?`; it is not a problem of the install. The summary never prints a Secret, a key or a password: it reads only names, numbers and switches, and it hides a password in a URL. When the Helm releases cannot be read (no permission, or an error), the versions are `unknown` and the line says why; the workloads are still shown. A read that does not answer within 20 seconds is given up. The agent count comes from the records that the console writes; the CLI cannot check their signature, so it is what the cluster holds.
+
+**Exit code.** 0 when the cluster could be read, also when something is wrong or Ambit is not installed. 1 when the cluster cannot be read (the line says why). 2 for a `--context` or `--kubeconfig` that you named and that cannot be used, and for flags that do not fit a summary.
+
+**A local install.** Without Ambit in the current context (and without `--context`), `ambit status` shows the cluster that `ambit local up` made (the state file for `--name` exists), and says so, instead of only "not reachable". The exit code is then about the current context: a local cluster that is down does not turn a successful read into exit 1. A `--context` that you name is never replaced. `--local` reads that cluster whatever the current context is: it uses the context `kind-<name>`. It cannot be used with `--context`. The summary then has local lines:
+
+```text
+Cluster
+  context kind-ambit (https://127.0.0.1:50123), namespace ambit-system: reachable
+  Docker: running
+  kind cluster ambit: running (created by ambit local up)
+  ports 8080 and 8443: in use by Ambit
+  console URL: http://console.localtest.me:8080
+```
+
+The line for the ports says `in use by Ambit` only when both are in use and the cluster is yours; one busy port is `in use`, because the cluster may have been made with other ports. To prove that `ambit local up` made the cluster, the status uses the same ownership check as `ambit check --local`, which can complete the state file of an `ambit local up` that was stopped early; it changes nothing else.
+
+When Docker is stopped, or the kind node container is stopped, the line `next:` names the one command that fixes it: `start Docker Desktop, then run ambit local up`, or `docker start ambit-control-plane`. When there is no such cluster, it says `ambit local up`.
+
+| Flag | Meaning |
+|---|---|
+| `--local` | read the kind cluster of `ambit local up` |
+| `--name <name>` | with `--local`: name of the kind cluster (default `ambit`) |
+| `--port`, `--https-port` | with `--local`: the host ports to look at (defaults `8080` and `8443`) |
+
+`--output json` prints one object: `cluster` (`context`, `server`, `namespace`, `reachable`, `error`), `versions`, `components`, `settings`, `objects` (a count that cannot be read is `null`), `agents`, `local` and `problems`. When the cluster cannot be read, the object is still printed (`cluster.reachable` is `false`, `cluster.error` says why) and the exit code is 1; it is not the `{"error": ...}` document of a failed command.
 
 ## ambit init
 
@@ -396,7 +466,7 @@ Each line is `! <file>: AccessRule <name>: <warning> [<id>]`, and the last line 
 
 ## ambit version
 
-Prints the CLI version, the chart version it installs, and, when the cluster answers within 3 seconds, the installed versions of `ambit-crds` and `ambit`. `--output json` prints `{"cli", "charts", "chartRepo", "installed", "cluster"}`.
+Prints the CLI version, the chart version it installs, and, when the cluster answers within 3 seconds, the installed versions of `ambit-crds` and `ambit`. `--output json` prints `{"cli", "charts", "chartRepo", "installed", "cluster"}`. For the cluster, its settings and its workloads, use [`ambit status`](#ambit-status).
 
 ## Files the CLI writes
 

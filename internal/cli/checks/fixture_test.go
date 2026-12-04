@@ -46,13 +46,19 @@ type fakeHelm struct {
 	rel       map[string]*helmx.Release
 	user, all map[string]any
 	err       error
+	block     chan struct{} // Get waits until it is closed (a stalled cluster)
 }
 
 func (f *fakeHelm) Apply(context.Context, string, string, string, map[string]any, helmx.ApplyOptions) (helmx.Release, error) {
 	return helmx.Release{}, errors.New("checks never install")
 }
-func (f *fakeHelm) Get(n string) (*helmx.Release, error) { return f.rel[n], f.err }
-func (f *fakeHelm) List(bool) ([]helmx.Release, error)   { return nil, errors.New("checks never list") }
+func (f *fakeHelm) Get(n string) (*helmx.Release, error) {
+	if f.block != nil {
+		<-f.block
+	}
+	return f.rel[n], f.err
+}
+func (f *fakeHelm) List(bool) ([]helmx.Release, error) { return nil, errors.New("checks never list") }
 func (f *fakeHelm) Uninstall(string) (helmx.Release, error) {
 	return helmx.Release{}, errors.New("checks never uninstall")
 }

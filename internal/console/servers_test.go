@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"github.com/craftsman-apps/ambit/internal/identity"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -156,9 +157,9 @@ func TestInvalidRequestsAreRefusedWithReason(t *testing.T) {
 		in   RequestInput
 		want string
 	}{
-		{RequestInput{ServerName: "everything", Image: "ghcr.io/stacklok/dockyard/npx/server-everything:2026.8.31"}, "pin the image by digest"},
+		{RequestInput{ServerName: "everything", Image: "ghcr.io/stacklok/dockyard/npx/server-everything:2026.8.31"}, "Pin the image by digest"},
 		{RequestInput{ServerName: "Everything", Image: echoDigest}, "lowercase"},
-		{RequestInput{ServerName: "everything", Image: echoDigest, Transport: "websocket"}, "transport"},
+		{RequestInput{ServerName: "everything", Image: echoDigest, Transport: "websocket"}, "must be stdio"},
 		{RequestInput{ServerName: "time", Image: timeDigest}, "already exists"},
 	} {
 		r := do(t, h, "POST", "/api/server-requests", user01, tc.in)
@@ -169,7 +170,7 @@ func TestInvalidRequestsAreRefusedWithReason(t *testing.T) {
 	if r := do(t, h, "POST", "/api/server-requests", user01, RequestInput{ServerName: "everything", Image: echoDigest}); r.Code != http.StatusCreated {
 		t.Fatalf("first: %d", r.Code)
 	}
-	if r := do(t, h, "POST", "/api/server-requests", user01, RequestInput{ServerName: "everything", Image: echoDigest}); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "already waiting") {
+	if r := do(t, h, "POST", "/api/server-requests", user01, RequestInput{ServerName: "everything", Image: echoDigest}); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "waiting for an approver") {
 		t.Fatalf("duplicate: %d %s", r.Code, r.Body)
 	}
 }
@@ -245,13 +246,13 @@ func TestRemoteServerRequest(t *testing.T) {
 		want string
 	}{
 		{RequestInput{ServerName: "jira", URL: "https://mcp.atlassian.example/v1/mcp", Image: echoDigest}, "either an image or a URL"},
-		{RequestInput{ServerName: "jira"}, "either an image or a URL"},
+		{RequestInput{ServerName: "jira"}, "Give an image"},
 		{RequestInput{ServerName: "jira", URL: "http://mcp.atlassian.example/v1/mcp"}, "https"},
 		{RequestInput{ServerName: "jira", URL: "https://mcp.atlassian.example/v1/mcp?token=x"}, "URL"},
 		{RequestInput{ServerName: "jira", URL: "https://mcp.atlassian.example/v1/mcp", Transport: "stdio"}, "streamable-http or sse"},
-		{RequestInput{ServerName: "jira", URL: "https://mcp.atlassian.example/v1/mcp", Connection: "confluence"}, "no connection named"},
-		{RequestInput{ServerName: "tool", Image: echoDigest, Connection: "jira"}, "image that talks streamable-http or sse"},
-		{RequestInput{ServerName: "tool", Image: echoDigest, Transport: "stdio", Connection: "jira"}, "image that talks streamable-http or sse"},
+		{RequestInput{ServerName: "jira", URL: "https://mcp.atlassian.example/v1/mcp", Connection: "confluence"}, "no sign-in app named"},
+		{RequestInput{ServerName: "tool", Image: echoDigest, Connection: "jira"}, "image that speaks streamable-http or sse"},
+		{RequestInput{ServerName: "tool", Image: echoDigest, Transport: "stdio", Connection: "jira"}, "image that speaks streamable-http or sse"},
 	} {
 		if r := do(t, h, "POST", "/api/server-requests", user01, tc.in); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), tc.want) {
 			t.Errorf("%+v: %d %s", tc.in, r.Code, r.Body)
@@ -387,5 +388,75 @@ func TestMinAboveMaxLeavesOversizedInputToTheCRD(t *testing.T) {
 	}
 	if err := minAboveMax(many[:20]); err == nil {
 		t.Error("20 entries: min above max not refused")
+	}
+}
+
+// Issue 474: a request carries a display name with any characters; the console makes the server's name.
+func TestServerRequestDerivesTheServerNameFromTheDisplayName(t *testing.T) {
+	h, _, a := serversFixture(t)
+	user01 := user(a, "user01@example.com", RoleViewer)
+	for display, want := range map[string]string{
+		"Postgres (read-only)":  "postgres-read-only",
+		"Zürich: Kalender/Büro": "zurich-kalender-buro",
+		"  Jira  ":              "jira",
+	} {
+		r := do(t, h, "POST", "/api/server-requests", user01, RequestInput{DisplayName: display, Image: echoDigest})
+		if r.Code != http.StatusCreated {
+			t.Fatalf("%q: %d %s", display, r.Code, r.Body)
+		}
+		got := decodeAs[RequestView](t, r.Body.String())
+		if got.ServerName != want || got.DisplayName != strings.TrimSpace(display) {
+			t.Errorf("%q: server name %q, display name %q; want %q", display, got.ServerName, got.DisplayName, want)
+		}
+	}
+	// Nothing usable in the name: a fallback word and a suffix, so it is still a valid name.
+	r := do(t, h, "POST", "/api/server-requests", user01, RequestInput{DisplayName: "日本語", URL: "https://mcp.example.com/mcp"})
+	if got := decodeAs[RequestView](t, r.Body.String()); r.Code != http.StatusCreated || !regexp.MustCompile(`^server-[a-z0-9]{4}$`).MatchString(got.ServerName) {
+		t.Errorf("%d %s", r.Code, r.Body)
+	}
+}
+
+func TestServerRequestWithATakenNameGetsASuffix(t *testing.T) {
+	h, _, a := serversFixture(t) // a Server named "time" exists
+	user01 := user(a, "user01@example.com", RoleViewer)
+	name := func(display string) string {
+		t.Helper()
+		r := do(t, h, "POST", "/api/server-requests", user01, RequestInput{DisplayName: display, Image: echoDigest})
+		if r.Code != http.StatusCreated {
+			t.Fatalf("%q: %d %s", display, r.Code, r.Body)
+		}
+		return decodeAs[RequestView](t, r.Body.String()).ServerName
+	}
+	if got := name("Time!"); !regexp.MustCompile(`^time-[a-z0-9]{4}$`).MatchString(got) {
+		t.Errorf("clash with a Server: %q", got)
+	}
+	first, second := name("Wiki"), name("wiki")
+	if first != "wiki" || !regexp.MustCompile(`^wiki-[a-z0-9]{4}$`).MatchString(second) {
+		t.Errorf("clash with a waiting request: %q then %q", first, second)
+	}
+}
+
+func TestServerRequestErrorsNameTheirFieldAndSayWhy(t *testing.T) {
+	h, _, a := serversFixture(t)
+	user01 := user(a, "user01@example.com", RoleViewer)
+	for _, c := range []struct {
+		what  string
+		in    RequestInput
+		field string
+		text  string
+	}{
+		{"no name", RequestInput{Image: echoDigest}, "displayName", "Give a name."},
+		{"a name that is too long", RequestInput{DisplayName: strings.Repeat("n", 101), Image: echoDigest}, "displayName", "at most 100 characters"},
+		{"no image or URL", RequestInput{DisplayName: "X"}, "image", "Give an image"},
+		{"an image without a digest", RequestInput{DisplayName: "X", Image: "ghcr.io/org/x:1"}, "image", "Pin the image by digest"},
+		{"a bad URL", RequestInput{DisplayName: "X", URL: "ftp://x"}, "url", "https://host/path"},
+		{"a reason that is too long", RequestInput{DisplayName: "X", Image: echoDigest, Reason: strings.Repeat("r", 2001)}, "reason", "at most 2000"},
+		{"an explicit server name that is taken", RequestInput{ServerName: "time", Image: echoDigest}, "serverName", "already exists"},
+	} {
+		r := do(t, h, "POST", "/api/server-requests", user01, c.in)
+		got := decodeAs[struct{ Error, Field string }](t, r.Body.String())
+		if r.Code != http.StatusBadRequest || got.Field != c.field || !strings.Contains(got.Error, c.text) {
+			t.Errorf("%s: %d %s; want field %q containing %q", c.what, r.Code, r.Body, c.field, c.text)
+		}
 	}
 }

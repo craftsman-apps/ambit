@@ -1,0 +1,14 @@
+[
+  {"display": "z-ai/glm-5.3", "max": 63, "slug": "z-ai-glm-5-3"},
+  {"display": "GPT 5.2 (OpenAI)", "max": 63, "slug": "gpt-5-2-openai"},
+  {"display": "  Finance   payments  ", "max": 63, "slug": "finance-payments"},
+  {"display": "Zürich team", "max": 63, "slug": "zurich-team"},
+  {"display": "Crème brûlée: café", "max": 63, "slug": "creme-brulee-cafe"},
+  {"display": "---x---", "max": 63, "slug": "x"},
+  {"display": "a_b.c/d", "max": 63, "slug": "a-b-c-d"},
+  {"display": "日本語", "max": 63, "slug": ""},
+  {"display": "!!! ???", "max": 63, "slug": ""},
+  {"display": "Tools for sales & support!", "max": 40, "slug": "tools-for-sales-support"},
+  {"display": "a very long name that goes on and on and on and on and on and on", "max": 40, "slug": "a-very-long-name-that-goes-on-and-on-and"},
+  {"display": "abcdefghi jkl", "max": 10, "slug": "abcdefghi"}
+]

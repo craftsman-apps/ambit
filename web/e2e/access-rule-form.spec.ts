@@ -120,11 +120,17 @@ test("a link from a model or server page starts the new rule with it chosen; an 
   await expect(page.getByRole("form").locator("input[type=checkbox]:checked")).toHaveCount(0);
 });
 
+test("a first click on a server or model on the new page works: no field has focus whose error would move the box (issue 538)", async ({ page }) => {
+  await mocks(page);
+  await page.goto("/access-rules/new");
+  await choose(page, /^time\b/).check();
+  await choose(page, "gpt").check();
+});
+
 test("every mistake is shown with its reason, and an answer from the server is shown in the form", async ({ page }) => {
   await mocks(page, { saveStatus: 409, saveBody: { error: "access rule eng-models already grants exactly this" } });
   await page.goto("/access-rules/new");
   const form = page.getByRole("form", { name: "New access rule" });
-  await expect(form.getByLabel("Name", { exact: true })).toBeFocused();
   await expect(form.getByTestId("still-to-do")).toHaveText("To create the rule, still to do: Name, Who and Can use.");
   await form.getByRole("button", { name: "Create rule" }).press("Enter"); // not a click: the Name error appears on blur and moves the button
   await expect(form.getByRole("alert").filter({ hasText: "Choose who the rule lets in" })).toBeVisible();

@@ -102,7 +102,7 @@ function RuleForm({ name, init, pre, repository, onDone }: { name?: string; init
       <TitleHeading>{name ? `Edit ${init?.displayName || name}` : "New access rule"}</TitleHeading>
       {name && init?.displayName && init.displayName !== name && <p className="mb-4 break-all font-mono text-small text-muted">{name}</p>}
       <form {...f.form} aria-label={name ? `Edit ${name}` : "New access rule"} className="mt-4 space-y-5">
-        {!name && <NameField value={ruleName} onChange={setRuleName} error={f.errors.displayName ?? f.errors.name} placeholder="Finance payments" autoFocus naming={{ max: 63, fallback: "rule", taken }} />}
+        {!name && <NameField value={ruleName} onChange={setRuleName} error={f.errors.displayName ?? f.errors.name} placeholder="Finance payments" naming={{ max: 63, fallback: "rule", taken }} />}
         <fieldset className="space-y-1.5" tabIndex={-1} aria-invalid={f.errors.who ? true : undefined} aria-describedby={f.errors.who ? "rule-who-error" : undefined}>
           <legend className="mb-1 text-muted">Who</legend>
           <label className="flex items-center gap-2"><input id="who-some" type="radio" checked={!allSignedIn} onChange={() => setEveryone(false)} /> Groups and people</label>

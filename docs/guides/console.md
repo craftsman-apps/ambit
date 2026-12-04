@@ -47,7 +47,7 @@ At phone width (under 768 px) a row click opens the full page, because a side pa
 2. **Problem banner:** the reason when the model is Degraded. The list shows the same reason under the status.
 3. **Facts:** the name clients send, the provider and (admins) where the key comes from. The console never shows a key value.
 4. **Who can use it:** each access rule that names the model, as a link. If none does, the page says the model is closed to everyone until a rule names it, and offers **New access rule**.
-5. **Price and budgets:** the price, and the budgets of the groups that can use the model (admins).
+5. **Price** and **Budgets that apply:** the price, and the budgets of the groups that can use the model (admins).
 6. **Test this model:** a call to copy.
 7. **Danger zone** (admins): **Delete**. It asks you to confirm and names the model.
 

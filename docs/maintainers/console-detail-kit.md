@@ -1,6 +1,6 @@
 # The console detail kit
 
-This page is for people who add a detail view to the console (Agents, Keys, Service accounts, the Access rule form, the Audit call panel). The kit is `web/src/components/detail.tsx`, with the pure helpers in `web/src/lib/detail.ts`. The model page (`web/src/routes/model-detail.tsx`) and the MCP server page (`web/src/routes/server-detail.tsx`) are the two examples. The rule is in [Look at one model or MCP server in the console](../guides/console.md).
+This page is for people who add a detail view to the console (Agents, Keys, Service accounts, the Access rule form, the Audit call panel). The kit is `web/src/components/detail.tsx`, with the shared pure helpers in `web/src/lib/detail.ts`. What belongs to one kind of object (its banners, its rules list, its test snippet) lives in `web/src/lib/<kind>-detail.ts`, never in the shared file, so that parallel packages do not edit the same file. The model page (`web/src/routes/model-detail.tsx`, `lib/model-detail.ts`) and the MCP server page (`web/src/routes/server-detail.tsx`, `lib/server-detail.ts`) are the two examples. The rule is in [Look at one model or MCP server in the console](../guides/console.md).
 
 ## The rule
 
@@ -22,13 +22,13 @@ A section with no data in the current release is left out. "Who can use it" is n
 
 ## Add a view in six steps
 
-1. **Name the kind** in `kinds` (`web/src/lib/detail.ts`): the query parameter (`?agent=`), the list path, the words for the texts.
+1. **Name the kind** in `kinds` (`web/src/lib/detail.ts`): the query parameter (`?agent=`), the list's name for the "Back to" link, and the word for the texts. Put the helpers of your kind in `web/src/lib/<kind>-detail.ts`. Import the shared ones with a relative path ending in `.ts` (`./detail.ts`), because `node --test` cannot resolve the `@/` alias.
 2. **Write `<Kind>Top`**: sections 1 to 4 as one component. The page and the quick look both render it. Pass the page's own actions as props; the panel gets only the links (Test, Open full page).
 3. **Write `<Kind>QuickLook`**: `useDetail` finds the object in the list answer, `DetailGate` draws loading, not found, not allowed, error and deleted, and `QuickLook` is the shell:
 
    ```tsx
    export function AgentQuickLook({ name, onClose }: { name: string; onClose: () => void }) {
-     const d = useDetail(useAgents(), (a) => a.name === name);
+     const d = useDetail(useAgents(), (a) => a.name === name, name);
      return (
        <QuickLook key={name} label={`Quick look: ${name}`} fullPage={`/agents/${encodeURIComponent(name)}`} onClose={onClose}>
          <DetailGate state={d.state} kind="agent" name={name} error={d.error} onRetry={d.retry} listHref="/agents">
@@ -39,9 +39,11 @@ A section with no data in the current release is left out. "Who can use it" is n
    }
    ```
 
-   `key={name}` makes the panel start clean when the person moves to another row.
-4. **Write `<Kind>Page`**: `Shell` with `Crumbs`, then `DetailPage`, `DetailGate`, `<Kind>Top`, and sections 5 to 9 with `Section` (give each an `id`: it is the anchor, `#keys`). A section that reads its own data passes its query as `query`: a failed read shows the message and a Retry button inside that section only. Disable buttons with `useDeleted()`.
-5. **Wire the list**: `const ql = useQuickLook("agent", names, pagePath)`; put `{...ql.rowProps(name)}` and `className={ql.rowClass(name)}` on the row; link the name to the page; render `{ql.selected && <AgentQuickLook name={ql.selected} onClose={ql.close} />}` inside a `quickLookGrid` container.
+   `key={name}` on `QuickLook` makes the panel start clean when the person moves to another row. The third argument of `useDetail` is the same name: the hook remembers the last object it saw so that it can tell "deleted while open" (it was there, now it is gone: a banner, actions off) from "not found" (never seen: the person typed a wrong name). When the key changes (Back from one page to another), the remembered object is forgotten, so the second page never shows the first one's data as deleted.
+
+   `QuickLook` takes `top`: a bar above the toolbar for a message that belongs to the list, not to the object (the MCP servers panel says how many requests wait for an approver). A panel that is not drawn by `QuickLook` (the access rules panel is part of the page's own layout) uses `TitleHeading level={2}` for its heading, so Enter on a row still moves focus to it, and `DetailSkeleton` while it loads.
+4. **Write `<Kind>Page`**: `Shell` with `Crumbs`, then `DetailPage`, `DetailGate`, `<Kind>Top`, and sections 5 to 9 with `Section` (give each an `id`: it is the anchor, `#keys`). A section that reads its own data passes its query as `query`: a read in progress shows grey lines, a failed read shows the message and a Retry button inside that section only, and a query that is switched off (`enabled: false`, for data only admins can read) is not loading, so the section shows its children (say there why nothing is shown). Disable every button that changes the object with `useDeleted()`: it is true when the object was deleted while the page was open. Show an error with `errorText(error, "what")`: a 403 is told in words (`Only admins can see …`), never as a number or as the server's raw message.
+5. **Wire the list**: `const ql = useQuickLook("agent", names, pagePath)`; put `{...ql.rowProps(name)}` and `className={ql.rowClass(name)}` on the row; link the name to the page; pass the options of the kind as the fourth argument of `useQuickLook`: `{ page: false }` when the kind has no page yet (at phone width a row click then keeps the panel instead of opening a page that does not exist), and `{ drop: ["edit"] }` to name the query parameters that a row click removes (the access rules list drops `?edit=`, so its form closes when another rule is chosen); render `{ql.selected && <AgentQuickLook name={ql.selected} onClose={ql.close} />}` inside a `quickLookGrid` container.
 6. **Add the routes** in `main.tsx`: `validateSearch` for `?agent=` on the list and `/agents/$name` for the page.
 
 ## What the kit does for you
@@ -58,4 +60,4 @@ A section with no data in the current release is left out. "Who can use it" is n
 - The same actions, in the same words and order, on the row, the panel and the page.
 - Delete is last, in the danger zone, with a confirm that names the object.
 - Single-object endpoints do not exist yet: `useDetail` reads the list answer. A direct link to a page loads the whole list. That is fine at today's sizes; add `GET /api/<kind>/{name}` when lists grow.
-- Tests: `web/scripts/detail.test.mjs` (pure helpers, `node --test`) and `web/e2e/detail.spec.ts` (URL, Back, keyboard, states, WCAG AA with axe, all with mocked answers: run it with `AMBIT_URL=http://localhost:5198 npx playwright test e2e/detail.spec.ts` against a dev server that has no `/api` proxy). Add your kind to the same spec.
+- Tests: `web/scripts/detail-kit.test.mjs` (shared helpers), `web/scripts/<kind>-detail.test.mjs` (`node --test`), and the Playwright specs `web/e2e/detail-kit.spec.ts` (the contract: URL, Back, keyboard, states, WCAG AA with axe) and `web/e2e/<kind>-detail.spec.ts` (the content of the kind). They share the mocked answers in `web/e2e/detail-mock.ts`; add your objects there and your kind's rows to the contract tests. Every API answer is a mock: run one with `AMBIT_URL=http://localhost:5198 npx playwright test e2e/detail-kit.spec.ts` against a dev server that has no `/api` proxy. Run Playwright only with an explicit file path, never with a bare word filter, and never `e2e/console.spec.ts` without your own cluster.

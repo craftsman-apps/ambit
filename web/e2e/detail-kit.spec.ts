@@ -1,0 +1,224 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+import { model, setup, snap, panel, row, signInIfLive } from "./detail-mock";
+
+// The detail kit's contract (issue 479): the click rule, URL and Back, keyboard, the states of an object, accessibility.
+// Per-kind content is in model-detail.spec.ts and server-detail.spec.ts. Add the rows of your kind to the tests here.
+test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
+test.beforeEach(async ({ page }) => { await signInIfLive(page); });
+
+test.describe("click rule", () => {
+  test("a row click opens the quick look with sections 1 to 4; the name opens the page; the table keeps only read-only columns", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models");
+    await expect(row(page, "z-ai-glm-5-3")).toBeVisible();
+    await expect(row(page, "z-ai-glm-5-3").getByRole("button")).toHaveCount(0); // no Edit price, Change key or Delete in the list
+    await row(page, "z-ai-glm-5-3").getByText("GLM 5.3").click();
+    await expect(page).toHaveURL(/\/models\?model=z-ai-glm-5-3$/);
+    const p = panel(page);
+    await expect(p.getByRole("heading", { level: 2, name: "GLM 5.3" })).toBeVisible();
+    await expect(p.getByText("z-ai-glm-5-3", { exact: true })).toBeVisible();
+    await expect(p.getByText("z-ai/glm-5.3")).toBeVisible();
+    await expect(p.getByTestId("section-who").getByRole("link", { name: "eng-models" })).toBeVisible();
+    await expect(p.getByTestId("section-test")).toHaveCount(0); // the page has it, the panel does not
+    await expect(p.getByRole("link", { name: "Open full page →" })).toHaveAttribute("href", "/models/z-ai-glm-5-3");
+    await snap(page, "console-quick-look");
+    await row(page, "z-ai-glm-5-3").getByRole("link", { name: "z-ai-glm-5-3", exact: true }).click();
+    await expect(page).toHaveURL(/\/models\/z-ai-glm-5-3$/);
+    await expect(page.getByRole("heading", { level: 1, name: "GLM 5.3" })).toBeVisible();
+  });
+
+  test("a direct link opens the page, and a direct quick-look link opens the panel", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models/z-ai-glm-5-3");
+    await expect(page.getByRole("heading", { level: 1, name: "GLM 5.3" })).toBeVisible();
+    await expect(panel(page)).toHaveCount(0);
+    await page.goto("/models?model=free-model");
+    await expect(panel(page).getByRole("heading", { name: "Free model" })).toBeVisible();
+    await expect(row(page, "free-model")).toHaveAttribute("aria-current", "true");
+  });
+
+  test("one Back closes the panel, however many rows were looked at", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models");
+    await row(page, "z-ai-glm-5-3").getByText("GLM 5.3").click();
+    await row(page, "free-model").getByText("Free model").click();
+    await row(page, "gpt").getByText("GPT", { exact: true }).click();
+    await expect(page).toHaveURL(/\?model=gpt$/);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/models$/);
+    await expect(panel(page)).toHaveCount(0);
+  });
+
+  test("Esc on a quick look opened by a direct link stays on the list, also after another row was chosen", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models?model=z-ai-glm-5-3");
+    await row(page, "free-model").getByText("Free model").click();
+    await expect(page).toHaveURL(/\?model=free-model$/);
+    await row(page, "free-model").focus();
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(/\/models$/);
+    await expect(row(page, "free-model")).toBeVisible();
+  });
+
+  test("an object name that looks like a number is read as text", async ({ page }) => {
+    await setup(page, { models: [model({ name: "123", displayName: "Numbered" })] });
+    await page.goto("/models?model=123");
+    await expect(panel(page).getByRole("heading", { name: "Numbered" })).toBeVisible();
+  });
+
+  test("the breadcrumb links back to the list with the row selected", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models/z-ai-glm-5-3");
+    const crumbs = page.getByRole("navigation", { name: "Breadcrumb" });
+    await expect(crumbs).toHaveText("Govern/Models/z-ai-glm-5-3");
+    await expect(crumbs.getByText("Govern", { exact: true })).not.toHaveAttribute("href", /.*/); // the section word is not a link
+    await crumbs.getByRole("link", { name: "Models" }).click();
+    await expect(page).toHaveURL(/\/models\?model=z-ai-glm-5-3$/);
+    await expect(panel(page)).toBeVisible();
+  });
+
+  test("at phone width a row click opens the full page", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await setup(page);
+    await page.goto("/models");
+    await row(page, "z-ai-glm-5-3").getByText("GLM 5.3").click();
+    await expect(page).toHaveURL(/\/models\/z-ai-glm-5-3$/);
+  });
+});
+
+test.describe("keyboard", () => {
+  test("Tab reaches a row; Enter opens the quick look and moves focus to its heading; the arrows move the selection; Esc closes and returns to the row", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models");
+    await expect(row(page, "z-ai-glm-5-3")).toBeVisible();
+    for (let i = 0; i < 30 && !(await row(page, "z-ai-glm-5-3").evaluate((e) => e === document.activeElement)); i++) await page.keyboard.press("Tab");
+    await expect(row(page, "z-ai-glm-5-3")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(panel(page).getByRole("heading", { name: "GLM 5.3" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(page).toHaveURL(/\?model=free-model$/);
+    await expect(row(page, "free-model")).toBeFocused();
+    await expect(panel(page).getByRole("heading", { name: "Free model" })).toBeVisible();
+    await page.keyboard.press("ArrowDown");
+    await expect(page).toHaveURL(/\?model=gpt$/);
+    await page.keyboard.press("ArrowDown"); // the last row: it stays
+    await expect(page).toHaveURL(/\?model=gpt$/);
+    await page.keyboard.press("ArrowUp");
+    await expect(page).toHaveURL(/\?model=free-model$/);
+    await page.keyboard.press("Escape");
+    await expect(panel(page)).toHaveCount(0);
+    await expect(row(page, "free-model")).toBeFocused();
+    await expect(page).toHaveURL(/\/models$/);
+  });
+
+  test("Enter on the name link opens the page, not the panel", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models");
+    await row(page, "z-ai-glm-5-3").getByRole("link", { name: "z-ai-glm-5-3", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/models\/z-ai-glm-5-3$/);
+    await expect(panel(page)).toHaveCount(0);
+  });
+
+  test("the same on MCP servers: the rows are reachable and the arrows follow", async ({ page }) => {
+    await setup(page);
+    await page.goto("/servers");
+    await row(page, "time").focus();
+    await page.keyboard.press("Enter");
+    await expect(panel(page).getByRole("heading", { name: "Time" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(page).toHaveURL(/\?server=github$/);
+    await page.keyboard.press("Escape");
+    await expect(row(page, "github")).toBeFocused();
+  });
+});
+
+test.describe("access rules rows", () => {
+  test("the rows are reachable with Tab; Enter opens the panel and moves focus to its heading; the arrows and Esc work", async ({ page }) => {
+    await setup(page);
+    await page.goto("/access-rules");
+    await expect(row(page, "eng-models")).toBeVisible();
+    await expect(row(page, "eng-models")).toHaveAttribute("tabindex", "0");
+    await row(page, "eng-models").focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\?rule=eng-models$/);
+    await expect(page.getByRole("heading", { name: "eng-models" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(page).toHaveURL(/\?rule=eng-time$/);
+    await expect(row(page, "eng-time")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(/\/access-rules$/);
+    await expect(row(page, "eng-time")).toBeFocused();
+  });
+});
+
+test.describe("states", () => {
+  test("loading shows the header and grey lines, not a blank area", async ({ page }) => {
+    await setup(page, { modelsDelayMs: 1500 });
+    await page.goto("/models/z-ai-glm-5-3");
+    await expect(page.getByRole("status", { name: "Loading" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Loading…" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "GLM 5.3" })).toBeVisible();
+  });
+
+  test("not found says what to do, in the page and in the panel", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models/nothing-here");
+    await expect(page.getByText("There is no model named nothing-here. It may have been deleted.")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Back to Models" })).toHaveAttribute("href", "/models");
+    await page.goto("/servers?server=gone");
+    await expect(panel(page).getByText("There is no MCP server named gone. It may have been deleted.")).toBeVisible();
+  });
+
+  test("not allowed is told in words, never as a raw 403", async ({ page }) => {
+    await setup(page, { modelsStatus: 403 });
+    await page.goto("/models/z-ai-glm-5-3");
+    await expect(page.getByText("Only admins can see the models.")).toBeVisible();
+    await expect(page.locator("body")).not.toContainText(/403|only admins can see this/);
+  });
+
+
+  test("an API error is shown inside the failed section, with Retry; the other sections stay", async ({ page }) => {
+    const rulesFail = { value: true };
+    await setup(page, { rulesFail });
+    await page.goto("/models/z-ai-glm-5-3");
+    const who = page.getByTestId("section-who");
+    await expect(who.getByText("the rules could not be read")).toBeVisible({ timeout: 15_000 }); // a failed read is tried again first
+    await expect(page.getByRole("heading", { level: 1, name: "GLM 5.3" })).toBeVisible();
+    await expect(page.getByTestId("section-test")).toBeVisible();
+    rulesFail.value = false;
+    await who.getByRole("button", { name: "Retry" }).click();
+    await expect(who.getByRole("link", { name: "eng-models" })).toBeVisible();
+  });
+
+  test("a model deleted while its page is open shows a banner and turns its actions off", async ({ page }) => {
+    const dropAfter = { name: "z-ai-glm-5-3", value: false };
+    await setup(page, { dropAfter });
+    await page.goto("/models/z-ai-glm-5-3");
+    await expect(page.getByRole("button", { name: "Edit price" })).toBeEnabled();
+    dropAfter.value = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange"))); // the list is read again
+    await expect(page.getByTestId("deleted-banner")).toContainText("This model was deleted.");
+    await expect(page.getByRole("button", { name: "Edit price" })).toBeDisabled();
+    await expect(page.getByRole("heading", { level: 1, name: "GLM 5.3" })).toBeVisible();
+  });
+});
+
+test.describe("accessibility (WCAG AA)", () => {
+  const rulesFor = (page: Page) => new AxeBuilder({ page }).include("main").withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]);
+  for (const scheme of ["light", "dark"] as const) {
+    test(`the panel and the pages have no violations, ${scheme}`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: scheme });
+      await setup(page);
+      for (const path of ["/models?model=free-model", "/models/z-ai-glm-5-3", "/servers?server=github", "/servers/github", "/servers/time#test"]) {
+        await page.goto(path);
+        await expect(page.getByText("Loading…")).toHaveCount(0);
+        await page.waitForLoadState("networkidle");
+        const result = await rulesFor(page).analyze();
+        expect(result.passes.length).toBeGreaterThan(10); // axe did run on the page
+        expect(result.violations.map((v) => `${path}: ${v.id} ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+      }
+    });
+  }
+});

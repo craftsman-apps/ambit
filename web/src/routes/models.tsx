@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { quickLookGrid, useQuickLook } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { closedWording } from "@/lib/audit-mode";
-import { degradedReason } from "@/lib/detail";
+import { degradedReason } from "@/lib/model-detail";
 import { providerName } from "@/lib/providers";
 import { AddModel, UnfinishedModels } from "@/routes/add-model";
 import { ModelQuickLook, priceText, refusedText } from "@/routes/model-detail";

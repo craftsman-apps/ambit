@@ -8,7 +8,8 @@ import { sendJSON, useConfig, useConnections, useMe, useRequests, useRules, useS
 import { Button } from "@/components/ui/button";
 import { Crumbs, DetailGate, DetailHeader, DetailPage, Empty, Facts, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
-import { noRuleText, pickTool, rulesNamingServer, serverProblems, serverResults, serverSnippet, toolState, toolStateText } from "@/lib/detail";
+import { noRuleText } from "@/lib/detail";
+import { pickTool, rulesNamingServer, serverProblems, serverResults, serverSnippet, toolState, toolStateText } from "@/lib/server-detail";
 import { CopyBlock, useKeys } from "@/routes/keys";
 
 const linkClass = "text-accent-text underline";

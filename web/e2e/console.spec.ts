@@ -178,7 +178,7 @@ test("MCP servers: tools are listed, and a request waits for another approver", 
 });
 
 // Issue 479, against the real console: a row opens the quick look, the name opens the page, and the page holds the
-// test snippet with the name clients send. (e2e/detail.spec.ts covers the states and the keyboard with mocked answers.)
+// test snippet with the name clients send. (e2e/detail-kit.spec.ts, model-detail.spec.ts and server-detail.spec.ts cover the states and the keyboard with mocked answers.)
 test("Models and MCP servers: the quick look and the page show real objects and a test snippet", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
   await page.goto("/models");

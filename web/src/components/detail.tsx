@@ -220,7 +220,7 @@ export function Facts({ items }: { items: [label: string, value: ReactNode][] })
   );
 }
 
-type Q = Pick<UseQueryResult, "isPending" | "isError" | "error" | "refetch">;
+type Q = Pick<UseQueryResult, "isLoading" | "isError" | "error" | "refetch">;
 const Lines = () => (
   <div className="space-y-2" aria-hidden>
     {[0, 1, 2].map((i) => <div key={i} className="h-4 rounded bg-line-soft motion-safe:animate-pulse" style={{ width: `${90 - i * 15}%` }} />)}
@@ -228,7 +228,7 @@ const Lines = () => (
 );
 
 // A section with an anchor (#id). query: when the section reads its own data, a failed read shows the message and a
-// Retry button here and nowhere else, and a pending read shows grey lines.
+// Retry button here and nowhere else, and a read in progress shows grey lines. A query that is switched off (enabled: false) is not loading: the section shows its children.
 export function Section({ id, title, query, children }: { id: string; title: string; query?: Q; children: ReactNode }) {
   const inPanel = useContext(InPanel);
   const H = inPanel ? "h3" : "h2";
@@ -236,7 +236,7 @@ export function Section({ id, title, query, children }: { id: string; title: str
     <section id={id} aria-labelledby={`${id}-heading`} className="mb-6 scroll-mt-4" data-testid={`section-${id}`}>
       <H id={`${id}-heading`} className="mb-2 font-mono text-label uppercase tracking-[.12em] text-muted">{title}</H>
       {query?.isError ? <ErrorWithRetry error={query.error} onRetry={() => query.refetch()} />
-        : query?.isPending ? <div role="status" aria-label="Loading"><Lines /></div> : children}
+        : query?.isLoading ? <div role="status" aria-label="Loading"><Lines /></div> : children}
     </section>
   );
 }
@@ -291,7 +291,7 @@ export function useDetail<T>(list: UseQueryResult<T[]>, find: (x: T) => boolean,
   const gone = seen.current?.key === key ? seen.current.item : undefined;
   const refused = list.isError && list.error instanceof ApiError && list.error.status === 403;
   const state: "loading" | "error" | "forbidden" | "notFound" | "deleted" | "ok" =
-    list.isPending ? "loading"
+    list.isLoading ? "loading"
     : refused ? "forbidden"
     : !list.data ? "error"
     : item ? "ok" : gone ? "deleted" : "notFound";

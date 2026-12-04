@@ -10,7 +10,8 @@ import { Crumbs, DangerZone, DetailGate, DetailHeader, DetailPage, Empty, Facts,
 import { PullRequestNotice } from "@/components/pull-request";
 import { Shell, Status } from "@/components/shell";
 import { providerName } from "@/lib/providers";
-import { keySource, modelProblems, modelResults, modelSnippet, noRuleText, rulesNamingModel } from "@/lib/detail";
+import { noRuleText } from "@/lib/detail";
+import { keySource, modelProblems, modelResults, modelSnippet, rulesNamingModel } from "@/lib/model-detail";
 import { CopyBlock, useKeys } from "@/routes/keys";
 import { KeyFields, emptyKeys, keyBody, type KeyValues } from "@/routes/add-model";
 
@@ -166,21 +167,24 @@ type Budget = { name: string; group: string; groupLimit: number | null; userLimi
 const limits = (b: Budget) => [b.groupLimit != null && `${b.groupLimit} requests a day for the group`, b.userLimit != null && `${b.userLimit} for each person`,
   b.groupDollarLimit && `$${b.groupDollarLimit} a day for the group`, b.userDollarLimit && `$${b.userDollarLimit} for each person`].filter(Boolean).join(", ");
 
-// Section 5: the price, and the budgets of the groups that can use the model. Budgets are for admins.
+// Section 5: the price. Section 5b: the budgets of the groups that can use the model. Budgets are for admins, so the
+// query is off for everyone else (a section whose query is off shows its children).
 function PriceAndBudgets({ m }: { m: ModelView }) {
   const admin = useMe().data?.role === "admin";
   const budgets = useQuery({ queryKey: ["budgets"], enabled: admin, queryFn: () => getJSON<Budget[]>("/api/budgets") });
   const applies = (budgets.data ?? []).filter((b) => m.allSignedIn || m.allowedGroups.includes(b.group));
   return (
-    <Section id="price" title="Price and budgets">
-      <p>{m.price ? <span className="font-mono">{priceText(m.price)}</span> : <span className="text-muted">No price. A dollar budget cannot count this model's cost.</span>}</p>
-      {refusedText(m.message) && <p className="text-small text-warn">{refusedText(m.message)}</p>}
-      <h3 className="mb-1 mt-3 text-muted">Budgets that apply</h3>
-      {!admin ? <Empty>Only admins can see budgets.</Empty>
-        : budgets.isError ? <p className="text-bad" role="alert">{budgets.error.message} <Button type="button" variant="outline" className="ml-2 w-auto" onClick={() => budgets.refetch()}>Retry</Button></p>
-        : applies.length === 0 ? <Empty>No budget applies to the groups that use this model. <Link to="/budgets" className={linkClass}>Budgets</Link></Empty>
-        : <ul className="space-y-1">{applies.map((b) => <li key={b.name}><Link to="/budgets" hash={b.group} className={`font-mono ${linkClass}`}>{b.group}</Link> <span className="text-muted">{limits(b)}</span></li>)}</ul>}
-    </Section>
+    <>
+      <Section id="price" title="Price">
+        <p>{m.price ? <span className="font-mono">{priceText(m.price)}</span> : <span className="text-muted">No price. A dollar budget cannot count this model's cost.</span>}</p>
+        {refusedText(m.message) && <p className="text-small text-warn">{refusedText(m.message)}</p>}
+      </Section>
+      <Section id="budgets" title="Budgets that apply" query={budgets}>
+        {!admin ? <Empty>Only admins can see budgets.</Empty>
+          : applies.length === 0 ? <Empty>No budget applies to the groups that use this model. <Link to="/budgets" className={linkClass}>Budgets</Link></Empty>
+          : <ul className="space-y-1">{applies.map((b) => <li key={b.name}><Link to="/budgets" hash={b.group} className={`font-mono ${linkClass}`}>{b.group}</Link> <span className="text-muted">{limits(b)}</span></li>)}</ul>}
+      </Section>
+    </>
   );
 }
 
@@ -238,7 +242,7 @@ export function ModelPage() {
   const ready = d.state === "ok" || d.state === "deleted";
   return (
     <Shell crumb={<Crumbs items={[{ label: "Govern" }, { label: "Models", to: "/models", search: { model: name } }, { label: name }]} />}>
-      <DetailPage ready={ready} nav={[["who", "Who can use it"], ["price", "Price and budgets"], ["test", "Test"], ...(admin ? [["danger", "Danger zone"] as [string, string]] : [])]}>
+      <DetailPage ready={ready} nav={[["who", "Who can use it"], ["price", "Price"], ["budgets", "Budgets"], ["test", "Test"], ...(admin ? [["danger", "Danger zone"] as [string, string]] : [])]}>
         {notice && <p className="mb-3 text-small" role="status" data-testid="model-notice">{notice}</p>}
         <DetailGate state={d.state} kind="model" name={name} error={d.error} onRetry={d.retry} listHref="/models">
           {d.item && <ModelBody key={name} m={d.item} onNotice={setNotice} />}

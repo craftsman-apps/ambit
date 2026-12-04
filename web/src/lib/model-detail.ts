@@ -1,0 +1,31 @@
+// What is special to a model: its rules, banner, key source, and the test call. Pure, so `node --test` runs it.
+import type { RuleView } from "@/api";
+import { ruleWho, shellUrl, sq, type RuleUse } from "./detail.ts"; // relative with .ts: node --test cannot resolve the @/ alias
+
+export const rulesNamingModel = (rules: RuleView[], model: string): RuleUse[] =>
+  rules.filter((r) => r.models.includes(model)).map((r) => ({ rule: r.name, what: "this model", who: ruleWho(r) }));
+
+export const modelProblems = (m: { ready: string; message: string }): string[] =>
+  m.ready === "False" ? [`Degraded: ${m.message || "the model is not ready"}`] : [];
+
+// The one-line reason the Models list shows under a Degraded status (a pure string, so the table stays short).
+export const degradedReason = (m: { ready: string; message: string }) => m.ready === "False" ? m.message || "not ready" : "";
+
+// Where the key of a model comes from; the value is never shown.
+export const keySource = (m: { keySecret: string; consoleKey: boolean }) =>
+  m.keySecret ? (m.consoleKey ? `Secret ${m.keySecret}, created by the console` : `Secret ${m.keySecret}, managed outside the console`) : "The gateway's cloud identity";
+
+// The test call under "Test this model". The key is typed hidden, never put in the text; the model is the name clients
+// send, never the object name.
+export const modelSnippet = (llm: string, clientName: string) =>
+  `read -s KEY; echo    # paste the ambit_ key, press Enter (it is not shown)\n\n` +
+  `curl -s -w '\\nHTTP %{http_code}\\n' ${shellUrl(llm + "/v1/chat/completions")} \\\n` +
+  `  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \\\n` +
+  `  -d '${sq(JSON.stringify({ model: clientName, max_tokens: 50, messages: [{ role: "user", content: "Say hello in five words." }] }))}'`;
+
+export const modelResults: { code: string; means: string }[] = [
+  { code: "200", means: "It works. The call is in Audit." },
+  { code: "401", means: "The key is wrong, expired, or has no model scope." },
+  { code: "403 or unknown model", means: "No access rule allows this model for the key's owner." },
+  { code: "502 or a provider error", means: "The provider refused the call: a wrong model ID or no credit." },
+];

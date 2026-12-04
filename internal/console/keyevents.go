@@ -34,11 +34,29 @@ type KeyEvent struct {
 	KeyID  string    `json:"keyId"`
 	Email  string    `json:"email"`
 	Detail string    `json:"detail"`
+	// KeyName and KeyPrefix say which key an event is about, so the History can name a key that is deleted since.
+	// Events written before 0.7.0 have neither.
+	KeyName   string `json:"keyName,omitempty"`
+	KeyPrefix string `json:"keyPrefix,omitempty"`
+}
+
+func eventFrom(at time.Time, d map[string]string) KeyEvent {
+	return KeyEvent{At: at, Actor: d["actor"], Action: d["action"], KeyID: d["keyId"], Email: d["email"], Detail: d["detail"], KeyName: d["keyName"], KeyPrefix: d["keyPrefix"]}
 }
 
 // event records one key change as its own ConfigMap, never holding the key or its hash. Failure to record is
 // logged, not fatal: the change already happened. Call it holding s.mu.
 func (s *KeyService) event(ctx context.Context, actor, action, keyID, email, detail string) {
+	s.eventData(ctx, map[string]string{"actor": actor, "action": action, "keyId": keyID, "email": email, "detail": detail})
+}
+
+// keyEvent is event for a change of key k: it also records the key's name and display prefix (never the key or its hash).
+func (s *KeyService) keyEvent(ctx context.Context, actor, action string, k Key, email, detail string) {
+	s.eventData(ctx, map[string]string{"actor": actor, "action": action, "keyId": k.ID, "email": email, "detail": detail, "keyName": k.Name, "keyPrefix": k.Prefix})
+}
+
+func (s *KeyService) eventData(ctx context.Context, data map[string]string) {
+	actor, action, keyID, email, detail := data["actor"], data["action"], data["keyId"], data["email"], data["detail"]
 	at := s.now()
 	s.seq++
 	suffix, _ := newKeyID()
@@ -46,7 +64,7 @@ func (s *KeyService) event(ctx context.Context, actor, action, keyID, email, det
 		Name: fmt.Sprintf("ambit-key-event-%010d-%06d-%s", at.Unix(), s.seq%1000000, suffix), Namespace: s.Namespace,
 		Labels:      map[string]string{keyEventLabel: "true"},
 		Annotations: map[string]string{keyEventAtAnn: at.Format(time.RFC3339), keyEventActionAnn: action}},
-		Data: map[string]string{"actor": actor, "action": action, "keyId": keyID, "email": email, "detail": detail}}
+		Data: data}
 	if err := s.Client.Create(ctx, cm); err != nil {
 		slog.Error("key event not recorded", "action", action, "key", keyID, "err", err)
 	}
@@ -113,8 +131,7 @@ func (s *KeyService) eventsWhere(ctx context.Context, keep func(action string) b
 	out := make([]KeyEvent, 0, len(kept))
 	for _, cm := range kept {
 		at, _ := time.Parse(time.RFC3339, cm.Annotations[keyEventAtAnn])
-		d := cm.Data
-		out = append(out, KeyEvent{At: at, Actor: d["actor"], Action: d["action"], KeyID: d["keyId"], Email: d["email"], Detail: d["detail"]})
+		out = append(out, eventFrom(at, cm.Data))
 	}
 	return out, nil
 }
@@ -131,7 +148,7 @@ func (s *KeyService) EventsBetween(ctx context.Context, from, to time.Time, acti
 		for _, cm := range l.Items {
 			at, err := time.Parse(time.RFC3339, cm.Annotations[keyEventAtAnn])
 			if d := cm.Data; err == nil && !at.Before(from) && at.Before(to) && slices.Contains(actions, d["action"]) {
-				out = append(out, KeyEvent{At: at, Actor: d["actor"], Action: d["action"], KeyID: d["keyId"], Email: d["email"], Detail: d["detail"]})
+				out = append(out, eventFrom(at, d))
 			}
 		}
 		if cont = l.Continue; cont == "" {

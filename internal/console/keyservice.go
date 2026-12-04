@@ -293,7 +293,7 @@ func (s *KeyService) createLocked(ctx context.Context, sess Session, name string
 	}
 	k.UID, k.ResourceVersion = string(sec.UID), sec.ResourceVersion
 	s.created[email] = append(recent, now)
-	s.event(ctx, email, "create", k.ID, email, createDetail(ctx))
+	s.keyEvent(ctx, email, "create", k, email, createDetail(ctx))
 	return plain, k, nil
 }
 
@@ -505,7 +505,14 @@ func (s *KeyService) deleteKey(ctx context.Context, k Key, action, actor string)
 	if err := s.Client.Delete(ctx, k.Secret(s.Namespace), client.Preconditions{UID: &uid, ResourceVersion: &rv}); err != nil {
 		return err
 	}
-	s.event(ctx, actor, action, k.ID, k.Email, "")
+	detail := ""
+	if action == "cleanup-delete" { // the History says why the console deleted the key
+		detail = "because=end-date"
+		if k.Until.Before(k.Ceiling) {
+			detail = "because=inactivity"
+		}
+	}
+	s.keyEvent(ctx, actor, action, k, k.Email, detail)
 	return nil
 }
 
@@ -566,7 +573,7 @@ func (s *KeyService) applyOwner(ctx context.Context, o Owner, keys []Key, refres
 		case keyUpdate:
 			updated++
 			if !refresh {
-				s.event(ctx, consoleActor, "repair", k.ID, o.Email, "")
+				s.keyEvent(ctx, consoleActor, "repair", k, o.Email, "")
 			}
 		}
 	}
@@ -1021,7 +1028,7 @@ func (s *KeyService) repairAgentKeys(ctx context.Context, secs []corev1.Secret, 
 			rep.Deleted++
 		case op == keyUpdate:
 			rep.Updated++
-			s.event(ctx, consoleActor, "repair", k.ID, k.Email, "agent="+k.Agent.Name)
+			s.keyEvent(ctx, consoleActor, "repair", k, k.Email, "agent="+k.Agent.Name)
 		}
 	}
 	return errors.Join(errs...)

@@ -154,7 +154,7 @@ test("MCP servers: tools are listed, and a request waits for another approver", 
   await signInAsBootstrapAdmin(page);
   await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: /MCP servers/ }).click();
   await expect(page.getByRole("heading", { name: "MCP servers" })).toBeVisible();
-  const time = page.getByRole("row", { name: /^time\b/ }).first();
+  const time = page.getByRole("row", { name: /^time\b/i }).first();
   await expect(time.getByText("Running")).toBeVisible();
   await time.click();
   await expect(page.getByText("get_current_time", { exact: true })).toBeVisible();

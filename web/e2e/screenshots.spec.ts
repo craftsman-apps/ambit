@@ -60,7 +60,7 @@ test("console screenshots", async ({ page }) => {
   await nav(page, "Models");
   await shot(page, "models");
   await nav(page, /MCP servers/);
-  await page.getByRole("row", { name: /^time\b/ }).first().click();
+  await page.getByRole("row", { name: /^time\b/i }).first().click();
   await shot(page, "servers");
   await nav(page, "Budgets");
   await shot(page, "budgets");

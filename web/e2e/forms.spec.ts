@@ -41,15 +41,19 @@ async function setup(page: Page, o: { answers?: Record<string, Answer[]>; models
   return sent;
 }
 
-async function signIn(page: Page) {
+// Against a console the bootstrap sign-in runs first, before any API answer is mocked (the login page needs the real
+// /api/login-options). The tests call signIn() after setup(); by then it has nothing left to do.
+async function signInForReal(page: Page) {
+  if (!password) return;
   await page.goto("/");
-  if (!password || !/\/login$/.test(page.url())) return;
   await page.getByRole("link", { name: "Sign in with bootstrap admin" }).click();
   await page.getByLabel("Email Address").fill("admin@ambit.local");
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Login" }).click();
   await expect(page.getByTestId("signed-in-as")).toBeVisible();
 }
+test.beforeEach(async ({ page }) => { await signInForReal(page); });
+async function signIn(page: Page) { await page.goto("/"); }
 
 async function snap(page: Page, name: string) {
   const dir = process.env.AMBIT_SCREENSHOTS_DIR;

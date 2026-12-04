@@ -220,7 +220,7 @@ type usageDim struct {
 var usageDims = map[string]usageDim{
 	"model":   {name: "model", name2: "''", keep: "model != ''"},
 	"person":  {name: "if(email != '', email, subject)", name2: "''"},
-	"group":   {name: "dim", name2: "''", join: "ARRAY JOIN " + groupsSQL + " AS dim", keep: "({group:String} = '' OR dim = {group:String})"},
+	"group":   {name: "dim", name2: "''", join: "ARRAY JOIN arrayDistinct(" + groupsSQL + ") AS dim" /* a group listed twice counts once, as has() does */, keep: "({group:String} = '' OR dim = {group:String})"},
 	"key":     {name: "key_id", name2: "''", keep: "key_id != ''"},
 	"agent":   {name: "agent", name2: "''", keep: "agent != ''"},
 	"ingress": {name: "ingress", name2: "''"},

@@ -70,6 +70,17 @@ func usagePeriod(r *http.Request, now time.Time) (from, to time.Time, err error)
 func usageFilter(q url.Values) (UsageFilter, error) {
 	f := UsageFilter{Group: q.Get("group"), Email: q.Get("email"), Model: q.Get("model"), Server: q.Get("server"), Tool: q.Get("tool"),
 		Outcome: q.Get("outcome"), Key: q.Get("key"), Agent: q.Get("agent"), Ingress: q.Get("ingress")}
+	// Every value of every filter is checked, so a pasted key in a repeated parameter is refused too.
+	for _, name := range []string{"group", "email", "model", "server", "tool", "outcome", "key", "agent", "ingress"} {
+		if len(q[name]) > 1 {
+			for _, v := range q[name] {
+				if keyShaped.MatchString(v) {
+					return f, errKeyValue
+				}
+			}
+			return f, usageErr("give %s once", name)
+		}
+	}
 	for _, v := range []string{f.Group, f.Email, f.Model, f.Server, f.Tool, f.Agent} {
 		if keyShaped.MatchString(v) {
 			return f, errKeyValue
@@ -207,6 +218,14 @@ func (a *Audit) usageSummary(w http.ResponseWriter, r *http.Request, _ Session) 
 				return
 			}
 			writeErr(w, http.StatusServiceUnavailable, usageNoSummary)
+			return
+		}
+		if f.text() != "none" { // the old answer has no filters: it must not be shown as if it had been filtered
+			if err := a.storeDown(r); err != nil {
+				storeErr(w, err)
+				return
+			}
+			writeErr(w, http.StatusServiceUnavailable, usageNoSummary+" It cannot be filtered, so no answer is given for these filters.")
 			return
 		}
 		u, err := a.Usage(r.Context(), from, to, prices)

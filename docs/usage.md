@@ -2,7 +2,7 @@
 
 The **Usage** page (**Evidence → Usage**, admins only) shows how the gateway was used: requests, tokens, estimated cost, refused calls and errors, by day, model, person, group, key, agent, entrance, MCP server and tool. It reads the audit trail in ClickHouse (`evidence.enabled: true`). Without it, the API says that the audit store did not answer.
 
-This page describes the two API endpoints that the Usage page reads, and the table behind them. The page itself is described in its own section when it is released.
+This page describes the two API endpoints for usage figures, and the table behind them. The Usage page in the console still shows the older table (requests and tokens per group and day) and moves to these endpoints in a later release.
 
 ## The summary table
 
@@ -18,12 +18,12 @@ The console keeps one table in ClickHouse, `ambit_calls_daily_v2`, and fills it 
 | `input_tokens`, `output_tokens`, `cached_input_tokens` | Token counts. Cached input tokens are the gateway's `gen_ai.usage.cache_read.input_tokens` (agentgateway v1.7.0 writes it on its own for every model request whose provider reports cache reads); the column is 0 when the provider reports none |
 | `duration_ms`, `lat_le_100`, `lat_le_500`, `lat_le_2000`, `lat_le_10000` | The sum of the request times in milliseconds, and how many requests took 100, 500, 2,000 and 10,000 ms or less (for medians and slow requests later) |
 
-The table counts the same calls as the Audit page without its protocol messages, so for any period and filter the **Usage requests and refused counts equal the Audit counts**. A test checks this against a ClickHouse for many filters.
+The table counts the same calls as the Audit page without its protocol messages, so for a whole-day period and any filter the Audit page also has, the **Usage requests and refused counts equal the Audit counts**. A test checks this against a ClickHouse for many filters. Differences you can see: the first day (see "Counted since"), a time of day inside the period (Usage counts whole UTC days), Audit's `identity` and `platform_declared` filters (Usage has none), and the email filter's link to a token subject, which Usage finds only from calls that it counts (Audit also finds it from protocol messages).
 
-**The table holds personal data.** It stores each person's **email** and token subject and the **ID of the key** they used (the three older summary tables behind [Savings](savings.md) do not). It follows the retention of the raw records, `evidence.retention` (default `8760h`, one year), and not `evidence.summaryRetention`. It holds no prompt, no tool content and no error text. See [Compliance](compliance.md#where-the-evidence-is) and [Offboarding](offboarding.md#stored-usage-data-of-the-person) for how to delete one person's rows.
+**The table holds personal data.** It stores each person's **email** and token subject and the **ID of the key** they used (the three older summary tables behind [Savings](savings.md) do not). It follows the retention of the raw records, `evidence.retention` (default `8760h`, one year), and not `evidence.summaryRetention`. The table expires whole UTC days: a row goes when its day is `evidence.retention` rounded up to whole days old, counted from midnight of that day. So a call can leave this table a few hours before or after it leaves `otel_logs`, which counts from the exact time of the call. It holds no prompt, no tool content and no error text. See [Compliance](compliance.md#where-the-evidence-is) and [Offboarding](offboarding.md#stored-usage-data-of-the-person) for how to delete one person's rows.
 
-- **Counted since.** The view sees only records written after the console created it, and there is **no backfill** (a copy from `otel_logs` cannot be exact: the table has no insert time). The answers say `countedSince`, the day counting began. Earlier days show no person, key, agent, tool or refusal figures. A new column would need a new table (`v3`) that starts empty, so the columns above are fixed.
-- **Missing table.** The console creates the table when it starts, and retries until the collector has created `otel_logs`. Until then `GET /api/usage/summary` answers with `"summary": false`, a note, and the old answer (LLM requests and tokens per group and day, as `GET /api/usage`). A CSV and a breakdown answer `503`.
+- **Counted since.** The view sees only records written after the console created it, and there is **no backfill** (a copy from `otel_logs` cannot be exact: the table has no insert time). The answers say `countedSince`, the day counting began. **That first day is partial**: it holds only the calls after the console created the view, so its figures can be lower than Audit's for the same day. Earlier days show no person, key, agent, tool or refusal figures. A new column would need a new table (`v3`) that starts empty, so the columns above are fixed.
+- **Missing table.** The console creates the table when it starts, and retries until the collector has created `otel_logs`. Until then `GET /api/usage/summary` answers with `"summary": false`, a note, and the old answer (LLM requests and tokens per group and day, as `GET /api/usage`). A CSV, a breakdown and any answer with a filter answer `503` (the old answer cannot be filtered).
 - **ClickHouse rights.** The same as for [Savings](savings.md#where-the-numbers-are-stored): `CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT`, `SELECT` in the database, and `SELECT` on `system.tables`.
 - **Cost.** Dollars are computed when the answer is made, at the current Model prices (`spec.price`), so a price change changes past days. Every input token is priced at the full input price: Ambit has no separate price for cached input tokens yet, so the estimate is high for a prompt that is mostly cached. A model without a price is never shown as `0`: its tokens are in `unpricedTokens` and the model is named in `unpricedModels`.
 
@@ -34,9 +34,9 @@ Both endpoints are for admins and answer `200` with JSON, `400` for a wrong para
 | Parameter | Value |
 |---|---|
 | `period` | `24h`, `7d` or `30d` (default). The summary is per UTC day, so these are whole days ending today: `24h` is yesterday and today, `7d` the last seven days. Do not combine with `from` and `to` |
-| `from`, `to` | `2026-12-03` or RFC 3339; the end is not included, as in Audit. A time inside a day counts that whole day. At most 1,100 days |
+| `from`, `to` | `2026-12-03` or RFC 3339; the end is not included, as in Audit. A time inside a day counts that whole day (so a period with times is not the same period as in Audit). At most 1,100 days |
 | `group` | A group name (`(no group)` for calls without one) |
-| `email`, `model`, `server`, `tool`, `outcome`, `key`, `agent`, `ingress` | As in [Audit](audit.md#api): the same names, values and checks. A key is a **key ID**; a pasted key gives `400` and is not repeated |
+| `email`, `model`, `server`, `tool`, `outcome`, `key`, `agent`, `ingress` | As in [Audit](audit.md#api): the same names, values and checks. Give each filter once. A key is a **key ID**; a pasted key gives `400` and is not repeated |
 | `format` | `csv` for the current table: the first line names the period, the filters and the counting start, then the header and the rows |
 
 `model` also matches the router the client asked for. `email` also matches a refusal that the gateway logged with the token's subject but without the email, as Audit does.

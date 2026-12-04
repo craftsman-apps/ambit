@@ -64,7 +64,7 @@ func TestUsageFilterChecks(t *testing.T) {
 		return err
 	}
 	key := "ambit_" + strings.Repeat("Q", 43)
-	for _, s := range []string{"key=" + key, "email=" + key, "group=" + key, "key=ABC", "outcome=bad", "ingress=other", "agent=Bad+Name", "model=" + strings.Repeat("x", 201), "tool=a%0Ab"} {
+	for _, s := range []string{"key=" + key, "email=" + key, "group=" + key, "key=ABC", "outcome=bad", "ingress=other", "agent=Bad+Name", "key=abcdefghij23&key=" + key, "model=a&model=b", "model=" + strings.Repeat("x", 201), "tool=a%0Ab"} {
 		if err := q(s); err == nil || strings.Contains(err.Error(), key) {
 			t.Errorf("%q: %v", s, err)
 		}

@@ -65,6 +65,7 @@ func usageSeed(t *testing.T, a *Audit) (from, to time.Time) {
 	put(d2.Add(7*time.Second), gwLLM("mock/echo", "ana@example.com", "200", rec{"ambit.accessMode": "audit", "ambit.wouldRefuse": "allow"}))
 	put(d2.Add(8*time.Second), gwLLM("mock/echo", "ana@example.com", "200", rec{"ambit.accessMode": "audit", "ambit.wouldRefuse": "other-model"}))
 	// A wrong key: no person.
+	put(d2.Add(10*time.Second), gwLLM("mock/echo", "bob@example.com", "200", rec{"jwt.groups": `["ml","ml"]`})) // a group listed twice counts once
 	put(d2.Add(9*time.Second), rec{"ambit.identity": "invalid key", "http.status": "401", "route": "ambit/llm", "url.path": "/v1/chat/completions", "error": "invalid key"})
 	return time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
 }
@@ -122,8 +123,8 @@ func TestUsageSummaryOnClickHouse(t *testing.T) {
 	if after := totals(); !reflect.DeepEqual(after, before) {
 		t.Errorf("merge changed the totals:\n%+v\n%+v", before, after)
 	}
-	// 14 gateway records are calls: the protocol message and the guard record are not.
-	if before.Requests != 14 || before.Refused != 5 || before.Failed != 1 || before.WouldRefuse != 1 {
+	// 15 gateway records are calls: the protocol message and the guard record are not.
+	if before.Requests != 15 || before.Refused != 5 || before.Failed != 1 || before.WouldRefuse != 1 {
 		t.Errorf("totals %+v", before)
 	}
 	// Tokens, cached tokens (a built-in attribute of agentgateway) and time are summed; gpt-4o has no price.
@@ -137,7 +138,7 @@ func TestUsageSummaryOnClickHouse(t *testing.T) {
 	if err := a.DB.QueryRowContext(ctx, "SELECT sum(lat_le_100), sum(lat_le_500), sum(lat_le_2000), sum(lat_le_10000) FROM "+callsTable).Scan(&l100, &l500, &l2000, &l10000); err != nil {
 		t.Fatal(err)
 	}
-	if l100 != 11 || l500 != 12 || l2000 != 13 || l10000 != 13 { // 12000 ms is in no bucket; calls with no duration count as 0 ms
+	if l100 != 12 || l500 != 13 || l2000 != 14 || l10000 != 14 { // 12000 ms is in no bucket; calls with no duration count as 0 ms
 		t.Errorf("latency buckets %d %d %d %d", l100, l500, l2000, l10000)
 	}
 
@@ -196,7 +197,7 @@ func TestUsageSummaryOnClickHouse(t *testing.T) {
 		t.Fatalf("summary: %d %s", code, body)
 	}
 	tot := sum["totals"].(map[string]any)
-	if tot["requests"] != float64(14) || tot["refused"] != float64(5) || tot["cachedInputTokens"] != float64(400) || tot["unpricedTokens"] != float64(505) {
+	if tot["requests"] != float64(15) || tot["refused"] != float64(5) || tot["cachedInputTokens"] != float64(400) || tot["unpricedTokens"] != float64(505) {
 		t.Errorf("totals %v", tot)
 	}
 	kinds := map[string]float64{}
@@ -204,7 +205,7 @@ func TestUsageSummaryOnClickHouse(t *testing.T) {
 		m := d.(map[string]any)
 		kinds[m["day"].(string)+" "+m["kind"].(string)] += m["requests"].(float64)
 	}
-	if fmt.Sprint(kinds) != "map[2026-11-30 llm:6 2026-12-01 llm:4 2026-12-01 mcp:3 2026-12-01 other:1]" {
+	if fmt.Sprint(kinds) != "map[2026-11-30 llm:6 2026-12-01 llm:5 2026-12-01 mcp:3 2026-12-01 other:1]" {
 		t.Errorf("daily by kind %v", kinds)
 	}
 	if len(sum["models"].([]any)) == 0 || fmt.Sprint(sum["unpricedModels"]) != "[gpt-4o]" {
@@ -215,7 +216,7 @@ func TestUsageSummaryOnClickHouse(t *testing.T) {
 	}
 	// compare=true with a period that has a previous period holding calls: the previous totals are the previous days'.
 	_, sum2, _ := usageGet(t, mux, "/api/usage/summary?from=2026-12-01&to=2026-12-02&compare=true")
-	if p := sum2["previous"].(map[string]any)["totals"].(map[string]any); p["requests"] != float64(6) || sum2["totals"].(map[string]any)["requests"] != float64(8) {
+	if p := sum2["previous"].(map[string]any)["totals"].(map[string]any); p["requests"] != float64(6) || sum2["totals"].(map[string]any)["requests"] != float64(9) {
 		t.Errorf("1 day against the day before: %v / %v", sum2["totals"], p)
 	}
 
@@ -231,7 +232,7 @@ func TestUsageSummaryOnClickHouse(t *testing.T) {
 		return rows, out["names"].(float64)
 	}
 	rowsModel, n := by("model", "")
-	if n != 3 || rowsModel[0]["name"] != "mock/echo" || rowsModel[0]["requests"] != float64(5) || rowsModel[0]["priced"] != true || rowsModel[0]["cost"] == nil {
+	if n != 3 || rowsModel[0]["name"] != "mock/echo" || rowsModel[0]["requests"] != float64(6) || rowsModel[0]["priced"] != true || rowsModel[0]["cost"] == nil {
 		t.Errorf("by model: %d %v", int(n), rowsModel)
 	}
 	if un := rowsModel[1]; un["name"] != "gpt-4o" || un["requests"] != float64(3) || un["priced"] != false || un["cost"] != nil || un["unpricedTokens"] != float64(505) {
@@ -245,8 +246,8 @@ func TestUsageSummaryOnClickHouse(t *testing.T) {
 	for _, r := range top1 {
 		sumReq += r["requests"].(float64)
 	}
-	if sumReq != 14 {
-		t.Errorf("top and Other add up to %v, want 14", sumReq)
+	if sumReq != 15 {
+		t.Errorf("top and Other add up to %v, want 15", sumReq)
 	}
 	if rows, _ := by("tool", ""); len(rows) != 2 || rows[0]["name"] != "create_issue" || rows[0]["server"] != "github" || rows[0]["requests"] != float64(2) {
 		t.Errorf("by tool: %v", rows)
@@ -269,14 +270,14 @@ func TestUsageSummaryOnClickHouse(t *testing.T) {
 	for _, r := range g {
 		gm[r["name"].(string)] = r["requests"].(float64)
 	}
-	if gm["ml"] != 1 || gm["eng"] != 12 || gm["(no group)"] != 2 {
+	if gm["ml"] != 2 || gm["eng"] != 12 || gm["(no group)"] != 2 {
 		t.Errorf("by group %v", gm)
 	}
 	if rows, _ := by("group", "&group=ml"); len(rows) != 1 || rows[0]["name"] != "ml" {
 		t.Errorf("by group with the group filter: %v", rows)
 	}
 	_, sg, _ := usageGet(t, mux, "/api/usage/summary?"+base+"&group=ml")
-	if sg["totals"].(map[string]any)["requests"] != float64(1) {
+	if sg["totals"].(map[string]any)["requests"] != float64(2) {
 		t.Errorf("group filter: %v", sg["totals"])
 	}
 
@@ -326,7 +327,7 @@ func TestUsageSummaryFallbackOnClickHouse(t *testing.T) {
 	if fmt.Sprint(old["usage"]) != fmt.Sprint(out["usage"]) {
 		t.Errorf("the fallback differs from GET /api/usage:\n%v\n%v", out["usage"], old["usage"])
 	}
-	for _, q := range []string{"/api/usage/summary?format=csv", "/api/usage/breakdown?by=model"} {
+	for _, q := range []string{"/api/usage/summary?format=csv", "/api/usage/breakdown?by=model", "/api/usage/summary?email=user1@example.com"} { // a filtered answer is never the unfiltered old one
 		if code, _, body := usageGet(t, mux, q); code != http.StatusServiceUnavailable || !strings.Contains(body, "does not exist yet") {
 			t.Errorf("%s: %d %s", q, code, body)
 		}

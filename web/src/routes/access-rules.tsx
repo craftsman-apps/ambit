@@ -2,7 +2,7 @@ import { Fragment, useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useSearch } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper, createSortedRowModel, rowSortingFeature, sortFn_text, tableFeatures, useTable } from "@tanstack/react-table";
-import { isProposed, sendJSON, useChanges, useConfig, useMe, useRule, useRules, type PullRequest, type RuleView } from "@/api";
+import { isProposed, sendJSON, useChanges, useConfig, useMe, useModels, useRule, useRules, useServers, type PullRequest, type RuleView } from "@/api";
 import { PullRequestNotice } from "@/components/pull-request";
 import { Button } from "@/components/ui/button";
 import { DetailSkeleton, TitleHeading, useQuickLook } from "@/components/detail";
@@ -19,8 +19,17 @@ const who = (r: RuleView) => (r.allSignedIn ? "Everyone signed in" : [...r.group
 const canUse = (r: RuleView) => [...r.models, ...r.servers.map(serverText)].join("; ");
 const linkClass = "text-accent-text underline";
 // A model or server name in the panel opens its page.
-const ModelLink = ({ name }: { name: string }) => <Link to="/models/$name" params={{ name }} className={`font-mono ${linkClass}`}>{name}</Link>;
-const ServerLink = ({ name }: { name: string }) => <Link to="/servers/$name" params={{ name }} className={`font-mono ${linkClass}`}>{name}</Link>;
+// A name that no longer exists (a rule can outlive its model or server) stays text: its page would only say "not found".
+const ModelLink = ({ name }: { name: string }) => {
+  const models = useModels();
+  return models.data && !models.data.some((m) => m.name === name) ? <span className="font-mono">{name}</span>
+    : <Link to="/models/$name" params={{ name }} className={`font-mono ${linkClass}`}>{name}</Link>;
+};
+const ServerLink = ({ name }: { name: string }) => {
+  const servers = useServers();
+  return servers.data && !servers.data.some((s) => s.name === name) ? <span className="font-mono">{name}</span>
+    : <Link to="/servers/$name" params={{ name }} className={`font-mono ${linkClass}`}>{name}</Link>;
+};
 
 export function AccessRulesPage() {
   const { rule: selected, edit, filter: filterParam } = useSearch({ from: "/access-rules" });
@@ -80,7 +89,7 @@ export function AccessRulesPage() {
           </div>
           <div className="mb-3 flex gap-1.5 text-small">
             {([["all", `All ${rules.data?.length ?? 0}`], ["attention", `Needs attention ${attention}`]] as const).map(([k, label]) => (
-              <button key={k} type="button" onClick={() => navigate({ search: (p: Record<string, unknown>) => ({ ...p, filter: k === "all" ? undefined : k }) as never, replace: true })} aria-pressed={filter === k}
+              <button key={k} type="button" onClick={() => navigate({ search: (p: Record<string, unknown>) => ({ ...p, filter: k === "all" ? undefined : k }) as never, replace: true, state: true })} aria-pressed={filter === k}
                 className={cn("rounded-md border px-2.5 py-0.5", filter === k ? "border-ink text-ink" : "border-line text-muted")}>{label}</button>
             ))}
           </div>

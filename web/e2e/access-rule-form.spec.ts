@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { rules, setup, snap, signInIfLive } from "./detail-mock";
+import { gpt, rules, setup, snap, signInIfLive, type Setup } from "./detail-mock";
 
 // The access rule pages (issue 485): /access-rules/new and /access-rules/<name>/edit as full-width pages, the panel's
 // name links, and the way back to the list. Every API answer is a mock (see detail-mock.ts for how to run it).
@@ -9,10 +9,10 @@ test.beforeEach(async ({ page }) => { await signInIfLive(page); });
 type Sent = { method: string; path: string; body: Record<string, unknown> };
 // Adds to detail-mock's answers: what a save returns, a rule that Git manages, the policy shown in the panel, and a rule
 // that is deleted while its page is open (flag.gone).
-async function mocks(page: Page, o: { saveStatus?: number; saveBody?: unknown; gitops?: boolean } = {}) {
+async function mocks(page: Page, o: { saveStatus?: number; saveBody?: unknown; gitops?: boolean; setup?: Setup } = {}) {
   const sent: Sent[] = [];
   const flag = { gone: false };
-  await setup(page);
+  await setup(page, o.setup);
   const fromGit = { ...rules[0], name: "from-git", gitManaged: true, createdBy: "" };
   const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
   await page.route("**/api/**", (route) => {
@@ -21,6 +21,7 @@ async function mocks(page: Page, o: { saveStatus?: number; saveBody?: unknown; g
     if (req.method() === "POST" || req.method() === "PUT") {
       if (!p.startsWith("/api/access-rules")) return route.fallback();
       sent.push({ method: req.method(), path: p, body: req.postDataJSON() });
+      if (o.saveStatus === 404) flag.gone = true; // the rule is gone: the list no longer has it
       return json(route, o.saveBody ?? { name: "finance-payments-eu" }, o.saveStatus ?? 200);
     }
     if (p === "/api/changes/7") return json(route, { number: 7, url: "https://git.example/pull/7", title: "Change from-git", merged: false, closed: false, verb: "change", kind: "AccessRule", name: "from-git", steps: [] });
@@ -172,4 +173,34 @@ test("at 390 px the form is one column and the page does not scroll sideways", a
   await page.goto("/access-rules/eng-time/edit");
   await expect(page.getByRole("button", { name: "Save changes" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("a name in the panel whose model or server no longer exists stays text, not a link to a page that says not found", async ({ page }) => {
+  await mocks(page, { setup: { models: [gpt], servers: [] } });
+  await page.goto("/access-rules?rule=eng-models");
+  const panel = page.locator("aside[aria-label='Rule details']");
+  await expect(panel.getByText("z-ai-glm-5-3").first()).toBeVisible();
+  await expect(panel.getByRole("link", { name: "z-ai-glm-5-3" })).toHaveCount(0);
+  await page.goto("/access-rules?rule=eng-time");
+  await expect(panel.getByText("get_current_time")).toBeVisible();
+  await expect(panel.getByRole("link", { name: "time", exact: true })).toHaveCount(0);
+});
+
+test("Save on a rule that was deleted says so: the banner shows and Save goes off", async ({ page }) => {
+  await mocks(page, { saveStatus: 404, saveBody: { error: "no access rule named eng-time" } });
+  await page.goto("/access-rules/eng-time/edit");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByTestId("deleted-banner")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save changes" })).toBeDisabled();
+});
+
+test("changing the filter with a rule open keeps Esc closing the panel with one Back", async ({ page }) => {
+  await mocks(page);
+  await page.goto("/access-rules");
+  await page.getByRole("row", { name: /eng-models/ }).click();
+  await expect(page).toHaveURL("/access-rules?rule=eng-models");
+  await page.getByRole("button", { name: /^Needs attention/ }).click();
+  await expect(page).toHaveURL("/access-rules?rule=eng-models&filter=attention");
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL("/access-rules");
 });

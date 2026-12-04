@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
-import { isProposed, sendJSON, useConfig, useGroups, useMe, useModels, useRules, useServers, type ArgumentRule, type PullRequest, type RuleInput, type RuleView, type ServerAccess } from "@/api";
+import { ApiError, isProposed, sendJSON, useConfig, useGroups, useMe, useModels, useRules, useServers, type ArgumentRule, type PullRequest, type RuleInput, type RuleView, type ServerAccess } from "@/api";
 import { Crumbs, DetailGate, DetailPage, TitleHeading, useDeleted, useDetail } from "@/components/detail";
 import { FieldError, NameField, SubmitBar, useCreateForm } from "@/components/form";
 import { GroupField } from "@/components/group-field";
@@ -87,6 +87,8 @@ function RuleForm({ name, init, pre, repository, onDone }: { name?: string; init
     mutationFn: (body: RuleInput) =>
       name ? sendJSON("PUT", `/api/access-rules/${encodeURIComponent(name)}`, body) : sendJSON("POST", "/api/access-rules", body),
     onSuccess: (res) => { qc.invalidateQueries(); if (isProposed(res)) setPR(res.pullRequest); else onDone(name ?? (res as RuleView).name); },
+    // The rule is gone: read the list again, so the page says so and Save goes off.
+    onError: (e) => { if (e instanceof ApiError && e.status === 404) qc.invalidateQueries({ queryKey: ["rules"] }); },
   });
   const problems = ruleProblems({ displayName: ruleName, allSignedIn, groups: chosenGroups, users: chosenUsers, models: chosen, servers: chosenServers.length }, !name);
   const f = useCreateForm({ problems, mutation: save, values: { ruleName, allSignedIn, chosenGroups, chosenUsers, chosen, chosenServers },
@@ -116,6 +118,7 @@ function RuleForm({ name, init, pre, repository, onDone }: { name?: string; init
         </fieldset>
         <fieldset tabIndex={-1} aria-invalid={f.errors.canUse ? true : undefined} aria-describedby={f.errors.canUse ? "rule-canuse-error" : undefined}>
           <legend className="mb-1 text-muted">Can use</legend>
+          {models.isError && <p role="alert" className="text-bad">{models.error.message}</p>}
           <div className="grid gap-x-4 sm:grid-cols-2">
             {models.data?.map((m) => (
               <label key={m.name} className="flex items-center gap-2 py-0.5">
@@ -128,6 +131,7 @@ function RuleForm({ name, init, pre, repository, onDone }: { name?: string; init
         </fieldset>
         <fieldset>
           <legend className="mb-1 text-muted">MCP tools</legend>
+          {servers.isError && <p role="alert" className="text-bad">{servers.error.message}</p>}
           {servers.data?.length === 0 && <p className="text-small text-muted">No MCP servers yet.</p>}
           {servers.data?.map((srv) => {
             const sa = chosenServers.find((x) => x.name === srv.name);

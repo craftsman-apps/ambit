@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams, useSearch } from "@tanstack/react-router";
 import { isProposed, sendJSON, useConfig, useServers, type EffectiveAccess, type PresetAddInput, type PresetView, type PullRequest, type ServerView } from "@/api";
@@ -38,17 +38,19 @@ function SetupForm({ p, onAdded }: { p: PresetView; onAdded: (app: string) => vo
   const apps = useQuery({ queryKey: ["apps"], queryFn: () => get<{ apps: { name: string }[] }>("/api/apps") });
   const servers = useServers();
   const taken = new Set([...(apps.data?.apps ?? []), ...(servers.data ?? [])].map((x) => x.name));
-  const name = savedAs(f.displayName, 40, "app", taken, operation);
+  // The name sent with this operation stays while the display name stays: a refetch that now lists the new app as used must not change the retry's name.
+  const sent = useRef<{ display: string; name: string } | null>(null);
+  const name = sent.current?.display === f.displayName ? sent.current.name : savedAs(f.displayName, 40, "app", taken, operation);
   const [values, setValues] = useState<Record<string, string>>({});
   const [serverURL, setServerURL] = useState(p.serverURL);
   const [scopes, setScopes] = useState((p.scopes ?? []).join(" "));
   const [pr, setPR] = useState<PullRequest | null>(null);
   const custom = serverURL !== p.serverURL || scopes !== (p.scopes ?? []).join(" ");
   const add = useMutation({
-    mutationFn: () => sendJSON("POST", "/api/apps/from-preset", {
+    mutationFn: () => { sent.current = { display: f.displayName, name }; return sendJSON("POST", "/api/apps/from-preset", {
       operation, preset: p.id, version: p.version, ...f, displayName: f.displayName.trim(), name, values,
       overrides: custom ? { serverURL: serverURL !== p.serverURL ? serverURL : undefined, scopes: scopes.split(/\s+/).filter(Boolean) } : undefined,
-    } satisfies PresetAddInput),
+    } satisfies PresetAddInput); },
     onSuccess: (res) => { qc.invalidateQueries({ queryKey: ["apps"] }); if (isProposed(res)) setPR(res.pullRequest); else onAdded(name); },
   });
   const form = useCreateForm({ problems: presetProblems({ ...f, placeholders: p.placeholders ?? [], values }), mutation: add, values: { f, values, serverURL, scopes },

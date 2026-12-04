@@ -14,8 +14,9 @@ IMAGE ?= ambit-console:dev
 .PHONY: argocd-images preset-live verify-upgrade restore-pins contracts kind-up kind-down deps lint web test-go envtest-assets argocd metrics-server proto image install install-crds test test-ui test-presidio generate vendor-crds
 
 # Browser tests (Playwright) against the running kind install; needs the LLM test catalog (make test STEPS=3).
+# AMBIT_E2E_CONTEXT names the cluster for every kubectl call in the tests (web/e2e/kube.ts); they refuse to run without it.
 test-ui:
-	cd web && AMBIT_ADMIN_PASSWORD=$$(kubectl -n $(NS) get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d) npx playwright test
+	cd web && AMBIT_E2E_CONTEXT=kind-$(KIND_CLUSTER) AMBIT_ADMIN_PASSWORD=$$(kubectl --context kind-$(KIND_CLUSTER) -n $(NS) get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d) npx playwright test
 
 # Ambit's own CRDs and deepcopy code, from api/v1alpha1.
 generate:

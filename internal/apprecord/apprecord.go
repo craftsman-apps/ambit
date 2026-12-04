@@ -23,19 +23,25 @@ const (
 	PullRequestOpened = "pull-request-opened"
 	Denied            = "denied"
 	ToolsApproved     = "tools-approved"
-	Removed           = "removed" // the Server object was deleted
+	Removed           = "removed"   // the Server object was deleted
+	Added             = "added"     // an admin added the Server directly, with no approval
+	Withdrawn         = "withdrawn" // the requester took back a waiting request
+	AddRefused        = "add-refused"
+	WithdrawRefused   = "withdraw-refused"
 	ApproveRefused    = "approve-refused"
 	DenyRefused       = "deny-refused"
 	ToolsRefused      = "tools-approve-refused"
 )
 
-// Annotations on a Server. The console sets requested-by and server-request when an approval creates the Server, and
+// Annotations on a Server. The console sets requested-by and server-request when an approval creates the Server (added-by
+// instead, when an admin adds it directly), and
 // removed-by and removed-by-role just before it deletes the Server for a signed-in person, so the controller can name
 // that person in the removal record.
 const (
 	AnnRequestedBy   = "ambitproject.dev/requested-by"
 	AnnApprovedBy    = "ambitproject.dev/approved-by"
 	AnnRequest       = "ambitproject.dev/server-request"
+	AnnAddedBy       = "ambitproject.dev/added-by" // an admin added the Server directly: no request, no approval
 	AnnRemovedBy     = "ambitproject.dev/removed-by"
 	AnnRemovedByRole = "ambitproject.dev/removed-by-role"
 )

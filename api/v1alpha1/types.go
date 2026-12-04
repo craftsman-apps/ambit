@@ -638,8 +638,8 @@ type ServerRequestSpec struct {
 // ServerRequestStatus records the decision. Once made, it cannot change.
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.decision) || (has(self.decision) && self.decision == oldSelf.decision)",message="a decision cannot be changed"
 type ServerRequestStatus struct {
-	// Empty while the request waits for an approver.
-	// +kubebuilder:validation:Enum=Approved;Denied
+	// Empty while the request waits for an approver. Withdrawn: the requester took the request back.
+	// +kubebuilder:validation:Enum=Approved;Denied;Withdrawn
 	// +optional
 	Decision string `json:"decision,omitempty"`
 	// +optional

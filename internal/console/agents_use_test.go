@@ -106,9 +106,9 @@ func TestAgentUseOnClickHouse(t *testing.T) {
 	put(day(40, 9), gwMCP("crm", "old_tool", "tools/call", "ana@example.com", "200", ag("grok-bot")))                                                            // before the period of the tool counts
 	put(day(1, 12), gwMCP("crm", "read_contact", "tools/call", "bob@example.com", "200", ag("other-bot")))
 	put(day(1, 13), gwMCP("crm", "read_contact", "tools/call", "bob@example.com", "200", nil)) // a person's own call: no agent
-	use, summary, err := a.AgentUse(ctx, []string{"grok-bot", "new-bot"}, day(60, 0), now)
-	if err != nil || !summary || len(use) != 2 {
-		t.Fatalf("%v %v %+v", err, summary, use)
+	use, counted, err := a.AgentUse(ctx, []string{"grok-bot", "new-bot"}, day(60, 0), now)
+	if err != nil || counted == "" || len(use) != 2 {
+		t.Fatalf("%v %q %+v", err, counted, use)
 	}
 	g := use[0]
 	if g.LastUsed == nil || g.LastUsed.Before(day(1, 11)) || g.Calls != 3 ||

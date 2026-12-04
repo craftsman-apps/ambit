@@ -65,64 +65,69 @@ WHERE Timestamp >= {from:DateTime64(9)} AND LogAttributes['ambit.kind'] = ''
 GROUP BY LogAttributes['ambit.agent']`
 
 const agentToolsSQL = `SELECT agent, server, tool, sum(calls) AS n FROM ` + callsTable + `
-WHERE day >= {dfrom:Date} AND day <= {dto:Date} AND has({names:Array(String)}, agent) AND tool != '' AND outcome = 'ok'
+WHERE day >= {dfrom:Date} AND day <= {dto:Date} AND has({names:Array(String)}, agent) AND tool != '' AND outcome IN ('ok', 'would-refuse', 'other')
 GROUP BY agent, server, tool
 ORDER BY agent, n DESC, server, tool`
 
 // AgentUse reads both for the named agents. since bounds the scan of the call records (the oldest agent's creation).
-// summary is false when the usage summary table does not exist yet: the tools are then unknown, not empty.
-func (a *Audit) AgentUse(ctx context.Context, names []string, since time.Time, now time.Time) (use []agentUse, summary bool, err error) {
+// countedSince is the first day the usage summary table counts (it has no backfill), or empty when the table does not exist
+// yet: the tools are then unknown, not empty. A call counts as used when the gateway served it: allowed, or served in
+// audit-only mode (would-refuse, other).
+func (a *Audit) AgentUse(ctx context.Context, names []string, since time.Time, now time.Time) (use []agentUse, countedSince string, err error) {
 	last := map[string]time.Time{}
 	tools := map[string][]agentToolUse{}
 	if len(names) > 0 {
 		rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"names": arrayLiteral(names),
 			"from": since.UTC().Format("2006-01-02 15:04:05.000000000")})), agentLastUsedSQL)
 		if err != nil {
-			return nil, false, err
+			return nil, "", err
 		}
 		for rows.Next() {
 			var n string
 			var t time.Time
 			if err := rows.Scan(&n, &t); err != nil {
 				rows.Close()
-				return nil, false, err
+				return nil, "", err
 			}
 			last[n] = t
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
-			return nil, false, err
+			return nil, "", err
 		}
 	}
-	summary = a.summaryExists(ctx)
-	if summary && len(names) > 0 {
+	countedSince = a.countedSinceDay(ctx)
+	if countedSince != "" && len(names) > 0 {
 		to := usageDay(now)
 		rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"names": arrayLiteral(names),
 			"dfrom": to.AddDate(0, 0, 1-agentUseDays).Format("2006-01-02"), "dto": to.Format("2006-01-02")})), agentToolsSQL)
 		if err != nil {
-			return nil, false, err
+			return nil, "", err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var n string
 			var t agentToolUse
 			if err := rows.Scan(&n, &t.Server, &t.Tool, &t.Calls); err != nil {
-				return nil, false, err
+				return nil, "", err
 			}
 			tools[n] = append(tools[n], t)
 		}
 		if err := rows.Err(); err != nil {
-			return nil, false, err
+			return nil, "", err
 		}
 	}
-	return shapeAgentUse(names, last, tools), summary, nil
+	return shapeAgentUse(names, last, tools), countedSince, nil
 }
 
-// summaryExists: the summary table is created after the collector has created otel_logs (usage_store.go).
-func (a *Audit) summaryExists(ctx context.Context) bool {
-	_, err := a.summaryCover(ctx, callsTable, callsView)
-	return err == nil
+// countedSinceDay: the summary table is created after the collector has created otel_logs (usage_store.go).
+func (a *Audit) countedSinceDay(ctx context.Context) string {
+	cov, err := a.summaryCover(ctx, callsTable, callsView)
+	if err != nil {
+		return ""
+	}
+	return cov.Since.Format("2006-01-02")
 }
 
 // agentUseAnswer serves GET /api/usage/agents.
@@ -153,22 +158,22 @@ func (c *Catalog) agentUseAnswer(w http.ResponseWriter, r *http.Request, s Sessi
 		return
 	}
 	if c.Audit == nil { // no audit trail: nothing is known about the use
-		writeJSON(w, http.StatusOK, map[string]any{"available": false, "summary": false, "days": agentUseDays, "agents": []agentUse{}})
+		writeJSON(w, http.StatusOK, map[string]any{"available": false, "summary": false, "countedSince": "", "days": agentUseDays, "agents": []agentUse{}})
 		return
 	}
 	names := make([]string, len(as))
-	since := time.Now()
+	oldest := time.Now()
 	for i, a := range as {
 		names[i] = a.Name
-		if a.Created.Before(since) {
-			since = a.Created
+		if a.Created.Before(oldest) {
+			oldest = a.Created
 		}
 	}
 	sort.Strings(names)
-	use, summary, err := c.Audit.AgentUse(r.Context(), names, since, time.Now())
+	use, since, err := c.Audit.AgentUse(r.Context(), names, oldest, time.Now())
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"available": true, "summary": summary, "days": agentUseDays, "agents": use})
+	writeJSON(w, http.StatusOK, map[string]any{"available": true, "summary": since != "", "countedSince": since, "days": agentUseDays, "agents": use})
 }

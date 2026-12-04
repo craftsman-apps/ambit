@@ -223,7 +223,7 @@ function RequestForm({ onDone }: { onDone: () => void }) {
     <form onSubmit={(e) => { e.preventDefault(); send.mutate(); }} className="space-y-3 rounded-md border border-line bg-surface p-4">
       <h2 className="text-h2 font-semibold">Request a server</h2>
       <label className="block"><span className="mb-1 block text-muted">Name</span>
-        <input id="req-name" className={field} value={f.serverName} onChange={set("serverName")} placeholder={remote ? "jira" : "postgres-readonly"} required /></label>
+        <input id="req-name" autoFocus className={field} value={f.serverName} onChange={set("serverName")} placeholder={remote ? "jira" : "postgres-readonly"} required /></label>
       <label className="block"><span className="mb-1 block text-muted">Display name</span>
         <input id="req-display" className={cn(field, "font-sans")} value={f.displayName} onChange={set("displayName")} placeholder={remote ? "Jira" : "Postgres (read-only)"} /></label>
       <fieldset className="space-y-1">

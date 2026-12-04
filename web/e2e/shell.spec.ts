@@ -556,6 +556,34 @@ test.describe("right column of a list page", () => {
     await expect(row).toBeFocused();
   });
 
+  test("768 to 1279 px: Esc is marked as used, so content that also listens for Esc can skip it", async ({ page }) => {
+    await open(page, "/access-rules", TABLET);
+    await page.getByRole("row", { name: /eng/ }).click();
+    await expect(page.getByRole("dialog", { name: "Rule details" })).toBeVisible();
+    await page.evaluate(() => { document.addEventListener("keydown", (e) => { if (e.key === "Escape") (window as unknown as { escPrevented: boolean }).escPrevented = e.defaultPrevented; }); });
+    await page.keyboard.press("Escape");
+    expect(await page.evaluate(() => (window as unknown as { escPrevented: boolean }).escPrevented)).toBe(true);
+  });
+
+  test("768 to 1279 px: focus the content already took stays; Esc returns it to the button that opened the drawer", async ({ page }) => {
+    await open(page, "/servers", TABLET);
+    const opener = page.getByRole("button", { name: "Request a server" });
+    await opener.click();
+    const dialog = page.getByRole("dialog", { name: "Waiting for an approver" });
+    await expect(dialog.locator("#req-name")).toBeFocused(); // the form moved focus to its first field: the drawer's own close button did not take it
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(opener).toBeFocused();
+  });
+
+  test("under 768 px: Request a server brings its form into view with the first field focused", async ({ page }) => {
+    await open(page, "/servers", PHONE);
+    await page.getByRole("button", { name: "Request a server" }).click();
+    const field = page.locator("#req-name");
+    await expect(field).toBeFocused();
+    await expect(field).toBeInViewport();
+  });
+
   test("768 to 1279 px: the server queue opens from a button in a drawer", async ({ page }) => {
     await open(page, "/servers", TABLET);
     await expect(aside(page, "Waiting for an approver")).toHaveCount(0);

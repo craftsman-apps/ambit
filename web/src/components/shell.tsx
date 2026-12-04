@@ -14,7 +14,7 @@ import { useLayout } from "@/lib/panels";
 // The next Shell gets the focus then (a screen reader starts at the new page).
 let focusMainNext = false;
 
-export function Shell({ crumb, children }: { crumb: string; children: ReactNode }) {
+export function Shell({ crumb, children }: { crumb: ReactNode; children: ReactNode }) {
   const me = useMe();
   const layout = useLayout();
   const [drawer, setDrawer] = useState(false);
@@ -38,7 +38,7 @@ export function Shell({ crumb, children }: { crumb: string; children: ReactNode 
               <MenuIcon className="size-5" />
             </button>
           )}
-          <span className="min-w-0 truncate text-muted">{crumb}</span>
+          <div className="min-w-0 truncate text-muted">{crumb}</div>
         </header>
         <AccessModeBanner admin={u.role === "admin"} />
         <KeyBanner />

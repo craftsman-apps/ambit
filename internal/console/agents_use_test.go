@@ -2,8 +2,12 @@ package console
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
 	"strings"
@@ -121,5 +125,86 @@ func TestAgentUseOnClickHouse(t *testing.T) {
 	// since bounds the scan: a start after the newest call finds no last use
 	if use, _, err := a.AgentUse(ctx, []string{"grok-bot"}, day(0, 0), now); err != nil || use[0].LastUsed != nil {
 		t.Errorf("since: %v %+v", err, use)
+	}
+}
+
+// A database that answers the queries of AgentUse from a script: the creation day of the summary view (1970: it does not
+// exist), an error for one of them, and the rows.
+type useDB struct {
+	view   time.Time // answer of the view's creation day
+	viewEr error
+	tools  [][]driver.Value
+	asked  []string
+}
+
+func (d *useDB) Connect(context.Context) (driver.Conn, error) { return useConn{d}, nil }
+func (d *useDB) Driver() driver.Driver                        { return nil }
+
+type useConn struct{ d *useDB }
+
+func (useConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("not supported") }
+func (useConn) Close() error                        { return nil }
+func (useConn) Begin() (driver.Tx, error)           { return nil, errors.New("not supported") }
+func (c useConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
+	c.d.asked = append(c.d.asked, q)
+	switch {
+	case q == agentLastUsedSQL:
+		return &useRows{cols: 2, rows: [][]driver.Value{{"grok-bot", time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}}}, nil
+	case strings.Contains(q, "system.tables"):
+		if c.d.viewEr != nil {
+			return nil, c.d.viewEr
+		}
+		return &useRows{cols: 1, rows: [][]driver.Value{{c.d.view}}}, nil
+	case strings.Contains(q, "minOrNull(day)"):
+		return &useRows{cols: 1, rows: [][]driver.Value{{time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)}}}, nil
+	case q == agentToolsSQL:
+		return &useRows{cols: 4, rows: c.d.tools}, nil
+	}
+	return nil, fmt.Errorf("unexpected query: %s", q)
+}
+
+type useRows struct {
+	cols, i int
+	rows    [][]driver.Value
+}
+
+func (r *useRows) Columns() []string { return make([]string, r.cols) }
+func (r *useRows) Close() error      { return nil }
+func (r *useRows) Next(dest []driver.Value) error {
+	if r.i >= len(r.rows) {
+		return io.EOF
+	}
+	copy(dest, r.rows[r.i])
+	r.i++
+	return nil
+}
+
+// The summary table is not there yet: the last use is known and the tools are unknown (countedSince empty), and the tools
+// query is not asked. Any other failure of ClickHouse is an error, never "the table is missing".
+func TestAgentUseSummaryMissingAndFailing(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	since := now.AddDate(0, 0, -10)
+
+	d := &useDB{view: time.Unix(0, 0)} // ClickHouse answers 1970 for a view that does not exist
+	use, counted, err := (&Audit{DB: sql.OpenDB(d)}).AgentUse(context.Background(), []string{"grok-bot"}, since, now)
+	if err != nil || counted != "" || len(use) != 1 || use[0].LastUsed == nil || len(use[0].Tools) != 0 {
+		t.Fatalf("missing: %v %q %+v", err, counted, use)
+	}
+	for _, q := range d.asked {
+		if q == agentToolsSQL {
+			t.Error("the tools were read from a table that does not exist")
+		}
+	}
+
+	d = &useDB{view: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC), tools: [][]driver.Value{{"grok-bot", "crm", "read_contact", uint64(4)}}}
+	use, counted, err = (&Audit{DB: sql.OpenDB(d)}).AgentUse(context.Background(), []string{"grok-bot"}, since, now)
+	if err != nil || counted != "2026-11-30" || use[0].Calls != 4 {
+		t.Fatalf("there: %v %q %+v", err, counted, use)
+	}
+
+	boom := errors.New("clickhouse: connection reset")
+	use, counted, err = (&Audit{DB: sql.OpenDB(&useDB{viewEr: boom})}).AgentUse(context.Background(), []string{"grok-bot"}, since, now)
+	if !errors.Is(err, boom) || counted != "" || use != nil {
+		t.Errorf("a failure is not a missing table: %v %q %+v", err, counted, use)
 	}
 }

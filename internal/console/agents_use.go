@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sort"
 	"time"
@@ -97,7 +98,9 @@ func (a *Audit) AgentUse(ctx context.Context, names []string, since time.Time, n
 			return nil, "", err
 		}
 	}
-	countedSince = a.countedSinceDay(ctx)
+	if countedSince, err = a.countedSinceDay(ctx); err != nil {
+		return nil, "", err
+	}
 	if countedSince != "" && len(names) > 0 {
 		to := usageDay(now)
 		rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"names": arrayLiteral(names),
@@ -121,13 +124,18 @@ func (a *Audit) AgentUse(ctx context.Context, names []string, since time.Time, n
 	return shapeAgentUse(names, last, tools), countedSince, nil
 }
 
-// countedSinceDay: the summary table is created after the collector has created otel_logs (usage_store.go).
-func (a *Audit) countedSinceDay(ctx context.Context) string {
+// countedSinceDay: the summary table is created after the collector has created otel_logs (usage_store.go). "" with no error:
+// it does not exist yet. A ClickHouse failure is an error, not "the table is missing".
+func (a *Audit) countedSinceDay(ctx context.Context) (string, error) {
 	cov, err := a.summaryCover(ctx, callsTable, callsView)
-	if err != nil {
-		return ""
+	var missing summaryMissing
+	if errors.As(err, &missing) {
+		return "", nil
 	}
-	return cov.Since.Format("2006-01-02")
+	if err != nil {
+		return "", err
+	}
+	return cov.Since.Format("2006-01-02"), nil
 }
 
 // agentUseAnswer serves GET /api/usage/agents.

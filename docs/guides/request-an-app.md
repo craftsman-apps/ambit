@@ -19,6 +19,8 @@ description: How a person asks for a new MCP server in the console, how an appro
 
 The roles come from groups that your identity provider sends. See "Groups and console roles" in [Install on your cluster](../install.md). Nobody can decide on their own request. This includes admins. If an admin asks for a server, another approver or admin must decide.
 
+An admin can also **add a server directly**, with no request and no second person. It is the power an admin already has with `kubectl`, and it is recorded in Audit as `added`, with no approval. This is the way to add the first server on an install that has one admin and no other approver. See [Add a server directly, withdraw a request](#add-a-server-directly-withdraw-a-request).
+
 ## 1. Ask for a server
 
 Open **MCP servers** in the console and choose **Request a server**. Fill in the form:
@@ -81,6 +83,18 @@ When the console runs in GitOps mode, approval does not change the cluster. It o
 
 See [Install on your cluster](../install.md), section "Argo CD and GitOps".
 
+## Add a server directly, withdraw a request
+
+These steps are in the console API. The console page for them (`/servers/new`) is added in a later change of 0.7.0.
+
+**Add directly (admins only).** `POST /api/servers` takes the same JSON as a request (`serverName`, `displayName`, `image` or `url`, `connection`, `transport`, `reason`) and the same checks apply. For an admin it creates the `Server` at once and answers `201` with `{"name": "<server>"}`. The `Server` gets the annotation `ambitproject.dev/added-by` with the admin's email, and no `requested-by` or `approved-by`. The console lists it with `addedBy` and shows no approver. The reason, if given, is kept in the Audit record. A person who is not an admin gets `403`, and the attempt is recorded as `add-refused`. In GitOps mode the call opens a pull request with the `Server` and answers `202`, as an approval does; the `added` record carries the pull request link. Anyone who is not an admin keeps the rule above: they ask with `POST /api/server-requests`, and another person decides.
+
+**Who could approve.** `GET /api/server-requests/approvers` answers `{"approvers": [{"email", "role"}]}`: the other approvers and admins who signed in to the console in the last 90 days. The person who asks is never in the list. Ambit has no list of users, so it knows only people who signed in. An empty list means nobody else is known who could decide, so a request would wait. The form uses this to warn before the request is sent, and to offer **Add server** to an admin.
+
+**Withdraw.** `POST /api/server-requests/{name}/withdraw` (send a JSON body, `{}` or `{"comment": "..."}`, as for approve and deny) lets the person who made a request take it back while it waits. The request gets the decision `Withdrawn`, with `decidedBy` set to the requester, and stays as the record. Nobody else can withdraw it, admins included: they get `403` and a `withdraw-refused` record, and an approver who disagrees denies. A request that is already decided, or whose GitOps pull request is open, answers `409`. After a withdrawal the name can be requested again.
+
+If an install runs the CRDs of an earlier 0.7.0 build, upgrade the `ambit-crds` chart first: the `ServerRequest` status accepts `Withdrawn` only in the new CRD.
+
 ## 3. Give a group the tools
 
 Approval does not give anyone access. An admin writes an access rule that names the server, the groups and, if wanted, single tools. Follow step 1 of [Give an agent tools and apps](mcp-apps.md). For a server with a sign-in for each user, an admin must also choose **Use my account to read tools** on the **MCP servers** page, so that the tools are known. See [App presets](../presets.md).
@@ -89,11 +103,11 @@ Approval does not give anyone access. An admin writes an access rule that names 
 
 | Where | What it holds |
 |---|---|
-| The `ServerRequest` object in the namespace `ambit-system` | Spec: the server name, the full server settings (the image digest or URL, the transport, the connection), the reason, and `requestedBy`. The creation time is the time of the request. Status: `decision` (`Approved` or `Denied`), `decidedBy`, `decidedAt`, `comment`, and in GitOps mode `pullRequest`, `pullRequestBranch` and `pullRequestBy` (the decision is set when the pull request is merged). Kubernetes refuses a change of the spec and a change of a decision. The object is kept after the decision. |
-| The `Server` object | The annotations `ambitproject.dev/requested-by`, `ambitproject.dev/approved-by` and `ambitproject.dev/server-request` (the name of the request). The console shows them as **Approved by** and "asked for by". |
+| The `ServerRequest` object in the namespace `ambit-system` | Spec: the server name, the full server settings (the image digest or URL, the transport, the connection), the reason, and `requestedBy`. The creation time is the time of the request. Status: `decision` (`Approved`, `Denied` or `Withdrawn`), `decidedBy`, `decidedAt`, `comment`, and in GitOps mode `pullRequest`, `pullRequestBranch` and `pullRequestBy` (the decision is set when the pull request is merged). Kubernetes refuses a change of the spec and a change of a decision. The object is kept after the decision. |
+| The `Server` object | The annotations `ambitproject.dev/requested-by`, `ambitproject.dev/approved-by` and `ambitproject.dev/server-request` (the name of the request). The console shows them as **Approved by** and "asked for by". A server an admin added directly has `ambitproject.dev/added-by` instead. |
 | The console | The **Decisions** list under the servers: who asked, who decided, the comment, and the pull request link. |
 | The log of the console pod | One line for each request, approval and denial, with the request, the server, the image or URL, and the emails. One warning line for each refused attempt. |
-| The **Audit** page and the ClickHouse table `otel_logs` (with `evidence.enabled: true`) | One record for each step: `requested`, `approved`, `denied`, `pull-request-opened` (GitOps mode), `tools-approved` and, when the server is removed, `removed` (new in 0.6.0, experimental) (written by the controller; the person is known only when the console removed it), and one for each refused attempt (`approve-refused`, `deny-refused`, `tools-approve-refused`) with the reason. Each record has the time, the person, their console role, the server, the request, who asked, the image or URL, and the comment. Kept for `evidence.retention` (default one year), also after the `ServerRequest` is deleted. See [MCP app requests and approvals](../compliance.md#mcp-app-requests-and-approvals). |
+| The **Audit** page and the ClickHouse table `otel_logs` (with `evidence.enabled: true`) | One record for each step: `requested`, `approved`, `denied`, `withdrawn`, `added` (an admin added the server directly, with no approval), `pull-request-opened` (GitOps mode), `tools-approved` and, when the server is removed, `removed` (new in 0.6.0, experimental) (written by the controller; the person is known only when the console removed it), and one for each refused attempt (`approve-refused`, `deny-refused`, `withdraw-refused`, `add-refused`, `tools-approve-refused`) with the reason. Each record has the time, the person, their console role, the server, the request, who asked, the image or URL, and the comment. Kept for `evidence.retention` (default one year), also after the `ServerRequest` is deleted. See [MCP app requests and approvals](../compliance.md#mcp-app-requests-and-approvals). |
 | Kubernetes Events on the `ServerRequest` (or the `Server`, for tool approvals) | One Event for each step and each refused attempt, for example `ServerRequestApproved` or `ServerRequestApproveRefused`. Kubernetes keeps Events for one hour by default. |
 
 Read the records with `kubectl`:

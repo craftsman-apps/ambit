@@ -66,11 +66,11 @@ export type RuleInput = { displayName?: string; name?: string; groups: string[];
 export type Tool = { name: string; description?: string; readOnlyHint?: boolean; destructiveHint?: boolean };
 export type ServerView = {
   name: string; displayName: string; image: string; url: string; connection: string; transport: string; ready: string; message: string;
-  tools: Tool[]; reader?: string; toolsReadAt?: string; toolsRead?: string; toolsReadMessage?: string; requestedBy: string; approvedBy: string; gitManaged: boolean; rules: string[]; changedTools: string[]; toolPinningOff: boolean;
+  tools: Tool[]; reader?: string; toolsReadAt?: string; toolsRead?: string; toolsReadMessage?: string; requestedBy: string; approvedBy: string; addedBy?: string; gitManaged: boolean; rules: string[]; changedTools: string[]; toolPinningOff: boolean;
 };
 export type RequestView = {
   name: string; serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string;
-  requestedBy: string; requestedAt: string; decision: "" | "Approved" | "Denied"; decidedBy: string; decidedAt: string | null; comment: string;
+  requestedBy: string; requestedAt: string; decision: "" | "Approved" | "Denied" | "Withdrawn"; decidedBy: string; decidedAt: string | null; comment: string;
   pullRequest: string;
   // GitOps: set while an approval waits for its pull request; note says why a request went back to waiting.
   state: "" | "PullRequestOpen" | "PullRequestUnknown"; note: string;

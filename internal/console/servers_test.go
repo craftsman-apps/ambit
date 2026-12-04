@@ -346,6 +346,25 @@ func TestServersListShowsToolPinningOff(t *testing.T) {
 	}
 }
 
+// Issue 479: the server page says whether the server is on the public front door.
+func TestServersListShowsFrontDoor(t *testing.T) {
+	h, c, a := serversFixture(t)
+	on := &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: testNS}, Spec: v1.ServerSpec{URL: "https://mcp.example.com/mcp", FrontDoor: &v1.ServerFrontDoor{Enabled: true}}}
+	off := &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "closed", Namespace: testNS}, Spec: v1.ServerSpec{URL: "https://closed.example.com/mcp", FrontDoor: &v1.ServerFrontDoor{}}}
+	for _, s := range []*v1.Server{on, off} {
+		if err := c.Create(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := map[string]bool{}
+	for _, s := range decodeAs[[]ServerView](t, do(t, h, "GET", "/api/servers", user(a, "user01@example.com", RoleViewer), nil).Body.String()) {
+		got[s.Name] = s.FrontDoor
+	}
+	if !got["public"] || got["closed"] || got["time"] {
+		t.Fatalf("frontDoor: %v", got)
+	}
+}
+
 // Issue 302: the editor saves each condition as its own entry, so the CRD's min <= max rule does not see a minimum and a
 // maximum in two rows. The console refuses a minimum above a maximum for the same argument (any letter case), and
 // accepts equal bounds.

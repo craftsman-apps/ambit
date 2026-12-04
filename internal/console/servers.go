@@ -62,6 +62,8 @@ type ServerView struct {
 	// ToolPinningOff: a per-person server with no approved tool definitions (no admin's account has read its tools).
 	// Its tools are usable, but a changed or new tool is not detected (issue 300).
 	ToolPinningOff bool `json:"toolPinningOff"`
+	// FrontDoor: the server is reachable through the public front door (experimental in 0.6.x).
+	FrontDoor bool `json:"frontDoor"`
 }
 
 type RequestView struct {
@@ -174,7 +176,8 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 		v := ServerView{Name: s.Name, DisplayName: s.Spec.DisplayName, Image: s.Spec.Image, URL: s.Spec.URL, Connection: s.Spec.Connection, Transport: s.Spec.Transport,
 			Ready: "Unknown", Tools: s.Status.Tools, RequestedBy: s.Annotations[requestedByKey], ApprovedBy: s.Annotations[approvedByKey],
 			GitManaged: gitManaged(s.Annotations), Rules: []string{}, ChangedTools: changedTools(s),
-			ToolPinningOff: s.Spec.Connection != "" && len(s.Status.ApprovedTools) == 0}
+			ToolPinningOff: s.Spec.Connection != "" && len(s.Status.ApprovedTools) == 0,
+			FrontDoor:      s.Spec.FrontDoor != nil && s.Spec.FrontDoor.Enabled}
 		if v.Tools == nil {
 			v.Tools = []v1.Tool{}
 		}

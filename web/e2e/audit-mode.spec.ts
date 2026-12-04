@@ -343,12 +343,11 @@ test("Delete model in GitOps mode opens a pull request; the Secret is named", as
     method = r.request().method();
     return json(r, { pullRequest: { number: 4, url: "https://github.test/pull/4", title: "Ambit: delete model m1", branch: "ambit/delete-model-m1-1" } }, 202);
   });
-  await page.goto("/models");
-  const row = page.getByTestId("model-m1");
-  await expect(row.getByRole("button", { name: "Change key" })).toBeVisible();
-  await row.getByRole("button", { name: "Delete" }).click();
-  await expect(row.getByRole("group", { name: "Delete m1" })).toContainText("The key Secret ambit-llm-m1 is deleted too.");
-  await row.getByRole("button", { name: "Delete model" }).click();
+  await page.goto("/models/m1"); // Change key and Delete are on the model's page (issue 479)
+  await expect(page.getByRole("button", { name: "Change key" })).toBeVisible();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByRole("group", { name: "Delete m1" })).toContainText("The key Secret ambit-llm-m1 is deleted too.");
+  await page.getByRole("button", { name: "Delete model" }).click();
   await expect(page.getByText("Pull request #4 opened")).toBeVisible();
   expect(method).toBe("DELETE");
 });

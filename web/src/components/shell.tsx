@@ -22,7 +22,7 @@ const Section = ({ children }: { children: ReactNode }) => (
 );
 
 // Style A shell: left navigation, top bar, content. Pages render inside it.
-export function Shell({ crumb, children }: { crumb: string; children: ReactNode }) {
+export function Shell({ crumb, children }: { crumb: ReactNode; children: ReactNode }) {
   const me = useMe();
   const rules = useRules();
   const models = useModels();
@@ -60,7 +60,7 @@ export function Shell({ crumb, children }: { crumb: string; children: ReactNode 
       </nav>
       <div className="flex flex-col">
         <header className="flex items-center justify-between border-b border-line bg-surface px-4 py-2">
-          <span className="text-muted">{crumb}</span>
+          <div className="text-muted">{crumb}</div>
           <div className="flex items-center gap-3 text-body">
             <ThemeSwitch />
             <span className="text-muted">{u.email}</span>

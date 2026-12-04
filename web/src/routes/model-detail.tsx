@@ -1,0 +1,249 @@
+// The model page (/models/<name>) and its quick look (?model=<name> on the list): sections 1 to 4 are the quick look,
+// the page adds price and budgets, the test call and the danger zone. Built on the detail kit (components/detail.tsx).
+// Not built yet, so left out (they need other work): Send test call (#484), Recent use (#480), History (a model has no change record).
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useParams } from "@tanstack/react-router";
+import { getJSON, isProposed, sendJSON, useConfig, useMe, useModels, useRules, type ModelPrice, type ModelView, type PriceInfo, type PullRequest } from "@/api";
+import { Button } from "@/components/ui/button";
+import { Crumbs, DangerZone, DetailGate, DetailHeader, DetailPage, Empty, Facts, Menu, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
+import { PullRequestNotice } from "@/components/pull-request";
+import { Shell, Status } from "@/components/shell";
+import { providerName } from "@/lib/providers";
+import { keySource, modelProblems, modelResults, modelSnippet, noRuleText, rulesNamingModel } from "@/lib/detail";
+import { CopyBlock, useKeys } from "@/routes/keys";
+import { KeyFields, emptyKeys, keyBody, type KeyValues } from "@/routes/add-model";
+
+const field = "w-28 rounded-md border border-line bg-surface px-2 py-1 font-mono text-small outline-none focus:border-accent";
+export const priceText = (p: ModelPrice) => `$${p.inputPerMillionTokens} / $${p.outputPerMillionTokens} per million`;
+// The controller appends "refused for groups …: no price" to the Ready message when a dollar budget applies.
+export const refusedText = (message: string) => message.match(/refused for groups [^;]*/)?.[0];
+
+// Edit a model's price (admins): type it, use LiteLLM's suggestion, or remove it. Saving changes the Model
+// in Direct mode, or opens a pull request in GitOps mode.
+export function PriceEditor({ m, onDone }: { m: ModelView; onDone: () => void }) {
+  const qc = useQueryClient();
+  const repository = useConfig().data?.repository;
+  const info = useQuery({ queryKey: ["price", m.name], queryFn: () => getJSON<PriceInfo>(`/api/models/${encodeURIComponent(m.name)}/price`) });
+  const [input, setInput] = useState(m.price?.inputPerMillionTokens ?? "");
+  const [output, setOutput] = useState(m.price?.outputPerMillionTokens ?? "");
+  const [pr, setPR] = useState<PullRequest | null>(null);
+  const save = useMutation({
+    mutationFn: (body: object) => sendJSON("PUT", `/api/models/${encodeURIComponent(m.name)}/price`, body),
+    onSuccess: (res) => { qc.invalidateQueries({ queryKey: ["models"] }); if (isProposed(res)) setPR(res.pullRequest); else onDone(); },
+  });
+  if (pr) return <PullRequestNotice pr={pr} repository={repository} onDone={onDone} />;
+  const s = info.data?.suggestion;
+  return (
+    <form className="mt-2 space-y-2 rounded-md border border-line p-2" aria-label={`Price of ${m.name}`}
+      onSubmit={(e) => { e.preventDefault(); save.mutate({ inputPerMillionTokens: input.trim(), outputPerMillionTokens: output.trim() }); }}>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block"><span className="mb-1 block text-small text-muted">Input $ per million</span>
+          <input id={`price-in-${m.name}`} inputMode="decimal" className={field} value={input} onChange={(e) => setInput(e.target.value)} required /></label>
+        <label className="block"><span className="mb-1 block text-small text-muted">Output $ per million</span>
+          <input id={`price-out-${m.name}`} inputMode="decimal" className={field} value={output} onChange={(e) => setOutput(e.target.value)} required /></label>
+        <Button type="submit" className="w-auto" disabled={save.isPending}>Save price</Button>
+        {m.price && <Button type="button" variant="outline" className="w-auto" disabled={save.isPending} onClick={() => save.mutate({ remove: true })}>Remove price</Button>}
+        <Button type="button" variant="outline" className="w-auto" onClick={onDone}>Cancel</Button>
+      </div>
+      {s && (
+        <p className="flex flex-wrap items-center gap-2 text-small text-muted">
+          <span>Suggested: {priceText(s)} (LiteLLM list of {s.date}, {s.source})</span>
+          <Button type="button" variant="outline" className="w-auto" disabled={save.isPending}
+            onClick={() => save.mutate({ inputPerMillionTokens: s.inputPerMillionTokens, outputPerMillionTokens: s.outputPerMillionTokens })}>Use this price</Button>
+        </p>
+      )}
+      {info.data && !s && <p className="text-small text-muted">No suggestion for this model.</p>}
+      {info.data?.listError && <p className="text-small text-warn">The price mirror could not be read ({info.data.listError}); suggestions come from the list built into this release.</p>}
+      {save.isError && <p className="text-small text-bad" role="alert">{save.error.message}</p>}
+    </form>
+  );
+}
+
+// Change the key in the model's console key Secret (admins). The key is sent once and cleared from the page.
+export function KeyEditor({ m, onDone }: { m: ModelView; onDone: (changed: boolean) => void }) {
+  const [keys, setKeys] = useState<KeyValues>(emptyKeys);
+  const save = useMutation({
+    mutationFn: (body: object) => sendJSON("PUT", `/api/models/${encodeURIComponent(m.name)}/key`, body),
+    onSuccess: () => onDone(true),
+  });
+  return (
+    <form className="mt-2 space-y-2 rounded-md border border-line p-2" aria-label={`Key of ${m.name}`}
+      onSubmit={(e) => { e.preventDefault(); save.mutate(keyBody(m.provider, keys)); setKeys(emptyKeys); }}>
+      <KeyFields provider={m.provider} v={keys} set={setKeys} fresh />
+      <p className="text-small text-muted">The new key replaces the one in the Secret <span className="font-mono">{m.keySecret}</span>. The console never shows it.</p>
+      <div className="flex gap-2">
+        <Button type="submit" className="w-auto" disabled={save.isPending}>Save key</Button>
+        <Button type="button" variant="outline" className="w-auto" onClick={() => onDone(false)}>Cancel</Button>
+      </div>
+      {save.isError && <p className="text-small text-bad" role="alert">{save.error.message}</p>}
+    </form>
+  );
+}
+
+type Deleted = { secret: string; secretRemoved: boolean; secretNote?: string };
+
+// Delete a model (admins). Refused while an access rule, a router or another model's fallback names it.
+export function DeleteModel({ m, onDone }: { m: ModelView; onDone: (result: string) => void }) {
+  const qc = useQueryClient();
+  const repository = useConfig().data?.repository;
+  const [pr, setPR] = useState<PullRequest | null>(null);
+  const del = useMutation({
+    mutationFn: () => sendJSON("DELETE", `/api/models/${encodeURIComponent(m.name)}`),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ["models"] }); qc.invalidateQueries({ queryKey: ["unfinished-models"] }); qc.invalidateQueries({ queryKey: ["model-secrets"] });
+      if (isProposed(res)) { setPR(res.pullRequest); return; }
+      const d = res as Deleted;
+      onDone(`Model ${m.name} deleted.` + (d.secret ? (d.secretRemoved ? ` Its Secret ${d.secret} was removed.` : ` The Secret ${d.secret} was ${d.secretNote}.`) : ""));
+    },
+  });
+  if (pr) return <PullRequestNotice pr={pr} repository={repository} onDone={() => onDone("")} />;
+  return (
+    <div className="mt-2 space-y-2 rounded-md border border-line p-2" role="group" aria-label={`Delete ${m.name}`}>
+      <p className="text-small">Delete model <span className="font-mono">{m.name}</span>? People lose access to it at once.{" "}
+        {m.consoleKey ? <>The key Secret <span className="font-mono">{m.keySecret}</span> is deleted too.</>
+          : m.keySecret ? <>The Secret <span className="font-mono">{m.keySecret}</span> is kept.</> : null}</p>
+      <div className="flex gap-2">
+        <Button type="button" className="w-auto" disabled={del.isPending} onClick={() => del.mutate()}>Delete model</Button>
+        <Button type="button" variant="outline" className="w-auto" onClick={() => onDone("")}>Cancel</Button>
+      </div>
+      {del.isError && <p className="text-small text-bad" role="alert">{del.error.message}</p>}
+    </div>
+  );
+}
+
+
+const linkClass = "text-accent-text underline";
+const pageHref = (name: string) => `/models/${encodeURIComponent(name)}`;
+// A link that looks like the outline buttons next to it.
+const LinkButton = ({ children, ...p }: React.ComponentProps<typeof Link>) =>
+  <Button asChild variant="outline" className="w-auto"><Link {...p}>{children}</Link></Button>;
+
+// Section 4. Every rule that names the model, as a link; the empty state says it is closed and what to do.
+function WhoCanUse({ m }: { m: ModelView }) {
+  const rules = useRules();
+  const admin = useMe().data?.role === "admin";
+  const audit = useConfig().data?.accessMode === "audit";
+  const named = rulesNamingModel(rules.data ?? [], m.name);
+  return (
+    <Section id="who" title="Who can use it" query={rules}>
+      {named.length === 0
+        ? <Empty>{noRuleText("model", audit)} {admin && <Link to="/access-rules" search={{ edit: "new" }} className={linkClass}>New access rule</Link>}</Empty>
+        : <ul className="space-y-1">{named.map((r) => <li key={r.rule}><Link to="/access-rules" search={{ rule: r.rule }} className={`font-mono ${linkClass}`}>{r.rule}</Link> <span className="text-muted">lets in {r.who}</span></li>)}</ul>}
+    </Section>
+  );
+}
+
+// Sections 1 to 4: what the quick look shows, and the top of the page. actions and menu: the page's own buttons.
+function ModelTop({ m, test, actions, menu }: { m: ModelView; test: React.ReactNode; actions?: React.ReactNode; menu?: React.ReactNode }) {
+  const admin = useMe().data?.role === "admin";
+  return (
+    <>
+      <DetailHeader title={m.displayName} name={m.name} status={<Status ready={m.ready} />} actions={<>{test}{actions}</>} menu={menu} />
+      <Problems items={modelProblems(m)} tone="bad" />
+      <Facts items={[
+        ["Name clients send", <span className="font-mono">{m.model}</span>],
+        ["Provider", providerName[m.provider] ?? m.provider],
+        ...(admin ? [["Key", keySource(m)] as [string, string]] : []),
+      ]} />
+      <WhoCanUse m={m} />
+    </>
+  );
+}
+
+export function ModelQuickLook({ name, onClose }: { name: string; onClose: () => void }) {
+  const d = useDetail(useModels(), (m) => m.name === name);
+  return (
+    <QuickLook key={name} label={`Quick look: ${name}`} fullPage={pageHref(name)} onClose={onClose}>
+      <DetailGate state={d.state} kind="model" name={name} error={d.error} onRetry={d.retry} listHref="/models">
+        {d.item && <ModelTop m={d.item} test={<LinkButton to={pageHref(name)} hash="test">Test</LinkButton>} />}
+      </DetailGate>
+    </QuickLook>
+  );
+}
+
+type Budget = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupDollarLimit: string; userDollarLimit: string };
+const limits = (b: Budget) => [b.groupLimit != null && `${b.groupLimit} requests a day for the group`, b.userLimit != null && `${b.userLimit} for each person`,
+  b.groupDollarLimit && `$${b.groupDollarLimit} a day for the group`, b.userDollarLimit && `$${b.userDollarLimit} for each person`].filter(Boolean).join(", ");
+
+// Section 5: the price, and the budgets of the groups that can use the model. Budgets are for admins.
+function PriceAndBudgets({ m }: { m: ModelView }) {
+  const admin = useMe().data?.role === "admin";
+  const budgets = useQuery({ queryKey: ["budgets"], enabled: admin, queryFn: () => getJSON<Budget[]>("/api/budgets") });
+  const applies = (budgets.data ?? []).filter((b) => m.allSignedIn || m.allowedGroups.includes(b.group));
+  return (
+    <Section id="price" title="Price and budgets">
+      <p>{m.price ? <span className="font-mono">{priceText(m.price)}</span> : <span className="text-muted">No price. A dollar budget cannot count this model's cost.</span>}</p>
+      {refusedText(m.message) && <p className="text-small text-warn">{refusedText(m.message)}</p>}
+      <h3 className="mb-1 mt-3 text-muted">Budgets that apply</h3>
+      {!admin ? <Empty>Only admins can see budgets.</Empty>
+        : budgets.isError ? <p className="text-bad" role="alert">{budgets.error.message} <Button type="button" variant="outline" className="ml-2 w-auto" onClick={() => budgets.refetch()}>Retry</Button></p>
+        : applies.length === 0 ? <Empty>No budget applies to the groups that use this model. <Link to="/budgets" className={linkClass}>Budgets</Link></Empty>
+        : <ul className="space-y-1">{applies.map((b) => <li key={b.name}><Link to="/budgets" hash={b.group} className={`font-mono ${linkClass}`}>{b.group}</Link> <span className="text-muted">{limits(b)}</span></li>)}</ul>}
+    </Section>
+  );
+}
+
+// Section 6: the call to copy. The model is the name clients send, never the object name.
+function TestModel({ m }: { m: ModelView }) {
+  const keys = useKeys(false);
+  const llm = keys.data?.urls?.llm ?? "http://<gateway address>";
+  return (
+    <Section id="test" title="Test this model" query={keys}>
+      <p className="mb-2">Run this in a terminal. It sends one small call as the key's owner and may cost a few tokens. Paste an <span className="font-mono">ambit_</span> key when it asks (it is not shown). You make a key on <Link to="/keys" className={linkClass}>Keys</Link>.</p>
+      <CopyBlock text={modelSnippet(llm, m.model)} testId="model-snippet" label="Test call (curl)" />
+      <table className="mt-3 w-full border-collapse text-small">
+        <caption className="sr-only">What each answer means</caption>
+        <thead><tr className="border-b border-line text-left font-mono text-label uppercase tracking-[.1em] text-muted"><th scope="col" className="py-1.5 pr-3 font-medium">Answer</th><th scope="col" className="py-1.5 font-medium">Meaning</th></tr></thead>
+        <tbody>{modelResults.map((r) => <tr key={r.code} className="border-b border-line-soft align-top"><th scope="row" className="py-1.5 pr-3 text-left font-mono font-normal">{r.code}</th><td className="py-1.5">{r.means}</td></tr>)}</tbody>
+      </table>
+    </Section>
+  );
+}
+
+function ModelBody({ m, onNotice }: { m: ModelView; onNotice: (text: string) => void }) {
+  const admin = useMe().data?.role === "admin";
+  const deleted = useDeleted();
+  const [editing, setEditing] = useState<"price" | "key" | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <>
+      <ModelTop m={m}
+        test={<LinkButton to="." hash="test">Test</LinkButton>}
+        actions={admin && <>
+          <Button variant="outline" className="w-auto" disabled={deleted} aria-expanded={editing === "price"} onClick={() => setEditing(editing === "price" ? null : "price")}>Edit price</Button>
+          {m.consoleKey && <Button variant="outline" className="w-auto" disabled={deleted} aria-expanded={editing === "key"} onClick={() => { onNotice(""); setEditing(editing === "key" ? null : "key"); }}>Change key</Button>}
+        </>}
+        menu={admin && !deleted && <Menu><Link to="." hash="danger" className={linkClass}>Delete…</Link></Menu>} />
+      {editing === "price" && <div className="mb-4"><PriceEditor m={m} onDone={() => setEditing(null)} /></div>}
+      {editing === "key" && <div className="mb-4"><KeyEditor m={m} onDone={(changed) => { setEditing(null); if (changed) onNotice(`Key of ${m.name} changed. New requests use it within a few seconds.`); }} /></div>}
+      <PriceAndBudgets m={m} />
+      <TestModel m={m} />
+      {admin && !deleted && (
+        <DangerZone>
+          {confirming
+            ? <DeleteModel m={m} onDone={(msg) => { setConfirming(false); onNotice(msg); }} />
+            : <Button variant="outline" className="w-auto" onClick={() => { onNotice(""); setConfirming(true); }}>Delete</Button>}
+        </DangerZone>
+      )}
+    </>
+  );
+}
+
+export function ModelPage() {
+  const { name } = useParams({ from: "/models/$name" });
+  const d = useDetail(useModels(), (m) => m.name === name);
+  const admin = useMe().data?.role === "admin";
+  const [notice, setNotice] = useState("");
+  const ready = d.state === "ok" || d.state === "deleted";
+  return (
+    <Shell crumb={<Crumbs items={[{ label: "Govern" }, { label: "Models", to: "/models", search: { model: name } }, { label: name }]} />}>
+      <DetailPage ready={ready} nav={[["who", "Who can use it"], ["price", "Price and budgets"], ["test", "Test"], ...(admin ? [["danger", "Danger zone"] as [string, string]] : [])]}>
+        {notice && <p className="mb-3 text-small" role="status" data-testid="model-notice">{notice}</p>}
+        <DetailGate state={d.state} kind="model" name={name} error={d.error} onRetry={d.retry} listHref="/models">
+          {d.item && <ModelBody m={d.item} onNotice={setNotice} />}
+        </DetailGate>
+      </DetailPage>
+    </Shell>
+  );
+}

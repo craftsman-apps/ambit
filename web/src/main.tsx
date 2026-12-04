@@ -2,11 +2,14 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
+import { ApiError } from "@/api";
 import { LoginPage } from "@/routes/login";
 import { HomePage } from "@/routes/home";
 import { AccessRulesPage } from "@/routes/access-rules";
 import { ModelsPage } from "@/routes/models";
+import { ModelPage } from "@/routes/model-detail";
 import { ServersPage } from "@/routes/servers";
+import { ServerPage } from "@/routes/server-detail";
 import { SSOPage } from "@/routes/sso";
 import { ConnectionsPage } from "@/routes/connections";
 import { OffboardingPage } from "@/routes/offboarding";
@@ -28,6 +31,9 @@ import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/500.css";
 import "./index.css";
 
+// A read the server refused or did not find (4xx) gives the same answer again: show it at once instead of after three tries.
+const queryClient = new QueryClient({ defaultOptions: { queries: { retry: (n, e) => n < 3 && !(e instanceof ApiError && e.status < 500) } } });
+
 const rootRoute = createRootRoute({ component: Outlet });
 const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/", component: HomePage }),
@@ -39,8 +45,16 @@ const routeTree = rootRoute.addChildren([
       edit: typeof s.edit === "string" ? s.edit : undefined,
     }),
   }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/models", component: ModelsPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/servers", component: ServersPage }),
+  createRoute({
+    getParentRoute: () => rootRoute, path: "/models", component: ModelsPage,
+    validateSearch: (s: Record<string, unknown>): { model?: string } => ({ model: typeof s.model === "string" ? s.model : undefined }),
+  }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/models/$name", component: ModelPage }),
+  createRoute({
+    getParentRoute: () => rootRoute, path: "/servers", component: ServersPage,
+    validateSearch: (s: Record<string, unknown>): { server?: string } => ({ server: typeof s.server === "string" ? s.server : undefined }),
+  }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/servers/$name", component: ServerPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/sign-in", component: SSOPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/connections", component: ConnectionsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/offboarding", component: OffboardingPage }),
@@ -77,7 +91,7 @@ declare module "@tanstack/react-router" {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
     </QueryClientProvider>
   </StrictMode>,

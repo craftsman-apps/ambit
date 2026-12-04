@@ -66,7 +66,7 @@ export type RuleInput = { name?: string; groups: string[]; users: string[]; allS
 export type Tool = { name: string; description?: string; readOnlyHint?: boolean; destructiveHint?: boolean };
 export type ServerView = {
   name: string; displayName: string; image: string; url: string; connection: string; transport: string; ready: string; message: string;
-  tools: Tool[]; reader?: string; toolsReadAt?: string; toolsRead?: string; toolsReadMessage?: string; requestedBy: string; approvedBy: string; gitManaged: boolean; rules: string[]; changedTools: string[]; toolPinningOff: boolean;
+  tools: Tool[]; reader?: string; toolsReadAt?: string; toolsRead?: string; toolsReadMessage?: string; requestedBy: string; approvedBy: string; gitManaged: boolean; rules: string[]; changedTools: string[]; toolPinningOff: boolean; frontDoor?: boolean;
 };
 export type RequestView = {
   name: string; serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string;
@@ -93,10 +93,15 @@ export type MyAccess = {
   servers: { server: string; allTools: boolean; tools: string[]; rules: string[] }[];
 };
 
+// A read the server refused or failed; status 403 is "not allowed", which the detail kit tells in words.
+export class ApiError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
 export async function getJSON<T>(url: string): Promise<T> {
   const r = await fetch(url, { credentials: "same-origin" });
   if (r.status === 401) { window.location.assign("/login"); throw new Error("signed out"); }
-  if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `${url} returned ${r.status}`);
+  if (!r.ok) throw new ApiError(r.status, (await r.json().catch(() => null))?.error ?? `${url} returned ${r.status}`);
   return r.json();
 }
 

@@ -329,7 +329,7 @@ test("a bad address is cleaned: a key value, a key that is not an ID and bad dat
   expect(summaryCalls(seen)[0]).toBe("/api/usage/summary?period=30d&compare=true");
   expect(JSON.stringify(seen)).not.toContain("ambit_abcdefghijklmnopqrs");
   // the address is cleaned at once (a shared link or the history never holds a key value); the notes stay on the page
-  await expect(page).toHaveURL(/\/usage\?model=gpt$/);
+  await expect(page).toHaveURL(/\/usage$/);
   expect(page.url()).not.toContain("ambit_");
   await expect(problems).toContainText("The dates in the address are not a period");
   await page.getByRole("button", { name: "7 d" }).click();

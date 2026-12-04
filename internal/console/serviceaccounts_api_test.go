@@ -26,7 +26,7 @@ func saFixture(t *testing.T, lastUsed map[string]time.Time) (*keysFixture, *sync
 			}
 			return out, nil
 		}}
-	f := &keysFixture{h: NewServer(auth, testSPA, LoginOptions{}, cat), keys: keys, k8s: keys.Client, auth: auth}
+	f := &keysFixture{h: NewServer(auth, testSPA, LoginOptions{}, cat), keys: keys, k8s: keys.Client, auth: auth, cat: cat}
 	f.cookie = func(email, role string) *http.Cookie {
 		s := Session{ID: randomString(), Email: email, Role: role, Exp: time.Now().Add(time.Hour).Unix(), SignedIn: t0.Unix()}
 		auth.Sessions.Add(s.ID, s.Email, s.Exp)
@@ -171,5 +171,58 @@ func TestServiceAccountWarnings(t *testing.T) {
 	}
 	if k, err := f.keys.getKey(ctx, used.ID); err != nil || !k.Until.Equal(used.Until) {
 		t.Fatal("an unused key was changed")
+	}
+}
+
+// #327 item 2: a group that was seen at a sign-in and not for 30 days gets a warning on the account. A group that was
+// never seen is told as a fact only (a group made for the account alone is the advice of the docs), and without the
+// store (or with an unreadable one) the page says nothing is known.
+func TestServiceAccountGroupNotSeenWarning(t *testing.T) {
+	f, clk := saFixture(t, nil)
+	admin := f.cookie("admin@example.com", RoleAdmin)
+	ctx := context.Background()
+	for _, g := range []string{"ml", "eng", "eng-ci"} {
+		if _, err := f.keys.CreateAccount(ctx, adminA, "acct-"+g, g, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func() map[string]accountView {
+		var got accountsAnswer
+		_ = json.Unmarshal(f.call(t, "GET", "/api/admin/service-accounts", admin, nil).Body.Bytes(), &got)
+		out := map[string]accountView{}
+		for _, a := range got.Accounts {
+			out[a.Group] = a
+		}
+		return out
+	}
+	// no group store: nothing is known, no warning
+	if a := list()["ml"]; a.GroupSeen != nil || len(a.Warnings) != 0 {
+		t.Fatalf("without a store: %+v", a)
+	}
+	day := func(d int) *GroupStore {
+		return &GroupStore{Client: f.k8s, Namespace: f.keys.Namespace, Now: func() time.Time { return t0.AddDate(0, 0, d) }}
+	}
+	f.cat.Groups = day(0)
+	if err := f.cat.Groups.Record(ctx, []string{"ml", "eng"}); err != nil {
+		t.Fatal(err)
+	}
+	clk.Set(t0.AddDate(0, 0, 29))
+	if a := list()["ml"]; len(a.Warnings) != 0 || a.GroupSeen == nil || *a.GroupSeen != t0.Format(groupDay) {
+		t.Fatalf("seen 29 days ago: %+v", a)
+	}
+	f.cat.Groups = day(29)
+	if err := f.cat.Groups.Record(ctx, []string{"eng"}); err != nil { // eng signs in again; ml does not
+		t.Fatal(err)
+	}
+	clk.Set(t0.AddDate(0, 0, 40))
+	got := list()
+	if w := got["ml"].Warnings; len(w) != 1 || !strings.Contains(w[0], `Group "ml" was last seen at a sign-in on `+t0.Format(groupDay)+` (40 days ago)`) {
+		t.Fatalf("ml warnings %q", w)
+	}
+	if w := got["eng"].Warnings; len(w) != 0 {
+		t.Fatalf("eng signed in 11 days ago: %q", w)
+	}
+	if a := got["eng-ci"]; len(a.Warnings) != 0 || a.GroupSeen == nil || *a.GroupSeen != "" {
+		t.Fatalf("a group never seen is told as a fact, not warned: %+v", a)
 	}
 }

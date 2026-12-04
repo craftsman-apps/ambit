@@ -3,6 +3,7 @@ package console
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -22,16 +23,22 @@ type serviceSettingsView struct {
 }
 
 type accountView struct {
-	Name        string    `json:"name"`
-	DisplayName string    `json:"displayName"` // empty for an account made before display names
-	Identity    string    `json:"identity"`
-	Group       string    `json:"group"`
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"` // empty for an account made before display names
+	Identity    string `json:"identity"`
+	Group       string `json:"group"`
+	// GroupSeen is the day the group was last seen at a sign-in: "" when it never was, null when the console cannot tell.
+	GroupSeen   *string   `json:"groupSeen"`
 	Description string    `json:"description"`
 	Created     time.Time `json:"created"`
 	CreatedBy   string    `json:"createdBy"`
 	Keys        []KeyView `json:"keys"`
 	Warnings    []string  `json:"warnings"`
 }
+
+// groupStaleAfter: a group that was seen at a sign-in before, and not for this long, gets a warning on the account
+// (it may have been deleted in the identity provider, which Ambit is not told about).
+const groupStaleAfter = 30 * 24 * time.Hour
 
 // unusedAfter: a key not used for this long gets a warning on the account (decision SA-6 A: a warning only).
 const unusedAfter = 30 * 24 * time.Hour
@@ -67,6 +74,12 @@ func (c *Catalog) listAccounts(w http.ResponseWriter, r *http.Request, _ Session
 		byID[v.ID] = v
 	}
 	settings, now := c.serviceSettings(), c.Keys.now()
+	var seen map[string]string // nil: unknown
+	if c.Groups != nil {
+		if seen, err = c.Groups.LastSeen(r.Context()); err != nil {
+			slog.Warn("service accounts: group last-seen dates unreadable; the group warning is left out", "err", err)
+		}
+	}
 	out := make([]accountView, 0, len(accts))
 	for _, a := range accts {
 		o := a.Owner
@@ -74,6 +87,14 @@ func (c *Catalog) listAccounts(w http.ResponseWriter, r *http.Request, _ Session
 			Created: o.Created, CreatedBy: o.CreatedBy, Keys: []KeyView{}, Warnings: []string{}}
 		if len(o.Groups) > 0 {
 			v.Group = o.Groups[0]
+		}
+		if seen != nil {
+			day := seen[v.Group]
+			v.GroupSeen = &day
+			if t, err := time.Parse(groupDay, day); err == nil && now.Sub(t) >= groupStaleAfter {
+				v.Warnings = append(v.Warnings, fmt.Sprintf("Group %q was last seen at a sign-in on %s (%d days ago). If it was deleted in the identity provider, the account keeps its keys but the group gives it nothing.",
+					v.Group, day, int(now.Sub(t).Hours()/24)))
+			}
 		}
 		for _, k := range a.Keys {
 			kv := byID[k.ID]

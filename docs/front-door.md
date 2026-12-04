@@ -73,7 +73,7 @@ The chart refuses `frontDoor.enabled: true` unless each of these is set, and the
    kubectl -n ambit-system get service ambit-public
    ```
 
-4. Check it from outside (a key with the MCP scope, from the console page **Keys**):
+4. Check it from outside (a key with the MCP scope, from the console page **My keys**):
 
    ```
    curl -si https://mcp-public.example.com:8443/                       # 404

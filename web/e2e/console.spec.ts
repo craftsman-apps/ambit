@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { goTo } from "./nav";
 import { kubeContext, kubectl as kubectlOn } from "./kube";
 
 const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
@@ -66,7 +67,7 @@ test("theme switch changes and remembers the mode", async ({ page }) => {
 
 test("admin creates a rule in the form, sees the merged policy, and deletes it", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: /Access rules/ }).click();
+  await goTo(page, /Access rules/);
   await page.getByRole("button", { name: "New rule" }).click();
   await page.getByLabel("Name", { exact: true }).fill("ui-test-finance");
   await page.getByRole("combobox", { name: "Group names" }).fill("finance");
@@ -155,7 +156,7 @@ test("creating a rule that duplicates another rule shows the refusal", async ({ 
 
 test("MCP servers: tools are listed, and a request waits for another approver", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: /MCP servers/ }).click();
+  await goTo(page, /MCP servers/);
   await expect(page.getByRole("heading", { name: "MCP servers" })).toBeVisible();
   const time = page.getByRole("row", { name: /^time\b/i }).first();
   await expect(time.getByText("Running")).toBeVisible();
@@ -178,7 +179,7 @@ test("MCP servers: tools are listed, and a request waits for another approver", 
 
 test("MCP servers: a server already running elsewhere is requested by URL", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: /MCP servers/ }).click();
+  await goTo(page, /MCP servers/);
   const name = `ui-remote-${Date.now().toString(36)}`;
   await page.getByRole("button", { name: "Request a server" }).click();
   await page.getByLabel("Name", { exact: true }).fill(name);
@@ -202,7 +203,7 @@ test("Audit lists MCP app requests and refused approvals", async ({ page }) => {
   const reqName = (await req.json()).name;
   expect((await page.request.post(`/api/server-requests/${reqName}/approve`, { data: {} })).status()).toBe(403); // own request
 
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Audit" }).click();
+  await goTo(page, "Audit");
   await page.locator("#audit-mode").selectOption("approvals");
   await expect(page.getByLabel("Email (optional)")).toHaveValue("");
   const rows = page.getByTestId("app-events").getByRole("row").filter({ hasText: name });
@@ -232,7 +233,7 @@ test("rules form offers each server's tools", async ({ page }) => {
 
 test("Sign-in settings: Check verifies the provider and shows the callback URL", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Sign-in" }).click();
+  await goTo(page, "Sign-in");
   await expect(page.getByRole("heading", { name: "Sign-in", exact: true })).toBeVisible();
   await page.getByLabel("Issuer URL").fill("http://keycloak.localtest.me:8080/realms/acme/");
   await page.getByRole("button", { name: "Check" }).click();
@@ -244,14 +245,14 @@ test("Sign-in settings: Check verifies the provider and shows the callback URL",
 
 test("My connections page lists the apps you can connect", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "My connections" }).click();
+  await goTo(page, "My connections");
   await expect(page.getByRole("heading", { name: "My connections" })).toBeVisible();
   await expect(page.getByText("Each call uses your grant, never someone else's.")).toBeVisible();
 });
 
 test("Offboarding page shows the SCIM endpoint and reveals the token on request", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Offboarding" }).click();
+  await goTo(page, "Offboarding");
   await expect(page.getByText("http://console.localtest.me:8080/scim/v2")).toBeVisible();
   await page.getByRole("button", { name: "Show token" }).click();
   await expect(page.getByRole("button", { name: "Show token" })).toHaveCount(0);
@@ -259,7 +260,7 @@ test("Offboarding page shows the SCIM endpoint and reveals the token on request"
 
 test("Audit page searches one person's calls", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Audit" }).click();
+  await goTo(page, "Audit");
   await page.getByLabel("Email").fill("user01@example.com");
   await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByTestId("audit-count")).toContainText(/\d+ calls?/);
@@ -280,7 +281,7 @@ test("Audit page shows model lists, refused model names and invalid-key requests
   expect((await chat("mock/unpriced", { Authorization: "Bearer ambit_uitestuitestuitestuitestuitestuitestuitest1" })).status()).toBe(403);
 
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Audit" }).click();
+  await goTo(page, "Audit");
   await page.getByLabel("Email").fill("user01@example.com");
   await expect(async () => {
     await page.getByRole("button", { name: "Search" }).click();
@@ -299,7 +300,7 @@ test("Audit page shows model lists, refused model names and invalid-key requests
 
 test("Budgets page adds, changes and removes a group budget", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Budgets" }).click();
+  await goTo(page, "Budgets");
   await expect(page.getByRole("heading", { name: "Budgets" })).toBeVisible();
   await page.getByRole("button", { name: "New budget" }).click();
   await page.getByLabel("Group (as your identity provider names it)").fill("ui-test-group");
@@ -320,7 +321,7 @@ test("Budgets page adds, changes and removes a group budget", async ({ page }) =
 
 test("Apps page adds an app for per-user sign-in and removes it", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Apps" }).click();
+  await goTo(page, "Apps");
   await page.getByRole("button", { name: "Add an app" }).click();
   await page.getByRole("button", { name: "Custom app…" }).click();
   await expect(page.getByText(/\/connections\/callback/)).toBeVisible();
@@ -344,7 +345,7 @@ test("Apps page adds an app for per-user sign-in and removes it", async ({ page 
 
 test("Dependencies page shows each component, its failure mode and its health", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Dependencies" }).click();
+  await goTo(page, "Dependencies");
   const gateway = page.getByTestId("dep-Gateway");
   await expect(gateway.getByText("Answers")).toBeVisible();
   await expect(gateway.getByText(/All MCP and LLM requests fail/)).toBeVisible();
@@ -507,7 +508,7 @@ test("admin adds an app from a preset, reads its tools with their own account, a
   const name = `whoami-${Date.now().toString(36)}`;
   try {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Apps" }).click();
+  await goTo(page, "Apps");
   await page.getByRole("button", { name: "Add an app" }).click();
   await expect(page.getByRole("link", { name: /Who am I \(test preset\)/ })).toBeVisible();
   await snap(page, "1-apps-preset-grid");
@@ -535,7 +536,7 @@ test("admin adds an app from a preset, reads its tools with their own account, a
   await snap(page, "3-pick-tools");
   await page.getByRole("button", { name: "Create access rule" }).click();
   await expect(page.getByText(/Groups: eng/)).toBeVisible();
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: /MCP servers/ }).click();
+  await goTo(page, /MCP servers/);
   await page.getByText(name, { exact: true }).first().click();
   await expect(page.getByTestId(`reader-${name}`)).toContainText("Tools read with");
   await snap(page, "4-servers-reader");

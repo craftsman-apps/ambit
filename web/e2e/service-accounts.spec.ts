@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { goTo } from "./nav";
 
 const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
 
@@ -22,7 +23,7 @@ test("service accounts: create, key shown once, rotate, delete", async ({ page }
   const name = uniqueName();
   const identity = `${name}@svc.ambit.internal`;
   try {
-    await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Service accounts" }).click();
+    await goTo(page, "Service accounts");
     await expect(page).toHaveURL(/\/settings\/service-accounts$/);
     await page.getByRole("button", { name: "New service account" }).click();
     await page.getByLabel("Name").fill(name);
@@ -65,7 +66,7 @@ test("service accounts: create, key shown once, rotate, delete", async ({ page }
     await expect(card.getByRole("row", { name: /gha-2/ })).toHaveCount(1);
 
     // Settings → Keys lists it with the service account badge
-    await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Keys", exact: true }).last().click();
+    await goTo(page, "All keys");
     // the All keys row (the key name is only there; History rows name the account too)
     await expect(page.getByRole("row", { name: new RegExp(identity) }).filter({ hasText: "gha-2" })).toContainText("service account");
     await page.goBack();

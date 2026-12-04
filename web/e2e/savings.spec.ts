@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { Savings } from "../src/lib/savings";
+import { goTo } from "./nav";
 
 const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
 
@@ -43,7 +44,7 @@ async function signInAsBootstrapAdmin(page: Page) {
 async function open(page: Page, body: unknown, status = 200) {
   await page.route("**/api/savings*", (r) => r.fulfill({ status, contentType: typeof body === "string" ? "text/plain" : "application/json", body: typeof body === "string" ? body : JSON.stringify(body) }));
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("link", { name: "Savings" }).click();
+  await goTo(page, "Savings");
   await expect(page.getByRole("heading", { name: "Savings", level: 1 })).toBeVisible();
 }
 

@@ -22,7 +22,7 @@ that person's token: the same access rules, budgets, audit records and offboardi
 
 In a terminal you can make the key with `ambit key create --console-url <console address>`: you confirm a code on the console page `/cli`, and the CLI stores the key in your keychain (see [`ambit key create`](cli.md#ambit-key-create)). The same key can be made in the console:
 
-1. Sign in to the console and open **Keys**.
+1. Sign in to the console and open **My keys**.
 2. Give the key a name (any characters, 1 to 100; it is a label, so nothing is made from it), choose the scope and the
    end date, and create it. A mistake is shown next to its field, with the reason.
 3. Copy the key, choose the tab for your tool and copy its snippet. The console fills in your company's addresses and
@@ -101,7 +101,7 @@ The key API of the console accepts only a person who is signed in the browser. T
 2. In the console you open `/cli` and type the code. The page shows the key, the computer name (self-reported: the console cannot check it) and the time, and you confirm or deny. Only the browser session that typed the code can answer.
 3. The CLI asks for the answer with the secret in the body of `POST /auth/cli/poll`. After a confirmation it receives a grant once. The CLI sends it to `POST /api/keys`, and the key is made for you, with the same rules as in the console.
 
-The code, the secret and the grant are never in a web address, and the console logs none of them. A request lives 10 minutes. A grant lives 5 minutes, works once, works only for the key you saw, and only at `POST /api/keys`. It ends when your console session ends (sign-out, offboarding). A code can be looked up 5 times. A person (all their sessions together) can look up at most 10 different codes an hour (typing a code again costs nothing) and may type 5 wrong codes in 10 minutes; all people together may type 200 wrong codes in 10 minutes. The computer name must be `cli` and a host name (letters, digits, dot, dash, underscore), and the key name must not contain invisible characters or look like a key. The console keeps requests in memory: a restart ends the open ones, and you run the command again. The page says to confirm only a command you started yourself, just now. The command prints the address of the person who confirmed ("key created for ..."); if it is not yours, someone else confirmed your request, and an administrator should revoke the key. The history in **Settings > Keys** records who opened (the first time only), confirmed or denied a request (`cli-signin-open`, `cli-signin-confirm`, `cli-signin-deny`). These records and the `create` record of the key carry the request ID and the network address that started the request (the address the console saw, and the `X-Forwarded-For` header as reported by the sender), so an administrator can link a key to the request that made it.
+The code, the secret and the grant are never in a web address, and the console logs none of them. A request lives 10 minutes. A grant lives 5 minutes, works once, works only for the key you saw, and only at `POST /api/keys`. It ends when your console session ends (sign-out, offboarding). A code can be looked up 5 times. A person (all their sessions together) can look up at most 10 different codes an hour (typing a code again costs nothing) and may type 5 wrong codes in 10 minutes; all people together may type 200 wrong codes in 10 minutes. The computer name must be `cli` and a host name (letters, digits, dot, dash, underscore), and the key name must not contain invisible characters or look like a key. The console keeps requests in memory: a restart ends the open ones, and you run the command again. The page says to confirm only a command you started yourself, just now. The command prints the address of the person who confirmed ("key created for ..."); if it is not yours, someone else confirmed your request, and an administrator should revoke the key. The history in **Settings → All keys** records who opened (the first time only), confirmed or denied a request (`cli-signin-open`, `cli-signin-confirm`, `cli-signin-deny`). These records and the `create` record of the key carry the request ID and the network address that started the request (the address the console saw, and the `X-Forwarded-For` header as reported by the sender), so an administrator can link a key to the request that made it.
 
 ## Where the Ambit CLI keeps the key
 
@@ -143,7 +143,7 @@ tool uses it. The key itself stays valid at the gateway until you revoke it (nex
 
 ## Revoke a key
 
-In the console, open **Keys** and revoke the key. The gateway then refuses it. Do this when you disconnect for good,
+In the console, open **My keys** and revoke the key. The gateway then refuses it. Do this when you disconnect for good,
 when a computer is lost, or when you think someone else has the key.
 
 From the CLI, `ambit disconnect <tool> --revoke` (or `--all --revoke`) revokes each key it deletes. It sends the key
@@ -189,7 +189,7 @@ sign in again.
 
 ## What admins see
 
-Under **Settings → Keys**, admins see:
+Under **Settings → All keys**, admins see:
 
 - every key with its owner, status, end date and last use (last use needs the audit trail, otherwise it shows
   as unknown);
@@ -266,9 +266,9 @@ ID, never the key.
 ## Keys of agents
 
 A key can belong to an [agent](agents.md): created through `POST /api/agents/{name}/keys`, MCP only, with the agent's scope
-and optional source ranges in its metadata. It is a key of its owner in every other way: it is listed in **Keys**, counts
+and optional source ranges in its metadata. It is a key of its owner in every other way: it is listed in **My keys**, counts
 among the 20 keys of a person, is revoked in the same way, and is deleted when the person is offboarded. Agent keys end
-after at most `agents.keyMaxDays` (default 90) days. The **Keys** list shows the agent's name for such a key.
+after at most `agents.keyMaxDays` (default 90) days. The **My keys** list shows the agent's name for such a key.
 
 ## Operations
 

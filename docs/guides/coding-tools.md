@@ -27,7 +27,7 @@ You need the cluster from the [Quick start](../quick-start.md), with a model and
 
 - LLM address: `http://llm.localtest.me:8080`. MCP address: `http://mcp.localtest.me:8080/mcp`.
 - Model name: the provider's model name, not the name of the `Model` object. The console page **Models** shows it. The examples use `nvidia/nemotron-3-super-120b-a12b:free`.
-- A key: in a terminal, run `ambit key create --console-url http://console.localtest.me:8080` (see [`ambit key create`](../cli.md#ambit-key-create)): you type a code on the console page that the command names, and the key is stored in your keychain without being shown. Or, in the console, open **Keys**, choose **Create key**, choose the scope **LLM** (**MCP** or **LLM and MCP** for MCP) and an end date. The key starts with `ambit_`. The console shows it once. Treat it like a password. The next section shows the steps in the console.
+- A key: in a terminal, run `ambit key create --console-url http://console.localtest.me:8080` (see [`ambit key create`](../cli.md#ambit-key-create)): you type a code on the console page that the command names, and the key is stored in your keychain without being shown. Or, in the console, open **My keys**, choose **Create key**, choose the scope **LLM** (**MCP** or **LLM and MCP** for MCP) and an end date. The key starts with `ambit_`. The console shows it once. Treat it like a password. The next section shows the steps in the console.
 
 `ambit connect <tool> --url <llm> [--model <model>]...` needs the `ambit` CLI 0.2.0 or later ([install it](../quick-start.md#1-install-the-cli)). It asks for the key (hidden), shows a diff, and asks `Write these changes? [y/N]`. Then it stores the key in your system keychain, saves `<file>.ambit.bak`, writes the change, and makes one test call. It never changes a project file, and it writes the key to a file only for the tools that cannot read it from the keychain: opencode 2 and Kilo Code, and the MCP server of Hermes Agent (see their sections). Repeat `--model` for several models (the first is the default). Without `--model`, connect reads the models that your key may use from the gateway and uses all of them. Run it again to add or take out models, or to refresh the list after an administrator changed your access or after `ambit upgrade`: it replaces the list, and is no conflict. opencode, Kilo Code and pi get every model in their file; Claude Code, Hermes Agent and Codex get the default model only (see [Which models a tool shows](#which-models-a-tool-shows)). Options: `--dry-run` shows the diff and changes nothing; `--yes` with `--key-file <path>` or `AMBIT_API_KEY` is for scripts. If the file has an entry that defeats Ambit's, the command stops and lists it; `--force` replaces it. See [Where the Ambit CLI keeps the key](../api-keys.md#where-the-ambit-cli-keeps-the-key).
 
@@ -65,7 +65,7 @@ The first command prints a code and the address `<console>/cli`. Open that page 
 ## Create a key and connect from the console
 
 1. Open the console. In the quick start, the address is `http://console.localtest.me:8080`.
-2. Open **Keys**, then choose **Create key**.
+2. Open **My keys**, then choose **Create key**.
 3. In the form **New key**, fill in **Name** (for example `my laptop`), **Scope** (**LLM**, **MCP** or **LLM and MCP**) and **End date** (**30 days from now**, **90 days from now** or **365 days from now**).
 4. Choose **Create**.
 5. The console shows **Key ‘<name>’ created**. It says: "This is the only time the key is shown. Store it now." Choose **Copy** under **Key** and save the key.
@@ -75,7 +75,7 @@ The first command prints a code and the address `<console>/cli`. Open that page 
 
 The key is shown only once. After **Done**, the console cannot show it again. If you lose it, revoke it and create a new key.
 
-To see the steps again later, choose the key's name in the list on **Keys**. The key's page shows its name, scope, dates, last use and owner, the command `ambit key set --url <llm>` (it stores the key you saved in your keychain), and the same **Connect a tool** tabs. The tabs show `ambit_...` where the key goes: put in the key you saved.
+To see the steps again later, choose the key's name in the list on **My keys**. The key's page shows its name, scope, dates, last use and owner, the command `ambit key set --url <llm>` (it stores the key you saved in your keychain), and the same **Connect a tool** tabs. The tabs show `ambit_...` where the key goes: put in the key you saved.
 
 The sections below are the reference for each tool.
 
@@ -388,7 +388,7 @@ MCP gateway: some of these agents take a URL and a header. Use `<mcp>/mcp` with 
 
 ## Disconnect, check, revoke
 
-- `ambit disconnect claude-code` (or `codex`, `opencode`, `cursor`, `hermes`, `kilocode`, `pi`, or `--all`) removes exactly what `connect` added. An entry you changed after `connect` stays, and the command says so. **It does not revoke the key.** Revoke it in the console under **Keys** ([Personal API keys](../api-keys.md#revoke-a-key)).
+- `ambit disconnect claude-code` (or `codex`, `opencode`, `cursor`, `hermes`, `kilocode`, `pi`, or `--all`) removes exactly what `connect` added. An entry you changed after `connect` stays, and the command says so. **It does not revoke the key.** Revoke it in the console under **My keys** ([Personal API keys](../api-keys.md#revoke-a-key)).
 - Check: read the key without showing it, then call the gateway. The answer ends with `HTTP 200`. A wrong key gives `HTTP 403`. For Claude Code, call `/v1/messages` with `x-api-key: $KEY` and `anthropic-version: 2023-06-01`.
 
 ```sh

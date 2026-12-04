@@ -36,7 +36,7 @@ export function ThemeSwitch() {
           aria-pressed={choice === c}
           onClick={() => pick(c)}
           className={cn(
-            "rounded-[3px] px-2 py-1 capitalize text-muted focus-visible:outline-2 focus-visible:outline-accent",
+            "rounded-[3px] px-2 py-1 max-md:min-h-11 capitalize text-muted focus-visible:outline-2 focus-visible:outline-accent",
             choice === c && "bg-selected text-ink",
           )}
         >

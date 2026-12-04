@@ -60,7 +60,7 @@ export function HomePage() {
         {u?.bootstrap && (
           <Card className="border-warn bg-warn-soft">You are using the bootstrap admin. Connect your company identity provider, then turn this account off.</Card>
         )}
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 gap-3 min-[640px]:grid-cols-3" data-testid="overview-cards">
           <Link to="/models" className="rounded-md border border-line p-4 hover:bg-sunken">
             <div className="font-mono text-label uppercase tracking-[.12em] text-muted">Models</div>
             <div className="mt-1 text-2xl font-semibold tabular-nums">{models.data?.length ?? "–"}</div>

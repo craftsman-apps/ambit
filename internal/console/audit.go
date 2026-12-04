@@ -845,7 +845,10 @@ func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter
 			"model": f.Model, "server": f.Server, "tool": f.Tool, "outcome": f.Outcome, "key": f.Key, "identity": q.Get("identity"),
 			"from": from, "to": to, "calls": calls, "total": total, "limit": limit, "offset": f.Offset, "limited": more})
 	}))
+	// Deprecated since 0.7.0 (docs/usage.md): GET /api/usage/summary answers the same question and more. It stays one release.
 	mux.HandleFunc("GET /api/usage", admin(func(w http.ResponseWriter, r *http.Request, _ Session) {
+		w.Header().Set("Deprecation", "true")
+		w.Header().Set("Link", `</api/usage/summary>; rel="successor-version"`)
 		from, to, err := period(r)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -862,6 +865,8 @@ func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"from": from, "to": to, "usage": u})
 	}))
+	mux.HandleFunc("GET /api/usage/summary", admin(a.usageSummary))
+	mux.HandleFunc("GET /api/usage/breakdown", admin(a.usageBreakdown))
 	mux.HandleFunc("GET /api/savings", admin(a.savings))
 }
 

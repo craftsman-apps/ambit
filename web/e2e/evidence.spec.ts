@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
+import { goTo } from "./nav";
 
 const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
 
@@ -29,7 +30,7 @@ async function download(page: Page, name: "access" | "offboarding" | "audit", fi
 
 test("evidence: warnings, download of each export with its SHA-256, export history", async ({ page }) => {
   await signInAsAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Evidence" }).click();
+  await goTo(page, "Evidence export");
   await expect(page).toHaveURL(/\/settings\/evidence$/);
   await expect(page.getByTestId("personal-data")).toContainText("This file contains personal data");
 
@@ -74,7 +75,7 @@ test("evidence: the snapshots of a date are offered, and the chosen time is sent
     asked.push(new URL(route.request().url()).search);
     return route.fulfill({ status: 200, contentType: "application/zip", headers: { "Content-Disposition": 'attachment; filename="ambit-access-test.zip"' }, body: "PK" });
   });
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Evidence" }).click();
+  await goTo(page, "Evidence export");
   await page.getByLabel("Access review date").fill(day);
   const card = page.getByTestId("export-access");
   await expect(card.getByTestId("access-snapshots")).toBeVisible();

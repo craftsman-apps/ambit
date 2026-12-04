@@ -86,6 +86,7 @@ export type Config = {
   // The access mode as the controller published it; pending is a change agentgateway has not applied (admins only).
   accessMode: "enforce" | "audit"; modeSince?: string; rulesVersion?: string; rulesSince?: string;
   pending?: { mode: string; rulesVersion: string; step: string; error?: string; objects?: string[] };
+  version?: string; // the installed Ambit version
 };
 export type RequestInput = { serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string };
 export type MyAccess = {

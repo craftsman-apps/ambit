@@ -34,9 +34,9 @@ export function SettingsKeysPage() {
   const s = keys.data?.settings;
   const config = useConfig();
   return (
-    <Shell crumb="Settings / Keys">
+    <Shell crumb="Settings / All keys">
       <section className="max-w-4xl space-y-5 p-5">
-        <h1 className="text-h1 font-semibold tracking-tight">Keys</h1>
+        <h1 className="text-h1 font-semibold tracking-tight">All keys</h1>
         {s && (
           <div className="space-y-1">
             <dl className="grid grid-cols-[170px_1fr] gap-x-3 gap-y-1.5">

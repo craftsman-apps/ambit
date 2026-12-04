@@ -182,7 +182,7 @@ The command cannot sign in to the console by itself, so you confirm it in the br
 2. On the page, type the code. The page shows what the command asks for (key name, scope, end date), the name of the computer (`cli <host>`, which the command sends itself and which the console cannot check) and the time of the request. Choose **Confirm** only if you started the command yourself, just now. **Deny** ends it.
 3. The command waits up to 10 minutes. After your confirmation it makes the key at once, and the sign-in ends. Nothing about the sign-in is stored on your computer.
 
-The sign-in lets the command make this one key only: it works once, for 5 minutes, only for the name, scope and end date that you saw. If the code is not confirmed in 10 minutes, or the request is gone, the command prints `sign-in expired` and exits with 1: run it again. A wrong code typed in the console is refused; after 5 wrong codes in 10 minutes you must wait. The console records who opened, confirmed or denied a request in **Settings > Keys** (the history, which administrators see), with the computer name and the key name, and never the code.
+The sign-in lets the command make this one key only: it works once, for 5 minutes, only for the name, scope and end date that you saw. If the code is not confirmed in 10 minutes, or the request is gone, the command prints `sign-in expired` and exits with 1: run it again. A wrong code typed in the console is refused; after 5 wrong codes in 10 minutes you must wait. The console records who opened, confirmed or denied a request in **Settings → All keys** (the history, which administrators see), with the computer name and the key name, and never the code.
 
 | Flag | Default | Meaning |
 |---|---|---|

@@ -140,7 +140,7 @@ MCP URL of your install (`mcp.host`).
   narrowed, nothing is saved (503) and the old scope stays; send the request again.
 - **Deleting an agent** first records state `deleting` (no new keys), then deletes its keys, its service account (itself
   mode; the name stays taken) and its record. If a step fails, the same request, or the hourly repair, finishes it.
-- A person-mode agent's keys are the person's keys too: they count among the person's 20 keys, appear in **Keys**, are
+- A person-mode agent's keys are the person's keys too: they count among the person's 20 keys, appear in **My keys**, are
   revoked by `DELETE /api/keys/{id}` and are deleted when the person is [offboarded](offboarding.md).
 
 ## What the gateway checks

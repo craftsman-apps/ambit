@@ -73,6 +73,7 @@ Nothing to do when you upgrade. The MCP server page has two new buttons, **List 
 - **The buttons work after the controller has applied the rules once.** Right after an upgrade they can answer "the gateway is not ready" for a short time. The controller adds one rule to the MCP access policies, and publishes that it is in force.
 - **One new admission policy**, `ambit-access-mode-writer`: only the controller may create or change the ConfigMap `ambit-access-mode`. If your own tool writes that ConfigMap, it is refused now.
 - **A policy of your own that accepts Ambit keys by their label** must refuse test keys (`!has(apiKey.consoleTest)`). See [Console test keys](api-keys.md#console-test-keys).
+- **The rules version changes once.** The controller adds a fixed tag for the test-key rule to the rules version, so after the upgrade Audit and the evidence export show one rules change with no change in your access rules.
 - **New values and fields.** The chart value `console.testCalls.enabled` (default `true`) turns the buttons off. The access log has the attribute `ambit.console_test`. `GET /api/audit` rows have `consoleTest`, and `calls.csv` of the evidence export has the new last column `console_test`.
 - **Rolling back** to the earlier chart removes the buttons. A test key that is still alive ends by itself within 5 minutes.
 

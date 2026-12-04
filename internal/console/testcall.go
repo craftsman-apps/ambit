@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	"io"
 	"log/slog"
 	"net"
@@ -313,14 +314,23 @@ func (c *Catalog) testServer(w http.ResponseWriter, r *http.Request, s Session, 
 	defer cancel()
 	key, err := c.Keys.CreateTest(ctx, s, TestKeySpec{Kind: "server", Object: srv.Name, Scope: ScopeMCP, Targets: entries})
 	if err != nil {
+		c.recordRefused(r.Context(), s, srv.Name, kind, toolOf(kind, in.Tool), err)
 		keyErr(w, err)
 		return
 	}
+	// Close runs also when the call panics: the key and its slot must not outlive the press.
+	closed := false
+	defer func() {
+		if !closed {
+			_ = key.Close(r.Context())
+		}
+	}()
 	start := time.Now()
 	res := c.TestCalls.Gateway.runServerTest(ctx, key, srv.Name, kind, in.Tool)
 	res.MS, res.KeyID = time.Since(start).Milliseconds(), key.Key().ID
 	closeErr := key.Close(r.Context())
-	c.recordTest(r.Context(), s, srv.Name, kind, in.Tool, key.Key(), res, closeErr)
+	closed = true
+	c.recordTest(r.Context(), s, srv.Name, kind, toolOf(kind, in.Tool), key.Key(), res, closeErr)
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -433,13 +443,45 @@ func (g *GatewayClient) callTool(ctx context.Context, key *TestKey, session, ser
 func (c *Catalog) recordTest(ctx context.Context, s Session, server, kind, tool string, k Key, res TestResult, closeErr error) {
 	deleted := closeErr == nil
 	slog.Info("console test", "person", s.Email, "server", server, "action", kind, "tool", tool, "key", k.ID, "outcome", res.Outcome, "ms", res.MS, "keyDeleted", deleted)
+	c.sendTestRecord(s, server, kind, tool, otlplog.Str("ambit.test.key_id", k.ID), otlplog.Str("ambit.test.created", k.Created.Format(time.RFC3339)),
+		otlplog.Str("ambit.test.outcome", res.Outcome), otlplog.Str("ambit.test.key_deleted", fmt.Sprint(deleted)))
+}
+
+// recordRefused writes the Audit record of a press the console itself refused before it made a key (a limit, the gateway not
+// proven ready, keys off, not the writer): there is no key ID, and the reason is a fixed word.
+func (c *Catalog) recordRefused(ctx context.Context, s Session, server, kind, tool string, err error) {
+	reason := "error"
+	switch {
+	case errors.Is(err, ErrGatewayNotReady):
+		reason = "gateway not ready"
+	case errors.Is(err, ErrTestTooFast), errors.Is(err, ErrTestBusy), errors.Is(err, ErrTestInstallationBusy):
+		reason = "limit"
+	case errors.Is(err, ErrKeysOff):
+		reason = "keys off"
+	case errors.Is(err, ErrNotLeader):
+		reason = "not the key writer"
+	case errors.Is(err, ErrOffboarded):
+		reason = "offboarded"
+	case errors.Is(err, ErrSignInAgain):
+		reason = "sign in again"
+	}
+	slog.Info("console test refused", "person", s.Email, "server", server, "action", kind, "reason", reason)
+	c.sendTestRecord(s, server, kind, tool, otlplog.Str("ambit.test.outcome", "console-refused"), otlplog.Str("ambit.test.reason", reason))
+}
+
+func (c *Catalog) sendTestRecord(s Session, server, kind, tool string, more ...*commonpb.KeyValue) {
 	if c.AppAudit == nil {
 		return
 	}
-	rec := otlplog.Record(time.Now().UTC(), "console-test",
-		otlplog.Str("ambit.kind", "console-test"), otlplog.Str("ambit.actor", s.Email), otlplog.Str("ambit.actor.role", s.Role),
-		otlplog.Str("mcp.target", server), otlplog.Str("ambit.test.action", kind), otlplog.Str("ambit.test.tool", tool),
-		otlplog.Str("ambit.test.key_id", k.ID), otlplog.Str("ambit.test.created", k.Created.Format(time.RFC3339)),
-		otlplog.Str("ambit.test.outcome", res.Outcome), otlplog.Str("ambit.test.key_deleted", fmt.Sprint(deleted)))
-	c.AppAudit.exp.Send(rec)
+	attrs := append([]*commonpb.KeyValue{otlplog.Str("ambit.kind", "console-test"), otlplog.Str("ambit.actor", s.Email), otlplog.Str("ambit.actor.role", s.Role),
+		otlplog.Str("mcp.target", server), otlplog.Str("ambit.test.action", kind), otlplog.Str("ambit.test.tool", tool)}, more...)
+	c.AppAudit.exp.Send(otlplog.Record(time.Now().UTC(), "console-test", attrs...))
+}
+
+// toolOf is the tool a press names: only Call a tool has one. The body of List tools is not trusted, so it is never recorded.
+func toolOf(kind, tool string) string {
+	if kind == "call" {
+		return tool
+	}
+	return ""
 }

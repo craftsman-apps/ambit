@@ -60,7 +60,7 @@ Go:
 go install github.com/craftsman-apps/ambit/cmd/ambit@v0.6.0
 ```
 
-Check the install: `ambit version` prints `ambit 0.6.0`. If no CLI release is published yet, the install scripts say so (`No Ambit CLI release is published yet`) and install nothing. Releases with a `-` in the tag, such as `v0.2.0-rc.1`, are published on GitHub only, not to Homebrew or npm.
+Check the CLI: `ambit version` prints `ambit 0.6.0`. If no CLI release is published yet, the install scripts say so (`No Ambit CLI release is published yet`) and install nothing. Releases with a `-` in the tag, such as `v0.2.0-rc.1`, are published on GitHub only, not to Homebrew or npm.
 
 The [release page](https://github.com/craftsman-apps/ambit/releases) also has an archive for each system. The binaries are not signed by Apple or Microsoft. A binary installed with the commands above runs without a warning. An archive that you download with a web browser can show a warning: on macOS, open System Settings, then Privacy & Security, and choose "Open Anyway" for `ambit`; on Windows, choose "More info" and then "Run anyway". To check that an archive was built by this project's release workflow: `gh attestation verify ambit_linux_amd64.tar.gz --repo craftsman-apps/ambit`.
 
@@ -141,7 +141,13 @@ A key from 2 or 3 replaces the key in the cluster. `--no-key` with `--openrouter
 
 Open <http://console.localtest.me:8080> and sign in as `admin@ambit.local` with the password from the summary. `ambit local password` prints it again. Open **Audit** and search for `admin@ambit.local`: the test call is there, with the model name and the numbers of input and output tokens.
 
-The summary ends with a command for your shell (PowerShell on Windows) that gets a token from Ambit's Dex and calls the model, so you can make more calls. To check the install at any time:
+The summary ends with a command for your shell (PowerShell on Windows) that gets a token from Ambit's Dex and calls the model, so you can make more calls. To see what is running and how it is set (cluster, versions, workloads, settings, agents), at any time:
+
+```sh
+ambit local status
+```
+
+It reads only; it does not change anything. It also tells you when Docker or the cluster is stopped, and the command that fixes it. To run the full health checklist as well:
 
 ```sh
 ambit check --context kind-ambit

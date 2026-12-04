@@ -189,17 +189,49 @@ sign in again.
 
 ## What admins see
 
+![A key's page: owner, kind, scope, dates, and the steps to connect a tool with a placeholder where the key goes.](assets/console/console-key-page.png)
+
+**My keys** is a table of your own keys. A row opens the key's page at `/keys/<key ID>`: facts, **Connect a tool** and **Revoke** in the danger zone. An old link `/keys?key=<key ID>` goes to the page. The address holds the key ID, never a key; a value that does not look like a key ID is dropped and not shown again. A person sees and opens only their own keys.
+
+![Settings → All keys: the settings in words, the table, and a quick look on the right with the history of one key.](assets/console/console-all-keys-panel.png)
+
 Under **Settings → All keys**, admins see:
 
-- every key with its owner, status, end date and last use (last use needs the audit trail, otherwise it shows
-  as unknown);
-- a button to **revoke** any key;
-- the **History** of key changes: who created or revoked which key, offboarding, settings changes, and sign-ins
-  that changed a person's groups, with the time. It shows the newest 500 changes and never shows a key or its
-  hash. Every sign-in that refreshes keys is also written to the console log;
-- the three settings, **read-only**. They are Helm values.
+- **The settings in words**, in two groups (personal keys, service account keys), and how to change them. They are Helm
+  values, so the page is **read-only**: it names each value and links to this page.
+- **Every key** in a table: owner, name, kind (personal, agent or service account), scope, the first characters, status
+  and end date. A note under the status says **Stops soon**, **Not used for N days** (needs the audit trail, otherwise
+  last use is unknown) or **End date lowered**. Search by key name, and filter by kind, status and owner. The page says how many keys match;
+  it draws the first 200.
+- **A quick look.** A row opens a panel on the right (`?key=<key ID>`): the facts, the history of that key and a
+  **Revoke** button with a confirmation that names the key. **Show calls** opens **Audit** filtered by the key ID. The
+  owner of an agent key links to the agent, and the owner of a service account key links to the account's page.
+- **The History**, a table with when, who, action, key, owner and detail. Actions are in words (**Key created**,
+  **Key revoked**, **Deleted by the console**, **Command-line sign-in opened**, **confirmed**, **denied**,
+  **Service account created**, **Settings changed** and so on). When the console deletes a key by itself, the **Who**
+  cell says **Ambit (automatic)** and the reason: the owner did not sign in within the inactivity limit, or the end
+  date passed. A key made by `ambit key create` shows the sign-in steps, the computer name and "Forwarded for (not
+  verified)": the address in the `X-Forwarded-For` header, as the sender reported it. Filter by action and owner; it
+  shows 50 rows a page. The key is a link while it exists and says "(deleted)" after. The History keeps the newest 500
+  changes, never shows a key or its hash, and every sign-in that refreshes keys is also written to the console log.
 
-Everyone who can sign in can create keys. A person sees and revokes only their own keys.
+![The History: one line a change, with the key as a link, who did it and why.](assets/console/console-all-keys-history.png)
+
+Everyone who can sign in can create keys. A person sees and revokes only their own keys. A person who is not an admin
+who opens **All keys** is told so in words.
+
+### API for the pages
+
+All of these need a console session. The admin answers are `403` for a person who is not an admin.
+
+| Method and path | Answer |
+|---|---|
+| `GET /api/keys` | The person's own keys, the addresses for the setup steps, the settings. |
+| `GET /api/admin/keys` | Every key, and the settings with `serviceAccounts: {enabled, maxDays, exposureDays}` added. |
+| `GET /api/admin/key-events` | The History: each event has `at`, `actor`, `action`, `keyId`, `email`, `detail`, and (new) `keyName` and `keyPrefix`, so a deleted key can still be named. |
+| `DELETE /api/admin/keys/{id}` | `204`: revoke any key. |
+
+The action `cleanup-delete` carries the detail `because=inactivity` or `because=end-date`.
 
 ## Settings
 

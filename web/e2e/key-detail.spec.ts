@@ -159,6 +159,68 @@ test.describe("My keys", () => {
       expect((await a11y(page)).violations, scheme).toEqual([]);
     }
   });
+
+  test("Connect a tool: every model you may use is on, one is the default, and the snippets follow the choice", async ({ page }) => {
+    await keysSetup(page, { role: "viewer" });
+    await page.goto(`/keys/${ids.mine}`);
+    const picker = page.getByTestId("model-picker");
+    const glm = picker.getByRole("checkbox", { name: "z-ai/glm-5.3" });
+    const gpt = picker.getByRole("checkbox", { name: "gpt-4o-mini" });
+    await expect(glm).toBeChecked();
+    await expect(gpt).toBeChecked(); // the default: all the models the person may use
+    await expect(picker.getByRole("checkbox")).toHaveCount(2); // the model that the rules do not open is not offered
+    const dflt = page.getByLabel("Default model");
+    await expect(dflt).toHaveValue("z-ai/glm-5.3");
+    await expect(page.getByTestId("cli-command-claudeCode")).toContainText("--model z-ai/glm-5.3 --model gpt-4o-mini");
+    await expect(page.getByTestId("snippet-claudeCode-0")).toContainText('"ANTHROPIC_MODEL": "z-ai/glm-5.3"');
+    await expect(page.getByTestId("snippet-claudeCode-0")).toContainText('"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1"');
+    await picker.evaluate((e) => e.scrollIntoView()); // the picture for the docs: the models and the command
+    await snap(page, "console-connect-models");
+    await page.getByRole("tab", { name: "opencode" }).click();
+    await expect(page.getByTestId("snippet-opencode-1")).toContainText('"gpt-4o-mini": {');
+    await expect(page.getByTestId("snippet-opencode-1")).toContainText('"model": "ambit/z-ai/glm-5.3"');
+    await page.getByRole("tab", { name: "Codex" }).click(); // today's Codex: the default model only
+    await expect(page.getByTestId("snippet-codex-0")).toContainText('model = "z-ai/glm-5.3"');
+    await expect(page.getByTestId("snippet-codex-0")).not.toContainText("gpt-4o-mini");
+    await page.getByRole("tab", { name: "Cursor" }).click();
+    await expect(page.getByTestId("snippet-cursor-2")).toHaveText("z-ai/glm-5.3");
+    await expect(page.getByTestId("snippet-cursor-3")).toHaveText("gpt-4o-mini");
+    // another default: it goes first in the command and in the files
+    await dflt.selectOption("gpt-4o-mini");
+    await expect(page.getByTestId("cli-command-cursor")).toContainText("--model gpt-4o-mini --model z-ai/glm-5.3");
+    await page.getByRole("tab", { name: "pi", exact: true }).click();
+    await expect(page.getByTestId("snippet-pi-2")).toContainText('"defaultModel": "gpt-4o-mini"');
+    // one model: no default choice, and the last model cannot be turned off
+    await glm.uncheck();
+    await expect(dflt).toHaveCount(0);
+    await expect(gpt).toBeDisabled();
+    await expect(page.getByTestId("snippet-pi-1")).not.toContainText("z-ai/glm-5.3");
+    await page.getByRole("tab", { name: "Claude Code" }).click();
+    await expect(page.getByTestId("cli-command-claudeCode")).toContainText("--model gpt-4o-mini");
+    expect(await page.locator("body").innerText()).not.toMatch(KEY_SHAPED);
+  });
+
+  test("Connect a tool with several models works at phone width, with the keyboard, and passes axe", async ({ page }) => {
+    await keysSetup(page, { role: "viewer" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/keys/${ids.mine}`);
+    const glm = page.getByTestId("model-picker").getByRole("checkbox", { name: "z-ai/glm-5.3" });
+    await glm.focus();
+    await page.keyboard.press("Space"); // the keyboard turns a model off
+    await expect(glm).not.toBeChecked();
+    await page.keyboard.press("Space");
+    await expect(glm).toBeChecked();
+    await page.keyboard.press("Tab"); // the second model
+    await page.keyboard.press("Tab"); // then the default model
+    await expect(page.getByLabel("Default model")).toBeFocused();
+    await page.getByLabel("Default model").selectOption("gpt-4o-mini");
+    await expect(page.getByTestId("snippet-claudeCode-0")).toContainText('"ANTHROPIC_MODEL": "gpt-4o-mini"');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      expect((await a11y(page)).violations, scheme).toEqual([]);
+    }
+  });
 });
 
 test.describe("All keys", () => {

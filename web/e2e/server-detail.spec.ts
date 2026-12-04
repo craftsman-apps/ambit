@@ -42,7 +42,7 @@ test.describe("MCP server page", () => {
     await expect(history).toContainText("user07@example.com asked for it");
     await expect(history).toContainText("user10@example.com approved it: “Fine for engineering.”");
     const ids = await page.locator("main section[id]").evaluateAll((els) => els.map((e) => e.id));
-    expect(ids).toEqual(["who", "tools", "test", "history"]); // no danger zone: the console cannot remove a server yet
+    expect(ids).toEqual(["who", "tools", "test", "recent", "history"]); // no danger zone: the console cannot remove a server yet
     await snap(page, "console-server-page");
   });
 

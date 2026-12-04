@@ -69,13 +69,15 @@ The first command prints a code and the address `<console>/cli`. Open that page 
 3. In the form **New key**, fill in **Name** (for example `my laptop`), **Scope** (**LLM**, **MCP** or **LLM and MCP**) and **End date** (**30 days from now**, **90 days from now** or **365 days from now**).
 4. Choose **Create**.
 5. The console shows **Key ‘<name>’ created**. It says: "This is the only time the key is shown. Store it now." Choose **Copy** under **Key** and save the key.
-6. Under **Connect a tool**, if the scope includes LLM, pick the **Model name**. Then choose the tab of your tool: **Claude Code**, **Codex**, **opencode**, **Hermes Agent**, **Kilo Code**, **pi**, **Cursor**, **SDK** or **MCP**. The **opencode** tab shows opencode 2 first; choose **opencode 1** under **Version** for the older version. For a key with the scope **LLM and MCP**, the command of Hermes Agent, Kilo Code and pi also has `--mcp-url`, which adds the MCP gateway.
+6. Under **Connect a tool**, if the scope includes LLM, choose the **Models for the tool**. All the models that you may use are on at first; turn off the ones you do not want (at least one stays on). With two or more models, **Default model** names the one that the tool uses first. The command and the settings below change with your choice and match what `ambit connect` writes (see [Which models a tool shows](#which-models-a-tool-shows)). Then choose the tab of your tool: **Claude Code**, **Codex**, **opencode**, **Hermes Agent**, **Kilo Code**, **pi**, **Cursor**, **SDK** or **MCP**. The **opencode** tab shows opencode 2 first; choose **opencode 1** under **Version** for the older version. For a key with the scope **LLM and MCP**, the command of Hermes Agent, Kilo Code and pi also has `--mcp-url`, which adds the MCP gateway.
 7. Choose **Copy** next to the command, and run it in a terminal.
 8. Choose **Done**.
 
 The key is shown only once. After **Done**, the console cannot show it again. If you lose it, revoke it and create a new key.
 
 To see the steps again later, choose the key's name in the list on **My keys**. The key's page shows its name, scope, dates, last use and owner, the command `ambit key set --url <llm>` (it stores the key you saved in your keychain), and the same **Connect a tool** tabs. The tabs show `ambit_...` where the key goes: put in the key you saved.
+
+![Connect a tool with two models: both are on, one is the default, and the command repeats --model.](../assets/console/console-connect-models.png)
 
 The sections below are the reference for each tool.
 

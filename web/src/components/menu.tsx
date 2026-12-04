@@ -57,20 +57,20 @@ export const sectionOf = (path: string) =>
 
 // ---- Badges: "waiting for you" (amber) and "needs attention" (red), never colour alone (list: lib/attention.ts) ----
 
-type Badge = { warn: number; bad: number; words: string };
+type Badge = { warn: number; soon: number; near: number; bad: number; words: string };
 
 function useBadges(): Record<string, Badge> {
   const out: Record<string, Badge> = {};
   for (const i of useAttention()) {
-    const b = (out[i.path] ??= { warn: 0, bad: 0, words: "" });
-    if (i.severity === "waiting") b.warn += i.count; else b.bad += i.count;
+    const b = (out[i.path] ??= { warn: 0, soon: 0, near: 0, bad: 0, words: "" });
+    if (i.severity === "fails") b.bad += i.count; else if (i.severity === "waits") b.warn += i.count; else if (i.severity === "soon") b.soon += i.count; else b.near += i.count;
     b.words = [b.words, i.words].filter(Boolean).join(", ");
   }
   return out;
 }
 
 const sectionBadge = (s: Section, badges: Record<string, Badge>) =>
-  s.pages.reduce((a, p) => ({ warn: a.warn + (badges[p.to]?.warn ?? 0), bad: a.bad + (badges[p.to]?.bad ?? 0) }), { warn: 0, bad: 0 });
+  s.pages.reduce((a, p) => ({ warn: a.warn + (badges[p.to]?.warn ?? 0), soon: a.soon + (badges[p.to]?.soon ?? 0), near: a.near + (badges[p.to]?.near ?? 0), bad: a.bad + (badges[p.to]?.bad ?? 0) }), { warn: 0, soon: 0, near: 0, bad: 0 });
 const sectionWords = (n: number) => (n ? `${n === 1 ? "1 thing needs" : `${n} things need`} you` : "");
 
 // ---- Small parts ----
@@ -112,6 +112,8 @@ function PageBadge({ b }: { b?: Badge }) {
   return (
     <span className="ml-auto flex shrink-0 items-center gap-1" aria-hidden="true">
       {b.warn > 0 && <span className="rounded bg-warn-soft px-1.5 font-mono text-small text-warn">{b.warn} new</span>}
+      {b.soon > 0 && <span className="rounded bg-warn-soft px-1.5 font-mono text-small text-warn">{b.soon} soon</span>}
+      {b.near > 0 && <span className="rounded bg-warn-soft px-1.5 font-mono text-small text-warn">{b.near} near</span>}
       {b.bad > 0 && <span className="inline-flex items-center gap-0.5 rounded bg-bad-soft px-1.5 font-mono text-small text-bad"><CircleAlertIcon className="size-3" />{b.bad}</span>}
     </span>
   );
@@ -293,7 +295,7 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
         <div className="mt-2 flex w-full min-h-0 flex-col items-center gap-1 overflow-y-auto border-t border-line pt-2.5">
           {sections.map((s) => {
             const b = sectionBadge(s, badges);
-            const words = sectionWords(b.warn + b.bad);
+            const words = sectionWords(b.warn + b.soon + b.near + b.bad);
             const on = collapsed ? layer?.sec === s.id : shown === s.id;
             return (
               <Tip key={s.id} text={words ? `${s.label}, ${words}` : s.label}>
@@ -305,7 +307,7 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
                   <span className={cn("relative grid h-8 w-10 place-items-center rounded-lg", on ? "bg-accent text-accent-ink" : "hover:bg-hover",
                     !on && current === s.id && "text-accent-text")}>
                     <s.icon className="size-[18px]" />
-                    {(b.warn > 0 || b.bad > 0) && (
+                    {(b.warn > 0 || b.soon > 0 || b.near > 0 || b.bad > 0) && (
                       <i aria-hidden="true" className={cn("absolute right-1.5 top-0.5 size-2 rounded-full ring-2", b.bad ? "bg-bad" : "bg-warn", on ? "ring-accent" : "ring-sunken")} />
                     )}
                   </span>

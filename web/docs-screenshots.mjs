@@ -4,7 +4,8 @@
 //   BASE=http://localhost:5173 node docs-screenshots.mjs      (writes into ../docs/assets/console)
 // Images: docs/assets/console/server-{add-form,request-warning}.png and quick-start-rule.png (docs/quick-start.md, request-an-app.md),
 //         docs/assets/console/server-request-{form,approve}.png (1280x960 form, 1280x800 approve; docs/guides/request-an-app.md),
-//         docs/assets/console/menu.png (1280x800), menu-rail.png (1024x768) and menu-phone.png (390x844) (docs/console.md).
+//         docs/assets/console/menu.png (1280x800), menu-rail.png (1024x768) and menu-phone.png (390x844) (docs/console.md),
+//         docs/assets/console/overview.png (1280x1440) and overview-phone.png (390 wide, whole page) (docs/console.md).
 import { chromium } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 
@@ -38,7 +39,7 @@ const rules = [
 ];
 const ruleDetail = { ...rules[0], effective: [{ model: "claude-sonnet", modelName: "claude-sonnet-4", cel: "jwt.groups.exists(g, g == 'eng')" }, { model: "gpt-mini", modelName: "gpt-mini", cel: "jwt.groups.exists(g, g == 'eng')" }],
   effectiveServers: [{ server: "time", cel: "jwt.groups.exists(g, g == 'eng') && mcp.tool.name in ['get_current_time']" }] };
-async function open(browser, { me, viewport, servers: list = servers, approvers = [{ email: "user10@example.com", role: "approver" }] }, path) {
+async function open(browser, { me, viewport, servers: list = servers, approvers = [{ email: "user10@example.com", role: "approver" }], more = {} }, path) {
   const ctx = await browser.newContext({ viewport });
   const page = await ctx.newPage();
   const unmocked = [];
@@ -46,9 +47,9 @@ async function open(browser, { me, viewport, servers: list = servers, approvers 
     const p = new URL(route.request().url()).pathname;
     const body = { "/api/me": me, "/api/config": { mode: "direct" }, "/api/servers": list, "/api/server-requests": requests,
       "/api/connections": connections, "/api/server-requests/approvers": { approvers }, "/api/changes": [], "/api/groups": [{ name: "eng", source: "rules" }], "/api/access-rules": rules, "/api/access-rules/engineering": ruleDetail,
-      "/api/models": [], "/api/keys": { settings: { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: true }, keys: [], urls: { llm: "", mcp: "" } } }[p];
+      "/api/models": [], "/api/keys": { settings: { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: true }, keys: [], urls: { llm: "", mcp: "" } }, ...more }[p];
     if (body === undefined) { unmocked.push(p); return route.fulfill({ status: 404, json: { error: "not mocked" } }); }
-    return route.fulfill({ json: body });
+    return route.fulfill({ json: typeof body === "function" ? body(new URL(route.request().url())) : body });
   });
   await page.goto(BASE + path);
   await page.waitForLoadState("networkidle");
@@ -124,6 +125,41 @@ const browser = await chromium.launch({ channel: process.env.CI ? undefined : "c
   await phone.page.getByRole("button", { name: "Menu", exact: true }).click();
   await phone.page.getByRole("dialog", { name: "Menu" }).waitFor();
   await phone.page.screenshot({ path: root("docs/assets/console/menu-phone.png") });
+  await phone.ctx.close();
+}
+{ // The Overview (docs/console.md): an admin on a day with a few things to do, wide and on a phone.
+  const iso = (min) => new Date(Date.now() - min * 6e4).toISOString();
+  const day = (back) => new Date(Date.now() - back * 864e5).toISOString().slice(0, 10);
+  const model = (name, displayName, ready, message = "") => ({ name, displayName, model: name, provider: "OpenAI", allowedGroups: ["eng"], allowedUsers: [], allSignedIn: false, ready, message, price: null, keySecret: "", consoleKey: true });
+  const daily = [[6, 410, 120], [5, 520, 150], [4, 480, 140], [3, 90, 20], [2, 70, 10], [1, 560, 170], [0, 280, 90]]
+    .flatMap(([back, llm, mcp]) => [{ day: day(back), kind: "llm", requests: llm, refused: 3, failed: 2 }, { day: day(back), kind: "mcp", requests: mcp, refused: 1, failed: 1 }]);
+  const sum = (rows) => ({ requests: rows.reduce((n, r) => n + r.requests, 0), refused: rows.reduce((n, r) => n + r.refused, 0), failed: rows.reduce((n, r) => n + r.failed, 0), wouldRefuse: 0, inputTokens: 912000, outputTokens: 188000, unpricedTokens: 66000, cost: 38.42 });
+  const dep = (name, healthy) => ({ name, purpose: "", mode: "required", whenDown: "", healthy, detail: healthy ? "answers" : "no answer" });
+  const refused = [1, 2, 3].map((n) => ({ time: iso(n * 41), email: `user0${n}@example.com`, method: "tools/call", server: "jira", tool: "create_issue", model: "", status: "403", error: "authorization failed" }));
+  const more = {
+    "/api/config": { mode: "direct", accessMode: "enforce", version: "0.7.0" },
+    "/api/models": [model("claude-sonnet", "Claude Sonnet", "False", "The provider rejected the key"), model("gpt-mini", "GPT mini", "True")],
+    "/api/me/access": { groups: ["eng"], models: ["claude-sonnet", "gpt-mini"], servers: [] },
+    "/api/dependencies": [dep("Gateway", true), dep("Console", true), dep("ClickHouse", true), dep("Valkey", true)],
+    "/api/budgets": [{ name: "eng", group: "eng", groupLimit: 1000, userLimit: null, groupUsed: 870, users: [], groupDollarLimit: "", groupSpent: 0, ready: "True", message: "", resetsAt: iso(-300), gitManaged: false }],
+    "/api/agents": { agents: [{ name: "triage-bot", displayName: "Triage bot", owner: "user10@example.com", mode: "person", platform: "other", scope: [], connectionConsent: [], state: "active", rev: 1, created: iso(9000), createdBy: "user10@example.com", manageable: true }], settings: { enabled: true, maxTotal: 50, maxPerPerson: 10, keyMaxDays: 90 } },
+    "/api/admin/keys": { settings: { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: false }, keys: [
+      { id: "abcdefghij23", name: "laptop", prefix: "ambit_ab", scope: "both", created: iso(9000), expires: iso(-9000), until: iso(-3000), owner: "user05@example.com", lastUsed: null, status: "stops-soon", stopsBecause: "end-date" },
+      { id: "abcdefghij24", name: "ci", prefix: "ambit_cd", scope: "mcp", created: iso(9000), expires: iso(-9000), until: iso(-3000), owner: "ci@svc.ambit.internal", lastUsed: null, status: "stops-soon", stopsBecause: "end-date" }] },
+    "/api/usage/summary": { summary: true, from: iso(0), to: iso(0), days: 7, unpricedModels: [], totals: sum(daily), daily, previous: { totals: sum(daily.map((d) => ({ ...d, requests: Math.round(d.requests * 0.9) }))), daily: [] } },
+    "/api/audit": (u) => (u.searchParams.get("guard") === "any" ? { calls: [], total: 2 } : { calls: refused, total: refused.length }),
+  };
+  const admin = { me: user("user10@example.com", "admin"), more };
+  const wide = await open(browser, { ...admin, viewport: { width: 1280, height: 1440 } }, "/"); // tall, so the menu has its whole height
+  await wide.page.getByTestId("card-chart").waitFor();
+  await wide.page.getByTestId("card-refusals").getByTestId("card-main").waitFor();
+  await wide.page.screenshot({ path: root("docs/assets/console/overview.png") });
+  console.log("overview unmocked:", wide.unmocked.join(",") || "none");
+  await wide.ctx.close();
+  const phone = await open(browser, { ...admin, viewport: { width: 390, height: 844 } }, "/");
+  await phone.page.getByTestId("card-chart").waitFor();
+  await phone.page.getByTestId("card-refusals").getByTestId("card-main").waitFor();
+  await phone.page.screenshot({ path: root("docs/assets/console/overview-phone.png"), fullPage: true });
   await phone.ctx.close();
 }
 await browser.close();

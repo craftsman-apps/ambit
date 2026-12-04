@@ -151,19 +151,24 @@ export async function sendJSON(method: string, url: string, body?: unknown) {
   return r.status === 204 ? null : r.json();
 }
 
-export const useModels = () => useQuery({ queryKey: ["models"], queryFn: () => getJSON<ModelView[]>("/api/models") });
-export const useRules = () => useQuery({ queryKey: ["rules"], queryFn: () => getJSON<RuleView[]>("/api/access-rules") });
+// The menu reads these lists on every page (useAttention), so its observers pass { staleTime: ATTENTION_STALE }: the list is
+// not asked again at each click. A page that shows the list keeps staleTime 0 and reads it again when it opens or gets focus;
+// a change made in the console refreshes its list at once (mutations invalidate their keys).
+export const ATTENTION_STALE = 30_000;
+type Fresh = { staleTime?: number };
+export const useModels = (o?: Fresh) => useQuery({ queryKey: ["models"], ...o, queryFn: () => getJSON<ModelView[]>("/api/models") });
+export const useRules = (o?: Fresh) => useQuery({ queryKey: ["rules"], ...o, queryFn: () => getJSON<RuleView[]>("/api/access-rules") });
 export type GroupView = { name: string; source: "rules" | "sign-in" | "both" };
 export const useGroups = (enabled = true) => useQuery({ queryKey: ["groups"], enabled, queryFn: () => getJSON<GroupView[]>("/api/groups") });
 export const useRule = (name?: string) =>
   useQuery({ queryKey: ["rule", name], enabled: !!name, queryFn: () => getJSON<RuleDetail>(`/api/access-rules/${encodeURIComponent(name!)}`) });
-export const useServers = () => useQuery({ queryKey: ["servers"], queryFn: () => getJSON<ServerView[]>("/api/servers") });
-export const useRequests = () => useQuery({ queryKey: ["server-requests"], queryFn: () => getJSON<RequestView[]>("/api/server-requests") });
+export const useServers = (o?: Fresh) => useQuery({ queryKey: ["servers"], ...o, queryFn: () => getJSON<ServerView[]>("/api/servers") });
+export const useRequests = (o?: Fresh) => useQuery({ queryKey: ["server-requests"], ...o, queryFn: () => getJSON<RequestView[]>("/api/server-requests") });
 // The other approvers and admins who signed in to the console in the last 90 days (never the caller). Empty: nobody else
 // is known who could decide, so a request would wait. Ambit has no user directory; it knows only people who signed in.
 export type Approvers = { approvers: { email: string; role: "admin" | "approver" }[] };
 export const useApprovers = () => useQuery({ queryKey: ["approvers"], queryFn: () => getJSON<Approvers>("/api/server-requests/approvers") });
-export const useMyAccess = () => useQuery({ queryKey: ["my-access"], queryFn: () => getJSON<MyAccess>("/api/me/access") });
+export const useMyAccess = (o?: Fresh) => useQuery({ queryKey: ["my-access"], ...o, queryFn: () => getJSON<MyAccess>("/api/me/access") });
 export const useConfig = () => useQuery({ queryKey: ["config"], staleTime: 60_000, refetchInterval: 60_000, queryFn: () => getJSON<Config>("/api/config") });
 export const useChanges = (enabled: boolean) =>
   useQuery({ queryKey: ["changes"], enabled, queryFn: () => getJSON<PullRequest[]>("/api/changes") });
@@ -171,7 +176,7 @@ export type ConnectionView = {
   name: string; displayName: string; state: "not-connected" | "connected" | "broken"; error?: string;
   connectedAt?: string; checkedAt?: string; revocable: boolean; connectURL: string; servers: string[];
 };
-export const useConnections = () => useQuery({ queryKey: ["connections"], queryFn: () => getJSON<ConnectionView[]>("/api/connections") });
+export const useConnections = (o?: Fresh) => useQuery({ queryKey: ["connections"], ...o, queryFn: () => getJSON<ConnectionView[]>("/api/connections") });
 
 export type Placeholder = { name: string; label: string; pattern: string; example: string };
 export type PresetView = { id: string; version: number; displayName: string; category: string; serverHost: string; serverURL: string;

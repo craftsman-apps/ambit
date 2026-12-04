@@ -75,6 +75,7 @@ Choose another **Search** mode to list the requests made with an **invalid key**
 | `outcome` | `allowed`, `refused`, `failed` or `would-refuse` |
 | `key` | A **key ID**: 12 characters from `a-z` and `2-7`. Take it from `GET /api/admin/keys` (`id`). Anything else, a key included, gives `400` and is not repeated in the answer. The text filters (`email`, `agent`, `platform_declared`, `model`, `server`, `tool`) refuse a value that holds a key (`ambit_` and more characters) in the same way |
 | `identity` | `service-account`, `key` or `jwt` |
+| `guard` | `any` lists only the calls the prompt guard acted on: it rejected them, would have rejected them (audit-only mode) or masked them. The Overview uses it to count guard findings |
 | `protocol` | `false` leaves out protocol messages (`tools/list`, `initialize`). Absent: they are included |
 | `from`, `to` | `2026-12-03` or RFC 3339; the end is not included. Default: the last 30 days |
 | `limit` | Calls to return, 1 to 1000. Default 1000. The console asks for 100 |

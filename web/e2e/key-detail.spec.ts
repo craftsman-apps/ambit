@@ -43,18 +43,61 @@ test.describe("My keys", () => {
     await snap(page, "console-key-page");
   });
 
-  test("an old ?key= link goes to the page; a value that is not a key ID is dropped and never shown back", async ({ page }) => {
+  test("an old ?key= link goes to the page", async ({ page }) => {
     await keysSetup(page, { role: "viewer" });
     await page.goto(`/keys?key=${ids.mine}`);
     await expect(page).toHaveURL(new RegExp(`/keys/${ids.mine}$`));
     await expect(page.getByRole("heading", { level: 1, name: "work laptop" })).toBeVisible();
-    const secret = "ambit_" + "Q".repeat(43);
-    await page.goto(`/keys?key=${secret}`);
+  });
+
+  // The owner rule: the console never takes a key in an address. The value is replaced (history.replaceState) with /keys and a message,
+  // so it is neither in the address bar nor in the Back history, and the page never shows it.
+  const secret = "ambit_" + "Q".repeat(43);
+  const gone = async (page: import("@playwright/test").Page) => {
+    expect(page.url()).not.toContain("QQQQ");
+    expect(JSON.stringify(await page.evaluate(() => history.state))).not.toContain("QQQQ");
+    expect(await page.locator("body").innerText()).not.toContain("QQQQ");
+  };
+
+  test("a key in /keys/<value> is replaced with /keys and a message; Back does not bring it back", async ({ page }) => {
+    await keysSetup(page, { role: "viewer" });
+    await page.goto("/keys");
+    await expect(page.getByTestId("address-dropped")).toHaveCount(0);
+    await page.goto(`/keys/${secret}`);
+    await expect(page).toHaveURL(/\/keys$/);
+    await expect(page.getByTestId("address-dropped")).toContainText("not a key ID");
+    await expect(page.getByRole("heading", { level: 1, name: "My keys" })).toBeVisible();
+    await gone(page);
+    await page.goBack(); // the entry with the key was replaced, not added: Back is the first /keys, which has no message
     await expect(page).toHaveURL(/\/keys$/);
     await expect(page.getByRole("heading", { level: 1, name: "My keys" })).toBeVisible();
-    await page.goto(`/keys/${secret}`);
-    await expect(page.getByRole("alert")).toContainText("does not hold a key ID");
-    expect(await page.locator("body").innerText()).not.toContain("QQQQ");
+    await expect(page.getByTestId("address-dropped")).toHaveCount(0);
+    await gone(page);
+  });
+
+  test("a key with more path after it is dropped too", async ({ page }) => {
+    await keysSetup(page, { role: "viewer" });
+    for (const path of [`/keys/${secret}/extra`, `/keys/${secret}/`]) {
+      await page.goto(path);
+      await expect(page).toHaveURL(/\/keys$/);
+      await expect(page.getByTestId("address-dropped")).toBeVisible();
+      await gone(page);
+    }
+  });
+
+  test("a key in ?key= is dropped the same way, on /keys and on a key's page", async ({ page }) => {
+    await keysSetup(page, { role: "viewer" });
+    await page.goto(`/keys?key=${secret}`);
+    await expect(page).toHaveURL(/\/keys$/);
+    await expect(page.getByTestId("address-dropped")).toBeVisible();
+    await gone(page);
+    await page.goto(`/keys/${ids.mine}?key=${secret}`);
+    await expect(page).toHaveURL(new RegExp(`/keys/${ids.mine}$`)); // a real key ID stays; the value is removed
+    await expect(page.getByRole("heading", { level: 1, name: "work laptop" })).toBeVisible();
+    await gone(page);
+    await page.goto("/keys/not-an-id");
+    await expect(page).toHaveURL(/\/keys$/);
+    await expect(page.getByTestId("address-dropped")).toBeVisible();
   });
 
   test("a key of someone else, or one that is gone, is not found; the page is not an admin page", async ({ page }) => {
@@ -111,6 +154,68 @@ test.describe("My keys", () => {
     await expect(page.getByRole("heading", { level: 1, name: "work laptop" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     expect((await a11y(page)).violations).toEqual([]);
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      expect((await a11y(page)).violations, scheme).toEqual([]);
+    }
+  });
+
+  test("Connect a tool: every model you may use is on, one is the default, and the snippets follow the choice", async ({ page }) => {
+    await keysSetup(page, { role: "viewer" });
+    await page.goto(`/keys/${ids.mine}`);
+    const picker = page.getByTestId("model-picker");
+    const glm = picker.getByRole("checkbox", { name: "z-ai/glm-5.3" });
+    const gpt = picker.getByRole("checkbox", { name: "gpt-4o-mini" });
+    await expect(glm).toBeChecked();
+    await expect(gpt).toBeChecked(); // the default: all the models the person may use
+    await expect(picker.getByRole("checkbox")).toHaveCount(2); // the model that the rules do not open is not offered
+    const dflt = page.getByLabel("Default model");
+    await expect(dflt).toHaveValue("z-ai/glm-5.3");
+    await expect(page.getByTestId("cli-command-claudeCode")).toContainText("--model z-ai/glm-5.3 --model gpt-4o-mini");
+    await expect(page.getByTestId("snippet-claudeCode-0")).toContainText('"ANTHROPIC_MODEL": "z-ai/glm-5.3"');
+    await expect(page.getByTestId("snippet-claudeCode-0")).toContainText('"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1"');
+    await picker.evaluate((e) => e.scrollIntoView()); // the picture for the docs: the models and the command
+    await snap(page, "console-connect-models");
+    await page.getByRole("tab", { name: "opencode" }).click();
+    await expect(page.getByTestId("snippet-opencode-1")).toContainText('"gpt-4o-mini": {');
+    await expect(page.getByTestId("snippet-opencode-1")).toContainText('"model": "ambit/z-ai/glm-5.3"');
+    await page.getByRole("tab", { name: "Codex" }).click(); // today's Codex: the default model only
+    await expect(page.getByTestId("snippet-codex-0")).toContainText('model = "z-ai/glm-5.3"');
+    await expect(page.getByTestId("snippet-codex-0")).not.toContainText("gpt-4o-mini");
+    await page.getByRole("tab", { name: "Cursor" }).click();
+    await expect(page.getByTestId("snippet-cursor-2")).toHaveText("z-ai/glm-5.3");
+    await expect(page.getByTestId("snippet-cursor-3")).toHaveText("gpt-4o-mini");
+    // another default: it goes first in the command and in the files
+    await dflt.selectOption("gpt-4o-mini");
+    await expect(page.getByTestId("cli-command-cursor")).toContainText("--model gpt-4o-mini --model z-ai/glm-5.3");
+    await page.getByRole("tab", { name: "pi", exact: true }).click();
+    await expect(page.getByTestId("snippet-pi-2")).toContainText('"defaultModel": "gpt-4o-mini"');
+    // one model: no default choice, and the last model cannot be turned off
+    await glm.uncheck();
+    await expect(dflt).toHaveCount(0);
+    await expect(gpt).toBeDisabled();
+    await expect(page.getByTestId("snippet-pi-1")).not.toContainText("z-ai/glm-5.3");
+    await page.getByRole("tab", { name: "Claude Code" }).click();
+    await expect(page.getByTestId("cli-command-claudeCode")).toContainText("--model gpt-4o-mini");
+    expect(await page.locator("body").innerText()).not.toMatch(KEY_SHAPED);
+  });
+
+  test("Connect a tool with several models works at phone width, with the keyboard, and passes axe", async ({ page }) => {
+    await keysSetup(page, { role: "viewer" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/keys/${ids.mine}`);
+    const glm = page.getByTestId("model-picker").getByRole("checkbox", { name: "z-ai/glm-5.3" });
+    await glm.focus();
+    await page.keyboard.press("Space"); // the keyboard turns a model off
+    await expect(glm).not.toBeChecked();
+    await page.keyboard.press("Space");
+    await expect(glm).toBeChecked();
+    await page.keyboard.press("Tab"); // the second model
+    await page.keyboard.press("Tab"); // then the default model
+    await expect(page.getByLabel("Default model")).toBeFocused();
+    await page.getByLabel("Default model").selectOption("gpt-4o-mini");
+    await expect(page.getByTestId("snippet-claudeCode-0")).toContainText('"ANTHROPIC_MODEL": "gpt-4o-mini"');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     for (const scheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
       expect((await a11y(page)).violations, scheme).toEqual([]);

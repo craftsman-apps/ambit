@@ -168,7 +168,7 @@ test("MCP servers: tools are listed, and a request waits for another approver", 
   await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "MCP servers" }).click();
 
   const name = `ui-${Date.now().toString(36)}`; // unique per run; step 4b's cleanup removes requests
-  await page.getByRole("button", { name: "Request a server" }).click();
+  await page.getByRole("link", { name: "Request a server" }).click();
   await page.getByLabel("Name", { exact: true }).fill(name);
   await page.getByLabel("Image, pinned by digest").fill("ghcr.io/stacklok/dockyard/uvx/mcp-server-time:2026.8.18");
   await page.getByRole("button", { name: "Send request" }).click();
@@ -207,7 +207,7 @@ test("MCP servers: a server already running elsewhere is requested by URL", asyn
   await signInAsBootstrapAdmin(page);
   await goTo(page, /MCP servers/);
   const name = `ui-remote-${Date.now().toString(36)}`;
-  await page.getByRole("button", { name: "Request a server" }).click();
+  await page.getByRole("link", { name: "Request a server" }).click();
   await page.getByLabel("Name", { exact: true }).fill(name);
   await page.getByLabel("Already running elsewhere, reached by URL").check();
   await page.getByLabel("Server URL").fill("http://mcp.example.com/mcp");

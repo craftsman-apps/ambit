@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { sendJSON, useModels, useMyAccess } from "@/api";
 import { cn } from "@/lib/utils";
 import { FIRST_USE_TIMEOUT_MS, firstUseLine, shellNames, toolTabs, usableModelIds, type Block, type Scope, type Shell as ShellName } from "@/lib/tool-setup";
 import { Button } from "@/components/ui/button";
 import { Field, SubmitBar, useCreateForm } from "@/components/form";
 import { keyProblems } from "@/lib/forms";
-import { keyNotes } from "@/lib/key-detail";
+import { addressDropped, addressDroppedText, keyNotes } from "@/lib/key-detail";
 import { Shell } from "@/components/shell";
 import { Tabs } from "@/components/tabs";
 
@@ -85,9 +85,14 @@ export function ConnectTool({ urls, keyText, scope, tabsFor = toolTabs, title = 
   const models = useModels();
   const access = useMyAccess();
   const ids = usableModelIds(models.data, access.data);
-  const [chosen, setChosen] = useState("");
-  const model = pickModel ? chosen || ids[0] || "" : "";
-  const tabs = tabsFor({ ...urls, key: keyText, model }, scope);
+  // on: the models the person turned on (null: all, at first); dflt: the default model, when it is still on. A list that
+  // the models no longer match (the access changed) falls back to all.
+  const [on, setOn] = useState<string[] | null>(null);
+  const [dflt, setDflt] = useState("");
+  const chosenIds = on ? ids.filter((m) => on.includes(m)) : ids;
+  const picked = pickModel ? (chosenIds.length ? chosenIds : ids) : [];
+  const model = picked.includes(dflt) ? dflt : picked[0] || "";
+  const tabs = tabsFor({ ...urls, key: keyText, model, models: model ? [model, ...picked.filter((m) => m !== model)] : undefined }, scope);
   const [active, setActive] = useState(tabs[0].id);
   const [shell, setShell] = useState<ShellName>("bash");
   const [variantId, setVariantId] = useState("");
@@ -103,12 +108,17 @@ export function ConnectTool({ urls, keyText, scope, tabsFor = toolTabs, title = 
   return (
     <>
       {title && <h3 className="pt-1 font-semibold">{title}</h3>}
-      {scope !== "mcp" && pickModel && (
-        <label className="flex items-center gap-2"><span className="text-muted">Model name</span>
-          {ids.length ? <select className={cn(field, "w-auto")} value={model} onChange={(e) => setChosen(e.target.value)}>
-            {ids.map((m) => <option key={m}>{m}</option>)}</select>
-            : models.data && access.data && <span className="text-muted">No model is open to you. The snippets show {"<model-id>"}: replace it with a provider model name once you have access.</span>}</label>
-      )}
+      {scope !== "mcp" && pickModel && (ids.length ? (
+        <div className="space-y-2">
+          <fieldset className="space-y-1" data-testid="model-picker"><legend className="text-muted">Models for the tool (at least one)</legend>
+            <div className="flex flex-wrap gap-x-4 gap-y-1">{ids.map((m) => <label key={m} className="flex min-h-6 items-center gap-2">
+              <input type="checkbox" checked={picked.includes(m)} disabled={picked.length === 1 && picked[0] === m}
+                onChange={(e) => { setOn(e.target.checked ? [...picked, m] : picked.filter((x) => x !== m)); if (!e.target.checked && m === model) setDflt(""); }} /><span className="break-all">{m}</span></label>)}</div></fieldset>
+          {picked.length > 1 && <label className="flex flex-wrap items-center gap-2"><span className="text-muted">Default model</span>
+            <select className={cn(field, "w-auto max-w-full")} value={model} onChange={(e) => setDflt(e.target.value)}>
+              {picked.map((m) => <option key={m} value={m}>{m}</option>)}</select></label>}
+        </div>
+      ) : models.data && access.data && <p className="text-muted">No model is open to you. The snippets show {"<model-id>"}: replace it with a provider model name once you have access.</p>)}
       <Tabs id="tool" label="Tool" tabs={tabs.map((t) => [t.id, t.title] as const)} value={tab.id} onChange={setActive} panelClassName="space-y-3">
         {tab.warning && <p role="alert" data-testid="tab-warning" className="rounded-md bg-warn-soft p-2 text-warn">{tab.warning}</p>}
         {tab.cli && <div className="space-y-1" data-testid={`cli-${tab.id}`}>
@@ -188,6 +198,7 @@ export function KeysPage() {
   const q = useKeys();
   const navigate = useNavigate();
   const [creating, setCreating] = useState(false);
+  const dropped = useRouterState({ select: (s) => !!(s.location.state as unknown as Record<string, unknown>)[addressDropped] });
   const enabled = q.data?.settings.enabled;
   const available = q.data?.settings.lastUsedAvailable ?? false;
   return (
@@ -201,6 +212,7 @@ export function KeysPage() {
           </div>
           {enabled && !creating && <Button className="w-auto shrink-0" onClick={() => setCreating(true)}>Create key</Button>}
         </div>
+        {dropped && <p role="status" data-testid="address-dropped">{addressDroppedText}</p>}
         {q.data && !enabled && <p className="text-muted">Keys are switched off by your administrator.</p>}
         {creating && q.data && <CreateKey settings={q.data.settings} onClose={() => setCreating(false)} />}
         {q.isError && <p className="text-bad" role="alert">{q.error.message}</p>}

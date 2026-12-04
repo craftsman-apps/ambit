@@ -9,7 +9,7 @@ import { getJSON, sendJSON, useMe } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Crumbs, DangerZone, DetailGate, DetailHeader, DetailPage, Empty, Facts, Menu, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
-import { accountName, eventsOfKey, keyIdOf, historyRows, keyKind, keyNotes, stopsBecause, type HistoryRow, type KeyEventView } from "@/lib/key-detail";
+import { accountName, eventsOfKey, historyRows, keyKind, keyNotes, stopsBecause, type HistoryRow, type KeyEventView } from "@/lib/key-detail";
 import { keySetCommand } from "@/lib/tool-setup";
 import { ConnectTool, CopyBlock, day, scopeName, statusText, useKeys, type KeyList, type KeyView, type KeySettings, type URLs } from "@/routes/keys";
 
@@ -138,18 +138,10 @@ function KeyBody({ k, list }: { k: KeyView; list: KeyList }) {
 }
 
 export function KeyPage() {
-  const id = keyIdOf(useParams({ from: "/keys/$id" }).id) ?? ""; // an address that holds anything else (a key, say) is never shown back
+  const id = useParams({ from: "/keys/$id" }).id; // the route has dropped every address that is not a key ID (main.tsx)
   const q = useKeys();
   const d = useDetail(keysOf(q), (k) => k.id === id, id);
   const ready = d.state === "ok" || d.state === "deleted";
-  if (!id) return (
-    <Shell crumb={<Crumbs items={[{ label: "You" }, { label: "My keys", to: "/keys" }]} />}>
-      <article className="max-w-4xl space-y-2 p-5">
-        <h1 className="text-h1 font-semibold tracking-tight">Key not found</h1>
-        <p role="alert">This address does not hold a key ID (12 letters and digits). The console never takes a key in an address. Open the key from <Link to="/keys" className={linkClass}>My keys</Link>.</p>
-      </article>
-    </Shell>
-  );
   return (
     <Shell crumb={<Crumbs items={[{ label: "You" }, { label: "My keys", to: "/keys" }, { label: d.item?.name ?? id }]} />}>
       <DetailPage ready={ready} nav={[["connect", "Connect a tool"], ["danger", "Danger zone"]]}>

@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, Outlet, redirect, RouterProvider } from "@tanstack/react-router";
 import { ApiError } from "@/api";
 import { LoginPage } from "@/routes/login";
 import { HomePage } from "@/routes/home";
@@ -22,10 +22,13 @@ import { SavingsPage } from "@/routes/savings";
 import { BudgetsPage } from "@/routes/budgets";
 import { DependenciesPage } from "@/routes/dependencies";
 import { KeysPage } from "@/routes/keys";
+import { KeyPage } from "@/routes/key-detail";
+import { keyIdOf } from "@/lib/key-detail";
 import { CLIPage } from "@/routes/cli";
 import { AgentsPage } from "@/routes/agents";
 import { SettingsKeysPage } from "@/routes/settings-keys";
 import { ServiceAccountsPage } from "@/routes/service-accounts";
+import { ServiceAccountPage } from "@/routes/service-account-detail";
 import "@fontsource/ibm-plex-sans/400.css";
 import "@fontsource/ibm-plex-sans/500.css";
 import "@fontsource/ibm-plex-sans/600.css";
@@ -69,17 +72,28 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/evidence", component: EvidencePage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/apps", component: AppsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/apps/add/$id", component: AppPresetPage }),
+  // A key's page is /keys/<key ID>. An old link /keys?key=<key ID> goes there; a value that is not a key ID (a key, say) is dropped.
   createRoute({
     getParentRoute: () => rootRoute, path: "/keys", component: KeysPage,
     validateSearch: (s: Record<string, unknown>): { key?: string } => ({ key: typeof s.key === "string" ? s.key : undefined }),
+    beforeLoad: ({ search }) => {
+      if (search.key === undefined) return;
+      const id = keyIdOf(search.key);
+      throw id ? redirect({ to: "/keys/$id", params: { id }, replace: true }) : redirect({ to: "/keys", search: {}, replace: true });
+    },
   }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/keys/$id", component: KeyPage }),
   createRoute({
     getParentRoute: () => rootRoute, path: "/agents", component: AgentsPage,
     validateSearch: (s: Record<string, unknown>): { agent?: string } => ({ agent: typeof s.agent === "string" ? s.agent : undefined }),
   }),
   createRoute({ getParentRoute: () => rootRoute, path: "/cli", component: CLIPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/settings/keys", component: SettingsKeysPage }),
+  createRoute({
+    getParentRoute: () => rootRoute, path: "/settings/keys", component: SettingsKeysPage,
+    validateSearch: (s: Record<string, unknown>): { key?: string } => ({ key: keyIdOf(s.key) }),
+  }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/service-accounts", component: ServiceAccountsPage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/settings/service-accounts/$name", component: ServiceAccountPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/audit", component: AuditPage,
     validateSearch: auditSearch,
   }),

@@ -7,8 +7,13 @@ import type { RuleView } from "@/api";
 export const kinds = {
   model: { param: "model", listLabel: "Models", word: "model" },
   server: { param: "server", listLabel: "MCP servers", word: "MCP server" },
+  // An Audit call has a quick look (its panel, ?call=<call ID>) and no page.
+  call: { param: "call", listLabel: "Audit", word: "call" },
   // An access rule has a quick look (its panel) and no page yet.
   rule: { param: "rule", listLabel: "Access rules", word: "access rule" },
+  // A key: the page is My keys (/keys/<id>), the quick look is on All keys (?key=<id>). The URL holds the key ID.
+  key: { param: "key", listLabel: "Keys", word: "key" },
+  account: { param: "account", listLabel: "Service accounts", word: "service account" },
 } as const;
 export type Kind = keyof typeof kinds;
 

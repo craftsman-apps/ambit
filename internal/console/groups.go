@@ -151,6 +151,22 @@ func (g *GroupStore) Names(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
+// LastSeen returns the day (UTC, YYYY-MM-DD) each recorded group was last seen at a sign-in.
+func (g *GroupStore) LastSeen(ctx context.Context) (map[string]string, error) {
+	var cm corev1.ConfigMap
+	if err := g.Client.Get(ctx, client.ObjectKey{Namespace: g.Namespace, Name: groupsConfigMap}, &cm); err != nil {
+		if apierrors.IsNotFound(err) {
+			return map[string]string{}, nil
+		}
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, k := range parseKnownGroups(cm.Data["groups"]) {
+		out[k.Name] = k.LastSeen
+	}
+	return out, nil
+}
+
 // GroupView is one known group and where it was seen: "rules", "sign-in" or "both".
 type GroupView struct {
 	Name   string `json:"name"`

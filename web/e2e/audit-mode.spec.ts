@@ -14,7 +14,7 @@ const enforce: Config = { mode: "direct", accessMode: "enforce", modeSince: "202
 
 const call = (time: string, extra: Record<string, unknown> = {}) => ({
   time, email: "user01@example.com", route: "ambit/llm", method: "", server: "", tool: "", model: "gpt-4o", status: "200", error: "",
-  inputTokens: 120, outputTokens: 40, router: "", label: "", labelReason: "", accessMode: "audit", mark: "allow", rulesVersion: "3f9a1c2b7d10", outcome: "allow", ...extra,
+  callId: `call-${time}`, inputTokens: 120, outputTokens: 40, router: "", label: "", labelReason: "", accessMode: "audit", mark: "allow", rulesVersion: "3f9a1c2b7d10", outcome: "allow", ...extra,
 });
 const calls = [
   call("2026-10-15T09:58:10Z", { mark: "refuse:model", outcome: "would-refuse" }),
@@ -184,15 +184,23 @@ test("the list tells a real refusal, a verdict and a missing mark apart", async 
   await search(page);
   const row = (re: RegExp) => page.getByRole("row", { name: re });
   await expect(row(/tools\/call · create_issue/)).toContainText("Would be refused (200)");
-  await expect(row(/tools\/call · create_issue/)).toContainText("refuse:tool");
+  const panel = page.locator("[data-quick-look]"); // a row is one line: the verdict, the reason and the notes are in the call panel
+  await row(/tools\/call · create_issue/).locator("td").first().click();
+  await expect(panel).toContainText("refuse:tool (rules version 3f9a1c2b7d10)");
   await expect(row(/09:58:10.*gpt-4o/)).toContainText("Would be refused (200)");
-  await expect(row(/auto → mock\/echo/)).toContainText("Would use another model (unless a later route matched)");
-  await expect(row(/authorization failed/)).toContainText("Refused (403)");
-  await expect(row(/authorization failed/)).not.toContainText("Would be refused");
+  await row(/auto → mock\/echo/).locator("td").first().click();
+  await expect(panel).toContainText("Would use another model (unless a later route matched)");
+  const real = row(/Refused \(403\)/);
+  await expect(real).toHaveCount(1);
+  await expect(real).not.toContainText("Would be refused");
+  await real.locator("td").first().click();
+  await expect(panel).toContainText("authorization failed");
   const missing = page.getByRole("row", { name: /Mark missing/ });
   await expect(missing).toHaveCount(1);
-  await expect(missing).toContainText("The rule expression failed, or the audit fields were not active yet.");
   await expect(missing).not.toContainText("Would be refused");
+  await missing.locator("td").first().click();
+  await expect(panel).toContainText("The rule expression failed, or the audit fields were not active yet.");
+  await page.keyboard.press("Escape");
   await snap(page, "audit-list");
 });
 
@@ -414,12 +422,14 @@ test("a compressed tool result is tagged on its own row, with its sizes", async 
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(0).getByTestId("compression-tag")).toHaveText("shortened");
   await expect(rows.nth(0).getByTestId("compression-tag")).toHaveAttribute("title", "shorten: parts were left out");
-  await expect(rows.nth(0)).toContainText("Result shortened: 37.2 KB → 9.8 KB (shorten, logs, 14 parts left out)");
+  await rows.nth(0).locator("td").first().click(); // the sizes are in the call panel; the row is one line
+  await expect(page.locator("[data-quick-look]")).toContainText("Result shortened: 37.2 KB → 9.8 KB (shorten, logs, 14 parts left out)");
   await expect(rows.nth(1).getByTestId("compression-tag")).toHaveCount(0);
   const both = page.getByRole("row", { name: /tools\/call · create_issue/ });
   await expect(both.getByTestId("compression-tag")).toHaveText("compressed");
-  await expect(both).toContainText("Text 1: result compressed: 2.0 KB → 1.2 KB (lossless, json)");
-  await expect(both).toContainText("Text 3: result compressed: 1000 bytes → 600 bytes (lossless, yaml)");
+  await both.locator("td").first().click();
+  await expect(page.locator("[data-quick-look]")).toContainText("Text 1: result compressed: 2.0 KB → 1.2 KB (lossless, json)");
+  await expect(page.locator("[data-quick-look]")).toContainText("Text 3: result compressed: 1000 bytes → 600 bytes (lossless, yaml)");
   await expect(page.getByText("has no compression record")).toBeVisible();
   await snap(page, "audit-compression");
 });
@@ -452,7 +462,8 @@ test("an injection finding is tagged on its own row, with the rule names", async
   await search(page);
   const masked = page.getByRole("row", { name: /tools\/call · fetch_page/ }).first();
   await expect(masked.getByTestId("injection-tag")).toHaveText("injection masked");
-  await expect(masked.getByTestId("injection-rules")).toHaveText("Rules: chatml-marker, ignore-previous-instructions");
+  await masked.locator("td").first().click();
+  await expect(page.locator("[data-quick-look]").getByTestId("injection-rules")).toHaveText("Rules: chatml-marker, ignore-previous-instructions");
   await expect(page.getByRole("row", { name: /tools\/call · fetch_page/ }).nth(1).getByTestId("injection-tag")).toHaveCount(0);
   await expect(page.getByRole("row", { name: /tools\/call · read_file/ }).getByTestId("injection-tag")).toHaveText("injection refused");
   await expect(page.getByText("a tripwire")).toBeVisible();

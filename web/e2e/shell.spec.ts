@@ -187,6 +187,7 @@ test.describe("menu: collapse and resize (1280 px)", () => {
     await page.mouse.up();
     await expect(handle).toHaveAttribute("aria-valuenow", "0");
     await page.reload();
+    await expect(menu(page).getByRole("separator", { name: "Resize menu" })).toHaveAttribute("aria-valuenow", "0");
     await expect(page.locator("#menu-pages")).toHaveCount(0);
     // Dragging the rail open expands it.
     const b4 = (await menu(page).getByRole("separator", { name: "Resize menu" }).boundingBox())!;
@@ -195,6 +196,7 @@ test.describe("menu: collapse and resize (1280 px)", () => {
     await page.mouse.move(b4.x + 200, y, { steps: 5 });
     await page.mouse.up();
     await expect(page.locator("#menu-pages")).toBeVisible();
+    await expect(menu(page).getByRole("separator", { name: "Resize menu" })).not.toHaveAttribute("aria-valuenow", "0");
   });
 
   test("a damaged saved value is ignored", async ({ page }) => {
@@ -249,6 +251,23 @@ test.describe("menu: layers (rail only)", () => {
     await expect(page.locator("#menu-layer")).toHaveCount(0);
   });
 
+  test("Esc closes a layer that opened under the pointer while the focus is in the page", async ({ page }) => {
+    await open(page, "/models", TABLET);
+    await page.getByRole("heading", { level: 1 }).click();
+    await section(page, "Evidence").hover();
+    await expect(page.locator("#menu-layer")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#menu-layer")).toHaveCount(0);
+  });
+
+  test("a layer also opens when the pointer rests on a section button, and closes when it leaves", async ({ page }) => {
+    await open(page, "/models", TABLET);
+    await section(page, "Evidence").hover();
+    await expect(page.locator("#menu-layer").getByRole("link")).toHaveText(["Audit", "Usage", "Savings"]);
+    await page.mouse.move(700, 400);
+    await expect(page.locator("#menu-layer")).toHaveCount(0);
+  });
+
   test("tabbing out of the layer closes it", async ({ page }) => {
     await open(page, "/models", TABLET);
     await section(page, "You").click();
@@ -277,6 +296,22 @@ test.describe("menu: layers (rail only)", () => {
   });
 });
 
+test.describe("the three widths meet at 768 and 1280 px", () => {
+  const shape = async (page: Page) => ({
+    pages: await page.locator("#menu-pages").count(), drawerButton: await page.getByRole("button", { name: "Menu", exact: true }).count(),
+    rail: await menu(page).count(), handle: await page.getByRole("separator", { name: "Resize rule details" }).count(),
+  });
+  for (const [width, want] of [
+    [1280, { pages: 1, drawerButton: 0, rail: 1, handle: 1 }], [1279, { pages: 0, drawerButton: 0, rail: 1, handle: 0 }],
+    [768, { pages: 0, drawerButton: 0, rail: 1, handle: 0 }], [767, { pages: 0, drawerButton: 1, rail: 0, handle: 0 }],
+  ] as const) {
+    test(`${width} px`, async ({ page }) => {
+      await open(page, "/access-rules", { width, height: 800 });
+      expect(await shape(page)).toEqual(want);
+    });
+  }
+});
+
 test.describe("menu: Help and account", () => {
   test("Help lists the website, GitHub and the docs, with the installed version", async ({ page }) => {
     await open(page, "/");
@@ -300,6 +335,12 @@ test.describe("menu: Help and account", () => {
     await page.keyboard.press("Escape");
     await expect(links).toHaveCount(0);
     await expect(button).toBeFocused();
+  });
+
+  test("a viewer does not get the \"waiting for you\" badge", async ({ page }) => {
+    await open(page, "/", WIDE, "viewer");
+    await expect(menu(page).getByRole("link", { name: /^MCP servers$/ })).toBeVisible();
+    await expect(section(page, "Govern")).not.toContainText("need");
   });
 
   test("the Help links send nothing from the console", async ({ page }) => {
@@ -377,6 +418,17 @@ test.describe("phone width (390 px)", () => {
     await dialog.getByRole("link", { name: "Access rules" }).click();
     await expect(page).toHaveURL(/\/access-rules$/);
     await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("main")).toBeFocused(); // the Menu button is gone with the old page: focus starts at the new page
+  });
+
+  test("a focused control that disappears does not let Tab leave a tablet drawer", async ({ page }) => {
+    await open(page, "/servers", TABLET);
+    await page.getByRole("button", { name: /^Waiting for an approver 1/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Waiting for an approver" });
+    await dialog.getByRole("button", { name: "Approve jira" }).focus();
+    await page.evaluate(() => (document.activeElement as HTMLElement).remove()); // as when the card leaves the queue
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => !!document.activeElement?.closest("[role=dialog]"))).toBe(true);
   });
 
   test("the drawer shows both columns; a section button switches the list; rows are at least 44 px high", async ({ page }) => {
@@ -388,7 +440,7 @@ test.describe("phone width (390 px)", () => {
     await expect(dialog.getByRole("link")).toHaveCount(7);
     const boxes = [
       ...(await dialog.getByRole("link").all()), ...(await dialog.getByRole("button", { name: /^(Govern|Evidence|You|Settings)/ }).all()),
-      dialog.getByRole("button", { name: "Close menu" }),
+      dialog.getByRole("button", { name: "Close menu" }), dialog.getByRole("button", { name: "Help" }), dialog.getByRole("button", { name: "Account" }),
     ];
     for (const b of boxes) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await expect(page.getByRole("button", { name: "Menu", exact: true })).toHaveCount(1);
@@ -440,13 +492,13 @@ test.describe("right column of a list page", () => {
     await open(page, "/access-rules");
     await expect(aside(page, "Rule details")).toBeVisible();
     const handle = page.getByRole("separator", { name: "Resize rule details" });
-    await expect(handle).toHaveAttribute("aria-valuenow", "340");
+    await expect(handle).toHaveAttribute("aria-valuenow", "300");
     await handle.focus();
     await page.keyboard.press("ArrowLeft"); // the handle moves left: wider
-    await expect(handle).toHaveAttribute("aria-valuenow", "356");
+    await expect(handle).toHaveAttribute("aria-valuenow", "316");
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("ArrowRight");
-    await expect(handle).toHaveAttribute("aria-valuenow", "324");
+    await expect(handle).toHaveAttribute("aria-valuenow", "284");
     await page.keyboard.press("Home");
     await expect(handle).toHaveAttribute("aria-valuenow", "240");
     await page.keyboard.press("ArrowRight");
@@ -456,7 +508,7 @@ test.describe("right column of a list page", () => {
     expect(max).toBeGreaterThan(400);
     expect(max).toBeLessThanOrEqual(640);
     await handle.dblclick();
-    await expect(handle).toHaveAttribute("aria-valuenow", "340");
+    await expect(handle).toHaveAttribute("aria-valuenow", "300");
     // Drag: 80 px to the left makes it 80 px wider.
     const box = (await handle.boundingBox())!;
     const y = box.y + 200, x = box.x + box.width / 2;
@@ -464,14 +516,14 @@ test.describe("right column of a list page", () => {
     await page.mouse.down();
     await page.mouse.move(x - 80, y, { steps: 5 });
     await page.mouse.up();
-    await expect(handle).toHaveAttribute("aria-valuenow", "420");
-    await expect(aside(page, "Rule details")).toHaveCSS("width", "420px");
-    expect(await saved(page, "ambit-side-rules")).toBe("420");
+    await expect(handle).toHaveAttribute("aria-valuenow", "380");
+    await expect(aside(page, "Rule details")).toHaveCSS("width", "380px");
+    expect(await saved(page, "ambit-side-rules")).toBe("380");
     await page.reload();
-    await expect(page.getByRole("separator", { name: "Resize rule details" })).toHaveAttribute("aria-valuenow", "420");
+    await expect(page.getByRole("separator", { name: "Resize rule details" })).toHaveAttribute("aria-valuenow", "380");
     // Another kind of column has its own width.
     await page.goto("/servers");
-    await expect(page.getByRole("separator", { name: "Resize waiting for an approver" })).toHaveAttribute("aria-valuenow", "340");
+    await expect(page.getByRole("separator", { name: "Resize waiting for an approver" })).toHaveAttribute("aria-valuenow", "300");
   });
 
   test("768 to 1279 px: a drawer over the list; a row opens it; Esc, the close button and Enter work; focus returns to the row", async ({ page }) => {

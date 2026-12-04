@@ -54,7 +54,7 @@ export function AccessRulesPage() {
 
   return (
     <Shell crumb="Govern / Access rules">
-      <SideLayout kind="rules" label="Rule details" open={!!(edit || selected)} onClose={() => navigate({ search: {} })} defaultWidth={340}
+      <SideLayout kind="rules" label="Rule details" open={!!(edit || selected)} onClose={() => navigate({ search: {} })}
         side={edit ? <RuleForm name={edit === "new" ? undefined : edit} repository={config.data?.repository} onDone={(n) => navigate({ search: n ? { rule: n } : {} })} />
           : selected ? <RuleDetailPanel name={selected} isAdmin={isAdmin} gitops={gitops} repository={config.data?.repository}
               onEdit={() => navigate({ search: { edit: selected } })} onDeleted={() => navigate({ search: {} })} />

@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Drawer } from "@/components/drawer";
 import { ResizeHandle } from "@/components/resize-handle";
 import { XIcon } from "@/components/icons";
@@ -17,15 +17,24 @@ import { clamp, isNumber, useLayout, useStored } from "@/lib/panels";
 // Props: kind  the column kind, for example "rules", "servers", "models"; it names the remembered width.
 //        label the accessible name of the column, for example "Rule details".
 //        open  whether the column has something to show on a tablet (a selected row, a form). Ignored elsewhere.
-export function SideLayout({ kind, label, side, open, onClose, phone = "below", defaultWidth = 340, children }: {
+export function SideLayout({ kind, label, side, open, onClose, phone = "below", defaultWidth = 300, children }: {
   kind: string; label: string; side: ReactNode; open: boolean; onClose: () => void; phone?: "below" | "hidden"; defaultWidth?: number; children: ReactNode;
 }) {
   const layout = useLayout();
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useStored(`ambit-side-${kind}`, defaultWidth, isNumber);
   const min = 240;
-  // The list keeps at least 360 px.
-  const limit = () => Math.max(min, Math.min(640, (box.current?.clientWidth ?? 1000) - 360));
+  // The list keeps at least 360 px: the limit follows the width of the page area, which changes with the menu.
+  const [room, setRoom] = useState(1000);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setRoom(el.clientWidth));
+    ro.observe(el);
+    setRoom(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+  const limit = () => Math.max(min, Math.min(640, room - 360));
   const w = clamp(width, min, limit());
 
   // One tree at every width, so the list keeps its state when the window is resized.

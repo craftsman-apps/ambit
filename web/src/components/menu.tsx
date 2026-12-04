@@ -64,7 +64,10 @@ function useBadges(): Record<string, Badge> {
   const rules = useRules().data ?? [];
   const models = useModels().data ?? [];
   const servers = useServers().data ?? [];
-  const waiting = (useRequests().data ?? []).filter((q) => !q.decision && !q.state).length;
+  const role = useMe().data?.role;
+  // "Waiting for you" is for the people who can decide a request.
+  const requests = useRequests().data ?? [];
+  const waiting = role === "admin" || role === "approver" ? requests.filter((q) => !q.decision && !q.state).length : 0;
   const out: Record<string, Badge> = {};
   const add = (to: string, warn: number, bad: number, words: string[]) => {
     if (warn || bad) out[to] = { warn, bad, words: words.join(", ") };
@@ -117,7 +120,7 @@ function Tip({ text, children }: { text: string; children: ReactNode }) {
 }
 
 const ring = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-text";
-const railButton = cn("grid size-10 place-items-center rounded-lg text-muted hover:bg-hover hover:text-ink", ring);
+const railButton = cn("grid size-10 max-md:size-11 place-items-center rounded-lg text-muted hover:bg-hover hover:text-ink", ring);
 
 function PageBadge({ b }: { b?: Badge }) {
   if (!b) return null;
@@ -191,7 +194,7 @@ const REPO = "https://github.com/craftsman-apps/ambit";
 // Plain links: the console sends nothing to these sites, so an install without internet access still works.
 function HelpLinks() {
   const version = useConfig().data?.version;
-  const release = version && /^\d+\.\d+\.\d+$/.test(version) ? `${REPO}/releases/tag/v${version}` : `${REPO}/releases`;
+  const release = version && /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version) ? `${REPO}/releases/tag/v${version}` : `${REPO}/releases`;
   const links = [
     { label: "Documentation", href: `${SITE}/docs`, icon: BookOpenIcon },
     { label: "Website", href: SITE, icon: GlobeIcon },
@@ -268,8 +271,15 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
   useEffect(() => {
     if (!layer) return;
     const away = (e: PointerEvent) => !nav.current?.contains(e.target as Node) && setLayer(null);
+    // Esc closes a layer wherever the focus is (WCAG 1.4.13); focus goes back to the button only when it was in the menu.
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (nav.current?.contains(document.activeElement)) buttons.current[layer.sec]?.focus();
+      setLayer(null);
+    };
     document.addEventListener("pointerdown", away);
-    return () => document.removeEventListener("pointerdown", away);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", esc); };
   }, [layer]);
 
   const pick = (id: SectionId) => {
@@ -284,9 +294,7 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
   return (
     <nav ref={nav} aria-label="Console" className={cn("relative flex h-full bg-sunken", mode === "drawer" ? "w-full" : "sticky top-0 h-dvh shrink-0 border-r border-line")}
       onMouseLeave={() => setLayer((l) => (l && !l.pinned ? null : l))}
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && layer) { e.stopPropagation(); buttons.current[layer.sec]?.focus(); setLayer(null); }
-      }}>
+>
       <div className="flex w-16 shrink-0 flex-col items-center border-r border-line pb-2.5">
         <div className="flex h-[52px] items-center"><Mark /></div>
         {mode === "wide" && (

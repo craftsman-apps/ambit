@@ -312,11 +312,19 @@ func (a *app) renewKeyFiles(d *connectDeps, st *connect.State, url, key string) 
 func (a *app) connectCmd() *cobra.Command {
 	var f connectFlags
 	c := &cobra.Command{
-		Use:   "connect <claude-code|codex|opencode|cursor|claude-desktop-mcp|hermes|kilocode|pi> --url <address> [--model <model id>]",
+		Use:   "connect <claude-code|codex|opencode|cursor|claude-desktop-mcp|hermes|kilocode|pi> --url <address> [--model <model id>]...",
 		Short: "Point a coding tool at Ambit and store the key in your keychain",
 		Long: `Adds Ambit's entries to the tool's user config file, stores the key in the operating system keychain, and ends
 with one test call in the tool's own request format. The key is never written to a config file: the tool runs
 "ambit key print" to read it.
+
+--model names the model that the tool sends. Repeat it for several models; the first is the default. Without
+--model, connect reads the models that the key may use from the gateway (GET /v1/models) and uses all of them.
+opencode, Kilo Code and pi get every model in their config file, because they do not read the list themselves.
+Claude Code, Hermes Agent and Codex get the default model only: Claude Code and Hermes Agent read the list from the
+gateway, and Codex has no model list for a custom provider (use codex -m <model ID>). Cursor gets one model name
+step for each model. Run connect again to add models or take them out: the list in the file is replaced, and a
+model that you picked among Ambit's models in the tool stays the default. --dry-run needs --model.
 
 Only user-level files are changed: ~/.claude/settings.json, ~/.codex/config.toml, ~/.config/opencode/opencode.json
 and, for opencode 1, a function in your shell profile; ~/.hermes/config.yaml, ~/.config/kilo/kilo.jsonc, and

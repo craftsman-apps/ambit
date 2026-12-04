@@ -83,12 +83,24 @@ The status of the local Ambit: the same as `ambit check --summary --local` (and 
 ## ambit connect
 
 ```sh
-ambit connect <claude-code|codex|opencode|cursor> --url <llm address> --model <model id> [flags]
-ambit connect <hermes|kilocode|pi> --url <llm address> --model <model id> [--mcp-url <mcp address>] [flags]
+ambit connect <claude-code|codex|opencode|cursor> --url <llm address> [--model <model id>]... [flags]
+ambit connect <hermes|kilocode|pi> --url <llm address> [--model <model id>]... [--mcp-url <mcp address>] [flags]
 ambit connect claude-desktop-mcp --url <mcp address> [flags]
 ```
 
 Adds Ambit's entries to the user-level config file of a coding tool, stores the key in the keychain of your computer, and ends with one test call in the tool's own request format. It never writes the key to a config file, and it never changes a project file. For what it writes for each tool, see [Connect your coding agents](guides/coding-tools.md#before-you-start). For `cursor` it prints the steps and writes nothing.
+
+**Models.** Repeat `--model` for several models; the first is the default. Without `--model`, connect reads the models that the key may use from the gateway (`GET /v1/models`, see [Which models a tool shows](guides/coding-tools.md#which-models-a-tool-shows)), prints them, and uses all of them; it stops with an error when the gateway refuses the key or lists no model. What each tool gets:
+
+| Tool | Models written |
+|---|---|
+| `opencode`, `kilocode`, `pi` | Every model, in the provider's model list in the config file. These tools do not read the list from the gateway. |
+| `claude-code` | The default model. Claude Code reads the list from the gateway when `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`, which connect now sets in `env`; it shows only IDs that contain `claude` or `anthropic`. |
+| `hermes` | The default model. Hermes Agent (releases with `providers:`) reads the list from the gateway. |
+| `codex` | The default model. Codex shows no model list for a custom provider: use `codex -m <model id>`. |
+| `cursor` | One "Model name" step for each `--model` (nothing is written, and the gateway is not read: without `--model` the step shows `<model-id>`). |
+
+Run `ambit connect` again to add models or take them out, or to refresh the list after an administrator changed your access: the list in the file is replaced by the new one, and the person's own entries stay. It is no conflict. If you picked another of Ambit's models in the tool (so that `model` in the file is `ambit/<model id>`) and it is still in the list, it stays the default; if it is not in the list any more, the first model is the default. Disconnect removes what the last connect wrote. `--dry-run` cannot read the gateway, so it needs `--model`.
 
 For `opencode` it runs `opencode --version` first. opencode 2 sends model calls from a background service that does not see your terminal, so for opencode 2 connect writes the key to the key file `~/.config/ambit/opencode-key` (`$XDG_CONFIG_HOME/ambit/opencode-key` when that variable is set; mode `0600`, readable only by you on Windows too) and the provider reads it with `{file:<path>}`. It writes the opencode 2 format (`providers`), or the older `provider` format when the file uses it; other providers stay. It adds no shell function, removes the function that an earlier connect added for opencode 1, and ends with the line to restart the service: `opencode service restart`. Like the header file of `claude-desktop-mcp`, the key file's content is never printed and the state file records only its SHA-256 hash. When `opencode --version` does not answer, connect sets up opencode 2 and says so. For opencode 1 it writes the `provider` format with `{env:AMBIT_API_KEY}` and adds a shell function that sets the variable, as before; it replaces the entry of an earlier connect for opencode 2 and deletes that connect's key file (a key file changed after connect stays, with a warning).
 
@@ -106,7 +118,7 @@ Steps: read and parse the files (a file that does not parse stops the command, n
 | Flag | Meaning |
 |---|---|
 | `--url <address>` | Required. The LLM gateway address, for example `https://llm.example.com`. It is normalised: scheme and host in lower case, no trailing `/` and no trailing `/v1`. Must be `http` or `https`. |
-| `--model <id>` | Required except for `cursor` and `claude-desktop-mcp`. The model ID that clients send (the provider's ID). |
+| `--model <id>` | The model ID that clients send (the provider's ID). Repeat the flag for several models; the first is the default. Without it, connect reads the models that the key may use from the gateway. Not used by `claude-desktop-mcp`; required with `--dry-run`. |
 | `--console-url <address>` | The console address. It is saved so that `ambit disconnect` can print the page where you revoke the key. |
 | `--key-file <path>` | Read the key from this file. Without it: `AMBIT_API_KEY`, then a hidden prompt. A key is never a flag value. |
 | `--replace-key` | A key is stored for this address: ask for a new one and replace it. Without the flag the stored key is reused and nothing is asked. |
@@ -114,7 +126,7 @@ Steps: read and parse the files (a file that does not parse stops the command, n
 | `--mcp-url <address>` | `hermes`, `kilocode` and `pi` only (exit 2 for another tool): also add the MCP gateway at this address as the MCP server `ambit`. |
 | `--shell bash\|zsh\|fish\|powershell\|none` | opencode 1 only: the shell that gets the function. Default: detected. `none` prints the function and writes nothing. opencode 2 gets no function, so the flag is not used. |
 | `--dry-run` | Print the diff of every file and the key action. Write nothing, store nothing, delete nothing, ask for no key and make no test call. Exit 1 when the real run would stop (a conflict, a file that does not parse, an opencode v2 file with opencode 1), else 0. |
-| `--force` | Replace a conflicting entry that Ambit did not write. The old value is saved for `ambit disconnect`, except these, which stay only in the backup file and are not put back: `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY` and an old `provider.ambit` or `providers.ambit` of opencode, an old `provider.ambit` or `mcp.ambit` of Kilo Code, and an old `providers.ambit` or `mcpServers.ambit` of pi. In Hermes' `config.yaml`, replaced lines stay as `# ambit-replaced:` comments, as in Codex. |
+| `--force` | Replace a conflicting entry that Ambit did not write. The old value is saved for `ambit disconnect`, except these, which stay only in the backup file and are not put back: `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY` and an old `provider.ambit` or `providers.ambit` of opencode, an old `provider.ambit` or `mcp.ambit` of Kilo Code, and an old `providers.ambit` or `mcpServers.ambit` of pi. In Hermes' `config.yaml`, replaced lines stay as `# ambit-replaced:` comments, as in Codex. A `model_providers.ambit` of Codex that you wrote with dotted keys (`model_providers.ambit.base_url = "..."`, also as `ambit.base_url` under `[model_providers]`) or as an inline table (`ambit = { ... }`) is replaced too, one line each; a value over several lines stops the command with nothing changed. |
 | `--no-test` | Skip the test call. |
 
 On Windows, `ambit connect opencode` for opencode 1 asks PowerShell for its execution policy. Windows PowerShell 5.1 starts with the policy `Restricted`, and under `Restricted` or `AllSigned` it does not load the profile that holds the function. Then connect still writes the function, prints a `warn` line, and prints `next: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`. Ambit never changes the policy: run that command yourself, or use `--shell none`.
@@ -161,7 +173,7 @@ Stores a key for the address without connecting a tool, so that `ambit key print
 | Case | Exit |
 |---|---|
 | Done, including "already connected", warnings, and a `--dry-run` that finds no problem | 0 |
-| Unknown tool, missing `--url` or `--model`, `--all` with a tool name, a bad `--url`, a key that is not in the Ambit format, `--output json`, an unknown flag, `--mcp-url` with a tool other than `hermes`, `kilocode` and `pi`, an `http` `--mcp-url` for `pi` whose host is not `localhost`, `--revoke` without a console address or with `--keep-key`; no terminal and no `--yes` | 2 |
+| Unknown tool, missing `--url`, `--dry-run` without `--model`, an empty `--model`, `--all` with a tool name, a bad `--url`, a key that is not in the Ambit format, `--output json`, an unknown flag, `--mcp-url` with a tool other than `hermes`, `kilocode` and `pi`, an `http` `--mcp-url` for `pi` whose host is not `localhost`, `--revoke` without a console address or with `--keep-key`; no terminal and no `--yes` | 2 |
 | A config file that does not parse, both `opencode.json` and `opencode.jsonc`, an opencode v2 config with opencode 1 | 1 |
 | A conflict without `--force`, also under `--dry-run` | 1 |
 | A keychain error on macOS or Windows, a locked Secret Service | 1 |

@@ -70,13 +70,13 @@ function NewAccount({ onClose }: { onClose: () => void }) {
 export function NewKey({ account, settings, onClose }: { account: Account; settings: Settings; onClose: () => void }) {
   const qc = useQueryClient();
   const options = [30, 90, 365].filter((d) => d <= settings.maxDays);
-  const old = live(account).length === 1 ? live(account)[0] : null;
+  const [old] = useState(() => live(account).length === 1 ? live(account)[0] : null); // the key to rotate out, fixed when the form opens: the refresh after Create adds the new one
   const [name, setName] = useState("");
   const [scope, setScope] = useState<"llm" | "mcp" | "both">("llm");
   const [days, setDays] = useState(String(options.includes(90) ? 90 : options[options.length - 1] ?? 30));
   const [created, setCreated] = useState<Created | null>(null); // the only place the plain key lives
   const [oldGone, setOldGone] = useState(false);
-  const refresh = () => { qc.invalidateQueries({ queryKey: ["service-accounts"] }); qc.invalidateQueries({ queryKey: ["admin-keys"] }); };
+  const refresh = () => { for (const k of ["service-accounts", "admin-keys", "admin-key-events"]) qc.invalidateQueries({ queryKey: [k] }); };
   const create = useMutation({
     gcTime: 0, // the plain key must not stay in the mutation cache after it is dismissed
     mutationFn: () => sendJSON("POST", `/api/admin/service-accounts/${encodeURIComponent(account.name)}/keys`, { name: name.trim(), scope, days: Number(days) }) as Promise<Created>,

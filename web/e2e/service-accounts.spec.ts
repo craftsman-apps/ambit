@@ -70,8 +70,8 @@ test("service accounts: create, key shown once, rotate, delete", async ({ page }
 
     // Settings → Keys lists it with the service account badge
     await goTo(page, "All keys");
-    // the All keys row (the key name is only there; History rows name the account too)
-    await expect(page.getByRole("row", { name: new RegExp(identity) }).filter({ hasText: "gha-2" })).toContainText("service account");
+    // the All keys table row (the History names the key and the account too, so the rows are chosen by their test id)
+    await expect(page.locator('[data-testid^="key-row-"]').filter({ hasText: identity }).filter({ hasText: "gha-2" })).toContainText("service account");
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`/settings/service-accounts/${name}$`));
 

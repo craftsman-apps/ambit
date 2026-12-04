@@ -130,7 +130,7 @@ function cliDetail(o: Record<string, unknown>): string {
 const actions: Record<string, string> = {
   create: "Key created", revoke: "Key revoked", "revoke-self": "Key revoked by the key itself",
   "offboard-delete": "Key deleted: its owner was offboarded", offboard: "Person offboarded: their keys are limited", reactivate: "Person reactivated",
-  "cleanup-delete": "Key deleted", repair: "Key brought up to date", "repair-delete": "Key deleted: its record could not be read",
+  "cleanup-delete": "Key deleted", repair: "Key brought up to date", "repair-delete": "Key deleted by a repair: its owner is gone, offboarded or of another kind, or its record could not be read",
   refresh: "Keys refreshed at sign-in", "settings-changed": "Settings changed", exposed: "End date lowered: its issuer was offboarded",
   "sa-create": "Service account created", "sa-delete": "Service account deleted", "sa-delete-key": "Key deleted with its service account",
   "cli-signin-open": "Command-line sign-in opened", "cli-signin-confirm": "Command-line sign-in confirmed", "cli-signin-deny": "Command-line sign-in denied",

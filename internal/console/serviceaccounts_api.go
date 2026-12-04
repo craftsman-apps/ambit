@@ -92,7 +92,7 @@ func (c *Catalog) listAccounts(w http.ResponseWriter, r *http.Request, _ Session
 			day := seen[v.Group]
 			v.GroupSeen = &day
 			if t, err := time.Parse(groupDay, day); err == nil && now.Sub(t) >= groupStaleAfter {
-				v.Warnings = append(v.Warnings, fmt.Sprintf("Group %q was last seen at a sign-in on %s (%d days ago). If it was deleted in the identity provider, the account keeps its keys but the group gives it nothing.",
+				v.Warnings = append(v.Warnings, fmt.Sprintf("Group %q was last seen at a sign-in on %s (%d days ago). If it was deleted in the identity provider, no person has it any more; check that the account still needs it. The account keeps its keys, and rules that name the group still apply to it.",
 					v.Group, day, int(now.Sub(t).Hours()/24)))
 			}
 		}

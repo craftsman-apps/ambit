@@ -227,11 +227,11 @@ All of these need a console session. The admin answers are `403` for a person wh
 | Method and path | Answer |
 |---|---|
 | `GET /api/keys` | The person's own keys, the addresses for the setup steps, the settings. |
-| `GET /api/admin/keys` | Every key, and the settings with `serviceAccounts: {enabled, maxDays, exposureDays}` added. |
+| `GET /api/admin/keys` | Every key, and the settings with `serviceAccounts: {enabled, maxDays, exposureDays, lastUsedAvailable}` added. |
 | `GET /api/admin/key-events` | The History: each event has `at`, `actor`, `action`, `keyId`, `email`, `detail`, and (new) `keyName` and `keyPrefix`, so a deleted key can still be named. |
 | `DELETE /api/admin/keys/{id}` | `204`: revoke any key. |
 
-The action `cleanup-delete` carries the detail `because=inactivity` or `because=end-date`.
+The action `cleanup-delete` carries the detail `because=inactivity` or `because=end-date`. A record written before this release has no reason, and the page shows no reason for it.
 
 ## Settings
 

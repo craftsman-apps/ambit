@@ -47,7 +47,7 @@ export const account = (o: Record<string, unknown> & { name: string }) => ({
 export const accounts = () => [
   account({ name: "ci-deploy", displayName: "CI deploy (production)", description: "GitHub Actions, repository web, release job", groupSeen: ago(2).slice(0, 10), keys: [allKeys()[1]],
     warnings: [`Key "gha-2026-12" not used for 40 days.`] }),
-  account({ name: "nightly-eval", group: "ml", groupSeen: ago(61).slice(0, 10), keys: [], warnings: [`Group "ml" was last seen at a sign-in on ${ago(61).slice(0, 10)} (61 days ago). If it was deleted in the identity provider, the account keeps its keys but the group gives it nothing.`] }),
+  account({ name: "nightly-eval", group: "ml", groupSeen: ago(61).slice(0, 10), keys: [], warnings: [`Group "ml" was last seen at a sign-in on ${ago(61).slice(0, 10)} (61 days ago). If it was deleted in the identity provider, no person has it any more; check that the account still needs it. The account keeps its keys, and rules that name the group still apply to it.`] }),
   account({ name: "two-keys", displayName: "Two keys", groupSeen: null, keys: [key({ id: "jjjjjjjjjjjj", name: "k1", owner: "two-keys@svc.ambit.internal", issuedBy: "user10@example.com" }), key({ id: "kkkkkkkkkkkk", name: "k2", owner: "two-keys@svc.ambit.internal", issuedBy: "user10@example.com" })] }),
 ];
 

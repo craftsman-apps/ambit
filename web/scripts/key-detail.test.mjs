@@ -147,7 +147,7 @@ test("history: the console's own actions show 'Ambit (automatic)' and the reason
 test("history: repair, repair-delete, refresh, exposed", () => {
   assert.equal(one(ev({ action: "repair", actor: CONSOLE })).action, "Key brought up to date");
   assert.equal(one(ev({ action: "repair-delete", actor: CONSOLE, detail: "unreadable" })).detail, "");
-  assert.equal(one(ev({ action: "repair-delete", actor: CONSOLE })).action, "Key deleted: its record could not be read");
+  assert.equal(one(ev({ action: "repair-delete", actor: CONSOLE })).action, "Key deleted by a repair: its owner is gone, offboarded or of another kind, or its record could not be read");
   const r = one(ev({ action: "refresh", keyId: "", detail: "keys=3" }));
   assert.deepEqual([r.action, r.detail], ["Keys refreshed at sign-in", "3 keys got the owner's new groups"]);
   assert.equal(one(ev({ action: "refresh", keyId: "", detail: "keys=1" })).detail, "1 key got the owner's new groups");

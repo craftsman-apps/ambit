@@ -171,7 +171,7 @@ export function KeyHistory({ rows, of = "key" }: { rows: HistoryRow[]; of?: "key
       {rows.map((r) => (
         <li key={r.key} className="border-l-2 border-line pl-3">
           <span className="block font-mono text-small text-muted">{r.when}</span>
-          <span className="block">{r.action}</span>
+          <span className="block">{r.action}{of === "account" && r.keyName && <span className="text-muted"> · {r.keyName}{r.keyPrefix && ` (${r.keyPrefix})`}</span>}</span>
           <span className="block text-small text-muted">{r.who}{r.reason && ` (${r.reason})`}{r.detail && ` · ${r.detail}`}</span>
         </li>))}
     </ol>

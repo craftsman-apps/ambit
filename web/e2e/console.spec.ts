@@ -562,7 +562,7 @@ test("admin adds an app from a preset, reads its tools with their own account, a
   await page.getByRole("button", { name: "Create access rule" }).click();
   await expect(page.getByText(/Groups: eng/)).toBeVisible();
   await goTo(page, /MCP servers/);
-  await page.getByText(name, { exact: true }).first().click();
+  await page.goto(`/servers/${name}`); // the tools and who read them are on the server page (issue 479)
   await expect(page.getByTestId(`reader-${name}`)).toContainText("Tools read with");
   await snap(page, "4-servers-reader");
   } finally {

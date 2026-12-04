@@ -118,6 +118,16 @@ test.describe("menu: sections and pages", () => {
   });
 });
 
+test("one rule for needs attention: a model or server that is not ready counts, a ready one does not", async ({ page }) => {
+  await page.setViewportSize(WIDE);
+  await mock(page);
+  const model = (name: string, ready: string) => ({ name, displayName: name, model: "x", provider: "OpenAI", allowedGroups: [], allowedUsers: [], allSignedIn: true, ready, message: "", price: null, keySecret: "", consoleKey: false });
+  await page.route("**/api/models", (r) => r.fulfill({ json: [model("a", "True"), model("b", "Unknown"), model("c", "False")] }));
+  await page.goto("/");
+  await expect(menu(page).getByRole("link", { name: /^Models\s*,\s*2 need attention/ })).toBeVisible();
+  await expect(menu(page).getByRole("link", { name: /^Access rules$/ })).toBeVisible(); // its rule is ready: no badge
+});
+
 test.describe("menu: collapse and resize (1280 px)", () => {
   test("the collapse button turns the page list into a rail and the choice is remembered", async ({ page }) => {
     await open(page, "/models");

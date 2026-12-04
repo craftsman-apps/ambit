@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Drawer } from "@/components/drawer";
 import { ResizeHandle } from "@/components/resize-handle";
 import { XIcon } from "@/components/icons";
@@ -26,7 +26,7 @@ export function SideLayout({ kind, label, side, open, onClose, phone = "below", 
   const min = 240;
   // The list keeps at least 360 px: the limit follows the width of the page area, which changes with the menu.
   const [room, setRoom] = useState(1000);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
     const ro = new ResizeObserver(() => setRoom(el.clientWidth));

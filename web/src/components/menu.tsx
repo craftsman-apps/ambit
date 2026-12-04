@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
-import { useConfig, useMe, useModels, useRequests, useRules, useServers, type Me } from "@/api";
+import { useConfig, useMe, type Me } from "@/api";
 import { Button } from "@/components/ui/button";
 import { ResizeHandle } from "@/components/resize-handle";
 import { ThemeSwitch } from "@/components/theme-switch";
@@ -11,13 +11,13 @@ import {
   LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PiggyBankIcon, PlugIcon, ScrollTextIcon, ServerIcon, SettingsIcon,
   ShieldCheckIcon, SparklesIcon, TagIcon, UserCogIcon, UserMinusIcon, WalletIcon, XIcon,
 } from "@/components/icons";
+import { useAttention, type SectionId } from "@/lib/attention";
 import { clamp, isNumber, useStored } from "@/lib/panels";
 import { cn } from "@/lib/utils";
 
 // ---- What the menu lists (issue #493, design C "sections rail") ----
 
 type IconType = typeof SettingsIcon;
-export type SectionId = "govern" | "evidence" | "you" | "settings";
 type Page = { to: string; label: string; icon: IconType; admin?: boolean };
 type Section = { id: SectionId; label: string; icon: IconType; admin?: boolean; pages: Page[] };
 
@@ -55,32 +55,17 @@ const isSection = (v: unknown): v is SectionId => SECTIONS.some((s) => s.id === 
 export const sectionOf = (path: string) =>
   SECTIONS.find((s) => s.pages.some((p) => (p.to === "/" ? path === "/" : path === p.to || path.startsWith(p.to + "/"))))?.id;
 
-// ---- Badges: "waiting for you" (amber) and "needs attention" (red), never colour alone ----
+// ---- Badges: "waiting for you" (amber) and "needs attention" (red), never colour alone (list: lib/attention.ts) ----
 
 type Badge = { warn: number; bad: number; words: string };
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 function useBadges(): Record<string, Badge> {
-  const rules = useRules().data ?? [];
-  const models = useModels().data ?? [];
-  const servers = useServers().data ?? [];
-  const role = useMe().data?.role;
-  // "Waiting for you" is for the people who can decide a request.
-  const requests = useRequests().data ?? [];
-  const waiting = role === "admin" || role === "approver" ? requests.filter((q) => !q.decision && !q.state).length : 0;
   const out: Record<string, Badge> = {};
-  const add = (to: string, warn: number, bad: number, words: string[]) => {
-    if (warn || bad) out[to] = { warn, bad, words: words.join(", ") };
-  };
-  const rulesBad = rules.filter((r) => r.ready !== "True").length;
-  const modelsBad = models.filter((m) => m.ready === "False").length;
-  const serversBad = servers.filter((s) => s.ready === "False" || s.changedTools.length > 0).length;
-  add("/models", 0, modelsBad, [`${modelsBad} need attention`]);
-  add("/access-rules", 0, rulesBad, [`${rulesBad} need attention`]);
-  add("/servers", waiting, serversBad, [
-    waiting ? plural(waiting, "request waiting for an approver", "requests waiting for an approver") : "",
-    serversBad ? `${serversBad} need attention` : "",
-  ].filter(Boolean));
+  for (const i of useAttention()) {
+    const b = (out[i.path] ??= { warn: 0, bad: 0, words: "" });
+    if (i.severity === "waiting") b.warn += i.count; else b.bad += i.count;
+    b.words = [b.words, i.words].filter(Boolean).join(", ");
+  }
   return out;
 }
 

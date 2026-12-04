@@ -2,3 +2,4 @@
 - The request form warns before it sends when no other approver or admin is known. Ambit counts only people who signed in to the console in the last 90 days, and the warning says so. An admin can then add the server directly.
 - The person who asked can **Withdraw** a waiting request, from the queue or from the form page. In **Decisions**, the name of a request links to the server's History when the server exists.
 - Quick start step 4 shows the console way first (Add server, New rule, **Test this server**), with the kubectl commands under "Or with kubectl". Long lines in its code blocks are broken so that nothing is cut off.
+- A server cannot be named `new`: its page, `/servers/new`, is the page that adds a server. A display name "New" is saved as `new-` and four letters or digits.

@@ -64,7 +64,7 @@ export function ServersPage() {
             </div>
           </div>
           {servers.isError && <p className="text-bad">{servers.error.message}</p>}
-          <div className="overflow-x-auto"><table className="w-full border-collapse [&_td]:px-1.5 [&_th]:px-1.5 min-[1440px]:[&_td]:px-3 min-[1440px]:[&_th]:px-3">
+          <div className="relative overflow-x-auto"><table className="w-full border-collapse [&_td]:px-1.5 [&_th]:px-1.5 min-[1440px]:[&_td]:px-3 min-[1440px]:[&_th]:px-3">
             <thead>
               <tr className="border-b border-line">
                 <th className={th}>Server</th><th className={th}>Runs</th><th className={th}>Tools</th>
@@ -84,7 +84,7 @@ export function ServersPage() {
           {decided.length > 0 && (
             <div>
               <h2 className="mb-2 font-mono text-label uppercase tracking-[.12em] text-muted">Decisions</h2>
-              <table className="w-full border-collapse text-body">
+              <div className="overflow-x-auto"><table className="w-full border-collapse text-body">
                 <tbody>
                   {decided.map((q) => (
                     <tr key={q.name} className="border-b border-line-soft align-top">
@@ -96,7 +96,7 @@ export function ServersPage() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></div>
             </div>
           )}
         </section>
@@ -138,8 +138,8 @@ function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDeci
   const own = q.requestedBy === me;
   return (
     <div className="rounded-md border border-line bg-surface p-3" data-testid={`request-${q.serverName}`}>
-      <p className="font-medium">{q.displayName || q.serverName}</p>
-      <p className="text-small text-muted">{q.displayName && <><span className="font-mono">{q.serverName}</span> · </>}asked by {q.requestedBy} · {q.transport}</p>
+      <p className="font-medium [overflow-wrap:anywhere]">{q.displayName || q.serverName}</p>
+      <p className="text-small text-muted [overflow-wrap:anywhere]">{q.displayName && <><span className="font-mono">{q.serverName}</span> · </>}asked by {q.requestedBy} · {q.transport}</p>
       <p className="mt-1 break-all font-mono text-small">{q.url || q.image}</p>
       {q.connection && <p className="text-small text-muted">Each user signs in to {app} with their own account.</p>}
       {q.reason && <p className="mt-2">“{q.reason}”</p>}

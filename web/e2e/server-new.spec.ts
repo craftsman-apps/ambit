@@ -79,6 +79,7 @@ test.describe("Add server and Request a server", () => {
     await snap(page, "console-server-request-warning");
     await warning.getByRole("button", { name: "add the server now" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Add server" })).toBeVisible();
+    await expect(page.getByRole("radio", { name: /Add the server now/ })).toBeFocused(); // the focused button went away: the focus goes to the choice it changed
     await expect(warning).toHaveCount(0);
     await page.getByLabel("Name", { exact: true }).fill("New one");
     await page.getByLabel("Image, pinned by digest").fill(digest);
@@ -104,6 +105,26 @@ test.describe("Add server and Request a server", () => {
     await page.getByLabel("Image, pinned by digest").fill(digest);
     await page.getByRole("button", { name: "Send request" }).click();
     await expect.poll(() => seenPosts(seen).length).toBe(1);
+  });
+
+  test("while a request is being sent, the choice between Add and Request cannot change, and the call goes where it was sent", async ({ page }) => {
+    const seen: NonNullable<Setup["seen"]> = [];
+    await setup(page, { seen });
+    await page.route("**/api/server-requests", async (route) => { if (route.request().method() === "POST") await new Promise((r) => setTimeout(r, 800)); await route.fallback(); });
+    await page.goto("/servers/new?how=request");
+    await page.getByLabel("Name", { exact: true }).fill("New one");
+    await page.getByLabel("Image, pinned by digest").fill(digest);
+    await page.getByRole("button", { name: "Send request" }).click();
+    await expect(page.getByRole("radio", { name: /Add the server now/ })).toBeDisabled();
+    await expect(page).toHaveURL(/\/servers$/);
+    expect(seenPosts(seen).map((s) => s.path)).toEqual(["/api/server-requests"]);
+  });
+
+  test("a server named New is saved under another name, because /servers/new is this page", async ({ page }) => {
+    await setup(page);
+    await page.goto("/servers/new");
+    await page.getByLabel("Name", { exact: true }).fill("New");
+    await expect(page.getByTestId("saved-as-name")).toHaveText(/^new-/);
   });
 
   test("the server's reason is shown in the form (a server with that name exists)", async ({ page }) => {
@@ -216,12 +237,25 @@ test.describe("accessibility and phone width", () => {
       for (const path of [null, "/servers"]) {
         if (path) { await page.goto(path); await expect(page.getByRole("heading", { name: /Waiting for an approver/ })).toBeVisible(); }
         await page.waitForLoadState("networkidle");
-        const result = await new AxeBuilder({ page }).include("main").exclude("[data-incomplete]") /* the dimmed submit button of every create form: ISSUE_SUBMIT */.withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
+        const result = await new AxeBuilder({ page }).include("main").exclude("[data-incomplete]") /* the dimmed submit button of every create form, issue 533 */.withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
         expect(result.passes.length).toBeGreaterThan(10);
         expect(result.violations.map((v) => `${path}: ${v.id} ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
       }
     });
   }
+
+  test("at 390 px a withdraw button with a long server name wraps instead of scrolling sideways, on the form page and in the queue", async ({ page }) => {
+    const long = "a".repeat(40);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setup(page, { role: "viewer", requests: [...requests, { ...own, serverName: long, displayName: "" }] });
+    for (const path of ["/servers/new", "/servers"]) {
+      await page.goto(path);
+      await expect(page.getByRole("button", { name: `Withdraw ${long}` }).first()).toBeVisible();
+      const box = (await page.getByRole("button", { name: `Withdraw ${long}` }).first().boundingBox())!;
+      expect(box.x + box.width, `${path}: the button is inside the screen`).toBeLessThanOrEqual(390);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth), `${path}: the page scrolls sideways`).toBeLessThanOrEqual(390);
+    }
+  });
 
   test("at 390 px the form fits, the controls are at least 44 px high and nothing scrolls sideways", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });

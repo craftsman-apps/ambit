@@ -68,13 +68,15 @@ test.describe("MCP server page", () => {
   });
 
   test("Request a server from the list opens the full-width page; after sending, the queue shows the new request and no quick look is open", async ({ page }) => {
-    await setup(page);
+    const seen: NonNullable<Setup["seen"]> = [];
+    await setup(page, { seen });
     await page.goto("/servers?server=time");
     await page.getByRole("link", { name: "Request a server" }).click();
     await expect(page).toHaveURL(/\/servers\/new\?how=request$/);
     await page.getByLabel("Name", { exact: true }).fill("new-one");
     await page.getByLabel("Image, pinned by digest").fill("ghcr.io/example/mcp-new@sha256:" + "a".repeat(64));
     await page.getByRole("button", { name: "Send request" }).click();
+    await expect.poll(() => seen.filter((x) => x.method === "POST").map((x) => x.path)).toEqual(["/api/server-requests"]);
     await expect(page).toHaveURL(/\/servers$/);
     await expect(page.getByRole("heading", { name: /Waiting for an approver/ })).toBeVisible();
     await expect(panel(page)).toHaveCount(0);

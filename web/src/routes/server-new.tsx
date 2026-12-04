@@ -22,7 +22,7 @@ export function WithdrawButton({ name, serverName }: { name: string; serverName:
   });
   return (
     <>
-      <Button variant="outline" className="w-auto" disabled={withdraw.isPending} onClick={() => withdraw.mutate()}>Withdraw {serverName}</Button>
+      <Button variant="outline" className="w-auto max-w-full whitespace-normal [overflow-wrap:anywhere]" disabled={withdraw.isPending} onClick={() => withdraw.mutate()}>Withdraw {serverName}</Button>
       {withdraw.isError && <p role="alert" className="mt-1 text-small text-bad">{withdraw.error.message}</p>}
     </>
   );
@@ -82,17 +82,19 @@ function ServerForm({ how, admin, onHow }: { how: How; admin: boolean; onHow: (h
   // The console makes the server's name from the display name; the form sends only the display name.
   const body = () => ({ ...f, serverName: undefined, displayName: f.displayName.trim() });
   const send = useMutation({
-    mutationFn: () => sendJSON("POST", how === "add" ? "/api/servers" : "/api/server-requests", body()),
-    onSuccess: (res) => {
+    // The choice is a variable of the call, not read later: a call that waits (offline) or is in flight keeps the endpoint it was sent to.
+    mutationFn: (h: How) => sendJSON("POST", h === "add" ? "/api/servers" : "/api/server-requests", body()),
+    onSuccess: (res, h) => {
       qc.invalidateQueries();
-      if (how === "request") navigate({ to: "/servers" }); // the request shows in the queue, with Withdraw
+      if (h === "request") navigate({ to: "/servers" }); // the request shows in the queue, with Withdraw
       else if (isProposed(res)) setPR(res.pullRequest);
       else navigate({ to: "/servers", search: { server: (res as { name: string }).name } });
     },
   });
-  const taken = useMemo(() => new Set([...(servers.data ?? []).map((s) => s.name), ...(requests.data ?? []).filter((q) => !q.decision).map((q) => q.serverName)]), [servers.data, requests.data]);
+  // "new" is reserved: the page /servers/new adds a server, so the console never names a server "new".
+  const taken = useMemo(() => new Set(["new", ...(servers.data ?? []).map((s) => s.name), ...(requests.data ?? []).filter((q) => !q.decision).map((q) => q.serverName)]), [servers.data, requests.data]);
   const problems = serverProblems({ displayName: f.displayName, image: f.image, url: f.url, remote, transport: f.transport, reason: f.reason });
-  const form = useCreateForm({ problems, mutation: send, values: { f, remote, how }, send: () => send.mutate(),
+  const form = useCreateForm({ problems, mutation: send, values: { f, remote, how }, send: () => send.mutate(how),
     fields: ["displayName", "serverName", "transport", "reason", ...(remote ? ["url", "connection"] : ["image"])] }); // only the fields on the screen
   const e = form.errors;
   const others = approvers.data?.approvers ?? [];
@@ -102,15 +104,15 @@ function ServerForm({ how, admin, onHow }: { how: How; admin: boolean; onHow: (h
       {admin && (
         <fieldset className="space-y-1">
           <legend className="mb-1 text-muted">What you want to do</legend>
-          <label className="flex items-center gap-2"><input type="radio" name="how" checked={how === "add"} onChange={() => onHow("add")} /> Add the server now (no approval)</label>
-          <label className="flex items-center gap-2"><input type="radio" name="how" checked={how === "request"} onChange={() => onHow("request")} /> Ask for it (another approver decides)</label>
+          <label className="flex items-center gap-2"><input id="how-add" type="radio" name="how" checked={how === "add"} disabled={send.isPending} onChange={() => onHow("add")} /> Add the server now (no approval)</label>
+          <label className="flex items-center gap-2"><input type="radio" name="how" checked={how === "request"} disabled={send.isPending} onChange={() => onHow("request")} /> Ask for it (another approver decides)</label>
         </fieldset>
       )}
       {how === "request" && approvers.isSuccess && (others.length === 0
         ? <div role="status" data-testid="no-approver" className="rounded-md border border-warn bg-warn-soft p-3 text-small">
             <p className="font-medium">No one else can decide on this request.</p>
             <p>Ambit knows only people who signed in to the console in the last 90 days, and none of them is another approver or admin. Nobody decides on their own request, so it would wait.</p>
-            <p>{admin ? <>You are an admin: <button type="button" className="text-accent-text underline" onClick={() => onHow("add")}>add the server now</button>, with no approval.</>
+            <p>{admin ? <>You are an admin: <button type="button" className="text-accent-text underline" onClick={() => { onHow("add"); requestAnimationFrame(() => document.getElementById("how-add")?.focus()); }}>add the server now</button>, with no approval.</>
               : "Ask an admin to add the server, or ask an approver to sign in to the console once."}</p>
           </div>
         : <p className="text-small text-muted" data-testid="approvers">Could decide on it: {others.slice(0, 5).map((a) => a.email).join(", ")}{others.length > 5 && ` and ${others.length - 5} more`}. These are approvers and admins who signed in in the last 90 days.</p>)}

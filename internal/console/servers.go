@@ -306,51 +306,74 @@ func decodeInto(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-func (c *Catalog) validateRequest(r *http.Request, in RequestInput) error {
+// validateRequest checks a request and, when it carries no server name, makes one from the display name (names.go).
+// Every error names the form field it belongs to.
+func (c *Catalog) validateRequest(r *http.Request, in *RequestInput) error {
+	if in.ServerName != "" && !serverNameRE.MatchString(in.ServerName) {
+		return badField("serverName", "The server name must be lowercase letters, digits and dashes, starting and ending with a letter or digit, at most 40 characters.")
+	}
+	if in.DisplayName != "" || in.ServerName == "" {
+		var err *fieldError
+		if in.DisplayName, err = checkDisplayName("displayName", "name", in.DisplayName); err != nil {
+			return err
+		}
+	}
 	switch {
-	case !serverNameRE.MatchString(in.ServerName):
-		return errors.New("server name must be lowercase letters, digits and dashes, at most 40 characters")
-	case (in.Image == "") == (in.URL == ""):
-		return errors.New("give either an image or a URL, not both: an image runs the server in the cluster; a URL reaches one already running elsewhere")
+	case in.Image == "" && in.URL == "":
+		return badField("image", "Give an image (to run the server in the cluster) or a URL (for a server that already runs elsewhere).")
+	case in.Image != "" && in.URL != "":
+		return badField("url", "Give either an image or a URL, not both: an image runs the server in the cluster; a URL reaches one already running elsewhere.")
 	case in.Image != "" && !digestRE.MatchString(in.Image):
-		return errors.New("pin the image by digest, like ghcr.io/org/server@sha256:<64 hex characters>; a tag can later point to different code")
+		return badField("image", "Pin the image by digest, like ghcr.io/org/server@sha256:<64 hex characters>. A tag can later point to different code.")
 	case in.URL != "" && !validURL(in.URL):
-		return errors.New("the URL must look like https://host/path, without a query string or fragment")
+		return badField("url", "The URL must look like https://host/path, without a query string or a fragment (#).")
 	case in.URL != "" && strings.HasPrefix(in.URL, "http://") && !plainHTTPOK(in.URL):
-		return errors.New("use https for a server outside the cluster; plain http is only for in-cluster services (*.svc)")
+		return badField("url", "Use https for a server outside the cluster. Plain http is only for services inside the cluster (*.svc).")
 	case in.URL != "" && in.Transport == "stdio":
-		return errors.New("a server reached by URL speaks streamable-http or sse")
+		return badField("transport", "A server reached by URL speaks streamable-http or sse. Choose one of them.")
 	case in.Connection != "" && in.URL == "" && in.Transport != "streamable-http" && in.Transport != "sse":
-		return errors.New("a connection is for a server reached by URL, or an image that talks streamable-http or sse (a stdio server cannot receive a token)")
+		return badField("connection", "A sign-in for each user needs a server reached by URL, or an image that speaks streamable-http or sse (a stdio server cannot receive a token).")
 	case !slices.Contains([]string{"", "stdio", "streamable-http", "sse"}, in.Transport):
-		return errors.New("transport must be stdio, streamable-http or sse")
-	case len(in.Reason) > 2000 || len(in.DisplayName) > 200:
-		return errors.New("reason or display name is too long")
+		return badField("transport", "The transport must be stdio, streamable-http or sse.")
+	case len(in.Reason) > 2000:
+		return badField("reason", "The reason is too long: at most 2000 characters (you typed %d).", len(in.Reason))
 	}
 	if in.Connection != "" {
 		var conn v1.Connection
 		if err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: in.Connection}, &conn); apierrors.IsNotFound(err) {
-			return fmt.Errorf("no connection named %q; an admin adds apps under Settings, Apps", in.Connection)
+			return badField("connection", "There is no sign-in app named %q. An admin adds apps under Settings, Apps.", in.Connection)
 		} else if err != nil {
 			return err
 		}
-	}
-	var existing v1.Server
-	err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: in.ServerName}, &existing)
-	if err == nil {
-		return fmt.Errorf("a server named %q already exists", in.ServerName)
-	}
-	if !apierrors.IsNotFound(err) {
-		return err
 	}
 	qs, err := c.requests(r)
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(qs, func(q v1.ServerRequest) bool { return q.Spec.ServerName == in.ServerName && q.Status.Decision == "" }) {
-		return fmt.Errorf("a request for %q is already waiting for an approver", in.ServerName)
+	taken := func(name string) (bool, error) {
+		var existing v1.Server
+		switch err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: name}, &existing); {
+		case err == nil:
+			return true, nil
+		case !apierrors.IsNotFound(err):
+			return false, err
+		}
+		return slices.ContainsFunc(qs, func(q v1.ServerRequest) bool { return q.Spec.ServerName == name && q.Status.Decision == "" }), nil
 	}
-	return nil
+	if in.ServerName != "" { // an explicit name (an API call, a script): taken is an error
+		if t, err := taken(in.ServerName); err != nil {
+			return err
+		} else if t {
+			return badField("serverName", "A server named %q already exists, or a request for it is waiting for an approver.", in.ServerName)
+		}
+		return nil
+	}
+	name, err := pickName(nameCandidates(in.DisplayName, 40, "server", randomSuffixes(3)), taken)
+	if errors.Is(err, errNoFreeName) {
+		return badField("displayName", "%s", errNoFreeName.Error())
+	}
+	in.ServerName = name
+	return err
 }
 
 func defaultTransport(in RequestInput) string {
@@ -369,8 +392,13 @@ func (c *Catalog) createRequest(w http.ResponseWriter, r *http.Request, s Sessio
 	if !decodeInto(w, r, &in) {
 		return
 	}
-	if err := c.validateRequest(r, in); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	if err := c.validateRequest(r, &in); err != nil {
+		var fe *fieldError
+		if errors.As(err, &fe) {
+			writeFieldErr(w, fe)
+		} else {
+			serverErr(w, err)
+		}
 		return
 	}
 	transport := defaultTransport(in)
@@ -590,8 +618,13 @@ func (c *Catalog) addServer(w http.ResponseWriter, r *http.Request, s Session) {
 	if !decodeInto(w, r, &in) {
 		return
 	}
-	if err := c.validateRequest(r, in); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	if err := c.validateRequest(r, &in); err != nil {
+		var fe *fieldError
+		if errors.As(err, &fe) {
+			writeFieldErr(w, fe)
+		} else {
+			serverErr(w, err)
+		}
 		return
 	}
 	srv := &v1.Server{

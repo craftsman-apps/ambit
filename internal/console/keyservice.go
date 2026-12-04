@@ -202,10 +202,12 @@ func (s *KeyService) createLocked(ctx context.Context, sess Session, name string
 	}
 	defer cancel()
 	email, ok := identity.CanonicalEmail(sess.Email)
-	name = strings.TrimSpace(name)
-	if !ok || name == "" || len(name) > 100 || (scope != ScopeLLM && scope != ScopeMCP && scope != ScopeBoth) ||
-		!slices.Contains([]int{30, 90, 365}, days) || days > s.Settings.MaxDays {
+	if !ok {
 		return "", Key{}, ErrBadInput
+	}
+	name, err = checkKeyRequest(name, scope, days, s.Settings.MaxDays)
+	if err != nil {
+		return "", Key{}, err
 	}
 	if sess.SignedIn == 0 {
 		return "", Key{}, ErrSignInAgain

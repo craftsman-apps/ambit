@@ -83,7 +83,9 @@ type Owner struct {
 	Kind string `json:"kind,omitempty"`
 	// Agent names the itself-mode agent this account is, "" for an ordinary account: the account's keys are then made
 	// only through the agent (they carry its scope).
-	Agent                string    `json:"agent,omitempty"`
+	Agent string `json:"agent,omitempty"`
+	// DisplayName is the name the admin typed for a service account; the account's name is made from it.
+	DisplayName          string    `json:"displayName,omitempty"`
 	Description          string    `json:"description,omitempty"`
 	CreatedBy            string    `json:"createdBy,omitempty"`
 	Created              time.Time `json:"created,omitzero"`

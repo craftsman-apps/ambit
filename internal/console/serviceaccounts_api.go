@@ -23,6 +23,7 @@ type serviceSettingsView struct {
 
 type accountView struct {
 	Name        string    `json:"name"`
+	DisplayName string    `json:"displayName"` // empty for an account made before display names
 	Identity    string    `json:"identity"`
 	Group       string    `json:"group"`
 	Description string    `json:"description"`
@@ -69,7 +70,7 @@ func (c *Catalog) listAccounts(w http.ResponseWriter, r *http.Request, _ Session
 	out := make([]accountView, 0, len(accts))
 	for _, a := range accts {
 		o := a.Owner
-		v := accountView{Name: strings.TrimSuffix(o.Email, identity.ServiceDomain), Identity: o.Email, Description: o.Description,
+		v := accountView{Name: strings.TrimSuffix(o.Email, identity.ServiceDomain), DisplayName: o.DisplayName, Identity: o.Email, Description: o.Description,
 			Created: o.Created, CreatedBy: o.CreatedBy, Keys: []KeyView{}, Warnings: []string{}}
 		if len(o.Groups) > 0 {
 			v.Group = o.Groups[0]
@@ -108,21 +109,28 @@ func decodeStrict(w http.ResponseWriter, r *http.Request, v any) bool {
 
 func (c *Catalog) createAccount(w http.ResponseWriter, r *http.Request, s Session) {
 	var in struct {
-		Name        string `json:"name"`
+		DisplayName string `json:"displayName"`
+		Name        string `json:"name"` // optional: the account name; without it the console makes one from DisplayName
 		Group       string `json:"group"`
 		Description string `json:"description"`
 	}
 	if !decodeStrict(w, r, &in) {
-		writeErr(w, http.StatusBadRequest, "send {name, group, description} as JSON")
+		writeErr(w, http.StatusBadRequest, "Send {displayName, group, description} as JSON.")
 		return
 	}
-	o, err := c.Keys.CreateAccount(r.Context(), s, in.Name, in.Group, in.Description)
+	var o Owner
+	var err error
+	if in.Name != "" {
+		o, err = c.Keys.CreateAccount(r.Context(), s, in.Name, in.Group, in.Description)
+	} else {
+		o, err = c.Keys.CreateNamedAccount(r.Context(), s, in.DisplayName, in.Group, in.Description)
+	}
 	if err != nil {
 		keyErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"account": accountView{Name: in.Name, Identity: o.Email, Group: in.Group,
-		Description: o.Description, Created: o.Created, CreatedBy: o.CreatedBy, Keys: []KeyView{}, Warnings: []string{}}})
+	writeJSON(w, http.StatusCreated, map[string]any{"account": accountView{Name: strings.TrimSuffix(o.Email, identity.ServiceDomain), DisplayName: o.DisplayName,
+		Identity: o.Email, Group: strings.TrimSpace(in.Group), Description: o.Description, Created: o.Created, CreatedBy: o.CreatedBy, Keys: []KeyView{}, Warnings: []string{}}})
 }
 
 func (c *Catalog) deleteAccount(w http.ResponseWriter, r *http.Request, s Session) {

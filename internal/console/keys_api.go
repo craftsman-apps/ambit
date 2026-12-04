@@ -162,7 +162,7 @@ func (c *Catalog) keySettings() keySettingsView {
 func keyErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrBadInput):
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeInputErr(w, err)
 	case errors.Is(err, ErrSignInAgain):
 		writeErr(w, http.StatusUnauthorized, err.Error())
 	case errors.Is(err, ErrKeysOff), errors.Is(err, ErrServicesOff), errors.Is(err, ErrNameTaken), errors.Is(err, ErrAgentsOff),

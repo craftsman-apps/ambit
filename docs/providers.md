@@ -95,8 +95,9 @@ What the gateway (agentgateway v1.6.0) cannot do yet:
 
 ## Add a model in the console
 
-An admin adds a model on the Models page with **Add model**. The form asks for the name, the provider, the model ID
-and the settings the provider needs. For the API key, choose one of three ways:
+An admin adds a model on the Models page with **Add model**. The form asks for a name (any characters, for example `z-ai/glm-5.3`; the form shows the Kubernetes name the console
+makes from it, here `z-ai-glm-5-3`), the provider, the model ID and the settings the provider needs. Each mistake is
+shown next to its field with the reason, and the **Create model** button says what is still missing. For the API key, choose one of three ways:
 
 - **Enter the key here.** The console stores the key in the Secret `ambit-llm-<name>` and the Model names it. For
   Bedrock the option is **Enter the keys here**: the AWS access key ID, the secret access key and, for temporary keys,

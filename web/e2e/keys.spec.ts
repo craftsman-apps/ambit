@@ -93,7 +93,7 @@ test("the hourly limit shows its message", async ({ page }) => {
     await page.getByRole("button", { name: "Create key" }).click();
     await page.getByLabel("Name").fill("e2e eleventh");
     await page.getByRole("button", { name: "Create", exact: true }).click();
-    await expect(page.getByRole("alert")).toContainText("at most 10 keys per hour");
+    await expect(page.getByRole("alert")).toContainText(/at most 10 keys per hour/i);
   } finally {
     await revokeAll(page);
   }

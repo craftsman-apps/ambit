@@ -80,7 +80,7 @@ func TestSameGrant(t *testing.T) {
 // sameGrant compares each field by hand. A field added to these structs fails here until sameGrant handles it.
 func TestSameGrantComparesEveryField(t *testing.T) {
 	for typ, want := range map[reflect.Type][]string{
-		reflect.TypeFor[v1.AccessRuleSpec](): {"Groups", "Users", "AllSignedIn", "Models", "Servers"},
+		reflect.TypeFor[v1.AccessRuleSpec](): {"DisplayName", "Groups", "Users", "AllSignedIn", "Models", "Servers"}, // DisplayName grants nothing, so sameGrant leaves it out
 		reflect.TypeFor[v1.ServerAccess]():   {"Name", "Tools", "Arguments"},
 		reflect.TypeFor[v1.ArgumentRule]():   {"Name", "OneOf", "NotContains", "Max", "Min"},
 	} {

@@ -13,6 +13,7 @@ import (
 
 // sameGrant reports whether two rules grant exactly the same access. Order and repeated entries inside a list
 // do not matter. A server with nil tools (all tools) differs from any list of tools.
+// DisplayName is left out on purpose: a name grants nothing.
 // Every field of v1.AccessRuleSpec, v1.ServerAccess and v1.ArgumentRule must be compared here; TestSameGrantComparesEveryField
 // fails when a field is added to either struct and this function is not updated.
 func sameGrant(a, b v1.AccessRuleSpec) bool {

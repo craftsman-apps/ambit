@@ -2,7 +2,7 @@
 // server serves web/, and Playwright answers every /api call with made-up data (people at example.com).
 //   cd web && npm ci && npx vite --port 5173 &      (then, from web/)
 //   BASE=http://localhost:5173 node docs-screenshots.mjs      (writes into ../docs/assets/console)
-// Images: docs/assets/console/server-request-{form,approve}.png (1280x800, docs/guides/request-an-app.md).
+// Images: docs/assets/console/server-request-{form,approve}.png (1280x960 form, 1280x800 approve; docs/guides/request-an-app.md).
 import { chromium } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 
@@ -46,14 +46,15 @@ async function open(browser, { me, viewport }, path) {
 const browser = await chromium.launch({ channel: process.env.CI ? undefined : "chrome" });
 
 { // The form, signed in as a viewer.
-  const { ctx, page, unmocked } = await open(browser, { me: user("user08@example.com", "viewer"), viewport: { width: 1280, height: 800 } }, "/servers");
+  const { ctx, page, unmocked } = await open(browser, { me: user("user08@example.com", "viewer"), viewport: { width: 1280, height: 960 } }, "/servers");
   await page.getByRole("button", { name: "Request a server" }).click();
-  await page.fill("#req-name", "jira");
-  await page.fill("#req-display", "Jira");
-  await page.getByLabel("Already running elsewhere, reached by URL").check();
-  await page.fill("#req-url", "https://mcp.atlassian.example/v1/mcp");
-  await page.selectOption("#req-connection", "atlassian");
-  await page.fill("#req-reason", requests[0].reason);
+  const form = page.getByRole("form", { name: "Request a server" });
+  await form.getByLabel("Name", { exact: true }).fill("Jira Cloud");
+  await form.getByLabel("Already running elsewhere, reached by URL").check();
+  await form.getByLabel("Server URL").fill("https://mcp.atlassian.example/v1/mcp");
+  await form.getByLabel("Sign-in for each user").selectOption("atlassian");
+  await form.getByLabel("Why your team needs it").fill(requests[0].reason);
+  await page.evaluate(() => document.querySelectorAll("*").forEach((e) => { e.scrollTop = 0; })); // the filled textarea scrolled the page
   await page.screenshot({ path: root("docs/assets/console/server-request-form.png") });
   console.log("form unmocked:", unmocked.join(",") || "none");
   await ctx.close();

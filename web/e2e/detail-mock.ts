@@ -1,0 +1,92 @@
+// Mocked API answers and helpers shared by the detail specs (detail-kit, model-detail, server-detail). Every API answer is
+// a mock (page.route), so these specs need no data: run one against `npx vite --port 5198` with
+// AMBIT_URL=http://localhost:5198 (a dev server whose /api proxy does not point at a real console: every /api call is
+// answered here, so none is proxied). Run only by file path, never by a bare word filter. Against a console
+// (make test-ui) each spec first signs in as the bootstrap admin (AMBIT_ADMIN_PASSWORD).
+// AMBIT_SCREENSHOTS_DIR writes the screens for docs/guides/console.md.
+import { expect, type Page, type Route } from "@playwright/test";
+
+const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
+
+export const model = (o: Record<string, unknown> & { name: string }) => ({
+  displayName: "", model: o.name, provider: "Openrouter", allowedGroups: [], allowedUsers: [], allSignedIn: false, ready: "True", message: "", price: null,
+  keySecret: "ambit-llm-" + o.name, consoleKey: true, ...o });
+export const glm = model({ name: "z-ai-glm-5-3", displayName: "GLM 5.3", model: "z-ai/glm-5.3", allowedGroups: ["eng"], price: { inputPerMillionTokens: "0.6", outputPerMillionTokens: "2.2" } });
+export const free = model({ name: "free-model", displayName: "Free model", model: "nvidia/nemotron-3-ultra-550b-a55b:free", ready: "False", message: "The provider rejected the key (401)", consoleKey: false });
+export const gpt = model({ name: "gpt", displayName: "GPT", model: "gpt-4o-mini", provider: "OpenAI", allSignedIn: true });
+
+export const server = (o: Record<string, unknown> & { name: string }) => ({
+  displayName: "", image: "", url: "", connection: "", transport: "stdio", ready: "True", message: "", tools: [], requestedBy: "", approvedBy: "", gitManaged: false,
+  rules: [], changedTools: [], toolPinningOff: false, frontDoor: false, ...o });
+export const timeSrv = server({ name: "time", displayName: "Time", image: "ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad14086b356790d2d61d06cab221b85950805427be9d06d949",
+  tools: [{ name: "get_current_time", description: "Get the current time", readOnlyHint: true }, { name: "convert_time", description: "Convert a time between zones" }],
+  requestedBy: "user07@example.com", approvedBy: "user10@example.com", rules: ["eng-time"] });
+export const github = server({ name: "github", displayName: "GitHub", url: "https://mcp.github.example/mcp", connection: "github", transport: "streamable-http", ready: "False", message: "Waiting for the pod",
+  tools: [{ name: "list_issues" }, { name: "create_issue" }], changedTools: ["create_issue"], reader: "user10@example.com", toolsRead: "True", toolsReadAt: "2026-12-01T09:00:00Z", approvedBy: "user10@example.com" });
+export const wiki = server({ name: "wiki", displayName: "Wiki", url: "https://wiki.example/mcp", transport: "streamable-http", tools: [{ name: "search" }], toolPinningOff: true, frontDoor: true, gitManaged: true });
+
+export const rules = [
+  { name: "eng-models", groups: ["eng"], users: [], allSignedIn: false, models: ["z-ai-glm-5-3"], servers: [], ready: "True", reason: "", message: "", gitManaged: false, createdBy: "user10@example.com" },
+  { name: "eng-time", groups: ["eng"], users: ["a@example.com"], allSignedIn: false, models: [], servers: [{ name: "time", tools: ["get_current_time"] }], ready: "True", reason: "", message: "", gitManaged: false, createdBy: "" },
+  { name: "all-time", groups: [], users: [], allSignedIn: true, models: [], servers: [{ name: "time" }], ready: "True", reason: "", message: "", gitManaged: false, createdBy: "" },
+];
+export const requests = [
+  { name: "req-time", serverName: "time", displayName: "Time", image: timeSrv.image, url: "", connection: "", transport: "stdio", reason: "Engineering needs the time.", requestedBy: "user07@example.com",
+    requestedAt: "2026-11-02T10:00:00Z", decision: "Approved", decidedBy: "user10@example.com", decidedAt: "2026-11-03T10:00:00Z", comment: "Fine for engineering.", pullRequest: "", state: "", note: "" },
+  { name: "req-jira", serverName: "jira", displayName: "Jira", image: "", url: "https://mcp.atlassian.example/v1/mcp", connection: "atlassian", transport: "streamable-http", reason: "Triage.", requestedBy: "user08@example.com",
+    requestedAt: "2026-12-02T10:00:00Z", decision: "", decidedBy: "", decidedAt: null, comment: "", pullRequest: "", state: "", note: "" },
+];
+
+export type Setup = { role?: "admin" | "viewer"; models?: object[]; servers?: object[]; modelsDelayMs?: number; modelsStatus?: number; rulesFail?: { value: boolean }; seen?: { method: string; path: string; body?: unknown }[]; dropAfter?: { name: string; value: boolean } };
+
+export async function setup(page: Page, o: Setup = {}) {
+  const role = o.role ?? "admin";
+  const email = role === "admin" ? "user10@example.com" : "user01@example.com";
+  const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+  await page.route("**/api/**", async (route) => {
+    const req = route.request();
+    const p = new URL(req.url()).pathname;
+    const m = req.method();
+    o.seen?.push({ method: m, path: p, body: m === "GET" ? undefined : req.postDataJSON() });
+    if (p === "/api/me") return json(route, { email, name: email.split("@")[0], role, groups: ["eng"], bootstrap: false });
+    if (p === "/api/config") return json(route, { mode: "direct", accessMode: "enforce" });
+    if (p === "/api/models" && m === "GET") {
+      if (o.modelsDelayMs) await new Promise((r) => setTimeout(r, o.modelsDelayMs));
+      if (o.modelsStatus) return json(route, { error: o.modelsStatus === 403 ? "only admins can see this" : "the cluster did not answer" }, o.modelsStatus);
+      const list = o.models ?? [glm, free, gpt];
+      return json(route, o.dropAfter?.value ? list.filter((x) => (x as { name: string }).name !== o.dropAfter!.name) : list);
+    }
+    if (p === "/api/servers" && m === "GET") return json(route, o.servers ?? [timeSrv, github, wiki]);
+    const oneRule = p.match(/^\/api\/access-rules\/([^/]+)$/);
+    if (oneRule && m === "GET") return json(route, { ...rules.find((r) => r.name === oneRule[1]), effective: [], effectiveServers: [] });
+    if (p === "/api/access-rules" && m === "GET") return o.rulesFail?.value ? json(route, { error: "the rules could not be read" }, 500) : json(route, rules);
+    if (p === "/api/server-requests") return json(route, requests);
+    if (p === "/api/keys") return json(route, { settings: { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: true }, keys: [], urls: { llm: "http://llm.localtest.me:8080", mcp: "http://mcp.localtest.me:8080/mcp" } });
+    if (p === "/api/budgets") return json(route, [{ name: "eng", group: "eng", groupLimit: 200, userLimit: 5, groupDollarLimit: "", userDollarLimit: "" }, { name: "ml", group: "ml", groupLimit: 10, userLimit: null, groupDollarLimit: "", userDollarLimit: "" }]);
+    if (/^\/api\/models\/[^/]+\/price$/.test(p) && m === "GET") return json(route, { price: null, suggestion: null, listError: "", licenceURL: "" });
+    if (p === "/api/models/unfinished" || p === "/api/changes" || p === "/api/groups") return json(route, []);
+    if (m !== "GET") return route.fulfill({ status: 204 });
+    return json(route, []);
+  });
+}
+
+export async function snap(page: Page, name: string) {
+  const dir = process.env.AMBIT_SCREENSHOTS_DIR;
+  if (!dir) return;
+  await page.waitForLoadState("networkidle");
+  await page.screenshot({ path: `${dir}/${name}.png` });
+}
+
+// The sign-in a live console needs; with mocked answers (no password) there is nothing to do. Call it in beforeEach.
+export async function signInIfLive(page: Page) {
+  if (!password) return;
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with bootstrap admin" }).click();
+  await page.getByLabel("Email Address").fill("admin@ambit.local");
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Login" }).click();
+  await expect(page.getByTestId("signed-in-as")).toHaveText("Signed in as admin (bootstrap)");
+}
+
+export const panel = (page: Page) => page.locator("[data-quick-look]");
+export const row = (page: Page, name: string) => page.locator(`[data-row="${name}"]`);

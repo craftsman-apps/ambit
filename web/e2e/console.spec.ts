@@ -160,8 +160,12 @@ test("MCP servers: tools are listed, and a request waits for another approver", 
   await expect(page.getByRole("heading", { name: "MCP servers" })).toBeVisible();
   const time = page.getByRole("row", { name: /^time\b/i }).first();
   await expect(time.getByText("Running")).toBeVisible();
-  await time.click();
-  await expect(page.getByText("get_current_time", { exact: true })).toBeVisible();
+  await time.getByText("Running").click(); // a row click opens the quick look (issue 479); the name opens the page with the tools
+  await expect(page.locator("[data-quick-look]").getByRole("heading", { name: /time/i })).toBeVisible();
+  await time.locator('a[href$="/servers/time"]').first().click();
+  await expect(page).toHaveURL(/\/servers\/time$/);
+  await expect(page.getByTestId("tool-get_current_time")).toContainText("Approved");
+  await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "MCP servers" }).click();
 
   const name = `ui-${Date.now().toString(36)}`; // unique per run; step 4b's cleanup removes requests
   await page.getByRole("button", { name: "Request a server" }).click();
@@ -175,6 +179,28 @@ test("MCP servers: tools are listed, and a request waits for another approver", 
   const card = page.getByTestId(`request-${name}`);
   await expect(card.getByText("You asked for this, so another approver decides.")).toBeVisible();
   await expect(card.getByRole("button", { name: /^Approve/ })).toHaveCount(0);
+});
+
+// Issue 479, against the real console: a row opens the quick look, the name opens the page, and the page holds the
+// test snippet with the name clients send. (e2e/detail-kit.spec.ts, model-detail.spec.ts and server-detail.spec.ts cover the states and the keyboard with mocked answers.)
+test("Models and MCP servers: the quick look and the page show real objects and a test snippet", async ({ page }) => {
+  await signInAsBootstrapAdmin(page);
+  await page.goto("/models");
+  const row = page.getByTestId("model-mock-unpriced");
+  const client = (await row.locator("td").nth(1).innerText()).trim();
+  await row.locator("td").nth(1).click();
+  await expect(page).toHaveURL(/\/models\?model=mock-unpriced$/);
+  await expect(page.locator("[data-quick-look]")).toContainText("mock-unpriced");
+  await row.locator('a[href$="/models/mock-unpriced"]').first().click();
+  await expect(page).toHaveURL(/\/models\/mock-unpriced$/);
+  await expect(page.getByTestId("model-snippet")).toContainText("/v1/chat/completions");
+  await expect(page.getByTestId("model-snippet")).toContainText(`"model":"${client}"`);
+  await snap(page, "5-model-page");
+  await page.goto("/servers/time");
+  await expect(page.getByTestId("tool-get_current_time")).toContainText("Approved");
+  // the call line names a tool only when the server marks one as read-only, so the test does not pin which
+  await expect(page.getByTestId("server-snippet")).toContainText('"method":"tools/list"');
+  await snap(page, "6-server-page");
 });
 
 test("MCP servers: a server already running elsewhere is requested by URL", async ({ page }) => {
@@ -389,30 +415,30 @@ spec: { provider: OpenAI, model: gpt-4o-mini, credentialsRef: { name: ambit-llm-
   });
   test.afterAll(() => { kubectl(["delete", "models.ambitproject.dev", "ui-gpt", "--ignore-not-found"]); });
 
-  test("Models page: an admin edits and removes a price", async ({ page }) => {
+  test("Model page: an admin edits and removes a price", async ({ page }) => {
     await signInAsBootstrapAdmin(page);
+    await page.goto("/models/mock-unpriced"); // Edit price is in the page header (issue 479)
+    const price = page.getByTestId("section-price");
+    await expect(price.getByText(/^No price/)).toBeVisible();
+    await page.getByRole("button", { name: "Edit price" }).click();
+    await page.getByLabel("Input $ per million").fill("1.00");
+    await page.getByLabel("Output $ per million").fill("4.00");
+    await page.getByRole("button", { name: "Save price" }).click();
+    await expect(price.getByText("$1.00 / $4.00 per million")).toBeVisible();
+    await page.getByRole("button", { name: "Edit price" }).click();
+    await page.getByRole("button", { name: "Remove price" }).click();
+    await expect(price.getByText(/^No price/)).toBeVisible();
     await page.goto("/models");
-    const row = page.getByTestId("model-mock-unpriced");
-    await expect(row.getByText("No price", { exact: true })).toBeVisible();
-    await row.getByRole("button", { name: "Edit price" }).click();
-    await row.getByLabel("Input $ per million").fill("1.00");
-    await row.getByLabel("Output $ per million").fill("4.00");
-    await row.getByRole("button", { name: "Save price" }).click();
-    await expect(row.getByText("$1.00 / $4.00 per million")).toBeVisible();
-    await row.getByRole("button", { name: "Edit price" }).click();
-    await row.getByRole("button", { name: "Remove price" }).click();
-    await expect(row.getByText("No price", { exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "LiteLLM licence" })).toBeVisible();
   });
 
-  test("Models page: Use this price saves the suggested price", async ({ page }) => {
+  test("Model page: Use this price saves the suggested price", async ({ page }) => {
     await signInAsBootstrapAdmin(page);
-    await page.goto("/models");
-    const row = page.getByTestId("model-ui-gpt");
-    await row.getByRole("button", { name: "Edit price" }).click();
-    await expect(row.getByText(/Suggested: \$0\.15 \/ \$0\.6 per million \(LiteLLM list of 2026-10-02, built in\)/)).toBeVisible();
-    await row.getByRole("button", { name: "Use this price" }).click();
-    await expect(row.getByText("$0.15 / $0.6 per million")).toBeVisible();
+    await page.goto("/models/ui-gpt");
+    await page.getByRole("button", { name: "Edit price" }).click();
+    await expect(page.getByText(/Suggested: \$0\.15 \/ \$0\.6 per million \(LiteLLM list of 2026-10-02, built in\)/)).toBeVisible();
+    await page.getByRole("button", { name: "Use this price" }).click();
+    await expect(page.getByTestId("section-price").getByText("$0.15 / $0.6 per million")).toBeVisible();
   });
 });
 
@@ -448,10 +474,9 @@ test.describe("add model", () => {
     const meta = (path: string) => kubectl(["get", "secret", `ambit-llm-${name}`, "-o", `jsonpath={${path}}`]).toString();
     const uid = meta(".metadata.uid");
     await signInAsBootstrapAdmin(page);
-    await page.goto("/models");
-    const row = page.getByTestId(`model-${name}`);
-    await row.getByRole("button", { name: "Change key" }).click();
-    const form = row.getByRole("form", { name: `Key of ${name}` });
+    await page.goto(`/models/${name}`);
+    await page.getByRole("button", { name: "Change key" }).click();
+    const form = page.getByRole("form", { name: `Key of ${name}` });
     await expect(form.getByLabel("New API key")).toHaveAttribute("type", "password");
     await form.getByLabel("New API key").fill("sk-e2e-new-not-a-real-key");
     await form.getByRole("button", { name: "Save key" }).click();
@@ -471,10 +496,9 @@ spec: { groups: [eng], models: [${name}] }
 ` });
     try {
       await signInAsBootstrapAdmin(page);
-      await page.goto("/models");
-      const row = page.getByTestId(`model-${name}`);
-      await row.getByRole("button", { name: "Delete" }).click();
-      const confirm = row.getByRole("group", { name: `Delete ${name}` });
+      await page.goto(`/models/${name}`);
+      await page.getByRole("button", { name: "Delete", exact: true }).click();
+      const confirm = page.getByRole("group", { name: `Delete ${name}` });
       await expect(confirm).toContainText(`The key Secret ambit-llm-${name} is deleted too.`);
       await confirm.getByRole("button", { name: "Delete model" }).click();
       await expect(confirm.getByRole("alert")).toContainText(`the access rules ${rule} name this model`);
@@ -482,10 +506,11 @@ spec: { groups: [eng], models: [${name}] }
       kubectl(["delete", "accessrules.ambitproject.dev", rule, "--ignore-not-found"]);
     }
     await page.reload();
-    const row = page.getByTestId(`model-${name}`);
-    await row.getByRole("button", { name: "Delete" }).click();
-    await row.getByRole("group", { name: `Delete ${name}` }).getByRole("button", { name: "Delete model" }).click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await page.getByRole("group", { name: `Delete ${name}` }).getByRole("button", { name: "Delete model" }).click();
     await expect(page.getByTestId("model-notice")).toContainText(`Model ${name} deleted. Its Secret ambit-llm-${name} was removed.`);
+    await expect(page.getByTestId("deleted-banner")).toBeVisible(); // the page says the model is gone and turns its actions off
+    await page.goto("/models");
     await expect(page.getByTestId(`model-${name}`)).toHaveCount(0);
     expect(kubectl(["get", "secret", "-o", "name"]).toString()).not.toContain(`secret/ambit-llm-${name}\n`);
   });
@@ -537,7 +562,7 @@ test("admin adds an app from a preset, reads its tools with their own account, a
   await page.getByRole("button", { name: "Create access rule" }).click();
   await expect(page.getByText(/Groups: eng/)).toBeVisible();
   await goTo(page, /MCP servers/);
-  await page.getByText(name, { exact: true }).first().click();
+  await page.goto(`/servers/${name}`); // the tools and who read them are on the server page (issue 479)
   await expect(page.getByTestId(`reader-${name}`)).toContainText("Tools read with");
   await snap(page, "4-servers-reader");
   } finally {

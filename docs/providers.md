@@ -125,7 +125,7 @@ lists the key under **Keys without a model**, with **Remove key**.
 
 ### Change a model's key
 
-On the Models page an admin clicks **Change key** on a model's row, enters the new key and clicks **Save key**. The
+On the model's page (click the model's name on the Models page) an admin clicks **Change key** in the header, enters the new key and clicks **Save key**. The
 console writes it into the same Secret `ambit-llm-<name>` (same object, new value) and records who changed it and
 when in the annotations `ambitproject.dev/key-changed-by` and `ambitproject.dev/key-changed-at`. The key is never
 shown, logged or put in Git. This is the same in GitOps mode: the Model does not change, so there is no pull request.
@@ -145,7 +145,7 @@ them against real AWS and Google accounts. The Secret entries are the ones the g
 
 ### Delete a model
 
-On the Models page an admin clicks **Delete**, then **Delete model**. The console refuses while something names the
+On the model's page an admin clicks **Delete** in the **Danger zone**, then **Delete model**. The console refuses while something names the
 model, and says what:
 
 - an AccessRule that lists it in `models`;

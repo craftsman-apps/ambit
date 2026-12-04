@@ -1,0 +1,331 @@
+// The detail kit (issue 479): one way to look at one object, for Models, MCP servers and the pages that follow
+// (Agents, Keys, Service accounts, Access rule form, Audit call panel). docs/maintainers/console-detail-kit.md says how to use it.
+//
+// The rule: a row click opens a quick-look panel on the right, the name opens the full page, and the panel is the top
+// four sections of the page, drawn by the same components. The order of sections on every detail view:
+//   1 header · 2 problem banner · 3 facts · 4 who can use it · 5 own sub-list · 6 test · 7 recent use · 8 history · 9 danger zone
+// A section with no data in this release is left out, except "Who can use it", whose empty state is information.
+//
+// The pieces:
+//   useQuickLook(kind, names)  list side: URL (?model=), Back, keyboard, row props
+//   QuickLook                  the panel content (SideLayout is the column or the drawer around it)
+//   Crumbs                     linked breadcrumbs for the top bar (Shell's crumb prop)
+//   DetailPage, PageNav        the page layout and its in-page section links
+//   DetailHeader, Menu         section 1
+//   Problems, Facts, Section, Empty, DangerZone    sections 2 to 9
+//   useDetail, DetailGate      loading, not found, not allowed, error and deleted states
+import { createContext, useContext, useEffect, useRef, type ReactNode } from "react";
+import { Link, useNavigate, useRouter, useRouterState, useSearch } from "@tanstack/react-router";
+import type { UseQueryResult } from "@tanstack/react-query";
+import { ApiError } from "@/api";
+import { Button } from "@/components/ui/button";
+import { useLayout } from "@/lib/panels";
+import { cn } from "@/lib/utils";
+import { deletedText, forbiddenText, kinds, neighbour, notFoundText, type Kind } from "@/lib/detail";
+
+const InPanel = createContext(false);
+const DetailState = createContext({ deleted: false });
+// True on a page whose object was deleted while it was open: buttons that change the object are disabled.
+export const useDeleted = () => useContext(DetailState).deleted;
+
+// Enter on a row asks for focus to move to the panel heading once the panel shows (wantPanelFocus).
+// pending is a time limit: a request that no heading took in time (the panel is slow to load) is dropped, so it cannot
+// pull focus away later.
+const panelFocus = { until: 0 };
+const wantPanelFocus = () => { panelFocus.until = Date.now() + 2000; };
+
+const isField = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input, textarea, select, [contenteditable='true']");
+const focusRow = (name: string) => setTimeout(() => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(name)}"]`)?.focus(), 0);
+
+// ---- List side: URL, Back, keyboard -------------------------------------------------------------------------------
+
+// Quick look state of a list page, held in the query string (?model=<object name>).
+//  - The first open adds a history entry; moving to another row replaces it, so one Back closes the panel.
+//  - Enter on a row opens it and moves focus to the panel heading. Up and Down, from a row or the heading, select the
+//    previous or next row and the panel follows. Esc closes it and returns focus to the row.
+//  - At phone width a panel is just a page: a row click opens the full page.
+// The panel itself sits in the list's SideLayout (components/side-layout.tsx): beside the list when wide, in a drawer on
+// a tablet, not drawn on a phone. SideLayout owns its width, its close-on-Esc drawer and its accessible name.
+// opts.page false: the kind has no page, so a row click at phone width keeps the panel. opts.drop: query parameters
+// that a row click removes (the access rules list drops ?edit=, so the form closes when another rule is chosen).
+export function useQuickLook(kind: Kind, names: string[], pagePath: (name: string) => string, opts: { page?: boolean; drop?: string[] } = {}) {
+  const { param } = kinds[kind];
+  const search = useSearch({ strict: false }) as Record<string, unknown>;
+  const selected = typeof search[param] === "string" ? (search[param] as string) : undefined;
+  const layout = useLayout();
+  const navigate = useNavigate();
+  const router = useRouter();
+  // This list pushed the entry that shows the panel: closing goes Back instead of adding another entry.
+  const pushed = useRouterState({ select: (s) => (s.location.state as { quickLook?: boolean }).quickLook === true });
+
+  const open = (name: string, byKeyboard = false) => {
+    if (opts.page !== false && layout === "phone") { navigate({ to: pagePath(name) } as never); return; }
+    if (byKeyboard && name === selected) { document.querySelector<HTMLElement>("[data-detail-title]")?.focus(); return; } // already open: nothing navigates, so move focus now
+    if (byKeyboard) wantPanelFocus();
+    const without = (p: Record<string, unknown>) => Object.fromEntries(Object.entries(p).filter(([k]) => !opts.drop?.includes(k)));
+    navigate({ search: ((p: Record<string, unknown>) => ({ ...without(p), [param]: name })) as never, replace: selected !== undefined, state: { quickLook: selected === undefined || pushed } as never, resetScroll: false });
+  };
+  // Esc can reach close() twice (this list and the tablet drawer both listen); the guard lets it run once per selection.
+  const closed = useRef<string | undefined>(undefined);
+  useEffect(() => { closed.current = undefined; }, [selected]);
+  const close = () => {
+    if (selected === undefined || closed.current === selected) return;
+    closed.current = selected;
+    if (pushed) router.history.back();
+    else navigate({ search: ((p: Record<string, unknown>) => ({ ...p, [param]: undefined })) as never, replace: true, state: {} as never, resetScroll: false });
+    focusRow(selected);
+  };
+
+  useEffect(() => {
+    if (selected === undefined || (layout === "phone" && opts.page !== false)) return; // on a phone the panel is not drawn
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || isField(e.target)) return;
+      const t = e.target as HTMLElement;
+      if (e.key === "Escape") {
+        if (t.closest("details[open]")) return; // Esc closes an open menu first (the menu handles it)
+        e.preventDefault(); close();
+      } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && t.closest("[data-row], [data-detail-title]")) {
+        e.preventDefault();
+        const next = neighbour(names, selected, e.key === "ArrowDown" ? 1 : -1);
+        if (next && next !== selected) {
+          // In the tablet drawer (modal) focus stays in the panel: the new heading takes it. Elsewhere it follows to the row.
+          open(next, layout === "tablet");
+          if (layout !== "tablet") focusRow(next);
+        }
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  });
+
+  return {
+    selected, open, close,
+    // Spread on the row's <tr>: reachable with Tab, opens with Enter, Space or a click; links and buttons inside keep their own click.
+    rowProps: (name: string) => ({
+      tabIndex: 0, "data-row": name, "aria-current": selected === name ? ("true" as const) : undefined,
+      onClick: (e: React.MouseEvent) => { if (!(e.target as HTMLElement).closest("a, button, input, select, textarea, summary")) open(name); },
+      onKeyDown: (e: React.KeyboardEvent) => { if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) { e.preventDefault(); open(name, true); } },
+    }),
+    rowClass: (name: string) => cn("cursor-pointer border-b border-line-soft align-top hover:bg-sunken focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent",
+      selected === name && "bg-selected shadow-[inset_2px_0_0_var(--color-accent)]"),
+  };
+}
+
+// The panel content: a close button, a link to the full page, and the object's sections (1 to 4) inside. The list puts it
+// in SideLayout's `side` and gives SideLayout the accessible name ("Quick look: <name>"), the width and the drawer.
+// top: a bar above the toolbar (the servers panel says how many requests wait for an approver).
+export function QuickLook({ fullPage, onClose, top, children }: { fullPage: string; onClose: () => void; top?: ReactNode; children: ReactNode }) {
+  const drawer = useLayout() === "tablet"; // the drawer has its own close button
+  return (
+    <div className="min-w-0" data-quick-look>
+      <InPanel.Provider value={true}>
+        {top}
+        <div className="mb-3 flex items-center justify-between gap-2 text-small">
+          <Link to={fullPage} className="text-accent-text underline">Open full page →</Link>
+          {!drawer && <button type="button" onClick={onClose} className="rounded-md border border-line bg-surface px-2 py-0.5 text-ink focus-visible:outline-2 focus-visible:outline-accent">Close <span className="text-muted">Esc</span></button>}
+        </div>
+        {children}
+      </InPanel.Provider>
+    </div>
+  );
+}
+
+// ---- Page side ----------------------------------------------------------------------------------------------------
+
+export type Crumb = { label: string; to?: string; search?: Record<string, string | undefined> };
+// Linked breadcrumbs for the top bar: `Govern / Models / z-ai-glm-5-3`. The section word has no link; the list link
+// can carry the list's filter, sort and selected row in `search`.
+export function Crumbs({ items }: { items: Crumb[] }) {
+  return (
+    <nav aria-label="Breadcrumb">
+      <ol className="flex flex-wrap items-center gap-x-1.5 text-muted">
+        {items.map((c, i) => (
+          <li key={i} className="flex items-center gap-x-1.5">
+            {i > 0 && <span aria-hidden>/</span>}
+            {c.to ? <Link to={c.to} search={c.search as never} className="underline hover:text-ink">{c.label}</Link>
+              : i === items.length - 1 ? <span aria-current="page" className="font-mono text-ink">{c.label}</span> : <span>{c.label}</span>}
+          </li>
+        ))}
+      </ol>
+    </nav>
+  );
+}
+
+// The page layout. nav: the sections, for the in-page links. A link in the address (#test) scrolls to its section
+// once `ready` (the data is in), because the section does not exist before that.
+export function DetailPage({ nav, ready, children }: { nav: [id: string, label: string][]; ready: boolean; children: ReactNode }) {
+  useEffect(() => {
+    const id = window.location.hash.slice(1);
+    if (ready && id) document.getElementById(id)?.scrollIntoView();
+  }, [ready]);
+  return (
+    <article className="max-w-4xl p-5">
+      {children}
+      {ready && nav.length > 0 && <PageNav items={nav} />}
+    </article>
+  );
+}
+export function PageNav({ items }: { items: [id: string, label: string][] }) {
+  return (
+    <nav aria-label="On this page" className="mt-8 border-t border-line pt-3 text-small">
+      <ul className="flex flex-wrap gap-x-4 gap-y-1">
+        {items.map(([id, label]) => <li key={id}><Link to="." hash={id} className="text-accent-text underline">{label}</Link></li>)}
+      </ul>
+    </nav>
+  );
+}
+
+// ---- Sections -----------------------------------------------------------------------------------------------------
+
+// The object's name as a heading. h1 on a page, h2 in the panel; tabIndex -1 so Enter on a row can move focus here.
+// level and className: for a panel that is not a QuickLook shell (the access rules panel).
+// takesFocus false: this heading is a placeholder (the loading skeleton), so it leaves the pending focus to the real one.
+export function TitleHeading({ children, level, className, takesFocus = true }: { children: ReactNode; level?: 1 | 2; className?: string; takesFocus?: boolean }) {
+  const inPanel = useContext(InPanel);
+  const ref = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (takesFocus && (inPanel || level === 2) && Date.now() < panelFocus.until) { panelFocus.until = 0; ref.current?.focus(); }
+  });
+  const H = (level ?? (inPanel ? 2 : 1)) === 2 ? "h2" : "h1";
+  return <H ref={ref} tabIndex={-1} data-detail-title className={cn(className ?? "text-h1 font-semibold tracking-tight", "outline-none focus-visible:outline-2 focus-visible:outline-accent")}>{children}</H>;
+}
+
+// Section 1. title: the display name; name: the object name (monospace, the one in the URL); status: a <Status>;
+// actions: the main buttons, the same words and order on the row, the panel and the page; menu: <Menu> for the rest.
+export function DetailHeader({ title, name, status, actions, menu }: { title?: string; name: string; status?: ReactNode; actions?: ReactNode; menu?: ReactNode }) {
+  return (
+    <header className="mb-4 flex flex-wrap items-start justify-between gap-3">
+      <div className="min-w-0">
+        <TitleHeading>{title || name}</TitleHeading>
+        {title && title !== name && <p className="break-all font-mono text-small text-muted">{name}</p>}
+        {status && <p className="mt-1">{status}</p>}
+      </div>
+      {(actions || menu) && <div className="flex flex-wrap items-center gap-2">{actions}{menu}</div>}
+    </header>
+  );
+}
+
+// The "⋯" menu of the actions that are not main ones. A native <details>: Tab, Enter and Space work without a script.
+export function Menu({ children }: { children: ReactNode }) {
+  return (
+    <details className="relative">
+      <summary aria-label="More actions" className="cursor-pointer list-none rounded-md border border-line bg-surface px-2.5 py-1.5 text-body font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">⋯</summary>
+      <div className="absolute right-0 z-10 mt-1 flex min-w-40 flex-col gap-1 rounded-md border border-line bg-surface p-1.5 shadow-md">{children}</div>
+    </details>
+  );
+}
+
+// Section 2: what is wrong, one line each, most serious first. Nothing is drawn when nothing is wrong.
+export function Problems({ items, tone = "warn" }: { items: string[]; tone?: "warn" | "bad" }) {
+  if (items.length === 0) return null;
+  return (
+    <div className="mb-4 space-y-2" data-testid="problems">
+      {items.map((t) => <p key={t} role="status" className={cn("rounded-md border p-2.5", tone === "bad" ? "border-bad" : "border-warn bg-warn-soft")}>{t}</p>)}
+    </div>
+  );
+}
+
+// Section 3: facts as a list of label and value.
+export function Facts({ items }: { items: [label: string, value: ReactNode][] }) {
+  return (
+    <dl className="mb-5 grid grid-cols-[minmax(6rem,9rem)_1fr] gap-x-3 gap-y-2">
+      {items.map(([label, value]) => <div key={label} className="contents"><dt className="text-muted">{label}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{value}</dd></div>)}
+    </dl>
+  );
+}
+
+type Q = Pick<UseQueryResult, "isLoading" | "isError" | "error" | "refetch">;
+const Lines = () => (
+  <div className="space-y-2" aria-hidden>
+    {[0, 1, 2].map((i) => <div key={i} className="h-4 rounded bg-line-soft motion-safe:animate-pulse" style={{ width: `${90 - i * 15}%` }} />)}
+  </div>
+);
+
+// A section with an anchor (#id). query: when the section reads its own data, a failed read shows the message and a
+// Retry button here and nowhere else, and a read in progress shows grey lines. A query that is switched off (enabled: false) is not loading: the section shows its children.
+export function Section({ id, title, query, children }: { id: string; title: string; query?: Q; children: ReactNode }) {
+  const inPanel = useContext(InPanel);
+  const H = inPanel ? "h3" : "h2";
+  return (
+    <section id={id} aria-labelledby={`${id}-heading`} className="mb-6 scroll-mt-4" data-testid={`section-${id}`}>
+      <H id={`${id}-heading`} className="mb-2 font-mono text-label uppercase tracking-[.12em] text-muted">{title}</H>
+      {query?.isError ? <ErrorWithRetry error={query.error} onRetry={() => query.refetch()} />
+        : query?.isLoading ? <div role="status" aria-label="Loading"><Lines /></div> : children}
+    </section>
+  );
+}
+
+// One sentence that says what an empty section means and what to do.
+export const Empty = ({ children }: { children: ReactNode }) => <p className="text-muted">{children}</p>;
+
+// Section 9. The confirm that names the object is the caller's: it is the last thing in the zone.
+export function DangerZone({ children }: { children: ReactNode }) {
+  return (
+    <section id="danger" aria-labelledby="danger-heading" className="mb-6 scroll-mt-4 rounded-md border border-bad p-3" data-testid="section-danger">
+      <h2 id="danger-heading" className="mb-2 font-mono text-label uppercase tracking-[.12em] text-bad">Danger zone</h2>
+      {children}
+    </section>
+  );
+}
+
+// ---- States of the whole object -----------------------------------------------------------------------------------
+
+// Not allowed is told in words, whatever the server said: a 403 never shows as "403" or as the raw message.
+export const errorText = (e: unknown, what = "this") => e instanceof ApiError && e.status === 403 ? forbiddenText(what) : e instanceof Error ? e.message : String(e);
+
+function ErrorWithRetry({ error, onRetry, what }: { error: unknown; onRetry: () => void; what?: string }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3" role="alert">
+      <p className="text-bad">{errorText(error, what)}</p>
+      <Button type="button" variant="outline" className="w-auto" onClick={onRetry}>Retry</Button>
+    </div>
+  );
+}
+
+// Loading: the header and three grey lines, never a blank area.
+// level: 2 for a panel that is not inside QuickLook (the access rules panel), so the page keeps its one h1.
+export function DetailSkeleton({ level }: { level?: 1 | 2 } = {}) {
+  return (
+    <div role="status" aria-label="Loading" aria-busy="true">
+      <header className="mb-4"><TitleHeading level={level} takesFocus={false}>Loading…</TitleHeading></header>
+      <Lines />
+    </div>
+  );
+}
+
+// What a list read says about one object. The first version reads the list endpoints (GET /api/models,
+// GET /api/servers): there is no single-object endpoint yet, so a direct link to a page loads the whole list. That is
+// fine at today's sizes (tens of objects); add GET /api/<kind>/{name} when lists grow.
+// An object that was there and is gone is "deleted" (someone removed it while it was open); one never seen is "notFound".
+// key: the object's name; the object seen before is forgotten when the key changes (Back from one page to another).
+// A refused read (403) wins over the data kept from an earlier read; another failed refresh keeps showing that data.
+export function useDetail<T>(list: UseQueryResult<T[]>, find: (x: T) => boolean, key: string) {
+  const item = list.data?.find(find);
+  const seen = useRef<{ key: string; item: T }>(undefined);
+  if (item) seen.current = { key, item };
+  const gone = seen.current?.key === key ? seen.current.item : undefined;
+  const refused = list.isError && list.error instanceof ApiError && list.error.status === 403;
+  const state: "loading" | "error" | "forbidden" | "notFound" | "deleted" | "ok" =
+    list.isLoading ? "loading"
+    : refused ? "forbidden"
+    : !list.data ? "error"
+    : item ? "ok" : gone ? "deleted" : "notFound";
+  return { state, item: item ?? gone, error: list.error, retry: () => list.refetch() };
+}
+
+// Draws the states that replace the object, or the object. A deleted object still shows what was there, under a
+// banner, with its actions off (useDeleted()). listHref: where "back to the list" goes.
+export function DetailGate({ state, kind, name, error, onRetry, listHref, children }:
+  { state: ReturnType<typeof useDetail>["state"]; kind: Kind; name: string; error: unknown; onRetry: () => void; listHref: string; children: ReactNode }) {
+  const back = <Link to={listHref} className="text-accent-text underline">Back to {kinds[kind].listLabel}</Link>;
+  if (state === "loading") return <DetailSkeleton />;
+  if (state === "error") return <div className="space-y-2"><ErrorWithRetry error={error} onRetry={onRetry} />{back}</div>;
+  if (state === "forbidden") return <div className="space-y-2"><p role="alert">{forbiddenText(`the ${kinds[kind].listLabel.toLowerCase()}`)}</p>{back}</div>;
+  if (state === "notFound") return <div className="space-y-2"><TitleHeading>{name}</TitleHeading><p role="alert">{notFoundText(kind, name)}</p>{back}</div>;
+  return (
+    <DetailState.Provider value={{ deleted: state === "deleted" }}>
+      {state === "deleted" && <p role="alert" className="mb-4 rounded-md border border-bad p-2.5" data-testid="deleted-banner">{deletedText(kind)} {back}</p>}
+      {children}
+    </DetailState.Provider>
+  );
+}

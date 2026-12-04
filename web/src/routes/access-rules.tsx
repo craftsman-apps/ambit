@@ -9,6 +9,7 @@ import { PullRequestNotice } from "@/components/pull-request";
 import { Button } from "@/components/ui/button";
 import { FieldError, NameField, SubmitBar, useCreateForm } from "@/components/form";
 import { ruleProblems } from "@/lib/forms";
+import { DetailSkeleton, TitleHeading, useQuickLook } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { SideLayout } from "@/components/side-layout";
 import { cn } from "@/lib/utils";
@@ -54,10 +55,12 @@ export function AccessRulesPage() {
   const data = useMemo(() => (rules.data ?? []).filter((r) => filter === "all" || r.ready !== "True"), [rules.data, filter]);
   const table = useTable({ features, columns, data }, (state) => state);
   const attention = (rules.data ?? []).filter((r) => r.ready !== "True").length;
+  // Rows are reachable with Tab; Enter or Space opens the panel, the arrows and Esc work (issue 479). There is no rule page yet.
+  const ql = useQuickLook("rule", table.getRowModel().rows.map((r) => r.original.name), () => "/access-rules", { page: false, drop: ["edit"] });
 
   return (
     <Shell crumb="Govern / Access rules">
-      <SideLayout kind="rules" label="Rule details" open={!!(edit || selected)} onClose={() => navigate({ search: {} })}
+      <SideLayout kind="rules" label="Rule details" open={!!(edit || selected)} onClose={() => { if (edit) navigate({ search: {} }); else ql.close(); }}
         side={edit ? <RuleForm name={edit === "new" ? undefined : edit} repository={config.data?.repository} onDone={(n) => navigate({ search: n ? { rule: n } : {} })} />
           : selected ? <RuleDetailPanel name={selected} isAdmin={isAdmin} gitops={gitops} repository={config.data?.repository}
               onEdit={() => navigate({ search: { edit: selected } })} onDeleted={() => navigate({ search: {} })} />
@@ -105,10 +108,7 @@ export function AccessRulesPage() {
             </thead>
             <tbody>
               {table.getRowModel().rows.map((row) => (
-                <tr key={row.id} onClick={() => navigate({ search: { rule: row.original.name } })} tabIndex={0}
-                  onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); navigate({ search: { rule: row.original.name } }); } }}
-                  className={cn("cursor-pointer border-b border-line-soft align-top hover:bg-sunken",
-                    selected === row.original.name && "bg-selected shadow-[inset_2px_0_0_var(--color-accent)]")}>
+                <tr key={row.id} {...ql.rowProps(row.original.name)} className={ql.rowClass(row.original.name)}>
                   {row.getAllCells().map((c) => <td key={c.id} className="px-3 py-2.5"><table.FlexRender cell={c} /></td>)}
                 </tr>
               ))}
@@ -133,13 +133,13 @@ function RuleDetailPanel({ name, isAdmin, gitops, repository, onEdit, onDeleted 
     mutationFn: () => sendJSON("DELETE", `/api/access-rules/${encodeURIComponent(name)}`),
     onSuccess: (res) => { qc.invalidateQueries(); if (isProposed(res)) setPR(res.pullRequest); else onDeleted(); },
   });
-  if (q.isPending) return null;
+  if (q.isPending) return <DetailSkeleton level={2} />;
   if (q.isError) return <p className="text-bad">{q.error.message}</p>;
   const r = q.data;
   return (
     <div className="space-y-5">
       <div>
-        <h2 className="text-h2 font-medium">{r.displayName || r.name}</h2>
+        <TitleHeading level={2} className="text-h2 font-medium">{r.displayName || r.name}</TitleHeading>
         {r.displayName && <p className="font-mono text-small text-muted">{r.name}</p>}
         <p className="text-small text-muted">AccessRule · {r.gitManaged ? "managed in Git" : r.createdBy ? `created in the console by ${r.createdBy}` : "applied directly to the cluster (for example with kubectl)"}</p>
       </div>

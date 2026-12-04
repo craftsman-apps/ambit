@@ -175,7 +175,7 @@ func (g *GitHub) api(ctx context.Context, method, path string, in, out any) erro
 type FileChange struct {
 	Path    string
 	Content []byte
-	// MustBeNew makes the call fail with ErrAlreadyInRepo when the file exists: a create must not replace a merged
+	// MustBeNew makes the call fail with ErrAlreadyInRepo when the file exists: a create or add must not replace a merged
 	// object that the cluster does not show yet (Argo CD has not synced it).
 	MustBeNew bool
 }

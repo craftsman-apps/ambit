@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/apprecord"
@@ -257,12 +258,17 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 	writeJSON(w, http.StatusOK, map[string]any{"approved": changed})
 }
 
+// inRepoMessage answers an add of a Server whose file is already on the base branch: the add would replace it.
+func inRepoMessage(repository, name, orElse string) string {
+	return fmt.Sprintf("The repository %s already has servers/%s.yaml on its base branch, so adding it again would replace that file. A pull request for it may be merged and not yet applied: wait for the sync, or %s.", repository, name, orElse)
+}
+
 func requestView(q v1.ServerRequest) RequestView {
 	v := RequestView{Name: q.Name, ServerName: q.Spec.ServerName, DisplayName: q.Spec.Server.DisplayName, Image: q.Spec.Server.Image,
 		URL: q.Spec.Server.URL, Connection: q.Spec.Server.Connection,
 		Transport: q.Spec.Server.Transport, Reason: q.Spec.Reason, RequestedBy: q.Spec.RequestedBy, RequestedAt: q.CreationTimestamp.Time,
 		Decision: q.Status.Decision, DecidedBy: q.Status.DecidedBy, Comment: q.Status.Comment, PullRequest: q.Status.PullRequest}
-	if q.Status.DecidedAt != nil {
+	if q.Status.DecidedAt != nil && q.Status.Decision != "" { // before a decision it is the time of a claim
 		t := q.Status.DecidedAt.Time
 		v.DecidedAt = &t
 	}
@@ -469,6 +475,11 @@ func (c *Catalog) waiting(w http.ResponseWriter, r *http.Request, s Session, ref
 		writeErr(w, http.StatusConflict, fmt.Sprintf("this request was already %s by %s", strings.ToLower(q.Status.Decision), q.Status.DecidedBy))
 		return nil, false
 	}
+	if by := claimedBy(&q); by != "" {
+		c.recordApp(r.Context(), requestEvent(refused, s, &q, "being approved by "+by), &q)
+		writeErr(w, http.StatusConflict, "this request is being approved by "+by+" right now; reload in a moment")
+		return nil, false
+	}
 	return &q, true
 }
 
@@ -504,6 +515,50 @@ func (c *Catalog) refuseTools(ctx context.Context, s Session, name, reason strin
 	c.recordApp(ctx, AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: name, Reason: reason}, obj)
 }
 
+// An approval claims the request before it creates the Server (or opens the pull request): it writes who is approving
+// into the request's status (pullRequestBy, with decidedAt as the time and no decision). The write carries the
+// resourceVersion that was read, so a deny or withdraw written in between makes the claim fail; one that comes later
+// finds the claim (waiting) and is refused. A decision cannot be undone once written (CRD rule), which is why the claim,
+// which can be released, comes first. A claim older than claimTTL (the console stopped before it finished) is ignored.
+const claimTTL = 10 * time.Minute
+
+// claimedBy is who is approving the request right now, or "".
+func claimedBy(q *v1.ServerRequest) string {
+	st := q.Status
+	if st.Decision != "" || st.PullRequestBy == "" || st.DecidedAt == nil || time.Since(st.DecidedAt.Time) > claimTTL {
+		return ""
+	}
+	return st.PullRequestBy
+}
+
+// claim writes the claim for approver s on q. On a conflict (someone decided first) it answers and returns false.
+// release puts the status back as it was; call it when the create fails.
+func (c *Catalog) claim(w http.ResponseWriter, r *http.Request, s Session, q *v1.ServerRequest) (release func(), ok bool) {
+	prev := q.Status
+	now := metav1.Now()
+	// The branch of an earlier, closed pull request goes too: followPR must not credit this approver for it.
+	q.Status.PullRequestBy, q.Status.PullRequestBranch, q.Status.DecidedAt = s.Email, "", &now
+	if err := c.Client.Status().Update(r.Context(), q); err != nil {
+		q.Status = prev
+		if apierrors.IsConflict(err) {
+			c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "someone else decided first"), q)
+			writeErr(w, http.StatusConflict, "someone else decided on this request first; reload")
+		} else {
+			apiErr(w, err)
+		}
+		return nil, false
+	}
+	return func() {
+		// Not the request's context: a client that left must not leave the claim behind.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		defer cancel()
+		q.Status = prev
+		if err := c.Client.Status().Update(ctx, q); err != nil {
+			slog.Warn("could not release the claim on a server request; it expires by itself", "request", q.Name, "ttl", claimTTL, "err", err)
+		}
+	}, true
+}
+
 // decide records the decision on the request. The request's status can change only once (CRD rule),
 // and the resourceVersion check makes a second, concurrent decision fail instead of overwrite.
 func (c *Catalog) decide(w http.ResponseWriter, r *http.Request, s Session, q *v1.ServerRequest, decision, comment string) bool {
@@ -526,6 +581,11 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 	if !decodeInto(w, r, &in) {
 		return
 	}
+	// Checked before the claim: the decision is written after the Server exists, and the CRD refuses a longer comment.
+	if n := utf8.RuneCountInString(in.Comment); n > 2000 {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("The comment is too long: at most 2000 characters (you typed %d).", n))
+		return
+	}
 	q, ok := c.pending(w, r, s, AppApproveRefused)
 	if !ok {
 		return
@@ -546,13 +606,23 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 			serverErr(w, err)
 			return
 		}
+		release, ok := c.claim(w, r, s, q)
+		if !ok {
+			return
+		}
 		pr, err := c.GitOps.Propose(r.Context(), "add", "Server", "servers", srv.Name, s.Email, manifest)
 		if err != nil {
+			release()
+			if errors.Is(err, ErrAlreadyInRepo) {
+				c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "the repository already has a file for this server"), q)
+				writeErr(w, http.StatusConflict, inRepoMessage(c.GitOps.Repository, srv.Name, "deny this request"))
+				return
+			}
 			writeErr(w, http.StatusBadGateway, "could not open a pull request in "+c.GitOps.Repository+": "+err.Error())
 			return
 		}
-		// The decision stays empty until the pull request is merged (followPR).
-		q.Status.PullRequest, q.Status.PullRequestBranch, q.Status.PullRequestBy, q.Status.Comment = pr.URL, pr.Branch, s.Email, in.Comment
+		// The decision stays empty until the pull request is merged (followPR); the claim ends here.
+		q.Status.PullRequest, q.Status.PullRequestBranch, q.Status.PullRequestBy, q.Status.Comment, q.Status.DecidedAt = pr.URL, pr.Branch, s.Email, in.Comment, nil
 		if err := c.Client.Status().Update(r.Context(), q); err != nil {
 			if apierrors.IsConflict(err) {
 				c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "someone else decided first"), q)
@@ -567,14 +637,20 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 		writeJSON(w, http.StatusAccepted, Proposed{PullRequest: pr})
 		return
 	}
+	release, ok := c.claim(w, r, s, q)
+	if !ok {
+		return
+	}
 	if err := c.Client.Create(r.Context(), srv); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
+			release()
 			apiErr(w, err)
 			return
 		}
 		// A retry after the status update failed finds its own Server; anything else is a real clash.
 		var existing v1.Server
 		if err := c.Client.Get(r.Context(), client.ObjectKeyFromObject(srv), &existing); err != nil || existing.Annotations[requestKey] != q.Name {
+			release()
 			c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "a server with this name already exists"), q)
 			writeErr(w, http.StatusConflict, fmt.Sprintf("a server named %q already exists; deny this request", q.Spec.ServerName))
 			return
@@ -653,6 +729,10 @@ func (c *Catalog) addServer(w http.ResponseWriter, r *http.Request, s Session) {
 			return
 		}
 		pr, err := c.GitOps.Propose(r.Context(), "add", "Server", "servers", srv.Name, s.Email, manifest)
+		if errors.Is(err, ErrAlreadyInRepo) {
+			writeErr(w, http.StatusConflict, inRepoMessage(c.GitOps.Repository, srv.Name, "choose another name"))
+			return
+		}
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, "could not open a pull request in "+c.GitOps.Repository+": "+err.Error())
 			return

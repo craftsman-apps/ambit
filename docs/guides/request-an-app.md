@@ -76,6 +76,8 @@ Write a comment if you want the requester to know why. The comment is optional, 
 
 A decision cannot be changed. If two approvers decide at the same moment, the second one gets the message "someone else decided on this request first".
 
+Approval takes the request first and creates the `Server` second. So when a deny or a withdrawal arrives at the same moment, exactly one of them wins: either the `Server` is created and the request says **Approved**, or nothing is created and the request says **Denied** or **Withdrawn**. A deny or a withdrawal that arrives while an approval is running gets the message "this request is being approved by ... right now". If the `Server` cannot be created, the request goes back to **Waiting for an approver**. If the console stops in the middle of an approval, the request can be decided again after 10 minutes.
+
 If the name of the server was taken by someone else after the request was sent, approval fails with "a server named ... already exists; deny this request".
 
 ### GitOps mode
@@ -86,6 +88,7 @@ When the console runs in GitOps mode, approval does not change the cluster. It o
 - When someone merges the pull request, the request shows **Approved**. The `Server` appears when Argo CD applies it. The merge is a second review.
 - If the pull request is closed without a merge, the request goes back to **Waiting for an approver**, with the note "pull request closed without merging". An approver can approve it again, which opens a new pull request, or deny it.
 - If the console cannot reach the Git host, the request shows **Pull request state unknown** and cannot be decided until it can.
+- If `servers/<name>.yaml` is already on the base branch of the repository (a pull request that was merged but not yet applied by Argo CD), approval is refused with a message that names the file, because the new pull request would replace it. The request stays waiting: wait for the sync, or deny it. The same check applies when an admin adds a server directly.
 
 See [Install on your cluster](../install.md), section "Argo CD and GitOps".
 
@@ -113,11 +116,11 @@ In the **Decisions** list, the name of a request links to the server's page, sec
 
 The console uses these calls. They are the same for scripts.
 
-**Add directly (admins only).** `POST /api/servers` takes the same JSON as a request (`serverName`, `displayName`, `image` or `url`, `connection`, `transport`, `reason`) and the same checks apply. For an admin it creates the `Server` at once and answers `201` with `{"name": "<server>"}`. The `Server` gets the annotation `ambitproject.dev/added-by` with the admin's email, and no `requested-by` or `approved-by`. The console lists it with `addedBy` and shows no approver. The reason, if given, is kept in the Audit record. A person who is not an admin gets `403`, and the attempt is recorded as `add-refused`. In GitOps mode the call opens a pull request with the `Server` and answers `202`, as an approval does; the `added` record carries the pull request link. Anyone who is not an admin keeps the rule above: they ask with `POST /api/server-requests`, and another person decides.
+**Add directly (admins only).** `POST /api/servers` takes the same JSON as a request (`serverName`, `displayName`, `image` or `url`, `connection`, `transport`, `reason`) and the same checks apply. For an admin it creates the `Server` at once and answers `201` with `{"name": "<server>"}`. The `Server` gets the annotation `ambitproject.dev/added-by` with the admin's email, and no `requested-by` or `approved-by`. The console lists it with `addedBy` and shows no approver. The reason, if given, is kept in the Audit record. A person who is not an admin gets `403`, and the attempt is recorded as `add-refused`. In GitOps mode the call opens a pull request with the `Server` and answers `202`, as an approval does (it answers `409` when `servers/<name>.yaml` is already on the base branch); the `added` record carries the pull request link. Anyone who is not an admin keeps the rule above: they ask with `POST /api/server-requests`, and another person decides.
 
 **Who could approve.** `GET /api/server-requests/approvers` answers `{"approvers": [{"email", "role"}]}`: the other approvers and admins who signed in to the console in the last 90 days. The person who asks is never in the list. Ambit has no list of users, so it knows only people who signed in. An empty list means nobody else is known who could decide, so a request would wait. The form uses this to warn before the request is sent, and to offer **add the server now** to an admin.
 
-**Withdraw.** `POST /api/server-requests/{name}/withdraw` (send a JSON body, `{}` or `{"comment": "..."}`, as for approve and deny) lets the person who made a request take it back while it waits. The request gets the decision `Withdrawn`, with `decidedBy` set to the requester, and stays as the record. Nobody else can withdraw it, admins included: they get `403` and a `withdraw-refused` record. A request that is already decided, or whose GitOps pull request is open, answers `409`.
+**Withdraw.** `POST /api/server-requests/{name}/withdraw` (send a JSON body, `{}` or `{"comment": "..."}`, as for approve and deny) lets the person who made a request take it back while it waits. The request gets the decision `Withdrawn`, with `decidedBy` set to the requester, and stays as the record. Nobody else can withdraw it, admins included: they get `403` and a `withdraw-refused` record, and an approver who disagrees denies. A request that is already decided, is being approved at that moment, or has an open GitOps pull request answers `409`. After a withdrawal the name can be requested again.
 
 If an install runs the CRDs of an earlier 0.7.0 build, upgrade the `ambit-crds` chart first: the `ServerRequest` status accepts `Withdrawn` only in the new CRD.
 
@@ -129,7 +132,7 @@ Approval does not give anyone access. An admin writes an access rule that names 
 
 | Where | What it holds |
 |---|---|
-| The `ServerRequest` object in the namespace `ambit-system` | Spec: the server name, the full server settings (the image digest or URL, the transport, the connection), the reason, and `requestedBy`. The creation time is the time of the request. Status: `decision` (`Approved`, `Denied` or `Withdrawn`), `decidedBy`, `decidedAt`, `comment`, and in GitOps mode `pullRequest`, `pullRequestBranch` and `pullRequestBy` (the decision is set when the pull request is merged). Kubernetes refuses a change of the spec and a change of a decision. The object is kept after the decision. |
+| The `ServerRequest` object in the namespace `ambit-system` | Spec: the server name, the full server settings (the image digest or URL, the transport, the connection), the reason, and `requestedBy`. The creation time is the time of the request. Status: `decision` (`Approved`, `Denied` or `Withdrawn`), `decidedBy`, `decidedAt`, `comment`, and in GitOps mode `pullRequest`, `pullRequestBranch` and `pullRequestBy` (the decision is set when the pull request is merged). While an approval is running, `pullRequestBy` and `decidedAt` hold the approver and the start time, with no decision. Kubernetes refuses a change of the spec and a change of a decision. The object is kept after the decision. |
 | The `Server` object | The annotations `ambitproject.dev/requested-by`, `ambitproject.dev/approved-by` and `ambitproject.dev/server-request` (the name of the request). The console shows them as **Approved by** and "asked for by". A server an admin added directly has `ambitproject.dev/added-by` instead. |
 | The console | The **Decisions** list under the servers: who asked, who decided, the comment, and the pull request link. |
 | The log of the console pod | One line for each request, approval and denial, with the request, the server, the image or URL, and the emails. One warning line for each refused attempt. |

@@ -166,3 +166,42 @@ func TestConnectCursorSeveralModels(t *testing.T) {
 		t.Fatalf("output:\n%s", out)
 	}
 }
+
+// The model the person had before Ambit comes back at disconnect, also after the person picked one of Ambit's models
+// and a refresh kept it or replaced it (Codex review of #516).
+func TestConnectRefreshKeepsTheOriginalModelUndoable(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		refresh []string // models of the refresh; the person picked "b"
+	}{{"pick kept", []string{"a", "b", "c"}}, {"pick replaced", []string{"c"}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, r := newGateway(t), newRig(t)
+			seed := strings.Replace(seedKilo, "\n}", ",\n  \"model\": \"openai/original\"\n}", 1)
+			conf := r.write(".config/kilo/kilo.jsonc", seed)
+			run := func(models ...string) {
+				args := []string{"connect", "kilocode", "--url", g.URL, "--key-file", r.keyFile(), "--yes", "--no-test", "--force"}
+				for _, m := range models {
+					args = append(args, "--model", m)
+				}
+				r.mustRun(args...)
+			}
+			run("a", "b")
+			c := r.readFile(conf)
+			r.write(".config/kilo/kilo.jsonc", strings.Replace(c, `"model": "ambit/a"`, `"model": "ambit/b"`, 1))
+			run(tc.refresh...)
+			r.mustRun("disconnect", "kilocode", "--yes")
+			if got := r.readFile(conf); !strings.Contains(got, `"model": "openai/original"`) || strings.Contains(got, "ambit/") {
+				t.Fatalf("disconnect did not give back the original model:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestModelArgsQuoteAndOmitListed(t *testing.T) {
+	if got := modelArgs([]string{"google/gemma-4-31b-it:free", "my model; rm x"}, false); got != " --model google/gemma-4-31b-it:free --model 'my model; rm x'" {
+		t.Errorf("got %q", got)
+	}
+	if got := modelArgs([]string{"a", "b"}, true); got != "" {
+		t.Errorf("models read from the gateway must give no flags: %q", got)
+	}
+}

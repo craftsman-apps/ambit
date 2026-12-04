@@ -78,6 +78,49 @@ func dropAmbitModel(d *Doc, sets []Set) {
 	}
 }
 
+func prevEntries(in Input) []Entry {
+	if in.Prev == nil {
+		return nil
+	}
+	return in.Prev.Entries
+}
+
+// lostModel returns the earlier record's entry for the default model at ptr when Remove left it in place (the person
+// picked another model in the tool). Its Previous is the value from before Ambit, which the new record must keep, or
+// disconnect could not give it back.
+func lostModel(prev []Entry, left []string, ptr string) *Entry {
+	if !slices.Contains(left, ptr) {
+		return nil
+	}
+	for _, e := range prev {
+		if e.Pointer == ptr {
+			return &e
+		}
+	}
+	return nil
+}
+
+// carryModel puts the value from before Ambit (lost.Previous) into the new record of the default model at ptr: into the
+// entry Apply wrote, or, when a picked model was kept and nothing was written, into a new entry for the kept value.
+func carryModel(entries []Entry, lost *Entry, ptr, kept string) []Entry {
+	if lost == nil {
+		return entries
+	}
+	for i := range entries {
+		if entries[i].Pointer == ptr {
+			entries[i].Previous = lost.Previous
+			if lost.Previous != nil {
+				entries[i].Inserted = ""
+			}
+			return entries
+		}
+	}
+	if kept == "" {
+		return entries
+	}
+	return append(entries, Entry{Pointer: ptr, Wrote: kept, Previous: lost.Previous})
+}
+
 // isAmbitModel reports whether raw (the JSON text of a current value) is "ambit/<model>": a model of Ambit's own
 // provider in opencode and Kilo Code. Replacing it is no conflict.
 func isAmbitModel(raw string) bool {

@@ -18,7 +18,7 @@ A release left in `pending-install` or `pending-upgrade` (a laptop that stopped 
 because someone else may still be working on it; see [ambit upgrade](cli.md#ambit-upgrade) for `--recover-pending`. Only on a
 cluster that `ambit local up` made (`--local`) is such a release recovered without a flag.
 
-After `ambit upgrade` (or `ambit update`), run `ambit connect <tool> --url <llm address>` again, without `--model`, to refresh the model list of a coding tool that does not read it from the gateway (opencode, Kilo Code, pi): it writes the models that your key may use now. See [Which models a tool shows](guides/coding-tools.md#which-models-a-tool-shows).
+After `ambit upgrade` (or `ambit update`), run `ambit connect <tool> --url <llm address>` again, without `--model` and with the other flags you used before (for example `--mcp-url`: a connect without it takes the MCP entry out), to refresh the model list of a coding tool that does not read it from the gateway (opencode, Kilo Code, pi): it writes the models that your key may use now. See [Which models a tool shows](guides/coding-tools.md#which-models-a-tool-shows).
 
 Which values stay:
 

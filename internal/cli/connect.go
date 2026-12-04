@@ -323,8 +323,9 @@ with one test call in the tool's own request format. The key is never written to
 opencode, Kilo Code and pi get every model in their config file, because they do not read the list themselves.
 Claude Code, Hermes Agent and Codex get the default model only: Claude Code and Hermes Agent read the list from the
 gateway, and Codex has no model list for a custom provider (use codex -m <model ID>). Cursor gets one model name
-step for each model. Run connect again to add models or take them out: the list in the file is replaced, and a
-model that you picked among Ambit's models in the tool stays the default. --dry-run needs --model.
+step for each model. Run connect again, with the same other flags (for example --mcp-url), to add models or take them
+out: the list in the file is replaced. In opencode, Kilo Code and pi, a model that you picked in the tool among the
+models of the list stays the default. --dry-run needs --model.
 
 Only user-level files are changed: ~/.claude/settings.json, ~/.codex/config.toml, ~/.config/opencode/opencode.json
 and, for opencode 1, a function in your shell profile; ~/.hermes/config.yaml, ~/.config/kilo/kilo.jsonc, and

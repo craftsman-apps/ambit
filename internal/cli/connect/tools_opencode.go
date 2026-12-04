@@ -150,6 +150,7 @@ func PlanOpenCode(in Input) (*Plan, error) {
 	modelValue := sets[1].Value
 	decidedModel := false
 	already := false
+	var left []string
 	if in.Prev != nil {
 		// Entries an earlier connect wrote are ours: take them out, and write them again below. The checks below
 		// run also when the entries are unchanged.
@@ -157,15 +158,24 @@ func PlanOpenCode(in Input) (*Plan, error) {
 		for _, e := range in.Prev.Entries {
 			decidedModel = decidedModel || e.Pointer == "/model" && e.Previous != nil
 		}
-		if _, err := d.Remove(in.Prev.Entries); err != nil {
+		var err error
+		if left, err = d.Remove(in.Prev.Entries); err != nil {
 			return nil, err
 		}
 	}
 	// A model that is still there now was not written by Ambit's last connect: if it is one of Ambit's models, the
-	// person picked it in the tool, and it stays.
-	all := sets
-	sets = keepPicked(d, sets, "ambit/", in.ModelIDs())
-	pickedKept := len(sets) < len(all)
+	// person picked it in the tool, and it stays (only after an earlier connect: before it, the value is the
+	// person's own).
+	lost := lostModel(prevEntries(in), left, "/model")
+	var kept string
+	pickedKept := false
+	if in.Prev != nil {
+		all := sets
+		sets = keepPicked(d, sets, "ambit/", in.ModelIDs())
+		if pickedKept = len(sets) < len(all); pickedKept {
+			kept, _ = d.Get("model")
+		}
+	}
 	// After the earlier connect's entries are out: an opencode 2 connect's own `providers` entry is no reason to
 	// refuse opencode 1 (#305).
 	if in.KeyFile == "" && opencodeV2(d) {
@@ -180,7 +190,7 @@ func PlanOpenCode(in Input) (*Plan, error) {
 			removed = append(removed, "/"+c+"/ambit") // it may hold a plain-text key: it stays in the backup only
 		}
 	}
-	if m, ok := d.Get("model"); ok && !decidedModel && !pickedKept && !isAmbitModel(m) && !jsonEqual(m, modelValue) {
+	if m, ok := d.Get("model"); ok && !decidedModel && !pickedKept && !(in.Prev != nil && isAmbitModel(m)) && !jsonEqual(m, modelValue) {
 		p.Conflicts = append(p.Conflicts, Conflict{What: "model is set to another value", Why: "opencode would keep using it instead of Ambit's"})
 	}
 	if len(p.Conflicts) > 0 && !in.Force {
@@ -195,11 +205,14 @@ func PlanOpenCode(in Input) (*Plan, error) {
 	for _, ptr := range removed {
 		d.Delete(splitPointer(ptr)...)
 	}
-	dropAmbitModel(d, sets)
+	if in.Prev != nil {
+		dropAmbitModel(d, sets)
+	}
 	entries, err := d.Apply(sets)
 	if err != nil {
 		return nil, err
 	}
+	entries = carryModel(entries, lost, "/model", kept)
 	p.After = d.Bytes()
 	p.Already = in.Exists && bytes.Equal(p.After, in.File) // a kept pick can leave the file as it is
 	p.Record = FileRecord{Path: in.Path, Entries: entries, Seed: seed, RemovedSecrets: removed, Created: !in.Exists}

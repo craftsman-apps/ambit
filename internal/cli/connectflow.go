@@ -276,7 +276,8 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 	// No --model: every model the key may use, read from the gateway (the key is needed for that, so it is resolved now).
 	var key string
 	reused, haveKey := false, false
-	if needsModels && len(f.models) == 0 {
+	listed := needsModels && len(f.models) == 0 // the models come from the gateway, not from --model
+	if listed {
 		if key, reused, err = a.resolveKey(ctx, d, st, url, f); err != nil {
 			return err
 		}
@@ -361,7 +362,7 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 		}
 	}
 	if len(conflicts) > 0 && !f.force {
-		args := "ambit connect " + tool + " --url " + url + modelArgs(f.models) + " --force"
+		args := "ambit connect " + tool + " --url " + url + modelArgs(f.models, listed) + " --force"
 		if tool == connect.ClaudeDesktopMCP {
 			args = "ambit connect " + tool + " --url " + url + " --force"
 		}
@@ -611,10 +612,17 @@ func first(xs []string) string {
 	return xs[0]
 }
 
-// modelArgs is the --model flags of a command line.
-func modelArgs(models []string) string {
+// modelArgs is the --model flags of a command line, quoted for a POSIX shell where an ID needs it. Models that were read
+// from the gateway give no flags: the command line that the person typed had none.
+func modelArgs(models []string, listed bool) string {
+	if listed {
+		return ""
+	}
 	var b strings.Builder
 	for _, m := range models {
+		if strings.Trim(m, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/:@+=-") != "" {
+			m = connect.Quote("linux", m)
+		}
 		b.WriteString(" --model " + m)
 	}
 	return b.String()

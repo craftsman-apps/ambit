@@ -19,6 +19,7 @@ func planJSON(in Input, sets []Set, user string) (*Plan, error) {
 		return nil, fmt.Errorf("%s is not valid JSON — %w", in.Path, err)
 	}
 	already := false
+	var left []string
 	decided := map[string]bool{}
 	prefix := "ambit/"
 	if user == "pi" {
@@ -30,13 +31,27 @@ func planJSON(in Input, sets []Set, user string) (*Plan, error) {
 		for _, e := range in.Prev.Entries {
 			decided[e.Pointer] = decided[e.Pointer] || e.Previous != nil
 		}
-		if _, err := d.Remove(in.Prev.Entries); err != nil {
+		var err error
+		if left, err = d.Remove(in.Prev.Entries); err != nil {
 			return nil, err
 		}
 	}
 	// A default model that is still there now was not written by Ambit's last connect: if it is one of Ambit's
-	// models, the person picked it in the tool, and it stays.
-	sets = keepPicked(d, sets, prefix, in.ModelIDs())
+	// models, the person picked it in the tool, and it stays (only after an earlier connect: before it, the value is
+	// the person's own).
+	modelPtr := "/model"
+	if user == "pi" {
+		modelPtr = "/defaultModel"
+	}
+	lost := lostModel(prevEntries(in), left, modelPtr)
+	var kept string
+	if in.Prev != nil {
+		all := sets
+		sets = keepPicked(d, sets, prefix, in.ModelIDs())
+		if len(sets) < len(all) {
+			kept, _ = d.Get(modelPtr[1:])
+		}
+	}
 	p := &Plan{}
 	var removed []string
 	for _, s := range sets {
@@ -49,7 +64,7 @@ func planJSON(in Input, sets []Set, user string) (*Plan, error) {
 		case strings.HasPrefix(s.Value, "{"):
 			p.Conflicts = append(p.Conflicts, Conflict{What: dotted(ptr) + " already exists", Why: "Ambit adds an entry of that name"})
 			removed = append(removed, ptr)
-		case !decided[ptr] && !(prefix != "" && ptr == "/model" && isAmbitModel(got)):
+		case !decided[ptr] && !(in.Prev != nil && prefix != "" && ptr == "/model" && isAmbitModel(got)):
 			p.Conflicts = append(p.Conflicts, Conflict{What: dotted(ptr) + " is set to another value", Why: user + " would keep using it instead of Ambit's"})
 		}
 	}
@@ -65,13 +80,14 @@ func planJSON(in Input, sets []Set, user string) (*Plan, error) {
 	for _, ptr := range removed {
 		d.Delete(splitPointer(ptr)...)
 	}
-	if prefix != "" {
+	if prefix != "" && in.Prev != nil {
 		dropAmbitModel(d, sets)
 	}
 	entries, err := d.Apply(sets)
 	if err != nil {
 		return nil, fmt.Errorf("%s — %w", in.Path, err)
 	}
+	entries = carryModel(entries, lost, modelPtr, kept)
 	p.After = d.Bytes()
 	p.Already = in.Exists && bytes.Equal(p.After, in.File) // a kept pick can leave the file as it is
 	p.Record = FileRecord{Path: in.Path, Entries: entries, Seed: seed, RemovedSecrets: removed, Created: !in.Exists}

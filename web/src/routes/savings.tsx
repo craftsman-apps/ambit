@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Shell } from "@/components/shell";
-import { getJSON } from "@/api";
+import { ApiError, getJSON } from "@/api";
 import { csvRow } from "@/lib/csv";
 import { bytes, compact, groupRows, resend, share, topGroups, usd, withResend, type Savings } from "@/lib/savings";
 
@@ -18,7 +18,7 @@ export function SavingsPage() {
   const [later, setLater] = useState(0);
   const s = res.data?.savings;
   const since = res.data?.since ? res.data.since.slice(0, 10) : "";
-  const missing = res.isError && /returned 404/.test(res.error.message);
+  const missing = res.isError && res.error instanceof ApiError && res.error.status === 404;
   return (
     <Shell crumb="Evidence / Savings">
       <section className="max-w-5xl space-y-5 p-5">

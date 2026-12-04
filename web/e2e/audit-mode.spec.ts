@@ -139,7 +139,7 @@ test("Add model in GitOps mode: the caveat says the key is not in Git; Bedrock a
   await form.getByLabel("API key").fill("sk-not-a-real-key");
   await form.getByRole("button", { name: "Create model" }).click();
   await expect(page.getByText("Pull request #3 opened")).toBeVisible();
-  expect(sent).toMatchObject({ name: "m1", provider: "OpenAI", model: "gpt-4o", credentials: "entered", apiKey: "sk-not-a-real-key" });
+  expect(sent).toMatchObject({ displayName: "m1", provider: "OpenAI", model: "gpt-4o", credentials: "entered", apiKey: "sk-not-a-real-key" });
   expect(sent.operation).toMatch(/^[a-z0-9]{6,32}$/);
 });
 

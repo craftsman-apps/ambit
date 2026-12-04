@@ -1,0 +1,3 @@
+[model_providers]
+ambit = { name = "Mine", base_url = "https://old.example.com/v1" }
+other = { name = "Other", base_url = "https://other.example.com/v1" }

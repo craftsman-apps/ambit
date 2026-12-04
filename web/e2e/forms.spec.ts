@@ -1,0 +1,291 @@
+import { expect, test, type Page, type Route } from "@playwright/test";
+
+// The create forms (issue 474): a name with any characters, the Kubernetes name the console makes from it, and every
+// mistake shown next to its field with the reason. Every API answer is a mock (page.route), so this needs no data: it
+// runs against `npm run dev` with AMBIT_URL=http://localhost:5173. Against a console (make test-ui) it first signs in
+// as the bootstrap admin (AMBIT_ADMIN_PASSWORD). AMBIT_SCREENSHOTS_DIR writes the screens for the docs.
+const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
+const digest = "ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad14086b356790d2d61d06cab221b85950805427be9d06d949";
+
+type Sent = { method: string; path: string; body: Record<string, unknown> };
+type Answer = { status: number; body?: unknown };
+
+// answers: what a POST to a path returns, in order (the last one repeats); without an entry a POST returns 201 {}.
+async function setup(page: Page, o: { answers?: Record<string, Answer[]>; models?: object[]; servers?: object[]; rules?: object[] } = {}) {
+  const sent: Sent[] = [];
+  const count: Record<string, number> = {};
+  const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+  await page.route("**/api/**", async (route) => {
+    const req = route.request();
+    const p = new URL(req.url()).pathname;
+    if (req.method() === "POST") {
+      sent.push({ method: "POST", path: p, body: req.postDataJSON() });
+      const list = o.answers?.[p];
+      if (list) { const a = list[Math.min(count[p] = (count[p] ?? -1) + 1, list.length - 1)]; return a.body === undefined ? route.fulfill({ status: a.status }) : json(route, a.body, a.status); }
+      return json(route, {}, 201);
+    }
+    if (p === "/api/me") return json(route, { email: "user10@example.com", name: "User10", role: "admin", bootstrap: false });
+    if (p === "/api/config") return json(route, { mode: "direct", accessMode: "enforce", namespace: "ambit-system" });
+    if (p === "/api/models") return json(route, o.models ?? []);
+    if (p === "/api/servers") return json(route, o.servers ?? []);
+    if (p === "/api/access-rules") return json(route, o.rules ?? []);
+    if (p === "/api/groups") return json(route, [{ name: "ops", source: "rules" }]);
+    if (p === "/api/connections") return json(route, []);
+    if (p === "/api/server-requests") return json(route, []);
+    if (p === "/api/admin/service-accounts") return json(route, { settings: { enabled: true, maxDays: 90 }, accounts: [], urls: {} });
+    if (p === "/api/settings/keys") return json(route, { enabled: true, inactivityDays: 30, maxDays: 365, lastUsedAvailable: true });
+    if (p === "/api/keys" || p === "/api/admin/keys") return json(route, { settings: { enabled: true, inactivityDays: 30, maxDays: 365, lastUsedAvailable: true }, keys: [], urls: {} });
+    if (p === "/api/agents") return json(route, { agents: [], settings: { enabled: true, maxTotal: 2000, maxPerPerson: 10, keyMaxDays: 90 } });
+    return json(route, []);
+  });
+  return sent;
+}
+
+// Against a console the bootstrap sign-in runs first, before any API answer is mocked (the login page needs the real
+// /api/login-options). The tests call signIn() after setup(); by then it has nothing left to do.
+async function signInForReal(page: Page) {
+  if (!password) return;
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with bootstrap admin" }).click();
+  await page.getByLabel("Email Address").fill("admin@ambit.local");
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Login" }).click();
+  await expect(page.getByTestId("signed-in-as")).toBeVisible();
+}
+test.beforeEach(async ({ page }) => { await signInForReal(page); });
+async function signIn(page: Page) { await page.goto("/"); }
+
+async function snap(page: Page, name: string) {
+  const dir = process.env.AMBIT_SCREENSHOTS_DIR;
+  if (!dir) return;
+  await page.waitForLoadState("networkidle");
+  await page.screenshot({ path: `${dir}/${name}.png`, fullPage: true });
+}
+
+const model = (name: string) => ({ name, displayName: name, model: "x", provider: "OpenAI", allowedGroups: [], allowedUsers: [], allSignedIn: false, ready: "True", message: "", price: null, keySecret: "", consoleKey: false });
+
+test("model: a name with a slash and dots is saved under a Kubernetes name the form shows", async ({ page }) => {
+  const sent = await setup(page);
+  await signIn(page);
+  await page.goto("/models");
+  await page.getByRole("button", { name: "Add model" }).click();
+  const form = page.getByRole("form", { name: "Add model" });
+  await expect(form.getByTestId("saved-as")).toHaveCount(0); // nothing is shown before a name is typed
+  await form.getByLabel("Name", { exact: true }).fill("z-ai/glm-5.3");
+  await expect(form.getByTestId("saved-as-name")).toHaveText("z-ai-glm-5-3");
+  await expect(form.getByTestId("key-caveat")).toContainText("ambit-llm-z-ai-glm-5-3");
+  await form.getByLabel("Model ID").fill("z-ai/glm-5.3");
+  await form.getByLabel("API key").fill("sk-not-a-real-key");
+  await form.getByRole("button", { name: "Create model" }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0].body).toMatchObject({ displayName: "z-ai/glm-5.3", model: "z-ai/glm-5.3", provider: "OpenAI" });
+  expect(sent[0].body).not.toHaveProperty("name"); // the console makes the object name
+});
+
+test("model: Unicode and symbols are fine; a name with nothing usable gets a general name with a code", async ({ page }) => {
+  await setup(page);
+  await signIn(page);
+  await page.goto("/models");
+  await page.getByRole("button", { name: "Add model" }).click();
+  const form = page.getByRole("form", { name: "Add model" });
+  await form.getByLabel("Name", { exact: true }).fill("Zürich Modell ☃ (v2)");
+  await expect(form.getByTestId("saved-as-name")).toHaveText("zurich-modell-v2");
+  await expect(form.getByLabel("Name", { exact: true })).not.toHaveAttribute("aria-invalid", "true");
+  await form.getByLabel("Name", { exact: true }).fill("日本語モデル");
+  await expect(form.getByTestId("saved-as")).toContainText("no letters or digits");
+  await expect(form.getByTestId("saved-as-name")).toHaveText(/^model-[a-z0-9]{4}$/);
+});
+
+test("model: a name that is already used gets a short code, and the form says so", async ({ page }) => {
+  await setup(page, { models: [model("gpt-5-2")] });
+  await signIn(page);
+  await page.goto("/models");
+  await page.getByRole("button", { name: "Add model" }).click();
+  const form = page.getByRole("form", { name: "Add model" });
+  await form.getByLabel("Name", { exact: true }).fill("GPT 5.2");
+  await expect(form.getByTestId("saved-as-name")).toHaveText(/^gpt-5-2-[a-z0-9]{4}$/);
+  await expect(form.getByTestId("saved-as")).toContainText("The name gpt-5-2 is already used, so the console adds a short code.");
+  await snap(page, "form-model-name");
+});
+
+test("model: each mistake is shown next to its field with the reason, and the button says what is still to do", async ({ page }) => {
+  const sent = await setup(page);
+  await signIn(page);
+  await page.goto("/models");
+  await page.getByRole("button", { name: "Add model" }).click();
+  const form = page.getByRole("form", { name: "Add model" });
+  await expect(form.getByTestId("still-to-do")).toHaveText("To create the model, still to do: Name, Model ID and API key.");
+  await expect(form.getByRole("alert")).toHaveCount(0); // nothing is shown before the person has touched a field or pressed the button
+  await form.getByRole("button", { name: "Create model" }).click();
+  expect(sent).toHaveLength(0); // nothing is sent while something is missing
+  await expect(form.getByLabel("Name", { exact: true })).toHaveAttribute("aria-invalid", "true");
+  await expect(form.getByLabel("Name", { exact: true })).toBeFocused(); // the first mistake gets the focus
+  await expect(form.getByRole("alert").filter({ hasText: "Give a name." })).toBeVisible();
+  await expect(form.getByRole("alert").filter({ hasText: "Give the model ID" })).toBeVisible();
+  await expect(form.getByRole("alert").filter({ hasText: "Enter the provider's API key." })).toBeVisible();
+  await snap(page, "form-model-errors");
+  // a wrong value is shown at once, with the reason; the reason goes away when the value is right
+  await form.getByLabel("Base URL").fill("vllm:8000");
+  await expect(form.getByRole("alert").filter({ hasText: "The base URL must look like http://vllm.models.svc:8000/v1" })).toBeVisible();
+  await form.getByLabel("Base URL").fill("http://vllm.models.svc:8000/v1");
+  await expect(form.getByRole("alert").filter({ hasText: "The base URL must look like" })).toHaveCount(0);
+  // a name that is too long
+  await form.getByLabel("Name", { exact: true }).fill("x".repeat(101));
+  await expect(form.getByRole("alert").filter({ hasText: "The name is too long: at most 100 characters (you typed 101)." })).toBeVisible();
+});
+
+test("model: an answer from the server is shown next to its field in plain words, until the field is changed", async ({ page }) => {
+  await setup(page, { answers: { "/api/models": [{ status: 400, body: { error: "Pin the key: the provider refused it.", field: "key" } }, { status: 500 }] } });
+  await signIn(page);
+  await page.goto("/models");
+  await page.getByRole("button", { name: "Add model" }).click();
+  const form = page.getByRole("form", { name: "Add model" });
+  await form.getByLabel("Name", { exact: true }).fill("Mini");
+  await form.getByLabel("Model ID").fill("gpt-4o-mini");
+  await form.getByLabel("API key").fill("sk-not-a-real-key");
+  await form.getByRole("button", { name: "Create model" }).click();
+  await expect(form.getByRole("alert").filter({ hasText: "Pin the key: the provider refused it." })).toBeVisible();
+  await expect(form.getByLabel("API key")).toHaveAttribute("aria-invalid", "true");
+  await form.getByLabel("API key").fill("sk-another");
+  await expect(form.getByRole("alert")).toHaveCount(0); // the person changed it: the answer has been dealt with
+  // an answer with no message of its own is turned into plain words, never "POST /api/models returned 500"
+  await form.getByRole("button", { name: "Create model" }).click();
+  await expect(form.getByTestId("form-error")).toContainText("The console had a problem. Try again.");
+});
+
+test("MCP server request: a name with symbols, the saved name, and the image and URL checked with their reasons", async ({ page }) => {
+  const sent = await setup(page, { servers: [{ name: "postgres-read-only", displayName: "Postgres", image: "", url: "", connection: "", transport: "stdio", ready: "True", message: "", tools: [], rules: [], changedTools: [], toolPinningOff: false }] });
+  await signIn(page);
+  await page.goto("/servers");
+  await page.getByRole("button", { name: "Request a server" }).click();
+  const form = page.getByRole("form", { name: "Request a server" });
+  await form.getByLabel("Name", { exact: true }).fill("Postgres (read-only)");
+  await expect(form.getByTestId("saved-as")).toContainText("The name postgres-read-only is already used, so the console adds four letters or digits.");
+  await form.getByLabel("Name", { exact: true }).fill("Zürich: Kalender / Büro");
+  await expect(form.getByTestId("saved-as-name")).toHaveText("zurich-kalender-buro");
+  await form.getByLabel("Image, pinned by digest").fill("ghcr.io/org/server:1.2");
+  await expect(form.getByRole("alert").filter({ hasText: "Pin the image by digest" })).toBeVisible();
+  await form.getByLabel("Already running elsewhere, reached by URL").check();
+  await form.getByLabel("Server URL").fill("http://mcp.example.com/mcp");
+  await expect(form.getByRole("alert").filter({ hasText: "Use https for a server outside the cluster" })).toBeVisible();
+  await form.getByLabel("Server URL").fill("https://mcp.example.com/mcp?token=x");
+  await expect(form.getByRole("alert").filter({ hasText: "without a query string or a fragment" })).toBeVisible();
+  await form.getByLabel("In the cluster, from a container image").check();
+  await form.getByLabel("Image, pinned by digest").fill(digest);
+  await form.getByRole("button", { name: "Send request" }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0].body).toMatchObject({ displayName: "Zürich: Kalender / Büro", image: digest });
+  expect(sent[0].body.serverName).toBeUndefined();
+});
+
+test("MCP server request: the server's reason for a rejected request is shown in the form", async ({ page }) => {
+  await setup(page, { answers: { "/api/server-requests": [{ status: 400, body: { error: "There is no sign-in app named \"jira\". An admin adds apps under Settings, Apps.", field: "connection" } }] } });
+  await signIn(page);
+  await page.goto("/servers");
+  await page.getByRole("button", { name: "Request a server" }).click();
+  const form = page.getByRole("form", { name: "Request a server" });
+  await form.getByLabel("Name", { exact: true }).fill("Jira");
+  await form.getByLabel("Image, pinned by digest").fill(digest);
+  await form.getByRole("button", { name: "Send request" }).click();
+  // the field the server names is not on the screen (the sign-in choice is shown for a URL server only): the reason is above the buttons
+  await expect(form.getByTestId("form-error")).toContainText("There is no sign-in app named");
+});
+
+test("access rule: a display name, and who and what must be chosen, each with its reason", async ({ page }) => {
+  const sent = await setup(page, { models: [model("nemotron-3-super")], rules: [{ name: "finance", displayName: "Finance", groups: ["finance"], users: [], allSignedIn: false, models: ["nemotron-3-super"], servers: [], ready: "True", reason: "", message: "", gitManaged: false, createdBy: "x" }] });
+  await signIn(page);
+  await page.goto("/access-rules");
+  await page.getByRole("button", { name: "New rule" }).click();
+  const form = page.getByRole("form").filter({ has: page.getByRole("heading", { name: "New access rule" }) });
+  await form.getByLabel("Name", { exact: true }).fill("Finance");
+  await expect(form.getByTestId("saved-as-name")).toHaveText(/^finance-[a-z0-9]{4}$|^finance-…$/);
+  await form.getByLabel("Name", { exact: true }).fill("Finance: payments / Zürich");
+  await expect(form.getByTestId("saved-as-name")).toHaveText("finance-payments-zurich");
+  await expect(form.getByTestId("still-to-do")).toHaveText("To create the rule, still to do: Who and Can use.");
+  await form.getByRole("button", { name: "Create rule" }).click();
+  await expect(form.getByRole("alert").filter({ hasText: "Choose who the rule lets in: a group, a person, or everyone signed in." })).toBeVisible();
+  await expect(form.getByRole("alert").filter({ hasText: "Choose at least one model or MCP server the rule gives access to." })).toBeVisible();
+  await expect(form.getByRole("group", { name: "Who" })).toBeFocused(); // no field is wrong before it: the focus goes to the first group with a mistake
+  await expect(form.getByRole("group", { name: "Who" })).toHaveAttribute("aria-invalid", "true");
+  await snap(page, "form-rule-errors");
+  await form.getByLabel("Everyone signed in").check();
+  await form.getByLabel(/nemotron-3-super/).check();
+  await form.getByRole("button", { name: "Create rule" }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0].body).toMatchObject({ displayName: "Finance: payments / Zürich", allSignedIn: true, models: ["nemotron-3-super"] });
+});
+
+test("service account: the identity follows the name, and a group the console cannot use is explained", async ({ page }) => {
+  const sent = await setup(page);
+  await signIn(page);
+  await page.goto("/settings/service-accounts");
+  await page.getByRole("button", { name: "New service account" }).click();
+  const form = page.getByRole("form", { name: "New service account" });
+  await form.getByLabel("Name", { exact: true }).fill("CI deploy (production) ✓");
+  await expect(form.getByTestId("sa-identity")).toHaveText("ci-deploy-production@svc.ambit.internal");
+  await form.getByLabel("Group").fill("ambit-admins");
+  await expect(form.getByRole("alert")).toContainText("ambit-admins is a console role; a service account cannot be in it. Choose another group.");
+  await form.getByLabel("Group").fill("my group");
+  await expect(form.getByRole("alert")).toContainText("A group may have letters, digits and . _ @ / - only");
+  await form.getByLabel("Description").fill("d".repeat(201));
+  await expect(form.getByRole("alert").filter({ hasText: "The description is too long: at most 200 characters (you typed 201)." })).toBeVisible();
+  await form.getByLabel("Description").fill("");
+  await form.getByLabel("Group").fill("eng-ci");
+  await form.getByRole("button", { name: "Create", exact: true }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0].body).toMatchObject({ displayName: "CI deploy (production) ✓", group: "eng-ci" });
+  expect(sent[0].body).not.toHaveProperty("name");
+});
+
+test("agent: an itself-mode agent's account name is made from its name, and the group is checked", async ({ page }) => {
+  const sent = await setup(page);
+  await signIn(page);
+  await page.goto("/agents");
+  await page.getByRole("button", { name: "New agent" }).click();
+  const form = page.getByRole("form", { name: "New agent" });
+  await form.getByLabel("Itself.", { exact: false }).check();
+  await expect(form.getByLabel("Account name")).toHaveCount(0);
+  await form.getByLabel("Name", { exact: true }).fill("Nightly report: Zürich/Büro");
+  await expect(form).toContainText("nightly-report-zurich-buro@svc.ambit.internal");
+  await form.getByRole("button", { name: "Create agent" }).click();
+  expect(sent).toHaveLength(0);
+  await expect(form.getByRole("alert").filter({ hasText: "Give a group." })).toBeVisible();
+  await form.getByLabel("Group").fill("ops");
+  await form.getByRole("button", { name: "Create agent" }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0].body).toMatchObject({ mode: "itself", displayName: "Nightly report: Zürich/Büro", group: "ops" });
+  expect(sent[0].body).not.toHaveProperty("name");
+});
+
+test("key: any characters in the name; an empty name and a server answer for the end date are shown at their fields", async ({ page }) => {
+  const sent = await setup(page, { answers: { "/api/keys": [{ status: 400, body: { error: "Choose an end date: 30, 90 or 365 days from now.", field: "days" } }, { status: 201, body: {} }] } });
+  await signIn(page);
+  await page.goto("/keys");
+  await page.getByRole("button", { name: "Create key" }).click();
+  const form = page.getByRole("form", { name: "New key" });
+  await form.getByRole("button", { name: "Create", exact: true }).click();
+  expect(sent).toHaveLength(0);
+  await expect(form.getByRole("alert").filter({ hasText: "Give a key name." })).toBeVisible();
+  await form.getByLabel("Name", { exact: true }).fill("Büro-Laptop ☃ / 2026");
+  await expect(form.getByRole("alert")).toHaveCount(0);
+  await form.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(form.getByLabel("End date")).toHaveAttribute("aria-invalid", "true");
+  await expect(form.getByRole("alert")).toContainText("Choose an end date: 30, 90 or 365 days from now.");
+  expect(sent[0].body).toMatchObject({ name: "Büro-Laptop ☃ / 2026" });
+});
+
+test("the form's fields, errors and button fit inside the form at phone width", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setup(page);
+  await signIn(page);
+  await page.goto("/models");
+  await page.getByRole("button", { name: "Add model" }).click();
+  const form = page.getByRole("form", { name: "Add model" });
+  await form.getByLabel("Name", { exact: true }).fill("z-ai/glm-5.3");
+  await form.getByRole("button", { name: "Create model" }).click();
+  await expect(form.getByRole("alert").first()).toBeVisible();
+  // The page shell is not yet laid out for a phone (issue filed); the form's own content must not run out of the form.
+  const outside = await form.evaluate((f) => { const r = f.getBoundingClientRect(); return [...f.querySelectorAll("*")].filter((e) => e.getBoundingClientRect().right > r.right + 1).map((e) => e.tagName); });
+  expect(outside).toEqual([]);
+  await snap(page, "form-model-phone");
+});

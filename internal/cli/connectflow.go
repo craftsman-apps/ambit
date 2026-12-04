@@ -32,8 +32,9 @@ const toolChoice = "choose claude-code, codex, opencode, cursor, claude-desktop-
 var ambitKeyFormat = regexp.MustCompile(`^ambit_[0-9A-Za-z]{43}$`)
 
 type connectFlags struct {
-	url, model, consoleURL, keyFile, keyStore, shell, service, mcpURL string
-	replaceKey, dryRun, force, noTest                                 bool
+	url, consoleURL, keyFile, keyStore, shell, service, mcpURL string
+	models                                                     []string // --model, repeatable; the first is the default
+	replaceKey, dryRun, force, noTest                          bool
 }
 
 type disconnectFlags struct {
@@ -234,8 +235,12 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 	if err != nil {
 		return out.Usage("--url "+f.url, err.Error(), "ambit connect "+tool+" --url https://llm.example.com --model <model id>")
 	}
-	if tool != connect.Cursor && tool != connect.ClaudeDesktopMCP && f.model == "" {
-		return out.Usage("--model", "is required", "ambit connect "+tool+" --url "+url+" --model <model id>")
+	if slices.Contains(f.models, "") {
+		return out.Usage("--model", "needs a model ID", "ambit connect "+tool+" --url "+url+" --model <model id>")
+	}
+	needsModels := tool != connect.Cursor && tool != connect.ClaudeDesktopMCP
+	if needsModels && len(f.models) == 0 && f.dryRun {
+		return out.Usage("--model", "is required with --dry-run: without it, ambit reads the models from the gateway with your key, and --dry-run asks for no key", "ambit connect "+tool+" --url "+url+" --model <model id> --dry-run")
 	}
 	if f.keyStore != "" && f.keyStore != connect.StoreKeychain && f.keyStore != connect.StoreFile {
 		return out.Usage("--key-store "+f.keyStore, "must be keychain or file", "ambit connect "+tool+" --help")
@@ -268,6 +273,20 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 	if err != nil {
 		return err
 	}
+	// No --model: every model the key may use, read from the gateway (the key is needed for that, so it is resolved now).
+	var key string
+	reused, haveKey := false, false
+	listed := needsModels && len(f.models) == 0 // the models come from the gateway, not from --model
+	if listed {
+		if key, reused, err = a.resolveKey(ctx, d, st, url, f); err != nil {
+			return err
+		}
+		haveKey = true
+		if f.models, err = a.gatewayModels(ctx, d, url, key); err != nil {
+			return err
+		}
+		p.Line("%s the gateway lists %d model(s) for this key: %s", p.Mark("ok"), len(f.models), strings.Join(f.models, ", "))
+	}
 	oc2, ocNote := false, ""
 	if tool == connect.OpenCode {
 		oc2, ocNote = openCode2(d)
@@ -279,6 +298,9 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 	if ocNote != "" {
 		notes = append(notes, ocNote)
 	}
+	if n := modelNote(tool, f.models); n != "" {
+		notes = append(notes, n)
+	}
 
 	// 2 and 3: read the files, plan, find conflicts.
 	var conflicts []string
@@ -287,7 +309,7 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 			return err
 		}
 		j.prev = prevRecord(st, tool, j.path)
-		in := connect.Input{Path: j.path, File: j.before, Exists: j.exists, URL: url, Model: f.model, AmbitPath: ambitPath, GOOS: d.GOOS,
+		in := connect.Input{Path: j.path, File: j.before, Exists: j.exists, URL: url, Model: first(f.models), Models: f.models, AmbitPath: ambitPath, GOOS: d.GOOS,
 			Force: f.force, Getenv: d.Getenv, Prev: j.prev, MCPURL: f.mcpURL}
 		switch {
 		case j.secret:
@@ -324,7 +346,7 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 			}
 		}
 	}
-	if tool == connect.ClaudeDesktopMCP && f.model != "" {
+	if tool == connect.ClaudeDesktopMCP && len(f.models) > 0 {
 		notes = append(notes, "--model is not used by claude-desktop-mcp")
 	}
 	// The files of an earlier connect for the other opencode version: for opencode 2 the opencode function comes out
@@ -340,7 +362,7 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 		}
 	}
 	if len(conflicts) > 0 && !f.force {
-		args := "ambit connect " + tool + " --url " + url + " --model " + f.model + " --force"
+		args := "ambit connect " + tool + " --url " + url + modelArgs(f.models, listed) + " --force"
 		if tool == connect.ClaudeDesktopMCP {
 			args = "ambit connect " + tool + " --url " + url + " --force"
 		}
@@ -361,11 +383,11 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 	}
 
 	// 4: the key.
-	var key string
-	reused := false
 	if !f.dryRun {
-		if key, reused, err = a.resolveKey(ctx, d, st, url, f); err != nil {
-			return err
+		if !haveKey {
+			if key, reused, err = a.resolveKey(ctx, d, st, url, f); err != nil {
+				return err
+			}
 		}
 		for _, j := range jobs {
 			if j.secret { // the header file holds the key, so it is planned only now
@@ -570,7 +592,7 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 
 	// 8: the test call.
 	if !f.noTest && tool != connect.ClaudeDesktopMCP {
-		if err := a.testCall(ctx, d, tool, url, f.model, key); err != nil {
+		if err := a.testCall(ctx, d, tool, url, first(f.models), key); err != nil {
 			return err
 		}
 	}
@@ -581,6 +603,68 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 	}
 	a.nextSteps(tool, url, shell)
 	return nil
+}
+
+func first(xs []string) string {
+	if len(xs) == 0 {
+		return ""
+	}
+	return xs[0]
+}
+
+// modelArgs is the --model flags of a command line, quoted for a POSIX shell where an ID needs it. Models that were read
+// from the gateway give no flags: the command line that the person typed had none.
+func modelArgs(models []string, listed bool) string {
+	if listed {
+		return ""
+	}
+	var b strings.Builder
+	for _, m := range models {
+		if strings.Trim(m, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/:@+=-") != "" {
+			m = connect.Quote("linux", m)
+		}
+		b.WriteString(" --model " + m)
+	}
+	return b.String()
+}
+
+// modelNote says what a tool that reads the model list itself, or shows none, gets from several models: ambit
+// writes only the default one.
+func modelNote(tool string, models []string) string {
+	if len(models) < 2 {
+		return ""
+	}
+	switch tool {
+	case connect.ClaudeCode:
+		return "Claude Code reads the model list from the gateway itself (ambit turns that on), and shows the models whose ID contains claude or anthropic. ambit sets the default model " + models[0] + ". Another model: /model <model ID>"
+	case connect.Hermes:
+		return "Hermes Agent reads the model list from the gateway itself, so ambit sets only the default model " + models[0]
+	case connect.Codex:
+		return "Codex shows no model list for a custom provider, so ambit sets only the default model " + models[0] + ". For another model, run codex -m <model ID>"
+	}
+	return ""
+}
+
+// gatewayModels reads the models that the key may use from the gateway. The first is the default.
+func (a *app) gatewayModels(ctx context.Context, d *connectDeps, url, key string) ([]string, error) {
+	ids, err := local.ListModels(ctx, d.HTTP(url), url, key, d.CallLimit, d.CallEvery)
+	if err == nil {
+		return ids, nil
+	}
+	e := &out.Error{What: "read the model list of " + url, Why: err.Error(), Code: out.ExitFailed}
+	var na *local.NoAnswerError
+	var pe *local.ProviderError
+	switch {
+	case errors.As(err, &na) && (na.LastStatus == 401 || na.LastStatus == 403), errors.As(err, &pe) && pe.Status == 401:
+		e.What, e.Why = "the key was refused by "+url, "the gateway answered the model list request with HTTP 401 or 403"
+		e.Next = "check the key in the console (Keys page), then run the command again; or name the model with --model"
+	case errors.As(err, &na) && na.LastStatus == 0:
+		e.What, e.Why = "cannot reach "+url, na.Last
+		e.Next = "check the address and your network, then run the command again"
+	default:
+		e.Next = "check the address, or name the model with --model"
+	}
+	return nil, e
 }
 
 // openCode2 reads `opencode --version`: opencode 2 gets the key file, opencode 1 the shell function. When opencode does
@@ -806,7 +890,7 @@ func (a *app) nextSteps(tool, url string, shell connect.Shell) {
 func (a *app) connectCursor(d *connectDeps, st *connect.State, url string, f connectFlags) error {
 	p := a.printer()
 	_, stored := st.Keys[url]
-	g := connect.ConnectCursor(url, f.model, stored)
+	g := connect.ConnectCursor(url, f.models, stored)
 	p.Line("Cursor has no settings file for this. Do these steps in Cursor:")
 	for i, s := range g.Steps {
 		p.Line("%d. %s", i+1, s)

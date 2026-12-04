@@ -21,7 +21,8 @@ that person's token: the same access rules, budgets, audit records and offboardi
 ## Create and use a key
 
 1. Sign in to the console and open **Keys**.
-2. Give the key a name, choose the scope and the end date, and create it.
+2. Give the key a name (any characters, 1 to 100; it is a label, so nothing is made from it), choose the scope and the
+   end date, and create it. A mistake is shown next to its field, with the reason.
 3. Copy the key, choose the tab for your tool and copy its snippet. The console fills in your company's addresses and
    the model name you choose. The tabs are Claude Code, Codex, opencode, Hermes Agent, Kilo Code, pi, Cursor, SDK
    (OpenAI and Anthropic) and MCP.
@@ -35,7 +36,7 @@ Clients can send the key as `Authorization: Bearer <key>` or as `x-api-key: <key
 gateways. Clients send the **provider's model ID** (for example `google/gemma-4-31b-it:free`), not the name of
 the Model object.
 
-With the `ambit` CLI you do not need to copy the snippets: `ambit connect <tool> --url <llm> --model <model>`
+With the `ambit` CLI you do not need to copy the snippets: `ambit connect <tool> --url <llm> [--model <model>]...`
 writes the settings for Claude Code, Codex, opencode, Hermes Agent, Kilo Code and pi, and keeps the key in the keychain
 of your computer; opencode 2 and Kilo Code read it from a file that only you can read (see
 [Where the Ambit CLI keeps the key](#where-the-ambit-cli-keeps-the-key)).

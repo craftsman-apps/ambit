@@ -157,7 +157,7 @@ test("MCP servers: tools are listed, and a request waits for another approver", 
   await signInAsBootstrapAdmin(page);
   await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: /MCP servers/ }).click();
   await expect(page.getByRole("heading", { name: "MCP servers" })).toBeVisible();
-  const time = page.getByRole("row", { name: /^time\b/ }).first();
+  const time = page.getByRole("row", { name: /^time\b/i }).first();
   await expect(time.getByText("Running")).toBeVisible();
   await time.click();
   await expect(page.getByText("get_current_time", { exact: true })).toBeVisible();
@@ -167,7 +167,7 @@ test("MCP servers: tools are listed, and a request waits for another approver", 
   await page.getByLabel("Name", { exact: true }).fill(name);
   await page.getByLabel("Image, pinned by digest").fill("ghcr.io/stacklok/dockyard/uvx/mcp-server-time:2026.8.18");
   await page.getByRole("button", { name: "Send request" }).click();
-  await expect(page.getByText(/pin the image by digest/)).toBeVisible();
+  await expect(page.getByText(/Pin the image by digest/)).toBeVisible();
   await page.getByLabel("Image, pinned by digest").fill(
     "ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad14086b356790d2d61d06cab221b85950805427be9d06d949");
   await page.getByRole("button", { name: "Send request" }).click();
@@ -185,7 +185,7 @@ test("MCP servers: a server already running elsewhere is requested by URL", asyn
   await page.getByLabel("Already running elsewhere, reached by URL").check();
   await page.getByLabel("Server URL").fill("http://mcp.example.com/mcp");
   await page.getByRole("button", { name: "Send request" }).click();
-  await expect(page.getByText(/use https for a server outside the cluster/)).toBeVisible();
+  await expect(page.getByText(/Use https for a server outside the cluster/)).toBeVisible();
   await page.getByLabel("Server URL").fill("https://mcp.example.com/mcp");
   await page.getByRole("button", { name: "Send request" }).click();
   const card = page.getByTestId(`request-${name}`);

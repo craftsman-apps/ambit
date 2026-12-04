@@ -88,7 +88,9 @@ Make the key on the **Keys** page. The call is small and may cost a few tokens. 
 
 ![The page of the MCP server time: how it runs, who can use it, the tools and the test call.](../assets/console/console-server-page.png)
 
-The old expanding row of the MCP servers list is gone: the quick look and the page replace it. The column on the right of the MCP servers list shows the requests that wait for an approver. With a server selected, the same column shows its quick look, with a bar that says how many requests wait and a **Show** button that returns to the queue.
+The old expanding row of the MCP servers list is gone: the quick look and the page replace it. The column on the right of the MCP servers list shows the requests that wait for an approver. With a server selected, the same column shows its quick look, with a bar that says how many requests wait and a **Show** button that returns to the queue. **Show** or Esc returns to the queue, and focus goes back to the row. On a phone, the queue is a section below the list.
+
+Adding a server is a page of its own, `/servers/new`, not part of the column. An admin sees **Add server** (the server is added at once and recorded in Audit) and **Request a server**; everyone else sees only **Request a server**, and another approver decides. The page warns when no other approver is known, and a person can withdraw their own waiting request there or from the queue. See [Ask for an MCP app and approve it](request-an-app.md).
 
 The console has no way to remove a server yet, so the page has no danger zone.
 

@@ -19,13 +19,13 @@ description: How a person asks for a new MCP server in the console, how an appro
 
 The roles come from groups that your identity provider sends. See "Groups and console roles" in [Install on your cluster](../install.md). Nobody can decide on their own request. This includes admins. If an admin asks for a server, another approver or admin must decide.
 
-An admin can also **add a server directly**, with no request and no second person. It is the power an admin already has with `kubectl`, and it is recorded in Audit as `added`, with no approval. This is the way to add the first server on an install that has one admin and no other approver. See [Add a server directly, withdraw a request](#add-a-server-directly-withdraw-a-request).
+An admin can also **add a server directly**, with no request and no second person. It is the power an admin already has with `kubectl`, and it is recorded in Audit as `added`, with no approval. This is the way to add the first server on an install that has one admin and no other approver. See [Add a server directly](#add-a-server-directly). A person who is not an admin cannot add a server directly: the console shows them only **Request a server**, and the API refuses the call.
 
 ## 1. Ask for a server
 
-Open **MCP servers** in the console and choose **Request a server**. Fill in the form:
+Open **MCP servers** in the console and choose **Request a server**. The form is a page of its own, `/servers/new`, as wide as the console. Fill in the form:
 
-![The MCP servers page, signed in as a person with the role viewer. The Request a server form is open at the right, filled in for a server named Jira Cloud (saved as jira-cloud) that is reached by URL, with the sign-in for each user set to Atlassian and a reason in the last field.](../assets/console/server-request-form.png)
+![The Request a server page, signed in as a person with the role viewer. The form is filled in for a server named Jira Cloud (saved as jira-cloud) that is reached by URL, with the sign-in for each user set to Atlassian and a reason in the last field.](../assets/console/server-request-form.png)
 
 | Field | What to enter |
 |---|---|
@@ -37,7 +37,13 @@ Open **MCP servers** in the console and choose **Request a server**. Fill in the
 | **Transport** | `stdio` is the usual choice for an image. `streamable-http` or `sse` for a URL (a URL cannot use `stdio`). |
 | **Why your team needs it** | Free text, at most 2000 characters. The approver reads it. |
 
-Choose **Send request**. The console records your email address from your sign-in as the requester. You cannot type another name.
+Choose **Send request**. The console records your email address from your sign-in as the requester. You cannot type another name. The console then opens the **MCP servers** page, where your request shows under **Waiting for an approver**.
+
+**The form tells you when nobody could decide.** Before you send, the form asks who else could decide. When it knows other approvers or admins, it names them ("Could decide on it: ..."). When it knows none, it shows a warning, and a request would wait:
+
+![The Request a server page, signed in as an admin. A warning says: No one else can decide on this request. Ambit knows only people who signed in to the console in the last 90 days, and none of them is another approver or admin. Below it: You are an admin: add the server now, with no approval.](../assets/console/server-request-warning.png)
+
+Ambit has no list of users. It knows only people who signed in to the console in the last 90 days, so an approver who has not signed in during that time is not counted. If you know that someone can approve, you can send the request anyway. An admin sees **add the server now** in the warning; anyone else is told to ask an admin to add the server, or to ask an approver to sign in once.
 
 The form shows each mistake next to its field, with the reason, as soon as you leave the field or type a value that cannot be right. The **Send request** button stays available; when something is missing, a line under it says what ("To send the request, still to do: Name and Image"), and choosing it shows every mistake at once. The console also refuses a request, and shows its reason in the form, when:
 
@@ -47,7 +53,7 @@ The form shows each mistake next to its field, with the reason, as soon as you l
 
 A name that is already used is not a mistake: the console adds a short code to the server name.
 
-A request cannot be changed after it is sent. If something is wrong, ask for the server again with the corrected values. An approver can deny the first request.
+A request cannot be changed after it is sent. If something is wrong, **withdraw** the request and ask again with the corrected values (see [Withdraw a request](#withdraw-a-request)).
 
 ## 2. Approve or deny
 
@@ -83,15 +89,35 @@ When the console runs in GitOps mode, approval does not change the cluster. It o
 
 See [Install on your cluster](../install.md), section "Argo CD and GitOps".
 
-## Add a server directly, withdraw a request
+## Add a server directly
 
-These steps are in the console API. The console page for them (`/servers/new`) is added in a later change of 0.7.0.
+An admin sees **Add server** as the main action on the **MCP servers** page. It opens the same page, `/servers/new`, with the same fields as the request form:
+
+![The Add server page, signed in as an admin. The name is Time, saved as time. The server runs in the cluster from the container image of the time server, pinned by digest, with the transport stdio.](../assets/console/server-add-form.png)
+
+Choose **Add server**. The `Server` is created at once. The console opens the quick look of the new server, and its row says **added directly** instead of an approver. The `Server` gets the annotation `ambitproject.dev/added-by` with the admin's email. Audit records `added`, with no approval, and the reason you wrote if you gave one. In GitOps mode the button opens a pull request with the `Server` instead, and the page shows its progress.
+
+An admin can still choose **Ask for it (another approver decides)** on the same page. That is a request, and the two-person rule applies: nobody, an admin included, approves their own request.
+
+On an install with one admin and no other approver (a local install, for example), a request from that admin can never be decided. The form warns about this before the request is sent, and the admin adds the server directly. For the first steps with the `time` server, see step 4 of the [Quick start](../quick-start.md#4-optional-an-mcp-server-that-needs-no-account).
+
+## Withdraw a request
+
+The person who asked can take back a request that still waits. Their card under **Waiting for an approver** shows **You asked for this, so another approver decides** and a **Withdraw** button (for example **Withdraw jira**). The **Request a server** page also lists the person's own waiting requests, each with **Withdraw**.
+
+The request gets the decision **Withdrawn**, with the requester as the person who decided, and stays in the **Decisions** list as the record. Audit records `withdrawn`. After a withdrawal the name can be requested again. Nobody else can withdraw a request, admins included: an approver who disagrees denies it. A request that is already decided, or whose GitOps pull request is open, cannot be withdrawn.
+
+In the **Decisions** list, the name of a request links to the server's page, section **History**, when the server exists.
+
+## The API for these steps
+
+The console uses these calls. They are the same for scripts.
 
 **Add directly (admins only).** `POST /api/servers` takes the same JSON as a request (`serverName`, `displayName`, `image` or `url`, `connection`, `transport`, `reason`) and the same checks apply. For an admin it creates the `Server` at once and answers `201` with `{"name": "<server>"}`. The `Server` gets the annotation `ambitproject.dev/added-by` with the admin's email, and no `requested-by` or `approved-by`. The console lists it with `addedBy` and shows no approver. The reason, if given, is kept in the Audit record. A person who is not an admin gets `403`, and the attempt is recorded as `add-refused`. In GitOps mode the call opens a pull request with the `Server` and answers `202`, as an approval does; the `added` record carries the pull request link. Anyone who is not an admin keeps the rule above: they ask with `POST /api/server-requests`, and another person decides.
 
-**Who could approve.** `GET /api/server-requests/approvers` answers `{"approvers": [{"email", "role"}]}`: the other approvers and admins who signed in to the console in the last 90 days. The person who asks is never in the list. Ambit has no list of users, so it knows only people who signed in. An empty list means nobody else is known who could decide, so a request would wait. The form uses this to warn before the request is sent, and to offer **Add server** to an admin.
+**Who could approve.** `GET /api/server-requests/approvers` answers `{"approvers": [{"email", "role"}]}`: the other approvers and admins who signed in to the console in the last 90 days. The person who asks is never in the list. Ambit has no list of users, so it knows only people who signed in. An empty list means nobody else is known who could decide, so a request would wait. The form uses this to warn before the request is sent, and to offer **add the server now** to an admin.
 
-**Withdraw.** `POST /api/server-requests/{name}/withdraw` (send a JSON body, `{}` or `{"comment": "..."}`, as for approve and deny) lets the person who made a request take it back while it waits. The request gets the decision `Withdrawn`, with `decidedBy` set to the requester, and stays as the record. Nobody else can withdraw it, admins included: they get `403` and a `withdraw-refused` record, and an approver who disagrees denies. A request that is already decided, or whose GitOps pull request is open, answers `409`. After a withdrawal the name can be requested again.
+**Withdraw.** `POST /api/server-requests/{name}/withdraw` (send a JSON body, `{}` or `{"comment": "..."}`, as for approve and deny) lets the person who made a request take it back while it waits. The request gets the decision `Withdrawn`, with `decidedBy` set to the requester, and stays as the record. Nobody else can withdraw it, admins included: they get `403` and a `withdraw-refused` record. A request that is already decided, or whose GitOps pull request is open, answers `409`.
 
 If an install runs the CRDs of an earlier 0.7.0 build, upgrade the `ambit-crds` chart first: the `ServerRequest` status accepts `Withdrawn` only in the new CRD.
 

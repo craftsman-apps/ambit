@@ -8,7 +8,8 @@
 #   2 the console created the summary tables with the retention from the chart; the record reaches the summary;
 #     GET /api/savings is admin only and shows the call, with no email in the answer
 #   3 the summary views on this ClickHouse (the pinned image): equal to the Usage query, all-groups row, router rows,
-#     guard records do not change the Audit answer (go test, scratch database, own test user)
+#     guard records do not change the Audit answer; the usage summary table equals Audit for many filters (go test,
+#     scratch database, own test user)
 #   4 only with SAVINGS_BENCH=1: the 30-day query-cost check (go test, numbers from system.query_log)
 # Run as one locked unit (CLAUDE.md): lockf /tmp/ambit-kind.lock sh -c 'make image install && test/stepsavings.sh'
 set -euo pipefail
@@ -217,6 +218,12 @@ grep -q -- "--- PASS: TestSinceIsTheViewCreationDay" <<<"$out" || fail "3 since 
 scratch audit_compress
 out=$(gotest audit_compress '^TestAuditCompressionOnClickHouse$' 2>&1) || { echo "$out" | tail -30; fail "3 Audit compression join on ClickHouse"; }
 grep -q -- "--- PASS: TestAuditCompressionOnClickHouse" <<<"$out" || fail "3 Audit compression test did not run: $(tail -5 <<<"$out")"
+# #494: the usage summary table and the Usage endpoints; their counts equal Audit's for many filters.
+scratch usage_summary; scratch usage_missing
+out=$(gotest usage_summary '^TestUsageSummaryOnClickHouse$' 2>&1) || { echo "$out" | tail -30; fail "3 usage summary on ClickHouse"; }
+grep -q -- "--- PASS: TestUsageSummaryOnClickHouse" <<<"$out" || fail "3 usage summary test did not run: $(tail -5 <<<"$out")"
+out=$(gotest usage_missing '^TestUsageSummaryFallbackOnClickHouse$' 2>&1) || { echo "$out" | tail -30; fail "3 usage summary fallback on ClickHouse"; }
+grep -q -- "--- PASS: TestUsageSummaryFallbackOnClickHouse" <<<"$out" || fail "3 usage fallback test did not run: $(tail -5 <<<"$out")"
 pass "3 summary views: equal to the Usage query, one all-groups row, router rows, guard records leave Audit unchanged; compression records annotate their own Audit row (ClickHouse $(ch 'SELECT version()'))"
 
 # 4 · query cost (slow; a few GB of disk): SAVINGS_BENCH=1
@@ -228,6 +235,8 @@ if [[ "${SAVINGS_BENCH:-}" == 1 ]]; then
   ch "SELECT log_comment, count(), any(read_rows), any(read_bytes), round(avg(query_duration_ms)), max(memory_usage) FROM system.query_log WHERE type = 'QueryFinish' AND log_comment LIKE 'savings-%' GROUP BY log_comment ORDER BY log_comment"
   echo "Usage page after #215 (all its queries, average of 3 runs: rows, bytes, ms):"
   ch "SELECT round(sum(read_rows) / 3), round(sum(read_bytes) / 3), round(sum(query_duration_ms) / 3) FROM system.query_log WHERE type = 'QueryFinish' AND log_comment = 'usage-new'"
+  echo "Usage summary v2 (#494), the same answer from otel_logs and from the table (rows, bytes, ms, per run):"
+  ch "SELECT log_comment, read_rows, read_bytes, query_duration_ms FROM system.query_log WHERE type = 'QueryFinish' AND log_comment LIKE 'usage-v2-%' ORDER BY event_time_microseconds"
   echo "per run (cold first):"
   ch "SELECT log_comment, read_rows, read_bytes, query_duration_ms FROM system.query_log WHERE type = 'QueryFinish' AND log_comment IN ('savings-old', 'savings-new', 'usage-new') ORDER BY event_time_microseconds"
   echo "parts and sizes:"

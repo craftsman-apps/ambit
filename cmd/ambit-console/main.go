@@ -385,7 +385,11 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		go audit.RunSummaries(ctx, days, 15*time.Second) // retries until the collector has created otel_logs
+		callDays, err := console.RetentionDays(cmp.Or(os.Getenv("AMBIT_EVIDENCE_RETENTION"), "8760h")) // the usage summary follows the raw records
+		if err != nil {
+			return err
+		}
+		go audit.RunSummaries(ctx, days, callDays, 15*time.Second) // retries until the collector has created otel_logs
 	}
 	var appAudit *console.AppRecorder
 	if ep := os.Getenv("AMBIT_OTLP_ENDPOINT"); ep != "" {

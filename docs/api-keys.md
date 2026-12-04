@@ -191,7 +191,7 @@ sign in again.
 
 ![A key's page: owner, kind, scope, dates, and the steps to connect a tool with a placeholder where the key goes.](assets/console/console-key-page.png)
 
-**My keys** is a table of your own keys. A row opens the key's page at `/keys/<key ID>`: facts, **Connect a tool** and **Revoke** in the danger zone. An old link `/keys?key=<key ID>` goes to the page. The address holds the key ID, never a key; a value that does not look like a key ID is dropped and not shown again. A person sees and opens only their own keys.
+**My keys** is a table of your own keys. A row opens the key's page at `/keys/<key ID>`: facts, **Connect a tool** and **Revoke** in the danger zone. An old link `/keys?key=<key ID>` goes to the page. The address holds the key ID, never a key. If an address holds a value that is not a key ID (for example a pasted key), the console replaces it at once with `/keys` and a short message, so the value stays neither in the address bar nor in the Back history, and the page never shows it. A person sees and opens only their own keys.
 
 ![Settings → All keys: the settings in words, the table, and a quick look on the right with the history of one key.](assets/console/console-all-keys-panel.png)
 

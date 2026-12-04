@@ -124,7 +124,7 @@ An admin adds an app in the console:
 1. Open **Apps** and choose **Add an app**, then choose a preset. Each card can show `tested <date>`, `preview` or `needs: ...`.
 2. On the **Set up** screen, follow the numbered steps to register an OAuth app at the vendor. The steps contain the callback address of your Ambit install. Then enter the client ID and the client secret.
 3. Choose **Add**. Ambit creates the client secret, a `Connection` and a `Server` together.
-4. Connect your own account. Then choose **Use my account to read tools** on the **Servers** page, tick the tools to allow, choose groups, and create the access rule. At first no tool is allowed.
+4. Connect your own account. Then open the server on the **Servers** page (click its name) and choose **Use my account to read tools** in the **Tools** section, tick the tools to allow, choose groups, and create the access rule. At first no tool is allowed.
 
 Each person who uses the app then connects their own account. A call without a connection gets a link to connect. The access rule works as in this guide: groups and tools.
 

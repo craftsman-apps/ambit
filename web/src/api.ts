@@ -54,14 +54,14 @@ export type PriceInfo = {
 export type ArgumentRule = { name: string; oneOf?: string[]; notContains?: string[]; min?: string; max?: string };
 export type ServerAccess = { name: string; tools?: string[]; arguments?: ArgumentRule[] };
 export type RuleView = {
-  name: string; groups: string[]; users: string[]; allSignedIn: boolean; models: string[]; servers: ServerAccess[];
+  name: string; displayName: string; groups: string[]; users: string[]; allSignedIn: boolean; models: string[]; servers: ServerAccess[];
   ready: string; reason: string; message: string; gitManaged: boolean; createdBy: string;
 };
 export type RuleDetail = RuleView & {
   effective: { model: string; modelName: string; cel: string }[];
   effectiveServers: { server: string; cel: string }[];
 };
-export type RuleInput = { name?: string; groups: string[]; users: string[]; allSignedIn: boolean; models: string[]; servers: ServerAccess[] };
+export type RuleInput = { displayName?: string; name?: string; groups: string[]; users: string[]; allSignedIn: boolean; models: string[]; servers: ServerAccess[] };
 
 export type Tool = { name: string; description?: string; readOnlyHint?: boolean; destructiveHint?: boolean };
 export type ServerView = {

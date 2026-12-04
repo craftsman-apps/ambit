@@ -136,6 +136,7 @@ type ModelView struct {
 
 type RuleView struct {
 	Name        string            `json:"name"`
+	DisplayName string            `json:"displayName"`
 	Groups      []string          `json:"groups"`
 	Users       []string          `json:"users"`
 	AllSignedIn bool              `json:"allSignedIn"`
@@ -168,6 +169,9 @@ type RuleDetail struct {
 }
 
 type RuleInput struct {
+	// DisplayName is any text, 1 to 100 characters. Name is the object name: made from DisplayName unless the caller
+	// sends one (an API call, a script). An update keeps the display name when none is sent.
+	DisplayName string   `json:"displayName"`
 	Name        string   `json:"name"`
 	Groups      []string `json:"groups"`
 	Users       []string `json:"users"` // email addresses; lowercased and trimmed before saving
@@ -496,7 +500,7 @@ func (c *Catalog) listModels(w http.ResponseWriter, r *http.Request, s Session) 
 }
 
 func ruleView(ar v1.AccessRule) RuleView {
-	v := RuleView{Name: ar.Name, Groups: nonNil(ar.Spec.Groups), Users: nonNil(ar.Spec.Users), AllSignedIn: ar.Spec.AllSignedIn, Models: nonNil(ar.Spec.Models),
+	v := RuleView{Name: ar.Name, DisplayName: ar.Spec.DisplayName, Groups: nonNil(ar.Spec.Groups), Users: nonNil(ar.Spec.Users), AllSignedIn: ar.Spec.AllSignedIn, Models: nonNil(ar.Spec.Models),
 		Servers: ar.Spec.Servers,
 		Ready:   "Unknown", GitManaged: gitManaged(ar.Annotations), CreatedBy: ar.Annotations[createdByKey]}
 	if cond := meta.FindStatusCondition(ar.Status.Conditions, "Ready"); cond != nil {
@@ -559,13 +563,13 @@ func (c *Catalog) getRule(w http.ResponseWriter, r *http.Request, _ Session) {
 func (c *Catalog) validate(r *http.Request, in RuleInput, hasServers bool) error {
 	switch {
 	case in.AllSignedIn && (len(in.Groups) > 0 || len(in.Users) > 0):
-		return errors.New("everyone signed in already includes every group and person; remove the groups and people, or choose them instead")
+		return badField("who", "Everyone signed in already includes every group and person. Remove the groups and people, or choose them instead.")
 	case !in.AllSignedIn && len(in.Groups) == 0 && len(in.Users) == 0:
-		return errors.New("choose everyone signed in, or groups or people")
+		return badField("who", "Choose who the rule lets in: a group, a person, or everyone signed in.")
 	case len(in.Users) > 50:
-		return errors.New("name at most 50 people; use a group for more")
+		return badField("who", "Name at most 50 people. Use a group for more.")
 	case len(in.Models) == 0 && !hasServers:
-		return errors.New("choose at least one model or server")
+		return badField("canUse", "Choose at least one model or MCP server the rule gives access to.")
 	}
 	if len(in.Servers) > 0 {
 		servers, err := c.servers(r)
@@ -574,14 +578,14 @@ func (c *Catalog) validate(r *http.Request, in RuleInput, hasServers bool) error
 		}
 		for _, sa := range in.Servers {
 			if !slices.ContainsFunc(servers, func(x v1.Server) bool { return x.Name == sa.Name }) {
-				return fmt.Errorf("no server named %q", sa.Name)
+				return badField("canUse", "There is no server named %q. Reload the page.", sa.Name)
 			}
 			if sa.Tools != nil && len(sa.Tools) == 0 {
-				return fmt.Errorf("server %q: choose at least one tool, or all tools", sa.Name)
+				return badField("canUse", "Server %q: choose at least one tool, or all tools.", sa.Name)
 			}
 			for _, t := range sa.Tools {
 				if !toolRE.MatchString(t) {
-					return fmt.Errorf("server %q: %q is not a valid tool name", sa.Name, t)
+					return badField("canUse", "Server %q: %q is not a valid tool name.", sa.Name, t)
 				}
 			}
 			if err := minAboveMax(sa.Arguments); err != nil {
@@ -591,12 +595,12 @@ func (c *Catalog) validate(r *http.Request, in RuleInput, hasServers bool) error
 	}
 	for _, g := range in.Groups {
 		if !groupRE.MatchString(g) {
-			return fmt.Errorf("group %q may only contain letters, digits and . _ @ / -", g)
+			return badField("who", "The group %q may only have letters, digits and . _ @ / -.", g)
 		}
 	}
 	for _, u := range in.Users {
 		if c, ok := identity.CanonicalEmail(u); !ok || c != u || len(u) > 254 || !userRE.MatchString(u) {
-			return fmt.Errorf("%q is not an email address (lowercase letters, digits and . _ %% + - only)", u)
+			return badField("who", "%q is not an email address (lowercase letters, digits and . _ %% + - only).", u)
 		}
 	}
 	ms, _, err := c.load(r)
@@ -605,7 +609,7 @@ func (c *Catalog) validate(r *http.Request, in RuleInput, hasServers bool) error
 	}
 	for _, m := range in.Models {
 		if !slices.ContainsFunc(ms, func(x v1.Model) bool { return x.Name == m }) {
-			return fmt.Errorf("no model named %q", m)
+			return badField("canUse", "There is no model named %q. Reload the page.", m)
 		}
 	}
 	return nil
@@ -661,17 +665,39 @@ func (c *Catalog) createRule(w http.ResponseWriter, r *http.Request, s Session) 
 	canonicalUsers(&in)
 	c.ruleMu.Lock()
 	defer c.ruleMu.Unlock()
-	if !nameRE.MatchString(in.Name) {
-		writeErr(w, http.StatusBadRequest, "name must be lowercase letters, digits and dashes, starting and ending with a letter or digit")
+	if in.Name != "" && !nameRE.MatchString(in.Name) {
+		writeFieldErr(w, badField("name", "The object name must be lowercase letters, digits and dashes, starting and ending with a letter or digit, at most 63 characters."))
 		return
 	}
+	if in.DisplayName != "" || in.Name == "" {
+		var ferr *fieldError
+		if in.DisplayName, ferr = checkDisplayName("displayName", "name", in.DisplayName); ferr != nil {
+			writeFieldErr(w, ferr)
+			return
+		}
+	}
 	if err := c.validate(r, in, len(in.Servers) > 0); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeInputErr(w, err)
 		return
+	}
+	if in.Name == "" {
+		name, err := pickName(nameCandidates(in.DisplayName, 63, "rule", randomSuffixes(3)), func(n string) (bool, error) {
+			err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: n}, &v1.AccessRule{})
+			return err == nil, client.IgnoreNotFound(err)
+		})
+		if err != nil {
+			if errors.Is(err, errNoFreeName) {
+				writeFieldErr(w, badField("displayName", "%s", errNoFreeName.Error()))
+			} else {
+				serverErr(w, err)
+			}
+			return
+		}
+		in.Name = name
 	}
 	ar := &v1.AccessRule{
 		ObjectMeta: metav1.ObjectMeta{Name: in.Name, Namespace: c.Namespace, Annotations: map[string]string{createdByKey: s.Email}},
-		Spec:       v1.AccessRuleSpec{Groups: in.Groups, Users: in.Users, AllSignedIn: in.AllSignedIn, Models: in.Models, Servers: in.Servers},
+		Spec:       v1.AccessRuleSpec{DisplayName: in.DisplayName, Groups: in.Groups, Users: in.Users, AllSignedIn: in.AllSignedIn, Models: in.Models, Servers: in.Servers},
 	}
 	if c.GitOps != nil {
 		var existing v1.AccessRule
@@ -735,10 +761,18 @@ func (c *Catalog) updateRule(w http.ResponseWriter, r *http.Request, s Session) 
 		servers = in.Servers
 	}
 	if err := c.validate(r, in, len(servers) > 0); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeInputErr(w, err)
 		return
 	}
-	ar.Spec = v1.AccessRuleSpec{Groups: in.Groups, Users: in.Users, AllSignedIn: in.AllSignedIn, Models: in.Models, Servers: servers}
+	display := ar.Spec.DisplayName
+	if in.DisplayName != "" {
+		var ferr *fieldError
+		if display, ferr = checkDisplayName("displayName", "name", in.DisplayName); ferr != nil {
+			writeFieldErr(w, ferr)
+			return
+		}
+	}
+	ar.Spec = v1.AccessRuleSpec{DisplayName: display, Groups: in.Groups, Users: in.Users, AllSignedIn: in.AllSignedIn, Models: in.Models, Servers: servers}
 	if !c.refuseDuplicate(w, r, ar.Spec, ar.Name) {
 		return
 	}

@@ -235,8 +235,8 @@ func TestRuleWithUsers(t *testing.T) {
 		in   RuleInput
 		want string
 	}{
-		{RuleInput{Name: "x", Models: []string{"nemotron-3-super"}}, "choose everyone signed in, or groups or people"},
-		{RuleInput{Name: "x", AllSignedIn: true, Users: []string{"user01@acme.com"}, Models: []string{"nemotron-3-super"}}, "everyone signed in already includes"},
+		{RuleInput{Name: "x", Models: []string{"nemotron-3-super"}}, "Choose who the rule lets in"},
+		{RuleInput{Name: "x", AllSignedIn: true, Users: []string{"user01@acme.com"}, Models: []string{"nemotron-3-super"}}, "Everyone signed in already includes"},
 		{RuleInput{Name: "x", Users: []string{"user01"}, Models: []string{"nemotron-3-super"}}, "not an email address"},
 		{RuleInput{Name: "x", Users: []string{`a"b@c.de`}, Models: []string{"nemotron-3-super"}}, "not an email address"},
 		{RuleInput{Name: "x", Users: []string{"*@acme.com"}, Models: []string{"nemotron-3-super"}}, "not an email address"},

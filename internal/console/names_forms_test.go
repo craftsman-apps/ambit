@@ -6,6 +6,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // Issue 474 for the account, agent and key forms: a display name with any characters, the name the console makes
@@ -176,6 +179,72 @@ func TestAgentFormsFromADisplayName(t *testing.T) {
 		{"a bad explicit name", admin, map[string]any{"displayName": "X", "mode": "itself", "group": "ops", "name": "Bad Name"}, "name", "lowercase letters, digits and dashes"},
 	} {
 		r := f.call(t, "POST", "/api/agents", c.who, c.body)
+		p := problem(t, r.Body.String())
+		if r.Code != http.StatusBadRequest || p.Field != c.field || !strings.Contains(p.Error, c.text) {
+			t.Errorf("%s: %d %s; want field %q containing %q", c.what, r.Code, r.Body, c.field, c.text)
+		}
+	}
+}
+
+func TestAccessRuleFromADisplayName(t *testing.T) {
+	h, c, auth := catalogFixture(t)
+	admin := as(auth, RoleAdmin)
+	in := func(display string) RuleInput {
+		return RuleInput{DisplayName: display, Groups: []string{"eng"}, Models: []string{"nemotron-3-super"}}
+	}
+	r := do(t, h, "POST", "/api/access-rules", admin, in("Finance: payments / Zürich"))
+	got := decodeAs[RuleView](t, r.Body.String())
+	if r.Code != http.StatusCreated || got.Name != "finance-payments-zurich" || got.DisplayName != "Finance: payments / Zürich" {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	var ar v1.AccessRule
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "finance-payments-zurich"}, &ar); err != nil || ar.Spec.DisplayName != "Finance: payments / Zürich" {
+		t.Fatalf("stored: %v %+v", err, ar.Spec)
+	}
+	// An update keeps the display name when none is sent, and changes it when one is.
+	up := RuleInput{Groups: []string{"finance"}, Models: []string{"nemotron-3-super"}}
+	if r := do(t, h, "PUT", "/api/access-rules/finance-payments-zurich", admin, up); r.Code != http.StatusOK || decodeAs[RuleView](t, r.Body.String()).DisplayName != "Finance: payments / Zürich" {
+		t.Fatalf("update keeps: %d %s", r.Code, r.Body)
+	}
+	up.DisplayName = "Finance"
+	if r := do(t, h, "PUT", "/api/access-rules/finance-payments-zurich", admin, up); r.Code != http.StatusOK || decodeAs[RuleView](t, r.Body.String()).DisplayName != "Finance" {
+		t.Fatalf("update changes: %d %s", r.Code, r.Body)
+	}
+	// A new rule called "Finance" gets the plain name; the same display name again gets a suffix.
+	other := RuleInput{DisplayName: "Finance", Groups: []string{"ops"}, Models: []string{"nemotron-3-super"}}
+	if r := do(t, h, "POST", "/api/access-rules", admin, other); decodeAs[RuleView](t, r.Body.String()).Name != "finance" {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	other.Groups = []string{"qa"}
+	if r := do(t, h, "POST", "/api/access-rules", admin, other); r.Code != http.StatusCreated || !regexp.MustCompile(`^finance-[a-z0-9]{4}$`).MatchString(decodeAs[RuleView](t, r.Body.String()).Name) {
+		t.Fatalf("a name that clashes: %d %s", r.Code, r.Body)
+	}
+	if r := do(t, h, "POST", "/api/access-rules", admin, RuleInput{DisplayName: "日本語", Groups: []string{"hr"}, Models: []string{"nemotron-3-super"}}); !regexp.MustCompile(`"name":"rule-[a-z0-9]{4}"`).MatchString(r.Body.String()) {
+		t.Fatalf("no usable characters: %d %s", r.Code, r.Body)
+	}
+}
+
+func TestAccessRuleErrorsNameTheirFieldAndSayWhy(t *testing.T) {
+	h, _, auth := catalogFixture(t)
+	admin := as(auth, RoleAdmin)
+	ok := RuleInput{DisplayName: "X", Groups: []string{"eng"}, Models: []string{"nemotron-3-super"}}
+	for _, c := range []struct {
+		what   string
+		change func(*RuleInput)
+		field  string
+		text   string
+	}{
+		{"no name", func(in *RuleInput) { in.DisplayName = " " }, "displayName", "Give a name."},
+		{"a name that is too long", func(in *RuleInput) { in.DisplayName = strings.Repeat("n", 101) }, "displayName", "at most 100 characters"},
+		{"a bad explicit name", func(in *RuleInput) { in.DisplayName, in.Name = "", "Not Valid" }, "name", "lowercase letters, digits and dashes"},
+		{"nobody", func(in *RuleInput) { in.Groups = nil }, "who", "Choose who the rule lets in"},
+		{"nothing to use", func(in *RuleInput) { in.Models = nil }, "canUse", "at least one model or MCP server"},
+		{"a model that does not exist", func(in *RuleInput) { in.Models = []string{"nope"} }, "canUse", `no model named "nope"`},
+		{"a bad group", func(in *RuleInput) { in.Groups = []string{"my group"} }, "who", "letters, digits and . _ @ / -"},
+	} {
+		in := ok
+		c.change(&in)
+		r := do(t, h, "POST", "/api/access-rules", admin, in)
 		p := problem(t, r.Body.String())
 		if r.Code != http.StatusBadRequest || p.Field != c.field || !strings.Contains(p.Error, c.text) {
 			t.Errorf("%s: %d %s; want field %q containing %q", c.what, r.Code, r.Body, c.field, c.text)

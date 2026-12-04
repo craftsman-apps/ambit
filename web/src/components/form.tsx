@@ -106,8 +106,8 @@ export function useCreateForm({ problems, fields, mutation, values, send }: {
   };
 }
 
-// The button of a create form. While something is missing it stays focusable, says what is still to do, and a press
-// shows every mistake. verb: what the button does, for the sentence ("create the model").
+// The button of a create form. While something is missing it looks dimmed but stays enabled and focusable: it says what
+// is still to do (aria-describedby), and a press shows every mistake and moves the focus to the first one. verb: what the button does, for the sentence ("create the model").
 export function SubmitBar({ label, verb, pending, problems, formError, onCancel, cancelDisabled }: {
   label: string; verb: string; pending: boolean; problems: Problem[]; formError?: string | null; onCancel?: () => void; cancelDisabled?: boolean;
 }) {
@@ -117,7 +117,7 @@ export function SubmitBar({ label, verb, pending, problems, formError, onCancel,
     <div className="space-y-2">
       {formError && <p role="alert" className="rounded-md border border-bad p-2 text-bad" data-testid="form-error">{formError}</p>}
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="submit" className="w-auto aria-disabled:opacity-70" disabled={pending} aria-disabled={todo || undefined} aria-describedby={todo ? id : undefined}>{label}</Button>
+        <Button type="submit" className="w-auto data-[incomplete]:opacity-70" disabled={pending} data-incomplete={todo || undefined} aria-describedby={todo ? id : undefined}>{label}</Button>
         {onCancel && <Button type="button" variant="outline" className="w-auto" disabled={cancelDisabled} onClick={onCancel}>Cancel</Button>}
       </div>
       {todo && <p id={id} className="text-small text-muted" data-testid="still-to-do">To {verb}, still to do: {listLabels(problems)}.</p>}

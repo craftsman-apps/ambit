@@ -7,6 +7,8 @@ import { GroupField } from "@/components/group-field";
 import { PeopleField } from "@/components/people-field";
 import { PullRequestNotice } from "@/components/pull-request";
 import { Button } from "@/components/ui/button";
+import { FieldError, NameField, SubmitBar, useCreateForm } from "@/components/form";
+import { ruleProblems } from "@/lib/forms";
 import { Shell, Status } from "@/components/shell";
 import { cn } from "@/lib/utils";
 import { closedWording } from "@/lib/audit-mode";
@@ -36,7 +38,8 @@ export function AccessRulesPage() {
 
   const columns = useMemo(() => col.columns([
     col.accessor("name", { header: "Rule", cell: (c) => (
-      <><span className="whitespace-nowrap font-mono">{c.getValue()}</span>
+      <><span className="whitespace-nowrap">{c.row.original.displayName || c.getValue()}</span>
+        {c.row.original.displayName && c.row.original.displayName !== c.getValue() && <span className="block font-mono text-small text-muted">{c.getValue()}</span>}
         {c.row.original.ready === "False" && <span className="block text-small text-muted">{c.row.original.message}</span>}</>) }),
     col.accessor(who, { id: "who", header: "Who", cell: (c) => c.row.original.allSignedIn ? c.getValue() : <>
       {c.row.original.groups.map((g, i, a) => <Fragment key={g}><span className="whitespace-nowrap">{g}{i < a.length - 1 && ","}</span> </Fragment>)}
@@ -136,7 +139,8 @@ function RuleDetailPanel({ name, isAdmin, gitops, repository, onEdit, onDeleted 
   return (
     <div className="space-y-5">
       <div>
-        <h2 className="font-mono text-h2 font-medium">{r.name}</h2>
+        <h2 className="text-h2 font-medium">{r.displayName || r.name}</h2>
+        {r.displayName && <p className="font-mono text-small text-muted">{r.name}</p>}
         <p className="text-small text-muted">AccessRule · {r.gitManaged ? "managed in Git" : r.createdBy ? `created in the console by ${r.createdBy}` : "applied directly to the cluster (for example with kubectl)"}</p>
       </div>
       <dl className="grid grid-cols-[76px_1fr] gap-x-3 gap-y-2">
@@ -186,6 +190,8 @@ function RuleForm({ name, repository, onDone }: { name?: string; repository?: st
   const qc = useQueryClient();
   const init = existing.data;
   const [ruleName, setRuleName] = useState("");
+  const rules = useRules();
+  const taken = useMemo(() => new Set(rules.data?.map((x) => x.name)), [rules.data]);
   const [everyone, setEveryone] = useState<boolean | null>(null);
   const [groups, setGroups] = useState<string[] | null>(null);
   const [users, setUsers] = useState<string[] | null>(null);
@@ -204,23 +210,20 @@ function RuleForm({ name, repository, onDone }: { name?: string; repository?: st
   const save = useMutation({
     mutationFn: (body: RuleInput) =>
       name ? sendJSON("PUT", `/api/access-rules/${encodeURIComponent(name)}`, body) : sendJSON("POST", "/api/access-rules", body),
-    onSuccess: (res) => { qc.invalidateQueries(); if (isProposed(res)) setPR(res.pullRequest); else onDone(name ?? ruleName); },
+    onSuccess: (res) => { qc.invalidateQueries(); if (isProposed(res)) setPR(res.pullRequest); else onDone(name ?? (res as RuleView).name); },
   });
+  const problems = ruleProblems({ displayName: ruleName, allSignedIn, groups: chosenGroups, users: chosenUsers, models: chosen, servers: chosenServers.length }, !name);
+  const f = useCreateForm({ problems, mutation: save, values: { ruleName, allSignedIn, chosenGroups, chosenUsers, chosen, chosenServers },
+    send: () => save.mutate({ ...(name ? {} : { displayName: ruleName.trim() }), allSignedIn,
+      groups: allSignedIn ? [] : chosenGroups, users: allSignedIn ? [] : chosenUsers, models: chosen, servers: chosenServers }),
+    fields: ["displayName", "name", "who", "canUse"] });
   if (name && existing.isPending) return null;
   if (pr) return <PullRequestNotice pr={pr} repository={repository} onDone={() => onDone(name)} />;
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    save.mutate({ ...(name ? {} : { name: ruleName }), allSignedIn,
-      groups: allSignedIn ? [] : chosenGroups, users: allSignedIn ? [] : chosenUsers, models: chosen, servers: chosenServers });
-  };
   const field = "w-full rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-body outline-none focus:border-accent";
   return (
-    <form onSubmit={submit} className="space-y-4">
+    <form {...f.form} aria-label={name ? `Edit ${name}` : "New access rule"} className="space-y-4">
       <h2 className="text-h2 font-semibold">{name ? `Edit ${name}` : "New access rule"}</h2>
-      {!name && (
-        <label className="block"><span className="mb-1 block text-muted">Name</span>
-          <input id="rule-name" className={field} value={ruleName} onChange={(e) => setRuleName(e.target.value)} placeholder="finance-payments" required /></label>
-      )}
+      {!name && <NameField value={ruleName} onChange={setRuleName} error={f.errors.displayName ?? f.errors.name} placeholder="Finance payments" naming={{ max: 63, fallback: "rule", taken }} />}
       <fieldset className="space-y-1.5">
         <legend className="mb-1 text-muted">Who</legend>
         <label className="flex items-center gap-2"><input id="who-some" type="radio" checked={!allSignedIn} onChange={() => setEveryone(false)} /> Groups and people</label>
@@ -233,6 +236,7 @@ function RuleForm({ name, repository, onDone }: { name?: string; repository?: st
           </div>
         )}
         <label className="flex items-center gap-2"><input id="who-everyone" type="radio" checked={allSignedIn} onChange={() => setEveryone(true)} /> Everyone signed in <span className="text-muted">(not service accounts)</span></label>
+        <FieldError error={f.errors.who} />
       </fieldset>
       <fieldset>
         <legend className="mb-1 text-muted">Can use</legend>
@@ -279,11 +283,8 @@ function RuleForm({ name, repository, onDone }: { name?: string; repository?: st
           <p className="mt-1 rounded-md border border-warn bg-warn-soft p-2 text-small">This rule grants {toolCount} tools. Agents choose tools less reliably above about {TOOL_BUDGET}; consider only the tools this group needs.</p>
         )}
       </fieldset>
-      {save.isError && <p className="rounded-md border border-bad p-2 text-bad">{save.error.message}</p>}
-      <div className="flex gap-2">
-        <Button type="submit" className="w-auto" disabled={save.isPending}>{name ? "Save changes" : "Create rule"}</Button>
-        <Button type="button" variant="outline" className="w-auto" onClick={() => onDone(name)}>Cancel</Button>
-      </div>
+      <FieldError error={f.errors.canUse} />
+      <SubmitBar label={name ? "Save changes" : "Create rule"} verb={name ? "save the rule" : "create the rule"} pending={save.isPending} problems={f.problems} formError={f.formError} onCancel={() => onDone(name)} />
       <p className="text-small text-muted">{repository ? "Saving opens a pull request; the change applies once it is merged." : "The change reaches the gateway within seconds."}</p>
     </form>
   );

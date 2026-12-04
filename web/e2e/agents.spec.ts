@@ -63,8 +63,9 @@ async function setup(page: Page, o: Setup = {}) {
     if (p === "/api/agents" && m === "GET") return json(route, { agents: role === "admin" ? agents : agents.filter((a) => a.owner === email), settings });
     if (p === "/api/agents" && m === "POST") {
       const b = req.postDataJSON();
-      const a = agent({ name: b.mode === "itself" ? b.name : "grok-bot-x7k2pq", displayName: b.displayName, platform: b.platform, scope: b.scope, mode: b.mode ?? "person",
-        owner: b.owner || email, group: b.group, identity: b.mode === "itself" ? `${b.name}@svc.ambit.internal` : undefined, createdBy: email });
+      const made = String(b.displayName).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, ""); // the console makes the name
+      const a = agent({ name: b.mode === "itself" ? made : "grok-bot-x7k2pq", displayName: b.displayName, platform: b.platform, scope: b.scope, mode: b.mode ?? "person",
+        owner: b.owner || email, group: b.group, identity: b.mode === "itself" ? `${made}@svc.ambit.internal` : undefined, createdBy: email });
       agents.push(a);
       return json(route, a, 201);
     }
@@ -257,7 +258,7 @@ test("create an agent, make a key: the key is shown once", async ({ page }) => {
   await expect(page.getByTestId("agents-empty")).toBeVisible();
 });
 
-test("a bad platform name disables Create; a console error is shown", async ({ page }) => {
+test("a bad platform name is explained and Create sends nothing; a console error is shown", async ({ page }) => {
   await setup(page);
   await page.goto("/agents");
   await page.getByRole("button", { name: "New agent" }).click();
@@ -266,13 +267,14 @@ test("a bad platform name disables Create; a console error is shown", async ({ p
   await form.getByLabel("Declared platform").selectOption("__custom");
   await form.getByLabel("Platform name").fill("My Bot");
   await expect(form.getByRole("alert")).toContainText("lower-case letters");
-  await expect(form.getByRole("button", { name: "Create agent" })).toBeDisabled();
+  await form.getByRole("button", { name: "Create agent" }).click();
+  await expect(form.getByRole("alert")).toContainText("lower-case letters"); // still shown; nothing was sent
   await form.getByLabel("Platform name").fill("my-bot");
-  await expect(form.getByRole("button", { name: "Create agent" })).toBeEnabled();
+  await expect(form.getByRole("alert")).toHaveCount(0);
   // the limit of the console: 409
   await page.route("**/api/agents", (r) => r.request().method() === "POST" ? r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "agent limit reached" }) }) : r.fallback());
   await form.getByRole("button", { name: "Create agent" }).click();
-  await expect(form.getByRole("alert")).toContainText("agent limit reached");
+  await expect(form.getByRole("alert")).toContainText("Agent limit reached.");
 });
 
 test("admins make an itself-mode agent with an account name, group and owner", async ({ page }) => {
@@ -285,14 +287,13 @@ test("admins make an itself-mode agent with an account name, group and owner", a
   await form.getByLabel("Itself.", { exact: false }).check();
   await form.getByLabel("Name", { exact: true }).fill("Nightly report");
   await form.getByLabel("Declared platform").selectOption("agentcore");
-  await form.getByLabel("Account name").fill("nightly-report");
   await expect(form).toContainText("nightly-report@svc.ambit.internal");
   await form.getByLabel("Group").fill("ops");
   await form.getByLabel("Owner (optional)").fill("group:platform");
   await form.getByLabel("All tools of wiki").check();
   await form.getByRole("button", { name: "Create agent" }).click();
   expect(await sent(seen, "POST", "/api/agents")).toEqual({
-    mode: "itself", name: "nightly-report", displayName: "Nightly report", platform: "agentcore", scope: ["wiki"], group: "ops", owner: "group:platform" });
+    mode: "itself", displayName: "Nightly report", platform: "agentcore", scope: ["wiki"], group: "ops", owner: "group:platform" });
   await expect(page.getByTestId("agent-calls-as")).toHaveText("nightly-report@svc.ambit.internal");
   await expect(page.getByTestId("agent-kind")).toContainText("Itself (service account)");
 });

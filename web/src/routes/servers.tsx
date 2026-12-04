@@ -220,7 +220,7 @@ function RequestForm({ onDone }: { onDone: () => void }) {
   const taken = useMemo(() => new Set([...(servers.data ?? []).map((s) => s.name), ...(requests.data ?? []).filter((q) => !q.decision).map((q) => q.serverName)]), [servers.data, requests.data]);
   const problems = serverProblems({ displayName: f.displayName, image: f.image, url: f.url, remote, transport: f.transport, reason: f.reason });
   const form = useCreateForm({ problems, mutation: send, values: { f, remote }, send: () => send.mutate(),
-    fields: ["displayName", "serverName", "image", "url", "connection", "transport", "reason"] });
+    fields: ["displayName", "serverName", "transport", "reason", ...(remote ? ["url", "connection"] : ["image"])] }); // only the fields on the screen
   const e = form.errors;
   return (
     <form {...form.form} aria-label="Request a server" className="space-y-3 rounded-md border border-line bg-surface p-4">
@@ -234,7 +234,7 @@ function RequestForm({ onDone }: { onDone: () => void }) {
       </fieldset>
       {!remote && (
         <Field name="image" label="Image, pinned by digest" error={e.image}>
-          {(p) => <input {...p} id="req-image" className={inputClass} value={f.image} onChange={set("image")} placeholder="ghcr.io/org/server@sha256:…" />}
+          {(p) => <input {...p} className={inputClass} value={f.image} onChange={set("image")} placeholder="ghcr.io/org/server@sha256:…" />}
         </Field>
       )}
       {remote && (
@@ -251,12 +251,12 @@ function RequestForm({ onDone }: { onDone: () => void }) {
         </>
       )}
       <Field name="transport" label="Transport" error={e.transport}>
-        {(p) => <select {...p} id="req-transport" className={inputClass} value={f.transport} onChange={set("transport")}>
+        {(p) => <select {...p} className={inputClass} value={f.transport} onChange={set("transport")}>
           {!remote && <option value="stdio">stdio</option>}<option value="streamable-http">streamable-http</option><option value="sse">sse</option>
         </select>}
       </Field>
       <Field name="reason" label="Why your team needs it" optional error={e.reason}>
-        {(p) => <textarea {...p} id="req-reason" className={cn(inputClass, "font-sans")} rows={3} value={f.reason} onChange={set("reason")} />}
+        {(p) => <textarea {...p} className={cn(inputClass, "font-sans")} rows={3} value={f.reason} onChange={set("reason")} />}
       </Field>
       <SubmitBar label="Send request" verb="send the request" pending={send.isPending} problems={form.problems} formError={form.formError} onCancel={onDone} />
     </form>

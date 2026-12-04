@@ -49,7 +49,8 @@ On a wide screen (1280 px or wider) the quick look is a column beside the list; 
 4. **Who can use it:** each access rule that names the model, as a link. If none does, the page says the model is closed to everyone until a rule names it, and offers **New access rule**.
 5. **Price** and **Budgets that apply:** the price, and the budgets of the groups that can use the model (admins).
 6. **Test this model:** a call to copy.
-7. **Danger zone** (admins): **Delete**. It asks you to confirm and names the model.
+7. **Recent use** (admins): the calls, the tokens and the estimated cost of the last 7 days (UTC days, today included), with the refused and failed calls named. **Open in Audit** opens Audit with the same model and the same days, so the number of calls there is the same. The figures come from the [usage summary](../usage.md). A console with no audit trail says "Not known: the console has no audit trail." Someone who is not an admin sees "Only admins can see recent use."
+8. **Danger zone** (admins): **Delete**. It asks you to confirm and names the model.
 
 ### Test a model
 
@@ -64,6 +65,8 @@ curl -s -w '\nHTTP %{http_code}\n' http://llm.localtest.me:8080/v1/chat/completi
 ```
 
 ![The model page opened at its test section: the call to copy with z-ai/glm-5.3 in it, and the table of answers.](../assets/console/console-model-test.png)
+
+![The model page, Recent use: 1,200 calls in 7 days with the refused and failed ones named, the tokens, the estimated cost, and Open in Audit.](../assets/console/console-model-recent-use.png)
 
 Make the key on the **Keys** page. The call is small and may cost a few tokens. It shows in **Audit** like any other call. The answer:
 
@@ -84,7 +87,8 @@ Make the key on the **Keys** page. The call is small and may cost a few tokens. 
 4. **Who can use it:** each access rule that names the server, with the tools it allows.
 5. **Tools:** each tool with its state (**Approved**; **Changed or new: waiting for approval**; **Not pinned**). For a server that needs each person's account, an admin can use **Use my account to read tools** here.
 6. **Test this server:** a call to copy. It opens an MCP session, lists the tools and calls one tool with no arguments, only a tool the server marks as read-only. If there is none, it does not call a tool: add a call for a tool you know is safe. Clients see a tool as `<server>_<tool>`.
-7. **History:** who asked for the server, who approved or denied it and when, from the requests the console kept. A server added directly or through Git has no request; the page says so.
+7. **Recent use** (admins): the calls of the last 7 days (UTC days, today included) and the calls per tool, with the refused and failed ones. A call with no tool name (one the gateway refused before it read the tool) is a row of its own, so the total is the number Audit shows. A tool name opens Audit for that server and tool; **Open in Audit** opens it for the server. Without an audit trail the section says "Not known: the console has no audit trail."
+8. **History:** who asked for the server, who approved or denied it and when, from the requests the console kept. A server added directly or through Git has no request; the page says so.
 
 ![The page of the MCP server time: how it runs, who can use it, the tools and the test call.](../assets/console/console-server-page.png)
 
@@ -121,4 +125,4 @@ Mistakes are shown next to the field with the reason, and the button says what i
 | Deleted while the page is open | A banner, and the actions are off. |
 | A section with nothing in it | One sentence that says what it means and what to do. |
 
-Not built yet: **Send test call**, **List tools** and **Call a tool** buttons, and **Recent use**. A model also has no **History** yet. A section that has no data in this release is left out.
+Not built yet: **Send test call**, **List tools** and **Call a tool** buttons. A model also has no **History** yet. A section that has no data in this release is left out.

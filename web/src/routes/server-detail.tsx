@@ -1,6 +1,6 @@
 // The MCP server page (/servers/<name>) and its quick look (?server=<name> on the list). Sections 1 to 4 are the quick
 // look; the page adds the tools, the test and the history. Built on the detail kit (components/detail.tsx).
-// Not built yet, so left out (they need other work): List tools and Call a tool buttons (#484), Recent use (#480).
+// Not built yet, so left out (they need other work): List tools and Call a tool buttons (#484).
 // There is no Danger zone: the console has no way to remove a server yet.
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
@@ -11,6 +11,7 @@ import { Shell, Status } from "@/components/shell";
 import { noRuleText } from "@/lib/detail";
 import { pickTool, rulesNamingServer, serverProblems, serverResults, serverSnippet, toolState, toolStateText } from "@/lib/server-detail";
 import { CopyBlock, useKeys } from "@/routes/keys";
+import { RecentUse } from "@/routes/recent-use";
 
 const linkClass = "text-accent-text underline";
 const pageHref = (name: string) => `/servers/${encodeURIComponent(name)}`;
@@ -177,12 +178,13 @@ export function ServerPage() {
   const d = useDetail(useServers(), (s) => s.name === name, name);
   return (
     <Shell crumb={<Crumbs items={[{ label: "Govern" }, { label: "MCP servers", to: "/servers", search: { server: name } }, { label: name }]} />}>
-      <DetailPage ready={d.state === "ok" || d.state === "deleted"} nav={[["who", "Who can use it"], ["tools", "Tools"], ["test", "Test"], ["history", "History"]]}>
+      <DetailPage ready={d.state === "ok" || d.state === "deleted"} nav={[["who", "Who can use it"], ["tools", "Tools"], ["test", "Test"], ["recent", "Recent use"], ["history", "History"]]}>
         <DetailGate state={d.state} kind="server" name={name} error={d.error} onRetry={d.retry} listHref="/servers">
           {d.item && <>
             <ServerTop s={d.item} test={<LinkButton to="." hash="test">Test</LinkButton>} />
             <Tools s={d.item} />
             <TestServer s={d.item} />
+            <RecentUse kind="server" value={d.item.name} />
             <History s={d.item} />
           </>}
         </DetailGate>

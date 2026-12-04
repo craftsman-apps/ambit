@@ -5,7 +5,8 @@
 // Images: docs/assets/console/server-{add-form,request-warning}.png and quick-start-rule.png (docs/quick-start.md, request-an-app.md),
 //         docs/assets/console/server-request-{form,approve}.png (1280x960 form, 1280x800 approve; docs/guides/request-an-app.md),
 //         docs/assets/console/menu.png (1280x800), menu-rail.png (1024x768) and menu-phone.png (390x844) (docs/console.md),
-//         docs/assets/console/overview.png (1280x1440) and overview-phone.png (390 wide, whole page) (docs/console.md).
+//         docs/assets/console/overview.png (1280x1440) and overview-phone.png (390 wide, whole page) (docs/console.md),
+//         docs/assets/console/usage.png (1280x1700), usage-dark.png (1280x1700) and usage-phone.png (390 wide, whole page) (docs/console.md).
 import { chromium } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 
@@ -160,6 +161,62 @@ const browser = await chromium.launch({ channel: process.env.CI ? undefined : "c
   await phone.page.getByTestId("card-chart").waitFor();
   await phone.page.getByTestId("card-refusals").getByTestId("card-main").waitFor();
   await phone.page.screenshot({ path: root("docs/assets/console/overview-phone.png"), fullPage: true });
+  await phone.ctx.close();
+}
+{ // Usage (docs/console.md): 30 days, compared with the 30 before, one model without a price, filters off; wide, dark and phone.
+  const day = (back) => new Date(Date.now() - back * 864e5).toISOString().slice(0, 10);
+  const next = (d) => new Date(Date.parse(`${d}T00:00:00Z`) + 864e5).toISOString().slice(0, 10);
+  const z = { requests: 0, refused: 0, failed: 0, wouldRefuse: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, durationMs: 0, unpricedTokens: 0 };
+  const fig = (o) => ({ ...z, ...o });
+  const wave = (k, scale) => Math.round(scale * (0.55 + 0.45 * Math.abs(Math.sin(k / 3.1)) + (k % 7 > 4 ? -0.35 : 0)));
+  const period = (from, scale, refused) => {
+    const daily = [], models = [];
+    for (let k = 0; k < 30; k++) {
+      const d = day(from + k), v = Math.max(8, wave(k, scale));
+      daily.push({ day: d, kind: "llm", ...fig({ requests: v, refused: Math.round(refused * v / 50), failed: Math.round(v / 40), inputTokens: v * 900, outputTokens: v * 300, durationMs: v * 1400, unpricedTokens: Math.round(v * 0.2 * 1200), cost: v * 0.8 * 0.012 }) });
+      daily.push({ day: d, kind: "mcp", ...fig({ requests: Math.round(v / 3), refused: Math.round(v / 60), failed: Math.round(v / 90), durationMs: Math.round(v / 3) * 300 }) });
+      models.push({ day: d, model: "claude-sonnet", ...fig({ requests: Math.round(v * 0.5), inputTokens: Math.round(v * 450), outputTokens: Math.round(v * 150), cost: v * 0.5 * 0.014 }) });
+      models.push({ day: d, model: "gpt-mini", ...fig({ requests: Math.round(v * 0.3), inputTokens: Math.round(v * 270), outputTokens: Math.round(v * 90), cost: v * 0.3 * 0.002 }) });
+      models.push({ day: d, model: "local-llama", ...fig({ requests: Math.round(v * 0.2), inputTokens: Math.round(v * 180), outputTokens: Math.round(v * 60), unpricedTokens: Math.round(v * 0.2 * 240) }) });
+    }
+    const all = (rows) => rows.reduce((t, r) => { for (const key of Object.keys(z)) t[key] += r[key] ?? 0; if (r.cost !== undefined) t.cost = (t.cost ?? 0) + r.cost; return t; }, { ...z });
+    daily.reverse(); models.reverse();
+    return { from: `${day(from + 29)}T00:00:00Z`, to: `${next(day(from))}T00:00:00Z`, totals: all(daily), daily, models, unpricedModels: ["local-llama"] };
+  };
+  const cur = period(0, 150, 9), prev = period(30, 130, 6);
+  const rows = (list) => list.map(([name, requests, o = {}]) => ({ name, ...fig({ requests, refused: Math.round(requests / 90), failed: Math.round(requests / 150), inputTokens: requests * 900, outputTokens: requests * 300, cost: requests * 0.01, ...o }) }));
+  const keys = [{ id: "abcdefghij23", name: "laptop", prefix: "ambit_ab", owner: "user05@example.com" }, { id: "abcdefghij24", name: "ci", prefix: "ambit_cd", owner: "ci@svc.ambit.internal" }];
+  const by = {
+    model: [...rows([["claude-sonnet", 2300], ["gpt-mini", 1400, { cost: 2.9 }]]), { name: "local-llama", priced: false, ...fig({ requests: 900, inputTokens: 700000, outputTokens: 230000, unpricedTokens: 930000 }) }],
+    server: rows([["jira", 620, { cost: undefined }], ["time", 410, { cost: undefined }], ["github", 260, { cost: undefined }]]),
+    tool: rows([["create_issue", 300, { cost: undefined }], ["search_issues", 250, { cost: undefined }], ["get_current_time", 410, { cost: undefined }]]).map((r, i) => ({ ...r, server: ["jira", "jira", "time"][i] })),
+    person: rows([["user01@example.com", 1500], ["user02@example.com", 1100], ["user03@example.com", 900], ["ci@svc.ambit.internal", 700], ["", 40, { cost: undefined }]]),
+    group: rows([["eng", 3300], ["ops", 900], ["(no group)", 120]]),
+    key: rows([["abcdefghij23", 1900], ["abcdefghij24", 700]]),
+    agent: rows([["triage-bot", 800]]),
+    ingress: rows([["", 4200], ["public", 400]]),
+  };
+  const more = {
+    "/api/config": { mode: "direct", accessMode: "enforce", version: "0.7.0" },
+    "/api/models": ["claude-sonnet", "gpt-mini", "local-llama"].map((name) => ({ name, displayName: name, model: name, provider: "OpenAI", allowedGroups: ["eng"], allowedUsers: [], allSignedIn: false, ready: "True", message: "", price: name === "local-llama" ? null : { inputPerMillionTokens: "3", outputPerMillionTokens: "12" }, keySecret: "", consoleKey: true })),
+    "/api/admin/keys": { settings: { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: false }, keys },
+    "/api/usage/summary": () => ({ summary: true, days: 30, countedSince: day(45), filters: "none", costNote: "Cost is an estimate at the current Model prices.", ...cur, previous: prev }),
+    "/api/usage/breakdown": (u) => { const k = u.searchParams.get("by"); return { by: k, from: cur.from, to: cur.to, countedSince: day(45), filters: "none", top: 10, names: by[k].length, rows: by[k], costNote: "" }; },
+  };
+  const admin = { me: user("user10@example.com", "admin"), more };
+  const wide = await open(browser, { ...admin, viewport: { width: 1280, height: 1700 } }, "/usage");
+  await wide.page.getByTestId("table-person").waitFor();
+  await wide.page.screenshot({ path: root("docs/assets/console/usage.png") });
+  console.log("usage unmocked:", wide.unmocked.join(",") || "none");
+  await wide.ctx.close();
+  const dark = await open(browser, { ...admin, viewport: { width: 1280, height: 1700 } }, "/usage");
+  await dark.page.emulateMedia({ colorScheme: "dark" });
+  await dark.page.getByTestId("table-person").waitFor();
+  await dark.page.screenshot({ path: root("docs/assets/console/usage-dark.png") });
+  await dark.ctx.close();
+  const phone = await open(browser, { ...admin, viewport: { width: 390, height: 844 } }, "/usage");
+  await phone.page.getByTestId("table-person").waitFor();
+  await phone.page.screenshot({ path: root("docs/assets/console/usage-phone.png"), fullPage: true });
   await phone.ctx.close();
 }
 await browser.close();

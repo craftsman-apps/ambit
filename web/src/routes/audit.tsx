@@ -22,7 +22,6 @@ function appCsv(events: AppEvent[]) {
   const rows = events.map((e) => csvRow([utc(e.time), e.action, e.actor, e.role, e.server, e.request, e.requestedBy, appWhat(e), e.comment, e.reason, e.pullRequest]));
   return ["time_utc,action,by,role,server,request,requested_by,image_url_or_tools,comment,refused_reason,pull_request", ...rows].join("\n") + "\n";
 }
-type Usage = { day: string; group: string; requests: number; inputTokens: number; outputTokens: number; cost?: number; unpricedModels?: string[] };
 
 async function get<T>(url: string): Promise<T> {
   const r = await fetch(url, { credentials: "same-origin" });
@@ -363,47 +362,3 @@ function WouldRefuseSummary() {
 }
 
 function nextDay(d: string) { const t = new Date(d + "T00:00:00Z"); t.setUTCDate(t.getUTCDate() + 1); return t.toISOString().slice(0, 10); }
-
-// Usage (journey A3): LLM requests (and tokens, once the gateway reports them) per group per day.
-export function UsagePage() {
-  const res = useQuery({ queryKey: ["usage"], queryFn: () => get<{ usage: Usage[] }>("/api/usage") });
-  const usage = res.data?.usage ?? [];
-  const tokens = usage.some((u) => u.inputTokens || u.outputTokens);
-  const costs = usage.some((u) => u.cost !== undefined);
-  const unpriced = [...new Set(usage.flatMap((u) => u.unpricedModels ?? []))];
-  // Small amounts keep two significant digits ($0.000048), not a misleading $0.00.
-  const usd = (n: number) => n >= 0.01 || n === 0
-    ? n.toLocaleString("en-US", { style: "currency", currency: "USD" })
-    : n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumSignificantDigits: 2 });
-  return (
-    <Shell crumb="Evidence / Usage">
-      <section className="max-w-4xl space-y-4 p-5">
-        <div>
-          <h1 className="text-h1 font-semibold tracking-tight">Usage</h1>
-          <p className="text-muted">LLM requests, tokens and cost per group per day (UTC), last 30 days. Someone in two groups counts toward both. Cost comes from each model's price.</p>
-          {res.data && !tokens && <p className="text-small text-muted">No token usage was recorded in this period.</p>}
-          {unpriced.length > 0 && <p className="text-small text-warn">No price set for {unpriced.join(", ")}: their tokens are counted but not in the cost. Set a price on the Model.</p>}
-        </div>
-        {res.isLoading && <p className="text-muted">Loading…</p>}
-        {res.isError && <p className="text-bad" role="alert">{res.error.message}</p>}
-        {res.data && (
-          <table className="w-full border-collapse text-body">
-            <thead><tr className="border-b border-line"><th className={th}>Day</th><th className={th}>Group</th><th className={th}>Requests</th>
-              {tokens && <><th className={th}>Input tokens</th><th className={th}>Output tokens</th></>}{costs && <th className={th}>Cost (USD)</th>}</tr></thead>
-            <tbody>
-              {usage.map((u) => (
-                <tr key={u.day + u.group} className="border-b border-line-soft">
-                  <td className="px-3 py-2 font-mono">{u.day}</td><td className="px-3 py-2">{u.group}</td>
-                  <td className="px-3 py-2 tabular-nums">{u.requests}</td>
-                  {tokens && <><td className="px-3 py-2 tabular-nums">{u.inputTokens.toLocaleString()}</td><td className="px-3 py-2 tabular-nums">{u.outputTokens.toLocaleString()}</td></>}
-                  {costs && <td className="px-3 py-2 tabular-nums">{u.cost !== undefined ? usd(u.cost) : <span className="text-muted">–</span>}</td>}
-                </tr>
-              ))}
-              {usage.length === 0 && <tr><td colSpan={6} className="px-3 py-6 text-muted">No LLM requests in the last 30 days.</td></tr>}
-            </tbody>
-          </table>
-        )}
-      </section>
-    </Shell>
-  );
-}

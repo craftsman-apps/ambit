@@ -3,12 +3,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { sendJSON, useModels, useMyAccess } from "@/api";
 import { cn } from "@/lib/utils";
-import { FIRST_USE_TIMEOUT_MS, firstUseLine, nextTabId, shellNames, toolTabs, usableModelIds, type Block, type Scope, type Shell as ShellName } from "@/lib/tool-setup";
+import { FIRST_USE_TIMEOUT_MS, firstUseLine, shellNames, toolTabs, usableModelIds, type Block, type Scope, type Shell as ShellName } from "@/lib/tool-setup";
 import { Button } from "@/components/ui/button";
 import { Field, SubmitBar, useCreateForm } from "@/components/form";
 import { keyProblems } from "@/lib/forms";
 import { addressDropped, addressDroppedText, keyNotes } from "@/lib/key-detail";
 import { Shell } from "@/components/shell";
+import { Tabs } from "@/components/tabs";
 
 export type KeyView = { id: string; name: string; prefix: string; scope: "llm" | "mcp" | "both"; created: string;
   expires: string; until: string; owner?: string; lastUsed: string | null;
@@ -118,13 +119,7 @@ export function ConnectTool({ urls, keyText, scope, tabsFor = toolTabs, title = 
               {picked.map((m) => <option key={m} value={m}>{m}</option>)}</select></label>}
         </div>
       ) : models.data && access.data && <p className="text-muted">No model is open to you. The snippets show {"<model-id>"}: replace it with a provider model name once you have access.</p>)}
-      <div role="tablist" aria-label="Tool" className="flex flex-wrap gap-1 border-b border-line"
-        onKeyDown={(e) => { const n = nextTabId(tabs.map((t) => t.id), tab.id, e.key); if (!n) return; e.preventDefault(); setActive(n); document.getElementById(`tab-${n}`)?.focus(); }}>
-        {tabs.map((t) => <button key={t.id} id={`tab-${t.id}`} role="tab" type="button" aria-selected={t.id === tab.id} aria-controls="tool-panel"
-          tabIndex={t.id === tab.id ? 0 : -1} onClick={() => setActive(t.id)}
-          className={cn("-mb-px border-b-2 px-3 py-1.5 text-body focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent", t.id === tab.id ? "border-accent font-medium text-ink" : "border-transparent text-muted hover:text-ink")}>{t.title}</button>)}
-      </div>
-      <div role="tabpanel" id="tool-panel" aria-labelledby={`tab-${tab.id}`} tabIndex={0} className="space-y-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+      <Tabs id="tool" label="Tool" tabs={tabs.map((t) => [t.id, t.title] as const)} value={tab.id} onChange={setActive} panelClassName="space-y-3">
         {tab.warning && <p role="alert" data-testid="tab-warning" className="rounded-md bg-warn-soft p-2 text-warn">{tab.warning}</p>}
         {tab.cli && <div className="space-y-1" data-testid={`cli-${tab.id}`}>
           <p className="font-medium">Fastest: run this in a terminal (needs the ambit CLI)</p>
@@ -136,7 +131,7 @@ export function ConnectTool({ urls, keyText, scope, tabsFor = toolTabs, title = 
             className="w-auto py-1" onClick={() => setVariantId(v.id)}>{v.title}</Button>)}</div>}
         <ol className="list-decimal space-y-1 pl-5">{steps.map((s) => <li key={s}>{s}</li>)}</ol>
         {blocks.map(block)}
-      </div>
+      </Tabs>
     </>
   );
 }

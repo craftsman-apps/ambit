@@ -18,7 +18,9 @@ import { OffboardingPage } from "@/routes/offboarding";
 import { EvidencePage } from "@/routes/evidence";
 import { AppsPage } from "@/routes/apps";
 import { AppPresetPage } from "@/routes/app-preset";
-import { AuditPage, UsagePage, auditSearch } from "@/routes/audit";
+import { AuditPage, auditSearch } from "@/routes/audit";
+import { UsagePage } from "@/routes/usage";
+import { usageSearch } from "@/lib/usage";
 import { SavingsPage } from "@/routes/savings";
 import { BudgetsPage } from "@/routes/budgets";
 import { DependenciesPage } from "@/routes/dependencies";
@@ -117,7 +119,7 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/audit", component: AuditPage,
     validateSearch: auditSearch,
   }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/usage", component: UsagePage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/usage", component: UsagePage, validateSearch: usageSearch }),
   createRoute({ getParentRoute: () => rootRoute, path: "/savings", component: SavingsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/budgets", component: BudgetsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/dependencies", component: DependenciesPage }),

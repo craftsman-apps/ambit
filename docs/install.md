@@ -208,14 +208,17 @@ Agents that run on the internet (Grok Bot, Copilot Studio, AWS AgentCore, Cloudf
 
 ## Upgrade and uninstall
 
-Read [Upgrading](upgrading.md) before each upgrade. With the CLI of the new version:
+Read [Upgrading](upgrading.md) before each upgrade. One command updates the CLI and the cluster and keeps your settings
+(`ambit update` is the same command):
 
 ```sh
-ambit upgrade -f values.yaml
+ambit upgrade
 ```
 
-It finds the releases (also ones you installed with Helm), applies the dependency CRDs, upgrades `ambit-crds`, then
-`ambit`, waits and runs the production checklist. With Helm only, apply the new release's dependency CRDs and upgrade
+It updates the CLI when a newer release exists (it asks first), then finds the releases (also ones you installed with Helm),
+applies the dependency CRDs, upgrades `ambit-crds`, then `ambit`, waits and runs the production checklist. With
+`ambit upgrade -f values.yaml` the files replace all values, which is right when `values.yaml` in your repository is the one
+source of your settings. With Helm only, apply the new release's dependency CRDs and upgrade
 the CRD chart first, then Ambit:
 
 ```sh

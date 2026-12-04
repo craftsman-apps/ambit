@@ -84,6 +84,33 @@ The main gateway, the console and Dex are not changed. To turn the front door of
 Gateway, the load balancer and the policies are deleted. The chart refuses `apiKeys.enabled: false` while the front door is
 on, so the emergency stop of all keys is `frontDoor.enabled: false` and `apiKeys.enabled: false` together.
 
+### On a local cluster
+
+On a kind cluster of `ambit local up`, kind never gives a load balancer an address, so the install waits for one in vain. Use
+a Service of type `ClusterIP`, one replica (the default of 2 is heavy for a Docker VM of 6 GB), and turn the limits on. Put
+this in a file and apply it over your stored values (see [A local install](upgrading.md#a-local-install-upgrade-and-change-one-setting)):
+
+```yaml
+frontDoor:
+  enabled: true
+  host: mcp-public.localtest.me
+  replicas: 1
+  tls:
+    certificateSecret: ambit-public-tls
+  service:
+    type: ClusterIP
+limits:
+  enabled: true
+```
+
+```
+ambit upgrade --local --reuse-values -f front-door.yaml
+kubectl --context kind-ambit -n ambit-system port-forward svc/ambit-public 8443:8443
+```
+
+The certificate Secret must exist before the upgrade (step 1 above; a self-signed certificate is enough for a test), and the
+other requirements in the table above apply. Wait about a minute after the upgrade: the first call can fail once.
+
 ### Before you turn it on
 
 The admission policy checks routes when they are created or changed. A route that names `ambit-public` **before** the

@@ -95,9 +95,7 @@ test("Audit has the agent, platform and entrance filters", async ({ page }) => {
   await page.goto("/audit");
   await expect(page.locator("#audit-agent")).toBeVisible();
   await expect(page.locator("#audit-platform")).toBeVisible();
-  await expect(page.locator("#audit-ingress")).toBeDisabled(); // it only narrows another filter
-  await page.locator("#audit-agent").fill("no-such-agent-aaaaaa");
-  await expect(page.locator("#audit-ingress")).toBeEnabled();
+  await expect(page.locator("#audit-ingress")).toBeEnabled(); // alone it lists every call through that entrance
 });
 
 test("agents: stop is confirmed by the gateways, then start; the connection boxes are there", async ({ page }) => {

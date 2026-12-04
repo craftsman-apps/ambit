@@ -271,17 +271,16 @@ the verified key:
 Records written before this release do not have them, and keep exporting with empty cells.
 
 The **Audit** page (**Evidence → Audit**, admins) has the fields **Agent**, **Declared platform** and **Entrance** (private
-or public) next to **Email**. An agent or a declared platform alone selects calls the way an email does, and then the email
-is optional; the entrance only narrows one of them, so it is off until one of them is filled in. A call made with an agent's
+or public) next to **Email**. Every field is optional and they can be combined (see [Audit](audit.md)). A call made with an agent's
 key has an **agent** badge. Under it the row says which agent (and its mode), the declared platform, the owner when the key
 was issued and, if the agent was moved since, the owner now. A call that came in through the public entrance has a
-**public** badge. **Export CSV** has the same eight columns as `calls.csv`, after the columns it had before. **Search Audit for
+**public** badge. **Export CSV** has the same eight columns as `calls.csv`, after the columns it had before, and `call_id` last. **Search Audit for
 this agent** on the agent's page opens the search for it.
 
 ![Audit, searched by declared platform and entrance: two calls of agents with the agent badge, the declared platform and the owner at issue and now.](assets/console/audit-agent.png)
 
-The Audit API accepts `agent=`, `platform_declared=` and `ingress=` (`private` or `public`) next to `email=`. An agent or a
-platform alone selects calls the way an email does; `ingress` only narrows another filter.
+The Audit API accepts `agent=`, `platform_declared=` and `ingress=` (`private` or `public`) next to `email=`. Each of them
+works alone or with the others ([Audit](audit.md#api)).
 
 ```sh
 curl -s -b "$COOKIES" "$CONSOLE/api/audit?agent=grok-bot-for-sales-x7k2pq&from=2026-12-01&to=2026-12-08"
@@ -368,7 +367,7 @@ attributes above, and the columns appended to `calls.csv`.
 | `GET /api/agents/{name}`, `PATCH /api/agents/{name}`, `DELETE /api/agents/{name}` | The owner (person mode), admins (itself mode; and delete for any agent) |
 | `POST /api/agents/{name}/keys` | The owner (person mode), admins (itself mode) |
 | `PUT /api/agents/{name}/owner` | Admins, itself-mode agents |
-| `GET /api/audit?agent=&platform_declared=&ingress=` | Admins |
+| `GET /api/audit?agent=&platform_declared=&ingress=` (and the other filters of [Audit](audit.md#api)) | Admins |
 
 Answers to people who may not see an agent are `404`, not `403`, so a name is not confirmed.
 

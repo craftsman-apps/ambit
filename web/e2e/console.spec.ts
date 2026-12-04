@@ -260,7 +260,7 @@ test("Audit page searches one person's calls", async ({ page }) => {
   await goTo(page, "Audit");
   await page.getByLabel("Email").fill("user01@example.com");
   await page.getByRole("button", { name: "Search" }).click();
-  await expect(page.getByText(/\d+ tool and model calls: \d+ refused by policy, \d+ failed/)).toBeVisible();
+  await expect(page.getByTestId("audit-count")).toContainText(/\d+ calls?/);
   await expect(page.getByRole("button", { name: "Export CSV" })).toBeVisible();
 });
 

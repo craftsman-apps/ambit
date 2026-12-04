@@ -3,8 +3,21 @@ import { menu } from "./nav";
 
 // The console shell (issue #493): sections rail and page list, collapse and resize, layers on a tablet, the drawer on
 // a phone, the right column at three widths, the Help and account panels. Every /api call is answered here with made-up
-// data (people at example.com), so these tests need no sign-in and send nothing to the cluster; they run against
-// any console build: `AMBIT_URL=http://localhost:5173 npx playwright test shell` against `npx vite --port 5173`.
+// data (people at example.com), so these tests send nothing to the cluster and run against any console build:
+// `AMBIT_URL=http://localhost:5173 npx playwright test e2e/shell.spec.ts` against `npx vite --port 5173`. Against a
+// console (make test-ui) a page address works only with a session, so the bootstrap admin signs in first (as in
+// forms.spec.ts), before any answer is mocked.
+
+const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
+test.beforeEach(async ({ page }) => {
+  if (!password) return;
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with bootstrap admin" }).click();
+  await page.getByLabel("Email Address").fill("admin@ambit.local");
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Login" }).click();
+  await expect(page.getByTestId("signed-in-as")).toBeVisible();
+});
 
 const WIDE = { width: 1280, height: 800 };
 const TABLET = { width: 1024, height: 768 };

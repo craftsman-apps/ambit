@@ -84,10 +84,12 @@ export function ConnectTool({ urls, keyText, scope, tabsFor = toolTabs, title = 
   const models = useModels();
   const access = useMyAccess();
   const ids = usableModelIds(models.data, access.data);
-  // off: the models the person turned off (all are on at first); dflt: the default model, when it is still on.
-  const [off, setOff] = useState<string[]>([]);
+  // on: the models the person turned on (null: all, at first); dflt: the default model, when it is still on. A list that
+  // the models no longer match (the access changed) falls back to all.
+  const [on, setOn] = useState<string[] | null>(null);
   const [dflt, setDflt] = useState("");
-  const picked = pickModel ? ids.filter((m) => !off.includes(m)) : [];
+  const chosenIds = on ? ids.filter((m) => on.includes(m)) : ids;
+  const picked = pickModel ? (chosenIds.length ? chosenIds : ids) : [];
   const model = picked.includes(dflt) ? dflt : picked[0] || "";
   const tabs = tabsFor({ ...urls, key: keyText, model, models: model ? [model, ...picked.filter((m) => m !== model)] : undefined }, scope);
   const [active, setActive] = useState(tabs[0].id);
@@ -110,10 +112,10 @@ export function ConnectTool({ urls, keyText, scope, tabsFor = toolTabs, title = 
           <fieldset className="space-y-1" data-testid="model-picker"><legend className="text-muted">Models for the tool (at least one)</legend>
             <div className="flex flex-wrap gap-x-4 gap-y-1">{ids.map((m) => <label key={m} className="flex min-h-6 items-center gap-2">
               <input type="checkbox" checked={picked.includes(m)} disabled={picked.length === 1 && picked[0] === m}
-                onChange={(e) => setOff(e.target.checked ? off.filter((x) => x !== m) : [...off, m])} /><span className="break-all">{m}</span></label>)}</div></fieldset>
+                onChange={(e) => { setOn(e.target.checked ? [...picked, m] : picked.filter((x) => x !== m)); if (!e.target.checked && m === model) setDflt(""); }} /><span className="break-all">{m}</span></label>)}</div></fieldset>
           {picked.length > 1 && <label className="flex flex-wrap items-center gap-2"><span className="text-muted">Default model</span>
             <select className={cn(field, "w-auto max-w-full")} value={model} onChange={(e) => setDflt(e.target.value)}>
-              {picked.map((m) => <option key={m}>{m}</option>)}</select></label>}
+              {picked.map((m) => <option key={m} value={m}>{m}</option>)}</select></label>}
         </div>
       ) : models.data && access.data && <p className="text-muted">No model is open to you. The snippets show {"<model-id>"}: replace it with a provider model name once you have access.</p>)}
       <div role="tablist" aria-label="Tool" className="flex flex-wrap gap-1 border-b border-line"

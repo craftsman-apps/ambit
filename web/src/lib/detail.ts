@@ -5,6 +5,8 @@ import type { RuleView, ServerView } from "@/api";
 export const kinds = {
   model: { param: "model", list: "/models", listLabel: "Models", word: "model" },
   server: { param: "server", list: "/servers", listLabel: "MCP servers", word: "MCP server" },
+  // An access rule has a quick look (its panel) and no page yet.
+  rule: { param: "rule", list: "/access-rules", listLabel: "Access rules", word: "access rule" },
 } as const;
 export type Kind = keyof typeof kinds;
 

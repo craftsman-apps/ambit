@@ -1,0 +1,106 @@
+---
+title: Look at one model or MCP server in the console
+description: Click a row for a quick look, click the name for the full page, and test a model or an MCP server with a call you copy.
+---
+
+# Look at one model or MCP server in the console
+
+**What you get:** a way to see one object (a model or an MCP server) with its status, who can use it and a test call, without leaving the list. The same two steps work on every list page that has them.
+
+## The click rule
+
+| You do | You get |
+|---|---|
+| Click a row | A **quick look** opens on the right. The list stays on the screen. |
+| Click the name in the row | The **full page** of the object opens. |
+| Click **Test** in the row | The full page opens at its test section. |
+| Click **Open full page** in the quick look | The same page as the name. |
+
+The quick look is the top of the page, drawn by the same code, so the two never show different facts. It has four sections: the header (display name, the object name in monospace, the status and the main actions), the problem banner (for example `Degraded: the provider rejected the key`), the facts, and **Who can use it**. The page adds the sections below them.
+
+![Models with a quick look on the right: the facts of GLM 5.3 and the access rule that lets people in.](../assets/console/console-quick-look.png)
+
+At phone width (under 768 px) a row click opens the full page, because a side panel would be a page anyway.
+
+## Address and Back button
+
+- The quick look is in the address: `/models?model=z-ai-glm-5-3`, `/servers?server=github`. You can share the address.
+- The full page is `/models/<name>` or `/servers/<name>`. The name in the address is always the object name, never the display name. A section has an anchor, for example `/models/z-ai-glm-5-3#test`.
+- Opening a quick look adds one step to the browser history. Moving to another row replaces that step. So one press of **Back** closes the quick look, however many rows you looked at.
+- The top bar shows `Govern / Models / z-ai-glm-5-3`. **Models** is a link: it returns to the list with the row selected.
+
+## Keyboard
+
+| Key | What it does |
+|---|---|
+| Tab | Reaches each row, then the links and buttons in it. |
+| Enter on a row | Opens the quick look and moves focus to its heading. |
+| Enter on the name | Opens the full page. |
+| Up and Down | While a quick look is open and focus is on a row or on the quick look heading: select the previous or next row. The quick look follows. |
+| Esc | Closes the quick look and returns focus to the row. |
+
+## The model page
+
+`/models/<name>` has these sections, in this order:
+
+1. **Header:** display name, object name, status, and the actions **Test**, **Edit price** and **Change key** (admins). **⋯** holds **Delete…**.
+2. **Problem banner:** the reason when the model is Degraded. The list shows the same reason under the status.
+3. **Facts:** the name clients send, the provider and (admins) where the key comes from. The console never shows a key value.
+4. **Who can use it:** each access rule that names the model, as a link. If none does, the page says the model is closed to everyone until a rule names it, and offers **New access rule**.
+5. **Price and budgets:** the price, and the budgets of the groups that can use the model (admins).
+6. **Test this model:** a call to copy.
+7. **Danger zone** (admins): **Delete**. It asks you to confirm and names the model.
+
+### Test a model
+
+The snippet has the address of your gateway and the **name clients send** (not the object name) filled in:
+
+```sh
+read -s KEY; echo    # paste the ambit_ key, press Enter (it is not shown)
+
+curl -s -w '\nHTTP %{http_code}\n' http://llm.localtest.me:8080/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"model":"z-ai/glm-5.3","max_tokens":50,"messages":[{"role":"user","content":"Say hello in five words."}]}'
+```
+
+![The model page opened at its test section: the call to copy with z-ai/glm-5.3 in it, and the table of answers.](../assets/console/console-model-test.png)
+
+Make the key on the **Keys** page. The call is small and may cost a few tokens. It shows in **Audit** like any other call. The answer:
+
+| Answer | Meaning |
+|---|---|
+| 200 | It works. |
+| 401 | The key is wrong, expired, or has no model scope. |
+| 403 or unknown model | No access rule allows this model for the key's owner. |
+| 502 or a provider error | The provider refused the call: a wrong model ID or no credit. |
+
+## The MCP server page
+
+`/servers/<name>` has these sections:
+
+1. **Header:** display name, object name, status, **Test**, and **Approve changed tools** (admins, when a tool changed).
+2. **Problem banner:** `Degraded` with its reason, tools that changed since approval (the gateway hides them and refuses calls to them), and tool pinning off.
+3. **Facts:** the image or URL, the transport, whether each person signs in with their own account, whether the server is on the front door, how many tools it has, and who approved it.
+4. **Who can use it:** each access rule that names the server, with the tools it allows.
+5. **Tools:** each tool with its state (**Approved**; **Changed or new: waiting for approval**; **Not pinned**). For a server that needs each person's account, an admin can use **Use my account to read tools** here.
+6. **Test this server:** a call to copy. It opens an MCP session, lists the tools and calls the first one. Clients see a tool as `<server>_<tool>`.
+7. **History:** who asked for the server, who approved or denied it and when, from the requests the console kept. A server added directly or through Git has no request; the page says so.
+
+![The page of the MCP server time: how it runs, who can use it, the tools and the test call.](../assets/console/console-server-page.png)
+
+The old expanding row of the MCP servers list is gone: the quick look and the page replace it. The column on the right of the MCP servers list shows the requests that wait for an approver. With a server selected, the same column shows its quick look, with a bar that says how many requests wait and a **Show** button that returns to the queue.
+
+The console has no way to remove a server yet, so the page has no danger zone.
+
+## What the pages say when something is not normal
+
+| Situation | What you see |
+|---|---|
+| Loading | The header and three grey lines. |
+| No such object | `There is no model named z-ai-glm-5-3. It may have been deleted.` and a link back to the list. |
+| Not allowed | `Only admins can see ...` in plain words. |
+| A section could not be read | The message and a **Retry** button inside that section. The other sections stay. |
+| Deleted while the page is open | A banner, and the actions are off. |
+| A section with nothing in it | One sentence that says what it means and what to do. |
+
+Not built yet: **Send test call**, **List tools** and **Call a tool** buttons, and **Recent use**. A model also has no **History** yet. A section that has no data in this release is left out.

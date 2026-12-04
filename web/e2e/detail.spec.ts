@@ -58,6 +58,8 @@ async function setup(page: Page, o: Setup = {}) {
       return json(route, o.dropAfter?.value ? list.filter((x) => (x as { name: string }).name !== o.dropAfter!.name) : list);
     }
     if (p === "/api/servers" && m === "GET") return json(route, o.servers ?? [timeSrv, github, wiki]);
+    const oneRule = p.match(/^\/api\/access-rules\/([^/]+)$/);
+    if (oneRule && m === "GET") return json(route, { ...rules.find((r) => r.name === oneRule[1]), effective: [], effectiveServers: [] });
     if (p === "/api/access-rules" && m === "GET") return o.rulesFail?.value ? json(route, { error: "the rules could not be read" }, 500) : json(route, rules);
     if (p === "/api/server-requests") return json(route, requests);
     if (p === "/api/keys") return json(route, { settings: { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: true }, keys: [], urls: { llm: "http://llm.localtest.me:8080", mcp: "http://mcp.localtest.me:8080/mcp" } });
@@ -201,6 +203,25 @@ test.describe("keyboard", () => {
   });
 });
 
+test.describe("access rules rows", () => {
+  test("the rows are reachable with Tab; Enter opens the panel and moves focus to its heading; the arrows and Esc work", async ({ page }) => {
+    await setup(page);
+    await page.goto("/access-rules");
+    await expect(row(page, "eng-models")).toBeVisible();
+    await expect(row(page, "eng-models")).toHaveAttribute("tabindex", "0");
+    await row(page, "eng-models").focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\?rule=eng-models$/);
+    await expect(page.getByRole("heading", { name: "eng-models" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(page).toHaveURL(/\?rule=eng-time$/);
+    await expect(row(page, "eng-time")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(/\/access-rules$/);
+    await expect(row(page, "eng-time")).toBeFocused();
+  });
+});
+
 test.describe("states", () => {
   test("loading shows the header and grey lines, not a blank area", async ({ page }) => {
     await setup(page, { modelsDelayMs: 1500 });
@@ -293,6 +314,7 @@ test.describe("model page", () => {
     await expect(page.getByRole("row", { name: /^401 / })).toContainText("The key is wrong, expired, or has no model scope.");
     await expect(page.getByRole("row", { name: /^200 / })).toBeVisible();
     await expect(page.getByTestId("section-test")).toBeInViewport(); // the #test link scrolled to the section
+    await snap(page, "console-model-test");
     await page.goto("/models/free-model");
     await expect(page.getByTestId("model-snippet")).toContainText('"model":"nvidia/nemotron-3-ultra-550b-a55b:free"');
   });

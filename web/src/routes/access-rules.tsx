@@ -7,6 +7,7 @@ import { GroupField } from "@/components/group-field";
 import { PeopleField } from "@/components/people-field";
 import { PullRequestNotice } from "@/components/pull-request";
 import { Button } from "@/components/ui/button";
+import { DetailSkeleton, TitleHeading, useQuickLook } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { cn } from "@/lib/utils";
 import { closedWording } from "@/lib/audit-mode";
@@ -50,6 +51,8 @@ export function AccessRulesPage() {
   const data = useMemo(() => (rules.data ?? []).filter((r) => filter === "all" || r.ready !== "True"), [rules.data, filter]);
   const table = useTable({ features, columns, data }, (state) => state);
   const attention = (rules.data ?? []).filter((r) => r.ready !== "True").length;
+  // Rows are reachable with Tab; Enter opens the panel, the arrows and Esc work (issue 479). There is no rule page yet.
+  const ql = useQuickLook("rule", table.getRowModel().rows.map((r) => r.original.name), () => "/access-rules", { page: false, drop: ["edit"] });
 
   return (
     <Shell crumb="Govern / Access rules">
@@ -97,9 +100,7 @@ export function AccessRulesPage() {
             </thead>
             <tbody>
               {table.getRowModel().rows.map((row) => (
-                <tr key={row.id} onClick={() => navigate({ search: { rule: row.original.name } })}
-                  className={cn("cursor-pointer border-b border-line-soft align-top hover:bg-sunken",
-                    selected === row.original.name && "bg-selected shadow-[inset_2px_0_0_var(--color-accent)]")}>
+                <tr key={row.id} {...ql.rowProps(row.original.name)} className={ql.rowClass(row.original.name)}>
                   {row.getAllCells().map((c) => <td key={c.id} className="px-3 py-2.5"><table.FlexRender cell={c} /></td>)}
                 </tr>
               ))}
@@ -130,13 +131,13 @@ function RuleDetailPanel({ name, isAdmin, gitops, repository, onEdit, onDeleted 
     mutationFn: () => sendJSON("DELETE", `/api/access-rules/${encodeURIComponent(name)}`),
     onSuccess: (res) => { qc.invalidateQueries(); if (isProposed(res)) setPR(res.pullRequest); else onDeleted(); },
   });
-  if (q.isPending) return null;
+  if (q.isPending) return <DetailSkeleton />;
   if (q.isError) return <p className="text-bad">{q.error.message}</p>;
   const r = q.data;
   return (
     <div className="space-y-5">
       <div>
-        <h2 className="font-mono text-h2 font-medium">{r.name}</h2>
+        <TitleHeading level={2} className="font-mono text-h2 font-medium">{r.name}</TitleHeading>
         <p className="text-small text-muted">AccessRule · {r.gitManaged ? "managed in Git" : r.createdBy ? `created in the console by ${r.createdBy}` : "applied directly to the cluster (for example with kubectl)"}</p>
       </div>
       <dl className="grid grid-cols-[76px_1fr] gap-x-3 gap-y-2">

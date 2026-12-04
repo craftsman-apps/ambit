@@ -44,7 +44,9 @@ export const quickLookGrid = "grid min-h-full grid-cols-[1fr_320px] min-[1440px]
 //  - Enter on a row opens it and moves focus to the panel heading. Up and Down, from a row or the heading, select the
 //    previous or next row and the panel follows. Esc closes it and returns focus to the row.
 //  - At phone width a panel is just a page: a row click opens the full page.
-export function useQuickLook(kind: Kind, names: string[], pagePath: (name: string) => string) {
+// opts.page false: the kind has no page, so a row click at phone width keeps the panel. opts.drop: query parameters
+// that a row click removes (the access rules list drops ?edit=, so the form closes when another rule is chosen).
+export function useQuickLook(kind: Kind, names: string[], pagePath: (name: string) => string, opts: { page?: boolean; drop?: string[] } = {}) {
   const { param } = kinds[kind];
   const search = useSearch({ strict: false }) as Record<string, unknown>;
   const selected = typeof search[param] === "string" ? (search[param] as string) : undefined;
@@ -54,9 +56,10 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
   const pushed = useRouterState({ select: (s) => (s.location.state as { quickLook?: boolean }).quickLook === true });
 
   const open = (name: string, byKeyboard = false) => {
-    if (phone()) { navigate({ to: pagePath(name) } as never); return; }
+    if (opts.page !== false && phone()) { navigate({ to: pagePath(name) } as never); return; }
     panelFocus.pending = byKeyboard;
-    navigate({ search: ((p: Record<string, unknown>) => ({ ...p, [param]: name })) as never, replace: selected !== undefined, state: { quickLook: true } as never, resetScroll: false });
+    const without = (p: Record<string, unknown>) => Object.fromEntries(Object.entries(p).filter(([k]) => !opts.drop?.includes(k)));
+    navigate({ search: ((p: Record<string, unknown>) => ({ ...without(p), [param]: name })) as never, replace: selected !== undefined, state: { quickLook: true } as never, resetScroll: false });
   };
   const close = () => {
     if (selected === undefined) return;
@@ -161,14 +164,15 @@ export function PageNav({ items }: { items: [id: string, label: string][] }) {
 // ---- Sections -----------------------------------------------------------------------------------------------------
 
 // The object's name as a heading. h1 on a page, h2 in the panel; tabIndex -1 so Enter on a row can move focus here.
-function TitleHeading({ children }: { children: ReactNode }) {
+// level and className: for a panel that is not a QuickLook shell (the access rules panel).
+export function TitleHeading({ children, level, className }: { children: ReactNode; level?: 1 | 2; className?: string }) {
   const inPanel = useContext(InPanel);
   const ref = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    if (inPanel && panelFocus.pending) { panelFocus.pending = false; ref.current?.focus(); }
+    if ((inPanel || level === 2) && panelFocus.pending) { panelFocus.pending = false; ref.current?.focus(); }
   });
-  const H = inPanel ? "h2" : "h1";
-  return <H ref={ref} tabIndex={-1} data-detail-title className="text-h1 font-semibold tracking-tight outline-none focus-visible:outline-2 focus-visible:outline-accent">{children}</H>;
+  const H = (level ?? (inPanel ? 2 : 1)) === 2 ? "h2" : "h1";
+  return <H ref={ref} tabIndex={-1} data-detail-title className={cn(className ?? "text-h1 font-semibold tracking-tight", "outline-none focus-visible:outline-2 focus-visible:outline-accent")}>{children}</H>;
 }
 
 // Section 1. title: the display name; name: the object name (monospace, the one in the URL); status: a <Status>;

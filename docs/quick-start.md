@@ -141,6 +141,8 @@ A key from 2 or 3 replaces the key in the cluster. `--no-key` with `--openrouter
 
 Open <http://console.localtest.me:8080> and sign in as `admin@ambit.local` with the password from the summary. `ambit local password` prints it again. Open **Audit** and search for `admin@ambit.local`: the test call is there, with the model name and the numbers of input and output tokens.
 
+To test a model later, open **Models** and click the model's name. The **Test this model** section has a call to copy, with the name that clients send already in it. See [Look at one model or MCP server in the console](guides/console.md).
+
 The summary ends with a command for your shell (PowerShell on Windows) that gets a token from Ambit's Dex and calls the model, so you can make more calls. To check the install at any time:
 
 ```sh
@@ -187,7 +189,7 @@ curl -s $MCP -H "Authorization: Bearer $TOKEN" -H "Mcp-Session-Id: $SID" -H 'Con
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 ```
 
-The answer lists the allowed tool. Real MCP clients, such as Claude Code or Cursor, do these steps for you; see [Personal API keys](api-keys.md).
+The answer lists the allowed tool. The page of the server (**MCP servers**, then the server's name) has the same calls in **Test this server**. Real MCP clients, such as Claude Code or Cursor, do these steps for you; see [Personal API keys](api-keys.md).
 
 ## 5. Clean up
 

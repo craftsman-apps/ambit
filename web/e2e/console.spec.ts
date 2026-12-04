@@ -184,7 +184,7 @@ test("Models and MCP servers: the quick look and the page show real objects and 
   await page.goto("/models");
   const row = page.getByTestId("model-mock-unpriced");
   const client = (await row.locator("td").nth(1).innerText()).trim();
-  await row.getByText("No price").click();
+  await row.locator("td").nth(1).click();
   await expect(page).toHaveURL(/\/models\?model=mock-unpriced$/);
   await expect(page.locator("aside[data-quick-look]")).toContainText("mock-unpriced");
   await row.getByRole("link", { name: "mock-unpriced", exact: true }).click();

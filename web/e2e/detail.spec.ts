@@ -444,6 +444,17 @@ test.describe("MCP server page", () => {
     await expect(panel(page).getByRole("heading", { name: "GitHub" })).toBeVisible();
   });
 
+  test("after a request is sent, the quick look closes so the queue shows the new request", async ({ page }) => {
+    await setup(page);
+    await page.goto("/servers?server=time");
+    await page.getByRole("button", { name: "Request a server" }).click();
+    await page.getByLabel("Name", { exact: true }).fill("new-one");
+    await page.getByLabel("Image, pinned by digest").fill("ghcr.io/example/mcp-new@sha256:" + "a".repeat(64));
+    await page.getByRole("button", { name: "Send request" }).click();
+    await expect(page.getByRole("heading", { name: /Waiting for an approver/ })).toBeVisible();
+    await expect(panel(page)).toHaveCount(0);
+  });
+
   test("the test call uses a tool that is safe with no arguments", async ({ page }) => {
     const safe = server({ name: "db", displayName: "DB", tools: [{ name: "drop_table", destructiveHint: true }, { name: "list_tables", readOnlyHint: true }] });
     await setup(page, { servers: [safe] });

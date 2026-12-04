@@ -81,7 +81,7 @@ export function ServersPage() {
         </section>
         {ql.selected && !asking ? <ServerQuickLook name={ql.selected} onClose={ql.close} waiting={waiting.length} />
         : <aside className="space-y-5 border-l border-line bg-sunken p-5">
-          {asking && <RequestForm onDone={() => setAsking(false)} />}
+          {asking && <RequestForm onDone={() => setAsking(false)} onSent={() => { if (ql.selected) ql.close(); }} />}
           <div>
             <h2 className="mb-2 text-h2 font-semibold">Waiting for an approver <span className="font-mono text-muted">{waiting.length}</span></h2>
             {waiting.length === 0 && <p className="text-muted">Nothing is waiting.</p>}
@@ -148,7 +148,8 @@ function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDeci
   );
 }
 
-function RequestForm({ onDone }: { onDone: () => void }) {
+// onSent: the request went out; the list closes the quick look so the new request shows in the queue.
+function RequestForm({ onDone, onSent }: { onDone: () => void; onSent: () => void }) {
   const qc = useQueryClient();
   const conns = useConnections();
   const [remote, setRemote] = useState(false);
@@ -157,7 +158,7 @@ function RequestForm({ onDone }: { onDone: () => void }) {
   const where = (r: boolean) => { setRemote(r); setF({ ...f, image: "", url: "", connection: "", transport: r ? "streamable-http" : "stdio" }); };
   const send = useMutation({
     mutationFn: () => sendJSON("POST", "/api/server-requests", f),
-    onSuccess: () => { qc.invalidateQueries(); onDone(); },
+    onSuccess: () => { qc.invalidateQueries(); onDone(); onSent(); },
   });
   return (
     <form onSubmit={(e) => { e.preventDefault(); send.mutate(); }} className="space-y-3 rounded-md border border-line bg-surface p-4">

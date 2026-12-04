@@ -1,4 +1,4 @@
-import { useConfig, useConnections, useMe, useModels, useMyAccess, useRequests, useRules, useServers } from "@/api";
+import { ApiError, useConfig, useConnections, useMe, useModels, useMyAccess, useRequests, useRules, useServers } from "@/api";
 import { sortItems, type Area, type AttentionItem, type Kind, type SectionId, type Severity } from "@/lib/overview";
 import type { KeyView } from "@/routes/keys";
 import {
@@ -47,27 +47,58 @@ const keysOf = (l?: { keys?: KeyView[] }) => (Array.isArray(l?.keys) ? l!.keys :
 
 const SERVICE_DOMAIN = "@svc.ambit.internal"; // the same rule as isServiceAccount in routes/keys.tsx
 
-export function useAttention(): AttentionItem[] {
-  const me = useMe().data;
+export type AttentionState = {
+  items: AttentionItem[];
+  pending: boolean; // a list the items are built from has not answered yet
+  failed: string[]; // the lists that could not be read: an empty `items` is then not an all-clear
+  retry: () => void;
+};
+
+// The list, plus whether it can be trusted: while a source is loading or after one failed, "nothing needs you" is unknown.
+export const useAttention = (): AttentionItem[] => useAttentionState().items;
+
+export function useAttentionState(): AttentionState {
+  const meQuery = useMe();
+  const me = meQuery.data;
   const role = me?.role;
   const admin = useIsAdmin();
-  const rules = useRules().data ?? [];
-  const models = useModels().data ?? [];
-  const servers = useServers().data ?? [];
-  const requests = useRequests().data ?? [];
-  const access = useMyAccess().data;
-  const config = useConfig().data;
-  const conns = useConnections().data ?? [];
+  const rulesQ = useRules(), modelsQ = useModels(), serversQ = useServers(), requestsQ = useRequests(), accessQ = useMyAccess();
+  const configQ = useConfig(), connsQ = useConnections(), depsQ = useDependencies(), budgetsQ = useBudgets(), allKeysQ = useAllKeys();
+  const agentsQ = useAgentList(), ownKeysQ = useOwnKeys(), unfinishedModelsQ = useUnfinishedModels(), unfinishedAppsQ = useUnfinishedApps();
+  const rules = rulesQ.data ?? [];
+  const models = modelsQ.data ?? [];
+  const servers = serversQ.data ?? [];
+  const requests = requestsQ.data ?? [];
+  const access = accessQ.data;
+  const config = configQ.data;
+  const conns = connsQ.data ?? [];
   // A disabled query still returns what an earlier admin session cached in this tab, so admin data is read only for an admin.
   const adminList = <T,>(d: T[] | undefined): T[] => (admin && Array.isArray(d) ? d : []);
-  const deps = adminList(useDependencies().data);
-  const budgets = adminList(useBudgets().data);
-  const allKeysData = useAllKeys().data;
-  const allKeys = admin ? keysOf(allKeysData) : [];
-  const agents = useAgentList().data?.agents ?? [];
-  const ownKeys = keysOf(useOwnKeys().data);
-  const unfinishedModels = adminList(useUnfinishedModels().data);
-  const unfinishedApps = adminList(useUnfinishedApps().data);
+  const deps = adminList(depsQ.data);
+  const budgets = adminList(budgetsQ.data);
+  const allKeys = admin ? keysOf(allKeysQ.data) : [];
+  const agents = agentsQ.data?.agents ?? [];
+  const ownKeys = keysOf(ownKeysQ.data);
+  const unfinishedModels = adminList(unfinishedModelsQ.data);
+  const unfinishedApps = adminList(unfinishedAppsQ.data);
+
+  // The sources this person's list is built from. A query that is switched off (another role) is not waited for. 404: the
+  // answer of an install without that part (no audit trail for budgets, no apps), not a failure.
+  const approver = role === "approver";
+  type Source = [name: string, q: { isPending: boolean; isError: boolean; fetchStatus: string; error: unknown; refetch: () => unknown }, on: boolean, ok404?: boolean];
+  const sources: Source[] = [
+    ["your account", meQuery, true], ["models", modelsQ, true], ["MCP servers", serversQ, true], ["your access", accessQ, true],
+    ["connections", connsQ, true], ["agents", agentsQ, true], ["your keys", ownKeysQ, true],
+    ["access rules", rulesQ, admin], ["server requests", requestsQ, admin || approver], ["settings", configQ, admin],
+    ["dependencies", depsQ, admin], ["budgets", budgetsQ, admin, true], ["all keys", allKeysQ, admin],
+    ["unfinished models", unfinishedModelsQ, admin, true], ["unfinished apps", unfinishedAppsQ, admin, true],
+  ];
+  const live = sources.filter(([, , on]) => on);
+  const notFound = (e: unknown) => e instanceof ApiError && e.status === 404;
+  const failedSources = live.filter(([, q, , ok404]) => q.isError && !(ok404 && notFound(q.error)));
+  const pending = live.some(([, q]) => q.isPending && q.fetchStatus !== "idle");
+  const failed = failedSources.map(([name]) => name);
+  const retry = () => failedSources.forEach(([, q]) => q.refetch());
 
   const items: AttentionItem[] = [];
   const add = (kind: Kind, names: string[], severity: Severity = SEVERITY_OF[kind]) => {
@@ -104,7 +135,7 @@ export function useAttention(): AttentionItem[] {
   add("budget", near.map((b) => b.group));
   if (admin && config?.pending) add("change", [config.pending.step || "pending"], config.pending.error ? "fails" : "waits");
   if (admin) add("rule", rules.filter((r) => r.ready !== "True").map(label));
-  return sortItems(items);
+  return { items: sortItems(items), pending, failed, retry };
 }
 
 // Personal keys of other people that stop within 7 days: a count only (owner decision), shown in the strip's footer for

@@ -21,7 +21,7 @@ The top of the page lists what needs you. One line is one kind of problem, with 
 
 Lines are in this order: Fails now, Waits for you, Stops soon, Near limit. Several problems of one kind share one line, with up to three names (`4 MCP server requests wait for an approver: jira, linear, notion and 1 more`) and one button (`Review 4`). A single problem has its own line and the button **Open**. The button opens the page that has the problem.
 
-The list shows at most 5 lines (3 on a phone). If more lines exist, **Show all 12 · 2 more lines: 1 Stops soon, 2 Near limit** opens them in place, and **Show fewer** closes them. If only one line would be hidden, it is shown. The number next to the title (`Needs you 12`) counts problems, not lines, and the dots and badges in the menu count the same problems. When nothing needs you, the list is one line: **Nothing needs you.**
+The list shows at most 5 lines (3 on a phone). If more lines exist, **Show all 12 · 2 more lines: 1 Stops soon, 2 Near limit** opens them in place, and **Show fewer** closes them. If only one line would be hidden, it is shown. The number next to the title (`Needs you 12`) counts problems, not lines, and the dots and badges in the menu count the same problems. When nothing needs you, the list is one line: **Nothing needs you.** If a list could not be read, the strip does not say that: it says **Some checks could not be read: …** with the names, and **Retry** reads them again.
 
 Admins also see a note at the bottom when personal keys of other people stop within 7 days. It is a count only. It is not an action for you: each owner sees a notice on every page.
 
@@ -81,7 +81,7 @@ A small dot on a section button means something needs you:
 - an **amber** dot: something waits for you (for example a server request that waits for an approver), a key stops soon or a budget is near its limit;
 - a **red** dot: something is not working (an access rule that is not applied, a model or server that is degraded, a part of Ambit that does not answer).
 
-The dot is never the only sign. The page shows a badge (**1 new**, **1 soon**, or a red sign with a number), and a screen reader hears the words: "MCP servers, 1 request waiting for an approver", "Govern, 1 thing needs you". The badges and the **Needs you** list on the Overview are the same list, so their counts are equal.
+The dot is never the only sign. The page shows a badge (**1 new**, **1 soon** for a key, **1 near** for a budget, or a red sign with a number), and a screen reader hears the words: "MCP servers, 1 request waiting for an approver", "Govern, 1 thing needs you". The badges and the **Needs you** list on the Overview are the same list, so their counts are equal.
 
 ## Make the menu narrower, or hide the page list
 

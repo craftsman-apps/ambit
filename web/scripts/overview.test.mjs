@@ -2,7 +2,7 @@
 // list. Pure functions, so they run without a browser.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ago, bars, cardStatus, compact, nameList, risen, setupDone, setupSteps, sortItems, strip, totalItems, trend, unpricedShare } from "../src/lib/overview.ts";
+import { ago, bars, lastDay, cardStatus, compact, nameList, risen, setupDone, setupSteps, sortItems, strip, totalItems, trend, unpricedShare } from "../src/lib/overview.ts";
 
 const item = (kind, severity, count = 1, area = "models") => ({ kind, severity, area, section: "govern", path: "/x", count, names: Array.from({ length: count }, (_, i) => `n${i}`), line: kind, words: kind, cta: "Open" });
 
@@ -105,4 +105,10 @@ test("setup list: menu and Quick start order; it goes away when the steps that a
   const noCalls = setupSteps({ models: 1, rules: 1, servers: 0, calls: null, signIn: true });
   assert.equal(setupDone(noCalls, false), true); // no audit trail: the first call cannot be checked
   assert.equal(setupDone(noCalls, true), false);
+});
+
+test("lastDay: the summary's `to` is not included, so the last day is the day before", () => {
+  assert.equal(lastDay("2026-12-06"), "2026-12-05");
+  assert.equal(lastDay("2026-12-01"), "2026-11-30");
+  assert.equal(lastDay("2027-01-01T00:00:00Z"), "2026-12-31");
 });

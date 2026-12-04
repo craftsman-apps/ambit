@@ -127,3 +127,10 @@ export function ago(iso: string, now: Date): string {
 // The share of tokens that have no price, "8%", for the chart card; "0%" when there are no tokens.
 export const unpricedShare = (unpriced: number, input: number, output: number) =>
   input + output > 0 ? `${Math.round((unpriced / (input + output)) * 100)}%` : "0%";
+
+// The last UTC day the summary counted. `to` is not included (docs/usage.md), so it is the day before `to`.
+export function lastDay(to: string): string {
+  const d = new Date(`${to.slice(0, 10)}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}

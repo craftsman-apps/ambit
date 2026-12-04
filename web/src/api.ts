@@ -151,15 +151,18 @@ export async function sendJSON(method: string, url: string, body?: unknown) {
   return r.status === 204 ? null : r.json();
 }
 
-export const useModels = () => useQuery({ queryKey: ["models"], queryFn: () => getJSON<ModelView[]>("/api/models") });
-export const useRules = () => useQuery({ queryKey: ["rules"], queryFn: () => getJSON<RuleView[]>("/api/access-rules") });
+// The menu reads these lists on every page (useAttention), so a list is fresh for 30 seconds instead of being asked again at
+// each click; a change made in the console refreshes its list at once (mutations invalidate their keys).
+export const ATTENTION_STALE = 30_000;
+export const useModels = () => useQuery({ queryKey: ["models"], staleTime: ATTENTION_STALE, queryFn: () => getJSON<ModelView[]>("/api/models") });
+export const useRules = () => useQuery({ queryKey: ["rules"], staleTime: ATTENTION_STALE, queryFn: () => getJSON<RuleView[]>("/api/access-rules") });
 export type GroupView = { name: string; source: "rules" | "sign-in" | "both" };
 export const useGroups = (enabled = true) => useQuery({ queryKey: ["groups"], enabled, queryFn: () => getJSON<GroupView[]>("/api/groups") });
 export const useRule = (name?: string) =>
   useQuery({ queryKey: ["rule", name], enabled: !!name, queryFn: () => getJSON<RuleDetail>(`/api/access-rules/${encodeURIComponent(name!)}`) });
-export const useServers = () => useQuery({ queryKey: ["servers"], queryFn: () => getJSON<ServerView[]>("/api/servers") });
-export const useRequests = () => useQuery({ queryKey: ["server-requests"], queryFn: () => getJSON<RequestView[]>("/api/server-requests") });
-export const useMyAccess = () => useQuery({ queryKey: ["my-access"], queryFn: () => getJSON<MyAccess>("/api/me/access") });
+export const useServers = () => useQuery({ queryKey: ["servers"], staleTime: ATTENTION_STALE, queryFn: () => getJSON<ServerView[]>("/api/servers") });
+export const useRequests = () => useQuery({ queryKey: ["server-requests"], staleTime: ATTENTION_STALE, queryFn: () => getJSON<RequestView[]>("/api/server-requests") });
+export const useMyAccess = () => useQuery({ queryKey: ["my-access"], staleTime: ATTENTION_STALE, queryFn: () => getJSON<MyAccess>("/api/me/access") });
 export const useConfig = () => useQuery({ queryKey: ["config"], staleTime: 60_000, refetchInterval: 60_000, queryFn: () => getJSON<Config>("/api/config") });
 export const useChanges = (enabled: boolean) =>
   useQuery({ queryKey: ["changes"], enabled, queryFn: () => getJSON<PullRequest[]>("/api/changes") });
@@ -167,7 +170,7 @@ export type ConnectionView = {
   name: string; displayName: string; state: "not-connected" | "connected" | "broken"; error?: string;
   connectedAt?: string; checkedAt?: string; revocable: boolean; connectURL: string; servers: string[];
 };
-export const useConnections = () => useQuery({ queryKey: ["connections"], queryFn: () => getJSON<ConnectionView[]>("/api/connections") });
+export const useConnections = () => useQuery({ queryKey: ["connections"], staleTime: ATTENTION_STALE, queryFn: () => getJSON<ConnectionView[]>("/api/connections") });
 
 export type Placeholder = { name: string; label: string; pattern: string; example: string };
 export type PresetView = { id: string; version: number; displayName: string; category: string; serverHost: string; serverURL: string;

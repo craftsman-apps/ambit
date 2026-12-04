@@ -57,7 +57,7 @@ async function mock(page: Page, s: State): Promise<string[]> {
       case "/api/servers": return json(route, s.servers);
       case "/api/access-rules": return json(route, s.rules);
       case "/api/server-requests": return json(route, s.requests);
-      case "/api/connections": return json(route, s.connections);
+      case "/api/connections": return s.connectionsStatus ? json(route, { error: "The connections could not be read." }, s.connectionsStatus) : json(route, s.connections);
       case "/api/me/access": return json(route, s.access);
       case "/api/dependencies": return s.dependenciesStatus === 200 ? json(route, s.dependencies) : json(route, { error: "The health check failed." }, s.dependenciesStatus);
       case "/api/budgets": return json(route, s.budgets);
@@ -68,9 +68,9 @@ async function mock(page: Page, s: State): Promise<string[]> {
       case "/api/apps/unfinished": return json(route, s.unfinishedApps);
       case "/api/usage/summary":
         if (s.summaryStatus !== 200) return json(route, { error: "The audit trail is not installed." }, s.summaryStatus);
-        return json(route, { summary: true, from: day(6), to: day(-1), days: 7, unpricedModels: [], totals: figures(s.daily), daily: s.daily, previous: { totals: figures(s.previous), daily: s.previous } });
+        return json(route, { summary: true, from: day(6), to: s.summaryTo ?? day(-1), days: 7, unpricedModels: [], totals: figures(s.daily), daily: s.daily, previous: { totals: figures(s.previous), daily: s.previous } });
       case "/api/audit":
-        if (u.searchParams.get("guard") === "any") return json(route, { calls: [], total: s.guardTotal });
+        if (u.searchParams.get("guard") === "any") return s.guardTotal === null ? json(route, { calls: [call(1)], total: null }) : json(route, { calls: [], total: s.guardTotal });
         return json(route, { calls: s.refused, total: s.refused.length });
       default: return json(route, p.startsWith("/api/") ? [] : {});
     }
@@ -259,7 +259,7 @@ test("an approver sees the requests that wait and the MCP servers card with the 
 
 test("an admin asks for every agent and the admin endpoints", async ({ page }) => {
   const seen = await open(page, fresh());
-  for (const p of ["/api/dependencies", "/api/budgets", "/api/admin/keys", "/api/usage/summary?period=7d&compare=true", "/api/agents?all=true"]) expect(seen.some((u) => u === p)).toBe(true);
+  for (const p of ["/api/dependencies", "/api/budgets", "/api/admin/keys?lastUsed=false", "/api/usage/summary?period=7d&compare=true", "/api/agents?all=true"]) expect(seen.some((u) => u === p)).toBe(true);
 });
 
 test("a viewer sees problems of the models they may use by name only; a display name of someone else's model does not count", async ({ page }) => {
@@ -295,6 +295,63 @@ test("seven quiet days do not send an established install back to the setup list
   await open(page, s);
   await expect(page.getByTestId("setup-list")).toHaveCount(0);
   await expect(strip(page).getByTestId("need-model")).toBeVisible();
+});
+
+test("a list that cannot be read is not an all-clear: the strip names it and Retry reads it again", async ({ page }) => {
+  test.setTimeout(45_000);
+  const s = fresh();
+  s.connectionsStatus = 500;
+  await open(page, s);
+  await expect(strip(page).getByTestId("needs-you-calm")).toHaveCount(0);
+  // the shared lists retry three times (1, 2 and 4 seconds) before they count as failed
+  await expect(strip(page).getByTestId("needs-you-failed")).toContainText("Some checks could not be read: connections", { timeout: 15_000 });
+  s.connectionsStatus = 0;
+  await strip(page).getByRole("button", { name: "Retry" }).click();
+  await expect(strip(page).getByTestId("needs-you-calm")).toBeVisible();
+  await expect(strip(page).getByTestId("needs-you-failed")).toHaveCount(0);
+});
+
+test("a budget near its limit is 'near' in the menu, not 'soon'", async ({ page }) => {
+  const s = fresh();
+  s.budgets = [budget("eng", 85)];
+  await open(page, s);
+  await menu(page).getByRole("button", { name: /^Govern/ }).click();
+  await expect(menu(page).getByRole("link", { name: /^Budgets/ })).toContainText("1 near");
+});
+
+test("the servers caption of an approver does not count their own request", async ({ page }) => {
+  const s = fresh();
+  s.me = { ...s.me, role: "approver" };
+  s.requests = [{ ...request("jira"), requestedBy: "user10@example.com" }, request("linear")];
+  await open(page, s);
+  await expect(card(page, "servers")).toContainText("1 waiting for an approver");
+});
+
+test("a card with more than 4 rows says how many more there are", async ({ page }) => {
+  const s = fresh();
+  s.agents = [agent("a", { state: "stopping", stopNotConfirmedAt: iso(5) }), agent("b", { orphanedAt: iso(30) })];
+  s.connections = [{ name: "github", displayName: "GitHub", state: "broken", revocable: true, connectURL: "", servers: [] }];
+  s.adminKeys = [key("k1", { agent: "a", status: "stops-soon" }), key("ci", { owner: "ci@svc.ambit.internal", status: "stops-soon" })];
+  s.ownKeys = [key("laptop", { owner: "user10@example.com", status: "stops-soon" })];
+  await open(page, s);
+  const rows = card(page, "agents").getByTestId("card-row");
+  await expect(rows).toHaveCount(4);
+  await expect(rows.last()).toHaveText("and 3 more");
+});
+
+test("the guard row says '1+' when the count could not be made but a call was found", async ({ page }) => {
+  const s = fresh();
+  s.guardTotal = null;
+  await open(page, s);
+  await expect(card(page, "refusals")).toContainText("1+ calls changed by the prompt guard (24 h)");
+});
+
+test("the chart's last day is the day before the answer's `to`, not the browser's clock", async ({ page }) => {
+  const s = fresh();
+  s.summaryTo = day(0); // the summary ends yesterday (to is not included)
+  await open(page, s);
+  await expect(page.getByTestId(`chart-day-${day(1)}`)).toContainText("so far");
+  await expect(page.getByTestId(`chart-day-${TODAY}`)).toHaveCount(0);
 });
 
 // ---- Menu badges read the same list ----

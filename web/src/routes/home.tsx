@@ -4,8 +4,8 @@ import { Card } from "@/components/ui/card";
 import { ChartCard, callRow, NeedsYou, OverviewCard, SetupList, type Step } from "@/components/overview";
 import { Shell } from "@/components/shell";
 import { closedWording } from "@/lib/audit-mode";
-import { useAttention, usePersonalKeysStopping } from "@/lib/attention";
-import { cardStatus, nameList, risen, setupDone, setupSteps, totalItems, type Area, type AttentionItem } from "@/lib/overview";
+import { useAttentionState, usePersonalKeysStopping } from "@/lib/attention";
+import { cardStatus, lastDay, nameList, risen, setupDone, setupSteps, totalItems, type Area, type AttentionItem } from "@/lib/overview";
 import { useAgentList, useBudgets, useDependencies, useGuardCount, useRefusals, useUsageSummary } from "@/lib/overview-data";
 
 // Overview (issue #507, design "Tidy board"): does something need me, does Ambit work, is anything unusual. No filters and
@@ -20,7 +20,7 @@ export function HomePage() {
   const me = useMe().data;
   const admin = me?.role === "admin";
   const approver = me?.role === "approver";
-  const items = useAttention();
+  const { items, pending, failed, retry: retryAttention } = useAttentionState();
   const personalKeys = usePersonalKeysStopping();
   const models = useModels();
   const rules = useRules();
@@ -36,10 +36,9 @@ export function HomePage() {
   const refused = useRefusals();
   const guard = useGuardCount();
   const now = new Date();
-  const today = now.toISOString().slice(0, 10);
   const audit = config.data?.accessMode === "audit";
   const a = access.data;
-  const waiting = (requests.data ?? []).filter((q) => !q.decision && !q.state).length;
+  const waiting = items.find((i) => i.kind === "request")?.count ?? 0; // the strip's count: an approver's own request is not theirs to decide
   const closed = (models.data ?? []).filter((m) => !m.allSignedIn && m.allowedGroups.length === 0 && m.allowedUsers.length === 0).length;
   const status = (area: Area, empty = false, extra = false) => cardStatus(items, area, empty, extra);
   const noAudit = (e: unknown) => e instanceof ApiError && e.status === 404;
@@ -60,8 +59,12 @@ export function HomePage() {
   const st = (...q: { isPending: boolean; isError: boolean; error: unknown; refetch: () => unknown }[]) => ({
     loading: q.some((x) => x.isPending), error: q.find((x) => x.isError)?.error, retry: retry(...q.filter((x) => x.isError)) });
 
-  // "Nothing needs you" is said only after every list the strip reads has answered (a failed one has: its card says so).
-  const waitingFor = [models, rules, servers, requests, conns, ...(admin ? [deps, budgets, agents] : [])].some((q) => q.isPending && q.fetchStatus !== "idle");
+  // The 7 UTC days of the chart end the day before the answer's `to`; the browser's clock only serves until the answer is in.
+  const today = usage.data?.to ? lastDay(usage.data.to) : now.toISOString().slice(0, 10);
+  // The prompt guard row: the count, or "1+" when the count could not be made but a call was found.
+  const guardLine = guard.data?.total != null
+    ? guard.data.total > 0 ? `${guard.data.total} call${guard.data.total === 1 ? "" : "s"} changed by the prompt guard (24 h)` : null
+    : (guard.data?.calls?.length ?? 0) > 0 ? "1+ calls changed by the prompt guard (24 h)" : null;
 
   const downParts = (deps.data ?? []).filter((d) => !d.healthy);
   const nearBudgets = items.find((i) => i.kind === "budget");
@@ -80,7 +83,7 @@ export function HomePage() {
           <Card className="border-warn bg-warn-soft">You are using the bootstrap admin. Connect your company identity provider, then turn this account off.</Card>
         )}
 
-        {newInstall ? <SetupList steps={stepList} /> : (me && <NeedsYou items={items} total={totalItems(items)} personalKeys={personalKeys} loading={waitingFor} />)}
+        {newInstall ? <SetupList steps={stepList} /> : (me && <NeedsYou items={items} total={totalItems(items)} personalKeys={personalKeys} loading={pending} failed={failed} onRetry={retryAttention} />)}
 
         {admin && <ChartCard data={usage.data} today={today} state={noAudit(usage.error) ? { error: usage.error } : st(usage)} />}
 
@@ -108,8 +111,7 @@ export function HomePage() {
               state={noAudit(refused.error) ? { error: refused.error } : st(refused, guard)}
               status={noAudit(refused.error) ? "Empty" : cardStatus([], "rules", false, risen(refusedNow, refusedBefore))}
               main={refused.data?.total ?? ((refused.data?.calls?.length ?? 0) >= 5 ? "5+" : refused.data?.calls?.length)} caption="refused calls, last 24 hours"
-              rows={[...(refused.data?.calls ?? []).slice(0, guard.data?.total ? 3 : 4).map((c) => callRow(c, now)),
-                ...(guard.data?.total ? [`${guard.data.total} call${guard.data.total === 1 ? "" : "s"} changed by the prompt guard (24 h)`] : [])]}
+              rows={[...(refused.data?.calls ?? []).slice(0, guardLine ? 3 : 4).map((c) => callRow(c, now)), ...(guardLine ? [guardLine] : [])]}
               quiet="No call was refused." />
           )}
           <OverviewCard id="agents" title="Agents and keys" state={st(agents)} footer={{ to: "/agents", label: "Agents" }}

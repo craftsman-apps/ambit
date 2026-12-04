@@ -21,7 +21,9 @@ function useWide() {
 
 // ---- Needs you ----
 
-export function NeedsYou({ items, total, personalKeys, loading }: { items: AttentionItem[]; total: number; personalKeys: number; loading?: boolean }) {
+export function NeedsYou({ items, total, personalKeys, loading, failed = [], onRetry }: {
+  items: AttentionItem[]; total: number; personalKeys: number; loading?: boolean; failed?: string[]; onRetry?: () => void;
+}) {
   const wide = useWide();
   const [open, setOpen] = useState(false);
   const list = useId();
@@ -36,7 +38,7 @@ export function NeedsYou({ items, total, personalKeys, loading }: { items: Atten
       {loading && items.length === 0
         ? <p className="px-4 py-3 text-muted" role="status" data-testid="needs-you-loading">Checking…</p>
         : items.length === 0
-        ? <p className="px-4 py-3" data-testid="needs-you-calm">Nothing needs you.</p>
+        ? failed.length === 0 && <p className="px-4 py-3" data-testid="needs-you-calm">Nothing needs you.</p>
         : (
           <ul id={list} className="divide-y divide-line-soft">
             {s.shown.map((i) => (
@@ -56,6 +58,12 @@ export function NeedsYou({ items, total, personalKeys, loading }: { items: Atten
           className="w-full border-t border-line-soft px-4 py-2.5 text-left text-accent-text hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-text">
           {open ? "Show fewer" : `Show all ${s.total} · ${s.hidden.length} more line${s.hidden.length === 1 ? "" : "s"}: ${s.hiddenWords}`}
         </button>
+      )}
+      {failed.length > 0 && (
+        <p className={cn("px-4 py-2.5", items.length > 0 && "border-t border-line-soft text-small")} role="status" data-testid="needs-you-failed">
+          Some checks could not be read: {failed.join(", ")}. This list may be incomplete.{" "}
+          {onRetry && <button type="button" onClick={onRetry} className="text-accent-text underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-text">Retry</button>}
+        </p>
       )}
       {personalKeys > 0 && (
         <p className="border-t border-line-soft px-4 py-2.5 text-small text-muted" data-testid="needs-you-footer">
@@ -109,7 +117,8 @@ export function OverviewCard({ id, title, status, main, caption, rows, quiet, fo
   footer: { to: string; label: string; search?: Record<string, string> }; state?: CardState;
 }) {
   const h = useId();
-  const shown = (rows ?? []).slice(0, 4);
+  const all = rows ?? [];
+  const shown = all.length > 4 ? [...all.slice(0, 3), `and ${all.length - 3} more`] : all;
   return (
     <section aria-labelledby={h} data-testid={`card-${id}`} aria-busy={state?.loading || undefined} className="flex min-h-48 flex-col rounded-md border border-line bg-surface p-4">
       <header className="flex items-center justify-between gap-2">

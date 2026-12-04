@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRouterState } from "@tanstack/react-router";
-import { getJSON, useMe } from "@/api";
+import { ATTENTION_STALE, getJSON, useMe } from "@/api";
 import type { AgentSettings, AgentView } from "@/lib/agents";
 import type { UsageDay } from "@/lib/overview";
 import type { KeyList } from "@/routes/keys";
@@ -16,32 +16,32 @@ export type Dependency = { name: string; purpose: string; mode: string; whenDown
 export function useDependencies() {
   const admin = useIsAdmin();
   const onOverview = useRouterState({ select: (s) => s.location.pathname === "/" });
-  return useQuery({ queryKey: ["dependencies"], enabled: admin, retry: 1, staleTime: 30_000, refetchInterval: onOverview ? 30_000 : false,
+  return useQuery({ queryKey: ["dependencies"], enabled: admin, retry: 1, staleTime: ATTENTION_STALE, refetchInterval: onOverview ? 30_000 : false,
     queryFn: () => getJSON<Dependency[]>("/api/dependencies") });
 }
 
 export type BudgetLite = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupUsed: number; users: { used: number; spent: number }[];
   groupDollarLimit: string; userDollarLimit: string; groupSpent: number; ready: string };
-export const useBudgets = () => useQuery({ queryKey: ["budgets"], enabled: useIsAdmin(), retry: 1, staleTime: 30_000, queryFn: () => getJSON<BudgetLite[]>("/api/budgets") });
+export const useBudgets = () => useQuery({ queryKey: ["budgets"], enabled: useIsAdmin(), retry: 1, staleTime: ATTENTION_STALE, queryFn: () => getJSON<BudgetLite[]>("/api/budgets") });
 
 export type AgentList = { agents: AgentView[]; settings: AgentSettings };
 // An admin sees every agent, everyone else their own.
 export function useAgentList() {
   const admin = useIsAdmin();
   const role = useMe().data?.role;
-  return useQuery({ queryKey: ["agents", "list", admin], enabled: !!role, retry: 1, refetchInterval: 60_000,
+  return useQuery({ queryKey: ["agents", "list", admin], enabled: !!role, retry: 1, staleTime: ATTENTION_STALE, refetchInterval: 60_000,
     queryFn: () => getJSON<AgentList>(admin ? "/api/agents?all=true" : "/api/agents") });
 }
 
-// Every key, for the admin: only the status is read here. The list asks the audit store for each key's last use, so it
-// is asked rarely (a key that stops within 7 days is not urgent to the minute).
-export const useAllKeys = () => useQuery({ queryKey: ["admin-keys", "status"], enabled: useIsAdmin(), retry: 1, staleTime: 300_000, queryFn: () => getJSON<KeyList>("/api/admin/keys") });
+// Every key, for the admin: only the status is read here, so ?lastUsed=false keeps the audit store out of it (the menu
+// asks on every page). A key that stops within 7 days is not urgent to the minute.
+export const useAllKeys = () => useQuery({ queryKey: ["admin-keys", "status"], enabled: useIsAdmin(), retry: 1, staleTime: 300_000, queryFn: () => getJSON<KeyList>("/api/admin/keys?lastUsed=false") });
 // The person's own keys: the same request as the banner on every page, so it is one request.
-export const useOwnKeys = () => useQuery({ queryKey: ["keys", false], refetchInterval: 60_000, queryFn: () => getJSON<KeyList>("/api/keys?lastUsed=false") });
+export const useOwnKeys = () => useQuery({ queryKey: ["keys", false], staleTime: ATTENTION_STALE, refetchInterval: 60_000, queryFn: () => getJSON<KeyList>("/api/keys?lastUsed=false") });
 
 export type UnfinishedLite = { model?: string; app?: string; operation: string };
-export const useUnfinishedModels = () => useQuery({ queryKey: ["unfinished-models"], enabled: useIsAdmin(), retry: false, queryFn: () => getJSON<UnfinishedLite[]>("/api/models/unfinished") });
-export const useUnfinishedApps = () => useQuery({ queryKey: ["unfinished"], enabled: useIsAdmin(), retry: false, queryFn: () => getJSON<UnfinishedLite[]>("/api/apps/unfinished") });
+export const useUnfinishedModels = () => useQuery({ queryKey: ["unfinished-models"], enabled: useIsAdmin(), retry: false, staleTime: ATTENTION_STALE, queryFn: () => getJSON<UnfinishedLite[]>("/api/models/unfinished") });
+export const useUnfinishedApps = () => useQuery({ queryKey: ["unfinished"], enabled: useIsAdmin(), retry: false, staleTime: ATTENTION_STALE, queryFn: () => getJSON<UnfinishedLite[]>("/api/apps/unfinished") });
 
 // ---- Overview only ----
 

@@ -184,7 +184,7 @@ You are signed in as `admin@ambit.local`, so you are an admin. An admin can add 
 
    The rule allows one tool, `get_current_time`. The gateway shows each tool with the name of its server in front, so clients see it as `time_get_current_time`.
 
-3. Test it. Open **My keys**, choose **Create key**, set the scope to **MCP**, and copy the key. Then open **MCP servers**, choose **Time**, and find **Test this server**. Copy its commands into a terminal and paste the key when it asks. The answer lists `time_get_current_time`, and the last command calls it. Real MCP clients, such as Claude Code or Cursor, do these steps for you; see [Personal API keys](api-keys.md).
+3. Test it. Open **MCP servers**, choose **Time**, and find **Test this server**. Choose **List tools**: the answer says "Answered" and names `get_current_time`. Choose **Call a tool** to call it. The console makes a key for each press and deletes it at once, so you need no key of your own for this. (To test from a terminal, open **My keys**, choose **Create key**, set the scope to **MCP**, and copy the key. Copy the commands of **Test this server** into a terminal and paste the key when it asks.) The terminal commands list `time_get_current_time`, and the last command calls it. Real MCP clients, such as Claude Code or Cursor, do these steps for you; see [Personal API keys](api-keys.md).
 
 ### Or with kubectl
 

@@ -66,6 +66,16 @@ With `evidence.enabled`, the console creates one more ClickHouse table, `ambit_c
 - With an external ClickHouse the console user needs the same rights as for Savings (`CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT`, `SELECT`). If the creation fails, the Savings page shows the error and the console retries.
 - `GET /api/usage` is deprecated and is removed in the next release. Use `GET /api/usage/summary` and `GET /api/usage/breakdown`.
 
+## To the release with the console test buttons (0.7.0)
+
+Nothing to do when you upgrade. The MCP server page has two new buttons, **List tools** and **Call a tool**. Each press makes a key that lives at most 5 minutes, uses it once and deletes it. See [Console test keys](api-keys.md#console-test-keys). Things to know:
+
+- **The buttons work after the controller has applied the rules once.** Right after an upgrade they can answer "the gateway is not ready" for a short time. The controller adds one rule to the MCP access policies, and publishes that it is in force.
+- **One new admission policy**, `ambit-access-mode-writer`: only the controller may create or change the ConfigMap `ambit-access-mode`. If your own tool writes that ConfigMap, it is refused now.
+- **A policy of your own that accepts Ambit keys by their label** must refuse test keys (`!has(apiKey.consoleTest)`). See [Console test keys](api-keys.md#console-test-keys).
+- **New values and fields.** The chart value `console.testCalls.enabled` (default `true`) turns the buttons off. The access log has the attribute `ambit.console_test`. `GET /api/audit` rows have `consoleTest`, and `calls.csv` of the evidence export has the new last column `console_test`.
+- **Rolling back** to the earlier chart removes the buttons. A test key that is still alive ends by itself within 5 minutes.
+
 ## To the release with the model and MCP server pages (0.7.0)
 
 Nothing to do when you upgrade. The console changes:

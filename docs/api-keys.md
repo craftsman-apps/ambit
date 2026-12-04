@@ -295,6 +295,32 @@ Before the request goes on, the gateway removes the `Authorization` and `x-api-k
 MCP server never receives the key. Ambit then adds the provider's own credential. Audit records show the key
 ID, never the key.
 
+## Console test keys
+
+The **List tools** and **Call a tool** buttons on an MCP server page ([the server page](guides/console.md#the-mcp-server-page)) need a key. The console makes one for each press, uses it once, and deletes it. You do not see it, you do not copy it, and the console never shows it, logs it, or sends it to your browser.
+
+A console test key is an ordinary MCP key with these limits:
+
+- It lives at most **5 minutes**. The gateway refuses it after that, even if the console cannot delete it.
+- It is for **one tool call or one list of tools** on one server. For **Call a tool** it can call only that one tool, and only a tool the server marks as read-only, with no arguments.
+- It has the groups you have now, so the gateway answers the same as for your own key. A refusal is a real answer, and it is in Audit.
+- It is not in **My keys** and does not count in your 20 keys and 10 keys an hour. Admins see live test keys in **All keys**, marked "Console test", and can revoke one by its ID.
+- Offboarding a person deletes their test keys with all their other keys.
+
+Limits for the buttons: 6 presses a minute, 60 an hour and 2 at the same time for each person; for the whole installation, 20 live test keys and 60 new test keys a minute. Over a limit, the console answers 429 and says which limit.
+
+The press is recorded in Audit as an app event with the person, the server, the tool, the key ID and the result. Each call that the gateway served is in the access log with `ambit.console_test` set to `1`; the Audit page shows a "console test" tag on it, the call panel has a "Test" line, and the evidence export has a `console_test` column (the last column of `calls.csv`).
+
+**For operators.**
+
+- The test key is safe only when the gateway applies the extra rule that the controller adds to the MCP access policies. The console makes no key until the controller has published that this rule is in force for the current rules (the setting `consoleTestMCP` in the ConfigMap `ambit-access-mode`). Until then the buttons answer "the gateway is not ready" (503, try again in a moment). Only the controller may write that ConfigMap; the admission policy `ambit-access-mode-writer` enforces it.
+- **A policy you write yourself that accepts keys by their label** (an `AgentgatewayPolicy` or a route that reads the Ambit key labels) would accept a test key as it accepts any key. Make it refuse keys that carry `consoleTest` in their metadata (`!has(apiKey.consoleTest)`). The public front door does this already.
+- The console sends the test call to the gateway inside the cluster (`AMBIT_GATEWAY_URL`, set by the chart). It does not use the public address and does not use a proxy.
+- Ten people pressing at the same moment can use all 20 live test keys. Others then get 429 for a short time.
+- The press record is sent without waiting. If the collector is down, a record can be lost; the alert `AmbitConsoleAuditSendFailed` ([Alerts](alerts.md)) fires. The access log of the gateway still has every call.
+- To turn the buttons off, set `console.testCalls.enabled=false`. The buttons then disappear and the console makes no test key.
+- After a rollback to the earlier console, test keys that are still alive show in the key lists for at most 5 minutes. This is harmless.
+
 ## Keys of agents
 
 A key can belong to an [agent](agents.md): created through `POST /api/agents/{name}/keys`, MCP only, with the agent's scope

@@ -25,9 +25,9 @@ export const dayTime = (iso: string) => `${iso.slice(0, 10)} ${iso.slice(11, 16)
 
 // ---- Keys ---------------------------------------------------------------------------------------------------------
 
-export type KeyKind = "personal" | "agent" | "service account";
-export const keyKinds: KeyKind[] = ["personal", "agent", "service account"];
-export const keyKind = (k: Pick<KeyLike, "agent" | "owner">): KeyKind => k.agent ? "agent" : k.owner?.endsWith(SERVICE_DOMAIN) ? "service account" : "personal";
+export type KeyKind = "personal" | "agent" | "service account" | "console test";
+export const keyKinds: KeyKind[] = ["personal", "agent", "service account", "console test"];
+export const keyKind = (k: Pick<KeyLike, "agent" | "owner"> & { consoleTest?: string }): KeyKind => k.consoleTest ? "console test" : k.agent ? "agent" : k.owner?.endsWith(SERVICE_DOMAIN) ? "service account" : "personal";
 // The service account name inside the identity (ci-deploy@svc.ambit.internal → ci-deploy); undefined for a person.
 export const accountName = (owner?: string) => owner?.endsWith(SERVICE_DOMAIN) ? owner.slice(0, -SERVICE_DOMAIN.length) : undefined;
 

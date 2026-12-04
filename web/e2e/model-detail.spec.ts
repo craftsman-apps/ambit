@@ -51,7 +51,7 @@ test.describe("model page", () => {
     expect(seen.find((s) => s.method === "PUT" && s.path === "/api/models/z-ai-glm-5-3/price")?.body).toEqual({ inputPerMillionTokens: "1.00", outputPerMillionTokens: "4.00" });
     // sections in the order of the kit: header, facts, who, price, test, danger
     const ids = await page.locator("main section[id]").evaluateAll((els) => els.map((e) => e.id));
-    expect(ids).toEqual(["who", "price", "budgets", "test", "danger"]);
+    expect(ids).toEqual(["who", "price", "budgets", "test", "recent", "danger"]);
     await page.getByRole("button", { name: "Delete", exact: true }).click();
     await expect(page.getByRole("group", { name: "Delete z-ai-glm-5-3" })).toContainText("Delete model z-ai-glm-5-3?");
   });

@@ -23,6 +23,7 @@ const fresh = (): State => ({
   summary: "ok", summaryStatus: 200, breakdownStatus: {} as Record<string, number>, unpriced: ["claude"], countedSince: day(40),
   // "now" and "before" scale the two periods: refused goes up, errors go down
   empty: false,
+  emptyCurrent: false,
 });
 
 // One day of the made-up gateway: gpt (priced) and claude (no price), tool calls, refusals.
@@ -42,10 +43,11 @@ function summary(s: State, u: URL) {
   const last = q.get("from") ? new Date(Date.parse(q.get("to")!) - 864e5).toISOString().slice(0, 10) : TODAY;
   const first = new Date(Date.parse(`${last}T00:00:00Z`) - (count - 1) * 864e5).toISOString().slice(0, 10);
   const days = Array.from({ length: count }, (_, k) => new Date(Date.parse(`${first}T00:00:00Z`) + k * 864e5).toISOString().slice(0, 10));
-  const period = (ds: string[], scale: number, refused: number, failed: number) => {
-    const daily = s.empty ? [] : ds.flatMap((d) => dayRows(d, scale, refused, failed));
-    const models = s.empty ? [] : ds.flatMap((d) => modelRows(d, scale));
-    return { from: `${ds[0]}T00:00:00Z`, to: `${next(ds[ds.length - 1])}T00:00:00Z`, totals: sum(daily), daily, models, unpricedModels: s.empty ? [] : s.unpriced };
+  const period = (ds: string[], scale: number, refused: number, failed: number, isPrev = false) => {
+    const none = s.empty || (s.emptyCurrent && !isPrev);
+    const daily = none ? [] : ds.flatMap((d) => dayRows(d, scale, refused, failed));
+    const models = none ? [] : ds.flatMap((d) => modelRows(d, scale));
+    return { from: `${ds[0]}T00:00:00Z`, to: `${next(ds[ds.length - 1])}T00:00:00Z`, totals: sum(daily), daily, models, unpricedModels: none ? [] : s.unpriced };
   };
   const cur = period(days, 2, 3, 1);
   if (s.noCost) delete cur.totals.cost;
@@ -53,7 +55,7 @@ function summary(s: State, u: URL) {
     costNote: "Cost is an estimate at the current Model prices.", ...cur };
   if (q.get("compare") === "true") {
     const prev = Array.from({ length: count }, (_, k) => new Date(Date.parse(`${first}T00:00:00Z`) - (count - k) * 864e5).toISOString().slice(0, 10));
-    out.previous = period(prev, 1, 1, 4);
+    out.previous = period(prev, 1, 1, 4, true);
   }
   return out;
 }
@@ -327,7 +329,7 @@ test("a bad address is cleaned: a key value, a key that is not an ID and bad dat
   expect(summaryCalls(seen)[0]).toBe("/api/usage/summary?period=30d&compare=true");
   expect(JSON.stringify(seen)).not.toContain("ambit_abcdefghijklmnopqrs");
   // the address is cleaned at once (a shared link or the history never holds a key value); the notes stay on the page
-  await expect(page).toHaveURL(/\/usage$/);
+  await expect(page).toHaveURL(/\/usage\?model=gpt$/);
   expect(page.url()).not.toContain("ambit_");
   await expect(problems).toContainText("The dates in the address are not a period");
   await page.getByRole("button", { name: "7 d" }).click();
@@ -480,6 +482,17 @@ test("a period with no calls: the tiles show zeros and one sentence says what to
   await expect(page.getByTestId("usage-empty")).toContainText("No calls match these filters");
 });
 
+test("an empty period with compare on still shows the chart when the previous period has calls", async ({ page }) => {
+  const s = fresh();
+  s.emptyCurrent = true;
+  await open(page, s, "/usage?period=7d");
+  await expect(page.getByTestId("usage-empty")).toHaveCount(0);
+  await expect(page.getByTestId("card-chart")).toBeVisible();
+  await expect(page.getByTestId("bar-previous").first()).toBeVisible();
+  await page.goto("/usage?period=7d&compare=false");
+  await expect(page.getByTestId("usage-empty")).toBeVisible();
+});
+
 test("a table with no rows says what is missing", async ({ page }) => {
   const s = fresh();
   await open(page, s, "/usage?period=7d");
@@ -527,6 +540,20 @@ test("an Outcome filter leaves out the Refused and Errors links (they would open
   await expect(tile(page, "errors").getByRole("link")).toHaveCount(0);
 });
 
+test("a key value in a repeated parameter or in another parameter is removed from the address too", async ({ page }) => {
+  await open(page, fresh(), "/usage?model=ambit_abcdefghijklmnopqrstu&model=gpt&compare=ambit_abcdefghijklmnopqrstu");
+  await expect(page.getByTestId("usage-problems")).toContainText("A key value");
+  await expect(page).toHaveURL(/\/usage\?model=gpt$/);
+  expect(page.url()).not.toContain("ambit_");
+});
+
+test("the tables are one scroll box on a phone: the wrapper scrolls, the table keeps its columns", async ({ page }) => {
+  await open(page, fresh(), "/usage?period=7d", PHONE);
+  const t = page.getByTestId("table-model");
+  expect(await t.evaluate((e) => [getComputedStyle(e).display, getComputedStyle(e).overflowX])).toEqual(["table", "visible"]);
+  await expect(page.getByRole("region", { name: /Usage by model/ })).toBeVisible();
+});
+
 test("a value that looks like a key is shown but never becomes a filter or a link", async ({ page }) => {
   const s = fresh();
   s.keyModel = true;
@@ -547,7 +574,7 @@ test("compare when the previous period starts before the first counted day: the 
   const s = fresh();
   s.countedSince = day(10);
   await open(page, s, "/usage?period=7d");
-  await expect(page.getByTestId("counted-since")).toContainText("The previous period starts before that day");
+  await expect(page.getByTestId("counted-since")).toContainText("The previous period starts on that day or before it");
   await expect(page.getByTestId("counted-since")).not.toContainText("no person");
 });
 

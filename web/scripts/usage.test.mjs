@@ -40,8 +40,11 @@ test("filterProblem: the reason for each mistake; a valid value gives none", () 
   assert.match(filterProblem("key", "x"), /key ID/);
   assert.equal(filterProblem("key", "abcdefghijkl"), "");
   assert.match(filterProblem("ingress", "x"), /private or public/);
-  assert.match(filterProblem("model", "a".repeat(201)), /200 characters/);
+  assert.match(filterProblem("model", "a".repeat(201)), /200 bytes/);
   assert.match(filterProblem("tool", "a\u0007b"), /control characters/);
+  assert.match(filterProblem("tool", "a\u0085b"), /control characters/, "a C1 control character too");
+  assert.equal(filterProblem("tool", "가".repeat(66)), "", "198 bytes");
+  assert.match(filterProblem("tool", "가".repeat(67)), /200 bytes/, "201 bytes: the API refuses it");
 });
 
 test("apiQuery: a preset, or a custom period that ends the day after its last day; filters in a fixed order; compare only for the summary", () => {
@@ -125,6 +128,8 @@ test("rowName and rowFilter: empty names are told in words; Other, unknown peopl
   assert.equal(rowFilter("person", { name: "a@example.com" }), "a@example.com");
   assert.equal(rowFilter("model", { name: "ambit_abcdefghijklmnop" }), undefined, "a key value never goes into an address");
   assert.equal(rowFilter("key", { name: "notanid" }), undefined);
+  assert.equal(rowFilter("tool", { name: "create_issue" }), undefined, "a tool without its server could open the tool of every server");
+  assert.equal(rowFilter("tool", { name: "create_issue", server: "jira" }), "create_issue");
   assert.equal(rowFilter("model", { name: "gpt" }), "gpt");
   assert.equal(rowFilter("model", { name: "Other", other: true }), undefined);
 });

@@ -11,7 +11,7 @@ import { nextTabId } from "@/lib/tool-setup";
 import { cn } from "@/lib/utils";
 import {
   FILTER_LABELS, FILTER_OF, FILTERS, INGRESS, MAX_DAYS, MCP, OUTCOMES, PRESETS, WHO, answerDays, apiQuery, auditSearchFor, dayCount, filterProblem,
-  modelSeries, readSearch, rowFilter, rowName, stackDays, tiles, toSearch, usd, validDay,
+  keyShaped, modelSeries, readSearch, rowFilter, rowName, stackDays, tiles, toSearch, usd, validDay,
   type Breakdown, type BreakdownRow, type FilterName, type Series, type Summary, type SummaryAnswer, type Tile, type UsageState,
 } from "@/lib/usage";
 import { compact } from "@/lib/overview";
@@ -37,11 +37,13 @@ export function UsagePage() {
   // it is not kept in a shared link or in the history. The notes stay until the person changes something.
   const [notes, setNotes] = useState<string[]>([]);
   const problemsKey = JSON.stringify(st.problems);
+  // The router keeps only the last of a repeated parameter, so a key value in an earlier one is looked for in the raw address.
+  const rawKey = keyShaped(((): string => { try { return decodeURIComponent(window.location.search); } catch { return window.location.search; } })());
   useEffect(() => {
-    if (st.problems.length === 0) return;
-    setNotes(st.problems);
+    if (st.problems.length === 0 && !rawKey) return;
+    setNotes([...st.problems, ...(rawKey && !st.problems.some((p) => p.includes("key value")) ? ["A key value was in the address. It was removed: a key is never accepted here."] : [])]);
     navigate({ to: "/usage", search: toSearch(st) as never, replace: true });
-  }, [problemsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [problemsKey, rawKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const set = (next: UsageState) => { setNotes([]); navigate({ to: "/usage", search: toSearch(next) as never }); };
 
   const summary = useQuery({ queryKey: ["usage", "summary", apiQuery(st, {}, true)], enabled: admin, retry: false,
@@ -249,7 +251,8 @@ const NoPrice = () => <span data-testid="no-price" className="rounded bg-warn-so
 function Board({ a, st, set, lookups }: { a: Summary; st: UsageState; set: (s: UsageState) => void; lookups: Lookups }) {
   const days = answerDays(a);
   const audit = (extra: Partial<Record<FilterName, string>> = {}) => auditSearchFor(st, days, extra).search;
-  const empty = a.totals.requests === 0;
+  // an empty current period still shows the chart when the compared previous period has calls (its outline is the answer)
+  const empty = a.totals.requests === 0 && !(st.compare && (a.previous?.totals.requests ?? 0) > 0);
   // The first day of the table is partial, so a period that starts on it or before it is not complete; with compare, the previous period too.
   const early = days.from <= a.countedSince;
   const prevEarly = !early && !!a.previous && answerDays(a.previous).from <= a.countedSince;
@@ -258,7 +261,7 @@ function Board({ a, st, set, lookups }: { a: Summary; st: UsageState; set: (s: U
       <p className={cn("text-small", early || prevEarly ? "text-warn" : "text-muted")} data-testid="counted-since">
         Counted since {a.countedSince}.{" "}
         {early ? "That first day is partial and days before it have no person, key, agent, tool or refusal figures. " : ""}
-        {prevEarly ? "The previous period starts before that day, so its figures are not complete and the changes against it are too low or too high. " : ""}
+        {prevEarly ? "The previous period starts on that day or before it, so its figures may be incomplete and the changes against it may be wrong. " : ""}
         The period is {days.from === days.to ? days.from : `${days.from} to ${days.to}`} ({n(a.days)} day{a.days === 1 ? "" : "s"}){st.compare && a.previous ? `, compared with ${answerDays(a.previous).from} to ${answerDays(a.previous).to}` : ""}.
       </p>
       <Tiles list={tiles(a.totals, a.previous?.totals)} audit={audit} outcomeFilter={st.filters.outcome} unpricedModels={a.unpricedModels} lookups={lookups} />
@@ -400,7 +403,7 @@ function ChartCard({ a, st }: { a: Summary; st: UsageState }) {
       <details className="mt-3" data-testid="daily-figures">
         <summary className="cursor-pointer text-accent-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-text">Daily figures</summary>
         <div className="relative mt-2 overflow-x-auto" role="region" aria-label="Calls per UTC day: the figures of the chart" tabIndex={0}>
-          <table className="table w-full min-w-[32rem] max-w-none overflow-visible border-collapse text-body [overflow-wrap:normal]">
+          <table className="table! w-full min-w-[32rem] max-w-none! overflow-visible! border-collapse text-body [overflow-wrap:normal]">
             <caption className="sr-only">Calls per UTC day: by model, MCP tool calls, other calls and the previous period</caption>
             <thead><tr className="border-b border-line"><th className={th}>Day</th><th className={cn(th, "text-right")}>Requests</th>
               {series.map((s) => <th key={s.key} className={cn(th, "text-right")}>{s.label}{s.unpriced ? " (no price)" : ""}</th>)}
@@ -482,7 +485,7 @@ function Table({ d, by, st, set, days, lookups, figures, empty }: { d: Breakdown
     <>
       <div className="relative overflow-x-auto" role="region" aria-label={`Usage by ${by}, scrolls sideways when narrow`} tabIndex={0}>
       {/* class "table": the phone rule of index.css makes a table a scrolling block; here the wrapper scrolls and the table keeps its columns */}
-      <table className="table w-full min-w-[32rem] max-w-none overflow-visible border-collapse [overflow-wrap:normal] text-body" data-testid={`table-${by}`}>
+      <table className="table! w-full min-w-[32rem] max-w-none! overflow-visible! border-collapse [overflow-wrap:normal] text-body" data-testid={`table-${by}`}>
         <caption className="sr-only">Usage by {by}, the top {d.top} by requests</caption>
         <thead><tr className="border-b border-line">
           <th className={th}>{by === "ingress" ? "Entrance" : by[0].toUpperCase() + by.slice(1)}</th>

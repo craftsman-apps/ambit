@@ -25,6 +25,7 @@ export function DayBars({ days, ariaLabel, testId, itemTestId, height = "h-24" }
   // Up to 14 bars carry their number and a name each; with more, every few days has a name and the numbers are in the table.
   const values = n <= 14;
   const step = values ? 1 : Math.ceil(n / 8);
+  const dense = n > 62; // bars under 5 px wide: no borders (they would be wider than the bar), the previous period is a dashed top line
   return (
     <ul className={n <= 14 ? "grid items-end gap-1.5 sm:gap-3" : n <= 62 ? "grid items-end gap-px" : "grid items-end gap-0"} style={{ gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))` }}
       aria-label={ariaLabel} data-testid={testId}>
@@ -36,10 +37,10 @@ export function DayBars({ days, ariaLabel, testId, itemTestId, height = "h-24" }
             {values && <span className="tabular-nums text-muted" aria-hidden="true">{compact(d.total)}</span>}
             <span className={`relative flex ${height} w-full ${n <= 14 ? "max-w-12" : ""} flex-col justify-end border-b border-line`} aria-hidden="true">
               {d.segments.filter((s) => s.value > 0).map((s) => (
-                <span key={s.key} className={cn("block min-h-px", s.className)} style={{ ...s.style, height: `${(s.value / max) * 100}%` }} />
+                <span key={s.key} className={cn("block min-h-px", s.className, dense && "border-0")} style={{ ...s.style, height: `${(s.value / max) * 100}%` }} />
               ))}
               {d.prev !== undefined && d.prev > 0 && (
-                <span data-testid="bar-previous" className="pointer-events-none absolute inset-x-0 bottom-0 border-2 border-dashed border-ink/60"
+                <span data-testid="bar-previous" className={cn("pointer-events-none absolute inset-x-0 bottom-0 border-dashed border-ink/60", dense ? "border-t-2" : "border-2")}
                   style={{ height: `${(d.prev / max) * 100}%` }} />
               )}
             </span>

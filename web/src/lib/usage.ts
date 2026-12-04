@@ -58,7 +58,8 @@ export const dayCount = (from: string, to: string) => Math.round((Date.parse(`${
 export const keyShaped = (v?: string) => !!v && /ambit_[0-9A-Za-z]{10,}/.test(v);
 const KEY_ID = /^[a-z2-7]{12}$/;
 const AGENT = /^[a-z0-9._-]{1,64}$/;
-const text = (v: string) => v.length <= 200 && !/[\u0000-\u001f\u007f]/.test(v);
+// The API allows 200 bytes (UTF-8) and no control character of any kind.
+const text = (v: string) => new TextEncoder().encode(v).length <= 200 && !/\p{Cc}/u.test(v);
 
 // Why a filter value is not accepted, or "" when it is. The page says it next to the field; the same words explain a bad address.
 export function filterProblem(name: FilterName, v: string): string {
@@ -68,7 +69,7 @@ export function filterProblem(name: FilterName, v: string): string {
   if (name === "agent") return AGENT.test(v) ? "" : "An agent name has letters, digits, dots, underscores and hyphens (at most 64).";
   if (name === "ingress") return INGRESS.some(([x]) => x === v) ? "" : "The entrance is private or public.";
   if (name === "outcome") return OUTCOMES.some(([x]) => x === v) ? "" : "The outcome is OK, refused, failed or would be refused.";
-  return text(v) ? "" : "A value has at most 200 characters and no control characters.";
+  return text(v) ? "" : "A value has at most 200 bytes (a letter outside A to Z takes 2 to 4) and no control characters.";
 }
 
 // What the address says. A part of it that is not valid is dropped and named in `problems`, so the page never shows
@@ -224,11 +225,14 @@ export const FILTER_OF: Record<string, FilterName> = { model: "model", person: "
 // The value a filter takes for a row, or undefined when the row cannot be a filter or an Audit link:
 //  - Other, and a call with no value;
 //  - the private entrance (its calls have no entrance logged, and `ingress=private` matches the word, not the empty value);
+//  - a tool whose server is not known or not valid (the link would open the tool of every server);
 //  - a person that has no email (the name is then a token subject, and the email filter finds a subject only from an email);
 //  - a value the filters would refuse (a key value among them: it never goes into an address, even when a call logged one as a model name).
 export function rowFilter(by: string, r: BreakdownRow): string | undefined {
   const name = FILTER_OF[by];
   if (r.other || r.name === "" || !name) return undefined;
+  // a tool name is only meaningful with its server: another server may have a tool of the same name
+  if (by === "tool" && (!r.server || filterProblem("server", r.server) !== "")) return undefined;
   if (by === "person" && !r.name.includes("@")) return undefined;
   return filterProblem(name, r.name) === "" ? r.name : undefined;
 }

@@ -67,7 +67,7 @@ test("console screenshots", async ({ page }) => {
   await nav(page, "Audit");
   await page.getByLabel("Email").fill("user01@example.com");
   await page.getByRole("button", { name: "Search" }).click();
-  await expect(page.getByText(/tool and model calls/)).toBeVisible();
+  await expect(page.getByTestId("audit-count")).toContainText(/\d+ calls?/);
   await shot(page, "audit");
   await nav(page, "Usage");
   await shot(page, "usage");

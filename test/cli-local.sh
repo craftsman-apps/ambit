@@ -55,6 +55,55 @@ pass "1 local up created $NAME and the test call answered"
 grep -q '^✓ H1 ' "$O/check.log" && grep -q '^✓ H4 ' "$O/check.log" && ! grep -q '^✗' "$O/check.log" || { cat "$O/check.log"; fail "2 check lines"; }
 pass "2 ambit check: health passes"
 
+# 2b · ambit local status (ambit check --summary --local): read only, no check; it sees the cluster, Docker, the node, the
+# ports, the components and the settings; and the JSON has the same facts
+"$AMBIT" local status --name "$NAME" --port "$PORT" --https-port "$HTTPS_PORT" > "$O/status.log" 2> "$O/status.err" || { cat "$O/status.log" "$O/status.err"; fail "2b ambit local status exited $?"; }
+for want in "context $CTX " "Docker: running" "kind cluster $NAME: running (created by ambit local up)" "ports $PORT and $HTTPS_PORT: in use by Ambit" \
+  "Components:" "ambit-console 1/1" "guard: off" "audit: " "Objects: 1 models, 0 servers, 1 access rules" "Agents: 0"; do
+  grep -qF -- "$want" "$O/status.log" || { cat "$O/status.log"; fail "2b ambit local status lacks: $want"; }
+done
+! grep -q "problem(s) found" "$O/status.log" || { cat "$O/status.log"; fail "2b ambit local status reports a problem on a healthy install"; }
+"$AMBIT" status --local --name "$NAME" --output json > "$O/status.json" 2>/dev/null || fail "2b ambit status --local --output json"
+python3 - "$O/status.json" <<'PY' || fail "2b status json"
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["cluster"]["reachable"] and s["versions"]["installed"], s["cluster"]
+assert s["local"]["createdByLocal"] and s["local"]["cluster"] == "running", s["local"]
+assert s["settings"]["consoleURL"].startswith("http://console.localtest.me"), s["settings"]
+assert all(c["ready"] for c in s["components"]), s["components"]
+PY
+pass "2b ambit local status: cluster, Docker, node, ports, components, settings"
+
+# 2c · ambit upgrade --local (#462): the stored values stay, and -f with --reuse-values changes only what the file names.
+# The dev build installs from charts/ (--chart-dir); the stored dev values keep the console image of this branch. A wrong
+# reset of the values would leave the console without its image (ErrImageNeverPull) and the upgrade would not finish.
+cat > "$W/layer.yaml" <<'YAML'
+agents: { enabled: false }
+YAML
+UPG=(upgrade --local --name "$NAME" --chart-dir charts --yes)
+"$AMBIT" "${UPG[@]}" --reuse-values -f "$W/layer.yaml" --dry-run > "$O/upgrade-dry.log" 2>&1 || { cat "$O/upgrade-dry.log"; fail "2c upgrade --local --dry-run"; }
+"$AMBIT" "${UPG[@]}" --reuse-values -f "$W/layer.yaml" > "$O/upgrade1.log" 2>&1 || { cat "$O/upgrade1.log"; fail "2c upgrade --local -f --reuse-values exited $?"; }
+grep -q "Production checklist: skipped" "$O/upgrade1.log" || { cat "$O/upgrade1.log"; fail "2c a local upgrade must skip the production checklist"; }
+"$AMBIT" status --local --name "$NAME" --output json > "$O/status2.json" 2>/dev/null || fail "2c status after the upgrade"
+python3 - "$O/status2.json" <<'PY' || fail "2c the file changed more or less than it names"
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["settings"]["agents"] is False, s["settings"]                      # the value of the file
+assert s["settings"]["consoleURL"].startswith("http://console.localtest.me"), s["settings"]  # a stored value stayed
+assert all(c["ready"] for c in s["components"]), s["components"]            # the stored console image stayed
+PY
+# No -f: every stored value stays, also the one that the last upgrade set.
+"$AMBIT" "${UPG[@]}" > "$O/upgrade2.log" 2>&1 || { cat "$O/upgrade2.log"; fail "2c upgrade --local exited $?"; }
+grep -q "settings are kept" "$O/upgrade2.log" || { cat "$O/upgrade2.log"; fail "2c the question must name the settings that stay"; }
+"$AMBIT" status --local --name "$NAME" --output json > "$O/status3.json" 2>/dev/null || fail "2c status after the second upgrade"
+python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); assert s["settings"]["agents"] is False, s["settings"]' "$O/status3.json" || fail "2c an upgrade without -f reset a stored value"
+# Put the value back with the same layering, so the steps that follow see the default again.
+echo 'agents: { enabled: true }' > "$W/layer.yaml"
+"$AMBIT" "${UPG[@]}" --reuse-values -f "$W/layer.yaml" > "$O/upgrade3.log" 2>&1 || { cat "$O/upgrade3.log"; fail "2c upgrade --local (restore) exited $?"; }
+"$AMBIT" status --local --name "$NAME" --output json > "$O/status4.json" 2>/dev/null || fail "2c status after the third upgrade"
+python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); assert s["settings"]["agents"] is True, s["settings"]' "$O/status4.json" || fail "2c the layered value did not change back"
+pass "2c ambit upgrade --local: stored values stay, -f --reuse-values layers"
+
 # From here on the script holds secrets (the password and tokens): never trace them.
 { set +x; } 2>/dev/null
 

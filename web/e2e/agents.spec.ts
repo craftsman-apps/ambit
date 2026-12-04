@@ -348,7 +348,7 @@ test("Audit filters: agent, declared platform and entrance; the agent badge; own
   const params = () => new URLSearchParams(lastAudit(seen).search);
   const search = () => page.getByRole("button", { name: "Search" }).click();
   await page.goto("/audit");
-  await expect(page.locator("#audit-ingress")).toBeDisabled(); // it only narrows another filter
+  await expect(page.locator("#audit-ingress")).toBeEnabled(); // alone it lists every call through that entrance
 
   // one person: their own call and the call their agent made
   await page.locator("#audit-email").fill("user09@example.com");
@@ -366,9 +366,7 @@ test("Audit filters: agent, declared platform and entrance; the agent badge; own
 
   // one agent, without an email: an itself-mode agent; the owner is shown once when it did not change
   await page.locator("#audit-email").fill("");
-  await expect(page.locator("#audit-email")).toHaveAttribute("required", "");
   await page.locator("#audit-agent").fill("nightly-report");
-  await expect(page.locator("#audit-email")).not.toHaveAttribute("required");
   await search();
   const second = page.getByRole("row", { name: /tools\/call · search/ });
   await expect(second).toHaveCount(1);
@@ -398,8 +396,8 @@ test("Audit filters: agent, declared platform and entrance; the agent badge; own
   expect(download.suggestedFilename()).toMatch(/^audit-grok-/);
   const text = (await (await import("node:fs/promises")).readFile((await download.path())!, "utf8"));
   const [head, row1] = text.split("\n");
-  expect(head.endsWith(",agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress")).toBe(true);
-  expect(row1.endsWith('"grok-bot-x7k2pq","person","user09@example.com","user02@example.com","grok","","","public"')).toBe(true);
+  expect(head.endsWith(",agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,call_id")).toBe(true);
+  expect(row1.endsWith('"grok-bot-x7k2pq","person","user09@example.com","user02@example.com","grok","","","public",""')).toBe(true);
 });
 
 test("Audit: switching to another search sends only what applies to it", async ({ page }) => {
@@ -458,7 +456,7 @@ test("an admin can revoke a key of another person's agent", async ({ page }) => 
   await expect(page.getByRole("button", { name: "Change" })).toHaveCount(0); // only the owner changes a person-mode agent
 });
 
-test("Audit: a link from the Agents page searches at once; an empty answer names the filters; ingress alone is not sent", async ({ page }) => {
+test("Audit: a link from the Agents page searches at once; an empty answer names the filters", async ({ page }) => {
   const seen: Setup["seen"] = [];
   await setup(page, { role: "admin", seen, calls: [] });
   await page.goto("/audit?agent=grok-bot-x7k2pq");
@@ -466,7 +464,7 @@ test("Audit: a link from the Agents page searches at once; an empty answer names
   await expect(page.getByText("No calls of the agent grok-bot-x7k2pq in this period.")).toBeVisible();
   expect(lastAudit(seen).search).toContain("agent=grok-bot-x7k2pq");
 
-  // an email alone still works as before, and the entrance is cleared when no filter is left for it to narrow
+  // an email alone still works as before
   await page.locator("#audit-agent").fill("");
   await page.locator("#audit-email").fill("user01@example.com");
   await page.getByRole("button", { name: "Search" }).click();

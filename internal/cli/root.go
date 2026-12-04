@@ -51,6 +51,10 @@ type app struct {
 	stdinBuf   *bufio.Reader
 	// testPrompter answers the questions of ambit init in tests.
 	testPrompter prompter
+	// testUpdate replaces the release lookup and the package manager of ambit upgrade in tests. args are the arguments
+	// of the process, which the CLI passes on to the new binary after it updated itself.
+	testUpdate *updateEnv
+	args       []string
 }
 
 // stdin is standard input as one buffered reader for every question of a command.
@@ -68,7 +72,7 @@ func (e exitCode) Error() string { return fmt.Sprintf("exit %d", int(e)) }
 
 // Main runs the CLI and returns the process exit code.
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	a := &app{in: stdin, out: stdout, errw: stderr, newHelm: helmx.New}
+	a := &app{in: stdin, out: stdout, errw: stderr, newHelm: helmx.New, args: args}
 	if f, ok := stdout.(*os.File); ok {
 		a.tty = term.IsTerminal(int(f.Fd()))
 	}
@@ -146,7 +150,7 @@ func (a *app) root() *cobra.Command {
 			case "text":
 			case "json":
 				if cmd.Annotations[jsonAllowed] != "true" {
-					return out.Usage("--output json", "only `ambit check` and `ambit version` print JSON", cmd.CommandPath()+" --output text")
+					return out.Usage("--output json", "only `ambit check`, `ambit status` and `ambit version` print JSON", cmd.CommandPath()+" --output text")
 				}
 			default:
 				return out.Usage("--output "+a.g.output, "must be text or json", cmd.CommandPath()+" --output text")
@@ -163,10 +167,10 @@ func (a *app) root() *cobra.Command {
 	f.StringVar(&a.g.context, "context", "", "kubeconfig context (default: the current context)")
 	f.StringVarP(&a.g.namespace, "namespace", "n", "ambit-system", "namespace of the Ambit releases")
 	f.BoolVar(&a.g.yes, "yes", false, "do not ask for confirmation (required without a terminal)")
-	f.StringVar(&a.g.output, "output", "text", "output format: text or json (check and version only)")
+	f.StringVar(&a.g.output, "output", "text", "output format: text or json (check, status and version only)")
 	f.BoolVar(&a.g.noColor, "no-color", false, "no colour in the output")
 	f.BoolVar(&a.g.verbose, "verbose", false, "print library logs (secrets are redacted)")
-	root.AddCommand(a.validateCmd(), a.lintCmd(), a.versionCmd(), a.localCmd(), a.checkCmd(), a.keyCmd(), a.connectCmd(), a.disconnectCmd(),
+	root.AddCommand(a.validateCmd(), a.lintCmd(), a.versionCmd(), a.localCmd(), a.checkCmd(), a.statusCmd(), a.keyCmd(), a.connectCmd(), a.disconnectCmd(),
 		a.initCmd(), a.installCmd(), a.upgradeCmd(), a.uninstallCmd(), a.oauthCmd())
 	return root
 }

@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { signInIfLive } from "./detail-mock";
 
 // The Usage page (issue #494, "Overview board"): period and compare, filters in the address, six tiles, the chart stacked
 // by model, the breakdown cards, CSV, and every state. Every /api call is answered here with made-up data (people at
@@ -7,6 +8,9 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 //   cd web && npx vite --port 5198   (its /api proxy is never used: every call is answered below)
 //   AMBIT_URL=http://localhost:5198 npx playwright test e2e/usage.spec.ts
 // Run only by file path, never by a bare word filter. AMBIT_SCREENSHOTS_DIR is not used: docs-screenshots.mjs draws the docs images.
+
+// A live console (CI) only serves a page to a signed-in person; the answers of /api stay mocked.
+test.beforeEach(async ({ page }) => { await signInIfLive(page); });
 
 const PHONE = { width: 390, height: 844 };
 const TODAY = new Date().toISOString().slice(0, 10);

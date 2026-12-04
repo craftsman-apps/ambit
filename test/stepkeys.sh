@@ -89,10 +89,12 @@ models() { command curl -s -o "$W/llm" -w '%{http_code}' "$LLMHOST/v1/models$1" 
 [[ $(models '' -H "x-api-key: $K") == 200 && "$(cat "$W/llm")" == *'"object":"list"'* && "$(cat "$W/llm")" == *'"data":['* ]] || fail "1c OpenAI model list: $(cat "$W/llm")"
 [[ $(models '?client_version=0.159.3') =~ ^40[13]$ && $(models '?client_version=0.159.3' -H "x-api-key: ambit_wrongwrongwrongwrongwrongwrongwrongwrongwro") == 403 ]] || fail "1c Codex model list without a valid key: $(cat "$W/llm")"
 pass "1c GET /v1/models?client_version= answers {\"models\":[]} for Codex, the OpenAI list otherwise; both need a key"
-# 1d · #490: a key lists only the models its owner may use (keytest is in eng: the mock model and gemma, not nemotron-super)
-models '' -H "x-api-key: $K" >/dev/null
-for id in mock/echo google/gemma-4-31b-it:free; do grep -q "\"id\":\"$id\"" "$W/llm" || fail "1d the key's model list lacks $id: $(cat "$W/llm")"; done
-grep -q 'nvidia/nemotron-3-super-120b-a12b:free' "$W/llm" && fail "1d the key's model list holds nemotron-super, which only ml-research may use: $(cat "$W/llm")"
+# 1d · #490: a key lists only the models its owner may use. K belongs to the local admin: the models granted to everyone
+#      (mock/echo, gemma) are listed, and the models that only ml-research may use are not
+[[ $(models '' -H "x-api-key: $K") == 200 ]] || fail "1d GET /v1/models with the key: $(cat "$W/llm")"
+ids=" $(uv run --no-project python -c 'import json,sys;print(" ".join(m["id"] for m in json.load(open(sys.argv[1]))["data"]))' "$W/llm") "
+[[ "$ids" == *" mock/echo "* && "$ids" == *" google/gemma-4-31b-it:free "* ]] || fail "1d the key's model list lacks mock/echo or gemma: $ids"
+[[ "$ids" != *" nvidia/nemotron-3-super-120b-a12b:free "* && "$ids" != *" mock/free "* ]] || fail "1d the key's model list holds a model that only ml-research may use: $ids"
 pass "1d GET /v1/models with a key lists only the models its owner may use"
 
 # 2 · refused: no credential, wrong key, broken JWT, wrong-scope key, valid JWT + wrong key

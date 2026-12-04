@@ -56,11 +56,14 @@ pass "3 user01 (eng) -> nemotron-super: 403 model_authorization_denied"
 
 # 3b · #490: the model list is per person: GET /v1/models holds only the models the caller may use, so a tool never lists
 #      a model that then answers 403
-list_ids() { command curl -s -H "Authorization: Bearer $1" "${LLM%/chat/completions}/models" | uv run --no-project python -c 'import json,sys;print(" ".join(sorted(m["id"] for m in json.load(sys.stdin)["data"])))'; }
-la=$(list_ids "$A"); lm=$(list_ids "$M")
-[[ " $la " == *" $GEMMA "* && " $la " != *" $NEMO "* ]] || fail "3b user01's model list must hold gemma and not nemotron-super: $la"
-[[ " $lm " == *" $GEMMA "* && " $lm " == *" $NEMO "* ]] || fail "3b user09's model list must hold gemma and nemotron-super: $lm"
-pass "3b /v1/models: user01 (eng) lists gemma only; user09 (ml-research) lists gemma and nemotron-super"
+list_ids() { # sets IDS to " id1 id2 ... " for the token in $1; the answer must be 200
+  [[ $(command curl -s -o "$W/models" -w '%{http_code}' -H "Authorization: Bearer $1" "${LLM%/chat/completions}/models") == 200 ]] || fail "3b GET /v1/models: $(cat "$W/models")"
+  IDS=" $(uv run --no-project python -c 'import json,sys;print(" ".join(sorted(m["id"] for m in json.load(open(sys.argv[1]))["data"])))' "$W/models") "
+}
+list_ids "$A"; la=$IDS; list_ids "$M"; lm=$IDS
+[[ "$la" == *" $GEMMA "* && "$la" != *" $NEMO "* && "$la" != *" mock/free "* && "$la" != *" mock/echo "* ]] || fail "3b user01's model list must hold gemma and none of the ml-research models: $la"
+[[ "$lm" == *" $GEMMA "* && "$lm" == *" $NEMO "* ]] || fail "3b user09's model list must hold gemma and nemotron-super: $lm"
+pass "3b /v1/models: user01 (eng) lists gemma and no model that only ml-research may use; user09 (ml-research) also lists nemotron-super"
 
 # 4-5 · allowed calls reach OpenRouter (free models)
 if $HAVE_KEY; then

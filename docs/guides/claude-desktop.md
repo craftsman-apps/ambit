@@ -137,7 +137,7 @@ When the key ends or is revoked, the gateway answers 403 and the person stores a
 
 ## Models
 
-If the gateway serves `GET /v1/models`, Claude Desktop lists the models it returns. Ambit returns only the models that the person's key may use under the access rules, so with one allowed model the list is one entry. To choose the list yourself, set `inferenceModels`. Each `name` must be the exact ID that `/v1/models` returns ([`inferenceModels`](https://claude.com/docs/third-party/claude-desktop/configuration#inferencemodels)):
+If the gateway serves `GET /v1/models`, Claude Desktop lists the models it returns. Ambit returns only the models that the person's key may use under the access rules, so with one allowed model the list is one entry. Claude Desktop's own discovery shows only model IDs that are recognizably Claude, so a model such as `nvidia/nemotron-3-super-120b-a12b:free` is not in its picker unless you set `inferenceModels`. To choose the list yourself, set `inferenceModels`. Each `name` must be the exact ID that `/v1/models` returns ([`inferenceModels`](https://claude.com/docs/third-party/claude-desktop/configuration#inferencemodels)):
 
 ```json
 [

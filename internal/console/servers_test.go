@@ -346,12 +346,19 @@ func TestServersListShowsToolPinningOff(t *testing.T) {
 	}
 }
 
-// Issue 479: the server page says whether the server is on the public front door.
+// Issue 479: the server page says whether the server is on the public front door: marked, acknowledged and without a
+// per-person sign-in, as the controller decides (a server that is marked but not acknowledged is not served there).
 func TestServersListShowsFrontDoor(t *testing.T) {
 	h, c, a := serversFixture(t)
-	on := &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: testNS}, Spec: v1.ServerSpec{URL: "https://mcp.example.com/mcp", FrontDoor: &v1.ServerFrontDoor{Enabled: true}}}
-	off := &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "closed", Namespace: testNS}, Spec: v1.ServerSpec{URL: "https://closed.example.com/mcp", FrontDoor: &v1.ServerFrontDoor{}}}
-	for _, s := range []*v1.Server{on, off} {
+	fd := func(enabled, ack bool) *v1.ServerFrontDoor {
+		return &v1.ServerFrontDoor{Enabled: enabled, AcceptUnmaskedServerMessages: ack}
+	}
+	for _, s := range []*v1.Server{
+		{ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: testNS}, Spec: v1.ServerSpec{URL: "https://mcp.example.com/mcp", FrontDoor: fd(true, true)}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "unacknowledged", Namespace: testNS}, Spec: v1.ServerSpec{URL: "https://u.example.com/mcp", FrontDoor: fd(true, false)}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "unmarked", Namespace: testNS}, Spec: v1.ServerSpec{URL: "https://closed.example.com/mcp", FrontDoor: fd(false, true)}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "per-person", Namespace: testNS}, Spec: v1.ServerSpec{URL: "https://p.example.com/mcp", Connection: "github", FrontDoor: fd(true, true)}},
+	} {
 		if err := c.Create(t.Context(), s); err != nil {
 			t.Fatal(err)
 		}
@@ -360,8 +367,14 @@ func TestServersListShowsFrontDoor(t *testing.T) {
 	for _, s := range decodeAs[[]ServerView](t, do(t, h, "GET", "/api/servers", user(a, "user01@example.com", RoleViewer), nil).Body.String()) {
 		got[s.Name] = s.FrontDoor
 	}
-	if !got["public"] || got["closed"] || got["time"] {
-		t.Fatalf("frontDoor: %v", got)
+	want := map[string]bool{"public": true, "unacknowledged": false, "unmarked": false, "per-person": false, "time": false}
+	if len(got) != len(want) {
+		t.Fatalf("servers listed: %v", got)
+	}
+	for name, on := range want {
+		if got[name] != on {
+			t.Errorf("frontDoor of %s = %v, want %v", name, got[name], on)
+		}
 	}
 }
 

@@ -79,7 +79,7 @@ export function ServersPage() {
             </div>
           )}
         </section>
-        {ql.selected ? <ServerQuickLook name={ql.selected} onClose={ql.close} waiting={waiting.length} />
+        {ql.selected && !asking ? <ServerQuickLook name={ql.selected} onClose={ql.close} waiting={waiting.length} />
         : <aside className="space-y-5 border-l border-line bg-sunken p-5">
           {asking && <RequestForm onDone={() => setAsking(false)} />}
           <div>

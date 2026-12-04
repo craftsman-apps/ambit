@@ -1,5 +1,5 @@
 // Pure helpers of the detail kit and of the model and MCP server pages. No React, so `node --test` runs them.
-import type { RuleView, ServerView } from "@/api";
+import type { RuleView, ServerView, Tool } from "@/api";
 
 // The kinds of object that have a quick look and a page. param: the list's query parameter; list: the list's path.
 export const kinds = {
@@ -77,11 +77,19 @@ export const runsText = (s: Pick<ServerView, "url" | "image">) => s.url ? `Reach
 // Text inside single quotes for a shell: a single quote in it is closed, escaped and opened again.
 const sq = (s: string) => s.replace(/'/g, `'\\''`);
 
+// A gateway address in a snippet: left as it is when it holds only URL characters, quoted for the shell otherwise.
+export const shellUrl = (u: string) => (/^[A-Za-z0-9:/._~@%+-]+$/.test(u) ? u : `'${sq(u)}'`);
+
+// The tool a test call uses: the first one the server marks read-only, else the first one it does not mark as
+// destructive. A test call sends no arguments, so it must not be a tool that changes data.
+export const pickTool = (tools: Tool[]): string | undefined =>
+  (tools.find((t) => t.readOnlyHint) ?? tools.find((t) => !t.destructiveHint))?.name;
+
 // The test call under "Test this model". The key is typed hidden, never put in the text; the model is the name clients
 // send, never the object name.
 export const modelSnippet = (llm: string, clientName: string) =>
   `read -s KEY; echo    # paste the ambit_ key, press Enter (it is not shown)\n\n` +
-  `curl -s -w '\\nHTTP %{http_code}\\n' ${llm}/v1/chat/completions \\\n` +
+  `curl -s -w '\\nHTTP %{http_code}\\n' ${shellUrl(llm + "/v1/chat/completions")} \\\n` +
   `  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \\\n` +
   `  -d '${sq(JSON.stringify({ model: clientName, max_tokens: 50, messages: [{ role: "user", content: "Say hello in five words." }] }))}'`;
 
@@ -99,14 +107,14 @@ export function serverSnippet(mcp: string, server: string, tool?: string) {
   return [
     `read -s KEY; echo    # paste the ambit_ key, press Enter (it is not shown)`,
     ``,
-    `MCP=${mcp}`,
+    `MCP=${shellUrl(mcp)}`,
     `ACCEPT='Accept: application/json, text/event-stream'`,
-    `SID=$(curl -s -D - -o /dev/null $MCP -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' -H "$ACCEPT" \\`,
+    `SID=$(curl -s -D - -o /dev/null "$MCP" -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' -H "$ACCEPT" \\`,
     `  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"ambit-console","version":"1"}}}' \\`,
     `  | awk 'tolower($1)=="mcp-session-id:"{print $2}' | tr -d '\\r')`,
-    `curl -s -o /dev/null $MCP ${h} -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'`,
-    `curl -s $MCP ${h} -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'`,
-    ...(call ? [`curl -s $MCP ${h} -d '${call}'`] : []),
+    `curl -s -o /dev/null "$MCP" ${h} -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'`,
+    `curl -s "$MCP" ${h} -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'`,
+    ...(call ? [`curl -s "$MCP" ${h} -d '${call}'`] : []),
   ].join("\n");
 }
 

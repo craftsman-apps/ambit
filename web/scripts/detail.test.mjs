@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   degradedReason, deletedText, noRuleText, forbiddenText, keySource, modelProblems, modelSnippet, neighbour, notFoundText,
-  rulesNamingModel, rulesNamingServer, serverProblems, serverSnippet, toolState,
+  pickTool, rulesNamingModel, rulesNamingServer, serverProblems, serverSnippet, shellUrl, toolState,
 } from "../src/lib/detail.ts";
 
 const rule = (o) => ({ name: "r", groups: [], users: [], allSignedIn: false, models: [], servers: [], ...o });
@@ -112,4 +112,22 @@ test("serverSnippet: a server with no tools read yet has no call line", () => {
   const s = serverSnippet("http://mcp/mcp", "time");
   assert.match(s, /tools\/list/);
   assert.doesNotMatch(s, /tools\/call/);
+});
+
+test("shellUrl: a plain address stays as it is, anything else is quoted for the shell", () => {
+  assert.equal(shellUrl("http://llm.localtest.me:8080/v1/chat/completions"), "http://llm.localtest.me:8080/v1/chat/completions");
+  assert.equal(shellUrl("http://x/$(rm -rf ~)"), "'http://x/$(rm -rf ~)'");
+  assert.equal(shellUrl("http://x/a'b"), "'http://x/a'\\''b'");
+  assert.equal(shellUrl("http://x/a b;c"), "'http://x/a b;c'");
+});
+test("the snippets quote an address with shell characters", () => {
+  assert.match(modelSnippet("http://h/$(id)", "m"), /'http:\/\/h\/\$\(id\)\/v1\/chat\/completions'/);
+  assert.match(serverSnippet("http://h/$(id)", "s"), /^MCP='http:\/\/h\/\$\(id\)'$/m);
+});
+
+test("pickTool: a read-only tool first, then one not marked destructive, never a destructive one", () => {
+  assert.equal(pickTool([{ name: "a" }, { name: "b", readOnlyHint: true }]), "b");
+  assert.equal(pickTool([{ name: "del", destructiveHint: true }, { name: "x" }]), "x");
+  assert.equal(pickTool([{ name: "del", destructiveHint: true }]), undefined);
+  assert.equal(pickTool([]), undefined);
 });

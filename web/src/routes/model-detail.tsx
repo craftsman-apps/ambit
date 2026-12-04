@@ -152,7 +152,7 @@ function ModelTop({ m, test, actions, menu }: { m: ModelView; test: React.ReactN
 }
 
 export function ModelQuickLook({ name, onClose }: { name: string; onClose: () => void }) {
-  const d = useDetail(useModels(), (m) => m.name === name);
+  const d = useDetail(useModels(), (m) => m.name === name, name);
   return (
     <QuickLook key={name} label={`Quick look: ${name}`} fullPage={pageHref(name)} onClose={onClose}>
       <DetailGate state={d.state} kind="model" name={name} error={d.error} onRetry={d.retry} listHref="/models">
@@ -215,8 +215,8 @@ function ModelBody({ m, onNotice }: { m: ModelView; onNotice: (text: string) => 
           {m.consoleKey && <Button variant="outline" className="w-auto" disabled={deleted} aria-expanded={editing === "key"} onClick={() => { onNotice(""); setEditing(editing === "key" ? null : "key"); }}>Change key</Button>}
         </>}
         menu={admin && !deleted && <Menu><Link to="." hash="danger" className={linkClass}>Delete…</Link></Menu>} />
-      {editing === "price" && <div className="mb-4"><PriceEditor m={m} onDone={() => setEditing(null)} /></div>}
-      {editing === "key" && <div className="mb-4"><KeyEditor m={m} onDone={(changed) => { setEditing(null); if (changed) onNotice(`Key of ${m.name} changed. New requests use it within a few seconds.`); }} /></div>}
+      {editing === "price" && !deleted && <div className="mb-4"><PriceEditor m={m} onDone={() => setEditing(null)} /></div>}
+      {editing === "key" && !deleted && <div className="mb-4"><KeyEditor m={m} onDone={(changed) => { setEditing(null); if (changed) onNotice(`Key of ${m.name} changed. New requests use it within a few seconds.`); }} /></div>}
       <PriceAndBudgets m={m} />
       <TestModel m={m} />
       {admin && !deleted && (
@@ -232,7 +232,7 @@ function ModelBody({ m, onNotice }: { m: ModelView; onNotice: (text: string) => 
 
 export function ModelPage() {
   const { name } = useParams({ from: "/models/$name" });
-  const d = useDetail(useModels(), (m) => m.name === name);
+  const d = useDetail(useModels(), (m) => m.name === name, name);
   const admin = useMe().data?.role === "admin";
   const [notice, setNotice] = useState("");
   const ready = d.state === "ok" || d.state === "deleted";
@@ -241,7 +241,7 @@ export function ModelPage() {
       <DetailPage ready={ready} nav={[["who", "Who can use it"], ["price", "Price and budgets"], ["test", "Test"], ...(admin ? [["danger", "Danger zone"] as [string, string]] : [])]}>
         {notice && <p className="mb-3 text-small" role="status" data-testid="model-notice">{notice}</p>}
         <DetailGate state={d.state} kind="model" name={name} error={d.error} onRetry={d.retry} listHref="/models">
-          {d.item && <ModelBody m={d.item} onNotice={setNotice} />}
+          {d.item && <ModelBody key={name} m={d.item} onNotice={setNotice} />}
         </DetailGate>
       </DetailPage>
     </Shell>

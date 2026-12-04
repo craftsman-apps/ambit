@@ -17,6 +17,7 @@ import (
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/apprecord"
+	"github.com/craftsman-apps/ambit/internal/controller"
 	"github.com/craftsman-apps/ambit/internal/identity"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -62,7 +63,8 @@ type ServerView struct {
 	// ToolPinningOff: a per-person server with no approved tool definitions (no admin's account has read its tools).
 	// Its tools are usable, but a changed or new tool is not detected (issue 300).
 	ToolPinningOff bool `json:"toolPinningOff"`
-	// FrontDoor: the server is reachable through the public front door (experimental in 0.6.x).
+	// FrontDoor: the server is marked for the public front door, acknowledged, and has no per-person sign-in (the
+	// controller's OnFrontDoor; experimental in 0.6.x). It is served there only while the install's front door is on.
 	FrontDoor bool `json:"frontDoor"`
 }
 
@@ -177,7 +179,7 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 			Ready: "Unknown", Tools: s.Status.Tools, RequestedBy: s.Annotations[requestedByKey], ApprovedBy: s.Annotations[approvedByKey],
 			GitManaged: gitManaged(s.Annotations), Rules: []string{}, ChangedTools: changedTools(s),
 			ToolPinningOff: s.Spec.Connection != "" && len(s.Status.ApprovedTools) == 0,
-			FrontDoor:      s.Spec.FrontDoor != nil && s.Spec.FrontDoor.Enabled}
+			FrontDoor:      controller.OnFrontDoor(s)}
 		if v.Tools == nil {
 			v.Tools = []v1.Tool{}
 		}

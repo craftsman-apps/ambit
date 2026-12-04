@@ -35,7 +35,8 @@ const isField = (t: EventTarget | null) => t instanceof HTMLElement && !!t.close
 const focusRow = (name: string) => setTimeout(() => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(name)}"]`)?.focus(), 0);
 
 // The grid of a list page with a quick look on the right.
-export const quickLookGrid = "grid min-h-full grid-cols-[1fr_320px] min-[1440px]:grid-cols-[1fr_380px]";
+// Under 768 px the panel goes below the list (a direct quick-look link must not make the page scroll sideways).
+export const quickLookGrid = "grid min-h-full grid-cols-1 md:grid-cols-[1fr_320px] min-[1440px]:grid-cols-[1fr_380px]";
 
 // ---- List side: URL, Back, keyboard -------------------------------------------------------------------------------
 
@@ -59,7 +60,7 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
     if (opts.page !== false && phone()) { navigate({ to: pagePath(name) } as never); return; }
     panelFocus.pending = byKeyboard;
     const without = (p: Record<string, unknown>) => Object.fromEntries(Object.entries(p).filter(([k]) => !opts.drop?.includes(k)));
-    navigate({ search: ((p: Record<string, unknown>) => ({ ...without(p), [param]: name })) as never, replace: selected !== undefined, state: { quickLook: true } as never, resetScroll: false });
+    navigate({ search: ((p: Record<string, unknown>) => ({ ...without(p), [param]: name })) as never, replace: selected !== undefined, state: { quickLook: selected === undefined || pushed } as never, resetScroll: false });
   };
   const close = () => {
     if (selected === undefined) return;
@@ -103,7 +104,7 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
 // top: a bar above the toolbar (the servers page says how many requests wait for an approver).
 export function QuickLook({ label, fullPage, onClose, top, children }: { label: string; fullPage: string; onClose: () => void; top?: ReactNode; children: ReactNode }) {
   return (
-    <aside aria-label={label} className="min-w-0 border-l border-line bg-sunken p-5" data-quick-look>
+    <aside aria-label={label} className="min-w-0 border-t border-line bg-sunken p-5 md:border-l md:border-t-0" data-quick-look>
       <InPanel.Provider value={true}>
         {top}
         <div className="mb-3 flex items-center justify-between gap-2 text-small">
@@ -281,15 +282,20 @@ export function DetailSkeleton() {
 // GET /api/servers): there is no single-object endpoint yet, so a direct link to a page loads the whole list. That is
 // fine at today's sizes (tens of objects); add GET /api/<kind>/{name} when lists grow.
 // An object that was there and is gone is "deleted" (someone removed it while it was open); one never seen is "notFound".
-export function useDetail<T>(list: UseQueryResult<T[]>, find: (x: T) => boolean) {
+// key: the object's name; the object seen before is forgotten when the key changes (Back from one page to another).
+// A refused read (403) wins over the data kept from an earlier read; another failed refresh keeps showing that data.
+export function useDetail<T>(list: UseQueryResult<T[]>, find: (x: T) => boolean, key: string) {
   const item = list.data?.find(find);
-  const seen = useRef<T>(undefined);
-  if (item) seen.current = item;
+  const seen = useRef<{ key: string; item: T }>(undefined);
+  if (item) seen.current = { key, item };
+  const gone = seen.current?.key === key ? seen.current.item : undefined;
+  const refused = list.isError && list.error instanceof ApiError && list.error.status === 403;
   const state: "loading" | "error" | "forbidden" | "notFound" | "deleted" | "ok" =
     list.isPending ? "loading"
-    : !list.data ? (list.error instanceof ApiError && list.error.status === 403 ? "forbidden" : "error")
-    : item ? "ok" : seen.current ? "deleted" : "notFound";
-  return { state, item: item ?? seen.current, error: list.error, retry: () => list.refetch() };
+    : refused ? "forbidden"
+    : !list.data ? "error"
+    : item ? "ok" : gone ? "deleted" : "notFound";
+  return { state, item: item ?? gone, error: list.error, retry: () => list.refetch() };
 }
 
 // Draws the states that replace the object, or the object. A deleted object still shows what was there, under a

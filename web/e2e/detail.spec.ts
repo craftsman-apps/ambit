@@ -136,6 +136,23 @@ test.describe("click rule", () => {
     await expect(panel(page)).toHaveCount(0);
   });
 
+  test("Esc on a quick look opened by a direct link stays on the list, also after another row was chosen", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models?model=z-ai-glm-5-3");
+    await row(page, "free-model").getByText("Free model").click();
+    await expect(page).toHaveURL(/\?model=free-model$/);
+    await row(page, "free-model").focus();
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(/\/models$/);
+    await expect(row(page, "free-model")).toBeVisible();
+  });
+
+  test("an object name that looks like a number is read as text", async ({ page }) => {
+    await setup(page, { models: [model({ name: "123", displayName: "Numbered" })] });
+    await page.goto("/models?model=123");
+    await expect(panel(page).getByRole("heading", { name: "Numbered" })).toBeVisible();
+  });
+
   test("the breadcrumb links back to the list with the row selected", async ({ page }) => {
     await setup(page);
     await page.goto("/models/z-ai-glm-5-3");
@@ -402,7 +419,7 @@ test.describe("MCP server page", () => {
     await page.getByRole("button", { name: "Approve changed tools" }).click();
     await expect.poll(() => seen.some((s) => s.method === "POST" && s.path === "/api/servers/github/approve-tools")).toBe(true);
     await page.goto("/servers/wiki");
-    await expect(page.getByText("On: reachable from the internet with an API key")).toBeVisible();
+    await expect(page.getByText("On for this server. The public front door must also be on in the install.")).toBeVisible();
     await expect(page.getByTestId("problems")).toContainText("Tool pinning is off");
     await expect(page.getByTestId("tool-search")).toContainText("Not pinned");
     await expect(page.getByRole("button", { name: "Approve changed tools" })).toHaveCount(0);
@@ -414,6 +431,25 @@ test.describe("MCP server page", () => {
     await expect(page.getByRole("button", { name: "Approve changed tools" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Use my account to read tools" })).toHaveCount(0);
     await expect(page.getByTestId("section-who")).toContainText("No access rule names this MCP server. It is closed to everyone until an access rule names it.");
+  });
+
+  test("Request a server works while a quick look is open and keeps its draft when another row is chosen", async ({ page }) => {
+    await setup(page);
+    await page.goto("/servers?server=time");
+    await page.getByRole("button", { name: "Request a server" }).click();
+    await page.getByLabel("Name", { exact: true }).fill("draft-name");
+    await row(page, "github").getByText("GitHub", { exact: true }).click();
+    await expect(page.getByLabel("Name", { exact: true })).toHaveValue("draft-name");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(panel(page).getByRole("heading", { name: "GitHub" })).toBeVisible();
+  });
+
+  test("the test call uses a tool that is safe with no arguments", async ({ page }) => {
+    const safe = server({ name: "db", displayName: "DB", tools: [{ name: "drop_table", destructiveHint: true }, { name: "list_tables", readOnlyHint: true }] });
+    await setup(page, { servers: [safe] });
+    await page.goto("/servers/db");
+    await expect(page.getByTestId("server-snippet")).toContainText('"name":"db_list_tables"');
+    await expect(page.getByTestId("server-snippet")).not.toContainText("drop_table");
   });
 
   test("the approver queue stays in the column; with a server selected, a bar says how many requests wait and Show returns to the queue", async ({ page }) => {

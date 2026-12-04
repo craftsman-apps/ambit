@@ -31,7 +31,7 @@ export function ModelsPage() {
           {admin && adding && <AddModel onDone={() => setAdding(false)} />}
           {admin && <UnfinishedModels />}
           {q.isError && <p className="text-bad">{q.error.message}</p>}
-          <table className="w-full border-collapse">
+          <div className="overflow-x-auto"><table className="w-full border-collapse">
             <thead>
               <tr className="border-b border-line text-left font-mono text-label uppercase tracking-[.1em] text-muted">
                 <th className={th}>Model</th><th className={th}>Name clients send</th>
@@ -62,7 +62,7 @@ export function ModelsPage() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
           <p className="mt-3 text-small text-muted">Price suggestions come from LiteLLM's model price list (<a className="underline" href="/api/prices/licence">LiteLLM licence</a>).</p>
         </section>
         {ql.selected && <ModelQuickLook name={ql.selected} onClose={ql.close} />}

@@ -80,10 +80,10 @@ Make the key on the **Keys** page. The call is small and may cost a few tokens. 
 
 1. **Header:** display name, object name, status, **Test**, and **Approve changed tools** (admins, when a tool changed).
 2. **Problem banner:** `Degraded` with its reason, tools that changed since approval (the gateway hides them and refuses calls to them), and tool pinning off.
-3. **Facts:** the image or URL, the transport, whether each person signs in with their own account, whether the server is on the front door, how many tools it has, and who approved it.
+3. **Facts:** the image or URL, the transport, whether each person signs in with their own account, whether the server is on the public front door (it is also served there only when the install's front door is on), how many tools it has, and who approved it.
 4. **Who can use it:** each access rule that names the server, with the tools it allows.
 5. **Tools:** each tool with its state (**Approved**; **Changed or new: waiting for approval**; **Not pinned**). For a server that needs each person's account, an admin can use **Use my account to read tools** here.
-6. **Test this server:** a call to copy. It opens an MCP session, lists the tools and calls the first one. Clients see a tool as `<server>_<tool>`.
+6. **Test this server:** a call to copy. It opens an MCP session, lists the tools and calls one tool with no arguments: a tool the server marks read-only, or else one it does not mark as destructive. If there is none, it does not call a tool. Clients see a tool as `<server>_<tool>`.
 7. **History:** who asked for the server, who approved or denied it and when, from the requests the console kept. A server added directly or through Git has no request; the page says so.
 
 ![The page of the MCP server time: how it runs, who can use it, the tools and the test call.](../assets/console/console-server-page.png)

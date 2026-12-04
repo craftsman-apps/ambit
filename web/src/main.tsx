@@ -34,6 +34,9 @@ import "./index.css";
 // A read the server refused or did not find (4xx) gives the same answer again: show it at once instead of after three tries.
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: (n, e) => n < 3 && !(e instanceof ApiError && e.status < 500) } } });
 
+// The router reads ?model=123 and ?server=true as a number and a boolean; an object name is always text.
+const objectName = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : undefined);
+
 const rootRoute = createRootRoute({ component: Outlet });
 const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/", component: HomePage }),
@@ -47,12 +50,12 @@ const routeTree = rootRoute.addChildren([
   }),
   createRoute({
     getParentRoute: () => rootRoute, path: "/models", component: ModelsPage,
-    validateSearch: (s: Record<string, unknown>): { model?: string } => ({ model: typeof s.model === "string" ? s.model : undefined }),
+    validateSearch: (s: Record<string, unknown>): { model?: string } => ({ model: objectName(s.model) }),
   }),
   createRoute({ getParentRoute: () => rootRoute, path: "/models/$name", component: ModelPage }),
   createRoute({
     getParentRoute: () => rootRoute, path: "/servers", component: ServersPage,
-    validateSearch: (s: Record<string, unknown>): { server?: string } => ({ server: typeof s.server === "string" ? s.server : undefined }),
+    validateSearch: (s: Record<string, unknown>): { server?: string } => ({ server: objectName(s.server) }),
   }),
   createRoute({ getParentRoute: () => rootRoute, path: "/servers/$name", component: ServerPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/sign-in", component: SSOPage }),

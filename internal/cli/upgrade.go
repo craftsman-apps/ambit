@@ -2,13 +2,16 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/craftsman-apps/ambit/internal/cli/assets"
+	"github.com/craftsman-apps/ambit/internal/cli/checks"
 	"github.com/craftsman-apps/ambit/internal/cli/helmx"
 	"github.com/craftsman-apps/ambit/internal/cli/kube"
 	"github.com/craftsman-apps/ambit/internal/cli/local"
@@ -38,50 +41,139 @@ var upgradeNotes = []struct{ version, heading string }{
 type upgradeFlags struct {
 	installFlags
 	reuseValues, recoverPending bool
+	skipCLI, local              bool
+	name                        string
 }
 
 func (a *app) upgradeCmd() *cobra.Command {
 	var f upgradeFlags
 	cmd := &cobra.Command{
-		Use:   "upgrade (-f values.yaml | --reuse-values)",
-		Short: "Upgrade Ambit to the version of this CLI: the dependency CRDs, then the Helm releases ambit-crds and ambit",
-		Long: `Upgrades the Helm releases of the charts ambit-crds and ambit (found by chart name) to this CLI's version.
-One of -f or --reuse-values is required. It shows the target and asks first. A team can mix ambit upgrade and
-helm upgrade freely. Exit code 3: Ambit is upgraded and healthy, but the production checklist has failures.`,
+		Use:     "upgrade [-f values.yaml] [--reuse-values] [--local]",
+		Aliases: []string{"update"},
+		Short:   "Update Ambit in one step: this CLI, then the cluster (the dependency CRDs and the Helm releases ambit-crds and ambit), keeping your settings",
+		Long: `Looks for a newer release. When there is one, it updates this CLI with the package manager that installed it
+(Homebrew, npm, Scoop or winget), or prints the exact command when it cannot (a downloaded file, an npx copy), asks
+first, and lets the new CLI do the rest. The cluster step upgrades the Helm releases ambit-crds and ambit (found by
+chart name) to the CLI's version and keeps the values stored in the release: your settings. ambit update is the same
+command. It shows the target and asks first. A team can mix ambit upgrade and helm upgrade freely.
+-f replaces all values with the files; -f with --reuse-values puts the files on top of the stored values, so one value
+changes and the rest stays. --local is the cluster that ambit local up made.
+Exit code 3: Ambit is upgraded and healthy, but the production checklist has failures.`,
 		Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error { return a.upgrade(cmd.Context(), f) }),
 	}
 	fl := cmd.Flags()
-	fl.StringArrayVarP(&f.values, "values", "f", nil, "values file; may repeat: later files win, as in Helm")
-	fl.BoolVar(&f.reuseValues, "reuse-values", false, "keep the values stored in the release, on top of the new chart's defaults (Helm's --reset-then-reuse-values)")
+	fl.StringArrayVarP(&f.values, "values", "f", nil, "values file; may repeat: later files win, as in Helm. Alone, the files replace all values; with --reuse-values (or alone on top of nothing else) see above")
+	fl.BoolVar(&f.reuseValues, "reuse-values", false, "keep the values stored in the release, on top of the new chart's defaults (Helm's --reset-then-reuse-values); the default without -f")
 	fl.StringArrayVar(&f.secretFiles, "secret-file", nil, "create or update a Secret that the values name, from a file: <secret>/<key>=<path>; may repeat")
-	fl.BoolVar(&f.dryRun, "dry-run", false, "check and render everything and let the API server validate it; change nothing")
+	fl.BoolVar(&f.dryRun, "dry-run", false, "show what would change (the CLI, the cluster) and let the API server validate it; change nothing")
 	fl.DurationVar(&f.timeout, "timeout", 10*time.Minute, "how long to wait for the workloads")
 	fl.BoolVar(&f.recoverPending, "recover-pending", false, "mark a release left in pending-install or pending-upgrade (15 minutes or older) as failed, then upgrade; asks first")
+	fl.BoolVar(&f.skipCLI, "skip-cli", false, "do not look for a newer CLI: upgrade the cluster to the version of this CLI")
+	fl.BoolVar(&f.local, "local", false, "upgrade the kind cluster that ambit local up made (the context kind-<name>), whatever the current context is")
+	fl.StringVar(&f.name, "name", "ambit", "with --local: name of the kind cluster")
 	fl.StringVar(&f.chartRepo, "chart-repo", ChartRepo, "OCI repository of the charts, for a mirror")
 	fl.StringVar(&f.registryConfig, "registry-config", "", "Helm registry config for a private registry (default: Helm's)")
 	addChartDirFlag(cmd, &f.chartDir)
 	return cmd
 }
 
+// updateCLI is the first step of ambit upgrade: when a newer release exists, update this CLI, and let the new CLI do
+// the cluster step. It returns true when the command is finished (the new CLI ran, the CLI cannot update itself, or
+// it was a dry run), false when the cluster step goes on with this CLI.
+func (a *app) updateCLI(ctx context.Context, f upgradeFlags) (bool, error) {
+	if f.skipCLI || version == "dev" || f.chartDir != "" {
+		return false, nil
+	}
+	p := a.printer()
+	u := a.updateEnv()
+	lctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	latest, err := u.Latest(lctx)
+	cancel()
+	if err != nil {
+		p.Line("Could not look for a newer release (%s). The cluster is upgraded to the version of this CLI, %s.", firstLine(err.Error()), version)
+		return false, nil
+	}
+	if !semverLess(version, latest) {
+		return false, nil // this CLI is the latest (or a newer build)
+	}
+	exe, err := u.Executable()
+	if err != nil {
+		exe = ""
+	}
+	m := detectInstall(exe, u.GOOS, latest)
+	p.Line("ambit %s is available (this CLI is %s).", latest, version)
+	if len(m.Cmd) == 0 {
+		return true, &out.Error{What: "this ambit cannot update itself", Why: "it was installed as: " + m.Name,
+			Next: m.Hint + ", then run ambit upgrade again (ambit upgrade --skip-cli upgrades the cluster to the version of this CLI)"}
+	}
+	lines := []string{"Update the CLI (" + m.Name + "): " + m.CmdLine(),
+		"Then the new CLI upgrades the cluster to " + latest + " and keeps your settings."}
+	if f.dryRun {
+		for _, l := range lines {
+			p.Line("%s", l)
+		}
+		p.Line("(dry run: nothing was changed. Run ambit upgrade --dry-run again after the update to see the changes to the cluster.)")
+		return true, nil
+	}
+	if err := kube.Confirm(p, a.stdin(), a.stdinTTY(), a.g.yes, lines, "Update the CLI?"); err != nil {
+		return true, err
+	}
+	if err := u.Run(ctx, m.Cmd[0], m.Cmd[1:]...); err != nil {
+		return true, &out.Error{What: "the CLI was not updated", Why: m.Cmd[0] + ": " + err.Error(), Next: "run " + m.CmdLine() + " yourself, then run ambit upgrade again"}
+	}
+	// The new binary does the cluster step. It is the PATH entry: the file that runs now may be gone.
+	next, err := u.LookPath("ambit")
+	if err != nil {
+		return true, &out.Error{What: "the CLI was updated, but ambit is not found in PATH", Why: err.Error(), Next: "open a new terminal, then run ambit upgrade"}
+	}
+	if o, err := u.Output(ctx, next, "--version"); err != nil || !strings.Contains(o, latest) {
+		return true, &out.Error{What: "the CLI was not updated to " + latest, Why: fmt.Sprintf("%s reports %q", next, strings.TrimSpace(o)),
+			Next: "the package manager may not have " + latest + " yet; wait a few minutes, then run ambit upgrade again"}
+	}
+	args := a.args
+	if len(args) == 0 {
+		args = []string{"upgrade"}
+	}
+	p.Line("The CLI is now %s. Upgrading the cluster with it:", latest)
+	if err := u.Run(ctx, next, append(append([]string{}, args...), "--skip-cli")...); err != nil {
+		var ec interface{ ExitCode() int }
+		if errors.As(err, &ec) {
+			return true, exitCode(ec.ExitCode()) // the new CLI printed its own error
+		}
+		return true, &out.Error{What: "the new CLI did not run", Why: err.Error(), Next: "run ambit upgrade again"}
+	}
+	return true, nil
+}
+
 func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 	p := a.printer()
+	if done, err := a.updateCLI(ctx, f); done || err != nil {
+		return err
+	}
 	charts, err := chartsFor("ambit upgrade -f values.yaml", f.chartDir, f.chartRepo)
 	if err != nil {
 		return err
 	}
-	switch {
-	case len(f.values) > 0 && f.reuseValues:
-		return out.Usage("-f and --reuse-values", "cannot be used together", "pass -f values.yaml, or --reuse-values")
-	case len(f.values) == 0 && !f.reuseValues:
-		return out.Usage("no values", "ambit upgrade needs -f values.yaml, or --reuse-values to keep the values stored in the release",
-			"ambit upgrade -f values.yaml")
-	}
+	// Without -f the stored values stay: the settings of the person (the owner's decision for 0.7.0, #462). With -f alone
+	// the files replace all values, as before. With both, the files go on top of the stored values.
+	reuse := f.reuseValues || len(f.values) == 0
 	var vals map[string]any
 	if len(f.values) > 0 {
 		if vals, err = local.MergeValues(map[string]any{}, f.values); err != nil {
 			return out.Usage("-f", err.Error(), "check the values files")
 		}
+	}
+	owned := false // the cluster is one that ambit local up made: nobody else works on its releases
+	if f.local {
+		if a.g.context != "" {
+			return out.Usage("--local and --context", "--local reads the context "+local.KubeContext(f.name), "pass --name to choose another local cluster")
+		}
+		a.g.context = local.KubeContext(f.name)
+		if err := a.proveLocal(ctx, f.name); err != nil {
+			return err
+		}
+		owned = true
 	}
 	c, h, err := a.target(f.registryConfig)
 	if err != nil {
@@ -98,8 +190,13 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 		if err := refuseOtherTool(ctx, c, ns, nil); err != nil {
 			return err
 		}
-		return &out.Error{What: "Ambit is not installed in namespace " + ns, Why: "there is no Helm release of chart ambit there",
-			Next: "ambit install -f values.yaml (or pass -n <namespace>; helm list -A shows the releases)"}
+		next := "ambit install -f values.yaml (or pass -n <namespace>; helm list -A shows the releases)"
+		if le, lerr := a.localEnv(localFlags{name: f.name}); !f.local && lerr == nil {
+			if st, _ := le.Store.Read(f.name); st != nil {
+				next += "; a cluster of ambit local up exists: ambit upgrade --local" + nameArg(f.name)
+			}
+		}
+		return &out.Error{What: "Ambit is not installed in namespace " + ns, Why: "there is no Helm release of chart ambit there", Next: next}
 	}
 	names := relNames{crds: "ambit-crds", app: app.Name}
 	if crds != nil {
@@ -110,9 +207,17 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 			p.Line("Found the release %s of chart %s", r.Name, r.Chart)
 		}
 	}
-	if f.reuseValues {
-		if vals, err = h.Values(app.Name, false); err != nil {
+	var overlay map[string]any // what goes on top of the stored values
+	var kept []string          // the settings that stay, for the question
+	if reuse {
+		stored, err := h.Values(app.Name, false)
+		if err != nil {
 			return &out.Error{What: "the values of the release " + app.Name + " cannot be read", Why: err.Error(), Next: "ask for get on Secrets in " + ns + ", or pass -f values.yaml"}
+		}
+		kept = valuePaths(stored)
+		overlay = vals
+		if vals, err = local.MergeValues(stored, f.values); err != nil {
+			return out.Usage("-f", err.Error(), "check the values files")
 		}
 	}
 	secrets, err := readSecretFiles(f.secretFiles, vals, p.Redactor())
@@ -133,6 +238,10 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 		if r == nil || !strings.HasPrefix(r.Status, "pending-") {
 			continue
 		}
+		if owned {
+			pending = append(pending, r) // ambit local up does the same: the cluster is the CLI's own
+			continue
+		}
 		if !f.recoverPending {
 			return pendingRefusal(&helmx.PendingError{Name: r.Name, Status: r.Status, Revision: r.Revision, Started: r.Updated, Description: r.Description}, ns)
 		}
@@ -145,7 +254,10 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 	}
 
 	// 1. Target and question.
-	target := fmt.Sprintf("Upgrade Ambit %s → %s in context %s (%s), namespace %s", app.ChartVersion, chartVersion(charts), c.Context, c.Server, ns)
+	target := fmt.Sprintf("Upgrade Ambit %s → %s in context %s (%s), namespace %s", app.ChartVersion, chartVersion(charts), c.Context, checks.RedactURL(c.Server), ns)
+	if reuse {
+		target += "\n" + keptLine(kept)
+	}
 	if app.ChartVersion == charts.Version {
 		p.Line("Ambit %s is installed: the upgrade applies the same version again (a repair)", app.ChartVersion)
 	}
@@ -177,6 +289,10 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 		return a.dryRun(ctx, p, c, h, charts, vals, plan, secrets, "upgrade")
 	}
 	for _, r := range pending {
+		if owned {
+			p.Line("The release %s is %s (revision %d, started %s ago): an earlier ambit local up or upgrade was stopped; it is marked failed and upgraded", r.Name, r.Status, r.Revision, time.Since(r.Updated).Round(time.Minute))
+			continue
+		}
 		p.Line("The release %s is %s: revision %d, started %s (%s ago)", r.Name, r.Status, r.Revision, r.Updated.UTC().Format(time.RFC3339), time.Since(r.Updated).Round(time.Minute))
 		if r.Description != "" {
 			p.Line("  Helm's note on it: %s", r.Description)
@@ -196,9 +312,9 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 			return &out.Error{What: "the Secrets were not written", Why: err.Error(), Next: "check that you can create Secrets in " + ns + ", then run ambit upgrade again"}
 		}
 	}
-	opts := helmx.ApplyOptions{ResetThenReuseValues: f.reuseValues, RecoverPending: len(pending) > 0, RecoverNote: recoverNote}
-	if f.reuseValues {
-		vals = nil
+	opts := helmx.ApplyOptions{ResetThenReuseValues: reuse, RecoverPending: len(pending) > 0, RecoverNote: recoverNote}
+	if reuse {
+		vals = overlay // the stored values are Helm's to reuse; only the files go on top
 	}
 	return a.applyAndCheck(ctx, p, c, h, charts, vals, plan, update, f.timeout, "upgraded", "ambit upgrade", names, opts)
 }
@@ -233,4 +349,61 @@ func anchor(heading string) string {
 		}
 	}
 	return b.String()
+}
+
+// valuePaths lists the settings in values as dotted paths ("protection.enabled"), never their values: a value may be
+// a name of a Secret or an address. Sorted; lists and empty maps count as one setting.
+func valuePaths(v map[string]any) []string {
+	var out []string
+	var walk func(prefix string, m map[string]any)
+	walk = func(prefix string, m map[string]any) {
+		for k, x := range m {
+			if sub, ok := x.(map[string]any); ok && len(sub) > 0 {
+				walk(prefix+k+".", sub)
+				continue
+			}
+			out = append(out, prefix+k)
+		}
+	}
+	walk("", v)
+	slices.Sort(out)
+	return out
+}
+
+// keptLine is the line of the question that says which settings stay (names only).
+func keptLine(paths []string) string {
+	if len(paths) == 0 {
+		return "Your settings are kept (there are none besides the defaults)."
+	}
+	const most = 12
+	shown := paths
+	more := ""
+	if len(paths) > most {
+		shown, more = paths[:most], fmt.Sprintf(" and %d more", len(paths)-most)
+	}
+	return fmt.Sprintf("Your %d settings are kept: %s%s.", len(paths), strings.Join(shown, ", "), more)
+}
+
+// proveLocal checks that name is a kind cluster that ambit local up created, with Docker running: the same proof as
+// ambit local up, ambit local down and ambit status --local. Without it, --local touches nothing.
+func (a *app) proveLocal(ctx context.Context, name string) error {
+	le, err := a.localEnv(localFlags{name: name})
+	if err != nil {
+		return err
+	}
+	if _, err := le.ReadyDocker(); err != nil {
+		return err
+	}
+	own, err := le.Owner(ctx, name)
+	if err != nil {
+		return err
+	}
+	switch own.Verdict {
+	case local.Owned:
+		return nil
+	case local.Absent:
+		return &out.Error{What: fmt.Sprintf("there is no kind cluster named %q", name), Why: "--local upgrades a cluster that ambit local up created",
+			Next: "ambit local up" + nameArg(name)}
+	}
+	return own.Refusal(name)
 }

@@ -66,7 +66,7 @@ type ApplyOptions struct {
 	RecoverPending bool
 	RecoverNote    string
 	// ResetThenReuseValues is Helm's --reset-then-reuse-values for an upgrade: the values stored in the release on
-	// top of the new chart's defaults. vals is then ignored.
+	// top of the new chart's defaults, and vals (may be nil) on top of those, so one value can be changed.
 	ResetThenReuseValues bool
 }
 
@@ -179,7 +179,7 @@ func (h *sdk) Apply(ctx context.Context, name, ref, version string, vals map[str
 	up := action.NewUpgrade(h.cfg)
 	up.Namespace, up.Version = h.ns, version
 	if o.ResetThenReuseValues {
-		up.ResetThenReuseValues, vals = true, nil
+		up.ResetThenReuseValues = true
 	}
 	up.ServerSideApply = "false"
 	up.WaitStrategy = kube.HookOnlyStrategy

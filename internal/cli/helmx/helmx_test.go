@@ -214,7 +214,7 @@ func TestRenderChangesNothing(t *testing.T) {
 func TestApplyReuseValuesAndRecoverNote(t *testing.T) {
 	c := pendingRelease(t, relcommon.StatusPendingUpgrade)
 	note := "marked failed by ambit upgrade --recover-pending"
-	r, err := c.Apply(context.Background(), "interop", "testdata/interop", "", map[string]any{"greeting": "ignored"},
+	r, err := c.Apply(context.Background(), "interop", "testdata/interop", "", nil,
 		ApplyOptions{RecoverPending: true, RecoverNote: note, ResetThenReuseValues: true})
 	if err != nil || r.Revision != 2 {
 		t.Fatalf("Apply = %+v, %v", r, err)
@@ -226,5 +226,23 @@ func TestApplyReuseValuesAndRecoverNote(t *testing.T) {
 	first, err := s.cfg.Releases.Get("interop", 1)
 	if err != nil || first.(*rel.Release).Info.Description != note {
 		t.Fatalf("revision 1 = %+v, %v", first, err)
+	}
+}
+
+// ambit upgrade -f file --reuse-values: the stored values stay, and the values of the file win over them (#460: one
+// value changed on an install without a reset of the others).
+func TestApplyReuseValuesWithOverlay(t *testing.T) {
+	c := pendingRelease(t, relcommon.StatusDeployed)
+	r, err := c.Apply(context.Background(), "interop", "testdata/interop", "", map[string]any{"other": "two"}, ApplyOptions{ResetThenReuseValues: true})
+	if err != nil || r.Revision != 2 {
+		t.Fatalf("Apply = %+v, %v", r, err)
+	}
+	v, _ := c.Values("interop", false)
+	if v["greeting"] != "one" || v["other"] != "two" {
+		t.Fatalf("user values = %v; want the stored greeting one and other two", v)
+	}
+	r, err = c.Apply(context.Background(), "interop", "testdata/interop", "", map[string]any{"greeting": "three"}, ApplyOptions{ResetThenReuseValues: true})
+	if v, _ = c.Values("interop", false); err != nil || v["greeting"] != "three" || v["other"] != "two" {
+		t.Fatalf("overlay = %v, %v", v, err)
 	}
 }

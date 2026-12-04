@@ -2,11 +2,58 @@
 
 For what each release changes, read the [release notes](https://ambitproject.dev/releases). Before an upgrade, `ambit status` shows the installed versions, the settings and the workloads (add `--local` for a cluster that `ambit local up` made); after it, run it again.
 
-`ambit upgrade -f values.yaml` does the upgrade in the right order (the dependency CRDs, `ambit-crds`, `ambit`) and
-lists the sections below that apply to your upgrade. It writes ordinary Helm releases, so `ambit upgrade` and
-`helm upgrade` are interchangeable, and `helm rollback` works on both. A release left in `pending-install` or
-`pending-upgrade` (a laptop that stopped in the middle of an upgrade) is refused; see
-[ambit upgrade](cli.md#ambit-upgrade) for `--recover-pending`.
+## Update in one step
+
+```sh
+ambit upgrade
+```
+
+`ambit update` is the same command. It looks for a newer release, updates this CLI with the package manager that installed
+it (Homebrew, npm, Scoop or winget; for a downloaded file or `npx` it prints the exact command and stops), asks first, and
+lets the new CLI upgrade the cluster. The cluster step does the upgrade in the right order (the dependency CRDs,
+`ambit-crds`, `ambit`), **keeps the Helm values that you set** (the question lists their names), and lists the sections
+below that apply to your upgrade. It writes ordinary Helm releases, so `ambit upgrade` and `helm upgrade` are
+interchangeable, and `helm rollback` works on both. `ambit upgrade --dry-run` shows what would change and changes nothing.
+A release left in `pending-install` or `pending-upgrade` (a laptop that stopped in the middle of an upgrade) is refused;
+see [ambit upgrade](cli.md#ambit-upgrade) for `--recover-pending`.
+
+Which values stay:
+
+| You run | The values |
+|---|---|
+| `ambit upgrade` (or `--reuse-values`) | the values stored in the release stay |
+| `ambit upgrade -f values.yaml` | the files **replace** all values (a value that is not in them goes back to the default). Use this when a file in your repository is the one source of your values (GitOps). |
+| `ambit upgrade --reuse-values -f change.yaml` | the stored values stay, and the file changes what it names |
+
+## A local install: upgrade, and change one setting
+
+A cluster that `ambit local up` made is upgraded with `--local` (whatever your current kubectl context is):
+
+```sh
+ambit status --local        # what runs now, and which version
+ambit upgrade --local       # the CLI first, then the cluster; your settings stay
+```
+
+It upgrades both charts, usually in under a minute, and keeps your servers, access rules, agents and audit records.
+**Do not use `ambit local up` for this.** It creates and repairs the cluster, and it applies its quick-start values every
+time, so a value that you changed later (for example `protection.enabled`) is reset.
+
+To change one setting on a local install, put it in a small file and layer it over the stored values. This example turns
+on the guard, which masks card numbers, emails and national IDs in tool results (the quick-start install has it off, so
+the masking that [Concepts](concepts.md#masking) describes does not happen until you do):
+
+```sh
+cat > guard.yaml <<'EOF'
+protection:
+  enabled: true
+EOF
+ambit upgrade --local --reuse-values -f guard.yaml
+```
+
+Without `--reuse-values`, `-f` replaces all values: your other settings would go back to the defaults of the chart. After
+the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard` runs. To turn it off again, put
+`enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
+on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
 ## To the release with agents (0.6.0)
 

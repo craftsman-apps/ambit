@@ -1,7 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { expect, test, type Page } from "@playwright/test";
+import { kubeContext, kubectl as kubectlOn } from "./kube";
 
 const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
+
+// These tests sign in and run kubectl against a cluster: without the password and an explicit test context they do nothing.
+test.skip(!password || !kubeContext(), "needs AMBIT_ADMIN_PASSWORD and AMBIT_E2E_CONTEXT (use `make test-ui`)");
 
 // Screens for review: written only when AMBIT_SCREENSHOTS_DIR is set.
 async function snap(page: Page, name: string) {
@@ -361,7 +364,7 @@ test("Budgets page sets a dollar limit and shows estimated spend", async ({ page
   await expect(row.getByText("$0.00 of $50 (estimated)")).toBeVisible();
   // 3 units ($0.00003) spent: shown exactly, not as $0.00
   const key = `ambit-llm_spend_group_ui-dollars_${Math.floor(Date.now() / 86_400_000) * 86_400}`;
-  const valkey = (...a: string[]) => execFileSync("kubectl", ["-n", "ambit-system", "exec", "deploy/ambit-valkey", "--", "valkey-cli", ...a]);
+  const valkey = (...a: string[]) => kubectlOn(["-n", "ambit-system", "exec", "deploy/ambit-valkey", "--", "valkey-cli", ...a]);
   valkey("SET", key, "3");
   try {
     await page.reload();
@@ -375,7 +378,7 @@ test("Budgets page sets a dollar limit and shows estimated spend", async ({ page
 });
 
 test.describe("model prices", () => {
-  const kubectl = (args: string[], input?: string) => execFileSync("kubectl", ["-n", "ambit-system", ...args], { input });
+  const kubectl = (args: string[], input?: string) => kubectlOn(["-n", "ambit-system", ...args], { input });
   test.beforeAll(() => {
     kubectl(["apply", "-f", "-"], `apiVersion: ambitproject.dev/v1alpha1
 kind: Model
@@ -416,7 +419,7 @@ test.describe("add model", () => {
   // The later tests use the model the first one adds: a failure skips them instead of running them on a missing model.
   test.describe.configure({ mode: "serial" });
   const name = `ui-add-${Date.now().toString(36)}`;
-  const kubectl = (args: string[]) => execFileSync("kubectl", ["-n", "ambit-system", ...args]);
+  const kubectl = (args: string[]) => kubectlOn(["-n", "ambit-system", ...args]);
   test.afterAll(() => {
     kubectl(["delete", "models.ambitproject.dev", name, "--ignore-not-found"]);
     kubectl(["delete", "secret", `ambit-llm-${name}`, "--ignore-not-found"]);
@@ -460,7 +463,7 @@ test.describe("add model", () => {
 
   test("delete is refused while an access rule names the model, then removes the Model and its Secret", async ({ page }) => {
     const rule = `${name}-rule`;
-    execFileSync("kubectl", ["-n", "ambit-system", "apply", "-f", "-"], { input: `apiVersion: ambitproject.dev/v1alpha1
+    kubectlOn(["-n", "ambit-system", "apply", "-f", "-"], { input: `apiVersion: ambitproject.dev/v1alpha1
 kind: AccessRule
 metadata: { name: ${rule} }
 spec: { groups: [eng], models: [${name}] }
@@ -493,10 +496,10 @@ const presetsE2E = !!process.env.AMBIT_PRESETS_E2E;
 test.beforeAll(() => {
   if (!presetsE2E) return;
   const ns = process.env.AMBIT_NS ?? "ambit-system";
-  const secret = execFileSync("kubectl", ["-n", `${ns}-grants`, "create", "secret", "generic", "ambit-conn-saas", "--from-literal=clientSecret=saas-test-client-secret", "--dry-run=client", "-o", "yaml"], { encoding: "utf8" });
-  execFileSync("kubectl", ["apply", "-f", "-"], { input: secret });
-  execFileSync("kubectl", ["-n", ns, "apply", "-f", "../test/connections/objects.yaml"]);
-  execFileSync("kubectl", ["-n", ns, "rollout", "status", "deploy/whoami", "--timeout=120s"]);
+  const secret = kubectlOn(["-n", `${ns}-grants`, "create", "secret", "generic", "ambit-conn-saas", "--from-literal=clientSecret=saas-test-client-secret", "--dry-run=client", "-o", "yaml"], { encoding: "utf8" });
+  kubectlOn(["apply", "-f", "-"], { input: secret });
+  kubectlOn(["-n", ns, "apply", "-f", "../test/connections/objects.yaml"]);
+  kubectlOn(["-n", ns, "rollout", "status", "deploy/whoami", "--timeout=120s"]);
 });
 
 test("admin adds an app from a preset, reads its tools with their own account, and grants one tool", async ({ page }) => {
@@ -541,12 +544,12 @@ test("admin adds an app from a preset, reads its tools with their own account, a
     const ns = process.env.AMBIT_NS ?? "ambit-system";
     for (const kind of ["accessrules", "servers", "connections"]) {
       const obj = kind === "accessrules" ? `${name}-users` : name;
-      try { execFileSync("kubectl", ["-n", ns, "delete", `${kind}.ambitproject.dev`, obj, "--ignore-not-found"]); } catch { /* best effort */ }
+      try { kubectlOn(["-n", ns, "delete", `${kind}.ambitproject.dev`, obj, "--ignore-not-found"]); } catch { /* best effort */ }
     }
     try {
-      const secrets = execFileSync("kubectl", ["-n", `${ns}-grants`, "get", "secret", "-o", "name"], { encoding: "utf8" }).split("\n")
+      const secrets = kubectlOn(["-n", `${ns}-grants`, "get", "secret", "-o", "name"], { encoding: "utf8" }).split("\n")
         .filter((n) => n === `secret/ambit-conn-${name}` || n.startsWith(`secret/grant-${name}-`));
-      if (secrets.length) execFileSync("kubectl", ["-n", `${ns}-grants`, "delete", ...secrets, "--ignore-not-found"]);
+      if (secrets.length) kubectlOn(["-n", `${ns}-grants`, "delete", ...secrets, "--ignore-not-found"]);
     } catch { /* best effort */ }
   }
 });
@@ -557,7 +560,7 @@ test("an unfinished addition can be removed", async ({ page }) => {
   // The console refuses a taken name before it creates the Secret, so make the state a crashed request leaves: a Secret with no Connection or Server.
   const ns = process.env.AMBIT_NS ?? "ambit-system";
   const input = JSON.stringify({ operation: "e2eunfinished1", preset: "whoami-test", version: 1, name: "e2eunfin", displayName: "Unfinished", clientID: "x", clientSecret: "", values: {} });
-  const kubectl = (...a: string[]) => execFileSync("kubectl", ["-n", `${ns}-grants`, ...a]);
+  const kubectl = (...a: string[]) => kubectlOn(["-n", `${ns}-grants`, ...a]);
   kubectl("delete", "secret", "ambit-conn-e2eunfin", "--ignore-not-found");
   kubectl("create", "secret", "generic", "ambit-conn-e2eunfin", "--from-literal=clientSecret=y");
   kubectl("label", "secret", "ambit-conn-e2eunfin", "ambitproject.dev/app-secret=e2eunfin");

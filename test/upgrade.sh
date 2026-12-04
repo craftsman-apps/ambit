@@ -251,7 +251,7 @@ else failed=$((failed + 1)); note "contracts     FAIL  $(grep '^FAIL' <<<"$out" 
 for s in $STEPS; do
   if [[ "$s" == ui ]]; then
     pw=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
-    if out=$(cd web && AMBIT_ADMIN_PASSWORD="$pw" npx playwright test 2>&1); then note "ui            PASS  $(grep -o '[0-9]* passed' <<<"$out" | tail -1)"
+    if out=$(cd web && AMBIT_E2E_CONTEXT="kind-${KIND_CLUSTER:-ambit}" AMBIT_ADMIN_PASSWORD="$pw" npx playwright test 2>&1); then note "ui            PASS  $(grep -o '[0-9]* passed' <<<"$out" | tail -1)"
     else failed=$((failed + 1)); note "ui            FAIL  $(grep -E '^\s+[0-9]+ failed|✘' <<<"$out" | head -2 | tr -s ' ')"; fi
     continue
   fi

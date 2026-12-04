@@ -23,6 +23,7 @@ type keysFixture struct {
 	keys   *KeyService
 	k8s    client.Client
 	auth   *Auth
+	cat    *Catalog
 	cookie func(email, role string) *http.Cookie
 }
 
@@ -415,5 +416,27 @@ func TestKeySettingsSayWhetherLastUseIsKnown(t *testing.T) {
 	}
 	if avail() {
 		t.Error("the fixture has no audit: lastUsedAvailable must be false")
+	}
+}
+
+// All keys shows the settings of both kinds of key (they are Helm values), so the answer carries the service account ones.
+func TestKeySettingsCarryTheServiceAccountSettings(t *testing.T) {
+	f := newKeysFixture(t)
+	r := f.call(t, "GET", "/api/admin/keys", f.cookie("admin@example.com", RoleAdmin), nil)
+	var got struct {
+		Settings struct {
+			MaxDays         int `json:"maxDays"`
+			ServiceAccounts struct {
+				Enabled      bool `json:"enabled"`
+				MaxDays      int  `json:"maxDays"`
+				ExposureDays int  `json:"exposureDays"`
+			} `json:"serviceAccounts"`
+		} `json:"settings"`
+	}
+	if err := json.Unmarshal(r.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if s := got.Settings; s.MaxDays != 365 || !s.ServiceAccounts.Enabled || s.ServiceAccounts.MaxDays != 90 || s.ServiceAccounts.ExposureDays != 7 {
+		t.Fatalf("%d %s", r.Code, r.Body)
 	}
 }

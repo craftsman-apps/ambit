@@ -25,6 +25,12 @@ type keySettingsView struct {
 	LastUsedAvailable bool `json:"lastUsedAvailable"`
 }
 
+// adminKeySettingsView is what All keys (admins) reads: the settings of both kinds of key, which are Helm values.
+type adminKeySettingsView struct {
+	keySettingsView
+	ServiceAccounts serviceSettingsView `json:"serviceAccounts"`
+}
+
 // KeyView is what the console shows of a key: never the key itself or its hash.
 type KeyView struct {
 	ID       string     `json:"id"`
@@ -272,7 +278,7 @@ func (c *Catalog) allKeys(w http.ResponseWriter, r *http.Request, _ Session) {
 	}
 	// ?lastUsed=false (the menu and the Overview, which read only the status) skips the audit query, as for /api/keys.
 	lastUsed := r.URL.Query().Get("lastUsed") != "false"
-	writeJSON(w, http.StatusOK, map[string]any{"settings": c.keySettings(), "keys": c.views(r.Context(), keys, true, lastUsed)})
+	writeJSON(w, http.StatusOK, map[string]any{"settings": adminKeySettingsView{c.keySettings(), c.serviceSettings()}, "keys": c.views(r.Context(), keys, true, lastUsed)})
 }
 
 func (c *Catalog) createKey(w http.ResponseWriter, r *http.Request, s Session) {

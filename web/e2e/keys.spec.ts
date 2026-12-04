@@ -43,8 +43,10 @@ test("create a key, see it once, revoke it", async ({ page }) => {
     const row = page.getByRole("row", { name: /e2e laptop/ });
     await expect(row).toContainText(key!.slice(0, 10));
     await expect(row).not.toContainText(key!.slice(10));
-    await row.getByRole("button", { name: "Revoke" }).click();
+    await row.getByRole("link", { name: "e2e laptop" }).click(); // the key's page: Revoke is in its danger zone
+    await page.getByRole("button", { name: "Revoke", exact: true }).click();
     await page.getByRole("button", { name: "Revoke key" }).click(); // in-page confirmation, no window.confirm
+    await expect(page).toHaveURL(/\/keys$/);
     await expect(row).toHaveCount(0);
   } finally {
     await revokeAll(page);
@@ -117,10 +119,10 @@ test("a key's page shows the setup again, never the key", async ({ page }) => {
     expect(list.urls.llm).toMatch(/^https?:\/\//); // the addresses for the steps, without a key
     expect(JSON.stringify(list)).not.toContain(key);
     await page.goto("/keys");
-    await page.getByRole("button", { name: "e2e detail" }).click();
-    await expect(page).toHaveURL(new RegExp(`/keys\\?key=${view.id}$`));
-    const detail = page.getByTestId("key-detail");
-    await expect(detail.getByRole("heading", { name: "Key ‘e2e detail’" })).toBeVisible();
+    await page.getByRole("link", { name: "e2e detail" }).click();
+    await expect(page).toHaveURL(new RegExp(`/keys/${view.id}$`));
+    const detail = page.locator("main");
+    await expect(page.getByRole("heading", { name: "e2e detail" })).toBeVisible();
     await expect(page.getByTestId("key-starts-with")).toHaveText(key.slice(0, 10));
     await expect(page.getByTestId("key-owner")).toHaveText("admin@ambit.local");
     await expect(page.getByTestId("key-created")).toHaveText(view.created.slice(0, 10));
@@ -133,9 +135,9 @@ test("a key's page shows the setup again, never the key", async ({ page }) => {
     // the page opens from its address too
     await page.reload();
     await expect(page.getByTestId("key-starts-with")).toHaveText(key.slice(0, 10));
-    await page.getByRole("button", { name: "Close" }).click();
-    await expect(page).toHaveURL(/\/keys$/);
-    await expect(page.getByTestId("key-detail")).toHaveCount(0);
+    // an old ?key= link goes to the page
+    await page.goto(`/keys?key=${view.id}`);
+    await expect(page).toHaveURL(new RegExp(`/keys/${view.id}$`));
     for (const body of await answers()) expect(body).not.toContain(key);
   } finally {
     await revokeAll(page);
@@ -202,8 +204,8 @@ test("Hermes Agent, Kilo Code and pi tabs, on the new key and on the key's page"
     const id = (await listKeys(page)).find((k) => k.name === "e2e new tools")!.id;
     await page.getByRole("button", { name: "Done" }).click();
     // the key's page: the same tabs, with the placeholder
-    await page.goto(`/keys?key=${id}`);
-    const detail = page.getByTestId("key-detail");
+    await page.goto(`/keys/${id}`);
+    const detail = page.locator("main");
     await page.getByRole("tab", { name: "Kilo Code", exact: true }).click();
     await expect(page.getByTestId("snippet-kilocode-0")).toContainText("'ambit_...' > ~/.config/ambit/kilo-key");
     await page.getByRole("tab", { name: "Hermes Agent", exact: true }).click();

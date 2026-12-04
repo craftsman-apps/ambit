@@ -288,6 +288,23 @@ test("a budget counts as near its limit by a person's dollars too", async ({ pag
   await expect(strip(page).getByTestId("need-budget")).toContainText("eng");
 });
 
+test("the menu does not ask for every list again at each click: a second page asks only for its own", async ({ page }) => {
+  const s = fresh();
+  const seen = await open(page, s);
+  await menu(page).getByRole("button", { name: /^Govern/ }).click();
+  await menu(page).getByRole("link", { name: /^Models/ }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Models" })).toBeVisible();
+  for (const u of ["/api/admin/keys?lastUsed=false", "/api/budgets", "/api/apps/unfinished", "/api/connections", "/api/me/access"]) expect(seen.filter((x) => x === u)).toHaveLength(1);
+});
+
+test("a budget nobody used today (users: null in the answer) does not break the page", async ({ page }) => {
+  const s = fresh();
+  s.budgets = [{ ...budget("eng", 0), users: null, userLimit: 5 }, { name: "ml", group: "ml", groupLimit: 10, userLimit: null, groupDollarLimit: "", userDollarLimit: "" }];
+  await open(page, s);
+  await expect(strip(page).getByTestId("need-budget")).toHaveCount(0);
+  await expect(card(page, "budgets").getByTestId("card-main")).toHaveText("2");
+});
+
 test("seven quiet days do not send an established install back to the setup list while something needs you", async ({ page }) => {
   const s = fresh();
   s.daily = []; s.previous = [];

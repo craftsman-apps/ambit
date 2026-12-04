@@ -1,4 +1,4 @@
-import { ApiError, useConfig, useConnections, useMe, useModels, useMyAccess, useRequests, useRules, useServers } from "@/api";
+import { ApiError, ATTENTION_STALE, useConfig, useConnections, useMe, useModels, useMyAccess, useRequests, useRules, useServers } from "@/api";
 import { sortItems, type Area, type AttentionItem, type Kind, type SectionId, type Severity } from "@/lib/overview";
 import type { KeyView } from "@/routes/keys";
 import {
@@ -62,8 +62,9 @@ export function useAttentionState(): AttentionState {
   const me = meQuery.data;
   const role = me?.role;
   const admin = useIsAdmin();
-  const rulesQ = useRules(), modelsQ = useModels(), serversQ = useServers(), requestsQ = useRequests(), accessQ = useMyAccess();
-  const configQ = useConfig(), connsQ = useConnections(), depsQ = useDependencies(), budgetsQ = useBudgets(), allKeysQ = useAllKeys();
+  const fresh = { staleTime: ATTENTION_STALE };
+  const rulesQ = useRules(fresh), modelsQ = useModels(fresh), serversQ = useServers(fresh), requestsQ = useRequests(fresh), accessQ = useMyAccess(fresh);
+  const configQ = useConfig(), connsQ = useConnections(fresh), depsQ = useDependencies(), budgetsQ = useBudgets(), allKeysQ = useAllKeys();
   const agentsQ = useAgentList(), ownKeysQ = useOwnKeys(), unfinishedModelsQ = useUnfinishedModels(), unfinishedAppsQ = useUnfinishedApps();
   const rules = rulesQ.data ?? [];
   const models = modelsQ.data ?? [];
@@ -129,9 +130,13 @@ export function useAttentionState(): AttentionState {
   }
   add("key-own", ownKeys.filter((k) => k.status === "stops-soon" && !k.agent).map((k) => k.name));
   if (!admin) add("key-agent", ownKeys.filter((k) => k.status === "stops-soon" && k.agent).map((k) => k.agent!)); // an admin has them in the list of all keys
-  const near = budgets.filter((b) => (b.groupLimit && b.groupUsed >= 0.8 * b.groupLimit) || (b.userLimit && b.users.some((u) => u.used >= 0.8 * b.userLimit!))
-    || (Number(b.groupDollarLimit) > 0 && b.groupSpent >= 0.8 * Number(b.groupDollarLimit))
-    || (Number(b.userDollarLimit) > 0 && b.users.some((u) => u.spent >= 0.8 * Number(b.userDollarLimit))));
+  // `users` is null in the answer when nobody used the budget today (an empty Go slice), and a mock may leave a field out.
+  const near = budgets.filter((b) => {
+    const users = b.users ?? [];
+    return (b.groupLimit && b.groupUsed >= 0.8 * b.groupLimit) || (b.userLimit && users.some((u) => u.used >= 0.8 * b.userLimit!))
+      || (Number(b.groupDollarLimit) > 0 && b.groupSpent >= 0.8 * Number(b.groupDollarLimit))
+      || (Number(b.userDollarLimit) > 0 && users.some((u) => u.spent >= 0.8 * Number(b.userDollarLimit)));
+  });
   add("budget", near.map((b) => b.group));
   if (admin && config?.pending) add("change", [config.pending.step || "pending"], config.pending.error ? "fails" : "waits");
   if (admin) add("rule", rules.filter((r) => r.ready !== "True").map(label));

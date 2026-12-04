@@ -41,10 +41,13 @@ var branchOpRE = regexp.MustCompile(`^[a-z0-9]{6,32}(-r[0-9]+)?$`)
 
 type ModelAddInput struct {
 	Operation string `json:"operation"`
-	Name      string `json:"name"`
-	Provider  string `json:"provider"`
-	Model     string `json:"model"`
-	BaseURL   string `json:"baseURL,omitempty"`
+	// DisplayName is what the console shows: any characters, 1 to 100. Name is the object name: the console makes it
+	// from DisplayName (names.go) unless the caller sends one (an API call, a script).
+	DisplayName string `json:"displayName"`
+	Name        string `json:"name"`
+	Provider    string `json:"provider"`
+	Model       string `json:"model"`
+	BaseURL     string `json:"baseURL,omitempty"`
 	// Formats only with provider OpenAI and a baseURL (self-hosted).
 	Formats  []v1.ModelFormat     `json:"formats,omitempty"`
 	Azure    *v1.AzureSettings    `json:"azure,omitempty"`
@@ -95,45 +98,97 @@ func (in ModelAddInput) storedInput() string {
 	return string(b)
 }
 
-// check validates what needs no cluster; the CRD's own rules run later, in the dry-run create.
+// check validates what needs no cluster; the CRD's own rules run later, in the dry-run create. Every error names
+// the form field it belongs to.
 func (in *ModelAddInput) check() error {
 	in.ModelKeys.trim()
+	in.Model = strings.TrimSpace(in.Model)
+	if !operationRE.MatchString(in.Operation) {
+		return errors.New("The form is out of date. Reload the page and try again.")
+	}
+	if in.Name != "" {
+		if !nameRE.MatchString(in.Name) || len(in.Name) > 63 {
+			return badField("name", "The object name must be lowercase letters, digits and dashes, starting and ending with a letter or digit, at most 63 characters.")
+		}
+	}
+	if in.DisplayName != "" || in.Name == "" {
+		var err *fieldError
+		if in.DisplayName, err = checkDisplayName("displayName", "name", in.DisplayName); err != nil {
+			return err
+		}
+	}
 	switch {
-	case !operationRE.MatchString(in.Operation):
-		return errors.New("missing operation ID; reload the page")
-	case !nameRE.MatchString(in.Name) || len(in.Name) > 63:
-		return errors.New("name must be lowercase letters, digits and dashes, starting and ending with a letter or digit")
 	case !slices.Contains(modelProviders, in.Provider):
-		return errors.New("choose a provider from the list")
-	case strings.TrimSpace(in.Model) == "":
-		return errors.New("give the model ID")
+		return badField("provider", "Choose a provider from the list.")
+	case in.Model == "":
+		return badField("model", "Give the model ID: the name the provider uses for the model, for example gpt-5.2.")
 	}
 	switch in.Credentials {
 	case "entered":
 		if _, err := in.ModelKeys.entries(in.Provider); err != nil {
-			return err
+			return &fieldError{Field: "key", Msg: err.Error()}
 		}
 	case "existing":
 		if !strings.HasPrefix(in.SecretName, llmSecretPrefix) {
-			return errors.New("the Secret's name must start with " + llmSecretPrefix)
+			return badField("secretName", "Choose a Secret whose name starts with %s.", llmSecretPrefix)
 		}
 	case "cloud":
 		if !cloudOnly(in.Provider) {
-			return errors.New("the gateway's cloud identity is only for Bedrock and VertexAI")
+			return badField("credentials", "The gateway's cloud identity is only for Bedrock and Vertex AI. Enter a key or choose a Secret.")
 		}
 	default:
-		return errors.New("choose how the API key is given: enter it, use an existing Secret, or the gateway's cloud identity")
+		return badField("credentials", "Choose how the provider key is given: enter it, use an existing Secret, or use the gateway's cloud identity.")
 	}
 	if in.Credentials != "entered" && !in.ModelKeys.empty() || in.Credentials != "existing" && in.SecretName != "" {
-		return errors.New("a key or Secret name was sent that the chosen credential does not use")
+		return badField("credentials", "A key or Secret name was sent that the chosen way of giving the key does not use.")
 	}
 	return nil
+}
+
+// opSuffixes are the suffixes tried, in order, when the plain name is taken. They come from the operation ID, so a
+// retry of the same form makes the same choice.
+func opSuffixes(op string) []string {
+	var out []string
+	for _, n := range []int{suffixLen, 6, 12} {
+		if n <= len(op) && (len(out) == 0 || len(out[len(out)-1]) < n) {
+			out = append(out, op[:n])
+		}
+	}
+	return out
+}
+
+// modelNameTaken: an object of another operation has the name (a Model, the key Secret, or an open pull request).
+func (c *Catalog) modelNameTaken(ctx context.Context, in ModelAddInput, name string) (bool, error) {
+	var cur v1.Model
+	switch err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, &cur); {
+	case err == nil:
+		return cur.Annotations[operationKey] != in.Operation, nil
+	case !apierrors.IsNotFound(err):
+		return false, err
+	}
+	if in.Credentials == "entered" {
+		switch sec, err := c.secretMeta(ctx, llmSecretPrefix+name); {
+		case err == nil:
+			return sec.Annotations[operationKey] != in.Operation, nil
+		case !apierrors.IsNotFound(err):
+			return false, err
+		}
+	}
+	if c.GitOps != nil {
+		in.Name = name
+		prs, err := c.openModelPRs(ctx, in)
+		if err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(prs, func(pr PullRequest) bool { return !strings.HasPrefix(pr.Branch, modelBranch(in)) }), nil
+	}
+	return false, nil
 }
 
 func (c *Catalog) modelFrom(in ModelAddInput, by string) *v1.Model {
 	m := &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: in.Name, Namespace: c.Namespace,
 		Annotations: map[string]string{createdByKey: by, operationKey: in.Operation}},
-		Spec: v1.ModelSpec{Provider: in.Provider, Model: strings.TrimSpace(in.Model), BaseURL: in.BaseURL, Formats: in.Formats,
+		Spec: v1.ModelSpec{DisplayName: in.DisplayName, Provider: in.Provider, Model: strings.TrimSpace(in.Model), BaseURL: in.BaseURL, Formats: in.Formats,
 			Azure: in.Azure, Bedrock: in.Bedrock, VertexAI: in.VertexAI}}
 	switch in.Credentials {
 	case "entered":
@@ -152,10 +207,28 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 	in.ModelKeys.trim()
 	keys := in.ModelKeys.secrets()
 	if err := in.check(); err != nil {
-		writeErr(w, http.StatusBadRequest, redact(err.Error(), keys...))
+		var fe *fieldError
+		if errors.As(err, &fe) {
+			writeFieldErr(w, &fieldError{Field: fe.Field, Msg: redact(fe.Msg, keys...)})
+		} else {
+			writeErr(w, http.StatusBadRequest, redact(err.Error(), keys...))
+		}
 		return
 	}
 	ctx := r.Context()
+	if in.Name == "" {
+		name, err := pickName(nameCandidates(in.DisplayName, 63, "model", opSuffixes(in.Operation)),
+			func(n string) (bool, error) { return c.modelNameTaken(ctx, in, n) })
+		if err != nil {
+			if errors.Is(err, errNoFreeName) {
+				writeFieldErr(w, badField("displayName", "%s", errNoFreeName.Error()))
+			} else {
+				serverErr(w, err)
+			}
+			return
+		}
+		in.Name = name
+	}
 	m := c.modelFrom(in, s.Email)
 	c.modelOps.Store(in.Operation, true) // the unfinished list skips an operation whose request is still running
 	defer c.modelOps.Delete(in.Operation)

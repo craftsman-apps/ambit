@@ -49,9 +49,10 @@ its state.
 - **No agents yet** shows a short explanation and the **New agent** button. When your administrator has switched agents
   off, the page says so and has no button.
 
-**New agent** asks for a name, a declared platform and the tools the agent may use. Nothing ticked means no tool. A
-person makes agents for themselves only. Admins also see the choice **Itself**, which makes a service account with an
-owner (a person or `group:name`), a group and an account name.
+**New agent** asks for a name (any characters), a declared platform and the tools the agent may use. Nothing ticked means
+no tool. A person makes agents for themselves only. Admins also see the choice **Itself**, which makes a service account
+with an owner (a person or `group:name`) and a group; its account name is made from the name and shown before you save.
+Each mistake is shown next to its field with the reason.
 
 ![The New agent form: name, declared platform and the servers the agent may use.](assets/console/agents-new.png)
 

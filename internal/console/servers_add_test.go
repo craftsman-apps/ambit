@@ -102,9 +102,9 @@ func TestDirectAddChecksTheInput(t *testing.T) {
 		in   RequestInput
 		want string
 	}{
-		{RequestInput{ServerName: "everything", Image: "ghcr.io/stacklok/dockyard/npx/server-everything:2026.8.31"}, "pin the image by digest"},
+		{RequestInput{ServerName: "everything", Image: "ghcr.io/stacklok/dockyard/npx/server-everything:2026.8.31"}, "Pin the image by digest"},
 		{RequestInput{ServerName: "time", Image: timeDigest}, "already exists"},
-		{RequestInput{ServerName: "waiting", Image: echoDigest}, "already waiting"},
+		{RequestInput{ServerName: "waiting", Image: echoDigest}, "waiting for an approver"},
 		{RequestInput{ServerName: "everything", Image: echoDigest, URL: "https://mcp.example.com/mcp"}, "either an image or a URL"},
 	} {
 		if r := do(t, h, "POST", "/api/servers", admin, tc.in); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), tc.want) {

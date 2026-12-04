@@ -16,8 +16,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/craftsman-apps/ambit/internal/controller"
 	"github.com/craftsman-apps/ambit/internal/identity"
@@ -207,9 +205,9 @@ func (s *KeyService) agentsOn() error {
 
 // cleanDisplayName trims and checks a display name: 1 to 100 characters, no control characters.
 func cleanDisplayName(n string) (string, error) {
-	n = strings.TrimSpace(n)
-	if n == "" || !utf8.ValidString(n) || utf8.RuneCountInString(n) > maxDisplayName || strings.IndexFunc(n, unicode.IsControl) >= 0 {
-		return "", fmt.Errorf("%w: the name must be 1 to %d characters", ErrBadInput, maxDisplayName)
+	n, err := checkDisplayName("displayName", "name", n)
+	if err != nil {
+		return "", err
 	}
 	return n, nil
 }
@@ -219,7 +217,7 @@ func cleanPlatform(p string) (string, error) {
 		return "other", nil
 	}
 	if !platformPattern.MatchString(p) {
-		return "", fmt.Errorf("%w: platform must be lower-case letters, digits, . _ - (at most 40 characters)", ErrBadInput)
+		return "", badField("platform", "The platform name may have lower-case letters, digits and . _ - only, must start with a letter or digit, and has at most 40 characters.")
 	}
 	return p, nil
 }
@@ -228,13 +226,13 @@ func cleanPlatform(p string) (string, error) {
 // The result is sorted, so the same scope always gives the same key metadata.
 func cleanScope(in []string) ([]string, error) {
 	if len(in) > maxAgentScope {
-		return nil, fmt.Errorf("%w: a scope has at most %d entries", ErrBadInput, maxAgentScope)
+		return nil, badField("scope", "A scope has at most %d entries. Choose a whole server instead of many of its tools.", maxAgentScope)
 	}
 	out := make([]string, 0, len(in))
 	for _, e := range in {
 		server, tool, hasTool := strings.Cut(e, "/")
 		if len(e) > maxScopeEntry || !serverPattern.MatchString(server) || (hasTool && !toolPattern.MatchString(tool)) {
-			return nil, fmt.Errorf("%w: scope entry %q must be a server name, or server/tool", ErrBadInput, e)
+			return nil, badField("scope", "%q is not a server name or server/tool. Pick the servers and tools from the list.", e)
 		}
 		out = append(out, e)
 	}
@@ -244,12 +242,12 @@ func cleanScope(in []string) ([]string, error) {
 
 func cleanConsent(in []string) ([]string, error) {
 	if len(in) > maxConsent {
-		return nil, fmt.Errorf("%w: at most %d connections", ErrBadInput, maxConsent)
+		return nil, badField("consent", "At most %d apps.", maxConsent)
 	}
 	out := make([]string, 0, len(in))
 	for _, c := range in {
 		if !connPattern.MatchString(c) {
-			return nil, fmt.Errorf("%w: %q is not a connection name", ErrBadInput, c)
+			return nil, badField("consent", "%q is not the name of an app.", c)
 		}
 		out = append(out, c)
 	}
@@ -260,13 +258,13 @@ func cleanConsent(in []string) ([]string, error) {
 // cleanRanges checks source ranges: at most 10 CIDRs, written in their canonical form.
 func cleanRanges(in []string) ([]string, error) {
 	if len(in) > maxSourceRanges {
-		return nil, fmt.Errorf("%w: at most %d source ranges", ErrBadInput, maxSourceRanges)
+		return nil, badField("sourceRanges", "At most %d ranges.", maxSourceRanges)
 	}
 	out := make([]string, 0, len(in))
 	for _, r := range in {
 		p, err := netip.ParsePrefix(strings.TrimSpace(r))
 		if err != nil || p.Addr().Zone() != "" {
-			return nil, fmt.Errorf("%w: %q is not a CIDR range such as 203.0.113.0/24", ErrBadInput, r)
+			return nil, badField("sourceRanges", "%q is not an address range like 203.0.113.0/24.", r)
 		}
 		out = append(out, p.Masked().String())
 	}
@@ -310,17 +308,17 @@ func newAgentName(display string) (string, error) {
 // ownerOf validates an itself-mode owner: a person's email, or "group:<name>".
 func cleanItselfOwner(o string) (string, error) {
 	if o = strings.TrimSpace(o); len(o) > 254 {
-		return "", fmt.Errorf("%w: the owner is too long", ErrBadInput)
+		return "", badField("owner", "The owner is too long: at most 254 characters.")
 	}
 	if g, ok := strings.CutPrefix(o, "group:"); ok {
 		if !groupPattern.MatchString(g) || len(g) > maxGroupLen {
-			return "", fmt.Errorf("%w: the owner group is not valid", ErrBadInput)
+			return "", badField("owner", "The group in the owner is not valid. Use group:<name>, with letters, digits and . _ @ / - only.")
 		}
 		return "group:" + g, nil
 	}
 	e, ok := identity.CanonicalEmail(o)
 	if !ok || identity.IsService(e) {
-		return "", fmt.Errorf("%w: the owner must be a person's email address or group:<name>", ErrBadInput)
+		return "", badField("owner", "The owner must be a person's email address, or group:<name>.")
 	}
 	return e, nil
 }
@@ -436,8 +434,9 @@ func (s *KeyService) CreateAgent(ctx context.Context, by Session, in AgentInput)
 		return Agent{}, err
 	}
 	var a Agent
-	if a.DisplayName, err = cleanDisplayName(in.DisplayName); err != nil {
-		return Agent{}, err
+	var ferr *fieldError
+	if a.DisplayName, ferr = checkDisplayName("displayName", "name", in.DisplayName); ferr != nil {
+		return Agent{}, ferr
 	}
 	if a.Platform, err = cleanPlatform(in.Platform); err != nil {
 		return Agent{}, err
@@ -469,11 +468,16 @@ func (s *KeyService) CreateAgent(ctx context.Context, by Session, in AgentInput)
 			return Agent{}, fmt.Errorf("%w: an itself-mode agent gets no app connections in 0.6.0", ErrBadInput)
 		}
 		a.Mode, a.Name, a.Group = ModeItself, in.Name, strings.TrimSpace(in.Group)
-		if a.Name == "stops" || a.Name == "stops-ack" { // their records would be the ConfigMaps of the stop list and its acknowledgment
-			return Agent{}, fmt.Errorf("%w: the names stops and stops-ack are reserved", ErrBadInput)
+		if a.Name != "" { // an explicit name (an API call, a script); the console form sends none and the name is made from the display name
+			if !accountNamePattern.MatchString(a.Name) {
+				return Agent{}, badField("name", "The account name must be lowercase letters, digits and dashes, starting and ending with a letter or digit, at most 40 characters.")
+			}
+			if a.Name == "stops" || a.Name == "stops-ack" { // their records would be the ConfigMaps of the stop list and its acknowledgment
+				return Agent{}, badField("name", "The names stops and stops-ack are reserved. Choose another name.")
+			}
 		}
-		if !accountNamePattern.MatchString(a.Name) || !groupPattern.MatchString(a.Group) || len(a.Group) > maxGroupLen || slices.Contains(roleGroups, a.Group) {
-			return Agent{}, fmt.Errorf("%w: give a name (lower-case letters, digits, -) and a group", ErrBadInput)
+		if err := checkAccountFields(a.Group, ""); err != nil {
+			return Agent{}, err
 		}
 		if a.Owner = actor; strings.TrimSpace(in.Owner) != "" {
 			if a.Owner, err = cleanItselfOwner(in.Owner); err != nil {
@@ -507,50 +511,68 @@ func (s *KeyService) CreateAgent(ctx context.Context, by Session, in AgentInput)
 		}
 	}
 	if len(a.Owner) > 254 {
-		return Agent{}, fmt.Errorf("%w: the owner is too long", ErrBadInput)
+		return Agent{}, badField("owner", "The owner is too long: at most 254 characters.")
 	}
 	if a.Mode == ModeItself {
 		a.State = StatePending // active only after the service account is created and bound
+	}
+	// A name made from the display name (names.go) is tried with each suffix in turn while it is taken.
+	var candidates []string
+	if a.Mode == ModeItself && a.Name == "" {
+		for _, c := range nameCandidates(a.DisplayName, 40, "agent", randomSuffixes(3)) {
+			if c != "stops" && c != "stops-ack" {
+				candidates = append(candidates, c)
+			}
+		}
 	}
 	for try := 0; ; try++ {
 		if a.Mode == ModePerson {
 			if a.Name, err = newAgentName(a.DisplayName); err != nil {
 				return Agent{}, err
 			}
+		} else if candidates != nil {
+			a.Name = candidates[try]
 		}
+		another := (a.Mode == ModePerson && try < 3) || (candidates != nil && try+1 < len(candidates))
 		cm := s.record(a)
 		if len(cm.Data["agent.json"]) > maxAgentRecord {
 			return Agent{}, fmt.Errorf("%w: the agent record is too large", ErrBadInput)
 		}
 		err = s.Client.Create(ctx, cm)
-		if apierrors.IsAlreadyExists(err) && a.Mode == ModePerson && try < 3 {
+		if apierrors.IsAlreadyExists(err) && another {
 			continue
 		}
-		break
-	}
-	if apierrors.IsAlreadyExists(err) {
-		return Agent{}, ErrNameTaken
-	}
-	if err != nil {
-		return Agent{}, err
-	}
-	if a.Mode == ModeItself {
-		// The record is written first, so a name taken by a service account is found before anything else happens; it
-		// is bound to the account's owner record (its UID) before it becomes active. A record that stays pending is
-		// deleted by the repair, and never acts on an account it is not bound to.
-		o, err := s.createAccountLocked(ctx, by, a.Name, a.Group, "agent: "+a.DisplayName, a.Name)
-		if err != nil {
-			if derr := s.Client.Delete(ctx, s.record(a)); derr != nil && !apierrors.IsNotFound(derr) {
-				slog.Error("pending agent record left; the repair deletes it", "agent", a.Name, "err", derr)
+		if apierrors.IsAlreadyExists(err) {
+			if candidates != nil {
+				return Agent{}, badField("displayName", "%s", errNoFreeName.Error())
 			}
+			return Agent{}, ErrNameTaken
+		}
+		if err != nil {
 			return Agent{}, err
 		}
-		if _, err := s.changeAgent(ctx, a.Name, func(cur *Agent) (bool, error) {
-			cur.State, cur.AccountUID = StateActive, o.UID
-			return true, nil
-		}); err != nil {
-			return Agent{}, err
+		if a.Mode == ModeItself {
+			// The record is written first, so a name taken by a service account is found before anything else happens; it
+			// is bound to the account's owner record (its UID) before it becomes active. A record that stays pending is
+			// deleted by the repair, and never acts on an account it is not bound to.
+			o, err := s.createAccountLocked(ctx, by, "", a.Name, a.Group, "agent: "+a.DisplayName, a.Name)
+			if err != nil {
+				if derr := s.Client.Delete(ctx, s.record(a)); derr != nil && !apierrors.IsNotFound(derr) {
+					slog.Error("pending agent record left; the repair deletes it", "agent", a.Name, "err", derr)
+				}
+				if errors.Is(err, ErrNameTaken) && another {
+					continue
+				}
+				return Agent{}, err
+			}
+			if _, err := s.changeAgent(ctx, a.Name, func(cur *Agent) (bool, error) {
+				cur.State, cur.AccountUID = StateActive, o.UID
+				return true, nil
+			}); err != nil {
+				return Agent{}, err
+			}
 		}
+		break
 	}
 	s.event(ctx, actor, "agent-create", "", a.Owner, "agent="+a.Name+" mode="+a.Mode+" platform="+a.Platform)
 	return s.GetAgent(ctx, a.Name)

@@ -97,7 +97,7 @@ func (g *GitOps) Propose(ctx context.Context, verb, kind, plural, name, by strin
 	}
 	b.WriteString("Merging this pull request applies the change; Argo CD syncs it to the cluster. Review it like any other change.\n")
 	branch := fmt.Sprintf("%s%s-%s-%s-%d", branchPrefix, verb, strings.ToLower(kind), name, time.Now().Unix())
-	return g.Repo.OpenPullRequest(ctx, branch, title, b.String(), FileChange{Path: g.ObjectPath(plural, name), Content: manifest})
+	return g.Repo.OpenPullRequest(ctx, branch, title, b.String(), FileChange{Path: g.ObjectPath(plural, name), Content: manifest, MustBeNew: verb == "create"})
 }
 
 // ProposedObject is one manifest of a multi-object change.

@@ -1,0 +1,3 @@
+[model_providers]
+ambit.name = "Mine"
+ambit.base_url = "https://old.example.com/v1"

@@ -21,8 +21,9 @@ type gateway struct {
 	mu     sync.Mutex
 	paths  []string
 	header []http.Header
-	status int  // 0: 200
-	cut    bool // 200 that stopped at the token limit before any text
+	status int      // 0: 200
+	cut    bool     // 200 that stopped at the token limit before any text
+	models []string // GET /v1/models answers these IDs (nil: none)
 }
 
 func newGateway(t *testing.T) *gateway {
@@ -50,6 +51,15 @@ func newGateway(t *testing.T) *gateway {
 			return
 		}
 		switch r.URL.Path {
+		case "/v1/models":
+			g.mu.Lock()
+			ids := append([]string(nil), g.models...)
+			g.mu.Unlock()
+			var data []string
+			for _, id := range ids {
+				data = append(data, `{"id":"`+id+`","object":"model"}`)
+			}
+			w.Write([]byte(`{"object":"list","data":[` + strings.Join(data, ",") + `]}`))
 		case "/v1/messages":
 			w.Write([]byte(`{"content":[{"type":"text","text":"Hello from messages"}]}`))
 		case "/v1/responses":

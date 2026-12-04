@@ -14,7 +14,7 @@ Think of Ambit as a building with one front desk. Every request to a model or to
 | Object | What it says | Main fields |
 |---|---|---|
 | `Model` | One model that clients may ask for, and where its provider credentials are. | `provider`, `model`, `credentialsRef`, `price`, `displayName` |
-| `AccessRule` | Who may use which models and which MCP servers. Rules only grant access. Nothing is allowed by default. | `groups`, `users` or `allSignedIn`, `models`, `servers` |
+| `AccessRule` | Who may use which models and which MCP servers. Rules only grant access. Nothing is allowed by default. | `groups`, `users` or `allSignedIn`, `models`, `servers`, `displayName` |
 | `Server` | One MCP server that clients may use. | `url` (a remote server) or `image` (run by ToolHive), `transport`, `mcpPort`, `connection`, `displayName` |
 | `Budget` | A daily limit for one identity-provider group, and for each person in it. | `group`, `groupRequestsPerDay`, `groupDollarsPerDay`, `userRequestsPerDay`, `userDollarsPerDay` |
 | `ModelRouter` | One model name (for example `auto`) that picks a `Model` for each request. | `model`, `default`, `classifier`, `routes` |
@@ -43,6 +43,21 @@ A change to an `AccessRule` (create, edit or delete) does not take effect in the
 - If agentgateway does not accept a step, a change waits up to `access.activationTimeout` (120 s) for each of its two steps before it stops. A removal does not wait for that, but a grant does.
 
 These times are from runs on a kind cluster with the mock model (agentgateway v1.7.0, 2026-11-26), not guarantees. A test or a script that checks a deletion must repeat its call until it gets 403 and give up after a few seconds, not read the answer of the first call. This is what `test/step3.sh` does.
+
+### Names: the display name and the object name
+
+Every object has two names. The **display name** (`spec.displayName`) is what a person types in the console and what the console shows. It can have any characters: spaces, accents, symbols, other scripts. It has 1 to 100 characters and no line break. The **object name** (`metadata.name`) is the name that `kubectl`, the CLI, URLs and the API use. Kubernetes allows only lowercase letters, digits and dashes there, so the console makes it from the display name:
+
+| You type | Saved as |
+|---|---|
+| `z-ai/glm-5.3` | `z-ai-glm-5-3` |
+| `Zürich team` | `zurich-team` |
+| `Finance: payments / Q4` | `finance-payments-q4` |
+| `日本語` (no letter or digit that can be used) | `model-k3x9`, `server-k3x9`, `rule-k3x9`, `agent-k3x9` or `account-k3x9`: a fixed word and four random letters or digits |
+
+The console shows the object name under the field before you save ("Saved as ..."). When that name is already used, it adds a dash and four letters or digits (`z-ai-glm-5-3-k3x9`) and says so in the form. The longest object name is 63 characters for models and access rules, and 40 for MCP servers, service accounts and itself-mode agents; a longer display name is cut. The API still accepts an explicit `name` (`serverName` for a server request); then it uses exactly that name and answers 409 when it is taken. Without a name, it derives one from `displayName` the same way as the form.
+
+When the console refuses a form, the answer is `400` with `{"error": "<what is wrong and what to do>", "field": "<the form field>"}`. The browser shows the text next to that field.
 
 ### Server
 

@@ -587,7 +587,7 @@ test.describe("right column of a list page", () => {
     const opener = page.getByRole("button", { name: "Request a server" });
     await opener.click();
     const dialog = page.getByRole("dialog", { name: "Waiting for an approver" });
-    await expect(dialog.locator("#req-name")).toBeFocused(); // the form moved focus to its first field: the drawer's own close button did not take it
+    await expect(dialog.locator("[data-field='displayName']")).toBeFocused(); // the form moved focus to its first field: the drawer's own close button did not take it
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     await expect(opener).toBeFocused();
@@ -596,7 +596,7 @@ test.describe("right column of a list page", () => {
   test("under 768 px: Request a server brings its form into view with the first field focused", async ({ page }) => {
     await open(page, "/servers", PHONE);
     await page.getByRole("button", { name: "Request a server" }).click();
-    const field = page.locator("#req-name");
+    const field = page.locator("[data-field='displayName']");
     await expect(field).toBeFocused();
     await expect(field).toBeInViewport();
   });

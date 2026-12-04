@@ -24,9 +24,9 @@ import { cn } from "@/lib/utils";
 import { deletedText, forbiddenText, kinds, neighbour, notFoundText, type Kind } from "@/lib/detail";
 
 const InPanel = createContext(false);
-const DetailState = createContext({ deleted: false });
+const DeletedContext = createContext({ deleted: false });
 // True on a page whose object was deleted while it was open: buttons that change the object are disabled.
-export const useDeleted = () => useContext(DetailState).deleted;
+export const useDeleted = () => useContext(DeletedContext).deleted;
 
 // Enter on a row asks for focus to move to the panel heading once the panel shows (wantPanelFocus).
 // pending is a time limit: a request that no heading took in time (the panel is slow to load) is dropped, so it cannot
@@ -293,39 +293,49 @@ export function DetailSkeleton({ level }: { level?: 1 | 2 } = {}) {
   );
 }
 
-// What a list read says about one object. The first version reads the list endpoints (GET /api/models,
-// GET /api/servers): there is no single-object endpoint yet, so a direct link to a page loads the whole list. That is
-// fine at today's sizes (tens of objects); add GET /api/<kind>/{name} when lists grow.
+// What a read says about one object. Two ways to read it:
+//   useDetail(list, find, key)  from a list answer (GET /api/models, GET /api/servers): a direct link to a page loads the
+//                               whole list. Fine at today's sizes (tens of objects).
+//   useDetail(one, key)         from a single-object answer (GET /api/agents/{name}): a 404 is "not found" (or "deleted",
+//                               when the object was seen before), a 403 is "forbidden". F1 of issue 511.
 // An object that was there and is gone is "deleted" (someone removed it while it was open); one never seen is "notFound".
 // key: the object's name; the object seen before is forgotten when the key changes (Back from one page to another).
 // A refused read (403) wins over the data kept from an earlier read; another failed refresh keeps showing that data.
-export function useDetail<T>(list: UseQueryResult<T[]>, find: (x: T) => boolean, key: string) {
-  const item = list.data?.find(find);
+export function useDetail<T>(list: UseQueryResult<T[]>, find: (x: T) => boolean, key: string): Detail<T>;
+export function useDetail<T>(one: UseQueryResult<T>, key: string): Detail<T>;
+export function useDetail<T>(q: UseQueryResult<T[]> | UseQueryResult<T>, a: ((x: T) => boolean) | string, b?: string): Detail<T> {
+  const single = typeof a === "string";
+  const key = single ? a : b!;
+  const status = q.error instanceof ApiError ? q.error.status : 0;
+  const missing = single && q.isError && status === 404; // the console says there is no such object (now)
+  const item = missing ? undefined : single ? (q.data as T | undefined) : (q.data as T[] | undefined)?.find(a as (x: T) => boolean);
   const seen = useRef<{ key: string; item: T }>(undefined);
   if (item) seen.current = { key, item };
   const gone = seen.current?.key === key ? seen.current.item : undefined;
-  const refused = list.isError && list.error instanceof ApiError && list.error.status === 403;
-  const state: "loading" | "error" | "forbidden" | "notFound" | "deleted" | "ok" =
-    list.isLoading ? "loading"
+  const refused = q.isError && status === 403;
+  const state: DetailState =
+    q.isLoading ? "loading"
     : refused ? "forbidden"
-    : !list.data ? "error"
+    : !missing && !q.data ? "error"
     : item ? "ok" : gone ? "deleted" : "notFound";
-  return { state, item: item ?? gone, error: list.error, retry: () => list.refetch() };
+  return { state, item: item ?? gone, error: q.error, retry: () => q.refetch() };
 }
+type DetailState = "loading" | "error" | "forbidden" | "notFound" | "deleted" | "ok";
+type Detail<T> = { state: DetailState; item: T | undefined; error: unknown; retry: () => void };
 
 // Draws the states that replace the object, or the object. A deleted object still shows what was there, under a
 // banner, with its actions off (useDeleted()). listHref: where "back to the list" goes.
 export function DetailGate({ state, kind, name, error, onRetry, listHref, children }:
-  { state: ReturnType<typeof useDetail>["state"]; kind: Kind; name: string; error: unknown; onRetry: () => void; listHref: string; children: ReactNode }) {
+  { state: DetailState; kind: Kind; name: string; error: unknown; onRetry: () => void; listHref: string; children: ReactNode }) {
   const back = <Link to={listHref} className="text-accent-text underline">Back to {kinds[kind].listLabel}</Link>;
   if (state === "loading") return <DetailSkeleton />;
   if (state === "error") return <div className="space-y-2"><ErrorWithRetry error={error} onRetry={onRetry} />{back}</div>;
   if (state === "forbidden") return <div className="space-y-2"><p role="alert">{forbiddenText(`the ${kinds[kind].listLabel.toLowerCase()}`)}</p>{back}</div>;
   if (state === "notFound") return <div className="space-y-2"><TitleHeading>{name}</TitleHeading><p role="alert">{notFoundText(kind, name)}</p>{back}</div>;
   return (
-    <DetailState.Provider value={{ deleted: state === "deleted" }}>
+    <DeletedContext.Provider value={{ deleted: state === "deleted" }}>
       {state === "deleted" && <p role="alert" className="mb-4 rounded-md border border-bad p-2.5" data-testid="deleted-banner">{deletedText(kind)} {back}</p>}
       {children}
-    </DetailState.Provider>
+    </DeletedContext.Provider>
   );
 }

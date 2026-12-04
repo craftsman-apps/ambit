@@ -7,6 +7,7 @@ import type { RuleView } from "@/api";
 export const kinds = {
   model: { param: "model", listLabel: "Models", word: "model" },
   server: { param: "server", listLabel: "MCP servers", word: "MCP server" },
+  agent: { param: "agent", listLabel: "Agents", word: "agent" },
   // An access rule has a quick look (its panel) and no page yet.
   rule: { param: "rule", listLabel: "Access rules", word: "access rule" },
 } as const;

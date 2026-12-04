@@ -23,6 +23,8 @@ import { DependenciesPage } from "@/routes/dependencies";
 import { KeysPage } from "@/routes/keys";
 import { CLIPage } from "@/routes/cli";
 import { AgentsPage } from "@/routes/agents";
+import { AgentPage } from "@/routes/agent-detail";
+import { AgentEditPage } from "@/routes/agent-edit";
 import { SettingsKeysPage } from "@/routes/settings-keys";
 import { ServiceAccountsPage } from "@/routes/service-accounts";
 import "@fontsource/ibm-plex-sans/400.css";
@@ -71,8 +73,10 @@ const routeTree = rootRoute.addChildren([
   }),
   createRoute({
     getParentRoute: () => rootRoute, path: "/agents", component: AgentsPage,
-    validateSearch: (s: Record<string, unknown>): { agent?: string } => ({ agent: typeof s.agent === "string" ? s.agent : undefined }),
+    validateSearch: (s: Record<string, unknown>): { agent?: string } => ({ agent: objectName(s.agent) }),
   }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/agents/$name", component: AgentPage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/agents/$name/edit", component: AgentEditPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/cli", component: CLIPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/keys", component: SettingsKeysPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/service-accounts", component: ServiceAccountsPage }),

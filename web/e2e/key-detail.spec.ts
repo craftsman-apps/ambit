@@ -5,7 +5,8 @@ import { allKeys, events, ids, key, keysSetup, myKeys } from "./keys-mock";
 
 // The key pages (issue 483): My keys and a key's page, All keys (settings, table, quick look, History) and the service
 // account table and page. Every API answer is a mock: see detail-mock.ts. The kit's contract is in detail-kit.spec.ts.
-test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
+// bypassCSP: the live console's style-src 'self' would refuse the style tag the a11y helper adds (the CI runs this spec against it).
+test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "light", bypassCSP: true });
 test.beforeEach(async ({ page }) => { await signInIfLive(page); });
 
 // No transitions while axe reads the colors: a colour that is half way between light and dark is not a real one.

@@ -352,8 +352,8 @@ test("Apps page adds an app for per-user sign-in and removes it", async ({ page 
   await page.getByRole("button", { name: "Custom app…" }).click();
   await expect(page.getByText(/\/connections\/callback/)).toBeVisible();
   const name = `ui-app-${Date.now().toString(36)}`;
-  await page.getByLabel("Name", { exact: true }).fill(name);
-  await page.getByLabel("Name users see").fill("UI Test App");
+  await page.getByLabel("Name users see").fill(`UI app ${name.slice(7)}`); // the console makes the object name from it: ui-app-<time>
+  await expect(page.getByTestId("saved-as-name")).toHaveText(name);
   await page.getByLabel("Authorization URL").fill("https://auth.example.com/authorize");
   await page.getByLabel("Token URL").fill("https://auth.example.com/token");
   await page.getByLabel(/Revocation URL/).fill("https://api.github.com/applications/ui-client/grant");
@@ -361,7 +361,7 @@ test("Apps page adds an app for per-user sign-in and removes it", async ({ page 
   await page.getByLabel("Client secret").fill("ui-secret-not-shown");
   await page.getByRole("button", { name: "Add app" }).click();
   const row = page.getByTestId(`app-${name}`);
-  await expect(row.getByText("UI Test App")).toBeVisible();
+  await expect(row.getByText(`UI app ${name.slice(7)}`)).toBeVisible();
   await expect(page.getByText("ui-secret-not-shown")).toHaveCount(0);
   await expect(row.getByRole("cell", { name: "Yes", exact: true })).toBeVisible();
   await row.getByRole("button", { name: "Remove" }).click();
@@ -540,7 +540,8 @@ test("admin adds an app from a preset, reads its tools with their own account, a
   await page.getByPlaceholder(/Search/).fill("who am i");
   await page.getByRole("link", { name: /Who am I \(test preset\)/ }).click();
   await expect(page.getByText("/connections/callback").first()).toBeVisible();
-  await page.getByLabel("Name", { exact: true }).fill(name);
+  await page.getByLabel("Name users see").fill(name); // the object name is made from it: the same text
+  await expect(page.getByTestId("saved-as-name")).toHaveText(name);
   await page.getByLabel("Client ID").fill("ambit-connect");
   await page.getByLabel("Client secret").fill("saas-test-client-secret");
   await snap(page, "2-add-from-preset");

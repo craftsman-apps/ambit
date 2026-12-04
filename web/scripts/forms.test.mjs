@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  accountProblems, agentProblems, descriptionProblem, displayNameProblem, groupProblem, keyProblems, listLabels, modelProblems,
+  accountProblems, agentProblems, appProblems, presetProblems, descriptionProblem, displayNameProblem, groupProblem, keyProblems, listLabels, modelProblems,
   ruleProblems, savedAs, savedAsNote, sentence, serverProblems, slugName,
 } from "../src/lib/forms.ts";
 
@@ -123,4 +123,25 @@ test("listLabels and sentence", () => {
   assert.equal(sentence("give the model ID"), "Give the model ID.");
   assert.equal(sentence("Already a sentence."), "Already a sentence.");
   assert.equal(sentence(""), "");
+});
+
+const fieldList = (ps) => ps.map((p) => p.field);
+
+test("appProblems: any display name is accepted; the URLs and the client are the things to give, each with its reason", () => {
+  const ok = { displayName: "GitHub Enterprise (EU) ✓", authorizationURL: "https://github.com/login/oauth/authorize", tokenURL: "https://github.com/login/oauth/access_token", clientID: "id", clientSecret: "secret" };
+  assert.deepEqual(appProblems(ok), []);
+  const none = appProblems({ displayName: " ", authorizationURL: "", tokenURL: "", clientID: "", clientSecret: "" });
+  assert.deepEqual(fieldList(none), ["displayName", "authorizationURL", "tokenURL", "clientID", "clientSecret"]);
+  assert.ok(none.every((p) => p.missing && p.message.length > 10));
+  assert.match(appProblems({ ...ok, displayName: "x".repeat(101) })[0].message, /too long: at most 100 characters \(you typed 101\)/);
+});
+
+test("presetProblems: the preset's own values come first, then the name and the client", () => {
+  const placeholders = [{ name: "tenant", label: "Tenant name" }];
+  const ok = { displayName: "Jira", clientID: "id", clientSecret: "s", placeholders, values: { tenant: "acme" } };
+  assert.deepEqual(presetProblems(ok), []);
+  const none = presetProblems({ ...ok, displayName: "", clientID: "", clientSecret: "", values: {} });
+  assert.deepEqual(fieldList(none), ["tenant", "displayName", "clientID", "clientSecret"]);
+  assert.equal(none[0].message, "Give Tenant name.");
+  assert.deepEqual(presetProblems({ ...ok, placeholders: [] , values: {} }), []);
 });

@@ -215,6 +215,66 @@ test("access rule: a display name, and who and what must be chosen, each with it
   expect(sent[0].body).toMatchObject({ displayName: "Finance: payments / Zürich", allSignedIn: true, models: ["nemotron-3-super"] });
 });
 
+// The Apps page reads /api/apps and /api/presets; setup() answers every other list with [].
+async function appsMocks(page: Page) {
+  const app = { name: "github", displayName: "GitHub", authorizationURL: "", tokenURL: "https://github.com/login/oauth/access_token", revocationURL: "", clientID: "c", scopes: [], ready: "True", message: "", gitManaged: false, createdBy: "x", bound: true };
+  const preset = { id: "jira", version: 1, displayName: "Jira", category: "Work", serverHost: "mcp.example.com", serverURL: "https://mcp.example.com/mcp", scopes: [], setup: "1. Register an app.\n2. Use https://console.example.com/connections/callback",
+    placeholders: [{ name: "tenant", label: "Tenant name", example: "acme" }], clientIDLabel: "Client ID", clientSecretLabel: "Client secret", preview: false, revokes: true, docs: "https://docs.example.com" };
+  await page.route("**/api/apps", (r) => r.request().method() === "GET" ? r.fulfill({ json: { callbackURL: "https://console.example.com/connections/callback", apps: [app] } }) : r.fallback());
+  await page.route("**/api/presets", (r) => r.fulfill({ json: [preset] }));
+  await page.route("**/api/apps/unfinished", (r) => r.fulfill({ json: [] }));
+}
+
+test("app: one name field with any characters; the object name is shown, and what is missing is said with its reason", async ({ page }) => {
+  const sent = await setup(page);
+  await appsMocks(page);
+  await signIn(page);
+  await page.goto("/settings/apps");
+  await page.getByRole("button", { name: "Add an app" }).click();
+  await page.getByRole("button", { name: "Custom app…" }).click();
+  const form = page.getByRole("form", { name: "Add an app" });
+  await expect(form.getByTestId("still-to-do")).toHaveText("To add the app, still to do: Name, Authorization URL, Token URL, Client ID and Client secret.");
+  await form.getByLabel("Name users see").fill("GitHub");
+  await expect(form.getByTestId("saved-as-name")).toHaveText(/^github-[a-z0-9]{4}$/); // github is already an app
+  await expect(form.getByTestId("saved-as")).toContainText("The name github is already used");
+  await form.getByLabel("Name users see").fill("Jira Cloud (EU) ✓");
+  await expect(form.getByTestId("saved-as-name")).toHaveText("jira-cloud-eu");
+  await form.getByRole("button", { name: "Add app" }).press("Enter");
+  await expect(form.getByRole("alert").filter({ hasText: "Give the authorization URL from the provider's OAuth settings." })).toBeVisible();
+  await expect(form.getByRole("alert").filter({ hasText: "Give the client secret" })).toBeVisible();
+  await expect(form.getByLabel("Authorization URL")).toBeFocused();
+  await form.getByLabel("Authorization URL").fill("https://auth.example.com/authorize");
+  await form.getByLabel("Token URL").fill("https://auth.example.com/token");
+  await form.getByLabel("Client ID").fill("id");
+  await form.getByLabel("Client secret").fill("secret-not-real");
+  await snap(page, "form-app-name");
+  await form.getByRole("button", { name: "Add app" }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0].body).toMatchObject({ name: "jira-cloud-eu", displayName: "Jira Cloud (EU) ✓", authorizationURL: "https://auth.example.com/authorize", clientID: "id" });
+});
+
+test("app from a preset: the same name field, the preset's own values, and the object name it sends", async ({ page }) => {
+  const sent = await setup(page);
+  await appsMocks(page);
+  await signIn(page);
+  await page.goto("/settings/apps/add/jira");
+  const form = page.getByRole("form", { name: "Add Jira" });
+  await expect(form.getByLabel("Name users see")).toHaveValue("Jira");
+  await expect(form.getByTestId("still-to-do")).toHaveText("To add Jira, still to do: Tenant name, Client ID and Client secret.");
+  await form.getByRole("button", { name: "Add Jira" }).press("Enter");
+  await expect(form.getByRole("alert").filter({ hasText: "Give Tenant name." })).toBeVisible();
+  await expect(form.getByLabel("Tenant name")).toBeFocused();
+  await form.getByLabel("Tenant name").fill("acme");
+  await form.getByLabel("Name users see").fill("Jira (Acme) / Zürich");
+  await expect(form.getByTestId("saved-as-name")).toHaveText("jira-acme-zurich");
+  await form.getByLabel("Client ID").fill("id");
+  await form.getByLabel("Client secret").fill("secret-not-real");
+  await form.getByRole("button", { name: "Add Jira" }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0].path).toBe("/api/apps/from-preset");
+  expect(sent[0].body).toMatchObject({ preset: "jira", name: "jira-acme-zurich", displayName: "Jira (Acme) / Zürich", values: { tenant: "acme" } });
+});
+
 test("service account: the identity follows the name, and a group the console cannot use is explained", async ({ page }) => {
   const sent = await setup(page);
   await signIn(page);

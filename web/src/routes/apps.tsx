@@ -5,7 +5,10 @@ import { isProposed, sendJSON, useConfig, type PresetView, type PullRequest, typ
 import { Button } from "@/components/ui/button";
 import { PullRequestNotice } from "@/components/pull-request";
 import { Shell, Status } from "@/components/shell";
+import { Field, NameField, SubmitBar, inputClass, useCreateForm } from "@/components/form";
+import { appProblems, savedAs } from "@/lib/forms";
 import { cn } from "@/lib/utils";
+import { newOperation } from "@/routes/app-preset";
 
 type AppView = { name: string; displayName: string; authorizationURL: string; tokenURL: string; revocationURL: string; clientID: string;
   scopes: string[]; ready: string; message: string; gitManaged: boolean; createdBy: string;
@@ -20,47 +23,46 @@ async function get<T>(url: string): Promise<T> {
 const field = "w-full rounded-md border border-line bg-surface px-2.5 py-1.5 font-mono text-body outline-none focus:border-accent";
 const th = "px-3 py-2.5 text-left font-mono text-label font-medium uppercase tracking-[.1em] text-muted";
 
-function AppForm({ callbackURL, onDone }: { callbackURL: string; onDone: () => void }) {
+function AppForm({ callbackURL, taken, onDone }: { callbackURL: string; taken: ReadonlySet<string>; onDone: () => void }) {
   const qc = useQueryClient();
   const repository = useConfig().data?.repository;
-  const [f, setF] = useState({ name: "", displayName: "", authorizationURL: "", tokenURL: "", revocationURL: "", clientID: "", clientSecret: "", scopes: "" });
+  const [operation] = useState(newOperation); // the short code when the name is already used
+  const [f, setF] = useState({ displayName: "", authorizationURL: "", tokenURL: "", revocationURL: "", clientID: "", clientSecret: "", scopes: "" });
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
   const [pr, setPR] = useState<PullRequest | null>(null);
   const save = useMutation({
-    mutationFn: () => sendJSON("POST", "/api/apps", { ...f, scopes: f.scopes.split(/[\s,]+/).filter(Boolean) } satisfies AppInput),
+    // The object name is made from the display name here (the same rule as the "Saved as" line shows); the server checks it.
+    mutationFn: () => sendJSON("POST", "/api/apps", { ...f, displayName: f.displayName.trim(), name: savedAs(f.displayName, 40, "app", taken, operation),
+      scopes: f.scopes.split(/[\s,]+/).filter(Boolean) } satisfies AppInput),
     onSuccess: (res) => { qc.invalidateQueries({ queryKey: ["apps"] }); qc.invalidateQueries({ queryKey: ["connections"] }); if (isProposed(res)) setPR(res.pullRequest); else onDone(); },
   });
+  const form = useCreateForm({ problems: appProblems(f), mutation: save, values: f, send: () => save.mutate(), fields: ["displayName", "name"] });
   if (pr) return <PullRequestNotice pr={pr} repository={repository} onDone={onDone} />;
-  const input = (k: keyof typeof f, label: string, placeholder: string, extra?: { type?: string; required?: boolean; sans?: boolean }) => (
-    <label className="block"><span className="mb-1 block text-muted">{label}</span>
-      <input id={`app-${k}`} type={extra?.type ?? "text"} className={cn(field, extra?.sans && "font-sans")} value={f[k]} onChange={set(k)}
-        placeholder={placeholder} required={extra?.required ?? true} autoComplete="off" /></label>
+  const e = form.errors;
+  const input = (k: keyof typeof f, label: string, placeholder: string, extra?: { type?: string; optional?: boolean }) => (
+    <Field name={k} label={label} error={e[k]} optional={extra?.optional}>
+      {(p) => <input {...p} type={extra?.type ?? "text"} className={inputClass} value={f[k]} onChange={set(k)} placeholder={placeholder} autoComplete={extra?.type === "password" ? "new-password" : "off"} />}
+    </Field>
   );
   return (
-    <form className="space-y-3 rounded-md border border-line p-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }} aria-label="Add an app">
+    <form {...form.form} className="space-y-3 rounded-md border border-line p-4" aria-label="Add an app">
       <h2 className="font-semibold">Add an app</h2>
       <p className="text-small text-muted">
         First register an OAuth app with the provider (for example GitHub, Atlassian or Salesforce) and give it this callback URL:{" "}
         <span className="break-all font-mono text-ink">{callbackURL}</span>
       </p>
-      <div className="grid grid-cols-2 gap-3">
-        {input("name", "Name", "github")}
-        {input("displayName", "Name users see", "GitHub", { sans: true })}
-      </div>
+      <NameField label="Name users see" value={f.displayName} onChange={(v) => setF({ ...f, displayName: v })} error={e.displayName ?? e.name} placeholder="GitHub"
+        naming={{ max: 40, fallback: "app", taken, opSuffix: operation }} />
       {input("authorizationURL", "Authorization URL", "https://github.com/login/oauth/authorize")}
       {input("tokenURL", "Token URL", "https://github.com/login/oauth/access_token")}
-      {input("revocationURL", "Revocation URL (optional, used when someone is offboarded)", "https://provider.example.com/oauth/revoke", { required: false })}
+      {input("revocationURL", "Revocation URL (used when someone is offboarded)", "https://provider.example.com/oauth/revoke", { optional: true })}
       <div className="grid grid-cols-2 gap-3">
         {input("clientID", "Client ID", "")}
         {input("clientSecret", "Client secret", "", { type: "password" })}
       </div>
-      {input("scopes", "Scopes, separated by spaces", "repo read:org", { required: false })}
+      {input("scopes", "Scopes, separated by spaces", "repo read:org", { optional: true })}
       <p className="text-small text-muted">The client secret goes straight into a Kubernetes Secret in the grants namespace. It is not shown again, not written to logs, and never goes to Git.</p>
-      {save.isError && <p className="text-bad" role="alert">{save.error.message}</p>}
-      <div className="flex gap-2">
-        <Button type="submit" className="w-auto" disabled={save.isPending}>Add app</Button>
-        <Button type="button" variant="outline" className="w-auto" onClick={onDone}>Cancel</Button>
-      </div>
+      <SubmitBar label="Add app" verb="add the app" pending={save.isPending} problems={form.problems} formError={form.formError} onCancel={onDone} />
     </form>
   );
 }
@@ -172,7 +174,7 @@ export function AppsPage() {
           {!adding && <Button className="w-auto shrink-0" onClick={() => setAdding(true)}>Add an app</Button>}
         </div>
         {adding && !custom && <PresetGrid onCustom={() => setCustom(true)} />}
-        {adding && custom && q.data && <AppForm callbackURL={q.data.callbackURL} onDone={close} />}
+        {adding && custom && q.data && <AppForm callbackURL={q.data.callbackURL} taken={new Set(q.data.apps.map((a) => a.name))} onDone={close} />}
         <UnfinishedAdditions />
         {bind.isError && <p className="text-bad" role="alert">{bind.error.message}</p>}
         {pr && <PullRequestNotice pr={pr} repository={repository} onDone={() => setPR(null)} />}

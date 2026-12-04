@@ -139,6 +139,36 @@ export function ruleProblems(v: RuleFormValues, naming: boolean): Problem[] {
   return ps;
 }
 
+export type AppForm = { displayName: string; authorizationURL: string; tokenURL: string; clientID: string; clientSecret: string };
+
+// An app (an OAuth app that people connect with their own account): a name, the two provider URLs and the client.
+// The server checks the URLs in detail (https, no query string); the form only says what is missing.
+export function appProblems(v: AppForm): Problem[] {
+  const ps: Problem[] = [];
+  const name = displayNameProblem(v.displayName);
+  if (name) ps.push(name);
+  if (v.authorizationURL.trim() === "") ps.push(required("authorizationURL", "Authorization URL", "Give the authorization URL from the provider's OAuth settings."));
+  if (v.tokenURL.trim() === "") ps.push(required("tokenURL", "Token URL", "Give the token URL from the provider's OAuth settings."));
+  ps.push(...clientProblems(v));
+  return ps;
+}
+
+// The client ID and the client secret, for an app and for an app from a preset.
+export function clientProblems(v: { clientID: string; clientSecret: string }): Problem[] {
+  const ps: Problem[] = [];
+  if (v.clientID.trim() === "") ps.push(required("clientID", "Client ID", "Give the client ID from the app's OAuth settings."));
+  if (v.clientSecret === "") ps.push(required("clientSecret", "Client secret", "Give the client secret from the app's OAuth settings."));
+  return ps;
+}
+
+// An app from a preset: its own values (placeholders, for example a tenant name) come first, then the name and the client.
+export function presetProblems(v: { displayName: string; clientID: string; clientSecret: string; placeholders: { name: string; label: string }[]; values: Record<string, string> }): Problem[] {
+  const ps: Problem[] = v.placeholders.filter((ph) => (v.values[ph.name] ?? "").trim() === "").map((ph) => required(ph.name, ph.label, `Give ${ph.label}.`));
+  const name = displayNameProblem(v.displayName);
+  if (name) ps.push(name);
+  return [...ps, ...clientProblems(v)];
+}
+
 const groupRE = /^[A-Za-z0-9][A-Za-z0-9._@/-]*$/;
 const roleGroups = ["ambit-admins", "ambit-approvers"];
 

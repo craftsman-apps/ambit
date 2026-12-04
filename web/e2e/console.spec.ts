@@ -87,7 +87,7 @@ test("group field suggests known groups, adds and removes chips, and explains wh
   const made = await page.request.post("/api/access-rules", { data: { name: "ui-test-known-group", groups: ["e2e-payments-team"], models: ["nemotron-3-super"] } });
   expect(made.status()).toBe(201);
   try {
-    await page.goto("/access-rules?edit=new");
+    await page.goto("/access-rules/new");
     await expect(page.getByTestId("groups-help")).toContainText("Groups come from your identity provider. Ambit does not create them.");
     await expect(page.getByRole("link", { name: "Groups and console roles" })).toHaveAttribute("href", "https://ambitproject.dev/docs/install#groups-and-console-roles");
     const box = page.getByRole("combobox", { name: "Group names" });
@@ -116,7 +116,7 @@ test("group field suggests known groups, adds and removes chips, and explains wh
 test("a rule can name people by email, alone or with groups", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
   try {
-    await page.goto("/access-rules?edit=new");
+    await page.goto("/access-rules/new");
     await expect(page.getByTestId("people-help")).toHaveText("Prefer groups; use people for exceptions.");
     await page.getByLabel("Name", { exact: true }).fill("ui-test-people");
     const box = page.getByRole("textbox", { name: "Email addresses" });
@@ -142,7 +142,7 @@ test("creating a rule that duplicates another rule shows the refusal", async ({ 
   const made = await page.request.post("/api/access-rules", { data: { name: "ui-test-dup-a", groups: ["e2e-dup"], models: ["nemotron-3-super"] } });
   expect(made.status()).toBe(201);
   try {
-    await page.goto("/access-rules?edit=new");
+    await page.goto("/access-rules/new");
     await page.getByLabel("Name", { exact: true }).fill("ui-test-dup-b");
     await page.getByRole("combobox", { name: "Group names" }).fill("e2e-dup");
     await page.getByRole("combobox", { name: "Group names" }).press("Enter");
@@ -243,7 +243,7 @@ test("Audit lists MCP app requests and refused approvals", async ({ page }) => {
 
 test("rules form offers each server's tools", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.goto("/access-rules?edit=new");
+  await page.goto("/access-rules/new");
   await page.getByLabel(/^time\b/).check();
   await page.getByLabel("Only these tools").check();
   await expect(page.getByLabel("convert_time")).toBeVisible();

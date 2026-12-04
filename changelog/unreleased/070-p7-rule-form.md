@@ -1,0 +1,2 @@
+- Console: an access rule's New and Edit forms are full-width pages (`/access-rules/new` and `/access-rules/<name>/edit`) instead of the narrow side panel. Cancel and Save return to the list with the same filter and the rule selected. The old `?edit=` address still works. In the rule's panel, model and MCP server names are links to their pages, and "New rule with this model" on a model page opens the new rule with that model chosen.
+- Console: Tab no longer leaves a drawer when focus is on a heading that is not a tab stop.

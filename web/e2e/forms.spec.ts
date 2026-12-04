@@ -196,7 +196,7 @@ test("access rule: a display name, and who and what must be chosen, each with it
   await signIn(page);
   await page.goto("/access-rules");
   await page.getByRole("button", { name: "New rule" }).click();
-  const form = page.getByRole("form").filter({ has: page.getByRole("heading", { name: "New access rule" }) });
+  const form = page.getByRole("form", { name: "New access rule" });
   await form.getByLabel("Name", { exact: true }).fill("Finance");
   await expect(form.getByTestId("saved-as-name")).toHaveText(/^finance-[a-z0-9]{4}$|^finance-…$/);
   await form.getByLabel("Name", { exact: true }).fill("Finance: payments / Zürich");

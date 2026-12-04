@@ -93,20 +93,60 @@ export type MyAccess = {
   servers: { server: string; allTools: boolean; tools: string[]; rules: string[] }[];
 };
 
+// An error from the console API: Message is plain words for the person; Field names the form field it belongs to
+// (the server sets it for an input mistake), so a form can show it next to that field.
+export class ApiError extends Error {
+  status: number;
+  field?: string;
+  constructor(message: string, status: number, field?: string) {
+    super(message);
+    this.status = status;
+    this.field = field;
+  }
+}
+
+// What a person reads when the answer has no message of its own.
+export function plainStatus(status: number): string {
+  if (status === 401) return "You are signed out. Sign in again.";
+  if (status === 403) return "You are not allowed to do this. Ask an admin.";
+  if (status === 404) return "The console could not find this. Reload the page and try again.";
+  if (status === 408 || status === 504) return "The console took too long to answer. Try again.";
+  if (status === 409) return "This conflicts with something that already exists. Reload the page and try again.";
+  if (status === 413) return "What you sent is too large.";
+  if (status === 429) return "There were too many requests. Wait a moment and try again.";
+  if (status >= 500) return "The console had a problem. Try again. If it happens again, ask an admin to look at the console log.";
+  return `The console answered with an error (status ${status}).`;
+}
+
+async function failure(r: Response): Promise<ApiError> {
+  const body = await r.json().catch(() => null);
+  const message = typeof body?.error === "string" && body.error !== "" ? body.error : plainStatus(r.status);
+  return new ApiError(message, r.status, typeof body?.field === "string" ? body.field : undefined);
+}
+
+// fetch fails with a TypeError when the console cannot be reached at all.
+async function send(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch {
+    throw new ApiError("Could not reach the console. Check your network connection and try again.", 0);
+  }
+}
+
 export async function getJSON<T>(url: string): Promise<T> {
-  const r = await fetch(url, { credentials: "same-origin" });
-  if (r.status === 401) { window.location.assign("/login"); throw new Error("signed out"); }
-  if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `${url} returned ${r.status}`);
+  const r = await send(url, { credentials: "same-origin" });
+  if (r.status === 401) { window.location.assign("/login"); throw new ApiError("signed out", 401); }
+  if (!r.ok) throw await failure(r);
   return r.json();
 }
 
 export async function sendJSON(method: string, url: string, body?: unknown) {
-  const r = await fetch(url, {
+  const r = await send(url, {
     method, credentials: "same-origin",
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `${method} ${url} returned ${r.status}`);
+  if (!r.ok) throw await failure(r);
   return r.status === 204 ? null : r.json();
 }
 

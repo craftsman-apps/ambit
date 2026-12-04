@@ -137,7 +137,7 @@ export function ModelsPage() {
           <tbody>
             {q.data?.map((m) => (
               <tr key={m.name} className="border-b border-line-soft align-top" data-testid={`model-${m.name}`}>
-                <td className="px-3 py-2.5"><span className="font-mono">{m.name}</span><span className="block text-small text-muted">{m.displayName}</span></td>
+                <td className="px-3 py-2.5"><span>{m.displayName || m.name}</span>{m.displayName && m.displayName !== m.name && <span className="block font-mono text-small text-muted">{m.name}</span>}</td>
                 <td className="px-3 py-2.5 font-mono text-small">{m.model}</td>
                 <td className="px-3 py-2.5">{providerName[m.provider] ?? m.provider}</td>
                 <td className="px-3 py-2.5">{m.allSignedIn ? "Everyone signed in" : m.allowedGroups.length || m.allowedUsers.length ? <>

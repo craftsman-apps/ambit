@@ -81,6 +81,13 @@ kind: ConfigMap
 metadata:
   name: ambit-access-log-base
 data:
+  # The host names whose 401 and 403 answers are the gateway's own refusals (ambit.refusal, #564); the console and its
+  # sign-in share the Gateway and answer 401 and 403 themselves.
+  llmHost: {{ (ternary .Values.llm.host "" (.Values.llm.enabled | default false)) | quote }}
+  mcpHost: {{ (ternary .Values.mcp.host "" (.Values.mcp.enabled | default false)) | quote }}
+  publicHost: {{ (ternary ((.Values.frontDoor | default dict).host | default "") "" ((.Values.frontDoor | default dict).enabled | default false)) | quote }}
+  # "true" when serviceAccounts.enabled is false: the gateways then refuse a valid service account key (reason denied, not no-rule).
+  serviceAccountsOff: {{ ternary "true" "" (eq (toString ((.Values.serviceAccounts | default dict).enabled)) "false") | quote }}
   spec.yaml: |
     targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: ambit }]
     frontend:
@@ -103,6 +110,9 @@ data:
             - { name: ambit.call_id, expression: {{ include "ambit.callId" . | quote }} }
             {{- end }}
             - { name: ambit.identity, expression: {{ include "ambit.identity.kind" . | quote }} }
+            # The displayed prefix (10 characters) of a key that was presented and is not valid: the console names the agent of a key
+            # that a stop deleted by it (docs/agents.md). Never more of the key.
+            - { name: ambit.key_prefix, expression: {{ include "ambit.identity.keyPrefix" . | quote }} }
             # Agents (docs/agents.md), experimental: read only from a verified key or token. The platform is the one the agent's
             # record declares: never a proof, and no policy uses it.
             - { name: ambit.agent, expression: {{ include "ambit.identity.agentAttr" (dict "key" "agent" "claim" "ambit_agent" "root" $) | quote }} }

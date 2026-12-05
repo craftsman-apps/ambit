@@ -23,6 +23,10 @@ Budgets count requests and dollars once a day, in UTC. If you repeat this guide 
 
 Engineering gets 5 requests a day for the whole group, and each person gets 3. The numbers are small only so that you reach them quickly.
 
+**In the console**, as an admin: open **Budgets** and choose **New budget**. Enter the group `engineering`, `5` for **Whole group, requests per day** and `3` for **Each person, requests per day**. Choose **Add budget**.
+
+**Or with kubectl** (for example when you keep your configuration in Git):
+
 ```sh
 kubectl -n ambit-system apply -f - <<'EOF'
 apiVersion: ambitproject.dev/v1alpha1
@@ -41,7 +45,11 @@ A group has one `Budget`. A person in several budgeted groups is counted against
 
 Dollar limits need a price. Ambit counts each answer as `input tokens × input price + output tokens × output price`, from the price on the `Model`. A model without a price is refused to every group that has a dollar limit.
 
-Add a price to `sales-model`. The prices are dollars per million tokens. They are made up for this guide, because the model is free. Then create the budget:
+Add a price to `sales-model`. The prices are dollars per million tokens. They are made up for this guide, because the model is free.
+
+**In the console**, as an admin: open **Models**, choose `sales-model`, and choose **Edit price**. Enter `1` for **Input $ per million** and `4` for **Output $ per million**, then choose **Save price**. Then open **Budgets** and choose **New budget**. Enter the group `sales`, `0.01` for **Group dollars per day** and `0.001` for **Per person dollars per day**, then choose **Add budget**.
+
+**Or with kubectl:**
 
 ```sh
 kubectl -n ambit-system apply -f - <<'EOF'

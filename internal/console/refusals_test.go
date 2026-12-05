@@ -446,3 +446,55 @@ func TestConsoleSignInRefusesOffboardedPeople(t *testing.T) {
 		})
 	}
 }
+
+func TestConsoleSignInRefusesUnverifiedEmail(t *testing.T) {
+	no := map[string]any{"email_verified": nil}
+	for _, c := range []struct {
+		name             string
+		claims           map[string]any
+		connector, email string
+		wantCode         int
+	}{
+		{"verified email signs in", nil, "okta", "dana@acme.com", http.StatusFound},
+		{"email_verified false is refused", map[string]any{"email_verified": false}, "okta", "dana@acme.com", http.StatusForbidden},
+		{"a missing email_verified claim is refused", no, "okta", "dana@acme.com", http.StatusForbidden},
+		{"a string \"true\" is refused", map[string]any{"email_verified": "true"}, "okta", "dana@acme.com", http.StatusForbidden},
+		{"the bootstrap admin with a verified email signs in", nil, "local", BootstrapEmail, http.StatusFound},
+		{"the bootstrap admin is not exempt from the check", map[string]any{"email_verified": false}, "local", BootstrapEmail, http.StatusForbidden},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeIssuer(t)
+			f.connector, f.email, f.claims = c.connector, c.email, c.claims
+			ts, cl := newTestServer(t, f)
+			var got []map[string]string
+			cat := &Catalog{Refusals: &refusal.Recorder{Send: func(r *logspb.LogRecord) {
+				m := map[string]string{}
+				for _, kv := range r.Attributes {
+					m[kv.Key] = kv.Value.GetStringValue()
+				}
+				got = append(got, m)
+			}}}
+			ts.Config.Handler = NewServer(testAuth, testSPA, LoginOptions{Bootstrap: true}, cat)
+			r := signIn(t, ts, cl, f, false)
+			if r.StatusCode != c.wantCode {
+				t.Fatalf("sign-in answered %d, want %d", r.StatusCode, c.wantCode)
+			}
+			if c.wantCode == http.StatusFound {
+				if len(got) != 0 {
+					t.Fatalf("a record for a sign-in that is allowed: %v", got)
+				}
+				return
+			}
+			for _, ck := range r.Cookies() {
+				if ck.Name == SessionCookie && ck.Value != "" {
+					t.Fatal("a session cookie was set for a refused sign-in")
+				}
+			}
+			// The address is only a claim of the identity provider: the record names no person.
+			if len(got) != 1 || got[0]["ambit.refusal.area"] != "console-sign-in" || got[0]["ambit.refusal"] != "email-unverified" ||
+				got[0]["ambit.actor"] != "" || got[0]["ambit.refusal.status"] != "403" {
+				t.Fatalf("%v", got)
+			}
+		})
+	}
+}

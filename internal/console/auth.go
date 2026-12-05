@@ -180,15 +180,24 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var cl struct {
-		Email     string   `json:"email"`
-		Name      string   `json:"name"`
-		Groups    []string `json:"groups"`
-		Federated struct {
+		Email         string   `json:"email"`
+		EmailVerified any      `json:"email_verified"` // only the boolean true counts: a missing or other value is not verified
+		Name          string   `json:"name"`
+		Groups        []string `json:"groups"`
+		Federated     struct {
 			ConnectorID string `json:"connector_id"`
 		} `json:"federated_claims"`
 	}
 	if err := idt.Claims(&cl); err != nil || cl.Email == "" {
 		fail("no-email", "ID token has no email", err)
+		return
+	}
+	if cl.EmailVerified != true { // the address is only a claim of the identity provider: it is not written as the person
+		slog.Warn("sign-in refused: email not verified", "connector", cl.Federated.ConnectorID)
+		if a.onRefused != nil {
+			a.onRefused(refusal.Event{Area: refusal.ConsoleSignIn, Reason: "email-unverified", Status: http.StatusForbidden})
+		}
+		http.Error(w, "Sign-in refused: your identity provider did not say that your email address is verified.", http.StatusForbidden)
 		return
 	}
 	if identity.IsService(cl.Email) { // guard 2: only a service account's key may carry this domain

@@ -25,6 +25,8 @@ const useKeyUse = (admin: boolean) => useQuery({ queryKey: [...agentsKey, "keys"
   queryFn: () => getJSON<KeyList>(admin ? "/api/admin/keys" : "/api/keys") });
 
 const th = "py-1.5 pr-3 font-normal";
+// Names the console never gives an itself-mode agent (internal/console/agents.go): the name made from "stops" gets a suffix.
+const reservedNames: ReadonlySet<string> = new Set(["stops", "stops-ack"]);
 export const Experimental = () => <span className="ml-2 rounded border border-line px-1 align-middle font-sans text-small font-normal text-muted"
   title="The agent API and these screens may change in 0.7.0, with a note in Upgrading. They do not change inside 0.6.x without a note.">Experimental</span>;
 
@@ -62,11 +64,11 @@ function NewAgent({ admin, settings, onClose }: { admin: boolean; settings: Agen
         </fieldset>
       )}
       <NameField value={displayName} onChange={setDisplayName} error={e.displayName ?? e.name} placeholder="Grok Bot for sales"
-        naming={itself ? { max: 40, fallback: "agent", taken: new Set() } : undefined} />
+        naming={itself ? { max: 40, fallback: "agent", taken: reservedNames } : undefined} />
       <PlatformField value={platform} onChange={setPlatform} error={e.platform} />
       {itself && (
         <div className="space-y-3">
-          <p className="text-small text-muted">Calls are recorded as <span className="font-mono">{(displayName.trim() ? savedAs(displayName, 40, "agent", new Set()) : "<name>") + "@svc.ambit.internal"}</span>. The name cannot be used again.</p>
+          <p className="text-small text-muted">Calls are recorded as <span className="font-mono">{(displayName.trim() ? savedAs(displayName, 40, "agent", reservedNames) : "<name>") + "@svc.ambit.internal"}</span>. The name cannot be used again.</p>
           <Field name="group" label="Group" error={e.group} hint="The agent gets what AccessRules and Budgets give this group, and then only what its scope names.">
             {(p) => <><input {...p} className={field} value={group} list="agent-groups" onChange={(ev) => setGroup(ev.target.value)} placeholder="ops" />
               <datalist id="agent-groups">{groups.data?.filter((g) => !["ambit-admins", "ambit-approvers"].includes(g.name)).map((g) => <option key={g.name} value={g.name} />)}</datalist></>}

@@ -20,6 +20,7 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/auditsql"
+	"github.com/craftsman-apps/ambit/internal/controller"
 )
 
 // Audit answers from the gateway's access logs in ClickHouse (journey A5: "every call User01 made in
@@ -37,6 +38,9 @@ type Audit struct {
 	// AgentOwners returns each agent's owner as the records say now (agent name to owner); nil means none are known.
 	// Audit adds it to a call as agentOwnerNow; the call itself keeps the owner at issue.
 	AgentOwners func(ctx context.Context) (map[string]string, error)
+	// KeyAgents returns the keys that a stop deleted, by displayed prefix, with the agent and the time of the stop (key history);
+	// nil means none are known. Audit adds the agent to a call made with such a key after the stop (Call.KeyAgent), as a hint.
+	KeyAgents func(ctx context.Context) (map[string][]DeletedKey, error)
 
 	sumMu sync.Mutex
 	sum   summaryState
@@ -132,6 +136,16 @@ type Call struct {
 	GrantID           string `json:"grantId,omitempty"`
 	TokenIssuer       string `json:"tokenIssuer,omitempty"`
 	Ingress           string `json:"ingress,omitempty"`
+	// Refusal is why the gateway refused the call (ambit.refusal): a code, invalid-key, no-credentials, offboarded, agent-stopped,
+	// source-range, agent-scope, console-test, no-rule, unpriced-model or denied; empty for a call nobody refused. Limit and
+	// LimitGroup say which Budget limit refused a 429 (ambit.limit, ambit.limit_group). KeyPrefix is the displayed prefix (10
+	// characters, never more of the key) of a key that was presented and is not valid; KeyAgent is the agent whose key a stop
+	// deleted, found by that prefix in the key history (never read from the record: the key was no longer valid).
+	Refusal    string `json:"refusal,omitempty"`
+	Limit      string `json:"limit,omitempty"`
+	LimitGroup string `json:"limitGroup,omitempty"`
+	KeyPrefix  string `json:"keyPrefix,omitempty"`
+	KeyAgent   string `json:"keyAgent,omitempty"`
 	// ConsoleTest is true for a call made with a console test key (a test button press): ambit.console_test is "1".
 	// It is the only call the console itself makes for a person; the Audit page tags it and the export has a column.
 	ConsoleTest bool `json:"consoleTest,omitempty"`
@@ -141,7 +155,11 @@ type Call struct {
 // every query that reads calls.
 const agentColumns = `LogAttributes['ambit.agent'], LogAttributes['ambit.agent_mode'], LogAttributes['ambit.agent_owner_at_issue'],
        LogAttributes['ambit.platform_declared'], LogAttributes['ambit.grant_id'], LogAttributes['ambit.token_issuer'], LogAttributes['ambit.ingress'],
-       LogAttributes['ambit.console_test'] = '1'`
+       LogAttributes['ambit.console_test'] = '1', ` + refusalColumns
+
+// refusalColumns are the access-log attributes of why a call was refused (#564), in the order of Call's Refusal, Limit, LimitGroup
+// and KeyPrefix; they come after the agent columns in every query that reads calls.
+const refusalColumns = `LogAttributes['ambit.refusal'], LogAttributes['ambit.limit'], LogAttributes['ambit.limit_group'], LogAttributes['ambit.key_prefix']`
 
 // Compression is the guard's records of one call's result: one part per compressed text, and the sums.
 type Compression struct {
@@ -209,6 +227,12 @@ const callModelSQL = `if(LogAttributes['gen_ai.request.model'] != '', LogAttribu
 // a tool refusal; failed is any other error or a status of 400 and up; the rest is OK.
 const plainSQL = `c_outcome IN ('n/a', 'allow')`
 
+// A call with ambit.refusal is refused when its answer was a failure too (a status of 400 and up, or an error: an MCP refusal is a
+// JSON-RPC error inside a 200). The reason alone is not enough: for a short time after a rules change the access log still has
+// the old rules, and a call the new rules serve would carry a reason (security review of #570, S1). A 429 with ambit.limit is a
+// Budget refusal. Keep it equal to refused() in web/src/lib/audit-call.ts, to callOutcome in evidence_audit.go and to the
+// classifier in internal/auditsql.
+//
 // A refusal of ambit-guard in the request phase (an argument limit, a tool that is not approved or changed, a fail-closed
 // refusal) is a status 200 with the JSON-RPC error text "mcp: mcpGuardrails rejected: <the guard's reason>" (measured on
 // agentgateway v1.7.0, #565). The match is anchored on that text, so words in a tool name or a provider's error do not make a
@@ -220,7 +244,8 @@ const guardDeniedCode = "-32001"
 const callErrorSQL = `if(LogAttributes['error'] != '', LogAttributes['error'], if(LogAttributes['mcp.error.code'] != '', concat('MCP error ', LogAttributes['mcp.error.code']), ''))`
 const policyRefusedSQL = `(c_status IN ('401', '403') OR (c_status = '429' AND match(LogAttributes['error'], '(?i)rate limit'))
        OR match(LogAttributes['error'], 'Unknown tool|authorization denied for tool|changed since it was approved|^mcp: mcpGuardrails rejected: ')
-       OR LogAttributes['mcp.error.code'] = '` + guardDeniedCode + `')`
+       OR LogAttributes['mcp.error.code'] = '` + guardDeniedCode + `'
+       OR (LogAttributes['ambit.refusal'] != '' AND ` + errorSQL + `) OR (c_status = '429' AND LogAttributes['ambit.limit'] != ''))`
 const errorSQL = `(` + callErrorSQL + ` != '' OR toUInt16OrZero(c_status) >= 400)`
 const refusedSQL = `(c_outcome = 'refused' OR (` + plainSQL + ` AND ` + policyRefusedSQL + `))`
 const failedSQL = `(` + plainSQL + ` AND NOT ` + policyRefusedSQL + ` AND ` + errorSQL + `)`
@@ -243,6 +268,7 @@ const callsWhere = `WHERE LogAttributes['ambit.kind'] = '' -- gateway records on
   AND ({call:String} = '' OR LogAttributes['ambit.call_id'] = {call:String})
   AND ({identity:String} = '' OR LogAttributes['ambit.identity'] = {identity:String})
   AND ({guard:String} = '' OR ({guard:String} = 'any' AND hasAny(` + guardActionsSQL + `, ['reject', 'audit', 'mask']))) -- a guard acted: rejected, would have rejected (audit mode) or masked
+  AND ({refusal:String} = '' OR LogAttributes['ambit.refusal'] = {refusal:String} OR ({refusal:String} = 'any' AND LogAttributes['ambit.refusal'] != '')) -- why the gateway refused: a reason code, or any
   AND ({calls_only:UInt8} = 0 OR LogAttributes['mcp.method.name'] IN ('', 'tools/call')) -- not the protocol messages
   AND ({outcome:String} = '' OR ({outcome:String} = 'refused' AND ` + refusedSQL + `)
        OR ({outcome:String} = 'failed' AND ` + failedSQL + `)
@@ -293,9 +319,9 @@ WHERE LogAttributes['ambit.kind'] = '' AND LogAttributes['jwt.email'] = {email:S
 // that many of the newest calls (paging). Guard is "any": only calls the prompt guard acted on (rejected, would have
 // rejected in audit mode, or masked); it is how the Overview counts guard findings.
 type CallFilter struct {
-	Agent, Platform, Ingress, Model, Server, Tool, Outcome, Key, Identity, Guard, Call string
-	CallsOnly                                                                          bool
-	Offset                                                                             int
+	Agent, Platform, Ingress, Model, Server, Tool, Outcome, Key, Identity, Guard, Call, Refusal string
+	CallsOnly                                                                                   bool
+	Offset                                                                                      int
 }
 
 // subjects reads the token subjects seen with an email: two steps, because ClickHouse 26.3 fails on IN (subquery) inside
@@ -326,7 +352,7 @@ func (f CallFilter) params(email string, subs []string, from, to time.Time) clic
 		calls = "1"
 	}
 	return clickhouse.Parameters{"email": chString(email), "subs": arrayLiteral(subs), "agent": f.Agent, "platform": f.Platform, "ingress": f.Ingress,
-		"model": chString(f.Model), "server": chString(f.Server), "tool": chString(f.Tool), "outcome": f.Outcome, "key": f.Key, "identity": f.Identity, "guard": f.Guard, "call": chString(f.Call), "calls_only": calls,
+		"model": chString(f.Model), "server": chString(f.Server), "tool": chString(f.Tool), "outcome": f.Outcome, "key": f.Key, "identity": f.Identity, "guard": f.Guard, "call": chString(f.Call), "refusal": f.Refusal, "calls_only": calls,
 		"from": from.UTC().Format("2006-01-02 15:04:05.000000000"), "to": to.UTC().Format("2006-01-02 15:04:05.000000000")}
 }
 
@@ -362,7 +388,8 @@ func (a *Audit) Calls(ctx context.Context, email string, from, to time.Time, lim
 		var requested string
 		if err := rows.Scan(&c.Time, &c.Email, &c.Route, &c.Method, &c.Server, &c.Tool, &c.Model, &c.Status, &c.Error, &c.InputTokens, &c.OutputTokens,
 			&requested, &c.Label, &c.LabelReason, &c.KeyID, &c.Identity, &c.Subject, &c.AccessMode, &c.Mark, &c.RulesVersion, &c.Outcome, &c.Path, &c.PromptGuard, &c.CallID,
-			&c.Agent, &c.AgentMode, &c.AgentOwnerAtIssue, &c.PlatformDeclared, &c.GrantID, &c.TokenIssuer, &c.Ingress, &c.ConsoleTest); err != nil {
+			&c.Agent, &c.AgentMode, &c.AgentOwnerAtIssue, &c.PlatformDeclared, &c.GrantID, &c.TokenIssuer, &c.Ingress, &c.ConsoleTest,
+			&c.Refusal, &c.Limit, &c.LimitGroup, &c.KeyPrefix); err != nil {
 			return nil, err
 		}
 		c.Router = routerOf(requested, c.Model)
@@ -809,6 +836,37 @@ func (a *Audit) agentOwnerNow(ctx context.Context) func(string) string {
 	return func(agent string) string { return owners[agent] }
 }
 
+// keyAgentLookup names the agent of a key that a stop deleted, by the key's displayed prefix and the time of the call: such a
+// call is an invalid key with no agent in its record, only the prefix. The key history is read once, on the first use. The name
+// is a hint: the call is named only for 30 days after the stop (NameKeyAgent), and not at all when keys of two agents fit.
+func (a *Audit) keyAgentLookup(ctx context.Context) func(prefix string, at time.Time) string {
+	var keys map[string][]DeletedKey
+	loaded := false
+	return func(prefix string, at time.Time) string {
+		if a.KeyAgents == nil || prefix == "" {
+			return ""
+		}
+		if !loaded {
+			loaded = true
+			var err error
+			if keys, err = a.KeyAgents(ctx); err != nil {
+				slog.Warn("agents of deleted keys unknown", "err", err)
+			}
+		}
+		return NameKeyAgent(keys[prefix], at)
+	}
+}
+
+// addKeyAgents sets KeyAgent on the calls made with a key that is not valid.
+func (a *Audit) addKeyAgents(ctx context.Context, calls []Call) {
+	agentOf := a.keyAgentLookup(ctx)
+	for i := range calls {
+		if calls[i].Identity == "invalid key" {
+			calls[i].KeyAgent = agentOf(calls[i].KeyPrefix, calls[i].Time)
+		}
+	}
+}
+
 // filterValue: an agent name or a declared platform in a query (empty allowed).
 var filterValue = regexp.MustCompile(`^[a-z0-9._-]{0,64}$`)
 
@@ -839,7 +897,7 @@ var identities = map[string]string{"": "", "key": "key", "service-account": "ser
 // newest calls. A key must be a key ID: a pasted key is refused without being repeated.
 func callFilter(q url.Values) (CallFilter, int, error) {
 	f := CallFilter{Agent: q.Get("agent"), Platform: q.Get("platform_declared"), Ingress: q.Get("ingress"), Model: q.Get("model"),
-		Server: q.Get("server"), Tool: q.Get("tool"), Outcome: q.Get("outcome"), Key: q.Get("key"), Identity: q.Get("identity"), Guard: q.Get("guard"), Call: q.Get("call")}
+		Server: q.Get("server"), Tool: q.Get("tool"), Outcome: q.Get("outcome"), Key: q.Get("key"), Identity: q.Get("identity"), Guard: q.Get("guard"), Call: q.Get("call"), Refusal: q.Get("refusal")}
 	if f.Guard != "" && f.Guard != "any" {
 		return f, 0, fmt.Errorf("guard is any")
 	}
@@ -850,6 +908,9 @@ func callFilter(q url.Values) (CallFilter, int, error) {
 	}
 	if !filterValue.MatchString(f.Agent) || !filterValue.MatchString(f.Platform) {
 		return f, 0, fmt.Errorf("agent and platform_declared are names (letters, digits, . _ -)")
+	}
+	if f.Refusal != "" && f.Refusal != "any" && !slices.Contains(controller.RefusalCodes, f.Refusal) {
+		return f, 0, fmt.Errorf("refusal is any or one of %s", strings.Join(controller.RefusalCodes, ", "))
 	}
 	if f.Ingress != "" && f.Ingress != "private" && f.Ingress != "public" {
 		return f, 0, fmt.Errorf("ingress is private or public")
@@ -985,6 +1046,7 @@ func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter
 				calls[i].AgentOwnerNow = owner(calls[i].Agent)
 			}
 		}
+		a.addKeyAgents(r.Context(), calls)
 		// limited: more calls match than this answer holds (the next page, or a narrower period).
 		writeJSON(w, http.StatusOK, map[string]any{"email": email, "agent": f.Agent, "platform_declared": f.Platform, "ingress": f.Ingress,
 			"model": f.Model, "server": f.Server, "tool": f.Tool, "call": f.Call, "outcome": f.Outcome, "key": f.Key, "identity": q.Get("identity"),

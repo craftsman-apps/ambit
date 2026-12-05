@@ -1,8 +1,8 @@
-import { useId, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { ApiError } from "@/api";
 import { DayBars, dayName, type BarDay } from "@/components/day-bars";
-import { Button } from "@/components/ui/button";
+import { ErrorWithRetry, Lines } from "@/components/detail";
 import { ago, bars, compact, nameList, risen, SEVERITY_WORDS, strip, trend, unpricedShare, type AttentionItem, type CardStatus, type Severity } from "@/lib/overview";
 import type { UsageSummary } from "@/lib/overview-data";
 import { cn } from "@/lib/utils";
@@ -31,6 +31,15 @@ export function NeedsYou({ items, total, personalKeys, loading, failed = [], onR
   const limit = wide ? 5 : 3;
   const s = strip(items, limit, open);
   const canFold = items.length > limit + 1;
+  // "Show all" puts the new lines before its own button, so focus moves to the first new line: Tab then goes forward through
+  // them. "Show fewer" keeps focus on the button, which is still there. A status line says what happened (issue #528).
+  const lines = useRef<HTMLUListElement>(null);
+  const firstNew = useRef<number | null>(null);
+  useEffect(() => {
+    if (open && firstNew.current !== null) lines.current?.children[firstNew.current]?.querySelector("a")?.focus();
+    firstNew.current = null;
+  }, [open]);
+  const toggle = () => { if (!open) firstNew.current = s.shown.length; setOpen(!open); };
   return (
     <section aria-labelledby={`${list}-h`} data-testid="needs-you" className="rounded-md border border-line bg-surface">
       <h2 id={`${list}-h`} className="flex items-baseline gap-2 border-b border-line-soft px-4 py-2.5 font-semibold">
@@ -41,7 +50,7 @@ export function NeedsYou({ items, total, personalKeys, loading, failed = [], onR
         : items.length === 0
         ? failed.length === 0 && <p className="px-4 py-3" data-testid="needs-you-calm">Nothing needs you.</p>
         : (
-          <ul id={list} className="divide-y divide-line-soft">
+          <ul id={list} ref={lines} className="divide-y divide-line-soft">
             {s.shown.map((i) => (
               <li key={`${i.kind}-${i.severity}`} data-testid={`need-${i.kind}`} data-severity={i.severity}
                 className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5">
@@ -55,11 +64,12 @@ export function NeedsYou({ items, total, personalKeys, loading, failed = [], onR
           </ul>
         )}
       {canFold && (
-        <button type="button" aria-expanded={open} aria-controls={list} data-testid="needs-you-toggle" onClick={() => setOpen(!open)}
+        <button type="button" aria-expanded={open} aria-controls={list} data-testid="needs-you-toggle" onClick={toggle}
           className="w-full border-t border-line-soft px-4 py-2.5 text-left text-accent-text hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-text">
           {open ? "Show fewer" : `Show all ${s.total} · ${s.hidden.length} more line${s.hidden.length === 1 ? "" : "s"}: ${s.hiddenWords}`}
         </button>
       )}
+      {canFold && <p className="sr-only" role="status" data-testid="needs-you-live">{open ? `All ${s.total} items are shown, ${s.shown.length} lines.` : ""}</p>}
       {failed.length > 0 && (
         <p className={cn("px-4 py-2.5", items.length > 0 && "border-t border-line-soft text-small")} role="status" data-testid="needs-you-failed">
           Some checks could not be read: {failed.join(", ")}. This list may be incomplete.{" "}
@@ -109,12 +119,13 @@ export function StatusWord({ s }: { s: CardStatus }) {
 }
 
 export type CardState = { loading?: boolean; error?: unknown; retry?: () => void };
-const errorWords = (e: unknown) => e instanceof ApiError && e.status === 403 ? "You are not allowed to see this." : e instanceof Error ? e.message : "This could not be read.";
+// The loading lines and the error with Retry are the detail kit's (components/detail.tsx), so every page reads the same.
+const Loading = () => <div className="mt-3" role="status" aria-label="Loading"><Lines /></div>;
 
 // One card anatomy for all areas: title and one status word, one number with its caption, at most 4 rows (or one line
 // when all is well), one footer link. The grid gives every card of a row the same height; the footer sits at the bottom.
 export function OverviewCard({ id, title, status, main, caption, rows, quiet, footer, state }: {
-  id: string; title: string; status: CardStatus; main?: ReactNode; caption?: ReactNode; rows?: ReactNode[]; quiet?: ReactNode;
+  id: string; title: string; status?: CardStatus; main?: ReactNode; caption?: ReactNode; rows?: ReactNode[]; quiet?: ReactNode;
   footer: { to: string; label: string; search?: Record<string, string> }; state?: CardState;
 }) {
   const h = useId();
@@ -124,15 +135,11 @@ export function OverviewCard({ id, title, status, main, caption, rows, quiet, fo
     <section aria-labelledby={h} data-testid={`card-${id}`} aria-busy={state?.loading || undefined} className="flex min-h-48 flex-col rounded-md border border-line bg-surface p-4">
       <header className="flex items-center justify-between gap-2">
         <h2 id={h} className="font-mono text-label font-medium uppercase tracking-[.12em] text-muted">{title}</h2>
-        {!state?.loading && !state?.error && <StatusWord s={status} />}
+        {status && !state?.loading && !state?.error && <StatusWord s={status} />}
       </header>
-      {state?.loading ? <p className="mt-3 text-muted" role="status">Loading…</p>
-        : state?.error ? (
-          <div className="mt-3 space-y-2" role="alert">
-            <p className="text-bad">{errorWords(state.error)}</p>
-            {state.retry && <Button type="button" variant="outline" className="w-auto py-1" onClick={state.retry}>Retry</Button>}
-          </div>
-        ) : (
+      {state?.loading ? <Loading />
+        : state?.error ? <div className="mt-3"><ErrorWithRetry error={state.error} onRetry={state.retry} /></div>
+        : (
           <>
             {main !== undefined && <div className="mt-2 text-2xl font-semibold tabular-nums" data-testid="card-main">{main}</div>}
             {caption && <div className="text-small text-muted">{caption}</div>}
@@ -177,12 +184,12 @@ export function ChartCard({ data, state, today }: { data?: UsageSummary; state: 
         <h2 id={h} className="font-mono text-label font-medium uppercase tracking-[.12em] text-muted">Calls, last 7 days</h2>
         {!state.loading && !state.error && <StatusWord s={status} />}
       </header>
-      {state.loading ? <p className="mt-3 text-muted" role="status">Loading…</p>
+      {state.loading ? <Loading />
         : state.error ? (
-          <div className="mt-3 space-y-2" role="alert">
-            <p className="text-bad">{state.error instanceof ApiError && state.error.status === 404
-              ? "No audit trail: Ambit cannot show calls until the audit trail is on." : errorWords(state.error)}</p>
-            {state.retry && <Button type="button" variant="outline" className="w-auto py-1" onClick={state.retry}>Retry</Button>}
+          <div className="mt-3">
+            {state.error instanceof ApiError && state.error.status === 404
+              ? <p className="text-bad" role="alert">No audit trail: Ambit cannot show calls until the audit trail is on.</p>
+              : <ErrorWithRetry error={state.error} onRetry={state.retry} />}
           </div>
         ) : (
           <div className="mt-2 grid gap-4 min-[900px]:grid-cols-[1fr_16rem]">
@@ -208,7 +215,7 @@ export function ChartCard({ data, state, today }: { data?: UsageSummary; state: 
           </div>
         )}
       <p className="mt-3 flex flex-wrap items-baseline justify-between gap-2">
-        <Link to="/usage" className="text-accent-text underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-text">Open Usage</Link>
+        <Link to="/usage" search={{ period: "7d" }} className="text-accent-text underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-text">Open Usage</Link>
         <span className="text-small text-muted">Days are UTC. Cost is an estimate at the current model prices.</span>
       </p>
     </section>

@@ -239,11 +239,11 @@ func TestCallsSelectPromptGuard(t *testing.T) {
 			t.Errorf("callsSQL lacks %s", want)
 		}
 	}
-	// The prompt guard and the call ID (#203) are fields 23 and 24 of the 32 Calls scans; the last eight are the agent
-	// attributes (docs/agents.md) and the console-test mark.
+	// The prompt guard and the call ID (#203) are fields 23 and 24 of the 36 Calls scans; then eight are the agent
+	// attributes (docs/agents.md) and the console-test mark, and the last four say why the gateway refused (#564).
 	sel := callsSQL[strings.Index(callsSQL, "SELECT Timestamp"):strings.Index(callsSQL, "FROM otel_logs")]
-	if n := topLevelCommas(sel) + 1; n != 32 {
-		t.Errorf("callsSQL selects %d columns, Calls scans 32:\n%s", n, sel)
+	if n := topLevelCommas(sel) + 1; n != 36 {
+		t.Errorf("callsSQL selects %d columns, Calls scans 36:\n%s", n, sel)
 	}
 }
 
@@ -405,7 +405,7 @@ func TestCallFilterParsing(t *testing.T) {
 // The list and its count use one filter, and every filter is a parameter.
 func TestCallsSQLSharesTheFilterWithTheCount(t *testing.T) {
 	for _, p := range []string{"{email:String}", "{agent:String}", "{platform:String}", "{ingress:String}", "{model:String}", "{server:String}", "{tool:String}",
-		"{outcome:String}", "{key:String}", "{identity:String}", "{guard:String}", "{calls_only:UInt8}", "{from:DateTime64(9)}", "{to:DateTime64(9)}"} {
+		"{outcome:String}", "{key:String}", "{identity:String}", "{guard:String}", "{refusal:String}", "{calls_only:UInt8}", "{from:DateTime64(9)}", "{to:DateTime64(9)}"} {
 		if !strings.Contains(callsSQL, p) || !strings.Contains(callsCountSQL, p) {
 			t.Errorf("a query does not use %s", p)
 		}

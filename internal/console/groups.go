@@ -79,7 +79,11 @@ func (g *GroupStore) recordOnce(ctx context.Context, groups []string, today stri
 	} else if err != nil {
 		return err
 	}
-	known := parseKnownGroups(cm.Data["groups"])
+	known, err := parseKnownGroupsStrict(cm.Data["groups"])
+	if err != nil {
+		// Writing now would replace every group seen before with today's: the console would then report them as never seen.
+		return fmt.Errorf("%s is not a list of groups; it is left as it is (fix or delete it): %w", groupsConfigMap, err)
+	}
 	idx := map[string]int{}
 	for i, k := range known {
 		idx[k.Name] = i

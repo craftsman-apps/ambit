@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -245,49 +246,64 @@ func TestModelOperationRetryFindsItsOpenPullRequest(t *testing.T) {
 
 // Two requests for one name that see each other must not both lose: the older one (then the one whose name sorts first)
 // stays, whichever of the two looks.
-func TestOfTwoRequestsForOneNameExactlyOneLoses(t *testing.T) {
+func TestOfTwoRequestsForOneNameTheOlderStaysAndATieLosesBoth(t *testing.T) {
 	_, c, _ := raceFixture(t, nil, interceptor.Funcs{})
-	a, b := "jira-cloud-aaaaa", "jira-cloud-bbbbb"
-	for _, n := range []string{a, b} {
-		q := &v1.ServerRequest{ObjectMeta: metav1.ObjectMeta{Name: n, Namespace: testNS}, Spec: v1.ServerRequestSpec{ServerName: "jira-cloud", RequestedBy: "user01@example.com"}}
+	old := metav1.NewTime(time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC))
+	same := metav1.NewTime(old.Add(time.Second))
+	// "aaaaa" and "bbbbb" were made in the same second: the names say nothing about who wrote first.
+	// "ccccc" is a second older than the two.
+	for n, ts := range map[string]metav1.Time{"jira-cloud-ccccc": old, "jira-cloud-aaaaa": same, "jira-cloud-bbbbb": same} {
+		q := &v1.ServerRequest{ObjectMeta: metav1.ObjectMeta{Name: n, Namespace: testNS, CreationTimestamp: ts}, Spec: v1.ServerRequestSpec{ServerName: "jira-cloud", RequestedBy: "user01@example.com"}}
 		if err := c.Create(t.Context(), q); err != nil {
 			t.Fatal(err)
 		}
 	}
 	cat := &Catalog{Client: c, Namespace: testNS}
-	lost := map[string]bool{}
-	for _, n := range []string{a, b} {
+	for n, want := range map[string]bool{"jira-cloud-ccccc": false, "jira-cloud-aaaaa": true, "jira-cloud-bbbbb": true} {
 		var q v1.ServerRequest
 		if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: n}, &q); err != nil {
 			t.Fatal(err)
 		}
-		l, err := cat.losesTheName(httptest.NewRequest("GET", "/", nil), &q)
-		if err != nil {
-			t.Fatal(err)
+		got, err := cat.losesTheName(httptest.NewRequest("GET", "/", nil), &q)
+		if err != nil || got != want {
+			t.Errorf("%s: loses %v (%v), want %v", n, got, err, want)
 		}
-		lost[n] = l
-	}
-	if lost[a] || !lost[b] {
-		t.Fatalf("lost: %v, want only %s", lost, b)
 	}
 }
 
-// Our request is the one that stays: it is created, answered 201, and the other writer's later request is the loser.
-func TestOlderServerRequestStaysWhenAnotherIsWrittenAfterIt(t *testing.T) {
-	h, c, a := raceFixture(t, nil, interceptor.Funcs{Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+// Another writer's request is created after ours, in a later second (or in the same second: tie true) and before ours looks.
+func lateRequestFixture(t *testing.T, late metav1.Time) (http.Handler, client.Client, *Auth) {
+	return raceFixture(t, nil, interceptor.Funcs{Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 		err := cl.Create(ctx, obj, opts...)
 		if q, ok := obj.(*v1.ServerRequest); ok && q.Name != "zzz-late" && err == nil {
-			late := &v1.ServerRequest{ObjectMeta: metav1.ObjectMeta{Name: "zzz-late", Namespace: testNS}, Spec: v1.ServerRequestSpec{ServerName: q.Spec.ServerName, RequestedBy: "user02@example.com", Server: v1.ServerSpec{Image: echoDigest, Transport: "stdio"}}}
-			if cerr := cl.Create(ctx, late); cerr != nil {
+			lq := &v1.ServerRequest{ObjectMeta: metav1.ObjectMeta{Name: "zzz-late", Namespace: testNS, CreationTimestamp: late}, Spec: v1.ServerRequestSpec{ServerName: q.Spec.ServerName, RequestedBy: "user02@example.com", Server: v1.ServerSpec{Image: echoDigest, Transport: "stdio"}}}
+			if cerr := cl.Create(ctx, lq); cerr != nil {
 				t.Fatal(cerr)
 			}
 		}
 		return err
 	}})
+}
+
+// Our request is the one that stays: it is created, answered 201, and the other writer's later request is the loser.
+func TestOlderServerRequestStaysWhenAnotherIsWrittenAfterIt(t *testing.T) {
+	h, c, a := lateRequestFixture(t, metav1.NewTime(time.Now().Add(time.Second)))
 	if r := do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "jira-cloud", Image: echoDigest}); r.Code != http.StatusCreated {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
 	if got := waitingRequests(t, c); len(got) != 2 { // the late writer withdraws its own when it looks
+		t.Fatalf("waiting: %v", got)
+	}
+}
+
+// Two requests made in the same second, whose names sort in any order: each sees the other, and both are taken back
+// (the caller's own name is refused). No two requests wait for one name.
+func TestSameSecondRequestsAreBothTakenBackWhateverTheirNames(t *testing.T) {
+	h, c, a := lateRequestFixture(t, metav1.Time{}) // the fake gives ours no time either: equal
+	if r := do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "jira-cloud", Image: echoDigest}); r.Code != http.StatusBadRequest {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if got := waitingRequests(t, c); len(got) != 1 || got["zzz-late"] == "" { // the late one was made without a handler: it has nothing to withdraw it
 		t.Fatalf("waiting: %v", got)
 	}
 }

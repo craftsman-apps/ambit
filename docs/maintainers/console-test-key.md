@@ -220,7 +220,7 @@ The result is a short text in plain words and a status line. The model's first l
 | 502, 504, provider error | "The provider failed: <provider's error, cut and cleaned>." |
 | MCP `initialize` failed | "The gateway could not open a session with <server>." |
 | MCP `tools/list` | "N read-only tools: a, b, c. (The full list is above.)" |
-| MCP `tools/call` | "<tool> answered in 0.4 s: <first line>" or "<tool> is not allowed for you" or "<tool> needs arguments; the test sends none" |
+| MCP `tools/call` | "<tool> answered in 0.4 s: <first line>"; "<tool> is not allowed for you" (outcome refused) when the gateway answers 403, or HTTP 400 with the JSON-RPC error -32602 (what the real gateway answers for a tool the rules hide; measured on kind, 2026-12-05; another protocol error, for example a timeout, is "Failed"); "Reached <tool>. It needs arguments that the test does not send." (outcome `reached`, neutral) when the tool says that a required argument is missing (the words of the common MCP SDKs; a tool that words it differently is shown as its own error) |
 | Console refuses (limits, keys off, not the writer, gateway not ready, cannot reach the gateway) | One fixed sentence for each, with the reason. |
 
 ## Tests (mapped to the issue's "Done means")

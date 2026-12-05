@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/craftsman-apps/ambit/internal/refusal"
 )
 
 // tokenHook is Hydra's oauth2.token_hook, called for every grant. It is the only thing that stops a *refresh*: the
@@ -31,25 +33,29 @@ func (s *Server) tokenHook(w http.ResponseWriter, r *http.Request) {
 	agent, _ := in.Session.Extra["ambit_agent"].(string)
 	grant, _ := in.Session.Extra["ambit_grant"].(string)
 	email, _ := in.Session.Extra["email"].(string)
+	refused := func(reason string, status int) { // the person, the agent and the grant are in the request
+		s.refuse(refusal.Event{Area: refusal.OAuthToken, Reason: reason, Actor: email, Agent: agent, Grant: grant, Client: in.Request.ClientID, Status: status})
+		w.WriteHeader(status)
+	}
 	// Every grant of this server is made at the consent page and carries an agent, a grant and an email. A request
 	// without them is not ours, or is damaged: it is refused, never allowed because nothing matched.
 	if agent == "" || grant == "" || email == "" || len(in.Request.GrantTypes) == 0 {
 		mHook.WithLabelValues("incomplete").Inc()
 		s.log().Warn("token hook: incomplete request refused", "client_id", in.Request.ClientID)
-		w.WriteHeader(http.StatusForbidden)
+		refused("incomplete", http.StatusForbidden)
 		return
 	}
 	stopped, err := s.Deny.Stopped(agent, grant)
 	if err != nil {
 		mHook.WithLabelValues("unreadable").Inc()
 		s.log().Error("token hook: cannot read the stop list: the request is refused", "err", err)
-		w.WriteHeader(http.StatusServiceUnavailable)
+		refused("unreadable", http.StatusServiceUnavailable)
 		return
 	}
 	off, err := s.Deny.Offboarded(email)
 	if err != nil {
 		mHook.WithLabelValues("unreadable").Inc()
-		w.WriteHeader(http.StatusServiceUnavailable)
+		refused("unreadable", http.StatusServiceUnavailable)
 		return
 	}
 	if stopped || off {
@@ -59,7 +65,10 @@ func (s *Server) tokenHook(w http.ResponseWriter, r *http.Request) {
 		}
 		mHook.WithLabelValues(res).Inc()
 		s.log().Info("token hook: refused", "reason", res, "agent", agent, "grant", grant, "client_id", in.Request.ClientID)
-		w.WriteHeader(http.StatusForbidden)
+		if res == "stopped" {
+			res = "agent-stopped" // the name the gateway uses for the same cause
+		}
+		refused(res, http.StatusForbidden)
 		return
 	}
 	refresh := false
@@ -77,14 +86,14 @@ func (s *Server) tokenHook(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		mHook.WithLabelValues("unreadable").Inc()
 		s.log().Error("token hook: cannot read the time of the last key rotation: the request is refused", "err", err)
-		w.WriteHeader(http.StatusServiceUnavailable)
+		refused("unreadable", http.StatusServiceUnavailable)
 		return
 	}
 	// (A grant made in the second of the rotation, or any second before it, is over: the time is in whole seconds.)
 	if gt, ok := GrantTime(grant); !ok || gt.After(s.now().Add(5*time.Minute)) || (!rotated.IsZero() && gt.Unix() <= rotated.Unix()) {
 		mHook.WithLabelValues("grant_before_rotation").Inc()
 		s.log().Info("token hook: the grant is older than the last key rotation: refused", "grant", grant)
-		w.WriteHeader(http.StatusForbidden)
+		refused("grant-before-rotation", http.StatusForbidden)
 		return
 	}
 	// A grant lives at most MaxGrantDays: the groups in the token are those of the sign-in, so this is how a group
@@ -92,7 +101,7 @@ func (s *Server) tokenHook(w http.ResponseWriter, r *http.Request) {
 	if age, ok := GrantAge(grant, s.now()); !ok || (s.Cfg.MaxGrantDays > 0 && age > time.Duration(s.Cfg.MaxGrantDays)*24*time.Hour) {
 		mHook.WithLabelValues("grant_too_old").Inc()
 		s.log().Info("token hook: the grant is too old to be refreshed", "grant", grant)
-		w.WriteHeader(http.StatusForbidden)
+		refused("grant-too-old", http.StatusForbidden)
 		return
 	}
 	// The agent must exist, be active and own this grant: deleting an agent (or ending its connection) ends its refresh for
@@ -110,13 +119,13 @@ func (s *Server) tokenHook(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		mHook.WithLabelValues("agent_unreadable").Inc()
 		s.log().Error("token hook: the agent could not be checked: the request is refused", "err", err)
-		w.WriteHeader(http.StatusServiceUnavailable)
+		refused("agent-unreadable", http.StatusServiceUnavailable)
 		return
 	}
 	if !active {
 		mHook.WithLabelValues("agent_inactive").Inc()
 		s.log().Info("token hook: the agent is not active", "agent", agent, "grant", grant)
-		w.WriteHeader(http.StatusForbidden)
+		refused("agent-inactive", http.StatusForbidden)
 		return
 	}
 	s.touchClient(r, in.Request.ClientID)

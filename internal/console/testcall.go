@@ -16,12 +16,14 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/otlplog"
+	"github.com/craftsman-apps/ambit/internal/refusal"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -183,7 +185,8 @@ func (g *GatewayClient) post(ctx context.Context, key *TestKey, session string, 
 	defer resp.Body.Close()
 	out := gwReply{status: resp.StatusCode, session: resp.Header.Get("Mcp-Session-Id")}
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, testMaxResponse))
-	if resp.StatusCode == http.StatusOK && id != 0 {
+	// The gateway refuses a tool the rules do not allow with HTTP 400 and a JSON-RPC error (-32602), so that body is read too.
+	if (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusBadRequest) && id != 0 {
 		_ = json.Unmarshal(jsonOf(resp.Header.Get("Content-Type"), data), &out.rpc)
 	}
 	return out, nil
@@ -316,6 +319,7 @@ func (c *Catalog) testServer(w http.ResponseWriter, r *http.Request, s Session, 
 	}
 	safe := readOnlyTools(&srv)
 	if len(safe) == 0 {
+		c.recordNotReadOnly(s, "server", srv.Name, kind, "no read-only tool")
 		writeErr(w, http.StatusConflict, "This server marks no tool as read-only, so the console does not test it. Use the test snippet.")
 		return
 	}
@@ -323,6 +327,7 @@ func (c *Catalog) testServer(w http.ResponseWriter, r *http.Request, s Session, 
 	if kind == "call" {
 		// The browser's choice of a tool is never trusted: only a tool the server marks read-only, and the key names that one tool.
 		if !slices.Contains(safe, in.Tool) {
+			c.recordNotReadOnly(s, "server", srv.Name, kind, "tool not read-only") // the tool's name came from the browser: it is not recorded
 			writeErr(w, http.StatusBadRequest, "This tool is not marked read-only by the server, so the console does not call it.")
 			return
 		}
@@ -419,6 +424,13 @@ func listedName(server, wire string) string {
 	return strings.TrimPrefix(clean(wire, 120), server+"_")
 }
 
+// rpcInvalidParams is the JSON-RPC code the gateway answers for a tool that is unknown to the person (the rules hide it).
+const rpcInvalidParams = -32602
+
+// missingArguments recognizes a tool error that says a required argument is missing, in the words of the common MCP SDKs. A
+// heuristic: a tool that words it differently is shown as the tool's own error, which is still true.
+var missingArguments = regexp.MustCompile(`(?i)input validation|required property|missing required|required argument|required parameter|field required|invalid arguments`)
+
 func (g *GatewayClient) callTool(ctx context.Context, key *TestKey, session, server, tool string, res TestResult) TestResult {
 	t0 := time.Now()
 	r, err := g.post(ctx, key, session, 3, "tools/call", map[string]any{"name": server + "_" + tool, "arguments": map[string]any{}})
@@ -427,7 +439,9 @@ func (g *GatewayClient) callTool(ctx context.Context, key *TestKey, session, ser
 		return res
 	}
 	took := fmt.Sprintf("%.1f s", time.Since(t0).Seconds())
-	if r.status == http.StatusForbidden || (r.rpc.Error != nil) {
+	// Refused: HTTP 403, or the gateway's JSON-RPC error -32602 (an unknown or not allowed tool). Another protocol error (a
+	// timeout of the server, for example) is a failure.
+	if r.status == http.StatusForbidden || (r.rpc.Error != nil && r.rpc.Error.Code == rpcInvalidParams) {
 		res.Outcome, res.Text = "refused", tool+" is not allowed for you: no access rule lets you use this tool, or the tool needs a sign-in of yours at the server (My connections)."
 		return res
 	}
@@ -447,6 +461,11 @@ func (g *GatewayClient) callTool(ctx context.Context, key *TestKey, session, ser
 			first = clean(p.Text, testReplyLimit)
 			break
 		}
+	}
+	if c.IsError && missingArguments.MatchString(first) {
+		// The call reached the server and the rules allowed it; the test sends no arguments, so the tool says what it lacks.
+		res.Outcome, res.Text = "reached", "Reached "+tool+". It needs arguments that the test does not send."
+		return res
 	}
 	if c.IsError {
 		res.Text = tool + " returned an error: " + first + " (The test sends no arguments.)"
@@ -487,8 +506,25 @@ func (c *Catalog) recordRefused(ctx context.Context, s Session, objKind, object,
 	case errors.Is(err, ErrSignInAgain):
 		reason = "sign in again"
 	}
+	noteRecorded(ctx) // the answer (a 403 for a person who is offboarded) has this record
 	slog.Info("console test refused", "person", s.Email, "object", objKind+"/"+object, "action", kind, "reason", reason)
 	c.sendTestRecord(s, objKind, object, kind, tool, otlplog.Str("ambit.test.outcome", "console-refused"), otlplog.Str("ambit.test.reason", reason))
+}
+
+// recordNotReadOnly writes the console-test record of a press that asks for a tool the console does not test (it is not
+// marked read-only), or for an object that has no such tool: refused before any key exists.
+func (c *Catalog) recordNotReadOnly(s Session, objKind, object, kind, reason string) {
+	// Like every refusal that needs no key, it is limited per person, so a loop of presses cannot fill the queue of the other records.
+	ev, ok := c.recorder().Admit(refusal.Event{Area: "console-test", Reason: reason, Actor: s.Email, Route: objKind + "/" + object + "/" + kind})
+	if !ok {
+		return
+	}
+	slog.Info("console test refused", "person", s.Email, "object", objKind+"/"+object, "action", kind, "reason", reason)
+	more := []*commonpb.KeyValue{otlplog.Str("ambit.test.outcome", "console-refused"), otlplog.Str("ambit.test.reason", reason)}
+	if ev.Suppressed > 0 {
+		more = append(more, otlplog.Str("ambit.refusal.suppressed", strconv.Itoa(ev.Suppressed)))
+	}
+	c.sendTestRecord(s, objKind, object, kind, "", more...)
 }
 
 func (c *Catalog) sendTestRecord(s Session, objKind, object, kind, tool string, more ...*commonpb.KeyValue) {

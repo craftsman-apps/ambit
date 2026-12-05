@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/craftsman-apps/ambit/internal/refusal"
 	"golang.org/x/time/rate"
 )
 
@@ -237,6 +239,8 @@ type cliInfo struct {
 	ID, Machine, From, Forwarded string
 	Want                         cliKeyRequest
 	First                        bool // the first successful lookup of the request
+	// Refused is set when a lookup, a decision or a poll was refused: why, as a fixed word (see internal/refusal).
+	Refused string
 }
 
 func (i cliInfo) detail() string {
@@ -277,14 +281,18 @@ func (s *CLISignIn) Lookup(sess Session, typed string) (cliView, cliInfo, error)
 	if s.opens[who] = recent(s.opens[who], now, cliOpenWindow); len(s.opens[who]) == 0 {
 		delete(s.opens, who)
 	}
-	if len(s.wrong[who]) >= cliWrongBySess || len(s.wrongAll) >= cliWrongTotal {
-		return cliView{}, cliInfo{}, ErrTooFast
+	if len(s.wrong[who]) >= cliWrongBySess {
+		return cliView{}, cliInfo{Refused: "locked-out"}, ErrTooFast
+	}
+	if len(s.wrongAll) >= cliWrongTotal {
+		return cliView{}, cliInfo{Refused: "locked-out-all"}, ErrTooFast
 	}
 	r := s.byCode(normaliseCode(typed))
+	reason := "wrong-code"
 	if r != nil && r.state == "pending" && (r.viewer == "" || r.viewer == sessionID) {
 		first := r.lookups == 0
 		if first && len(s.opens[who]) >= cliOpenBudget {
-			return cliView{}, cliInfo{}, ErrTooFast // the budget is for new codes: typing a code again costs nothing
+			return cliView{}, cliInfo{Refused: "open-budget"}, ErrTooFast // the budget is for new codes: typing a code again costs nothing
 		}
 		if r.lookups++; r.lookups <= cliMaxLookups {
 			r.viewer = sessionID
@@ -296,10 +304,13 @@ func (s *CLISignIn) Lookup(sess Session, typed string) (cliView, cliInfo, error)
 			return cliView{ID: r.id, Name: r.want.Name, Scope: r.want.Scope, Days: r.want.Days, Machine: r.machine, Asked: r.created, Expires: r.expires}, info, nil
 		}
 		r.state = "cancelled"
+		reason = "code-cancelled"
+	} else if r != nil {
+		reason = "code-not-usable" // used, decided, or looked up by another session
 	}
 	s.wrong[who] = append(s.wrong[who], now)
 	s.wrongAll = append(s.wrongAll, now)
-	return cliView{}, cliInfo{}, ErrNotFound
+	return cliView{}, cliInfo{Refused: reason}, ErrNotFound
 }
 
 // Decide records the person's answer. Only the session that looked the code up may answer, once.
@@ -310,7 +321,7 @@ func (s *CLISignIn) Decide(sess Session, id string, approve bool) (cliInfo, erro
 	s.prune(now)
 	r := s.byID(id)
 	if r == nil || r.state != "pending" || r.viewer != sess.ID {
-		return cliInfo{}, ErrNotFound
+		return cliInfo{Refused: "request-not-found"}, ErrNotFound
 	}
 	if !approve {
 		r.state = "denied"
@@ -431,12 +442,18 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 			return
 		}
 		if err := c.checkKeyRequest(in.cliKeyRequest); err != nil {
+			noteCreateRefusal(r.Context(), refusal.CLISignIn, err)
 			keyErr(w, err)
 			return
 		}
 		from, fwd := clientAddress(r)
 		code, secret, err := c.cliSignIn().Start(in.cliKeyRequest, in.Machine, from, fwd)
 		if err != nil {
+			if errors.Is(err, ErrTooFast) {
+				noteRefused(r.Context(), refusal.CLISignIn, "start-too-fast", "")
+			} else {
+				noteCreateRefusal(r.Context(), refusal.CLISignIn, err)
+			}
 			keyErr(w, err)
 			return
 		}
@@ -456,10 +473,13 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 		status, grant, email, err := c.cliSignIn().Poll(in.DeviceSecret)
 		switch {
 		case err == ErrNotFound:
+			noteRefused(r.Context(), refusal.CLISignIn, "poll-expired", "")
 			writeErr(w, http.StatusGone, errCLIExpired)
 		case err == ErrNotAllowed:
+			noteRefused(r.Context(), refusal.CLISignIn, "poll-after-deny", "")
 			writeErr(w, http.StatusForbidden, "Sign-in denied.")
 		case err == ErrTooFast:
+			noteRefused(r.Context(), refusal.CLISignIn, "poll-too-fast", "")
 			w.Header().Set("Retry-After", "2")
 			writeErr(w, http.StatusTooManyRequests, "poll less often")
 		case status == "approved":
@@ -485,8 +505,10 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 			}
 			writeJSON(w, http.StatusOK, v)
 		case ErrNotFound:
+			noteRefused(r.Context(), refusal.CLISignIn, info.Refused, "")
 			writeErr(w, http.StatusNotFound, "This code was not found or has expired. Check the code in your terminal, or run the command again.")
 		default:
+			noteRefused(r.Context(), refusal.CLISignIn, info.Refused, "")
 			keyErr(w, err)
 		}
 	}))
@@ -499,6 +521,7 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 			}
 			info, err := c.cliSignIn().Decide(s, r.PathValue("id"), approve)
 			if err != nil {
+				noteRefused(r.Context(), refusal.CLISignIn, info.Refused, "")
 				writeErr(w, http.StatusNotFound, "This request was not found or has expired. Run the command again.")
 				return
 			}

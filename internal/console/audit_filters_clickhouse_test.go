@@ -318,4 +318,40 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	if got := gwhich("allowed"); len(got) != 1 || got[0].CallID != "call-ok" || got[0].Withheld != nil {
 		t.Errorf("the allowed call or a withheld record without a caller: %+v", got)
 	}
+
+	// ingress=private (#545). Tool "ingress_private" keeps these rows out of the other checks. The private path logs no entrance
+	// (docs/audit.md), so ingress=private must find an empty one as well as the word.
+	h0 := base.Add(300 * time.Second)
+	putH := func(i int, r rec) {
+		exec(db, "INSERT INTO otel_logs (Timestamp, LogAttributes) VALUES (?, ?)", h0.Add(time.Duration(i)*time.Second), map[string]string(r))
+	}
+	putH(0, mcp("everything", "ingress_private", "tools/call", "ana@example.com", "200", rec{"ambit.ingress": ""}))
+	putH(1, mcp("everything", "ingress_private", "tools/call", "ana@example.com", "200", rec{"ambit.ingress": "private"}))
+	putH(2, mcp("everything", "ingress_private", "tools/call", "ana@example.com", "200", rec{"ambit.ingress": "public"}))
+	ht0 := h0.Add(-time.Second)
+	hcalls := func(f CallFilter) []int {
+		t.Helper()
+		f.Tool = "ingress_private"
+		got, err := a.Calls(ctx, "", ht0, ht0.Add(time.Minute), 10, f)
+		n, cerr := a.CountCalls(ctx, "", ht0, ht0.Add(time.Minute), f)
+		if err != nil || cerr != nil || int(n) != len(got) {
+			t.Fatalf("%+v: %v %v total %d rows %d", f, err, cerr, n, len(got))
+		}
+		var at []int
+		for _, c := range got {
+			at = append(at, int(c.Time.Sub(h0)/time.Second))
+		}
+		return at
+	}
+	for name, c := range map[string]struct {
+		f    CallFilter
+		want string
+	}{
+		"ingress=private: an empty entrance and the word": {CallFilter{Ingress: "private"}, "[1 0]"},
+		"ingress=public": {CallFilter{Ingress: "public"}, "[2]"},
+	} {
+		if got := fmt.Sprint(hcalls(c.f)); got != c.want {
+			t.Errorf("%s: calls %s, want %s", name, got, c.want)
+		}
+	}
 }

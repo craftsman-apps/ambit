@@ -46,6 +46,23 @@ spec:
         - { name: clickhouse-ca, secret: { secretName: {{ . }}, items: [{ key: ca.crt, path: ca.crt }] } }
         {{- end }}
 ---
+# The OTLP port takes records from Ambit's own senders only: the gateways' access logs, and the guard, the controller, the console
+# and the sign-in service. The metrics and health ports stay open to scrapes and probes. A new sender must be added here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ambit-otel-collector
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: ambit-otel-collector }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchExpressions: [{ key: gateway.networking.k8s.io/gateway-name, operator: In, values: [ambit{{ if (.Values.frontDoor | default dict).enabled }}, ambit-public{{ end }}] }] }
+        - podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [ambit-guard, ambit-controller, ambit-console, ambit-auth] }] }
+      ports: [{ port: 4317 }]
+    - ports: [{ port: 8888 }, { port: 13133 }]
+---
 apiVersion: v1
 kind: Service
 metadata:

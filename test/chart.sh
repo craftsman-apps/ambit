@@ -15,6 +15,13 @@ check 'r=one("Role","ambit-router")["rules"]
 assert all(x.get("resourceNames") and set(x["resourceNames"])<={"ambit-router-config","ambit-router-credentials"} for x in r), r' "router RBAC names its two objects only"
 check 'n=one("NetworkPolicy","ambit-router")["spec"]["ingress"]
 assert any(f.get("podSelector",{}).get("matchLabels",{}).get("gateway.networking.k8s.io/gateway-name")=="ambit" for i in n for f in i.get("from",[]))' "only the gateway reaches port 9000"
+check 'n=one("NetworkPolicy","ambit-otel-collector")["spec"]
+assert n["podSelector"]["matchLabels"]=={"app.kubernetes.io/name":"ambit-otel-collector"} and n["policyTypes"]==["Ingress"], n
+otlp=[i for i in n["ingress"] if i["ports"]==[{"port":4317}]]
+assert len(otlp)==1 and len(otlp[0]["from"])==2, n
+names=set(otlp[0]["from"][0]["podSelector"]["matchExpressions"][0]["values"]) | set(otlp[0]["from"][1]["podSelector"]["matchExpressions"][0]["values"])
+assert names=={"ambit","ambit-guard","ambit-controller","ambit-console","ambit-auth"}, names  # the public gateway only with the front door
+assert all("from" not in i for i in n["ingress"] if i["ports"]!=[{"port":4317}]) and [i["ports"] for i in n["ingress"] if "from" not in i]==[[{"port":8888},{"port":13133}]], n' "the collector's OTLP port admits Ambit's own senders only; the metrics and health ports stay open"
 check 's=one("Service","ambit-router")["spec"]["ports"][0]
 assert s["port"]==9000 and s["appProtocol"]=="kubernetes.io/h2c"' "router Service is h2c on 9000"
 check 'sa=one("AgentgatewayParameters","ambit")["spec"]["serviceAccount"]["metadata"]["annotations"]
@@ -382,6 +389,8 @@ b=one("NetworkPolicy","ambit-console-broker")["spec"]["ingress"]
 assert not any("ambit-public" in json.dumps(i) for i in b), b
 gd=one("NetworkPolicy","ambit-guard")["spec"]["ingress"][0]["from"]
 assert {"podSelector":{"matchLabels":{"gateway.networking.k8s.io/gateway-name":"ambit-public"}}} in gd, gd' "public gateway: the guard covers the public backend; only front-door server pods and the guard admit the public gateway pods; the token broker does not"
+check_fd 'n=one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"][0]["from"][0]["podSelector"]["matchExpressions"][0]["values"]
+assert n==["ambit","ambit-public"], n' "front door: the public gateway may send its access log to the collector"
 # The load balancer defaults of the real thing (type LoadBalancer): the client address is kept and the source ranges are passed on.
 lb=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml -f test/frontdoor/values.yaml --set frontDoor.service.type=LoadBalancer --set 'frontDoor.service.loadBalancerSourceRanges={203.0.113.0/24}' --set 'frontDoor.service.annotations.service\.beta\.kubernetes\.io/aws-load-balancer-type=nlb')
 fd=$lb check_fd 'a=one("AgentgatewayParameters","ambit-public")["spec"]["service"]
@@ -423,6 +432,17 @@ check_oa() { uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
 $1" <<<"$oa" || { echo "FAIL chart: $2"; exit 1; }; }
+# Every workload that sends records (AMBIT_OTLP_ENDPOINT) and every Gateway is admitted by the collector's NetworkPolicy: a new sender
+# that is not in its list would have its records dropped on a cluster that enforces NetworkPolicy.
+check_oa 'n=one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"][0]["from"]
+gw=set(n[0]["podSelector"]["matchExpressions"][0]["values"]); names=set(n[1]["podSelector"]["matchExpressions"][0]["values"])
+senders=[d for d in docs if d["kind"]=="Deployment" and any(e.get("name")=="AMBIT_OTLP_ENDPOINT" for c in d["spec"]["template"]["spec"]["containers"] for e in c.get("env",[]))]
+assert {d["metadata"]["name"] for d in senders}>={"ambit-guard","ambit-controller","ambit-console","ambit-auth"}, [d["metadata"]["name"] for d in senders]
+for d in senders:
+    l=d["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/name"]
+    assert l in names, (d["metadata"]["name"], l, names)
+gateways={d["metadata"]["name"] for d in docs if d["kind"]=="Gateway"}
+assert gateways<=gw and gw<=gateways, (gateways, gw)' "the collector's NetworkPolicy admits every workload that sends records and every Gateway"
 check_oa 'l=one("Gateway","ambit-public")["spec"]["listeners"]
 assert [(x["name"],x["hostname"],x["protocol"]) for x in l]==[("https","mcp-public.localtest.me","HTTPS"),("https-auth","auth.localtest.me","HTTPS")], l
 assert all(x["tls"]["mode"]=="Terminate" and x["tls"]["certificateRefs"]==[{"name":"ambit-public-tls"}] for x in l), l' "public Gateway: a second HTTPS listener for the sign-in host, same certificate, no HTTP listener"

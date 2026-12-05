@@ -4,13 +4,13 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useState } from "react";
-import { sendJSON, useConfig, useConnections, useMe, useRequests, useRules, useServers, type RequestView, type ServerView, type TestResult } from "@/api";
+import { sendJSON, useConfig, useConnections, useGatewayUrls, useMe, useRequests, useRules, useServers, type RequestView, type ServerView, type TestResult } from "@/api";
 import { Button } from "@/components/ui/button";
 import { LinkButton, linkClass, Crumbs, DetailGate, DetailHeader, DetailPage, Empty, errorText, Facts, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { noRuleText } from "@/lib/detail";
 import { pickTool, readOnlyTools, rulesNamingServer, serverProblems, serverResults, serverSnippet, testNote, toolState, toolStateText } from "@/lib/server-detail";
-import { CopyBlock, useKeys } from "@/routes/keys";
+import { CopyBlock } from "@/routes/keys";
 import { RecentUse } from "@/routes/recent-use";
 
 const pageHref = (name: string) => `/servers/${encodeURIComponent(name)}`;
@@ -171,11 +171,11 @@ function TestButtons({ s }: { s: ServerView }) {
 
 // Section 6: the buttons, and the call to copy. The MCP address is the gateway's; the key is typed hidden.
 function TestServer({ s }: { s: ServerView }) {
-  const keys = useKeys(false);
-  const mcp = keys.data?.urls?.mcp ?? "http://<gateway address>/mcp";
+  const urls = useGatewayUrls();
+  const mcp = urls.data?.mcp ?? "http://<gateway address>/mcp";
   const tool = pickTool(s.tools);
   return (
-    <Section id="test" title="Test this server" query={keys}>
+    <Section id="test" title="Test this server" query={urls}>
       <TestButtons s={s} />
       <p className="mb-2">Run this in a terminal. It opens an MCP session, lists the tools the key's owner may use, and {tool ? <>calls the tool <span className="font-mono">{s.name}_{tool}</span> with no arguments (delete the last line if you do not want that call)</> : "does not call a tool (this server marks no tool as read-only); add a call for a tool you know is safe"}. Paste an <span className="font-mono">ambit_</span> key when it asks (it is not shown). You make a key on <Link to="/keys" className={linkClass}>Keys</Link>.</p>
       <CopyBlock text={serverSnippet(mcp, s.name, tool)} testId="server-snippet" label="Test calls (curl)" />

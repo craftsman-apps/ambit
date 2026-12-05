@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { sendJSON, useModels, useMyAccess } from "@/api";
+import { sendJSON, useModels, useMyAccess, type GatewayUrls } from "@/api";
 import { cn } from "@/lib/utils";
 import { FIRST_USE_TIMEOUT_MS, firstUseLine, shellNames, toolTabs, usableModelIds, type Block, type Scope, type Shell as ShellName } from "@/lib/tool-setup";
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,7 @@ export type KeyView = { id: string; name: string; prefix: string; scope: "llm" |
 // A key's owner is a service account when its identity is in this domain (only service account keys carry it).
 export const isServiceAccount = (owner?: string) => !!owner?.endsWith("@svc.ambit.internal");
 export type KeySettings = { enabled: boolean; inactivityDays: number; maxDays: number; lastUsedAvailable: boolean };
-export type URLs = { llm: string; mcp: string };
+export type URLs = GatewayUrls;
 // urls: the gateway addresses for the setup steps. The list never holds a plain key.
 export type KeyList = { settings: KeySettings; keys: KeyView[]; urls?: URLs };
 type Created = { key: string; view: KeyView; urls: URLs };

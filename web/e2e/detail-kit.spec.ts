@@ -156,6 +156,52 @@ test.describe("tablet and phone", () => {
 });
 
 test.describe("keyboard", () => {
+  // F3 of issue 511: one Tab stop for the list; the arrows move inside it; Space opens like Enter.
+  test("the rows are one Tab stop; the arrows move the focus between rows; Space opens the quick look", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models");
+    await expect(row(page, "free-model")).toBeVisible();
+    const rows = page.locator("[data-row]");
+    const n = await rows.count();
+    expect(n).toBeGreaterThan(2);
+    await expect(page.locator('[data-row][tabindex="0"]')).toHaveCount(1); // the first row
+    await expect(page.locator('[data-row][tabindex="-1"]')).toHaveCount(n - 1);
+    await rows.first().focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(rows.nth(1)).toBeFocused();
+    await expect(page).toHaveURL(/\/models$/); // moving the focus opens nothing
+    await expect(rows.nth(1)).toHaveAttribute("tabindex", "0"); // the row that had the focus last is the stop
+    await expect(rows.first()).toHaveAttribute("tabindex", "-1");
+    await page.keyboard.press("ArrowUp");
+    await expect(rows.first()).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Space");
+    await expect(page).toHaveURL(new RegExp(`\\?model=`));
+    await expect(panel(page).getByRole("heading", { level: 2 })).toBeFocused();
+  });
+
+  // F4: each row says what Enter does.
+  test("each row is described by 'Enter opens a quick look'", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models");
+    const r = page.locator("[data-row]").first();
+    await expect(r).toHaveAccessibleDescription("Enter opens a quick look");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator("[data-row]").first()).toHaveAccessibleDescription("Enter opens the page");
+  });
+
+  // F8: Back while the panel heading has the focus closes the panel; the focus goes to the row, not to the page.
+  test("Back with the focus in the panel returns the focus to the row", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models");
+    await row(page, "free-model").focus();
+    await page.keyboard.press("Enter");
+    await expect(panel(page).getByRole("heading", { name: "Free model" })).toBeFocused();
+    await page.goBack();
+    await expect(panel(page)).toHaveCount(0);
+    await expect(row(page, "free-model")).toBeFocused();
+  });
+
   test("Tab reaches a row; Enter opens the quick look and moves focus to its heading; the arrows move the selection; Esc closes and returns to the row", async ({ page }) => {
     await setup(page);
     await page.goto("/models");
@@ -211,6 +257,18 @@ test.describe("keyboard", () => {
 });
 
 test.describe("access rules rows", () => {
+  // F5: the loading heading does not take the focus that Enter asked for; the real heading does.
+  test("Enter on a rule: the focus waits for the real heading, not the 'Loading…' one", async ({ page }) => {
+    await setup(page);
+    await page.route("**/api/access-rules/eng-models", async (route) => { await new Promise((r) => setTimeout(r, 1200)); await route.fallback(); });
+    await page.goto("/access-rules");
+    await row(page, "eng-models").focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading", { name: "Loading…" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Loading…" })).not.toBeFocused();
+    await expect(page.getByRole("heading", { name: "eng-models" })).toBeFocused();
+  });
+
   test("the rows are reachable with Tab; Enter opens the panel and moves focus to its heading; the arrows and Esc work", async ({ page }) => {
     await setup(page);
     await page.goto("/access-rules");

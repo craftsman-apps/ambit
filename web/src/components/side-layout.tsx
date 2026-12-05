@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Drawer } from "@/components/drawer";
 import { ResizeHandle } from "@/components/resize-handle";
+import { RowHint } from "@/components/detail";
 import { XIcon } from "@/components/icons";
 import { clamp, isNumber, useLayout, useStored } from "@/lib/panels";
 
@@ -45,7 +46,7 @@ export function SideLayout({ kind, label, side, open, onClose, phone = "below", 
   // One tree at every width, so the list keeps its state when the window is resized.
   return (
     <div ref={box} className={layout === "wide" ? "flex min-h-full" : "min-h-full"}>
-      <div className="min-w-0 flex-1">{children}</div>
+      <div className="min-w-0 flex-1"><RowHint phoneOpensPage={phone === "hidden"} />{children}</div>
       {side !== null && layout === "wide" && (
         <aside aria-label={label} style={{ width: w }} className="relative shrink-0 border-l border-line bg-sunken p-5">
           <ResizeHandle label={`Resize ${label.toLowerCase()}`} value={w} min={min} max={limit()} grow={-1} className="-left-1"

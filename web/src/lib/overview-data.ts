@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRouterState } from "@tanstack/react-router";
-import { ATTENTION_STALE, getJSON, useMe } from "@/api";
+import { ATTENTION_STALE, getJSON, useBudgets as useBudgetsQuery, useMe } from "@/api";
 import type { AgentSettings, AgentView } from "@/lib/agents";
 import type { UsageDay } from "@/lib/overview";
 import type { KeyList } from "@/routes/keys";
@@ -20,9 +20,7 @@ export function useDependencies() {
     queryFn: () => getJSON<Dependency[]>("/api/dependencies") });
 }
 
-export type BudgetLite = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupUsed: number; users: { used: number; spent: number }[];
-  groupDollarLimit: string; userDollarLimit: string; groupSpent: number; ready: string };
-export const useBudgets = () => useQuery({ queryKey: ["budgets"], enabled: useIsAdmin(), retry: 1, staleTime: ATTENTION_STALE, queryFn: () => getJSON<BudgetLite[]>("/api/budgets") });
+export const useBudgets = () => useBudgetsQuery({ enabled: useIsAdmin(), retry: 1, staleTime: ATTENTION_STALE });
 
 export type AgentList = { agents: AgentView[]; settings: AgentSettings };
 // An admin sees every agent, everyone else their own.

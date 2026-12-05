@@ -70,7 +70,7 @@ export function HomePage() {
   const nearBudgets = items.find((i) => i.kind === "budget");
   // The card's number is the last 24 hours; its status word is the 7-day trend of /api/usage/summary, and the caption says so.
   // Without that answer (failed, loading, or the summary not ready) there is no word: "OK" would be a guess.
-  const trendOf = usage.data?.summary && usage.data.previous ? { now: usage.data.totals.refused, before: usage.data.previous.totals.refused } : undefined;
+  const trendOf = usage.isSuccess && usage.data.summary && usage.data.previous ? { now: usage.data.totals.refused, before: usage.data.previous.totals.refused } : undefined;
   const refusalsRisen = !!trendOf && risen(trendOf.now, trendOf.before);
 
   return (

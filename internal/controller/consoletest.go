@@ -173,17 +173,41 @@ func ConsoleTestLLMMissing(objs []*unstructured.Unstructured) []string {
 // the same check as the desired one.
 func ConsoleTestLLMLiveMissing(ctx context.Context, live client.Reader, ns string, objs []*unstructured.Unstructured) []string {
 	var missing []string
+	// One List for the namespace, not one Get per model object. If it fails, no live object is proven: all are missing.
+	var liveByName map[string]*unstructured.Unstructured
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(AgentgatewayModelGVK)
+	if err := live.List(ctx, list, client.InNamespace(ns)); err == nil {
+		liveByName = make(map[string]*unstructured.Unstructured, len(list.Items))
+		for i := range list.Items {
+			liveByName[list.Items[i].GetName()] = &list.Items[i]
+		}
+	} else {
+		missing = append(missing, "AgentgatewayModel list") // even with no model object wanted, an unread namespace proves nothing
+	}
 	for _, o := range objs {
 		if o.GetKind() != "AgentgatewayModel" || (!llmModelObject(o) && o.GetLabels()[RouterLabel] == "") {
 			continue
 		}
-		cur := &unstructured.Unstructured{}
-		cur.SetGroupVersionKind(o.GroupVersionKind())
 		// The live object must be the same kind of object: a model object whose authorization block is gone has no clause to
 		// check, and is not "outside the scope" of the clause.
-		if err := live.Get(ctx, client.ObjectKey{Namespace: ns, Name: o.GetName()}, cur); err != nil || !ownedByAmbit(cur) ||
-			llmModelObject(o) != llmModelObject(cur) || !llmClauseOK(cur) {
+		if cur := liveByName[o.GetName()]; cur == nil || !ownedByAmbit(cur) || llmModelObject(o) != llmModelObject(cur) || !llmClauseOK(cur) {
 			missing = append(missing, o.GetName())
+		}
+	}
+	// An Ambit model object the controller no longer wants (and has not deleted yet, for example one named by an older Ambit
+	// version) still serves: it must carry the clause too.
+	want := map[string]bool{}
+	for _, o := range objs {
+		if o.GetKind() == "AgentgatewayModel" {
+			want[o.GetName()] = true
+		}
+	}
+	for name, cur := range liveByName {
+		// It must be a model object or a router that carries its clause: an object with no authorization block at all (and no
+		// router label) passes llmClauseOK, but it would serve a test key.
+		if !want[name] && ownedByAmbit(cur) && !((llmModelObject(cur) || cur.GetLabels()[RouterLabel] != "") && llmClauseOK(cur)) {
+			missing = append(missing, name)
 		}
 	}
 	// The chart's LLM auth policy must be the one that lets a test key use the chat path only (it deploys with the chart, and the

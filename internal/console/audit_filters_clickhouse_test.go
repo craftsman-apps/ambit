@@ -281,6 +281,37 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 		t.Errorf("refusals and approvals: %d", code)
 	}
 
+	// The presses of the console test buttons (#577): a press with a key, a press that was refused before any key, and a record
+	// of another kind that must not be listed.
+	for i, r := range []rec{
+		{"ambit.kind": "console-test", "ambit.actor": "ana@example.com", "ambit.actor.role": "viewer", "ambit.test.object": "server/crm", "ambit.test.action": "call",
+			"ambit.test.tool": "read", "ambit.test.outcome": "answered", "ambit.test.key_id": "kkkkkkkkkkkk", "ambit.test.key_deleted": "true"},
+		{"ambit.kind": "console-test", "ambit.actor": "bob@example.com", "ambit.actor.role": "viewer", "ambit.test.object": "model/gpt", "ambit.test.action": "call",
+			"ambit.test.outcome": "console-refused", "ambit.test.reason": "limit", "ambit.refusal.suppressed": "3"},
+		{"ambit.kind": "refusal", "ambit.refusal.area": "key-create", "ambit.refusal": "limit", "ambit.actor": "ana@example.com"},
+	} {
+		exec(db, "INSERT INTO otel_logs (Timestamp, LogAttributes) VALUES (?, ?)", tr.Add(time.Duration(10+i)*time.Second), map[string]string(r))
+	}
+	presses, err := a.TestPresses(ctx, "", from, to, 100)
+	if err != nil || len(presses) != 2 || presses[0].Actor != "bob@example.com" || presses[1].Actor != "ana@example.com" {
+		t.Fatalf("test presses: %+v %v", presses, err)
+	}
+	if p := presses[1]; p.Object != "server/crm" || p.Tool != "read" || p.Outcome != "answered" || p.KeyID != "kkkkkkkkkkkk" || p.KeyDeleted != "true" {
+		t.Errorf("the press with a key: %+v", p)
+	}
+	if p := presses[0]; p.Outcome != "console-refused" || p.Reason != "limit" || p.KeyID != "" || p.Suppressed != 3 {
+		t.Errorf("the press refused before a key: %+v", p)
+	}
+	if one, _ := a.TestPresses(ctx, "ANA@example.com", from, to, 100); len(one) != 1 {
+		t.Errorf("ana's presses: %+v", one)
+	}
+	if code, out := get("tests=true"); code != 200 || len(out["tests"].([]any)) != 2 || out["limited"] != false {
+		t.Errorf("test presses over HTTP: %d %v", code, out)
+	}
+	if n, _ := a.CountCalls(ctx, "", from, to, CallFilter{}); n != callsBefore {
+		t.Errorf("test presses are counted as calls: %d, was %d", n, callsBefore)
+	}
+
 	// Guard refusals (#565, G3): ambit-guard denies with status 200 and the error "mcp: mcpGuardrails rejected: <reason>" (measured on
 	// agentgateway v1.7.0). That is a refusal by policy. A result the guard withheld has only mcp.error.code: a failed call, and
 	// the reason is in the guard's withheld record. Tool "guard_echo" keeps these rows out of the other checks.

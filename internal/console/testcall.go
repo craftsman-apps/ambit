@@ -61,10 +61,10 @@ type TestCalls struct {
 // for the route's host name; there is no setting to skip that.
 type GatewayClient struct {
 	base    *url.URL
-	host    string // the MCP route's host name: the Host header and the TLS server name
-	path    string // the MCP path
-	hc      *http.Client
-	llmHost string // the same for the LLM route (the model test button); "" when the install has no LLM URL
+	host    string              // the MCP route's host name: the Host header and the TLS server name
+	path    string              // the MCP path
+	press   func() *http.Client // the client of one press: one connection (tests replace it)
+	llmHost string              // the same for the LLM route (the model test button); "" when the install has no LLM URL
 	llmHC   *http.Client
 }
 
@@ -107,7 +107,8 @@ func newGatewayClient(rawURL, mcpURL, llmURL string, anyHost bool) (*GatewayClie
 	if err != nil || m.Hostname() == "" {
 		return nil, fmt.Errorf("the MCP URL %q is not a URL", mcpURL)
 	}
-	g := &GatewayClient{base: &url.URL{Scheme: u.Scheme, Host: u.Host}, host: m.Hostname(), path: cmpPath(m.Path), hc: newHTTPClient(m.Hostname(), false)}
+	g := &GatewayClient{base: &url.URL{Scheme: u.Scheme, Host: u.Host}, host: m.Hostname(), path: cmpPath(m.Path)}
+	g.press = func() *http.Client { return newHTTPClient(g.host, true) }
 	if llmURL != "" {
 		l, err := url.Parse(llmURL)
 		if err != nil {
@@ -158,7 +159,7 @@ type gwReply struct {
 }
 
 // post sends one JSON-RPC request with the key. The body is built with json.Marshal. The key goes out in one header.
-func (g *GatewayClient) post(ctx context.Context, key *TestKey, session string, id int, method string, params any) (gwReply, error) {
+func (g *GatewayClient) post(ctx context.Context, hc *http.Client, key *TestKey, session string, id int, method string, params any) (gwReply, error) {
 	body := map[string]any{"jsonrpc": "2.0", "method": method}
 	if id != 0 {
 		body["id"] = id
@@ -178,13 +179,16 @@ func (g *GatewayClient) post(ctx context.Context, key *TestKey, session string, 
 	}
 	g.headers(req, key, session)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := g.hc.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return gwReply{}, errUnreachable(err)
 	}
 	defer resp.Body.Close()
 	out := gwReply{status: resp.StatusCode, session: resp.Header.Get("Mcp-Session-Id")}
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, testMaxResponse))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, testMaxResponse))
+	if err != nil { // the connection ended before the whole answer came: do not read half an answer as an answer
+		return gwReply{session: out.session}, errors.New("the gateway cut off its reply") // the session is still closed by the caller
+	}
 	// The gateway refuses a tool the rules do not allow with HTTP 400 and a JSON-RPC error (-32602), so that body is read too.
 	if (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusBadRequest) && id != 0 {
 		_ = json.Unmarshal(jsonOf(resp.Header.Get("Content-Type"), data), &out.rpc)
@@ -230,10 +234,10 @@ func jsonOf(contentType string, data []byte) []byte {
 
 // open opens an MCP session. The gateway answers 403 for a key it has not loaded yet, and `initialize` has no check of the
 // person's rules and counts against no budget, so it is repeated (and only it) until the key is 10 seconds old.
-func (g *GatewayClient) open(ctx context.Context, key *TestKey) (string, gwReply, error) {
+func (g *GatewayClient) open(ctx context.Context, hc *http.Client, key *TestKey) (string, gwReply, error) {
 	start := time.Now()
 	for {
-		r, err := g.post(ctx, key, "", 1, "initialize", map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{},
+		r, err := g.post(ctx, hc, key, "", 1, "initialize", map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{},
 			"clientInfo": map[string]any{"name": "ambit-console", "version": "1"}})
 		if err != nil || r.status != http.StatusForbidden || time.Since(start) > testWaitForKey {
 			return r.session, r, err
@@ -247,7 +251,7 @@ func (g *GatewayClient) open(ctx context.Context, key *TestKey) (string, gwReply
 }
 
 // closeSession ends the MCP session, so the gateway and the server behind it do not keep it open. A failure is not an error.
-func (g *GatewayClient) closeSession(ctx context.Context, key *TestKey, session string) {
+func (g *GatewayClient) closeSession(ctx context.Context, hc *http.Client, key *TestKey, session string) {
 	if session == "" {
 		return
 	}
@@ -258,7 +262,7 @@ func (g *GatewayClient) closeSession(ctx context.Context, key *TestKey, session 
 		return
 	}
 	g.headers(req, key, session)
-	if resp, err := g.hc.Do(req); err == nil {
+	if resp, err := hc.Do(req); err == nil {
 		resp.Body.Close()
 	}
 }
@@ -365,12 +369,16 @@ func (c *Catalog) testServer(w http.ResponseWriter, r *http.Request, s Session, 
 // or the server is cleaned (no key, one line, cut).
 func (g *GatewayClient) runServerTest(ctx context.Context, key *TestKey, server, kind, tool string) TestResult {
 	res := TestResult{Kind: kind, Outcome: "failed"}
-	session, r, err := g.open(ctx, key)
+	// One connection for the whole press: the gateway has several pods, and only the pod that answered initialize is known to have
+	// loaded the key. The connection is closed when the press ends.
+	hc := g.press()
+	defer hc.CloseIdleConnections()
+	session, r, err := g.open(ctx, hc, key)
+	defer g.closeSession(ctx, hc, key, session) // also after an initialize whose reply was cut off: it may have made a session
 	if err != nil {
 		res.Text = clean(err.Error(), testTextLimit)
 		return res
 	}
-	defer g.closeSession(ctx, key, session)
 	switch {
 	case r.status == http.StatusForbidden || r.status == http.StatusUnauthorized:
 		res.Outcome, res.Text = "refused", "The gateway did not accept the test key. Wait a moment and try again. If it happens again, tell an administrator."
@@ -379,18 +387,18 @@ func (g *GatewayClient) runServerTest(ctx context.Context, key *TestKey, server,
 		res.Text = "The gateway could not open a session with " + server + "."
 		return res
 	}
-	if _, err := g.post(ctx, key, session, 0, "notifications/initialized", nil); err != nil {
+	if _, err := g.post(ctx, hc, key, session, 0, "notifications/initialized", nil); err != nil {
 		res.Text = clean(err.Error(), testTextLimit)
 		return res
 	}
 	if kind == "tools" {
-		return g.listTools(ctx, key, session, server, res)
+		return g.listTools(ctx, hc, key, session, server, res)
 	}
-	return g.callTool(ctx, key, session, server, tool, res)
+	return g.callTool(ctx, hc, key, session, server, tool, res)
 }
 
-func (g *GatewayClient) listTools(ctx context.Context, key *TestKey, session, server string, res TestResult) TestResult {
-	r, err := g.post(ctx, key, session, 2, "tools/list", nil)
+func (g *GatewayClient) listTools(ctx context.Context, hc *http.Client, key *TestKey, session, server string, res TestResult) TestResult {
+	r, err := g.post(ctx, hc, key, session, 2, "tools/list", nil)
 	if err != nil {
 		res.Text = clean(err.Error(), testTextLimit)
 		return res
@@ -431,17 +439,22 @@ const rpcInvalidParams = -32602
 // heuristic: a tool that words it differently is shown as the tool's own error, which is still true.
 var missingArguments = regexp.MustCompile(`(?i)input validation|required property|missing required|required argument|required parameter|field required|invalid arguments`)
 
-func (g *GatewayClient) callTool(ctx context.Context, key *TestKey, session, server, tool string, res TestResult) TestResult {
+func (g *GatewayClient) callTool(ctx context.Context, hc *http.Client, key *TestKey, session, server, tool string, res TestResult) TestResult {
 	t0 := time.Now()
-	r, err := g.post(ctx, key, session, 3, "tools/call", map[string]any{"name": server + "_" + tool, "arguments": map[string]any{}})
+	r, err := g.post(ctx, hc, key, session, 3, "tools/call", map[string]any{"name": server + "_" + tool, "arguments": map[string]any{}})
 	if err != nil {
 		res.Text = clean(err.Error(), testTextLimit)
 		return res
 	}
 	took := fmt.Sprintf("%.1f s", time.Since(t0).Seconds())
-	// Refused: HTTP 403, or the gateway's JSON-RPC error -32602 (an unknown or not allowed tool). Another protocol error (a
-	// timeout of the server, for example) is a failure.
-	if r.status == http.StatusForbidden || (r.rpc.Error != nil && r.rpc.Error.Code == rpcInvalidParams) {
+	// A plain 403 is the gateway's answer to a key that the pod has not loaded (a new connection can reach such a pod): it says
+	// nothing about the rules. The denial of a tool is the JSON-RPC error -32602 (HTTP 400). Another protocol error (a timeout of
+	// the server, for example) is a failure.
+	if r.status == http.StatusForbidden || r.status == http.StatusUnauthorized {
+		res.Outcome, res.Text = "refused", "The gateway did not accept the test key. Wait a moment and try again. If it happens again, tell an administrator."
+		return res
+	}
+	if r.rpc.Error != nil && r.rpc.Error.Code == rpcInvalidParams {
 		res.Outcome, res.Text = "refused", tool+" is not allowed for you: no access rule lets you use this tool, or the tool needs a sign-in of yours at the server (My connections)."
 		return res
 	}

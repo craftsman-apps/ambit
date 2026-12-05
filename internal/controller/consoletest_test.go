@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func policyExpr(t *testing.T, o *unstructured.Unstructured) string {
@@ -259,5 +262,60 @@ func TestLiveLLMClauseNeedsObjectsAmbitOwns(t *testing.T) {
 		if got := ConsoleTestLLMLiveMissing(t.Context(), tc.r, "ns", []*unstructured.Unstructured{desired}); (len(got) > 0) != tc.miss {
 			t.Errorf("%s: %v", name, got)
 		}
+	}
+}
+
+// The live check reads the models of the namespace with one List, not one Get per model, and a failed List proves nothing.
+func TestLiveLLMClauseReadsModelsWithOneList(t *testing.T) {
+	var objs []*unstructured.Unstructured
+	var live []client.Object
+	for _, n := range []string{"a", "b", "c"} {
+		o := agentgatewayModel(model(n, "model-"+n), Access{AllSignedIn: true}, route)
+		AddConsoleTestLLMClause([]*unstructured.Unstructured{o})
+		objs = append(objs, o)
+		c := o.DeepCopy()
+		c.SetNamespace("ns")
+		c.SetLabels(map[string]string{"app.kubernetes.io/managed-by": "ambit"})
+		c.SetOwnerReferences(nil)
+		live = append(live, c)
+	}
+	var gets, lists int
+	var listErr error
+	r := fake.NewClientBuilder().WithObjects(live...).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*unstructured.Unstructured); ok && obj.GetObjectKind().GroupVersionKind().Kind == "AgentgatewayModel" {
+				gets++
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+		List: func(ctx context.Context, cl client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
+			lists++
+			if listErr != nil {
+				return listErr
+			}
+			return cl.List(ctx, l, opts...)
+		},
+	}).Build()
+	missing := func() []string { // the chart's LLM auth policy is not part of this test
+		return slices.DeleteFunc(ConsoleTestLLMLiveMissing(t.Context(), r, "ns", objs), func(n string) bool { return n == LLMAuthPolicy })
+	}
+	missing()
+	if gets != 0 || lists != 1 {
+		t.Errorf("%d Gets and %d Lists of models: want one List", gets, lists)
+	}
+	stale := objs[0].DeepCopy()
+	stale.SetName("old-name")
+	stale.SetNamespace("ns")
+	stale.SetLabels(map[string]string{"app.kubernetes.io/managed-by": "ambit"})
+	_ = unstructured.SetNestedStringSlice(stale.Object, []string{"true"}, modelAuthPath...)
+	if err := r.Create(t.Context(), stale); err != nil {
+		t.Fatal(err)
+	}
+	if m := missing(); len(m) != 1 || m[0] != "old-name" {
+		t.Errorf("an Ambit model object without the clause that the controller no longer wants must be found: %v", m)
+	}
+	listErr = context.DeadlineExceeded
+	if m := missing(); len(m) < len(objs) {
+		t.Errorf("a failed List must leave every model object unproven: %v", m)
 	}
 }

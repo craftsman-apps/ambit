@@ -435,14 +435,15 @@ func (c *Catalog) createRequest(w http.ResponseWriter, r *http.Request, s Sessio
 			return
 		}
 		// The request has a generated object name, so two requests for one server name do not clash in the API server.
-		// Another request for the name may have been written between the check and the create: look again, and take this one
-		// back if so. Both writers may take theirs back; neither leaves two waiting requests.
-		other, err := c.otherWaitingRequest(r, q)
-		if err == nil && !other {
+		// Another request for the name may have been written between the check and the create: look again. Of two such
+		// requests the one that is older (then the one whose name sorts first) stays; the other is withdrawn, so exactly one
+		// waits. The console cannot delete a request, but it may write the status: Withdrawn keeps the request as a record.
+		lost, err := c.losesTheName(r, q)
+		if err == nil && !lost {
 			break
 		}
-		if derr := c.Client.Delete(context.WithoutCancel(r.Context()), q); derr != nil && !apierrors.IsNotFound(derr) {
-			slog.Error("server request: could not take back a duplicate", "request", q.Name, "err", derr)
+		if err == nil {
+			c.withdrawLoser(r, q)
 		}
 		switch {
 		case err != nil:
@@ -462,15 +463,30 @@ func (c *Catalog) createRequest(w http.ResponseWriter, r *http.Request, s Sessio
 	writeJSON(w, http.StatusCreated, requestView(*q))
 }
 
-// otherWaitingRequest says whether a request other than q waits for a decision on the same server name.
-func (c *Catalog) otherWaitingRequest(r *http.Request, q *v1.ServerRequest) (bool, error) {
+// losesTheName says whether another request for q's server name waits and is older than q (or as old, and sorts first).
+func (c *Catalog) losesTheName(r *http.Request, q *v1.ServerRequest) (bool, error) {
 	qs, err := c.requests(r)
 	if err != nil {
 		return false, err
 	}
 	return slices.ContainsFunc(qs, func(o v1.ServerRequest) bool {
-		return o.Name != q.Name && o.Spec.ServerName == q.Spec.ServerName && o.Status.Decision == ""
+		if o.Name == q.Name || o.Spec.ServerName != q.Spec.ServerName || o.Status.Decision != "" {
+			return false
+		}
+		return o.CreationTimestamp.Before(&q.CreationTimestamp) || (o.CreationTimestamp.Equal(&q.CreationTimestamp) && o.Name < q.Name)
 	}), nil
+}
+
+// withdrawLoser takes back a request that lost the race for its name, as its requester would have.
+func (c *Catalog) withdrawLoser(r *http.Request, q *v1.ServerRequest) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+	defer cancel()
+	now := metav1.Now()
+	q.Status.Decision, q.Status.DecidedBy, q.Status.DecidedAt = "Withdrawn", q.Spec.RequestedBy, &now
+	q.Status.Comment = "Another request for the same server name was made at the same moment."
+	if err := c.Client.Status().Update(ctx, q); err != nil {
+		slog.Error("server request: could not take back a duplicate", "request", q.Name, "err", err)
+	}
 }
 
 // pending loads a request that still waits for a decision by someone other than the requester.

@@ -3,11 +3,14 @@ package console
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
@@ -30,10 +33,10 @@ func waitingRequests(t *testing.T, c client.Client) map[string]string { // objec
 	return out
 }
 
-// otherRequest is another admin's request for the same server name, written behind the console's back.
+// otherRequest is another admin's request (named so that it sorts before ours: with equal creation times it is the older one) for the same server name, written behind the console's back.
 func otherRequest(t *testing.T, c client.Client, serverName string) {
 	t.Helper()
-	q := &v1.ServerRequest{ObjectMeta: metav1.ObjectMeta{Name: "other-" + serverName, Namespace: testNS},
+	q := &v1.ServerRequest{ObjectMeta: metav1.ObjectMeta{Name: "a-other-" + serverName, Namespace: testNS},
 		Spec: v1.ServerRequestSpec{ServerName: serverName, RequestedBy: "user02@example.com", Server: v1.ServerSpec{Image: echoDigest, Transport: "stdio"}}}
 	if err := c.Create(t.Context(), q); err != nil {
 		t.Fatal(err)
@@ -66,8 +69,8 @@ func TestServerRequestsRaceForOneNameLeaveOneWaiting(t *testing.T) {
 		if code := post(); code != http.StatusBadRequest {
 			t.Fatalf("status %d", code)
 		}
-		if got := waitingRequests(t, c); len(got) != 1 || got["other-jira-cloud"] != "jira-cloud" {
-			t.Fatalf("waiting: %v (our request must be taken back)", got)
+		if got := waitingRequests(t, c); len(got) != 1 || got["a-other-jira-cloud"] != "jira-cloud" {
+			t.Fatalf("waiting: %v (our request must be withdrawn)", got)
 		}
 	})
 
@@ -175,6 +178,38 @@ func TestModelNameTakenAfterTheLookupGetsTheNextName(t *testing.T) {
 	}
 }
 
+// Two identical submissions of one operation at the same moment make one model: the one that loses the race for the
+// plain name finds the model of its own operation and answers with it, not with a model under the next name.
+func TestTwoIdenticalSubmissionsMakeOneModel(t *testing.T) {
+	var e *modelEnv
+	done := false
+	e = modelFixture(t, false, interceptor.Funcs{Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		dry := false
+		for _, o := range opts {
+			if any(o) == any(client.DryRunAll) {
+				dry = true
+			}
+		}
+		if m, ok := obj.(*v1.Model); ok && dry && !done {
+			done = true // the same operation, sent twice, wins the name between this request's lookup and its dry run
+			same := m.DeepCopy()
+			same.ResourceVersion = ""
+			if err := e.cl.Create(ctx, same); err != nil {
+				t.Fatal(err)
+			}
+			return apierrors.NewAlreadyExists(schema.GroupResource{Group: "ambitproject.dev", Resource: "models"}, m.Name)
+		}
+		return cl.Create(ctx, obj, opts...)
+	}})
+	rec := do(t, e.h, "POST", "/api/models", e.ck, displayInput("op1abcde", "My Model"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if ms := e.models(t); len(ms) != 1 || ms[0].Name != "my-model" {
+		t.Fatalf("models %+v", ms)
+	}
+}
+
 // #502 item 3: the retry of an operation finds its own model, also when the plain name became free in the meantime.
 func TestModelOperationRetryKeepsItsSuffixedName(t *testing.T) {
 	for _, gitops := range []bool{false} {
@@ -205,5 +240,54 @@ func TestModelOperationRetryFindsItsOpenPullRequest(t *testing.T) {
 	}
 	if e.gh.pulls != 0 || len(e.secrets(t)) != 0 {
 		t.Fatal("a second pull request or Secret was made")
+	}
+}
+
+// Two requests for one name that see each other must not both lose: the older one (then the one whose name sorts first)
+// stays, whichever of the two looks.
+func TestOfTwoRequestsForOneNameExactlyOneLoses(t *testing.T) {
+	_, c, _ := raceFixture(t, nil, interceptor.Funcs{})
+	a, b := "jira-cloud-aaaaa", "jira-cloud-bbbbb"
+	for _, n := range []string{a, b} {
+		q := &v1.ServerRequest{ObjectMeta: metav1.ObjectMeta{Name: n, Namespace: testNS}, Spec: v1.ServerRequestSpec{ServerName: "jira-cloud", RequestedBy: "user01@example.com"}}
+		if err := c.Create(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cat := &Catalog{Client: c, Namespace: testNS}
+	lost := map[string]bool{}
+	for _, n := range []string{a, b} {
+		var q v1.ServerRequest
+		if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: n}, &q); err != nil {
+			t.Fatal(err)
+		}
+		l, err := cat.losesTheName(httptest.NewRequest("GET", "/", nil), &q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lost[n] = l
+	}
+	if lost[a] || !lost[b] {
+		t.Fatalf("lost: %v, want only %s", lost, b)
+	}
+}
+
+// Our request is the one that stays: it is created, answered 201, and the other writer's later request is the loser.
+func TestOlderServerRequestStaysWhenAnotherIsWrittenAfterIt(t *testing.T) {
+	h, c, a := raceFixture(t, nil, interceptor.Funcs{Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		err := cl.Create(ctx, obj, opts...)
+		if q, ok := obj.(*v1.ServerRequest); ok && q.Name != "zzz-late" && err == nil {
+			late := &v1.ServerRequest{ObjectMeta: metav1.ObjectMeta{Name: "zzz-late", Namespace: testNS}, Spec: v1.ServerRequestSpec{ServerName: q.Spec.ServerName, RequestedBy: "user02@example.com", Server: v1.ServerSpec{Image: echoDigest, Transport: "stdio"}}}
+			if cerr := cl.Create(ctx, late); cerr != nil {
+				t.Fatal(cerr)
+			}
+		}
+		return err
+	}})
+	if r := do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "jira-cloud", Image: echoDigest}); r.Code != http.StatusCreated {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if got := waitingRequests(t, c); len(got) != 2 { // the late writer withdraws its own when it looks
+		t.Fatalf("waiting: %v", got)
 	}
 }

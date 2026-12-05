@@ -243,6 +243,15 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 		if !c.addModelNamed(w, r, s, in, keys, true) {
 			return
 		}
+		// The name was taken in the meantime. A request of this same operation that ran at the same moment may have taken
+		// it: then its name is this operation's, and the retry of it finds that model.
+		if own, err := c.operationModelName(ctx, in); err != nil {
+			serverErr(w, err)
+			return
+		} else if own != "" {
+			cands = []string{own}
+			continue
+		}
 		cands = cands[slices.Index(cands, name)+1:]
 	}
 }

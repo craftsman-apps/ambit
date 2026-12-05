@@ -11,8 +11,8 @@
 #     row for keytest has a last accepted call before, 0 accepted calls after and a first refused call after
 #   5 the access export for today: grants.csv equals the AccessRules (kubectl), with the published rules version; after
 #     a rule change the manifest lists both snapshots of the day
-#   6 refused sign-ins and console requests (#566): a request without a session, a viewer's 403, an offboarded person's key
-#     request and a wrong CLI sign-in code each write one refusal record with the person and the reason, and the audit
+#   6 refused sign-ins and console requests (#566): a request without a session, a viewer's 403, an offboarded person's console
+#     sign-in and a wrong CLI sign-in code each write one refusal record with the person and the reason, and the audit
 #     export has them in refusals.csv; no gateway-call count changes
 # Run as one locked unit (CLAUDE.md): lockf /tmp/ambit-kind.lock sh -c 'make image install && test/stepevidence.sh'
 set -euo pipefail
@@ -142,9 +142,9 @@ DEACTIVATED=1
 wait_for 10 '[[ $(mock "$(token keytest)") == 403 ]]' || fail "4 the offboarded person's call was not refused"
 sleep 6  # past the 5 s grace time
 [[ $(mock "$(token keytest)") == 403 ]] || fail "4 the offboarded person's later call was not refused"
-# 6 (first half): the same person asks the console for a key while offboarded: refused, and recorded below
-sign_in keycloak keytest keytest-test-pass || fail "6 keytest cannot sign in to the console"
-[[ $(api POST /api/keys '{"name":"refused-evidence","scope":"mcp","days":30}') == 403 ]] || fail "6 an offboarded person's key request was not refused: $(head -c 200 "$W/api")"
+# 6 (first half): the same person signs in to the console while offboarded: refused (#569), no session, and recorded below
+sign_in keycloak keytest keytest-test-pass || true  # the callback answers 403: there is no session
+[[ $(me_status) == 401 ]] || fail "6 an offboarded person has a console session: GET /api/me answered $(me_status)"
 for _ in $(seq 1 60); do
   n=$(ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['jwt.email'] = 'keytest@example.com' AND Timestamp >= now() - INTERVAL 2 MINUTE AND (LogAttributes['http.status'] = '403' OR LogAttributes['http.response.status_code'] = '403')")
   [[ "$n" -ge 2 ]] && break; sleep 2
@@ -242,7 +242,7 @@ refs() { ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.kind'
 want6=(
   "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-signed-in' AND LogAttributes['ambit.actor'] = ''"
   "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-allowed' AND LogAttributes['ambit.actor'] = 'user01@example.com' AND LogAttributes['ambit.actor.role'] = 'viewer' AND LogAttributes['ambit.refusal.route'] LIKE '%/api/evidence%' AND LogAttributes['ambit.refusal.status'] = '403'"
-  "LogAttributes['ambit.refusal.area'] = 'key-create' AND LogAttributes['ambit.refusal'] = 'offboarded' AND LogAttributes['ambit.actor'] = 'keytest@example.com'"
+  "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'offboarded' AND LogAttributes['ambit.actor'] = 'keytest@example.com'"
   "LogAttributes['ambit.refusal.area'] = 'cli-sign-in' AND LogAttributes['ambit.refusal'] = 'wrong-code' AND LogAttributes['ambit.actor'] = 'user10@example.com' AND LogAttributes['ambit.refusal.source'] = ''"
 )
 for w in "${want6[@]}"; do
@@ -261,8 +261,8 @@ import csv, io, sys, zipfile
 z = zipfile.ZipFile(sys.argv[1])
 rows = list(csv.DictReader(io.StringIO(z.read("refusals.csv").decode("utf-8"), newline="")))
 assert len(rows) == int(sys.argv[2]), ("refusals.csv", len(rows), "records", sys.argv[2])
-assert any(r["area"] == "key-create" and r["reason"] == "offboarded" and r["actor"] == "keytest@example.com" for r in rows), "key-create row"
+assert any(r["area"] == "console-api" and r["reason"] == "offboarded" and r["actor"] == "keytest@example.com" for r in rows), "offboarded sign-in row"
 assert any(r["area"] == "cli-sign-in" and r["reason"] == "wrong-code" for r in rows), "cli-sign-in row"
 PY
-pass "6 refusal records with person and reason: no session (401, address), a viewer (403, role, route), an offboarded person's key request, a wrong CLI code; none has a jwt.email, a key or a code; refusals.csv has all of them"
+pass "6 refusal records with person and reason: no session (401, address), a viewer (403, role, route), an offboarded person's console sign-in, a wrong CLI code; none has a jwt.email, a key or a code; refusals.csv has all of them"
 done_step evidence

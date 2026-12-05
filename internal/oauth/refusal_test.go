@@ -336,3 +336,38 @@ func TestBadResourceSignInRecordsWhatThePersonGot(t *testing.T) {
 		t.Fatalf("second use: %d", w.Code)
 	}
 }
+
+// The consent page of a request whose resource is wrong, on the page (GET) and on the decision (POST): the record holds the
+// status the person got, 302 when Hydra took the rejection and 400 when it did not.
+func TestBadResourceConsentRecordsWhatThePersonGot(t *testing.T) {
+	bad := "https://auth.example.com/oauth2/auth?client_id=c1&response_type=code&resource=" + url.QueryEscape("https://elsewhere.test/mcp")
+	for _, hydraFails := range []bool{false, true} {
+		want := map[bool]string{false: "302", true: "400"}[hydraFails]
+		for _, where := range []string{"page", "decision"} {
+			t.Run(where+" hydra fails "+want, func(t *testing.T) {
+				e := newEnv(t)
+				got := e.records()
+				if where == "page" {
+					e.hydra.addConsent("C1", "alice@acme.test", bad)
+					e.hydra.failRejt = hydraFails
+					b := e.browser()
+					e.bind(b, "C1")
+					if w := b.do("GET", "/consent?consent_challenge=C1", nil, nil); strconv.Itoa(w.Code) != want {
+						t.Fatalf("the person got %d, want %s", w.Code, want)
+					}
+				} else {
+					e.hydra.addConsent("C1", "alice@acme.test", goodRequestURL(""))
+					b := e.browser()
+					f := consentForm(t, b, "C1")
+					f.Set("action", "allow")
+					e.hydra.consents["C1"].RequestURL = bad // the request changed at Hydra after the page was shown
+					e.hydra.failRejt = hydraFails
+					if w := b.do("POST", "/consent", f, origin); strconv.Itoa(w.Code) != want {
+						t.Fatalf("the person got %d, want %s", w.Code, want)
+					}
+				}
+				wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-consent", "ambit.refusal": "bad-resource", "ambit.refusal.status": want})
+			})
+		}
+	}
+}

@@ -26,6 +26,7 @@ type refusalNote struct {
 	area   string // "" means console-api
 	reason string
 	actor  string // the person the handler names (the grant of a device sign-in)
+	role   string // the role of that person, as the grant says
 	fixed  bool   // the person is the handler's, not the browser session's (a bearer grant): the session is not read
 	skip   bool   // recorded already, in its own kind
 }
@@ -47,12 +48,12 @@ func noteRefused(ctx context.Context, area, reason, actor string) {
 	}
 }
 
-// noteActor says that the person of this answer is actor ("" when unknown), not the person of the browser session: the
+// noteActor says that the person of this answer is actor ("" when unknown) with role, not the person of the browser session: the
 // request is authorized by a bearer grant, and a cookie that comes with it is not read.
-func noteActor(ctx context.Context, actor string) {
+func noteActor(ctx context.Context, actor, role string) {
 	if n := noteOf(ctx); n != nil {
 		n.mu.Lock()
-		n.actor, n.fixed = actor, true
+		n.actor, n.role, n.fixed = actor, role, true
 		n.mu.Unlock()
 	}
 }
@@ -134,8 +135,8 @@ func (c *Catalog) refusals(a *Auth, next http.Handler) http.Handler {
 		ev := refusal.Event{Area: note.area, Reason: note.reason, Actor: note.actor, Route: r.Pattern, Status: status}
 		if s, ok := a.Current(r); ok && !note.fixed {
 			ev.Actor, ev.Role = s.Email, s.Role
-		} else if ok && s.Email == ev.Actor {
-			ev.Role = s.Role
+		} else if note.fixed {
+			ev.Role = note.role
 		}
 		if ev.Area == "" {
 			ev.Area = refusal.ConsoleAPI

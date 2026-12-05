@@ -386,7 +386,16 @@ func TestConsoleSignInRefusalsAreRecorded(t *testing.T) {
 	if r := get(t, c, ts.URL+"/auth/callback?code=abc&state=x"); r.StatusCode != http.StatusBadRequest {
 		t.Fatal(r.StatusCode)
 	}
-	if len(got) != 1 || got[0]["ambit.refusal.area"] != "console-sign-in" || got[0]["ambit.refusal"] != "no-sign-in" || got[0]["ambit.actor"] != "" {
+	if len(got) != 1 || got[0]["ambit.refusal.area"] != "console-sign-in" || got[0]["ambit.refusal"] != "no-sign-in" || got[0]["ambit.actor"] != "" || got[0]["ambit.refusal.source"] != "" {
+		t.Fatalf("%v", got)
+	}
+	// #578: the same refusal through the gateway holds the address that it wrote
+	req, _ := http.NewRequest("GET", ts.URL+"/auth/callback?code=abc&state=x", nil)
+	req.Header.Set("X-Ambit-Client-Address", "203.0.113.7")
+	if r, err := c.Do(req); err != nil || r.StatusCode != http.StatusBadRequest {
+		t.Fatal(err, r)
+	}
+	if len(got) != 2 || got[1]["ambit.refusal.source"] != "203.0.113.7" {
 		t.Fatalf("%v", got)
 	}
 }
@@ -523,7 +532,7 @@ func TestGrantRefusalNamesThePersonOfTheGrant(t *testing.T) {
 		t.Fatal(c)
 	}
 	rec := wantRefusal(t, sink, map[string]string{"ambit.refusal": "different-key", "ambit.actor": "user20@acme.com", "ambit.refusal.status": "403"})
-	if rec["ambit.actor.role"] != "" {
+	if rec["ambit.actor.role"] == "admin" {
 		t.Errorf("the role of the other person: %v", rec)
 	}
 

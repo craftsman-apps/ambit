@@ -106,6 +106,9 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path[strings.Index(r.URL.Path, "/contents/")+len("/contents/"):]
 		switch r.Method {
 		case "GET":
+			if ref := r.URL.Query().Get("ref"); ref != "main" && ref != "base123" { // the base branch, or its commit
+				f.t.Errorf("contents of %s read at %q, not at the base branch", p, ref)
+			}
 			f.contentRefs = append(f.contentRefs, r.URL.Query().Get("ref"))
 			if _, ok := f.files[p]; !ok {
 				reply(404, map[string]string{"message": "Not Found"})
@@ -348,6 +351,39 @@ func TestOpenPullRequestFilesRetryReusesBranchAndPR(t *testing.T) {
 	again, err := gh.OpenPullRequestFiles(t.Context(), "ambit/add-github-op1abc", "t", "b", files)
 	if err != nil || again.Number != pr.Number || fake.pulls != 1 {
 		t.Fatalf("second retry opened another pull request: %+v", again)
+	}
+}
+
+// #596: a new branch is not made when a file of an add is on the base branch already (merged, not yet applied).
+func TestOpenPullRequestFilesRefusesAnAddOverAFileInGit(t *testing.T) {
+	gh, fake := githubFixture(t, map[string]string{"ambit/servers/github.yaml": "merged, not yet synced"})
+	files := []FileChange{{Path: "ambit/connections/github.yaml", Content: []byte("a"), MustBeNew: true}, {Path: "ambit/servers/github.yaml", Content: []byte("b"), MustBeNew: true}}
+	_, err := gh.OpenPullRequestFiles(t.Context(), "ambit/add-github-op1abc", "t", "b", files)
+	if !errors.Is(err, ErrAlreadyInRepo) || !strings.Contains(err.Error(), "ambit/servers/github.yaml") {
+		t.Fatalf("add over a file in Git: %v, want ErrAlreadyInRepo naming the file", err)
+	}
+	if fake.commits != 0 || len(fake.branches) != 0 || fake.pulls != 0 {
+		t.Fatalf("nothing may be written: commits %d, branches %v, pulls %d", fake.commits, fake.branches, fake.pulls)
+	}
+	// A file that is not marked as new is replaced as before.
+	files[1].MustBeNew = false
+	files[0].Path = "ambit/connections/other.yaml"
+	if _, err := gh.OpenPullRequestFiles(t.Context(), "ambit/add-github-op1abc", "t", "b", files); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A retry of an operation whose branch exists is not refused: the file that is on the base branch then is its own.
+func TestOpenPullRequestFilesRetryIsNotRefusedByItsOwnMergedFile(t *testing.T) {
+	gh, fake := githubFixture(t, nil)
+	files := []FileChange{{Path: "ambit/servers/github.yaml", Content: []byte("a"), MustBeNew: true}}
+	fake.failNextPullCreate = true
+	if _, err := gh.OpenPullRequestFiles(t.Context(), "ambit/add-github-op1abc", "t", "b", files); err == nil {
+		t.Fatal("expected the injected failure")
+	}
+	fake.files = map[string]string{"ambit/servers/github.yaml": "a"} // merged meanwhile
+	if pr, err := gh.OpenPullRequestFiles(t.Context(), "ambit/add-github-op1abc", "t", "b", files); err != nil || pr.Number == 0 {
+		t.Fatalf("retry: %+v %v", pr, err)
 	}
 }
 

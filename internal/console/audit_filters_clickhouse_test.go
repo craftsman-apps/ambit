@@ -77,7 +77,7 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 		15: llm("gpt-4o", "ana@example.com", "200", rec{"ambit.accessMode": "audit", "ambit.wouldRefuse": "refuse:model"}),
 		// A name with a backslash and an n in it is a name, not a newline.
 		16: llm(`demo\net`, "ana@example.com", "200", nil),
-		// Audit-only mode: a 429 the provider answered is "Refused (429)" on the page, as the classifier says; a 200 with an error is a failure.
+		// Audit-only mode: a 429 the provider answered is a failure, as in enforce mode (#628); a 200 with an error is a failure too.
 		17: llm("gpt-4o", "bob@example.com", "429", rec{"error": "provider overloaded", "ambit.accessMode": "audit", "ambit.wouldRefuse": "allow"}),
 		18: llm("gpt-4o", "bob@example.com", "200", rec{"error": "stream cut", "ambit.accessMode": "audit", "ambit.wouldRefuse": "allow"}),
 	}
@@ -131,8 +131,8 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	check("agent", "", CallFilter{Agent: "grok-bot"}, 5)
 	check("ingress", "", CallFilter{Ingress: "public"}, 5)
 	check("service accounts", "", CallFilter{Identity: "service account"}, 4)
-	check("outcome refused", "", CallFilter{Outcome: "refused"}, 17, 11, 9, 8, 2)
-	check("outcome failed", "", CallFilter{Outcome: "failed"}, 18, 10, 3)
+	check("outcome refused", "", CallFilter{Outcome: "refused"}, 11, 9, 8, 2)
+	check("outcome failed", "", CallFilter{Outcome: "failed"}, 18, 17, 10, 3)
 	check("outcome allowed", "", CallFilter{Outcome: "allowed"}, 16, 14, 7, 6, 5, 4, 1, 0)
 	check("outcome would-refuse", "", CallFilter{Outcome: "would-refuse"}, 15)
 	check("outcome and server", "", CallFilter{Outcome: "refused", Server: "github"}, 8)

@@ -389,3 +389,60 @@ func TestConsoleSignInRefusalsAreRecorded(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+// #569: the console sign-in refuses a person on the offboarding list, and records the refusal with the person. Other people
+// sign in as before, an unreadable list lets nobody in (and is recorded), and the bootstrap admin is not on any list.
+func TestConsoleSignInRefusesOffboardedPeople(t *testing.T) {
+	for _, c := range []struct {
+		name, email, connector, list string
+		wantCode                      int
+		wantReason, wantActor         string
+	}{
+		{"offboarded person", "gone@acme.com", "okta", `["gone@acme.com"]`, http.StatusForbidden, "offboarded", "gone@acme.com"},
+		{"the list is case-insensitive", "Gone@Acme.com", "okta", `["gone@acme.com"]`, http.StatusForbidden, "offboarded", "Gone@Acme.com"},
+		{"another person is not affected", "stays@acme.com", "okta", `["gone@acme.com"]`, http.StatusFound, "", ""},
+		{"no list", "stays@acme.com", "okta", "", http.StatusFound, "", ""},
+		{"list unreadable: nobody is let in", "stays@acme.com", "okta", `not json`, http.StatusForbidden, "deny-unreadable", ""},
+		{"the bootstrap admin is not a person of the identity provider", BootstrapEmail, "local", `not json`, http.StatusFound, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeIssuer(t)
+			f.connector, f.email = c.connector, c.email
+			ts, cl := newTestServer(t, f)
+			var got []map[string]string
+			keys, _ := newKeySvc(t)
+			if c.list != "" {
+				if err := keys.Client.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: keys.Namespace},
+					Data: map[string]string{"emails": c.list}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cat := &Catalog{Keys: keys, Refusals: &refusal.Recorder{Send: func(r *logspb.LogRecord) {
+				m := map[string]string{}
+				for _, kv := range r.Attributes {
+					m[kv.Key] = kv.Value.GetStringValue()
+				}
+				got = append(got, m)
+			}}}
+			ts.Config.Handler = NewServer(testAuth, testSPA, LoginOptions{Bootstrap: true}, cat)
+			r := signIn(t, ts, cl, f, false)
+			if r.StatusCode != c.wantCode {
+				t.Fatalf("sign-in answered %d, want %d", r.StatusCode, c.wantCode)
+			}
+			if c.wantReason == "" {
+				if len(got) != 0 {
+					t.Fatalf("a record for a sign-in that is allowed: %v", got)
+				}
+				return
+			}
+			for _, ck := range r.Cookies() {
+				if ck.Name == SessionCookie && ck.Value != "" {
+					t.Fatal("a session cookie was set for a refused sign-in")
+				}
+			}
+			if len(got) != 1 || got[0]["ambit.refusal.area"] != "console-api" || got[0]["ambit.refusal"] != c.wantReason || got[0]["ambit.actor"] != c.wantActor || got[0]["ambit.refusal.status"] != "403" {
+				t.Fatalf("%v", got)
+			}
+		})
+	}
+}

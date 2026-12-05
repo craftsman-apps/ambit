@@ -1,12 +1,14 @@
 package console
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"strings"
 
+	"github.com/craftsman-apps/ambit/internal/identity"
 	"github.com/craftsman-apps/ambit/internal/refusal"
 )
 
@@ -100,6 +102,16 @@ func NewServer(a *Auth, spa fs.FS, opts LoginOptions, catalog *Catalog) http.Han
 	})
 	if catalog != nil {
 		a.onRefused = func(ev refusal.Event) { catalog.recorder().Refused(ev) }
+		if catalog.Keys != nil {
+			a.offboarded = func(ctx context.Context, email string) (bool, error) {
+				blocked, err := catalog.Keys.blockedEmails(ctx)
+				if err != nil {
+					return false, err
+				}
+				c, ok := identity.CanonicalEmail(email)
+				return ok && blocked[c], nil
+			}
+		}
 	}
 	return securityHeaders(catalog.refusals(a, mux), a.secure)
 }

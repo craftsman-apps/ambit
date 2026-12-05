@@ -41,6 +41,8 @@ type Auth struct {
 	onSignIn func(ctx context.Context, s Session)
 	// onRefused records a refused sign-in (set by the console server; nil in tests of the sign-in alone).
 	onRefused func(refusal.Event)
+	// offboarded says whether the person is on the offboarding list (set by the console server). An error means the list cannot be read.
+	offboarded func(ctx context.Context, email string) (bool, error)
 }
 
 // loginTx is kept in a short-lived signed cookie between /auth/login and /auth/callback.
@@ -198,6 +200,28 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	boot := cl.Federated.ConnectorID == "local" && cl.Email == BootstrapEmail
+	// A person on the offboarding list does not get a session, and a list that cannot be read lets nobody in (the bootstrap
+	// admin is not a person of the identity provider: it can never be on the list, and it is the way in when the cluster is unwell).
+	if a.offboarded != nil && !boot {
+		off, err := a.offboarded(r.Context(), cl.Email)
+		if err != nil || off {
+			reason := "offboarded"
+			if err != nil {
+				reason = "deny-unreadable"
+				slog.Error("sign-in: the offboarding list is not readable", "err", err)
+			}
+			if a.onRefused != nil { // the address matched the list: it names the person who was offboarded
+				ev := refusal.Event{Area: refusal.ConsoleAPI, Reason: reason, Status: http.StatusForbidden}
+				if off {
+					ev.Actor = cl.Email
+				}
+				a.onRefused(ev)
+			}
+			slog.Warn("sign-in refused", "reason", reason, "email", cl.Email)
+			http.Error(w, "Sign-in refused: this account cannot sign in.", http.StatusForbidden)
+			return
+		}
+	}
 	s := Session{ID: randomString(), Sub: idt.Subject, Email: cl.Email, Name: cl.Name, Groups: cl.Groups, Bootstrap: boot,
 		Role: roleFor(cl.Federated.ConnectorID, cl.Email, cl.Groups), Exp: time.Now().Add(a.ttl).Unix(), SignedIn: time.Now().Unix()}
 	a.Sessions.Add(s.ID, s.Email, s.Exp)

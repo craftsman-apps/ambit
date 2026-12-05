@@ -57,6 +57,16 @@ Sources: [Google](https://developers.google.com/identity/protocols/oauth2/web-se
 [Microsoft oauth2PermissionGrant delete](https://learn.microsoft.com/en-us/graph/api/oauth2permissiongrant-delete),
 [Atlassian](https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/).
 
+## Signing in to the console after offboarding
+
+Offboarding ends the person's console sessions at once. The console also refuses a **new** sign-in of a person on the
+offboarding list: the person sees "Sign-in refused: this account cannot sign in.", gets no session, and the refusal is
+recorded with the person's email (area `console-api`, reason `offboarded`, see
+[Compliance](compliance.md#refused-sign-ins-and-console-requests)). If the offboarding list cannot be read, nobody signs
+in to the console (reason `deny-unreadable`); the bootstrap admin of a new install is the only exception, because it is
+not a person of your identity provider and cannot be on the list. A person is on the list until your identity provider
+reactivates them.
+
 ## Agents of the person (experimental)
 
 When a person is offboarded, Ambit also handles their [agents](agents.md): after the block list and the deletion of their keys, it

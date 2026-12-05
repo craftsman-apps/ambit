@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { sendJSON, useModels, useMyAccess } from "@/api";
@@ -93,6 +93,17 @@ export function ConnectTool({ urls, keyText, scope, tabsFor = toolTabs, title = 
   const chosenIds = on ? ids.filter((m) => on.includes(m)) : ids;
   const picked = pickModel ? (chosenIds.length ? chosenIds : ids) : [];
   const model = picked.includes(dflt) ? dflt : picked[0] || "";
+  // The default model list goes away when one model is left (the access list changed while the page was open). If it had
+  // the focus, the focus goes to the model picker, not to the page (#547). Chrome fires blur when it removes a focused
+  // element, so the blur is only noted after this render's effects have run (a timeout), and the effect is a layout one.
+  const dfltFocused = useRef(false);
+  const several = picked.length > 1;
+  useLayoutEffect(() => {
+    if (!several && dfltFocused.current) {
+      dfltFocused.current = false;
+      document.querySelector<HTMLElement>('[data-testid="model-picker"], [data-testid="no-model"]')?.focus(); // no model left: the sentence that says so
+    }
+  }, [several]);
   const tabs = tabsFor({ ...urls, key: keyText, model, models: model ? [model, ...picked.filter((m) => m !== model)] : undefined }, scope);
   const [active, setActive] = useState(tabs[0].id);
   const [shell, setShell] = useState<ShellName>("bash");
@@ -114,15 +125,16 @@ export function ConnectTool({ urls, keyText, scope, tabsFor = toolTabs, title = 
       {title && <h3 className="pt-1 font-semibold">{title}</h3>}
       {scope !== "mcp" && pickModel && (ids.length ? (
         <div className="space-y-2">
-          <fieldset className="space-y-1" data-testid="model-picker"><legend className="text-muted">Models for the tool (at least one)</legend>
+          <fieldset className="space-y-1" data-testid="model-picker" tabIndex={-1}><legend className="text-muted">Models for the tool (at least one)</legend>
             <div className="flex flex-wrap gap-x-4 gap-y-1">{ids.map((m) => <label key={m} className="flex min-h-6 items-center gap-2">
               <input type="checkbox" checked={picked.includes(m)} disabled={picked.length === 1 && picked[0] === m}
                 onChange={(e) => { setOn(e.target.checked ? [...picked, m] : picked.filter((x) => x !== m)); if (!e.target.checked && m === model) setDflt(""); }} /><span className="break-all">{m}</span></label>)}</div></fieldset>
           {picked.length > 1 && <label className="flex flex-wrap items-center gap-2"><span className="text-muted">Default model</span>
-            <select className={cn(field, "w-auto max-w-full")} value={model} onChange={(e) => setDflt(e.target.value)}>
+            <select className={cn(field, "w-auto max-w-full")} value={model} onChange={(e) => setDflt(e.target.value)}
+              onFocus={() => { dfltFocused.current = true; }} onBlur={() => setTimeout(() => { dfltFocused.current = false; })}>
               {picked.map((m) => <option key={m} value={m}>{m}</option>)}</select></label>}
         </div>
-      ) : models.data && access.data && <p className="text-muted">No model is open to you. The snippets show {"<model-id>"}: replace it with a provider model name once you have access.</p>)}
+      ) : models.data && access.data && <p className="text-muted" data-testid="no-model" tabIndex={-1}>No model is open to you. The snippets show {"<model-id>"}: replace it with a provider model name once you have access.</p>)}
       <Tabs id="tool" label="Tool" tabs={tabs.map((t) => [t.id, t.title] as const)} value={tab.id} onChange={setActive} panelClassName="space-y-3">
         {tab.warning && <p role="alert" data-testid="tab-warning" className="rounded-md bg-warn-soft p-2 text-warn">{tab.warning}</p>}
         {tab.cli && <div className="space-y-1" data-testid={`cli-${tab.id}`}>

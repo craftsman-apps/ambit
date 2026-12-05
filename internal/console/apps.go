@@ -105,11 +105,13 @@ var reservedAuthorizeParams = []string{"client_id", "redirect_uri", "state", "co
 // checkAppWith checks an app; testHosts (a preset from presets.LoadTesting only) also accepts plain http
 // to *.localtest.me, where the kind tests run Keycloak.
 func checkAppWith(in AppInput, testHosts bool) error {
+	// The same display name rule as every other create form (1 to 100 characters, #474).
+	if _, ferr := checkDisplayName("displayName", "name", in.DisplayName); ferr != nil {
+		return ferr
+	}
 	switch {
 	case !appNameRE.MatchString(in.Name):
 		return errors.New("name must be lowercase letters, digits and dashes, at most 40 characters")
-	case strings.TrimSpace(in.DisplayName) == "" || len(in.DisplayName) > 200:
-		return errors.New("give the app a display name, as users will see it")
 	case in.ClientID == "" || in.ClientSecret == "":
 		return errors.New("the client ID and client secret from the app's OAuth settings are both required")
 	}

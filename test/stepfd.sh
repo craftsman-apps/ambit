@@ -215,6 +215,8 @@ pass "7 per key: of 30 requests with one key, $KEY1_OK passed and $KEY1_LIM were
 fdset >/dev/null
 wait_for 150 'rlconfig "$NS" | grep -q "fd_credential.*requests_per_unit=600"' || fail "7 the key limit was not restored"
 
+# Request headers that only ambit-router may set; a client's copies must not reach a record (checked in 9).
+ROUTERH=(-H 'x-ambit-route: forged-label' -H 'x-ambit-route-reason: forged-reason' -H 'x-ambit-config: forged' -H 'x-ambit-classifier-input-tokens: 999' -H 'x-ambit-classifier-output-tokens: 999')
 # per source: counts EVERY request of an address before authentication and before the route is matched (#390): no key, a wrong
 # key, an unknown path and a valid key all use the same counter. Over the limit the answer is 429.
 fdset --set frontDoor.rateLimit.perSourcePerMinute=30 >/dev/null
@@ -229,7 +231,7 @@ SRC_DEN=$nden; SRC_LIM=$nlim
 pass "7 per source: of 40 requests without a key, $SRC_DEN were refused (403) and $SRC_LIM were limited (429, limit 30 a minute); then a valid key from the same source, on either pod, was limited too"
 new_window
 n404=0; n429=0; nx=0
-for _ in $(seq 1 40); do c=$(pub "$PA" /nothing); case $c in 404) n404=$((n404+1));; 429) n429=$((n429+1));; *) nx=$((nx+1));; esac; done
+for _ in $(seq 1 40); do c=$(pub "$PA" /nothing "${ROUTERH[@]}"); case $c in 404) n404=$((n404+1));; 429) n429=$((n429+1));; *) nx=$((nx+1));; esac; done
 (( n404 >= 1 && n404 <= 30 && n429 >= 1 && nx == 0 )) || fail "7 unknown path (source limit 30): $n404 not found, $n429 limited, $nx other (want 404 until the limit, then 429)"
 pass "7 per source: of 40 requests for an unknown path, $n404 got 404 and $n429 were limited (429): requests the route does not match are counted too"
 fdset >/dev/null
@@ -348,13 +350,23 @@ c=$(pm "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"tools/call\",\"params\":{\"n
 # forged headers have no effect, and a private session id is unknown on the public Gateway
 c=$(psend "$PA" '{"jsonrpc":"2.0","id":40,"method":"tools/list"}' "${HK[@]}" -H 'x-ambit-ingress: private' -H 'X-Ambit-User: other@example.com' -H 'x-ambit-agent: other')
 [[ "$c" == 200 && "$(names "$W/pubj")" == "$PUBTOOLS" ]] || fail "9 forged headers changed the answer: $c $(head -c 200 "$W/pub")"
-# the router's headers are removed at the public Gateway: the call's record has no route, reason or classifier tokens
-T0=$(ch "SELECT now()")
-c=$(psend "$PA" '{"jsonrpc":"2.0","id":42,"method":"tools/list"}' "${HK[@]}" -H 'x-ambit-route: forged-label' -H 'x-ambit-route-reason: forged-reason' -H 'x-ambit-config: forged' -H 'x-ambit-classifier-input-tokens: 999' -H 'x-ambit-classifier-output-tokens: 999')
+# a client's router headers never reach a record of the public Gateway, whether the request is answered (200), refused
+# before the Gateway's header removal (429 by the source limit in check 7, 405 for CONNECT), or answered 404
+HDRF="LogAttributes['ambit.route'] != '' OR LogAttributes['ambit.routeReason'] != '' OR LogAttributes['ambit.classifier.input_tokens'] != '' OR LogAttributes['ambit.classifier.output_tokens'] != ''"
+T0=$(ch "SELECT now64(3)")
+c=$(psend "$PA" '{"jsonrpc":"2.0","id":42,"method":"tools/list"}' "${HK[@]}" "${ROUTERH[@]}")
 [[ "$c" == 200 ]] || fail "9 a request with the router's headers: $c $(head -c 200 "$W/pub")"
-RECS="FROM otel.otel_logs WHERE LogAttributes['ambit.ingress'] = 'public' AND LogAttributes['ambit.key_id'] = '$KID_K5' AND Timestamp >= toDateTime('$T0')"
-wait_for 90 '[[ $(ch "SELECT count() $RECS") -ge 1 ]]' || fail "9 no record of the request with the router's headers"
-[[ $(ch "SELECT count() $RECS AND (LogAttributes['ambit.route'] != '' OR LogAttributes['ambit.routeReason'] != '' OR LogAttributes['ambit.classifier.input_tokens'] != '' OR LogAttributes['ambit.classifier.output_tokens'] != '')") == 0 ]] || fail "9 a client's router headers reached the record"
+c=$(pub "$PA" /hdrprobe -X CONNECT "${ROUTERH[@]}")
+[[ "$c" == 405 ]] || fail "9 CONNECT on the public Gateway: HTTP $c (want 405)"
+PUBREC="FROM otel.otel_logs WHERE LogAttributes['ambit.ingress'] = 'public' AND Timestamp >= toDateTime64('$T0', 3)"
+# each wait is for the record of the request just sent (nothing else sent a request since T0 that is answered like it)
+wait_for 90 '[[ $(ch "SELECT count() $PUBREC AND LogAttributes['"'"'ambit.key_id'"'"'] = '"'"'$KID_K5'"'"'") -ge 1 ]]' || fail "9 no record of the request with the router's headers"
+wait_for 90 '[[ $(ch "SELECT count() $PUBREC AND (LogAttributes['"'"'http.status'"'"'] = '"'"'405'"'"' OR LogAttributes['"'"'http.response.status_code'"'"'] = '"'"'405'"'"')") -ge 1 ]]' || fail "9 no record of the CONNECT request"
+[[ $(ch "SELECT count() $PUBREC AND ($HDRF)") == 0 ]] || fail "9 a client's router headers reached a record (200 or CONNECT)"
+# the 429 records of check 7 (unknown path, over the source limit) and every other public record of the last hour
+n429=$(ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.ingress'] = 'public' AND LogAttributes['url.path'] = '/nothing' AND (LogAttributes['http.status'] = '429' OR LogAttributes['http.response.status_code'] = '429') AND Timestamp >= now() - INTERVAL 1 HOUR")
+(( n429 >= 1 )) || fail "9 no record of a request limited by the source limit in check 7"
+[[ $(ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.ingress'] = 'public' AND Timestamp >= now() - INTERVAL 1 HOUR AND ($HDRF)") == 0 ]] || fail "9 a client's router headers reached a record of the public Gateway"
 SAVE=$PSID; PSID=$PRSID
 c=$(psend "$PA" '{"jsonrpc":"2.0","id":41,"method":"tools/list"}' "${HK[@]}")
 [[ "$c" != 200 ]] || fail "9 a private session id was accepted on the public Gateway: $(head -c 200 "$W/pub")"

@@ -76,6 +76,7 @@ spec:
 # The headers ambit-router writes (route, reason, config hash, classifier tokens) are read by the access log, so a
 # client's own copy must never get through. The LLM policy (llm.yaml) removes them on Gateway "ambit" when llm.enabled;
 # this policy does it on every other Gateway. PreRouting, for the same reason as in llm.yaml.
+# A Gateway uses only one PreRouting transformation (the oldest policy wins), so Gateway "ambit" must not get both policies.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:

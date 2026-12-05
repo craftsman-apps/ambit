@@ -35,6 +35,13 @@ docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 GW='$1'
 $hdr" <<<"${!2}" || { echo "FAIL chart: Gateway $1 removes the router headers ($2)"; exit 1; }
 done
+# A refused request is recorded as it came in, so the record fields that read these headers do so only for a call that reached an LLM backend.
+uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+c=[x for x in docs if x['kind']=='ConfigMap' and x['metadata']['name']=='ambit-access-log-base'][0]
+a={x['name']:x['expression'] for x in yaml.safe_load(c['data']['spec.yaml'])['frontend']['accessLog']['attributes']['add']}
+for n,h in [('ambit.route','x-ambit-route'),('ambit.routeReason','x-ambit-route-reason'),('ambit.classifier.input_tokens','x-ambit-classifier-input-tokens'),('ambit.classifier.output_tokens','x-ambit-classifier-output-tokens')]:
+    assert a[n]=='has(llm.requestModel) ? request.headers[\"'+h+'\"] : \"\"', (n, a[n])" <<<"$bothgw" || { echo "FAIL chart: the access log reads the router headers only after routing"; exit 1; }
 grep -q -- '--router-deployment=ambit-router' <<<"$out" || { echo "FAIL chart: controller flag"; exit 1; }
 off=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --set routing.router.enabled=false)
 ! grep -q 'name: ambit-router$' <<<"$off" || { echo "FAIL chart: routing.router.enabled=false renders no ambit-router"; exit 1; }

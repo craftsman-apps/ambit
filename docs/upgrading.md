@@ -91,6 +91,11 @@ Nothing to do when you upgrade. The MCP server page has two new buttons, **List 
 - **New values and fields.** The chart value `console.testCalls.enabled` (default `true`) turns the buttons off. The access log has the attribute `ambit.console_test`. `GET /api/audit` rows have `consoleTest`, and `calls.csv` of the evidence export has the new last column `console_test`.
 - **Rolling back** to the earlier chart removes the buttons. A test key that is still alive ends by itself within 5 minutes.
 
+## To the release with the console's port policy (0.7.0)
+
+- **The console's main port (8080, the pages and the API) now admits only the private Gateway's pods.** The new network policy `ambit-console` does this. An ingress, an uptime check or a pod of your own that calls `ambit-console:8080` directly must go through the Gateway (the console's route), or you add a network policy of your own for it. Nothing of Ambit calls this port inside the cluster. The kubelet's health checks and `kubectl port-forward` are not limited by network policies, so they keep working. Network policies only act with a network plugin that enforces them.
+- **Port 8084 (the console's metrics, with `evidence.enabled`) is now open to the cluster in every setup.** Before, it was closed when the token broker's policy selected the console and OAuth was off, so a scrape from your Prometheus failed.
+
 ## To the release with the model and MCP server pages (0.7.0)
 
 Nothing to do when you upgrade. The console changes:

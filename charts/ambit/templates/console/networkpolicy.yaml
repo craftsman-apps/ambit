@@ -12,3 +12,22 @@ spec:
     - from:
         - podSelector: { matchLabels: { app.kubernetes.io/name: ambit-console } }
       ports: [{ port: 5557 }]
+---
+# The console's main port (8080) is for the private Gateway only. The Gateway writes the caller's address into
+# x-ambit-client-address, replacing what the caller sent (policy ambit-console-client-address), and the console puts it into its
+# refusal records and reads the sign-in. A pod that could reach this port itself could write any address there. The console's
+# other ports have their own policies (the token broker's and the internal API's); a pod that a policy selects refuses every
+# port that no policy lists, so none of them lists 8080. Port 8084 (metrics) stays open to the cluster. The kubelet's health
+# checks come from the pod's own node, which a NetworkPolicy does not limit.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ambit-console
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: ambit-console }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { gateway.networking.k8s.io/gateway-name: ambit } } }]
+      ports: [{ port: 8080 }]
+    - ports: [{ port: 8084 }]

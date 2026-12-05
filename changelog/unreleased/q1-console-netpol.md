@@ -1,0 +1,1 @@
+- The console's main port (8080) now admits the private Gateway's pods only (new NetworkPolicy `ambit-console`; the policies of the token broker and of the internal API no longer open it). A pod of your own that called the console on port 8080 directly must now go through the Gateway. Port 8084 (metrics) stays open to the cluster.

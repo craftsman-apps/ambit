@@ -541,3 +541,32 @@ func TestGrantRefusalNamesThePersonOfTheGrant(t *testing.T) {
 	}
 	wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "key-create", "ambit.refusal": "keys-off", "ambit.actor": "user22@acme.com", "ambit.refusal.status": "409"})
 }
+
+// #578: the caller's address is the one the gateway wrote in the header, as an address; the peer address (the gateway's) is
+// never recorded, and a header that is not an address is not either.
+func TestRefusalRecordHoldsTheAddressTheGatewayWrote(t *testing.T) {
+	f := newKeysFixture(t)
+	sink := sinkFor(t, f.cat)
+	for _, c := range []struct{ header, want string }{
+		{"203.0.113.7", "203.0.113.7"},
+		{" 2001:db8::1 ", "2001:db8::1"},
+		{"198.51.100.2, 203.0.113.7", ""},
+		{"not an address\nx", ""},
+		{"", ""},
+	} {
+		req := httptest.NewRequest("GET", "/api/keys", nil)
+		req.RemoteAddr = "10.244.0.9:41234" // the gateway pod
+		if c.header != "" {
+			req.Header.Set("X-Ambit-Client-Address", c.header)
+		}
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, req)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatal(w.Code)
+		}
+		rec := wantRefusal(t, sink, map[string]string{"ambit.refusal": "not-signed-in"})
+		if rec["ambit.refusal.source"] != c.want {
+			t.Errorf("header %q: source %q, want %q", c.header, rec["ambit.refusal.source"], c.want)
+		}
+	}
+}

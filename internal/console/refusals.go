@@ -3,10 +3,12 @@ package console
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
 
+	"github.com/craftsman-apps/ambit/internal/oauth"
 	"github.com/craftsman-apps/ambit/internal/refusal"
 )
 
@@ -141,9 +143,20 @@ func (c *Catalog) refusals(a *Auth, next http.Handler) http.Handler {
 		if ev.Reason == "" {
 			ev.Reason = map[bool]string{true: "not-signed-in", false: "not-allowed"}[status == http.StatusUnauthorized]
 		}
-		// No caller address: the console sits behind the gateway, so r.RemoteAddr is the gateway's. The gateway's access log has the caller's.
+		ev.Source = callerAddress(r)
 		c.recorder().Refused(ev)
 	})
+}
+
+// callerAddress is the address of the caller as the gateway wrote it in the oauth.ClientAddrHeader header (policy
+// ambit-console-client-address replaces any value the caller sent). It is "" when there is no valid address in the header
+// (the console reached without the gateway, for example with kubectl port-forward): r.RemoteAddr is the gateway's, and is not
+// recorded as the caller's. A pod that reaches the console's port directly can write any address here.
+func callerAddress(r *http.Request) string {
+	if ip := net.ParseIP(strings.TrimSpace(r.Header.Get(oauth.ClientAddrHeader))); ip != nil {
+		return ip.String()
+	}
+	return ""
 }
 
 // noteCreateRefusal marks the answer to a failed key or agent creation as a refusal when the key service refused it by

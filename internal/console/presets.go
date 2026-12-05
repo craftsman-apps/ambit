@@ -295,6 +295,17 @@ func (c *Catalog) apply(w http.ResponseWriter, r *http.Request, s Session, in Pr
 			writeErr(w, http.StatusBadRequest, invalid.Error())
 			return
 		}
+		if errors.Is(err, ErrAlreadyInRepo) {
+			// The files in Git may be merged and not yet applied, and they may name this Secret: the client secret that this
+			// refused request stored must not be there when they are. It is removed; the person starts again with another name.
+			if sec, _, serr := c.operationSecret(ctx, in.Operation); serr == nil {
+				if derr := c.Conns.Store.Client.Delete(context.WithoutCancel(ctx), sec, client.Preconditions{UID: &sec.UID}); derr != nil && !apierrors.IsNotFound(derr) {
+					slog.Error("add from preset: the client secret of a refused addition was not removed; remove the addition under Unfinished additions", "app", in.Name, "operation", in.Operation, "err", derr)
+				}
+			}
+			writeErr(w, http.StatusConflict, inRepoAddMessage(c.GitOps.Repository, in.Name, "choose another name"))
+			return
+		}
 		if err != nil {
 			slog.Error("add from preset: pull request", "app", in.Name, "operation", in.Operation, "err", err)
 			writeErr(w, http.StatusBadGateway, "could not open the pull request; it may still have been created. Finish it under Unfinished additions: "+err.Error())

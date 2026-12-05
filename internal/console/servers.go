@@ -265,6 +265,11 @@ func inRepoMessage(repository, name, orElse string) string {
 	return fmt.Sprintf("The repository %s already has servers/%s.yaml on its base branch, so adding it again would replace that file. A pull request for it may be merged and not yet applied: wait for the sync, or %s.", repository, name, orElse)
 }
 
+// inRepoAddMessage is the 409 of an add (app or model) that finds a file of its objects on the base branch.
+func inRepoAddMessage(repository, name, orElse string) string {
+	return fmt.Sprintf("The repository %s already has a file for %s on its base branch, so adding it would replace that file. A pull request for it may be merged and not yet applied: wait for the sync, or %s.", repository, name, orElse)
+}
+
 func requestView(q v1.ServerRequest) RequestView {
 	v := RequestView{Name: q.Name, ServerName: q.Spec.ServerName, DisplayName: q.Spec.Server.DisplayName, Image: q.Spec.Server.Image,
 		URL: q.Spec.Server.URL, Connection: q.Spec.Server.Connection,

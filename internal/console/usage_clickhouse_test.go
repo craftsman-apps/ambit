@@ -43,7 +43,7 @@ func usageSeed(t *testing.T, a *Audit) (from, to time.Time) {
 	put := func(ts time.Time, m rec) { insertLog(t, a, ts, m) }
 	// Day 1.
 	put(d1, gwLLM("mock/echo", "ana@example.com", "200", rec{"jwt.sub": "sub-ana", "ambit.key_id": "aaaaaaaaaaaa", "ambit.identity": "key", "gen_ai.usage.input_tokens": "1000",
-		"gen_ai.usage.output_tokens": "100", "gen_ai.usage.cache_read.input_tokens": "400", "duration": "250ms", "ambit.ingress": "private"}))
+		"gen_ai.usage.output_tokens": "100", "gen_ai.usage.cache_read.input_tokens": "400", "duration": "250ms", "ambit.ingress": "private", "ambit.platform_declared": "claude-code"}))
 	put(d1.Add(time.Second), gwLLM("gpt-4o", "ana@example.com", "403", rec{"jwt.sub": "sub-ana", "error": "unauthorized model", "duration": "3ms", "ambit.ingress": "private"}))
 	put(d1.Add(2*time.Second), gwLLM("gpt-4o", "ana@example.com", "502", rec{"error": "upstream failed", "duration": "12000ms"}))
 	put(d1.Add(3*time.Second), gwLLM("mock/echo", "bob@example.com", "200", rec{"ambit.router": "auto", "gen_ai.usage.input_tokens": "2000", "gen_ai.usage.output_tokens": "50",
@@ -54,7 +54,7 @@ func usageSeed(t *testing.T, a *Audit) (from, to time.Time) {
 	put(d1.Add(5*time.Second), rec{"gen_ai.request.model": "mock/echo", "jwt.sub": "svc", "ambit.key_id": "cccccccccccc", "ambit.identity": "service account", "http.status": "200",
 		"route": "ambit/llm", "gen_ai.usage.input_tokens": "10", "gen_ai.usage.output_tokens": "1", "jwt.groups": "[]"})
 	// Day 2.
-	put(d2, gwMCP("github", "create_issue", "tools/call", "bob@example.com", "200", rec{"ambit.agent": "grok-bot", "ambit.ingress": "public", "duration": "80ms"}))
+	put(d2, gwMCP("github", "create_issue", "tools/call", "bob@example.com", "200", rec{"ambit.agent": "grok-bot", "ambit.ingress": "public", "duration": "80ms", "ambit.platform_declared": "opencode"}))
 	put(d2.Add(time.Second), gwMCP("github", "create_issue", "tools/call", "bob@example.com", "200", rec{"error": "authorization denied for tool create_issue"}))
 	put(d2.Add(2*time.Second), gwMCP("time", "get_current_time", "tools/list", "ana@example.com", "200", nil)) // a protocol message: not counted
 	put(d2.Add(3*time.Second), gwMCP("time", "get_current_time", "tools/call", "ana@example.com", "429", rec{"error": "rate limit exceeded"}))
@@ -146,14 +146,16 @@ func TestUsageSummaryOnClickHouse(t *testing.T) {
 	filters := []UsageFilter{{}, {Email: "ana@example.com"}, {Email: "bob@example.com"}, {Email: "nobody@example.com"}, {Model: "mock/echo"}, {Model: "auto"}, {Model: "gpt-4o"},
 		{Model: "secret-model"}, {Server: "github"}, {Server: "time"}, {Tool: "create_issue"}, {Key: "aaaaaaaaaaaa"}, {Key: "cccccccccccc"}, {Agent: "grok-bot"},
 		{Ingress: "public"}, {Ingress: "private"}, {Outcome: "allowed"}, {Outcome: "refused"}, {Outcome: "failed"}, {Outcome: "would-refuse"},
-		{Email: "ana@example.com", Outcome: "refused"}, {Email: "ana@example.com", Model: "gpt-4o"}, {Server: "github", Outcome: "failed"}, {Model: "mock/echo", Ingress: "private", Key: "aaaaaaaaaaaa"}}
+		{Email: "ana@example.com", Outcome: "refused"}, {Email: "ana@example.com", Model: "gpt-4o"}, {Server: "github", Outcome: "failed"}, {Model: "mock/echo", Ingress: "private", Key: "aaaaaaaaaaaa"},
+		{Identity: "key"}, {Identity: "service-account"}, {Identity: "jwt"}, {Platform: "claude-code"}, {Platform: "opencode"}, {Platform: "nobody"},
+		{Identity: "jwt", Platform: "opencode"}, {Identity: "key", Platform: "opencode"}, {Identity: "service-account", Email: "ana@example.com"}}
 	for _, f := range filters {
 		rows, err := a.UsageRows(ctx, from, to.AddDate(0, 0, -1), f)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := aggregateUsageRows(rows, day1, day2, nil).Totals
-		cf := CallFilter{Agent: f.Agent, Ingress: f.Ingress, Model: f.Model, Server: f.Server, Tool: f.Tool, Key: f.Key, CallsOnly: true}
+		cf := CallFilter{Agent: f.Agent, Ingress: f.Ingress, Model: f.Model, Server: f.Server, Tool: f.Tool, Key: f.Key, Identity: identities[f.Identity], Platform: f.Platform, CallsOnly: true}
 		count := func(outcome string) uint64 {
 			c := cf
 			c.Outcome = outcome
@@ -421,5 +423,51 @@ func TestUsageViewIsReplacedWhenItsRulesChange(t *testing.T) {
 	}
 	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil { // again: nothing changes
 		t.Fatal(err)
+	}
+}
+
+// A cluster of an unreleased build has the v2 table and view: the start drops both, and the v3 table is the only one left.
+func TestUsageSummaryV2IsDropped(t *testing.T) {
+	a := clickhouseTestDB(t, "usage_v2_drop")
+	ctx := context.Background()
+	for _, q := range []string{"CREATE TABLE " + callsTableV2 + " (day Date, calls UInt64) ENGINE = SummingMergeTree ORDER BY day",
+		"CREATE MATERIALIZED VIEW " + callsTableV2 + "_mv TO " + callsTableV2 + " AS SELECT toDate(Timestamp) AS day, count() AS calls FROM otel_logs GROUP BY day"} {
+		if _, err := a.DB.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE 'ambit_calls_daily%'").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 { // v3 and its view
+		t.Errorf("%d usage tables and views after the start, want 2 (v3 and its view)", n)
+	}
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil { // again: nothing to drop, no error
+		t.Fatal(err)
+	}
+}
+
+// #523: a record that counts more cached tokens than input tokens is cut to its input count when the view stores it, so
+// regrouping the rows never changes the cost.
+func TestUsageCachedTokensAreCutPerRecord(t *testing.T) {
+	a := clickhouseTestDB(t, "usage_cached_clamp")
+	ctx := context.Background()
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
+		t.Fatal(err)
+	}
+	d := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	insertLog(t, a, d, gwLLM("mock/echo", "ana@example.com", "200", rec{"gen_ai.usage.input_tokens": "1000", "gen_ai.usage.cache_read.input_tokens": "1500"}))
+	insertLog(t, a, d.Add(time.Second), gwLLM("mock/echo", "bob@example.com", "200", rec{"gen_ai.usage.input_tokens": "1000"}))
+	insertLog(t, a, d.Add(2*time.Second), gwLLM("mock/echo", "bob@example.com", "200", rec{"gen_ai.usage.input_tokens": "1000", "gen_ai.usage.cache_read.input_tokens": "-5"}))
+	var in, cached int64
+	if err := a.DB.QueryRowContext(ctx, "SELECT sum(input_tokens), sum(cached_input_tokens) FROM "+callsTable).Scan(&in, &cached); err != nil {
+		t.Fatal(err)
+	}
+	if in != 3000 || cached != 1000 { // 1500 is cut to 1000, -5 to 0
+		t.Errorf("input %d, cached %d, want 3000 and 1000", in, cached)
 	}
 }

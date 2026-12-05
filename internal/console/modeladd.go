@@ -616,8 +616,10 @@ func sameData(a, b map[string][]byte) bool {
 	return same
 }
 
-// proposeModel opens the pull request with the Model manifest only. The key is not in it.
-// It returns true, having written nothing, when another open pull request added the derived name first: the caller tries the next name.
+// proposeModel opens the pull request with the Model manifest only. The key is not in it. created is the key Secret that
+// this request made: it is removed when the repository already has the model's file (a retry cannot help). It returns true,
+// having written nothing, when the name is taken (another open pull request added it first, or the repository has its file)
+// and the name was derived: the caller tries the next name.
 func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session, in ModelAddInput, m *v1.Model, created *corev1.Secret, derived bool) bool {
 	ctx := r.Context()
 	manifest, err := Manifest("Model", m.Name, nil, m.Annotations, m.Spec)
@@ -667,6 +669,14 @@ func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session
 	var invalid *InvalidChange
 	if errors.As(err, &invalid) {
 		writeErr(w, http.StatusBadRequest, redact(invalid.Error(), in.ModelKeys.secrets()...))
+		return false
+	}
+	if errors.Is(err, ErrAlreadyInRepo) {
+		c.dropSecret(created, in)
+		if derived {
+			return true // the person did not choose this name: the next one is tried
+		}
+		writeErr(w, http.StatusConflict, inRepoAddMessage(c.GitOps.Repository, in.Name, "choose another name"))
 		return false
 	}
 	if err != nil {

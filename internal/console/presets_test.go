@@ -544,3 +544,24 @@ func TestServerIsDeletedWithTheActorNamed(t *testing.T) {
 		}
 	}
 }
+
+// #596: an app is not added over servers/<name>.yaml or connections/<name>.yaml that is on the base branch already.
+func TestAddFromPresetOverAFileInGitIsRefused(t *testing.T) {
+	for _, path := range []string{"ambit/servers/crm.yaml", "ambit/connections/crm.yaml"} {
+		e := presetFixture(t, true)
+		e.gh.files = map[string]string{path: "merged, not yet synced"}
+		rec := do(t, e.h, "POST", "/api/apps/from-preset", e.ck, addInput("op1abcde"))
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already has a file for crm") {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+		if e.gh.commits != 0 || len(e.gh.branches) != 0 || e.gh.pulls != 0 {
+			t.Fatalf("%s: commits %d, branches %v, pulls %d", path, e.gh.commits, e.gh.branches, e.gh.pulls)
+		}
+		// The client secret of the refused addition is not left behind: the files in Git may name it.
+		var secs corev1.SecretList
+		_ = e.cl.List(t.Context(), &secs)
+		if len(secs.Items) != 0 {
+			t.Fatalf("%s: %d secrets left behind", path, len(secs.Items))
+		}
+	}
+}

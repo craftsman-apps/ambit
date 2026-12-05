@@ -1,7 +1,7 @@
 // The detail kit's shared helpers (issue 479). Pure functions, so they run without a browser.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { neighbour, notFoundText, deletedText, forbiddenText, noRuleText, shellUrl } from "../src/lib/detail.ts";
+import { neighbour, notFoundText, deletedText, forbiddenText, forbiddenKindText, noRuleText, shellUrl } from "../src/lib/detail.ts";
 
 test("neighbour: Up and Down move one row and stop at the ends", () => {
   const rows = ["a", "b", "c"];
@@ -22,6 +22,8 @@ test("the state texts say what is wrong in plain words", () => {
   assert.equal(notFoundText("server", "github"), "There is no MCP server named github. It may have been deleted.");
   assert.equal(deletedText("model"), "This model was deleted. Its actions are off.");
   assert.equal(forbiddenText("budgets"), "Only admins can see budgets.");
+  assert.equal(forbiddenKindText("model"), "Only admins can see the models.");
+  assert.equal(forbiddenKindText("agent"), "You can see only the agents you own. Admins can see every agent."); // a person sees their own agents
 });
 
 test("noRuleText: closed in enforcing mode, let through and marked in audit-only mode", () => {

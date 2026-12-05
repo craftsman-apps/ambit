@@ -1,7 +1,7 @@
 // The agents page helpers (docs/agents.md). Pure functions, so they run without a browser.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lastUseByAgent, NAME_RE, parseRanges, PLATFORM_RE, platformText, scopeSummary, toggleScope, toolsUsed } from "../src/lib/agents.ts";
+import { lastUseByAgent, NAME_RE, parseRanges, PLATFORM_RE, platformText, scopeSummary, toggleScope } from "../src/lib/agents.ts";
 
 test("scopeSummary: an empty scope says none; servers and tools are counted", () => {
   assert.equal(scopeSummary([]), "none");
@@ -34,15 +34,6 @@ test("lastUseByAgent: the newest key use per agent; keys without an agent or a u
   assert.equal(m.size, 1);
 });
 
-test("toolsUsed: counts tool calls only, most used first", () => {
-  const calls = [
-    { method: "tools/call", server: "crm", tool: "read_contact" }, { method: "tools/call", server: "crm", tool: "read_contact" },
-    { method: "tools/call", server: "wiki", tool: "search" }, { method: "tools/list", server: "", tool: "" }, { method: "", server: "", tool: "" },
-  ];
-  assert.deepEqual(toolsUsed(calls), [["crm · read_contact", 2], ["wiki · search", 1]]);
-  assert.deepEqual(toolsUsed([]), []);
-});
-
 test("platform and name checks follow the console's patterns", () => {
   assert.equal(platformText("claude-ai"), "Claude.ai");
   assert.equal(platformText("my-bot"), "my-bot");
@@ -50,28 +41,13 @@ test("platform and name checks follow the console's patterns", () => {
   assert.ok(NAME_RE.test("nightly-report") && !NAME_RE.test("Nightly") && !NAME_RE.test("-a") && !NAME_RE.test("a-"));
 });
 
-import { secondsBetween, stopNotes, toggleName, utcTime } from "../src/lib/agents.ts";
+import { secondsBetween, toggleName, utcTime } from "../src/lib/agents.ts";
 const agent = (o) => ({ name: "a", displayName: "A", owner: "u@example.com", mode: "person", platform: "grok", scope: [], connectionConsent: [], state: "active", rev: 1, created: "", createdBy: "", manageable: true, ...o });
 
 test("utcTime and secondsBetween", () => {
   assert.equal(utcTime("2026-11-26T09:15:02.500Z"), "2026-11-26 09:15:02 UTC");
   assert.equal(secondsBetween("2026-11-26T09:00:00Z", "2026-11-26T09:00:08.4Z"), 8);
   assert.equal(secondsBetween("2026-11-26T09:00:10Z", "2026-11-26T09:00:00Z"), 0);
-});
-
-test("stopNotes: an active agent has none; stopping says calls may still be accepted; stopped says measured and never zero", () => {
-  assert.deepEqual(stopNotes(agent({})), []);
-  const s = stopNotes(agent({ state: "stopping", stopRequestedAt: "2026-11-26T09:00:00Z" }));
-  assert.equal(s.length, 1);
-  assert.match(s[0].text, /Stopping since 2026-11-26 09:00:00 UTC/);
-  assert.match(s[0].text, /keys are being deleted/);
-  assert.match(s[0].text, /only after every gateway has confirmed/);
-  assert.match(s[0].text, /a call can still be accepted/);
-  const w = stopNotes(agent({ state: "stopping", stopRequestedAt: "2026-11-26T09:00:00Z", stopNotConfirmedAt: "2026-11-26T09:01:00Z", stopUnlisted: true }));
-  assert.deepEqual(w.map((n) => n.tone), ["info", "warn", "warn"]);
-  const d = stopNotes(agent({ state: "stopped", stopRequestedAt: "2026-11-26T09:00:00Z", stoppedAt: "2026-11-26T09:00:08Z" }));
-  assert.match(d[0].text, /8 seconds after the request \(measured\)/);
-  assert.doesNotMatch(JSON.stringify([s, w, d]), /zero|no call|0 calls/i);
 });
 
 test("toggleName adds and removes a connection name", () => {

@@ -402,6 +402,11 @@ func TestAgentStopEvidence(t *testing.T) {
 		got["accepted_calls_after_request/public"] != "0" || got["last_accepted_call_seconds_from_request/"] != "0.400" {
 		t.Errorf("summary %v", got)
 	}
+	for _, r := range sum[1:] {
+		if r[0] == "first_refused_call_seconds_from_request" && r[1] == "private" && !strings.Contains(r[3], "refused (401 or 403)") {
+			t.Errorf("the note of a counted refusal: %v", r)
+		}
+	}
 	tl, _ := csv.NewReader(bytes.NewReader(files["timeline.csv"])).ReadAll()
 	steps := ""
 	for _, r := range tl[1:] {
@@ -416,6 +421,87 @@ func TestAgentStopEvidence(t *testing.T) {
 	_ = json.Unmarshal(files["manifest.json"], &m)
 	if m.Export != "agent-stop" || !strings.Contains(strings.Join(m.Notes, " "), "does not promise") {
 		t.Errorf("manifest %+v", m)
+	}
+}
+
+// #461: an empty cell of summary.csv says why it is empty, and the "not confirmed after 60 s" row is there only when that
+// report was made.
+func TestAgentStopEvidenceEmptyCellsAndNotConfirmedRow(t *testing.T) {
+	ch := goodCH(0)
+	e := newEvidenceFixture(t, ch)
+	k := e.cat.Keys
+	now := time.Now()
+	k.Now = func() time.Time { return now }
+	k.Agents, k.RecordKey, k.Settings = defaultAgents, testRecordKey, KeySettings{Enabled: true, InactivityDays: 30, MaxDays: 365}
+	ctx := context.Background()
+	if err := k.Client.Create(ctx, scopeReady()); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.StartTerm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a := mustAgent(t, k, user01("eng"), AgentInput{DisplayName: "bot"})
+	if _, err := k.StopAgent(ctx, user01(), a.Name); err != nil {
+		t.Fatal(err)
+	}
+	export := func() (map[string][]byte, [][]string, [][]string) {
+		resp, body, err := e.get(t, ctx, "/api/evidence/agent-stop/"+a.Name+".zip", e.admin)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("%v %v %s", resp.StatusCode, err, body)
+		}
+		files := readZip(t, body)
+		sum, _ := csv.NewReader(bytes.NewReader(files["summary.csv"])).ReadAll()
+		tl, _ := csv.NewReader(bytes.NewReader(files["timeline.csv"])).ReadAll()
+		return files, sum, tl
+	}
+	hasNotConfirmed := func(tl [][]string) bool {
+		for _, r := range tl[1:] {
+			if strings.Contains(r[1], "not confirmed") {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Confirmed in time, no call at all: every empty value has a note that says why, and there is no "not confirmed" row.
+	playController(t, k, map[string]int64{"ambit": 1, "ambit-public": 1}, "")
+	_, _ = k.AdvanceStops(ctx)
+	_, sum, tl := export()
+	if len(sum[0]) != 4 || sum[0][3] != "note" {
+		t.Fatalf("summary header %v", sum[0])
+	}
+	for _, r := range sum[1:] {
+		if r[3] == "" {
+			t.Errorf("row %v has no note", r)
+		}
+		if r[0] == "first_refused_call_seconds_from_request" && (r[2] != "" || !strings.Contains(r[3], "Not counted") || !strings.Contains(r[3], "already deleted")) {
+			t.Errorf("an empty first refusal does not say what is not counted: %v", r)
+		}
+	}
+	if hasNotConfirmed(tl) {
+		t.Errorf("a stop confirmed in time has a not-confirmed row: %v", tl)
+	}
+
+	// Not confirmed after 60 seconds: the row is there, with its time.
+	b := mustAgent(t, k, user01("eng"), AgentInput{DisplayName: "bot two"})
+	if _, err := k.StopAgent(ctx, user01(), b.Name); err != nil {
+		t.Fatal(err)
+	}
+	playController(t, k, map[string]int64{"ambit": 2, "ambit-public": 1}, "") // one gateway behind
+	_, _ = k.AdvanceStops(ctx)
+	now = now.Add(61 * time.Second)
+	_, _ = k.AdvanceStops(ctx)
+	if got := k.mustAgent(t, b.Name); got.StopNotConfirmedAt == nil {
+		t.Fatal("the fixture did not reach the not-confirmed report")
+	}
+	resp, body, err := e.get(t, ctx, "/api/evidence/agent-stop/"+b.Name+".zip", e.admin)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v %s", resp.StatusCode, err, body)
+	}
+	tl2, _ := csv.NewReader(bytes.NewReader(readZip(t, body)["timeline.csv"])).ReadAll()
+	last := tl2[len(tl2)-1]
+	if !strings.Contains(last[1], "not confirmed after 60 s") || last[2] == "" {
+		t.Errorf("no not-confirmed row with a time: %v", tl2)
 	}
 }
 

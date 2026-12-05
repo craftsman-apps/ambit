@@ -1,0 +1,63 @@
+# Agent guard: keep coding agents away from your own cluster
+
+This page is for maintainers who run an Ambit on their own machine (the kind cluster `ambit`, the console on port 8080
+or 8443) and also let coding agents work in the same repository.
+
+Think of a lock on the door of your own house: the agents work in the garden (their own kind clusters), and the lock
+stops a wrong step into the house. The written rules say "never touch cluster `ambit`", but an agent can still make a
+mistake: the default kubeconfig can point to `kind-ambit`, and `localhost:8080` is the console of your own Ambit. The
+guard is a Claude Code hook that refuses such a command before it runs.
+
+## Turn it on
+
+The guard is **off** unless a marker file exists, so it has no effect for anyone else who clones this public
+repository (even if they run their own cluster named `ambit`). Create the marker once on your machine:
+
+```
+touch "$HOME/.ambit-agent-guard"
+```
+
+Remove the file to turn the guard off. The marker is in your home directory on purpose, outside the repository and
+outside `~/.claude` and `~/.config/ambit`, so no agent edits it by accident.
+
+The hook is configured in `.claude/settings.json` and runs `hack/agent-guard.sh` before every Bash command, every
+`WebFetch` and every browser tool (Playwright, Chrome, DevTools). Claude Code reads `.claude/settings.json` in every
+worktree of this repository.
+
+## What it refuses
+
+The guard decides on the command text. It never runs the command. It refuses (exit code 2, with a reason):
+
+| Command | Refused when |
+|---|---|
+| `kubectl`, `helm`, `k9s`, `stern`, `ambit` | the command names the context `kind-ambit`, or no own kubeconfig is set (see below) |
+| `make image`, `make install`, `make test`, `make test-ui`, `make kind-up`, `make kind-down` (and similar), `test/step*.sh` | no own kubeconfig is set |
+| `kind` (any subcommand: `delete cluster`, `export`, `get kubeconfig`, `load`) | the cluster name is `ambit` (`--name ambit`, `-n ambit`) |
+| `curl`, `wget`, `http`, `node`, `npx`, Playwright, any other program that is not a plain text tool | its text names `localhost`, `127.x.x.x`, `0.0.0.0`, `*.localtest.me` or an IPv6 address (`[::1]`, `[::ffff:127.0.0.1]`) on port 8080 or 8443, with an optional trailing dot |
+| `docker`, `podman` `exec`, `stop`, `rm`, `kill`, `restart`, `pause`, `cp` | the container is `ambit-control-plane` (or `ambit-worker*`) |
+| `WebFetch` and browser tools | the URL or any argument names one of the addresses above, or `kind-ambit` |
+
+It allows reading and searching text that only mentions these names: `grep`, `rg`, `cat`, `sed`, `git commit -m`,
+`gh pr create --body`, `echo` and similar. Documents mention them often. Commands that never contact a cluster stay
+allowed: `kubectl config current-context`, `kubectl version --client`, `helm template`, `helm lint`.
+
+## How a worker uses its own cluster
+
+An "own kubeconfig" is `KUBECONFIG=<a file that is not ~/.kube/config>` in the command (or earlier in the same
+command line, or in the environment of the session), or `--kubeconfig <file>`. Create the cluster with its own name and
+file, and use a different host port:
+
+```
+kind create cluster --name ambit-w1 --kubeconfig /tmp/w1/kubeconfig
+export KUBECONFIG=/tmp/w1/kubeconfig && kubectl config current-context && kubectl get pods -A
+```
+
+`export` in one Bash call does not carry to the next call, so set `KUBECONFIG=...` in each command (or start the agent
+session with it set). The host ports 8080 and 8443 stay yours; a worker's own cluster uses other ports (for example
+`curl http://localhost:18080/`).
+
+## Limits
+
+The guard reads text. It does not see an address built at run time (`host=localhost; port=8080; curl $host:$port`),
+an address written as a number (`2130706433`), or an address inside a script file that a command runs. It is a guard
+against mistakes, not a sandbox. The tests are in `test/agent-guard_test.sh` (run in CI, with the marker on and off).

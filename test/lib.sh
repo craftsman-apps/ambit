@@ -148,6 +148,54 @@ mcp_open() {
   [[ -n "$SID" ]] || fail "no MCP session: $(head -1 "$W/mh")"
   mcp_send '{"jsonrpc":"2.0","method":"notifications/initialized"}' >/dev/null
 }
+# mcp_status TOKEN: the HTTP status of one initialize request with the key or token.
+mcp_status() {
+  command curl -s --max-time 15 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"step","version":"1"}}}' "$MCP"
+}
+# console_kubectl ARGS: kubectl as the console's service account with a pod name. Admission lets nobody else write key objects
+# (charts/ambit/templates/keys/admission.yaml); step 4c acts as the namespace controller the same way.
+console_kubectl() {
+  kubectl -n "$NS" --as="system:serviceaccount:$NS:ambit-console" \
+    --as-user-extra="authentication.kubernetes.io/pod-name=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-console -o jsonpath='{.items[0].metadata.name}')" "$@"
+}
+# forge_test_key EMAIL GROUPS-JSON TARGETS-JSON SECONDS: a console test key made the way the console makes it
+# (docs/maintainers/console-test-key.md). The console never gives the key to a browser, so a test that holds the gateway to the
+# key's scope makes the key itself instead of a test hook in the console. Sets FKEY (the key), FKID and FEND (the epoch second
+# when it ends); drop_forged_keys deletes it. The console's hourly repair deletes a test key that ends later than six minutes.
+FORGED_IDS=()
+forge_test_key() {
+  # a random id: a key left by a run that stopped early must not make this create fail with "already exists"
+  local email=$1 id; id=$(printf 'scopekey%s' "$(printf '%04d' $((RANDOM % 10000)) | tr 0-9 a-j)")
+  FORGED_IDS+=("$id") # before the create: a create whose answer is lost is still deleted
+  FKEY="ambit_$(openssl rand -hex 22)"
+  local hash now end owner
+  hash=$(printf %s "$FKEY" | shasum -a 256 | cut -d' ' -f1); owner=$(printf %s "$email" | shasum -a 256 | cut -c1-32)
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  end=$(date -u -v+"$4"S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "$4 seconds" +%Y-%m-%dT%H:%M:%SZ)
+  FEND=$(( $(date +%s) + $4 )); FKID=$id
+  console_kubectl create -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ambit-key-$id
+  labels: { ambitproject.dev/key: "true", ambitproject.dev/key-owner: $owner, ambitproject.dev/key-console-test: "true", ambitproject.dev/key-mcp: "true" }
+  annotations:
+    ambitproject.dev/key-name: "console test: server time"
+    ambitproject.dev/key-prefix: console-test
+    ambitproject.dev/key-owner-email: $email
+    ambitproject.dev/key-created: $now
+    ambitproject.dev/key-expires: $end
+    ambitproject.dev/key-signed-in: $now
+    ambitproject.dev/key-ceiling: $end
+    ambitproject.dev/key-scope: mcp
+    ambitproject.dev/key-console-test: server/time
+type: Opaque
+stringData:
+  key: '{"keyHash":"sha256:$hash","metadata":{"keyId":"$id","email":"$email","groups":$2,"until":"$end","consoleTest":true,"consoleTestTargets":$3}}'
+EOF
+}
+drop_forged_keys() { for id in ${FORGED_IDS[@]+"${FORGED_IDS[@]}"}; do console_kubectl delete secret "ambit-key-$id" --ignore-not-found >/dev/null 2>&1 || true; done; }
 # mcp_send JSON: one request in the open session; prints the JSON-RPC response (SSE or plain JSON).
 mcp_send() {
   command curl -s -H "Authorization: Bearer $TOK" -H "Mcp-Session-Id: $SID" -H 'Content-Type: application/json' \
@@ -203,7 +251,7 @@ connect_app() {
   grep -q "connected=$1" "$W/all-headers" || fail "connect $1 for $2 did not return to /connections?connected=$1"
 }
 # pod_curl LABELS URL [CURL ARGS...]: HTTP status of URL seen from a short-lived pod with LABELS (comma separated,
-# e.g. "app.kubernetes.io/name=ambit-controller"); always 3 characters, 000 = no connection. Needs NS, CURL_IMAGE.
+# e.g. "app.kubernetes.io/name=ambit-controller"); always 3 characters, 000 = curl made no connection, ERR = no probe answered (a probe that did not run proves nothing). Needs NS, CURL_IMAGE.
 # kubectl run --rm -i can lose the output of a container that ends before it attaches (seen in CI: no
 # output within 2 s); an empty answer is retried, while curl's own 000 (no connection) is returned at once.
 pod_curl() {
@@ -214,7 +262,7 @@ pod_curl() {
     out=${out: -3}
     [[ $out =~ ^[0-9]{3}$ ]] && { echo "$out"; return; }
   done
-  echo 000
+  echo ERR
 }
 
 # Personal API keys. mkkey NAME SCOPE (llm|mcp|both): creates a key through the console API as the signed-in

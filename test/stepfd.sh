@@ -26,6 +26,7 @@ cleanup() {
   kubectl -n "$NS" delete "accessrules.$G" fd-time --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete httproute fd-evil fd-other --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" scale deploy/ambit-ratelimit --replicas=1 >/dev/null 2>&1 || true
+  drop_forged_keys
   kubectl -n "$NS" scale deploy/ambit-valkey --replicas=1 >/dev/null 2>&1 || true
   for id in ${KEYIDS[@]+"${KEYIDS[@]}"}; do api DELETE "/api/keys/$id" >/dev/null 2>&1 || true; done
 }
@@ -454,5 +455,17 @@ kubectl -n "$NS" rollout status deploy/ambit-ratelimit --timeout=60s >/dev/null 
 # the public Gateway still passes a valid key through the policy (check 7 shows that the source limit counts and limits)
 [[ $(pubk "$PA" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $K3") == ok && $(pubk "$PB" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $K3") == ok ]] || fail "12 the front door does not pass a valid key (the source check cannot reach the ratelimit service?)"
 pass "12 ratelimit port 8080: a pod with no label and a pod of the private Gateway are refused (no connection); a pod of the public Gateway gets 200; the service stays Ready (the kubelet's probe passes); the public Gateway still passes a valid key"
+
+# --- 13 · a console test key is for the private Gateway only (#559): the public Gateway refuses it
+# The key is made first and a real key after it (as in 4b of stepkeys): once the public pods accept the real key they have loaded the
+# test key too, so its refusal is the clause and not a key that is not known yet. The private route accepts the same test key.
+forge_test_key admin@ambit.local '[]' '["tool:time/get_current_time"]' 330; TK=$FKEY
+mkkey fd-mcp-13 mcp; K13=$KEY
+for port in "$PA" "$PB"; do wait_for 90 '[[ $(pubk "$port" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $K13") == ok ]]' || fail "13 the control key does not work on the public Gateway"; done
+wait_for 90 '[[ $(command curl -s --max-time 15 -o /dev/null -w "%{http_code}" -X POST "$MCP" "${MCPH[@]}" -H "x-api-key: $TK" -d "$INIT") == 200 ]]' || fail "13 the private route does not accept the test key"
+for port in "$PA" "$PB"; do
+  [[ $(pub "$port" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $TK") == 403 ]] || fail "13 the public Gateway did not refuse a console test key: $(head -c 200 "$W/pub")"
+done
+pass "13 a console test key is accepted by the private route and refused (403) by both public Gateway pods, next to a real key that they accept"
 
 done_step fd

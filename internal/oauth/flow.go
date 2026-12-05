@@ -17,6 +17,7 @@ import (
 	"unicode"
 
 	"github.com/craftsman-apps/ambit/internal/identity"
+	"github.com/craftsman-apps/ambit/internal/refusal"
 	"golang.org/x/oauth2"
 )
 
@@ -54,6 +55,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.resourceOK(lr.RequestURL) {
 		mSignins.WithLabelValues("bad_resource").Inc()
+		s.refuseAt(r, refusal.OAuthSignIn, "bad-resource", http.StatusFound)
 		if first, err := s.claim(r.Context(), "login", ch); err != nil || !first {
 			plain(w, 400, "This sign-in link is not valid any more. Start again from the platform you are connecting.")
 			return
@@ -83,6 +85,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	for _, k := range []string{"state", "code", "error", "iss"} { // a parameter twice is read differently by different parts
 		if len(q[k]) > 1 {
+			s.refuseAt(r, refusal.OAuthSignIn, "bad-callback", 400)
 			plain(w, 400, "This sign-in could not be completed. Start again from the platform you are connecting.")
 			return
 		}
@@ -90,6 +93,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	t, err := s.Sealer.takeTx(w, r, q.Get("state"), s.now())
 	if err != nil {
 		mSignins.WithLabelValues("no_transaction").Inc()
+		s.refuseAt(r, refusal.OAuthSignIn, "no-transaction", 400)
 		s.log().Info("callback refused", "reason", err.Error())
 		plain(w, 400, "This sign-in has expired, or was started in another browser. Start again from the platform you are connecting.")
 		return
@@ -99,54 +103,60 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if !first {
 		mSignins.WithLabelValues("challenge_used").Inc()
+		s.refuseAt(r, refusal.OAuthSignIn, "challenge-used", 400)
 		plain(w, 400, "This sign-in link is not valid any more. Start again from the platform you are connecting.")
 		return
 	}
+	who := "" // the person's email, once the identity provider's answer has one
 	deny := func(result, why string) {
-		mSignins.WithLabelValues(result).Inc()
-		s.log().Info("sign-in refused", "reason", result)
+		mSignins.WithLabelValues(strings.ReplaceAll(result, "-", "_")).Inc() // the metric keeps its label values
+		s.refuse(refusal.Event{Area: refusal.OAuthSignIn, Reason: result, Actor: who, Status: http.StatusFound})
 		s.rejectLogin(w, r, t.Login, "access_denied", why)
 	}
 	// RFC 9207 at the identity provider: when it says which server answered, it must be the one we sent the person to.
 	if (q.Has("iss") && q.Get("iss") != s.Cfg.IdPIssuer) || (!q.Has("iss") && s.IdP.IssRequired()) {
-		deny("idp_iss", "the identity provider's answer came from another issuer")
+		deny("idp-iss", "the identity provider's answer came from another issuer")
 		return
 	}
 	if q.Has("error") {
-		deny("idp_error", "the identity provider refused the sign-in")
+		deny("idp-error", "the identity provider refused the sign-in")
 		return
 	}
 	if q.Get("code") == "" {
-		deny("idp_no_code", "the identity provider sent no code")
+		deny("idp-no-code", "the identity provider sent no code")
 		return
 	}
 	claims, err := s.IdP.Exchange(r.Context(), q.Get("code"), t.Verifier)
 	if err != nil {
 		s.log().Info("sign-in: the identity provider's answer was not accepted", "err", err.Error())
-		deny("idp_exchange", "the identity provider's answer was not accepted")
+		deny("idp-exchange", "the identity provider's answer was not accepted")
 		return
 	}
 	if claims.Issuer != s.Cfg.IdPIssuer || !s.Sealer.Equal(claims.Nonce, t.Nonce) {
-		deny("nonce_or_issuer", "the identity provider's answer was not accepted")
+		deny("nonce-or-issuer", "the identity provider's answer was not accepted")
 		return
 	}
 	// The same rule as everywhere else in Ambit: only A-Z are lower-cased (Unicode lower-casing could make two addresses one).
 	email, usable := identity.CanonicalEmail(claims.Email)
 	switch {
 	case !usable || strings.Count(email, "@") != 1 || strings.ContainsAny(email, " \t\r\n,;<>\""):
-		deny("no_email", "the identity provider sent no usable email address")
+		deny("no-email", "the identity provider sent no usable email address")
 		return
-	case !claims.EmailVerified:
-		deny("email_unverified", "the email address is not verified")
+	case !claims.EmailVerified: // the address is only a claim: it is not written as the person
+		deny("email-unverified", "the email address is not verified")
 		return
+	}
+	who = email // verified: the refusals below name this person
+	switch {
 	case strings.HasSuffix(email, "@svc.ambit.internal"):
-		deny("service_domain", "this account cannot sign in")
+		deny("service-domain", "this account cannot sign in")
 		return
 	}
 	off, err := s.Deny.Offboarded(email)
 	if err != nil {
 		s.log().Error("sign-in: the offboarding list is not readable", "err", err)
 		mSignins.WithLabelValues("deny_unreadable").Inc()
+		s.refuse(refusal.Event{Area: refusal.OAuthSignIn, Reason: "deny-unreadable", Actor: who, Status: http.StatusServiceUnavailable})
 		plain(w, 503, "Sign-in is not available now. Try again in a minute.")
 		return
 	}
@@ -255,6 +265,12 @@ func (s *Server) rejectConsent(w http.ResponseWriter, r *http.Request, ch, code,
 	redirect(w, r, to)
 }
 
+// refuseConsent records a refusal at the consent step. The person is the one the sign-in was made for (the consent
+// request's subject); for "not-bound" that is not necessarily the person who opened the link.
+func (s *Server) refuseConsent(cr ConsentRequest, reason string, status int) {
+	s.refuse(refusal.Event{Area: refusal.OAuthConsent, Reason: reason, Actor: cr.Subject, Client: cr.Client.ID, Status: status})
+}
+
 func (s *Server) consentPage(w http.ResponseWriter, r *http.Request) {
 	ch := r.URL.Query().Get("consent_challenge")
 	cr, err := s.Hydra.GetConsent(r.Context(), ch)
@@ -268,11 +284,13 @@ func (s *Server) consentPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.bound(r, cr) {
 		mConsent.WithLabelValues("not_bound").Inc()
+		s.refuseConsent(cr, "not-bound", http.StatusForbidden)
 		plain(w, 403, "This page can be opened only in the browser where you signed in. Start again from the platform you are connecting.")
 		return
 	}
 	if !s.resourceOK(cr.RequestURL) {
 		mConsent.WithLabelValues("bad_resource").Inc()
+		s.refuseConsent(cr, "bad-resource", http.StatusFound)
 		s.rejectConsent(w, r, ch, "invalid_target", "the resource parameter must be given once and be this server's MCP URL")
 		return
 	}
@@ -298,6 +316,7 @@ func (s *Server) consentPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Origin") != s.Cfg.PublicURL {
 		mConsent.WithLabelValues("origin").Inc()
+		s.refuseAt(r, refusal.OAuthConsent, "bad-origin", 403)
 		plain(w, 403, "This request did not come from the consent page.")
 		return
 	}
@@ -310,6 +329,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 	ck, err := r.Cookie(csrfName(ch))
 	if err != nil || !s.Sealer.Equal(s.Sealer.Token("csrf", ck.Value, ch), r.PostForm.Get("csrf")) {
 		mConsent.WithLabelValues("csrf").Inc()
+		s.refuseAt(r, refusal.OAuthConsent, "bad-csrf", 403)
 		plain(w, 403, "This request did not come from the consent page.")
 		return
 	}
@@ -321,6 +341,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.bound(r, cr) {
 		mConsent.WithLabelValues("not_bound").Inc()
+		s.refuseConsent(cr, "not-bound", http.StatusForbidden)
 		plain(w, 403, "This page can be opened only in the browser where you signed in. Start again from the platform you are connecting.")
 		return
 	}
@@ -333,6 +354,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		if !first {
 			mConsent.WithLabelValues("challenge_used").Inc()
+			s.refuseAt(r, refusal.OAuthConsent, "challenge-used", 400)
 			plain(w, 400, "This consent link is not valid any more. Start again from the platform you are connecting.")
 			return false
 		}
@@ -344,6 +366,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		setCookie(w, csrfName(ch), "", -1)
 		mConsent.WithLabelValues("bad_resource").Inc()
+		s.refuseConsent(cr, "bad-resource", http.StatusFound)
 		s.rejectConsent(w, r, ch, "invalid_target", "the resource parameter must be given once and be this server's MCP URL")
 		return
 	}
@@ -353,6 +376,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		setCookie(w, csrfName(ch), "", -1)
 		mConsent.WithLabelValues("denied").Inc()
+		s.refuseConsent(cr, "consent-denied", http.StatusFound)
 		s.rejectConsent(w, r, ch, "access_denied", "the person did not allow the connection")
 		return
 	}
@@ -372,6 +396,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		sv, ok := byName[n]
 		if !ok {
 			mConsent.WithLabelValues("server_not_allowed").Inc()
+			s.refuseConsent(cr, "server-not-allowed", http.StatusBadRequest)
 			plain(w, 400, "A tool you ticked is not open to you. Go back and choose again.")
 			return
 		}
@@ -391,6 +416,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		if !ok {
 			mConsent.WithLabelValues("connection_not_allowed").Inc()
+			s.refuseConsent(cr, "connection-not-allowed", http.StatusBadRequest)
 			plain(w, 400, "A connection you ticked does not belong to a tool you chose.")
 			return
 		}
@@ -416,6 +442,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		var refused ErrRefused
 		if errors.As(err, &refused) {
 			mConsent.WithLabelValues("agent_refused").Inc()
+			s.refuseConsent(cr, "agent-refused", http.StatusFound)
 			s.log().Info("consent: the console refused the agent", "reason", refused.Msg)
 			s.rejectConsent(w, r, ch, "access_denied", "the connection could not be created")
 			return

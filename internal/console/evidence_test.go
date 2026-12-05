@@ -43,6 +43,7 @@ type fakeCH struct {
 	blocked    chan struct{} // closed when it starts waiting
 	canceled   chan struct{} // closed when a query saw its context end
 	app        [][]driver.Value
+	refusals   [][]driver.Value
 	compress   [][]driver.Value // rows of evidenceCompressionSQL: the first (day's) query gets them all
 	subjects   []string
 	queries    []string
@@ -108,7 +109,7 @@ func (c fakeConn) QueryContext(ctx context.Context, q string, _ []driver.NamedVa
 		n := f.calls
 		f.calls = 0
 		f.mu.Unlock()
-		return &fakeRows{ctx: ctx, f: f, cols: len(callsHeader) - 1, n: n, row: f.callRow, failAfter: f.failAfter, blockAt: f.blockAt}, nil
+		return &fakeRows{ctx: ctx, f: f, cols: len(callsHeader) - 2, n: n, row: f.callRow, failAfter: f.failAfter, blockAt: f.blockAt}, nil
 	case q == firstSnapshotSQL:
 		if len(f.snapshots) == 0 {
 			return one(2, int64(0), time.Unix(0, 0)), nil
@@ -136,7 +137,7 @@ func (c fakeConn) QueryContext(ctx context.Context, q string, _ []driver.NamedVa
 		rows := f.after[0]
 		f.after = f.after[1:]
 		f.mu.Unlock()
-		return &fakeRows{ctx: ctx, f: f, cols: len(callsHeader) - 1, n: len(rows), row: func(i int) []driver.Value { return rows[i] }}, nil
+		return &fakeRows{ctx: ctx, f: f, cols: len(callsHeader) - 2, n: len(rows), row: func(i int) []driver.Value { return rows[i] }}, nil
 	case q == evidenceCompressionSQL:
 		f.mu.Lock()
 		rows := f.compress
@@ -147,10 +148,13 @@ func (c fakeConn) QueryContext(ctx context.Context, q string, _ []driver.NamedVa
 		return &fakeRows{ctx: ctx, f: f, cols: 6, n: len(f.agentCalls), row: func(i int) []driver.Value { return f.agentCalls[i] }}, nil
 	case q == evidenceAppSQL:
 		return &fakeRows{ctx: ctx, f: f, cols: 13, n: len(f.app), row: func(i int) []driver.Value { return f.app[i] }}, nil
+	case q == evidenceRefusalsSQL:
+		return &fakeRows{ctx: ctx, f: f, cols: len(refusalsHeader), n: len(f.refusals), row: func(i int) []driver.Value { return f.refusals[i] }}, nil
 	}
 	return nil, fmt.Errorf("fakeCH: unexpected query %.80s", q)
 }
 
+// The calls query returns every column of callsHeader except agent_owner_now and key_agent, which the console fills in.
 type fakeRows struct {
 	ctx                context.Context
 	f                  *fakeCH
@@ -216,7 +220,7 @@ func seededCall(i int) []driver.Value {
 	}
 	return []driver.Value{evT0.Add(time.Duration(i) * 3 * time.Hour), email, "ambit-system/ambit-llm", method, "", tool, "gpt-5", status, errText,
 		int64(12), int64(3), "", "", "", "k1", identity, "sub-ana", mode, "", rules, "n/a", "/v1/chat/completions", "", client, fmt.Sprintf("call-%d", i),
-		agent, agentMode, agentOwner, platform, "", "", "private", i%9 == 4}
+		agent, agentMode, agentOwner, platform, "", "", "private", i%9 == 4, "", "", "", ""}
 }
 
 type evidenceFixture struct {
@@ -468,7 +472,7 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 			t.Errorf("%s: manifest %d rows %s; file %d rows %x (%v)", f.Name, f.Rows, f.SHA256, len(recs)-1, sum, err)
 		}
 	}
-	if strings.Join(names, " ") != "calls.csv daily-counts.csv app-requests.csv compression.csv" {
+	if strings.Join(names, " ") != "calls.csv daily-counts.csv app-requests.csv compression.csv refusals.csv" {
 		t.Errorf("files %v", names)
 	}
 	calls, _ := csv.NewReader(bytes.NewReader(files["calls.csv"])).ReadAll()
@@ -483,7 +487,7 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	if got := callsHeader[:25]; strings.Join(got, ",") != "time,email,what,target,outcome,status,error,input_tokens,output_tokens,mark,rules_version,identity,key_id,subject,route,method,server,tool,model,router,path,access_mode,client_address,prompt_guard,call_id" {
 		t.Errorf("the first 25 columns changed: %v", got)
 	}
-	if got := strings.Join(callsHeader[25:], ","); got != "agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test" {
+	if got := strings.Join(callsHeader[25:], ","); got != "agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test,refusal,limit,limit_group,key_prefix,key_agent" {
 		t.Errorf("appended columns: %s", got)
 	}
 	for i, r := range calls[1:] { // the seeded calls are in time order: every 9th (from the 4th) is a test-button call

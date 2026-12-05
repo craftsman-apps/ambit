@@ -14,7 +14,7 @@ type How = "add" | "request";
 const empty: RequestInput = { serverName: "", displayName: "", image: "", url: "", connection: "", transport: "stdio", reason: "" };
 
 // The requester takes back a request that still waits. It stays in the list of decisions as Withdrawn.
-export function WithdrawButton({ name, serverName }: { name: string; serverName: string }) {
+export function WithdrawButton({ name, serverName, busy = false }: { name: string; serverName: string; busy?: boolean }) {
   const qc = useQueryClient();
   const withdraw = useMutation({
     mutationFn: () => sendJSON("POST", `/api/server-requests/${encodeURIComponent(name)}/withdraw`, {}),
@@ -22,7 +22,7 @@ export function WithdrawButton({ name, serverName }: { name: string; serverName:
   });
   return (
     <>
-      <Button variant="outline" className="w-auto max-w-full whitespace-normal [overflow-wrap:anywhere]" disabled={withdraw.isPending} onClick={() => withdraw.mutate()}>Withdraw {serverName}</Button>
+      <Button variant="outline" className="w-auto max-w-full whitespace-normal [overflow-wrap:anywhere]" disabled={withdraw.isPending || busy} onClick={() => withdraw.mutate()}>Withdraw {serverName}</Button>
       {withdraw.isError && <p role="alert" className="mt-1 text-small text-bad">{withdraw.error.message}</p>}
     </>
   );
@@ -53,8 +53,8 @@ export function ServerNewPage() {
             <ul className="space-y-2">
               {mine.map((q) => (
                 <li key={q.name} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface p-3">
-                  <span><span className="font-medium">{q.displayName || q.serverName}</span> <span className="text-small text-muted">waits for an approver</span></span>
-                  <span><WithdrawButton name={q.name} serverName={q.serverName} /></span>
+                  <span><span className="font-medium">{q.displayName || q.serverName}</span> <span className="text-small text-muted">{q.approvingBy ? `is being approved by ${q.approvingBy}` : "waits for an approver"}</span></span>
+                  <span><WithdrawButton name={q.name} serverName={q.serverName} busy={!!q.approvingBy} /></span>
                 </li>
               ))}
             </ul>

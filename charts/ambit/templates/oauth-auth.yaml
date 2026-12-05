@@ -89,6 +89,10 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ $si.clientSecret.name | quote }}, key: {{ $si.clientSecret.key | quote }} } }
             - name: AMBIT_AUTH_COOKIE_SECRET
               valueFrom: { secretKeyRef: { name: {{ $o.cookieSecret.name | quote }}, key: {{ $o.cookieSecret.key | quote }} } }
+            {{- if .Values.evidence.enabled }}
+            # Refused sign-ins, consents, token requests and limited requests go to otel_logs through the collector (kind refusal).
+            - { name: AMBIT_OTLP_ENDPOINT, value: "ambit-otel-collector:4317" }
+            {{- end }}
             - { name: AMBIT_AUTH_HYDRA_ADMIN, value: "http://ambit-hydra-admin:4445" }
             - { name: AMBIT_AUTH_HYDRA_PUBLIC, value: "http://ambit-hydra-public:4444" }
             - { name: AMBIT_AUTH_CONSOLE_URL, value: {{ $au.consoleURL | default "http://ambit-console:8085" | quote }} }

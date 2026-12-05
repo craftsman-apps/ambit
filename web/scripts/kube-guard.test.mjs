@@ -60,7 +60,8 @@ test("console.spec.ts is skipped without AMBIT_E2E_CONTEXT: no kubectl call, no 
   // AMBIT_URL points at the discard port, so even a guard failure would reach nothing real.
   const env = { PATH: `${fake.dir}:${process.env.PATH}`, HOME: fake.dir, AMBIT_ADMIN_PASSWORD: "test", AMBIT_PRESETS_E2E: "1", AMBIT_URL: "http://127.0.0.1:9", KUBECONFIG: join(fake.dir, "none") };
   const r = spawnSync("npx", ["playwright", "test", "e2e/console.spec.ts"], { env, encoding: "utf8", cwd: new URL("..", import.meta.url) });
-  assert.match(r.stdout, /skipped/, r.stdout + r.stderr);
-  assert.doesNotMatch(r.stdout, /\bpassed\b|\bfailed\b/);
+  // The config refuses a password without a context (#584) before the spec's own skip is reached; either way nothing runs.
+  assert.match(r.stdout + r.stderr, /skipped|AMBIT_ADMIN_PASSWORD is set without AMBIT_E2E_CONTEXT/, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /\bpassed\b/);
   assert.deepEqual(fake.calls(), []);
 });

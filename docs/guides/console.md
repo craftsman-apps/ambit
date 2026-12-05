@@ -33,10 +33,10 @@ On a wide screen (1280 px or wider) the quick look is a column beside the list; 
 
 | Key | What it does |
 |---|---|
-| Tab | Reaches each row, then the links and buttons in it. |
+| Tab | Reaches the list as one stop (the selected row, else the row you had last, else the first), then the links and buttons in that row. The other rows are reached with Up and Down. |
 | Enter or Space on a row | Opens the quick look and moves focus to its heading. |
 | Enter on the name | Opens the full page. |
-| Up and Down | While a quick look is open and focus is on a row or on the quick look heading: select the previous or next row. The quick look follows. |
+| Up and Down | With focus on a row: move to the previous or next row. While a quick look is open, and focus is on a row or on the quick look heading: select the previous or next row, and the quick look follows. |
 | Esc | Closes the quick look and returns focus to the row. |
 
 ## The model page
@@ -48,13 +48,15 @@ On a wide screen (1280 px or wider) the quick look is a column beside the list; 
 3. **Facts:** the name clients send, the provider and (admins) where the key comes from. The console never shows a key value.
 4. **Who can use it:** each access rule that names the model, as a link. If none does, the page says the model is closed to everyone until a rule names it, and offers **New access rule**.
 5. **Price** and **Budgets that apply:** the price, and the budgets of the groups that can use the model (admins).
-6. **Test this model:** a call to copy.
+6. **Test this model:** the **Send test call** button and a call to copy.
 7. **Recent use** (admins): the calls, the tokens and the estimated cost of the last 7 days (UTC days, today included), with the refused and failed calls named. **Open in Audit** opens Audit with the same model and the same days, so the number of calls there is the same. The figures come from the [usage summary](../usage.md). A console with no audit trail says "Not known: the console has no audit trail." Someone who is not an admin sees "Only admins can see recent use."
 8. **Danger zone** (admins): **Delete**. It asks you to confirm and names the model.
 
 ### Test a model
 
 The **Send test call** button makes a key that works only for this model, sends one small call, deletes the key, and shows the answer under the button: **Answered** with the first line of the reply, **Refused** (no access rule lets you use the model, or a limit is reached), or **Failed** (the provider answered with an error). The console sends the call once and never repeats it. It may cost a few tokens. The press is in Audit, marked Console test. The button is off for a model whose name is a pattern (a wildcard), and when the install turns the test buttons off (`console.testCalls.enabled=false`); the page says so. See [Console test keys](../api-keys.md#console-test-keys).
+
+![The Test this model section after one press of Send test call: the answer "Answered. mock-echo answered in 0.0 s: pong." under the button.](../assets/console/console-model-test-call.png)
 
 Below it, the snippet has the address of your gateway and the **name clients send** (not the object name) filled in:
 
@@ -88,11 +90,19 @@ Make the key on the **Keys** page. The call is small and may cost a few tokens. 
 3. **Facts:** the image or URL, the transport, whether each person signs in with their own account, whether the server is on the public front door (it is also served there only when the install's front door is on), how many tools it has, and who approved it.
 4. **Who can use it:** each access rule that names the server, with the tools it allows.
 5. **Tools:** each tool with its state (**Approved**; **Changed or new: waiting for approval**; **Not pinned**). For a server that needs each person's account, an admin can use **Use my account to read tools** here.
-6. **Test this server:** two buttons and a call to copy. **List tools** asks the server for its tools. **Call a tool** calls the tool you choose in the list next to it. The list holds only tools the server marks as read-only, and the call sends no arguments. If the server marks no tool as read-only, there is no button and the page says why. The console makes a key for each press, uses it once and deletes it (see [Console test keys](../api-keys.md#console-test-keys)). The answer is under the buttons: **Answered**, **Refused** (the gateway said no to you; that is a real answer) or **Failed**, with one line of text. Each press is in Audit. The buttons are off when the install turns them off (`console.testCalls.enabled=false`). Below them is a call to copy. It opens an MCP session, lists the tools and calls one tool with no arguments, only a tool the server marks as read-only. If there is none, it does not call a tool: add a call for a tool you know is safe. Clients see a tool as `<server>_<tool>`.
+6. **Test this server:** two buttons and a call to copy. **List tools** asks the server for its tools. **Call a tool** calls the tool you choose in the list next to it. The list holds only tools the server marks as read-only, and the call sends no arguments. If the server marks no tool as read-only, there is no button and the page says why. The console makes a key for each press, uses it once and deletes it (see [Console test keys](../api-keys.md#console-test-keys)). The answer is under the buttons: **Answered**, **Refused** (the gateway said no to you; that is a real answer) or **Failed**, with one line of text. A tool that needs arguments is not a failure: the test sends none, so when the tool says that a required argument is missing, the answer is "Reached <tool>. It needs arguments that the test does not send." The call got to the tool, and your rules allowed it. The Time server's `get_current_time` needs a time zone, so **Call a tool** on it ends this way. Each press is in Audit. The buttons are off when the install turns them off (`console.testCalls.enabled=false`). Below them is a call to copy. It opens an MCP session, lists the tools and calls one tool with no arguments, only a tool the server marks as read-only. If there is none, it does not call a tool: add a call for a tool you know is safe. Clients see a tool as `<server>_<tool>`.
 7. **Recent use** (admins): the calls of the last 7 days (UTC days, today included) and the calls per tool, with the refused and failed ones. A call with no tool name (one the gateway refused before it read the tool) is a row of its own, so the total is the number Audit shows. A tool name opens Audit for that server and tool; **Open in Audit** opens it for the server. Without an audit trail the section says "Not known: the console has no audit trail."
 8. **History:** who asked for the server, who approved or denied it and when, from the requests the console kept. A server added directly or through Git has no request; the page says so.
 
 ![The page of the MCP server time: how it runs, who can use it, the tools and the test call.](../assets/console/console-server-page.png)
+
+The test buttons, each after one press on the Time server (real answers of the gateway):
+
+![List tools: "Answered. 1 read-only tool: get_current_time." The list holds the tools the signed-in person may use.](../assets/console/console-server-list-tools.png)
+
+![Call a tool on get_current_time: "Reached get_current_time. It needs arguments that the test does not send."](../assets/console/console-server-call-tool.png)
+
+![Call a tool on convert_time, which no access rule allows: "Refused. convert_time is not allowed for you."](../assets/console/console-server-call-refused.png)
 
 The old expanding row of the MCP servers list is gone: the quick look and the page replace it. The column on the right of the MCP servers list shows the requests that wait for an approver. With a server selected, the same column shows its quick look, with a bar that says how many requests wait and a **Show** button that returns to the queue. On a wide screen, **Show** or Esc returns to the queue, and focus goes back to the row. On a tablet, the column is a drawer: **Show** opens the queue in it, and the button **Waiting for an approver** opens it too. On a phone, the queue is a section below the list.
 
@@ -129,4 +139,4 @@ Mistakes are shown next to the field with the reason, and the button says what i
 | Deleted while the page is open | A banner, and the actions are off. |
 | A section with nothing in it | One sentence that says what it means and what to do. |
 
-Not built yet: **Send test call**, **List tools** and **Call a tool** buttons. A model also has no **History** yet. A section that has no data in this release is left out.
+A model has no **History** yet. A section that has no data in this release is left out.

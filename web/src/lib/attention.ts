@@ -1,8 +1,8 @@
 import { ApiError, ATTENTION_STALE, useConfig, useConnections, useMe, useModels, useMyAccess, useRequests, useRules, useServers } from "@/api";
-import { sortItems, type Area, type AttentionItem, type Kind, type SectionId, type Severity } from "@/lib/overview";
+import { sortItems, type Area, type AttentionItem, type Kind, type Severity } from "@/lib/overview";
 import type { KeyView } from "@/routes/keys";
 import {
-  useAgentList, useAllKeys, useBudgets, useDependencies, useIsAdmin, useOwnKeys, useUnfinishedApps, useUnfinishedModels,
+  useAgentList, useAdminBudgets, useAllKeys, useDependencies, useIsAdmin, useOwnKeys, useUnfinishedApps, useUnfinishedModels,
 } from "@/lib/overview-data";
 
 export type { AttentionItem, Area, Kind, SectionId, Severity } from "@/lib/overview";
@@ -17,29 +17,23 @@ export type { AttentionItem, Area, Kind, SectionId, Severity } from "@/lib/overv
 //   near   a budget at 80% or more today
 
 type Text = [one: string, many: string]; // "{n}" is the count
-const KIND: Record<Kind, { area: Area; section: SectionId; path: string; text: Text; words: Text }> = {
-  health: { area: "health", section: "settings", path: "/settings/dependencies", text: ["A part of Ambit is not answering", "{n} parts of Ambit are not answering"], words: ["1 not answering", "{n} not answering"] },
-  model: { area: "models", section: "govern", path: "/models", text: ["A model is not working", "{n} models are not working"], words: ["1 need attention", "{n} need attention"] },
-  server: { area: "servers", section: "govern", path: "/servers", text: ["An MCP server is not ready", "{n} MCP servers are not ready"], words: ["1 not ready", "{n} not ready"] },
-  "server-tools": { area: "servers", section: "govern", path: "/servers", text: ["An MCP server has changed tools; the gateway hides them until you approve them again", "{n} MCP servers have changed tools; the gateway hides them until you approve them again"], words: ["1 with changed tools", "{n} with changed tools"] },
-  request: { area: "servers", section: "govern", path: "/servers", text: ["An MCP server request waits for an approver", "{n} MCP server requests wait for an approver"], words: ["1 request waiting for an approver", "{n} requests waiting for an approver"] },
-  unfinished: { area: "models", section: "govern", path: "/models", text: ["A model was not added completely", "{n} models were not added completely"], words: ["1 not finished", "{n} not finished"] },
-  "unfinished-app": { area: "servers", section: "settings", path: "/settings/apps", text: ["An app was not added completely", "{n} apps were not added completely"], words: ["1 not finished", "{n} not finished"] },
-  agent: { area: "agents", section: "you", path: "/agents", text: ["An agent's stop is not confirmed by every gateway", "{n} agents' stops are not confirmed by every gateway"], words: ["1 stop not confirmed", "{n} stops not confirmed"] },
-  "agent-orphan": { area: "agents", section: "you", path: "/agents", text: ["An agent has lost its owner", "{n} agents have lost their owner"], words: ["1 without an owner", "{n} without an owner"] },
-  connection: { area: "agents", section: "you", path: "/connections", text: ["One of your connections is broken; your agent cannot use it until you reconnect", "{n} of your connections are broken; your agent cannot use them until you reconnect"], words: ["1 broken", "{n} broken"] },
-  "key-agent": { area: "agents", section: "you", path: "/agents", text: ["An agent key stops within 7 days", "{n} agent keys stop within 7 days"], words: ["1 key stops soon", "{n} keys stop soon"] },
-  "key-service": { area: "agents", section: "settings", path: "/settings/service-accounts", text: ["A service account key stops within 7 days", "{n} service account keys stop within 7 days"], words: ["1 key stops soon", "{n} keys stop soon"] },
-  "key-own": { area: "agents", section: "you", path: "/keys", text: ["One of your keys stops within 7 days", "{n} of your keys stop within 7 days"], words: ["1 key stops soon", "{n} keys stop soon"] },
-  budget: { area: "budgets", section: "govern", path: "/budgets", text: ["A budget is at 80% or more of today's limit", "{n} budgets are at 80% or more of today's limit"], words: ["1 near its limit", "{n} near their limit"] },
-  change: { area: "rules", section: "govern", path: "/access-rules", text: ["An access change is not active yet", "{n} access changes are not active yet"], words: ["1 not active yet", "{n} not active yet"] },
-  rule: { area: "rules", section: "govern", path: "/access-rules", text: ["An access rule is not applied", "{n} access rules are not applied"], words: ["1 need attention", "{n} need attention"] },
-};
-
-const SEVERITY_OF: Record<Kind, Severity> = {
-  health: "fails", model: "fails", server: "fails", "server-tools": "waits", request: "waits", unfinished: "waits", "unfinished-app": "waits",
-  agent: "fails", "agent-orphan": "waits", connection: "fails", "key-agent": "soon", "key-service": "soon", "key-own": "soon", budget: "near",
-  change: "waits", rule: "fails",
+const KIND: Record<Kind, { area: Area; severity: Severity; path: string; text: Text; words: Text }> = {
+  health: { area: "health", severity: "fails", path: "/settings/dependencies", text: ["A part of Ambit is not answering", "{n} parts of Ambit are not answering"], words: ["1 not answering", "{n} not answering"] },
+  model: { area: "models", severity: "fails", path: "/models", text: ["A model is not working", "{n} models are not working"], words: ["1 need attention", "{n} need attention"] },
+  server: { area: "servers", severity: "fails", path: "/servers", text: ["An MCP server is not ready", "{n} MCP servers are not ready"], words: ["1 not ready", "{n} not ready"] },
+  "server-tools": { area: "servers", severity: "waits", path: "/servers", text: ["An MCP server has changed tools; the gateway hides them until you approve them again", "{n} MCP servers have changed tools; the gateway hides them until you approve them again"], words: ["1 with changed tools", "{n} with changed tools"] },
+  request: { area: "servers", severity: "waits", path: "/servers", text: ["An MCP server request waits for an approver", "{n} MCP server requests wait for an approver"], words: ["1 request waiting for an approver", "{n} requests waiting for an approver"] },
+  unfinished: { area: "models", severity: "waits", path: "/models", text: ["A model was not added completely", "{n} models were not added completely"], words: ["1 not finished", "{n} not finished"] },
+  "unfinished-app": { area: "servers", severity: "waits", path: "/settings/apps", text: ["An app was not added completely", "{n} apps were not added completely"], words: ["1 not finished", "{n} not finished"] },
+  agent: { area: "agents", severity: "fails", path: "/agents", text: ["An agent's stop is not confirmed by every gateway", "{n} agents' stops are not confirmed by every gateway"], words: ["1 stop not confirmed", "{n} stops not confirmed"] },
+  "agent-orphan": { area: "agents", severity: "waits", path: "/agents", text: ["An agent has lost its owner", "{n} agents have lost their owner"], words: ["1 without an owner", "{n} without an owner"] },
+  connection: { area: "agents", severity: "fails", path: "/connections", text: ["One of your connections is broken; your agent cannot use it until you reconnect", "{n} of your connections are broken; your agent cannot use them until you reconnect"], words: ["1 broken", "{n} broken"] },
+  "key-agent": { area: "agents", severity: "soon", path: "/agents", text: ["An agent key stops within 7 days", "{n} agent keys stop within 7 days"], words: ["1 key stops soon", "{n} keys stop soon"] },
+  "key-service": { area: "agents", severity: "soon", path: "/settings/service-accounts", text: ["A service account key stops within 7 days", "{n} service account keys stop within 7 days"], words: ["1 key stops soon", "{n} keys stop soon"] },
+  "key-own": { area: "agents", severity: "soon", path: "/keys", text: ["One of your keys stops within 7 days", "{n} of your keys stop within 7 days"], words: ["1 key stops soon", "{n} keys stop soon"] },
+  budget: { area: "budgets", severity: "near", path: "/budgets", text: ["A budget is at 80% or more of today's limit", "{n} budgets are at 80% or more of today's limit"], words: ["1 near its limit", "{n} near their limit"] },
+  change: { area: "rules", severity: "waits", path: "/access-rules", text: ["An access change is not active yet", "{n} access changes are not active yet"], words: ["1 not active yet", "{n} not active yet"] },
+  rule: { area: "rules", severity: "fails", path: "/access-rules", text: ["An access rule is not applied", "{n} access rules are not applied"], words: ["1 need attention", "{n} need attention"] },
 };
 
 // The keys of a key list. Array.isArray, because an answer that is a bare array has a `keys` method, not a list.
@@ -64,7 +58,7 @@ export function useAttentionState(): AttentionState {
   const admin = useIsAdmin();
   const fresh = { staleTime: ATTENTION_STALE };
   const rulesQ = useRules(fresh), modelsQ = useModels(fresh), serversQ = useServers(fresh), requestsQ = useRequests(fresh), accessQ = useMyAccess(fresh);
-  const configQ = useConfig(), connsQ = useConnections(fresh), depsQ = useDependencies(), budgetsQ = useBudgets(), allKeysQ = useAllKeys();
+  const configQ = useConfig(), connsQ = useConnections(fresh), depsQ = useDependencies(), budgetsQ = useAdminBudgets(), allKeysQ = useAllKeys();
   const agentsQ = useAgentList(), ownKeysQ = useOwnKeys(), unfinishedModelsQ = useUnfinishedModels(), unfinishedAppsQ = useUnfinishedApps();
   const rules = rulesQ.data ?? [];
   const models = modelsQ.data ?? [];
@@ -102,11 +96,11 @@ export function useAttentionState(): AttentionState {
   const retry = () => failedSources.forEach(([, q]) => q.refetch());
 
   const items: AttentionItem[] = [];
-  const add = (kind: Kind, names: string[], severity: Severity = SEVERITY_OF[kind]) => {
+  const add = (kind: Kind, names: string[], severity: Severity = KIND[kind].severity) => {
     if (names.length === 0) return;
     const k = KIND[kind], n = names.length;
     const [one, many] = k.text, [wone, wmany] = k.words;
-    items.push({ kind, area: k.area, severity, section: k.section, path: k.path, count: n, names,
+    items.push({ kind, area: k.area, severity, path: k.path, count: n, names,
       line: n === 1 ? one : many.replace("{n}", String(n)), words: n === 1 ? wone : wmany.replace("{n}", String(n)), cta: n === 1 ? "Open" : `Review ${n}` });
   };
   const label = (x: { displayName?: string; name: string }) => x.displayName || x.name;

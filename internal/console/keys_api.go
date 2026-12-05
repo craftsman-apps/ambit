@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/craftsman-apps/ambit/internal/identity"
+	"github.com/craftsman-apps/ambit/internal/refusal"
 	"golang.org/x/time/rate"
 )
 
@@ -313,6 +314,7 @@ func decodeKeyRequest(w http.ResponseWriter, r *http.Request) (cliKeyRequest, bo
 func (c *Catalog) createdKey(w http.ResponseWriter, r *http.Request, s Session, in cliKeyRequest) {
 	plain, k, err := c.Keys.Create(r.Context(), s, in.Name, in.Scope, in.Days)
 	if err != nil {
+		noteCreateRefusal(r.Context(), refusal.KeyCreate, err)
 		keyErr(w, err)
 		return
 	}
@@ -336,11 +338,13 @@ func (c *Catalog) createKeyWithGrant(w http.ResponseWriter, r *http.Request, aut
 	}
 	s, want, via, ok := c.cliSignIn().Consume(grant)
 	if !ok || !auth.Sessions.Valid(s.ID) || time.Now().Unix() > s.Exp || identity.IsService(s.Email) {
+		noteRefused(r.Context(), refusal.CLISignIn, "grant-expired", s.Email) // s.Email is empty when the grant is unknown
 		writeErr(w, http.StatusUnauthorized, errCLIExpired)
 		return
 	}
 	in.Name = strings.TrimSpace(in.Name)
 	if in != want {
+		noteRefused(r.Context(), refusal.CLISignIn, "different-key", s.Email) // the person who approved the other key
 		writeErr(w, http.StatusForbidden, "this sign-in approved a different key; run the command again")
 		return
 	}

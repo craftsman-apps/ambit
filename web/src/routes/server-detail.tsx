@@ -4,13 +4,13 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useState } from "react";
-import { sendJSON, useConfig, useConnections, useMe, useRequests, useRules, useServers, type RequestView, type ServerView, type TestResult } from "@/api";
+import { sendJSON, useConfig, useConnections, useGatewayUrls, useMe, useRequests, useRules, useServers, type RequestView, type ServerView, type TestResult } from "@/api";
 import { Button } from "@/components/ui/button";
 import { LinkButton, linkClass, Crumbs, DetailGate, DetailHeader, DetailPage, Empty, errorText, Facts, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { noRuleText } from "@/lib/detail";
 import { pickTool, readOnlyTools, rulesNamingServer, serverProblems, serverResults, serverSnippet, testNote, toolState, toolStateText } from "@/lib/server-detail";
-import { CopyBlock, useKeys } from "@/routes/keys";
+import { CopyBlock } from "@/routes/keys";
 import { RecentUse } from "@/routes/recent-use";
 
 const pageHref = (name: string) => `/servers/${encodeURIComponent(name)}`;
@@ -37,7 +37,7 @@ function WhoCanUse({ s }: { s: ServerView }) {
       {named.length === 0
         ? <Empty>{noRuleText("server", audit)} {admin && <Link to="/access-rules/new" search={{ server: s.name }} className={linkClass}>New rule with this server</Link>}</Empty>
         : <ul className="space-y-1">{named.map((r) => <li key={r.rule}><Link to="/access-rules" search={{ rule: r.rule }} className={`font-mono ${linkClass}`}>{r.rule}</Link>{" "}
-            <span className="text-muted">lets in {r.who}: {r.what}</span></li>)}</ul>}
+            <span className="text-muted">{r.none ? `names ${r.who}, but no grant of this server is applied. ${r.what}` : `lets in ${r.who}: ${r.what}`}</span></li>)}</ul>}
     </Section>
   );
 }
@@ -159,8 +159,9 @@ function TestButtons({ s }: { s: ServerView }) {
         {press.isPending && <span className="text-muted">Checking...</span>}
         {press.isError && <span className="text-bad">{errorText(press.error, "this test")}</span>}
         {press.data && !press.isPending && (
-          <span className={press.data.outcome === "answered" ? "" : press.data.outcome === "refused" ? "text-warn" : "text-bad"}>
-            <span className="font-medium">{press.data.outcome === "answered" ? "Answered. " : press.data.outcome === "refused" ? "Refused. " : "Failed. "}</span>{press.data.text}
+          <span className={press.data.outcome === "answered" || press.data.outcome === "reached" ? "" : press.data.outcome === "refused" ? "text-warn" : "text-bad"}>
+            {/* "reached": the call got to the tool and the rules allowed it; the text says what the tool lacked, so no label */}
+            {press.data.outcome !== "reached" && <span className="font-medium">{press.data.outcome === "answered" ? "Answered. " : press.data.outcome === "refused" ? "Refused. " : "Failed. "}</span>}{press.data.text}
           </span>
         )}
       </div>
@@ -170,11 +171,11 @@ function TestButtons({ s }: { s: ServerView }) {
 
 // Section 6: the buttons, and the call to copy. The MCP address is the gateway's; the key is typed hidden.
 function TestServer({ s }: { s: ServerView }) {
-  const keys = useKeys(false);
-  const mcp = keys.data?.urls?.mcp ?? "http://<gateway address>/mcp";
+  const urls = useGatewayUrls();
+  const mcp = urls.data?.mcp ?? "http://<gateway address>/mcp";
   const tool = pickTool(s.tools);
   return (
-    <Section id="test" title="Test this server" query={keys}>
+    <Section id="test" title="Test this server" query={urls}>
       <TestButtons s={s} />
       <p className="mb-2">Run this in a terminal. It opens an MCP session, lists the tools the key's owner may use, and {tool ? <>calls the tool <span className="font-mono">{s.name}_{tool}</span> with no arguments (delete the last line if you do not want that call)</> : "does not call a tool (this server marks no tool as read-only); add a call for a tool you know is safe"}. Paste an <span className="font-mono">ambit_</span> key when it asks (it is not shown). You make a key on <Link to="/keys" className={linkClass}>Keys</Link>.</p>
       <CopyBlock text={serverSnippet(mcp, s.name, tool)} testId="server-snippet" label="Test calls (curl)" />

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/craftsman-apps/ambit/internal/identity"
+	"github.com/craftsman-apps/ambit/internal/refusal"
 )
 
 // Service account endpoints (spec section 3.1): admins only, every write under the key writer Lease. Revoking a
@@ -147,6 +148,7 @@ func (c *Catalog) createAccount(w http.ResponseWriter, r *http.Request, s Sessio
 		o, err = c.Keys.CreateNamedAccount(r.Context(), s, in.DisplayName, in.Group, in.Description)
 	}
 	if err != nil {
+		noteCreateRefusal(r.Context(), refusal.KeyCreate, err)
 		keyErr(w, err)
 		return
 	}
@@ -174,6 +176,7 @@ func (c *Catalog) createAccountKey(w http.ResponseWriter, r *http.Request, s Ses
 	}
 	plain, k, err := c.Keys.CreateAccountKey(r.Context(), s, r.PathValue("name"), in.Name, in.Scope, in.Days)
 	if err != nil {
+		noteCreateRefusal(r.Context(), refusal.KeyCreate, err)
 		keyErr(w, err)
 		return
 	}

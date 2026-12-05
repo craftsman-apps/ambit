@@ -17,10 +17,9 @@
 import { createContext, useContext, useEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { Link, useNavigate, useRouter, useRouterState, useSearch } from "@tanstack/react-router";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { ApiError, useMe } from "@/api";
+import { ApiError } from "@/api";
 import { Button } from "@/components/ui/button";
 import { useLayout } from "@/lib/panels";
-import { sessionOf } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { deletedText, forbiddenKindText, forbiddenText, kinds, neighbour, notFoundText, type Kind } from "@/lib/detail";
 
@@ -316,10 +315,8 @@ export function useDetail<T>(q: UseQueryResult<T[]> | UseQueryResult<T>, a: ((x:
   const status = q.error instanceof ApiError ? q.error.status : 0;
   const missing = single && q.isError && status === 404; // the console says there is no such object (now)
   const item = missing ? undefined : single ? (q.data as T | undefined) : (q.data as T[] | undefined)?.find(a as (x: T) => boolean);
-  const who = sessionOf(useMe().data); // the object seen by another person is not "deleted" for this one
-  const seen = useRef<{ key: string; who: string; item: T }>(undefined);
-  if (seen.current && seen.current.who !== who) seen.current = undefined;
-  if (item) seen.current = { key, who, item };
+  const seen = useRef<{ key: string; item: T }>(undefined);
+  if (item) seen.current = { key, item };
   const gone = seen.current?.key === key ? seen.current.item : undefined;
   const refused = q.isError && status === 403;
   const state: DetailState =

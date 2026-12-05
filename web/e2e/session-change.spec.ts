@@ -3,10 +3,11 @@ import { keysSetup, ids } from "./keys-mock";
 
 // Another person signs in, in another tab of the same browser: this tab must not keep the first person's answers (issue 550).
 // Every API answer is a mock: see detail-mock.ts for how these specs run. The change is made by the test (switchTo); the tab
-// finds out when the window gets focus again (the visibilitychange event), as it does for a person who comes back to it.
+// finds out when the window gets focus again (the visibilitychange or focus event), as it does for a person who comes back to
+// it, and then loads the page again.
 test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
 
-async function switchTo(page: Page, person: { email: string; role: string }, keys: object[]) {
+async function switchTo(page: Page, person: { email: string; role: string }, keys: object[], event: "focus" | "visibilitychange" = "visibilitychange") {
   const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
   await page.route("**/api/**", async (route) => {
     const p = new URL(route.request().url()).pathname;
@@ -15,7 +16,7 @@ async function switchTo(page: Page, person: { email: string; role: string }, key
     if (p === "/api/keys") return json(route, { settings: { enabled: true, inactivityDays: 14, maxDays: 365, lastUsedAvailable: true }, keys, urls: { llm: "http://llm.localtest.me:8080", mcp: "http://mcp.localtest.me:8080/mcp" } });
     return route.fallback();
   });
-  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+  await page.evaluate(() => (event === "focus" ? window.dispatchEvent(new Event("focus")) : document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))));
 }
 
 test("the admin tables go when a non-admin signs in in another tab", async ({ page }) => {
@@ -45,4 +46,12 @@ test("the same person signing in again keeps the page as it was (a deleted key i
   await expect(page.getByRole("heading", { level: 1, name: "work laptop" })).toBeVisible();
   await switchTo(page, { email: "user01@example.com", role: "viewer" }, []); // same person; the key was deleted meanwhile
   await expect(page.getByTestId("deleted-banner")).toBeVisible();
+});
+
+test("coming back to the tab with the window focus alone is enough to find the other person", async ({ page }) => {
+  await keysSetup(page, { role: "admin" });
+  await page.goto("/settings/keys");
+  await expect(page.getByTestId(`key-row-${ids.laptop}`)).toBeVisible();
+  await switchTo(page, { email: "user01@example.com", role: "viewer" }, [], "focus");
+  await expect(page.getByTestId(`key-row-${ids.laptop}`)).toHaveCount(0);
 });

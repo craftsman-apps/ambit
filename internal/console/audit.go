@@ -181,8 +181,8 @@ type CompressionPart struct {
 }
 
 // guardActionsSQL is the list of actions of the guards of one call. It parses the JSON, so a value written with unicode
-// escapes reads the same as plain text.
-const guardActionsSQL = `arrayMap(x -> splitByChar(':', x)[-1], JSONExtract(LogAttributes['ambit.promptGuard'], 'Array(String)'))`
+// escapes reads the same as plain text. An entry without phase, guard and action ("reject" alone) is not a guard action.
+const guardActionsSQL = `arrayMap(x -> splitByChar(':', x)[-1], arrayFilter(x -> length(splitByChar(':', x)) >= 3, JSONExtract(LogAttributes['ambit.promptGuard'], 'Array(String)')))`
 
 // promptGuardSQL reads ambit.promptGuard (["request:regex:reject", ...], one "phase:guard:action" per guard) as the
 // strongest action of any guard. One column: the alias c_pg is defined inside the expression.

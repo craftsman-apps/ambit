@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -134,6 +135,9 @@ func parseKnownGroupsStrict(raw string) ([]knownGroup, error) {
 	}
 	if err := json.Unmarshal([]byte(raw), &out); err != nil {
 		return nil, err
+	}
+	if out == nil {
+		return nil, errors.New("not a list") // "null" decodes without an error, and is not a list of groups
 	}
 	return out, nil
 }

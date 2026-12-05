@@ -322,7 +322,7 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	// guard=any (#529): a guard acted (reject, audit, mask); "allow", an empty list and no record did not. The field is JSON, so a
 	// value written with unicode escapes counts the same as plain text. Tool "pg_echo" keeps these rows out of the other checks.
 	p0 := base.Add(300 * time.Second)
-	for i, pg := range []string{`["request:regex:reject"]`, `["request:regex:allow","response:pii:mask"]`, `["request:regex:\u0072eject"]`, `["request:regex:allow"]`, `[]`, "", `["request:regex:audit"]`} {
+	for i, pg := range []string{`["request:regex:reject"]`, `["request:regex:allow","response:pii:mask"]`, `["request:regex:\u0072eject"]`, `["request:regex:allow"]`, `[]`, "", `["request:regex:audit"]`, `["reject"]`} {
 		r := mcp("everything", "pg_echo", "tools/call", "ana@example.com", "200", nil)
 		if pg != "" {
 			r["ambit.promptGuard"] = pg
@@ -340,6 +340,6 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 		gotAny = append(gotAny, int(c.Time.Sub(p0)/time.Second))
 	}
 	if want := []int{6, 2, 1, 0}; !slices.Equal(gotAny, want) {
-		t.Errorf("guard=any rows %v, want %v (a unicode-escaped value counts; allow, an empty list and no record do not)", gotAny, want)
+		t.Errorf("guard=any rows %v, want %v (a unicode-escaped value counts; allow, an empty list, no record and an entry without phase and guard do not)", gotAny, want)
 	}
 }

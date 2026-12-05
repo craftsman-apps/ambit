@@ -152,7 +152,7 @@ func TestListGroupsIsAdminOnlyAndMergesSources(t *testing.T) {
 
 // Malformed JSON in the groups ConfigMap must read as "cannot read", not as "never seen".
 func TestLastSeenReportsMalformedJSON(t *testing.T) {
-	for name, raw := range map[string]string{"cut off": `[{"name":"ml","lastSeen":"2026-01-02"`, "wrong shape": `{"ml":"2026-01-02"}`, "text": `not json`} {
+	for name, raw := range map[string]string{"cut off": `[{"name":"ml","lastSeen":"2026-01-02"`, "wrong shape": `{"ml":"2026-01-02"}`, "text": `not json`, "null": `null`} {
 		t.Run(name, func(t *testing.T) {
 			g, c := newGroupStore(t, "2026-02-01")
 			cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: groupsConfigMap, Namespace: testNS}, Data: map[string]string{"groups": raw}}

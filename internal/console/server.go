@@ -96,7 +96,7 @@ func NewServer(a *Auth, spa fs.FS, opts LoginOptions, catalog *Catalog) http.Han
 		}
 		index(w, r)
 	})
-	return securityHeaders(mux, a.secure)
+	return securityHeaders(catalog.refusals(a, mux), a.secure)
 }
 
 // securityHeaders applies to every console response. The CSP allows no inline script,

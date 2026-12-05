@@ -43,6 +43,7 @@ type fakeCH struct {
 	blocked    chan struct{} // closed when it starts waiting
 	canceled   chan struct{} // closed when a query saw its context end
 	app        [][]driver.Value
+	refusals   [][]driver.Value
 	compress   [][]driver.Value // rows of evidenceCompressionSQL: the first (day's) query gets them all
 	subjects   []string
 	queries    []string
@@ -147,6 +148,8 @@ func (c fakeConn) QueryContext(ctx context.Context, q string, _ []driver.NamedVa
 		return &fakeRows{ctx: ctx, f: f, cols: 6, n: len(f.agentCalls), row: func(i int) []driver.Value { return f.agentCalls[i] }}, nil
 	case q == evidenceAppSQL:
 		return &fakeRows{ctx: ctx, f: f, cols: 13, n: len(f.app), row: func(i int) []driver.Value { return f.app[i] }}, nil
+	case q == evidenceRefusalsSQL:
+		return &fakeRows{ctx: ctx, f: f, cols: len(refusalsHeader), n: len(f.refusals), row: func(i int) []driver.Value { return f.refusals[i] }}, nil
 	}
 	return nil, fmt.Errorf("fakeCH: unexpected query %.80s", q)
 }
@@ -468,7 +471,7 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 			t.Errorf("%s: manifest %d rows %s; file %d rows %x (%v)", f.Name, f.Rows, f.SHA256, len(recs)-1, sum, err)
 		}
 	}
-	if strings.Join(names, " ") != "calls.csv daily-counts.csv app-requests.csv compression.csv" {
+	if strings.Join(names, " ") != "calls.csv daily-counts.csv app-requests.csv compression.csv refusals.csv" {
 		t.Errorf("files %v", names)
 	}
 	calls, _ := csv.NewReader(bytes.NewReader(files["calls.csv"])).ReadAll()

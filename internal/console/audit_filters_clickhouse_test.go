@@ -217,4 +217,61 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	if code, _ := get("key=ambit_" + strings.Repeat("Q", 43)); code != http.StatusBadRequest {
 		t.Errorf("a key value over HTTP: %d", code)
 	}
+
+	// Refusal records (internal/refusal): sign-in, console, device sign-in and key creation refusals that are not gateway calls.
+	// They are never counted as calls (not in the search, its total, or the last use of a key), the Refusals search lists them
+	// newest first, and one person's search matches the person in any letter case.
+	callsBefore, _ := a.CountCalls(ctx, "", from, to, CallFilter{})
+	tr := base.Add(300 * time.Second)
+	for i, r := range []rec{
+		{"ambit.kind": "refusal", "ambit.refusal.area": "oauth-sign-in", "ambit.refusal.reason": "offboarded", "ambit.actor": "ana@example.com", "ambit.refusal.status": "302"},
+		{"ambit.kind": "refusal", "ambit.refusal.area": "oauth-limit", "ambit.refusal.reason": "signin", "ambit.refusal.source": "203.0.113.7", "ambit.refusal.status": "429", "ambit.refusal.suppressed": "12"},
+		{"ambit.kind": "refusal", "ambit.refusal.area": "console-api", "ambit.refusal.reason": "not_allowed", "ambit.actor": "bob@example.com", "ambit.actor.role": "viewer",
+			"ambit.refusal.route": "PUT /api/access-rules/{name}", "ambit.refusal.status": "403", "ambit.key_id": "aaaaaaaaaaaa", "ambit.agent": "grok-bot"},
+		{"ambit.kind": "refusal", "ambit.refusal.area": "oauth-token", "ambit.refusal.reason": "stopped", "ambit.actor": "Ana@Example.com", "ambit.agent": "grok-bot",
+			"ambit.grant_id": "g-1", "ambit.refusal.client": "c1", "ambit.refusal.status": "403"},
+	} {
+		exec(db, "INSERT INTO otel_logs (Timestamp, LogAttributes) VALUES (?, ?)", tr.Add(time.Duration(i)*time.Second), map[string]string(r))
+	}
+	if n, _ := a.CountCalls(ctx, "", from, to, CallFilter{}); n != callsBefore {
+		t.Errorf("refusal records are counted as calls: %d, was %d", n, callsBefore)
+	}
+	if got, _ := a.Calls(ctx, "", from, to, 100, CallFilter{Agent: "grok-bot"}); len(got) != 1 {
+		t.Errorf("the agent filter matches %d rows, want 1 (the refusal records of the agent are not calls)", len(got))
+	}
+	if used, _ := a.KeysLastUsed(ctx, []string{"aaaaaaaaaaaa"}, from); !used["aaaaaaaaaaaa"].Before(tr) {
+		t.Errorf("a refusal record counts as the last use of a key: %v", used)
+	}
+	all, err := a.Refusals(ctx, "", from, to, 100)
+	if err != nil || len(all) != 4 || all[0].Reason != "stopped" || all[3].Reason != "offboarded" {
+		t.Fatalf("refusals: %+v %v", all, err)
+	}
+	if r := all[2]; r.Area != "oauth-limit" || r.Source != "203.0.113.7" || r.Status != 429 || r.Suppressed != 12 || r.Actor != "" {
+		t.Errorf("the rate limit record: %+v", r)
+	}
+	if r := all[1]; r.Route != "PUT /api/access-rules/{name}" || r.Role != "viewer" || r.Status != 403 {
+		t.Errorf("the console record: %+v", r)
+	}
+	if r := all[0]; r.Agent != "grok-bot" || r.Grant != "g-1" || r.Client != "c1" {
+		t.Errorf("the token record: %+v", r)
+	}
+	one, err := a.Refusals(ctx, "ANA@example.com", from, to, 100)
+	if err != nil || len(one) != 2 {
+		t.Errorf("ana's refusals: %+v %v", one, err)
+	}
+	if lim, _ := a.Refusals(ctx, "", from, to, 2); len(lim) != 2 {
+		t.Errorf("limit: %d rows", len(lim))
+	}
+	if code, out := get("refusals=true"); code != 200 || len(out["refusals"].([]any)) != 4 || out["limited"] != false {
+		t.Errorf("refusals over HTTP: %d %v", code, out)
+	}
+	if code, out := get("refusals=true&email=bob%40example.com"); code != 200 || len(out["refusals"].([]any)) != 1 {
+		t.Errorf("bob's refusals over HTTP: %d %v", code, out)
+	}
+	if code, _ := get("refusals=true&model=x"); code != http.StatusBadRequest {
+		t.Errorf("refusals with a filter: %d", code)
+	}
+	if code, _ := get("refusals=true&approvals=true"); code != http.StatusBadRequest {
+		t.Errorf("refusals and approvals: %d", code)
+	}
 }

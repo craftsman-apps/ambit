@@ -21,6 +21,7 @@ import (
 	"github.com/craftsman-apps/ambit/internal/identity"
 	"github.com/craftsman-apps/ambit/internal/oauth"
 	"github.com/craftsman-apps/ambit/internal/presets"
+	"github.com/craftsman-apps/ambit/internal/refusal"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -72,6 +73,10 @@ type Catalog struct {
 	// CLI is the device sign-in of `ambit key create`; nil makes a new one (tests replace it to set the clock).
 	CLI     *CLISignIn
 	cliOnce sync.Once
+	// Refusals records the 401 and 403 answers of the API and the other refusals of this console (internal/refusal). nil makes one that
+	// sends to AppAudit (and logs); tests replace it.
+	Refusals    *refusal.Recorder
+	refusalOnce sync.Once
 	// TestCalls serves the test buttons of the server page; nil switches them off (console.testCalls.enabled, keys off).
 	TestCalls *TestCalls
 	// Audit searches the gateway's access logs; nil when evidence is off.

@@ -39,6 +39,11 @@ func TestEvidenceOnClickHouse(t *testing.T) {
 	insertLog(t, a, day.Add(3*time.Hour), map[string]string{"ambit.kind": "access-snapshot", "ambit.rulesVersion": "3f9a1c0e2b7d", "ambit.snapshot.accessMode": "enforce"})
 	insertLog(t, a, day.Add(4*time.Hour), map[string]string{"ambit.kind": "app-approval", "ambit.app.action": "approved", "ambit.actor": "admin@example.com",
 		"ambit.app.requested_by": "ana@example.com", "mcp.target": "github"})
+	// Refusal records (internal/refusal): in refusals.csv, never in calls.csv.
+	insertLog(t, a, day.Add(5*time.Hour), map[string]string{"ambit.kind": "refusal", "ambit.refusal.area": "oauth-sign-in", "ambit.refusal.reason": "offboarded",
+		"ambit.actor": "ana@example.com", "ambit.refusal.status": "302", "ambit.agent": "grok-y", "jwt.sub": "sub-ana"})
+	insertLog(t, a, day.Add(6*time.Hour), map[string]string{"ambit.kind": "refusal", "ambit.refusal.area": "console-api", "ambit.refusal.reason": "not_signed_in",
+		"ambit.refusal.route": "GET /api/keys", "ambit.refusal.status": "401", "ambit.refusal.source": "10.0.0.9", "ambit.refusal.suppressed": "4"})
 
 	if _, err := a.DB.ExecContext(exportContext(t.Context(), nil), "INSERT INTO otel_logs (Timestamp) VALUES (now64(9))"); err == nil {
 		t.Error("an export's settings allowed a write")
@@ -97,6 +102,10 @@ func TestEvidenceOnClickHouse(t *testing.T) {
 	if len(files["app-requests.csv"]) != 2 || files["app-requests.csv"][1][1] != "approved" {
 		t.Errorf("app requests %v", files["app-requests.csv"])
 	}
+	if rf := files["refusals.csv"]; len(rf) != 3 || strings.Join(rf[0], ",") != strings.Join(refusalsHeader, ",") || rf[1][1] != "oauth-sign-in" || rf[1][2] != "offboarded" ||
+		rf[1][3] != "ana@example.com" || rf[1][6] != "302" || rf[2][1] != "console-api" || rf[2][3] != "" || rf[2][5] != "GET /api/keys" || rf[2][10] != "10.0.0.9" || rf[2][11] != "4" {
+		t.Errorf("refusals %v", files["refusals.csv"])
+	}
 	if m.Sources["oldestRecordKept"] == nil || m.Sources["periodStartsInsideRetention"] != true {
 		t.Errorf("sources %v", m.Sources)
 	}
@@ -119,6 +128,9 @@ func TestEvidenceOnClickHouse(t *testing.T) {
 	}
 	if len(files["app-requests.csv"]) != 2 {
 		t.Errorf("ana's app requests: %v", files["app-requests.csv"])
+	}
+	if rf := files["refusals.csv"]; len(rf) != 2 || rf[1][2] != "offboarded" {
+		t.Errorf("ana's refusals: %v", rf)
 	}
 }
 

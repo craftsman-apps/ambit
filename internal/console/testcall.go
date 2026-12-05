@@ -294,6 +294,7 @@ func (c *Catalog) testServer(w http.ResponseWriter, r *http.Request, s Session, 
 	}
 	safe := readOnlyTools(&srv)
 	if len(safe) == 0 {
+		c.recordNotReadOnly(s, srv.Name, kind, "no read-only tool")
 		writeErr(w, http.StatusConflict, "This server marks no tool as read-only, so the console does not test it. Use the test snippet.")
 		return
 	}
@@ -301,6 +302,7 @@ func (c *Catalog) testServer(w http.ResponseWriter, r *http.Request, s Session, 
 	if kind == "call" {
 		// The browser's choice of a tool is never trusted: only a tool the server marks read-only, and the key names that one tool.
 		if !slices.Contains(safe, in.Tool) {
+			c.recordNotReadOnly(s, srv.Name, kind, "tool not read-only") // the tool's name came from the browser: it is not recorded
 			writeErr(w, http.StatusBadRequest, "This tool is not marked read-only by the server, so the console does not call it.")
 			return
 		}
@@ -465,8 +467,16 @@ func (c *Catalog) recordRefused(ctx context.Context, s Session, server, kind, to
 	case errors.Is(err, ErrSignInAgain):
 		reason = "sign in again"
 	}
+	noteRecorded(ctx) // the answer (a 403 for a person who is offboarded) has this record
 	slog.Info("console test refused", "person", s.Email, "server", server, "action", kind, "reason", reason)
 	c.sendTestRecord(s, server, kind, tool, otlplog.Str("ambit.test.outcome", "console-refused"), otlplog.Str("ambit.test.reason", reason))
+}
+
+// recordNotReadOnly writes the console-test record of a press that asks for a tool the console does not test (it is not
+// marked read-only), or for a server that has no such tool: refused before any key exists.
+func (c *Catalog) recordNotReadOnly(s Session, server, kind, reason string) {
+	slog.Info("console test refused", "person", s.Email, "server", server, "action", kind, "reason", reason)
+	c.sendTestRecord(s, server, kind, "", otlplog.Str("ambit.test.outcome", "console-refused"), otlplog.Str("ambit.test.reason", reason))
 }
 
 func (c *Catalog) sendTestRecord(s Session, server, kind, tool string, more ...*commonpb.KeyValue) {

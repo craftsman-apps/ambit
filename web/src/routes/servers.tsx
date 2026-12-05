@@ -144,13 +144,14 @@ function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDeci
       {q.connection && <p className="text-small text-muted">Each user signs in to {app} with their own account.</p>}
       {q.reason && <p className="mt-2">“{q.reason}”</p>}
       {q.note && <p className="mt-2 text-small text-warn">Earlier approval: {q.note}.</p>}
+      {q.approvingBy && <p role="status" className="mt-2 text-small text-warn" data-testid={`approving-${q.serverName}`}>Being approved by {q.approvingBy} now. The decision comes in a moment.</p>}
       {canDecide && !own && (
         <div className="mt-3 space-y-2">
           <input id={`comment-${q.name}`} aria-label="Comment for the requester" className={field} value={comment}
             onChange={(e) => setComment(e.target.value)} placeholder="Comment (optional)" />
           <div className="flex flex-wrap gap-2">
-            <Button className="w-auto" disabled={decide.isPending} onClick={() => decide.mutate("approve")}>Approve {q.serverName}</Button>
-            <Button variant="outline" className="w-auto" disabled={decide.isPending} onClick={() => decide.mutate("deny")}>Deny</Button>
+            <Button className="w-auto" disabled={decide.isPending || !!q.approvingBy} onClick={() => decide.mutate("approve")}>Approve {q.serverName}</Button>
+            <Button variant="outline" className="w-auto" disabled={decide.isPending || !!q.approvingBy} onClick={() => decide.mutate("deny")}>Deny</Button>
           </div>
           <p className="text-small text-muted">{q.url ? "Approving lets the gateway reach this URL." : "Approving starts exactly this image digest."} Access still needs a rule.</p>
         </div>
@@ -158,7 +159,7 @@ function PendingCard({ q, me, canDecide }: { q: RequestView; me: string; canDeci
       {own && (
         <div className="mt-2 space-y-2">
           <p className="text-small text-muted">You asked for this, so another approver decides.</p>
-          <WithdrawButton name={q.name} serverName={q.serverName} />
+          <WithdrawButton name={q.name} serverName={q.serverName} busy={!!q.approvingBy} />
         </div>
       )}
       {decide.isError && <p className="mt-2 text-bad">{decide.error.message}</p>}

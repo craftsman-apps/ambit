@@ -74,6 +74,8 @@ export type RequestView = {
   pullRequest: string;
   // GitOps: set while an approval waits for its pull request; note says why a request went back to waiting.
   state: "" | "PullRequestOpen" | "PullRequestUnknown"; note: string;
+  // Who is approving the request right now (its claim); "" when nobody is. Decisions are not offered meanwhile.
+  approvingBy?: string;
 };
 export type PullRequest = { number: number; url: string; title: string; branch: string; author?: string };
 // A change in GitOps mode answers 202 with the pull request it opened; nothing changed yet.

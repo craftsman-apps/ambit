@@ -303,3 +303,142 @@ func TestApprovalWithATooLongCommentCreatesNothing(t *testing.T) {
 		t.Fatalf("status %+v", q.Status)
 	}
 }
+
+// #526 item 1: a create that is committed while its response is lost must not release the claim: the console looks the
+// object up again. Found: the approval goes on. Not found: the claim is released. Not known: the claim stays and ends by itself.
+func TestLostCreateResponseIsLookedUpBeforeTheClaimIsReleased(t *testing.T) {
+	t.Run("the Server exists: the approval completes", func(t *testing.T) {
+		h, c, a := raceFixture(t, nil, interceptor.Funcs{Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*v1.Server); ok {
+				if err := cl.Create(ctx, obj, opts...); err != nil {
+					return err
+				}
+				return errors.New("connection reset by peer") // written, and the answer never came
+			}
+			return cl.Create(ctx, obj, opts...)
+		}})
+		name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
+		if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusOK {
+			t.Fatalf("approve: %d %s", r.Code, r.Body)
+		}
+		if _, ok := getServer(t, c, "everything"); !ok {
+			t.Fatal("no Server")
+		}
+		if q := requestOf(t, c, name); q.Status.Decision != "Approved" {
+			t.Fatalf("status %+v", q.Status)
+		}
+	})
+	t.Run("not known: the claim stays", func(t *testing.T) {
+		lost := false // the lookups fail only after the create
+		h, c, a := raceFixture(t, nil, interceptor.Funcs{
+			Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, ok := obj.(*v1.Server); ok {
+					lost = true
+					return errors.New("connection reset by peer")
+				}
+				return cl.Create(ctx, obj, opts...)
+			},
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*v1.Server); ok && lost {
+					return errors.New("the API server is not reachable")
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			}})
+		name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
+		if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{}); r.Code < 500 {
+			t.Fatalf("approve: %d %s", r.Code, r.Body)
+		}
+		if q := requestOf(t, c, name); q.Status.PullRequestBy != "user11@example.com" || q.Status.DecidedAt == nil {
+			t.Fatalf("the claim was released although the Server may exist: %+v", q.Status)
+		}
+		if r := do(t, h, "POST", "/api/server-requests/"+name+"/deny", user(a, "user12@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusConflict {
+			t.Fatalf("deny while the claim stands: %d %s", r.Code, r.Body)
+		}
+	})
+}
+
+// lostRepo is a Git host that opens the pull request and then loses the answer.
+type lostRepo struct {
+	recordingRepo
+	opened    []PullRequest
+	listFails bool
+}
+
+func (r *lostRepo) OpenPullRequest(ctx context.Context, branch, title, body string, f FileChange) (PullRequest, error) {
+	pr, err := r.recordingRepo.OpenPullRequest(ctx, branch, title, body, f)
+	r.opened = append(r.opened, pr)
+	if err != nil {
+		return pr, err
+	}
+	return PullRequest{}, errors.New("connection reset by peer")
+}
+func (r *lostRepo) OpenPullRequests(context.Context) ([]PullRequest, error) {
+	if r.listFails {
+		return nil, errors.New("GitHub is not reachable")
+	}
+	return r.opened, nil
+}
+
+func TestLostPullRequestResponseIsLookedUpBeforeTheClaimIsReleased(t *testing.T) {
+	t.Run("the pull request exists: the approval goes on", func(t *testing.T) {
+		repo := &lostRepo{}
+		g, f := gitopsRace(repo, interceptor.Funcs{})
+		h, c, a := raceFixture(t, g, f)
+		name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
+		if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusAccepted {
+			t.Fatalf("approve: %d %s", r.Code, r.Body)
+		}
+		q := requestOf(t, c, name)
+		if q.Status.PullRequest == "" || q.Status.PullRequestBranch != repo.opened[0].Branch || q.Status.DecidedAt != nil || q.Status.PullRequestBy != "user11@example.com" {
+			t.Fatalf("status %+v", q.Status)
+		}
+	})
+	t.Run("not known: the claim stays", func(t *testing.T) {
+		repo := &lostRepo{listFails: true}
+		g, f := gitopsRace(repo, interceptor.Funcs{})
+		h, c, a := raceFixture(t, g, f)
+		name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
+		if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusBadGateway {
+			t.Fatalf("approve: %d %s", r.Code, r.Body)
+		}
+		if q := requestOf(t, c, name); q.Status.PullRequestBy != "user11@example.com" || q.Status.DecidedAt == nil {
+			t.Fatalf("the claim was released although the pull request may exist: %+v", q.Status)
+		}
+	})
+}
+
+// #526 item 4: while an approval runs, the list says who is approving, so the page can show it and not offer the buttons.
+func TestListNamesWhoIsApprovingARequest(t *testing.T) {
+	h, c, a := raceFixture(t, nil, interceptor.Funcs{})
+	name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
+	list := func() RequestView {
+		r := do(t, h, "GET", "/api/server-requests", user(a, "user12@example.com", RoleApprover), nil)
+		if r.Code != http.StatusOK {
+			t.Fatalf("list: %d %s", r.Code, r.Body)
+		}
+		l := decodeAs[[]RequestView](t, r.Body.String())
+		if len(l) != 1 {
+			t.Fatalf("list %+v", l)
+		}
+		return l[0]
+	}
+	if v := list(); v.ApprovingBy != "" {
+		t.Fatalf("approving by %q before any claim", v.ApprovingBy)
+	}
+	claim := func(age time.Duration) {
+		q := requestOf(t, c, name)
+		at := metav1.NewTime(time.Now().Add(-age))
+		q.Status = v1.ServerRequestStatus{PullRequestBy: "user11@example.com", DecidedAt: &at}
+		if err := c.Status().Update(t.Context(), &q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim(time.Minute)
+	if v := list(); v.ApprovingBy != "user11@example.com" {
+		t.Fatalf("approving by %q, want the claim's owner", v.ApprovingBy)
+	}
+	claim(claimTTL + time.Minute) // a claim that nobody finished is not an approval in progress
+	if v := list(); v.ApprovingBy != "" {
+		t.Fatalf("approving by %q for an old claim", v.ApprovingBy)
+	}
+}

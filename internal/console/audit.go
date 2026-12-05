@@ -20,6 +20,7 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/auditsql"
+	"github.com/craftsman-apps/ambit/internal/controller"
 )
 
 // Audit answers from the gateway's access logs in ClickHouse (journey A5: "every call User01 made in
@@ -746,9 +747,6 @@ func (a *Audit) addKeyAgents(ctx context.Context, calls []Call) {
 // filterValue: an agent name or a declared platform in a query (empty allowed).
 var filterValue = regexp.MustCompile(`^[a-z0-9._-]{0,64}$`)
 
-// refusalCode is a reason code of ambit.refusal (lower-case words joined by -).
-var refusalCode = regexp.MustCompile(`^[a-z]{1,32}(-[a-z]{1,32}){0,3}$`)
-
 // keyID is the form of a key's ID (newKeyID): 12 lower-case base32 characters. A key's secret (ambit_ and 43 more
 // characters) never matches it, so a pasted key is refused and never reaches a query, a log or a URL.
 var keyID = regexp.MustCompile(`^[a-z2-7]{12}$`)
@@ -788,8 +786,8 @@ func callFilter(q url.Values) (CallFilter, int, error) {
 	if !filterValue.MatchString(f.Agent) || !filterValue.MatchString(f.Platform) {
 		return f, 0, fmt.Errorf("agent and platform_declared are names (letters, digits, . _ -)")
 	}
-	if f.Refusal != "" && f.Refusal != "any" && !refusalCode.MatchString(f.Refusal) {
-		return f, 0, fmt.Errorf("refusal is any or a reason code (letters and -)")
+	if f.Refusal != "" && f.Refusal != "any" && !slices.Contains(controller.RefusalCodes, f.Refusal) {
+		return f, 0, fmt.Errorf("refusal is any or one of %s", strings.Join(controller.RefusalCodes, ", "))
 	}
 	if f.Ingress != "" && f.Ingress != "private" && f.Ingress != "public" {
 		return f, 0, fmt.Errorf("ingress is private or public")

@@ -53,6 +53,10 @@ func TestAuditRefusalReasonsAgainstClickHouse(t *testing.T) {
 		{"gen_ai.request.model": "mock/echo", "jwt.email": "ana@example.com", "http.status": "200", "route": "ambit/llm", "ambit.identity": "jwt"},
 		// 7: refused for the person's offboarding, on the public front door
 		{"gen_ai.request.model": "mock/echo", "jwt.email": "old@example.com", "http.status": "403", "route": "ambit/llm", "ambit.identity": "jwt", "ambit.refusal": "offboarded", "ambit.ingress": "public"},
+		// 8: audit-only mode keeps the agent's scope: this call is refused (an MCP error in a 200) although the rules' mark says refuse:tool
+		{"mcp.target": "time", "gen_ai.tool.name": "get_current_time", "mcp.method.name": "tools/call", "jwt.email": "ana@example.com", "http.status": "200", "route": "ambit/mcp", "ambit.identity": "key", "ambit.refusal": "agent-scope", "ambit.accessMode": "audit", "ambit.wouldRefuseTool": "refuse:tool"},
+		// 9: audit-only mode, served, and the rules would have refused it: not a refusal
+		{"mcp.target": "time", "gen_ai.tool.name": "get_current_time", "mcp.method.name": "tools/call", "jwt.email": "ana@example.com", "http.status": "200", "route": "ambit/mcp", "ambit.identity": "key", "ambit.accessMode": "audit", "ambit.wouldRefuseTool": "refuse:tool"},
 	}
 	for i, r := range rows {
 		exec(db, "INSERT INTO otel_logs (Timestamp, LogAttributes) VALUES (?, ?)", base.Add(time.Duration(i)*time.Second), map[string]string(r))
@@ -83,20 +87,22 @@ func TestAuditRefusalReasonsAgainstClickHouse(t *testing.T) {
 			t.Errorf("%s: rows %v, want %v", name, got, want)
 		}
 	}
-	check("refused: reasons, a Budget 429 and an MCP error in a 200; not a provider 429", CallFilter{Outcome: "refused"}, 7, 5, 4, 2, 1, 0)
+	check("refused: reasons, a Budget 429 and an MCP error in a 200; not a provider 429", CallFilter{Outcome: "refused"}, 8, 7, 5, 4, 2, 1, 0)
 	check("failed: the provider's 429 only", CallFilter{Outcome: "failed"}, 3)
 	check("allowed", CallFilter{Outcome: "allowed"}, 6)
-	check("any reason", CallFilter{Refusal: "any"}, 7, 5, 4, 1, 0)
+	check("audit-only mode: only the call that was served is would-refuse", CallFilter{Outcome: "would-refuse"}, 9)
+	check("any reason", CallFilter{Refusal: "any"}, 8, 7, 5, 4, 1, 0)
 	check("one reason", CallFilter{Refusal: "no-rule"}, 0)
 	check("invalid key", CallFilter{Refusal: "invalid-key"}, 5, 4)
 	check("a reason nobody had", CallFilter{Refusal: "agent-stopped"})
-	check("reason and email", CallFilter{Refusal: "agent-scope", Agent: "bot-x7k2pq"}, 1)
+	check("reason and agent", CallFilter{Refusal: "agent-scope", Agent: "bot-x7k2pq"}, 1)
 	check("reason on the public door", CallFilter{Refusal: "offboarded", Ingress: "public"}, 7)
 
 	calls, err := a.Calls(ctx, "", from, to, 100, CallFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.addKeyAgents(ctx, calls) // the HTTP handler does this after the query
 	by := map[int]Call{}
 	for _, c := range calls {
 		by[int(c.Time.Sub(base)/time.Second)] = c

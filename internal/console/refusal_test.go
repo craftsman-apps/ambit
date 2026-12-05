@@ -79,7 +79,7 @@ func TestRefusalFilter(t *testing.T) {
 			t.Errorf("%q: %+v %v", ok, f, err)
 		}
 	}
-	for _, bad := range []string{"No-Rule", "no_rule", "x' OR 1=1 --", strings.Repeat("a", 40), "a-b-c-d-e", "-a"} {
+	for _, bad := range []string{"No-Rule", "no_rule", "x' OR 1=1 --", strings.Repeat("a", 40), "a-b-c-d-e", "-a", "made-up"} {
 		if _, _, err := callFilter(url.Values{"refusal": {bad}}); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}

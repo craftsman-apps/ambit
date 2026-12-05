@@ -11,7 +11,8 @@ const Status = "if(LogAttributes['http.response.status_code'] != '', LogAttribut
 // The gateway writes a verdict (ambit.wouldRefuse, ambit.wouldRefuseTool) into each record when it serves a request,
 // from the rules in force at that moment. Four outcomes, never mixed:
 //
-//	refused       the request got 401, 403 or 429 (sign-in, offboarding, unpriced model, budget): a real refusal.
+//	refused       the request got 401, 403 or 429 (sign-in, offboarding, unpriced model, budget), or the gateway wrote a refusal
+//	              reason (ambit.refusal, for example an agent's scope, which audit-only mode keeps, on an MCP call that answers 200): a real refusal.
 //	              A refusal by the prompt guard (ambit.promptGuard holds reject) is not an access refusal: n/a
 //	would-refuse  served (2xx) and the mark is refuse:model, refuse:router or refuse:tool
 //	allow, other-model  served and the mark says so
@@ -34,7 +35,7 @@ const classifySQL = `WITH {status} AS c_status,
      if(c_method != '', c_method = 'tools/call', c_model != '') AS c_is_call,
      multiIf(
        LogAttributes['ambit.accessMode'] != 'audit', 'n/a',
-       c_status IN ('401', '403', '429') AND NOT has(arrayMap(x -> splitByChar(':', x)[-1], JSONExtract(LogAttributes['ambit.promptGuard'], 'Array(String)')), 'reject'), 'refused',
+       (c_status IN ('401', '403', '429') OR LogAttributes['ambit.refusal'] != '') AND NOT has(arrayMap(x -> splitByChar(':', x)[-1], JSONExtract(LogAttributes['ambit.promptGuard'], 'Array(String)')), 'reject'), 'refused',
        NOT startsWith(c_status, '2'), 'n/a',
        c_mark IN ('refuse:model', 'refuse:router', 'refuse:tool'), 'would-refuse',
        c_mark = 'allow', 'allow',

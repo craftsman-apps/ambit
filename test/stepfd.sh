@@ -293,6 +293,9 @@ wait_for 120 '[[ $(ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['"
 [[ $("${REQ[@]}" "$PA" "$W/ca.pem" "$PUB" /nothing) == refused ]] || fail "8 a connection without a PROXY header was served (a caller could choose its own address)"
 pass "8 PROXY protocol: no header: refused; 203.0.113.7 was limited ($a of 40 requests with a wrong key, limit 30) while a valid key from 203.0.113.8 was not (HTTP $c8); the audit record (client.address) has 203.0.113.7"
 fdset >/dev/null
+# The ratelimit service loads the restored limit some seconds after helm returns; until then it still counts against 30 a
+# minute, and the many requests of check 9 would get 429 (seen in the merge queue, run 47420573851).
+wait_for 150 'rlconfig "$NS" | grep -q "fd_source.*requests_per_unit=100000"' || fail "8 the source limit was not restored"
 
 # --- 9 · public/private separation: every MCP method on the public route (a front-door server `time`, a private server
 # `everything`; the owner may use both)

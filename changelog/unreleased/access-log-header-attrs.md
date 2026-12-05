@@ -1,0 +1,1 @@
+- The public front door gateway, and the private gateway when `llm.enabled` is false, now remove a client's own `x-ambit-route`, `x-ambit-route-reason`, `x-ambit-config` and `x-ambit-classifier-*` request headers, as the private gateway with `llm.enabled` already did. Only `ambit-router` sets these headers, and the audit record of a call reads them.

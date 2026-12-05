@@ -98,7 +98,10 @@ var callsHeader = []string{"time", "email", "what", "target", "outcome", "status
 	// owner when the key or token was issued; agent_owner_now is the agent's record today (empty: no record).
 	"agent", "agent_mode", "agent_owner_at_issue", "agent_owner_now", "platform_declared", "grant_id", "token_issuer", "ingress",
 	// 0.7.0, appended: true for a call made by a console test button.
-	"console_test"}
+	"console_test",
+	// 0.7.0 (#564), appended: why the gateway refused the call (a code, see docs/compliance.md), which Budget limit refused a
+	// 429, the displayed prefix of an invalid key, and the agent whose deleted key it was (from the key history).
+	"refusal", "limit", "limit_group", "key_prefix", "key_agent"}
 
 var appHeader = []string{"time", "action", "actor", "role", "server", "request", "requested_by", "image", "url", "tools", "comment",
 	"refused_reason", "pull_request"}
@@ -162,7 +165,7 @@ func callOutcome(c Call) string {
 		return "Served, no verdict"
 	}
 	status, _ := strconv.Atoi(c.Status)
-	refused := c.Status == "401" || c.Status == "403" || (c.Status == "429" && rateLimit.MatchString(c.Error)) || refusedErr.MatchString(c.Error)
+	refused := c.Status == "401" || c.Status == "403" || (c.Status == "429" && (rateLimit.MatchString(c.Error) || c.Limit != "")) || refusedErr.MatchString(c.Error) || (c.Refusal != "" && (c.Error != "" || status >= 400))
 	switch {
 	case refused:
 		return "Refused by policy"
@@ -339,6 +342,7 @@ func (c *Catalog) writeCalls(ctx context.Context, w *csvWriter, query string, pa
 	if c.Audit != nil {
 		ownerNow = c.Audit.agentOwnerNow(ctx)
 	}
+	keyAgentOf := c.Audit.keyAgentLookup(ctx)
 	rows, err := c.Audit.DB.QueryContext(exportContext(ctx, params), query)
 	if err != nil {
 		return err
@@ -350,18 +354,23 @@ func (c *Catalog) writeCalls(ctx context.Context, w *csvWriter, query string, pa
 		if err := rows.Scan(&k.Time, &k.Email, &k.Route, &k.Method, &k.Server, &k.Tool, &k.Model, &k.Status, &k.Error, &k.InputTokens, &k.OutputTokens,
 			&requested, &k.Label, &k.LabelReason, &k.KeyID, &k.Identity, &k.Subject, &k.AccessMode, &k.Mark, &k.RulesVersion, &k.Outcome, &k.Path,
 			&k.PromptGuard, &k.ClientAddress, &k.CallID,
-			&k.Agent, &k.AgentMode, &k.AgentOwnerAtIssue, &k.PlatformDeclared, &k.GrantID, &k.TokenIssuer, &k.Ingress, &k.ConsoleTest); err != nil {
+			&k.Agent, &k.AgentMode, &k.AgentOwnerAtIssue, &k.PlatformDeclared, &k.GrantID, &k.TokenIssuer, &k.Ingress, &k.ConsoleTest,
+			&k.Refusal, &k.Limit, &k.LimitGroup, &k.KeyPrefix); err != nil {
 			return err
 		}
 		k.Router = routerOf(requested, k.Model)
 		if ownerNow != nil && k.Agent != "" {
 			k.AgentOwnerNow = ownerNow(k.Agent)
 		}
+		if k.Identity == "invalid key" {
+			k.KeyAgent = keyAgentOf(k.KeyPrefix, k.Time)
+		}
 		seen(k)
 		if err := w.Row(append(prefix, csvTime(k.Time), k.Email, callWhat(k), callTarget(k), callOutcome(k), k.Status, k.Error, k.InputTokens, k.OutputTokens,
 			k.Mark, cmp.Or(k.RulesVersion, "unknown"), k.Identity, k.KeyID, k.Subject, k.Route, k.Method, k.Server, k.Tool, k.Model, k.Router,
 			k.Path, k.AccessMode, k.ClientAddress, k.PromptGuard, k.CallID,
-			k.Agent, k.AgentMode, k.AgentOwnerAtIssue, k.AgentOwnerNow, k.PlatformDeclared, k.GrantID, k.TokenIssuer, k.Ingress, k.ConsoleTest)...); err != nil {
+			k.Agent, k.AgentMode, k.AgentOwnerAtIssue, k.AgentOwnerNow, k.PlatformDeclared, k.GrantID, k.TokenIssuer, k.Ingress, k.ConsoleTest,
+			k.Refusal, k.Limit, k.LimitGroup, k.KeyPrefix, k.KeyAgent)...); err != nil {
 			return err
 		}
 	}

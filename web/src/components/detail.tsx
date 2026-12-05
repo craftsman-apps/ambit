@@ -81,7 +81,6 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
   };
   // Esc can reach close() twice (this list and the tablet drawer both listen); the guard lets it run once per selection.
   const closed = useRef<string | undefined>(undefined);
-<<<<<<< HEAD
   // The row that takes focus once the panel is gone. Going Back is asynchronous (the popstate event comes later), and the
   // tablet drawer gives focus back to where it was before it opened when it closes: a timer set at Esc can run before that
   // and lose to it. This effect runs after the drawer's own clean-up, in the render where ?param is gone.
@@ -91,8 +90,6 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
     if (selected === undefined && returnTo.current) document.querySelector<HTMLElement>(`[data-row="${CSS.escape(returnTo.current)}"]`)?.focus();
     returnTo.current = undefined;
   }, [selected]);
-=======
-  useEffect(() => { closed.current = undefined; }, [selected]);
   // F8: the panel closed (Back, or a link to another address) and nothing moved the focus: it fell to the page, or the tablet
   // drawer gave it back to the row that opened it, not the row that was selected last. It goes to the row that was open.
   // After a frame, so the drawer has finished giving the focus back.
@@ -121,7 +118,6 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
       }
     }
   });
->>>>>>> origin/main
   const close = () => {
     if (selected === undefined || closed.current === selected) return;
     closed.current = selected;

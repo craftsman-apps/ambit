@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/craftsman-apps/ambit/internal/refusal"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -60,6 +61,9 @@ type Server struct {
 	Clients  Registry
 	Now      func() time.Time
 	Log      *slog.Logger
+	// Refusals records every refused sign-in, consent, token request and rate-limited request with the person (when
+	// known) and the reason. nil: no record, only the counters and log lines that exist anyway.
+	Refusals *refusal.Recorder
 
 	front *http.Client
 }
@@ -78,6 +82,13 @@ func (s *Server) now() time.Time {
 		return s.Now()
 	}
 	return time.Now()
+}
+
+// refuse records one refusal; the pod log line is the recorder's.
+func (s *Server) refuse(ev refusal.Event) {
+	if s.Refusals != nil {
+		s.Refusals.Refused(ev)
+	}
 }
 
 func (s *Server) log() *slog.Logger {
@@ -136,6 +147,7 @@ func (s *Server) limited(bucket string, h http.HandlerFunc) http.Handler {
 		}
 		if ok, _ := s.Limits.Allow(r.Context(), bucket, key); !ok {
 			mLimited.WithLabelValues(bucket).Inc()
+			s.refuse(refusal.Event{Area: refusal.OAuthLimit, Reason: bucket, Source: key, Status: http.StatusTooManyRequests})
 			w.Header().Set("Retry-After", "60")
 			http.Error(w, "too many requests", http.StatusTooManyRequests)
 			return

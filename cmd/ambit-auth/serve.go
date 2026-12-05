@@ -15,6 +15,10 @@ import (
 	"time"
 
 	"github.com/craftsman-apps/ambit/internal/oauth"
+	"github.com/craftsman-apps/ambit/internal/otlplog"
+	"github.com/craftsman-apps/ambit/internal/refusal"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/redis/go-redis/v9"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -23,6 +27,10 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
+
+// authAuditDropped counts refusal records that ambit-auth could not deliver to the collector, by reason (queue_full, send_failed, closed).
+var authAuditDropped = promauto.NewCounterVec(prometheus.CounterOpts{Name: "ambit_auth_audit_send_failures_total",
+	Help: "Refusal records ambit-auth could not deliver to the collector, by reason."}, []string{"reason"})
 
 func env(k string) string { return strings.TrimSpace(os.Getenv(k)) }
 
@@ -155,6 +163,16 @@ func serve(ctx context.Context) error {
 		Backend: &oauth.ConsoleBackend{Base: env("AMBIT_AUTH_CONSOLE_URL"), TokenFile: env("AMBIT_AUTH_CONSOLE_TOKEN_FILE")},
 		Deny:    deny, IdP: idp, Clients: &oauth.ValkeyRegistry{C: vc, Prefix: "ambit:oauth:"},
 		Limits: &oauth.Limits{Shared: &oauth.ValkeyLimiter{C: vc, Prefix: "ambit:oauth:"}, Local: local, Rates: rates}}
+	// Refused sign-ins, consents, token requests and limited requests go to the collector (when AMBIT_OTLP_ENDPOINT is set) and to this pod's log.
+	s.Refusals = &refusal.Recorder{Log: slog.Default()}
+	if ep := env("AMBIT_OTLP_ENDPOINT"); ep != "" {
+		exp, err := otlplog.New(ep, "ambit-auth", authAuditDropped)
+		if err != nil {
+			return fmt.Errorf("AMBIT_OTLP_ENDPOINT: %w", err)
+		}
+		defer exp.Close() // sends what is queued, within 5 seconds
+		s.Refusals.Send = exp.Send
+	}
 	go s.RunJanitor(ctx, time.Minute) // every minute: a client that was never used stays at most one minute longer than neverUsedClientHours
 
 	var ready atomic.Bool

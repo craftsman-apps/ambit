@@ -1,0 +1,190 @@
+package oauth
+
+import (
+	"errors"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/craftsman-apps/ambit/internal/refusal"
+	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+)
+
+// records makes the server write its refusal records into a list of attribute maps (what reaches otel_logs).
+func (e *env) records() *[]map[string]string {
+	var got []map[string]string
+	e.srv.Refusals = &refusal.Recorder{Now: func() time.Time { return e.now }, Send: func(r *logspb.LogRecord) {
+		m := map[string]string{}
+		for _, kv := range r.Attributes {
+			m[kv.Key] = kv.Value.GetStringValue()
+		}
+		got = append(got, m)
+	}}
+	return &got
+}
+
+func wantRecord(t *testing.T, got *[]map[string]string, want map[string]string) {
+	t.Helper()
+	if len(*got) == 0 {
+		t.Fatalf("no record, want %v", want)
+	}
+	last := (*got)[len(*got)-1]
+	want["ambit.kind"] = "refusal"
+	for k, v := range want {
+		if last[k] != v {
+			t.Errorf("%s = %q, want %q (record %v)", k, last[k], v, last)
+		}
+	}
+}
+
+// G6: a refused sign-in is recorded with the person, when the identity provider gave a usable address, and the reason.
+func TestRefusedSignInsAreRecordedWithThePerson(t *testing.T) {
+	for _, c := range []struct{ name, code, extra, actor, reason string }{
+		{"offboarded person", "bob", "", "bob@acme.test", "offboarded"},
+		{"email not verified", "carol", "", "carol@acme.test", "email_unverified"},
+		{"service account address", "svc", "", "x@svc.ambit.internal", "service_domain"},
+		{"no usable email: no person to name", "noat", "", "", "no_email"},
+		{"identity provider refused", "alice", "&error=access_denied", "", "idp_error"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			got := e.records()
+			e.hydra.addLogin("A", goodRequestURL(""))
+			b := e.browser()
+			st := e.startLogin(t, b, "A")
+			b.do("GET", "/callback?code="+c.code+"|"+url.QueryEscape(st)+"&state="+url.QueryEscape(st)+c.extra, nil, nil)
+			wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-sign-in", "ambit.refusal.reason": c.reason, "ambit.actor": c.actor})
+			for k, v := range (*got)[0] { // reasons and names only: not the code, the state or the identity provider's text
+				if strings.Contains(v, c.code+"|") || strings.Contains(v, st) {
+					t.Errorf("%s holds the code or the state: %q", k, v)
+				}
+			}
+		})
+	}
+}
+
+func TestAnAllowedSignInWritesNoRefusal(t *testing.T) {
+	e := newEnv(t)
+	got := e.records()
+	e.hydra.addLogin("A", goodRequestURL(""))
+	b := e.browser()
+	st := e.startLogin(t, b, "A")
+	if w := b.do("GET", "/callback?code=alice|"+url.QueryEscape(st)+"&state="+url.QueryEscape(st), nil, nil); w.Code != 302 {
+		t.Fatal(w.Code)
+	}
+	if len(*got) != 0 {
+		t.Errorf("records for an allowed sign-in: %v", *got)
+	}
+}
+
+// G6: the offboarding list cannot be read: the sign-in is refused (fail closed) and the record names the person.
+func TestUnreadableOffboardingListIsRecorded(t *testing.T) {
+	e := newEnv(t)
+	got := e.records()
+	e.hydra.addLogin("A", goodRequestURL(""))
+	b := e.browser()
+	st := e.startLogin(t, b, "A")
+	e.deny.err = errors.New("stale")
+	b.do("GET", "/callback?code=alice|"+url.QueryEscape(st)+"&state="+url.QueryEscape(st), nil, nil)
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-sign-in", "ambit.refusal.reason": "deny_unreadable", "ambit.actor": "alice@acme.test", "ambit.refusal.status": "503"})
+}
+
+// G6: consent refusals name the person the sign-in was for and the client.
+func TestConsentRefusalsAreRecorded(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mut    func(f url.Values, b *browser)
+		reason string
+	}{
+		"person pressed Deny":    {func(f url.Values, b *browser) { f.Set("action", "deny") }, "denied"},
+		"server not allowed":     {func(f url.Values, b *browser) { f.Add("server", "payroll") }, "server_not_allowed"},
+		"connection not allowed": {func(f url.Values, b *browser) { f.Add("server", "crm"); f.Add("connection", "wiki-login") }, "connection_not_allowed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			got := e.records()
+			e.hydra.addConsent("C1", "alice@acme.test", goodRequestURL(""))
+			b := e.browser()
+			f := consentForm(t, b, "C1")
+			f.Set("action", "allow")
+			tc.mut(f, b)
+			b.do("POST", "/consent", f, origin)
+			wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-consent", "ambit.refusal.reason": tc.reason, "ambit.actor": "alice@acme.test", "ambit.refusal.client": "c1"})
+		})
+	}
+}
+
+func TestConsentOpenedInAnotherBrowserIsRecorded(t *testing.T) {
+	e := newEnv(t)
+	got := e.records()
+	e.hydra.addConsent("C1", "alice@acme.test", goodRequestURL(""))
+	b := e.browser() // no bind cookie
+	if w := b.do("GET", "/consent?consent_challenge=C1", nil, nil); w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-consent", "ambit.refusal.reason": "not_bound", "ambit.actor": "alice@acme.test", "ambit.refusal.status": "403"})
+}
+
+func TestConsentRefusedByTheConsoleIsRecorded(t *testing.T) {
+	e := newEnv(t)
+	got := e.records()
+	e.be.refuse = "you have 10 agents already"
+	e.hydra.addConsent("C1", "alice@acme.test", goodRequestURL(""))
+	b := e.browser()
+	f := consentForm(t, b, "C1")
+	f.Set("action", "allow")
+	b.do("POST", "/consent", f, origin)
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-consent", "ambit.refusal.reason": "agent_refused", "ambit.actor": "alice@acme.test"})
+}
+
+// G6: a refused token request names the person, the agent and the grant.
+func TestRefusedTokenRequestsAreRecorded(t *testing.T) {
+	e := newEnv(t)
+	got := e.records()
+	grant := NewGrantID(e.now.Add(-time.Hour))
+	sess := func(agent, grant, email string) map[string]any {
+		return map[string]any{"subject": email, "extra": map[string]any{"ambit_agent": agent, "ambit_grant": grant, "email": email}}
+	}
+	e.deny.stopA["a2"] = true
+	e.be.inactive["a6"] = true
+	for _, c := range []struct {
+		sess   map[string]any
+		reason string
+		actor  string
+		agent  string
+		status string
+	}{
+		{sess("a2", grant, "alice@acme.test"), "stopped", "alice@acme.test", "a2", "403"},
+		{sess("a4", grant, "bob@acme.test"), "offboarded", "bob@acme.test", "a4", "403"},
+		{sess("a1", NewGrantID(e.now.Add(-31*24*time.Hour)), "alice@acme.test"), "grant_too_old", "alice@acme.test", "a1", "403"},
+		{sess("a6", grant, "alice@acme.test"), "agent_inactive", "alice@acme.test", "a6", "403"},
+		{sess("a1", "", "alice@acme.test"), "incomplete", "alice@acme.test", "a1", "403"},
+	} {
+		hook(e, c.sess)
+		wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-token", "ambit.refusal.reason": c.reason, "ambit.actor": c.actor,
+			"ambit.agent": c.agent, "ambit.refusal.client": "c1", "ambit.refusal.status": c.status})
+	}
+	if last := (*got)[len(*got)-2]; last["ambit.grant_id"] != grant {
+		t.Errorf("grant ID %q, want %q", last["ambit.grant_id"], grant)
+	}
+	n := len(*got)
+	hook(e, sess("a5", grant, "alice@acme.test")) // an allowed refresh writes nothing
+	if len(*got) != n {
+		t.Error("an allowed refresh was recorded as a refusal")
+	}
+	e.deny.err = errors.New("stale") // fail closed
+	hook(e, sess("a1", grant, "alice@acme.test"))
+	wantRecord(t, got, map[string]string{"ambit.refusal.reason": "unreadable", "ambit.refusal.status": "503", "ambit.actor": "alice@acme.test"})
+}
+
+// G6: the sign-in rate limit is recorded with the caller's address and no person.
+func TestRateLimitedRequestIsRecorded(t *testing.T) {
+	e := newEnv(t)
+	got := e.records()
+	e.lim.Rates[BucketSignIn] = Rate{Limit: 2, Window: time.Minute}
+	b := e.browser()
+	for i := 0; i < 4; i++ {
+		b.do("GET", "/consent?consent_challenge=none", nil, nil)
+	}
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-limit", "ambit.refusal.reason": "signin", "ambit.refusal.source": "203.0.113.7", "ambit.refusal.status": "429", "ambit.actor": ""})
+}

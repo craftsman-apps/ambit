@@ -14,7 +14,7 @@
 //   DetailHeader, Menu         section 1
 //   Problems, Facts, Section, Empty, DangerZone    sections 2 to 9
 //   useDetail, DetailGate      loading, not found, not allowed, error and deleted states
-import { createContext, useContext, useEffect, useRef, type ComponentProps, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Link, useNavigate, useRouter, useRouterState, useSearch } from "@tanstack/react-router";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { ApiError } from "@/api";
@@ -49,14 +49,19 @@ const focusRow = (name: string) => { clearTimeout(rowFocusTimer); rowFocusTimer 
 
 // Quick look state of a list page, held in the query string (?model=<object name>).
 //  - The first open adds a history entry; moving to another row replaces it, so one Back closes the panel.
-//  - Enter on a row opens it and moves focus to the panel heading. Up and Down, from a row or the heading, select the
-//    previous or next row and the panel follows. Esc closes it and returns focus to the row.
+//  - Enter or Space on a row opens it and moves focus to the panel heading. Up and Down, from a row or the heading, select the
+//    previous or next row and the panel follows. Esc closes it and returns focus to the row. When the panel closes some
+//    other way (the browser's Back button) while the focus was in it, the focus returns to the row too (F8).
+//  - The rows are one Tab stop (roving tabindex, F3): the selected row, else the row that had the focus last, else the first.
+//    With no panel open, Up and Down move the focus from row to row. Each row says what Enter does (aria-describedby on
+//    RowHint, which SideLayout draws, F4).
 //  - At phone width a panel is just a page: a row click opens the full page.
 // The panel itself sits in the list's SideLayout (components/side-layout.tsx): beside the list when wide, in a drawer on
 // a tablet, not drawn on a phone. SideLayout owns its width, its close-on-Esc drawer and its accessible name.
 // opts.page false: the kind has no page, so a row click at phone width keeps the panel. opts.drop: query parameters
 // that a row click removes (the access rules list drops ?edit=, so the form closes when another rule is chosen).
-export function useQuickLook(kind: Kind, names: string[], pagePath: (name: string) => string, opts: { page?: boolean; drop?: string[] } = {}) {
+// opts.hint false: no panel shows for this result (Audit's invalid-key list), so a row says nothing about Enter.
+export function useQuickLook(kind: Kind, names: string[], pagePath: (name: string) => string, opts: { page?: boolean; drop?: string[]; hint?: boolean } = {}) {
   const { param } = kinds[kind];
   const search = useSearch({ strict: false }) as Record<string, unknown>;
   const selected = typeof search[param] === "string" ? (search[param] as string) : undefined;
@@ -76,6 +81,7 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
   };
   // Esc can reach close() twice (this list and the tablet drawer both listen); the guard lets it run once per selection.
   const closed = useRef<string | undefined>(undefined);
+<<<<<<< HEAD
   // The row that takes focus once the panel is gone. Going Back is asynchronous (the popstate event comes later), and the
   // tablet drawer gives focus back to where it was before it opened when it closes: a timer set at Esc can run before that
   // and lose to it. This effect runs after the drawer's own clean-up, in the render where ?param is gone.
@@ -85,6 +91,37 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
     if (selected === undefined && returnTo.current) document.querySelector<HTMLElement>(`[data-row="${CSS.escape(returnTo.current)}"]`)?.focus();
     returnTo.current = undefined;
   }, [selected]);
+=======
+  useEffect(() => { closed.current = undefined; }, [selected]);
+  // F8: the panel closed (Back, or a link to another address) and nothing moved the focus: it fell to the page, or the tablet
+  // drawer gave it back to the row that opened it, not the row that was selected last. It goes to the row that was open.
+  // After a frame, so the drawer has finished giving the focus back.
+  const lastSelected = useRef(selected);
+  useEffect(() => {
+    const was = lastSelected.current;
+    lastSelected.current = selected;
+    if (was === undefined || selected !== undefined) return;
+    const id = requestAnimationFrame(() => {
+      const a = document.activeElement;
+      if (!a || a === document.body || (a instanceof HTMLElement && a.dataset.row !== undefined && a.dataset.row !== was)) focusRow(was);
+    });
+    return () => cancelAnimationFrame(id);
+  }, [selected]);
+  // F3: the one row that is in the Tab order.
+  const [lastRow, setLastRow] = useState<string | undefined>(undefined);
+  const tabStop = selected !== undefined && names.includes(selected) ? selected : lastRow !== undefined && names.includes(lastRow) ? lastRow : names[0];
+  // F3, the rest: the links and buttons inside a row that is not the Tab stop are out of the Tab order too, so a list of N rows is
+  // one stop and the links of that row, not 1 + 2N. They stay in the page: a click or the quick look's own link reaches them.
+  useLayoutEffect(() => {
+    for (const row of document.querySelectorAll<HTMLElement>("[data-row]")) {
+      const off = row.dataset.row !== tabStop;
+      for (const el of row.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, summary")) {
+        if (off && el.getAttribute("tabindex") === null) { el.setAttribute("tabindex", "-1"); el.dataset.rowTab = ""; }
+        else if (!off && el.dataset.rowTab !== undefined) { el.removeAttribute("tabindex"); delete el.dataset.rowTab; }
+      }
+    }
+  });
+>>>>>>> origin/main
   const close = () => {
     if (selected === undefined || closed.current === selected) return;
     closed.current = selected;
@@ -94,10 +131,19 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
   };
 
   useEffect(() => {
-    if (selected === undefined || (layout === "phone" && opts.page !== false)) return; // on a phone the panel is not drawn
+    const noPanel = selected === undefined || (layout === "phone" && opts.page !== false); // on a phone the panel is not drawn
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || isField(e.target)) return;
       const t = e.target as HTMLElement;
+      if (noPanel) {
+        // No panel: the arrows move the focus from row to row (one Tab stop for the list).
+        const row = t.closest<HTMLElement>("[data-row]");
+        if ((e.key === "ArrowDown" || e.key === "ArrowUp") && row?.dataset.row !== undefined) {
+          const next = neighbour(names, row.dataset.row, e.key === "ArrowDown" ? 1 : -1);
+          if (next) { e.preventDefault(); document.querySelector<HTMLElement>(`[data-row="${CSS.escape(next)}"]`)?.focus(); }
+        }
+        return;
+      }
       if (e.key === "Escape") {
         if (t.closest("details[open]")) return; // Esc closes an open menu first (the menu handles it)
         e.preventDefault(); close();
@@ -117,9 +163,11 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
 
   return {
     selected, open, close,
-    // Spread on the row's <tr>: reachable with Tab, opens with Enter, Space or a click; links and buttons inside keep their own click.
+    // Spread on the row's <tr>: one row is in the Tab order (the others are reached with the arrows), it opens with Enter, Space
+    // or a click; links and buttons inside keep their own click.
     rowProps: (name: string) => ({
-      tabIndex: 0, "data-row": name, "aria-current": selected === name ? ("true" as const) : undefined,
+      tabIndex: name === tabStop ? 0 : -1, "data-row": name, "aria-current": selected === name ? ("true" as const) : undefined, "aria-describedby": opts.hint === false ? undefined : opts.page !== false && layout === "phone" ? PAGE_HINT_ID : ROW_HINT_ID,
+      onFocus: (e: React.FocusEvent) => { if (e.target === e.currentTarget) setLastRow(name); },
       onClick: (e: React.MouseEvent) => { if (!(e.target as HTMLElement).closest("a, button, input, select, textarea, summary")) open(name); },
       onKeyDown: (e: React.KeyboardEvent) => { if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) { e.preventDefault(); open(name, true); } },
     }),
@@ -146,6 +194,14 @@ export function QuickLook({ fullPage, onClose, top, children }: { fullPage?: str
       </InPanel.Provider>
     </div>
   );
+}
+
+// F4: what Enter does on a row, said once for the whole list (the rows point at it with aria-describedby). Not drawn on
+// the page: a description may refer to hidden text. A kind with a page opens it on a phone, not a panel.
+export const ROW_HINT_ID = "row-hint";
+export const PAGE_HINT_ID = "row-hint-page";
+export function RowHint() {
+  return <><span id={ROW_HINT_ID} hidden>Enter opens a quick look. Up and Down reach the other rows.</span><span id={PAGE_HINT_ID} hidden>Enter opens the page. Up and Down reach the other rows.</span></>;
 }
 
 // ---- Page side ----------------------------------------------------------------------------------------------------

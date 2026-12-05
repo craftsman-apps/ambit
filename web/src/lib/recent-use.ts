@@ -40,3 +40,24 @@ export function toolRows(total: Figures, rows: ToolRow[]): ToolRow[] {
   if (rest.requests <= 0) return rows;
   return [...rows, { name: "No tool name", other: true, ...rest, inputTokens: 0, outputTokens: 0, unpricedTokens: 0 }];
 }
+
+// The UTC day ("2026-12-05"): the 7 days of Recent use end with it, so it is part of the query's key, and a page left open
+// past midnight UTC asks again (issue 554).
+export const utcDay = (now = new Date()) => now.toISOString().slice(0, 10);
+// Milliseconds from now to just after the next UTC midnight.
+export const msToNextUtcDay = (now = new Date()) => Date.parse(`${utcDay(now)}T00:00:00Z`) + 864e5 + 1000 - now.getTime();
+
+// The summary and the tool rows are separate requests, and a call that comes in between makes them disagree (the rows hold
+// a call the total does not, or the other way round; also a UTC midnight between them moves the 7 days). The summary is read
+// before and after the rows: if it is the same twice (the days and the three counts), nothing changed while the rows were read.
+export const sameMoment = (a: { from: string; to: string; totals: Figures }, b: { from: string; to: string; totals: Figures }) =>
+  a.from === b.from && a.to === b.to && (["requests", "refused", "failed"] as const).every((k) => a.totals[k] === b.totals[k]);
+// After the last try the rows win: a total below its own parts would be a wrong number on the page.
+export function settleTotals(total: Figures, rows: ToolRow[]): Figures {
+  const t = { ...total };
+  for (const k of ["requests", "refused", "failed"] as const) t[k] = Math.max(t[k], rows.reduce((s, r) => s + r[k], 0));
+  return t;
+}
+
+// The API's 503 before the usage table exists. A 503 with other words (a proxy, a service that is down) is a failed read.
+export const usageTableMissing = (e: unknown) => e instanceof Error && (e as { status?: number }).status === 503 && e.message.startsWith("The usage summary table does not exist yet");

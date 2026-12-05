@@ -23,7 +23,7 @@ import (
 func TestAuditQueriesShareTheOutcomeDefinition(t *testing.T) {
 	for _, q := range []string{callsSQL, wouldRefuseTotalsSQL, wouldRefuseGroupsSQL} {
 		for _, s := range []string{"AS c_outcome", "'mark-missing'", "'would-refuse'", "'refused'", "LogAttributes['ambit.accessMode']",
-			"ambit.wouldRefuseTool", "mapKeys(LogAttributes)", "'401', '403', '429'"} {
+			"ambit.wouldRefuseTool", "mapKeys(LogAttributes)", "'401', '403'", "(?i)rate limit", "ambit.limit"} {
 			if !strings.Contains(q, s) {
 				t.Errorf("a query does not contain %q:\n%s", s, q)
 			}
@@ -148,7 +148,9 @@ func TestAuditOutcomesAgainstClickHouse(t *testing.T) {
 		{"other model", audit(map[string]string{"ambit.wouldRefuse": "other-model"}), "other-model", "other-model"},
 		{"chunk 2 holds the mark", audit(map[string]string{"ambit.wouldRefuse": "n/a", "ambit.wouldRefuse.1": "n/a", "ambit.wouldRefuse.2": "refuse:model"}), "would-refuse", "refuse:model"},
 		{"403 with refuse mark is refused for real", audit(map[string]string{"http.status": "403", "ambit.wouldRefuse": "refuse:model"}), "refused", "refuse:model"},
-		{"429 with allow mark is refused for real", audit(map[string]string{"http.status": "429", "ambit.wouldRefuse": "allow"}), "refused", "allow"},
+		{"429 of a Budget limit with an allow mark is refused for real", audit(map[string]string{"http.status": "429", "ambit.wouldRefuse": "allow", "ambit.limit": "user:requests:day"}), "refused", "allow"},
+		{"429 with the gateway's rate-limit text is refused for real", audit(map[string]string{"http.status": "429", "ambit.wouldRefuse": "allow", "error": "rate limit exceeded"}), "refused", "allow"},
+		{"429 that a model provider answered is not a refusal (#628)", audit(map[string]string{"http.status": "429", "ambit.wouldRefuse": "allow", "error": "provider overloaded"}), "n/a", "allow"},
 		{"401 without a mark is refused for real", audit(map[string]string{"http.status": "401"}), "refused", ""},
 		{"403 from the prompt guard is not an access refusal", audit(map[string]string{"http.status": "403", "ambit.wouldRefuse": "allow", "ambit.promptGuard": `["request:regex:reject"]`}), "n/a", "allow"},
 		{"403 with the guard only auditing is refused for real", audit(map[string]string{"http.status": "403", "ambit.promptGuard": `["request:regex:audit"]`}), "refused", ""},

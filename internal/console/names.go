@@ -5,7 +5,10 @@ package console
 // A person types a name with any characters ("z-ai/glm-5.3", "Zürich team", "日本語"). The console keeps it as the
 // display name and makes a valid Kubernetes name (a DNS label) from it: "z-ai-glm-5-3". When that name is taken, a
 // short suffix is added. web/src/lib/forms.ts has the same slug function so the form can show the name before it is
-// saved; testdata/names.json holds the cases both implementations must agree on.
+// saved; testdata/names.json holds the cases both implementations must agree on. Both read the Unicode tables of their
+// own runtime (Go's golang.org/x/text, the browser's String.normalize). A character added in a newer Unicode version
+// than one of them knows can give a different name; the server's name is the one that counts. The fixture has
+// characters from Unicode 16 (U+1CCD6 and others), so an older toolchain fails the tests and the update is made on purpose.
 
 import (
 	"crypto/rand"

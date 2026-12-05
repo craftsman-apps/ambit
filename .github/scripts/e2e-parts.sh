@@ -15,7 +15,8 @@ all='[
   {"name":"e","steps":"4a 4b 4c 4d 5 6 7 guard fd platforms","ui":false},
   {"name":"g1","steps":"oauth1","ui":false},
   {"name":"g2","steps":"oauth2","ui":false},
-  {"name":"g3","steps":"oauth3","ui":false}
+  {"name":"g3","steps":"oauth3","ui":false},
+  {"name":"refusal","steps":"refusal","ui":false}
 ]'
 if [ "$parts" = all ]; then jq -c . <<<"$all"; exit 0; fi
 # shellcheck disable=SC2086

@@ -16,9 +16,16 @@ const denied = { ...base, time: "2026-12-04T09:56:00Z", callId: "call-denied", r
 const agent = { ...base, time: "2026-12-04T09:55:00Z", callId: "call-agent", route: "ambit/mcp", method: "tools/call", server: "crm", tool: "read_contact", identity: "key", keyId: "bbbbbbbbbbbb",
   agent: "grok-bot-x7k2pq", agentMode: "person", agentOwnerAtIssue: "user09@example.com", agentOwnerNow: "user02@example.com", platformDeclared: "grok", ingress: "public" };
 const noId = { ...base, time: "2026-12-04T09:54:00.123456789Z", model: "mock/echo", status: "429", error: "rate limit exceeded", identity: "jwt" }; // an LLM call has no call ID: it is named by its time
-const all = [llm, mcp, denied, agent, noId];
+// #564: why the gateway refused a call, the Budget limit of a 429, and the key of a stopped agent
+const noRule = { ...base, time: "2026-12-04T09:53:00Z", callId: "call-no-rule", model: "gpt-4o", status: "403", identity: "key", keyId: "aaaaaaaaaaaa", refusal: "no-rule", path: "/v1/chat/completions", ingress: "private" };
+const limited = { ...base, time: "2026-12-04T09:52:00Z", callId: "call-limit", model: "mock/echo", status: "429", identity: "jwt", limit: "group:dollars:day", limitGroup: "eng", path: "/v1/chat/completions" };
+const deletedKey = { ...base, time: "2026-12-04T09:51:00Z", callId: "call-deleted", route: "ambit/mcp", email: "", status: "403", identity: "invalid key", clientAddress: "10.0.0.7", path: "/mcp",
+  refusal: "invalid-key", keyPrefix: "ambit_ab12", keyAgent: "grok-bot-x7k2pq" };
+const all = [llm, mcp, denied, agent, noId, noRule, limited, deletedKey];
 
 type Seen = URLSearchParams[];
+// A time as nanoseconds since the epoch, like the API's window: [from, to) holds one nanosecond.
+const ns = (t: string) => BigInt(Math.floor(Date.parse(t) / 1000)) * 1_000_000_000n + BigInt((/\.(\d+)/.exec(t)?.[1] ?? "").padEnd(9, "0"));
 async function setup(page: Page, o: { seen?: Seen; byCall?: (q: URLSearchParams) => { status?: number; body: unknown; delay?: number } } = {}) {
   await page.clock.setFixedTime(NOW);
   const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
@@ -36,7 +43,7 @@ async function setup(page: Page, o: { seen?: Seen; byCall?: (q: URLSearchParams)
       const x = o.byCall?.(q);
       if (x?.delay) await new Promise((res) => setTimeout(res, x.delay));
       if (x) return json(r, x.body, x.status ?? 200);
-      const c = one ? all.filter((a) => a.callId === one) : all.filter((a) => Date.parse(a.time) >= Date.parse(q.get("from")!) && Date.parse(a.time) < Date.parse(q.get("to")!));
+      const c = one ? all.filter((a) => a.callId === one) : all.filter((a) => ns(a.time) >= ns(q.get("from")!) && ns(a.time) < ns(q.get("to")!));
       return json(r, { calls: c, total: c.length, limit: 1, offset: 0, limited: false });
     }
     return json(r, { calls: all, total: all.length, limit: 100, offset: 0, limited: false });
@@ -67,7 +74,7 @@ const noIdKey = "at-" + noId.time;
 test("every row is one line, and a row click opens the panel with the call ID in the address", async ({ page }) => {
   await setup(page);
   await page.goto("/audit?from=2026-12-03&to=2026-12-04");
-  await expect(page.getByTestId("audit-row")).toHaveCount(5);
+  await expect(page.getByTestId("audit-row")).toHaveCount(8);
   const h = await page.getByTestId("audit-row").evaluateAll((rows) => rows.map((r) => r.getBoundingClientRect().height));
   expect(Math.max(...h) - Math.min(...h)).toBeLessThan(4); // a call with an agent, an injection finding and a compression has the height of the plainest one
   await rowOf(page, "call-llm").locator("td").first().click();
@@ -116,6 +123,22 @@ test("a refused call: the reason, the audit-only verdict and the rules version",
   await expect(p).toContainText("refuse:tool (rules version 3f9a1c2b7d10)");
 });
 
+test("a refused call says why: the reason, the Budget limit of a 429, and the agent of a deleted key", async ({ page }) => {
+  await setup(page);
+  await page.goto("/audit?from=2026-12-03&to=2026-12-04&call=call-no-rule");
+  const fact = (label: string) => panel(page).getByText(label, { exact: true }).locator("xpath=following-sibling::dd[1]");
+  await expect(fact("Why refused")).toHaveText("No access rule lets this person use the model, server or tool");
+  await expect(panel(page)).toContainText("Refused by policy");
+  await snap(page, "audit-call-refused");
+  await page.goto("/audit?from=2026-12-03&to=2026-12-04&call=call-limit");
+  await expect(fact("Which limit")).toHaveText("The group's dollars limit per day (group eng)");
+  await expect(panel(page)).toContainText("Refused by policy");
+  await page.goto("/audit?from=2026-12-03&to=2026-12-04&call=call-deleted");
+  await expect(fact("Why refused")).toHaveText("The key was not valid: it is unknown, deleted, revoked or expired");
+  await expect(fact("The key")).toHaveText("starts with ambit_ab12; probably a key of agent grok-bot-x7k2pq that a stop deleted (the first 10 characters match, which is not proof)");
+  await expect(panel(page)).not.toContainText("ambit_ab12" + "x");
+});
+
 test("an agent call: the agent, its mode, the declared platform, and the owner then and now", async ({ page }) => {
   await setup(page);
   await page.goto("/audit?from=2026-12-03&to=2026-12-04&call=call-agent");
@@ -142,9 +165,42 @@ test("a call with no call ID is named by its time: its row opens the panel, and 
   await rowOf(page, noIdKey).locator("td").first().click();
   await expect(page).toHaveURL(/call=at-2026-12-04T09/);
   await expect(panel(page)).toContainText("Reason: rate limit exceeded");
-  await expect(panel(page)).toContainText("no call ID");
+  await expect(panel(page)).toContainText("2026-12-04 09:54:00.123456789"); // the name of a call with no call ID: its time, to the nanosecond
+  await expect(panel(page)).not.toContainText("no call ID");
   await page.goto(`/audit?from=2026-12-03&to=2026-12-04&call=${noIdKey}`); // a link: the call is read by the millisecond of its time
   await expect(panel(page)).toContainText("Reason: rate limit exceeded");
+});
+
+test("calls with no call ID in one millisecond are told apart by the nanosecond; two with the same nanosecond are both shown (#555)", async ({ page }) => {
+  const a = { ...noId, time: "2026-12-04T09:54:00.123456789Z", error: "first" };
+  const b = { ...noId, time: "2026-12-04T09:54:00.123999999Z", error: "second" }; // the same millisecond, another nanosecond
+  const c1 = { ...noId, time: "2026-12-04T09:55:00.5Z", error: "twin one" }, c2 = { ...noId, time: "2026-12-04T09:55:00.5Z", error: "twin two", status: "403" };
+  const seen: Seen = [];
+  await setup(page, { seen, byCall: (q) => ({ body: { calls: [a, b, c1, c2].filter((x) => ns(x.time) >= ns(q.get("from")!) && ns(x.time) < ns(q.get("to")!)), total: 0, limit: 100, offset: 0, limited: false } }) });
+  await page.goto(`/audit?from=2026-12-03&to=2026-12-04&call=at-${b.time}`);
+  await expect(panel(page)).toContainText("Reason: second");
+  await expect(panel(page)).not.toContainText("Reason: first");
+  expect(seen.some((q) => q.get("from") === "2026-12-04T09:54:00.123999999Z" && q.get("to") === "2026-12-04T09:54:00.124000000Z")).toBe(true); // the API is asked for that one nanosecond
+  await expect(panel(page)).toContainText("2026-12-04 09:54:00.123999999");
+  await expect(page.getByTestId("same-time-note")).toHaveCount(0);
+  await page.goto(`/audit?from=2026-12-03&to=2026-12-04&call=at-${a.time}`);
+  await expect(panel(page)).toContainText("Reason: first");
+  await expect(panel(page)).not.toContainText("Reason: second");
+  await page.goto(`/audit?from=2026-12-03&to=2026-12-04&call=at-${c1.time}`);
+  await expect(page.getByTestId("same-time-note")).toContainText("2 calls have no call ID and the same time, to the nanosecond. All 2 are shown.");
+  await expect(panel(page)).toContainText("Reason: twin one");
+  await expect(panel(page)).toContainText("Reason: twin two");
+  await expect(page.getByTestId("same-time-call")).toHaveCount(1); // the second call has its own line; the first has the header
+  await expect(panel(page)).toContainText("2026-12-04 09:55:00.500000000"); // a time the API wrote short is padded to nine digits
+});
+
+test("a row named by its time is read again when it is opened, so a twin with the same time is shown too", async ({ page }) => {
+  const c1 = { ...noId, time: "2026-12-04T09:54:00.123456789Z", error: "twin one" }, c2 = { ...noId, time: "2026-12-04T09:54:00.123456789Z", error: "twin two" };
+  await setup(page, { byCall: (q) => q.get("from")?.includes("T") ? { body: { calls: [c1, c2], total: 2, limit: 100, offset: 0, limited: false } } : undefined as never });
+  await page.goto("/audit?from=2026-12-03&to=2026-12-04");
+  await rowOf(page, noIdKey).locator("td").first().click();
+  await expect(page.getByTestId("same-time-note")).toBeVisible();
+  await expect(panel(page)).toContainText("Reason: twin two");
 });
 
 test("a row with a call ID is opened with the keyboard; Esc closes the panel", async ({ page }) => {

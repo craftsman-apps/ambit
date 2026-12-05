@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { key } from "./agents-mock";
 import { model, setup, snap, panel, row, signInIfLive } from "./detail-mock";
 
 // The detail kit's contract (issue 479): the click rule, URL and Back, keyboard, the states of an object, accessibility.
@@ -175,6 +176,118 @@ test.describe("tablet and phone", () => {
 });
 
 test.describe("keyboard", () => {
+  // F3 of issue 511: one Tab stop for the list; the arrows move inside it; Space opens like Enter.
+  test("the rows are one Tab stop; the arrows move the focus between rows; Space opens the quick look", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models");
+    await expect(row(page, "free-model")).toBeVisible();
+    const rows = page.locator("[data-row]");
+    const n = await rows.count();
+    expect(n).toBeGreaterThan(2);
+    await expect(page.locator('[data-row][tabindex="0"]')).toHaveCount(1); // the first row
+    await expect(page.locator('[data-row][tabindex="-1"]')).toHaveCount(n - 1);
+    await rows.first().focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(rows.nth(1)).toBeFocused();
+    await expect(page).toHaveURL(/\/models$/); // moving the focus opens nothing
+    await expect(rows.nth(1)).toHaveAttribute("tabindex", "0"); // the row that had the focus last is the stop
+    await expect(rows.first()).toHaveAttribute("tabindex", "-1");
+    await page.keyboard.press("ArrowUp");
+    await expect(rows.first()).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Space");
+    await expect(page).toHaveURL(new RegExp(`\\?model=`));
+    await expect(panel(page).getByRole("heading", { level: 2 })).toBeFocused();
+  });
+
+  // F4: each row says what Enter does.
+  test("each row is described by 'Enter opens a quick look'", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models");
+    const r = page.locator("[data-row]").first();
+    await expect(r).toHaveAccessibleDescription("Enter opens a quick look. Up and Down reach the other rows.");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator("[data-row]").first()).toHaveAccessibleDescription("Enter opens the page. Up and Down reach the other rows.");
+  });
+
+  test("on a phone a server row says it opens the page", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setup(page);
+    await page.goto("/servers");
+    await expect(page.locator("[data-row]").first()).toHaveAccessibleDescription("Enter opens the page. Up and Down reach the other rows.");
+  });
+
+  // F8: Back while the panel heading has the focus closes the panel; the focus goes to the row, not to the page.
+  test("Back with the focus in the panel returns the focus to the row", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models");
+    await row(page, "free-model").focus();
+    await page.keyboard.press("Enter");
+    await expect(panel(page).getByRole("heading", { name: "Free model" })).toBeFocused();
+    await page.goBack();
+    await expect(panel(page)).toHaveCount(0);
+    await expect(row(page, "free-model")).toBeFocused();
+  });
+
+  // F3 (structure review): the links inside the other rows are out of the Tab order, so the list is one stop and the links of that row.
+  test("Tab leaves the list after the links of the one Tab stop; the links of the other rows are not reached", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models");
+    await expect(page.locator("[data-row]").nth(1)).toBeVisible();
+    const rows = await page.locator("[data-row]").count();
+    expect(rows).toBeGreaterThan(1);
+    await page.locator("[data-row]").first().focus();
+    const seen: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press("Tab");
+      seen.push(await page.evaluate(() => document.activeElement?.closest("[data-row]")?.getAttribute("data-row") ?? "-"));
+    }
+    const first = await page.locator("[data-row]").first().getAttribute("data-row");
+    expect(seen.filter((r) => r !== "-" && r !== first)).toEqual([]); // no other row's link is reached
+    expect(seen).toContain("-"); // and the focus left the list
+    // the links stay in the page: a row that becomes the stop gets its links back
+    await page.locator("[data-row]").nth(1).focus();
+    await expect(page.locator("[data-row]").nth(1).locator("a").first()).not.toHaveAttribute("tabindex", "-1");
+    await expect(page.locator("[data-row]").first().locator("a").first()).toHaveAttribute("tabindex", "-1");
+  });
+
+  // Codex review of the PR: the rule panel has no [data-quick-look], and the tablet drawer gives the focus back to its opener.
+  test("Back from a rule's panel returns the focus to the rule's row", async ({ page }) => {
+    await setup(page);
+    await page.goto("/access-rules");
+    await row(page, "eng-models").focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\?rule=eng-models$/);
+    await page.goBack();
+    await expect(page).not.toHaveURL(/rule=/);
+    await expect(row(page, "eng-models")).toBeFocused();
+  });
+
+  test("on a tablet, Back after the arrows returns the focus to the rule that was selected last", async ({ page }) => {
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await setup(page);
+    await page.goto("/access-rules");
+    await row(page, "eng-models").focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("dialog").getByRole("heading", { name: "eng-models" }).focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(page).toHaveURL(/\?rule=eng-time$/);
+    await page.goBack();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(row(page, "eng-time")).toBeFocused();
+  });
+
+  test("a deep link to a key that is not drawn yet leaves one row with the Tab stop", async ({ page }) => {
+    const id = (i: number) => "aaaaaaaaa" + [...i.toString(6).padStart(3, "0")].map((c) => String(+c + 2)).join(""); // 12 characters of a-z and 2-7
+    const keys = Array.from({ length: 201 }, (_, i) => key({ id: id(i), name: `key ${i}`, owner: `user${i}@example.com` }));
+    await setup(page, { role: "admin" });
+    await page.route("**/api/admin/keys", (r) => r.fulfill({ status: 200, contentType: "application/json",
+      body: JSON.stringify({ settings: { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: true }, keys, urls: {} }) }));
+    await page.goto(`/settings/keys?key=${id(200)}`);
+    await expect(page.locator("[data-row]")).toHaveCount(200);
+    await expect(page.locator("[data-row][tabindex='0']")).toHaveCount(1);
+  });
+
   test("Tab reaches a row; Enter opens the quick look and moves focus to its heading; the arrows move the selection; Esc closes and returns to the row", async ({ page }) => {
     await setup(page);
     await page.goto("/models");
@@ -230,6 +343,18 @@ test.describe("keyboard", () => {
 });
 
 test.describe("access rules rows", () => {
+  // F5: the loading heading does not take the focus that Enter asked for; the real heading does.
+  test("Enter on a rule: the focus waits for the real heading, not the 'Loading…' one", async ({ page }) => {
+    await setup(page);
+    await page.route("**/api/access-rules/eng-models", async (route) => { await new Promise((r) => setTimeout(r, 1200)); await route.fallback(); });
+    await page.goto("/access-rules");
+    await row(page, "eng-models").focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading", { name: "Loading…" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Loading…" })).not.toBeFocused();
+    await expect(page.getByRole("heading", { name: "eng-models" })).toBeFocused();
+  });
+
   test("the rows are reachable with Tab; Enter opens the panel and moves focus to its heading; the arrows and Esc work", async ({ page }) => {
     await setup(page);
     await page.goto("/access-rules");

@@ -37,7 +37,7 @@ export function neighbour(names: string[], current: string | undefined, step: -1
 
 // What an access rule lets the person use of one object: the rule, what it names (this model, some tools, all tools),
 // and who it lets in. The per-kind lists (rulesNamingModel, rulesNamingServer) build these.
-export type RuleUse = { rule: string; what: string; who: string };
+export type RuleUse = { rule: string; what: string; who: string; none?: true }; // none: the rule names the object but no grant of it is applied
 export const ruleWho = (r: RuleView) => (r.allSignedIn ? "Everyone signed in" : [...r.groups, ...r.users].join(", ") || "nobody");
 
 // The empty "Who can use it": the sentence says what it means. In audit-only mode nothing is closed, only marked.

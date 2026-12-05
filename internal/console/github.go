@@ -180,6 +180,9 @@ type FileChange struct {
 	MustBeNew bool
 }
 
+// ErrBranchExists means the branch of a change exists already (another change of the same name in the same second).
+var ErrBranchExists = errors.New("the branch already exists")
+
 // ErrAlreadyInRepo means a create found the file already in the repository.
 var ErrAlreadyInRepo = errors.New("the repository already has a file for this object")
 
@@ -208,6 +211,10 @@ func (g *GitHub) OpenPullRequest(ctx context.Context, branch, title, body string
 		return PullRequest{}, fmt.Errorf("read branch %s: %w", g.Branch, err)
 	}
 	if err := g.api(ctx, http.MethodPost, repo+"/git/refs", map[string]string{"ref": "refs/heads/" + branch, "sha": ref.Object.SHA}, nil); err != nil {
+		var ae *apiError
+		if errors.As(err, &ae) && ae.Status == http.StatusUnprocessableEntity {
+			return PullRequest{}, fmt.Errorf("create branch %s: %w", branch, ErrBranchExists)
+		}
 		return PullRequest{}, fmt.Errorf("create branch %s: %w", branch, err)
 	}
 	change := map[string]any{"message": title, "branch": branch}

@@ -451,15 +451,22 @@ func (c *Catalog) changes(w http.ResponseWriter, r *http.Request, _ Session) {
 
 // propose opens a pull request for one object and answers 202; manifest nil deletes it.
 func (c *Catalog) propose(w http.ResponseWriter, r *http.Request, s Session, verb, kind, plural, name string, spec any, labels, annotations map[string]string) {
+	pr, err := c.proposeOnce(r, s, verb, kind, plural, name, spec, labels, annotations)
+	c.writeProposed(w, s, verb, kind, name, pr, err)
+}
+
+func (c *Catalog) proposeOnce(r *http.Request, s Session, verb, kind, plural, name string, spec any, labels, annotations map[string]string) (PullRequest, error) {
 	var manifest []byte
 	if spec != nil {
 		var err error
 		if manifest, err = Manifest(kind, name, labels, annotations, spec); err != nil {
-			serverErr(w, err)
-			return
+			return PullRequest{}, err
 		}
 	}
-	pr, err := c.GitOps.Propose(r.Context(), verb, kind, plural, name, s.Email, manifest)
+	return c.GitOps.Propose(r.Context(), verb, kind, plural, name, s.Email, manifest)
+}
+
+func (c *Catalog) writeProposed(w http.ResponseWriter, s Session, verb, kind, name string, pr PullRequest, err error) {
 	var invalid *InvalidChange
 	if errors.As(err, &invalid) {
 		writeErr(w, http.StatusBadRequest, invalid.Error())
@@ -467,6 +474,10 @@ func (c *Catalog) propose(w http.ResponseWriter, r *http.Request, s Session, ver
 	}
 	if errors.Is(err, ErrAlreadyInRepo) {
 		writeErr(w, http.StatusConflict, "The repository "+c.GitOps.Repository+" already has a file for "+name+": a pull request for it may be merged and not yet applied. Wait for the sync, or choose another name.")
+		return
+	}
+	if errors.Is(err, ErrNameRace) {
+		writeErr(w, http.StatusConflict, "Another pull request in "+c.GitOps.Repository+" already adds "+name+". Wait for it, or choose another name.")
 		return
 	}
 	if err != nil {
@@ -742,7 +753,20 @@ func (c *Catalog) createRule(w http.ResponseWriter, r *http.Request, s Session) 
 		if !c.refuseDuplicate(w, r, ar.Spec, "") {
 			return
 		}
-		c.propose(w, r, s, "create", "AccessRule", "accessrules", in.Name, ar.Spec, ar.Labels, ar.Annotations)
+		pr, err := c.proposeOnce(r, s, "create", "AccessRule", "accessrules", in.Name, ar.Spec, ar.Labels, ar.Annotations)
+		// A derived name that another change took after the console looked: the next candidate is tried.
+		for i := 1; derived && (errors.Is(err, ErrNameRace) || errors.Is(err, ErrAlreadyInRepo)) && i < len(candidates); i++ {
+			in.Name = candidates[i]
+			if !c.refuseDuplicate(w, r, ar.Spec, "") {
+				return
+			}
+			pr, err = c.proposeOnce(r, s, "create", "AccessRule", "accessrules", in.Name, ar.Spec, ar.Labels, ar.Annotations)
+		}
+		if derived && (errors.Is(err, ErrNameRace) || errors.Is(err, ErrAlreadyInRepo)) {
+			writeFieldErr(w, badField("displayName", "%s", errNoFreeName.Error()))
+			return
+		}
+		c.writeProposed(w, s, "create", "AccessRule", in.Name, pr, err)
 		return
 	}
 	if !c.refuseDuplicate(w, r, ar.Spec, "") {
@@ -753,6 +777,9 @@ func (c *Catalog) createRule(w http.ResponseWriter, r *http.Request, s Session) 
 	for i := 1; derived && apierrors.IsAlreadyExists(err) && i < len(candidates); i++ {
 		in.Name = candidates[i]
 		ar.Name, ar.ResourceVersion = in.Name, ""
+		if !c.refuseDuplicate(w, r, ar.Spec, "") {
+			return
+		}
 		err = c.Client.Create(r.Context(), ar)
 	}
 	if err != nil {

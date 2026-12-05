@@ -37,6 +37,7 @@ const (
 	modelInputKey    = "ambitproject.dev/model-input"
 )
 
+var branchRetryRE = regexp.MustCompile(`-r[0-9]+$`)
 var branchOpRE = regexp.MustCompile(`^[a-z0-9]{6,32}(-r[0-9]+)?$`)
 
 type ModelAddInput struct {
@@ -288,6 +289,8 @@ func (c *Catalog) operationModelName(ctx context.Context, in ModelAddInput) (str
 		}
 		for _, pr := range prs {
 			if rest, ok := strings.CutPrefix(pr.Branch, branchPrefix+"add-model-"); ok {
+				// A closed pull request moves the operation to a branch that ends in -r<unix time>.
+				rest = branchRetryRE.ReplaceAllString(rest, "")
 				if name, ok := strings.CutSuffix(rest, "-"+in.Operation); ok && name != "" {
 					return name, nil
 				}
@@ -394,8 +397,7 @@ func (c *Catalog) addModelNamed(w http.ResponseWriter, r *http.Request, s Sessio
 		}
 	}
 	if c.GitOps != nil {
-		c.proposeModel(w, r, s, in, m)
-		return false
+		return c.proposeModel(w, r, s, in, m, created, derived)
 	}
 	if err := c.Client.Create(ctx, m); err != nil {
 		slog.Error("add model", "model", in.Name, "operation", in.Operation, "err", redact(err.Error(), keys...))
@@ -490,6 +492,13 @@ func (c *Catalog) dropSecret(sec *corev1.Secret, in ModelAddInput) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), 10*time.Second)
 	defer cancel()
+	// Another writer may have picked this Secret as the credentials of a Model that it made first: that Model needs it.
+	if m, err := c.modelUsing(ctx, sec.Name); err != nil {
+		slog.Error("add model: the key secret was not removed, because the models could not be read; it is listed under Keys without a model", "secret", sec.Name, "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
+		return
+	} else if m != "" {
+		return
+	}
 	if err := c.Client.Delete(ctx, sec, client.Preconditions{UID: ptrUID(sec.UID)}); err != nil && !apierrors.IsNotFound(err) {
 		slog.Error("add model: the key secret was not removed; it is listed under Keys without a model", "secret", sec.Name, "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
 	}
@@ -567,12 +576,13 @@ func sameData(a, b map[string][]byte) bool {
 }
 
 // proposeModel opens the pull request with the Model manifest only. The key is not in it.
-func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session, in ModelAddInput, m *v1.Model) {
+// It returns true, having written nothing, when another open pull request added the derived name first: the caller tries the next name.
+func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session, in ModelAddInput, m *v1.Model, created *corev1.Secret, derived bool) bool {
 	ctx := r.Context()
 	manifest, err := Manifest("Model", m.Name, nil, m.Annotations, m.Spec)
 	if err != nil {
 		serverErr(w, err)
-		return
+		return false
 	}
 	objs := []ProposedObject{{Kind: "Model", Plural: "models", Name: m.Name, Manifest: manifest}}
 	title := "Ambit: add model " + in.Name
@@ -595,18 +605,35 @@ func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session
 			pr, err = c.GitOps.ProposeObjects(ctx, branch, title, s.Email, objs)
 		}
 	}
+	if err == nil {
+		// Another operation can open a pull request for this name in the same moment: the older pull request stays.
+		head := branchPrefix + "add-model-" + in.Name + "-"
+		err = c.GitOps.dropIfNotFirst(ctx, pr, func(b string) bool {
+			rest, ok := strings.CutPrefix(b, head)
+			return ok && branchOpRE.MatchString(rest)
+		})
+	}
+	if errors.Is(err, ErrNameRace) {
+		c.dropSecret(created, in)
+		if derived {
+			return true
+		}
+		writeErr(w, http.StatusConflict, "another pull request already adds a model named "+in.Name+"; choose another name")
+		return false
+	}
 	var invalid *InvalidChange
 	if errors.As(err, &invalid) {
 		writeErr(w, http.StatusBadRequest, redact(invalid.Error(), in.ModelKeys.secrets()...))
-		return
+		return false
 	}
 	if err != nil {
 		slog.Error("add model: pull request", "model", in.Name, "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
 		writeErr(w, http.StatusBadGateway, "could not open the pull request in "+c.GitOps.Repository+"; retry, or remove the key under Keys without a model")
-		return
+		return false
 	}
 	logModelAdded(in, s, "gitops")
 	writeJSON(w, http.StatusAccepted, Proposed{PullRequest: pr})
+	return false
 }
 
 // secretMeta reads a Secret's metadata only: labels and annotations, never its data.

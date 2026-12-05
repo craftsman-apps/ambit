@@ -25,6 +25,13 @@ export const github = server({ name: "github", displayName: "GitHub", url: "http
   tools: [{ name: "list_issues" }, { name: "create_issue" }], changedTools: ["create_issue"], reader: "user10@example.com", toolsRead: "True", toolsReadAt: "2026-12-01T09:00:00Z", approvedBy: "user10@example.com" });
 export const wiki = server({ name: "wiki", displayName: "Wiki", url: "https://wiki.example/mcp", transport: "streamable-http", tools: [{ name: "search" }], toolPinningOff: true, frontDoor: true, gitManaged: true });
 
+export const agentOf = (o: Record<string, unknown> & { name: string }) => ({
+  displayName: o.name, owner: "user10@example.com", mode: "person", platform: "grok", scope: [], connectionConsent: [], state: "active", rev: 1,
+  created: "2026-11-20T09:00:00Z", createdBy: "user10@example.com", manageable: true, ...o });
+export const grok = agentOf({ name: "grok-bot-x7k2pq", displayName: "Grok Bot for sales", scope: ["time/get_current_time", "wiki"] });
+export const oldBot = agentOf({ name: "old-bot-aaaaaa", displayName: "Old bot", platform: "claude-ai", state: "stopped", stopRequestedAt: "2026-12-01T09:59:30Z", stoppedAt: "2026-12-01T09:59:38Z" });
+export const nightly = agentOf({ name: "nightly-report", displayName: "Nightly report", mode: "itself", owner: "group:platform", group: "ops", identity: "nightly-report@svc.ambit.internal", orphanedAt: "2026-12-02T08:00:00Z" });
+
 export const rules = [
   { name: "eng-models", groups: ["eng"], users: [], allSignedIn: false, models: ["z-ai-glm-5-3"], servers: [], ready: "True", reason: "", message: "", gitManaged: false, createdBy: "user10@example.com" },
   { name: "eng-time", groups: ["eng"], users: ["a@example.com"], allSignedIn: false, models: [], servers: [{ name: "time", tools: ["get_current_time"] }], ready: "True", reason: "", message: "", gitManaged: false, createdBy: "" },
@@ -37,7 +44,7 @@ export const requests = [
     requestedAt: "2026-12-02T10:00:00Z", decision: "", decidedBy: "", decidedAt: null, comment: "", pullRequest: "", state: "", note: "" },
 ];
 
-export type Setup = { role?: "admin" | "approver" | "viewer"; approvers?: { email: string; role: string }[]; gitops?: boolean; requests?: object[]; models?: object[]; servers?: object[]; modelsDelayMs?: number; modelsStatus?: number; rulesFail?: { value: boolean }; seen?: { method: string; path: string; body?: unknown }[]; dropAfter?: { name: string; value: boolean }; testCalls?: boolean; testAnswer?: { status: number; body: object } };
+export type Setup = { role?: "admin" | "approver" | "viewer"; approvers?: { email: string; role: string }[]; gitops?: boolean; requests?: object[]; models?: object[]; servers?: object[]; agents?: object[]; agentsStatus?: number; dropAgent?: { name: string; value: boolean }; modelsDelayMs?: number; modelsStatus?: number; rulesFail?: { value: boolean }; seen?: { method: string; path: string; body?: unknown }[]; dropAfter?: { name: string; value: boolean }; testCalls?: boolean; testModels?: boolean; testAnswer?: { status: number; body: object } };
 
 export async function setup(page: Page, o: Setup = {}) {
   const role = o.role ?? "admin";
@@ -49,7 +56,11 @@ export async function setup(page: Page, o: Setup = {}) {
     const m = req.method();
     o.seen?.push({ method: m, path: p, body: m === "GET" ? undefined : req.postDataJSON() });
     if (p === "/api/me") return json(route, { email, name: email.split("@")[0], role, groups: ["eng"], bootstrap: false });
-    if (p === "/api/config") return json(route, { mode: o.gitops ? "gitops" : "direct", accessMode: "enforce", repository: "acme/platform", testCalls: o.testCalls });
+    if (p === "/api/config") return json(route, { mode: o.gitops ? "gitops" : "direct", accessMode: "enforce", repository: "acme/platform", testCalls: o.testCalls, testModels: o.testModels });
+    if (/^\/api\/test\/model\/[^/]+\/call$/.test(p) && m === "POST") {
+      const a = o.testAnswer ?? { status: 200, body: { kind: "model", outcome: "answered", text: "glm answered in 0.8 s: ok. A test call may cost a few tokens.", ms: 800, keyId: "k3" } };
+      return json(route, a.body, a.status);
+    }
     if (/^\/api\/test\/server\/[^/]+\/(tools|call)$/.test(p) && m === "POST") {
       const a = o.testAnswer ?? { status: 200, body: { kind: p.endsWith("/tools") ? "tools" : "call", outcome: "answered", text: p.endsWith("/tools") ? "2 tools: get_current_time, convert_time." : "get_current_time answered.", ms: 12, keyId: "k1" } };
       return json(route, a.body, a.status);
@@ -60,6 +71,14 @@ export async function setup(page: Page, o: Setup = {}) {
       const list = o.models ?? [glm, free, gpt];
       return json(route, o.dropAfter?.value ? list.filter((x) => (x as { name: string }).name !== o.dropAfter!.name) : list);
     }
+    if (p === "/api/agents" && m === "GET") return json(route, { agents: o.agents ?? [grok, oldBot, nightly], settings: { enabled: true, maxTotal: 2000, maxPerPerson: 10, keyMaxDays: 90 } });
+    const oneAgent = p.match(/^\/api\/agents\/([^/]+)$/);
+    if (oneAgent && m === "GET") {
+      if (o.agentsStatus) return json(route, { error: o.agentsStatus === 403 ? "forbidden" : "the console had a problem" }, o.agentsStatus);
+      const a = (o.agents ?? [grok, oldBot, nightly]).find((x) => (x as { name: string }).name === oneAgent[1] && !(o.dropAgent?.value && o.dropAgent.name === oneAgent[1]));
+      return a ? json(route, { ...a, keys: [] }) : json(route, { error: "no such agent" }, 404);
+    }
+    if (p === "/api/usage/agents") return json(route, { available: true, summary: true, days: 30, agents: [] });
     if (p === "/api/servers" && m === "GET") return json(route, o.servers ?? [timeSrv, github, wiki]);
     const oneRule = p.match(/^\/api\/access-rules\/([^/]+)$/);
     if (oneRule && m === "GET") return json(route, { ...rules.find((r) => r.name === oneRule[1]), effective: [], effectiveServers: [] });
@@ -71,7 +90,8 @@ export async function setup(page: Page, o: Setup = {}) {
     if (p === "/api/servers" && m === "POST") return o.gitops ? json(route, { pullRequest: { number: 7, url: "https://github.com/acme/platform/pull/7", title: "Add server new-one", branch: "ambit/add-server-new-one" } }, 202) : json(route, { name: "new-one" }, 201);
     if (/^\/api\/server-requests\/[^/]+\/withdraw$/.test(p)) return json(route, {});
     if (p === "/api/server-requests") return json(route, {}, 201);
-    if (p === "/api/keys") return json(route, { settings: { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: true }, keys: [], urls: { llm: "http://llm.localtest.me:8080", mcp: "http://mcp.localtest.me:8080/mcp" } });
+    if (p === "/api/keys" || p === "/api/admin/keys") return json(route, { settings: { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: true }, keys: [], urls: { llm: "http://llm.localtest.me:8080", mcp: "http://mcp.localtest.me:8080/mcp" } });
+    if (p === "/api/settings/keys") return json(route, { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: true });
     if (p === "/api/budgets") return json(route, [{ name: "eng", group: "eng", groupLimit: 200, userLimit: 5, groupDollarLimit: "", userDollarLimit: "" }, { name: "ml", group: "ml", groupLimit: 10, userLimit: null, groupDollarLimit: "", userDollarLimit: "" }]);
     if (/^\/api\/models\/[^/]+\/price$/.test(p) && m === "GET") return json(route, { price: null, suggestion: null, listError: "", licenceURL: "" });
     if (p === "/api/models/unfinished" || p === "/api/changes" || p === "/api/groups") return json(route, []);

@@ -52,6 +52,7 @@ type job struct {
 	undo   *connect.Disconnected // disconnect
 	rec    connect.FileRecord    // disconnect: what connect recorded
 	secret bool                  // the file holds the key: never print its content
+	owned  bool                  // a file that only Ambit wrote and that holds no secret (a Codex profile file)
 	// planner plans the file (hermes, kilocode, pi); nil: the switch in runConnect does
 	planner func(connect.Input) (*connect.Plan, error)
 }
@@ -65,13 +66,18 @@ func (j *job) change() (connect.FileChange, bool) {
 		}
 		c.After = j.plan.After
 		c.Private = j.secret
-		if j.secret && j.prev != nil && j.prev.Backup != "" {
-			c.KeepBackup = true // the backup holds the header file that connect replaced, maybe with another key
+		if (j.secret || j.owned) && j.prev != nil && j.prev.Backup != "" {
+			c.KeepBackup = true // the backup holds the file that connect replaced (the header file, maybe with another key; a person's profile file)
 		}
 		if j.prev != nil && len(j.prev.RemovedSecrets) > 0 {
 			c.KeepBackup = true // the first backup is the only place that holds a secret connect removed
 		}
 	case j.undo != nil:
+		if to, ok := connect.IsLink(j.path); ok && j.undo.Delete {
+			// A link points at the person's file: ambit leaves both, and says so (#567).
+			j.undo = &connect.Disconnected{After: j.before, Notes: append(slices.Clone(j.undo.Notes),
+				j.path+" is a link to "+to+"; left as it is, because ambit never deletes what a link points to. Remove the link yourself if you want it gone")}
+		}
 		if !j.exists || (!j.undo.Delete && string(j.undo.After) == string(j.before)) {
 			return c, false
 		}
@@ -93,11 +99,57 @@ func readConfig(path string) ([]byte, bool, error) {
 
 func prevRecord(st *connect.State, tool, path string) *connect.FileRecord {
 	for i, f := range st.Tools[tool].Files {
-		if f.Path == path {
+		if samePath(f.Path, path) {
 			return &st.Tools[tool].Files[i]
 		}
 	}
 	return nil
+}
+
+// samePath is true for one path, or two names of one file (a CODEX_HOME that is a link to the folder of an earlier
+// connect).
+func samePath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	return err == nil && os.SameFile(fa, fb)
+}
+
+// unplanRecord is what disconnect does with one recorded file, by the kind of record.
+func unplanRecord(rec connect.FileRecord, before []byte, exists bool) (*connect.Disconnected, error) {
+	switch {
+	case rec.Owned:
+		return connect.UnplanOwnedFile(rec, before, exists), nil
+	case rec.Secret:
+		return connect.UnplanSecretFile(rec, before, exists), nil
+	case len(rec.Blocks) > 0 || len(rec.Wrote) > 0:
+		return connect.UnplanBlocks(&rec, before, exists)
+	}
+	return connect.UnplanJSON(rec, before, exists)
+}
+
+// recordFor picks the record that matches the file as it is now: rec, or the one a pending rec replaced when connect
+// stopped before it wrote the file. rec wins when both fit equally badly.
+func recordFor(rec connect.FileRecord, before []byte, exists bool) connect.FileRecord {
+	if rec.Earlier == nil {
+		return rec
+	}
+	left := func(r connect.FileRecord) int { // how much of what the record says is not in the file
+		u, err := unplanRecord(r, before, exists)
+		if err != nil {
+			return 1 << 20
+		}
+		return u.Left
+	}
+	if left(*rec.Earlier) < left(rec) {
+		return *rec.Earlier
+	}
+	return rec
 }
 
 // planErr turns an error of a plan function into What, Why and next lines.
@@ -169,6 +221,13 @@ func (a *app) toolFiles(d *connectDeps, tool string, f connectFlags, oc2 bool) (
 		jobs = append(jobs, &job{path: connect.ClaudeSettingsPath(d.Getenv, d.Home)})
 	case connect.Codex:
 		jobs = append(jobs, &job{path: connect.CodexConfigPath(d.Getenv, d.Home)})
+		for _, pr := range connect.CodexProfiles(f.models) { // one profile file for each model
+			jobs = append(jobs, &job{path: connect.CodexProfilePath(d.Getenv, d.Home, pr.Name), owned: true,
+				planner: func(in connect.Input) (*connect.Plan, error) {
+					in.Model = pr.Model
+					return connect.PlanCodexProfile(in, pr.Name)
+				}})
+		}
 	case connect.ClaudeDesktopMCP:
 		jobs = append(jobs, &job{path: connect.ClaudeDesktopConfigPath(d.GOOS, d.Getenv, d.Home)}, &job{path: connect.MCPHeaderPath(d.Home), secret: true})
 	case connect.Hermes:
@@ -309,6 +368,10 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 			return err
 		}
 		j.prev = prevRecord(st, tool, j.path)
+		if j.prev != nil {
+			r := recordFor(*j.prev, j.before, j.exists)
+			j.prev = &r
+		}
 		in := connect.Input{Path: j.path, File: j.before, Exists: j.exists, URL: url, Model: first(f.models), Models: f.models, AmbitPath: ambitPath, GOOS: d.GOOS,
 			Force: f.force, Getenv: d.Getenv, Prev: j.prev, MCPURL: f.mcpURL}
 		switch {
@@ -334,13 +397,16 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 		if err != nil {
 			return planErr(err)
 		}
+		if j.prev != nil && j.prev.Path != j.path { // the same file under another name (a link): keep the name that connect recorded
+			j.plan.Record.Path = j.prev.Path
+		}
 		if j.secret && j.exists && !j.plan.Already {
 			j.plan.Conflicts = append(j.plan.Conflicts, connect.Conflict{What: "the file exists and ambit did not write it", Why: "it may hold another key; --force replaces it (the old file is kept in " + j.path + ".ambit.bak)"})
 		}
 		for _, c := range j.plan.Conflicts {
 			conflicts = append(conflicts, j.path+": "+c.String())
 		}
-		if !j.exists && !j.secret { // the folder of a key file says nothing about the tool
+		if !j.exists && !j.secret && !j.owned { // the folder of a key file says nothing about the tool
 			if dir := filepath.Dir(j.path); !pathExists(dir) {
 				notes = append(notes, dir+" does not exist; ambit creates it. If "+tool+" is not installed yet, install it later")
 			}
@@ -360,9 +426,13 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 		if drops, err = openCodeKeyFiles(st); err != nil {
 			return err
 		}
+	} else if tool == connect.Codex { // the profile files of models that are not in the list any more
+		if drops, err = codexProfileDrops(st, jobs); err != nil {
+			return err
+		}
 	}
 	if len(conflicts) > 0 && !f.force {
-		args := "ambit connect " + tool + " --url " + url + modelArgs(f.models, listed) + " --force"
+		args := "ambit connect " + tool + " --url " + url + modelArgs(f.models, listed, typedShell(d)) + " --force"
 		if tool == connect.ClaudeDesktopMCP {
 			args = "ambit connect " + tool + " --url " + url + " --force"
 		}
@@ -435,7 +505,9 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 			}
 		}
 		for _, j := range drops {
-			if _, changes := j.change(); changes && j.secret {
+			if _, changes := j.change(); changes && j.owned {
+				p.Line("%s: not a profile of a model you chose now; ambit deletes it", j.path)
+			} else if changes && j.secret {
 				p.Line("%s: opencode 1 does not read the key file; ambit deletes it", j.path)
 			} else if changes {
 				p.Line("%s: opencode 2 does not use the opencode function; ambit removes it", j.path)
@@ -572,7 +644,9 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 		p.Line("%s wrote %s", p.Mark("ok"), j.path)
 	}
 	for _, j := range removed {
-		if j.secret {
+		if j.owned {
+			p.Line("%s deleted the Codex profile file %s", p.Mark("ok"), j.path)
+		} else if j.secret {
 			p.Line("%s deleted the opencode 2 key file %s", p.Mark("ok"), j.path)
 		} else {
 			p.Line("%s removed the opencode function from %s", p.Mark("ok"), j.path)
@@ -601,7 +675,7 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 		p.Line("If opencode is running, restart the service so that it reads the new settings: opencode service restart")
 		return nil
 	}
-	a.nextSteps(tool, url, shell)
+	a.nextSteps(tool, url, shell, f.models)
 	return nil
 }
 
@@ -612,24 +686,30 @@ func first(xs []string) string {
 	return xs[0]
 }
 
-// modelArgs is the --model flags of a command line, quoted for a POSIX shell where an ID needs it. Models that were read
+// typedShell is the shell the person types commands in: $SHELL when it names bash, zsh or fish (also in Git Bash on
+// Windows), else PowerShell on Windows.
+func typedShell(d *connectDeps) connect.Shell {
+	if sh := connect.DetectShell("linux", d.Getenv("SHELL")); sh != connect.NoShell {
+		return sh
+	}
+	return connect.DetectShell(d.GOOS, "")
+}
+
+// modelArgs is the --model flags of a command line, quoted for the person's shell where an ID needs it. Models that were read
 // from the gateway give no flags: the command line that the person typed had none.
-func modelArgs(models []string, listed bool) string {
+func modelArgs(models []string, listed bool, sh connect.Shell) string {
 	if listed {
 		return ""
 	}
 	var b strings.Builder
 	for _, m := range models {
-		if strings.Trim(m, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/:@+=-") != "" {
-			m = connect.Quote("linux", m)
-		}
-		b.WriteString(" --model " + m)
+		b.WriteString(" --model " + connect.QuoteArg(sh, m))
 	}
 	return b.String()
 }
 
 // modelNote says what a tool that reads the model list itself, or shows none, gets from several models: ambit
-// writes only the default one.
+// writes only the default one (Codex: a profile for each model).
 func modelNote(tool string, models []string) string {
 	if len(models) < 2 {
 		return ""
@@ -640,7 +720,10 @@ func modelNote(tool string, models []string) string {
 	case connect.Hermes:
 		return "Hermes Agent reads the model list from the gateway itself, so ambit sets only the default model " + models[0]
 	case connect.Codex:
-		return "Codex shows no model list for a custom provider, so ambit sets only the default model " + models[0] + ". For another model, run codex -m <model ID>"
+		if connect.CodexProfiles(models) == nil {
+			return ""
+		}
+		return connect.CodexProfilesNote(models[0])
 	}
 	return ""
 }
@@ -691,11 +774,13 @@ func (a *app) openCodeFunctions(d *connectDeps, st *connect.State) ([]*job, erro
 		if len(rec.Blocks) == 0 && len(rec.Wrote) == 0 {
 			continue
 		}
-		j := &job{path: rec.Path, rec: rec}
+		j := &job{path: rec.Path}
 		var err error
 		if j.before, j.exists, err = readConfig(j.path); err != nil {
 			return nil, err
 		}
+		rec = recordFor(rec, j.before, j.exists)
+		j.rec = rec
 		if j.undo, err = connect.UnplanBlocks(&rec, j.before, j.exists); err != nil {
 			return nil, planErr(err)
 		}
@@ -721,15 +806,38 @@ func openCodeKeyFiles(st *connect.State) ([]*job, error) {
 		if !rec.Secret {
 			continue
 		}
-		j := &job{path: rec.Path, rec: rec, secret: true}
+		j := &job{path: rec.Path, secret: true}
 		var err error
 		if j.before, j.exists, err = readConfig(j.path); err != nil {
 			return nil, err
 		}
+		rec = recordFor(rec, j.before, j.exists)
+		j.rec = rec
 		j.undo = connect.UnplanSecretFile(rec, j.before, j.exists)
 		jobs = append(jobs, j)
 	}
 	return jobs, nil
+}
+
+// codexProfileDrops are the jobs that delete the profile files of an earlier connect that this one does not write:
+// a model that is not in the list any more. A file the person changed stays, with a note (and stays recorded).
+func codexProfileDrops(st *connect.State, jobs []*job) ([]*job, error) {
+	var drops []*job
+	for _, rec := range st.Tools[connect.Codex].Files {
+		if !rec.Owned || containsPath(jobs, rec.Path) {
+			continue
+		}
+		j := &job{path: rec.Path, owned: true}
+		var err error
+		if j.before, j.exists, err = readConfig(j.path); err != nil {
+			return nil, err
+		}
+		rec = recordFor(rec, j.before, j.exists)
+		j.rec = rec
+		j.undo = connect.UnplanOwnedFile(rec, j.before, j.exists)
+		drops = append(drops, j)
+	}
+	return drops, nil
 }
 
 // toolRecord is what the state file says about tool after this connect. A file of an earlier connect that this one
@@ -738,11 +846,18 @@ func openCodeKeyFiles(st *connect.State) ([]*job, error) {
 func toolRecord(st *connect.State, tool, url string, jobs, drops []*job, pending bool) connect.ToolRecord {
 	rec := connect.ToolRecord{URL: url, Pending: pending}
 	for _, j := range jobs {
-		rec.Files = append(rec.Files, j.plan.Record)
+		f := j.plan.Record
+		f.Earlier = nil
+		if pending && j.prev != nil {
+			e := *j.prev
+			e.Earlier = nil
+			f.Earlier = &e
+		}
+		rec.Files = append(rec.Files, f)
 	}
 	gone := func(path string) bool {
 		for _, j := range drops {
-			if j.path == path && len(j.undo.Notes) == 0 {
+			if j.path == path && (len(j.undo.Notes) == 0 || j.owned && j.undo.Delete) { // a note about the backup of a deleted file does not keep the record
 				return true
 			}
 		}
@@ -750,6 +865,12 @@ func toolRecord(st *connect.State, tool, url string, jobs, drops []*job, pending
 	}
 	for _, old := range st.Tools[tool].Files {
 		if !containsPath(jobs, old.Path) && (pending || !gone(old.Path)) {
+			if !pending && old.Earlier != nil { // the record of a connect that stopped: the file may still match what it replaced
+				if b, ok, err := readConfig(old.Path); err == nil {
+					old = recordFor(old, b, ok)
+				}
+				old.Earlier = nil
+			}
 			rec.Files = append(rec.Files, old)
 		}
 	}
@@ -758,7 +879,7 @@ func toolRecord(st *connect.State, tool, url string, jobs, drops []*job, pending
 
 func containsPath(jobs []*job, path string) bool {
 	for _, j := range jobs {
-		if j.path == path {
+		if samePath(j.path, path) {
 			return true
 		}
 	}
@@ -863,13 +984,16 @@ func (a *app) testCall(ctx context.Context, d *connectDeps, tool, url, model, ke
 	return exitCode(out.ExitFailed)
 }
 
-func (a *app) nextSteps(tool, url string, shell connect.Shell) {
+func (a *app) nextSteps(tool, url string, shell connect.Shell, models []string) {
 	p := a.printer()
 	switch tool {
 	case connect.ClaudeCode:
 		p.Line("Restart Claude Code, then run /status: \"Anthropic base URL\" must show %s.", url)
 	case connect.Codex:
 		p.Line("Start codex and send one prompt.")
+		for _, pr := range connect.CodexProfiles(models) {
+			p.Line("  %s    (model %s)", connect.CodexProfileCommand(pr.Name), pr.Model)
+		}
 	case connect.ClaudeDesktopMCP:
 		p.Line("Quit Claude Desktop completely and start it again, then check Connectors for \"ambit\". Node.js (npx) must be installed.")
 	case connect.Hermes:
@@ -969,19 +1093,14 @@ func (a *app) runDisconnect(ctx context.Context, args []string, f disconnectFlag
 		var jobs []*job
 		if recorded {
 			for _, rec := range tr.Files {
-				j := &job{path: rec.Path, rec: rec}
+				j := &job{path: rec.Path}
 				if j.before, j.exists, err = readConfig(j.path); err != nil {
 					return err
 				}
-				j.secret = rec.Secret
-				switch {
-				case rec.Secret:
-					j.undo = connect.UnplanSecretFile(rec, j.before, j.exists)
-				case len(rec.Blocks) > 0 || len(rec.Wrote) > 0:
-					j.undo, err = connect.UnplanBlocks(&rec, j.before, j.exists)
-				default:
-					j.undo, err = connect.UnplanJSON(rec, j.before, j.exists)
-				}
+				rec = recordFor(rec, j.before, j.exists)
+				j.rec = rec
+				j.secret, j.owned = rec.Secret, rec.Owned
+				j.undo, err = unplanRecord(rec, j.before, j.exists)
 				if err != nil {
 					return planErr(err)
 				}

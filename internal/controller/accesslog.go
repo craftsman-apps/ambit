@@ -280,9 +280,9 @@ func (r *Reconciler) syncRefusalLists(ctx context.Context) error {
 
 // publishMode writes ambit-access-mode: the mode and the rules version in force, each with the time it last
 // changed, once the change is active (no pending entry).
-// consoleTestOK says that every MCP access policy of this change carries the test-key clause: then the mark is the
-// version just published; otherwise the mark is removed.
-func (r *Reconciler) publishMode(ctx context.Context, mode, rulesVersion string, consoleTestOK bool) error {
+// consoleTestMCP and consoleTestLLM say that every MCP access policy, and every model object and router line, of this change
+// carries the test-key clause: then the mark is the version just published; otherwise it is removed.
+func (r *Reconciler) publishMode(ctx context.Context, mode, rulesVersion string, consoleTestMCP, consoleTestLLM bool) error {
 	now := r.now().UTC().Format(time.RFC3339)
 	return r.updateMode(ctx, func(d map[string]string) {
 		if d["mode"] != mode {
@@ -292,10 +292,12 @@ func (r *Reconciler) publishMode(ctx context.Context, mode, rulesVersion string,
 			d["rulesVersion"], d["rulesSince"] = rulesVersion, now
 		}
 		d[AgentScopeKey] = "1"
-		if consoleTestOK {
-			d[ConsoleTestMCPKey] = rulesVersion
-		} else {
-			delete(d, ConsoleTestMCPKey)
+		for key, ok := range map[string]bool{ConsoleTestMCPKey: consoleTestMCP, ConsoleTestLLMKey: consoleTestLLM} {
+			if ok {
+				d[key] = rulesVersion
+			} else {
+				delete(d, key)
+			}
 		}
 		delete(d, "pending")
 	})

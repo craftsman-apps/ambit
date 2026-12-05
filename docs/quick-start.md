@@ -141,7 +141,7 @@ A key from 2 or 3 replaces the key in the cluster. `--no-key` with `--openrouter
 
 Open <http://console.localtest.me:8080> and sign in as `admin@ambit.local` with the password from the summary. `ambit local password` prints it again. Open **Audit** and search for `admin@ambit.local`: the test call is there, with the model name and the numbers of input and output tokens.
 
-To test a model later, open **Models** and click the model's name. The **Test this model** section has a call to copy, with the name that clients send already in it. See [Look at one model or MCP server in the console](guides/console.md).
+To test a model later, open **Models** and click the model's name. The **Test this model** section has a **Send test call** button: the console makes a key for you that works only for this model, sends one small call, deletes the key, and shows the first line of the answer. Under the button is a call to copy, with the name that clients send already in it. If an access rule does not name you, the answer is **Refused**; add yourself to a rule on **Access rules** and press the button again. See [Look at one model or MCP server in the console](guides/console.md).
 
 The summary ends with a command for your shell (PowerShell on Windows) that gets a token from Ambit's Dex and calls the model, so you can make more calls. To see what is running and how it is set (cluster, versions, workloads, settings, agents), at any time:
 

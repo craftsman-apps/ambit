@@ -919,3 +919,239 @@ func TestDisconnectOpenCodeWithoutTheStateFileFindsTheBlockAfterAShellChange(t *
 		t.Fatalf("the block in .zshrc stayed:\n%s", got)
 	}
 }
+
+// symlink makes link point at target; the test is skipped where links are not allowed (Windows without the right).
+func (r *connectRig) symlink(target, link string) {
+	r.t.Helper()
+	if err := os.Remove(link); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		r.t.Skip("no symbolic links here:", err)
+	}
+}
+
+// Disconnect never deletes what a link points to (data loss, #567): the file stays where the link says, the link stays,
+// and the command says so. This holds for every file that disconnect would delete.
+func TestDisconnectNeverDeletesTheTargetOfALink(t *testing.T) {
+	outside := t.TempDir() // a folder that is not the tool's, such as a dotfiles repository
+	t.Run("codex profile file", func(t *testing.T) {
+		g, r := newGateway(t), newRig(t)
+		g.models = []string{"a", "b"}
+		cfg := r.write(".codex/config.toml", "")
+		r.mustRun("connect", "codex", "--url", g.URL, "--key-file", r.keyFile(), "--yes", "--no-test")
+		profile := filepath.Join(filepath.Dir(cfg), "b.config.toml")
+		moved := filepath.Join(outside, "b.config.toml")
+		if err := os.WriteFile(moved, []byte(r.readFile(profile)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r.symlink(moved, profile)
+		out := r.mustRun("disconnect", "codex", "--yes")
+		if r.readFile(moved) == "" || !strings.Contains(out, "is a link to "+moved) || !isLink(profile) {
+			t.Fatalf("the target and the link must stay, with a note:\n%s", out)
+		}
+		if r.exists(filepath.Join(filepath.Dir(cfg), "a.config.toml")) {
+			t.Fatal("the other file of Ambit is deleted as usual")
+		}
+	})
+	t.Run("codex profile file of a model that left", func(t *testing.T) {
+		g, r := newGateway(t), newRig(t)
+		g.models = []string{"a", "b"}
+		cfg := r.write(".codex/config.toml", "")
+		run := func() string {
+			return r.mustRun("connect", "codex", "--url", g.URL, "--key-file", r.keyFile(), "--yes", "--no-test")
+		}
+		run()
+		profile := filepath.Join(filepath.Dir(cfg), "b.config.toml")
+		moved := filepath.Join(outside, "b2.config.toml")
+		os.WriteFile(moved, []byte(r.readFile(profile)), 0o644)
+		r.symlink(moved, profile)
+		g.models = []string{"a", "c"}
+		out := run()
+		if r.readFile(moved) == "" || !strings.Contains(out, "is a link to "+moved) || !isLink(profile) {
+			t.Fatalf("the target and the link must stay:\n%s", out)
+		}
+	})
+	t.Run("opencode 2 key file", func(t *testing.T) {
+		g, r := newGateway(t), newRig(t)
+		r.opencode = "2.2.5"
+		r.write(".config/opencode/opencode.json", seedOpenCode)
+		r.mustRun("connect", "opencode", "--url", g.URL, "--model", "m/free", "--key-file", r.keyFile(), "--yes", "--no-test")
+		key := filepath.Join(r.home, ".config", "ambit", "opencode-key")
+		moved := filepath.Join(outside, "opencode-key")
+		os.WriteFile(moved, []byte(r.readFile(key)), 0o600)
+		r.symlink(moved, key)
+		out := r.mustRun("disconnect", "opencode", "--yes")
+		if r.readFile(moved) == "" || !strings.Contains(out, "is a link to "+moved) || !isLink(key) {
+			t.Fatalf("the target and the link must stay:\n%s", out)
+		}
+	})
+	t.Run("a config file that connect made", func(t *testing.T) {
+		g, r := newGateway(t), newRig(t)
+		settings := filepath.Join(r.home, ".claude", "settings.json") // does not exist: connect makes it, so disconnect would delete it
+		r.mustRun("connect", "claude-code", "--url", g.URL, "--model", "m/free", "--key-file", r.keyFile(), "--yes", "--no-test")
+		moved := filepath.Join(outside, "settings.json")
+		os.WriteFile(moved, []byte(r.readFile(settings)), 0o644)
+		r.symlink(moved, settings)
+		before := r.readFile(moved)
+		out := r.mustRun("disconnect", "claude-code", "--yes")
+		if r.readFile(moved) != before || !strings.Contains(out, "is a link to "+moved) || !isLink(settings) {
+			t.Fatalf("the target and the link must stay:\n%s", out)
+		}
+	})
+}
+
+func isLink(p string) bool {
+	fi, err := os.Lstat(p)
+	return err == nil && fi.Mode()&os.ModeSymlink != 0
+}
+
+// crashAfterPendingSave stands for a process that is killed right after connect saved its plan as pending: the key is not
+// stored and no file is written yet.
+func (r *connectRig) crashAfterPendingSave() {
+	r.saveState = func(st *connect.State, path string) error {
+		err := st.Save(path)
+		for _, tr := range st.Tools {
+			if tr.Pending {
+				panic("simulated crash after the pending save")
+			}
+		}
+		return err
+	}
+}
+
+// A connect again that is killed before it writes leaves a record of the new content over files that still hold the old
+// content. Disconnect, and a new connect, must still know the files as Ambit's: nothing stays behind and no file of the
+// person is lost (#567).
+func TestConnectAgainInterruptedBeforeTheWriteIsStillUndone(t *testing.T) {
+	crashed := func(r *connectRig, args ...string) {
+		t.Helper()
+		r.crashAfterPendingSave()
+		if _, c := r.runCrashing(args...); !c {
+			t.Fatalf("the command should have been killed:\n%s%s", r.stdout.String(), r.stderr.String())
+		}
+		r.saveState = nil
+		if !strings.Contains(r.readFile(r.statePath), `"pending": true`) {
+			t.Fatal("the state file on disk holds no pending record: the test does not test a crash after the pending save")
+		}
+	}
+	t.Run("claude code: another model", func(t *testing.T) {
+		g, r := newGateway(t), newRig(t)
+		settings := r.write(".claude/settings.json", seedClaude)
+		args := func(m string) []string {
+			return []string{"connect", "claude-code", "--url", g.URL, "--model", m, "--key-file", r.keyFile(), "--yes", "--no-test"}
+		}
+		r.mustRun(args("m/one")...)
+		crashed(r, args("m/two")...)
+		r.mustRun("disconnect", "claude-code", "--yes")
+		if got := r.readFile(settings); got != seedClaude {
+			t.Fatalf("not the seed:\n%s", got)
+		}
+	})
+	t.Run("claude code: --force over a secret that stays in the backup", func(t *testing.T) {
+		g, r := newGateway(t), newRig(t)
+		settings := r.write(".claude/settings.json", `{"env": {"ANTHROPIC_AUTH_TOKEN": "sk-person"}}`+"\n")
+		args := func(m string) []string {
+			return []string{"connect", "claude-code", "--url", g.URL, "--model", m, "--key-file", r.keyFile(), "--force", "--yes", "--no-test"}
+		}
+		r.mustRun(args("m/one")...)
+		crashed(r, args("m/two")...)
+		r.mustRun("disconnect", "claude-code", "--yes")
+		if got := r.readFile(settings); strings.Contains(got, "m/one") || strings.Contains(got, "m/two") || strings.Contains(got, g.URL) {
+			t.Fatalf("Ambit's entries stay:\n%s", got)
+		}
+	})
+	t.Run("hermes: the key file of a stopped key change, then a connect without --mcp-url", func(t *testing.T) {
+		g, r := newGateway(t), newRig(t)
+		header := filepath.Join(r.home, ".ambit", "hermes-mcp-headers.txt")
+		args := func(key string, withMCP bool) []string {
+			a := []string{"connect", "hermes", "--url", g.URL, "--model", "m", "--key-file", key, "--replace-key", "--yes", "--no-test"}
+			if withMCP {
+				a = append(a, "--mcp-url", mcpAddr)
+			}
+			return a
+		}
+		r.mustRun(args(r.keyFile(), true)...)
+		crashed(r, args(r.write("key2.txt", "ambit_"+strings.Repeat("B", 43)+"\n"), true)...)
+		r.mustRun("connect", "hermes", "--url", g.URL, "--model", "m", "--yes", "--no-test") // keeps the header file record
+		r.mustRun("disconnect", "hermes", "--yes")
+		if r.exists(header) {
+			t.Fatalf("the header file with the key stays: %s", r.readFile(header))
+		}
+	})
+	t.Run("codex: a file name that gets another model", func(t *testing.T) {
+		g, r := newGateway(t), newRig(t)
+		cfg := r.write(".codex/config.toml", seedCodex)
+		run := func(models ...string) []string {
+			g.models = models
+			return []string{"connect", "codex", "--url", g.URL, "--key-file", r.keyFile(), "--yes", "--no-test"}
+		}
+		r.mustRun(run("z", "a/b")...)
+		crashed(r, run("z", "a-b")...) // a-b.config.toml: the file holds a/b, the record says a-b
+		if code := r.run(run("z", "a-b")...); code != 0 {
+			t.Fatalf("a new connect completes it, no conflict: code %d\n%s%s", code, r.stdout.String(), r.stderr.String())
+		}
+		if !strings.Contains(r.readFile(filepath.Join(filepath.Dir(cfg), "a-b.config.toml")), `model = "a-b"`) {
+			t.Fatal("the new connect wrote the file")
+		}
+		if strings.Contains(r.readFile(r.statePath), `"earlier"`) {
+			t.Fatal("a finished connect keeps no earlier record")
+		}
+		crashed(r, run("z", "a/b")...)
+		r.mustRun("disconnect", "codex", "--yes")
+		if r.exists(filepath.Join(filepath.Dir(cfg), "a-b.config.toml")) || r.exists(filepath.Join(filepath.Dir(cfg), "z.config.toml")) || r.readFile(cfg) != seedCodex {
+			t.Fatalf("Ambit's files are not all gone:\n%s", r.readFile(cfg))
+		}
+	})
+	t.Run("opencode 2: another key in the key file", func(t *testing.T) {
+		g, r := newGateway(t), newRig(t)
+		r.opencode = "2.2.5"
+		oc := r.write(".config/opencode/opencode.json", seedOpenCode)
+		r.mustRun("connect", "opencode", "--url", g.URL, "--model", "m/free", "--key-file", r.keyFile(), "--yes", "--no-test")
+		other := r.write("key2.txt", "ambit_"+strings.Repeat("B", 43)+"\n")
+		crashed(r, "connect", "opencode", "--url", g.URL, "--model", "m/free", "--key-file", other, "--replace-key", "--yes", "--no-test")
+		r.mustRun("disconnect", "opencode", "--yes")
+		keyFile := filepath.Join(r.home, ".config", "ambit", "opencode-key")
+		if r.exists(keyFile) || r.readFile(oc) != seedOpenCode {
+			t.Fatalf("the key file must be deleted and opencode.json restored:\n%s", r.readFile(oc))
+		}
+	})
+}
+
+// CODEX_HOME that names the same folder through a link is the same folder: a connect again keeps the profile files it
+// wrote before, and disconnect through the other name removes them (#567).
+func TestCodexHomeThroughALinkIsTheSameFolder(t *testing.T) {
+	g, r := newGateway(t), newRig(t)
+	g.models = []string{"z", "a/b"}
+	home := filepath.Join(r.home, "codex-real")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(r.home, "codex-alias")
+	if err := os.Symlink(home, alias); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	connect := func(dir string) {
+		t.Helper()
+		r.env["CODEX_HOME"] = dir
+		r.mustRun("connect", "codex", "--url", g.URL, "--key-file", r.keyFile(), "--yes", "--no-test")
+	}
+	connect(home)
+	connect(alias)
+	if strings.Contains(r.stdout.String()+r.stderr.String(), "ambit did not write it") {
+		t.Fatalf("a conflict with its own file:\n%s%s", r.stdout.String(), r.stderr.String())
+	}
+	for _, f := range []string{"z.config.toml", "a-b.config.toml"} {
+		if !r.exists(filepath.Join(home, f)) {
+			t.Fatalf("%s is gone after a connect through the other name", f)
+		}
+	}
+	if st := r.readFile(r.statePath); strings.Contains(st, alias) {
+		t.Fatalf("the state file names the files by the other name, which may point somewhere else later:\n%s", st)
+	}
+	r.env["CODEX_HOME"] = home
+	r.mustRun("disconnect", "codex", "--yes")
+	if ents, _ := os.ReadDir(home); len(ents) != 0 {
+		t.Fatalf("files stay in %s: %v", home, ents)
+	}
+}

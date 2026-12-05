@@ -70,6 +70,7 @@ func (c *Catalog) registerAgents(mux *http.ServeMux, read func(func(http.Respons
 	allow func(string, func(http.ResponseWriter, *http.Request, Session), ...string) http.HandlerFunc) {
 	mux.HandleFunc("GET /api/agents", read(c.listAgents))
 	mux.HandleFunc("POST /api/agents", allow("", c.createAgent))
+	mux.HandleFunc("GET /api/usage/agents", read(c.agentUseAnswer))
 	mux.HandleFunc("GET /api/agents/{name}", read(c.getAgent))
 	mux.HandleFunc("PATCH /api/agents/{name}", allow("", c.patchAgent))
 	mux.HandleFunc("DELETE /api/agents/{name}", allow("", c.deleteAgent))

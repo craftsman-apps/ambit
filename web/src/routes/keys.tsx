@@ -104,7 +104,10 @@ export function ConnectTool({ urls, keyText, scope, tabsFor = toolTabs, title = 
   const picker = <div role="group" aria-label="Shell" className="flex items-center gap-1"><span className="mr-1 text-muted">Shell</span>
     {(Object.keys(shellNames) as ShellName[]).map((k) => <Button key={k} type="button" variant={k === shell ? "primary" : "outline"} aria-pressed={k === shell}
       className="w-auto py-1" onClick={() => setShell(k)}>{shellNames[k]}</Button>)}</div>;
-  const block = (b: Block, i: number) => <div key={`${tab.id}-${variant?.id ?? ""}-${i}-${b.shells ? shell : ""}`} className="space-y-3">{i === firstShells && picker}
+  // One picker for the tab: above the command when the command differs between shells (a model ID that needs quoting) or the blocks use it, else above the first block that does.
+  const cliVaries = !!tab.cli && new Set(Object.values(tab.cli.command)).size > 1;
+  const pickerAtCli = !!tab.cli && (cliVaries || firstShells >= 0);
+  const block = (b: Block, i: number) => <div key={`${tab.id}-${variant?.id ?? ""}-${i}-${b.shells ? shell : ""}`} className="space-y-3">{i === firstShells && !pickerAtCli && picker}
     <CopyBlock text={b.shells ? b.shells[shell] : b.text} testId={`snippet-${tab.id}-${i}`} label={b.label} /></div>;
   return (
     <>
@@ -124,7 +127,8 @@ export function ConnectTool({ urls, keyText, scope, tabsFor = toolTabs, title = 
         {tab.warning && <p role="alert" data-testid="tab-warning" className="rounded-md bg-warn-soft p-2 text-warn">{tab.warning}</p>}
         {tab.cli && <div className="space-y-1" data-testid={`cli-${tab.id}`}>
           <p className="font-medium">Fastest: run this in a terminal (needs the ambit CLI)</p>
-          <CopyBlock text={tab.cli.command} testId={`cli-command-${tab.id}`} label="Command" />
+          {pickerAtCli && picker}
+          <CopyBlock text={tab.cli.command[shell]} testId={`cli-command-${tab.id}`} label="Command" />
           <p className="text-small text-muted">{tab.cli.note}</p></div>}
         {tab.cli && <h4 className="pt-1 font-medium text-muted">Or set it up by hand</h4>}
         {tab.variants && <div role="group" aria-label={`${tab.title} version`} className="flex items-center gap-1"><span className="mr-1 text-muted">Version</span>

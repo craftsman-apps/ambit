@@ -112,6 +112,8 @@ type Config struct {
 	Version string `json:"version,omitempty"`
 	// TestCalls says that the test buttons work: the console can call the gateway and keys are on.
 	TestCalls bool `json:"testCalls,omitempty"`
+	// TestModels says that the model page's "Send test call" works too: the install has an LLM address for the console.
+	TestModels bool `json:"testModels,omitempty"`
 }
 
 // PendingMode is the controller's "pending" entry of ambit-access-mode.
@@ -389,6 +391,7 @@ func (c *Catalog) config(w http.ResponseWriter, r *http.Request, s Session) {
 		cfg = Config{Mode: "gitops", Namespace: c.Namespace, Repository: c.GitOps.Repository, Branch: c.GitOps.Branch, Version: c.Version}
 	}
 	cfg.TestCalls = c.TestCalls != nil && c.Keys != nil && c.Keys.Settings.Enabled
+	cfg.TestModels = cfg.TestCalls && c.TestCalls.Gateway.llmHC != nil
 	cm := c.accessModeData(r)
 	cfg.AccessMode = cm.Data["mode"]
 	if cfg.AccessMode == "" {

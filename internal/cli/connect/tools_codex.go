@@ -187,16 +187,30 @@ type tomlOp struct {
 	pad           bool
 }
 
+// quotedString is s as a TOML basic string or a YAML double-quoted string. A JSON string is both, except that TOML and
+// YAML refuse a raw DEL, and YAML the C1 controls (a model ID can hold any character, #547).
+func quotedString(s string) string {
+	var b strings.Builder
+	for _, r := range marshalString(s) {
+		if r >= 0x7f && r <= 0x9f { // DEL and the C1 controls: YAML refuses most of them, and reads U+0085 as a line break
+			fmt.Fprintf(&b, `\u%04x`, r)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func codexProviderLines(in Input) []string {
 	return []string{
 		"[model_providers.ambit]",
 		`name = "Ambit"`,
-		"base_url = " + marshalString(in.URL+"/v1"),
+		"base_url = " + quotedString(in.URL+"/v1"),
 		`wire_api = "responses"`,
 		"",
 		"[model_providers.ambit.auth]",
-		"command = " + marshalString(in.AmbitPath),
-		`args = ["key", "print", "--url", ` + marshalString(in.URL) + `]`,
+		"command = " + quotedString(in.AmbitPath),
+		`args = ["key", "print", "--url", ` + quotedString(in.URL) + `]`,
 	}
 }
 
@@ -248,7 +262,7 @@ func PlanCodex(in Input) (*Plan, error) {
 	var top []string
 	for _, k := range []struct{ key, want string }{{"model", in.Model}, {"model_provider", "ambit"}} {
 		v, ok := origMap[k.key]
-		newLine := k.key + " = " + marshalString(k.want)
+		newLine := k.key + " = " + quotedString(k.want)
 		switch {
 		case !ok:
 			top = append(top, newLine)
@@ -313,6 +327,14 @@ func PlanCodex(in Input) (*Plan, error) {
 		return nil, fmt.Errorf("ambit could not edit %s safely (the result would not read as intended); nothing was changed — add the Ambit provider by hand", in.Path)
 	}
 
+	// Codex 0.134.0 and later refuses codex --profile <name> while config.toml has a [profiles.<name>] table.
+	if pr, ok := origMap["profiles"].(map[string]any); ok {
+		for _, cp := range CodexProfiles(in.ModelIDs()) {
+			if _, ok := pr[cp.Name]; ok {
+				p.Warnings = append(p.Warnings, "config.toml has the old table [profiles."+cp.Name+"]: Codex refuses codex --profile "+cp.Name+" while it exists; move its settings into "+cp.Name+".config.toml")
+			}
+		}
+	}
 	p.After = after
 	p.Record = FileRecord{Path: in.Path, Created: !in.Exists, Blocks: recs, Wrote: wrote}
 	if in.Prev != nil && in.Exists { // a disconnect restores the very first state
@@ -507,6 +529,7 @@ func UnplanBlocks(rec *FileRecord, current []byte, exists bool) (*Disconnected, 
 		return nil, err
 	}
 	r.Notes, _ = removeBlocks(t, rec)
+	r.Left = len(r.Notes) // every note of removeBlocks is a block that was edited
 	r.After = t.Bytes()
 	if rec != nil && rec.Created && len(r.After) == 0 {
 		r.Delete, r.RemoveDirs = true, rec.Dirs

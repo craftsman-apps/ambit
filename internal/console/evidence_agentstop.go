@@ -24,6 +24,14 @@ WHERE LogAttributes['ambit.kind'] = '' AND LogAttributes['ambit.agent'] = {agent
   AND Timestamp >= {from:DateTime64(9)} AND Timestamp < {to:DateTime64(9)}
 ORDER BY Timestamp`
 
+// The notes of summary.csv. A cell that is empty must say why: no call was refused under the agent's name, or the refusals are
+// not recorded under it (a key that was already deleted), which a reader of an empty cell cannot tell apart.
+const (
+	noteAccepted  = "calls with the agent's name and a status below 400, from the request on"
+	noteRefusal   = "the first call with the agent's name that was refused (401 or 403), for example by the stop policy"
+	noteNoRefusal = "no refused call with the agent's name is recorded. Not counted: a call with a key that was already deleted, which is logged as an invalid key without the agent's name"
+)
+
 func (c *Catalog) prepareAgentStopExport(ctx context.Context, name string) (*exportJob, error) {
 	if c.Keys == nil {
 		return nil, refuse(http.StatusNotFound, "keys and agents are switched off")
@@ -66,7 +74,8 @@ func (c *Catalog) prepareAgentStopExport(ctx context.Context, name string) (*exp
 			"timeline.csv: the steps of the stop, from the agent's record, the stop list and the controller's acknowledgment. S1 request, S2 keys deleted, S3 grants revoked (empty without OAuth), S5 the time each Gateway accepted the stop policy, S6 stopped.",
 			"calls-after-request.csv: every gateway record that carries this agent's name from the request on. A call is accepted when its status is below 400, refused when it is 401 or 403, and other (a server error) when neither. Ambit does not promise that no call is accepted after a stop request: this file counts the ones that were.",
 			"A call made with a key that was already deleted is logged as an invalid key without the agent's name, so it is not in this file. A call refused by the stop policy while the key still existed is (status 403).",
-			"summary.csv: the measured counts and times. The time to the first refusal is the first refused call of this file; without one it is empty.",
+			"timeline.csv: an empty time means the step has not happened, or Ambit did not record it. The row \"reported as not confirmed after 60 s\" is there only when that report was made.",
+			"summary.csv: the measured counts and times, with a note on each row. The time to the first refusal is the first call of calls-after-request.csv that was refused (401 or 403) while it carried the agent's name. It is empty when there was none, and an empty cell does NOT mean that no call was refused: a call with a key that was already deleted is not counted here (see the line above).",
 		},
 	}
 	type call struct {
@@ -119,6 +128,9 @@ func (c *Catalog) prepareAgentStopExport(ctx context.Context, name string) (*exp
 			if err := row("S6", "reported stopped", a.StoppedAt, ""); err != nil {
 				return err
 			}
+			if a.StopNotConfirmedAt == nil { // the row says that the report was made: without the report there is no row
+				return nil
+			}
 			return row("", "reported as not confirmed after 60 s", a.StopNotConfirmedAt, "")
 		}},
 		{name: "calls-after-request.csv", header: []string{"time", "seconds_from_request", "ingress", "identity", "key_id", "method", "status", "outcome"}, rows: func(ctx context.Context, w *csvWriter) error {
@@ -140,7 +152,7 @@ func (c *Catalog) prepareAgentStopExport(ctx context.Context, name string) (*exp
 			}
 			return rows.Err()
 		}},
-		{name: "summary.csv", header: []string{"measure", "ingress", "value"}, rows: func(_ context.Context, w *csvWriter) error {
+		{name: "summary.csv", header: []string{"measure", "ingress", "value", "note"}, rows: func(_ context.Context, w *csvWriter) error {
 			acc, ref := map[string]int{}, map[string]*call{}
 			var lastAcc *call
 			for i := range calls {
@@ -156,22 +168,22 @@ func (c *Catalog) prepareAgentStopExport(ctx context.Context, name string) (*exp
 				}
 			}
 			for _, g := range []string{"private", "public"} {
-				if err := w.Row("accepted_calls_after_request", g, acc[g]); err != nil {
+				if err := w.Row("accepted_calls_after_request", g, acc[g], noteAccepted); err != nil {
 					return err
 				}
-				first := ""
+				first, note := "", noteNoRefusal
 				if r := ref[g]; r != nil {
-					first = secs(r.at)
+					first, note = secs(r.at), noteRefusal
 				}
-				if err := w.Row("first_refused_call_seconds_from_request", g, first); err != nil {
+				if err := w.Row("first_refused_call_seconds_from_request", g, first, note); err != nil {
 					return err
 				}
 			}
-			last := ""
+			last, note := "", "no accepted call after the request"
 			if lastAcc != nil {
-				last = secs(lastAcc.at)
+				last, note = secs(lastAcc.at), ""
 			}
-			return w.Row("last_accepted_call_seconds_from_request", "", last)
+			return w.Row("last_accepted_call_seconds_from_request", "", last, note)
 		}},
 	}
 	return job, nil

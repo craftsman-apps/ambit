@@ -20,7 +20,7 @@ import (
 
 func readyMode(rulesVersion string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: controller.AccessModeConfigMap, Namespace: "ambit-system"},
-		Data: map[string]string{"rulesVersion": rulesVersion, controller.ConsoleTestMCPKey: rulesVersion}}
+		Data: map[string]string{"rulesVersion": rulesVersion, controller.ConsoleTestMCPKey: rulesVersion, controller.ConsoleTestLLMKey: rulesVersion}}
 }
 
 func newTestKeySvc(t *testing.T, objs ...client.Object) (*KeyService, *syncClock) {

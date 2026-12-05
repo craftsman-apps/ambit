@@ -196,6 +196,18 @@ test("the address that asked is shown when the Gateway wrote one, and not shown 
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByTestId("cli-from")).toContainText("203.0.113.7");
   await expect(page.getByTestId("cli-from")).toContainText("not of the computer");
+  await expect(page.getByTestId("cli-from")).not.toContainText("does not show who started the command");
+});
+
+test("a private address is not presented as the address of the person's network", async ({ page }) => {
+  await setup(page, { lookup: () => ({ status: 200, body: { ...request, from: "10.0.12.34", fromShared: true } }) });
+  await page.goto("/cli");
+  await page.getByRole("textbox", { name: "Code" }).fill("BCDF-2345");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByTestId("cli-from")).toContainText("10.0.12.34");
+  await expect(page.getByTestId("cli-from")).toContainText("does not show who started the command");
+  await expect(page.getByTestId("cli-from")).not.toContainText("Deny if you do not know it");
+  await expect(page.getByTestId("cli-from")).not.toContainText("your network");
 });
 
 test("with no address in the answer the page shows no address row", async ({ page }) => {

@@ -223,10 +223,12 @@ wait_for 150 '[[ $(press time tools "{}") != 503 ]]' || fail "8b the test button
 [[ $(field 'd["outcome"]') == answered ]] || fail "8b List tools was not answered: $(cat "$W/api")"
 LT=$(field 'd["text"]')
 [[ "$LT" == *get_current_time* && "$LT" != *convert_time* ]] || fail "8b List tools shows more than the rules allow: $LT"
-[[ $(press time call '{"tool":"get_current_time"}') == 200 && $(field 'd["outcome"]') == answered ]] || fail "8b Call a tool: $(cat "$W/api")"
+# The test sends no arguments, so the time server answers the call with an input error ("timezone is required"): that error
+# comes from the server, so it shows the gateway let the call through. A refusal by the gateway has other words.
+[[ $(press time call '{"tool":"get_current_time"}') == 200 && $(field 'd["text"]') == *"Input validation error"* ]] || fail "8b Call a tool did not reach the server: $(cat "$W/api")"
 # convert_time is read-only, so the console may send it, but the key has user01's rights and the gateway refuses it
 CT=$(press time call '{"tool":"convert_time"}')
-[[ "$CT" == 400 || ( "$CT" == 200 && $(field 'd["outcome"]') != answered ) ]] || fail "8b a tool the person's rules do not allow was answered: $CT $(cat "$W/api")"
+[[ "$CT" == 400 || ( "$CT" == 200 && $(field 'd["outcome"]') != answered && $(field 'd["text"]') != *"Input validation error"* ) ]] || fail "8b a tool the person's rules do not allow was answered: $CT $(cat "$W/api")"
 # a server that no rule names for this person: refused by the gateway (or not tested at all when it has no read-only tool)
 EV=$(press everything tools "{}")
 [[ "$EV" == 409 || ( "$EV" == 200 && $(field 'd["outcome"]') != answered ) ]] || fail "8b a press on a server the person may not use was answered: $EV $(cat "$W/api")"

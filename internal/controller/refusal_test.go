@@ -52,7 +52,8 @@ type req struct {
 	tool         []string // target, name; nil: no tool (tools/list, an LLM request)
 	model        string
 	sourceAddr   string
-	isLLMRequest bool
+	isLLMRequest bool // the request reached the model router: the model is in the request metadata
+	provider     bool // the model provider answered (a 401 or 403 of its own): the gateway bound llm; else a 401 or 403 left it null
 	guardRejects bool // the prompt guard rejected the request
 }
 
@@ -68,14 +69,16 @@ func (r req) eval(t *testing.T, expr string) string {
 	}
 	// As the gateway binds them: llm and guardrails are null (not empty) when the request did not get that far or no guard ran.
 	var llm, guardrails any
-	mcp := map[string]any{}
+	var mcp any // null when the request did not reach the MCP stage
 	if r.tool != nil {
-		mcp["tool"] = map[string]any{"target": r.tool[0], "name": r.tool[1]}
+		mcp = map[string]any{"tool": map[string]any{"target": r.tool[0], "name": r.tool[1]}}
 	}
 	metadata := map[string]any{}
 	if r.isLLMRequest && r.model != "" {
-		llm = map[string]any{"requestModel": r.model}
 		metadata["ambit_requested_model"] = r.model // set from the request body, also on a request refused before the model router
+		if r.code < 400 || r.provider {
+			llm = map[string]any{"requestModel": r.model}
+		}
 	}
 	if r.guardRejects {
 		guardrails = []any{map[string]any{"phase": "request", "guard": "regex", "action": "reject"}}
@@ -149,10 +152,42 @@ func TestRefusalReasonsOfModelRequests(t *testing.T) {
 		{"a request the prompt guard rejected", req{host: "llm.example.com", code: 403, key: personKey("a@example.com", "eng"), model: "openai/gpt", isLLMRequest: true, guardRejects: true}, ""},
 		{"a 429 is a limit, not a refusal reason", llm(429, "openai/gpt", withKey("a@example.com", "eng")), ""},
 		{"a model provider's 500", llm(500, "openai/gpt", withKey("a@example.com", "eng")), ""},
+		// The provider's own 401 or 403 (an expired provider key, a region refusal): llm is bound, so it is no AccessRule decision.
+		{"a model provider's 401", req{host: "llm.example.com", code: 401, key: personKey("a@example.com", "eng"), model: "openai/gpt", isLLMRequest: true, provider: true}, ""},
+		{"a model provider's 403", req{host: "llm.example.com", code: 403, key: personKey("a@example.com", "eng"), model: "openai/gpt", isLLMRequest: true, provider: true}, ""},
+		{"a gateway 401 that no reason explains", req{host: "llm.example.com", code: 401, key: personKey("a@example.com", "eng"), model: "openai/gpt", isLLMRequest: true}, "denied"},
+		{"a host that only starts like the LLM host", req{host: "llm.example.com.internal", code: 403, key: personKey("a@example.com", "sales"), model: "x/secret", isLLMRequest: true}, ""},
+		{"the LLM host with a port", req{host: "llm.example.com:8080", code: 403, key: personKey("a@example.com", "sales"), model: "x/secret", isLLMRequest: true}, "no-rule"},
 	} {
 		if got := c.r.eval(t, expr); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// With serviceAccounts.enabled false the gateways refuse a valid service account key: a refusal that is no AccessRule decision.
+func TestRefusalOfAServiceAccountKeyWhenServicesAreOff(t *testing.T) {
+	in := refusalCatalog(t, true)
+	in.Hosts.ServicesOff = true
+	expr, _ := RefusalExpr(in)
+	svc := map[string]any{"keyId": "k1", "until": validUntil, "email": "nightly@svc.ambit.internal", "groups": []any{"eng"}}
+	for _, c := range []struct {
+		name string
+		r    req
+		want string
+	}{
+		{"a service account's model request", req{host: "llm.example.com", code: 403, key: svc, model: "openai/gpt", isLLMRequest: true}, "denied"},
+		{"a service account's tool call", req{host: "mcp.example.com", code: 403, key: svc}, "denied"},
+		{"a person's key is still told by the rules", req{host: "llm.example.com", code: 403, key: personKey("a@example.com", "sales"), model: "openai/gpt", isLLMRequest: true}, "no-rule"},
+	} {
+		if got := c.r.eval(t, expr); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	// With service accounts on (the default), the same refusal of a service account is told by the rules.
+	on, _ := RefusalExpr(refusalCatalog(t, true))
+	if got := (req{host: "llm.example.com", code: 403, key: svc, model: "x/secret", isLLMRequest: true}).eval(t, on); got != "no-rule" {
+		t.Errorf("services on: %q", got)
 	}
 }
 

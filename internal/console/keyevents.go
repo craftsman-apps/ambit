@@ -191,26 +191,49 @@ func (s *KeyService) cleanupEvents(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// AgentKeyPrefixes maps the displayed prefix of each key that an agent stop deleted (event agent-stop-key, which keeps the
-// prefix since 0.7.0) to the agent's name, for the kept history. A prefix that two agents' keys share (4 random characters
-// follow "ambit_") maps to "": the call is then not named after either. Audit uses it to name the agent of a call made with
-// such a key after the stop (docs/agents.md).
-func (s *KeyService) AgentKeyPrefixes(ctx context.Context) (map[string]string, error) {
+// DeletedKey is one key that an agent stop deleted: the agent it belonged to and the time of the stop.
+type DeletedKey struct {
+	Agent string
+	At    time.Time
+}
+
+// KeyAgentWindow is how long after a stop a call with a key of that prefix is still named after the agent: the key may still
+// be used by a client that does not know it was deleted. A longer match is more likely a key of someone else with the same
+// first 10 characters (4 random characters follow "ambit_").
+const KeyAgentWindow = 30 * 24 * time.Hour
+
+// AgentKeyPrefixes lists, by displayed prefix, the keys that an agent stop deleted (event agent-stop-key, which keeps the
+// prefix since 0.7.0), for the kept history. The prefix is only the first 10 characters of a key, and the record of a call has
+// no more, so the match is a hint (NameKeyAgent), not a proof (docs/audit.md).
+func (s *KeyService) AgentKeyPrefixes(ctx context.Context) (map[string][]DeletedKey, error) {
 	now := s.now()
 	events, err := s.EventsBetween(ctx, now.Add(-eventRetention), now.Add(time.Hour), "agent-stop-key")
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]string{}
+	out := map[string][]DeletedKey{}
 	for _, e := range events {
 		agent := strings.TrimPrefix(e.Detail, "agent=")
 		if e.KeyPrefix == "" || agent == e.Detail || agent == "" {
 			continue
 		}
-		if prev, ok := out[e.KeyPrefix]; ok && prev != agent {
-			agent = ""
-		}
-		out[e.KeyPrefix] = agent
+		out[e.KeyPrefix] = append(out[e.KeyPrefix], DeletedKey{Agent: agent, At: e.At})
 	}
 	return out, nil
+}
+
+// NameKeyAgent is the agent whose deleted key a call probably used: a key of that prefix was deleted by a stop before the call
+// and no more than KeyAgentWindow earlier. When the keys of two agents fit, it names neither.
+func NameKeyAgent(keys []DeletedKey, at time.Time) string {
+	agent := ""
+	for _, k := range keys {
+		if at.Before(k.At) || at.After(k.At.Add(KeyAgentWindow)) {
+			continue
+		}
+		if agent != "" && agent != k.Agent {
+			return ""
+		}
+		agent = k.Agent
+	}
+	return agent
 }

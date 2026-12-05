@@ -73,6 +73,17 @@ test("a refusal reason is a refusal and is told in words; a call with none has n
   assert.equal(facts({ ...base, status: "403", refusal: "a-code-of-a-later-version" })["Why refused"], "a-code-of-a-later-version");
 });
 
+// S1 of the security review of #570: a reason alone does not make a served call a refusal (a rules change leaves the access log with
+// the old rules for a short time).
+test("a call with a reason that was served is not a refusal, and shows no reason", () => {
+  const served = { ...base, status: "200", error: "", refusal: "no-rule" };
+  assert.equal(refused(served), false);
+  assert.equal(outcome(served), "OK");
+  assert.equal(facts(served)["Why refused"], undefined);
+  assert.equal(refused({ ...served, status: "403" }), true);
+  assert.equal(refused({ ...served, error: "authorization denied for tool" }), true);
+});
+
 test("a 429 names the Budget limit; a 429 of a model provider stays a failure", () => {
   const c = { ...base, status: "429", error: "rate limit exceeded", limit: "user:requests:day", limitGroup: "eng" };
   assert.equal(facts(c)["Which limit"], "The person's requests limit per day (group eng)");
@@ -84,7 +95,7 @@ test("a 429 names the Budget limit; a 429 of a model provider stays a failure", 
 
 test("an invalid key shows its prefix, and the agent when a stop deleted the key; a valid key shows neither", () => {
   const c = { ...base, identity: "invalid key", email: "", status: "403", refusal: "invalid-key", keyPrefix: "ambit_Ab12", keyAgent: "grok-bot" };
-  assert.equal(facts(c)["The key"], "starts with ambit_Ab12; it was a key of agent grok-bot, deleted when the agent was stopped");
+  assert.equal(facts(c)["The key"], "starts with ambit_Ab12; probably a key of agent grok-bot that a stop deleted (the first 10 characters match, which is not proof)");
   assert.equal(facts({ ...c, keyAgent: undefined })["The key"], "starts with ambit_Ab12");
   assert.equal(facts({ ...c, identity: "key", keyPrefix: "" })["The key"], undefined);
 });

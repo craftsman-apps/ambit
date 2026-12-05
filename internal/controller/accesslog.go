@@ -14,12 +14,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/yaml"
 )
 
@@ -226,10 +229,6 @@ type logState struct {
 // ambit-offboarded as it is now, the pass's deletions, and ambit-access-log when it was deleted (with the values
 // it was last written with). It runs before the steps of a change and on every poll of the gate.
 func (r *Reconciler) urgent(ctx context.Context) error {
-	// The access log first, so that the reasons of the refusals the new offboarding policy makes are told from the first one.
-	if err := r.syncRefusalLists(ctx); err != nil {
-		return err
-	}
 	p, err := r.offboarding(ctx)
 	if err != nil {
 		return err
@@ -244,6 +243,9 @@ func (r *Reconciler) urgent(ctx context.Context) error {
 			return err
 		}
 	}
+	// The reasons of the refusals the new offboarding policy makes (#564). After the policy and the deletions: the access log is
+	// evidence, and a failed write of it never holds back a deny.
+	r.syncRefusalListsOrLog(ctx)
 	if r.accessLog == nil { // not written yet in this process: the pass (or the start) writes it
 		return nil
 	}
@@ -264,6 +266,19 @@ func (r *Reconciler) urgent(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// accessLogSyncFailed counts the writes of the refusal lists into the access log that failed (the next pass tries again).
+var accessLogSyncFailed = promauto.With(metrics.Registry).NewCounter(prometheus.CounterOpts{Name: "ambit_access_log_refusal_sync_failures_total",
+	Help: "Writes of the offboarded people and stopped agents into the access log's refusal reason that failed. The offboarding policy and the rules are not held back by them."})
+
+// syncRefusalListsOrLog is syncRefusalLists for callers that must go on when the access log cannot be written: offboarding, the
+// deletions and the rules of a change come first, and the error is logged and counted, never returned.
+func (r *Reconciler) syncRefusalListsOrLog(ctx context.Context) {
+	if err := r.syncRefusalLists(ctx); err != nil {
+		accessLogSyncFailed.Inc()
+		log.FromContext(ctx).Error(err, "the refusal reasons of the access log were not updated with the offboarded people and stopped agents; the offboarding policy and the rules are not held back, the next pass tries again")
+	}
 }
 
 // syncRefusalLists rewrites the access log when the offboarded people or the stopped agents are not the ones it was written

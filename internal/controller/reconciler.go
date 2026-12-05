@@ -298,9 +298,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	// The reasons of refusals (#564). A change of the offboarded or stopped lists is written first, with the rules still in
 	// force, so that a refusal by the new policy is not recorded as one nobody explains; the rules of this pass go in the
 	// step "access log", after the rules are written.
-	if err := r.syncRefusalLists(ctx); err != nil {
-		return reconcile.Result{}, err
-	}
+	r.syncRefusalListsOrLog(ctx)
 	r.refusal = &refusalStatic{
 		private: RefusalInputOf(enforced, refused, RefusalHosts{}, false, mode != "audit"),
 		public:  RefusalInputOf(enforced, refused, RefusalHosts{}, true, true),
@@ -374,9 +372,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			r.accessLog.fields = fields
 		}
 		// A restart while the lists changed: the access log in force has the lists of before, and the steps may not write it.
-		if err := r.syncRefusalLists(ctx); err != nil {
-			return reconcile.Result{}, err
-		}
+		r.syncRefusalListsOrLog(ctx)
 	}
 	// Deletions never wait for agentgateway: each one removes access or a restriction an admin already removed.
 	// urgent runs them before the steps and on every poll of the gate; they run once more after the steps.

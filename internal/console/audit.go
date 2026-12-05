@@ -38,9 +38,9 @@ type Audit struct {
 	// AgentOwners returns each agent's owner as the records say now (agent name to owner); nil means none are known.
 	// Audit adds it to a call as agentOwnerNow; the call itself keeps the owner at issue.
 	AgentOwners func(ctx context.Context) (map[string]string, error)
-	// KeyAgents returns the displayed prefix of each key a stop deleted, with the agent it belonged to (key history); nil means
-	// none are known. Audit adds the agent to a call made with such a key (Call.KeyAgent).
-	KeyAgents func(ctx context.Context) (map[string]string, error)
+	// KeyAgents returns the keys that a stop deleted, by displayed prefix, with the agent and the time of the stop (key history);
+	// nil means none are known. Audit adds the agent to a call made with such a key after the stop (Call.KeyAgent), as a hint.
+	KeyAgents func(ctx context.Context) (map[string][]DeletedKey, error)
 
 	sumMu sync.Mutex
 	sum   summaryState
@@ -206,12 +206,14 @@ const callModelSQL = `if(LogAttributes['gen_ai.request.model'] != '', LogAttribu
 // a tool refusal; failed is any other error or a status of 400 and up; the rest is OK.
 const plainSQL = `c_outcome IN ('n/a', 'allow')`
 
-// ambit.refusal is written only for a request the gateway refused, and ambit.limit only for a 429 of a Budget limit (#564): either
-// one says "refused by policy" whatever the status or the error text. Keep it equal to refused() in web/src/lib/audit-call.ts and
-// to callOutcome in evidence_audit.go.
+// A call with ambit.refusal is refused when its answer was a failure too (a status of 400 and up, or an error: an MCP refusal is a
+// JSON-RPC error inside a 200). The reason alone is not enough: for a short time after a rules change the access log still has
+// the old rules, and a call the new rules serve would carry a reason (security review of #570, S1). A 429 with ambit.limit is a
+// Budget refusal. Keep it equal to refused() in web/src/lib/audit-call.ts, to callOutcome in evidence_audit.go and to the
+// classifier in internal/auditsql.
 const policyRefusedSQL = `(c_status IN ('401', '403') OR (c_status = '429' AND match(LogAttributes['error'], '(?i)rate limit'))
        OR match(LogAttributes['error'], 'Unknown tool|authorization denied for tool|changed since it was approved')
-       OR LogAttributes['ambit.refusal'] != '' OR (c_status = '429' AND LogAttributes['ambit.limit'] != ''))`
+       OR (LogAttributes['ambit.refusal'] != '' AND ` + errorSQL + `) OR (c_status = '429' AND LogAttributes['ambit.limit'] != ''))`
 const errorSQL = `(LogAttributes['error'] != '' OR toUInt16OrZero(c_status) >= 400)`
 const refusedSQL = `(c_outcome = 'refused' OR (` + plainSQL + ` AND ` + policyRefusedSQL + `))`
 const failedSQL = `(` + plainSQL + ` AND NOT ` + policyRefusedSQL + ` AND ` + errorSQL + `)`
@@ -713,24 +715,24 @@ func (a *Audit) agentOwnerNow(ctx context.Context) func(string) string {
 	return func(agent string) string { return owners[agent] }
 }
 
-// keyAgentLookup names the agent of a key that a stop deleted, by the key's displayed prefix: such a call is an invalid key
-// with no agent in its record, only the prefix. The key history is read once, on the first use. A prefix that two agents'
-// deleted keys share is left unnamed.
-func (a *Audit) keyAgentLookup(ctx context.Context) func(prefix string) string {
-	var agents map[string]string
+// keyAgentLookup names the agent of a key that a stop deleted, by the key's displayed prefix and the time of the call: such a
+// call is an invalid key with no agent in its record, only the prefix. The key history is read once, on the first use. The name
+// is a hint: the call is named only for 30 days after the stop (NameKeyAgent), and not at all when keys of two agents fit.
+func (a *Audit) keyAgentLookup(ctx context.Context) func(prefix string, at time.Time) string {
+	var keys map[string][]DeletedKey
 	loaded := false
-	return func(prefix string) string {
+	return func(prefix string, at time.Time) string {
 		if a.KeyAgents == nil || prefix == "" {
 			return ""
 		}
 		if !loaded {
 			loaded = true
 			var err error
-			if agents, err = a.KeyAgents(ctx); err != nil {
+			if keys, err = a.KeyAgents(ctx); err != nil {
 				slog.Warn("agents of deleted keys unknown", "err", err)
 			}
 		}
-		return agents[prefix]
+		return NameKeyAgent(keys[prefix], at)
 	}
 }
 
@@ -739,7 +741,7 @@ func (a *Audit) addKeyAgents(ctx context.Context, calls []Call) {
 	agentOf := a.keyAgentLookup(ctx)
 	for i := range calls {
 		if calls[i].Identity == "invalid key" {
-			calls[i].KeyAgent = agentOf(calls[i].KeyPrefix)
+			calls[i].KeyAgent = agentOf(calls[i].KeyPrefix, calls[i].Time)
 		}
 	}
 }

@@ -133,7 +133,7 @@ test("a refused call says why: the reason, the Budget limit of a 429, and the ag
   await expect(panel(page)).toContainText("Refused by policy");
   await page.goto("/audit?from=2026-12-03&to=2026-12-04&call=call-deleted");
   await expect(fact("Why refused")).toHaveText("The key was not valid: it is unknown, deleted, revoked or expired");
-  await expect(fact("The key")).toHaveText("starts with ambit_ab12; it was a key of agent grok-bot-x7k2pq, deleted when the agent was stopped");
+  await expect(fact("The key")).toHaveText("starts with ambit_ab12; probably a key of agent grok-bot-x7k2pq that a stop deleted (the first 10 characters match, which is not proof)");
   await expect(panel(page)).not.toContainText("ambit_ab12" + "x");
 });
 

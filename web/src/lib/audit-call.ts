@@ -49,9 +49,11 @@ export const agentLine = (c: Call) => [`${c.agent} (${c.agentMode === "itself" ?
 // or that changed since it was approved.
 // A 429 is a refusal only when the gateway's budget said so ("rate limit exceeded"); without that
 // reason it came from the model provider (its own limit), which is a failure, not a policy decision.
-// A call with a refusal reason (ambit.refusal) or a refused Budget limit (ambit.limit) is a refusal whatever the status or the error text says.
+// A call with a refusal reason (ambit.refusal) is a refusal when its answer failed too (an error, or a status of 400 and up: an MCP
+// refusal is an error inside a 200); the reason alone is not enough, for a call the new rules served just after a rules change can
+// still carry one. A 429 with a Budget limit (ambit.limit) is a refusal.
 export const refused = (c: Call) => ["401", "403"].includes(c.status) || (c.status === "429" && (/rate limit/i.test(c.error) || !!c.limit))
-  || /Unknown tool|authorization denied for tool|changed since it was approved/.test(c.error) || !!c.refusal;
+  || /Unknown tool|authorization denied for tool|changed since it was approved/.test(c.error) || (!!c.refusal && (c.error !== "" || Number(c.status) >= 400));
 export const failed = (c: Call) => !refused(c) && (c.error !== "" || Number(c.status) >= 400);
 export const utc = (t: string) => new Date(t).toISOString().replace("T", " ").slice(0, 19);
 export const what = (c: Call) => c.method ? `${c.method}${c.tool ? ` · ${c.tool}` : ""}` : c.path === "/v1/models" ? "Model list"
@@ -93,9 +95,9 @@ export const limitText = (c: Call) => !c.limit ? undefined : c.limit.split(",").
   const [scope, unit, window] = l.split(":");
   return `${scope === "group" ? "The group's" : "The person's"} ${unit} limit per ${window}`;
 }).join(" or ") + (c.limitGroup ? ` (group ${c.limitGroup})` : "");
-// A call made with a key that is not valid names the key by its displayed prefix, and the agent when a stop deleted the key.
+// A call made with a key that is not valid names the key by its displayed prefix, and the agent whose key a stop probably deleted (a hint: only the prefix is known).
 export const keyText = (c: Call) => c.identity === "invalid key" && c.keyPrefix
-  ? `starts with ${c.keyPrefix}${c.keyAgent ? `; it was a key of agent ${c.keyAgent}, deleted when the agent was stopped` : ""}` : undefined;
+  ? `starts with ${c.keyPrefix}${c.keyAgent ? `; probably a key of agent ${c.keyAgent} that a stop deleted (the first 10 characters match, which is not proof)` : ""}` : undefined;
 
 // The facts of a call that need no link, as label and text. A fact with no value is left out; the caller adds the server and
 // model (links), the outcome, the injection findings and the compression lines.
@@ -114,7 +116,7 @@ export function callFacts(c: Call): [label: string, value: string][] {
     ["Request path", c.path],
     ["From address", c.identity === "invalid key" ? c.clientAddress || "unknown" : undefined],
     ["Tokens", c.inputTokens || c.outputTokens ? `${c.inputTokens} in / ${c.outputTokens} out` : undefined],
-    ["Why refused", c.refusal ? refusalText[c.refusal] ?? c.refusal : undefined],
+    ["Why refused", c.refusal && refused(c) ? refusalText[c.refusal] ?? c.refusal : undefined],
     ["Which limit", limitText(c)],
     ["The key", keyText(c)],
     ["Audit-only verdict", c.mark ? `${c.mark}${c.rulesVersion ? ` (rules version ${c.rulesVersion})` : ""}` : c.rulesVersion ? `rules version ${c.rulesVersion}` : undefined],

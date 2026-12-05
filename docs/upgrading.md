@@ -64,9 +64,10 @@ No action is needed. The gateway's access log gets new attributes, so the Audit 
 
 - `ambit.refusal` (a reason code), `ambit.limit` and `ambit.limit_group` (which Budget limit refused a 429) and `ambit.key_prefix` (the first 10 characters of an invalid key). Records from before the upgrade do not have them.
 - The access log holds more attributes than before (the limit is 64 per Gateway). The controller shortens the expression of `ambit.refusal` when the lists of offboarded people and stopped agents grow large; it then writes `denied` for the refusals it can no longer tell apart. The Audit page shows `denied` as "none of the reasons Ambit can name applies".
-- The console writes the prefix of each key an agent stop deletes into the key history (`agent-stop-key`, 400 days), so Audit can name the agent on later calls with that key. Stops from before the upgrade have no prefix: those calls stay without an agent.
+- The console writes the prefix of each key an agent stop deletes into the key history (`agent-stop-key`, 400 days), so Audit can say which agent a later call with that key probably belongs to (a hint, for 30 days after the stop). Stops from before the upgrade have no prefix: those calls stay without an agent.
 - The Audit CSV and `calls.csv` get columns at the end: `refusal`, `limit`, `limit_group`, `key_prefix`, `key_agent`. The earlier columns keep their place.
-- The controller now also watches the stop list ConfigMap, so a new stop changes the access log within seconds.
+- The controller now also watches the stop list ConfigMap, so a new stop changes the access log within seconds. A failed write of the access log never holds back an offboarding or a rules change: the controller logs it and counts it in `ambit_access_log_refusal_sync_failures_total`.
+- In [audit-only mode](guides/audit-only.md) each Gateway has three attributes more than before for fixed fields (`ambit.key_prefix`, `ambit.refusal` and the limit fields), so room for the `ambit.wouldRefuse` fields is smaller. A cluster that used nearly all of it gets the condition `AuditTooLarge` on its AccessRules after the upgrade and enforces the rules, which is the safe side.
 
 See [Why a call was refused](audit.md#why-a-call-was-refused).
 

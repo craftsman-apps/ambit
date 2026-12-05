@@ -456,3 +456,37 @@ func TestAccessLogRefusalFollowsTheLists(t *testing.T) {
 		return err
 	})
 }
+
+// The access log is evidence: an offboarding is applied although the access-log policy cannot be written (security review of
+// #570, M1). Before this was fixed, the refusal reasons were rewritten first and their error held back the offboarding policy.
+func TestOffboardingDoesNotWaitForTheAccessLog(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-offboard-before-log"
+	namespace(t, ns)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	base := createBase(t, ns)
+	mgr, err := ctrl.NewManager(envCfg.Config, ctrl.Options{Scheme: envScheme,
+		Cache: cache.Options{DefaultNamespaces: map[string]cache.Config{ns: {}}}, Metrics: metricsserver.Options{BindAddress: "0"},
+		Controller: config.Controller{SkipNameValidation: ptr.To(true)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Reconciler{Client: mgr.GetClient(), Live: mgr.GetAPIReader(), Namespace: ns, Route: RouteRef{Name: "ambit-llm"}}
+	if err := r.SetupWithManager(mgr); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = mgr.Start(ctx) }()
+	eventually(t, "the access log is written", func() error { _, err := accessLogOf(ctx, ns); return err })
+	base.Data["spec.yaml"] = "targetRefs: [unclosed" // any failure of the access-log write
+	if err := envClient.Update(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	offboard(t, ns, `["leaver@example.com"]`)
+	eventually(t, "the person is offboarded although the access log cannot be written", func() error {
+		if !strings.Contains(offboardedExpr(ctx, ns), "leaver@example.com") {
+			return fmt.Errorf("not offboarded")
+		}
+		return nil
+	})
+}

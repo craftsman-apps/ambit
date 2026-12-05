@@ -69,6 +69,8 @@ data:
   llmHost: {{ (ternary .Values.llm.host "" (.Values.llm.enabled | default false)) | quote }}
   mcpHost: {{ (ternary .Values.mcp.host "" (.Values.mcp.enabled | default false)) | quote }}
   publicHost: {{ (ternary ((.Values.frontDoor | default dict).host | default "") "" ((.Values.frontDoor | default dict).enabled | default false)) | quote }}
+  # "true" when serviceAccounts.enabled is false: the gateways then refuse a valid service account key (reason denied, not no-rule).
+  serviceAccountsOff: {{ ternary "true" "" (eq (toString ((.Values.serviceAccounts | default dict).enabled)) "false") | quote }}
   spec.yaml: |
     targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: ambit }]
     frontend:

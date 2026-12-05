@@ -319,7 +319,7 @@ the verified key:
 
 A call with a key that no longer exists (a stop deleted it) is logged as an **invalid key** with no agent. Since 0.7.0 its record has
 `ambit.key_prefix`, the first 10 characters of the key, and the stop writes the prefix of each key it deletes into the key history
-(`agent-stop-key`, 400 days). The Audit page and `calls.csv` use it to name the agent (`keyAgent`) on those calls. `ambit.agent` stays
+(`agent-stop-key`, 400 days). The Audit page and `calls.csv` use it to say which agent a call probably belongs to (`keyAgent`; a hint from the first 10 characters of the key, only for calls up to 30 days after the stop). `ambit.agent` stays
 empty, because it holds only what the gateway verified. The refusal of a stopped agent's call that still has its key (the stop list
 refuses it first) has `ambit.refusal` = `agent-stopped`. See [Why a call was refused](audit.md#why-a-call-was-refused).
 

@@ -40,7 +40,7 @@ func TestAuditRefusalReasonsAgainstClickHouse(t *testing.T) {
 		// 0: an LLM request refused for no access rule (the gateway answered 403)
 		{"gen_ai.request.model": "gpt-4o", "jwt.email": "ana@example.com", "http.status": "403", "route": "ambit/llm", "ambit.identity": "jwt", "ambit.refusal": "no-rule"},
 		// 1: an MCP tool refused for the agent's scope; the gateway answers a JSON-RPC error inside a 200
-		{"mcp.target": "time", "gen_ai.tool.name": "get_current_time", "mcp.method.name": "tools/call", "jwt.email": "ana@example.com", "http.status": "200", "route": "ambit/mcp", "ambit.identity": "key", "ambit.refusal": "agent-scope", "ambit.agent": "bot-x7k2pq"},
+		{"mcp.target": "time", "gen_ai.tool.name": "get_current_time", "mcp.method.name": "tools/call", "jwt.email": "ana@example.com", "http.status": "200", "route": "ambit/mcp", "ambit.identity": "key", "ambit.refusal": "agent-scope", "ambit.agent": "bot-x7k2pq", "error": "authorization denied for tool"},
 		// 2: a Budget refusal: a 429 that names its limit
 		{"gen_ai.request.model": "mock/echo", "jwt.email": "bob@example.com", "http.status": "429", "route": "ambit/llm", "ambit.identity": "jwt", "ambit.limit": "group:dollars:day", "ambit.limit_group": "eng"},
 		// 3: a 429 of the provider: a failure, no limit
@@ -54,15 +54,18 @@ func TestAuditRefusalReasonsAgainstClickHouse(t *testing.T) {
 		// 7: refused for the person's offboarding, on the public front door
 		{"gen_ai.request.model": "mock/echo", "jwt.email": "old@example.com", "http.status": "403", "route": "ambit/llm", "ambit.identity": "jwt", "ambit.refusal": "offboarded", "ambit.ingress": "public"},
 		// 8: audit-only mode keeps the agent's scope: this call is refused (an MCP error in a 200) although the rules' mark says refuse:tool
-		{"mcp.target": "time", "gen_ai.tool.name": "get_current_time", "mcp.method.name": "tools/call", "jwt.email": "ana@example.com", "http.status": "200", "route": "ambit/mcp", "ambit.identity": "key", "ambit.refusal": "agent-scope", "ambit.accessMode": "audit", "ambit.wouldRefuseTool": "refuse:tool"},
+		{"mcp.target": "time", "gen_ai.tool.name": "get_current_time", "mcp.method.name": "tools/call", "jwt.email": "ana@example.com", "http.status": "200", "route": "ambit/mcp", "ambit.identity": "key", "ambit.refusal": "agent-scope", "ambit.accessMode": "audit", "ambit.wouldRefuseTool": "refuse:tool", "error": "authorization denied for tool"},
 		// 9: audit-only mode, served, and the rules would have refused it: not a refusal
 		{"mcp.target": "time", "gen_ai.tool.name": "get_current_time", "mcp.method.name": "tools/call", "jwt.email": "ana@example.com", "http.status": "200", "route": "ambit/mcp", "ambit.identity": "key", "ambit.accessMode": "audit", "ambit.wouldRefuseTool": "refuse:tool"},
+		// 10: served just after a rules change: the access log still had the old rules, so the call has a reason but its answer did not fail (S1)
+		{"mcp.target": "time", "gen_ai.tool.name": "get_current_time", "mcp.method.name": "tools/call", "jwt.email": "ana@example.com", "http.status": "200", "route": "ambit/mcp", "ambit.identity": "key", "ambit.refusal": "no-rule"},
 	}
 	for i, r := range rows {
 		exec(db, "INSERT INTO otel_logs (Timestamp, LogAttributes) VALUES (?, ?)", base.Add(time.Duration(i)*time.Second), map[string]string(r))
 	}
-	a := &Audit{DB: db, KeyAgents: func(context.Context) (map[string]string, error) {
-		return map[string]string{"ambit_ab12": "bot-x7k2pq"}, nil
+	a := &Audit{DB: db, KeyAgents: func(context.Context) (map[string][]DeletedKey, error) {
+		// the stop was before the calls of this test (they are an hour ago): the call of row 4 is named
+		return map[string][]DeletedKey{"ambit_ab12": {{Agent: "bot-x7k2pq", At: base.Add(-time.Minute)}}}, nil
 	}}
 	from, to := base.Add(-time.Hour), base.Add(time.Hour)
 	which := func(f CallFilter) []int {
@@ -89,10 +92,10 @@ func TestAuditRefusalReasonsAgainstClickHouse(t *testing.T) {
 	}
 	check("refused: reasons, a Budget 429 and an MCP error in a 200; not a provider 429", CallFilter{Outcome: "refused"}, 8, 7, 5, 4, 2, 1, 0)
 	check("failed: the provider's 429 only", CallFilter{Outcome: "failed"}, 3)
-	check("allowed", CallFilter{Outcome: "allowed"}, 6)
+	check("allowed: a call served after a rules change has a stale reason and is no refusal", CallFilter{Outcome: "allowed"}, 10, 6)
 	check("audit-only mode: only the call that was served is would-refuse", CallFilter{Outcome: "would-refuse"}, 9)
-	check("any reason", CallFilter{Refusal: "any"}, 8, 7, 5, 4, 1, 0)
-	check("one reason", CallFilter{Refusal: "no-rule"}, 0)
+	check("any reason", CallFilter{Refusal: "any"}, 10, 8, 7, 5, 4, 1, 0)
+	check("one reason", CallFilter{Refusal: "no-rule"}, 10, 0)
 	check("invalid key", CallFilter{Refusal: "invalid-key"}, 5, 4)
 	check("a reason nobody had", CallFilter{Refusal: "agent-stopped"})
 	check("reason and agent", CallFilter{Refusal: "agent-scope", Agent: "bot-x7k2pq"}, 1)

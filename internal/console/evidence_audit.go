@@ -144,7 +144,7 @@ func callOutcome(c Call) string {
 		return "Served, no verdict"
 	}
 	status, _ := strconv.Atoi(c.Status)
-	refused := c.Status == "401" || c.Status == "403" || (c.Status == "429" && (rateLimit.MatchString(c.Error) || c.Limit != "")) || refusedErr.MatchString(c.Error) || c.Refusal != ""
+	refused := c.Status == "401" || c.Status == "403" || (c.Status == "429" && (rateLimit.MatchString(c.Error) || c.Limit != "")) || refusedErr.MatchString(c.Error) || (c.Refusal != "" && (c.Error != "" || status >= 400))
 	switch {
 	case refused:
 		return "Refused by policy"
@@ -316,7 +316,7 @@ func (c *Catalog) writeCalls(ctx context.Context, w *csvWriter, query string, pa
 			k.AgentOwnerNow = ownerNow(k.Agent)
 		}
 		if k.Identity == "invalid key" {
-			k.KeyAgent = keyAgentOf(k.KeyPrefix)
+			k.KeyAgent = keyAgentOf(k.KeyPrefix, k.Time)
 		}
 		seen(k)
 		if err := w.Row(append(prefix, csvTime(k.Time), k.Email, callWhat(k), callTarget(k), callOutcome(k), k.Status, k.Error, k.InputTokens, k.OutputTokens,

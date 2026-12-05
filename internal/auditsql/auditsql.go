@@ -35,7 +35,7 @@ const classifySQL = `WITH {status} AS c_status,
      if(c_method != '', c_method = 'tools/call', c_model != '') AS c_is_call,
      multiIf(
        LogAttributes['ambit.accessMode'] != 'audit', 'n/a',
-       (c_status IN ('401', '403', '429') OR LogAttributes['ambit.refusal'] != '') AND NOT has(arrayMap(x -> splitByChar(':', x)[-1], JSONExtract(LogAttributes['ambit.promptGuard'], 'Array(String)')), 'reject'), 'refused',
+       (c_status IN ('401', '403', '429') OR (LogAttributes['ambit.refusal'] != '' AND (LogAttributes['error'] != '' OR toUInt16OrZero(c_status) >= 400))) AND NOT has(arrayMap(x -> splitByChar(':', x)[-1], JSONExtract(LogAttributes['ambit.promptGuard'], 'Array(String)')), 'reject'), 'refused',
        NOT startsWith(c_status, '2'), 'n/a',
        c_mark IN ('refuse:model', 'refuse:router', 'refuse:tool'), 'would-refuse',
        c_mark = 'allow', 'allow',

@@ -45,11 +45,15 @@ var RefusalCodes = []string{"invalid-key", "no-credentials", "offboarded", "agen
 // RefusalHosts are the host names whose 401 and 403 answers are the gateway's own refusals: the LLM host, the MCP host and
 // the front door's. The console, its sign-in and the test identity provider share the Gateway and answer 401 and 403 too;
 // those are not gateway refusals. The chart writes them into ambit-access-log-base (keys llmHost, mcpHost, publicHost).
-type RefusalHosts struct{ LLM, MCP, Public string }
+type RefusalHosts struct {
+	LLM, MCP, Public string
+	// ServicesOff: serviceAccounts.enabled is false, so the gateways refuse the key of a service account although it is valid.
+	ServicesOff bool
+}
 
 // ReadRefusalHosts reads the hosts from the base ConfigMap of the access log.
 func ReadRefusalHosts(base *corev1.ConfigMap) RefusalHosts {
-	return RefusalHosts{LLM: base.Data["llmHost"], MCP: base.Data["mcpHost"], Public: base.Data["publicHost"]}
+	return RefusalHosts{LLM: base.Data["llmHost"], MCP: base.Data["mcpHost"], Public: base.Data["publicHost"], ServicesOff: base.Data["serviceAccountsOff"] == "true"}
 }
 
 // Stopped is the stop list as names: the agents and OAuth grants that are stopped.
@@ -129,7 +133,8 @@ func hostIs(h string) string {
 	if h == "" {
 		return "false"
 	}
-	return "(request.host != null && request.host.startsWith(" + strconv.Quote(h) + "))"
+	// The host, alone or with a port: "llm.example.com.internal" is another host.
+	return "(request.host != null && (request.host == " + strconv.Quote(h) + " || request.host.startsWith(" + strconv.Quote(h+":") + ")))"
 }
 
 // mcpClauses is the rules part of an MCP access expression, "(<clauses>) && (<scope>)": the clauses alone.
@@ -195,12 +200,16 @@ func refusalExpr(in RefusalInput, level int) (string, []string) {
 		}
 	}
 	add(refused+" && "+mcp+" && !("+identity.SourceRanges+")", "source-range")
+	if in.Hosts.ServicesOff {
+		// A valid key of a service account is refused because service accounts are off: not an AccessRule decision.
+		add(hot+" && ("+identity.ValidKey+") && apiKey.email.endsWith("+strconv.Quote(identity.ServiceDomain)+")", "denied")
+	}
 	// An MCP call the access policy refuses is a JSON-RPC error with no 401 or 403: the expression decides, not the status.
-	add(mcp+" && has(mcp.tool) && !("+in.MCPScope+")", "agent-scope")
-	add(mcp+" && has(mcp.tool) && !("+identity.ConsoleTestMCPScope+")", "console-test")
+	add(mcp+" && mcp != null && has(mcp.tool) && !("+in.MCPScope+")", "agent-scope")
+	add(mcp+" && mcp != null && has(mcp.tool) && !("+identity.ConsoleTestMCPScope+")", "console-test")
 	if in.Enforce {
 		if clauses, ok := mcpClauses(in.MCPExpr, in.MCPScope); ok && level < 1 {
-			add(mcp+" && has(mcp.tool) && !("+clauses+")", "no-rule")
+			add(mcp+" && mcp != null && has(mcp.tool) && !("+clauses+")", "no-rule")
 		} else if in.MCPExpr != "" {
 			left = append(left, "no-rule (tool)")
 		}
@@ -220,13 +229,15 @@ func refusalExpr(in RefusalInput, level int) (string, []string) {
 	}
 	residual := `"denied"`
 	if llm != "false" {
-		// After every other reason, a refused model request is one no AccessRule allows. A request the prompt guard rejected
-		// (a 403 of its own, after authorization) is a refusal by the guard, which Audit shows by its own mark: no reason here.
+		// After every other reason, a model request the gateway refused before the model is bound (llm has no requestModel: the
+		// gateway answered itself, with a 403) is one no AccessRule allows. No reason for a request the prompt guard rejected (a 403
+		// of its own, after authorization: Audit shows it by its own mark) nor for an answer of the model provider (a 401 or 403 of
+		// its own, with the model bound): it stays a provider error.
 		inner := `"denied"`
 		if in.Enforce && !listsLeft {
-			inner = `"no-rule"`
+			inner = `(response.code == 403 ? "no-rule" : "denied")` // the gateway's own answer to a model no rule grants is a 403
 		}
-		residual = `(` + llm + ` ? ((guardrails != null && guardrails.exists(g, g.action == "reject")) ? "" : ` + inner + `) : "denied")`
+		residual = `(` + llm + ` ? ((guardrails != null && guardrails.exists(g, g.action == "reject")) || has(llm.requestModel) ? "" : ` + inner + `) : "denied")`
 	}
 	out := `(` + refused + ` && ` + gw + `) ? ` + residual + ` : ""`
 	if len(terms) > 0 {

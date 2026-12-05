@@ -54,6 +54,21 @@ test("rulesNamingServer: a rule that names the server twice shows both entries; 
   assert.deepEqual(rulesNamingServer(rules, "time").map((r) => r.what), ["a, b", "all tools", "a (with limits on the arguments)"]);
 });
 
+test("rulesNamingServer: with protection off a grant with argument limits is told as not applied (F9)", () => {
+  const off = "ArgumentLimitsNeedProtection";
+  const only = rule({ name: "args", reason: off, groups: ["eng"], servers: [{ name: "time", tools: ["a"], arguments: [{ tool: "a" }] }] });
+  const mixed = rule({ name: "mixed", reason: off, groups: ["eng"], servers: [{ name: "time", tools: ["a"], arguments: [{ tool: "a" }] }, { name: "time", tools: ["b"] }, { name: "other", arguments: [{ tool: "x" }] }] });
+  const [a] = rulesNamingServer([only], "time");
+  assert.equal(a.none, true); // the page does not say the rule "lets in" anyone
+  assert.match(a.what, /^A grant with limits on the arguments is not applied: it needs protection \(ambit-guard\), which is off\.$/);
+  const [m] = rulesNamingServer([mixed], "time");
+  assert.equal(m.none, undefined);
+  assert.equal(m.what, "b. A grant with limits on the arguments is not applied: it needs protection (ambit-guard), which is off.");
+  // another reason, or protection on: the limits are enforced, so the grant is told as before
+  const on = rule({ name: "ok", reason: "Valid", groups: ["eng"], servers: [{ name: "time", tools: ["a"], arguments: [{ tool: "a" }] }] });
+  assert.equal(rulesNamingServer([on], "time")[0].what, "a (with limits on the arguments)");
+});
+
 test("serverProblems: a ready server has none; each problem has its own line", () => {
   assert.deepEqual(serverProblems(server()), []);
   const p = serverProblems(server({ ready: "False", message: "pod not started", changedTools: ["x"], toolPinningOff: true }));

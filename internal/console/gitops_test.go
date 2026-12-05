@@ -157,3 +157,33 @@ func TestManifestOmitsMissingCredentialsRef(t *testing.T) {
 		t.Fatalf("manifest is not valid: %v %v", p, err)
 	}
 }
+
+// branchRepo remembers the branch of each pull request.
+type branchRepo struct {
+	recordingRepo
+	branches []string
+}
+
+func (r *branchRepo) OpenPullRequest(ctx context.Context, branch, title, body string, f FileChange) (PullRequest, error) {
+	r.branches = append(r.branches, branch)
+	return r.recordingRepo.OpenPullRequest(ctx, branch, title, body, f)
+}
+
+// #526 item 3: a retry in the same second gets another branch name, not a duplicate ref.
+func TestProposeBranchNamesDifferInTheSameSecond(t *testing.T) {
+	repo := &branchRepo{}
+	g := &GitOps{Repo: repo, Repository: "acme/config", Branch: "main", Dir: "ambit"}
+	m, _ := Manifest("Server", "everything", nil, nil, v1.ServerSpec{Image: echoDigest, Transport: "stdio"})
+	for range 3 {
+		if _, err := g.Propose(t.Context(), "add", "Server", "servers", "everything", "admin@example.com", m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[string]bool{}
+	for _, b := range repo.branches {
+		if seen[b] {
+			t.Fatalf("branch %q was used twice: %v", b, repo.branches)
+		}
+		seen[b] = true
+	}
+}

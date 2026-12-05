@@ -21,3 +21,15 @@ spec:
       backendRefs:
         - name: ambit-console
           port: 8080
+---
+# The address of the caller, as the Gateway sees the connection: written by the Gateway, replacing anything the caller
+# sent. The console puts it into its refusal records (ambit.refusal.source) and reads nothing else for it.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata: { name: ambit-console-client-address }
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-console }]
+  traffic:
+    transformation:
+      request:
+        set: [{ name: x-ambit-client-address, value: "string(source.address)" }]

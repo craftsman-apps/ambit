@@ -49,7 +49,7 @@ func envInt(k string, def int) int {
 
 // keySettingsFromEnv reads the key settings; values the service cannot work with stop the start.
 func keySettingsFromEnv() (console.KeySettings, error) {
-	k := console.KeySettings{Enabled: os.Getenv("AMBIT_KEYS_ENABLED") != "false",
+	k := console.KeySettings{Enabled: os.Getenv("AMBIT_KEYS_ENABLED") != "false", DeviceSignInOff: os.Getenv("AMBIT_KEYS_DEVICE_SIGNIN") == "false",
 		InactivityDays: envInt("AMBIT_KEYS_INACTIVITY_DAYS", 30), MaxDays: envInt("AMBIT_KEYS_MAX_DAYS", 365)}
 	if k.InactivityDays < 1 || k.InactivityDays > 365 {
 		return k, fmt.Errorf("AMBIT_KEYS_INACTIVITY_DAYS is %d; it must be 1 to 365", k.InactivityDays)
@@ -354,6 +354,7 @@ func run(ctx context.Context) error {
 		audit = console.OpenAudit(console.ClickHouse{Addr: addr, User: os.Getenv("AMBIT_CLICKHOUSE_USER"),
 			Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE"), Password: pw, TLS: tlsc})
 		audit.AgentOwners = keySvc.AgentOwners
+		audit.KeyAgents = keySvc.AgentKeyPrefixes
 		audit.Prices = func(ctx context.Context) map[string]v1.ModelPrice { // by the model name clients send
 			var l v1.ModelList
 			if objects.List(ctx, &l, client.InNamespace(ns)) != nil {

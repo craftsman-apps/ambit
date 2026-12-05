@@ -158,7 +158,7 @@ frontend:
       protocol: GRPC
       backendRef: { name: ambit-otel-collector, port: 4317 }
 `
-	ps, err := accessLogPolicies(base, "audit", "abc", []any{map[string]any{"name": "ambit.wouldRefuse", "expression": `"n/a"`}}, "ambit-public")
+	ps, err := accessLogPolicies(base, "audit", "abc", []any{map[string]any{"name": "ambit.wouldRefuse", "expression": `"n/a"`}}, nil, "ambit-public")
 	if err != nil || len(ps) != 2 {
 		t.Fatalf("policies %d (%v)", len(ps), err)
 	}
@@ -193,11 +193,11 @@ frontend:
 		t.Errorf("other attributes differ: %v vs %v", pa, qa)
 	}
 	// A base without ambit.ingress (an older chart) still gives exactly one, "public".
-	if q, err := publicAccessLogPolicy(baseConfigMap(testBase), "x", "ambit-public"); err != nil || attributes(q)["ambit.ingress"] != `"public"` {
+	if q, err := publicAccessLogPolicy(baseConfigMap(testBase), "x", "ambit-public", nil); err != nil || attributes(q)["ambit.ingress"] != `"public"` {
 		t.Errorf("without the base's ambit.ingress: %v %v", attributes(q), err)
 	}
 	// The public policy never changes the private one.
-	if ps, _ := accessLogPolicies(base, "enforce", "abc", nil, ""); len(ps) != 1 {
+	if ps, _ := accessLogPolicies(base, "enforce", "abc", nil, nil, ""); len(ps) != 1 {
 		t.Errorf("no public Gateway: %d policies", len(ps))
 	}
 }

@@ -40,7 +40,7 @@ type Auth struct {
 	secure   bool
 	onSignIn func(ctx context.Context, s Session)
 	// onRefused records a refused sign-in (set by the console server; nil in tests of the sign-in alone).
-	onRefused func(refusal.Event)
+	onRefused func(*http.Request, refusal.Event)
 	// offboarded says whether the person is on the offboarding list (set by the console server). An error means the list cannot be read.
 	offboarded func(ctx context.Context, email string) (bool, error)
 }
@@ -140,7 +140,7 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 	fail := func(reason, msg string, err error) { // reason is the fixed word of the record; msg is for the person
 		if a.onRefused != nil {
-			a.onRefused(refusal.Event{Area: refusal.ConsoleSignIn, Reason: reason, Status: http.StatusBadRequest})
+			a.onRefused(r, refusal.Event{Area: refusal.ConsoleSignIn, Reason: reason, Status: http.StatusBadRequest})
 		}
 		slog.Warn("sign-in failed", "reason", msg, "err", err)
 		http.Error(w, "Sign-in failed: "+msg+". Start again from /login.", http.StatusBadRequest)
@@ -195,7 +195,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 	if cl.EmailVerified != true { // the address is only a claim of the identity provider: it is not written as the person
 		slog.Warn("sign-in refused: email not verified", "connector", cl.Federated.ConnectorID)
 		if a.onRefused != nil {
-			a.onRefused(refusal.Event{Area: refusal.ConsoleSignIn, Reason: "email-unverified", Status: http.StatusForbidden})
+			a.onRefused(r, refusal.Event{Area: refusal.ConsoleSignIn, Reason: "email-unverified", Status: http.StatusForbidden})
 		}
 		http.Error(w, "Sign-in refused: your identity provider did not say that your email address is verified.", http.StatusForbidden)
 		return
@@ -203,7 +203,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 	if identity.IsService(cl.Email) { // guard 2: only a service account's key may carry this domain
 		slog.Warn("sign-in refused: reserved address", "email", cl.Email, "connector", cl.Federated.ConnectorID)
 		if a.onRefused != nil { // the address is only a claim of the identity provider: it is not written as the person
-			a.onRefused(refusal.Event{Area: refusal.ConsoleSignIn, Reason: "service-domain", Status: http.StatusForbidden})
+			a.onRefused(r, refusal.Event{Area: refusal.ConsoleSignIn, Reason: "service-domain", Status: http.StatusForbidden})
 		}
 		http.Error(w, "Sign-in refused: this address is reserved for service accounts.", http.StatusForbidden)
 		return
@@ -224,7 +224,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 				if off {
 					ev.Actor = cl.Email
 				}
-				a.onRefused(ev)
+				a.onRefused(r, ev)
 			}
 			slog.Warn("sign-in refused", "reason", reason, "email", cl.Email)
 			http.Error(w, "Sign-in refused: this account cannot sign in.", http.StatusForbidden)

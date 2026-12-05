@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRouterState } from "@tanstack/react-router";
-import { ATTENTION_STALE, getJSON, useMe } from "@/api";
+import { ATTENTION_STALE, getJSON, ownKeysQuery, useBudgets as useBudgetsQuery, useMe } from "@/api";
 import type { AgentSettings, AgentView } from "@/lib/agents";
 import type { UsageDay } from "@/lib/overview";
 import type { KeyList } from "@/routes/keys";
@@ -20,9 +20,7 @@ export function useDependencies() {
     queryFn: () => getJSON<Dependency[]>("/api/dependencies") });
 }
 
-export type BudgetLite = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupUsed: number; users: { used: number; spent: number }[];
-  groupDollarLimit: string; userDollarLimit: string; groupSpent: number; ready: string };
-export const useBudgets = () => useQuery({ queryKey: ["budgets"], enabled: useIsAdmin(), retry: 1, staleTime: ATTENTION_STALE, queryFn: () => getJSON<BudgetLite[]>("/api/budgets") });
+export const useAdminBudgets = () => useBudgetsQuery({ enabled: useIsAdmin(), retry: 1, staleTime: ATTENTION_STALE });
 
 export type AgentList = { agents: AgentView[]; settings: AgentSettings };
 // An admin sees every agent, everyone else their own.
@@ -37,7 +35,7 @@ export function useAgentList() {
 // asks on every page). A key that stops within 7 days is not urgent to the minute.
 export const useAllKeys = () => useQuery({ queryKey: ["admin-keys", "status"], enabled: useIsAdmin(), retry: 1, staleTime: 300_000, queryFn: () => getJSON<KeyList>("/api/admin/keys?lastUsed=false") });
 // The person's own keys: the same request as the banner on every page, so it is one request.
-export const useOwnKeys = () => useQuery({ queryKey: ["keys", false], staleTime: ATTENTION_STALE, refetchInterval: 60_000, queryFn: () => getJSON<KeyList>("/api/keys?lastUsed=false") });
+export const useOwnKeys = () => useQuery(ownKeysQuery<KeyList>(false));
 
 export type UnfinishedLite = { model?: string; app?: string; operation: string };
 export const useUnfinishedModels = () => useQuery({ queryKey: ["unfinished-models"], enabled: useIsAdmin(), retry: false, staleTime: ATTENTION_STALE, queryFn: () => getJSON<UnfinishedLite[]>("/api/models/unfinished") });
@@ -50,8 +48,9 @@ export type UsageSummary = {
   summary: boolean; from: string; to: string; days: number; countedSince?: string; costNote?: string; unpricedModels: string[];
   totals: Figures; daily: UsageDay[]; previous?: { totals: Figures; daily: UsageDay[] };
 };
-// Same endpoint and period as the Usage page, so each day is the same number there (compare=true adds the 7 days before).
-export const useUsageSummary = () => useQuery({ queryKey: ["usage-summary", "7d"], enabled: useIsAdmin(), retry: false, refetchInterval: 60_000,
+// Same endpoint, period and query key as the Usage page on 7 days (apiQuery in lib/usage.ts), so both pages share one cached
+// answer and each day is the same number there (compare=true adds the 7 days before).
+export const useUsageSummary = () => useQuery({ queryKey: ["usage", "summary", "period=7d&compare=true"], enabled: useIsAdmin(), retry: false, refetchInterval: 60_000,
   queryFn: () => getJSON<UsageSummary>("/api/usage/summary?period=7d&compare=true") });
 
 export type CallLite = { time: string; email: string; method: string; server: string; tool: string; model: string; status: string; error: string; agent?: string };

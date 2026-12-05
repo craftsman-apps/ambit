@@ -80,6 +80,7 @@ wait_for 90 '[[ $(ask mock/echo -H "Authorization: Bearer $K1") == 200 ]]' || fa
 as_admin
 wait_for 120 'has_call "refusal=no-rule&email=user01@example.com" "c[\"identity\"]==\"jwt\"" && has_call "refusal=no-rule&key=$K1ID" "c[\"identity\"]==\"key\""' ||
   fail "3 no-rule records (jwt, key): $(head -c 800 "$W/api")"
+wait_for 120 'has_call "refusal=no-rule&email=user01@example.com&outcome=refused" "True"' || fail "3 the no-rule call is not counted as refused: $(head -c 800 "$W/api")"
 pass "3 user01 asks a model no rule gives her: 403, no-rule for her token and for her key (a valid key is never logged as no-credentials)"
 
 # 4 · an unpriced model under a dollar limit: unpriced-model (user09's group has a dollar Budget; user01's has none)
@@ -145,6 +146,8 @@ tools "$SK"
 r=$(call time_convert_time '{"source_timezone":"UTC","time":"12:00","target_timezone":"Asia/Seoul"}'); [[ "$r" == error* ]] || fail "7 a tool outside the scope was served: $r"
 as_admin
 wait_for 120 'has_call "refusal=agent-scope&agent=$SAGENT" "c.get(\"tool\")==\"time_convert_time\" or c.get(\"tool\")==\"convert_time\""' || fail "7 no agent-scope record: $(head -c 1000 "$W/api")"
+# the reason and a failed answer make it a refusal in Audit (outcome=refused): an MCP refusal is an error inside a 200
+wait_for 120 'has_call "refusal=agent-scope&agent=$SAGENT&outcome=refused" "True"' || fail "7 the agent-scope call is not counted as refused: $(head -c 1000 "$W/api")"
 pass "7 a tool outside the agent's scope: refused, recorded as agent-scope"
 
 # 8 · the call of an allowed tool is not a refusal

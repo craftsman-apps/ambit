@@ -481,8 +481,9 @@ check("8 registration: a native client on a loopback address is accepted", st ==
 big = Browser().req("POST", base_url("/register"), b"{" + b"a" * 20000, {"Content-Type": "application/json"})[0]
 check("8 registration: a body that is too large or not JSON is refused", big == 400, big)
 # ======================================================================================================================
-# 8b · every refusal above is recorded with its person and reason (#566). With evidence on the record goes to otel_logs (checked in
-#      test/stepevidence.sh); here each pod writes the same refusal as one log line, which the recorder always writes.
+# 8b · every refusal above is recorded with its person and reason (#566). With evidence on the record goes to otel_logs; that the
+#      collector's NetworkPolicy admits ambit-auth's pod label is checked in test/chart.sh and in check 7 of test/stepevidence.sh. Here each
+#      pod writes the same refusal as one log line, which the recorder always writes.
 import re
 alog = kube("logs", "-l", "app.kubernetes.io/name=ambit-auth", "--tail=-1", "--prefix=false", "--since=1h")
 def logged(area, reason):

@@ -413,6 +413,17 @@ check_oa() { uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
 $1" <<<"$oa" || { echo "FAIL chart: $2"; exit 1; }; }
+# Every workload that sends records (AMBIT_OTLP_ENDPOINT) and every Gateway is admitted by the collector's NetworkPolicy: a new sender
+# that is not in its list would have its records dropped on a cluster that enforces NetworkPolicy.
+check_oa 'n=one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"][0]["from"]
+gw=set(n[0]["podSelector"]["matchExpressions"][0]["values"]); names=set(n[1]["podSelector"]["matchExpressions"][0]["values"])
+senders=[d for d in docs if d["kind"]=="Deployment" and any(e.get("name")=="AMBIT_OTLP_ENDPOINT" for c in d["spec"]["template"]["spec"]["containers"] for e in c.get("env",[]))]
+assert {d["metadata"]["name"] for d in senders}>={"ambit-guard","ambit-controller","ambit-console","ambit-auth"}, [d["metadata"]["name"] for d in senders]
+for d in senders:
+    l=d["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/name"]
+    assert l in names, (d["metadata"]["name"], l, names)
+gateways={d["metadata"]["name"] for d in docs if d["kind"]=="Gateway"}
+assert gateways<=gw and gw<=gateways, (gateways, gw)' "the collector's NetworkPolicy admits every workload that sends records and every Gateway"
 check_oa 'l=one("Gateway","ambit-public")["spec"]["listeners"]
 assert [(x["name"],x["hostname"],x["protocol"]) for x in l]==[("https","mcp-public.localtest.me","HTTPS"),("https-auth","auth.localtest.me","HTTPS")], l
 assert all(x["tls"]["mode"]=="Terminate" and x["tls"]["certificateRefs"]==[{"name":"ambit-public-tls"}] for x in l), l' "public Gateway: a second HTTPS listener for the sign-in host, same certificate, no HTTP listener"

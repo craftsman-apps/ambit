@@ -75,6 +75,40 @@ refuse 'docker exec ambit-control-plane crictl ps'
 refuse 'docker stop ambit-control-plane'
 refuse 'docker rm -f ambit-control-plane'
 refuse 'docker kill ambit-control-plane'
+# Refused: a heredoc or -c script that a shell runs, a command after a quoted separator, `env -i` / `env -u`, numeric addresses,
+# addresses and names built from variables of the same command.
+refuse $'bash <<EOF\nkubectl get pods\nEOF'
+refuse $'cat <<EOF | bash\nkubectl get pods\nEOF'
+refuse $'KUBECONFIG=/tmp/own bash <<\'EOF\'\ncurl http://localhost:8080/\nEOF'
+refuse "bash -c 'echo \"a;b\"; kubectl get pods'"
+refuse 'echo "a; b" ; kubectl get pods'
+refuse 'echo "$(kubectl get pods)"'
+refuse 'echo "x" && kubectl --context kind-ambit get pods'
+refuse 'eval "kubectl get pods"'
+refuse 'xargs -I{} sh -c "kubectl get pod {}"'
+refuse 'env -u FOO kubectl get pods'
+refuse 'env -u FOO curl http://localhost:8080/'
+refuse 'env KUBECONFIG=~/.kube/config kubectl get pods'
+refuse "env -S 'kubectl get pods'"
+refuse 'KUBECONFIG=/tmp/own env -i kubectl get pods'
+refuse 'curl http://2130706433:8080/'
+refuse 'curl http://0x7f000001:8080/'
+refuse 'curl http://017700000001:8080/'
+refuse 'curl http://0x7f.0.0.1:8080/'
+refuse 'curl http://0177.0.0.1:8080/'
+refuse 'nc 2130706433 8080'
+refuse 'host=localhost; port=8080; curl $host:$port'
+refuse 'host=localhost; curl http://${host}:8080/'
+refuse 'port=8443; curl localhost:$port'
+refuse 'export H=localtest.me; curl http://console.$H:8080/'
+refuse 'k=kubectl; $k get pods'
+refuse 'ctx=kind-ambit; KUBECONFIG=/tmp/own kubectl --context $ctx get pods'
+KUBECONFIG=/tmp/own/kubeconfig expect 2 Bash 'env -i kubectl get pods'   # the session's own file is not inherited
+KUBECONFIG=/tmp/own/kubeconfig expect 2 Bash 'env -i PATH=/usr/bin kubectl get pods'
+KUBECONFIG=/tmp/own/kubeconfig expect 2 Bash 'env -u KUBECONFIG kubectl get pods'
+KUBECONFIG=/tmp/own/kubeconfig expect 2 Bash 'unset KUBECONFIG; kubectl get pods'
+KUBECONFIG=/tmp/own/kubeconfig expect 2 Bash 'KUBECONFIG=/tmp/own/kubeconfig env -i kubectl get pods'
+expect 2 WebFetch 'http://2130706433:8080/'
 expect 2 WebFetch 'http://console.localtest.me:8080/'
 expect 2 mcp__playwright__browser_navigate 'http://localhost:8080/'
 expect 2 mcp__example__http_request 'http://127.0.0.1:8080/'
@@ -115,8 +149,27 @@ allow 'git commit -m "refuse curl to console.localtest.me:8080 and kubectl on ki
 allow 'gh pr create --body "docker exec ambit-control-plane is refused"'
 allow 'sed -i s/localhost:8080/localhost:5173/ web/README.md'
 allow 'go test ./...'
+# Allowed: a separator or a heredoc that is only text; an own kubeconfig set with env.
+allow 'echo "run kubectl get pods; then stop"'
+allow "printf '%s\n' 'kubectl get pods | grep x'"
+allow 'git commit -m "docs: kubectl get pods && helm ls; curl localhost:8080"'
+allow $'cat <<\'EOF\'\nkubectl get pods\ncurl http://localhost:8080/\nEOF'
+allow $'cat > notes.md <<EOF\nkubectl --context kind-ambit get pods; docker rm -f ambit-control-plane\nEOF'
+allow $'gh pr create --body "$(cat <<\'EOF\'\nUse kubectl get pods; curl localhost:8080\nEOF\n)"'
+allow $'cat <<-EOF\n\tkubectl get pods\n\tEOF\nls'
+allow 'env KUBECONFIG=/tmp/own/kubeconfig kubectl get pods'
+allow 'env -i KUBECONFIG=/tmp/own/kubeconfig PATH=/usr/bin kubectl get pods'
+allow 'env -u FOO KUBECONFIG=/tmp/own/kubeconfig kubectl get pods'
+allow "env -S 'kubectl --kubeconfig /tmp/own/kubeconfig get pods'"
+allow 'unset KUBECONFIG; KUBECONFIG=/tmp/own/kubeconfig kubectl get pods'
+allow 'curl http://2130706433:18080/'
+allow 'curl http://3232235777:8080/'
+allow 'nc 100000000 8080'
+allow 'host=localhost; port=5173; curl $host:$port'
+allow 'k=kubectl; $k config current-context'
 allow 'ls'
 KUBECONFIG=/tmp/own/kubeconfig expect 0 Bash 'kubectl get pods'   # the session's own environment
+KUBECONFIG=/tmp/own/kubeconfig expect 0 Bash 'env -u FOO kubectl get pods'
 
 : > "$home/off"; rm -f "$AMBIT_AGENT_GUARD_MARKER"   # marker off: nothing is refused
 refuse_off() { expect 0 Bash "$1"; }

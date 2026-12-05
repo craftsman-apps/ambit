@@ -371,6 +371,19 @@ func TestAuditRefusalsMode(t *testing.T) {
 		"/api/audit?refusals=true&from=nope":                  http.StatusBadRequest,
 		"/api/audit?refusals=true":                            http.StatusBadGateway, // reaches the store
 		"/api/audit?refusals=true&email=user01%40example.com": http.StatusBadGateway,
+		"/api/audit?tests=true&limit=1":                       http.StatusBadRequest,
+		"/api/audit?tests=true&offset=100":                    http.StatusBadRequest,
+		"/api/audit?refusals=true&limit=1":                    http.StatusBadRequest,
+		"/api/audit?approvals=true&offset=100":                http.StatusBadRequest,
+		"/api/audit?invalidKey=true&limit=1":                  http.StatusBadRequest,
+		"/api/audit?tests=yes":                                http.StatusBadRequest,
+		"/api/audit?tests=true&refusals=true":                 http.StatusBadRequest,
+		"/api/audit?tests=true&approvals=true":                http.StatusBadRequest,
+		"/api/audit?tests=true&invalidKey=true":               http.StatusBadRequest,
+		"/api/audit?tests=true&model=x":                       http.StatusBadRequest,
+		"/api/audit?tests=true&from=nope":                     http.StatusBadRequest,
+		"/api/audit?tests=true":                               http.StatusBadGateway,
+		"/api/audit?tests=true&email=user01%40example.com":    http.StatusBadGateway,
 	} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest("GET", u, nil))

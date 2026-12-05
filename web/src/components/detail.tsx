@@ -241,7 +241,7 @@ export function Facts({ items }: { items: [label: string, value: ReactNode][] })
 }
 
 type Q = Pick<UseQueryResult, "isLoading" | "isError" | "error" | "refetch">;
-const Lines = () => (
+export const Lines = () => (
   <div className="space-y-2" aria-hidden>
     {[0, 1, 2].map((i) => <div key={i} className="h-4 rounded bg-line-soft motion-safe:animate-pulse" style={{ width: `${90 - i * 15}%` }} />)}
   </div>
@@ -279,11 +279,12 @@ export function DangerZone({ children }: { children: ReactNode }) {
 // Not allowed is told in words, whatever the server said: a 403 never shows as "403" or as the raw message.
 export const errorText = (e: unknown, what = "this") => e instanceof ApiError && e.status === 403 ? forbiddenText(what) : e instanceof Error ? e.message : String(e);
 
-function ErrorWithRetry({ error, onRetry, what }: { error: unknown; onRetry: () => void; what?: string }) {
+// onRetry: left out when a second read would say the same (no audit trail), so there is no button.
+export function ErrorWithRetry({ error, onRetry, what }: { error: unknown; onRetry?: () => void; what?: string }) {
   return (
     <div className="flex flex-wrap items-center gap-3" role="alert">
       <p className="text-bad">{errorText(error, what)}</p>
-      <Button type="button" variant="outline" className="w-auto" onClick={onRetry}>Retry</Button>
+      {onRetry && <Button type="button" variant="outline" className="w-auto" onClick={onRetry}>Retry</Button>}
     </div>
   );
 }

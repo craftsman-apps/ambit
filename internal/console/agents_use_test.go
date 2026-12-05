@@ -22,8 +22,8 @@ func TestShapeAgentUse(t *testing.T) {
 		many = append(many, agentToolUse{Server: "crm", Tool: fmt.Sprintf("t%02d", i), Calls: uint64(i)})
 	}
 	got := shapeAgentUse([]string{"a-bot", "b-bot", "c-bot"}, map[string]time.Time{"a-bot": t0},
-		map[string][]agentToolUse{"a-bot": many, "b-bot": {{Server: "wiki", Tool: "search", Calls: 3}}})
-	if len(got) != 3 || got[0].LastUsed == nil || !got[0].LastUsed.Equal(t0) || got[0].Calls != 78 || len(got[0].Tools) != agentUseTools || got[0].ToolsMore != 2 {
+		map[string][]agentToolUse{"a-bot": many, "b-bot": {{Server: "wiki", Tool: "search", Calls: 3}}}, map[string]uint64{"a-bot": 5})
+	if len(got) != 3 || got[0].LastUsed == nil || !got[0].LastUsed.Equal(t0) || got[0].Calls != 78 || len(got[0].Tools) != agentUseTools || got[0].ToolsMore != 2 || got[0].Refused != 5 {
 		t.Errorf("a-bot: %+v", got[0])
 	}
 	if got[1].LastUsed != nil || got[1].Calls != 3 || got[1].ToolsMore != 0 || !reflect.DeepEqual(got[1].Tools, []agentToolUse{{"wiki", "search", 3}}) {
@@ -31,7 +31,7 @@ func TestShapeAgentUse(t *testing.T) {
 	}
 	// an agent with no call: null lastUsed and an empty list (not null), so the page can tell "none" from "unknown"
 	b, _ := json.Marshal(got[2])
-	if string(b) != `{"name":"c-bot","lastUsed":null,"calls":0,"tools":[],"toolsMore":0}` {
+	if string(b) != `{"name":"c-bot","lastUsed":null,"calls":0,"refused":0,"tools":[],"toolsMore":0}` {
 		t.Errorf("c-bot: %s", b)
 	}
 }
@@ -105,9 +105,13 @@ func TestAgentUseOnClickHouse(t *testing.T) {
 	put(day(3, 9), gwMCP("crm", "read_contact", "tools/call", "ana@example.com", "200", ag("grok-bot")))
 	put(day(2, 9), gwMCP("crm", "read_contact", "tools/call", "ana@example.com", "200", ag("grok-bot")))
 	put(day(1, 9), gwMCP("wiki", "search", "tools/call", "ana@example.com", "200", ag("grok-bot")))
-	put(day(1, 10), gwMCP("wiki", "search", "tools/call", "ana@example.com", "403", with(ag("grok-bot"), rec{"error": "authorization denied for tool search"}))) // refused: the last use, not a tool used
-	put(day(1, 11), gwMCP("wiki", "search", "tools/list", "ana@example.com", "200", ag("grok-bot")))                                                             // a protocol message: not counted as a tool
-	put(day(40, 9), gwMCP("crm", "old_tool", "tools/call", "ana@example.com", "200", ag("grok-bot")))                                                            // before the period of the tool counts
+	put(day(1, 10), gwMCP("wiki", "search", "tools/call", "ana@example.com", "403", with(ag("grok-bot"), rec{"error": "authorization denied for tool search"})))                // refused: the last use, not a tool used
+	put(day(1, 11), gwMCP("wiki", "search", "tools/list", "ana@example.com", "200", ag("grok-bot")))                                                                            // a protocol message: not counted as a tool
+	put(day(40, 9), gwMCP("crm", "old_tool", "tools/call", "ana@example.com", "200", ag("grok-bot")))                                                                           // before the period of the tool counts
+	put(day(1, 10), gwMCP("crm", "delete_contact", "tools/call", "ana@example.com", "403", with(ag("grok-bot"), rec{"error": "authorization denied for tool delete_contact"}))) // refused, and a tool that was only refused
+	put(day(1, 10), gwMCP("crm", "read_contact", "tools/call", "ana@example.com", "429", with(ag("grok-bot"), rec{"error": "rate limit exceeded"})))                            // refused by a budget
+	put(day(1, 10), gwMCP("crm", "read_contact", "tools/call", "ana@example.com", "500", with(ag("grok-bot"), rec{"error": "upstream failed"})))                                // failed: neither accepted nor refused
+	put(day(40, 9), gwMCP("crm", "delete_contact", "tools/call", "ana@example.com", "403", with(ag("grok-bot"), rec{"error": "authorization denied for tool delete_contact"}))) // before the period
 	put(day(1, 12), gwMCP("crm", "read_contact", "tools/call", "bob@example.com", "200", ag("other-bot")))
 	put(day(1, 13), gwMCP("crm", "read_contact", "tools/call", "bob@example.com", "200", nil)) // a person's own call: no agent
 	use, counted, err := a.AgentUse(ctx, []string{"grok-bot", "new-bot"}, day(60, 0), now)
@@ -115,7 +119,8 @@ func TestAgentUseOnClickHouse(t *testing.T) {
 		t.Fatalf("%v %q %+v", err, counted, use)
 	}
 	g := use[0]
-	if g.LastUsed == nil || g.LastUsed.Before(day(1, 11)) || g.Calls != 3 ||
+	if g.LastUsed == nil || g.LastUsed.Before(day(1, 11)) || g.Calls != 3 || g.Refused != 3 || // the wiki search, the delete and the rate limit; not the 500, not the old one
+
 		!reflect.DeepEqual(g.Tools, []agentToolUse{{"crm", "read_contact", 2}, {"wiki", "search", 1}}) {
 		t.Errorf("grok-bot: %+v", g)
 	}
@@ -158,7 +163,7 @@ func (c useConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue
 	case strings.Contains(q, "minOrNull(day)"):
 		return &useRows{cols: 1, rows: [][]driver.Value{{time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)}}}, nil
 	case q == agentToolsSQL:
-		return &useRows{cols: 4, rows: c.d.tools}, nil
+		return &useRows{cols: 5, rows: c.d.tools}, nil
 	}
 	return nil, fmt.Errorf("unexpected query: %s", q)
 }
@@ -196,9 +201,9 @@ func TestAgentUseSummaryMissingAndFailing(t *testing.T) {
 		}
 	}
 
-	d = &useDB{view: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC), tools: [][]driver.Value{{"grok-bot", "crm", "read_contact", uint64(4)}}}
+	d = &useDB{view: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC), tools: [][]driver.Value{{"grok-bot", "crm", "read_contact", uint64(4), uint64(1)}, {"grok-bot", "wiki", "search", uint64(0), uint64(2)}}}
 	use, counted, err = (&Audit{DB: sql.OpenDB(d)}).AgentUse(context.Background(), []string{"grok-bot"}, since, now)
-	if err != nil || counted != "2026-11-30" || use[0].Calls != 4 {
+	if err != nil || counted != "2026-11-30" || use[0].Calls != 4 || use[0].Refused != 3 || len(use[0].Tools) != 1 { // a tool that was only refused is not named as used
 		t.Fatalf("there: %v %q %+v", err, counted, use)
 	}
 

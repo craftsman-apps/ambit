@@ -12,7 +12,8 @@ import (
 	"github.com/craftsman-apps/ambit/internal/identity"
 )
 
-// GET /api/usage/agents (#407): when each agent was last used and which tools it used in the last 30 days. EXPERIMENTAL
+// GET /api/usage/agents (#407): when each agent was last used, which tools it used in the last 30 days, and how many of its
+// tool calls policy refused in the same days. EXPERIMENTAL
 // with the agent API (docs/agents.md). The Agents page reads it; the answer is for the caller's own agents, for one agent
 // the caller may see (?agent=<name>), or, for admins, every agent (?all=true). It reads the gateway's call records (last
 // use, the time of the newest call with the agent's name) and the daily usage summary (the tools, counted per day), so
@@ -33,16 +34,17 @@ type agentUse struct {
 	Name      string         `json:"name"`
 	LastUsed  *time.Time     `json:"lastUsed"` // null: the agent has no call in the records
 	Calls     uint64         `json:"calls"`    // accepted tool calls in the period
+	Refused   uint64         `json:"refused"`  // tool calls with the agent's name that policy refused in the period (not a call with a key that was already deleted)
 	Tools     []agentToolUse `json:"tools"`    // the most used first
 	ToolsMore int            `json:"toolsMore"`
 }
 
-// shapeAgentUse puts the two reads together, one entry for each name (in the order given). tools must be sorted by calls,
-// the most used first.
-func shapeAgentUse(names []string, last map[string]time.Time, tools map[string][]agentToolUse) []agentUse {
+// shapeAgentUse puts the reads together, one entry for each name (in the order given). tools must be sorted by calls,
+// the most used first, and hold only tools with an accepted call.
+func shapeAgentUse(names []string, last map[string]time.Time, tools map[string][]agentToolUse, refused map[string]uint64) []agentUse {
 	out := make([]agentUse, 0, len(names))
 	for _, n := range names {
-		u := agentUse{Name: n, Tools: []agentToolUse{}}
+		u := agentUse{Name: n, Tools: []agentToolUse{}, Refused: refused[n]}
 		if t, ok := last[n]; ok {
 			u.LastUsed = &t
 		}
@@ -65,8 +67,12 @@ WHERE Timestamp >= {from:DateTime64(9)} AND LogAttributes['ambit.kind'] = ''
   AND has({names:Array(String)}, LogAttributes['ambit.agent'])
 GROUP BY LogAttributes['ambit.agent']`
 
-const agentToolsSQL = `SELECT agent, server, tool, sum(calls) AS n FROM ` + callsTable + `
-WHERE day >= {dfrom:Date} AND day <= {dto:Date} AND has({names:Array(String)}, agent) AND tool != '' AND outcome IN ('ok', 'would-refuse', 'other')
+// One read for both counts. Accepted: the gateway served the call (allowed, or served in audit-only mode). Refused: the same class
+// as the Audit filter outcome=refused (a policy refusal: 401, 403, a budget's 429, a tool refusal). A call that failed for another
+// reason is neither.
+const agentToolsSQL = `SELECT agent, server, tool, sumIf(calls, outcome IN ('ok', 'would-refuse', 'other')) AS n, sumIf(calls, outcome = 'refused') AS refused
+FROM ` + callsTable + `
+WHERE day >= {dfrom:Date} AND day <= {dto:Date} AND has({names:Array(String)}, agent) AND tool != ''
 GROUP BY agent, server, tool
 ORDER BY agent, n DESC, server, tool`
 
@@ -77,6 +83,7 @@ ORDER BY agent, n DESC, server, tool`
 func (a *Audit) AgentUse(ctx context.Context, names []string, since time.Time, now time.Time) (use []agentUse, countedSince string, err error) {
 	last := map[string]time.Time{}
 	tools := map[string][]agentToolUse{}
+	refused := map[string]uint64{}
 	if len(names) > 0 {
 		rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"names": arrayLiteral(names),
 			"from": since.UTC().Format("2006-01-02 15:04:05.000000000")})), agentLastUsedSQL)
@@ -112,16 +119,20 @@ func (a *Audit) AgentUse(ctx context.Context, names []string, since time.Time, n
 		for rows.Next() {
 			var n string
 			var t agentToolUse
-			if err := rows.Scan(&n, &t.Server, &t.Tool, &t.Calls); err != nil {
+			var r uint64
+			if err := rows.Scan(&n, &t.Server, &t.Tool, &t.Calls, &r); err != nil {
 				return nil, "", err
 			}
-			tools[n] = append(tools[n], t)
+			refused[n] += r
+			if t.Calls > 0 { // a tool that was only refused is counted in refused, not named as used
+				tools[n] = append(tools[n], t)
+			}
 		}
 		if err := rows.Err(); err != nil {
 			return nil, "", err
 		}
 	}
-	return shapeAgentUse(names, last, tools), countedSince, nil
+	return shapeAgentUse(names, last, tools, refused), countedSince, nil
 }
 
 // countedSinceDay: the summary table is created after the collector has created otel_logs (usage_store.go). "" with no error:

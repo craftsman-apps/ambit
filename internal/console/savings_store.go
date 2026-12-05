@@ -152,7 +152,7 @@ func EnsureSummaries(ctx context.Context, db execer, days, callDays int) error {
 			return fmt.Errorf("%s: %w", strings.SplitN(q, "\n", 2)[0], err)
 		}
 	}
-	return nil
+	return ensureCallsView(ctx, db)
 }
 
 // Summaries tracks whether the summary tables exist, for the Savings page.

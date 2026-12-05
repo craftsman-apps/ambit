@@ -229,6 +229,11 @@ scratch usage_guard
 out=$(gotest usage_guard '^TestUsageCountsGuardRefusalsLikeAudit$' 2>&1) || { echo "$out" | tail -30; fail "3 guard refusals in Usage and Audit on ClickHouse"; }
 grep -q -- "--- PASS: TestUsageCountsGuardRefusalsLikeAudit" <<<"$out" || fail "3 guard refusal test did not run: $(tail -5 <<<"$out")"
 
+# #565: the usage view is replaced when its rules change (a cluster that has the view from an older console).
+scratch usage_view_replace
+out=$(gotest usage_view_replace '^TestUsageViewIsReplacedWhenItsRulesChange$' 2>&1) || { echo "$out" | tail -30; fail "3 replacing the usage summary view on ClickHouse"; }
+grep -q -- "--- PASS: TestUsageViewIsReplacedWhenItsRulesChange" <<<"$out" || fail "3 usage view replacement test did not run: $(tail -5 <<<"$out")"
+
 # #407: the last use and the tools used of agents (GET /api/usage/agents).
 scratch agent_use
 out=$(gotest agent_use '^TestAgentUseOnClickHouse$' 2>&1) || { echo "$out" | tail -30; fail "3 agent use on ClickHouse"; }

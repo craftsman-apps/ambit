@@ -50,8 +50,9 @@ export type UsageSummary = {
   summary: boolean; from: string; to: string; days: number; countedSince?: string; costNote?: string; unpricedModels: string[];
   totals: Figures; daily: UsageDay[]; previous?: { totals: Figures; daily: UsageDay[] };
 };
-// Same endpoint and period as the Usage page, so each day is the same number there (compare=true adds the 7 days before).
-export const useUsageSummary = () => useQuery({ queryKey: ["usage-summary", "7d"], enabled: useIsAdmin(), retry: false, refetchInterval: 60_000,
+// Same endpoint, period and query key as the Usage page on 7 days (apiQuery in lib/usage.ts), so both pages share one cached
+// answer and each day is the same number there (compare=true adds the 7 days before).
+export const useUsageSummary = () => useQuery({ queryKey: ["usage", "summary", "period=7d&compare=true"], enabled: useIsAdmin(), retry: false, refetchInterval: 60_000,
   queryFn: () => getJSON<UsageSummary>("/api/usage/summary?period=7d&compare=true") });
 
 export type CallLite = { time: string; email: string; method: string; server: string; tool: string; model: string; status: string; error: string; agent?: string };

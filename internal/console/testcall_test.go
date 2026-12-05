@@ -45,6 +45,7 @@ type mockGateway struct {
 	// use which Model (by Model name); chatStatus/chatBody, when set, are the answer of the chat call.
 	probeNotLoaded int
 	chatCut        bool // the chat answer says 200 and a length, then the connection ends early
+	mcpCut         bool // the answer to tools/call is one whole stream event, then the connection ends before the length it announced
 	// pods > 1: a gateway of several pods. Every new connection goes to the next pod, and the last pod has not loaded the key:
 	// it answers 403 as before the key is loaded. chatNotLoaded: only the chat call gets that plain 403.
 	pods          int
@@ -89,22 +90,28 @@ func (g *mockGateway) keyOf(value string) (Key, bool) {
 
 // serveLLM plays the LLM route: the Codex models route (the probe: only the identity gate) and the chat call (the key's own
 // target list, then the person's rules). No model is called.
+// podLoaded says whether the pod of this request's connection has loaded the key: with several pods, the last one has not.
+func (g *mockGateway) podLoaded(r *http.Request) bool {
+	if g.pods <= 1 {
+		return true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.conns == nil {
+		g.conns = map[string]int{}
+	}
+	pod, seen := g.conns[r.RemoteAddr]
+	if !seen {
+		pod = len(g.conns) % g.pods
+		g.conns[r.RemoteAddr] = pod
+	}
+	return pod != g.pods-1
+}
+
 func (g *mockGateway) serveLLM(w http.ResponseWriter, r *http.Request, value string) {
 	key, ok := g.keyOf(value)
-	if g.pods > 1 { // the pod of this connection has not loaded the key when it is the last one
-		g.mu.Lock()
-		if g.conns == nil {
-			g.conns = map[string]int{}
-		}
-		pod, seen := g.conns[r.RemoteAddr]
-		if !seen {
-			pod = len(g.conns) % g.pods
-			g.conns[r.RemoteAddr] = pod
-		}
-		g.mu.Unlock()
-		if pod == g.pods-1 {
-			ok = false
-		}
+	if !g.podLoaded(r) {
+		ok = false
 	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/models" && r.URL.Query().Get("client_version") != "":
@@ -198,7 +205,7 @@ func (g *mockGateway) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	key, ok := g.keyOf(value)
-	if !ok {
+	if !ok || !g.podLoaded(r) {
 		http.Error(w, "authorization failed", http.StatusForbidden)
 		return
 	}
@@ -245,6 +252,13 @@ func (g *mockGateway) serve(w http.ResponseWriter, r *http.Request) {
 		if g.rpcErrorCode != 0 { // a protocol error that is not a refusal, as the stream carries it
 			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": *req.ID, "error": map[string]any{"code": g.rpcErrorCode, "message": "Timeout"}})
 			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "event: message\ndata: %s\n\n", b)
+			return
+		}
+		if g.mcpCut {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Content-Length", "5000")
+			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": *req.ID, "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "half an answer"}}}})
 			fmt.Fprintf(w, "event: message\ndata: %s\n\n", b)
 			return
 		}
@@ -565,7 +579,7 @@ func TestGatewayClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr := g.hc.Transport.(*http.Transport)
+	tr := g.press().Transport.(*http.Transport)
 	if tr.Proxy != nil {
 		t.Error("the gateway client may use a proxy")
 	}
@@ -592,7 +606,7 @@ func TestGatewayClientFollowsNoRedirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := &TestKey{plain: "ambit_" + strings.Repeat("Z", 43)}
-	r, err := g.post(context.Background(), key, "", 1, "initialize", nil)
+	r, err := g.post(context.Background(), g.press(), key, "", 1, "initialize", nil)
 	if err != nil || r.status != http.StatusTemporaryRedirect {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -689,5 +703,39 @@ func TestAToolThatNeedsArgumentsIsReachedNotFailed(t *testing.T) {
 	res := decodeResult(t, f.call(t, "POST", "/api/test/server/crm/call", ck, map[string]any{"tool": "echo"}))
 	if res.Outcome != "failed" || !strings.Contains(res.Text, "echo returned an error: database is down") {
 		t.Errorf("another tool error: %+v", res)
+	}
+}
+
+// #577 item 2: a gateway of several pods; the server press uses one connection, so initialize and tools/list reach the same
+// pod, the one that answered initialize and so has loaded the key.
+func TestServerPressUsesOneConnectionSoInitializeAndTheCallReachTheSamePod(t *testing.T) {
+	f := newTestFixture(t)
+	f.gw.pods = 3
+	for _, path := range []string{"/api/test/server/crm/tools", "/api/test/server/crm/call"} {
+		body := map[string]any{}
+		if strings.HasSuffix(path, "/call") {
+			body = map[string]any{"tool": "read"}
+		}
+		r := f.call(t, "POST", path, f.cookie("user01@acme.com", RoleViewer), body)
+		if res := decodeResult(t, r); res.Outcome != "answered" {
+			t.Errorf("%s: %+v", path, res)
+		}
+	}
+	if n := len(f.gw.conns); n != 2 { // one connection for each press, not one for each request
+		t.Errorf("%d connections for 2 presses", n)
+	}
+}
+
+// #577 item 3: an answer that the connection cut off is a failure, not half an answer.
+func TestServerPressACutOffReplyIsAFailure(t *testing.T) {
+	f := newTestFixture(t)
+	f.gw.mcpCut = true
+	r := f.call(t, "POST", "/api/test/server/crm/call", f.cookie("user01@acme.com", RoleViewer), map[string]any{"tool": "read"})
+	res := decodeResult(t, r)
+	if res.Outcome != "failed" || !strings.Contains(res.Text, "cut off") {
+		t.Errorf("%+v", res)
+	}
+	if f.liveKeys(t) != 0 {
+		t.Error("the test key is still there")
 	}
 }

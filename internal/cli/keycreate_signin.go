@@ -7,10 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"runtime"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/craftsman-apps/ambit/internal/cli/out"
 )
@@ -38,18 +42,21 @@ type startAnswer struct {
 }
 
 func (d deviceSignIn) Authorize(ctx context.Context, console string, want signInRequest, req *http.Request) error {
-	hc := *d.HTTP(console)
-	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	hc := *consoleClient(d.HTTP, console)
 	var st startAnswer
 	code, msg, err := postJSON(ctx, &hc, console+"/auth/cli/start",
 		map[string]any{"name": want.Name, "scope": want.Scope, "days": want.Days, "machine": want.Machine}, &st)
 	if err != nil {
 		return &out.Error{What: "start the sign-in", Why: err.Error(), Next: "check --console-url " + console, Code: out.ExitFailed}
 	}
+	st.UserCode = plain(st.UserCode)
 	if code != http.StatusOK || st.UserCode == "" || st.DeviceSecret == "" {
 		next := "run ambit key create again"
 		if code == http.StatusBadRequest {
 			next = "check --scope, --name and --expires (the console may allow a shorter end date)"
+		}
+		if code == http.StatusConflict { // keys or the device sign-in are switched off: the console says which
+			next = "create the key in the console (" + console + "/keys), then run ambit key set --url <llm address>"
 		}
 		return &out.Error{What: "start the sign-in", Why: orStatus(msg, code), Next: next, Code: out.ExitFailed}
 	}
@@ -89,7 +96,7 @@ func (d deviceSignIn) Authorize(ctx context.Context, console string, want signIn
 		case code == http.StatusOK && ans.Status == "approved" && ans.Grant != "":
 			want.Hide(ans.Grant)
 			if want.Who != nil {
-				want.Who(ans.Email)
+				want.Who(plain(ans.Email))
 			}
 			req.Header.Set("Authorization", "Bearer "+ans.Grant)
 			return nil
@@ -142,7 +149,61 @@ func postJSON(ctx context.Context, hc *http.Client, url string, body, v any) (st
 		Error string `json:"error"`
 	}
 	json.Unmarshal(raw, &e)
-	return resp.StatusCode, e.Error, nil
+	return resp.StatusCode, plain(e.Error), nil
+}
+
+// plain removes the characters that a terminal reads as commands or that change how text is laid out: control
+// characters (an escape sequence), format characters (bidirectional marks, zero-width characters) and line and
+// paragraph separators. Every string that the console sends and the command prints goes through it.
+func plain(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// consoleClient is the client for the console's sign-in and key requests: it never follows a redirect, and with a plain
+// http address it connects only to a loopback address (see loopbackOnly).
+func consoleClient(httpFor func(string) *http.Client, console string) *http.Client {
+	hc := *httpFor(console)
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if u, err := url.Parse(console); err == nil && u.Scheme == "http" {
+		return loopbackOnly(&hc)
+	}
+	return &hc
+}
+
+// loopbackOnly returns a client that connects only to a loopback address, never through a proxy. A plain http console is
+// allowed only on this computer (isLocalConsole checks the name); this checks the address that the connection really
+// goes to, so a name that resolves elsewhere cannot make the key leave the computer. The check runs on the open
+// connection, before anything is sent.
+func loopbackOnly(c *http.Client) *http.Client {
+	tr, ok := c.Transport.(*http.Transport)
+	if c.Transport == nil || !ok {
+		tr, _ = http.DefaultTransport.(*http.Transport)
+	}
+	tr = tr.Clone()
+	tr.Proxy = nil
+	dial := tr.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		if ta, ok := conn.RemoteAddr().(*net.TCPAddr); !ok || !ta.IP.IsLoopback() {
+			conn.Close()
+			return nil, fmt.Errorf("%s is not a loopback address: a plain http console is allowed only on this computer", addr)
+		}
+		return conn, nil
+	}
+	out := *c
+	out.Transport = tr
+	return &out
 }
 
 // openBrowser opens the page in the person's browser. It is best effort.

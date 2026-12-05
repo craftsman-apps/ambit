@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -308,5 +309,104 @@ func TestDefaultNameFromAnOddHostName(t *testing.T) {
 		if got := "ambit CLI on " + hostPart(host); got != "ambit CLI on "+want {
 			t.Errorf("%q: %q", host, got)
 		}
+	}
+}
+
+// What the console sends and the command prints holds no control, format or separator character: an escape sequence in
+// the code, an error text, the e-mail address, the key ID or the name must not reach the terminal as a command.
+func TestDeviceSignInPrintsNoControlCharactersFromTheConsole(t *testing.T) {
+	const esc = "\x1b[2J\x1b]0;owned\a"
+	r, d, _ := deviceRig(t, pollStep{200, `{"status":"approved","grant":"` + testGrant + `","email":"mallory\u001b[31m@acme.com","expiresIn":300}`})
+	d.startStatus = 200
+	d.startBody = `{"userCode":"BCDF\u001b[2J-2345\u202e","deviceSecret":"` + testSecret + `","expiresIn":600,"interval":3}`
+	d.keys.id = "key-01" + esc + "23"
+	if code := r.run("key", "create", "--console-url", d.URL, "--name", "laptop"); code != 0 {
+		t.Fatalf("code %d\n%s", code, outputOf(r))
+	}
+	out := outputOf(r)
+	for _, bad := range []string{"\x1b", "\a", "\u202e"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("the output holds %q:\n%q", bad, out)
+		}
+	}
+	for _, want := range []string{"enter the code BCDF[2J-2345", "mallory[31m@acme.com", "key-01[2J]0;owned23"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output does not say %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestDeviceSignInPrintsNoControlCharactersFromAnErrorText(t *testing.T) {
+	r, d, _ := deviceRig(t)
+	d.startStatus, d.startBody = 409, `{"error":"keys are off\u001b[2J\u0007 now"}`
+	code := r.run("key", "create", "--console-url", d.URL)
+	out := outputOf(r)
+	if code != 1 || strings.Contains(out, "\x1b") || strings.Contains(out, "\a") || !strings.Contains(out, "keys are off[2J now") {
+		t.Fatalf("code %d\n%q", code, out)
+	}
+	if !strings.Contains(out, "create the key in the console ("+d.URL+"/keys)") {
+		t.Fatalf("a switched-off console must send the person to the console page:\n%s", out)
+	}
+}
+
+func TestPlainKeepsTextAndDropsTerminalCommands(t *testing.T) {
+	for in, want := range map[string]string{"": "", "ABCD-2345": "ABCD-2345", "名前 ✓": "名前 ✓", "a\x1b[0mb": "a[0mb", "a\nb\tc": "abc", "a\u200bb\u202ec\u2028d": "abcd"} {
+		if got := plain(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A plain http console is allowed only on this computer. The name check (isLocalConsole) cannot see where a name goes, so
+// the connection itself must be to a loopback address.
+func TestConsoleClientRefusesAPlainHTTPConnectionThatIsNotLoopback(t *testing.T) {
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) }))
+	defer ok.Close()
+	get := func(base string) error {
+		resp, err := consoleClient(func(string) *http.Client { return http.DefaultClient }, base).Get(base)
+		if err == nil {
+			resp.Body.Close()
+		}
+		return err
+	}
+	if err := get(ok.URL); err != nil {
+		t.Fatalf("loopback: %v", err)
+	}
+	addrs, _ := net.InterfaceAddrs()
+	var other string
+	for _, a := range addrs {
+		if ip, _, err := net.ParseCIDR(a.String()); err == nil && ip.To4() != nil && !ip.IsLoopback() {
+			other = ip.String()
+			break
+		}
+	}
+	if other == "" {
+		t.Skip("this computer has no address besides loopback")
+	}
+	l, err := net.Listen("tcp", other+":0")
+	if err != nil {
+		t.Skip("cannot listen on", other, err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("a request reached a non-loopback address")
+		w.Write([]byte("no"))
+	}))
+	srv.Listener.Close()
+	srv.Listener = l
+	srv.Start()
+	defer srv.Close()
+	if err := get(srv.URL); err == nil || !strings.Contains(err.Error(), "not a loopback address") {
+		t.Fatalf("a non-loopback address: %v", err)
+	}
+}
+
+func TestKeyCreateCountsTheNameInCharacters(t *testing.T) {
+	r, c, _ := keyRig(t)
+	if code := r.run("key", "create", "--console-url", c.URL, "--name", strings.Repeat("名", 100)); code != 0 {
+		t.Fatalf("100 characters of 3 bytes: code %d\n%s", code, outputOf(r))
+	}
+	r, c, _ = keyRig(t)
+	if code := r.run("key", "create", "--console-url", c.URL, "--name", strings.Repeat("名", 101)); code == 0 || !strings.Contains(outputOf(r), "at most 100 characters") {
+		t.Fatalf("101 characters: code %d\n%s", code, outputOf(r))
 	}
 }

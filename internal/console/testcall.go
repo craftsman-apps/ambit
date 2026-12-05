@@ -447,9 +447,14 @@ func (g *GatewayClient) callTool(ctx context.Context, hc *http.Client, key *Test
 		return res
 	}
 	took := fmt.Sprintf("%.1f s", time.Since(t0).Seconds())
-	// Refused: HTTP 403, or the gateway's JSON-RPC error -32602 (an unknown or not allowed tool). Another protocol error (a
-	// timeout of the server, for example) is a failure.
-	if r.status == http.StatusForbidden || (r.rpc.Error != nil && r.rpc.Error.Code == rpcInvalidParams) {
+	// A plain 403 is the gateway's answer to a key that the pod has not loaded (a new connection can reach such a pod): it says
+	// nothing about the rules. The denial of a tool is the JSON-RPC error -32602 (HTTP 400). Another protocol error (a timeout of
+	// the server, for example) is a failure.
+	if r.status == http.StatusForbidden || r.status == http.StatusUnauthorized {
+		res.Outcome, res.Text = "refused", "The gateway did not accept the test key. Wait a moment and try again. If it happens again, tell an administrator."
+		return res
+	}
+	if r.rpc.Error != nil && r.rpc.Error.Code == rpcInvalidParams {
 		res.Outcome, res.Text = "refused", tool+" is not allowed for you: no access rule lets you use this tool, or the tool needs a sign-in of yours at the server (My connections)."
 		return res
 	}

@@ -914,6 +914,10 @@ func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter
 			return
 		}
 		narrowed := f != CallFilter{Offset: f.Offset, CallsOnly: f.CallsOnly} // any filter besides paging and protocol messages
+		if (refusals != "" || approvals != "" || invalid != "" || tests != "") && (q.Has("limit") || q.Has("offset")) {
+			writeErr(w, http.StatusBadRequest, "limit and offset are for the search of calls; the other searches show the newest 1000")
+			return
+		}
 		if tests != "" {
 			if tests != "true" || refusals != "" || approvals != "" || invalid != "" || narrowed {
 				writeErr(w, http.StatusBadRequest, "give tests=true, with an optional email")

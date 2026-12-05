@@ -328,7 +328,60 @@ func TestLiveLLMClauseReadsModelsWithOneList(t *testing.T) {
 	if m := ConsoleTestLLMLiveMissing(t.Context(), r, "ns", nil); !slices.Contains(m, "AgentgatewayModel list") {
 		t.Errorf("a failed List with no model object wanted must prove nothing: %v", m)
 	}
-	if m := missing(); len(m) < len(objs) {
-		t.Errorf("a failed List must leave every model object unproven: %v", m)
+	m := missing()
+	for _, o := range objs {
+		if !slices.Contains(m, o.GetName()) {
+			t.Errorf("a failed List must leave %s unproven: %v", o.GetName(), m)
+		}
+	}
+}
+
+// A stale Ambit object (one the controller no longer wants) blocks the model button only when it lacks its clause: a router
+// line without the refusal and a model object without its clause block it; the same objects with the clause do not.
+func TestLiveLLMClauseStaleModelAndRouterObjects(t *testing.T) {
+	a, b := withEndpoints(model("a", "model-a"), "http://second.svc:8000/v1"), model("b", "model-b")
+	rules := []v1.AccessRule{{ObjectMeta: metav1.ObjectMeta{Name: "all"}, Spec: v1.AccessRuleSpec{AllSignedIn: true, Models: []string{"a", "b", "auto"}}}}
+	res, _ := compileWithRouters([]v1.Model{a, b}, rules, router("auto", "Rules", "b", v1.RouterRoute{Model: "a", Keywords: []string{"x"}}))
+	AddConsoleTestLLMClause(res.Objects)
+	var routerObj, modelObj *unstructured.Unstructured
+	for _, o := range res.Objects {
+		switch {
+		case o.GetKind() == "AgentgatewayModel" && o.GetLabels()[RouterLabel] != "" && routerObj == nil:
+			routerObj = o
+		case llmModelObject(o) && modelObj == nil:
+			modelObj = o
+		}
+	}
+	if routerObj == nil || modelObj == nil {
+		t.Fatal("the compiled objects hold no router and no model object")
+	}
+	stale := func(o *unstructured.Unstructured, edit func(*unstructured.Unstructured)) []string {
+		c := o.DeepCopy()
+		c.SetName("old-" + o.GetName())
+		c.SetNamespace("ns")
+		labels := o.GetLabels()
+		labels["app.kubernetes.io/managed-by"] = "ambit"
+		c.SetLabels(labels)
+		c.SetOwnerReferences(nil)
+		edit(c)
+		r := fake.NewClientBuilder().WithObjects(c).Build()
+		return slices.DeleteFunc(ConsoleTestLLMLiveMissing(t.Context(), r, "ns", nil), func(n string) bool { return n == LLMAuthPolicy })
+	}
+	noEdit := func(*unstructured.Unstructured) {}
+	if m := stale(routerObj, noEdit); len(m) != 0 {
+		t.Errorf("a stale router with the refusal on its lines must not block: %v", m)
+	}
+	if m := stale(modelObj, noEdit); len(m) != 0 {
+		t.Errorf("a stale model object with its clause must not block: %v", m)
+	}
+	if m := stale(routerObj, func(c *unstructured.Unstructured) {
+		lines := routerLines(c)
+		for _, l := range lines {
+			m := l.(map[string]any)
+			m["when"] = strings.TrimSuffix(m["when"].(string), suffixOf(identity.NoConsoleTest))
+		}
+		_ = unstructured.SetNestedSlice(c.Object, lines, "spec", "virtualModel", "conditional", "targets")
+	}); len(m) != 1 {
+		t.Errorf("a stale router without the refusal must block: %v", m)
 	}
 }

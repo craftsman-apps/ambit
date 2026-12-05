@@ -45,6 +45,7 @@ type mockGateway struct {
 	// use which Model (by Model name); chatStatus/chatBody, when set, are the answer of the chat call.
 	probeNotLoaded int
 	chatCut        bool // the chat answer says 200 and a length, then the connection ends early
+	callNotLoaded  bool // tools/call gets the plain 403 of a pod that has not loaded the key (a reconnect reached it)
 	initCut        bool // the answer to initialize carries a session and is cut off before the length it announced
 	mcpCut         bool // the answer to tools/call is one whole stream event, then the connection ends before the length it announced
 	// pods > 1: a gateway of several pods. Every new connection goes to the next pod, and the last pod has not loaded the key:
@@ -206,7 +207,7 @@ func (g *mockGateway) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	key, ok := g.keyOf(value)
-	if !ok || !g.podLoaded(r) {
+	if !ok || !g.podLoaded(r) || (g.callNotLoaded && req.Method == "tools/call") {
 		http.Error(w, "authorization failed", http.StatusForbidden)
 		return
 	}
@@ -758,5 +759,19 @@ func TestServerPressClosesTheSessionOfACutOffInitialize(t *testing.T) {
 	}
 	if f.gw.deletes != 1 {
 		t.Errorf("the session of the cut-off initialize was not closed: %d", f.gw.deletes)
+	}
+}
+
+// A plain 403 on the call (the connection was closed and a new one reached a pod that has not loaded the key) is not "no access
+// rule lets you use this tool": the text says the gateway did not accept the key, as for the model press.
+func TestServerPressAPlain403OnTheCallIsNotSaidToBeMissingAccess(t *testing.T) {
+	f := newTestFixture(t)
+	f.gw.callNotLoaded = true
+	res := decodeResult(t, f.call(t, "POST", "/api/test/server/crm/call", f.cookie("user01@acme.com", RoleViewer), map[string]any{"tool": "read"}))
+	if res.Outcome != "refused" || strings.Contains(res.Text, "not allowed for you") || !strings.Contains(res.Text, "did not accept the test key") {
+		t.Errorf("%+v", res)
+	}
+	if f.liveKeys(t) != 0 {
+		t.Error("the test key is still there")
 	}
 }

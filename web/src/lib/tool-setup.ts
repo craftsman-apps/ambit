@@ -8,8 +8,8 @@ export type Setup = { llm: string; mcp: string; key: string; model: string; mode
 export type Block = { label: string; text: string; shells?: undefined } | { label: string; shells: Record<Shell, string>; text?: undefined };
 // A variant is another version of the same tool (opencode 2 and opencode 1). steps and blocks of the tab are the first one's.
 export type Variant = { id: string; title: string; steps: string[]; blocks: Block[] };
-// cli: the ambit connect command for the tools it supports (claude-code, codex, opencode, cursor), shown before the manual steps.
-export type ToolTab = { id: string; title: string; steps: string[]; blocks: Block[]; warning?: string; cli?: { command: string; note: string }; variants?: Variant[] };
+// cli: the ambit connect command for the tools it supports, written for each shell, shown before the manual steps.
+export type ToolTab = { id: string; title: string; steps: string[]; blocks: Block[]; warning?: string; cli?: { command: Record<Shell, string>; note: string }; variants?: Variant[] };
 
 export const shellNames: Record<Shell, string> = { bash: "bash / zsh", fish: "fish", powershell: "PowerShell" };
 
@@ -37,10 +37,22 @@ const vars = (pairs: [string, string][]): Record<Shell, string> => ({
 });
 const keepShell = "The variables last until you close the terminal. To keep them, add the same lines to your shell profile.";
 const askKey = "It asks for the key (the input is hidden), shows what it will change, and asks before it writes. The key goes to your keychain, not to a config file.";
-// The --model flags of an ambit connect command, the default first. A model ID that needs it is quoted for a POSIX shell.
-const shq = (s: string) => (/^[A-Za-z0-9._/:@+=-]+$/.test(s) || s === "<model-id>" ? s : `'${s.replace(/'/g, `'\\''`)}'`);
-const modelFlags = (ms: string[]) => ms.map((x) => ` --model ${shq(x)}`).join("");
-const connectCmd = (tool: string, llm: string, ms: string[]) => ({ command: `ambit connect ${tool} --url ${llm}${modelFlags(ms)}`, note: askKey });
+// One argument of a command line for a shell, as in QuoteArg in internal/cli/connect/shell.go: as it is when no shell
+// changes it, else in single quotes. A word that starts with = (zsh expands =name to a path) or @ (PowerShell splats
+// @name), or has == in it, is quoted. PowerShell
+// doubles a quote character (' and the four curly ones); fish puts a backslash before ' and before a backslash.
+export function quoteArg(sh: Shell, s: string): string {
+  if (s === "<model-id>" || (/^[A-Za-z0-9._/:+-][A-Za-z0-9._/:@+=-]*$/.test(s) && !s.includes("=="))) return s;
+  if (sh === "powershell") return `'${s.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
+  if (sh === "fish") return `'${s.replace(/[\\']/g, "\\$&")}'`;
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+// A command line written for each shell: build gets the function that quotes one argument.
+const perShell = (build: (arg: (s: string) => string) => string): Record<Shell, string> =>
+  ({ bash: build((s) => quoteArg("bash", s)), fish: build((s) => quoteArg("fish", s)), powershell: build((s) => quoteArg("powershell", s)) });
+// The --model flags of an ambit connect command, the default first.
+const modelFlags = (ms: string[], arg: (s: string) => string) => ms.map((x) => ` --model ${arg(x)}`).join("");
+const connectCmd = (tool: string, llm: string, ms: string[]) => ({ command: perShell((q) => `ambit connect ${tool} --url ${llm}${modelFlags(ms, q)}`), note: askKey });
 
 // The key the person saved goes into the keychain with this command (the address of the key's scope).
 export const keySetCommand = ({ llm, mcp }: { llm: string; mcp: string }, scope: Scope) => `ambit key set --url ${scope === "mcp" ? mcp : llm}`;
@@ -79,17 +91,19 @@ export function plainHttpRemote(url: string): boolean {
 }
 // The ambit connect command; --mcp-url when the key's scope has MCP and the tool can use the address.
 const connectWithMcp = (tool: string, llm: string, ms: string[], mcp: string, scope: Scope, note: string) =>
-  ({ command: `ambit connect ${tool} --url ${llm}${modelFlags(ms)}${scope === "both" ? ` --mcp-url ${mcp}` : ""}`, note });
+  ({ command: perShell((q) => `ambit connect ${tool} --url ${llm}${modelFlags(ms, q)}${scope === "both" ? ` --mcp-url ${mcp}` : ""}`), note });
 
 // What each tool gets from several models, the same as ambit connect (internal/cli/connectflow.go, modelNote):
 // opencode, Kilo Code, pi and Cursor get every model. Claude Code and Hermes get the default only: they read the list
 // from the gateway. Codex has no model list for a custom provider: config.toml has the default model, and each model
 // has a profile file (Codex 0.134.0 and later reads $CODEX_HOME/<name>.config.toml for codex --profile <name>).
 const several = (ms: string[], text: string) => (ms.length > 1 ? [text] : []);
-// A TOML basic string (a JSON string, but a raw DEL is not allowed in TOML). A lone surrogate cannot be written in TOML:
-// it becomes U+FFFD, as the CLI does. The same as tomlString in internal/cli/connect/tools_codex.go.
-const tomlStr = (s: string) =>
-  JSON.stringify(s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\ufffd")).replace(/\u007f/g, "\\u007f");
+// A TOML basic string and a YAML double-quoted string (a JSON string, but DEL and the C1 controls are escaped, and so are
+// U+2028 and U+2029, as Go does). A lone surrogate cannot be written in TOML: it becomes U+FFFD, as the CLI does.
+// The same as quotedString in internal/cli/connect/tools_codex.go.
+const quotedStr = (s: string) =>
+  JSON.stringify(s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\ufffd"))
+    .replace(/[\u007f-\u009f\u2028\u2029]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 // A plain name from a model ID: lowercase letters and digits joined by single dashes, at most 48 characters. The same as
 // codexProfileName and CodexProfiles in internal/cli/connect/codex_profiles.go (the Go test compares the texts, and both
 // test files have the same name cases). Models with one name get -2, -3, ... in the byte order of their IDs.
@@ -119,10 +133,10 @@ const codexTab = ({ llm, key }: Setup, ms: string[]): ToolTab => {
   const m = ms[0];
   const profiles = codexProfiles(ms);
   return { id: "codex", title: "Codex", cli: connectCmd("codex", llm, ms), blocks: [
-    { label: "~/.codex/config.toml", text: `model = ${tomlStr(m)}\nmodel_provider = "ambit"\n\n[model_providers.ambit]\nname = "Ambit"\nbase_url = ${tomlStr(`${llm}/v1`)}\nenv_key = "AMBIT_API_KEY"\nwire_api = "responses"` },
+    { label: "~/.codex/config.toml", text: `model = ${quotedStr(m)}\nmodel_provider = "ambit"\n\n[model_providers.ambit]\nname = "Ambit"\nbase_url = ${quotedStr(`${llm}/v1`)}\nenv_key = "AMBIT_API_KEY"\nwire_api = "responses"` },
     { label: "Key, in your terminal", shells: vars([["AMBIT_API_KEY", key]]) },
     ...profiles.map(({ name, id }) => ({ label: `~/.codex/${name}.config.toml`,
-      text: "# Written by `ambit connect codex`; `ambit disconnect codex` removes it. Start Codex with it: codex --profile " + name + `\nmodel = ${tomlStr(id)}\nmodel_provider = "ambit"` })),
+      text: "# Written by `ambit connect codex`; `ambit disconnect codex` removes it. Start Codex with it: codex --profile " + name + `\nmodel = ${quotedStr(id)}\nmodel_provider = "ambit"` })),
     ...(profiles.length ? [{ label: "Start Codex with the profile of a model, in your terminal", text: profiles.map(({ name }) => `codex --profile ${name}`).join("\n") }] : []),
   ], steps: [
     "Add the settings to ~/.codex/config.toml. Put model and model_provider above the first [table] line.",
@@ -166,14 +180,14 @@ export function toolTabs({ llm, mcp, key, model, models }: Setup, scope: Scope):
       "Merge the provider into ~/.config/opencode/opencode.json. Keep your other settings.",
       "Set AMBIT_API_KEY in your terminal: opencode reads the key from it. " + keepShell + " Start opencode from that terminal.",
     ] };
-    tabs.push({ id: "opencode", title: "opencode", cli: { command: `ambit connect opencode --url ${llm}${modelFlags(ms)}`,
+    tabs.push({ id: "opencode", title: "opencode", cli: { command: perShell((q) => `ambit connect opencode --url ${llm}${modelFlags(ms, q)}`),
       note: askKey.replace("The key goes to your keychain, not to a config file.", `It finds your opencode version. For opencode 2 it also writes the key to ${ocKeyFile}, readable only by you: opencode cannot run a command to read the key, and its background service does not see your terminal.`) },
       steps: opencode2.steps, blocks: opencode2.blocks, variants: [opencode2, opencode1] });
     const keySet = { label: "Store the key, in your terminal (ambit CLI)", text: `ambit key set --url ${llm}` };
     tabs.push({ id: "hermes", title: "Hermes Agent", cli: connectWithMcp("hermes", llm, ms, mcp, scope,
       askKey + " Hermes runs ambit key print to read the key." + (scope === "both" ? ` The MCP server gets the key from ${hermesHeaderFile}, readable only by you; Node.js is needed.` : "")), blocks: [
       keySet,
-      { label: "~/.hermes/config.yaml", text: `model:\n  provider: custom:ambit\n  default: ${m}\n\nproviders:\n  ambit:\n    base_url: ${llm}/v1\n    api_mode: chat_completions\n    key_cmd: ambit key print --url ${llm}` },
+      { label: "~/.hermes/config.yaml", text: `model:\n  provider: custom:ambit\n  default: ${quotedStr(m)}\n\nproviders:\n  ambit:\n    base_url: ${llm}/v1\n    api_mode: chat_completions\n    key_cmd: ambit key print --url ${llm}` },
     ], steps: [
       "Store the key in your keychain with the ambit CLI: the command asks for the key (the input is hidden). Hermes runs ambit key print to read it, so no file holds the key.",
       "Merge the settings into ~/.hermes/config.yaml (Windows: %LOCALAPPDATA%\\hermes\\config.yaml). Replace your model block. Keep your other providers.",
@@ -201,7 +215,7 @@ export function toolTabs({ llm, mcp, key, model, models }: Setup, scope: Scope):
       "Merge the provider into ~/.pi/agent/models.json and the default model into ~/.pi/agent/settings.json (Windows: %USERPROFILE%\\.pi\\agent\\). Keep your other settings.",
       "Start pi and send one prompt. pi reads models.json again when you open /model.",
     ] });
-    const cursor: ToolTab = { id: "cursor", title: "Cursor", cli: { command: `ambit connect cursor --url ${llm}${modelFlags(ms)}`, note: "Cursor has no config file for this: the command prints these steps with your address and writes nothing." }, blocks: [
+    const cursor: ToolTab = { id: "cursor", title: "Cursor", cli: { command: perShell((q) => `ambit connect cursor --url ${llm}${modelFlags(ms, q)}`), note: "Cursor has no config file for this: the command prints these steps with your address and writes nothing." }, blocks: [
       { label: "OpenAI API Key", text: key },
       { label: "Override OpenAI Base URL", text: `${llm}/v1` },
       ...ms.map((x) => ({ label: ms.length > 1 ? `Model name: ${x}` : "Model name", text: x })),

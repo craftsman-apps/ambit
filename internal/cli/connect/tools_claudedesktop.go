@@ -135,7 +135,7 @@ func UnplanSecretFile(rec FileRecord, current []byte, exists bool) *Disconnected
 		return r
 	}
 	if FileSum(current) != rec.SHA256 || !headerLine.Match(current) {
-		r.Notes = append(r.Notes, rec.Path+" was changed after connect; left as it is (it may hold a key: delete it when you no longer need it)")
+		r.Notes, r.Left = append(r.Notes, rec.Path+" was changed after connect; left as it is (it may hold a key: delete it when you no longer need it)"), 1
 		return r
 	}
 	r.Delete, r.RemoveDirs = true, rec.Dirs

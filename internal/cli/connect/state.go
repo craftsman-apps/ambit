@@ -55,6 +55,9 @@ type FileRecord struct {
 	// Owned marks a whole file that only Ambit wrote and that holds no secret (a Codex profile file). SHA256 is the
 	// hash of what connect wrote, so disconnect deletes the file only while it is unchanged.
 	Owned bool `json:"owned,omitempty"`
+	// Earlier is the record this one replaced. Only a pending record has it: if connect stopped before it wrote the
+	// file, the file still matches Earlier and disconnect (or the next connect) works from that.
+	Earlier *FileRecord `json:"earlier,omitempty"`
 }
 
 // Entry is one JSON member Ambit wrote. Wrote and Previous are JSON texts; Previous nil means the member did not

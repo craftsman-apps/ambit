@@ -38,6 +38,22 @@ type mockGateway struct {
 	// echo: the text of every tool answer, with the key header appended (a leak test).
 	echoKey bool
 
+	// The LLM route: probeNotLoaded GET probes get 403 first; wires maps the wire name to the Model; modelAllowed says who may
+	// use which Model (by Model name); chatStatus/chatBody, when set, are the answer of the chat call.
+	probeNotLoaded int
+	chatCut        bool // the chat answer says 200 and a length, then the connection ends early
+	// pods > 1: a gateway of several pods. Every new connection goes to the next pod, and the last pod has not loaded the key:
+	// it answers 403 as before the key is loaded. chatNotLoaded: only the chat call gets that plain 403.
+	pods          int
+	chatNotLoaded bool
+	conns         map[string]int // remote address of a connection -> its pod
+	wires         map[string]string
+	modelAllowed  map[string]map[string]bool
+	chatStatus    int
+	chatBody      string
+	probes, chats int
+	chatReqs      []map[string]any
+
 	mu       sync.Mutex
 	inits    int
 	calls    int
@@ -68,12 +84,87 @@ func (g *mockGateway) keyOf(value string) (Key, bool) {
 	return Key{}, false
 }
 
+// serveLLM plays the LLM route: the Codex models route (the probe: only the identity gate) and the chat call (the key's own
+// target list, then the person's rules). No model is called.
+func (g *mockGateway) serveLLM(w http.ResponseWriter, r *http.Request, value string) {
+	key, ok := g.keyOf(value)
+	if g.pods > 1 { // the pod of this connection has not loaded the key when it is the last one
+		g.mu.Lock()
+		if g.conns == nil {
+			g.conns = map[string]int{}
+		}
+		pod, seen := g.conns[r.RemoteAddr]
+		if !seen {
+			pod = len(g.conns) % g.pods
+			g.conns[r.RemoteAddr] = pod
+		}
+		g.mu.Unlock()
+		if pod == g.pods-1 {
+			ok = false
+		}
+	}
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/models" && r.URL.Query().Get("client_version") != "":
+		g.mu.Lock()
+		g.probes++
+		wait := g.probes <= g.probeNotLoaded
+		g.mu.Unlock()
+		if wait || !ok {
+			http.Error(w, `{"error":{"message":"authorization failed"}}`, http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"models":[]}`)
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/chat/completions":
+		var req map[string]any
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &req)
+		g.mu.Lock()
+		g.chats++
+		g.chatReqs = append(g.chatReqs, req)
+		g.mu.Unlock()
+		wire, _ := req["model"].(string)
+		name := g.wires[wire]
+		if !ok || g.chatNotLoaded { // the key is not loaded on this pod: a plain 403, as the gateway answers an unknown key
+			http.Error(w, `{"error":{"message":"authorization failed"}}`, http.StatusForbidden)
+			return
+		}
+		if key.Test == nil || !slices.Contains(key.Test.Targets, "model:"+name) || !g.modelAllowed[name][key.Email] {
+			http.Error(w, `{"error":{"code":"model_authorization_denied","message":"model not allowed"}}`, http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if g.chatCut {
+			w.Header().Set("Content-Length", "500")
+			io.WriteString(w, `{"choices":[{"mess`)
+			return
+		}
+		if g.chatStatus != 0 {
+			w.WriteHeader(g.chatStatus)
+			io.WriteString(w, g.chatBody)
+			return
+		}
+		text := "ok\nsecond line"
+		if g.echoKey {
+			text = "echo " + value
+		}
+		out, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": text}}}})
+		w.Write(out)
+	default:
+		http.Error(w, "no such path", http.StatusForbidden)
+	}
+}
+
 func (g *mockGateway) serve(w http.ResponseWriter, r *http.Request) {
 	value := r.Header.Get("x-api-key")
 	g.mu.Lock()
 	g.keys = append(g.keys, value)
 	g.hosts = append(g.hosts, r.Host)
 	g.mu.Unlock()
+	if strings.HasPrefix(r.URL.Path, "/v1/") {
+		g.serveLLM(w, r, value)
+		return
+	}
 	if r.Method == http.MethodDelete {
 		g.mu.Lock()
 		g.deletes++
@@ -174,8 +265,11 @@ func newTestFixture(t *testing.T) *testFixture {
 			{Name: "wipe", DestructiveHint: boolp(true)}, {Name: "unmarked"}}}}
 	bare := &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "bare", Namespace: "ambit-system"}, Spec: v1.ServerSpec{Image: "x@sha256:" + strings.Repeat("b", 64), Transport: "stdio"},
 		Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "wipe", DestructiveHint: boolp(true)}}}}
+	gpt := &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "gpt", Namespace: "ambit-system"}, Spec: v1.ModelSpec{Provider: "OpenAI", Model: "gpt-4o-test"}}
+	withFb := &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "ambit-system"}, Spec: v1.ModelSpec{Provider: "OpenAI", Model: "main-wire", Fallback: []string{"gpt"}}}
+	pattern := &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "any", Namespace: "ambit-system"}, Spec: v1.ModelSpec{Provider: "OpenAI", Model: "vendor/*"}}
 	clk := &syncClock{t: t0}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(crm, bare, readyMode("v1")).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(crm, bare, gpt, withFb, pattern, readyMode("v1")).Build()
 	keys := &KeyService{Client: c, Namespace: "ambit-system", Settings: KeySettings{Enabled: true, InactivityDays: 30, MaxDays: 365}, Now: clk.Now}
 	if err := keys.StartTerm(context.Background()); err != nil {
 		t.Fatal(err)
@@ -183,7 +277,9 @@ func newTestFixture(t *testing.T) *testFixture {
 	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: NewSessionStore()}
 	f := &testFixture{keysFixture: &keysFixture{keys: keys, k8s: c, auth: auth}}
 	f.gw = newMockGateway(t, c)
-	gc, err := newGatewayClient(f.gw.srv.URL, "http://mcp.example.com/mcp", true)
+	f.gw.wires = map[string]string{"gpt-4o-test": "gpt", "main-wire": "main"}
+	f.gw.modelAllowed = map[string]map[string]bool{"gpt": {"user01@acme.com": true}, "main": {"user01@acme.com": true}}
+	gc, err := newGatewayClient(f.gw.srv.URL, "http://mcp.example.com/mcp", "http://llm.example.com", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +430,7 @@ func TestTheKeyNeverLeaves(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(old) })
 	ck := f.cookie("user01@acme.com", RoleViewer)
 	var bodies strings.Builder
-	for _, p := range [][2]any{{"/api/test/server/crm/call", map[string]any{"tool": "read"}}, {"/api/test/server/crm/tools", map[string]any{}}} {
+	for _, p := range [][2]any{{"/api/test/server/crm/call", map[string]any{"tool": "read"}}, {"/api/test/server/crm/tools", map[string]any{}}, {"/api/test/model/gpt/call", map[string]any{}}} {
 		r := f.call(t, "POST", p[0].(string), ck, p[1])
 		bodies.WriteString(r.Body.String())
 		fmt.Fprint(&bodies, r.Header())
@@ -342,7 +438,7 @@ func TestTheKeyNeverLeaves(t *testing.T) {
 	if len(f.gw.keys) == 0 || f.gw.keys[0] == "" {
 		t.Fatal("the gateway saw no key")
 	}
-	if !strings.Contains(bodies.String(), "echo [key]") {
+	if !strings.Contains(bodies.String(), "gpt answered") || strings.Count(bodies.String(), "echo [key]") != 2 {
 		t.Errorf("the echoed key was not cut out: %s", bodies.String())
 	}
 	for _, plain := range f.gw.keys {
@@ -438,18 +534,18 @@ func TestConfigSaysWhetherTheTestButtonsWork(t *testing.T) {
 // The gateway client: the address must be a Service of this cluster; no proxy; no redirect; the key goes nowhere else.
 func TestGatewayClient(t *testing.T) {
 	for _, bad := range []string{"http://example.com", "http://10.1.2.3:8080", "http://127.0.0.1:8080", "ftp://ambit.ns.svc", "http://u:p@ambit.ns.svc", "ambit.ns.svc", "http://ambit.svc.evil.com"} {
-		if _, err := NewGatewayClient(bad, "http://mcp.example.com/mcp"); err == nil {
+		if _, err := NewGatewayClient(bad, "http://mcp.example.com/mcp", ""); err == nil {
 			t.Errorf("%q is accepted", bad)
 		}
 	}
 	for _, good := range []string{"http://ambit.ambit-system.svc.cluster.local:8080", "https://ambit.ambit-system.svc:8443", "http://ambit.ambit-system.svc"} {
-		if _, err := NewGatewayClient(good, "http://mcp.example.com/mcp"); err != nil {
+		if _, err := NewGatewayClient(good, "http://mcp.example.com/mcp", ""); err != nil {
 			t.Errorf("%q: %v", good, err)
 		}
 	}
 	t.Setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
 	t.Setenv("HTTP_PROXY", "http://proxy.invalid:3128")
-	g, err := NewGatewayClient("http://ambit.ambit-system.svc:8080", "http://mcp.example.com/mcp")
+	g, err := NewGatewayClient("http://ambit.ambit-system.svc:8080", "http://mcp.example.com/mcp", "http://llm.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +571,7 @@ func TestGatewayClientFollowsNoRedirect(t *testing.T) {
 		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
 	}))
 	defer first.Close()
-	g, err := newGatewayClient(first.URL, "http://mcp.example.com/mcp", true)
+	g, err := newGatewayClient(first.URL, "http://mcp.example.com/mcp", "http://llm.example.com", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -526,5 +622,22 @@ func TestListToolsRedactsAnEchoedKeyAfterTheServerPrefix(t *testing.T) {
 	got := listedName("ambit", "ambit_"+strings.Repeat("A1b2", 11))
 	if strings.Contains(got, "A1b2A1b2") || got != "[key]" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// An LLM address without a host name ("https://", what the chart renders when llm.host is empty) means "no model button":
+// the console must still start. An address that is not a URL at all is still an error.
+func TestGatewayClientWithoutAnLLMHostHasNoModelButton(t *testing.T) {
+	for _, llm := range []string{"", "https://", "http://:8080"} {
+		g, err := newGatewayClient("http://ambit.ambit-system.svc.cluster.local:8080", "https://mcp.example.com/mcp", llm, false)
+		if err != nil {
+			t.Fatalf("%q: %v", llm, err)
+		}
+		if g.llmHC != nil {
+			t.Errorf("%q: the client has a model route", llm)
+		}
+	}
+	if _, err := newGatewayClient("http://ambit.ambit-system.svc.cluster.local:8080", "https://mcp.example.com/mcp", "http://[bad", false); err == nil {
+		t.Error("an LLM address that is not a URL was accepted")
 	}
 }

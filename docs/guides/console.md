@@ -54,7 +54,9 @@ On a wide screen (1280 px or wider) the quick look is a column beside the list; 
 
 ### Test a model
 
-The snippet has the address of your gateway and the **name clients send** (not the object name) filled in:
+The **Send test call** button makes a key that works only for this model, sends one small call, deletes the key, and shows the answer under the button: **Answered** with the first line of the reply, **Refused** (no access rule lets you use the model, or a limit is reached), or **Failed** (the provider answered with an error). The console sends the call once and never repeats it. It may cost a few tokens. The press is in Audit, marked Console test. The button is off for a model whose name is a pattern (a wildcard), and when the install turns the test buttons off (`console.testCalls.enabled=false`); the page says so. See [Console test keys](../api-keys.md#console-test-keys).
+
+Below it, the snippet has the address of your gateway and the **name clients send** (not the object name) filled in:
 
 ```sh
 read -s KEY; echo    # paste the ambit_ key, press Enter (it is not shown)

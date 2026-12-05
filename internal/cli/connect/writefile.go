@@ -83,6 +83,15 @@ func WriteAll(changes []FileChange) ([]FileResult, error) {
 	return done, nil
 }
 
+// IsLink reports whether path is a symbolic link, and where it points. A missing path is none.
+func IsLink(path string) (string, bool) {
+	if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		return "", false
+	}
+	to, err := os.Readlink(path)
+	return to, err == nil
+}
+
 func writeOne(c FileChange) (FileResult, error) {
 	r := FileResult{Path: c.Path}
 	target := c.Path
@@ -147,10 +156,15 @@ func writeOne(c FileChange) (FileResult, error) {
 		}
 	}
 	if c.Delete {
+		// A link points at the person's file, never at one that Ambit made: a delete does not follow it (#567).
+		if to, ok := IsLink(c.Path); ok {
+			return r, &out.Error{What: "cannot delete " + c.Path, Why: "it is a link to " + to + ", and ambit never deletes what a link points to",
+				Next: "remove the link yourself if you want it gone", Code: out.ExitFailed}
+		}
 		if err := unchanged(); err != nil {
 			return r, err
 		}
-		if err := os.Remove(target); err != nil {
+		if err := os.Remove(c.Path); err != nil { // c.Path, not target: if a link took its place meanwhile, only the link goes
 			return r, writeError(c.Path, err)
 		}
 		for i := len(c.RemoveDirs) - 1; i >= 0; i-- { // innermost first

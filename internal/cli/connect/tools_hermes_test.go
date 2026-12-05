@@ -219,3 +219,26 @@ func TestHermesForceIsPerEntry(t *testing.T) {
 		t.Fatalf("conflicts %v", got.Conflicts)
 	}
 }
+
+// A model ID with a comment mark, a colon, a quote, a backslash or a DEL is one string in config.yaml (#547): in
+// YAML `model # beta` as a plain word would be read as `model`.
+func TestHermesModelIDWithSpecialCharacters(t *testing.T) {
+	for _, id := range []string{"model # beta", "a: b", `it"s`, `a\b`, "- x", "x\x7fy", "=x", "'q'", "true", "123", "{a}", "é 日本", "x\u0080y", "x\u0085y", "x\u2028y", "x\u009fy"} {
+		in := hermesIn(hermesSeed, true, nil)
+		in.Model, in.Force = id, true
+		p := mustHermes(t, in)
+		got, err := decodeYAML("x", p.After)
+		if err != nil {
+			t.Fatalf("%q: %v\n%s", id, err, p.After)
+		}
+		if m := got["model"].(map[string]any); m["default"] != id {
+			t.Errorf("%q: the file holds %#v\n%s", id, m["default"], p.After)
+		}
+		again := hermesIn(string(p.After), true, &p.Record)
+		again.Model = id
+		if q := mustHermes(t, again); !q.Already && string(q.After) != string(p.After) {
+			t.Errorf("%q: a second run changes the file", id)
+		}
+		hermesRoundTrip(t, p, hermesSeed, false)
+	}
+}

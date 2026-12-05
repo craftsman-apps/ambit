@@ -233,6 +233,12 @@ type lateWinnerRepo struct {
 	file   string
 	calls  int
 	read   []string
+	gone   []string
+}
+
+func (l *lateWinnerRepo) DeleteBranch(ctx context.Context, b string) error {
+	l.gone = append(l.gone, b)
+	return l.PullRequester.DeleteBranch(ctx, b)
 }
 
 func (l *lateWinnerRepo) OpenPullRequests(ctx context.Context) ([]PullRequest, error) {
@@ -271,6 +277,9 @@ func TestAddModelThatLosesTheNameInGitOpsRemovesItsOwnKeyUnlessTheWinnerUsesIt(t
 			if len(repo.read) != 1 || repo.read[0] != "ambit/add-model-dup-opzzzzzz:ambit/models/dup.yaml" {
 				t.Fatalf("the winner's file was read as %v", repo.read)
 			}
+			if len(repo.gone) != 1 || repo.gone[0] != "ambit/add-model-dup-op1abcde" { // only this request's own branch
+				t.Fatalf("branches deleted: %v", repo.gone)
+			}
 		})
 	}
 }
@@ -307,5 +316,79 @@ func TestReadFileReturnsTheFileAtABranch(t *testing.T) {
 	}
 	if _, found, err := gh.ReadFile(t.Context(), "main", "ambit/models/gone.yaml"); err != nil || found {
 		t.Fatalf("missing file: %v %v", found, err)
+	}
+}
+
+func TestAddModelThatLosesADerivedNameInGitOpsTriesTheNextName(t *testing.T) {
+	e := modelFixture(t, true, interceptor.Funcs{})
+	repo := &lateWinnerRepo{PullRequester: e.cat.GitOps.Repo, file: "kind: Model\n", winner: PullRequest{Number: 1, URL: "u1", Branch: "ambit/add-model-dup-opzzzzzz"}}
+	e.cat.GitOps.Repo = repo
+	in := enteredInput("op1abcde", "")
+	in.DisplayName = "Dup"
+	rec := do(t, e.h, "POST", "/api/models", e.ck, in)
+	var got Proposed
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if rec.Code != http.StatusAccepted || got.PullRequest.Title == "Ambit: add model dup" || !strings.HasPrefix(got.PullRequest.Title, "Ambit: add model dup-") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if secs := e.secrets(t); len(secs) != 1 || secs[0].Name == "ambit-llm-dup" {
+		t.Fatalf("the Secret of the lost name was not removed, or the new one is missing: %v", secs)
+	}
+}
+
+// listFailingRepo cannot list open pull requests after its own is open.
+type listFailingRepo struct {
+	raceRepo
+	deleteErr error
+}
+
+func (l *listFailingRepo) OpenPullRequests(context.Context) ([]PullRequest, error) {
+	return nil, errors.New("GitHub returned 502")
+}
+func (l *listFailingRepo) DeleteBranch(context.Context, string) error { return l.deleteErr }
+
+func TestPullRequestStaysWhenTheRaceCheckCannotRunOrCleanUp(t *testing.T) {
+	manifest, _ := Manifest("AccessRule", "ml-time", nil, nil, map[string]any{"groups": []string{"ml"}, "models": []string{"gemma"}})
+	list := &listFailingRepo{raceRepo: raceRepo{number: 6}}
+	if pr, err := raceGitOps(&list.raceRepo).Propose(t.Context(), "create", "AccessRule", "accessrules", "ml-time", "user10@example.com", manifest); err != nil || pr.Number != 6 {
+		t.Fatalf("list failure: %+v %v", pr, err)
+	}
+	g := &GitOps{Repo: &deleteFailingRepo{raceRepo: raceRepo{number: 6, open: []PullRequest{{Number: 4, Branch: "ambit/create-accessrule-ml-time-1759300000"}}}}, Repository: "acme/config", Branch: "main", Dir: "ambit"}
+	if pr, err := g.Propose(t.Context(), "create", "AccessRule", "accessrules", "ml-time", "user10@example.com", manifest); err != nil || pr.Number != 6 {
+		t.Fatalf("delete failure: %+v %v", pr, err)
+	}
+}
+
+type deleteFailingRepo struct{ raceRepo }
+
+func (d *deleteFailingRepo) DeleteBranch(context.Context, string) error {
+	return errors.New("GitHub returned 502")
+}
+
+// An approval that loses its name to another pull request is refused with 409 and is not linked to that pull request,
+// even when the same approver made it (the lookup of a lost answer would take it).
+func TestApprovalThatLosesTheNameIsNotLinkedToAnotherPullRequest(t *testing.T) {
+	older := PullRequest{Number: 4, URL: "u4", Author: "user11@example.com", Branch: "ambit/add-server-everything-1759300000"}
+	repo := &raceRepo{taken: 1, number: 6, open: []PullRequest{older}}
+	g, f := gitopsRace(repo, interceptor.Funcs{})
+	h, c, a := raceFixture(t, g, f)
+	name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
+	r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{})
+	if r.Code != http.StatusConflict {
+		t.Fatalf("approve: %d %s", r.Code, r.Body)
+	}
+	if q := requestOf(t, c, name); q.Status.PullRequest != "" || q.Status.PullRequestBy != "" || q.Status.DecidedAt != nil {
+		t.Fatalf("the request is linked or still claimed: %+v", q.Status)
+	}
+	if r := do(t, h, "POST", "/api/server-requests/"+name+"/deny", user(a, "user12@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusOK {
+		t.Fatalf("deny after the refused approval: %d %s", r.Code, r.Body)
+	}
+}
+
+func TestDirectServerAddThatLosesTheNameAnswers409(t *testing.T) {
+	g, f := gitopsRace(&raceRepo{taken: 1, number: 6}, interceptor.Funcs{})
+	h, _, a := raceFixture(t, g, f)
+	if r := do(t, h, "POST", "/api/servers", user(a, "admin@ambit.local", RoleAdmin), RequestInput{ServerName: "everything", Image: echoDigest}); r.Code != http.StatusConflict {
+		t.Fatalf("%d %s", r.Code, r.Body)
 	}
 }

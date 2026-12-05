@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"strings"
 	"sync"
@@ -103,7 +104,7 @@ func (g *GitOps) Propose(ctx context.Context, verb, kind, plural, name, by strin
 	adds := verb == "create" || verb == "add"
 	pr, err := g.Repo.OpenPullRequest(ctx, branch, title, b.String(), FileChange{Path: g.ObjectPath(plural, name), Content: manifest, MustBeNew: adds})
 	if err != nil {
-		if errors.Is(err, ErrBranchExists) {
+		if adds && errors.Is(err, ErrBranchExists) {
 			return PullRequest{}, ErrNameRace
 		}
 		return PullRequest{}, err
@@ -144,16 +145,20 @@ func (nameRace) Is(target error) bool { return target == ErrNameRace }
 
 // dropIfNotFirst is for an add that two people can make at the same moment: when pr was opened, an older open pull request
 // (a lower number) of the console may add the same object (same says so from the branch). Then pr is the second one: its branch
-// is deleted, which closes it, and the error is ErrNameRace. The older one stays, whichever of the two looks first.
+// is deleted, which closes it, and the error is a nameRace (ErrNameRace). The older one stays, whichever of the two looks first.
+// pr is open when this runs, so a failure to list or to delete is logged and is not an error of the caller: Git refuses the second
+// merge anyway (the two files conflict), and a retry would only open a third pull request.
 func (g *GitOps) dropIfNotFirst(ctx context.Context, pr PullRequest, same func(branch string) bool) error {
 	prs, err := g.Repo.OpenPullRequests(ctx)
 	if err != nil {
-		return err
+		slog.Error("name race: could not list the open pull requests; the new pull request stays open", "pull_request", pr.Number, "err", err)
+		return nil
 	}
 	for _, o := range prs {
 		if o.Number < pr.Number && o.Branch != pr.Branch && same(o.Branch) {
 			if err := g.Repo.DeleteBranch(context.WithoutCancel(ctx), pr.Branch); err != nil {
-				return fmt.Errorf("the pull request %d adds an object that pull request %d adds, and its branch was not removed: %w", pr.Number, o.Number, err)
+				slog.Error("name race: the branch of the newer pull request was not removed; both stay open", "pull_request", pr.Number, "older", o.Number, "err", err)
+				return nil
 			}
 			return nameRace{Winner: o}
 		}

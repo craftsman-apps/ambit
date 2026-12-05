@@ -690,7 +690,7 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 		}
 		pr, err := c.GitOps.Propose(r.Context(), "add", "Server", "servers", srv.Name, s.Email, manifest)
 		var invalid *InvalidChange
-		if err != nil && !errors.Is(err, ErrAlreadyInRepo) && !errors.As(err, &invalid) {
+		if err != nil && !errors.Is(err, ErrAlreadyInRepo) && !errors.Is(err, ErrNameRace) && !errors.As(err, &invalid) {
 			// The pull request may be committed although the answer was lost: look for it before the claim is released (#526).
 			found, ferr := c.findProposal(r.Context(), srv.Name, s.Email)
 			switch {
@@ -707,6 +707,13 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 			if errors.Is(err, ErrAlreadyInRepo) {
 				c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "the repository already has a file for this server"), q)
 				writeErr(w, http.StatusConflict, inRepoMessage(c.GitOps.Repository, srv.Name, "deny this request"))
+				return
+			}
+			if errors.Is(err, ErrNameRace) {
+				// Another pull request adds this server and was opened first; ours is closed. It is not this approval's: the
+				// lookup of a lost answer must not link the request to it.
+				c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "another pull request already adds this server"), q)
+				writeErr(w, http.StatusConflict, "Another pull request in "+c.GitOps.Repository+" already adds "+srv.Name+". Wait for it to be merged or closed, then approve again, or deny this request.")
 				return
 			}
 			writeErr(w, http.StatusBadGateway, "could not open a pull request in "+c.GitOps.Repository+": "+err.Error())
@@ -838,6 +845,10 @@ func (c *Catalog) addServer(w http.ResponseWriter, r *http.Request, s Session) {
 		pr, err := c.GitOps.Propose(r.Context(), "add", "Server", "servers", srv.Name, s.Email, manifest)
 		if errors.Is(err, ErrAlreadyInRepo) {
 			writeErr(w, http.StatusConflict, inRepoMessage(c.GitOps.Repository, srv.Name, "choose another name"))
+			return
+		}
+		if errors.Is(err, ErrNameRace) {
+			writeErr(w, http.StatusConflict, "Another pull request in "+c.GitOps.Repository+" already adds "+srv.Name+". Wait for it, or choose another name.")
 			return
 		}
 		if err != nil {

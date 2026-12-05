@@ -265,4 +265,20 @@ assert any(r["area"] == "console-sign-in" and r["reason"] == "offboarded" and r[
 assert any(r["area"] == "cli-sign-in" and r["reason"] == "wrong-code" for r in rows), "cli-sign-in row"
 PY
 pass "6 refusal records with person and reason: no session (401, address), a viewer (403, role, route), an offboarded person's console sign-in, a wrong CLI code; none has a jwt.email, a key or a code; refusals.csv has all of them"
+
+# 7 · the collector's OTLP port takes records from Ambit's own senders only (the chart's NetworkPolicy ambit-otel-collector, whose
+#     list test/chart.sh checks against every workload that sends records): a pod without a sender's label times out (curl exit 28,
+#     no HTTP answer); a pod with the label of each sender gets an HTTP answer from the collector (any status: it is not a gRPC call).
+CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
+otlp_try() { # otlp_try NAME [LABELS]: "R:<http code> <curl exit code>" of an HTTP/2 request to the OTLP port
+  kubectl -n "$NS" run "$1" --rm -i --restart=Never --image="$CURL_IMAGE" ${2:+--labels="$2"} --command -- \
+    curl --http2-prior-knowledge -s -o /dev/null -w 'R:%{http_code} %{exitcode}' --connect-timeout 5 --max-time 8 http://ambit-otel-collector:4317 2>&1 | grep -o 'R:[0-9]* [0-9]*' | tail -1 || true
+}
+[[ $(otlp_try otlp-outsider) == "R:000 28" ]] || fail "7 a pod without a sender's label did not time out at the collector's OTLP port"
+n=0
+for label in app.kubernetes.io/name=ambit-auth app.kubernetes.io/name=ambit-console app.kubernetes.io/name=ambit-controller app.kubernetes.io/name=ambit-guard gateway.networking.k8s.io/gateway-name=ambit; do
+  n=$((n + 1)); got=$(otlp_try "otlp-sender-$n" "$label")
+  [[ "$got" =~ ^R:[1-5][0-9][0-9]\ 0$ ]] || fail "7 a pod with the label $label got no HTTP answer from the collector's OTLP port: '$got'"
+done
+pass "7 the collector's OTLP port: a pod without a sender's label times out; a pod with the label of the guard, the console, the controller, ambit-auth or the gateway gets an answer"
 done_step evidence

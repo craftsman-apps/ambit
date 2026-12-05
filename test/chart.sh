@@ -30,6 +30,25 @@ none=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-k
 ! grep -q 'serviceAccount:' <<<"$(sed -n '/kind: AgentgatewayParameters/,/^---/p' <<<"$none")" || { echo "FAIL chart: no serviceAccount overlay without annotations"; exit 1; }
 check 'r=one("AgentgatewayPolicy","ambit-llm-route-headers")["spec"]["traffic"]["transformation"]["request"]["remove"]
 assert set(r)=={"x-ambit-route","x-ambit-route-reason","x-ambit-config","x-ambit-classifier-input-tokens","x-ambit-classifier-output-tokens"}, r' "Gateway strips every header ambit-router sets, so a client cannot forge them"
+# Every Gateway removes a client's copy of the router headers: "ambit" through the LLM policy or ambit-route-headers, "ambit-public" through ambit-route-headers.
+hdr='r=[p["spec"]["traffic"]["transformation"]["request"]["remove"] for p in docs if p["kind"]=="AgentgatewayPolicy" and p["spec"].get("traffic",{}).get("phase")=="PreRouting" and "transformation" in p["spec"]["traffic"] and any(t["name"]==GW and t["kind"]=="Gateway" for t in p["spec"]["targetRefs"])]
+assert len(r)==1 and set(r[0])>={"x-ambit-route","x-ambit-route-reason","x-ambit-config","x-ambit-classifier-input-tokens","x-ambit-classifier-output-tokens"}, (GW, r)'
+nollm=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set llm.enabled=false)
+bothgw=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml -f test/frontdoor/values.yaml)
+for c in 'ambit out' 'ambit nollm' 'ambit bothgw' 'ambit-public bothgw'; do
+  set -- $c
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+GW='$1'
+$hdr" <<<"${!2}" || { echo "FAIL chart: Gateway $1 removes the router headers ($2)"; exit 1; }
+done
+# A refused request is recorded as it came in, so the record fields that read these headers do so only for a request that was routed to a backend (an LLM call refused after routing keeps its label).
+uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+c=[x for x in docs if x['kind']=='ConfigMap' and x['metadata']['name']=='ambit-access-log-base'][0]
+a={x['name']:x['expression'] for x in yaml.safe_load(c['data']['spec.yaml'])['frontend']['accessLog']['attributes']['add']}
+for n,h in [('ambit.route','x-ambit-route'),('ambit.routeReason','x-ambit-route-reason'),('ambit.classifier.input_tokens','x-ambit-classifier-input-tokens'),('ambit.classifier.output_tokens','x-ambit-classifier-output-tokens')]:
+    assert a[n]=='has(backend.name) ? request.headers[\"'+h+'\"] : \"\"', (n, a[n])" <<<"$bothgw" || { echo "FAIL chart: the access log reads the router headers only after routing"; exit 1; }
 grep -q -- '--router-deployment=ambit-router' <<<"$out" || { echo "FAIL chart: controller flag"; exit 1; }
 off=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --set routing.router.enabled=false)
 ! grep -q 'name: ambit-router$' <<<"$off" || { echo "FAIL chart: routing.router.enabled=false renders no ambit-router"; exit 1; }
@@ -356,9 +375,9 @@ s=yaml.safe_load(one("ConfigMap","ambit-access-log-base")["data"]["spec.yaml"])[
 assert {"name":"ambit.ingress","expression":"\"private\""} in s, s
 # Nothing rendered by the chart is a load balancer except through the gateways Parameters; no Service names the public gateway.
 assert all(x["spec"].get("type","ClusterIP")=="ClusterIP" for x in docs if x["kind"]=="Service"), [x["metadata"]["name"] for x in docs if x["kind"]=="Service" and x["spec"].get("type","ClusterIP")!="ClusterIP"]
-# The only policies aimed at the public Gateway or its route are the chart'"'"'s three; the controller adds its access-log and offboarding policies.
+# The only policies aimed at the public Gateway or its route are the chart'"'"'s four; the controller adds its access-log and offboarding policies.
 t=sorted(x["metadata"]["name"] for x in docs if x["kind"]=="AgentgatewayPolicy" and any(r["kind"] in ("Gateway","HTTPRoute") and r["name"] in ("ambit-public","ambit-mcp-public") for r in x["spec"].get("targetRefs",[])))
-assert t==["ambit-mcp-public-auth","ambit-public-limits","ambit-public-source-limit"], t' "public gateway: ClusterIP in the test values, controller flag, ambit.ingress in the access-log base, only three chart policies target it"
+assert t==["ambit-mcp-public-auth","ambit-public-limits","ambit-public-source-limit","ambit-route-headers"], t' "public gateway: ClusterIP in the test values, controller flag, ambit.ingress in the access-log base, only four chart policies target it"
 check_fd 'g=one("AgentgatewayPolicy","ambit-mcp-guard")["spec"]["targetRefs"]
 assert [t["name"] for t in g]==["ambit-mcp","ambit-mcp-public"], g
 n=one("NetworkPolicy","ambit-mcp-servers-front-door")["spec"]

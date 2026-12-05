@@ -120,12 +120,37 @@ func TestSyncRefusalListsWritesOnlyFromAStateItKnows(t *testing.T) {
 	if policy() != nil {
 		t.Fatal("the access log was written from a state restored from another mode")
 	}
-	r.accessLog.listsKnown = true
+	r.accessLog.listsKnown, r.accessLog.listsUnread = true, true // restored from the same mode and rules: written once, whatever the lists are
 	if err := r.syncRefusalLists(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	p := policy()
 	if p == nil || !strings.Contains(attributes(p)[RefusalAttr], "leaver@example.com") {
 		t.Fatal("a known state is not written again with the list of the offboarded people")
+	}
+}
+
+// A state restored from the same mode and rules does not know the lists its policy carries: the first sync writes the policy
+// even when the lists read now equal an empty list (the last offboarded person was reinstated while the controller was down).
+func TestSyncRefusalListsWritesARestoredStateOnce(t *testing.T) {
+	ns := "ambit-system"
+	base := baseConfigMap(testBase)
+	base.Namespace, base.UID = ns, ""
+	base.Data["llmHost"], base.Data["mcpHost"] = "llm.example.com", "mcp.example.com"
+	c := fake.NewClientBuilder().WithObjects(base).Build() // no list of offboarded people: the lists are empty
+	in := refusalCatalog(t, true)
+	in.Offboarded, in.Stopped = nil, Stopped{}
+	r := &Reconciler{Client: c, Live: c, Namespace: ns, refusal: &refusalStatic{private: in, public: in}}
+	r.accessLog = &logState{mode: "enforce", rulesVersion: "v1", listsKnown: true, listsUnread: true}
+	if err := r.syncRefusalLists(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var u unstructured.Unstructured
+	u.SetGroupVersionKind(schema.GroupVersionKind{Group: "agentgateway.dev", Version: "v1alpha1", Kind: "AgentgatewayPolicy"})
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: AccessLogPolicy}, &u); err != nil {
+		t.Fatalf("a restored state with the same lists was not written: %v", err)
+	}
+	if r.accessLog.listsUnread {
+		t.Fatal("the lists are still unread after the write")
 	}
 }

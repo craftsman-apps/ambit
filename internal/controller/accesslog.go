@@ -217,6 +217,9 @@ type logState struct {
 	// A state restored from another mode (a restart that switches the mode) has no fields to write again: the steps of the
 	// change write the policy.
 	listsKnown bool
+	// listsUnread: restored, so the lists the policy carries are not known: the first sync writes it whatever the lists are
+	// (a person reinstated, or an agent started again, while the controller was down).
+	listsUnread bool
 }
 
 // urgent applies what a change waiting for agentgateway must never hold back: the offboarding policy, from
@@ -271,7 +274,7 @@ func (r *Reconciler) syncRefusalLists(ctx context.Context) error {
 		return nil
 	}
 	now, err := r.refusalLists(ctx)
-	if err != nil || now.equal(r.accessLog.lists) {
+	if err != nil || (now.equal(r.accessLog.lists) && !r.accessLog.listsUnread) {
 		return err
 	}
 	_, err = r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields)

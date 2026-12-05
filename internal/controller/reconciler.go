@@ -366,7 +366,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		steps[0], steps[1] = steps[1], steps[0]
 	}
 	if r.accessLog == nil && published.Data["mode"] != "" { // after a restart: the values in force
-		r.accessLog = &logState{mode: published.Data["mode"], rulesVersion: published.Data["rulesVersion"], listsKnown: published.Data["mode"] == mode}
+		// The lists are written again at once only when the rules in force are these (else the steps of the change write the policy,
+		// with the version of the new rules).
+		same := published.Data["mode"] == mode && published.Data["rulesVersion"] == version
+		r.accessLog = &logState{mode: published.Data["mode"], rulesVersion: published.Data["rulesVersion"], listsKnown: same, listsUnread: same}
 		if published.Data["mode"] == "audit" { // the current rules' fields: the published ones are not kept
 			r.accessLog.fields = fields
 		}

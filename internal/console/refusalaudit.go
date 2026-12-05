@@ -30,7 +30,7 @@ type Refusal struct {
 
 // refusalsSelect reads the refusal records of a period, optionally of one person; scanRefusal reads one row of it. Like the
 // app records they have no jwt.email, so no query of gateway calls counts them.
-const refusalsSelect = `SELECT Timestamp, LogAttributes['ambit.refusal.area'], LogAttributes['ambit.refusal.reason'], LogAttributes['ambit.actor'],
+const refusalsSelect = `SELECT Timestamp, LogAttributes['ambit.refusal.area'], LogAttributes['ambit.refusal'], LogAttributes['ambit.actor'],
        LogAttributes['ambit.actor.role'], LogAttributes['ambit.refusal.route'], toUInt16OrZero(LogAttributes['ambit.refusal.status']),
        LogAttributes['ambit.agent'], LogAttributes['ambit.grant_id'], LogAttributes['ambit.refusal.client'], LogAttributes['ambit.refusal.source'],
        toUInt32OrZero(LogAttributes['ambit.refusal.suppressed'])

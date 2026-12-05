@@ -19,7 +19,7 @@ func attrs(r *logspb.LogRecord) map[string]string {
 func TestRecordHoldsWhoWhereAndWhy(t *testing.T) {
 	r := Record(Event{Area: OAuthSignIn, Reason: "offboarded", Actor: "ana@acme.com", Client: "c-1", Source: "203.0.113.7", Status: 302})
 	a := attrs(r)
-	for k, want := range map[string]string{"ambit.kind": "refusal", "ambit.refusal.area": "oauth-sign-in", "ambit.refusal.reason": "offboarded",
+	for k, want := range map[string]string{"ambit.kind": "refusal", "ambit.refusal.area": "oauth-sign-in", "ambit.refusal": "offboarded",
 		"ambit.actor": "ana@acme.com", "ambit.refusal.client": "c-1", "ambit.refusal.source": "203.0.113.7", "ambit.refusal.status": "302"} {
 		if a[k] != want {
 			t.Errorf("%s = %q, want %q", k, a[k], want)

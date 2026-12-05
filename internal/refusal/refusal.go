@@ -51,7 +51,7 @@ type Event struct {
 
 // Record is the OTLP record of ev. It never sets jwt.email, so no query of gateway calls counts it.
 func Record(ev Event) *logspb.LogRecord {
-	attrs := []*commonpb.KeyValue{otlplog.Str("ambit.kind", Kind), otlplog.Str("ambit.refusal.area", ev.Area), otlplog.Str("ambit.refusal.reason", ev.Reason)}
+	attrs := []*commonpb.KeyValue{otlplog.Str("ambit.kind", Kind), otlplog.Str("ambit.refusal.area", ev.Area), otlplog.Str("ambit.refusal", ev.Reason)}
 	status, suppressed := "", ""
 	if ev.Status != 0 {
 		status = strconv.Itoa(ev.Status)

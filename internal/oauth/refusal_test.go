@@ -54,7 +54,7 @@ func TestRefusedSignInsAreRecordedWithThePerson(t *testing.T) {
 			b := e.browser()
 			st := e.startLogin(t, b, "A")
 			b.do("GET", "/callback?code="+c.code+"|"+url.QueryEscape(st)+"&state="+url.QueryEscape(st)+c.extra, nil, nil)
-			wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-sign-in", "ambit.refusal.reason": c.reason, "ambit.actor": c.actor})
+			wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-sign-in", "ambit.refusal": c.reason, "ambit.actor": c.actor})
 			for k, v := range (*got)[0] { // reasons and names only: not the code, the state or the identity provider's text
 				if strings.Contains(v, c.code+"|") || strings.Contains(v, st) {
 					t.Errorf("%s holds the code or the state: %q", k, v)
@@ -87,7 +87,7 @@ func TestUnreadableOffboardingListIsRecorded(t *testing.T) {
 	st := e.startLogin(t, b, "A")
 	e.deny.err = errors.New("stale")
 	b.do("GET", "/callback?code=alice|"+url.QueryEscape(st)+"&state="+url.QueryEscape(st), nil, nil)
-	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-sign-in", "ambit.refusal.reason": "deny_unreadable", "ambit.actor": "alice@acme.test", "ambit.refusal.status": "503"})
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-sign-in", "ambit.refusal": "deny_unreadable", "ambit.actor": "alice@acme.test", "ambit.refusal.status": "503"})
 }
 
 // G6: consent refusals name the person the sign-in was for and the client.
@@ -109,7 +109,7 @@ func TestConsentRefusalsAreRecorded(t *testing.T) {
 			f.Set("action", "allow")
 			tc.mut(f, b)
 			b.do("POST", "/consent", f, origin)
-			wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-consent", "ambit.refusal.reason": tc.reason, "ambit.actor": "alice@acme.test", "ambit.refusal.client": "c1"})
+			wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-consent", "ambit.refusal": tc.reason, "ambit.actor": "alice@acme.test", "ambit.refusal.client": "c1"})
 		})
 	}
 }
@@ -122,7 +122,7 @@ func TestConsentOpenedInAnotherBrowserIsRecorded(t *testing.T) {
 	if w := b.do("GET", "/consent?consent_challenge=C1", nil, nil); w.Code != 403 {
 		t.Fatal(w.Code)
 	}
-	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-consent", "ambit.refusal.reason": "not_bound", "ambit.actor": "alice@acme.test", "ambit.refusal.status": "403"})
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-consent", "ambit.refusal": "not_bound", "ambit.actor": "alice@acme.test", "ambit.refusal.status": "403"})
 }
 
 func TestConsentRefusedByTheConsoleIsRecorded(t *testing.T) {
@@ -134,7 +134,7 @@ func TestConsentRefusedByTheConsoleIsRecorded(t *testing.T) {
 	f := consentForm(t, b, "C1")
 	f.Set("action", "allow")
 	b.do("POST", "/consent", f, origin)
-	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-consent", "ambit.refusal.reason": "agent_refused", "ambit.actor": "alice@acme.test"})
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-consent", "ambit.refusal": "agent_refused", "ambit.actor": "alice@acme.test"})
 }
 
 // G6: a refused token request names the person, the agent and the grant.
@@ -161,7 +161,7 @@ func TestRefusedTokenRequestsAreRecorded(t *testing.T) {
 		{sess("a1", "", "alice@acme.test"), "incomplete", "alice@acme.test", "a1", "403"},
 	} {
 		hook(e, c.sess)
-		wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-token", "ambit.refusal.reason": c.reason, "ambit.actor": c.actor,
+		wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-token", "ambit.refusal": c.reason, "ambit.actor": c.actor,
 			"ambit.agent": c.agent, "ambit.refusal.client": "c1", "ambit.refusal.status": c.status})
 	}
 	if last := (*got)[len(*got)-2]; last["ambit.grant_id"] != grant {
@@ -174,7 +174,7 @@ func TestRefusedTokenRequestsAreRecorded(t *testing.T) {
 	}
 	e.deny.err = errors.New("stale") // fail closed
 	hook(e, sess("a1", grant, "alice@acme.test"))
-	wantRecord(t, got, map[string]string{"ambit.refusal.reason": "unreadable", "ambit.refusal.status": "503", "ambit.actor": "alice@acme.test"})
+	wantRecord(t, got, map[string]string{"ambit.refusal": "unreadable", "ambit.refusal.status": "503", "ambit.actor": "alice@acme.test"})
 }
 
 // G6: the sign-in rate limit is recorded with the caller's address and no person.
@@ -186,5 +186,5 @@ func TestRateLimitedRequestIsRecorded(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		b.do("GET", "/consent?consent_challenge=none", nil, nil)
 	}
-	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-limit", "ambit.refusal.reason": "signin", "ambit.refusal.source": "203.0.113.7", "ambit.refusal.status": "429", "ambit.actor": ""})
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-limit", "ambit.refusal": "signin", "ambit.refusal.source": "203.0.113.7", "ambit.refusal.status": "429", "ambit.actor": ""})
 }

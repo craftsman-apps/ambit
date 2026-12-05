@@ -224,11 +224,11 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	callsBefore, _ := a.CountCalls(ctx, "", from, to, CallFilter{})
 	tr := base.Add(300 * time.Second)
 	for i, r := range []rec{
-		{"ambit.kind": "refusal", "ambit.refusal.area": "oauth-sign-in", "ambit.refusal.reason": "offboarded", "ambit.actor": "ana@example.com", "ambit.refusal.status": "302"},
-		{"ambit.kind": "refusal", "ambit.refusal.area": "oauth-limit", "ambit.refusal.reason": "signin", "ambit.refusal.source": "203.0.113.7", "ambit.refusal.status": "429", "ambit.refusal.suppressed": "12"},
-		{"ambit.kind": "refusal", "ambit.refusal.area": "console-api", "ambit.refusal.reason": "not_allowed", "ambit.actor": "bob@example.com", "ambit.actor.role": "viewer",
+		{"ambit.kind": "refusal", "ambit.refusal.area": "oauth-sign-in", "ambit.refusal": "offboarded", "ambit.actor": "ana@example.com", "ambit.refusal.status": "302"},
+		{"ambit.kind": "refusal", "ambit.refusal.area": "oauth-limit", "ambit.refusal": "signin", "ambit.refusal.source": "203.0.113.7", "ambit.refusal.status": "429", "ambit.refusal.suppressed": "12"},
+		{"ambit.kind": "refusal", "ambit.refusal.area": "console-api", "ambit.refusal": "not_allowed", "ambit.actor": "bob@example.com", "ambit.actor.role": "viewer",
 			"ambit.refusal.route": "PUT /api/access-rules/{name}", "ambit.refusal.status": "403", "ambit.key_id": "aaaaaaaaaaaa", "ambit.agent": "grok-bot"},
-		{"ambit.kind": "refusal", "ambit.refusal.area": "oauth-token", "ambit.refusal.reason": "stopped", "ambit.actor": "Ana@Example.com", "ambit.agent": "grok-bot",
+		{"ambit.kind": "refusal", "ambit.refusal.area": "oauth-token", "ambit.refusal": "stopped", "ambit.actor": "Ana@Example.com", "ambit.agent": "grok-bot",
 			"ambit.grant_id": "g-1", "ambit.refusal.client": "c1", "ambit.refusal.status": "403"},
 	} {
 		exec(db, "INSERT INTO otel_logs (Timestamp, LogAttributes) VALUES (?, ?)", tr.Add(time.Duration(i)*time.Second), map[string]string(r))

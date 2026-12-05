@@ -25,6 +25,12 @@ type keySettingsView struct {
 	LastUsedAvailable bool `json:"lastUsedAvailable"`
 }
 
+// adminKeySettingsView is what All keys (admins) reads: the settings of both kinds of key, which are Helm values.
+type adminKeySettingsView struct {
+	keySettingsView
+	ServiceAccounts serviceSettingsView `json:"serviceAccounts"`
+}
+
 // KeyView is what the console shows of a key: never the key itself or its hash.
 type KeyView struct {
 	ID       string     `json:"id"`
@@ -46,6 +52,8 @@ type KeyView struct {
 	// Agent keys only: the agent, and the CIDR ranges the key is accepted from (empty: from anywhere).
 	Agent        string   `json:"agent,omitempty"`
 	SourceRanges []string `json:"sourceRanges,omitempty"`
+	// ConsoleTest is "server/<name>" on a console test key; only the admin list holds such keys.
+	ConsoleTest string `json:"consoleTest,omitempty"`
 }
 
 const stopsSoon = 7 * 24 * time.Hour
@@ -189,8 +197,12 @@ func keyErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, ErrOffboarded):
 		writeErr(w, http.StatusForbidden, err.Error())
-	case errors.Is(err, ErrTooMany), errors.Is(err, ErrTooFast):
+	case errors.Is(err, ErrTooMany), errors.Is(err, ErrTooFast), errors.Is(err, ErrTestTooFast), errors.Is(err, ErrTestBusy), errors.Is(err, ErrTestInstallationBusy):
+		w.Header().Set("Retry-After", "60")
 		writeErr(w, http.StatusTooManyRequests, err.Error())
+	case errors.Is(err, ErrGatewayNotReady):
+		w.Header().Set("Retry-After", "30")
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, ErrNotLeader):
 		w.Header().Set("Retry-After", "15")
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
@@ -228,6 +240,9 @@ func (c *Catalog) views(ctx context.Context, keys []Key, withOwner, lastUsed boo
 		}
 		if k.Agent != nil {
 			v.Agent, v.SourceRanges = k.Agent.Name, k.Agent.SourceRanges
+		}
+		if k.Test != nil {
+			v.ConsoleTest = k.Test.Object
 		}
 		v.Status, v.StopsBecause = keyStatus(k, now)
 		if withOwner {
@@ -272,7 +287,7 @@ func (c *Catalog) allKeys(w http.ResponseWriter, r *http.Request, _ Session) {
 	}
 	// ?lastUsed=false (the menu and the Overview, which read only the status) skips the audit query, as for /api/keys.
 	lastUsed := r.URL.Query().Get("lastUsed") != "false"
-	writeJSON(w, http.StatusOK, map[string]any{"settings": c.keySettings(), "keys": c.views(r.Context(), keys, true, lastUsed)})
+	writeJSON(w, http.StatusOK, map[string]any{"settings": adminKeySettingsView{c.keySettings(), c.serviceSettings()}, "keys": c.views(r.Context(), keys, true, lastUsed)})
 }
 
 func (c *Catalog) createKey(w http.ResponseWriter, r *http.Request, s Session) {

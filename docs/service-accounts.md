@@ -35,7 +35,13 @@ an admin.
 
 ## Create an account and a key
 
-![Settings → Service accounts](assets/console/service-accounts.png)
+![Settings → Service accounts: a table of identity, group, live keys, last use and warnings.](assets/console/service-accounts.png)
+
+**Settings → Service accounts** is a table: identity (with the name you gave it), group, live keys, last use and the number of warnings. A row opens the account's page at `/settings/service-accounts/<name>`.
+
+![An account's page: the warning that its group was not seen, the facts, keys, history and the danger zone.](assets/console/console-service-account-page.png)
+
+The page has the header (**Show calls**, **New key** or **Rotate key**, and **⋯** with **Delete…**), the warnings, the facts (identity, group, what the sign-in records say about the group, description, who created it, live keys, last use), **Keys** (each key with **Show calls** and **Revoke**), the **History** of the account and its keys, and the danger zone with **Delete service account**.
 
 1. In the console, open **Settings → Service accounts** and choose **New service account**.
 2. Enter a name with any characters (for example `GitHub CI, release`). The page shows the account name the console makes
@@ -44,7 +50,7 @@ an admin.
 3. Enter the group. A group of its own, such as `eng-ci`, is best (see [Budgets](#budgets)). The console role groups
    `ambit-admins` and `ambit-approvers` are not allowed.
 4. Enter a description that says which job uses it, for example "GitHub Actions, repository web, release job".
-5. Choose **New key**: a key name, the scope (LLM, MCP or both) and the end date. The key is shown once, with the
+5. Open the account and choose **New key**: a key name, the scope (LLM, MCP or both) and the end date. The key is shown once, with the
    setup steps. Put it in the CI system's secret store now.
 6. Write an AccessRule that gives the group or the identity the models and tools the job needs (next section).
 
@@ -52,7 +58,7 @@ The same through the API (an admin's console session):
 
 | Method and path | Body | Answer |
 |---|---|---|
-| `GET /api/admin/service-accounts` | | `{settings, accounts: [{name, displayName, identity, group, description, created, createdBy, keys, warnings}]}` |
+| `GET /api/admin/service-accounts` | | `{settings, accounts: [{name, displayName, identity, group, groupSeen, description, created, createdBy, keys, warnings}]}`; `groupSeen` is the day a person last signed in with the group, `""` if never, `null` if the console cannot read the sign-in records |
 | `POST /api/admin/service-accounts` | `{displayName, group, description}`; `name` is optional and, when given, is used as it is | `201 {account}` |
 | `POST /api/admin/service-accounts/{name}/keys` | `{name, scope, days}` | `201 {key, view, urls}`; the key is in this answer only |
 | `DELETE /api/admin/keys/{id}` | | `204`: revoke one key (the same endpoint as for personal keys) |
@@ -154,7 +160,7 @@ its own Budget. MCP calls are not budgeted. See [Budgets](budgets.md).
 | The admin who created the account, if they issued none of its live keys | Nothing. |
 | The admin who **issued a key** (created it, and so saw it) | **The exposure rule:** that key stops within `serviceAccounts.exposureDays` (default 7 days) unless you rotate it. The account page shows "Issued by a person who was offboarded. It stops on <date> unless you rotate it." Keys other admins issued are not changed. |
 | Every admin | The keys keep working until their end dates. Nobody can manage the account until a person in `ambit-admins` signs in. |
-| The group is deleted in the identity provider | Ambit is not told (SCIM provisions users, not groups). The keys keep working until their end dates. |
+| The group is deleted in the identity provider | Ambit is not told (SCIM provisions users, not groups). The keys keep working until their end dates. The account page warns when the group was seen at a person's sign-in and not for 30 days: "Group ‘ml’ was last seen at a sign-in on 2026-10-05 (61 days ago). If it was deleted in the identity provider, no person has it any more; check that the account still needs it. The account keeps its keys, and rules that name the group still apply to it." A group no person has signed in with is told as a fact, not as a warning: a group made for the account alone is fine. |
 
 Reactivating the person does not undo the exposure rule. An email change by SCIM counts as offboarding of the old
 email for this rule. With `exposureDays: 0` the key stops at once.

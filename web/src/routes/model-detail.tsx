@@ -1,6 +1,6 @@
 // The model page (/models/<name>) and its quick look (?model=<name> on the list): sections 1 to 4 are the quick look,
 // the page adds price and budgets, the test call and the danger zone. Built on the detail kit (components/detail.tsx).
-// Not built yet, so left out (they need other work): Send test call (#484), Recent use (#480), History (a model has no change record).
+// Not built yet, so left out (they need other work): Send test call (#484), History (a model has no change record).
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
@@ -13,6 +13,7 @@ import { providerName } from "@/lib/providers";
 import { noRuleText } from "@/lib/detail";
 import { keySource, modelProblems, modelResults, modelSnippet, rulesNamingModel } from "@/lib/model-detail";
 import { CopyBlock, useKeys } from "@/routes/keys";
+import { RecentUse } from "@/routes/recent-use";
 import { KeyFields, emptyKeys, keyBody, type KeyValues } from "@/routes/add-model";
 
 const field = "w-28 rounded-md border border-line bg-surface px-2 py-1 font-mono text-small outline-none focus:border-accent";
@@ -31,7 +32,7 @@ export function PriceEditor({ m, onDone }: { m: ModelView; onDone: () => void })
   const [pr, setPR] = useState<PullRequest | null>(null);
   const save = useMutation({
     mutationFn: (body: object) => sendJSON("PUT", `/api/models/${encodeURIComponent(m.name)}/price`, body),
-    onSuccess: (res) => { qc.invalidateQueries({ queryKey: ["models"] }); if (isProposed(res)) setPR(res.pullRequest); else onDone(); },
+    onSuccess: (res) => { qc.invalidateQueries({ queryKey: ["models"] }); qc.invalidateQueries({ queryKey: ["recent-use"] }); if (isProposed(res)) setPR(res.pullRequest); else onDone(); },
   });
   if (pr) return <PullRequestNotice pr={pr} repository={repository} onDone={onDone} />;
   const s = info.data?.suggestion;
@@ -222,6 +223,7 @@ function ModelBody({ m, onNotice }: { m: ModelView; onNotice: (text: string) => 
       {editing === "key" && !deleted && <div className="mb-4"><KeyEditor m={m} onDone={(changed) => { setEditing(null); if (changed) onNotice(`Key of ${m.name} changed. New requests use it within a few seconds.`); }} /></div>}
       <PriceAndBudgets m={m} />
       <TestModel m={m} />
+      <RecentUse kind="model" value={m.model} />
       {admin && !deleted && (
         <DangerZone>
           {confirming
@@ -241,7 +243,7 @@ export function ModelPage() {
   const ready = d.state === "ok" || d.state === "deleted";
   return (
     <Shell crumb={<Crumbs items={[{ label: "Govern" }, { label: "Models", to: "/models", search: { model: name } }, { label: name }]} />}>
-      <DetailPage ready={ready} nav={[["who", "Who can use it"], ["price", "Price"], ["budgets", "Budgets"], ["test", "Test"], ...(admin ? [["danger", "Danger zone"] as [string, string]] : [])]}>
+      <DetailPage ready={ready} nav={[["who", "Who can use it"], ["price", "Price"], ["budgets", "Budgets"], ["test", "Test"], ["recent", "Recent use"], ...(admin ? [["danger", "Danger zone"] as [string, string]] : [])]}>
         {notice && <p className="mb-3 text-small" role="status" data-testid="model-notice">{notice}</p>}
         <DetailGate state={d.state} kind="model" name={name} error={d.error} onRetry={d.retry} listHref="/models">
           {d.item && <ModelBody key={name} m={d.item} onNotice={setNotice} />}

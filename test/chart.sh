@@ -79,7 +79,7 @@ noemail=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.
 grep -q -- '--require-email=false' <<<"$noemail" || { echo "FAIL chart: controller flag"; exit 1; }
 check_qs "pols={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicy'}
 # No Lease-holder check in admission: the API server's parameter cache can go stale and lock out every key write.
-assert set(pols)=={'ambit-keys-writer','ambit-key-lease','ambit-agent-ack-writer'}, list(pols)
+assert set(pols)=={'ambit-keys-writer','ambit-key-lease','ambit-agent-ack-writer','ambit-access-mode-writer'}, list(pols)
 assert all('paramKind' not in p for p in pols.values()), pols
 w=pols['ambit-keys-writer']
 assert w['failurePolicy']=='Fail', w
@@ -93,9 +93,9 @@ assert [v['expression'] for v in w['validations']]==['variables.console || varia
 assert w['validations'][0]['message']=='only the Ambit console may write personal API key objects', w
 sel=['ambitproject.dev/key','ambitproject.dev/key-owner-record','ambitproject.dev/key-event','ambitproject.dev/agent','ambitproject.dev/agent-stops','ambitproject.dev/oauth-rotation']
 bs={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding'}
-assert set(bs)=={'ambit-keys-writer-%d'%i for i in range(6)}|{'ambit-key-lease','ambit-agent-ack-writer','ambit-keys-writer-stops-name'}, list(bs)
+assert set(bs)=={'ambit-keys-writer-%d'%i for i in range(6)}|{'ambit-key-lease','ambit-agent-ack-writer','ambit-keys-writer-stops-name','ambit-access-mode-writer'}, list(bs)
 assert all('paramRef' not in b for b in bs.values()), bs
-bs.pop('ambit-key-lease'); bs.pop('ambit-agent-ack-writer'); bs.pop('ambit-keys-writer-stops-name')
+bs.pop('ambit-key-lease'); bs.pop('ambit-agent-ack-writer'); bs.pop('ambit-keys-writer-stops-name'); bs.pop('ambit-access-mode-writer')
 for n,b in bs.items():
   i=int(n[-1])
   assert b['policyName']=='ambit-keys-writer' and b['validationActions']==['Deny'], b
@@ -165,7 +165,7 @@ assert m=={"tools/list":"Response","tools/call":"Full","resources/read":"Respons
 check_qs 'assert not [x for x in docs if x["kind"]=="AgentgatewayPolicy" and x["metadata"]["name"]=="ambit-access-log"]
 s=yaml.safe_load(one("ConfigMap","ambit-access-log-base")["data"]["spec.yaml"])
 assert s["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"Gateway","name":"ambit"}], s
-assert [x["name"] for x in s["frontend"]["accessLog"]["attributes"]["add"]]==["jwt.email","jwt.groups","jwt.sub","ambit.key_id","ambit.identity","ambit.agent","ambit.agent_mode","ambit.agent_owner_at_issue","ambit.platform_declared","ambit.grant_id","ambit.token_issuer","ambit.router","ambit.route","ambit.routeReason","ambit.classifier.input_tokens","ambit.classifier.output_tokens"], s
+assert [x["name"] for x in s["frontend"]["accessLog"]["attributes"]["add"]]==["jwt.email","jwt.groups","jwt.sub","ambit.key_id","ambit.console_test","ambit.identity","ambit.agent","ambit.agent_mode","ambit.agent_owner_at_issue","ambit.platform_declared","ambit.grant_id","ambit.token_issuer","ambit.router","ambit.route","ambit.routeReason","ambit.classifier.input_tokens","ambit.classifier.output_tokens"], s
 assert s["frontend"]["accessLog"]["attributes"]["remove"]==["mcp.error.message"], s
 assert s["frontend"]["accessLog"]["otlp"]=={"protocol":"GRPC","backendRef":{"name":"ambit-otel-collector","port":4317}}, s' "access-log base ConfigMap, no chart AgentgatewayPolicy ambit-access-log"
 noev=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set evidence.enabled=false)
@@ -303,8 +303,9 @@ assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute"
 assert "jwtAuthentication" not in t, "no token is accepted on the public route"
 assert t["apiKeyAuthentication"]["secretSelector"]["matchLabels"]=={"ambitproject.dev/key":"true","ambitproject.dev/key-mcp":"true"}, t
 e=t["authorization"]["policy"]["matchExpressions"]
-assert t["authorization"]["action"]=="Require" and len(e)==2 and "sourceRanges" in e[0] and "cidr(r).containsIP(source.address)" in e[0], e
-assert "has(apiKey.keyId)" in e[1] and "Bearer ambit_" in e[1] and "timestamp(apiKey.until)" in e[1], e' "public route: keys only (no JWT), a valid unexpired MCP key is required"
+assert t["authorization"]["action"]=="Require" and len(e)==3 and "sourceRanges" in e[0] and "cidr(r).containsIP(source.address)" in e[0], e
+assert e[1]=="!has(apiKey.consoleTest)", e  # a console test key never passes the public front door
+assert "has(apiKey.keyId)" in e[2] and "Bearer ambit_" in e[2] and "timestamp(apiKey.until)" in e[2], e' "public route: keys only (no JWT), a valid unexpired MCP key is required"
 check_fd 'p=one("AgentgatewayPolicy","ambit-public-limits")["spec"]
 assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"Gateway","name":"ambit-public"}], p
 g=p["traffic"]["rateLimit"]["global"]

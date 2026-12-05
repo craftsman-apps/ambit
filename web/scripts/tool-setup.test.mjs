@@ -320,3 +320,71 @@ test("service account key: environment variables and GitHub Actions; the workflo
   assert.doesNotMatch(text(mcp), /OPENAI_/);
   assert.match(mcp[1].blocks[0].text, /AMBIT_MCP_URL: "https:\/\/mcp.example.com\/mcp"\n {2}AMBIT_API_KEY: \$\{\{ secrets.AMBIT_API_KEY \}\}/);
 });
+
+// Several models: the same result as `ambit connect --model a --model b` (internal/cli/connect), default first.
+const multi = { ...setup, model: "", models: ["acme/b", "acme/a", "acme/c"] };
+const mtab = (id) => toolTabs(multi, "both").find((t) => t.id === id);
+const mjson = (id, i = 0) => JSON.parse(mtab(id).blocks[i].text);
+
+test("several models: every ambit connect command repeats --model, the default first", () => {
+  for (const id of ["claudeCode", "codex", "opencode", "hermes", "kilocode", "pi", "cursor"]) {
+    assert.match(mtab(id).cli.command, / --model acme\/b --model acme\/a --model acme\/c(?: --mcp-url \S+)?$/, id);
+  }
+  assert.equal(tab("claudeCode").cli.command, "ambit connect claude-code --url https://llm.example.com --model acme/model-1");
+});
+
+test("several models: a model ID with a space or a quote is quoted in the command", () => {
+  const t = toolTabs({ ...multi, models: ["my model", "it's"] }, "llm").find((x) => x.id === "codex");
+  assert.match(t.cli.command, / --model 'my model' --model 'it'\\''s'$/);
+});
+
+test("several models: opencode 2, opencode 1 and Kilo Code list every model; the default is the first", () => {
+  const [o2, o1] = mtab("opencode").variants;
+  const cfg2 = JSON.parse(o2.blocks[1].text);
+  assert.deepEqual(Object.keys(cfg2.providers.ambit.models), multi.models);
+  assert.equal(cfg2.model, "ambit/acme/b");
+  const cfg1 = JSON.parse(o1.blocks[0].text);
+  assert.deepEqual(Object.keys(cfg1.provider.ambit.models), multi.models);
+  assert.equal(cfg1.model, "ambit/acme/b");
+  const kilo = mjson("kilocode", 1);
+  assert.deepEqual(Object.keys(kilo.provider.ambit.models), multi.models);
+  assert.equal(kilo.model, "ambit/acme/b");
+});
+
+test("several models: pi lists every model in models.json and sets the default in settings.json", () => {
+  assert.deepEqual(mjson("pi", 1).providers.ambit.models, multi.models.map((id) => ({ id })));
+  assert.equal(mjson("pi", 2).defaultModel, "acme/b");
+});
+
+test("several models: Cursor has one Model name value for each model", () => {
+  const names = mtab("cursor").blocks.filter((b) => b.label.startsWith("Model name"));
+  assert.deepEqual(names.map((b) => b.text), multi.models);
+});
+
+test("several models: Claude Code, Hermes Agent and Codex get the default only, and the steps say why", () => {
+  const env = mjson("claudeCode").env;
+  assert.equal(env.ANTHROPIC_MODEL, "acme/b");
+  assert.equal(env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY, "1");
+  assert.match(mtab("claudeCode").steps.join("\n"), /reads the model list from the gateway.*default model acme\/b/s);
+  assert.match(mtab("hermes").blocks[1].text, /default: acme\/b/);
+  assert.ok(!mtab("hermes").blocks[1].text.includes("acme/a"));
+  assert.match(mtab("hermes").steps.join("\n"), /only the default model acme\/b/);
+  assert.match(mtab("codex").blocks[0].text, /^model = "acme\/b"/);
+  assert.ok(!mtab("codex").blocks[0].text.includes("acme/a"));
+  assert.match(mtab("codex").steps.join("\n"), /codex -m <model ID>/);
+});
+
+test("one model: the same output as before for the tools that list models, and no several-models steps", () => {
+  const one = { ...setup, models: [setup.model] };
+  assert.deepEqual(toolTabs(one, "both"), toolTabs(setup, "both"));
+  assert.ok(!tab("claudeCode").steps.join("\n").includes("/model <model ID>"));
+  assert.ok(!tab("codex").steps.join("\n").includes("codex -m"));
+  assert.deepEqual(Object.keys(JSON.parse(tab("opencode").variants[0].blocks[1].text).providers.ambit.models), [setup.model]);
+  assert.deepEqual(tab("cursor").blocks.map((b) => b.label), ["OpenAI API Key", "Override OpenAI Base URL", "Model name"]);
+});
+
+test("several models: the SDK step names them, and no tab holds a full key", () => {
+  assert.match(mtab("sdk").steps.join("\n"), /acme\/b, acme\/a, acme\/c/);
+  for (const t of toolTabs({ ...multi, key: "ambit_..." }, "both")) for (const v of t.variants ?? [t]) for (const b of v.blocks)
+    for (const s of b.shells ? Object.values(b.shells) : [b.text]) assert.ok(!s.includes("ambit_TESTKEY"), t.id);
+});

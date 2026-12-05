@@ -227,6 +227,12 @@ func TestAuditSearchModes(t *testing.T) {
 
 // The Audit page tells a prompt-guard refusal from an access-rule refusal by ambit.promptGuard alone (the chart's
 // access-log field), and reads only the action of each guard.
+func TestCallsSelectConsoleTest(t *testing.T) {
+	if !strings.Contains(callsSQL, "LogAttributes['ambit.console_test'] = '1'") {
+		t.Error("calls query does not read ambit.console_test")
+	}
+}
+
 func TestCallsSelectPromptGuard(t *testing.T) {
 	for _, want := range []string{"JSONExtract(LogAttributes['ambit.promptGuard'], 'Array(String)')", "splitByChar(':', x)[-1]",
 		"'reject'), 'reject',\n               has(c_pg, 'audit'), 'audit', has(c_pg, 'mask'), 'mask'"} {
@@ -234,11 +240,11 @@ func TestCallsSelectPromptGuard(t *testing.T) {
 			t.Errorf("callsSQL lacks %s", want)
 		}
 	}
-	// The prompt guard and the call ID (#203) are fields 23 and 24 of the 31 Calls scans; the last seven are the agent
-	// attributes (docs/agents.md).
+	// The prompt guard and the call ID (#203) are fields 23 and 24 of the 32 Calls scans; the last eight are the agent
+	// attributes (docs/agents.md) and the console-test mark.
 	sel := callsSQL[strings.Index(callsSQL, "SELECT Timestamp"):strings.Index(callsSQL, "FROM otel_logs")]
-	if n := topLevelCommas(sel) + 1; n != 31 {
-		t.Errorf("callsSQL selects %d columns, Calls scans 31:\n%s", n, sel)
+	if n := topLevelCommas(sel) + 1; n != 32 {
+		t.Errorf("callsSQL selects %d columns, Calls scans 32:\n%s", n, sel)
 	}
 }
 
@@ -367,6 +373,15 @@ func TestCallFilterParsing(t *testing.T) {
 	}
 	if _, _, err = callFilter(url.Values{"guard": {"reject"}}); err == nil {
 		t.Fatal("guard=reject must be refused")
+	}
+	// call is a call ID (the call panel's lookup); a key-shaped or control-character value is refused.
+	if f, _, err = callFilter(url.Values{"call": {"0a1b2c3d4e5f"}}); err != nil || f.Call != "0a1b2c3d4e5f" || !strings.Contains(callsSQL, "{call:String}") || !strings.Contains(callsCountSQL, "{call:String}") {
+		t.Fatalf("call: %+v %v", f, err)
+	}
+	for _, bad := range []string{"ambit_" + strings.Repeat("Q", 43), "a\nb", strings.Repeat("x", 201)} {
+		if _, _, err = callFilter(url.Values{"call": {bad}}); err == nil || strings.Contains(err.Error(), "QQQ") {
+			t.Fatalf("call %q must be refused: %v", bad, err)
+		}
 	}
 	_, _, err = callFilter(url.Values{"key": {"ambit_" + strings.Repeat("Q", 43)}})
 	if err == nil || strings.Contains(err.Error(), "QQQ") {

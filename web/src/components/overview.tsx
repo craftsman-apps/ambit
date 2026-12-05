@@ -1,6 +1,7 @@
 import { useId, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { ApiError } from "@/api";
+import { DayBars, dayName, type BarDay } from "@/components/day-bars";
 import { Button } from "@/components/ui/button";
 import { ago, bars, compact, nameList, risen, SEVERITY_WORDS, strip, trend, unpricedShare, type AttentionItem, type CardStatus, type Severity } from "@/lib/overview";
 import type { UsageSummary } from "@/lib/overview-data";
@@ -148,7 +149,6 @@ export function OverviewCard({ id, title, status, main, caption, rows, quiet, fo
 // ---- The 7-day chart ----
 
 const usd = (n: number) => n >= 0.01 || n === 0 ? n.toLocaleString("en-US", { style: "currency", currency: "USD" }) : n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumSignificantDigits: 2 });
-const dayName = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-US", { weekday: "short", day: "numeric", timeZone: "UTC" });
 
 // Status of the chart card: Check when failed calls are more than 25% above the 7 days before.
 export const chartStatus = (s?: UsageSummary): CardStatus => {
@@ -160,12 +160,17 @@ export const chartStatus = (s?: UsageSummary): CardStatus => {
 export function ChartCard({ data, state, today }: { data?: UsageSummary; state: CardState; today: string }) {
   const h = useId();
   const days = bars(data?.daily ?? [], today);
-  const max = Math.max(1, ...days.map((d) => d.total));
   const t = data?.totals;
   const empty = !t || t.requests === 0;
   const status = chartStatus(data);
   const note = data && data.summary === false ? "The usage summary is not ready yet." : "";
   const llm = days.reduce((n, d) => n + d.llm, 0), mcp = days.reduce((n, d) => n + d.mcp, 0);
+  // The first segment is the top one: MCP tool calls (outlined) on LLM calls (filled).
+  const barDays: BarDay[] = days.map((d) => ({
+    day: d.day, total: d.total, today: d.today, attrs: { "data-llm": d.llm, "data-mcp": d.mcp },
+    label: `${dayName(d.day)}${d.today ? " (so far)" : ""}: ${d.total} calls, ${d.llm} LLM and ${d.mcp} MCP tool calls`,
+    segments: [{ key: "mcp", value: d.mcp, className: "min-h-1 border-2 border-accent-text bg-accent-text/20" }, { key: "llm", value: d.llm, className: "bg-accent-text" }],
+  }));
   return (
     <section aria-labelledby={h} data-testid="card-chart" aria-busy={state.loading || undefined} className="rounded-md border border-line bg-surface p-4">
       <header className="flex items-center justify-between gap-2">
@@ -187,20 +192,9 @@ export function ChartCard({ data, state, today }: { data?: UsageSummary; state: 
                 {!empty && <span className="text-small text-muted" data-testid="chart-trend">{data?.previous ? trend(t!.requests, data.previous.totals.requests) : ""}</span>}
               </div>
               {empty && <p className="text-small text-muted">{note || "Calls appear here after the first request through the gateway."}</p>}
-              <ul className="mt-3 grid grid-cols-7 items-end gap-1.5 sm:gap-3" aria-label="Calls per day, UTC days" data-testid="chart-bars">
-                {days.map((d) => (
-                  <li key={d.day} data-testid={`chart-day-${d.day}`} data-total={d.total} data-llm={d.llm} data-mcp={d.mcp}
-                    aria-label={`${dayName(d.day)}${d.today ? " (so far)" : ""}: ${d.total} calls, ${d.llm} LLM and ${d.mcp} MCP tool calls`}
-                    className="flex min-w-0 flex-col items-center gap-1 text-center text-small">
-                    <span className="tabular-nums text-muted" aria-hidden="true">{compact(d.total)}</span>
-                    <span className="flex h-24 w-full max-w-12 flex-col justify-end border-b border-line" aria-hidden="true">
-                      {d.mcp > 0 && <span className="block min-h-1 border-2 border-accent-text bg-accent-text/20" style={{ height: `${(d.mcp / max) * 100}%` }} />}
-                      {d.llm > 0 && <span className="block min-h-px bg-accent-text" style={{ height: `${(d.llm / max) * 100}%` }} />}
-                    </span>
-                    <span className="block h-9 text-muted" aria-hidden="true">{dayName(d.day)}{d.today && <span className="block">so far</span>}</span>
-                  </li>
-                ))}
-              </ul>
+              <div className="mt-3">
+                <DayBars days={barDays} ariaLabel="Calls per day, UTC days" testId="chart-bars" itemTestId="chart-day" />
+              </div>
               <p className="mt-2 flex flex-wrap gap-x-4 text-small text-muted">
                 <span><i className="mr-1 inline-block size-2.5 bg-accent-text align-baseline" aria-hidden="true" />LLM calls {llm.toLocaleString("en-US")}</span>
                 <span><i className="mr-1 inline-block size-2.5 border-2 border-accent-text bg-accent-text/20 align-baseline" aria-hidden="true" />MCP tool calls {mcp.toLocaleString("en-US")}</span>

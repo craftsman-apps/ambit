@@ -37,6 +37,13 @@ has(apiKey.keyId) && timestamp(apiKey.until) > request.startTime
 {{- define "ambit.identity.logKeyId" -}}
 ({{ include "ambit.identity.validKey" . }}) ? apiKey.keyId : ""
 {{- end -}}
+{{/* internal/identity ConsoleTestAttr and NoConsoleTest: the console test key (docs/maintainers/console-test-key.md). */}}
+{{- define "ambit.identity.consoleTestAttr" -}}
+(({{ include "ambit.identity.validKey" . }}) && has(apiKey.consoleTest)) ? "1" : ""
+{{- end -}}
+{{- define "ambit.identity.noConsoleTest" -}}
+!has(apiKey.consoleTest)
+{{- end -}}
 {{/* The call ID ambit-guard returns for each tools/call (#203); "" for other requests. */}}
 {{- define "ambit.callId" -}}
 has(mcpGuardrails.callId) ? mcpGuardrails.callId : ""

@@ -125,6 +125,37 @@ spec:
   matchResources:
     namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }
 ---
+# The published access mode and rules version (ambit-access-mode) carry the readiness marks of agent keys and of console test
+# keys (docs/maintainers/console-test-key.md): the console makes such a key only while the mark says that the gateway
+# enforces its scope. Only the controller may write it. Anyone may delete it, because a deleted mark makes the console refuse.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-access-mode-writer
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [configmaps]
+        resourceNames: [ambit-access-mode]
+  validations:
+    - expression: >-
+        request.userInfo.username == "system:serviceaccount:{{ $ns }}:ambit-controller"
+      message: "only the Ambit controller may write ambit-access-mode"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-access-mode-writer
+spec:
+  policyName: ambit-access-mode-writer
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }
+---
 # The stop list by its name too (the console writes it): an unlabelled ConfigMap of this name is fenced like a labelled one.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

@@ -26,7 +26,7 @@ export const servers = [
 ];
 export const call = (time: string, extra: Record<string, unknown> = {}) => ({
   time, email: "user09@example.com", route: "ambit/mcp", method: "tools/call", server: "crm", tool: "read_contact", model: "", status: "200", error: "",
-  inputTokens: 0, outputTokens: 0, router: "", label: "", labelReason: "", ...extra });
+  callId: `call-${time}`, inputTokens: 0, outputTokens: 0, router: "", label: "", labelReason: "", ...extra });
 export const agentCall = (time: string, extra: Record<string, unknown> = {}) => call(time, {
   agent: "grok-bot-x7k2pq", agentMode: "person", agentOwnerAtIssue: "user09@example.com", agentOwnerNow: "user09@example.com", platformDeclared: "grok", ingress: "private", ...extra });
 

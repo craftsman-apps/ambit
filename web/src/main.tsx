@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, Outlet, redirect, RouterProvider } from "@tanstack/react-router";
 import { ApiError } from "@/api";
 import { LoginPage } from "@/routes/login";
 import { HomePage } from "@/routes/home";
@@ -10,6 +10,7 @@ import { EditRulePage, NewRulePage, ruleFormSearch } from "@/routes/access-rule-
 import { ModelsPage } from "@/routes/models";
 import { ModelPage } from "@/routes/model-detail";
 import { ServersPage } from "@/routes/servers";
+import { ServerNewPage } from "@/routes/server-new";
 import { ServerPage } from "@/routes/server-detail";
 import { SSOPage } from "@/routes/sso";
 import { ConnectionsPage } from "@/routes/connections";
@@ -17,17 +18,22 @@ import { OffboardingPage } from "@/routes/offboarding";
 import { EvidencePage } from "@/routes/evidence";
 import { AppsPage } from "@/routes/apps";
 import { AppPresetPage } from "@/routes/app-preset";
-import { AuditPage, UsagePage, auditSearch } from "@/routes/audit";
+import { AuditPage, auditSearch } from "@/routes/audit";
+import { UsagePage } from "@/routes/usage";
+import { usageSearch } from "@/lib/usage";
 import { SavingsPage } from "@/routes/savings";
 import { BudgetsPage } from "@/routes/budgets";
 import { DependenciesPage } from "@/routes/dependencies";
 import { KeysPage } from "@/routes/keys";
+import { KeyPage } from "@/routes/key-detail";
+import { addressDropped, keyIdOf } from "@/lib/key-detail";
 import { CLIPage } from "@/routes/cli";
 import { AgentsPage } from "@/routes/agents";
 import { AgentPage } from "@/routes/agent-detail";
 import { AgentEditPage } from "@/routes/agent-edit";
 import { SettingsKeysPage } from "@/routes/settings-keys";
 import { ServiceAccountsPage } from "@/routes/service-accounts";
+import { ServiceAccountPage } from "@/routes/service-account-detail";
 import "@fontsource/ibm-plex-sans/400.css";
 import "@fontsource/ibm-plex-sans/500.css";
 import "@fontsource/ibm-plex-sans/600.css";
@@ -41,7 +47,15 @@ const queryClient = new QueryClient({ defaultOptions: { queries: { retry: (n, e)
 // The router reads ?model=123 and ?server=true as a number and a boolean; an object name is always text.
 const objectName = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : undefined);
 
-const rootRoute = createRootRoute({ component: Outlet });
+// To /keys with a flag in the history state (never the value): My keys says why the address was changed.
+const dropFromAddress = () => redirect({ to: "/keys", search: {}, replace: true, state: { [addressDropped]: true } as never });
+
+// Every address under /keys/ that is not exactly /keys/<key ID> (a key, a key and more path, a broken escape) goes first; the root route
+// runs even when no route matches the rest of the path.
+const rootRoute = createRootRoute({
+  component: Outlet,
+  beforeLoad: ({ location }) => { if (location.pathname.startsWith("/keys/") && !/^\/keys\/[a-z2-7]{12}\/?$/.test(location.pathname)) throw dropFromAddress(); },
+});
 const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/", component: HomePage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/login", component: LoginPage }),
@@ -64,6 +78,10 @@ const routeTree = rootRoute.addChildren([
     getParentRoute: () => rootRoute, path: "/servers", component: ServersPage,
     validateSearch: (s: Record<string, unknown>): { server?: string } => ({ server: objectName(s.server) }),
   }),
+  createRoute({
+    getParentRoute: () => rootRoute, path: "/servers/new", component: ServerNewPage,
+    validateSearch: (s: Record<string, unknown>): { how?: "request" } => ({ how: s.how === "request" ? "request" : undefined }),
+  }),
   createRoute({ getParentRoute: () => rootRoute, path: "/servers/$name", component: ServerPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/sign-in", component: SSOPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/connections", component: ConnectionsPage }),
@@ -71,9 +89,23 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/evidence", component: EvidencePage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/apps", component: AppsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/apps/add/$id", component: AppPresetPage }),
+  // A key's page is /keys/<key ID>. An old link /keys?key=<key ID> goes there. The console never takes a key in an address: a value that is
+  // not a key ID is replaced at once (history.replaceState, by the router's replace) with /keys and a short message, so it stays neither
+  // in the address bar nor in the Back history.
   createRoute({
     getParentRoute: () => rootRoute, path: "/keys", component: KeysPage,
     validateSearch: (s: Record<string, unknown>): { key?: string } => ({ key: typeof s.key === "string" ? s.key : undefined }),
+    beforeLoad: ({ search }) => {
+      if (search.key === undefined) return;
+      const id = keyIdOf(search.key);
+      throw id ? redirect({ to: "/keys/$id", params: { id }, replace: true }) : dropFromAddress();
+    },
+  }),
+  createRoute({
+    getParentRoute: () => rootRoute, path: "/keys/$id", component: KeyPage,
+    beforeLoad: ({ params, location }) => {
+      if ("key" in (location.search as Record<string, unknown>)) throw redirect({ to: "/keys/$id", params: { id: params.id }, replace: true });
+    },
   }),
   createRoute({
     getParentRoute: () => rootRoute, path: "/agents", component: AgentsPage,
@@ -82,12 +114,16 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/agents/$name", component: AgentPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/agents/$name/edit", component: AgentEditPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/cli", component: CLIPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/settings/keys", component: SettingsKeysPage }),
+  createRoute({
+    getParentRoute: () => rootRoute, path: "/settings/keys", component: SettingsKeysPage,
+    validateSearch: (s: Record<string, unknown>): { key?: string } => ({ key: keyIdOf(s.key) }),
+  }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/service-accounts", component: ServiceAccountsPage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/settings/service-accounts/$name", component: ServiceAccountPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/audit", component: AuditPage,
     validateSearch: auditSearch,
   }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/usage", component: UsagePage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/usage", component: UsagePage, validateSearch: usageSearch }),
   createRoute({ getParentRoute: () => rootRoute, path: "/savings", component: SavingsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/budgets", component: BudgetsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/dependencies", component: DependenciesPage }),

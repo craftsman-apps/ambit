@@ -51,6 +51,11 @@ console:
   testPresets: false
   # Test-only endpoints (expire a key on demand); never enable in production.
   testHooks: false
+  # The test buttons on the server page (List tools, Call a tool). The console makes a gateway key for the person that
+  # works for one target, is deleted after the call and ends after 5 minutes at the latest (docs/api-keys.md,
+  # "Console test keys"). false: no test key is made. apiKeys.enabled=false also switches the buttons off.
+  testCalls:
+    enabled: true
   savings:
     # The Savings page prices tool-result compression with each group's own average input price (from its LLM
     # requests through Ambit). A group without priced LLM requests uses this price, in US dollars per million input

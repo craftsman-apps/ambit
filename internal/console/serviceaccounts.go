@@ -268,7 +268,7 @@ func (s *KeyService) createAccountKeyLocked(ctx context.Context, by Session, nam
 	}
 	k.UID, k.ResourceVersion = string(sec.UID), sec.ResourceVersion
 	s.created[actor] = append(recent, now)
-	s.event(ctx, actor, "create", k.ID, o.Email, "")
+	s.keyEvent(ctx, actor, "create", k, o.Email, "")
 	return plain, k, nil
 }
 
@@ -392,7 +392,7 @@ func (s *KeyService) ExposeIssuedBy(ctx context.Context, email, trigger string) 
 		}
 		if op == keyUpdate {
 			n++
-			s.event(ctx, trigger, "exposed", k.ID, k.Email, "issuedBy="+email+" stops="+stop.Format(time.RFC3339))
+			s.keyEvent(ctx, trigger, "exposed", k, k.Email, "issuedBy="+email+" stops="+stop.Format(time.RFC3339))
 		}
 	}
 	return n, errors.Join(errs...)

@@ -42,7 +42,7 @@ test.describe("MCP server page", () => {
     await expect(history).toContainText("user07@example.com asked for it");
     await expect(history).toContainText("user10@example.com approved it: “Fine for engineering.”");
     const ids = await page.locator("main section[id]").evaluateAll((els) => els.map((e) => e.id));
-    expect(ids).toEqual(["who", "tools", "test", "history"]); // no danger zone: the console cannot remove a server yet
+    expect(ids).toEqual(["who", "tools", "test", "recent", "history"]); // no danger zone: the console cannot remove a server yet
     await snap(page, "console-server-page");
   });
 
@@ -67,24 +67,17 @@ test.describe("MCP server page", () => {
     await expect(page.getByTestId("section-who")).toContainText("No access rule names this MCP server. It is closed to everyone until an access rule names it.");
   });
 
-  test("Request a server works while a quick look is open and keeps its draft when another row is chosen", async ({ page }) => {
-    await setup(page);
+  test("Request a server from the list opens the full-width page; after sending, the queue shows the new request and no quick look is open", async ({ page }) => {
+    const seen: NonNullable<Setup["seen"]> = [];
+    await setup(page, { seen });
     await page.goto("/servers?server=time");
-    await page.getByRole("button", { name: "Request a server" }).click();
-    await page.getByLabel("Name", { exact: true }).fill("draft-name");
-    await row(page, "github").locator("td").nth(1).click();
-    await expect(page.getByLabel("Name", { exact: true })).toHaveValue("draft-name");
-    await page.getByRole("button", { name: "Cancel" }).click();
-    await expect(panel(page).getByRole("heading", { name: "GitHub" })).toBeVisible();
-  });
-
-  test("after a request is sent, the quick look closes so the queue shows the new request", async ({ page }) => {
-    await setup(page);
-    await page.goto("/servers?server=time");
-    await page.getByRole("button", { name: "Request a server" }).click();
+    await page.getByRole("link", { name: "Request a server" }).click();
+    await expect(page).toHaveURL(/\/servers\/new\?how=request$/);
     await page.getByLabel("Name", { exact: true }).fill("new-one");
     await page.getByLabel("Image, pinned by digest").fill("ghcr.io/example/mcp-new@sha256:" + "a".repeat(64));
     await page.getByRole("button", { name: "Send request" }).click();
+    await expect.poll(() => seen.filter((x) => x.method === "POST").map((x) => x.path)).toEqual(["/api/server-requests"]);
+    await expect(page).toHaveURL(/\/servers$/);
     await expect(page.getByRole("heading", { name: /Waiting for an approver/ })).toBeVisible();
     await expect(panel(page)).toHaveCount(0);
   });
@@ -101,6 +94,42 @@ test.describe("MCP server page", () => {
     await expect(page.getByTestId("server-snippet")).toContainText('"method":"tools/list"');
     await expect(page.getByTestId("server-snippet")).not.toContainText("tools/call");
     await expect(page.getByTestId("section-test")).toContainText("this server marks no tool as read-only");
+  });
+
+  test("the test buttons list the tools and call one read-only tool; the result is announced and no key reaches the browser", async ({ page }) => {
+    const seen: NonNullable<Setup["seen"]> = [];
+    await setup(page, { seen, testCalls: true });
+    await page.goto("/servers/time");
+    const result = page.getByTestId("test-result");
+    await expect(result).toHaveAttribute("role", "status");
+    await page.getByRole("button", { name: "List tools" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(result).toContainText("Answered. 2 tools: get_current_time, convert_time.");
+    await page.getByTestId("test-buttons").getByLabel("Tool").selectOption("get_current_time");
+    await page.getByRole("button", { name: "Call a tool" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(result).toContainText("Answered. get_current_time answered.");
+    const posts = seen.filter((x) => x.method === "POST");
+    expect(posts.map((x) => x.path)).toEqual(["/api/test/server/time/tools", "/api/test/server/time/call"]);
+    expect(posts[1].body).toEqual({ tool: "get_current_time" });
+    expect(await page.getByTestId("test-buttons").getByLabel("Tool").locator("option").allTextContents()).toEqual(["get_current_time"]);
+    const held = await page.evaluate(async () => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie, location.href, await indexedDB.databases?.()]));
+    expect(held).not.toMatch(/ambit_[0-9A-Za-z]{10,}/);
+  });
+
+  test("a refusal and a failure each say so; with the buttons off the page says why and offers none", async ({ page }) => {
+    await setup(page, { testCalls: true, testAnswer: { status: 200, body: { kind: "tools", outcome: "refused", text: "The gateway refused the key (403).", ms: 8, keyId: "k2" } } });
+    await page.goto("/servers/time");
+    await page.getByRole("button", { name: "List tools" }).click();
+    await expect(page.getByTestId("test-result")).toContainText("Refused. The gateway refused the key (403).");
+    await setup(page, { testCalls: true, testAnswer: { status: 429, body: { error: "too many tests, wait a minute" } } });
+    await page.goto("/servers/time");
+    await page.getByRole("button", { name: "List tools" }).click();
+    await expect(page.getByTestId("test-result")).toContainText("too many tests, wait a minute");
+    await setup(page, { testCalls: false });
+    await page.goto("/servers/time");
+    await expect(page.getByRole("button", { name: "List tools" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Call a tool" })).toHaveCount(0);
   });
 
   test("the approver queue stays in the column; with a server selected, a bar says how many requests wait and Show returns to the queue", async ({ page }) => {

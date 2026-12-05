@@ -189,17 +189,49 @@ sign in again.
 
 ## What admins see
 
+![A key's page: owner, kind, scope, dates, and the steps to connect a tool with a placeholder where the key goes.](assets/console/console-key-page.png)
+
+**My keys** is a table of your own keys. A row opens the key's page at `/keys/<key ID>`: facts, **Connect a tool** and **Revoke** in the danger zone. An old link `/keys?key=<key ID>` goes to the page. The address holds the key ID, never a key. If an address holds a value that is not a key ID (for example a pasted key), the console replaces it at once with `/keys` and a short message, so the value stays neither in the address bar nor in the Back history, and the page never shows it. A person sees and opens only their own keys.
+
+![Settings → All keys: the settings in words, the table, and a quick look on the right with the history of one key.](assets/console/console-all-keys-panel.png)
+
 Under **Settings → All keys**, admins see:
 
-- every key with its owner, status, end date and last use (last use needs the audit trail, otherwise it shows
-  as unknown);
-- a button to **revoke** any key;
-- the **History** of key changes: who created or revoked which key, offboarding, settings changes, and sign-ins
-  that changed a person's groups, with the time. It shows the newest 500 changes and never shows a key or its
-  hash. Every sign-in that refreshes keys is also written to the console log;
-- the three settings, **read-only**. They are Helm values.
+- **The settings in words**, in two groups (personal keys, service account keys), and how to change them. They are Helm
+  values, so the page is **read-only**: it names each value and links to this page.
+- **Every key** in a table: owner, name, kind (personal, agent or service account), scope, the first characters, status
+  and end date. A note under the status says **Stops soon**, **Not used for N days** (needs the audit trail, otherwise
+  last use is unknown) or **End date lowered**. Search by key name, and filter by kind, status and owner. The page says how many keys match;
+  it draws the first 200.
+- **A quick look.** A row opens a panel on the right (`?key=<key ID>`): the facts, the history of that key and a
+  **Revoke** button with a confirmation that names the key. **Show calls** opens **Audit** filtered by the key ID. The
+  owner of an agent key links to the agent, and the owner of a service account key links to the account's page.
+- **The History**, a table with when, who, action, key, owner and detail. Actions are in words (**Key created**,
+  **Key revoked**, **Deleted by the console**, **Command-line sign-in opened**, **confirmed**, **denied**,
+  **Service account created**, **Settings changed** and so on). When the console deletes a key by itself, the **Who**
+  cell says **Ambit (automatic)** and the reason: the owner did not sign in within the inactivity limit, or the end
+  date passed. A key made by `ambit key create` shows the sign-in steps, the computer name and "Forwarded for (not
+  verified)": the address in the `X-Forwarded-For` header, as the sender reported it. Filter by action and owner; it
+  shows 50 rows a page. The key is a link while it exists and says "(deleted)" after. The History keeps the newest 500
+  changes, never shows a key or its hash, and every sign-in that refreshes keys is also written to the console log.
 
-Everyone who can sign in can create keys. A person sees and revokes only their own keys.
+![The History: one line a change, with the key as a link, who did it and why.](assets/console/console-all-keys-history.png)
+
+Everyone who can sign in can create keys. A person sees and revokes only their own keys. A person who is not an admin
+who opens **All keys** is told so in words.
+
+### API for the pages
+
+All of these need a console session. The admin answers are `403` for a person who is not an admin.
+
+| Method and path | Answer |
+|---|---|
+| `GET /api/keys` | The person's own keys, the addresses for the setup steps, the settings. |
+| `GET /api/admin/keys` | Every key, and the settings with `serviceAccounts: {enabled, maxDays, exposureDays, lastUsedAvailable}` added. |
+| `GET /api/admin/key-events` | The History: each event has `at`, `actor`, `action`, `keyId`, `email`, `detail`, and (new) `keyName` and `keyPrefix`, so a deleted key can still be named. |
+| `DELETE /api/admin/keys/{id}` | `204`: revoke any key. |
+
+The action `cleanup-delete` carries the detail `because=inactivity` or `because=end-date`. A record written before this release has no reason, and the page shows no reason for it.
 
 ## Settings
 
@@ -262,6 +294,32 @@ refused; with `requireEmail: false`, so is a token without an email whose subjec
 Before the request goes on, the gateway removes the `Authorization` and `x-api-key` headers. The provider or
 MCP server never receives the key. Ambit then adds the provider's own credential. Audit records show the key
 ID, never the key.
+
+## Console test keys
+
+The **List tools** and **Call a tool** buttons on an MCP server page ([the server page](guides/console.md#the-mcp-server-page)) need a key. The console makes one for each press, uses it once, and deletes it. You do not see it, you do not copy it, and the console never shows it, logs it, or sends it to your browser.
+
+A console test key is an ordinary MCP key with these limits:
+
+- It lives at most **5 minutes**. The gateway refuses it after that, even if the console cannot delete it.
+- It is for **one tool call or one list of tools** on one server. For **Call a tool** it can call only that one tool, and only a tool the server marks as read-only, with no arguments.
+- It has the groups you have now, so the gateway answers the same as for your own key. A refusal is a real answer, and it is in Audit.
+- It is not in **My keys** and does not count in your 20 keys and 10 keys an hour. Admins see live test keys in **All keys**, marked "Console test", and can revoke one by its ID.
+- Offboarding a person deletes their test keys with all their other keys.
+
+Limits for the buttons: 6 presses a minute, 60 an hour and 2 at the same time for each person; for the whole installation, 20 live test keys and 60 new test keys a minute. Over a limit, the console answers 429 and says which limit.
+
+The press is recorded in Audit as an app event with the person, the server, the tool, the key ID and the result. Each call that the gateway served is in the access log with `ambit.console_test` set to `1`; the Audit page shows a "console test" tag on it, the call panel has a "Test" line, and the evidence export has a `console_test` column (the last column of `calls.csv`).
+
+**For operators.**
+
+- The test key is safe only when the gateway applies the extra rule that the controller adds to the MCP access policies. The console makes no key until the controller has published that this rule is in force for the current rules (the setting `consoleTestMCP` in the ConfigMap `ambit-access-mode`). Until then the buttons answer "the gateway is not ready" (503, try again in a moment). Only the controller may write that ConfigMap; the admission policy `ambit-access-mode-writer` enforces it.
+- **A policy you write yourself that accepts keys by their label** (an `AgentgatewayPolicy` or a route that reads the Ambit key labels) would accept a test key as it accepts any key. Make it refuse keys that carry `consoleTest` in their metadata (`!has(apiKey.consoleTest)`). The public front door does this already.
+- The console sends the test call to the gateway inside the cluster (`AMBIT_GATEWAY_URL`, set by the chart). It does not use the public address and does not use a proxy.
+- Ten people pressing at the same moment can use all 20 live test keys. Others then get 429 for a short time.
+- The press record is sent without waiting. If the collector is down, a record can be lost; the alert `AmbitConsoleAuditSendFailed` ([Alerts](alerts.md)) fires. The access log of the gateway still has every call.
+- To turn the buttons off, set `console.testCalls.enabled=false`. The buttons then disappear and the console makes no test key.
+- After a rollback to the earlier console, test keys that are still alive show in the key lists for at most 5 minutes. This is harmless.
 
 ## Keys of agents
 

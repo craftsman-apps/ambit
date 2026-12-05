@@ -87,7 +87,10 @@ export type Config = {
   accessMode: "enforce" | "audit"; modeSince?: string; rulesVersion?: string; rulesSince?: string;
   pending?: { mode: string; rulesVersion: string; step: string; error?: string; objects?: string[] };
   version?: string; // the installed Ambit version
+  testCalls?: boolean; // the test buttons of the server page work (console.testCalls.enabled, keys on)
 };
+// The answer to a press of a test button (docs/maintainers/console-test-key.md): plain words, never a key.
+export type TestResult = { kind: "tools" | "call"; outcome: "answered" | "refused" | "failed"; text: string; ms: number; keyId?: string };
 export type RequestInput = { serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string };
 export type MyAccess = {
   groups: string[]; models: string[];
@@ -155,7 +158,7 @@ export async function sendJSON(method: string, url: string, body?: unknown) {
 // not asked again at each click. A page that shows the list keeps staleTime 0 and reads it again when it opens or gets focus;
 // a change made in the console refreshes its list at once (mutations invalidate their keys).
 export const ATTENTION_STALE = 30_000;
-type Fresh = { staleTime?: number };
+type Fresh = { staleTime?: number; enabled?: boolean };
 export const useModels = (o?: Fresh) => useQuery({ queryKey: ["models"], ...o, queryFn: () => getJSON<ModelView[]>("/api/models") });
 export const useRules = (o?: Fresh) => useQuery({ queryKey: ["rules"], ...o, queryFn: () => getJSON<RuleView[]>("/api/access-rules") });
 export type GroupView = { name: string; source: "rules" | "sign-in" | "both" };
@@ -164,6 +167,10 @@ export const useRule = (name?: string) =>
   useQuery({ queryKey: ["rule", name], enabled: !!name, queryFn: () => getJSON<RuleDetail>(`/api/access-rules/${encodeURIComponent(name!)}`) });
 export const useServers = (o?: Fresh) => useQuery({ queryKey: ["servers"], ...o, queryFn: () => getJSON<ServerView[]>("/api/servers") });
 export const useRequests = (o?: Fresh) => useQuery({ queryKey: ["server-requests"], ...o, queryFn: () => getJSON<RequestView[]>("/api/server-requests") });
+// The other approvers and admins who signed in to the console in the last 90 days (never the caller). Empty: nobody else
+// is known who could decide, so a request would wait. Ambit has no user directory; it knows only people who signed in.
+export type Approvers = { approvers: { email: string; role: "admin" | "approver" }[] };
+export const useApprovers = () => useQuery({ queryKey: ["approvers"], queryFn: () => getJSON<Approvers>("/api/server-requests/approvers") });
 export const useMyAccess = (o?: Fresh) => useQuery({ queryKey: ["my-access"], ...o, queryFn: () => getJSON<MyAccess>("/api/me/access") });
 export const useConfig = () => useQuery({ queryKey: ["config"], staleTime: 60_000, refetchInterval: 60_000, queryFn: () => getJSON<Config>("/api/config") });
 export const useChanges = (enabled: boolean) =>

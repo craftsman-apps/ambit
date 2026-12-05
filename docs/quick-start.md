@@ -157,16 +157,49 @@ ambit check --context kind-ambit
 
 ## 4. Optional: an MCP server that needs no account
 
-A `Server` makes an MCP server available. These commands use `kubectl` (not installed by `ambit`; see [kubectl](https://kubernetes.io/docs/tasks/tools/)) and the `TOKEN` from the summary's call command. This one is a small server that tells the time. ToolHive runs it inside your cluster, and it needs no account.
+A `Server` makes an MCP server available. This one is a small server that tells the time. ToolHive runs it inside your cluster, and it needs no account. You do two things: add the server, and write an access rule that lets people use one of its tools. Until a rule names the server, nobody can use it.
+
+### In the console
+
+You are signed in as `admin@ambit.local`, so you are an admin. An admin can add a server directly. (A person who is not an admin asks for a server, and another approver decides. Nobody decides on their own request.)
+
+1. Open **MCP servers** and choose **Add server**. Fill in the form:
+
+   ![The Add server page, signed in as an admin. The name is Time, saved as time. The server runs in the cluster from the container image of the time server, pinned by digest, with the transport stdio.](assets/console/server-add-form.png)
+
+   | Field | What to enter |
+   |---|---|
+   | **Name** | `Time`. The form shows the server name it makes from it ("Saved as `time`"). |
+   | **Where it runs** | **In the cluster, from a container image**. |
+   | **Image, pinned by digest** | `ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad14086b356790d2d61d06cab221b85950805427be9d06d949` |
+   | **Transport** | `stdio`. |
+
+   Choose **Add server**. The server is added at once, and Audit records that you added it, with no approval. Its row shows **Running** when the image is pulled and started (about a minute). The console reads its tools by itself.
+
+   If you choose **Ask for it (another approver decides)** instead, the request waits. A local install has no other approver, so the form warns about it before you send: "No one else can decide on this request." Ambit knows only people who signed in to the console in the last 90 days. Choose **add the server now** in the warning to go back to the direct way. A waiting request can be withdrawn: its card under **Waiting for an approver** has a **Withdraw** button.
+
+2. Open **Access rules** and choose **New rule**. Name it `Everyone time`. Under **Who**, choose **Everyone signed in**. Under **MCP tools**, tick `time`, choose **Only these tools**, and tick `get_current_time`. Choose **Create rule**.
+
+   ![The New access rule form: the name Everyone time, who is everyone signed in, and the server time with only the tool get_current_time ticked.](assets/console/quick-start-rule.png)
+
+   The rule allows one tool, `get_current_time`. The gateway shows each tool with the name of its server in front, so clients see it as `time_get_current_time`.
+
+3. Test it. Open **MCP servers**, choose **Time**, and find **Test this server**. Choose **List tools**: the answer says "Answered" and names `get_current_time`. Choose **Call a tool** to call it. The console makes a key for each press and deletes it at once, so you need no key of your own for this. (To test from a terminal, open **My keys**, choose **Create key**, set the scope to **MCP**, and copy the key. Copy the commands of **Test this server** into a terminal and paste the key when it asks.) The terminal commands list `time_get_current_time`, and the last command calls it. Real MCP clients, such as Claude Code or Cursor, do these steps for you; see [Personal API keys](api-keys.md).
+
+### Or with kubectl
+
+These commands use `kubectl` (not installed by `ambit`; see [kubectl](https://kubernetes.io/docs/tasks/tools/)). They make the same server and the same rule.
 
 ```sh
-kubectl --context kind-ambit -n ambit-system apply -f - <<'EOF'
+IMAGE=ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:\
+ab8255cf7bf2bdad14086b356790d2d61d06cab221b85950805427be9d06d949
+kubectl --context kind-ambit -n ambit-system apply -f - <<EOF
 apiVersion: ambitproject.dev/v1alpha1
 kind: Server
 metadata: { name: time }
 spec:
   displayName: Time
-  image: ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad14086b356790d2d61d06cab221b85950805427be9d06d949
+  image: $IMAGE
   transport: stdio
 ---
 apiVersion: ambitproject.dev/v1alpha1
@@ -181,21 +214,27 @@ EOF
 kubectl --context kind-ambit -n ambit-system wait servers.ambitproject.dev/time --for=condition=Ready --timeout=300s
 ```
 
-The rule allows one tool, `get_current_time`. Open an MCP session and list the tools. The gateway shows each tool with the name of its server in front, so the tool appears as `time_get_current_time`.
+### Or test with curl
+
+This opens an MCP session with the `TOKEN` from the summary's call command and lists the tools. The tool appears as `time_get_current_time`.
 
 ```sh
 MCP=http://mcp.localtest.me:8080/mcp
-H='Accept: application/json, text/event-stream'
-SID=$(curl -s -D - -o /dev/null $MCP -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -H "$H" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"quick-start","version":"1"}}}' \
+H1="Authorization: Bearer $TOKEN"
+H2='Content-Type: application/json'
+H3='Accept: application/json, text/event-stream'
+SID=$(curl -s -D - -o /dev/null $MCP -H "$H1" -H "$H2" -H "$H3" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize",
+       "params":{"protocolVersion":"2025-11-25","capabilities":{},
+                 "clientInfo":{"name":"quick-start","version":"1"}}}' \
   | awk 'tolower($1)=="mcp-session-id:"{print $2}' | tr -d '\r')
-curl -s -o /dev/null $MCP -H "Authorization: Bearer $TOKEN" -H "Mcp-Session-Id: $SID" -H 'Content-Type: application/json' -H "$H" \
+curl -s -o /dev/null $MCP -H "$H1" -H "$H2" -H "$H3" -H "Mcp-Session-Id: $SID" \
   -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
-curl -s $MCP -H "Authorization: Bearer $TOKEN" -H "Mcp-Session-Id: $SID" -H 'Content-Type: application/json' -H "$H" \
+curl -s $MCP -H "$H1" -H "$H2" -H "$H3" -H "Mcp-Session-Id: $SID" \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 ```
 
-The answer lists the allowed tool. The page of the server (**MCP servers**, then the server's name) has the same calls in **Test this server**. Real MCP clients, such as Claude Code or Cursor, do these steps for you; see [Personal API keys](api-keys.md).
+The answer lists the allowed tool.
 
 ## 5. Clean up
 

@@ -44,11 +44,11 @@ export const requests = [
     requestedAt: "2026-12-02T10:00:00Z", decision: "", decidedBy: "", decidedAt: null, comment: "", pullRequest: "", state: "", note: "" },
 ];
 
-export type Setup = { role?: "admin" | "viewer"; models?: object[]; servers?: object[]; agents?: object[]; agentsStatus?: number; dropAgent?: { name: string; value: boolean }; modelsDelayMs?: number; modelsStatus?: number; rulesFail?: { value: boolean }; seen?: { method: string; path: string; body?: unknown }[]; dropAfter?: { name: string; value: boolean } };
+export type Setup = { role?: "admin" | "approver" | "viewer"; approvers?: { email: string; role: string }[]; gitops?: boolean; requests?: object[]; models?: object[]; servers?: object[]; agents?: object[]; agentsStatus?: number; dropAgent?: { name: string; value: boolean }; modelsDelayMs?: number; modelsStatus?: number; rulesFail?: { value: boolean }; seen?: { method: string; path: string; body?: unknown }[]; dropAfter?: { name: string; value: boolean }; testCalls?: boolean; testAnswer?: { status: number; body: object } };
 
 export async function setup(page: Page, o: Setup = {}) {
   const role = o.role ?? "admin";
-  const email = role === "admin" ? "user10@example.com" : "user01@example.com";
+  const email = role === "admin" ? "user10@example.com" : role === "approver" ? "user09@example.com" : "user01@example.com";
   const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
   await page.route("**/api/**", async (route) => {
     const req = route.request();
@@ -56,7 +56,11 @@ export async function setup(page: Page, o: Setup = {}) {
     const m = req.method();
     o.seen?.push({ method: m, path: p, body: m === "GET" ? undefined : req.postDataJSON() });
     if (p === "/api/me") return json(route, { email, name: email.split("@")[0], role, groups: ["eng"], bootstrap: false });
-    if (p === "/api/config") return json(route, { mode: "direct", accessMode: "enforce" });
+    if (p === "/api/config") return json(route, { mode: o.gitops ? "gitops" : "direct", accessMode: "enforce", repository: "acme/platform", testCalls: o.testCalls });
+    if (/^\/api\/test\/server\/[^/]+\/(tools|call)$/.test(p) && m === "POST") {
+      const a = o.testAnswer ?? { status: 200, body: { kind: p.endsWith("/tools") ? "tools" : "call", outcome: "answered", text: p.endsWith("/tools") ? "2 tools: get_current_time, convert_time." : "get_current_time answered.", ms: 12, keyId: "k1" } };
+      return json(route, a.body, a.status);
+    }
     if (p === "/api/models" && m === "GET") {
       if (o.modelsDelayMs) await new Promise((r) => setTimeout(r, o.modelsDelayMs));
       if (o.modelsStatus) return json(route, { error: o.modelsStatus === 403 ? "only admins can see this" : "the cluster did not answer" }, o.modelsStatus);
@@ -75,7 +79,13 @@ export async function setup(page: Page, o: Setup = {}) {
     const oneRule = p.match(/^\/api\/access-rules\/([^/]+)$/);
     if (oneRule && m === "GET") return json(route, { ...rules.find((r) => r.name === oneRule[1]), effective: [], effectiveServers: [] });
     if (p === "/api/access-rules" && m === "GET") return o.rulesFail?.value ? json(route, { error: "the rules could not be read" }, 500) : json(route, rules);
-    if (p === "/api/server-requests") return json(route, requests);
+    if (p === "/api/server-requests/approvers") return json(route, { approvers: o.approvers ?? [{ email: "user09@example.com", role: "approver" }] });
+    if (p === "/api/server-requests" && m === "GET") return json(route, o.requests ?? requests);
+    if (p === "/api/changes/7") return json(route, { number: 7, url: "https://github.com/acme/platform/pull/7", title: "Add server new-one", branch: "ambit/add-server-new-one", merged: false, closed: false, verb: "add", kind: "Server", name: "new-one",
+      steps: [{ name: "Opened", state: "done" }, { name: "Merged", state: "waiting" }, { name: "Synced", state: "waiting" }, { name: "Applied", state: "waiting" }] });
+    if (p === "/api/servers" && m === "POST") return o.gitops ? json(route, { pullRequest: { number: 7, url: "https://github.com/acme/platform/pull/7", title: "Add server new-one", branch: "ambit/add-server-new-one" } }, 202) : json(route, { name: "new-one" }, 201);
+    if (/^\/api\/server-requests\/[^/]+\/withdraw$/.test(p)) return json(route, {});
+    if (p === "/api/server-requests") return json(route, {}, 201);
     if (p === "/api/keys" || p === "/api/admin/keys") return json(route, { settings: { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: true }, keys: [], urls: { llm: "http://llm.localtest.me:8080", mcp: "http://mcp.localtest.me:8080/mcp" } });
     if (p === "/api/settings/keys") return json(route, { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: true });
     if (p === "/api/budgets") return json(route, [{ name: "eng", group: "eng", groupLimit: 200, userLimit: 5, groupDollarLimit: "", userDollarLimit: "" }, { name: "ml", group: "ml", groupLimit: 10, userLimit: null, groupDollarLimit: "", userDollarLimit: "" }]);

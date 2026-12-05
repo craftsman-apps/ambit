@@ -40,6 +40,17 @@ export const runsText = (s: Pick<ServerView, "url" | "image">) => s.url ? `Reach
 // defaults to true), so an unmarked tool is not chosen either.
 export const pickTool = (tools: Tool[]): string | undefined => tools.find((t) => t.readOnlyHint)?.name;
 
+// The tools the console may test: the ones the server marks read-only, not the new or changed ones (the gateway hides them
+// until an admin approves them). The server's hint is its own claim; the console's test key can call only these tools.
+export const readOnlyTools = (s: Pick<ServerView, "tools" | "changedTools">): string[] =>
+  s.tools.filter((t) => t.readOnlyHint && !s.changedTools.includes(t.name)).map((t) => t.name);
+
+// What the test buttons say about themselves, or why they are off.
+export const testNote = (on: boolean | undefined, tools: string[]): string =>
+  on === false || on === undefined ? "The test buttons are off on this installation. Use the test snippet below."
+    : tools.length === 0 ? "This server marks no tool as read-only, so the console does not test it. Use the test snippet below."
+    : "The console makes a key for you that works only for this server's read-only tools. It uses the key once and deletes it, and the key stops working after 5 minutes at the latest. You see the first line of the answer. The calls are in Audit, marked Console test.";
+
 // The test under "Test this server": initialize, list the tools, call one. Clients see a tool as <server>_<tool>.
 export function serverSnippet(mcp: string, server: string, tool?: string) {
   const h = `-H "Authorization: Bearer $KEY" -H "Mcp-Session-Id: $SID" -H 'Content-Type: application/json' -H "$ACCEPT"`;

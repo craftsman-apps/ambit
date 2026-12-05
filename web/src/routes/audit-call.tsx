@@ -71,10 +71,10 @@ function CallTop({ c, n = 1, of = 1 }: { c: Call; n?: number; of?: number }) {
 
 // q: the search's period, because a call is read by its ID inside it. A call that is on the page already is shown at once and read again.
 export function AuditCallPanel({ id, onClose, from, to, row }: { id: string; onClose: () => void; from: string; to: string; row?: Call }) {
-  const byTime = id.startsWith("at-"); // a call with no call ID is found by its time: the API is asked for the millisecond, the nanosecond picks the call
+  const byTime = id.startsWith("at-"); // a call with no call ID is found by its time: the API is asked for that nanosecond
   const q = useQuery({
     // gcTime 0: a miss (the record had not arrived yet) is not kept for the next time the call is opened
-    queryKey: ["audit-call", id, from, to], retry: false, gcTime: 0, initialData: row ? { calls: [row] } : undefined, staleTime: row ? Infinity : 0, // a row on the page is the whole call
+    queryKey: ["audit-call", id, from, to], retry: false, gcTime: 0, initialData: row ? { calls: [row] } : undefined, staleTime: row && !byTime ? Infinity : 0, // a row with a call ID is the whole call; a row named by its time is read again (another call can have the same time)
     queryFn: async () => {
       const p: Record<string, string> = byTime ? { ...callWindow(id.slice(3)), limit: "100" } : { call: id, from, to, limit: "1" };
       const r = await fetch(`/api/audit?${new URLSearchParams(p)}`, { credentials: "same-origin" });

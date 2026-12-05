@@ -44,13 +44,15 @@ test("a refused call in audit-only mode: the verdict and the rules version", () 
   assert.equal(outcome({ ...base, status: "403", error: "x" }), "Refused by policy");
 });
 
-test("callKey: the call ID, or the time for a call that has none; callWindow holds that time in one millisecond", () => {
+test("callKey: the call ID, or the time for a call that has none; callWindow holds exactly that nanosecond", () => {
   assert.equal(callKey({ ...base, callId: "abc" }), "abc");
   const t = "2026-12-04T09:58:00.123456789Z";
   assert.equal(callKey({ ...base, time: t }), "at-" + t);
-  const w = callWindow(t);
-  assert.deepEqual(w, { from: "2026-12-04T09:58:00.123Z", to: "2026-12-04T09:58:00.124Z" });
-  assert.ok(Date.parse(w.from) <= Date.parse(t) && Date.parse(t) < Date.parse(w.to));
+  assert.deepEqual(callWindow(t), { from: "2026-12-04T09:58:00.123456789Z", to: "2026-12-04T09:58:00.123456790Z" });
+  assert.deepEqual(callWindow("2026-12-04T09:58:00.5Z"), { from: "2026-12-04T09:58:00.500000000Z", to: "2026-12-04T09:58:00.500000001Z" }); // a short fraction
+  assert.deepEqual(callWindow("2026-12-04T09:58:00Z"), { from: "2026-12-04T09:58:00.000000000Z", to: "2026-12-04T09:58:00.000000001Z" });
+  assert.deepEqual(callWindow("2026-12-04T09:58:59.999999999Z"), { from: "2026-12-04T09:58:59.999999999Z", to: "2026-12-04T09:59:00.000000000Z" }); // carry into the next second
+  assert.deepEqual(callWindow("2026-12-04T18:58:00.123456789+09:00"), { from: "2026-12-04T09:58:00.123456789Z", to: "2026-12-04T09:58:00.123456790Z" }); // an offset is turned to UTC
 });
 
 test("a call made by a console test button says so in the call panel; a normal call has no Test line", () => {
@@ -82,6 +84,7 @@ test("exactTime: the time to the nanosecond, short times padded; the Time fact o
   assert.equal(exactTime("2026-12-04T09:58:00.123456789Z"), "2026-12-04 09:58:00.123456789");
   assert.equal(exactTime("2026-12-04T09:58:00.5Z"), "2026-12-04 09:58:00.500000000");
   assert.equal(exactTime("2026-12-04T09:58:00Z"), "2026-12-04 09:58:00.000000000");
+  assert.equal(exactTime("2026-12-04T18:58:00.123456789+09:00"), "2026-12-04 09:58:00.123456789"); // an offset is turned to UTC, the fraction kept
   assert.equal(facts({ ...base, time: "2026-12-04T09:58:00.123456789Z" })["Time (UTC)"], "2026-12-04 09:58:00.123456789");
   assert.equal(facts({ ...base, time: "2026-12-04T09:58:00.123456789Z", callId: "abc" })["Time (UTC)"], "2026-12-04 09:58:00");
 });

@@ -2,6 +2,8 @@
 
 The **Audit** page (**Evidence → Audit**, admins only) lists the calls that went through the gateway: model requests and MCP tool calls, the refused ones too. It reads the audit trail in ClickHouse (`evidence.enabled: true`). Without it the page says that the audit store did not answer.
 
+**What Audit records, and what it does not.** With audit on, every request that reaches a gateway as an HTTP request is a record, refused ones too, with who made it (when the credential was valid), what it asked for, the status and the reason the gateway or the guard gave. With audit off (the default install) no request is recorded durably. Two kinds of refusal never reach Audit: a connection that is refused before any HTTP request (no PROXY protocol header, a wrong TLS name; see [the public front door](front-door.md#load-balancers-and-the-client-address)), and a request that never reaches the gateway. **Delivery is best effort:** records travel from the gateway to ClickHouse through a collector that drops records under memory pressure or when its queue is full (the alert `AmbitAuditLogsDropped` fires, see [Alerts](alerts.md)), so a missing record does not prove that nothing happened. The guard's own records (compression, injection and masking) are best effort in the same way.
+
 ## Search
 
 Press **Search** with no filter to list **all calls** of the period, newest first. No email is needed. The period starts as yesterday and today (UTC); change **From** and **To** (both days are included).
@@ -41,8 +43,8 @@ Each call is one line in the table: the time, what it was, the server or model, 
 - the time (UTC), and who made it: a person, a service account, or an agent with its mode, its declared platform (what the owner said; Ambit does not check it), the owner when the key was made, and the owner now;
 - what it was called with (a personal or agent key, a service account key, a sign-in token) and the key ID, never a key;
 - the entrance (private or public), the request, and the **MCP server** or **model**, each a link to its page;
-- the outcome and the reason, and, in [audit-only mode](guides/audit-only.md), the verdict and the version of the rules;
-- what the prompt guard did, the injection rules that found something, and the result compression lines (never the content of a result);
+- the outcome and the reason (a call that `ambit-guard` refused shows the guard's rule and reason, for example `rule limit-message: argument message must not contain secret`, and counts as **refused**; a result the guard withheld counts as **failed**, with the reason of the withhold), and, in [audit-only mode](guides/audit-only.md), the verdict and the version of the rules;
+- what the prompt guard did, the injection rules that found something, the result compression lines, how many places the guard **masked** in the result, and the **reason** when the guard **withheld** the result (never the content of a result);
 - the tokens, and the call ID.
 
 ![The call panel next to the Audit table: an MCP call with its injection finding and its compressed result.](assets/console/audit-call.png)
@@ -71,7 +73,7 @@ Example: `/audit?server=github&outcome=refused&from=2026-12-03&to=2026-12-04` li
 
 ## Export CSV
 
-**Export CSV** exports exactly the current filters: all pages of the search, not only the page you see, up to the newest 10,000 calls. The export ends at the moment you press the button, so new calls do not shift its pages (a call the collector stores late, with an older time, can still move the pages by one). If **Only results with an injection finding** is ticked, the file holds only those calls. If there are more, the page says so; narrow the period or the filters. The last column is `call_id`.
+**Export CSV** exports exactly the current filters: all pages of the search, not only the page you see, up to the newest 10,000 calls. The export ends at the moment you press the button, so new calls do not shift its pages (a call the collector stores late, with an older time, can still move the pages by one). If **Only results with an injection finding** is ticked, the file holds only those calls. If there are more, the page says so; narrow the period or the filters. The last columns are `call_id`, `masked_places` (how many places the guard masked) and `withheld_reason`.
 
 ## Two other searches
 
@@ -100,7 +102,7 @@ Choose another **Search** mode to list the requests made with an **invalid key**
 
 `invalidKey=true` and `approvals=true` are separate searches and do not mix with the filters above.
 
-The answer has `calls`, the `total` of calls that match (without `limit` and `offset`), `limit`, `offset`, and `limited`, which is `true` when more calls match than the answer holds. If only the count fails (for example a time-out on a very large period), the calls are still returned, `total` is `null` and `limited` is `true` when the answer is full. It also repeats the filters. Each call has `callId` (the gateway's ID of the call; absent for calls from before 0.5.0), `time`, `email`, `server`, `tool`, `model`, `status`, `error`, `keyId`, `identity`, the token counts and the fields described in [Agents](agents.md#audit).
+The answer has `calls`, the `total` of calls that match (without `limit` and `offset`), `limit`, `offset`, and `limited`, which is `true` when more calls match than the answer holds. If only the count fails (for example a time-out on a very large period), the calls are still returned, `total` is `null` and `limited` is `true` when the answer is full. It also repeats the filters. Each call has `callId` (the gateway's ID of the call; absent for calls from before 0.5.0), `masking` (`{"count": 3}`: how many places the guard masked in the result; absent when nothing was masked or without `evidence.enabled`), `withheld` (`{"reason": "injection-rejected"}`: why the guard withheld the result, see [Withheld results](concepts.md#withheld-results); absent otherwise), `time`, `email`, `server`, `tool`, `model`, `status`, `error`, `keyId`, `identity`, the token counts and the fields described in [Agents](agents.md#audit).
 
 ```sh
 # The refused calls of the last two days, 100 at a time (second page):

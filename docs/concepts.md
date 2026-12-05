@@ -105,7 +105,7 @@ Clients call `https://<llm host>/v1/chat/completions` (and the other OpenAI-comp
 4. **Router (optional).** If the requested name is a `ModelRouter`, Ambit picks one `Model` the person may use.
 5. **Prompt guard (optional).** With `llm.promptGuard`, the gateway checks the prompt and records, refuses or masks what matches. See [Prompt guard](#prompt-guard).
 6. **Provider.** The gateway adds the provider credentials from the Secret and forwards the request.
-7. **Audit.** The call is recorded, denied calls included.
+7. **Audit.** With `evidence.enabled: true` the call is recorded, denied calls included (who, what and the reason; see [Audit](audit.md)). `evidence.enabled` is `false` by default: with the default install **no request is recorded durably**, refused ones too; only the pod logs of the gateway and the guard remain, and they are lost when a pod restarts. `ambit check` warns about it (check H6).
 
 ### Request to an MCP server (`/mcp`)
 
@@ -116,13 +116,31 @@ Clients call `https://<mcp host>/mcp`.
 3. **Guard.** With `protection.enabled`, `ambit-guard` refuses a tool whose definition changed (tool pinning), checks the `arguments` limits of the rule, makes the tool result smaller if the `Server` has `resultCompression`, and masks personal data in tool results (for example card numbers and national ID numbers).
 4. **Token broker.** For a `Server` that has a `connection`, Ambit adds the calling person's own app token. The console refreshes the token when it expires.
 5. **MCP server.** The call reaches the remote server, or the server that ToolHive runs in your cluster. Only the gateway can reach ToolHive's pods.
-6. **Audit.** The call is recorded, denied calls included.
+6. **Audit.** With `evidence.enabled: true` the call is recorded, denied calls included, and so is a call that the guard refused (with the guard's reason) and a result in which the guard masked personal data (who, which call, how many places; never the data). With the default install (`evidence.enabled: false`) nothing is recorded durably: see the step above for the model path.
 
 Budgets belong to the model path. They count LLM requests.
 
 ## Masking
 
 With `protection.enabled`, `ambit-guard` masks personal data in the results of MCP tools before the client sees them. It reads every text in the result, including the structured content: strings, numbers, object keys and links (`uri`). A masked number becomes the placeholder text, for example `"card": 4111111111111111` becomes `"card": "<CARD_NUMBER>"`, so a client that checks the result against the tool's output schema may refuse it; that is better than an unmasked card number. The guard reads a number from the digits the server wrote, not from a rounded value: a 19-digit card number, `4111111111111111.0` and `4.111111111111111e15` are masked. (A number with an exponent is checked as the digits it stands for, up to an exponent of 64.) The guard can only be as exact as what it receives: agentgateway v1.7.0 reads a whole number up to 2^64 exactly, but reads a number with a decimal point or an exponent as a floating-point number before it hands the result to the guard, so such a number can arrive already rounded (and a rounded card number fails the card check; issue #385). A server that sends card numbers as JSON numbers should send them as plain integers or, better, as text. A result that has a number of 16 digits or more keeps every number as written when the guard changes the result, for example `12.50` stays `12.50`. If two object keys mask to the same text, the result is withheld. The results of `resources/read` and `prompts/get` are masked the same way (today access rules grant tools only, so these methods are refused before they reach a server). It does not mask tool arguments, and it does not mask the model path.
+
+**Masking records.** With `evidence.enabled`, each result in which the guard masked something leaves one record in the audit trail (`ambit.kind = 'masking'`): the server, the tool, how many places were masked, the call ID (`ambit.call_id`, also on the gateway's record of the call) and the caller's email and key ID (the same `protection.compressionAudit.caller` setting as for compression records). **A record never holds the masked data or its type.** The [Audit page](audit.md) tags the row of the call **masked** and the call panel says how many places. Records are best effort, like compression records.
+
+#### Withheld results
+
+When the guard withholds a result instead of passing it, the call fails with the JSON-RPC error `-32603`, and (with `evidence.enabled`) the guard writes one record (`ambit.kind = 'withheld'`) with the server, the tool, the method, the reason, the call ID (`ambit.call_id`) and the caller's email and key ID (as for masking records). The gateway's own record of such a call has HTTP status `200` and no error text, only `mcp.error.code`; the Audit page shows the call as **failed** with `MCP error -32603` and the reason from the guard's record. **A record never holds the withheld text.**
+
+| Reason (`ambit.withheld.reason`) | Why the result was withheld |
+|---|---|
+| `not-json-object` | The result is not a JSON object, so it cannot be checked |
+| `hidden-characters` | The result has more hidden characters than the injection check can remove |
+| `masking-failed` | Masking failed (for example Presidio did not answer); the guard fails closed |
+| `keys-collide` | Two object keys became the same text after masking |
+| `injection-rejected` | An injection rule matched (a rule of the guard or a pattern of your own) and the mode withholds |
+| `injection-too-many` | A rule has more matches than the injection check can handle (see [Very large numbers of matches](#injection-guard)) |
+| `injection-webhook-failed` | The injection webhook failed and `failureMode` is `FailClosed` |
+
+The reasons are fixed words. Records are best effort, like compression records.
 
 - **Default masks.** Korean resident registration numbers and US Social Security numbers become `<NATIONAL_ID>`. Card numbers become `<CARD_NUMBER>`. Email addresses become `<EMAIL>`. These masks need no other service. They find these written forms:
 

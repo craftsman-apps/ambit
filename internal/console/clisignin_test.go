@@ -3,6 +3,7 @@ package console
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -984,5 +985,72 @@ func TestCLISignInCanBeSwitchedOff(t *testing.T) {
 	f.keys.Settings.DeviceSignInOff = false
 	if r, _ := f.start(t, wantKey); r.Code != 200 {
 		t.Fatal("switched on again:", r.Code, r.Body.String())
+	}
+}
+
+// #617 review: the switch is checked before the poll takes the grant: an approved request keeps its grant while the switch is off.
+func TestCLIApprovedRequestKeepsItsGrantWhileTheSwitchIsOff(t *testing.T) {
+	f := newCLIFixture(t)
+	secret, _ := f.approve(t, "user09@acme.com")
+	f.advance(2 * time.Second)
+	f.keys.Settings.DeviceSignInOff = true
+	if r, m := f.poll(t, secret); r.Code != 409 || m["reason"] != "device-sign-in-off" {
+		t.Fatal("poll with the switch off:", r.Code, r.Body.String())
+	}
+	f.keys.Settings.DeviceSignInOff = false
+	f.advance(2 * time.Second)
+	if _, m := f.poll(t, secret); m["grant"] == nil || m["grant"] == "" {
+		t.Fatalf("the refused poll used up the grant: %v", m)
+	}
+}
+
+// #617 review: a start that the global limit refuses uses up nothing of its address, so an office behind one address is not
+// held back by the limit of everyone after the global limit is free again.
+func TestCLIStartRefusedByTheGlobalLimitKeepsTheAddressLimit(t *testing.T) {
+	f := newCLIFixture(t)
+	for i := 0; i < cliStartBurst; i++ { // empty the global limit with starts that carry no address
+		if r, _ := f.start(t, wantKey); r.Code != 200 {
+			t.Fatalf("start %d: %d", i, r.Code)
+		}
+	}
+	for i := 0; i < cliAddrBurst; i++ {
+		if r := f.startFrom(t, "203.0.113.7"); r.Code != 429 {
+			t.Fatalf("while the global limit is empty: %d", r.Code)
+		}
+	}
+	f.advance(cliStartEvery * time.Duration(cliAddrBurst) * 2) // global tokens are back for the whole burst of the address
+	for i := 0; i < cliAddrBurst; i++ {
+		if r := f.startFrom(t, "203.0.113.7"); r.Code != 200 {
+			t.Fatalf("the refused starts used up the address limit: start %d: %d %s", i, r.Code, r.Body)
+		}
+	}
+}
+
+// #617 review: a request that was denied does not count against the open cap of its address, whether or not its command polled.
+func TestCLIDeniedRequestFreesItsAddressCap(t *testing.T) {
+	f := newCLIFixture(t)
+	for i := 0; i < cliAddrOpen; i++ {
+		f.advance(cliAddrEvery + time.Second)
+		ck := f.cookie(fmt.Sprintf("user%02d@acme.com", i), RoleViewer) // one person for each request: a person has a limit of lookups too
+		req := httptest.NewRequest("POST", "/auth/cli/start", strings.NewReader(`{"name":"laptop","scope":"both","days":90,"machine":"cli work-mac"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Ambit-Client-Address", "203.0.113.7")
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, req)
+		var s cliStart
+		json.Unmarshal(w.Body.Bytes(), &s)
+		if w.Code != 200 {
+			t.Fatalf("start %d: %d %s", i, w.Code, w.Body)
+		}
+		l := f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": s.UserCode})
+		var v cliView
+		json.Unmarshal(l.Body.Bytes(), &v)
+		if c := f.call(t, "POST", "/api/cli/requests/"+v.ID+"/deny", ck, map[string]any{}); c.Code != 204 {
+			t.Fatalf("deny %d: %d %s", i, c.Code, c.Body)
+		}
+	}
+	f.advance(time.Minute)
+	if r := f.startFrom(t, "203.0.113.7"); r.Code != 200 {
+		t.Fatal("denied requests still hold the cap:", r.Code, r.Body)
 	}
 }

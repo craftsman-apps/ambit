@@ -287,7 +287,8 @@ func (a *app) requestKey(ctx context.Context, d *connectDeps, console string, wa
 		return &c, nil
 	}
 	var e struct {
-		Error string `json:"error"`
+		Error  string `json:"error"`
+		Reason string `json:"reason"`
 	}
 	json.Unmarshal(raw, &e)
 	msg := plain(e.Error)
@@ -300,6 +301,9 @@ func (a *app) requestKey(ctx context.Context, d *connectDeps, console string, wa
 	case http.StatusBadRequest:
 		return nil, fail(msg+" (the console may allow a shorter end date than "+strconv.Itoa(want.Days)+" days)", "check --scope and --name, or try --expires 30d")
 	case http.StatusConflict:
+		if r := plain(e.Reason); r == "keys-off" || r == "device-sign-in-off" { // switched off after the sign-in was approved
+			return nil, fail(msg, switchedOffNext(console, r))
+		}
 		return nil, fail(msg, "if the name is the problem, use another --name")
 	case http.StatusTooManyRequests:
 		return nil, fail(msg, "try again later, or revoke keys you do not use in the console: "+console+"/keys")

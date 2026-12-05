@@ -106,15 +106,16 @@ type cliGrant struct {
 
 // CLISignIn holds the open requests and grants.
 type CLISignIn struct {
-	now      func() time.Time
-	mu       sync.Mutex
-	requests []*cliRequest
-	grants   []*cliGrant
-	starts   *rate.Limiter
-	byAddr   map[string]*addrLimit  // start limits by caller address
-	wrong    map[string][]time.Time // wrong codes by person (email)
-	opens    map[string][]time.Time // successful lookups by person (email)
-	wrongAll []time.Time
+	now         func() time.Time
+	mu          sync.Mutex
+	requests    []*cliRequest
+	grants      []*cliGrant
+	starts      *rate.Limiter
+	byAddr      map[string]*addrLimit // start limits by caller address
+	addrsPruned time.Time
+	wrong       map[string][]time.Time // wrong codes by person (email)
+	opens       map[string][]time.Time // successful lookups by person (email)
+	wrongAll    []time.Time
 }
 
 func NewCLISignIn(now func() time.Time) *CLISignIn {
@@ -232,6 +233,15 @@ func (s *CLISignIn) prune(now time.Time) {
 		return !now.Before(r.expires) || r.state == "delivered" || r.state == "cancelled"
 	})
 	s.grants = slices.DeleteFunc(s.grants, func(g *cliGrant) bool { return !now.Before(g.expires) })
+}
+
+// pruneAddrs drops the limits of addresses that were idle for an hour, at most once a minute (a start calls it: a poll with an
+// unknown secret must not scan the map). Call it holding mu.
+func (s *CLISignIn) pruneAddrs(now time.Time) {
+	if now.Sub(s.addrsPruned) < time.Minute {
+		return
+	}
+	s.addrsPruned = now
 	for k, v := range s.byAddr {
 		if now.Sub(v.last) > cliAddrIdle {
 			delete(s.byAddr, k)
@@ -245,17 +255,18 @@ func (s *CLISignIn) Start(want cliKeyRequest, machine, from, fwd string) (userCo
 	defer s.mu.Unlock()
 	now := s.now()
 	s.prune(now)
+	s.pruneAddrs(now)
 	// Starts need no sign-in. The global limit is high (2 a second) and the open requests are capped, so that one caller needs a
 	// steady 2 requests a second to keep every other person's start refused; a caller address has its own, lower limit and cap, so
-	// one address cannot do that alone. A refused start does not use up the global limit (the address limit is counted first).
+	// one address cannot do that alone. A refused start uses up neither limit (both are looked at before either is counted).
 	key := addrKey(from)
-	if len(s.requests) >= cliMaxOpen {
+	if len(s.requests) >= cliMaxOpen || s.starts.TokensAt(now) < 1 { // looked at first: a start refused here uses up no address limit
 		return "", "", ErrTooFast
 	}
 	if key != "" {
 		open := 0
 		for _, o := range s.requests {
-			if addrKey(o.from) == key {
+			if o.state != "denied" && addrKey(o.from) == key { // a denied request is over, whether or not its command polled again
 				open++
 			}
 		}
@@ -263,9 +274,7 @@ func (s *CLISignIn) Start(want cliKeyRequest, machine, from, fwd string) (userCo
 			return "", "", ErrTooFast
 		}
 	}
-	if !s.starts.AllowN(now, 1) {
-		return "", "", ErrTooFast
-	}
+	s.starts.AllowN(now, 1) // cannot fail: the token was there above, under the same lock
 	secret = randomToken(32)
 	r := &cliRequest{id: randomToken(12), code: newCLICode(), secret: hash(secret), want: want, machine: machine, from: from, fwd: fwd, created: now,
 		expires: now.Add(cliRequestTTL), state: "pending"}

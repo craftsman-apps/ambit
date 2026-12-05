@@ -339,13 +339,15 @@ with one test call in the tool's own request format. The key is never written to
 --model names the model that the tool sends. Repeat it for several models; the first is the default. Without
 --model, connect reads the models that the key may use from the gateway (GET /v1/models) and uses all of them.
 opencode, Kilo Code and pi get every model in their config file, because they do not read the list themselves.
-Claude Code, Hermes Agent and Codex get the default model only: Claude Code and Hermes Agent read the list from the
-gateway, and Codex has no model list for a custom provider (use codex -m <model ID>). Cursor gets one model name
-step for each model. Run connect again, with the same other flags (for example --mcp-url), to add models or take them
-out: the list in the file is replaced. In opencode, Kilo Code and pi, a model that you picked in the tool among the
-models of the list stays the default. --dry-run needs --model.
+Claude Code and Hermes Agent get the default model only: they read the list from the gateway. Codex has no model
+list for a custom provider, so with several models it gets the default model in config.toml and one profile file
+for each model, ~/.codex/<name>.config.toml (Codex 0.134.0 and later; the name is made from the model ID): start it
+with codex --profile <name>. Cursor gets one model name step for each model. Run connect again, with the same other flags (for example --mcp-url), to add models or take them
+out: the list in the file is replaced (Codex: Ambit's profile files are rewritten or deleted, and a file that you wrote stays).
+In opencode, Kilo Code and pi, a model that you picked in the tool among the models of the list stays the default.
+--dry-run needs --model.
 
-Only user-level files are changed: ~/.claude/settings.json, ~/.codex/config.toml, ~/.config/opencode/opencode.json
+Only user-level files are changed: ~/.claude/settings.json, ~/.codex/config.toml (and the profile files next to it), ~/.config/opencode/opencode.json
 and, for opencode 1, a function in your shell profile; ~/.hermes/config.yaml, ~/.config/kilo/kilo.jsonc, and
 ~/.pi/agent/models.json and settings.json. Each file is copied to <file>.ambit.bak first. Cursor has no config file
 for this: connect prints the steps and writes nothing.

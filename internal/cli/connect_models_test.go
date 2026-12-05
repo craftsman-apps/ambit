@@ -2,6 +2,7 @@ package cli
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -66,7 +67,7 @@ func TestConnectWithoutModelReadsTheGatewayList(t *testing.T) {
 }
 
 // A tool that reads the list itself gets no list: only the default model, and Claude Code the switch that turns its
-// read on. Codex shows no list at all.
+// read on.
 func TestConnectLiveToolsWriteOnlyTheDefault(t *testing.T) {
 	g, r := newGateway(t), newRig(t)
 	g.models = []string{"x/first", "y/second"}
@@ -81,15 +82,87 @@ func TestConnectLiveToolsWriteOnlyTheDefault(t *testing.T) {
 	if strings.Contains(c, "y/second") || !strings.Contains(out, "Claude Code reads the model list from the gateway itself") {
 		t.Errorf("settings:\n%s\noutput:\n%s", c, out)
 	}
-	codex := r.write(".codex/config.toml", "")
-	out = r.mustRun("connect", "codex", "--url", g.URL, "--yes")
-	if c := r.readFile(codex); !strings.Contains(c, `model = "x/first"`) || strings.Contains(c, "y/second") || !strings.Contains(out, "codex -m <model ID>") {
-		t.Errorf("codex:\n%s\noutput:\n%s", c, out)
-	}
 	hermes := r.write(".hermes/config.yaml", "")
 	out = r.mustRun("connect", "hermes", "--url", g.URL, "--yes")
 	if c := r.readFile(hermes); !strings.Contains(c, `default: "x/first"`) || strings.Contains(c, "y/second") || !strings.Contains(out, "Hermes Agent reads the model list from the gateway itself") {
 		t.Errorf("hermes:\n%s\noutput:\n%s", c, out)
+	}
+}
+
+// Codex shows no list, so with several models each model gets a profile file next to config.toml
+// ($CODEX_HOME/<name>.config.toml, read by codex --profile <name>); config.toml keeps the default model. A repeated
+// connect updates Ambit's files and deletes those of models that left; a file the person wrote is never touched.
+func TestConnectCodexWritesAProfileFilePerModel(t *testing.T) {
+	g, r := newGateway(t), newRig(t)
+	g.models = []string{"x/first", "y/second:free", "z"}
+	config := r.write(".codex/config.toml", "approval_policy = \"never\"\n")
+	dir := filepath.Dir(config)
+	own := r.write(".codex/mine.config.toml", "model = \"gpt-5\"\n")
+	connectAgain := func() string {
+		return r.mustRun("connect", "codex", "--url", g.URL, "--key-file", r.keyFile(), "--yes")
+	}
+	out := connectAgain()
+	if c := r.readFile(config); !strings.Contains(c, `model = "x/first"`) || strings.Contains(c, "profiles") || strings.Contains(c, "y/second") {
+		t.Errorf("config.toml has the default model and no profile table:\n%s", c)
+	}
+	for name, model := range map[string]string{"x-first": "x/first", "y-second-free": "y/second:free", "z": "z"} {
+		c := r.readFile(filepath.Join(dir, name+".config.toml"))
+		if !strings.Contains(c, "model = "+strconv.Quote(model)) || !strings.Contains(c, `model_provider = "ambit"`) {
+			t.Errorf("profile file %s:\n%s", name, c)
+		}
+		if !strings.Contains(out, "codex --profile "+name) {
+			t.Errorf("output lacks the command for %s:\n%s", name, out)
+		}
+	}
+	if !strings.Contains(out, "so there is one profile file for each model") {
+		t.Errorf("output lacks the note:\n%s", out)
+	}
+	// y/second:free is no longer allowed: its file goes, the others stay, and the person's own file is not touched.
+	g.models = []string{"x/first", "z"}
+	out = connectAgain()
+	if r.exists(filepath.Join(dir, "y-second-free.config.toml")) || !r.exists(filepath.Join(dir, "x-first.config.toml")) || !r.exists(filepath.Join(dir, "z.config.toml")) ||
+		r.readFile(own) != "model = \"gpt-5\"\n" || !strings.Contains(out, "deleted the Codex profile file") {
+		t.Errorf("after y/second:free left:\n%s", out)
+	}
+	// one model: no profile file at all
+	g.models = []string{"x/first"}
+	out = connectAgain()
+	if r.exists(filepath.Join(dir, "x-first.config.toml")) || r.exists(filepath.Join(dir, "z.config.toml")) || strings.Contains(out, "codex --profile") {
+		t.Errorf("one model:\n%s", out)
+	}
+	// several again, then disconnect removes exactly Ambit's files
+	g.models = []string{"x/first", "z"}
+	connectAgain()
+	r.mustRun("disconnect", "codex", "--yes")
+	if r.exists(filepath.Join(dir, "x-first.config.toml")) || r.exists(filepath.Join(dir, "z.config.toml")) || r.readFile(own) != "model = \"gpt-5\"\n" || r.readFile(config) != "approval_policy = \"never\"\n" {
+		t.Errorf("after disconnect: %s", r.readFile(config))
+	}
+}
+
+// A profile file that the person wrote with the same name is a conflict, and --force replaces it (the old file is kept
+// in the backup); a file of Ambit's that the person edited stays at disconnect.
+func TestConnectCodexProfileFileConflicts(t *testing.T) {
+	g, r := newGateway(t), newRig(t)
+	g.models = []string{"a", "b"}
+	config := r.write(".codex/config.toml", "")
+	mine := r.write(".codex/b.config.toml", "model = \"gpt-5\"\n")
+	args := []string{"connect", "codex", "--url", g.URL, "--key-file", r.keyFile(), "--yes"}
+	if code := r.run(args...); code == 0 || !strings.Contains(r.stdout.String()+r.stderr.String(), "b.config.toml exists and ambit did not write it") {
+		t.Fatalf("a conflict was expected, code %d:\n%s%s", code, r.stdout.String(), r.stderr.String())
+	}
+	if r.readFile(mine) != "model = \"gpt-5\"\n" || r.readFile(config) != "" || r.exists(filepath.Join(filepath.Dir(config), "a.config.toml")) {
+		t.Fatal("a conflict changes nothing")
+	}
+	r.mustRun(append(args, "--force")...)
+	if !strings.Contains(r.readFile(mine), `model = "b"`) || r.readFile(mine+".ambit.bak") != "model = \"gpt-5\"\n" {
+		t.Fatalf("--force replaces the file and keeps the old one:\n%s", r.readFile(mine))
+	}
+	// the person edits Ambit's file; disconnect leaves it
+	edited := r.readFile(mine) + "approval_policy = \"never\"\n"
+	r.write(".codex/b.config.toml", edited)
+	out := r.mustRun("disconnect", "codex", "--yes")
+	if r.readFile(mine) != edited || !strings.Contains(out, "was changed after connect; left as it is") || r.exists(filepath.Join(filepath.Dir(config), "a.config.toml")) {
+		t.Fatalf("disconnect:\n%s", out)
 	}
 }
 

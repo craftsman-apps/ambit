@@ -148,6 +148,53 @@ mcp_open() {
   [[ -n "$SID" ]] || fail "no MCP session: $(head -1 "$W/mh")"
   mcp_send '{"jsonrpc":"2.0","method":"notifications/initialized"}' >/dev/null
 }
+# mcp_status TOKEN: the HTTP status of one initialize request with the key or token.
+mcp_status() {
+  command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"step","version":"1"}}}' "$MCP"
+}
+# console_kubectl ARGS: kubectl as the console's service account with a pod name. Admission lets nobody else write key objects
+# (charts/ambit/templates/keys/admission.yaml); step 4c acts as the namespace controller the same way.
+console_kubectl() {
+  kubectl -n "$NS" --as="system:serviceaccount:$NS:ambit-console" \
+    --as-user-extra="authentication.kubernetes.io/pod-name=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-console -o jsonpath='{.items[0].metadata.name}')" "$@"
+}
+# forge_test_key EMAIL GROUPS-JSON TARGETS-JSON SECONDS: a console test key made the way the console makes it
+# (docs/maintainers/console-test-key.md). The console never gives the key to a browser, so a test that holds the gateway to the
+# key's scope makes the key itself instead of a test hook in the console. Sets FKEY (the key), FKID and FEND (the epoch second
+# when it ends); drop_forged_keys deletes it. The console's hourly repair deletes a test key that ends later than six minutes.
+FORGED=()
+forge_test_key() {
+  local email=$1 id; id=$(printf 'scopekey%s' "$(printf '%04d' $((${#FORGED[@]} + 1)) | tr 0-9 a-j)")
+  FKEY="ambit_$(openssl rand -hex 22)"
+  local hash now end owner
+  hash=$(printf %s "$FKEY" | shasum -a 256 | cut -d' ' -f1); owner=$(printf %s "$email" | shasum -a 256 | cut -c1-32)
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  end=$(date -u -v+"$4"S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "$4 seconds" +%Y-%m-%dT%H:%M:%SZ)
+  FEND=$(( $(date +%s) + $4 )); FKID=$id
+  console_kubectl create -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ambit-key-$id
+  labels: { ambitproject.dev/key: "true", ambitproject.dev/key-owner: $owner, ambitproject.dev/key-console-test: "true", ambitproject.dev/key-mcp: "true" }
+  annotations:
+    ambitproject.dev/key-name: "console test: server time"
+    ambitproject.dev/key-prefix: console-test
+    ambitproject.dev/key-owner-email: $email
+    ambitproject.dev/key-created: $now
+    ambitproject.dev/key-expires: $end
+    ambitproject.dev/key-signed-in: $now
+    ambitproject.dev/key-ceiling: $end
+    ambitproject.dev/key-scope: mcp
+    ambitproject.dev/key-console-test: server/time
+type: Opaque
+stringData:
+  key: '{"keyHash":"sha256:$hash","metadata":{"keyId":"$id","email":"$email","groups":$2,"until":"$end","consoleTest":true,"consoleTestTargets":$3}}'
+EOF
+  FORGED+=("$id")
+}
+drop_forged_keys() { for id in ${FORGED[@]+"${FORGED[@]}"}; do console_kubectl delete secret "ambit-key-$id" --ignore-not-found >/dev/null 2>&1 || true; done; }
 # mcp_send JSON: one request in the open session; prints the JSON-RPC response (SSE or plain JSON).
 mcp_send() {
   command curl -s -H "Authorization: Bearer $TOK" -H "Mcp-Session-Id: $SID" -H 'Content-Type: application/json' \

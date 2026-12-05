@@ -39,6 +39,9 @@ const (
 	refusalMaxChars = 15000
 )
 
+// RefusalCodes are the codes of ambit.refusal: the Audit filter takes one of them.
+var RefusalCodes = []string{"invalid-key", "no-credentials", "offboarded", "agent-stopped", "source-range", "agent-scope", "console-test", "no-rule", "unpriced-model", "denied"}
+
 // RefusalHosts are the host names whose 401 and 403 answers are the gateway's own refusals: the LLM host, the MCP host and
 // the front door's. The console, its sign-in and the test identity provider share the Gateway and answer 401 and 403 too;
 // those are not gateway refusals. The chart writes them into ambit-access-log-base (keys llmHost, mcpHost, publicHost).
@@ -146,7 +149,7 @@ type refusalTerm struct{ cond, code string }
 // RefusalExpr is the expression of ambit.refusal, or "" when this Gateway has no host to speak for. left names what was left
 // out because the expression would not fit one field.
 func RefusalExpr(in RefusalInput) (expr string, left []string) {
-	for level := 0; level <= 2; level++ {
+	for level := 0; level <= 3; level++ {
 		expr, left = refusalExpr(in, level)
 		if len(expr) <= refusalMaxChars {
 			return expr, left
@@ -156,10 +159,11 @@ func RefusalExpr(in RefusalInput) (expr string, left []string) {
 }
 
 // refusalExpr: level 1 leaves out the MCP rules (no-rule for a tool), level 2 also the lists of offboarded people and stopped
-// agents. What is left out is named in left; the residual is then "denied" for it, never a wrong reason.
+// agents, level 3 also the unpriced models. What is left out is named in left; the residual is then "denied" for it, never a
+// wrong reason.
 func refusalExpr(in RefusalInput, level int) (string, []string) {
 	var left []string
-	listsLeft := false // a list of people or agents is not in the expression, so "no-rule" could be one of them
+	listsLeft := false // a list of people or agents, or the unpriced models, is not in the expression, so "no-rule" could be one of them
 	llm, mcp := hostIs(in.Hosts.LLM), hostIs(in.Hosts.MCP)
 	if in.Public {
 		llm, mcp = "false", hostIs(in.Hosts.Public)
@@ -174,7 +178,8 @@ func refusalExpr(in RefusalInput, level int) (string, []string) {
 	add := func(cond, code string) { terms = append(terms, refusalTerm{cond, code}) }
 
 	add(hot+" && ("+identity.PresentedKey+") && !("+identity.ValidKey+")", "invalid-key")
-	add(hot+" && !("+identity.PresentedKey+") && !("+identity.JWTGate(RequireEmail)+")", "no-credentials")
+	// The LLM route removes the key headers after authentication, so a verified key counts as credentials whatever the headers say.
+	add(hot+" && !("+identity.PresentedKey+") && !has(apiKey.keyId) && !("+identity.JWTGate(RequireEmail)+")", "no-credentials")
 	if len(in.Offboarded) > 0 {
 		if level < 2 {
 			add(hot+" && "+principal()+" in ["+quoted(in.Offboarded)+"]", "offboarded")
@@ -202,15 +207,26 @@ func refusalExpr(in RefusalInput, level int) (string, []string) {
 	}
 	if llm != "false" {
 		add(refused+" && "+llm+" && ("+identity.ValidKey+") && has(apiKey.consoleTest)", "console-test")
-		for _, m := range in.Unpriced {
-			groups := principalGroups + ".exists(g, g in [" + quoted(m.Groups) + "])"
-			add(refused+" && "+llm+" && llm.requestModel == "+strconv.Quote(m.Spec)+" && ("+m.Access+") && "+groups, "unpriced-model")
+		if level >= 3 {
+			if len(in.Unpriced) > 0 {
+				left, listsLeft = append(left, "unpriced-model"), true
+			}
+		} else {
+			for _, m := range in.Unpriced {
+				groups := principalGroups + ".exists(g, g in [" + quoted(m.Groups) + "])"
+				add(refused+" && "+llm+" && llm.requestModel == "+strconv.Quote(m.Spec)+" && ("+m.Access+") && "+groups, "unpriced-model")
+			}
 		}
 	}
 	residual := `"denied"`
-	if llm != "false" && in.Enforce && !listsLeft {
-		// After every other reason, a refused model request is one no AccessRule allows.
-		residual = `(` + llm + ` ? "no-rule" : "denied")`
+	if llm != "false" {
+		// After every other reason, a refused model request is one no AccessRule allows. A request the prompt guard rejected
+		// (a 403 of its own, after authorization) is a refusal by the guard, which Audit shows by its own mark: no reason here.
+		inner := `"denied"`
+		if in.Enforce && !listsLeft {
+			inner = `"no-rule"`
+		}
+		residual = `(` + llm + ` ? (guardrails.exists(g, g.action == "reject") ? "" : ` + inner + `) : "denied")`
 	}
 	out := `(` + refused + ` && ` + gw + `) ? ` + residual + ` : ""`
 	if len(terms) > 0 {

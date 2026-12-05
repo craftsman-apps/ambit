@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -391,4 +392,67 @@ func mustGen(t *testing.T, ctx context.Context, ns, name string) *unstructured.U
 		t.Fatal(err)
 	}
 	return p
+}
+
+// #564: the access log's refusal reason names the people who are offboarded and the agents that are stopped, and follows
+// both lists as they change, with no change of the rules.
+func TestAccessLogRefusalFollowsTheLists(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-accesslog-refusal"
+	namespace(t, ns)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	base := createBase(t, ns)
+	base.Data["llmHost"], base.Data["mcpHost"] = "llm.example.com", "mcp.example.com"
+	if err := envClient.Update(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := ctrl.NewManager(envCfg.Config, ctrl.Options{Scheme: envScheme,
+		Cache: cache.Options{DefaultNamespaces: map[string]cache.Config{ns: {}}}, Metrics: metricsserver.Options{BindAddress: "0"},
+		Controller: config.Controller{SkipNameValidation: ptr.To(true)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Reconciler{Client: mgr.GetClient(), Live: mgr.GetAPIReader(), Namespace: ns, Route: RouteRef{Name: "ambit-llm"}}
+	if err := r.SetupWithManager(mgr); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = mgr.Start(ctx) }()
+	refusal := func(want ...string) func() error {
+		return func() error {
+			p, err := accessLogOf(ctx, ns)
+			if err != nil {
+				return err
+			}
+			e, ok := attributes(p)[RefusalAttr]
+			if !ok {
+				return fmt.Errorf("no %s attribute", RefusalAttr)
+			}
+			for _, w := range want {
+				if !strings.Contains(e, w) {
+					return fmt.Errorf("%s lacks %s", RefusalAttr, w)
+				}
+			}
+			return nil
+		}
+	}
+	eventually(t, "the refusal reason is written", refusal(`"invalid-key"`))
+	if p, _ := accessLogOf(ctx, ns); strings.Contains(attributes(p)[RefusalAttr], "leaver@example.com") {
+		t.Fatal("a person who is not offboarded is in the expression")
+	}
+	offboard(t, ns, `["leaver@example.com"]`)
+	eventually(t, "an offboarded person is named", refusal(`"leaver@example.com"`, `"offboarded"`))
+	b, _ := json.Marshal(StopList{Gen: 1, Entries: []StopEntry{{Kind: "agent", Name: "stopped-bot", Gen: 1, Slot: 0, RequestedAt: time.Now()}}})
+	if err := envClient.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: StopsConfigMap, Namespace: ns}, Data: map[string]string{"list.json": string(b)}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a stopped agent is named", refusal(`"stopped-bot"`, `"agent-stopped"`, `"leaver@example.com"`))
+	offboard(t, ns, `[]`)
+	eventually(t, "an offboarded person who is back is not named", func() error {
+		p, err := accessLogOf(ctx, ns)
+		if err == nil && strings.Contains(attributes(p)[RefusalAttr], "leaver@example.com") {
+			return fmt.Errorf("still named")
+		}
+		return err
+	})
 }

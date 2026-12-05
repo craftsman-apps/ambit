@@ -219,6 +219,10 @@ type logState struct {
 // ambit-offboarded as it is now, the pass's deletions, and ambit-access-log when it was deleted (with the values
 // it was last written with). It runs before the steps of a change and on every poll of the gate.
 func (r *Reconciler) urgent(ctx context.Context) error {
+	// The access log first, so that the reasons of the refusals the new offboarding policy makes are told from the first one.
+	if err := r.syncRefusalLists(ctx); err != nil {
+		return err
+	}
 	p, err := r.offboarding(ctx)
 	if err != nil {
 		return err
@@ -253,6 +257,20 @@ func (r *Reconciler) urgent(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// syncRefusalLists rewrites the access log when the offboarded people or the stopped agents are not the ones it was written
+// with (#564): its refusal reason names them. Nothing is written before the access log was written by this process.
+func (r *Reconciler) syncRefusalLists(ctx context.Context) error {
+	if r.accessLog == nil || r.refusal == nil {
+		return nil
+	}
+	now, err := r.refusalLists(ctx)
+	if err != nil || now.equal(r.accessLog.lists) {
+		return err
+	}
+	_, err = r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields)
+	return err
 }
 
 // publishMode writes ambit-access-mode: the mode and the rules version in force, each with the time it last

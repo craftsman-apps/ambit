@@ -7,6 +7,7 @@ import (
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/identity"
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/common/types"
 	"github.com/google/cel-go/ext"
@@ -34,7 +35,7 @@ func refusalCatalog(t *testing.T, enforce bool) RefusalInput {
 var refusalEnv = func() *cel.Env {
 	env, err := cel.NewEnv(ext.Strings(), library.CIDR(), cel.Variable("request", cel.DynType), cel.Variable("response", cel.DynType),
 		cel.Variable("jwt", cel.DynType), cel.Variable("apiKey", cel.DynType), cel.Variable("mcp", cel.DynType), cel.Variable("llm", cel.DynType),
-		cel.Variable("source", cel.DynType))
+		cel.Variable("source", cel.DynType), cel.Variable("guardrails", cel.ListType(cel.DynType)))
 	if err != nil {
 		panic(err)
 	}
@@ -52,6 +53,7 @@ type req struct {
 	model        string
 	sourceAddr   string
 	isLLMRequest bool
+	guardRejects bool // the prompt guard rejected the request
 }
 
 func (r req) eval(t *testing.T, expr string) string {
@@ -71,6 +73,10 @@ func (r req) eval(t *testing.T, expr string) string {
 	if r.isLLMRequest {
 		llm["requestModel"] = r.model
 	}
+	guardrails := []any{}
+	if r.guardRejects {
+		guardrails = append(guardrails, map[string]any{"phase": "request", "guard": "regex", "action": "reject"})
+	}
 	jwt, key, headers := r.jwt, r.key, r.headers
 	if jwt == nil {
 		jwt = map[string]any{}
@@ -83,7 +89,7 @@ func (r req) eval(t *testing.T, expr string) string {
 	}
 	v, _, err := prg.Eval(map[string]any{
 		"request":  map[string]any{"host": r.host, "headers": headers, "startTime": types.Timestamp{Time: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}},
-		"response": map[string]any{"code": r.code}, "jwt": jwt, "apiKey": key, "mcp": mcp, "llm": llm,
+		"response": map[string]any{"code": r.code}, "jwt": jwt, "apiKey": key, "mcp": mcp, "llm": llm, "guardrails": guardrails,
 		"source": map[string]any{"address": cmpDefault(r.sourceAddr, "10.1.2.3")}})
 	if err != nil {
 		return "ERROR: " + err.Error() // agentgateway leaves an attribute out when its expression fails
@@ -135,6 +141,9 @@ func TestRefusalReasonsOfModelRequests(t *testing.T) {
 		{"a console test key on the model route", llm(403, "openai/gpt", map[string]any{"keyId": "k1", "until": validUntil, "email": "a@example.com", "groups": []any{"eng"}, "consoleTest": true}), "console-test"},
 		{"the console answers 401 itself", req{host: "console.example.com", code: 401}, ""},
 		{"the console answers 403 itself", req{host: "console.example.com", code: 403, headers: secretKey}, ""},
+		// The LLM route removes the key headers after authentication: a refusal after that still has the verified key.
+		{"a verified key whose headers were removed", req{host: "llm.example.com", code: 403, key: personKey("a@example.com", "sales"), model: "openai/gpt", isLLMRequest: true}, "no-rule"},
+		{"a request the prompt guard rejected", req{host: "llm.example.com", code: 403, key: personKey("a@example.com", "eng"), model: "openai/gpt", isLLMRequest: true, guardRejects: true}, ""},
 		{"a 429 is a limit, not a refusal reason", llm(429, "openai/gpt", withKey("a@example.com", "eng")), ""},
 		{"a model provider's 500", llm(500, "openai/gpt", withKey("a@example.com", "eng")), ""},
 	} {
@@ -248,11 +257,33 @@ func TestRefusalWhenTheListsDoNotFit(t *testing.T) {
 	}
 }
 
+// Unpriced models are the last thing left out: many of them must not push the expression over the field's limit.
+func TestRefusalWithManyUnpricedModels(t *testing.T) {
+	in := refusalCatalog(t, true)
+	for i := 0; i < 400; i++ {
+		in.Unpriced = append(in.Unpriced, UnpricedModel{Spec: fmt.Sprintf("provider/a-model-with-a-long-name-%04d", i), Access: `has(apiKey.keyId) && apiKey.groups.exists(g, g in ["eng", "ml", "sales"])`, Groups: []string{"eng", "ml"}})
+	}
+	expr, left := RefusalExpr(in)
+	if len(expr) > refusalMaxChars {
+		t.Fatalf("%d characters, at most %d", len(expr), refusalMaxChars)
+	}
+	if !strings.Contains(strings.Join(left, " "), "unpriced-model") {
+		t.Errorf("left out: %v", left)
+	}
+	// what is left out is "denied", never a no-rule that could be the unpriced model
+	r := req{host: "llm.example.com", code: 403, key: personKey("a@example.com", "sales"), model: "provider/a-model-with-a-long-name-0001", isLLMRequest: true}
+	if got := r.eval(t, expr); got != "denied" {
+		t.Errorf("%q, want denied", got)
+	}
+}
+
 // The expression holds codes and the names the operator wrote into the cluster, never a value of the request.
 func TestRefusalRecordsNoRequestContent(t *testing.T) {
 	expr, _ := RefusalExpr(refusalCatalog(t, true))
-	for _, bad := range []string{"request.body", "llmRequest", "mcp.params", "mcp.result", "request.headers[\"authorization\"]", "x-api-key\"]"} {
-		if strings.Contains(expr, bad) && !strings.Contains(expr, "startsWith(\"Bearer ambit_\")") {
+	// The only header the expression reads is the presence of a key (identity.PresentedKey); never a header's value.
+	rest := strings.ReplaceAll(expr, identity.PresentedKey, "")
+	for _, bad := range []string{"request.body", "llmRequest", "mcp.params", "mcp.result", "request.headers[", "request.headers.get", "x-api-key"} {
+		if strings.Contains(rest, bad) {
 			t.Errorf("the expression reads %s", bad)
 		}
 	}

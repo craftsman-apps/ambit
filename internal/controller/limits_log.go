@@ -18,7 +18,7 @@ import (
 // map the number back to the Budget that has it:
 //
 //	ambit.limit        what kind of limit: "<group|user>:<requests|dollars>:<minute|day>", several joined by "," when
-//	                   more than one limit has that number
+//	                   more than one limit of the person's groups has that number
 //	ambit.limit_group  the Budget groups the person is in whose limit has that number, joined by ","
 //
 // Neither holds a number, a price or anything of the request. Empty for a record that is not a Budget refusal.
@@ -73,22 +73,32 @@ func LimitFields(budgets []v1.Budget) []any {
 	sort.Strings(numbers)
 	var kind, groups strings.Builder
 	for _, n := range numbers {
-		var labels, gs []string
+		// The limits with this number that apply to the person: a Budget applies to the people of its group only.
+		byLabel := map[string][]string{} // label -> the groups whose Budget has it
+		var gs []string
 		for _, e := range limits[n] {
-			if !slices.Contains(labels, e.label) {
-				labels = append(labels, e.label)
+			if !slices.Contains(byLabel[e.label], e.group) {
+				byLabel[e.label] = append(byLabel[e.label], e.group)
 			}
 			if !slices.Contains(gs, e.group) {
 				gs = append(gs, e.group)
 			}
 		}
+		labels := make([]string, 0, len(byLabel))
+		for l := range byLabel {
+			labels = append(labels, l)
+		}
 		sort.Strings(labels)
 		sort.Strings(gs)
+		terms := make([]string, len(labels))
+		for i, l := range labels {
+			terms[i] = fmt.Sprintf("(%s.exists(g, g in [%s]) ? %s : \"\")", principalGroups, quoted(byLabel[l]), strconv.Quote(l))
+		}
 		in := make([]string, len(gs))
 		for i, g := range gs {
 			in[i] = fmt.Sprintf("(%s.exists(g, g == %s) ? %s : \"\")", principalGroups, strconv.Quote(g), strconv.Quote(g))
 		}
-		fmt.Fprintf(&kind, "metadata.ambitLimit == %q ? %q : ", n, strings.Join(labels, ","))
+		fmt.Fprintf(&kind, "metadata.ambitLimit == %q ? [%s].filter(x, x != \"\").join(\",\") : ", n, strings.Join(terms, ", "))
 		fmt.Fprintf(&groups, "metadata.ambitLimit == %q ? [%s].filter(x, x != \"\").join(\",\") : ", n, strings.Join(in, ", "))
 	}
 	guard := `has(metadata.ambitLimit) ? (`

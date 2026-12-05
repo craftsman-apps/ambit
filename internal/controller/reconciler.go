@@ -298,14 +298,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	// The reasons of refusals (#564). A change of the offboarded or stopped lists is written first, with the rules still in
 	// force, so that a refusal by the new policy is not recorded as one nobody explains; the rules of this pass go in the
 	// step "access log", after the rules are written.
-	if r.accessLog != nil && r.refusal != nil {
-		if now, err := r.refusalLists(ctx); err != nil {
-			return reconcile.Result{}, err
-		} else if !now.equal(r.accessLog.lists) {
-			if _, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields); err != nil {
-				return reconcile.Result{}, err
-			}
-		}
+	if err := r.syncRefusalLists(ctx); err != nil {
+		return reconcile.Result{}, err
 	}
 	r.refusal = &refusalStatic{
 		private: RefusalInputOf(enforced, refused, RefusalHosts{}, false, mode != "audit"),

@@ -215,7 +215,8 @@ func refusalExpr(in RefusalInput, level int) (string, []string) {
 		}
 	}
 	if llm != "false" {
-		add(refused+" && "+llm+" && ("+identity.ValidKey+") && has(apiKey.consoleTest)", "console-test")
+		// Only the gateway's own refusal (llm has no requestModel): a provider's 401 or 403 on a test call is the provider's.
+		add(refused+" && "+llm+" && !has(llm.requestModel) && ("+identity.ValidKey+") && has(apiKey.consoleTest)", "console-test")
 		if level >= 3 {
 			if len(in.Unpriced) > 0 {
 				left, listsLeft = append(left, "unpriced-model"), true

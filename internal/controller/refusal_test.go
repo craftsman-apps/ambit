@@ -153,6 +153,7 @@ func TestRefusalReasonsOfModelRequests(t *testing.T) {
 		{"a 429 is a limit, not a refusal reason", llm(429, "openai/gpt", withKey("a@example.com", "eng")), ""},
 		{"a model provider's 500", llm(500, "openai/gpt", withKey("a@example.com", "eng")), ""},
 		// The provider's own 401 or 403 (an expired provider key, a region refusal): llm is bound, so it is no AccessRule decision.
+		{"a console test key whose model's provider answered 401", req{host: "llm.example.com", code: 401, key: map[string]any{"keyId": "k1", "until": validUntil, "email": "a@example.com", "groups": []any{"eng"}, "consoleTest": true}, model: "openai/gpt", isLLMRequest: true, provider: true}, ""},
 		{"a model provider's 401", req{host: "llm.example.com", code: 401, key: personKey("a@example.com", "eng"), model: "openai/gpt", isLLMRequest: true, provider: true}, ""},
 		{"a model provider's 403", req{host: "llm.example.com", code: 403, key: personKey("a@example.com", "eng"), model: "openai/gpt", isLLMRequest: true, provider: true}, ""},
 		{"a gateway 401 that no reason explains", req{host: "llm.example.com", code: 401, key: personKey("a@example.com", "eng"), model: "openai/gpt", isLLMRequest: true}, "denied"},

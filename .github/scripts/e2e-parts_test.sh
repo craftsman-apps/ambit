@@ -9,9 +9,9 @@ check() { # check <name> <want names> <parts argument...>
   local got; got=$(./e2e-parts.sh "$@" 2>/dev/null | names)
   if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: want '$want', got '$got'"; fails=$((fails + 1)); fi
 }
-check "no argument: every part" "a b c f d e g1 g2 g3"
-check "all: every part" "a b c f d e g1 g2 g3" all
-check "empty value (a pull request): every part" "a b c f d e g1 g2 g3" ""
+check "no argument: every part" "a b c f d e g1 g2 g3 refusal"
+check "all: every part" "a b c f d e g1 g2 g3 refusal" all
+check "empty value (a pull request): every part" "a b c f d e g1 g2 g3 refusal" ""
 check "one part" "f" f
 check "two parts, in matrix order" "a e" "e a"
 check "a repeated part runs once" "f" "f f"

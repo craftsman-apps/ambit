@@ -63,6 +63,8 @@ answer. Once the total is above the cap, new requests are refused.
 Requests that run at the same time can go over a request limit by the number of requests in flight: each one was
 checked before the others were counted. Dollar limits behave the same.
 
+The refusal says which limit it hit, in the access log (`ambit.limit`: `group` or `user`, `requests` or `dollars`, `minute` or `day`; `ambit.limit_group`: the group of a group limit). The [Audit](audit.md#why-a-call-was-refused) call panel shows it as "Which limit". The gateway reads it from the `x-ratelimit-limit` number of the refusal and tells the limits apart by their values; when two limits have the same value, both are listed.
+
 A refused request gets HTTP 429 and a `Retry-After` header: the seconds until midnight UTC for a daily limit,
 until the next minute for a per-minute limit. A per-minute limit is checked first, so when both are used up the
 first refusal says the rest of the minute, and the next request after that minute is refused with the seconds to

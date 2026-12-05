@@ -243,7 +243,7 @@ want6=(
   "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-signed-in' AND LogAttributes['ambit.actor'] = ''"
   "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-allowed' AND LogAttributes['ambit.actor'] = 'user01@example.com' AND LogAttributes['ambit.actor.role'] = 'viewer' AND LogAttributes['ambit.refusal.route'] LIKE '%/api/evidence%' AND LogAttributes['ambit.refusal.status'] = '403'"
   "LogAttributes['ambit.refusal.area'] = 'console-sign-in' AND LogAttributes['ambit.refusal'] = 'offboarded' AND LogAttributes['ambit.actor'] = 'keytest@example.com'"
-  "LogAttributes['ambit.refusal.area'] = 'cli-sign-in' AND LogAttributes['ambit.refusal'] = 'wrong-code' AND LogAttributes['ambit.actor'] = 'user10@example.com' AND LogAttributes['ambit.refusal.source'] = ''"
+  "LogAttributes['ambit.refusal.area'] = 'cli-sign-in' AND LogAttributes['ambit.refusal'] = 'wrong-code' AND LogAttributes['ambit.actor'] = 'user10@example.com' AND LogAttributes['ambit.refusal.source'] != ''"
 )
 for w in "${want6[@]}"; do
   for _ in $(seq 1 60); do [[ "$(refs "$w")" -ge 1 ]] && break; sleep 2; done

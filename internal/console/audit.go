@@ -260,7 +260,8 @@ const callsWhere = `WHERE LogAttributes['ambit.kind'] = '' -- gateway records on
        OR (LogAttributes['jwt.email'] = '' AND has({subs:Array(String)}, LogAttributes['jwt.sub'])))
   AND ({agent:String} = '' OR LogAttributes['ambit.agent'] = {agent:String})
   AND ({platform:String} = '' OR LogAttributes['ambit.platform_declared'] = {platform:String})
-  AND ({ingress:String} = '' OR LogAttributes['ambit.ingress'] = {ingress:String})
+  AND ({ingress:String} = '' OR LogAttributes['ambit.ingress'] = {ingress:String}
+       OR ({ingress:String} = 'private' AND LogAttributes['ambit.ingress'] = '')) -- the private path logs no entrance: empty is private (docs/audit.md)
   AND ({model:String} = '' OR ` + callModelSQL + ` = {model:String} OR LogAttributes['ambit.router'] = {model:String})
   AND ({server:String} = '' OR LogAttributes['mcp.target'] = {server:String})
   AND ({tool:String} = '' OR LogAttributes['gen_ai.tool.name'] = {tool:String})

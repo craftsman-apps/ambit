@@ -33,6 +33,7 @@ type fakeHydra struct {
 	clients  map[string]map[string]any
 	seq      int
 	authLoc  string // what the fake /oauth2/auth answers with as Location
+	failRejt bool   // a reject call fails (Hydra answers 500)
 }
 
 func newFakeHydra() *fakeHydra {
@@ -93,6 +94,10 @@ func (f *fakeHydra) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ch := r.URL.Query().Get("login_challenge") + r.URL.Query().Get("consent_challenge")
 		if f.used[ch] || (f.logins[ch] == nil && f.consents[ch] == nil) {
 			reply(410, nil)
+			return
+		}
+		if f.failRejt && strings.HasSuffix(p, "/reject") {
+			reply(500, nil)
 			return
 		}
 		f.used[ch] = true

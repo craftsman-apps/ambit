@@ -101,7 +101,7 @@ func NewServer(a *Auth, spa fs.FS, opts LoginOptions, catalog *Catalog) http.Han
 		index(w, r)
 	})
 	if catalog != nil {
-		a.onRefused = func(ev refusal.Event) { catalog.recorder().Refused(ev) }
+		a.onRefused = func(r *http.Request, ev refusal.Event) { ev.Source = callerAddress(r); catalog.recorder().Refused(ev) }
 		if catalog.Keys != nil {
 			a.offboarded = func(ctx context.Context, email string) (bool, error) {
 				blocked, err := catalog.Keys.blockedEmails(ctx)

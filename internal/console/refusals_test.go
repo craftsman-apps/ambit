@@ -1,6 +1,7 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
@@ -395,7 +396,16 @@ func TestConsoleSignInRefusalsAreRecorded(t *testing.T) {
 	if r := get(t, c, ts.URL+"/auth/callback?code=abc&state=x"); r.StatusCode != http.StatusBadRequest {
 		t.Fatal(r.StatusCode)
 	}
-	if len(got) != 1 || got[0]["ambit.refusal.area"] != "console-sign-in" || got[0]["ambit.refusal"] != "no-sign-in" || got[0]["ambit.actor"] != "" {
+	if len(got) != 1 || got[0]["ambit.refusal.area"] != "console-sign-in" || got[0]["ambit.refusal"] != "no-sign-in" || got[0]["ambit.actor"] != "" || got[0]["ambit.refusal.source"] != "" {
+		t.Fatalf("%v", got)
+	}
+	// #578: the same refusal through the gateway holds the address that it wrote
+	req, _ := http.NewRequest("GET", ts.URL+"/auth/callback?code=abc&state=x", nil)
+	req.Header.Set("X-Ambit-Client-Address", "203.0.113.7")
+	if r, err := c.Do(req); err != nil || r.StatusCode != http.StatusBadRequest {
+		t.Fatal(err, r)
+	}
+	if len(got) != 2 || got[1]["ambit.refusal.source"] != "203.0.113.7" {
 		t.Fatalf("%v", got)
 	}
 }
@@ -506,5 +516,76 @@ func TestConsoleSignInRefusesUnverifiedEmail(t *testing.T) {
 				t.Fatalf("%v", got)
 			}
 		})
+	}
+}
+
+// #582: a refusal of the device sign-in grant names the person of the grant, never the person of a browser session that comes
+// with the request, and a refused key creation through the grant names the person the key is for.
+func TestGrantRefusalNamesThePersonOfTheGrant(t *testing.T) {
+	f := newCLIFixture(t)
+	sink := sinkFor(t, f.cat)
+	other := f.cookie("user21@acme.com", RoleAdmin)
+	withCookie := func(grant string, body any) int {
+		b, _ := json.Marshal(body)
+		req := httptest.NewRequest("POST", "/api/keys", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+grant)
+		req.AddCookie(other)
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	// a different key than the one approved, with the cookie of another person
+	grant, _ := f.grant(t, "user20@acme.com")
+	if c := withCookie(grant, map[string]any{"name": "other", "scope": "both", "days": 90}); c != http.StatusForbidden {
+		t.Fatal(c)
+	}
+	rec := wantRefusal(t, sink, map[string]string{"ambit.refusal": "different-key", "ambit.actor": "user20@acme.com", "ambit.refusal.status": "403"})
+	if rec["ambit.actor.role"] == "admin" {
+		t.Errorf("the role of the other person: %v", rec)
+	}
+
+	// the same grant used again, with the cookie of another person: the grant is spent and its person is known no more
+	if c := withCookie(grant, keyBody); c != http.StatusUnauthorized {
+		t.Fatal(c)
+	}
+	wantRefusal(t, sink, map[string]string{"ambit.refusal": "grant-expired", "ambit.actor": "", "ambit.actor.role": "", "ambit.refusal.status": "401"})
+
+	// a key that the key service refuses: the record names the person the key is for
+	grant, _ = f.grant(t, "user22@acme.com")
+	f.keys.Settings.Enabled = false
+	if c := withCookie(grant, keyBody); c != http.StatusConflict {
+		t.Fatal(c)
+	}
+	wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "key-create", "ambit.refusal": "keys-off", "ambit.actor": "user22@acme.com", "ambit.refusal.status": "409"})
+}
+
+// #578: the caller's address is the one the gateway wrote in the header, as an address; the peer address (the gateway's) is
+// never recorded, and a header that is not an address is not either.
+func TestRefusalRecordHoldsTheAddressTheGatewayWrote(t *testing.T) {
+	f := newKeysFixture(t)
+	sink := sinkFor(t, f.cat)
+	for _, c := range []struct{ header, want string }{
+		{"203.0.113.7", "203.0.113.7"},
+		{" 2001:db8::1 ", "2001:db8::1"},
+		{"198.51.100.2, 203.0.113.7", ""},
+		{"not an address\nx", ""},
+		{"", ""},
+	} {
+		req := httptest.NewRequest("GET", "/api/keys", nil)
+		req.RemoteAddr = "10.244.0.9:41234" // the gateway pod
+		if c.header != "" {
+			req.Header.Set("X-Ambit-Client-Address", c.header)
+		}
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, req)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatal(w.Code)
+		}
+		rec := wantRefusal(t, sink, map[string]string{"ambit.refusal": "not-signed-in"})
+		if rec["ambit.refusal.source"] != c.want {
+			t.Errorf("header %q: source %q, want %q", c.header, rec["ambit.refusal.source"], c.want)
+		}
 	}
 }

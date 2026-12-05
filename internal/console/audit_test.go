@@ -434,6 +434,14 @@ func TestGuardFilterParsesTheJSON(t *testing.T) {
 }
 
 // The call ID is in the answer (the panel and the Audit link use it) and the CSV of the page reads it from there.
+// ingress=private finds the calls that logged no entrance (the private path), as well as a literal "private" (#545).
+func TestIngressPrivateMatchesAnEmptyEntrance(t *testing.T) {
+	if !strings.Contains(callsWhere, "{ingress:String} = 'private' AND LogAttributes['ambit.ingress'] = ''") {
+		t.Error("callsWhere: ingress=private does not match an empty entrance")
+	}
+}
+
+// The call ID is in the answer (the panel and the Audit link use it) and the CSV of the page reads it from there.
 func TestCallJSONHasCallID(t *testing.T) {
 	b, _ := json.Marshal(Call{CallID: "c-123"})
 	if !strings.Contains(string(b), `"callId":"c-123"`) {

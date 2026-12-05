@@ -1,0 +1,1 @@
+- The console sign-in now refuses an ID token that does not say `email_verified: true`, and records the refusal (area `console-sign-in`, reason `email-unverified`, no person). If your identity provider sends no `email_verified` (Microsoft Entra ID), set `insecureSkipEmailVerified: true` on its connector in `sso.connectors`, and only if people cannot change their own email there.

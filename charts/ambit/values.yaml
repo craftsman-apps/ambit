@@ -70,6 +70,9 @@ bootstrapAdmin:
 sso:
   # Dex connectors shown as "Continue with ..." on the login page. See https://dexidp.io/docs/connectors/
   # Never put a secret value here: write "$ENV_NAME" and supply it through dex.envVars from a Secret.
+  # The console signs a person in only when the ID token says email_verified: true. If a provider sends no
+  # email_verified (Microsoft Entra ID does not), set insecureSkipEmailVerified: true on its oidc connector, and only
+  # when people cannot change their own email there.
   connectors: []
 
 llm:

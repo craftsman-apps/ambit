@@ -22,16 +22,18 @@ import (
 
 // fakeIssuer is a minimal OIDC provider standing in for Dex.
 type fakeIssuer struct {
-	srv       *httptest.Server
-	key       *rsa.PrivateKey
-	mu        sync.Mutex
-	challenge string // code_challenge from the last authorize request
-	nonce     string
-	connector string
-	email     string
-	groups    []string
-	badPKCE   bool   // set when the token request's verifier did not match
-	public    string // issuer the tokens and discovery name; srv.URL unless set (Dex behind a public URL)
+	srv        *httptest.Server
+	key        *rsa.PrivateKey
+	mu         sync.Mutex
+	challenge  string // code_challenge from the last authorize request
+	nonce      string
+	connector  string
+	email      string
+	groups     []string
+	unverified bool   // the ID token says email_verified: false
+	noVerified bool   // the ID token has no email_verified claim
+	badPKCE    bool   // set when the token request's verifier did not match
+	public     string // issuer the tokens and discovery name; srv.URL unless set (Dex behind a public URL)
 }
 
 // iss is the issuer URL the fake advertises: the public URL when set, else the server's own.
@@ -71,12 +73,16 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 			return
 		}
-		idt := f.sign(t, map[string]any{
+		claims := map[string]any{
 			"iss": f.iss(), "sub": "user-1", "aud": "ambit-console",
 			"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "nonce": f.nonce,
-			"email": f.email, "email_verified": true, "name": "Admin", "groups": f.groups,
+			"email": f.email, "email_verified": !f.unverified, "name": "Admin", "groups": f.groups,
 			"federated_claims": map[string]string{"connector_id": f.connector, "user_id": "user-1"},
-		})
+		}
+		if f.noVerified {
+			delete(claims, "email_verified")
+		}
+		idt := f.sign(t, claims)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"access_token": "at", "token_type": "Bearer", "expires_in": 3600, "id_token": idt})
 	})

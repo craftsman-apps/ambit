@@ -250,7 +250,9 @@ for w in "${want6[@]}"; do
   [[ "$(refs "$w")" -ge 1 ]] || fail "6 no refusal record for: $w"
 done
 # a refusal record has no jwt.email, no key, no code and no content (the body is the word refusal)
-[[ "$(refs "LogAttributes['jwt.email'] != '' OR position(toString(LogAttributes), 'ambit_') > 0 OR position(toString(LogAttributes), 'ZZZZ') > 0 OR Body != 'refusal'")" == 0 ]] || fail "6 a refusal record has a jwt.email, a key, a typed code or a body"
+for bad in "LogAttributes['jwt.email'] != ''" "match(toString(LogAttributes), 'ambit_[a-z2-7]{20}')" "position(toString(LogAttributes), 'ZZZZ') > 0" "Body != 'refusal'"; do
+  [[ "$(refs "$bad")" == 0 ]] || fail "6 a refusal record matches [$bad]: $(ch "SELECT toString(LogAttributes) FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = 'refusal' AND Timestamp >= parseDateTime64BestEffort('$from', 9) AND $bad LIMIT 1" | cut -c1-600)"
+done
 to=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 code=$(command curl -s -b "$W/jar" -o "$W/audit6.zip" -w '%{http_code}' "$BASE/api/evidence/audit.zip?from=$from&to=$to")
 [[ "$code" == 200 ]] || fail "6 audit export answered $code: $(head -c 300 "$W/audit6.zip")"

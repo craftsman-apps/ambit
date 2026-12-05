@@ -12,6 +12,7 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/craftsman-apps/ambit/internal/identity"
+	"github.com/craftsman-apps/ambit/internal/refusal"
 	"golang.org/x/oauth2"
 )
 
@@ -38,6 +39,10 @@ type Auth struct {
 	ttl      time.Duration
 	secure   bool
 	onSignIn func(ctx context.Context, s Session)
+	// onRefused records a refused sign-in (set by the console server; nil in tests of the sign-in alone).
+	onRefused func(refusal.Event)
+	// offboarded says whether the person is on the offboarding list (set by the console server). An error means the list cannot be read.
+	offboarded func(ctx context.Context, email string) (bool, error)
 }
 
 // loginTx is kept in a short-lived signed cookie between /auth/login and /auth/callback.
@@ -133,42 +138,45 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
-	fail := func(msg string, err error) {
+	fail := func(reason, msg string, err error) { // reason is the fixed word of the record; msg is for the person
+		if a.onRefused != nil {
+			a.onRefused(refusal.Event{Area: refusal.ConsoleSignIn, Reason: reason, Status: http.StatusBadRequest})
+		}
 		slog.Warn("sign-in failed", "reason", msg, "err", err)
 		http.Error(w, "Sign-in failed: "+msg+". Start again from /login.", http.StatusBadRequest)
 	}
 	ck, err := r.Cookie(txCookie)
 	if err != nil {
-		fail("no sign-in in progress", err)
+		fail("no-sign-in", "no sign-in in progress", err)
 		return
 	}
 	var tx loginTx
 	if err := a.codec.Decode(ck.Value, &tx); err != nil || time.Now().Unix() > tx.Exp {
-		fail("sign-in expired", err)
+		fail("sign-in-expired", "sign-in expired", err)
 		return
 	}
 	http.SetCookie(w, a.cookie(txCookie, "", -1, "/auth"))
 	if r.URL.Query().Get("state") != tx.State {
-		fail("state mismatch", nil)
+		fail("state-mismatch", "state mismatch", nil)
 		return
 	}
 	if e := r.URL.Query().Get("error"); e != "" {
-		fail("identity provider returned "+e, nil)
+		fail("idp-error", "identity provider returned "+e, nil)
 		return
 	}
 	tok, err := a.oauth.Exchange(r.Context(), r.URL.Query().Get("code"), oauth2.VerifierOption(tx.Verifier))
 	if err != nil {
-		fail("code exchange", err)
+		fail("idp-exchange", "code exchange", err)
 		return
 	}
 	raw, _ := tok.Extra("id_token").(string)
 	idt, err := a.verifier.Verify(r.Context(), raw)
 	if err != nil {
-		fail("ID token invalid", err)
+		fail("id-token-invalid", "ID token invalid", err)
 		return
 	}
 	if idt.Nonce != tx.Nonce {
-		fail("nonce mismatch", nil)
+		fail("nonce-mismatch", "nonce mismatch", nil)
 		return
 	}
 	var cl struct {
@@ -180,15 +188,40 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		} `json:"federated_claims"`
 	}
 	if err := idt.Claims(&cl); err != nil || cl.Email == "" {
-		fail("ID token has no email", err)
+		fail("no-email", "ID token has no email", err)
 		return
 	}
 	if identity.IsService(cl.Email) { // guard 2: only a service account's key may carry this domain
 		slog.Warn("sign-in refused: reserved address", "email", cl.Email, "connector", cl.Federated.ConnectorID)
+		if a.onRefused != nil { // the address is only a claim of the identity provider: it is not written as the person
+			a.onRefused(refusal.Event{Area: refusal.ConsoleSignIn, Reason: "service-domain", Status: http.StatusForbidden})
+		}
 		http.Error(w, "Sign-in refused: this address is reserved for service accounts.", http.StatusForbidden)
 		return
 	}
 	boot := cl.Federated.ConnectorID == "local" && cl.Email == BootstrapEmail
+	// A person on the offboarding list does not get a session, and a list that cannot be read lets nobody in (the bootstrap
+	// admin is not a person of the identity provider: it can never be on the list, and it is the way in when the cluster is unwell).
+	if a.offboarded != nil && !boot {
+		off, err := a.offboarded(r.Context(), cl.Email)
+		if err != nil || off {
+			reason := "offboarded"
+			if err != nil {
+				reason = "deny-unreadable"
+				slog.Error("sign-in: the offboarding list is not readable", "err", err)
+			}
+			if a.onRefused != nil { // the address matched the list: it names the person who was offboarded
+				ev := refusal.Event{Area: refusal.ConsoleSignIn, Reason: reason, Status: http.StatusForbidden}
+				if off {
+					ev.Actor = cl.Email
+				}
+				a.onRefused(ev)
+			}
+			slog.Warn("sign-in refused", "reason", reason, "email", cl.Email)
+			http.Error(w, "Sign-in refused: this account cannot sign in.", http.StatusForbidden)
+			return
+		}
+	}
 	s := Session{ID: randomString(), Sub: idt.Subject, Email: cl.Email, Name: cl.Name, Groups: cl.Groups, Bootstrap: boot,
 		Role: roleFor(cl.Federated.ConnectorID, cl.Email, cl.Groups), Exp: time.Now().Add(a.ttl).Unix(), SignedIn: time.Now().Unix()}
 	a.Sessions.Add(s.ID, s.Email, s.Exp)

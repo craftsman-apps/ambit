@@ -91,7 +91,7 @@ export type Config = {
   testCalls?: boolean; // the test buttons of the server page work (console.testCalls.enabled, keys on)
 };
 // The answer to a press of a test button (docs/maintainers/console-test-key.md): plain words, never a key.
-export type TestResult = { kind: "tools" | "call"; outcome: "answered" | "refused" | "failed"; text: string; ms: number; keyId?: string };
+export type TestResult = { kind: "tools" | "call"; outcome: "answered" | "refused" | "failed" | "reached"; text: string; ms: number; keyId?: string };
 export type RequestInput = { serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string };
 export type MyAccess = {
   groups: string[]; models: string[];

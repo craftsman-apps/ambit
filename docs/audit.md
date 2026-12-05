@@ -108,7 +108,9 @@ Example: `/audit?server=github&outcome=refused&from=2026-12-03&to=2026-12-04` li
 
 ## Two other searches
 
-Choose another **Search** mode to list the requests made with an **invalid key** (wrong, revoked or expired; they have no person), or the **MCP app requests and approvals**. These two take only the period (and, for approvals, an email).
+Choose another **Search** mode to list the requests made with an **invalid key** (wrong, revoked or expired; they have no person), the **MCP app requests and approvals**, or the **Refused sign-ins and console requests**. These take only the period (and, for approvals and refusals, an email).
+
+The refusals list shows each refusal that is not a call to a gateway: a refused sign-in of a hosted agent, a refused consent or token request, the sign-in rate limit, a console API request answered with `401` or `403`, a refused `ambit key create` sign-in, and a key or agent that the console would not make. Each row has the time, the area, the person (or, for `ambit-auth` refusals with no person, the caller's address), the console role, the route, the reason and the HTTP status. The areas and reasons are in [Compliance](compliance.md#refused-sign-ins-and-console-requests). **Export CSV** exports the list. Repeats of the same refusal in a loop are counted in the `suppressed` column of the next row, not written one by one.
 
 ## API
 
@@ -132,7 +134,7 @@ Choose another **Search** mode to list the requests made with an **invalid key**
 | `limit` | Calls to return, 1 to 1000. Default 1000. The console asks for 100 |
 | `offset` | Calls to skip, newest first. Default 0 |
 
-`invalidKey=true` and `approvals=true` are separate searches and do not mix with the filters above.
+`invalidKey=true`, `approvals=true` and `refusals=true` are separate searches and do not mix with the filters above or with each other. `refusals=true` takes `email`, `from` and `to`, and answers `{refusals, email, from, to, limited}`: the newest 1000 refusals first, `limited` is `true` when there are more. Each refusal has `time`, `area`, `reason`, `actor`, `role`, `route`, `status`, `agent`, `grant`, `client`, `source` and `suppressed`.
 
 The answer has `calls`, the `total` of calls that match (without `limit` and `offset`), `limit`, `offset`, and `limited`, which is `true` when more calls match than the answer holds. If only the count fails (for example a time-out on a very large period), the calls are still returned, `total` is `null` and `limited` is `true` when the answer is full. It also repeats the filters. Each call has `callId` (the gateway's ID of the call; absent for calls from before 0.5.0), `masking` (`{"count": 3}`: how many places the guard masked in the result; absent when nothing was masked or without `evidence.enabled`), `withheld` (`{"reason": "injection-rejected"}`: why the guard withheld the result, see [Withheld results](concepts.md#withheld-results); absent otherwise), `time`, `email`, `server`, `tool`, `model`, `status`, `error`, `keyId`, `identity`, the token counts, the fields described in [Agents](agents.md#audit) and, when they apply, `refusal`, `limit`, `limitGroup`, `keyPrefix` and `keyAgent` (see [Why a call was refused](#why-a-call-was-refused)). Records from before 0.7.0 do not have them.
 

@@ -122,6 +122,11 @@ test.describe("MCP server page", () => {
     await page.goto("/servers/time");
     await page.getByRole("button", { name: "List tools" }).click();
     await expect(page.getByTestId("test-result")).toContainText("Refused. The gateway refused the key (403).");
+    // A call that reached the tool, which wants arguments the test does not send: neutral, no "Failed" or "Refused" label.
+    await setup(page, { testCalls: true, testAnswer: { status: 200, body: { kind: "call", outcome: "reached", text: "Reached get_current_time. It needs arguments that the test does not send.", ms: 20, keyId: "k4" } } });
+    await page.goto("/servers/time");
+    await page.getByRole("button", { name: "Call a tool" }).click();
+    await expect(page.getByTestId("test-result")).toHaveText("Reached get_current_time. It needs arguments that the test does not send.");
     await setup(page, { testCalls: true, testAnswer: { status: 429, body: { error: "too many tests, wait a minute" } } });
     await page.goto("/servers/time");
     await page.getByRole("button", { name: "List tools" }).click();

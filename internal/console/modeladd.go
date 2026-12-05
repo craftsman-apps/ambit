@@ -323,7 +323,7 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 		}
 	}
 	if c.GitOps != nil {
-		c.proposeModel(w, r, s, in, m)
+		c.proposeModel(w, r, s, in, m, created)
 		return
 	}
 	if err := c.Client.Create(ctx, m); err != nil {
@@ -491,8 +491,9 @@ func sameData(a, b map[string][]byte) bool {
 	return same
 }
 
-// proposeModel opens the pull request with the Model manifest only. The key is not in it.
-func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session, in ModelAddInput, m *v1.Model) {
+// proposeModel opens the pull request with the Model manifest only. The key is not in it. created is the key Secret that
+// this request made: it is removed when the repository already has the model's file (a retry cannot help).
+func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session, in ModelAddInput, m *v1.Model, created *corev1.Secret) {
 	ctx := r.Context()
 	manifest, err := Manifest("Model", m.Name, nil, m.Annotations, m.Spec)
 	if err != nil {
@@ -523,6 +524,11 @@ func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session
 	var invalid *InvalidChange
 	if errors.As(err, &invalid) {
 		writeErr(w, http.StatusBadRequest, redact(invalid.Error(), in.ModelKeys.secrets()...))
+		return
+	}
+	if errors.Is(err, ErrAlreadyInRepo) {
+		c.dropSecret(created, in)
+		writeErr(w, http.StatusConflict, inRepoAddMessage(c.GitOps.Repository, in.Name, "choose another name"))
 		return
 	}
 	if err != nil {

@@ -174,7 +174,7 @@ func keyErr(w http.ResponseWriter, err error) {
 		writeInputErr(w, err)
 	case errors.Is(err, ErrSignInAgain):
 		writeErr(w, http.StatusUnauthorized, err.Error())
-	case errors.Is(err, ErrKeysOff), errors.Is(err, ErrServicesOff), errors.Is(err, ErrNameTaken), errors.Is(err, ErrAgentsOff),
+	case errors.Is(err, ErrKeysOff), errors.Is(err, ErrDeviceSignInOff), errors.Is(err, ErrServicesOff), errors.Is(err, ErrNameTaken), errors.Is(err, ErrAgentsOff),
 		errors.Is(err, ErrAgentLimit), errors.Is(err, ErrAgentNotActive):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrStartTooSoon):
@@ -336,15 +336,17 @@ func (c *Catalog) createKeyWithGrant(w http.ResponseWriter, r *http.Request, aut
 	if !ok {
 		return
 	}
+	noteActor(r.Context(), "", "") // the person is the grant's; a session cookie sent along is not read
 	s, want, via, ok := c.cliSignIn().Consume(grant)
+	noteActor(r.Context(), s.Email, s.Role) // empty when the grant is unknown
 	if !ok || !auth.Sessions.Valid(s.ID) || time.Now().Unix() > s.Exp || identity.IsService(s.Email) {
-		noteRefused(r.Context(), refusal.CLISignIn, "grant-expired", s.Email) // s.Email is empty when the grant is unknown
+		noteRefused(r.Context(), refusal.CLISignIn, "grant-expired", "")
 		writeErr(w, http.StatusUnauthorized, errCLIExpired)
 		return
 	}
 	in.Name = strings.TrimSpace(in.Name)
 	if in != want {
-		noteRefused(r.Context(), refusal.CLISignIn, "different-key", s.Email) // the person who approved the other key
+		noteRefused(r.Context(), refusal.CLISignIn, "different-key", "")
 		writeErr(w, http.StatusForbidden, "this sign-in approved a different key; run the command again")
 		return
 	}

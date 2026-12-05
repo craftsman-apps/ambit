@@ -46,6 +46,10 @@ for d in docs:
 # the check itself: each kind of rule that opens 8080 is seen as one
 assert all(opens(p) for p in ({"port":8080},{"port":"http"},{"protocol":"TCP"},{"port":8000,"endPort":8090})) and not any(opens(p) for p in ({"port":8082},{"port":8084},{"port":8081,"endPort":8090},{"port":"metrics"}))
 assert selects({}) and selects({"matchExpressions":[{"key":"app.kubernetes.io/name","operator":"In","values":["ambit-console"]}]}) and selects({"matchExpressions":[{"key":"app.kubernetes.io/name","operator":"NotIn","values":["dex"]}]}) and not selects({"matchLabels":{"app.kubernetes.io/name":"dex"}})' "the console's port 8080 admits the private Gateway's pods only; no other policy of the console opens it"
+check 'p=one("AgentgatewayPolicy","ambit-console-client-address")["spec"]
+assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-console"}], p
+t=p["traffic"]["transformation"]["request"]
+assert t=={"set":[{"name":"x-ambit-client-address","value":"string(source.address)"}]}, t' "the console route: the Gateway writes the caller address, replacing any value the caller sent"
 check 's=one("Service","ambit-router")["spec"]["ports"][0]
 assert s["port"]==9000 and s["appProtocol"]=="kubernetes.io/h2c"' "router Service is h2c on 9000"
 check 'sa=one("AgentgatewayParameters","ambit")["spec"]["serviceAccount"]["metadata"]["annotations"]
@@ -170,6 +174,7 @@ check_qs "d=one('Deployment','ambit-console')['spec']
 assert d['strategy']=={'type':'RollingUpdate','rollingUpdate':{'maxSurge':0,'maxUnavailable':1}} and d['replicas']==1, d
 e={x['name']:x for x in d['template']['spec']['containers'][0]['env']}
 assert e['AMBIT_KEYS_ENABLED']['value']=='true' and e['AMBIT_KEYS_INACTIVITY_DAYS']['value']=='30' and e['AMBIT_KEYS_MAX_DAYS']['value']=='365', e
+assert e['AMBIT_KEYS_DEVICE_SIGNIN']['value']=='true', e
 assert e['AMBIT_POD_NAME']['valueFrom']['fieldRef']['fieldPath']=='metadata.name', e" "console: RollingUpdate maxSurge 0, key settings, pod name"
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set console.replicas=2 >/dev/null 2>&1 || { echo "FAIL chart: console.replicas>1 must be refused"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --kube-version 1.29.0 >/dev/null 2>&1 || { echo "FAIL chart: Kubernetes < 1.30 must be refused"; exit 1; }

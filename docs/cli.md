@@ -186,7 +186,7 @@ The sign-in lets the command make this one key only: it works once, for 5 minute
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--console-url <address>` | none, required | The console address, for example `https://console.example.com`. `http://` is accepted only for `localhost`, `127.0.0.1` and `localtest.me` names (a local install), because the key would cross the network unencrypted. |
+| `--console-url <address>` | none, required | The console address, for example `https://console.example.com`. `http://` is accepted only for `localhost`, `127.0.0.1`, `[::1]`, `localtest.me` and `*.localhost` names (and `*.localtest.me`) (a local install), because the key would cross the network unencrypted. With `http://` the command also checks the connection itself: it refuses to connect to an address that is not a loopback address, and it never uses a proxy for it. |
 | `--name <name>` | `ambit CLI on <this computer>` | The name of the key, 1 to 100 characters. The name is shown on the console page and kept in the history, so a value that looks like a key or a token is refused (exit 2). The command prints who confirmed the request (`key "..." created for <address>`); `--output json` has it as `owner`. |
 | `--scope llm\|mcp\|both` | `both` | What the key opens. Repeat the flag or separate with commas: `--scope llm,mcp` is `both`. |
 | `--expires 30d\|90d\|365d` | `90d` | The end date, counted from now: 30, 90 or 365 days, as in the console. The console refuses a date later than its longest end date; the command then says so, and `--expires 30d` is the safest. |
@@ -196,7 +196,7 @@ The sign-in lets the command make this one key only: it works once, for 5 minute
 | `--no-browser` | off | Do not open the browser. |
 | `--keyring-service <name>` | `ambit` | The keychain service name. |
 
-All other lines (the code, progress, the result) go to standard error, so `KEY=$(ambit key create --console-url <address> --show)` holds only the key. The key is never in a web address, a log, an error message, `--verbose` output or `--output json`, unless you add `--show`: then `--output json` prints `{"id", "name", "scope", "url", "store", "expires", "until"}` and the field `key` on standard output. `ambit key create` never prints the sign-in secret either.
+All other lines (the code, progress, the result) go to standard error, so `KEY=$(ambit key create --console-url <address> --show)` holds only the key. The key is never in a web address, a log, an error message, `--verbose` output or `--output json`, unless you add `--show`: then `--output json` prints `{"id", "name", "scope", "url", "store", "expires", "until"}` and the field `key` on standard output. `ambit key create` never prints the sign-in secret either. Text that the console sends (the code, an error message, the key ID, the name, the address of the person who confirmed) is printed without control characters, so it cannot change your terminal. If the administrator switched the sign-in of commands off (`apiKeys.deviceSignIn: false`), the command says so and tells you to create the key in the console.
 
 If the key is made but cannot be stored (for example you denied the keychain), the command exits with 1 and does not lose the key silently: it prints the key ID and says to revoke the key in the console (`<console>/keys`) and run the command again, or to use `--key-store file`. With `--show`, the key is printed before the error, so that you can still save it (with `--output json` it is printed on standard error, because standard output holds the one JSON document).
 

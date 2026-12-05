@@ -8,9 +8,11 @@
 //         docs/assets/console/overview.png (1280x1440) and overview-phone.png (390 wide, whole page) (docs/console.md),
 //         docs/assets/console/usage.png (1280x1700), usage-dark.png (1280x1700) and usage-phone.png (390 wide, whole page) (docs/console.md).
 import { chromium } from "@playwright/test";
+import { isOwnerAddress } from "./e2e/base-url.ts";
 import { fileURLToPath } from "node:url";
 
 const BASE = process.env.BASE ?? "http://localhost:5173";
+if (isOwnerAddress(BASE)) throw new Error(`Refusing to open ${BASE}: it can be the owner's own Ambit. Use a Vite server with AMBIT_NO_API_PROXY=1 on another port.`);
 const root = (p) => fileURLToPath(new URL(`../${p}`, import.meta.url));
 const t = (d, h, m = 0, s = 0) => new Date(Date.UTC(2026, 9, 13 - d, h, m, s)).toISOString();
 

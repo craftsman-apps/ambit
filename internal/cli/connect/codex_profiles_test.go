@@ -230,7 +230,7 @@ func TestCodexTextsMatchTheConsole(t *testing.T) {
 		t.Errorf("the file header is not in tool-setup.ts: %s", prefix)
 	}
 	for _, line := range strings.Split(strings.TrimSpace(rest), "\n") {
-		if line = strings.Replace(line, `"ID"`, "${tomlStr(id)}", 1); !strings.Contains(src, line) {
+		if line = strings.Replace(line, `"ID"`, "${quotedStr(id)}", 1); !strings.Contains(src, line) {
 			t.Errorf("tool-setup.ts does not have the file line %s", line)
 		}
 	}

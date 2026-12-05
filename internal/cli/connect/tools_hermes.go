@@ -106,9 +106,9 @@ func indentLines(prefix string, ls []string) []string {
 
 func hermesProviderLines(in Input) []string {
 	return []string{"ambit:",
-		"  base_url: " + marshalString(in.URL+"/v1"),
+		"  base_url: " + quotedString(in.URL+"/v1"),
 		`  api_mode: "chat_completions"`,
-		"  key_cmd: " + marshalString(QuoteCmd(in.GOOS, in.AmbitPath)+" key print --url "+QuoteCmd(in.GOOS, in.URL)),
+		"  key_cmd: " + quotedString(QuoteCmd(in.GOOS, in.AmbitPath)+" key print --url "+QuoteCmd(in.GOOS, in.URL)),
 	}
 }
 
@@ -123,7 +123,7 @@ func hermesMCPArgs(in Input, headerPath string) []string {
 func hermesMCPLines(in Input, headerPath string) []string {
 	var q []string
 	for _, a := range hermesMCPArgs(in, headerPath) {
-		q = append(q, marshalString(a))
+		q = append(q, quotedString(a))
 	}
 	return []string{"ambit:", `  command: "npx"`, "  args: [" + strings.Join(q, ", ") + "]"}
 }
@@ -197,7 +197,7 @@ func PlanHermes(in Input, headerPath string) (*Plan, error) {
 
 	p := &Plan{}
 	var ops []tomlOp
-	modelLines := []string{"model:", `  provider: "custom:ambit"`, "  default: " + marshalString(in.Model)}
+	modelLines := []string{"model:", `  provider: "custom:ambit"`, "  default: " + quotedString(in.Model)}
 	wantModel := map[string]any{"provider": "custom:ambit", "default": in.Model}
 	if i, ok := top["model"]; ok {
 		if !reflect.DeepEqual(origMap["model"], wantModel) && !decided("model") {

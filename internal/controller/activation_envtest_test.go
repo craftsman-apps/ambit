@@ -626,7 +626,12 @@ func TestAuditModeWritesTrueAndTheRuleSuffix(t *testing.T) {
 		t.Errorf("audit mode rule condition %+v", c)
 	}
 	a := attributes(func() *unstructured.Unstructured { p, _ := accessLogOf(ctx, ns); return p }())
-	if a["ambit.accessMode"] != `"audit"` || !strings.Contains(a["ambit.wouldRefuse"], "("+enforceExpr[0]+")") || !strings.HasPrefix(a["ambit.wouldRefuseTool"], "has(mcp.tool)") {
+	// The would-refuse text holds the rule only; the enforce expression also ends with the test-key clause (added last).
+	rule := enforceExpr[0]
+	if i := strings.LastIndex(rule, " && (!has(apiKey.consoleTest)"); i >= 0 {
+		rule = rule[:i]
+	}
+	if a["ambit.accessMode"] != `"audit"` || !strings.Contains(a["ambit.wouldRefuse"], "("+rule+")") || !strings.HasPrefix(a["ambit.wouldRefuseTool"], "has(mcp.tool)") {
 		t.Errorf("audit mode access log %v", a)
 	}
 }

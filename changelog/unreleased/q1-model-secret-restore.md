@@ -1,0 +1,1 @@
+- Console, direct mode: when a model add loses its name and the console removes its key Secret at the same moment another model starts to use that Secret, the Secret is put back with its key, instead of leaving that model without a key.

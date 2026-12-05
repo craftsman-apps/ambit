@@ -10,6 +10,7 @@ import (
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -324,5 +325,50 @@ func TestAddModelWithADerivedNameOverAFileInGitTriesTheNextName(t *testing.T) {
 	}
 	if secs := e.secrets(t); len(secs) != 1 || secs[0].Name == "ambit-llm-dup" {
 		t.Fatalf("secrets: %v", secs)
+	}
+}
+
+// An operation's own key Secret holds the name that a retry would pick, and that name is taken at the write: the
+// request answers 409 and ends. It must not try the same name again without end.
+func ownSecretOfOperation(op, model string) *corev1.Secret {
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: llmSecretPrefix + model, Namespace: testNS,
+		Labels: map[string]string{modelSecretLabel: model}, Annotations: map[string]string{operationKey: op}}}
+}
+
+func TestDirectModelAddWhoseOwnNameIsTakenAnswers409AndEnds(t *testing.T) {
+	creates := 0
+	e := modelFixture(t, false, interceptor.Funcs{Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		if m, ok := obj.(*v1.Model); ok {
+			if creates++; creates > 20 {
+				t.Fatal("the request keeps trying")
+			}
+			return apierrors.NewAlreadyExists(schema.GroupResource{Group: "ambitproject.dev", Resource: "models"}, m.Name)
+		}
+		return cl.Create(ctx, obj, opts...)
+	}}, ownSecretOfOperation("op1abcde", "my-model"))
+	rec := do(t, e.h, "POST", "/api/models", e.ck, displayInput("op1abcde", "My Model"))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "choose another name") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if creates != 1 {
+		t.Fatalf("model creates: %d", creates)
+	}
+	if secs := e.secrets(t); len(secs) != 1 || secs[0].Name != "ambit-llm-my-model" {
+		t.Fatalf("the operation's own Secret stays: %+v", secs)
+	}
+}
+
+func TestGitOpsModelAddWhoseOwnNameIsInGitAnswers409AndEnds(t *testing.T) {
+	e := modelFixture(t, true, interceptor.Funcs{}, ownSecretOfOperation("op1abcde", "my-model"))
+	e.gh.files = map[string]string{"ambit/models/my-model.yaml": "merged, not yet synced"}
+	rec := do(t, e.h, "POST", "/api/models", e.ck, displayInput("op1abcde", "My Model"))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "choose another name") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if e.gh.pulls != 0 {
+		t.Fatalf("pull requests: %d", e.gh.pulls)
+	}
+	if secs := e.secrets(t); len(secs) != 1 || secs[0].Name != "ambit-llm-my-model" {
+		t.Fatalf("the operation's own Secret stays: %+v", secs)
 	}
 }

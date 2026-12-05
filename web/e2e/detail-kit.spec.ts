@@ -186,16 +186,16 @@ test.describe("keyboard", () => {
     await setup(page);
     await page.goto("/models");
     const r = page.locator("[data-row]").first();
-    await expect(r).toHaveAccessibleDescription("Enter opens a quick look");
+    await expect(r).toHaveAccessibleDescription("Enter opens a quick look. Up and Down reach the other rows.");
     await page.setViewportSize({ width: 390, height: 844 });
-    await expect(page.locator("[data-row]").first()).toHaveAccessibleDescription("Enter opens the page");
+    await expect(page.locator("[data-row]").first()).toHaveAccessibleDescription("Enter opens the page. Up and Down reach the other rows.");
   });
 
   test("on a phone a server row says it opens the page", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await setup(page);
     await page.goto("/servers");
-    await expect(page.locator("[data-row]").first()).toHaveAccessibleDescription("Enter opens the page");
+    await expect(page.locator("[data-row]").first()).toHaveAccessibleDescription("Enter opens the page. Up and Down reach the other rows.");
   });
 
   // F8: Back while the panel heading has the focus closes the panel; the focus goes to the row, not to the page.
@@ -208,6 +208,28 @@ test.describe("keyboard", () => {
     await page.goBack();
     await expect(panel(page)).toHaveCount(0);
     await expect(row(page, "free-model")).toBeFocused();
+  });
+
+  // F3 (structure review): the links inside the other rows are out of the Tab order, so the list is one stop and the links of that row.
+  test("Tab leaves the list after the links of the one Tab stop; the links of the other rows are not reached", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models");
+    await expect(page.locator("[data-row]").nth(1)).toBeVisible();
+    const rows = await page.locator("[data-row]").count();
+    expect(rows).toBeGreaterThan(1);
+    await page.locator("[data-row]").first().focus();
+    const seen: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press("Tab");
+      seen.push(await page.evaluate(() => document.activeElement?.closest("[data-row]")?.getAttribute("data-row") ?? "-"));
+    }
+    const first = await page.locator("[data-row]").first().getAttribute("data-row");
+    expect(seen.filter((r) => r !== "-" && r !== first)).toEqual([]); // no other row's link is reached
+    expect(seen).toContain("-"); // and the focus left the list
+    // the links stay in the page: a row that becomes the stop gets its links back
+    await page.locator("[data-row]").nth(1).focus();
+    await expect(page.locator("[data-row]").nth(1).locator("a").first()).not.toHaveAttribute("tabindex", "-1");
+    await expect(page.locator("[data-row]").first().locator("a").first()).toHaveAttribute("tabindex", "-1");
   });
 
   // Codex review of the PR: the rule panel has no [data-quick-look], and the tablet drawer gives the focus back to its opener.

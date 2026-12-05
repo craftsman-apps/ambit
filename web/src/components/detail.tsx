@@ -14,7 +14,7 @@
 //   DetailHeader, Menu         section 1
 //   Problems, Facts, Section, Empty, DangerZone    sections 2 to 9
 //   useDetail, DetailGate      loading, not found, not allowed, error and deleted states
-import { createContext, useContext, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Link, useNavigate, useRouter, useRouterState, useSearch } from "@tanstack/react-router";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { ApiError } from "@/api";
@@ -95,6 +95,17 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
   // F3: the one row that is in the Tab order.
   const [lastRow, setLastRow] = useState<string | undefined>(undefined);
   const tabStop = selected !== undefined && names.includes(selected) ? selected : lastRow !== undefined && names.includes(lastRow) ? lastRow : names[0];
+  // F3, the rest: the links and buttons inside a row that is not the Tab stop are out of the Tab order too, so a list of N rows is
+  // one stop and the links of that row, not 1 + 2N. They stay in the page: a click or the quick look's own link reaches them.
+  useLayoutEffect(() => {
+    for (const row of document.querySelectorAll<HTMLElement>("[data-row]")) {
+      const off = row.dataset.row !== tabStop;
+      for (const el of row.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, summary")) {
+        if (off && el.getAttribute("tabindex") === null) { el.setAttribute("tabindex", "-1"); el.dataset.rowTab = ""; }
+        else if (!off && el.dataset.rowTab !== undefined) { el.removeAttribute("tabindex"); delete el.dataset.rowTab; }
+      }
+    }
+  });
   const close = () => {
     if (selected === undefined || closed.current === selected) return;
     closed.current = selected;
@@ -174,7 +185,7 @@ export function QuickLook({ fullPage, onClose, top, children }: { fullPage?: str
 export const ROW_HINT_ID = "row-hint";
 export const PAGE_HINT_ID = "row-hint-page";
 export function RowHint() {
-  return <><span id={ROW_HINT_ID} hidden>Enter opens a quick look</span><span id={PAGE_HINT_ID} hidden>Enter opens the page</span></>;
+  return <><span id={ROW_HINT_ID} hidden>Enter opens a quick look. Up and Down reach the other rows.</span><span id={PAGE_HINT_ID} hidden>Enter opens the page. Up and Down reach the other rows.</span></>;
 }
 
 // ---- Page side ----------------------------------------------------------------------------------------------------

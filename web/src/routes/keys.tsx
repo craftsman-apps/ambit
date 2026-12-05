@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { sendJSON, useModels, useMyAccess, type GatewayUrls } from "@/api";
+import { ownKeysQuery, sendJSON, useModels, useMyAccess, type GatewayUrls } from "@/api";
 import { cn } from "@/lib/utils";
 import { FIRST_USE_TIMEOUT_MS, firstUseLine, shellNames, toolTabs, usableModelIds, type Block, type Scope, type Shell as ShellName } from "@/lib/tool-setup";
 import { Button } from "@/components/ui/button";
@@ -31,8 +31,7 @@ async function get<T>(url: string): Promise<T> {
   return r.json();
 }
 // Key lists only, never a plain key. The banner (on every page) asks without last use, which costs an audit query.
-export const useKeys = (lastUsed = true) => useQuery({ queryKey: ["keys", lastUsed],
-  queryFn: () => get<KeyList>(lastUsed ? "/api/keys" : "/api/keys?lastUsed=false"), refetchInterval: 60_000 });
+export const useKeys = (lastUsed = true) => useQuery(ownKeysQuery<KeyList>(lastUsed));
 
 export const field = "w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-body outline-none focus:border-accent";
 export const day = (iso: string) => iso.slice(0, 10);

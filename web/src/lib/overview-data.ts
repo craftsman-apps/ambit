@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRouterState } from "@tanstack/react-router";
-import { ATTENTION_STALE, getJSON, useBudgets as useBudgetsQuery, useMe } from "@/api";
+import { ATTENTION_STALE, getJSON, ownKeysQuery, useBudgets as useBudgetsQuery, useMe } from "@/api";
 import type { AgentSettings, AgentView } from "@/lib/agents";
 import type { UsageDay } from "@/lib/overview";
 import type { KeyList } from "@/routes/keys";
@@ -20,7 +20,7 @@ export function useDependencies() {
     queryFn: () => getJSON<Dependency[]>("/api/dependencies") });
 }
 
-export const useBudgets = () => useBudgetsQuery({ enabled: useIsAdmin(), retry: 1, staleTime: ATTENTION_STALE });
+export const useAdminBudgets = () => useBudgetsQuery({ enabled: useIsAdmin(), retry: 1, staleTime: ATTENTION_STALE });
 
 export type AgentList = { agents: AgentView[]; settings: AgentSettings };
 // An admin sees every agent, everyone else their own.
@@ -35,7 +35,7 @@ export function useAgentList() {
 // asks on every page). A key that stops within 7 days is not urgent to the minute.
 export const useAllKeys = () => useQuery({ queryKey: ["admin-keys", "status"], enabled: useIsAdmin(), retry: 1, staleTime: 300_000, queryFn: () => getJSON<KeyList>("/api/admin/keys?lastUsed=false") });
 // The person's own keys: the same request as the banner on every page, so it is one request.
-export const useOwnKeys = () => useQuery({ queryKey: ["keys", false], staleTime: ATTENTION_STALE, refetchInterval: 60_000, queryFn: () => getJSON<KeyList>("/api/keys?lastUsed=false") });
+export const useOwnKeys = () => useQuery(ownKeysQuery<KeyList>(false));
 
 export type UnfinishedLite = { model?: string; app?: string; operation: string };
 export const useUnfinishedModels = () => useQuery({ queryKey: ["unfinished-models"], enabled: useIsAdmin(), retry: false, staleTime: ATTENTION_STALE, queryFn: () => getJSON<UnfinishedLite[]>("/api/models/unfinished") });

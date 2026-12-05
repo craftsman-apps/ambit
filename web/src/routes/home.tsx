@@ -6,7 +6,7 @@ import { Shell } from "@/components/shell";
 import { closedWording } from "@/lib/audit-mode";
 import { useAttentionState, usePersonalKeysStopping } from "@/lib/attention";
 import { cardStatus, lastDay, nameList, risen, setupDone, setupSteps, totalItems, type Area, type AttentionItem } from "@/lib/overview";
-import { useAgentList, useBudgets, useDependencies, useGuardCount, useRefusals, useUsageSummary } from "@/lib/overview-data";
+import { useAgentList, useAdminBudgets, useDependencies, useGuardCount, useRefusals, useUsageSummary } from "@/lib/overview-data";
 
 // Overview (issue #507, design "Tidy board"): does something need me, does Ambit work, is anything unusual. No filters and
 // no period control; every number links to the page that has it and comes from the same endpoint, so the numbers are equal.
@@ -30,7 +30,7 @@ export function HomePage() {
   const conns = useConnections();
   const config = useConfig();
   const deps = useDependencies();
-  const budgets = useBudgets();
+  const budgets = useAdminBudgets();
   const agents = useAgentList();
   const usage = useUsageSummary();
   const refused = useRefusals();

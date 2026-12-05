@@ -2,7 +2,7 @@ import { ApiError, ATTENTION_STALE, useConfig, useConnections, useMe, useModels,
 import { sortItems, type Area, type AttentionItem, type Kind, type SectionId, type Severity } from "@/lib/overview";
 import type { KeyView } from "@/routes/keys";
 import {
-  useAgentList, useAllKeys, useBudgets, useDependencies, useIsAdmin, useOwnKeys, useUnfinishedApps, useUnfinishedModels,
+  useAgentList, useAdminBudgets, useAllKeys, useDependencies, useIsAdmin, useOwnKeys, useUnfinishedApps, useUnfinishedModels,
 } from "@/lib/overview-data";
 
 export type { AttentionItem, Area, Kind, SectionId, Severity } from "@/lib/overview";
@@ -64,7 +64,7 @@ export function useAttentionState(): AttentionState {
   const admin = useIsAdmin();
   const fresh = { staleTime: ATTENTION_STALE };
   const rulesQ = useRules(fresh), modelsQ = useModels(fresh), serversQ = useServers(fresh), requestsQ = useRequests(fresh), accessQ = useMyAccess(fresh);
-  const configQ = useConfig(), connsQ = useConnections(fresh), depsQ = useDependencies(), budgetsQ = useBudgets(), allKeysQ = useAllKeys();
+  const configQ = useConfig(), connsQ = useConnections(fresh), depsQ = useDependencies(), budgetsQ = useAdminBudgets(), allKeysQ = useAllKeys();
   const agentsQ = useAgentList(), ownKeysQ = useOwnKeys(), unfinishedModelsQ = useUnfinishedModels(), unfinishedAppsQ = useUnfinishedApps();
   const rules = rulesQ.data ?? [];
   const models = modelsQ.data ?? [];

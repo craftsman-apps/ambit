@@ -277,7 +277,7 @@ func (c *Catalog) apply(w http.ResponseWriter, r *http.Request, s Session, in Pr
 		pr, err := c.GitOps.ProposeObjects(ctx, branch, title, s.Email, objs)
 		if errors.Is(err, ErrPullRequestClosed) {
 			// Closed without merging: open a fresh branch and record it on the Secret.
-			branch = fmt.Sprintf("%s-r%d", branchFor(in), time.Now().Unix())
+			branch = fmt.Sprintf("%s-r%d", branchFor(in), time.Now().UnixNano())
 			if err = c.setBranch(ctx, in.Operation, branch); err == nil {
 				pr, err = c.GitOps.ProposeObjects(ctx, branch, title, s.Email, objs)
 			}

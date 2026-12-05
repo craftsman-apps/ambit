@@ -81,6 +81,13 @@ kind: ConfigMap
 metadata:
   name: ambit-access-log-base
 data:
+  # The host names whose 401 and 403 answers are the gateway's own refusals (ambit.refusal, #564); the console and its
+  # sign-in share the Gateway and answer 401 and 403 themselves.
+  llmHost: {{ (ternary .Values.llm.host "" (.Values.llm.enabled | default false)) | quote }}
+  mcpHost: {{ (ternary .Values.mcp.host "" (.Values.mcp.enabled | default false)) | quote }}
+  publicHost: {{ (ternary ((.Values.frontDoor | default dict).host | default "") "" ((.Values.frontDoor | default dict).enabled | default false)) | quote }}
+  # "true" when serviceAccounts.enabled is false: the gateways then refuse a valid service account key (reason denied, not no-rule).
+  serviceAccountsOff: {{ ternary "true" "" (eq (toString ((.Values.serviceAccounts | default dict).enabled)) "false") | quote }}
   spec.yaml: |
     targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: ambit }]
     frontend:
@@ -103,6 +110,9 @@ data:
             - { name: ambit.call_id, expression: {{ include "ambit.callId" . | quote }} }
             {{- end }}
             - { name: ambit.identity, expression: {{ include "ambit.identity.kind" . | quote }} }
+            # The displayed prefix (10 characters) of a key that was presented and is not valid: the console names the agent of a key
+            # that a stop deleted by it (docs/agents.md). Never more of the key.
+            - { name: ambit.key_prefix, expression: {{ include "ambit.identity.keyPrefix" . | quote }} }
             # Agents (docs/agents.md), experimental: read only from a verified key or token. The platform is the one the agent's
             # record declares: never a proof, and no policy uses it.
             - { name: ambit.agent, expression: {{ include "ambit.identity.agentAttr" (dict "key" "agent" "claim" "ambit_agent" "root" $) | quote }} }
@@ -118,12 +128,14 @@ data:
             {{- end }}
             # The model name the client asked for (a ModelRouter such as "auto"); gen_ai.request.model is the one that answered.
             - { name: ambit.router, expression: "metadata.ambit_requested_model" }
-            # A classifier's label and its reason (set by ambit-router, PR 2); empty for type Rules.
-            - { name: ambit.route, expression: 'request.headers["x-ambit-route"]' }
-            - { name: ambit.routeReason, expression: 'request.headers["x-ambit-route-reason"]' }
+            # A classifier's label and its reason (set by ambit-router, PR 2); empty for type Rules. These four fields are read only for a
+            # request that was routed to a backend, which is after the Gateway's own header removal: a request refused before
+            # routing is recorded as it came in, so its headers are not trusted.
+            - { name: ambit.route, expression: 'has(backend.name) ? request.headers["x-ambit-route"] : ""' }
+            - { name: ambit.routeReason, expression: 'has(backend.name) ? request.headers["x-ambit-route-reason"] : ""' }
             # The classifier call's tokens (ambit-router, when it answered in time): the Savings page subtracts their cost.
-            - { name: ambit.classifier.input_tokens, expression: 'request.headers["x-ambit-classifier-input-tokens"]' }
-            - { name: ambit.classifier.output_tokens, expression: 'request.headers["x-ambit-classifier-output-tokens"]' }
+            - { name: ambit.classifier.input_tokens, expression: 'has(backend.name) ? request.headers["x-ambit-classifier-input-tokens"] : ""' }
+            - { name: ambit.classifier.output_tokens, expression: 'has(backend.name) ? request.headers["x-ambit-classifier-output-tokens"] : ""' }
             {{- if and .Values.llm.enabled (.Values.llm.promptGuard | default dict).enabled }}
             # What the prompt guard did, one "phase:guard:action" per guard, e.g. ["request:regex:reject"]. Only these
             # three fields: never the matched text, and never a webhook's own reason text.

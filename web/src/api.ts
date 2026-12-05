@@ -74,6 +74,8 @@ export type RequestView = {
   pullRequest: string;
   // GitOps: set while an approval waits for its pull request; note says why a request went back to waiting.
   state: "" | "PullRequestOpen" | "PullRequestUnknown"; note: string;
+  // Who is approving the request right now (its claim); "" when nobody is. Decisions are not offered meanwhile.
+  approvingBy?: string;
 };
 export type PullRequest = { number: number; url: string; title: string; branch: string; author?: string };
 // A change in GitOps mode answers 202 with the pull request it opened; nothing changed yet.
@@ -159,15 +161,30 @@ export async function sendJSON(method: string, url: string, body?: unknown) {
 // not asked again at each click. A page that shows the list keeps staleTime 0 and reads it again when it opens or gets focus;
 // a change made in the console refreshes its list at once (mutations invalidate their keys).
 export const ATTENTION_STALE = 30_000;
-type Fresh = { staleTime?: number; enabled?: boolean };
+type Fresh = { staleTime?: number; enabled?: boolean; retry?: number; refetchInterval?: number };
 export const useModels = (o?: Fresh) => useQuery({ queryKey: ["models"], ...o, queryFn: () => getJSON<ModelView[]>("/api/models") });
 export const useRules = (o?: Fresh) => useQuery({ queryKey: ["rules"], ...o, queryFn: () => getJSON<RuleView[]>("/api/access-rules") });
+// The budgets (admins only: pass { enabled } for a page that others open too). One query key for every page that reads them.
+export type UserUse = { email: string; used: number; spent: number };
+export type BudgetView = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupUsed: number; users: UserUse[];
+  groupDollarLimit: string; userDollarLimit: string; groupSpent: number; groupMinuteLimit?: number | null; userMinuteLimit?: number | null;
+  ready: string; message: string; resetsAt: string; countsMissing?: boolean; gitManaged: boolean };
+export const useBudgets = (o?: Fresh) => useQuery({ queryKey: ["budgets"], ...o, queryFn: () => getJSON<BudgetView[]>("/api/budgets") });
+// The gateway addresses for the setup steps and test calls (null when the console does not know them). It is the same request as
+// the person's key list without last use (the menu's banner asks it too, so it is one request): same query key, only the addresses are read.
+export type GatewayUrls = { llm: string; mcp: string };
+// The person's own keys, one definition for every reader (the keys page, the banner, the menu, the setup steps): the same query key
+// and request. Without last use it costs no audit query, and it is the one the menu asks on every page.
+export const ownKeysQuery = <T,>(lastUsed: boolean) => ({ queryKey: ["keys", lastUsed] as const, staleTime: lastUsed ? 0 : ATTENTION_STALE, refetchInterval: 60_000,
+  queryFn: () => getJSON<T>(lastUsed ? "/api/keys" : "/api/keys?lastUsed=false") });
+export const useGatewayUrls = () => useQuery({ ...ownKeysQuery<{ urls?: GatewayUrls }>(false), select: (d): GatewayUrls | null => d.urls ?? null });
 export type GroupView = { name: string; source: "rules" | "sign-in" | "both" };
 export const useGroups = (enabled = true) => useQuery({ queryKey: ["groups"], enabled, queryFn: () => getJSON<GroupView[]>("/api/groups") });
 export const useRule = (name?: string) =>
   useQuery({ queryKey: ["rule", name], enabled: !!name, queryFn: () => getJSON<RuleDetail>(`/api/access-rules/${encodeURIComponent(name!)}`) });
 export const useServers = (o?: Fresh) => useQuery({ queryKey: ["servers"], ...o, queryFn: () => getJSON<ServerView[]>("/api/servers") });
-export const useRequests = (o?: Fresh) => useQuery({ queryKey: ["server-requests"], ...o, queryFn: () => getJSON<RequestView[]>("/api/server-requests") });
+// While someone approves a request the list is read again every 3 seconds, so the page shows when the approval is over.
+export const useRequests = (o?: Fresh) => useQuery({ queryKey: ["server-requests"], ...o, refetchInterval: (q) => q.state.data?.some((r) => r.approvingBy) ? 3000 : false, queryFn: () => getJSON<RequestView[]>("/api/server-requests") });
 // The other approvers and admins who signed in to the console in the last 90 days (never the caller). Empty: nobody else
 // is known who could decide, so a request would wait. Ambit has no user directory; it knows only people who signed in.
 export type Approvers = { approvers: { email: string; role: "admin" | "approver" }[] };

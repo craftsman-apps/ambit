@@ -209,6 +209,15 @@ var ConsoleTestMCPScope = ConsoleTestScope(`"tool:" + mcp.tool.target + "/" + mc
 // NoConsoleTest is the clause of a route that is not made for test keys: it refuses a key with the mark.
 const NoConsoleTest = `!has(apiKey.consoleTest)`
 
+// KeyValue is the key a request presents, as the key authentication reads it (the chart's apiKeyAuthentication.location).
+const KeyValue = `("x-api-key" in request.headers ? request.headers["x-api-key"] : request.headers["authorization"].replace("Bearer ", ""))`
+
+// KeyPrefix is the access log's ambit.key_prefix (#564): the first 10 characters ("ambit_" and 4 more, the prefix the console shows
+// for the key) of a key that was presented and is not valid, so that the console can name an agent's key after a stop deleted it.
+// Only a value that starts with "ambit_" and has the length of a key (49 characters) gives one: a short or other text is not logged; a valid key is named by its key ID instead.
+// Never more than the displayed prefix: the rest of a key is never read into a record.
+const KeyPrefix = `((` + PresentedKey + `) && !(` + ValidKey + `) && type(` + KeyValue + `) == string && ` + KeyValue + `.startsWith("ambit_") && size(` + KeyValue + `) == 49) ? ` + KeyValue + `.substring(0, 10) : ""`
+
 // ConsoleTestAttr is the access log's ambit.console_test: "1" for a valid test key, read from the key and never from a
 // request header; "" otherwise.
 const ConsoleTestAttr = `((` + ValidKey + `) && has(apiKey.consoleTest)) ? "1" : ""`

@@ -6,7 +6,7 @@ import { Shell } from "@/components/shell";
 import { closedWording } from "@/lib/audit-mode";
 import { useAttentionState, usePersonalKeysStopping } from "@/lib/attention";
 import { cardStatus, lastDay, nameList, risen, setupDone, setupSteps, totalItems, type Area, type AttentionItem } from "@/lib/overview";
-import { useAgentList, useBudgets, useDependencies, useGuardCount, useRefusals, useUsageSummary } from "@/lib/overview-data";
+import { useAgentList, useAdminBudgets, useDependencies, useGuardCount, useRefusals, useUsageSummary } from "@/lib/overview-data";
 
 // Overview (issue #507, design "Tidy board"): does something need me, does Ambit work, is anything unusual. No filters and
 // no period control; every number links to the page that has it and comes from the same endpoint, so the numbers are equal.
@@ -30,7 +30,7 @@ export function HomePage() {
   const conns = useConnections();
   const config = useConfig();
   const deps = useDependencies();
-  const budgets = useBudgets();
+  const budgets = useAdminBudgets();
   const agents = useAgentList();
   const usage = useUsageSummary();
   const refused = useRefusals();
@@ -68,8 +68,10 @@ export function HomePage() {
 
   const downParts = (deps.data ?? []).filter((d) => !d.healthy);
   const nearBudgets = items.find((i) => i.kind === "budget");
-  const refusedNow = usage.data?.totals?.refused ?? 0;
-  const refusedBefore = usage.data?.previous?.totals?.refused ?? 0;
+  // The card's number is the last 24 hours; its status word is the 7-day trend of /api/usage/summary, and the caption says so.
+  // Without that answer (failed, loading, or the summary not ready) there is no word: "OK" would be a guess.
+  const trendOf = usage.isSuccess && usage.data.summary && usage.data.previous ? { now: usage.data.totals.refused, before: usage.data.previous.totals.refused } : undefined;
+  const refusalsRisen = !!trendOf && risen(trendOf.now, trendOf.before);
 
   return (
     <Shell crumb="Govern / Overview">
@@ -109,8 +111,9 @@ export function HomePage() {
           {admin && (
             <OverviewCard id="refusals" title="Refusals and guard" footer={{ to: "/audit", label: "Audit", search: { outcome: "refused" } }}
               state={noAudit(refused.error) ? { error: refused.error } : st(refused, guard)}
-              status={noAudit(refused.error) ? "Empty" : cardStatus([], "rules", false, risen(refusedNow, refusedBefore))}
-              main={refused.data?.total ?? ((refused.data?.calls?.length ?? 0) >= 5 ? "5+" : refused.data?.calls?.length)} caption="refused calls, last 24 hours"
+              status={noAudit(refused.error) ? "Empty" : trendOf ? cardStatus([], "rules", false, refusalsRisen) : undefined}
+              main={refused.data?.total ?? ((refused.data?.calls?.length ?? 0) >= 5 ? "5+" : refused.data?.calls?.length)}
+              caption={<>refused calls, last 24 hours{refusalsRisen && trendOf && <span className="block" data-testid="refusals-trend">Check: {trendOf.now.toLocaleString("en-US")} in the last 7 days, {trendOf.before.toLocaleString("en-US")} in the 7 days before</span>}</>}
               rows={[...(refused.data?.calls ?? []).slice(0, guardLine ? 3 : 4).map((c) => callRow(c, now)), ...(guardLine ? [guardLine] : [])]}
               quiet="No call was refused." />
           )}

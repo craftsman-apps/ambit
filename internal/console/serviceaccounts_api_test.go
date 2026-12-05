@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // saFixture is newKeysFixture with a last-use lookup (keyID → time) and the clock.
@@ -198,6 +201,17 @@ func TestServiceAccountGroupNotSeenWarning(t *testing.T) {
 	// no group store: nothing is known, no warning
 	if a := list()["ml"]; a.GroupSeen != nil || len(a.Warnings) != 0 {
 		t.Fatalf("without a store: %+v", a)
+	}
+	// a groups map that cannot be parsed: unknown (null), never "seen: never"
+	f.cat.Groups = &GroupStore{Client: f.k8s, Namespace: f.keys.Namespace}
+	if err := f.k8s.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: groupsConfigMap, Namespace: f.keys.Namespace}, Data: map[string]string{"groups": `[{"name":"ml"`}}); err != nil {
+		t.Fatal(err)
+	}
+	if a := list()["ml"]; a.GroupSeen != nil || len(a.Warnings) != 0 {
+		t.Fatalf("malformed groups map: %+v", a)
+	}
+	if err := f.k8s.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: groupsConfigMap, Namespace: f.keys.Namespace}}); err != nil {
+		t.Fatal(err)
 	}
 	day := func(d int) *GroupStore {
 		return &GroupStore{Client: f.k8s, Namespace: f.keys.Namespace, Now: func() time.Time { return t0.AddDate(0, 0, d) }}

@@ -25,7 +25,7 @@ func TestSecurityHeadersOnEveryResponse(t *testing.T) {
 		if strings.Contains(csp, "unsafe-inline") && strings.Contains(strings.SplitN(csp, "script-src", 2)[1], "unsafe-inline") {
 			t.Errorf("%s: inline scripts allowed", p)
 		}
-		if h.Get("X-Frame-Options") != "DENY" || h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Referrer-Policy") == "" {
+		if h.Get("X-Frame-Options") != "DENY" || h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Referrer-Policy") != "no-referrer" {
 			t.Errorf("%s: missing frame/nosniff/referrer headers: %v", p, h)
 		}
 		if h.Get("Strict-Transport-Security") != "" {

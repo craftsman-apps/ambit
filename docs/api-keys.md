@@ -30,6 +30,8 @@ In a terminal you can make the key with `ambit key create --console-url <console
    (OpenAI and Anthropic) and MCP.
    Where a tool reads an environment variable, the tab shows the line for bash or zsh, fish and PowerShell. The
    opencode tab shows opencode 2 first, and opencode 1 under **Version**.
+   The `ambit connect` command is written for the shell you choose when a model ID needs quotes (for example an ID that
+   starts with `=`, or that holds an apostrophe); for other IDs the command is the same in every shell.
 4. To see the steps again later, choose the key's name in the list. The key's page shows its name, scope, dates, last
    use and owner, the command `ambit key set --url <llm>`, and the same tabs with `ambit_...` where the key goes. It
    never shows the key again.

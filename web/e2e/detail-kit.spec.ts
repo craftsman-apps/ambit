@@ -135,6 +135,24 @@ test.describe("tablet and phone", () => {
     await expect(page).not.toHaveURL(/rule=/); // no blank entry was left behind: Back left the page
   });
 
+  // Going Back is asynchronous. On a slow machine the popstate event comes after the timer that returns focus to the row, and
+  // the drawer then gives focus to where it was before it opened (issue 613). The test delays history.back to make it slow.
+  test("on a tablet, focus returns to the row selected last even when Back is slow", async ({ page }) => {
+    await page.addInitScript(() => { const back = history.back.bind(history); history.back = () => { setTimeout(back, 100); }; });
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await setup(page);
+    await page.goto("/access-rules");
+    await row(page, "eng-models").focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("dialog").getByRole("heading", { name: "eng-models" }).focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(page).toHaveURL(/\?rule=eng-time$/);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page).toHaveURL(/\/access-rules$/);
+    await expect(row(page, "eng-time")).toBeFocused();
+  });
+
   test("on a phone the hidden models panel does not take the arrow keys", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 });
     await setup(page);

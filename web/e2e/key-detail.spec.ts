@@ -111,7 +111,7 @@ test.describe("My keys", () => {
   test("a key that belongs to an agent links to the agent; a stopped key has no steps", async ({ page }) => {
     await keysSetup(page, { role: "viewer", myKeys: [...myKeys(), key({ id: "llllllllllll", name: "stopped mine", status: "stopped", stopsBecause: "inactivity", lastUsed: null })] });
     await page.goto(`/keys/${ids.mineAgent}`);
-    await expect(page.getByTestId("key-owner").locator("..").getByRole("link", { name: "grok-bot" })).toHaveAttribute("href", "/agents?agent=grok-bot");
+    await expect(page.getByTestId("key-owner").locator("..").getByRole("link", { name: "grok-bot" })).toHaveAttribute("href", "/agents/grok-bot");
     await expect(page.getByTestId("section-connect")).toContainText("This key belongs to the agent grok-bot and carries its scope");
     await page.goto("/keys/llllllllllll");
     await expect(page.getByTestId("problems")).toContainText("This key has stopped (its owner did not sign in)");
@@ -309,7 +309,7 @@ test.describe("All keys", () => {
     expect(await p.innerText()).not.toMatch(KEY_SHAPED);
     // an agent key: the owner cell links to the agent
     await row(page, ids.grok).locator("td").nth(1).click();
-    await expect(p.getByTestId("key-owner").getByRole("link", { name: "grok-bot" })).toHaveAttribute("href", "/agents?agent=grok-bot");
+    await expect(p.getByTestId("key-owner").getByRole("link", { name: "grok-bot" })).toHaveAttribute("href", "/agents/grok-bot");
     await expect(p.getByTestId("key-ranges")).toHaveText("203.0.113.0/24");
   });
 

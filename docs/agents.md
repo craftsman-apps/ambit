@@ -38,14 +38,19 @@ should act as themselves, each makes their own person-mode agent.
 owner, the **declared platform**, the kind (person or itself), the last use, the tools the agent may use (its scope) and
 its state.
 
-![You → Agents: three agents with their owner, declared platform, kind, last use, scope and state.](assets/console/agents-list.png)
+![You → Agents: two agents with their owner, declared platform, kind, last use, scope and state.](assets/console/agents-list.png)
+
+A click on a row opens a **quick look** on the right: the agent's name, state, owner, kind, declared platform, who it calls
+as, and its scope. The arrow keys, Enter and Esc work on the rows, and one Back closes the quick look. The name of the agent
+opens its own page (`/agents/<name>`). The list has no buttons that change an agent: every action is on the page.
+
+![The quick look of an agent, beside the list, with the link Open full page.](assets/console/agents-quick-look.png)
 
 - **Declared platform** is what the owner said the agent is. Ambit does not check it, and no rule, limit or bill uses it.
   The console and Audit always call it "declared".
-- **Last used** is the newest call made with a key of the agent that still exists (a revoked key is not counted). If the console has no audit trail (ClickHouse is not set
+- **Last used** is the newest call the gateway recorded with the agent's name. Where the gateway has no record of the agent, it is
+  the newest call made with a key of the agent that still exists (a revoked key is not counted). If the console has no audit trail (ClickHouse is not set
   up), it says "unknown", and says why.
-- **Tools used** (the calls of the last 30 days, counted per tool) are on the agent's detail page, for admins, because
-  they come from the audit trail, which only admins may read. A person sees a note that admins can look it up in Audit.
 - **No agents yet** shows a short explanation and the **New agent** button. When your administrator has switched agents
   off, the page says so and has no button.
 
@@ -56,13 +61,46 @@ Each mistake is shown next to its field with the reason.
 
 ![The New agent form: name, declared platform and the servers the agent may use.](assets/console/agents-new.png)
 
-The detail page shows the agent's facts, its scope (with **Change**), and its keys. **New key** asks for a key name, an end
+After you create an agent, the console opens its page at the keys. The page has these sections, each with an anchor
+(`#keys`) and a link list at the bottom:
+
+1. the header: the name, the state, and the actions (**Stop agent** or **Start agent**, and a menu with **Delete agent**);
+2. problem lines, when there is one: a stop that is not confirmed, a full stop list, an owner who left;
+3. the facts: owner, kind, declared platform and **Calls as** (a person's agent calls as its owner, an itself-mode agent as its service account);
+4. the tools the agent may use, with **Change**, which opens a page (`/agents/<name>/edit`) with the same tool picker as the New agent form;
+5. the apps with the owner's sign-in;
+6. the keys;
+7. the tools used in the last 30 days;
+8. the history, and the danger zone with **Delete agent**.
+
+![The page of an agent: facts, tools it may use, app sign-ins, keys, tools used, history and the danger zone.](assets/console/agents-page.png)
+
+**New key** asks for a key name, an end
 date and, if you want, source address ranges. The key is shown **once**, together with the MCP URL and the two header forms
 (`Authorization: Bearer` and `x-api-key`). The page never shows it again: it keeps only the start of the key.
 
 ![A new key, shown once, with the MCP URL and the header lines.](assets/console/agents-key-shown.png)
 
 **Revoke** deletes one key. **Delete agent** deletes the agent, its keys and (itself mode) its service account.
+
+**Tools used, last 30 days** names the tools the agent used, with the number of accepted calls for each, the most used
+first (at most 10, then "and 3 other tools"). Under it, **Refused by policy** counts the agent's tool calls that a rule, a
+budget or the tool list refused in the same days (the same class as the Audit filter `outcome=refused`: status 401 or 403, a
+budget's 429, a tool refusal). A call that failed for another reason is in neither count. A call with a key that was already
+deleted has no agent name in the record, so it is in neither count, and a count of 0 does not prove that no call was refused. A call
+that was refused before the gateway recorded a tool name is counted as refused, and is not named in the list of tools.
+
+**Last used** is the time of the agent's newest call. The page says where the time comes from. Normally it is the newest call
+with the agent's name, from the audit trail. When the audit trail has no call with the agent's name (for example, calls from
+before the console recorded the name), it is the newest use of a key of the agent that still exists, and the page says so. If neither is known, the page says
+"Not known". The list's **Last used** column follows the same rule. The tools and the refused count need the audit trail: without
+ClickHouse the page says "Not known" for them. The last use of a key is read from the same audit trail, so without ClickHouse
+no last use is known at all.
+
+A call that the gateway served counts as used, also in audit-only mode. A call that was refused, and the protocol messages around a
+call (such as the list of tools), are not counted as a tool used. The counts start on the day the console created its usage summary
+(there is no backfill), and the page says from which day when that day is inside the 30 days. The counts are per UTC day, so the 30
+days are today and the 29 days before it. The page is for the owner and for admins.
 
 ### Stop and start
 
@@ -77,9 +115,14 @@ still be accepted. It never says that no call is accepted: the console measures 
 When the stop is confirmed, the page shows the time and how many seconds after the request it was confirmed, as the console
 measured it. If a gateway has not confirmed after 60 seconds, the page says so, and says that the steps are repeated until it
 does. If the stop list is full, it says that too. Admins get a link to the **stop evidence** (`agent-stop.zip`): the time of
-each step, each gateway's confirmation and the calls accepted after the request, counted.
+each step, each gateway's confirmation and the calls with the agent's name after the request (accepted and refused), counted. A call
+with a key that was already deleted is not in it.
 
 ![A stopped agent: the time, the seconds until every gateway confirmed (measured), and the Start button.](assets/console/agents-stopped.png)
+
+An admin sees the evidence link in the history of the stop:
+
+![The history of a stop on the agent's page, with the link to the stop evidence.](assets/console/agents-evidence.png)
 
 **Start agent** lets a stopped agent get new keys. The old keys stay deleted. The console refuses a start for one minute after
 the keys were deleted, and the page shows its reason.
@@ -245,10 +288,15 @@ An OAuth access token is checked offline by the gateway; once OAuth exists, a to
 no stop policy applies.
 
 **Evidence.** `GET /api/evidence/agent-stop/<agent>.zip` (admins, needs `evidence.enabled`) holds `timeline.csv` (request, keys deleted,
-grants revoked, each Gateway's acknowledgment, stopped, with seconds from the request), `calls-after-request.csv` (every call that
-carries the agent's name from the request on, with its status) and `summary.csv`: **the measured number of accepted calls after the
-request, and the time to the first refused call**, per Gateway. There is no "expected 0" column. A call with a key that was already
-deleted is logged as an invalid key without the agent's name, so it is not in the file; a refusal by the stop policy is.
+grants revoked, each Gateway's acknowledgment, stopped, with seconds from the request; the row "reported as not confirmed after 60 s" is
+there only when that report was made), `calls-after-request.csv` (every call that carries the agent's name from the request on, with its
+status) and `summary.csv`: **the measured number of accepted calls after the request, and the time to the first refused call**, per
+Gateway, with a `note` column that says what each row counts. There is no "expected 0" column.
+
+An empty `first_refused_call_seconds_from_request` does **not** mean that no call was refused. A call with a key that was already deleted is
+logged as an invalid key without the agent's name, so it is not in the file. The keys are deleted first (step S2), usually before the stop
+policy applies, so in the normal case the file has no refused call. Only a call refused by the stop policy while it still carried the
+agent's name (status 401 or 403) is counted. The `note` of an empty cell says this.
 
 **When the owner leaves.** [Offboarding](offboarding.md) stops all of the person's person-mode agents with this state machine.
 Their itself-mode agents are marked **orphaned**: they keep working for `agents.orphanDays` (7), with `orphanedAt` in the
@@ -368,9 +416,14 @@ attributes above, and the columns appended to `calls.csv`.
 | `GET /api/agents/{name}`, `PATCH /api/agents/{name}`, `DELETE /api/agents/{name}` | The owner (person mode), admins (itself mode; and delete for any agent) |
 | `POST /api/agents/{name}/keys` | The owner (person mode), admins (itself mode) |
 | `PUT /api/agents/{name}/owner` | Admins, itself-mode agents |
+| `GET /api/usage/agents` (`?agent=<name>` for one agent, `?all=true` for every agent) | The owner for their agents (and one agent they own); admins for any |
 | `GET /api/audit?agent=&platform_declared=&ingress=` (and the other filters of [Audit](audit.md#api)) | Admins |
 
 Answers to people who may not see an agent are `404`, not `403`, so a name is not confirmed.
+
+`GET /api/usage/agents` answers `{"available", "summary", "countedSince", "days", "agents": [{"name", "lastUsed", "calls", "refused", "tools": [{"server", "tool", "calls"}], "toolsMore"}]}`. `calls` and `tools` count accepted tool calls, `refused` the tool calls that policy refused, in the last `days` UTC days.
+`available` is false when the console has no audit trail (`agents` is then empty; the page then uses the keys' last use, from `GET /api/agents/{name}`). `summary` is false when the usage summary table does not exist yet: `lastUsed` is known and the tools are not. `countedSince` is the first UTC day the tools are counted (empty when `summary` is false). `lastUsed` is null for an agent with no call in the records. `days` is 30.
+An agent in `agents` is one the caller may see; `?agent=` for an agent the caller may not see is `404`, and `?all=true` for a person is `403`.
 
 The Agents page and the Audit filters use only the endpoints on this page and the key endpoints of [Personal API keys](api-keys.md) (`GET /api/keys`, `GET /api/admin/keys`, `DELETE /api/keys/{id}`, `DELETE /api/admin/keys/{id}`). They have no private API.
 

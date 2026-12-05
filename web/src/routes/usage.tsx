@@ -15,6 +15,7 @@ import {
   type Breakdown, type BreakdownRow, type FilterName, type Series, type Summary, type SummaryAnswer, type Tile, type UsageState,
 } from "@/lib/usage";
 import { compact } from "@/lib/overview";
+import { agentPath } from "@/lib/agent-detail";
 
 // Evidence / Usage (issue #494, design "Overview board"): period and compare, filters in the address, six tiles, the daily
 // chart stacked by model, "LLM by model", "MCP tool calls" and "Who". Every figure comes from GET /api/usage/summary and
@@ -492,10 +493,10 @@ function Row({ r, by, d, st, set, days, lookups, llm, filterName }: { r: Breakdo
   const label = rowName(by, r);
   const key = by === "key" && value ? lookups.keyName(value) : undefined;
   const to = by === "model" ? lookups.model(r.name) : by === "server" || by === "tool" ? lookups.server(by === "tool" ? r.server ?? "" : r.name) : undefined;
-  const agent = by === "agent" && value ? `/agents` : undefined;
+  const agent = by === "agent" && value ? agentPath(value) : undefined;
   const name = r.other ? `Other (${n(d.names - d.top)} more)` : key ? key.name : label;
   const nameNode = to ? <Link to={to} className={link}>{name}</Link>
-    : agent ? <Link to={agent} search={{ agent: value } as never} className={link}>{name}</Link> : <span className={r.name === "" ? "text-muted" : undefined}>{name}</span>;
+    : agent ? <Link to={agent} className={link}>{name}</Link> : <span className={r.name === "" ? "text-muted" : undefined}>{name}</span>;
   // What a click on the row adds: its value (a tool also names its server). The Audit link carries the same, minus the group:
   // Audit has no group filter.
   const patch: Partial<Record<FilterName, string>> = !value ? {} : by === "tool" ? { tool: value, ...(r.server && filterProblem("server", r.server) === "" ? { server: r.server } : {}) } : { [filterName]: value };

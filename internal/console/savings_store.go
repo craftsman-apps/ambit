@@ -284,6 +284,11 @@ type cover struct {
 	Full  time.Time // the first day that is complete: the day after the views were created (that day is partial)
 }
 
+// summaryMissing: the view of a summary does not exist yet (the console creates it after the collector has created otel_logs).
+type summaryMissing struct{ view string }
+
+func (e summaryMissing) Error() string { return "the summary view " + e.view + " does not exist" }
+
 // summaryCover reads the creation day of the views and the oldest row of the tables, given as (table, view) pairs.
 // A row older than the views can only come from a copy or a test, so the summary then counts from that row.
 func (a *Audit) summaryCover(ctx context.Context, pairs ...string) (cover, error) {
@@ -293,12 +298,12 @@ func (a *Audit) summaryCover(ctx context.Context, pairs ...string) (cover, error
 		if err := a.DB.QueryRowContext(ctx, `SELECT toDate(min(metadata_modification_time), 'UTC') FROM system.tables WHERE database = currentDatabase() AND name = '`+pairs[i+1]+`'`).Scan(&c); err != nil {
 			return cover{}, err
 		}
+		if c.Year() < 2000 { // checked before the table is read: a missing view is "not there yet", any other failure is an error
+			return cover{}, summaryMissing{pairs[i+1]}
+		}
 		var r sql.NullTime
 		if err := a.DB.QueryRowContext(ctx, `SELECT minOrNull(day) FROM `+pairs[i]).Scan(&r); err != nil {
 			return cover{}, err
-		}
-		if c.Year() < 2000 {
-			return cover{}, fmt.Errorf("the summary view %s does not exist", pairs[i+1])
 		}
 		if created.IsZero() || c.Before(created) {
 			created = c

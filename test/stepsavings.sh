@@ -224,6 +224,10 @@ out=$(gotest usage_summary '^TestUsageSummaryOnClickHouse$' 2>&1) || { echo "$ou
 grep -q -- "--- PASS: TestUsageSummaryOnClickHouse" <<<"$out" || fail "3 usage summary test did not run: $(tail -5 <<<"$out")"
 out=$(gotest usage_missing '^TestUsageSummaryFallbackOnClickHouse$' 2>&1) || { echo "$out" | tail -30; fail "3 usage summary fallback on ClickHouse"; }
 grep -q -- "--- PASS: TestUsageSummaryFallbackOnClickHouse" <<<"$out" || fail "3 usage fallback test did not run: $(tail -5 <<<"$out")"
+# #407: the last use and the tools used of agents (GET /api/usage/agents).
+scratch agent_use
+out=$(gotest agent_use '^TestAgentUseOnClickHouse$' 2>&1) || { echo "$out" | tail -30; fail "3 agent use on ClickHouse"; }
+grep -q -- "--- PASS: TestAgentUseOnClickHouse" <<<"$out" || fail "3 agent use test did not run: $(tail -5 <<<"$out")"
 pass "3 summary views: equal to the Usage query, one all-groups row, router rows, guard records leave Audit unchanged; compression records annotate their own Audit row (ClickHouse $(ch 'SELECT version()'))"
 
 # 4 · query cost (slow; a few GB of disk): SAVINGS_BENCH=1

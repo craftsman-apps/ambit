@@ -3,13 +3,21 @@ import type { RuleView, ServerView, Tool } from "@/api";
 import { ruleWho, shellUrl, sq, type RuleUse } from "./detail.ts"; // relative with .ts: node --test cannot resolve the @/ alias
 
 // What a rule lets the person use of one server: its tools, or "all tools".
+// A grant with limits on the arguments needs protection (ambit-guard). When protection is off the controller drops such
+// a grant and says so in the rule's reason (ArgumentLimitsNeedProtection): the page then says it is not applied, and
+// lists only what the rule's other entries for the server give (F9 of issue 511).
+export const argumentLimitsDropped = "ArgumentLimitsNeedProtection";
 export const rulesNamingServer = (rules: RuleView[], server: string): RuleUse[] =>
   rules.flatMap((r) => {
     const sa = r.servers.filter((s) => s.name === server); // a rule may name one server in more than one entry
     if (sa.length === 0) return [];
-    const all = sa.some((s) => !s.tools?.length);
-    const limited = sa.some((s) => s.arguments?.length) ? " (with limits on the arguments)" : "";
-    return [{ rule: r.name, what: (all ? "all tools" : [...new Set(sa.flatMap((s) => s.tools ?? []))].join(", ")) + limited, who: ruleWho(r) }];
+    const dropped = r.reason === argumentLimitsDropped ? sa.filter((s) => s.arguments?.length) : [];
+    const live = sa.filter((s) => !dropped.includes(s));
+    const all = live.some((s) => !s.tools?.length);
+    const limited = live.some((s) => s.arguments?.length) ? " (with limits on the arguments)" : "";
+    const tools = all ? "all tools" : [...new Set(live.flatMap((s) => s.tools ?? []))].join(", ");
+    const off = dropped.length ? "A grant with limits on the arguments is not applied: it needs protection (ambit-guard), which is off." : "";
+    return [{ rule: r.name, what: live.length ? tools + limited + (off ? `. ${off}` : "") : off, who: ruleWho(r), ...(live.length ? {} : { none: true as const }) }];
   });
 
 // The state of one tool of a server. The controller lists a tool in changedTools when its definition differs from the

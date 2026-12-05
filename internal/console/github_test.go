@@ -105,6 +105,9 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path[strings.Index(r.URL.Path, "/contents/")+len("/contents/"):]
 		switch r.Method {
 		case "GET":
+			if ref := r.URL.Query().Get("ref"); ref != "main" && ref != "base123" { // the base branch, or its commit
+				f.t.Errorf("contents of %s read at %q, not at the base branch", p, ref)
+			}
 			if _, ok := f.files[p]; !ok {
 				reply(404, map[string]string{"message": "Not Found"})
 				return

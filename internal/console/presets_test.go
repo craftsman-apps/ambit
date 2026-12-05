@@ -557,9 +557,11 @@ func TestAddFromPresetOverAFileInGitIsRefused(t *testing.T) {
 		if e.gh.commits != 0 || len(e.gh.branches) != 0 || e.gh.pulls != 0 {
 			t.Fatalf("%s: commits %d, branches %v, pulls %d", path, e.gh.commits, e.gh.branches, e.gh.pulls)
 		}
-		// The addition stays under Unfinished additions, where it can be removed.
-		if rec := do(t, e.h, "DELETE", "/api/apps/unfinished/op1abcde", e.ck, nil); rec.Code != http.StatusNoContent {
-			t.Fatalf("%s: remove: %d %s", path, rec.Code, rec.Body)
+		// The client secret of the refused addition is not left behind: the files in Git may name it.
+		var secs corev1.SecretList
+		_ = e.cl.List(t.Context(), &secs)
+		if len(secs.Items) != 0 {
+			t.Fatalf("%s: %d secrets left behind", path, len(secs.Items))
 		}
 	}
 }

@@ -96,12 +96,18 @@ spec: { allSignedIn: true, models: [local-test] }
 YAML
   kubectl -n "$NS" wait --for=condition=Ready model/local-test accessrule/everyone-test --timeout=180s >/dev/null || fail "2a model or rule not Ready"
   kubectl -n "$NS" port-forward svc/ambit 18080:8080 >/dev/null 2>&1 & PF=$!
-  sleep 3
   { set +x; } 2>/dev/null
   PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
-  TOK=$(curl -s --resolve console.localtest.me:18080:127.0.0.1 http://console.localtest.me:18080/dex/token -d grant_type=password \
-    -d client_id=ambit-cli -d scope="openid email profile" --data-urlencode username=admin@ambit.local --data-urlencode password="$PW" \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])') || fail "2a no token from Dex"
+  # Right after the install the port-forward and Dex may not answer yet (seen as an empty answer in CI run 47394475972,
+  # 16 s after the workloads were ready): ask until a token comes, for up to 60 s, and show the last answer if none does.
+  TOK=""; code=000
+  for _ in $(seq 1 30); do
+    code=$(curl -s -o "$W/dex.json" -w '%{http_code}' --resolve console.localtest.me:18080:127.0.0.1 http://console.localtest.me:18080/dex/token -d grant_type=password \
+      -d client_id=ambit-cli -d scope="openid email profile" --data-urlencode username=admin@ambit.local --data-urlencode password="$PW") || code=000
+    TOK=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["access_token"])' "$W/dex.json" 2>/dev/null) && [[ -n $TOK ]] && break
+    TOK=""; sleep 2
+  done
+  [[ -n $TOK ]] || fail "2a no token from Dex (HTTP $code): $(head -c 300 "$W/dex.json" 2>/dev/null)"
   ok=""
   for _ in $(seq 1 30); do
     if curl -s --resolve llm.localtest.me:18080:127.0.0.1 http://llm.localtest.me:18080/v1/chat/completions -H "Authorization: Bearer $TOK" \

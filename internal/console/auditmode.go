@@ -54,7 +54,7 @@ type WouldRefuse struct {
 	Requests     uint64             `json:"requests"`               // would be refused
 	People       uint64             `json:"people"`
 	MarkMissing  uint64             `json:"markMissing"` // call records with a missing or failed mark
-	Refused      uint64             `json:"refused"`     // refused for real (401, 403, 429)
+	Refused      uint64             `json:"refused"`     // refused for real (401, 403, or a 429 of the gateway's own limit)
 	Newest       *time.Time         `json:"newest"`      // newest audit-mode record in the window; nil when none
 	Groups       []WouldRefuseGroup `json:"groups"`
 	Limited      bool               `json:"limited"` // more than 10,000 rows exist

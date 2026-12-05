@@ -21,6 +21,7 @@ import { AppPresetPage } from "@/routes/app-preset";
 import { AuditPage, auditSearch } from "@/routes/audit";
 import { UsagePage } from "@/routes/usage";
 import { usageSearch } from "@/lib/usage";
+import { watchSession } from "@/lib/session";
 import { SavingsPage } from "@/routes/savings";
 import { BudgetsPage } from "@/routes/budgets";
 import { DependenciesPage } from "@/routes/dependencies";
@@ -43,6 +44,7 @@ import "./index.css";
 
 // A read the server refused or did not find (4xx) gives the same answer again: show it at once instead of after three tries.
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: (n, e) => n < 3 && !(e instanceof ApiError && e.status < 500) } } });
+watchSession(queryClient); // another person signing in, in another tab, must not leave the first person's answers on this one
 
 // The router reads ?model=123 and ?server=true as a number and a boolean; an object name is always text.
 const objectName = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : undefined);

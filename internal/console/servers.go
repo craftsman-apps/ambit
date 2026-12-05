@@ -471,7 +471,10 @@ func (c *Catalog) createRequest(w http.ResponseWriter, r *http.Request, s Sessio
 	writeJSON(w, http.StatusCreated, requestView(*q))
 }
 
-// losesTheName says whether another request for q's server name waits and is older than q (or as old, and sorts first).
+// losesTheName says whether another request for q's server name waits and is as old as q or older. Creation times have one-second
+// steps, and the order of names does not follow the order of the writes, so a tie is not broken by name: the later writer always
+// sees the earlier one (the client reads the API server, not a cache) and loses, and the earlier one stays. When two writers see
+// each other, both lose: a derived name tries again, and a name from the caller is refused, so no duplicate waits.
 func (c *Catalog) losesTheName(r *http.Request, q *v1.ServerRequest) (bool, error) {
 	qs, err := c.requests(r)
 	if err != nil {
@@ -481,7 +484,7 @@ func (c *Catalog) losesTheName(r *http.Request, q *v1.ServerRequest) (bool, erro
 		if o.Name == q.Name || o.Spec.ServerName != q.Spec.ServerName || o.Status.Decision != "" {
 			return false
 		}
-		return o.CreationTimestamp.Before(&q.CreationTimestamp) || (o.CreationTimestamp.Equal(&q.CreationTimestamp) && o.Name < q.Name)
+		return !q.CreationTimestamp.Before(&o.CreationTimestamp)
 	}), nil
 }
 

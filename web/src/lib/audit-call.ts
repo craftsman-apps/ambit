@@ -38,7 +38,7 @@ export const withheldText: Record<string, string> = {
   "hidden-characters": "The result had more hidden characters than the prompt-injection check can remove",
   "masking-failed": "The check for personal data failed, so the result was not passed on",
   "keys-collide": "Two keys of the result would have the same name after masking",
-  "injection-rejected": "The result matched the prompt-injection check (mode reject)",
+  "injection-rejected": "The result matched the prompt-injection check (a rule, or the webhook), and the mode withholds",
   "injection-too-many": "The result had too many matches for the prompt-injection check to handle",
   "injection-webhook-failed": "The prompt-injection webhook did not answer (FailClosed)",
 };

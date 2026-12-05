@@ -69,12 +69,12 @@ func TestGuardRecordsLive(t *testing.T) {
 	}
 
 	// 4 · Usage counts the same refused and failed calls as Audit for the person today.
-	day := from.UTC().Format("2006-01-02")
-	rows, err := a.UsageRows(ctx, from.UTC().Truncate(24*time.Hour), from.UTC().Truncate(24*time.Hour), UsageFilter{Email: email})
+	day, lastDay := from.UTC().Format("2006-01-02"), to.UTC().Format("2006-01-02")
+	rows, err := a.UsageRows(ctx, from.UTC().Truncate(24*time.Hour), to.UTC().Truncate(24*time.Hour), UsageFilter{Email: email})
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := aggregateUsageRows(rows, day, day, nil).Totals
+	u := aggregateUsageRows(rows, day, lastDay, nil).Totals
 	dayStart := from.UTC().Truncate(24 * time.Hour)
 	for outcome, got := range map[string]uint64{"refused": u.Refused, "failed": u.Failed, "": u.Requests} {
 		n, err := a.CountCalls(ctx, email, dayStart, to, CallFilter{Outcome: outcome, CallsOnly: true})

@@ -136,8 +136,8 @@ When the guard withholds a result instead of passing it, the call fails with the
 | `hidden-characters` | The result has more hidden characters than the injection check can remove |
 | `masking-failed` | Masking failed (for example Presidio did not answer); the guard fails closed |
 | `keys-collide` | Two object keys became the same text after masking |
-| `injection-rejected` | An injection rule matched (a rule of the guard or a pattern of your own) and the mode withholds |
-| `injection-too-many` | A rule has more matches than the injection check can handle (see [Very large numbers of matches](#injection-guard)) |
+| `injection-rejected` | An injection rule matched (a rule of the guard or a pattern of your own), or the injection webhook rejected the result, and the mode withholds |
+| `injection-too-many` | One rule has more than 10,000 matches in one place, or the result holds more than 200,000 of the words the rules look for (see the injection guard limits above) |
 | `injection-webhook-failed` | The injection webhook failed and `failureMode` is `FailClosed` |
 
 The reasons are fixed words. Records are best effort, like compression records.

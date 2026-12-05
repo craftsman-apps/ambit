@@ -20,7 +20,7 @@ VALUES=(-f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml)
 CH_POD=ambit-clickhouse-0
 ch() { kubectl -n "$NS" exec "$CH_POD" -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" -q "$0"' "$1"; }
 raw_call() { mcp_send "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}"; }
-field() { uv run --no-project python -c "import json;d=json.load(open('$W/api'));print($1)"; }
+field() { uv run --no-project python -c "import json;d=json.load(open('$W/api'));print($1)" 2>/dev/null || echo 0; }
 cleanup() {
   kubectl -n "$NS" exec "$CH_POD" -- rm -f /tmp/console.test /tmp/otel_logs.sql >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "accessrules.$G" guardrec-echo --ignore-not-found >/dev/null 2>&1 || true
@@ -51,8 +51,8 @@ kubectl -n "$NS" rollout status deploy/crm deploy/ambit-guard deploy/ambit-otel-
 mcp_ready "$NS"
 kubectl -n "$NS" wait "servers.$G" crm --for=condition=ToolsPinned --timeout=120s >/dev/null || fail "0 crm tools not pinned"
 A=$(token user01)
-for _ in $(seq 1 30); do tools "$A"; [[ "$TOOLS" == *crm_get_customer* && "$TOOLS" == *everything_echo* ]] && break; sleep 2; done
-[[ "$TOOLS" == *crm_get_customer* && "$TOOLS" == *everything_echo* ]] || fail "0 user01 does not see the tools: $TOOLS"
+for _ in $(seq 1 30); do try_tools "$A"; [[ "$TOOLS" == *crm_get_customer* && "$TOOLS" == *crm_get_injected* && "$TOOLS" == *everything_echo* ]] && break; sleep 2; done
+[[ "$TOOLS" == *crm_get_customer* && "$TOOLS" == *crm_get_injected* && "$TOOLS" == *everything_echo* ]] || fail "0 user01 does not see the tools: $TOOLS"
 START=$(date -u +"%Y-%m-%dT%H:%M:%SZ"); since=$(date -u +"%Y-%m-%d %H:%M:%S"); sleep 1
 pass "0 evidence on; rule guardrec-echo, crm and the guard are ready"
 
@@ -70,10 +70,10 @@ wait_for 120 '[[ $(ch "$q1") -ge 2 ]]' || fail "1 the gateway has no refusal rec
 sign_in keycloak user10 user10-test-pass
 day=$(date -u +%Y-%m-%d); next=$(date -u -v+1d +%Y-%m-%d 2>/dev/null || date -u -d tomorrow +%Y-%m-%d)
 ae="/api/audit?email=user01@example.com&server=everything&tool=echo&from=$day&to=$next"
-for _ in $(seq 1 30); do [[ $(api GET "$ae&outcome=refused") == 200 && $(field 'd["total"]') -ge 2 ]] && break; sleep 2; done
-[[ $(field 'd["total"]') -ge 2 ]] || fail "1 the Audit API lists fewer than 2 refused echo calls: $(head -c 500 "$W/api")"
+for _ in $(seq 1 30); do [[ $(api GET "$ae&outcome=refused") == 200 && $(field 'd.get("total") or 0') -ge 2 ]] && break; sleep 2; done
+[[ $(field 'd.get("total") or 0') -ge 2 ]] || fail "1 the Audit API lists fewer than 2 refused echo calls: $(head -c 500 "$W/api")"
 [[ $(field 'all("guardrec-echo" in c["error"] and c["email"]=="user01@example.com" for c in d["calls"])') == True ]] || fail "1 a refused call has no guard reason or person: $(head -c 800 "$W/api")"
-[[ $(api GET "$ae&outcome=failed") == 200 && $(field 'd["total"]') == 0 ]] || fail "1 guard refusals count as failed: $(head -c 500 "$W/api")"
+[[ $(api GET "$ae&outcome=failed") == 200 && $(field 'd.get("total") or 0') == 0 ]] || fail "1 guard refusals count as failed: $(head -c 500 "$W/api")"
 pass "1 two refused echo calls: the guard's reason and the person are in the record, the Audit API counts them as refused and not failed"
 
 # 2 · masking: one record for the call, with the call ID, the person and the count, and no personal data
@@ -107,10 +107,10 @@ wait_for 120 '[[ $(ch "$q3" | cut -f1) -ge 1 ]]' || fail "3 no withheld record w
 [[ $(ch "$q3") == $'1\t1\t0' ]] || fail "3 withheld records (all, complete, holding text): $(ch "$q3")"
 sign_in keycloak user10 user10-test-pass
 for _ in $(seq 1 30); do
-  [[ $(api GET "/api/audit?email=user01@example.com&server=crm&tool=get_injected&outcome=failed&from=$day&to=$next") == 200 && $(field 'd["total"]') -ge 1 ]] && break
+  [[ $(api GET "/api/audit?email=user01@example.com&server=crm&tool=get_injected&outcome=failed&from=$day&to=$next") == 200 && $(field 'len([c for c in d["calls"] if c.get("withheld") and c.get("injection")])') -ge 1 ]] && break
   sleep 2
 done
-[[ $(field 'd["calls"][0]["withheld"]["reason"]') == injection-rejected && $(field 'd["calls"][0]["error"]') == "MCP error -32603" ]] || fail "3 the Audit API does not show the withheld call as failed with the reason: $(head -c 600 "$W/api")"
+[[ $(field '[c["withheld"]["reason"] + "|" + c["error"] for c in d["calls"] if c.get("withheld")][0]') == "injection-rejected|MCP error -32603" ]] || fail "3 the Audit API does not show the withheld call as failed with the reason: $(head -c 600 "$W/api")"
 [[ "$(cat "$W/api")" != *evil.example* ]] || fail "3 the Audit API holds text of the result"
 pass "3 one withheld record (reason injection-rejected, call ID, person, no text); the Audit API shows a failed call with MCP error -32603 and the reason"
 

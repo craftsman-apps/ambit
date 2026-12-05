@@ -46,7 +46,7 @@ test("agents: create, key shown once, revoke, delete", async ({ page }) => {
     await expect(page).toHaveURL(/\/agents\/[^/#]+#keys$/);
     await expect(page.getByRole("heading", { level: 1, name: display })).toBeVisible();
     await expect(header(page)).toContainText("Active");
-    await expect(page.getByRole("article").getByText("admin@ambit.local")).toBeVisible();
+    await expect(page.getByRole("article").getByText("admin@ambit.local", { exact: true })).toBeVisible(); // the Owner fact; the Calls as line and the history say it too
     await expect(page.getByTestId("section-scope")).toContainText("None.");
 
     // The key. A console that has not yet published the scope clause answers "agents are not ready": try again.

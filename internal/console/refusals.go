@@ -139,6 +139,8 @@ func noteCreateRefusal(ctx context.Context, area string, err error) {
 		reason = "offboarded"
 	case errors.Is(err, ErrKeysOff):
 		reason = "keys-off"
+	case errors.Is(err, ErrDeviceSignInOff):
+		reason = "device-sign-in-off"
 	case errors.Is(err, ErrAgentsOff):
 		reason = "agents-off"
 	case errors.Is(err, ErrServicesOff):

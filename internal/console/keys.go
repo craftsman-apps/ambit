@@ -44,6 +44,8 @@ const (
 type KeySettings struct {
 	Enabled                 bool
 	InactivityDays, MaxDays int
+	// DeviceSignInOff turns the device sign-in of `ambit key create` off while console keys stay on (apiKeys.deviceSignIn: false).
+	DeviceSignInOff bool
 }
 
 type Key struct {

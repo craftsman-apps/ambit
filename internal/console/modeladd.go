@@ -556,8 +556,25 @@ func (c *Catalog) removeKeySecret(sec client.Object, uid types.UID, in ModelAddI
 	} else if m != "" {
 		return
 	}
-	if err := c.Client.Delete(ctx, sec, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
-		slog.Error("add model: the key secret was not removed; it is listed under Keys without a model", "secret", sec.GetName(), "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
+	if err := c.Client.Delete(ctx, sec, client.Preconditions{UID: &uid}); err != nil {
+		if !apierrors.IsNotFound(err) {
+			slog.Error("add model: the key secret was not removed; it is listed under Keys without a model", "secret", sec.GetName(), "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
+		}
+		return
+	}
+	// A Model that names the Secret can be stored between the read above and the delete. Read again: that Model needs its key.
+	if m, err := c.modelUsing(ctx, sec.GetName()); err != nil || m == "" {
+		return
+	} else if s, ok := sec.(*corev1.Secret); ok && len(s.Data) > 0 {
+		back := s.DeepCopy()
+		back.UID, back.ResourceVersion, back.CreationTimestamp = "", "", metav1.Time{}
+		if err := c.Client.Create(ctx, back); err != nil {
+			slog.Error("add model: the key secret was removed while model "+m+" started to use it, and could not be put back; add the key again under Keys", "secret", sec.GetName(), "model", m, "err", redact(err.Error(), in.ModelKeys.secrets()...))
+		} else {
+			slog.Warn("add model: model "+m+" started to use the key secret while it was removed; it was put back", "secret", sec.GetName(), "model", m)
+		}
+	} else {
+		slog.Error("add model: the key secret was removed while model "+m+" started to use it; add the key again under Keys", "secret", sec.GetName(), "model", m)
 	}
 }
 

@@ -392,3 +392,40 @@ func TestDirectServerAddThatLosesTheNameAnswers409(t *testing.T) {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
 }
+
+// #626 item 3: a Model that names the key Secret is stored after the console read the Models and before it deletes the
+// Secret. The Secret is put back, with its key.
+func TestKeySecretIsPutBackWhenAModelStartsUsingItDuringTheDelete(t *testing.T) {
+	var cl client.Client
+	funcs := interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		if _, ok := obj.(*corev1.Secret); ok {
+			m := &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: testNS}, Spec: v1.ModelSpec{Provider: "OpenAI", Model: "x", CredentialsRef: &v1.SecretRef{Name: obj.GetName()}}}
+			if err := cl.Create(ctx, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return c.Delete(ctx, obj, opts...)
+	}}
+	e := modelFixture(t, false, funcs)
+	cl = e.cl
+	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ambit-llm-my-model", Namespace: testNS}, Data: map[string][]byte{"apiKey": []byte("k-123")}}
+	if err := e.cl.Create(t.Context(), sec); err != nil {
+		t.Fatal(err)
+	}
+	e.cat.dropSecret(sec, enteredInput("op1abcde", "my-model"))
+	secs := e.secrets(t)
+	if len(secs) != 1 || string(secs[0].Data["apiKey"]) != "k-123" {
+		t.Fatalf("the Secret was not put back with its key: %+v", secs)
+	}
+
+	// With no Model in the way the Secret is removed.
+	e2 := modelFixture(t, false, interceptor.Funcs{})
+	sec2 := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ambit-llm-my-model", Namespace: testNS}, Data: map[string][]byte{"apiKey": []byte("k-123")}}
+	if err := e2.cl.Create(t.Context(), sec2); err != nil {
+		t.Fatal(err)
+	}
+	e2.cat.dropSecret(sec2, enteredInput("op1abcde", "my-model"))
+	if secs := e2.secrets(t); len(secs) != 0 {
+		t.Fatalf("the Secret must be removed: %+v", secs)
+	}
+}

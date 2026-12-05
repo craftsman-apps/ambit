@@ -203,7 +203,7 @@ connect_app() {
   grep -q "connected=$1" "$W/all-headers" || fail "connect $1 for $2 did not return to /connections?connected=$1"
 }
 # pod_curl LABELS URL [CURL ARGS...]: HTTP status of URL seen from a short-lived pod with LABELS (comma separated,
-# e.g. "app.kubernetes.io/name=ambit-controller"); always 3 characters, 000 = no connection. Needs NS, CURL_IMAGE.
+# e.g. "app.kubernetes.io/name=ambit-controller"); always 3 characters, 000 = curl made no connection, ERR = no probe answered (a probe that did not run proves nothing). Needs NS, CURL_IMAGE.
 # kubectl run --rm -i can lose the output of a container that ends before it attaches (seen in CI: no
 # output within 2 s); an empty answer is retried, while curl's own 000 (no connection) is returned at once.
 pod_curl() {
@@ -214,7 +214,7 @@ pod_curl() {
     out=${out: -3}
     [[ $out =~ ^[0-9]{3}$ ]] && { echo "$out"; return; }
   done
-  echo 000
+  echo ERR
 }
 
 # Personal API keys. mkkey NAME SCOPE (llm|mcp|both): creates a key through the console API as the signed-in

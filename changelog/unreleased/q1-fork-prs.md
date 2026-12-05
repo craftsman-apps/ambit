@@ -1,0 +1,1 @@
+- Console, GitOps mode: a pull request from a fork whose branch name starts with `ambit/` no longer counts as one of the console's pull requests, so it cannot block a name or be taken for a pending change.

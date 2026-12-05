@@ -405,7 +405,10 @@ func (g *GitHub) OpenPullRequests(ctx context.Context) ([]PullRequest, error) {
 			HTMLURL string `json:"html_url"`
 			Title   string `json:"title"`
 			Head    struct {
-				Ref string `json:"ref"`
+				Ref  string `json:"ref"`
+				Repo *struct {
+					FullName string `json:"full_name"`
+				} `json:"repo"` // null when the fork was deleted
 			} `json:"head"`
 			Body string `json:"body"`
 		}
@@ -413,7 +416,8 @@ func (g *GitHub) OpenPullRequests(ctx context.Context) ([]PullRequest, error) {
 			return nil, err
 		}
 		for _, p := range prs {
-			if strings.HasPrefix(p.Head.Ref, branchPrefix) {
+			// A pull request from a fork can have any branch name: only a branch of this repository is the console's.
+			if strings.HasPrefix(p.Head.Ref, branchPrefix) && p.Head.Repo != nil && strings.EqualFold(p.Head.Repo.FullName, g.Repository) {
 				out = append(out, PullRequest{Number: p.Number, URL: p.HTMLURL, Title: p.Title, Branch: p.Head.Ref, Author: requestedBy(p.Body)})
 			}
 		}

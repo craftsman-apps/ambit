@@ -37,6 +37,9 @@ type mockGateway struct {
 	notLoaded int
 	// echo: the text of every tool answer, with the key header appended (a leak test).
 	echoKey bool
+	// toolError: tools/call answers with isError and this text. rpcErrorCode: tools/call answers with this JSON-RPC error (HTTP 200).
+	toolError    string
+	rpcErrorCode int
 
 	// The LLM route: probeNotLoaded GET probes get 403 first; wires maps the wire name to the Model; modelAllowed says who may
 	// use which Model (by Model name); chatStatus/chatBody, when set, are the answer of the chat call.
@@ -209,9 +212,12 @@ func (g *mockGateway) serve(w http.ResponseWriter, r *http.Request) {
 		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": *req.ID, "result": result})
 		fmt.Fprintf(w, "event: message\ndata: %s\n\n", b)
 	}
+	// The real gateway refuses a tool the rules do not allow with HTTP 400 and the JSON-RPC error -32602 "unknown resource"
+	// (measured on kind, 2026-12-05); any other protocol error comes as HTTP 200 with the error in the stream.
 	denied := func(msg string) {
 		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": *req.ID, "error": map[string]any{"code": -32602, "message": msg}})
 		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
 		w.Write(b)
 	}
 	tool := strings.TrimPrefix(req.Params.Name, "crm_")
@@ -234,6 +240,16 @@ func (g *mockGateway) serve(w http.ResponseWriter, r *http.Request) {
 		g.mu.Unlock()
 		if !g.allowed[key.Email] || !slices.Contains(key.Test.Targets, "tool:crm/"+tool) {
 			denied("tool not allowed")
+			return
+		}
+		if g.rpcErrorCode != 0 { // a protocol error that is not a refusal, as the stream carries it
+			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": *req.ID, "error": map[string]any{"code": g.rpcErrorCode, "message": "Timeout"}})
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "event: message\ndata: %s\n\n", b)
+			return
+		}
+		if g.toolError != "" { // the tool ran and answered with an error
+			reply(map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": g.toolError}}})
 			return
 		}
 		text := "the answer is 42\nsecond line"
@@ -639,5 +655,39 @@ func TestGatewayClientWithoutAnLLMHostHasNoModelButton(t *testing.T) {
 	}
 	if _, err := newGatewayClient("http://ambit.ambit-system.svc.cluster.local:8080", "https://mcp.example.com/mcp", "http://[bad", false); err == nil {
 		t.Error("an LLM address that is not a URL was accepted")
+	}
+}
+
+// The real gateway refuses a tool the rules do not allow with HTTP 400 and -32602: that is "Refused", not "Failed" (the mock
+// answers like that; see denied above). A protocol error that is not a refusal stays a failure.
+func TestARefusedToolIsRefusedAndOtherProtocolErrorsAreFailures(t *testing.T) {
+	f := newTestFixture(t)
+	res := decodeResult(t, f.call(t, "POST", "/api/test/server/crm/call", f.cookie("user02@acme.com", RoleViewer), map[string]any{"tool": "read"}))
+	if res.Outcome != "refused" || !strings.Contains(res.Text, "read is not allowed for you") {
+		t.Errorf("a tool refused with HTTP 400 and -32602: %+v", res)
+	}
+	f.gw.rpcErrorCode = -32000
+	res = decodeResult(t, f.call(t, "POST", "/api/test/server/crm/call", f.cookie("user01@acme.com", RoleViewer), map[string]any{"tool": "read"}))
+	if res.Outcome != "failed" || strings.Contains(res.Text, "not allowed for you") {
+		t.Errorf("a timeout error of the server is not a refusal: %+v", res)
+	}
+}
+
+// The test sends no arguments. A tool that answers "a required argument is missing" was reached and allowed: the result is
+// neutral (not "Failed"), and says what happened. Any other tool error is still shown as the tool's error.
+func TestAToolThatNeedsArgumentsIsReachedNotFailed(t *testing.T) {
+	f := newTestFixture(t)
+	ck := f.cookie("user01@acme.com", RoleViewer)
+	for _, msg := range []string{"Input validation error: 'timezone' is a required property", "missing required argument: city", "Invalid arguments: field required"} {
+		f.gw.toolError = msg
+		res := decodeResult(t, f.call(t, "POST", "/api/test/server/crm/call", ck, map[string]any{"tool": "echo"}))
+		if res.Outcome != "reached" || res.Text != "Reached echo. It needs arguments that the test does not send." {
+			t.Errorf("%q: %+v", msg, res)
+		}
+	}
+	f.gw.toolError = "database is down"
+	res := decodeResult(t, f.call(t, "POST", "/api/test/server/crm/call", ck, map[string]any{"tool": "echo"}))
+	if res.Outcome != "failed" || !strings.Contains(res.Text, "echo returned an error: database is down") {
+		t.Errorf("another tool error: %+v", res)
 	}
 }

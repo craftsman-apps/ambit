@@ -141,7 +141,9 @@ A key from 2 or 3 replaces the key in the cluster. `--no-key` with `--openrouter
 
 Open <http://console.localtest.me:8080> and sign in as `admin@ambit.local` with the password from the summary. `ambit local password` prints it again. Open **Audit** and search for `admin@ambit.local`: the test call is there, with the model name and the numbers of input and output tokens.
 
-To test a model later, open **Models** and click the model's name. The **Test this model** section has a **Send test call** button: the console makes a key for you that works only for this model, sends one small call, deletes the key, and shows the first line of the answer. Under the button is a call to copy, with the name that clients send already in it. If an access rule does not name you, the answer is **Refused**; add yourself to a rule on **Access rules** and press the button again. See [Look at one model or MCP server in the console](guides/console.md).
+To test a model later, open **Models** and click the model's name. The **Test this model** section has a **Send test call** button: the console makes a key for you that works only for this model, sends one small call, deletes the key, and shows the first line of the answer. Under the button is a call to copy, with the name that clients send already in it. If an access rule does not name you, the answer is **Refused**; add yourself to a rule on **Access rules** and press the button again. ![The Test this model section after pressing Send test call: "Answered. mock-echo answered in 0.0 s: pong."](assets/console/console-model-test-call.png)
+
+See [Look at one model or MCP server in the console](guides/console.md).
 
 The summary ends with a command for your shell (PowerShell on Windows) that gets a token from Ambit's Dex and calls the model, so you can make more calls. To see what is running and how it is set (cluster, versions, workloads, settings, agents), at any time:
 
@@ -184,7 +186,9 @@ You are signed in as `admin@ambit.local`, so you are an admin. An admin can add 
 
    The rule allows one tool, `get_current_time`. The gateway shows each tool with the name of its server in front, so clients see it as `time_get_current_time`.
 
-3. Test it. Open **MCP servers**, choose **Time**, and find **Test this server**. Choose **List tools**: the answer says "Answered" and names `get_current_time`. Choose **Call a tool** to call it. The console makes a key for each press and deletes it at once, so you need no key of your own for this. (To test from a terminal, open **My keys**, choose **Create key**, set the scope to **MCP**, and copy the key. Copy the commands of **Test this server** into a terminal and paste the key when it asks.) The terminal commands list `time_get_current_time`, and the last command calls it. Real MCP clients, such as Claude Code or Cursor, do these steps for you; see [Personal API keys](api-keys.md).
+3. Test it. Open **MCP servers**, choose **Time**, and find **Test this server**. Choose **List tools**: the answer says "Answered" and names `get_current_time`. Choose **Call a tool** to call it: the Time server needs a time zone and the test sends no arguments, so the answer is "Reached get_current_time. It needs arguments that the test does not send." That is the expected answer: the call got to the server, and your rule allowed it.
+
+   ![List tools on the Time server: "Answered. 1 read-only tool: get_current_time."](assets/console/console-server-list-tools.png) The console makes a key for each press and deletes it at once, so you need no key of your own for this. (To test from a terminal, open **My keys**, choose **Create key**, set the scope to **MCP**, and copy the key. Copy the commands of **Test this server** into a terminal and paste the key when it asks.) The terminal commands list `time_get_current_time`, and the last command calls it. Real MCP clients, such as Claude Code or Cursor, do these steps for you; see [Personal API keys](api-keys.md).
 
 ### Or with kubectl
 

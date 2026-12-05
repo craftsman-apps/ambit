@@ -235,7 +235,11 @@ func (s *KeyService) deleteAgentKeySecrets(ctx context.Context, name, actor stri
 			errs = append(errs, err)
 			continue
 		}
-		s.event(ctx, actor, "agent-stop-key", strings.TrimPrefix(sec.Name, "ambit-key-"), sec.Annotations[annPrefix+"owner-email"], "agent="+name)
+		// The key's name and displayed prefix (10 characters, never the key or its hash) stay in the history: a later call with this
+		// key is an invalid key whose record has only the prefix, and Audit names the agent by it (KeyAgents).
+		s.eventData(ctx, map[string]string{"actor": actor, "action": "agent-stop-key", "keyId": strings.TrimPrefix(sec.Name, "ambit-key-"),
+			"email": sec.Annotations[annPrefix+"owner-email"], "detail": "agent=" + name,
+			"keyName": sec.Annotations[annPrefix+"name"], "keyPrefix": sec.Annotations[annPrefix+"prefix"]})
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("%w: %w", ErrDeleteIncomplete, err)

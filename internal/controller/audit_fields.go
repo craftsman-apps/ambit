@@ -18,8 +18,9 @@ const (
 	auditChunk   = 16000 // characters per field; agentgateway's CRD allows 16384
 	maxLogFields = 64    // attributes one access-log policy may add
 	// Fixed fields besides the chunks of ambit.wouldRefuse: ambit.accessMode, ambit.rulesVersion,
-	// ambit.wouldRefuseTool, and one kept free.
-	fixedLogFields = 4
+	// ambit.wouldRefuseTool, one kept free, and the three of the refusal reasons (ambit.refusal, ambit.limit,
+	// ambit.limit_group).
+	fixedLogFields = 7
 )
 
 // AuditTooLargeError: ambit.wouldRefuse needs more attributes than the access-log policy has room for, or one

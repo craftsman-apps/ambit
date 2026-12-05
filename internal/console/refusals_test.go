@@ -331,6 +331,16 @@ func TestCLIStartRefusedIsRecorded(t *testing.T) {
 	}
 }
 
+func TestCLISignInSwitchedOffIsRecorded(t *testing.T) {
+	f := newCLIFixture(t)
+	sink := sinkFor(t, f.cat)
+	f.keys.Settings.DeviceSignInOff = true
+	if r, _ := f.start(t, wantKey); r.Code != http.StatusConflict {
+		t.Fatal(r.Code)
+	}
+	wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "cli-sign-in", "ambit.refusal": "device-sign-in-off", "ambit.refusal.status": "409"})
+}
+
 func TestRefusalsSQL(t *testing.T) {
 	for _, s := range []string{"LogAttributes['ambit.kind'] = 'refusal'", "lower(LogAttributes['ambit.actor']) = lower({email:String})", "{email:String} = ''", "ORDER BY Timestamp DESC"} {
 		if !strings.Contains(refusalsSQL, s) {

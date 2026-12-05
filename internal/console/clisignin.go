@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/craftsman-apps/ambit/internal/refusal"
 	"golang.org/x/time/rate"
@@ -47,6 +48,9 @@ const (
 	cliWrongBySess = 5   // wrong codes one person (all their sessions together) may type in the window
 	cliWrongTotal  = 200 // wrong codes all people together: a backstop; at 38 bits a code is not guessed by this
 	cliMaxName     = 100
+	cliMaxOpen     = 1000 // open requests (10 minutes of starts at the limit below); more are refused until some end
+	cliStartEvery  = 500 * time.Millisecond
+	cliStartBurst  = 20
 	cliGrantPrefix = "ambitgrant_"
 
 	// cliCodeAlphabet has no vowels (no words), no 0/O, 1/I/L: a code read aloud or copied by eye is not mistaken.
@@ -55,6 +59,9 @@ const (
 
 	errCLIExpired = "Sign-in expired, run the command again."
 )
+
+// ErrDeviceSignInOff: apiKeys.deviceSignIn is false; the person makes the key in the console.
+var ErrDeviceSignInOff = errors.New("sign-in of commands is switched off on this console; create the key in the console instead")
 
 // cliKeyRequest is the key the CLI asks for, and what the person approves.
 type cliKeyRequest struct {
@@ -101,7 +108,7 @@ type CLISignIn struct {
 }
 
 func NewCLISignIn(now func() time.Time) *CLISignIn {
-	return &CLISignIn{now: now, starts: rate.NewLimiter(rate.Every(10*time.Second), 6), wrong: map[string][]time.Time{}, opens: map[string][]time.Time{}}
+	return &CLISignIn{now: now, starts: rate.NewLimiter(rate.Every(cliStartEvery), cliStartBurst), wrong: map[string][]time.Time{}, opens: map[string][]time.Time{}}
 }
 
 func hash(s string) [32]byte { return sha256.Sum256([]byte(s)) }
@@ -183,7 +190,10 @@ func (s *CLISignIn) Start(want cliKeyRequest, machine, from, fwd string) (userCo
 	defer s.mu.Unlock()
 	now := s.now()
 	s.prune(now)
-	if !s.starts.AllowN(now, 1) { // at most 6 a minute, so at most 60 requests are open
+	// Starts need no sign-in and the limit is global (a per-address limit needs trusted proxy headers). The limit is high
+	// (2 a second), and the number of open requests is capped, so that one caller needs a steady 2 requests a second to keep
+	// every other person's start refused. A refused start is not counted, so it does not use up the limit.
+	if len(s.requests) >= cliMaxOpen || !s.starts.AllowN(now, 1) {
 		return "", "", ErrTooFast
 	}
 	secret = randomToken(32)
@@ -396,7 +406,9 @@ func (c *Catalog) checkKeyRequest(want cliKeyRequest) error {
 	switch {
 	case !s.Enabled:
 		return ErrKeysOff
-	case want.Name == "" || len(want.Name) > cliMaxName || !plainText(want.Name):
+	case s.DeviceSignInOff:
+		return ErrDeviceSignInOff
+	case want.Name == "" || utf8.RuneCountInString(want.Name) > cliMaxName || !plainText(want.Name):
 		return fmt.Errorf("%w: the name must have 1 to %d characters, all printable", ErrBadInput, cliMaxName)
 	case keyShapedName.MatchString(want.Name):
 		return fmt.Errorf("%w: the name must not look like a key or a token", ErrBadInput)
@@ -458,7 +470,7 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 			return
 		}
 		slog.Info("cli sign-in started", "machine", in.Machine, "scope", in.Scope, "days", in.Days, "from", from, "forwardedFor", fwd) // no code, no secret
-		writeJSON(w, http.StatusOK, map[string]any{"userCode": code, "deviceSecret": secret, "verificationUrl": c.consoleURL(r) + "/cli",
+		writeJSON(w, http.StatusOK, map[string]any{"userCode": code, "deviceSecret": secret,
 			"expiresIn": int(cliRequestTTL.Seconds()), "interval": int(cliPollEvery.Seconds())})
 	})
 
@@ -491,6 +503,9 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 
 	mux.HandleFunc("POST /api/cli/lookup", allow("", func(w http.ResponseWriter, r *http.Request, s Session) {
 		noStore(w)
+		if c.refuseDeviceSignInOff(w, r) {
+			return
+		}
 		var in struct {
 			Code string `json:"code"`
 		}
@@ -515,6 +530,9 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 	decide := func(approve bool) http.HandlerFunc {
 		return allow("", func(w http.ResponseWriter, r *http.Request, s Session) {
 			noStore(w)
+			if c.refuseDeviceSignInOff(w, r) {
+				return
+			}
 			if s.SignedIn == 0 { // a session from before the sign-in times: Create would refuse it, so do not let the person approve
 				keyErr(w, ErrSignInAgain)
 				return
@@ -537,6 +555,16 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 	mux.HandleFunc("POST /api/cli/requests/{id}/deny", decide(false))
 }
 
+// refuseDeviceSignInOff answers a request of the /cli page when the device sign-in is switched off.
+func (c *Catalog) refuseDeviceSignInOff(w http.ResponseWriter, r *http.Request) bool {
+	if !c.Keys.Settings.DeviceSignInOff {
+		return false
+	}
+	noteCreateRefusal(r.Context(), refusal.CLISignIn, ErrDeviceSignInOff)
+	keyErr(w, ErrDeviceSignInOff)
+	return true
+}
+
 // clientAddress is the address of the caller as the gateway wrote it in the oauth.ClientAddrHeader header ("" when there is none:
 // r.RemoteAddr is the gateway's, and is not the caller's), and the X-Forwarded-For header as a proxy reported it (not trusted:
 // anyone can send it). Both are only for the history, the log and the confirmation page.
@@ -550,16 +578,4 @@ func clientAddress(r *http.Request) (from, forwarded string) {
 		forwarded = "(not printable)"
 	}
 	return from, forwarded
-}
-
-// consoleURL is the address people use for this console: the configured one, else the address of the request.
-func (c *Catalog) consoleURL(r *http.Request) string {
-	if c.PublicURL != "" {
-		return strings.TrimRight(c.PublicURL, "/")
-	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	return scheme + "://" + r.Host
 }

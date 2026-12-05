@@ -34,6 +34,25 @@ none=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-k
 ! grep -q 'serviceAccount:' <<<"$(sed -n '/kind: AgentgatewayParameters/,/^---/p' <<<"$none")" || { echo "FAIL chart: no serviceAccount overlay without annotations"; exit 1; }
 check 'r=one("AgentgatewayPolicy","ambit-llm-route-headers")["spec"]["traffic"]["transformation"]["request"]["remove"]
 assert set(r)=={"x-ambit-route","x-ambit-route-reason","x-ambit-config","x-ambit-classifier-input-tokens","x-ambit-classifier-output-tokens"}, r' "Gateway strips every header ambit-router sets, so a client cannot forge them"
+# Every Gateway removes a client's copy of the router headers: "ambit" through the LLM policy or ambit-route-headers, "ambit-public" through ambit-route-headers.
+hdr='r=[p["spec"]["traffic"]["transformation"]["request"]["remove"] for p in docs if p["kind"]=="AgentgatewayPolicy" and p["spec"].get("traffic",{}).get("phase")=="PreRouting" and "transformation" in p["spec"]["traffic"] and any(t["name"]==GW and t["kind"]=="Gateway" for t in p["spec"]["targetRefs"])]
+assert len(r)==1 and set(r[0])>={"x-ambit-route","x-ambit-route-reason","x-ambit-config","x-ambit-classifier-input-tokens","x-ambit-classifier-output-tokens"}, (GW, r)'
+nollm=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set llm.enabled=false)
+bothgw=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml -f test/frontdoor/values.yaml)
+for c in 'ambit out' 'ambit nollm' 'ambit bothgw' 'ambit-public bothgw'; do
+  set -- $c
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+GW='$1'
+$hdr" <<<"${!2}" || { echo "FAIL chart: Gateway $1 removes the router headers ($2)"; exit 1; }
+done
+# A refused request is recorded as it came in, so the record fields that read these headers do so only for a request that was routed to a backend (an LLM call refused after routing keeps its label).
+uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+c=[x for x in docs if x['kind']=='ConfigMap' and x['metadata']['name']=='ambit-access-log-base'][0]
+a={x['name']:x['expression'] for x in yaml.safe_load(c['data']['spec.yaml'])['frontend']['accessLog']['attributes']['add']}
+for n,h in [('ambit.route','x-ambit-route'),('ambit.routeReason','x-ambit-route-reason'),('ambit.classifier.input_tokens','x-ambit-classifier-input-tokens'),('ambit.classifier.output_tokens','x-ambit-classifier-output-tokens')]:
+    assert a[n]=='has(backend.name) ? request.headers[\"'+h+'\"] : \"\"', (n, a[n])" <<<"$bothgw" || { echo "FAIL chart: the access log reads the router headers only after routing"; exit 1; }
 grep -q -- '--router-deployment=ambit-router' <<<"$out" || { echo "FAIL chart: controller flag"; exit 1; }
 off=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --set routing.router.enabled=false)
 ! grep -q 'name: ambit-router$' <<<"$off" || { echo "FAIL chart: routing.router.enabled=false renders no ambit-router"; exit 1; }
@@ -131,6 +150,7 @@ check_qs "d=one('Deployment','ambit-console')['spec']
 assert d['strategy']=={'type':'RollingUpdate','rollingUpdate':{'maxSurge':0,'maxUnavailable':1}} and d['replicas']==1, d
 e={x['name']:x for x in d['template']['spec']['containers'][0]['env']}
 assert e['AMBIT_KEYS_ENABLED']['value']=='true' and e['AMBIT_KEYS_INACTIVITY_DAYS']['value']=='30' and e['AMBIT_KEYS_MAX_DAYS']['value']=='365', e
+assert e['AMBIT_KEYS_DEVICE_SIGNIN']['value']=='true', e
 assert e['AMBIT_POD_NAME']['valueFrom']['fieldRef']['fieldPath']=='metadata.name', e" "console: RollingUpdate maxSurge 0, key settings, pod name"
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set console.replicas=2 >/dev/null 2>&1 || { echo "FAIL chart: console.replicas>1 must be refused"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --kube-version 1.29.0 >/dev/null 2>&1 || { echo "FAIL chart: Kubernetes < 1.30 must be refused"; exit 1; }
@@ -176,7 +196,7 @@ assert m=={"tools/list":"Response","tools/call":"Full","resources/read":"Respons
 check_qs 'assert not [x for x in docs if x["kind"]=="AgentgatewayPolicy" and x["metadata"]["name"]=="ambit-access-log"]
 s=yaml.safe_load(one("ConfigMap","ambit-access-log-base")["data"]["spec.yaml"])
 assert s["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"Gateway","name":"ambit"}], s
-assert [x["name"] for x in s["frontend"]["accessLog"]["attributes"]["add"]]==["jwt.email","jwt.groups","jwt.sub","ambit.key_id","ambit.console_test","ambit.identity","ambit.agent","ambit.agent_mode","ambit.agent_owner_at_issue","ambit.platform_declared","ambit.grant_id","ambit.token_issuer","ambit.router","ambit.route","ambit.routeReason","ambit.classifier.input_tokens","ambit.classifier.output_tokens"], s
+assert [x["name"] for x in s["frontend"]["accessLog"]["attributes"]["add"]]==["jwt.email","jwt.groups","jwt.sub","ambit.key_id","ambit.console_test","ambit.identity","ambit.key_prefix","ambit.agent","ambit.agent_mode","ambit.agent_owner_at_issue","ambit.platform_declared","ambit.grant_id","ambit.token_issuer","ambit.router","ambit.route","ambit.routeReason","ambit.classifier.input_tokens","ambit.classifier.output_tokens"], s
 assert s["frontend"]["accessLog"]["attributes"]["remove"]==["mcp.error.message"], s
 assert s["frontend"]["accessLog"]["otlp"]=={"protocol":"GRPC","backendRef":{"name":"ambit-otel-collector","port":4317}}, s' "access-log base ConfigMap, no chart AgentgatewayPolicy ambit-access-log"
 noev=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set evidence.enabled=false)
@@ -360,9 +380,9 @@ s=yaml.safe_load(one("ConfigMap","ambit-access-log-base")["data"]["spec.yaml"])[
 assert {"name":"ambit.ingress","expression":"\"private\""} in s, s
 # Nothing rendered by the chart is a load balancer except through the gateways Parameters; no Service names the public gateway.
 assert all(x["spec"].get("type","ClusterIP")=="ClusterIP" for x in docs if x["kind"]=="Service"), [x["metadata"]["name"] for x in docs if x["kind"]=="Service" and x["spec"].get("type","ClusterIP")!="ClusterIP"]
-# The only policies aimed at the public Gateway or its route are the chart'"'"'s three; the controller adds its access-log and offboarding policies.
+# The only policies aimed at the public Gateway or its route are the chart'"'"'s four; the controller adds its access-log and offboarding policies.
 t=sorted(x["metadata"]["name"] for x in docs if x["kind"]=="AgentgatewayPolicy" and any(r["kind"] in ("Gateway","HTTPRoute") and r["name"] in ("ambit-public","ambit-mcp-public") for r in x["spec"].get("targetRefs",[])))
-assert t==["ambit-mcp-public-auth","ambit-public-limits","ambit-public-source-limit"], t' "public gateway: ClusterIP in the test values, controller flag, ambit.ingress in the access-log base, only three chart policies target it"
+assert t==["ambit-mcp-public-auth","ambit-public-limits","ambit-public-source-limit","ambit-route-headers"], t' "public gateway: ClusterIP in the test values, controller flag, ambit.ingress in the access-log base, only four chart policies target it"
 check_fd 'g=one("AgentgatewayPolicy","ambit-mcp-guard")["spec"]["targetRefs"]
 assert [t["name"] for t in g]==["ambit-mcp","ambit-mcp-public"], g
 n=one("NetworkPolicy","ambit-mcp-servers-front-door")["spec"]

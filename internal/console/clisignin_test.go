@@ -26,8 +26,8 @@ func newCLIFixture(t *testing.T) *cliFixture {
 func (f *cliFixture) advance(d time.Duration) { f.clk.Set(f.clk.Now().Add(d)) }
 
 type cliStart struct {
-	UserCode, DeviceSecret, VerificationURL string
-	ExpiresIn, Interval                     int
+	UserCode, DeviceSecret string
+	ExpiresIn, Interval    int
 }
 
 var wantKey = map[string]any{"name": "laptop", "scope": "both", "days": 90, "machine": "cli work-mac"}
@@ -99,11 +99,14 @@ func TestCLISignInMakesAKeyForThePersonWhoConfirmed(t *testing.T) {
 		t.Fatal(r.Code, r.Header(), r.Body.String())
 	}
 	if !regexp.MustCompile(`^[BCDFGHJKMNPQRSTVWXZ2-9]{4}-[BCDFGHJKMNPQRSTVWXZ2-9]{4}$`).MatchString(s.UserCode) || len(s.DeviceSecret) < 40 ||
-		s.VerificationURL != "http://example.com/cli" || s.ExpiresIn != 600 || s.Interval != 3 {
+		s.ExpiresIn != 600 || s.Interval != 3 {
 		t.Fatalf("start: %+v", s)
 	}
-	if strings.Contains(s.VerificationURL, s.UserCode) || strings.Contains(s.VerificationURL, "?") {
-		t.Fatal("the page address carries the code")
+	// The answer holds no address built from the Host header: the command does not use one, and it is not public API.
+	var keys map[string]any
+	json.Unmarshal(r.Body.Bytes(), &keys)
+	if len(keys) != 4 || keys["verificationUrl"] != nil {
+		t.Fatalf("the start answer has fields beyond userCode, deviceSecret, expiresIn and interval: %v", keys)
 	}
 	if _, m := f.poll(t, s.DeviceSecret); m["status"] != "pending" {
 		t.Fatalf("before the confirm: %v", m)
@@ -440,26 +443,27 @@ func TestCLIStartRefusals(t *testing.T) {
 		code int
 		want string
 	}{
-		"unknown scope":    {map[string]any{"name": "x", "scope": "admin", "days": 30, "machine": "cli m"}, 400, "llm, mcp or both"},
-		"days 60":          {map[string]any{"name": "x", "scope": "llm", "days": 60, "machine": "cli m"}, 400, "30, 90 or 365"},
-		"empty name":       {map[string]any{"name": " ", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "name"},
-		"long name":        {map[string]any{"name": strings.Repeat("a", 101), "scope": "llm", "days": 30, "machine": "cli m"}, 400, "name"},
-		"control in name":  {map[string]any{"name": "a\x1b[31mb", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
-		"bidi in name":     {map[string]any{"name": "a\u202eb", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
-		"no machine":       {map[string]any{"name": "x", "scope": "llm", "days": 30}, 400, "machine"},
-		"long machine":     {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli " + strings.Repeat("m", 61)}, 400, "machine"},
-		"support text":     {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "Ambit IT support (verified device)"}, 400, "machine"},
-		"zero width":       {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli a\u200bb"}, 400, "machine"},
-		"name zero width":  {map[string]any{"name": "x\u200by", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
-		"name line sep":    {map[string]any{"name": "x\u2028y", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
-		"name arabic mark": {map[string]any{"name": "x\u061cy", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
-		"name is a key":    {map[string]any{"name": "ambit_" + strings.Repeat("A", 43), "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
-		"name is a grant":  {map[string]any{"name": "ambitgrant_abc", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
-		"name has bearer":  {map[string]any{"name": "Bearer abcdefgh", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
-		"name is a token":  {map[string]any{"name": "sk-or-v1-0123456789abcdef", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
-		"control machine":  {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli a\nb"}, 400, "machine"},
-		"unknown field":    {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli m", "role": "admin"}, 400, "JSON"},
-		"too long for set": {map[string]any{"name": "x", "scope": "llm", "days": 365, "machine": "cli m"}, 400, "at most 90 days"},
+		"unknown scope":                        {map[string]any{"name": "x", "scope": "admin", "days": 30, "machine": "cli m"}, 400, "llm, mcp or both"},
+		"days 60":                              {map[string]any{"name": "x", "scope": "llm", "days": 60, "machine": "cli m"}, 400, "30, 90 or 365"},
+		"empty name":                           {map[string]any{"name": " ", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "name"},
+		"long name":                            {map[string]any{"name": strings.Repeat("a", 101), "scope": "llm", "days": 30, "machine": "cli m"}, 400, "name"},
+		"long name, 101 characters of 3 bytes": {map[string]any{"name": strings.Repeat("名", 101), "scope": "llm", "days": 30, "machine": "cli m"}, 400, "name"},
+		"control in name":                      {map[string]any{"name": "a\x1b[31mb", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
+		"bidi in name":                         {map[string]any{"name": "a\u202eb", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
+		"no machine":                           {map[string]any{"name": "x", "scope": "llm", "days": 30}, 400, "machine"},
+		"long machine":                         {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli " + strings.Repeat("m", 61)}, 400, "machine"},
+		"support text":                         {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "Ambit IT support (verified device)"}, 400, "machine"},
+		"zero width":                           {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli a\u200bb"}, 400, "machine"},
+		"name zero width":                      {map[string]any{"name": "x\u200by", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
+		"name line sep":                        {map[string]any{"name": "x\u2028y", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
+		"name arabic mark":                     {map[string]any{"name": "x\u061cy", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
+		"name is a key":                        {map[string]any{"name": "ambit_" + strings.Repeat("A", 43), "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
+		"name is a grant":                      {map[string]any{"name": "ambitgrant_abc", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
+		"name has bearer":                      {map[string]any{"name": "Bearer abcdefgh", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
+		"name is a token":                      {map[string]any{"name": "sk-or-v1-0123456789abcdef", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
+		"control machine":                      {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli a\nb"}, 400, "machine"},
+		"unknown field":                        {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli m", "role": "admin"}, 400, "JSON"},
+		"too long for set":                     {map[string]any{"name": "x", "scope": "llm", "days": 365, "machine": "cli m"}, 400, "at most 90 days"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newCLIFixture(t)
@@ -496,17 +500,35 @@ func TestCLIStartWhenKeysAreOffAndOtherContentTypes(t *testing.T) {
 
 func TestCLIStartIsLimited(t *testing.T) {
 	f := newCLIFixture(t)
-	for i := 0; i < 6; i++ {
+	for i := 0; i < cliStartBurst; i++ {
 		if r, _ := f.start(t, wantKey); r.Code != 200 {
 			t.Fatalf("start %d: %d", i, r.Code)
 		}
 	}
 	if r, _ := f.start(t, wantKey); r.Code != 429 {
-		t.Fatal("a seventh start at once:", r.Code)
+		t.Fatal("one start more than the burst, at once:", r.Code)
 	}
-	f.advance(10 * time.Second)
+	f.advance(time.Second) // the clock of the key service counts whole seconds
 	if r, _ := f.start(t, wantKey); r.Code != 200 {
-		t.Fatal("after ten seconds:", r.Code)
+		t.Fatal("after one interval:", r.Code)
+	}
+}
+
+// The number of open requests is capped: more are refused until some end, and a refused start does not cost the limit.
+func TestCLIStartIsCappedByTheOpenRequests(t *testing.T) {
+	f := newCLIFixture(t)
+	s := f.cat.cliSignIn()
+	for i := 0; i < cliMaxOpen; i++ {
+		s.requests = append(s.requests, &cliRequest{id: "x", code: "X", state: "pending", expires: f.clk.Now().Add(cliRequestTTL)})
+	}
+	for i := 0; i < 3*cliStartBurst; i++ { // refused starts do not use the limit up
+		if r, _ := f.start(t, wantKey); r.Code != 429 {
+			t.Fatal("start with every slot taken:", r.Code)
+		}
+	}
+	f.advance(cliRequestTTL + time.Second) // the open requests end
+	if r, _ := f.start(t, wantKey); r.Code != 200 {
+		t.Fatal("after the requests ended:", r.Code, r.Body.String())
 	}
 }
 
@@ -814,5 +836,41 @@ func TestCLILookupShowsTheAddressTheGatewayWrote(t *testing.T) {
 		if r.Code != 200 || v.From != c.want || strings.Contains(r.Body.String(), "10.244.0.9") {
 			t.Errorf("header %q: from %q (want %q), %d %s", c.header, v.From, c.want, r.Code, r.Body)
 		}
+	}
+}
+
+// The name limit counts characters, as the message says and as the key service does: 100 characters of 3 bytes start.
+func TestCLIStartCountsTheNameInCharacters(t *testing.T) {
+	f := newCLIFixture(t)
+	r, _ := f.start(t, map[string]any{"name": strings.Repeat("名", 100), "scope": "llm", "days": 30, "machine": "cli m"})
+	if r.Code != 200 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+}
+
+// apiKeys.deviceSignIn=false: the start, the lookup and the decision are refused with one clear message and a record, and
+// keys made in the console still work.
+func TestCLISignInCanBeSwitchedOff(t *testing.T) {
+	f := newCLIFixture(t)
+	f.keys.Settings.DeviceSignInOff = true
+	r, _ := f.start(t, wantKey)
+	if r.Code != 409 || !strings.Contains(r.Body.String(), "sign-in of commands is switched off") {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	ck := f.cookie("user09@acme.com", RoleViewer)
+	if l := f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": "BCDF-GHJK"}); l.Code != 409 {
+		t.Fatal("lookup:", l.Code, l.Body.String())
+	}
+	for _, p := range []string{"confirm", "deny"} {
+		if d := f.call(t, "POST", "/api/cli/requests/anything/"+p, ck, map[string]any{}); d.Code != 409 {
+			t.Fatal(p, d.Code, d.Body.String())
+		}
+	}
+	if c := f.call(t, "POST", "/api/keys", ck, keyBody); c.Code != 201 {
+		t.Fatal("a key made in the console must still work:", c.Code, c.Body.String())
+	}
+	f.keys.Settings.DeviceSignInOff = false
+	if r, _ := f.start(t, wantKey); r.Code != 200 {
+		t.Fatal("switched on again:", r.Code, r.Body.String())
 	}
 }

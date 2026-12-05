@@ -174,7 +174,7 @@ func keyErr(w http.ResponseWriter, err error) {
 		writeInputErr(w, err)
 	case errors.Is(err, ErrSignInAgain):
 		writeErr(w, http.StatusUnauthorized, err.Error())
-	case errors.Is(err, ErrKeysOff), errors.Is(err, ErrServicesOff), errors.Is(err, ErrNameTaken), errors.Is(err, ErrAgentsOff),
+	case errors.Is(err, ErrKeysOff), errors.Is(err, ErrDeviceSignInOff), errors.Is(err, ErrServicesOff), errors.Is(err, ErrNameTaken), errors.Is(err, ErrAgentsOff),
 		errors.Is(err, ErrAgentLimit), errors.Is(err, ErrAgentNotActive):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrStartTooSoon):

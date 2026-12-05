@@ -60,6 +60,8 @@ The code names the **first** reason that applies, in this order:
 
 **A call with a key that is no longer valid** has no person. Its record keeps `ambit.key_prefix`, the first 10 characters of the key (`ambit_` and 4 more, the same as **Starts with** on the Keys page; never the key). Only a value with the length of a key (49 characters) gives a prefix, so other text sent in a key header is never copied. When a [stop](agents.md#stopping-an-agent) deleted the key of an agent, the console remembers the prefix in the key history for 400 days, and the Audit page names the agent (`keyAgent`) on such calls. The agent is read from the key history when the page is opened. It is never written into `ambit.agent`, which holds only what the gateway verified. If two keys of different agents have the same prefix, the page names neither.
 
+![The call panel of a call the gateway refused: Refused by policy (403), and "Why refused: No access rule lets this person use the model, server or tool".](assets/console/audit-call-refused.png)
+
 A refused call counts as **Refused by policy** in Audit, [Usage](usage.md), the Overview and the [evidence export](compliance.md#evidence-exports) by the same rule: a refusal reason, a status of 401 or 403, or a 429 with a Budget limit. A tool call refused in an MCP answer (HTTP 200 with a JSON-RPC error) is a refusal too when it has a reason.
 
 ## The call panel

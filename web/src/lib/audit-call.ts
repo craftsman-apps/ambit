@@ -16,6 +16,8 @@ export type Call = { time: string; email: string; route: string; method: string;
   // The agent whose key or token made the call (docs/agents.md, experimental). The platform is what the owner declared, never a proof.
   agent?: string; agentMode?: "person" | "itself"; agentOwnerAtIssue?: string; agentOwnerNow?: string; platformDeclared?: string;
   grantId?: string; tokenIssuer?: string; ingress?: "private" | "public";
+  // True for a call made by a console test button (a key the console made for one press).
+  consoleTest?: boolean;
   // The call's ID (ambit.call_id), absent before 0.5.0: the call panel and links name a call by it.
   callId?: string };
 export type Injection = { action: "found" | "masked" | "rejected"; mode: string; rules: string[] };
@@ -79,6 +81,7 @@ export function callFacts(c: Call): [label: string, value: string][] {
     ["Declared platform", c.platformDeclared ? `${platformText(c.platformDeclared)} (what the owner said; Ambit does not check it)` : undefined],
     ["Called with", [identityText[c.identity ?? ""], c.keyId && `key ID ${c.keyId}`, c.tokenIssuer && `issuer ${c.tokenIssuer}`].filter(Boolean).join(", ") || undefined],
     ["Grant", c.grantId],
+    ["Test", c.consoleTest ? "Made by a test button in the console, with a key that lived for this one test" : undefined],
     ["Entrance", c.ingress === "public" ? "Public" : c.ingress === "private" ? "Private" : undefined],
     ["What", what(c)],
     ["Request path", c.path],

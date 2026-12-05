@@ -190,3 +190,25 @@ func StopList(agents, grants []string, tokenIssuer string) string {
 	}
 	return "!(" + strings.Join(hit, " || ") + ")"
 }
+
+// The console test key (docs/maintainers/console-test-key.md) carries the mark consoleTest (always present, always true)
+// and consoleTestTargets, the list of the only targets it may reach. Every check depends on the mark, never on the list:
+// a mark with no usable list refuses everything. Only the console writes these fields (key Secrets are fenced).
+
+// ConsoleTestScope returns the clause that limits a test key to the target in its list; a key without the mark passes.
+// target is a CEL expression for the target of the request.
+func ConsoleTestScope(target string) string {
+	return `!has(apiKey.consoleTest) || (apiKey.consoleTest == true && has(apiKey.consoleTestTargets) && type(apiKey.consoleTestTargets) == list && (` +
+		target + `) in apiKey.consoleTestTargets)`
+}
+
+// ConsoleTestMCPScope is the clause of every MCP access policy: a test key may use only the tools "tool:<server>/<tool>"
+// in its list.
+var ConsoleTestMCPScope = ConsoleTestScope(`"tool:" + mcp.tool.target + "/" + mcp.tool.name`)
+
+// NoConsoleTest is the clause of a route that is not made for test keys: it refuses a key with the mark.
+const NoConsoleTest = `!has(apiKey.consoleTest)`
+
+// ConsoleTestAttr is the access log's ambit.console_test: "1" for a valid test key, read from the key and never from a
+// request header; "" otherwise.
+const ConsoleTestAttr = `((` + ValidKey + `) && has(apiKey.consoleTest)) ? "1" : ""`

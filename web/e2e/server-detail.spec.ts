@@ -96,6 +96,42 @@ test.describe("MCP server page", () => {
     await expect(page.getByTestId("section-test")).toContainText("this server marks no tool as read-only");
   });
 
+  test("the test buttons list the tools and call one read-only tool; the result is announced and no key reaches the browser", async ({ page }) => {
+    const seen: NonNullable<Setup["seen"]> = [];
+    await setup(page, { seen, testCalls: true });
+    await page.goto("/servers/time");
+    const result = page.getByTestId("test-result");
+    await expect(result).toHaveAttribute("role", "status");
+    await page.getByRole("button", { name: "List tools" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(result).toContainText("Answered. 2 tools: get_current_time, convert_time.");
+    await page.getByTestId("test-buttons").getByLabel("Tool").selectOption("get_current_time");
+    await page.getByRole("button", { name: "Call a tool" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(result).toContainText("Answered. get_current_time answered.");
+    const posts = seen.filter((x) => x.method === "POST");
+    expect(posts.map((x) => x.path)).toEqual(["/api/test/server/time/tools", "/api/test/server/time/call"]);
+    expect(posts[1].body).toEqual({ tool: "get_current_time" });
+    expect(await page.getByTestId("test-buttons").getByLabel("Tool").locator("option").allTextContents()).toEqual(["get_current_time"]);
+    const held = await page.evaluate(async () => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie, location.href, await indexedDB.databases?.()]));
+    expect(held).not.toMatch(/ambit_[0-9A-Za-z]{10,}/);
+  });
+
+  test("a refusal and a failure each say so; with the buttons off the page says why and offers none", async ({ page }) => {
+    await setup(page, { testCalls: true, testAnswer: { status: 200, body: { kind: "tools", outcome: "refused", text: "The gateway refused the key (403).", ms: 8, keyId: "k2" } } });
+    await page.goto("/servers/time");
+    await page.getByRole("button", { name: "List tools" }).click();
+    await expect(page.getByTestId("test-result")).toContainText("Refused. The gateway refused the key (403).");
+    await setup(page, { testCalls: true, testAnswer: { status: 429, body: { error: "too many tests, wait a minute" } } });
+    await page.goto("/servers/time");
+    await page.getByRole("button", { name: "List tools" }).click();
+    await expect(page.getByTestId("test-result")).toContainText("too many tests, wait a minute");
+    await setup(page, { testCalls: false });
+    await page.goto("/servers/time");
+    await expect(page.getByRole("button", { name: "List tools" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Call a tool" })).toHaveCount(0);
+  });
+
   test("the approver queue stays in the column; with a server selected, a bar says how many requests wait and Show returns to the queue", async ({ page }) => {
     await setup(page);
     await page.goto("/servers");

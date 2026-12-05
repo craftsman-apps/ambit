@@ -72,6 +72,8 @@ type Catalog struct {
 	// CLI is the device sign-in of `ambit key create`; nil makes a new one (tests replace it to set the clock).
 	CLI     *CLISignIn
 	cliOnce sync.Once
+	// TestCalls serves the test buttons of the server page; nil switches them off (console.testCalls.enabled, keys off).
+	TestCalls *TestCalls
 	// Audit searches the gateway's access logs; nil when evidence is off.
 	Audit *Audit
 	// AppAudit sends MCP app requests, decisions and refused attempts to the collector; nil when evidence is off.
@@ -108,6 +110,8 @@ type Config struct {
 	Pending      *PendingMode `json:"pending,omitempty"`
 	// Version is the installed Ambit version (the chart's appVersion); the Help menu shows it and links its release notes.
 	Version string `json:"version,omitempty"`
+	// TestCalls says that the test buttons work: the console can call the gateway and keys are on.
+	TestCalls bool `json:"testCalls,omitempty"`
 }
 
 // PendingMode is the controller's "pending" entry of ambit-access-mode.
@@ -232,6 +236,7 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 		})
 	}
 	c.registerKeys(mux, auth, read, allow)
+	c.registerTestCalls(mux, allow)
 	write := func(h func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc {
 		return allow("only admins can change access rules", h, RoleAdmin)
 	}
@@ -383,6 +388,7 @@ func (c *Catalog) config(w http.ResponseWriter, r *http.Request, s Session) {
 	if c.GitOps != nil {
 		cfg = Config{Mode: "gitops", Namespace: c.Namespace, Repository: c.GitOps.Repository, Branch: c.GitOps.Branch, Version: c.Version}
 	}
+	cfg.TestCalls = c.TestCalls != nil && c.Keys != nil && c.Keys.Settings.Enabled
 	cm := c.accessModeData(r)
 	cfg.AccessMode = cm.Data["mode"]
 	if cfg.AccessMode == "" {

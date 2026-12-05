@@ -215,3 +215,8 @@ test("eventsOfKey: the key's own events and the command-line sign-in events of t
   assert.deepEqual(eventsOfKey(events, "oooooooooooo").map((e) => e.action), ["create"]);
   assert.deepEqual(eventsOfKey(events, "zzzzzzzzzzzz"), []);
 });
+
+test("a console test key has its own kind, so an admin can filter it out or look for it", () => {
+  assert.equal(keyKind({ owner: "ana@example.com", consoleTest: "server/time" }), "console test");
+  assert.equal(keyKind({ owner: "ana@example.com" }), "personal");
+});

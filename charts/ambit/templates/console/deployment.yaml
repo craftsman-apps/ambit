@@ -51,6 +51,12 @@ spec:
             {{- $port := regexFind ":[0-9]+$" (urlParse .Values.console.url).host }}
             - { name: AMBIT_LLM_URL, value: {{ printf "%s://%s%s" $scheme .Values.llm.host $port | quote }} }
             - { name: AMBIT_MCP_URL, value: {{ printf "%s://%s%s/mcp" $scheme .Values.mcp.host $port | quote }} }
+            {{- /* Where the test buttons reach the gateway: its Service in this cluster, with the route's host name in the Host header. Internal; never a free setting. */}}
+            {{- $tls := (.Values.gateway.tls | default dict).enabled }}
+            - { name: AMBIT_GATEWAY_URL, value: {{ ternary (printf "https://ambit.%s.svc.cluster.local:%v" .Release.Namespace .Values.gateway.tls.port) (printf "http://ambit.%s.svc.cluster.local:%v" .Release.Namespace .Values.gateway.port) (default false $tls) | quote }} }
+            {{- if ne (toString (.Values.console.testCalls | default dict).enabled) "false" }}
+            - { name: AMBIT_TEST_CALLS, value: "true" }
+            {{- end }}
             {{- $opts := list }}
             {{- range .Values.sso.connectors }}
             {{- $opts = append $opts (dict "id" .id "name" (.name | default .id)) }}

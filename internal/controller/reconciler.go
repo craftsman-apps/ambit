@@ -322,6 +322,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		res.Objects = append(res.Objects, p)
 	}
 
+	// Last: after audit-only mode and every other step, so that no mode and no later step removes the test-key clause.
+	AddConsoleTestClause(res.Objects)
+
 	// Ready condition per Ambit object that controls a generated object, keyed "Kind/name".
 	conds := map[string]metav1.Condition{}
 	applyFailed := false
@@ -472,7 +475,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	var stalled *metav1.Condition
 	if stall == nil {
 		r.gateRetry = 0
-		if err := r.publishMode(ctx, mode, version); err != nil {
+		if err := r.publishMode(ctx, mode, version, len(ConsoleTestMCPMissing(res.Objects)) == 0 && len(ConsoleTestLiveMissing(ctx, r.Live, r.Namespace, res.Objects)) == 0); err != nil {
 			return reconcile.Result{}, err
 		}
 		r.Snapshots.Observe(ctx, mode, version, rules.Items) // the rules that now decide requests

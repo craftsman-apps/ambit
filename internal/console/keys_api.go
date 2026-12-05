@@ -52,6 +52,8 @@ type KeyView struct {
 	// Agent keys only: the agent, and the CIDR ranges the key is accepted from (empty: from anywhere).
 	Agent        string   `json:"agent,omitempty"`
 	SourceRanges []string `json:"sourceRanges,omitempty"`
+	// ConsoleTest is "server/<name>" on a console test key; only the admin list holds such keys.
+	ConsoleTest string `json:"consoleTest,omitempty"`
 }
 
 const stopsSoon = 7 * 24 * time.Hour
@@ -195,8 +197,12 @@ func keyErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, ErrOffboarded):
 		writeErr(w, http.StatusForbidden, err.Error())
-	case errors.Is(err, ErrTooMany), errors.Is(err, ErrTooFast):
+	case errors.Is(err, ErrTooMany), errors.Is(err, ErrTooFast), errors.Is(err, ErrTestTooFast), errors.Is(err, ErrTestBusy), errors.Is(err, ErrTestInstallationBusy):
+		w.Header().Set("Retry-After", "60")
 		writeErr(w, http.StatusTooManyRequests, err.Error())
+	case errors.Is(err, ErrGatewayNotReady):
+		w.Header().Set("Retry-After", "30")
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, ErrNotLeader):
 		w.Header().Set("Retry-After", "15")
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
@@ -234,6 +240,9 @@ func (c *Catalog) views(ctx context.Context, keys []Key, withOwner, lastUsed boo
 		}
 		if k.Agent != nil {
 			v.Agent, v.SourceRanges = k.Agent.Name, k.Agent.SourceRanges
+		}
+		if k.Test != nil {
+			v.ConsoleTest = k.Test.Object
 		}
 		v.Status, v.StopsBecause = keyStatus(k, now)
 		if withOwner {

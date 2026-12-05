@@ -1,7 +1,7 @@
 // The MCP server page's helpers (issue 479): rules, tool states, banners, test call.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pickTool, rulesNamingServer, serverProblems, serverSnippet, toolState } from "../src/lib/server-detail.ts";
+import { pickTool, readOnlyTools, rulesNamingServer, serverProblems, serverSnippet, testNote, toolState } from "../src/lib/server-detail.ts";
 
 const rule = (o) => ({ name: "r", groups: [], users: [], allSignedIn: false, models: [], servers: [], ...o });
 const server = (o) => ({ name: "time", ready: "True", message: "", tools: [], changedTools: [], toolPinningOff: false, image: "", url: "", ...o });
@@ -64,4 +64,20 @@ test("serverProblems: a ready server has none; each problem has its own line", (
 });
 test("serverSnippet quotes an address with shell characters", () => {
   assert.match(serverSnippet("http://h/$(id)", "s"), /^MCP='http:\/\/h\/\$\(id\)'$/m);
+});
+
+test("readOnlyTools: only tools the server marks read-only, and not a changed or new one", () => {
+  const s = server({ tools: [{ name: "read", readOnlyHint: true }, { name: "wipe", destructiveHint: true }, { name: "plain" }, { name: "moved", readOnlyHint: true }], changedTools: ["moved"] });
+  assert.deepEqual(readOnlyTools(s), ["read"]);
+  assert.deepEqual(readOnlyTools(server({ tools: [{ name: "wipe", destructiveHint: true }] })), []);
+});
+
+test("testNote: off, nothing to test, or what the test does", () => {
+  assert.match(testNote(undefined, ["a"]), /off on this installation/);
+  assert.match(testNote(false, ["a"]), /off on this installation/);
+  assert.match(testNote(true, []), /marks no tool as read-only/);
+  const on = testNote(true, ["a"]);
+  assert.match(on, /deletes it/);
+  assert.match(on, /5 minutes/);
+  assert.match(on, /marked Console test/);
 });

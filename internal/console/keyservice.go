@@ -70,10 +70,11 @@ type KeyService struct {
 	Now       func() time.Time
 	PerHour   int // creations per person per hour; 0 means 10
 
-	mu      sync.Mutex
-	term    context.Context // live while this console holds the key Lease; read and written only under mu
-	created map[string][]time.Time
-	seq     uint64 // orders events recorded within the same second
+	mu         sync.Mutex
+	term       context.Context // live while this console holds the key Lease; read and written only under mu
+	created    map[string][]time.Time
+	testLimits testLimits // presses of the console test buttons (testkey.go)
+	seq        uint64     // orders events recorded within the same second
 }
 
 type RepairReport struct{ Deleted, Updated int }
@@ -238,7 +239,7 @@ func (s *KeyService) createLocked(ctx context.Context, sess Session, name string
 	}
 	live := 0
 	for _, k := range keys {
-		if k.Until.After(now) {
+		if k.Test == nil && k.Until.After(now) { // console test keys are not the person's keys: they use no key limit
 			live++
 		}
 	}
@@ -250,31 +251,9 @@ func (s *KeyService) createLocked(ctx context.Context, sess Session, name string
 			return "", Key{}, err
 		}
 	}
-	signed := time.Unix(sess.SignedIn, 0).UTC()
-	// owner record first; a planted (unlabelled) record is overwritten, never trusted
-	changed := false
-	o, wrote, err := s.changeOwner(ctx, email, errOwnerUnlabelled, func(o *Owner, exists bool) (bool, error) {
-		if o.Offboarded {
-			return false, ErrOffboarded
-		}
-		if !exists || signed.After(o.SignedIn) {
-			changed = exists && !slices.Equal(o.Groups, sess.Groups)
-			o.Groups, o.SignedIn = sess.Groups, signed
-			return true, nil
-		}
-		return false, nil
-	})
+	o, err := s.syncOwner(ctx, email, sess, keys)
 	if err != nil {
 		return "", Key{}, err
-	}
-	if wrote && len(keys) > 0 { // a newer sign-in is a refresh of the person's other keys too
-		n, _, err := s.applyOwner(ctx, o, keys, true)
-		if err != nil { // the owner record is written: the hourly repair completes the refresh
-			slog.Error("key refresh at creation left some keys unchanged; the hourly repair retries them", "email", email, "err", err)
-		}
-		if changed {
-			s.event(ctx, email, "refresh", "", email, "keys="+strconv.Itoa(n))
-		}
 	}
 	plain, prefix, hash, err := NewSecretKey()
 	if err != nil {
@@ -295,6 +274,39 @@ func (s *KeyService) createLocked(ctx context.Context, sess Session, name string
 	s.created[email] = append(recent, now)
 	s.keyEvent(ctx, email, "create", k, email, createDetail(ctx))
 	return plain, k, nil
+}
+
+// syncOwner writes the session's sign-in to the person's owner record when it is newer (a newer sign-in also refreshes the
+// person's other keys), and returns the record: its groups, never the session's own, are what a key carries. Call it
+// holding s.mu, inside a term.
+func (s *KeyService) syncOwner(ctx context.Context, email string, sess Session, keys []Key) (Owner, error) {
+	signed := time.Unix(sess.SignedIn, 0).UTC()
+	// owner record first; a planted (unlabelled) record is overwritten, never trusted
+	changed := false
+	o, wrote, err := s.changeOwner(ctx, email, errOwnerUnlabelled, func(o *Owner, exists bool) (bool, error) {
+		if o.Offboarded {
+			return false, ErrOffboarded
+		}
+		if !exists || signed.After(o.SignedIn) {
+			changed = exists && !slices.Equal(o.Groups, sess.Groups)
+			o.Groups, o.SignedIn = sess.Groups, signed
+			return true, nil
+		}
+		return false, nil
+	})
+	if err != nil {
+		return Owner{}, err
+	}
+	if wrote && len(keys) > 0 { // a newer sign-in is a refresh of the person's other keys too
+		n, _, err := s.applyOwner(ctx, o, keys, true)
+		if err != nil { // the owner record is written: the hourly repair completes the refresh
+			slog.Error("key refresh at creation left some keys unchanged; the hourly repair retries them", "email", email, "err", err)
+		}
+		if changed {
+			s.event(ctx, email, "refresh", "", email, "keys="+strconv.Itoa(n))
+		}
+	}
+	return o, nil
 }
 
 func (s *KeyService) perHour() int {
@@ -321,12 +333,14 @@ func (s *KeyService) recent(email string, now time.Time) []time.Time {
 
 // List returns one person's keys, oldest first.
 // Reads take no lock: they only query the API server and must not wait behind a repair.
+// It leaves out console test keys (admins see them in ListAll).
 func (s *KeyService) List(ctx context.Context, email string) ([]Key, error) {
 	email, ok := identity.CanonicalEmail(email)
 	if !ok {
 		return nil, ErrBadInput
 	}
-	return s.list(ctx, email)
+	keys, err := s.list(ctx, email)
+	return slices.DeleteFunc(keys, func(k Key) bool { return k.Test != nil }), err
 }
 
 // ListAll returns every readable key, oldest first.
@@ -558,6 +572,9 @@ func (s *KeyService) applyOwner(ctx context.Context, o Owner, keys []Key, refres
 		op, err := s.changeKey(ctx, k.ID, func(k *Key) (keyOp, error) {
 			if !k.Until.After(now) {
 				return keyDelete, nil
+			}
+			if k.Test != nil { // a console test key is never refreshed or repaired: it ends at its own until
+				return keyKeep, nil
 			}
 			return s.recompute(k, o, refresh), nil
 		}, "cleanup-delete", consoleActor)
@@ -886,6 +903,9 @@ func (s *KeyService) repairLocked(ctx context.Context) (rep RepairReport, objErr
 		return rep, nil, err
 	}
 	var errs []error
+	if err := s.repairTestKeys(ctx, secs, &rep); err != nil {
+		errs = append(errs, err)
+	}
 	byOwner := map[string][]Key{}
 	for i := range secs {
 		k, err := KeyFromSecret(&secs[i])

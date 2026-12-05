@@ -111,7 +111,8 @@ func RulesVersion(objs []*unstructured.Unstructured) string {
 		}
 		auth[o.GetKind()+"/"+o.GetName()] = a
 	}
-	b, _ := json.Marshal(auth) // map keys are sorted
+	auth["contract"] = ConsoleTestContract // the test-key clause is part of the rules in force
+	b, _ := json.Marshal(auth)             // map keys are sorted
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])[:12]
 }
@@ -248,7 +249,9 @@ func (r *Reconciler) urgent(ctx context.Context) error {
 
 // publishMode writes ambit-access-mode: the mode and the rules version in force, each with the time it last
 // changed, once the change is active (no pending entry).
-func (r *Reconciler) publishMode(ctx context.Context, mode, rulesVersion string) error {
+// consoleTestOK says that every MCP access policy of this change carries the test-key clause: then the mark is the
+// version just published; otherwise the mark is removed.
+func (r *Reconciler) publishMode(ctx context.Context, mode, rulesVersion string, consoleTestOK bool) error {
 	now := r.now().UTC().Format(time.RFC3339)
 	return r.updateMode(ctx, func(d map[string]string) {
 		if d["mode"] != mode {
@@ -258,6 +261,11 @@ func (r *Reconciler) publishMode(ctx context.Context, mode, rulesVersion string)
 			d["rulesVersion"], d["rulesSince"] = rulesVersion, now
 		}
 		d[AgentScopeKey] = "1"
+		if consoleTestOK {
+			d[ConsoleTestMCPKey] = rulesVersion
+		} else {
+			delete(d, ConsoleTestMCPKey)
+		}
 		delete(d, "pending")
 	})
 }

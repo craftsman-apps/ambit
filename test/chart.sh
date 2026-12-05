@@ -15,6 +15,13 @@ check 'r=one("Role","ambit-router")["rules"]
 assert all(x.get("resourceNames") and set(x["resourceNames"])<={"ambit-router-config","ambit-router-credentials"} for x in r), r' "router RBAC names its two objects only"
 check 'n=one("NetworkPolicy","ambit-router")["spec"]["ingress"]
 assert any(f.get("podSelector",{}).get("matchLabels",{}).get("gateway.networking.k8s.io/gateway-name")=="ambit" for i in n for f in i.get("from",[]))' "only the gateway reaches port 9000"
+check 'n=one("NetworkPolicy","ambit-otel-collector")["spec"]
+assert n["podSelector"]["matchLabels"]=={"app.kubernetes.io/name":"ambit-otel-collector"} and n["policyTypes"]==["Ingress"], n
+otlp=[i for i in n["ingress"] if i["ports"]==[{"port":4317}]]
+assert len(otlp)==1 and len(otlp[0]["from"])==2, n
+names=set(otlp[0]["from"][0]["podSelector"]["matchExpressions"][0]["values"]) | set(otlp[0]["from"][1]["podSelector"]["matchExpressions"][0]["values"])
+assert names=={"ambit","ambit-guard","ambit-controller","ambit-console","ambit-auth"}, names  # the public gateway only with the front door
+assert all("from" not in i for i in n["ingress"] if i["ports"]!=[{"port":4317}]) and [i["ports"] for i in n["ingress"] if "from" not in i]==[[{"port":8888},{"port":13133}]], n' "the collector's OTLP port admits Ambit's own senders only; the metrics and health ports stay open"
 check 's=one("Service","ambit-router")["spec"]["ports"][0]
 assert s["port"]==9000 and s["appProtocol"]=="kubernetes.io/h2c"' "router Service is h2c on 9000"
 check 'sa=one("AgentgatewayParameters","ambit")["spec"]["serviceAccount"]["metadata"]["annotations"]
@@ -363,6 +370,8 @@ b=one("NetworkPolicy","ambit-console-broker")["spec"]["ingress"]
 assert not any("ambit-public" in json.dumps(i) for i in b), b
 gd=one("NetworkPolicy","ambit-guard")["spec"]["ingress"][0]["from"]
 assert {"podSelector":{"matchLabels":{"gateway.networking.k8s.io/gateway-name":"ambit-public"}}} in gd, gd' "public gateway: the guard covers the public backend; only front-door server pods and the guard admit the public gateway pods; the token broker does not"
+check_fd 'n=one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"][0]["from"][0]["podSelector"]["matchExpressions"][0]["values"]
+assert n==["ambit","ambit-public"], n' "front door: the public gateway may send its access log to the collector"
 # The load balancer defaults of the real thing (type LoadBalancer): the client address is kept and the source ranges are passed on.
 lb=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml -f test/frontdoor/values.yaml --set frontDoor.service.type=LoadBalancer --set 'frontDoor.service.loadBalancerSourceRanges={203.0.113.0/24}' --set 'frontDoor.service.annotations.service\.beta\.kubernetes\.io/aws-load-balancer-type=nlb')
 fd=$lb check_fd 'a=one("AgentgatewayParameters","ambit-public")["spec"]["service"]

@@ -228,4 +228,17 @@ atv=$(uv run --no-project python -c "import csv,io,json,sys,zipfile;z=zipfile.Zi
 [[ "$(command curl -s -b "$W/jar" -o /dev/null -w '%{http_code}' "$BASE/api/evidence/access.zip?date=$today&at=2000-01-01T00:00:00Z")" == 400 ]] || fail "5 an at outside the date was not refused with 400"
 kubectl -n "$NS" delete "accessrules.$G" evidence-snapshot --ignore-not-found >/dev/null
 pass "5 access export: grants.csv equals the AccessRules (rules version $v1); after a change the day lists $v1 and $v2; at=$at gives $v1; an at outside the date is refused"
+
+# 6 · the collector's OTLP port takes records from Ambit's own senders only (the chart's NetworkPolicy ambit-otel-collector):
+#     a pod without a sender's label cannot connect; a pod with the guard's label can (curl exit 28 is a connect time-out).
+CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
+otlp_connect() { # otlp_connect NAME [LABELS]: curl's exit code for a connection to the OTLP port
+  local rc=0
+  kubectl -n "$NS" run "$1" --rm -i --restart=Never --image="$CURL_IMAGE" ${2:+--labels="$2"} --command -- \
+    curl -s -o /dev/null --connect-timeout 5 --max-time 8 http://ambit-otel-collector:4317 >/dev/null 2>&1 || rc=$?
+  echo "$rc"
+}
+[[ $(otlp_connect otlp-outsider) == 28 ]] || fail "6 a pod without a sender's label reached the collector's OTLP port"
+[[ $(otlp_connect otlp-sender app.kubernetes.io/name=ambit-guard) != 28 ]] || fail "6 a pod with the guard's label cannot reach the collector's OTLP port"
+pass "6 the collector's OTLP port: a pod without a sender's label times out; a pod with the guard's label connects"
 done_step evidence

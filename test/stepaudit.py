@@ -7,6 +7,7 @@
   analyze LOOP RECORDS SWITCH_A SWITCH_E steps 6 and 7: the loop against the records
 """
 import json
+import re
 import subprocess
 import sys
 import time
@@ -109,7 +110,8 @@ def switch(ns, mode, t0, out, *dumps):
             return ("ambit.wouldRefuse" in d) == audit
         # authorization: the time server's MCP expression is in the authorization in enforce mode; in audit mode
         # the authorization is `true` and the expression is only in the log field ambit.wouldRefuseTool.
-        n = d.count('mcp.tool.target == \\"time\\"')
+        # The refusal reason (ambit.refusal, #564) repeats the rules in the log field: it is not an authorization.
+        n = re.sub(r'"ambit\.refusal": "(?:[^"\\]|\\.)*"', "", d).count('mcp.tool.target == \\"time\\"')
         if n != (1 if audit else (2 if "ambit.wouldRefuseTool" in d else 1)):
             return False
         # Every Model's and router's authorization is the one written; in audit mode a Model's is `true` (or

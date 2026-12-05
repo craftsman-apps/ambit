@@ -188,9 +188,17 @@ type tomlOp struct {
 }
 
 // quotedString is s as a TOML basic string or a YAML double-quoted string. A JSON string is both, except that TOML and
-// YAML refuse a raw DEL (a model ID can hold any character, #547).
+// YAML refuse a raw DEL, and YAML the C1 controls (a model ID can hold any character, #547).
 func quotedString(s string) string {
-	return strings.ReplaceAll(marshalString(s), "\x7f", `\u007f`)
+	var b strings.Builder
+	for _, r := range marshalString(s) {
+		if r >= 0x7f && r <= 0x9f { // DEL and the C1 controls: YAML refuses most of them, and reads U+0085 as a line break
+			fmt.Fprintf(&b, `\u%04x`, r)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func codexProviderLines(in Input) []string {
@@ -521,6 +529,7 @@ func UnplanBlocks(rec *FileRecord, current []byte, exists bool) (*Disconnected, 
 		return nil, err
 	}
 	r.Notes, _ = removeBlocks(t, rec)
+	r.Left = len(r.Notes) // every note of removeBlocks is a block that was edited
 	r.After = t.Bytes()
 	if rec != nil && rec.Created && len(r.After) == 0 {
 		r.Delete, r.RemoveDirs = true, rec.Dirs

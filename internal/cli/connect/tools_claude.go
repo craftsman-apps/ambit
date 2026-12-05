@@ -194,6 +194,7 @@ func UnplanJSON(rec FileRecord, current []byte, exists bool) (*Disconnected, err
 	for _, p := range left {
 		r.Notes = append([]string{dotted(p) + " was changed after connect; left as it is"}, r.Notes...)
 	}
+	r.Left = len(left)
 	r.After = d.Bytes()
 	if string(r.After) == string(NewJSON(d.eol).Bytes()) {
 		switch {

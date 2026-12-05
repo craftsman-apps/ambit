@@ -458,6 +458,9 @@ test("a model ID is one argument in every shell: zsh =, PowerShell and fish quot
     ["fish", "a\\'b", "'a\\\\\\'b'"],
     ["fish", "$HOME", "'$HOME'"],
     ["bash", "", "''"],
+    ["powershell", "@cf/meta/llama-3", "'@cf/meta/llama-3'"],
+    ["bash", "meta@v2", "meta@v2"],
+    ["bash", "a==ls", "'a==ls'"],
   ];
   for (const [sh, id, want] of cases) assert.equal(quoteArg(sh, id), want, `${sh} ${JSON.stringify(id)}`);
 });
@@ -478,4 +481,7 @@ test("Hermes: the default model is a YAML double-quoted string", () => {
   assert.match(yaml("a: b"), /\n {2}default: "a: b"\n/);
   assert.match(yaml('say "hi"'), /\n {2}default: "say \\"hi\\""\n/);
   assert.match(yaml("x\u007fy"), /\n {2}default: "x\\u007fy"\n/);
+  assert.match(yaml("x\u0085y"), /\n {2}default: "x\\u0085y"\n/); // YAML reads a raw U+0085 as a line break
+  assert.match(yaml("x\u0080y"), /\n {2}default: "x\\u0080y"\n/);
+  assert.match(yaml("x\u2028y"), /\n {2}default: "x\\u2028y"\n/);
 });

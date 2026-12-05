@@ -327,3 +327,22 @@ func TestModelArgsQuoteAndOmitListed(t *testing.T) {
 		t.Errorf("models read from the gateway must give no flags: %q", got)
 	}
 }
+
+// The shell of the person: $SHELL when it names bash, zsh or fish (Git Bash on Windows sets it), else PowerShell on Windows.
+func TestTypedShell(t *testing.T) {
+	for _, c := range []struct {
+		goos, shell string
+		want        connect.Shell
+	}{
+		{"linux", "/bin/zsh", connect.Zsh},
+		{"darwin", "/opt/homebrew/bin/fish", connect.Fish},
+		{"windows", "", connect.PowerShell},
+		{"windows", "/usr/bin/bash", connect.Bash},
+		{"linux", "", connect.NoShell},
+	} {
+		d := &connectDeps{GOOS: c.goos, Getenv: func(string) string { return c.shell }}
+		if got := typedShell(d); got != c.want {
+			t.Errorf("%s %q: got %q, want %q", c.goos, c.shell, got, c.want)
+		}
+	}
+}

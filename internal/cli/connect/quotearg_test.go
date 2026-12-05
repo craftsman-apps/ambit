@@ -26,6 +26,9 @@ func TestQuoteArg(t *testing.T) {
 		{"backslash then apostrophe in fish", Fish, `a\'b`, `'a\\\'b'`},
 		{"dollar in fish", Fish, "$HOME", `'$HOME'`},
 		{"empty", Bash, "", `''`},
+		{"a Cloudflare id starts with @: PowerShell splats @name", PowerShell, "@cf/meta/llama-3", `'@cf/meta/llama-3'`},
+		{"an @ inside is plain", Zsh, "meta@v2", "meta@v2"},
+		{"== in zsh with MAGIC_EQUAL_SUBST", Zsh, "a==ls", `'a==ls'`},
 		{"no shell known", NoShell, "a b", `'a b'`},
 	}
 	for _, c := range cases {

@@ -139,11 +139,14 @@ func recordFor(rec connect.FileRecord, before []byte, exists bool) connect.FileR
 	if rec.Earlier == nil {
 		return rec
 	}
-	clean := func(r connect.FileRecord) bool {
+	left := func(r connect.FileRecord) int { // how much of what the record says is not in the file
 		u, err := unplanRecord(r, before, exists)
-		return err == nil && (len(u.Notes) == 0 || u.Delete) // a deleted file matched; its notes name the backup
+		if err != nil {
+			return 1 << 20
+		}
+		return u.Left
 	}
-	if !clean(rec) && clean(*rec.Earlier) {
+	if left(*rec.Earlier) < left(rec) {
 		return *rec.Earlier
 	}
 	return rec
@@ -394,6 +397,9 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 		if err != nil {
 			return planErr(err)
 		}
+		if j.prev != nil && j.prev.Path != j.path { // the same file under another name (a link): keep the name that connect recorded
+			j.plan.Record.Path = j.prev.Path
+		}
 		if j.secret && j.exists && !j.plan.Already {
 			j.plan.Conflicts = append(j.plan.Conflicts, connect.Conflict{What: "the file exists and ambit did not write it", Why: "it may hold another key; --force replaces it (the old file is kept in " + j.path + ".ambit.bak)"})
 		}
@@ -426,7 +432,7 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 		}
 	}
 	if len(conflicts) > 0 && !f.force {
-		args := "ambit connect " + tool + " --url " + url + modelArgs(f.models, listed, connect.DetectShell(d.GOOS, d.Getenv("SHELL"))) + " --force"
+		args := "ambit connect " + tool + " --url " + url + modelArgs(f.models, listed, typedShell(d)) + " --force"
 		if tool == connect.ClaudeDesktopMCP {
 			args = "ambit connect " + tool + " --url " + url + " --force"
 		}
@@ -680,6 +686,15 @@ func first(xs []string) string {
 	return xs[0]
 }
 
+// typedShell is the shell the person types commands in: $SHELL when it names bash, zsh or fish (also in Git Bash on
+// Windows), else PowerShell on Windows.
+func typedShell(d *connectDeps) connect.Shell {
+	if sh := connect.DetectShell("linux", d.Getenv("SHELL")); sh != connect.NoShell {
+		return sh
+	}
+	return connect.DetectShell(d.GOOS, "")
+}
+
 // modelArgs is the --model flags of a command line, quoted for the person's shell where an ID needs it. Models that were read
 // from the gateway give no flags: the command line that the person typed had none.
 func modelArgs(models []string, listed bool, sh connect.Shell) string {
@@ -850,7 +865,10 @@ func toolRecord(st *connect.State, tool, url string, jobs, drops []*job, pending
 	}
 	for _, old := range st.Tools[tool].Files {
 		if !containsPath(jobs, old.Path) && (pending || !gone(old.Path)) {
-			if !pending {
+			if !pending && old.Earlier != nil { // the record of a connect that stopped: the file may still match what it replaced
+				if b, ok, err := readConfig(old.Path); err == nil {
+					old = recordFor(old, b, ok)
+				}
 				old.Earlier = nil
 			}
 			rec.Files = append(rec.Files, old)

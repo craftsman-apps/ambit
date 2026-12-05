@@ -124,14 +124,15 @@ func psQuote(s string) string {
 	return "'" + s + "'"
 }
 
-// plainArg is a word that no shell changes. A word that starts with = is not plain: zsh expands =name to a path.
-var plainArg = regexp.MustCompile(`^[A-Za-z0-9._/:@+-][A-Za-z0-9._/:@+=-]*$`)
+// plainArg is a word that no shell changes. Not plain: a word that starts with = (zsh expands =name to a path), one
+// that starts with @ (PowerShell splats @name) and one with == in it (zsh with MAGIC_EQUAL_SUBST).
+var plainArg = regexp.MustCompile(`^[A-Za-z0-9._/:+-][A-Za-z0-9._/:@+=-]*$`)
 
 // QuoteArg writes s as one argument of a command line for the shell sh (the one the person types in): as it is when
 // no shell changes it, else in single quotes. Windows (PowerShell) doubles a quote character; fish puts a backslash
 // before a quote and before a backslash; bash, zsh and any other shell close the quotes around a quote.
 func QuoteArg(sh Shell, s string) string {
-	if plainArg.MatchString(s) {
+	if plainArg.MatchString(s) && !strings.Contains(s, "==") {
 		return s
 	}
 	switch sh {

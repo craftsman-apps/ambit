@@ -164,7 +164,7 @@ func writeOne(c FileChange) (FileResult, error) {
 		if err := unchanged(); err != nil {
 			return r, err
 		}
-		if err := os.Remove(target); err != nil {
+		if err := os.Remove(c.Path); err != nil { // c.Path, not target: if a link took its place meanwhile, only the link goes
 			return r, writeError(c.Path, err)
 		}
 		for i := len(c.RemoveDirs) - 1; i >= 0; i-- { // innermost first

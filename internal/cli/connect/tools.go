@@ -162,6 +162,7 @@ type Disconnected struct {
 	Delete     bool     // connect made the file and nothing else is in it
 	RemoveDirs []string // directories connect made, to remove when empty
 	Notes      []string // the `!` lines: entries left in place, secrets that were removed
+	Left       int      // how many things connect wrote stay because they changed after connect (the record fits the file when 0)
 }
 
 func (c Conflict) String() string { return c.What + " — " + c.Why }

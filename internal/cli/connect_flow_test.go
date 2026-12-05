@@ -1031,6 +1031,9 @@ func TestConnectAgainInterruptedBeforeTheWriteIsStillUndone(t *testing.T) {
 			t.Fatalf("the command should have been killed:\n%s%s", r.stdout.String(), r.stderr.String())
 		}
 		r.saveState = nil
+		if !strings.Contains(r.readFile(r.statePath), `"pending": true`) {
+			t.Fatal("the state file on disk holds no pending record: the test does not test a crash after the pending save")
+		}
 	}
 	t.Run("claude code: another model", func(t *testing.T) {
 		g, r := newGateway(t), newRig(t)
@@ -1043,6 +1046,37 @@ func TestConnectAgainInterruptedBeforeTheWriteIsStillUndone(t *testing.T) {
 		r.mustRun("disconnect", "claude-code", "--yes")
 		if got := r.readFile(settings); got != seedClaude {
 			t.Fatalf("not the seed:\n%s", got)
+		}
+	})
+	t.Run("claude code: --force over a secret that stays in the backup", func(t *testing.T) {
+		g, r := newGateway(t), newRig(t)
+		settings := r.write(".claude/settings.json", `{"env": {"ANTHROPIC_AUTH_TOKEN": "sk-person"}}`+"\n")
+		args := func(m string) []string {
+			return []string{"connect", "claude-code", "--url", g.URL, "--model", m, "--key-file", r.keyFile(), "--force", "--yes", "--no-test"}
+		}
+		r.mustRun(args("m/one")...)
+		crashed(r, args("m/two")...)
+		r.mustRun("disconnect", "claude-code", "--yes")
+		if got := r.readFile(settings); strings.Contains(got, "m/one") || strings.Contains(got, "m/two") || strings.Contains(got, g.URL) {
+			t.Fatalf("Ambit's entries stay:\n%s", got)
+		}
+	})
+	t.Run("hermes: the key file of a stopped key change, then a connect without --mcp-url", func(t *testing.T) {
+		g, r := newGateway(t), newRig(t)
+		header := filepath.Join(r.home, ".ambit", "hermes-mcp-headers.txt")
+		args := func(key string, withMCP bool) []string {
+			a := []string{"connect", "hermes", "--url", g.URL, "--model", "m", "--key-file", key, "--replace-key", "--yes", "--no-test"}
+			if withMCP {
+				a = append(a, "--mcp-url", mcpAddr)
+			}
+			return a
+		}
+		r.mustRun(args(r.keyFile(), true)...)
+		crashed(r, args(r.write("key2.txt", "ambit_"+strings.Repeat("B", 43)+"\n"), true)...)
+		r.mustRun("connect", "hermes", "--url", g.URL, "--model", "m", "--yes", "--no-test") // keeps the header file record
+		r.mustRun("disconnect", "hermes", "--yes")
+		if r.exists(header) {
+			t.Fatalf("the header file with the key stays: %s", r.readFile(header))
 		}
 	})
 	t.Run("codex: a file name that gets another model", func(t *testing.T) {
@@ -1111,6 +1145,9 @@ func TestCodexHomeThroughALinkIsTheSameFolder(t *testing.T) {
 		if !r.exists(filepath.Join(home, f)) {
 			t.Fatalf("%s is gone after a connect through the other name", f)
 		}
+	}
+	if st := r.readFile(r.statePath); strings.Contains(st, alias) {
+		t.Fatalf("the state file names the files by the other name, which may point somewhere else later:\n%s", st)
 	}
 	r.env["CODEX_HOME"] = home
 	r.mustRun("disconnect", "codex", "--yes")

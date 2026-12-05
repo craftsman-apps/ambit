@@ -223,7 +223,7 @@ func TestHermesForceIsPerEntry(t *testing.T) {
 // A model ID with a comment mark, a colon, a quote, a backslash or a DEL is one string in config.yaml (#547): in
 // YAML `model # beta` as a plain word would be read as `model`.
 func TestHermesModelIDWithSpecialCharacters(t *testing.T) {
-	for _, id := range []string{"model # beta", "a: b", `it"s`, `a\b`, "- x", "x\x7fy", "=x", "'q'", "true", "123", "{a}", "é 日本"} {
+	for _, id := range []string{"model # beta", "a: b", `it"s`, `a\b`, "- x", "x\x7fy", "=x", "'q'", "true", "123", "{a}", "é 日本", "x\u0080y", "x\u0085y", "x\u2028y", "x\u009fy"} {
 		in := hermesIn(hermesSeed, true, nil)
 		in.Model, in.Force = id, true
 		p := mustHermes(t, in)

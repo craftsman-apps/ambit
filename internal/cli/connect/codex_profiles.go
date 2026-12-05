@@ -136,7 +136,7 @@ func UnplanOwnedFile(rec FileRecord, current []byte, exists bool) *Disconnected 
 		return r
 	}
 	if FileSum(current) != rec.SHA256 {
-		r.Notes = append(r.Notes, rec.Path+" was changed after connect; left as it is")
+		r.Notes, r.Left = append(r.Notes, rec.Path+" was changed after connect; left as it is"), 1
 		return r
 	}
 	r.Delete, r.RemoveDirs = true, rec.Dirs

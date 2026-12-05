@@ -38,10 +38,11 @@ const vars = (pairs: [string, string][]): Record<Shell, string> => ({
 const keepShell = "The variables last until you close the terminal. To keep them, add the same lines to your shell profile.";
 const askKey = "It asks for the key (the input is hidden), shows what it will change, and asks before it writes. The key goes to your keychain, not to a config file.";
 // One argument of a command line for a shell, as in QuoteArg in internal/cli/connect/shell.go: as it is when no shell
-// changes it, else in single quotes. A word that starts with = is quoted: zsh expands =name to a path. PowerShell
+// changes it, else in single quotes. A word that starts with = (zsh expands =name to a path) or @ (PowerShell splats
+// @name), or has == in it, is quoted. PowerShell
 // doubles a quote character (' and the four curly ones); fish puts a backslash before ' and before a backslash.
 export function quoteArg(sh: Shell, s: string): string {
-  if (s === "<model-id>" || /^[A-Za-z0-9._/:@+-][A-Za-z0-9._/:@+=-]*$/.test(s)) return s;
+  if (s === "<model-id>" || (/^[A-Za-z0-9._/:+-][A-Za-z0-9._/:@+=-]*$/.test(s) && !s.includes("=="))) return s;
   if (sh === "powershell") return `'${s.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
   if (sh === "fish") return `'${s.replace(/[\\']/g, "\\$&")}'`;
   return `'${s.replace(/'/g, `'\\''`)}'`;
@@ -97,10 +98,12 @@ const connectWithMcp = (tool: string, llm: string, ms: string[], mcp: string, sc
 // from the gateway. Codex has no model list for a custom provider: config.toml has the default model, and each model
 // has a profile file (Codex 0.134.0 and later reads $CODEX_HOME/<name>.config.toml for codex --profile <name>).
 const several = (ms: string[], text: string) => (ms.length > 1 ? [text] : []);
-// A TOML basic string and a YAML double-quoted string (a JSON string, but a raw DEL is allowed in neither). A lone surrogate cannot be written in TOML:
-// it becomes U+FFFD, as the CLI does. The same as quotedString in internal/cli/connect/tools_codex.go.
+// A TOML basic string and a YAML double-quoted string (a JSON string, but DEL and the C1 controls are escaped, and so are
+// U+2028 and U+2029, as Go does). A lone surrogate cannot be written in TOML: it becomes U+FFFD, as the CLI does.
+// The same as quotedString in internal/cli/connect/tools_codex.go.
 const quotedStr = (s: string) =>
-  JSON.stringify(s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\ufffd")).replace(/\u007f/g, "\\u007f");
+  JSON.stringify(s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\ufffd"))
+    .replace(/[\u007f-\u009f\u2028\u2029]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 // A plain name from a model ID: lowercase letters and digits joined by single dashes, at most 48 characters. The same as
 // codexProfileName and CodexProfiles in internal/cli/connect/codex_profiles.go (the Go test compares the texts, and both
 // test files have the same name cases). Models with one name get -2, -3, ... in the byte order of their IDs.

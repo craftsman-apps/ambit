@@ -30,8 +30,9 @@ type fakeIssuer struct {
 	connector string
 	email     string
 	groups    []string
-	badPKCE   bool   // set when the token request's verifier did not match
-	public    string // issuer the tokens and discovery name; srv.URL unless set (Dex behind a public URL)
+	claims    map[string]any // set on top of the ID token claims; a nil value removes the claim
+	badPKCE   bool           // set when the token request's verifier did not match
+	public    string         // issuer the tokens and discovery name; srv.URL unless set (Dex behind a public URL)
 }
 
 // iss is the issuer URL the fake advertises: the public URL when set, else the server's own.
@@ -71,12 +72,20 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 			return
 		}
-		idt := f.sign(t, map[string]any{
+		claims := map[string]any{
 			"iss": f.iss(), "sub": "user-1", "aud": "ambit-console",
 			"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "nonce": f.nonce,
 			"email": f.email, "email_verified": true, "name": "Admin", "groups": f.groups,
 			"federated_claims": map[string]string{"connector_id": f.connector, "user_id": "user-1"},
-		})
+		}
+		for k, v := range f.claims {
+			if v == nil {
+				delete(claims, k)
+			} else {
+				claims[k] = v
+			}
+		}
+		idt := f.sign(t, claims)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"access_token": "at", "token_type": "Bearer", "expires_in": 3600, "id_token": idt})
 	})

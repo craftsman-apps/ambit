@@ -87,7 +87,7 @@ const connectWithMcp = (tool: string, llm: string, ms: string[], mcp: string, sc
 // has a profile file (Codex 0.134.0 and later reads $CODEX_HOME/<name>.config.toml for codex --profile <name>).
 const several = (ms: string[], text: string) => (ms.length > 1 ? [text] : []);
 // A TOML basic string (a JSON string, but a raw DEL is not allowed in TOML). A lone surrogate cannot be written in TOML:
-// it becomes U+FFFD, as the CLI does. The same as tomlString in internal/cli/connect/tools_codex.go.
+// it becomes U+FFFD, as the CLI does. The same as quotedString in internal/cli/connect/tools_codex.go.
 const tomlStr = (s: string) =>
   JSON.stringify(s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\ufffd")).replace(/\u007f/g, "\\u007f");
 // A plain name from a model ID: lowercase letters and digits joined by single dashes, at most 48 characters. The same as

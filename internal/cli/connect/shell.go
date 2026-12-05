@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -121,6 +122,25 @@ func psQuote(s string) string {
 		s = strings.ReplaceAll(s, string(q), string(q)+string(q))
 	}
 	return "'" + s + "'"
+}
+
+// plainArg is a word that no shell changes. A word that starts with = is not plain: zsh expands =name to a path.
+var plainArg = regexp.MustCompile(`^[A-Za-z0-9._/:@+-][A-Za-z0-9._/:@+=-]*$`)
+
+// QuoteArg writes s as one argument of a command line for the shell sh (the one the person types in): as it is when
+// no shell changes it, else in single quotes. Windows (PowerShell) doubles a quote character; fish puts a backslash
+// before a quote and before a backslash; bash, zsh and any other shell close the quotes around a quote.
+func QuoteArg(sh Shell, s string) string {
+	if plainArg.MatchString(s) {
+		return s
+	}
+	switch sh {
+	case PowerShell:
+		return psQuote(s)
+	case Fish:
+		return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
+	}
+	return Quote("linux", s)
 }
 
 // WrapperLines are the lines of the function, quoted for the shell. Everything the shell could read in the path

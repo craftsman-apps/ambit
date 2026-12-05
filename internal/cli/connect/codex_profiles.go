@@ -94,7 +94,7 @@ func CodexProfileCommand(name string) string { return "codex --profile " + name 
 // CodexProfileFile is the content of a profile file. The comment has only the name, never the model ID: an ID is data.
 func CodexProfileFile(name, model string) []byte {
 	return []byte("# Written by `ambit connect codex`; `ambit disconnect codex` removes it. Start Codex with it: " + CodexProfileCommand(name) +
-		"\nmodel = " + tomlString(model) + "\nmodel_provider = \"ambit\"\n")
+		"\nmodel = " + quotedString(model) + "\nmodel_provider = \"ambit\"\n")
 }
 
 // CodexProfilesNote says how a person uses another model with Codex. The console's Codex tab has the same text (the

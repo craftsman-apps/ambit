@@ -303,11 +303,27 @@ func TestConnectRefreshKeepsTheOriginalModelUndoable(t *testing.T) {
 	}
 }
 
+// The command that the conflict message prints is for the shell the person types in (#547).
+func TestModelArgsForTheShell(t *testing.T) {
+	for _, c := range []struct {
+		sh   connect.Shell
+		want string
+	}{
+		{connect.Zsh, ` --model '=x' --model 'it'\''s'`},
+		{connect.Fish, ` --model '=x' --model 'it\'s'`},
+		{connect.PowerShell, ` --model '=x' --model 'it''s'`},
+	} {
+		if got := modelArgs([]string{"=x", "it's"}, false, c.sh); got != c.want {
+			t.Errorf("%s: got %s, want %s", c.sh, got, c.want)
+		}
+	}
+}
+
 func TestModelArgsQuoteAndOmitListed(t *testing.T) {
-	if got := modelArgs([]string{"google/gemma-4-31b-it:free", "my model; rm x"}, false); got != " --model google/gemma-4-31b-it:free --model 'my model; rm x'" {
+	if got := modelArgs([]string{"google/gemma-4-31b-it:free", "my model; rm x"}, false, connect.Zsh); got != " --model google/gemma-4-31b-it:free --model 'my model; rm x'" {
 		t.Errorf("got %q", got)
 	}
-	if got := modelArgs([]string{"a", "b"}, true); got != "" {
+	if got := modelArgs([]string{"a", "b"}, true, connect.Zsh); got != "" {
 		t.Errorf("models read from the gateway must give no flags: %q", got)
 	}
 }

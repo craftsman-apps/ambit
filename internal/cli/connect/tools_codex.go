@@ -187,8 +187,9 @@ type tomlOp struct {
 	pad           bool
 }
 
-// tomlString is s as a TOML basic string. JSON strings are TOML strings, except that TOML refuses a raw DEL.
-func tomlString(s string) string {
+// quotedString is s as a TOML basic string or a YAML double-quoted string. A JSON string is both, except that TOML and
+// YAML refuse a raw DEL (a model ID can hold any character, #547).
+func quotedString(s string) string {
 	return strings.ReplaceAll(marshalString(s), "\x7f", `\u007f`)
 }
 
@@ -196,12 +197,12 @@ func codexProviderLines(in Input) []string {
 	return []string{
 		"[model_providers.ambit]",
 		`name = "Ambit"`,
-		"base_url = " + tomlString(in.URL+"/v1"),
+		"base_url = " + quotedString(in.URL+"/v1"),
 		`wire_api = "responses"`,
 		"",
 		"[model_providers.ambit.auth]",
-		"command = " + tomlString(in.AmbitPath),
-		`args = ["key", "print", "--url", ` + tomlString(in.URL) + `]`,
+		"command = " + quotedString(in.AmbitPath),
+		`args = ["key", "print", "--url", ` + quotedString(in.URL) + `]`,
 	}
 }
 
@@ -253,7 +254,7 @@ func PlanCodex(in Input) (*Plan, error) {
 	var top []string
 	for _, k := range []struct{ key, want string }{{"model", in.Model}, {"model_provider", "ambit"}} {
 		v, ok := origMap[k.key]
-		newLine := k.key + " = " + tomlString(k.want)
+		newLine := k.key + " = " + quotedString(k.want)
 		switch {
 		case !ok:
 			top = append(top, newLine)

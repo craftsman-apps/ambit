@@ -426,7 +426,7 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 		}
 	}
 	if len(conflicts) > 0 && !f.force {
-		args := "ambit connect " + tool + " --url " + url + modelArgs(f.models, listed) + " --force"
+		args := "ambit connect " + tool + " --url " + url + modelArgs(f.models, listed, connect.DetectShell(d.GOOS, d.Getenv("SHELL"))) + " --force"
 		if tool == connect.ClaudeDesktopMCP {
 			args = "ambit connect " + tool + " --url " + url + " --force"
 		}
@@ -680,18 +680,15 @@ func first(xs []string) string {
 	return xs[0]
 }
 
-// modelArgs is the --model flags of a command line, quoted for a POSIX shell where an ID needs it. Models that were read
+// modelArgs is the --model flags of a command line, quoted for the person's shell where an ID needs it. Models that were read
 // from the gateway give no flags: the command line that the person typed had none.
-func modelArgs(models []string, listed bool) string {
+func modelArgs(models []string, listed bool, sh connect.Shell) string {
 	if listed {
 		return ""
 	}
 	var b strings.Builder
 	for _, m := range models {
-		if strings.Trim(m, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/:@+=-") != "" {
-			m = connect.Quote("linux", m)
-		}
-		b.WriteString(" --model " + m)
+		b.WriteString(" --model " + connect.QuoteArg(sh, m))
 	}
 	return b.String()
 }

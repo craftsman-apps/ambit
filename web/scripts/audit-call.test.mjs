@@ -58,6 +58,48 @@ test("a call made by a console test button says so in the call panel; a normal c
   assert.equal(facts(base).Test, undefined);
 });
 
+// #564: a refusal says why; a reason or a Budget limit makes the call a refusal whatever the status says.
+import { refused, failed } from "../src/lib/audit-call.ts";
+
+test("a refusal reason is a refusal and is told in words; a call with none has no line", () => {
+  const c = { ...base, status: "403", error: "authorization failed", refusal: "offboarded" };
+  assert.equal(facts(c)["Why refused"], "The person was offboarded (deactivated)");
+  assert.equal(facts({ ...base, status: "200" })["Why refused"], undefined);
+  // a tool call refused by the MCP policy is a JSON-RPC error with status 200 and no known error text
+  const tool = { ...base, status: "200", error: "something the console does not know", refusal: "no-rule" };
+  assert.equal(refused(tool), true);
+  assert.equal(failed(tool), false);
+  assert.equal(outcome(tool), "Refused by policy");
+  assert.equal(facts({ ...base, status: "403", refusal: "a-code-of-a-later-version" })["Why refused"], "a-code-of-a-later-version");
+});
+
+// S1 of the security review of #570: a reason alone does not make a served call a refusal (a rules change leaves the access log with
+// the old rules for a short time).
+test("a call with a reason that was served is not a refusal, and shows no reason", () => {
+  const served = { ...base, status: "200", error: "", refusal: "no-rule" };
+  assert.equal(refused(served), false);
+  assert.equal(outcome(served), "OK");
+  assert.equal(facts(served)["Why refused"], undefined);
+  assert.equal(refused({ ...served, status: "403" }), true);
+  assert.equal(refused({ ...served, error: "authorization denied for tool" }), true);
+});
+
+test("a 429 names the Budget limit; a 429 of a model provider stays a failure", () => {
+  const c = { ...base, status: "429", error: "rate limit exceeded", limit: "user:requests:day", limitGroup: "eng" };
+  assert.equal(facts(c)["Which limit"], "The person's requests limit per day (group eng)");
+  assert.equal(facts({ ...c, limit: "group:dollars:day,user:dollars:day", limitGroup: "eng,ops" })["Which limit"], "The group's dollars limit per day or The person's dollars limit per day (group eng,ops)");
+  assert.equal(refused({ ...base, status: "429", error: "", limit: "group:requests:minute" }), true);
+  assert.equal(refused({ ...base, status: "429", error: "overloaded" }), false);
+  assert.equal(failed({ ...base, status: "429", error: "overloaded" }), true);
+});
+
+test("an invalid key shows its prefix, and the agent when a stop deleted the key; a valid key shows neither", () => {
+  const c = { ...base, identity: "invalid key", email: "", status: "403", refusal: "invalid-key", keyPrefix: "ambit_Ab12", keyAgent: "grok-bot" };
+  assert.equal(facts(c)["The key"], "starts with ambit_Ab12; probably a key of agent grok-bot that a stop deleted (the first 10 characters match, which is not proof)");
+  assert.equal(facts({ ...c, keyAgent: undefined })["The key"], "starts with ambit_Ab12");
+  assert.equal(facts({ ...c, identity: "key", keyPrefix: "" })["The key"], undefined);
+});
+
 test("masked personal data: the panel says how many places and that the data is not recorded; no masking, no line", () => {
   assert.equal(facts({ ...base, method: "tools/call", masking: { count: 3 } })["Personal data masked"], "3 places in the result (the data is not recorded)");
   assert.equal(facts({ ...base, method: "tools/call", masking: { count: 1 } })["Personal data masked"], "1 place in the result (the data is not recorded)");

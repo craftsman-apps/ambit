@@ -158,10 +158,11 @@ func TestAgentFormsFromADisplayName(t *testing.T) {
 	if code, c := itself("Report"); code != http.StatusCreated || !regexp.MustCompile(`^report-[a-z0-9]{4}$`).MatchString(c.Name) {
 		t.Errorf("a name taken by a service account: %d %+v", code, c)
 	}
-	// A person's agent keeps its name with six random letters; the display name keeps every character.
+	// A person's agent keeps its name with six random letters, made like every other name (an accent is dropped: für
+	// gives fur, #503); the display name keeps every character.
 	r := f.call(t, "POST", "/api/agents", ana, map[string]any{"displayName": "Grok ✓ für Vertrieb", "platform": "grok"})
 	p := decodeAs[agentView](t, r.Body.String())
-	if r.Code != http.StatusCreated || p.DisplayName != "Grok ✓ für Vertrieb" || !regexp.MustCompile(`^grok-f-r-vertrieb-[a-z0-9]{6}$`).MatchString(p.Name) {
+	if r.Code != http.StatusCreated || p.DisplayName != "Grok ✓ für Vertrieb" || !regexp.MustCompile(`^grok-fur-vertrieb-[a-z0-9]{6}$`).MatchString(p.Name) {
 		t.Errorf("person mode: %d %+v", r.Code, p)
 	}
 	for _, c := range []struct {
@@ -249,6 +250,15 @@ func TestAccessRuleErrorsNameTheirFieldAndSayWhy(t *testing.T) {
 		p := problem(t, r.Body.String())
 		if r.Code != http.StatusBadRequest || p.Field != c.field || !strings.Contains(p.Error, c.text) {
 			t.Errorf("%s: %d %s; want field %q containing %q", c.what, r.Code, r.Body, c.field, c.text)
+		}
+	}
+}
+
+// A person's agent name starts with the same slug as every other name (#503): Zürich is zurich, not z-rich.
+func TestPersonAgentNameStemDropsAccents(t *testing.T) {
+	for display, want := range map[string]string{"Zürich": "zurich", "Grok ✓ für Vertrieb": "grok-fur-vertrieb", "日本語": "agent", "x" + strings.Repeat("y", 40): "x" + strings.Repeat("y", 23)} {
+		if got := agentSlug(display); got != want {
+			t.Errorf("agentSlug(%q) = %q, want %q", display, got, want)
 		}
 	}
 }

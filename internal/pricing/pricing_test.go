@@ -82,3 +82,29 @@ func TestMicros(t *testing.T) {
 		}
 	}
 }
+
+// #523: the cached-input price is optional. Models that share a name and the main prices stay priced; the cached price
+// is kept only when they all agree on it.
+func TestByModelCachedInputPrice(t *testing.T) {
+	price := func(cached string) *v1.ModelPrice {
+		return &v1.ModelPrice{InputPerMillionTokens: "3", OutputPerMillionTokens: "15", CachedInputPerMillionTokens: cached}
+	}
+	model := func(name string, p *v1.ModelPrice) v1.Model {
+		return v1.Model{Spec: v1.ModelSpec{Model: name, Price: p}}
+	}
+	got := ByModel([]v1.Model{
+		model("one", price("0.3")),
+		model("agree", price("0.3")), model("agree", price("0.3")),
+		model("differ", price("0.3")), model("differ", price("")),
+		model("conflict", price("0.3")), model("conflict", &v1.ModelPrice{InputPerMillionTokens: "4", OutputPerMillionTokens: "15", CachedInputPerMillionTokens: "0.3"}),
+	})
+	if got["one"].CachedInputPerMillionTokens != "0.3" || got["agree"].CachedInputPerMillionTokens != "0.3" {
+		t.Errorf("a cached price all Models agree on is lost: %+v", got)
+	}
+	if p, ok := got["differ"]; !ok || p.InputPerMillionTokens != "3" || p.CachedInputPerMillionTokens != "" {
+		t.Errorf("Models that differ only in the cached price must stay priced, with none: %+v %v", p, ok)
+	}
+	if _, ok := got["conflict"]; ok {
+		t.Error("Models with different input prices must have no price")
+	}
+}

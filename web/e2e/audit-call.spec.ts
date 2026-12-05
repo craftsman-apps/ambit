@@ -16,7 +16,12 @@ const denied = { ...base, time: "2026-12-04T09:56:00Z", callId: "call-denied", r
 const agent = { ...base, time: "2026-12-04T09:55:00Z", callId: "call-agent", route: "ambit/mcp", method: "tools/call", server: "crm", tool: "read_contact", identity: "key", keyId: "bbbbbbbbbbbb",
   agent: "grok-bot-x7k2pq", agentMode: "person", agentOwnerAtIssue: "user09@example.com", agentOwnerNow: "user02@example.com", platformDeclared: "grok", ingress: "public" };
 const noId = { ...base, time: "2026-12-04T09:54:00.123456789Z", model: "mock/echo", status: "429", error: "rate limit exceeded", identity: "jwt" }; // an LLM call has no call ID: it is named by its time
-const all = [llm, mcp, denied, agent, noId];
+// #564: why the gateway refused a call, the Budget limit of a 429, and the key of a stopped agent
+const noRule = { ...base, time: "2026-12-04T09:53:00Z", callId: "call-no-rule", model: "gpt-4o", status: "403", identity: "key", keyId: "aaaaaaaaaaaa", refusal: "no-rule", path: "/v1/chat/completions", ingress: "private" };
+const limited = { ...base, time: "2026-12-04T09:52:00Z", callId: "call-limit", model: "mock/echo", status: "429", identity: "jwt", limit: "group:dollars:day", limitGroup: "eng", path: "/v1/chat/completions" };
+const deletedKey = { ...base, time: "2026-12-04T09:51:00Z", callId: "call-deleted", route: "ambit/mcp", email: "", status: "403", identity: "invalid key", clientAddress: "10.0.0.7", path: "/mcp",
+  refusal: "invalid-key", keyPrefix: "ambit_ab12", keyAgent: "grok-bot-x7k2pq" };
+const all = [llm, mcp, denied, agent, noId, noRule, limited, deletedKey];
 
 type Seen = URLSearchParams[];
 async function setup(page: Page, o: { seen?: Seen; byCall?: (q: URLSearchParams) => { status?: number; body: unknown; delay?: number } } = {}) {
@@ -67,7 +72,7 @@ const noIdKey = "at-" + noId.time;
 test("every row is one line, and a row click opens the panel with the call ID in the address", async ({ page }) => {
   await setup(page);
   await page.goto("/audit?from=2026-12-03&to=2026-12-04");
-  await expect(page.getByTestId("audit-row")).toHaveCount(5);
+  await expect(page.getByTestId("audit-row")).toHaveCount(8);
   const h = await page.getByTestId("audit-row").evaluateAll((rows) => rows.map((r) => r.getBoundingClientRect().height));
   expect(Math.max(...h) - Math.min(...h)).toBeLessThan(4); // a call with an agent, an injection finding and a compression has the height of the plainest one
   await rowOf(page, "call-llm").locator("td").first().click();
@@ -114,6 +119,22 @@ test("a refused call: the reason, the audit-only verdict and the rules version",
   await expect(p.getByTestId("problems")).toContainText("Reason: authorization denied for tool delete_repo");
   await expect(p).toContainText("Would be refused");
   await expect(p).toContainText("refuse:tool (rules version 3f9a1c2b7d10)");
+});
+
+test("a refused call says why: the reason, the Budget limit of a 429, and the agent of a deleted key", async ({ page }) => {
+  await setup(page);
+  await page.goto("/audit?from=2026-12-03&to=2026-12-04&call=call-no-rule");
+  const fact = (label: string) => panel(page).getByText(label, { exact: true }).locator("xpath=following-sibling::dd[1]");
+  await expect(fact("Why refused")).toHaveText("No access rule lets this person use the model, server or tool");
+  await expect(panel(page)).toContainText("Refused by policy");
+  await snap(page, "audit-call-refused");
+  await page.goto("/audit?from=2026-12-03&to=2026-12-04&call=call-limit");
+  await expect(fact("Which limit")).toHaveText("The group's dollars limit per day (group eng)");
+  await expect(panel(page)).toContainText("Refused by policy");
+  await page.goto("/audit?from=2026-12-03&to=2026-12-04&call=call-deleted");
+  await expect(fact("Why refused")).toHaveText("The key was not valid: it is unknown, deleted, revoked or expired");
+  await expect(fact("The key")).toHaveText("starts with ambit_ab12; probably a key of agent grok-bot-x7k2pq that a stop deleted (the first 10 characters match, which is not proof)");
+  await expect(panel(page)).not.toContainText("ambit_ab12" + "x");
 });
 
 test("an agent call: the agent, its mode, the declared platform, and the owner then and now", async ({ page }) => {

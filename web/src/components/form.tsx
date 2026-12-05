@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { ApiError } from "@/api";
 import { Button } from "@/components/ui/button";
 import { listLabels, savedAsNote, sentence, type Problem } from "@/lib/forms";
@@ -55,14 +55,28 @@ export function NameField({ value, onChange, error, label = "Name", placeholder,
   );
 }
 
+// A short fingerprint of the form's values, for "has anything changed". The values hold keys and key files: the page keeps
+// only this number, never a copy of them.
+const fingerprint = (values: unknown) => {
+  const t = JSON.stringify(values) ?? "";
+  let a = 0xdeadbeef, b = 0x41c6ce57; // cyrb53
+  for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return `${t.length}:${(b >>> 0).toString(16)}${(a >>> 0).toString(16)}`;
+};
+
 type Mutation = { isError: boolean; error: Error | null; isPending: boolean; submittedAt: number };
 
 // The answer to the last request, for as long as the form still holds what was sent: a person who edits a field
-// has dealt with that answer, so it goes away.
-function useFreshError(m: Mutation, values: unknown): ApiError | null {
-  const now = JSON.stringify(values);
+// has dealt with that answer, so it goes away. submitted: the values at the moment the person pressed the button. A
+// person who corrects a value while the request runs has dealt with the answer too, so the values to compare are those
+// of the press, not those at the time the answer arrives (#503). Without a press (a request started by other code)
+// the values at the arrival are used. Values are compared by fingerprint (see above).
+function useFreshError(m: Mutation, values: unknown, submitted: string | null): ApiError | null {
+  const now = fingerprint(values);
   const [sent, setSent] = useState<{ at: number; values: string } | null>(null);
-  if (m.isError && sent?.at !== m.submittedAt) setSent({ at: m.submittedAt, values: now });
+  if (m.isError && sent?.at !== m.submittedAt) setSent({ at: m.submittedAt, values: submitted ?? now });
   if (!m.isError || !m.error || sent?.at !== m.submittedAt || sent.values !== now) return null;
   return m.error instanceof ApiError ? m.error : new ApiError(m.error.message, 0);
 }
@@ -74,7 +88,12 @@ export function useCreateForm({ problems, fields, mutation, values, send }: {
 }) {
   const [pressed, setPressed] = useState(false);
   const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
-  const server = useFreshError(mutation, values);
+  const [submitted, setSubmitted] = useState<string | null>(null);
+  const server = useFreshError(mutation, values, submitted);
+  // A press on a button blurs the field that has the focus. The field's "missing" mistake must not appear then: it
+  // would move the button before the mouse is released and the click would be lost (#538). The press shows every
+  // mistake itself, after the click.
+  const pressing = useRef(false);
   const errors: Record<string, string> = {};
   for (const p of problems) if (!p.missing || pressed || left.has(p.field)) errors[p.field] = p.message;
   let formError: string | null = null;
@@ -87,9 +106,17 @@ export function useCreateForm({ problems, fields, mutation, values, send }: {
     errors, formError, problems,
     form: {
       noValidate: true as const,
+      onPointerDownCapture: (e: React.PointerEvent<HTMLFormElement>) => {
+        if (!(e.target as HTMLElement).closest?.("button")) return;
+        pressing.current = true;
+        // A press that becomes a scroll or is cancelled ends with pointercancel, not pointerup.
+        const done = () => { pressing.current = false; document.removeEventListener("pointerup", done); document.removeEventListener("pointercancel", done); };
+        document.addEventListener("pointerup", done);
+        document.addEventListener("pointercancel", done);
+      },
       onBlur: (e: React.FocusEvent<HTMLFormElement>) => {
         const f = (e.target as HTMLElement).dataset?.field;
-        if (f && !left.has(f)) setLeft(new Set(left).add(f));
+        if (f && !pressing.current && !left.has(f)) setLeft(new Set(left).add(f));
       },
       onSubmit: (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
@@ -100,6 +127,7 @@ export function useCreateForm({ problems, fields, mutation, values, send }: {
           requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
           return;
         }
+        setSubmitted(fingerprint(values));
         send();
       },
     },

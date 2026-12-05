@@ -377,7 +377,7 @@ accessRules:
 evidence:
   # Audit trail: the gateway's access logs through an OpenTelemetry Collector into ClickHouse, searchable
   # in the console (Audit, Usage). Every call is kept, denied ones included, for `retention`. The Usage summary table
-  # (ambit_calls_daily_v2) also keeps each person's email and key ID for `retention` (docs/usage.md).
+  # (ambit_calls_daily_v3) also keeps each person's email and key ID for `retention` (docs/usage.md).
   enabled: false
   retention: 8760h  # one year
   # How long the daily summaries behind the Savings page are kept (counts only: no email, no content; group names are

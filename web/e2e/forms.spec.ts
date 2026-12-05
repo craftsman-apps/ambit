@@ -216,6 +216,83 @@ test("access rule: a display name, and who and what must be chosen, each with it
   expect(sent[0].body).toMatchObject({ displayName: "Finance: payments / Zürich", allSignedIn: true, models: ["nemotron-3-super"] });
 });
 
+// #538: the click on the button blurs the Name field. Its "Give a name." must not move the button before the mouse is
+// released: a real mouse click (not Enter) must reach the button and show every mistake.
+test("a mouse click on the button reaches it when the Name field has the focus and is empty", async ({ page }) => {
+  await setup(page);
+  await signIn(page);
+  await page.goto("/access-rules");
+  await page.getByRole("button", { name: "New rule" }).click();
+  const form = page.getByRole("form", { name: "New access rule" });
+  await form.getByLabel("Name", { exact: true }).focus();
+  await form.getByRole("button", { name: "Create rule" }).click();
+  // The press shows every mistake at once; a blur alone would show only the name's.
+  await expect(form.getByRole("alert").filter({ hasText: "Choose who the rule lets in" })).toBeVisible();
+  await expect(form.getByRole("alert").filter({ hasText: "Give a name." })).toBeVisible();
+});
+
+test("an empty Name field still shows its mistake when the person leaves it for another field", async ({ page }) => {
+  await setup(page);
+  await signIn(page);
+  await page.goto("/access-rules");
+  await page.getByRole("button", { name: "New rule" }).click();
+  const form = page.getByRole("form", { name: "New access rule" });
+  await form.getByLabel("Name", { exact: true }).focus();
+  await form.getByLabel("Everyone signed in").focus();
+  await expect(form.getByRole("alert").filter({ hasText: "Give a name." })).toBeVisible();
+});
+
+// #503: a person who corrects a value while the request runs has dealt with the answer: it is not shown at the new value.
+test("model: an answer that arrives after the person corrected the field is not shown at the corrected value", async ({ page }) => {
+  await setup(page);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  await page.route("**/api/models", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await gate;
+    return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "The provider does not know this model.", field: "model" }) });
+  });
+  await signIn(page);
+  await page.goto("/models");
+  await page.getByRole("button", { name: "Add model" }).click();
+  const form = page.getByRole("form", { name: "Add model" });
+  await form.getByLabel("Name", { exact: true }).fill("Mini");
+  await form.getByLabel("Model ID").fill("gpt-4o-mni");
+  await form.getByLabel("API key").fill("sk-not-a-real-key");
+  await form.getByRole("button", { name: "Create model" }).click();
+  await form.getByLabel("Model ID").fill("gpt-4o-mini"); // corrected while the request runs
+  const answered = page.waitForResponse((r) => r.url().endsWith("/api/models") && r.request().method() === "POST");
+  release();
+  await answered;
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))); // the answer has been drawn
+  await expect(form.getByRole("alert")).toHaveCount(0);
+  await expect(form.getByLabel("Model ID")).not.toHaveAttribute("aria-invalid", "true");
+});
+
+test("model: Azure resource name and AWS keys are checked in the browser with the reason at their own field", async ({ page }) => {
+  await setup(page);
+  await signIn(page);
+  await page.goto("/models");
+  await page.getByRole("button", { name: "Add model" }).click();
+  const form = page.getByRole("form", { name: "Add model" });
+  await form.getByLabel("Name", { exact: true }).fill("Azure one");
+  await form.getByLabel("Model ID").fill("gpt-5.2");
+  await form.getByLabel("Provider").selectOption("Azure");
+  await form.getByLabel("Azure resource name").fill("A_");
+  await form.getByLabel("API key").fill("sk-not-a-real-key");
+  await form.getByRole("button", { name: "Create model" }).click();
+  await expect(form.getByLabel("Azure resource name")).toHaveAttribute("aria-invalid", "true");
+  await expect(form.getByRole("alert").filter({ hasText: "lowercase letters, digits and dashes, 2 to 64 characters" })).toBeVisible();
+  await form.getByLabel("Provider").selectOption("Bedrock");
+  await form.getByLabel("AWS access key ID").fill("AKIAFAKE0123456789AB");
+  await form.getByLabel("AWS secret access key").fill("has a space");
+  await form.getByLabel("AWS session token").fill("a b");
+  await form.getByRole("button", { name: "Create model" }).click();
+  await expect(form.getByLabel("AWS secret access key")).toHaveAttribute("aria-invalid", "true");
+  await expect(form.getByLabel("AWS session token")).toHaveAttribute("aria-invalid", "true");
+  await expect(form.getByLabel("AWS access key ID")).not.toHaveAttribute("aria-invalid", "true");
+});
+
 // The Apps page reads /api/apps and /api/presets; setup() answers every other list with [].
 async function appsMocks(page: Page) {
   const app = { name: "github", displayName: "GitHub", authorizationURL: "", tokenURL: "https://github.com/login/oauth/access_token", revocationURL: "", clientID: "c", scopes: [], ready: "True", message: "", gitManaged: false, createdBy: "x", bound: true };

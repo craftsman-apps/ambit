@@ -235,8 +235,8 @@ test("Audit filters: agent, declared platform and entrance; the agent badge; own
   expect(download.suggestedFilename()).toMatch(/^audit-grok-/);
   const text = (await (await import("node:fs/promises")).readFile((await download.path())!, "utf8"));
   const [head, row1] = text.split("\n");
-  expect(head.endsWith(",agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,call_id,masked_places,withheld_reason")).toBe(true);
-  expect(row1.endsWith('"grok-bot-x7k2pq","person","user09@example.com","user02@example.com","grok","","","public","call-2026-11-25T09:00:00Z","",""')).toBe(true); // then the call ID, masked_places and withheld_reason (empty here)
+  expect(head.endsWith(",agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,call_id,masked_places,withheld_reason,refusal,limit,limit_group,key_prefix,key_agent")).toBe(true);
+  expect(row1.endsWith('"grok-bot-x7k2pq","person","user09@example.com","user02@example.com","grok","","","public","call-2026-11-25T09:00:00Z","","","","","","",""')).toBe(true); // then the call ID, masked_places, withheld_reason and the five columns of #564 (empty here)
 });
 
 test("Audit: switching to another search sends only what applies to it", async ({ page }) => {

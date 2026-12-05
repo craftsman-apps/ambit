@@ -161,6 +161,8 @@ func TestInvalidRequestsAreRefusedWithReason(t *testing.T) {
 		{RequestInput{ServerName: "Everything", Image: echoDigest}, "lowercase"},
 		{RequestInput{ServerName: "everything", Image: echoDigest, Transport: "websocket"}, "must be stdio"},
 		{RequestInput{ServerName: "time", Image: timeDigest}, "already exists"},
+		// An explicit name does not lift the shared display-name limit: 100 characters, as in every create form (#474, #503).
+		{RequestInput{ServerName: "everything", DisplayName: strings.Repeat("x", 101), Image: echoDigest}, "too long: at most 100 characters (you typed 101)"},
 	} {
 		r := do(t, h, "POST", "/api/server-requests", user01, tc.in)
 		if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), tc.want) {

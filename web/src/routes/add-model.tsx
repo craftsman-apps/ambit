@@ -40,7 +40,7 @@ export function KeyFields({ provider, v, set, fresh, errors }: { provider: strin
     <div className="grid gap-3 sm:grid-cols-2">
       <Field name="accessKey" label={`${pre}AWS access key ID`} error={errors?.accessKey}>{(p) => <input {...p} {...secret} value={v.accessKey} onChange={(e) => set({ ...v, accessKey: e.target.value })} required={req} />}</Field>
       <Field name="secretKey" label={`${pre}AWS secret access key`} error={errors?.secretKey}>{(p) => <input {...p} {...secret} value={v.secretKey} onChange={(e) => set({ ...v, secretKey: e.target.value })} required={req} />}</Field>
-      <Field name="sessionToken" label="AWS session token" optional hint="Only for temporary keys (access key ID ASIA...).">{(p) => <input {...p} {...secret} value={v.sessionToken} onChange={(e) => set({ ...v, sessionToken: e.target.value })} />}</Field>
+      <Field name="sessionToken" label="AWS session token" optional hint="Only for temporary keys (access key ID ASIA...)." error={errors?.sessionToken}>{(p) => <input {...p} {...secret} value={v.sessionToken} onChange={(e) => set({ ...v, sessionToken: e.target.value })} />}</Field>
     </div>
   );
   if (provider === "VertexAI") return (
@@ -104,7 +104,7 @@ export function AddModel({ onDone }: { onDone: () => void }) {
   const values = { displayName, provider, modelID, baseURL, azure, region, projectId, credentials, secretName, keys };
   const problems = modelProblems({ displayName, provider, modelID, baseURL, azure, projectId, credentials, secretName, keys });
   const f = useCreateForm({ problems, mutation: save, values, send: () => save.mutate(),
-    fields: ["displayName", "name", "provider", "model", "baseURL", "azureResourceName", "azureProjectName", "projectId", "credentials", "secretName", "key", "apiKey", "accessKey", "secretKey", "googleKeyFile"] });
+    fields: ["displayName", "name", "provider", "model", "baseURL", "azureResourceName", "azureProjectName", "projectId", "credentials", "secretName", "key", "apiKey", "accessKey", "secretKey", "sessionToken", "googleKeyFile"] });
   const e = f.errors;
   // The server's reason for the key (a key it cannot use) belongs under the key fields, whichever fields they are.
   const keyErrors = { ...e, ...(e.key && { [provider === "Bedrock" ? "accessKey" : provider === "VertexAI" ? "googleKeyFile" : "apiKey"]: e.key }) };

@@ -221,6 +221,19 @@ test.describe("My keys", () => {
     await expect(page.getByRole("group", { name: "Shell" })).toHaveCount(1);
   });
 
+  test("Connect a tool: when the access list shrinks to one model while the default list has the focus, the focus stays in the picker (#547)", async ({ page }) => {
+    await keysSetup(page, { role: "viewer" });
+    await page.goto(`/keys/${ids.mine}`);
+    const dflt = page.getByLabel("Default model");
+    await dflt.focus();
+    await expect(dflt).toBeFocused();
+    // an admin removed one model from the person's access; the page reads the list again when it gets the focus
+    await page.route("**/api/me/access", (r) => r.fulfill({ json: { groups: ["eng"], models: ["gpt"], servers: [] } }));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+    await expect(dflt).toHaveCount(0);
+    await expect(page.getByTestId("model-picker")).toBeFocused();
+  });
+
   test("Connect a tool with several models works at phone width, with the keyboard, and passes axe", async ({ page }) => {
     await keysSetup(page, { role: "viewer" });
     await page.setViewportSize({ width: 390, height: 844 });

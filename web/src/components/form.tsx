@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { ApiError } from "@/api";
 import { Button } from "@/components/ui/button";
 import { listLabels, savedAsNote, sentence, type Problem } from "@/lib/forms";
@@ -58,11 +58,14 @@ export function NameField({ value, onChange, error, label = "Name", placeholder,
 type Mutation = { isError: boolean; error: Error | null; isPending: boolean; submittedAt: number };
 
 // The answer to the last request, for as long as the form still holds what was sent: a person who edits a field
-// has dealt with that answer, so it goes away.
-function useFreshError(m: Mutation, values: unknown): ApiError | null {
+// has dealt with that answer, so it goes away. submitted: the values at the moment the person pressed the button. A
+// person who corrects a value while the request runs has dealt with the answer too, so the values to compare are those
+// of the press, not those at the time the answer arrives (#503). Without a press (a request started by other code)
+// the values at the arrival are used.
+function useFreshError(m: Mutation, values: unknown, submitted: string | null): ApiError | null {
   const now = JSON.stringify(values);
   const [sent, setSent] = useState<{ at: number; values: string } | null>(null);
-  if (m.isError && sent?.at !== m.submittedAt) setSent({ at: m.submittedAt, values: now });
+  if (m.isError && sent?.at !== m.submittedAt) setSent({ at: m.submittedAt, values: submitted ?? now });
   if (!m.isError || !m.error || sent?.at !== m.submittedAt || sent.values !== now) return null;
   return m.error instanceof ApiError ? m.error : new ApiError(m.error.message, 0);
 }
@@ -74,7 +77,12 @@ export function useCreateForm({ problems, fields, mutation, values, send }: {
 }) {
   const [pressed, setPressed] = useState(false);
   const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
-  const server = useFreshError(mutation, values);
+  const [submitted, setSubmitted] = useState<string | null>(null);
+  const server = useFreshError(mutation, values, submitted);
+  // A press on a button blurs the field that has the focus. The field's "missing" mistake must not appear then: it
+  // would move the button before the mouse is released and the click would be lost (#538). The press shows every
+  // mistake itself, after the click.
+  const pressing = useRef(false);
   const errors: Record<string, string> = {};
   for (const p of problems) if (!p.missing || pressed || left.has(p.field)) errors[p.field] = p.message;
   let formError: string | null = null;
@@ -87,9 +95,14 @@ export function useCreateForm({ problems, fields, mutation, values, send }: {
     errors, formError, problems,
     form: {
       noValidate: true as const,
+      onPointerDownCapture: (e: React.PointerEvent<HTMLFormElement>) => {
+        if (!(e.target as HTMLElement).closest?.("button")) return;
+        pressing.current = true;
+        document.addEventListener("pointerup", () => { pressing.current = false; }, { once: true });
+      },
       onBlur: (e: React.FocusEvent<HTMLFormElement>) => {
         const f = (e.target as HTMLElement).dataset?.field;
-        if (f && !left.has(f)) setLeft(new Set(left).add(f));
+        if (f && !pressing.current && !left.has(f)) setLeft(new Set(left).add(f));
       },
       onSubmit: (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
@@ -100,6 +113,7 @@ export function useCreateForm({ problems, fields, mutation, values, send }: {
           requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
           return;
         }
+        setSubmitted(JSON.stringify(values));
         send();
       },
     },

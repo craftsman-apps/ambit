@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
-import { panel, row, signInIfLive, snap, type Setup } from "./detail-mock";
+import { gpt, model, panel, row, signInIfLive, snap, type Setup } from "./detail-mock";
 import { allKeys, events, ids, key, keysSetup, myKeys } from "./keys-mock";
 
 // The key pages (issue 483): My keys and a key's page, All keys (settings, table, quick look, History) and the service
@@ -207,6 +207,18 @@ test.describe("My keys", () => {
     await page.getByRole("tab", { name: "Claude Code" }).click();
     await expect(page.getByTestId("cli-command-claudeCode")).toContainText("--model gpt-4o-mini");
     expect(await page.locator("body").innerText()).not.toMatch(KEY_SHAPED);
+  });
+
+  test("Connect a tool: a model ID that a shell would change is quoted for the shell you pick (#547)", async ({ page }) => {
+    await keysSetup(page, { role: "viewer", models: [{ ...gpt, model: "=it's" }] });
+    await page.goto(`/keys/${ids.mine}`);
+    const cmd = page.getByTestId("cli-command-claudeCode");
+    await expect(cmd).toHaveText(/--model '=it'\\''s'$/); // bash and zsh: a leading = is expanded by zsh
+    await page.getByRole("button", { name: "fish" }).click();
+    await expect(cmd).toHaveText(/--model '=it\\'s'$/);
+    await page.getByRole("button", { name: "PowerShell" }).click();
+    await expect(cmd).toHaveText(/--model '=it''s'$/);
+    await expect(page.getByRole("group", { name: "Shell" })).toHaveCount(1);
   });
 
   test("Connect a tool with several models works at phone width, with the keyboard, and passes axe", async ({ page }) => {

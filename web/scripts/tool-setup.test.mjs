@@ -1,7 +1,7 @@
 // The per-tool setup text on the "key created" screen. Pure functions, so they run without a browser.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { toolTabs, isPublicHttps, nextTabId, usableModelIds, firstUseLine, keySetCommand, plainHttpRemote, FIRST_USE_TIMEOUT_MS } from "../src/lib/tool-setup.ts";
+import { quoteArg, toolTabs, isPublicHttps, nextTabId, usableModelIds, firstUseLine, keySetCommand, plainHttpRemote, FIRST_USE_TIMEOUT_MS } from "../src/lib/tool-setup.ts";
 
 const setup = { llm: "https://llm.example.com", mcp: "https://mcp.example.com/mcp", key: "ambit_TESTKEY", model: "acme/model-1" };
 const tab = (id, scope = "both") => toolTabs(setup, scope).find((t) => t.id === id);
@@ -206,7 +206,7 @@ test("Hermes Agent: key_cmd runs ambit key print, the key is stored with ambit k
   assert.equal(t.blocks[0].text, "ambit key set --url https://llm.example.com");
   const yaml = t.blocks[1].text;
   assert.match(t.blocks[1].label, /~\/\.hermes\/config\.yaml/);
-  assert.match(yaml, /^model:\n {2}provider: custom:ambit\n {2}default: acme\/model-1\n/);
+  assert.match(yaml, /^model:\n {2}provider: custom:ambit\n {2}default: "acme\/model-1"\n/);
   assert.match(yaml, /\nproviders:\n {2}ambit:\n {4}base_url: https:\/\/llm\.example\.com\/v1\n {4}api_mode: chat_completions\n {4}key_cmd: ambit key print --url https:\/\/llm\.example\.com$/);
   assert.ok(!text(t).includes(setup.key), "no Hermes block holds the key");
   const prose = t.steps.join("\n");
@@ -251,23 +251,23 @@ test("MCP tab: Hermes (mcp-remote and a header file), Kilo Code (key file) and p
   // a local install: plain http to a host that is not localhost
   const local = toolTabs({ ...setup, mcp: "http://mcp.localtest.me:8080/mcp" }, "both");
   assert.match(local.find((x) => x.id === "mcp").blocks.find((b) => /^Hermes/.test(b.label)).text, /"http:\/\/mcp\.localtest\.me:8080\/mcp", "--allow-http"/);
-  assert.doesNotMatch(local.find((x) => x.id === "pi").cli.command, /--mcp-url/); // pi refuses it
-  assert.match(local.find((x) => x.id === "kilocode").cli.command, /--mcp-url http:\/\/mcp\.localtest\.me:8080\/mcp$/);
+  assert.doesNotMatch(local.find((x) => x.id === "pi").cli.command.bash, /--mcp-url/); // pi refuses it
+  assert.match(local.find((x) => x.id === "kilocode").cli.command.bash, /--mcp-url http:\/\/mcp\.localtest\.me:8080\/mcp$/);
   assert.equal(plainHttpRemote("http://localhost:8080/mcp"), false);
   assert.equal(plainHttpRemote("https://mcp.example.com/mcp"), false);
 });
 
 test("ambit connect: hermes, kilocode and pi add --mcp-url when the key's scope has MCP", () => {
   for (const name of ["hermes", "kilocode", "pi"]) {
-    assert.equal(tab(name, "both").cli.command, `ambit connect ${name} --url https://llm.example.com --model acme/model-1 --mcp-url https://mcp.example.com/mcp`);
-    assert.equal(tab(name, "llm").cli.command, `ambit connect ${name} --url https://llm.example.com --model acme/model-1`);
+    assert.equal(tab(name, "both").cli.command.bash, `ambit connect ${name} --url https://llm.example.com --model acme/model-1 --mcp-url https://mcp.example.com/mcp`);
+    assert.equal(tab(name, "llm").cli.command.bash, `ambit connect ${name} --url https://llm.example.com --model acme/model-1`);
   }
 });
 
 test("ambit connect: shown for Claude Code, Codex, opencode and Cursor with the real command shape; not for SDK or MCP", () => {
   const tools = { claudeCode: "claude-code", codex: "codex", opencode: "opencode", cursor: "cursor" };
   for (const [id, name] of Object.entries(tools)) {
-    assert.equal(tab(id).cli.command, `ambit connect ${name} --url https://llm.example.com --model acme/model-1`, id);
+    assert.equal(tab(id).cli.command.bash, `ambit connect ${name} --url https://llm.example.com --model acme/model-1`, id);
   }
   assert.equal(tab("sdk").cli, undefined);
   assert.equal(tab("mcp").cli, undefined);
@@ -275,7 +275,7 @@ test("ambit connect: shown for Claude Code, Codex, opencode and Cursor with the 
 
 test("ambit connect: the key is never in the command, and the manual steps stay at 3 or fewer for the CLI tools", () => {
   for (const id of ["claudeCode", "codex", "opencode", "hermes", "kilocode", "pi", "cursor"]) {
-    assert.ok(!tab(id).cli.command.includes(setup.key), id);
+    assert.ok(!tab(id).cli.command.bash.includes(setup.key), id);
     assert.ok(tab(id).steps.length <= 3, `${id}: ${tab(id).steps.length} steps`);
   }
   assert.match(tab("claudeCode").cli.note, /asks for the key/);
@@ -284,7 +284,7 @@ test("ambit connect: the key is never in the command, and the manual steps stay 
 
 test("ambit connect: without a model the command shows the placeholder", () => {
   const t = toolTabs({ ...setup, model: "" }, "llm").find((x) => x.id === "claudeCode");
-  assert.match(t.cli.command, /--model <model-id>$/);
+  assert.match(t.cli.command.bash, /--model <model-id>$/);
 });
 
 test("a key that is no longer shown: every tab uses the placeholder and never a real key", () => {
@@ -328,14 +328,14 @@ const mjson = (id, i = 0) => JSON.parse(mtab(id).blocks[i].text);
 
 test("several models: every ambit connect command repeats --model, the default first", () => {
   for (const id of ["claudeCode", "codex", "opencode", "hermes", "kilocode", "pi", "cursor"]) {
-    assert.match(mtab(id).cli.command, / --model acme\/b --model acme\/a --model acme\/c(?: --mcp-url \S+)?$/, id);
+    assert.match(mtab(id).cli.command.bash, / --model acme\/b --model acme\/a --model acme\/c(?: --mcp-url \S+)?$/, id);
   }
-  assert.equal(tab("claudeCode").cli.command, "ambit connect claude-code --url https://llm.example.com --model acme/model-1");
+  assert.equal(tab("claudeCode").cli.command.bash, "ambit connect claude-code --url https://llm.example.com --model acme/model-1");
 });
 
 test("several models: a model ID with a space or a quote is quoted in the command", () => {
   const t = toolTabs({ ...multi, models: ["my model", "it's"] }, "llm").find((x) => x.id === "codex");
-  assert.match(t.cli.command, / --model 'my model' --model 'it'\\''s'$/);
+  assert.match(t.cli.command.bash, / --model 'my model' --model 'it'\\''s'$/);
 });
 
 test("several models: opencode 2, opencode 1 and Kilo Code list every model; the default is the first", () => {
@@ -366,7 +366,7 @@ test("several models: Claude Code and Hermes Agent get the default only, and the
   assert.equal(env.ANTHROPIC_MODEL, "acme/b");
   assert.equal(env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY, "1");
   assert.match(mtab("claudeCode").steps.join("\n"), /reads the model list from the gateway.*default model acme\/b/s);
-  assert.match(mtab("hermes").blocks[1].text, /default: acme\/b/);
+  assert.match(mtab("hermes").blocks[1].text, /default: "acme\/b"/);
   assert.ok(!mtab("hermes").blocks[1].text.includes("acme/a"));
   assert.match(mtab("hermes").steps.join("\n"), /only the default model acme\/b/);
 });
@@ -439,4 +439,43 @@ test("several models: the SDK step names them, and no tab holds a full key", () 
   assert.match(mtab("sdk").steps.join("\n"), /acme\/b, acme\/a, acme\/c/);
   for (const t of toolTabs({ ...multi, key: "ambit_..." }, "both")) for (const v of t.variants ?? [t]) for (const b of v.blocks)
     for (const s of b.shells ? Object.values(b.shells) : [b.text]) assert.ok(!s.includes("ambit_TESTKEY"), t.id);
+});
+
+// The same cases as TestQuoteArg in internal/cli/connect/quotearg_test.go (#547).
+test("a model ID is one argument in every shell: zsh =, PowerShell and fish quotes", () => {
+  const cases = [
+    ["bash", "google/gemma-4-31b-it:free", "google/gemma-4-31b-it:free"],
+    ["bash", "a=b", "a=b"],
+    ["bash", "=x", "'=x'"],
+    ["bash", "a b", "'a b'"],
+    ["bash", "it's", "'it'\\''s'"],
+    ["bash", "a\\b", "'a\\b'"],
+    ["powershell", "it's", "'it''s'"],
+    ["powershell", "it\u2019s", "'it\u2019\u2019s'"],
+    ["powershell", "a b", "'a b'"],
+    ["fish", "a\\b", "'a\\\\b'"],
+    ["fish", "it's", "'it\\'s'"],
+    ["fish", "a\\'b", "'a\\\\\\'b'"],
+    ["fish", "$HOME", "'$HOME'"],
+    ["bash", "", "''"],
+  ];
+  for (const [sh, id, want] of cases) assert.equal(quoteArg(sh, id), want, `${sh} ${JSON.stringify(id)}`);
+});
+
+test("the command is written for each shell, and the placeholder stays plain", () => {
+  const t = toolTabs({ ...setup, model: "", models: ["=x", "it's"] }, "llm").find((x) => x.id === "claudeCode");
+  assert.match(t.cli.command.bash, / --model '=x' --model 'it'\\''s'$/);
+  assert.match(t.cli.command.fish, / --model '=x' --model 'it\\'s'$/);
+  assert.match(t.cli.command.powershell, / --model '=x' --model 'it''s'$/);
+  assert.match(toolTabs({ ...setup, model: "" }, "llm").find((x) => x.id === "claudeCode").cli.command.powershell, /--model <model-id>$/);
+  const plain = tab("codex").cli.command;
+  assert.equal(new Set(Object.values(plain)).size, 1, "an ID that needs no quotes gives one command for every shell");
+});
+
+test("Hermes: the default model is a YAML double-quoted string", () => {
+  const yaml = (id) => toolTabs({ ...setup, model: id }, "llm").find((x) => x.id === "hermes").blocks[1].text;
+  assert.match(yaml("model # beta"), /\n {2}default: "model # beta"\n/);
+  assert.match(yaml("a: b"), /\n {2}default: "a: b"\n/);
+  assert.match(yaml('say "hi"'), /\n {2}default: "say \\"hi\\""\n/);
+  assert.match(yaml("x\u007fy"), /\n {2}default: "x\\u007fy"\n/);
 });

@@ -84,7 +84,7 @@ function KeysTable() {
   const all = keys.data?.keys ?? [];
   const shown = filterKeys(all, filter);
   const available = keys.data?.settings.lastUsedAvailable ?? false;
-  const ql = useQuickLook("key", shown.map((k) => k.id), () => "/settings/keys", { page: false });
+  const ql = useQuickLook("key", shown.slice(0, limit).map((k) => k.id), () => "/settings/keys", { page: false }); // the rows drawn: a deep link to a key not drawn yet gives no row the Tab stop
   useEffect(() => setLimit(ROWS), [filter]);
   return (
     <SideLayout kind="keys" label={`Quick look: ${ql.selected ?? ""}`} open={ql.selected !== undefined} onClose={ql.close} phone="below"

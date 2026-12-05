@@ -1083,3 +1083,38 @@ func TestConnectAgainInterruptedBeforeTheWriteIsStillUndone(t *testing.T) {
 		}
 	})
 }
+
+// CODEX_HOME that names the same folder through a link is the same folder: a connect again keeps the profile files it
+// wrote before, and disconnect through the other name removes them (#567).
+func TestCodexHomeThroughALinkIsTheSameFolder(t *testing.T) {
+	g, r := newGateway(t), newRig(t)
+	g.models = []string{"z", "a/b"}
+	home := filepath.Join(r.home, "codex-real")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(r.home, "codex-alias")
+	if err := os.Symlink(home, alias); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	connect := func(dir string) {
+		t.Helper()
+		r.env["CODEX_HOME"] = dir
+		r.mustRun("connect", "codex", "--url", g.URL, "--key-file", r.keyFile(), "--yes", "--no-test")
+	}
+	connect(home)
+	connect(alias)
+	if strings.Contains(r.stdout.String()+r.stderr.String(), "ambit did not write it") {
+		t.Fatalf("a conflict with its own file:\n%s%s", r.stdout.String(), r.stderr.String())
+	}
+	for _, f := range []string{"z.config.toml", "a-b.config.toml"} {
+		if !r.exists(filepath.Join(home, f)) {
+			t.Fatalf("%s is gone after a connect through the other name", f)
+		}
+	}
+	r.env["CODEX_HOME"] = home
+	r.mustRun("disconnect", "codex", "--yes")
+	if ents, _ := os.ReadDir(home); len(ents) != 0 {
+		t.Fatalf("files stay in %s: %v", home, ents)
+	}
+}

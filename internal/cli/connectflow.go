@@ -99,11 +99,25 @@ func readConfig(path string) ([]byte, bool, error) {
 
 func prevRecord(st *connect.State, tool, path string) *connect.FileRecord {
 	for i, f := range st.Tools[tool].Files {
-		if f.Path == path {
+		if samePath(f.Path, path) {
 			return &st.Tools[tool].Files[i]
 		}
 	}
 	return nil
+}
+
+// samePath is true for one path, or two names of one file (a CODEX_HOME that is a link to the folder of an earlier
+// connect).
+func samePath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	return err == nil && os.SameFile(fa, fb)
 }
 
 // unplanRecord is what disconnect does with one recorded file, by the kind of record.
@@ -850,7 +864,7 @@ func toolRecord(st *connect.State, tool, url string, jobs, drops []*job, pending
 
 func containsPath(jobs []*job, path string) bool {
 	for _, j := range jobs {
-		if j.path == path {
+		if samePath(j.path, path) {
 			return true
 		}
 	}

@@ -25,10 +25,14 @@ assert all("from" not in i for i in n["ingress"] if i["ports"]!=[{"port":4317}])
 check 'n=one("NetworkPolicy","ambit-console")["spec"]
 assert n["podSelector"]=={"matchLabels":{"app.kubernetes.io/name":"ambit-console"}} and n["policyTypes"]==["Ingress"], n
 assert n["ingress"]==[{"from":[{"podSelector":{"matchLabels":{"gateway.networking.k8s.io/gateway-name":"ambit"}}}],"ports":[{"port":8080}]},{"ports":[{"port":8084}]}], n
-# no other policy that selects the console opens 8080 (policies add up)
+# no other policy that selects the console opens 8080 (policies add up): not one that lists it, not a rule without ports,
+# and not a policy that selects every pod (an empty podSelector)
 for d in docs:
-    if d["kind"]=="NetworkPolicy" and d["metadata"]["name"]!="ambit-console" and d["spec"]["podSelector"].get("matchLabels",{}).get("app.kubernetes.io/name")=="ambit-console":
-        assert not any({"port":8080} in i.get("ports",[]) for i in d["spec"]["ingress"]), d' "the console's port 8080 admits the private Gateway's pods only; no other policy of the console opens it"
+    if d["kind"]!="NetworkPolicy" or d["metadata"]["name"]=="ambit-console" or "Ingress" not in d["spec"].get("policyTypes",["Ingress"]): continue
+    sel=d["spec"]["podSelector"]
+    if sel and sel.get("matchLabels",{}).get("app.kubernetes.io/name")!="ambit-console": continue
+    for i in d["spec"].get("ingress",[]):
+        assert "ports" in i and not any(p.get("port") in (8080,"http") and p.get("endPort") is None for p in i["ports"]), d' "the console's port 8080 admits the private Gateway's pods only; no other policy of the console opens it"
 check 's=one("Service","ambit-router")["spec"]["ports"][0]
 assert s["port"]==9000 and s["appProtocol"]=="kubernetes.io/h2c"' "router Service is h2c on 9000"
 check 'sa=one("AgentgatewayParameters","ambit")["spec"]["serviceAccount"]["metadata"]["annotations"]

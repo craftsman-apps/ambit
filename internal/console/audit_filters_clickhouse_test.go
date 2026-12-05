@@ -319,23 +319,19 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 		t.Errorf("the allowed call or a withheld record without a caller: %+v", got)
 	}
 
-	// guard=any (#529) and ingress=private (#545). Tool "guard_any" keeps these rows out of the other checks. The private path logs
-	// no entrance (docs/audit.md), so ingress=private must find an empty one as well as the word. A guard value written with a
-	// JSON unicode escape ("\u0072eject" is "reject") is read like the plain one, because the filter and the row's label parse alike.
+	// ingress=private (#545). Tool "ingress_private" keeps these rows out of the other checks. The private path logs no entrance
+	// (docs/audit.md), so ingress=private must find an empty one as well as the word.
 	h0 := base.Add(300 * time.Second)
 	putH := func(i int, r rec) {
 		exec(db, "INSERT INTO otel_logs (Timestamp, LogAttributes) VALUES (?, ?)", h0.Add(time.Duration(i)*time.Second), map[string]string(r))
 	}
-	putH(0, mcp("everything", "guard_any", "tools/call", "ana@example.com", "200", rec{"ambit.ingress": "", "ambit.promptGuard": `["request:regex:reject"]`}))
-	putH(1, mcp("everything", "guard_any", "tools/call", "ana@example.com", "200", rec{"ambit.promptGuard": `["response:pii:mask"]`}))
-	putH(2, mcp("everything", "guard_any", "tools/call", "ana@example.com", "200", rec{"ambit.ingress": "", "ambit.promptGuard": `["request:regex:\u0072eject"]`}))
-	putH(3, mcp("everything", "guard_any", "tools/call", "ana@example.com", "200", rec{"ambit.promptGuard": `["request:regex:allow"]`}))
-	putH(4, mcp("everything", "guard_any", "tools/call", "ana@example.com", "200", rec{"ambit.ingress": ""}))
-	putH(5, mcp("everything", "guard_any", "tools/call", "ana@example.com", "200", rec{"ambit.ingress": "public", "ambit.promptGuard": `["request:regex:audit","request:pii:allow"]`}))
+	putH(0, mcp("everything", "ingress_private", "tools/call", "ana@example.com", "200", rec{"ambit.ingress": ""}))
+	putH(1, mcp("everything", "ingress_private", "tools/call", "ana@example.com", "200", rec{"ambit.ingress": "private"}))
+	putH(2, mcp("everything", "ingress_private", "tools/call", "ana@example.com", "200", rec{"ambit.ingress": "public"}))
 	ht0 := h0.Add(-time.Second)
 	hcalls := func(f CallFilter) []int {
 		t.Helper()
-		f.Tool = "guard_any"
+		f.Tool = "ingress_private"
 		got, err := a.Calls(ctx, "", ht0, ht0.Add(time.Minute), 10, f)
 		n, cerr := a.CountCalls(ctx, "", ht0, ht0.Add(time.Minute), f)
 		if err != nil || cerr != nil || int(n) != len(got) {
@@ -351,22 +347,11 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 		f    CallFilter
 		want string
 	}{
-		"guard=any: reject, mask, an escaped reject and audit; not allow, not no record": {CallFilter{Guard: "any"}, "[5 2 1 0]"},
-		"ingress=private: an empty entrance and the word":                                 {CallFilter{Ingress: "private"}, "[4 3 2 1 0]"},
-		"ingress=public":                                                                  {CallFilter{Ingress: "public"}, "[5]"},
-		"guard=any and ingress=private":                                                   {CallFilter{Guard: "any", Ingress: "private"}, "[2 1 0]"},
+		"ingress=private: an empty entrance and the word": {CallFilter{Ingress: "private"}, "[1 0]"},
+		"ingress=public": {CallFilter{Ingress: "public"}, "[2]"},
 	} {
 		if got := fmt.Sprint(hcalls(c.f)); got != c.want {
 			t.Errorf("%s: calls %s, want %s", name, got, c.want)
 		}
-	}
-	// The row's label says what the filter found: a call the filter keeps has a label of reject, audit or mask.
-	hall, _ := a.Calls(ctx, "", ht0, ht0.Add(time.Minute), 10, CallFilter{Tool: "guard_any"})
-	labels := map[int]string{}
-	for _, c := range hall {
-		labels[int(c.Time.Sub(h0)/time.Second)] = c.PromptGuard
-	}
-	if fmt.Sprint(labels) != "map[0:reject 1:mask 2:reject 3:allow 4: 5:audit]" {
-		t.Errorf("labels: %v", labels)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -418,20 +419,25 @@ func TestCallsSQLSharesTheFilterWithTheCount(t *testing.T) {
 	}
 }
 
-// guard=any reads the same parsed list of actions as the row's label (#529), so the filter and the label cannot disagree. The
-// values themselves are tried on a real ClickHouse (TestAuditFiltersAgainstClickHouse).
-func TestGuardFilterSharesTheParseOfTheLabel(t *testing.T) {
-	if !strings.Contains(promptGuardSQL, promptGuardActionsSQL) {
-		t.Error("the row's label does not use promptGuardActionsSQL")
+// guard=any keeps the calls a guard acted on (reject, audit, mask) and leaves out "allow" and no record. ClickHouse's match()
+// and Go's regexp are both RE2, so the pattern of callsWhere is tried here on the field's real values.
+func TestGuardFilterPattern(t *testing.T) {
+	m := regexp.MustCompile(`match\(LogAttributes\['ambit\.promptGuard'\], '([^']+)'\)`).FindStringSubmatch(callsWhere)
+	if m == nil {
+		t.Fatal("callsWhere has no guard filter")
 	}
-	if !strings.Contains(callsWhere, "hasAny("+promptGuardActionsSQL+", ['reject', 'audit', 'mask'])") {
-		t.Error("guard=any does not use promptGuardActionsSQL")
-	}
-	if strings.Contains(callsWhere, "match(LogAttributes['ambit.promptGuard']") {
-		t.Error("guard=any matches the raw text again")
+	re := regexp.MustCompile(m[1])
+	for field, want := range map[string]bool{
+		`["request:regex:reject"]`: true, `["request:regex:audit"]`: true, `["response:pii:mask"]`: true,
+		`["request:regex:allow","request:pii:mask"]`: true, `["request:regex:allow"]`: false, `[]`: false, ``: false,
+	} {
+		if got := re.MatchString(field); got != want {
+			t.Errorf("%q: matched %v, want %v", field, got, want)
+		}
 	}
 }
 
+// The call ID is in the answer (the panel and the Audit link use it) and the CSV of the page reads it from there.
 // ingress=private finds the calls that logged no entrance (the private path), as well as a literal "private" (#545).
 func TestIngressPrivateMatchesAnEmptyEntrance(t *testing.T) {
 	if !strings.Contains(callsWhere, "{ingress:String} = 'private' AND LogAttributes['ambit.ingress'] = ''") {

@@ -180,12 +180,9 @@ type CompressionPart struct {
 	Omitted  int64  `json:"omitted"`
 }
 
-// promptGuardActionsSQL parses ambit.promptGuard (["request:regex:reject", ...], one "phase:guard:action" per guard) as JSON
-// into the list of actions. promptGuardSQL (the row's label) and the guard=any filter both read this list, so a value the
-// parser reads one way is read the same way in both and the filter and the label cannot disagree (#529).
-// promptGuardSQL is the strongest action of any guard. One column: the alias c_pg is defined inside the expression.
-const promptGuardActionsSQL = `arrayMap(x -> splitByChar(':', x)[-1], JSONExtract(LogAttributes['ambit.promptGuard'], 'Array(String)'))`
-const promptGuardSQL = `multiIf(has((` + promptGuardActionsSQL + ` AS c_pg), 'reject'), 'reject',
+// promptGuardSQL reads ambit.promptGuard (["request:regex:reject", ...], one "phase:guard:action" per guard) as the
+// strongest action of any guard. One column: the alias c_pg is defined inside the expression.
+const promptGuardSQL = `multiIf(has((arrayMap(x -> splitByChar(':', x)[-1], JSONExtract(LogAttributes['ambit.promptGuard'], 'Array(String)')) AS c_pg), 'reject'), 'reject',
                has(c_pg, 'audit'), 'audit', has(c_pg, 'mask'), 'mask', has(c_pg, 'allow'), 'allow', '')`
 
 // routerOf is the router a call went through: the requested name when it differs from the answering model.
@@ -242,7 +239,7 @@ const callsWhere = `WHERE LogAttributes['ambit.kind'] = '' -- gateway records on
   AND ({key:String} = '' OR LogAttributes['ambit.key_id'] = {key:String})
   AND ({call:String} = '' OR LogAttributes['ambit.call_id'] = {call:String})
   AND ({identity:String} = '' OR LogAttributes['ambit.identity'] = {identity:String})
-  AND ({guard:String} = '' OR ({guard:String} = 'any' AND hasAny(` + promptGuardActionsSQL + `, ['reject', 'audit', 'mask']))) -- a guard acted: rejected, would have rejected (audit mode) or masked
+  AND ({guard:String} = '' OR ({guard:String} = 'any' AND match(LogAttributes['ambit.promptGuard'], ':(reject|audit|mask)"'))) -- a guard acted: rejected, would have rejected (audit mode) or masked
   AND ({calls_only:UInt8} = 0 OR LogAttributes['mcp.method.name'] IN ('', 'tools/call')) -- not the protocol messages
   AND ({outcome:String} = '' OR ({outcome:String} = 'refused' AND ` + refusedSQL + `)
        OR ({outcome:String} = 'failed' AND ` + failedSQL + `)

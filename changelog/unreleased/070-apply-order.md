@@ -1,0 +1,1 @@
+- Controller: when the API server refuses a shared generated object (for example the Budget policy), the controller now still applies the objects after it, the offboarding policy among them, and then reports the error. Before, one refused shared object stopped the pass.

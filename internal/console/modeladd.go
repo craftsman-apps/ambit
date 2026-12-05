@@ -42,6 +42,9 @@ var branchRetryRE = regexp.MustCompile(`-r[0-9]+$`)
 
 var azureResourceNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])$`)
 
+// maxModelNamePasses stops the loop that tries derived model names.
+const maxModelNamePasses = 10
+
 var branchOpRE = regexp.MustCompile(`^[a-z0-9]{6,32}(-r[0-9]+)?$`)
 
 type ModelAddInput struct {
@@ -244,7 +247,12 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 	} else if own != "" {
 		cands = []string{own}
 	}
-	for {
+	retriedOwn := false
+	for pass := 0; ; pass++ {
+		if pass >= maxModelNamePasses { // each pass either takes a name off the list or follows another writer's name: this is a safety stop
+			writeErr(w, http.StatusConflict, "no free name for this model was found; choose another name")
+			return
+		}
 		name, err := pickName(cands, func(n string) (bool, error) { return c.modelNameTaken(ctx, in, n) })
 		if err != nil {
 			if errors.Is(err, errNoFreeName) {
@@ -263,7 +271,15 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 		if own, err := c.operationModelName(ctx, in); err != nil {
 			serverErr(w, err)
 			return
+		} else if own == name && retriedOwn {
+			// The name that this operation used before is taken by someone else now, and this operation's own key (or pull
+			// request) still holds it: trying it again would never end. The person chooses another name.
+			writeErr(w, http.StatusConflict, "the name "+name+", which this operation used before, is taken; choose another name, or remove the key under Keys without a model")
+			return
 		} else if own != "" {
+			// One retry with the operation's own name: when a twin request of this operation took the name, the retry finds
+			// its model and answers with it.
+			retriedOwn = own == name
 			cands = []string{own}
 			continue
 		}

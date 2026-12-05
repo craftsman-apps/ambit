@@ -710,8 +710,11 @@ func (c *Catalog) createRule(w http.ResponseWriter, r *http.Request, s Session) 
 		writeInputErr(w, err)
 		return
 	}
-	if in.Name == "" {
-		name, err := pickName(nameCandidates(in.DisplayName, 63, "rule", randomSuffixes(3)), func(n string) (bool, error) {
+	derived := in.Name == ""
+	var candidates []string
+	if derived {
+		candidates = nameCandidates(in.DisplayName, 63, "rule", randomSuffixes(3))
+		name, err := pickName(candidates, func(n string) (bool, error) {
 			err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: n}, &v1.AccessRule{})
 			return err == nil, client.IgnoreNotFound(err)
 		})
@@ -724,6 +727,7 @@ func (c *Catalog) createRule(w http.ResponseWriter, r *http.Request, s Session) 
 			return
 		}
 		in.Name = name
+		candidates = candidates[slices.Index(candidates, name):]
 	}
 	ar := &v1.AccessRule{
 		ObjectMeta: metav1.ObjectMeta{Name: in.Name, Namespace: c.Namespace, Annotations: map[string]string{createdByKey: s.Email}},
@@ -744,7 +748,18 @@ func (c *Catalog) createRule(w http.ResponseWriter, r *http.Request, s Session) 
 	if !c.refuseDuplicate(w, r, ar.Spec, "") {
 		return
 	}
-	if err := c.Client.Create(r.Context(), ar); err != nil {
+	err := c.Client.Create(r.Context(), ar)
+	// Another writer can take a name that the console derived after it looked: the next candidate is tried.
+	for i := 1; derived && apierrors.IsAlreadyExists(err) && i < len(candidates); i++ {
+		in.Name = candidates[i]
+		ar.Name, ar.ResourceVersion = in.Name, ""
+		err = c.Client.Create(r.Context(), ar)
+	}
+	if err != nil {
+		if apierrors.IsAlreadyExists(err) && derived {
+			writeFieldErr(w, badField("displayName", "%s", errNoFreeName.Error()))
+			return
+		}
 		if apierrors.IsAlreadyExists(err) {
 			writeErr(w, http.StatusConflict, "an access rule named "+in.Name+" already exists")
 			return

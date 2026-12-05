@@ -77,7 +77,7 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 		15: llm("gpt-4o", "ana@example.com", "200", rec{"ambit.accessMode": "audit", "ambit.wouldRefuse": "refuse:model"}),
 		// A name with a backslash and an n in it is a name, not a newline.
 		16: llm(`demo\net`, "ana@example.com", "200", nil),
-		// Audit-only mode: a 429 the provider answered is "Refused (429)" on the page, as the classifier says; a 200 with an error is a failure.
+		// Audit-only mode: a 429 the provider answered is a failure, as in enforce mode (#628); a 200 with an error is a failure too.
 		17: llm("gpt-4o", "bob@example.com", "429", rec{"error": "provider overloaded", "ambit.accessMode": "audit", "ambit.wouldRefuse": "allow"}),
 		18: llm("gpt-4o", "bob@example.com", "200", rec{"error": "stream cut", "ambit.accessMode": "audit", "ambit.wouldRefuse": "allow"}),
 	}
@@ -131,8 +131,8 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	check("agent", "", CallFilter{Agent: "grok-bot"}, 5)
 	check("ingress", "", CallFilter{Ingress: "public"}, 5)
 	check("service accounts", "", CallFilter{Identity: "service account"}, 4)
-	check("outcome refused", "", CallFilter{Outcome: "refused"}, 17, 11, 9, 8, 2)
-	check("outcome failed", "", CallFilter{Outcome: "failed"}, 18, 10, 3)
+	check("outcome refused", "", CallFilter{Outcome: "refused"}, 11, 9, 8, 2)
+	check("outcome failed", "", CallFilter{Outcome: "failed"}, 18, 17, 10, 3)
 	check("outcome allowed", "", CallFilter{Outcome: "allowed"}, 16, 14, 7, 6, 5, 4, 1, 0)
 	check("outcome would-refuse", "", CallFilter{Outcome: "would-refuse"}, 15)
 	check("outcome and server", "", CallFilter{Outcome: "refused", Server: "github"}, 8)
@@ -317,5 +317,41 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	}
 	if got := gwhich("allowed"); len(got) != 1 || got[0].CallID != "call-ok" || got[0].Withheld != nil {
 		t.Errorf("the allowed call or a withheld record without a caller: %+v", got)
+	}
+
+	// ingress=private (#545). Tool "ingress_private" keeps these rows out of the other checks. The private path logs no entrance
+	// (docs/audit.md), so ingress=private must find an empty one as well as the word.
+	h0 := base.Add(300 * time.Second)
+	putH := func(i int, r rec) {
+		exec(db, "INSERT INTO otel_logs (Timestamp, LogAttributes) VALUES (?, ?)", h0.Add(time.Duration(i)*time.Second), map[string]string(r))
+	}
+	putH(0, mcp("everything", "ingress_private", "tools/call", "ana@example.com", "200", rec{"ambit.ingress": ""}))
+	putH(1, mcp("everything", "ingress_private", "tools/call", "ana@example.com", "200", rec{"ambit.ingress": "private"}))
+	putH(2, mcp("everything", "ingress_private", "tools/call", "ana@example.com", "200", rec{"ambit.ingress": "public"}))
+	ht0 := h0.Add(-time.Second)
+	hcalls := func(f CallFilter) []int {
+		t.Helper()
+		f.Tool = "ingress_private"
+		got, err := a.Calls(ctx, "", ht0, ht0.Add(time.Minute), 10, f)
+		n, cerr := a.CountCalls(ctx, "", ht0, ht0.Add(time.Minute), f)
+		if err != nil || cerr != nil || int(n) != len(got) {
+			t.Fatalf("%+v: %v %v total %d rows %d", f, err, cerr, n, len(got))
+		}
+		var at []int
+		for _, c := range got {
+			at = append(at, int(c.Time.Sub(h0)/time.Second))
+		}
+		return at
+	}
+	for name, c := range map[string]struct {
+		f    CallFilter
+		want string
+	}{
+		"ingress=private: an empty entrance and the word": {CallFilter{Ingress: "private"}, "[1 0]"},
+		"ingress=public": {CallFilter{Ingress: "public"}, "[2]"},
+	} {
+		if got := fmt.Sprint(hcalls(c.f)); got != c.want {
+			t.Errorf("%s: calls %s, want %s", name, got, c.want)
+		}
 	}
 }

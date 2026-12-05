@@ -122,13 +122,14 @@ func TestAgentUseOnClickHouse(t *testing.T) {
 	// An agent of the same name was deleted and another one was created on day(1): its older calls are not this agent's.
 	put(day(3, 9), gwMCP("crm", "read_contact", "tools/call", "bob@example.com", "200", ag("reborn-bot")))
 	put(day(2, 9), gwMCP("crm", "read_contact", "tools/call", "bob@example.com", "403", with(ag("reborn-bot"), rec{"error": "authorization denied for tool read_contact"})))
-	put(day(1, 12), gwMCP("wiki", "search", "tools/call", "cy@example.com", "200", ag("reborn-bot")))
+	put(day(1, 12), gwMCP("wiki", "search", "tools/call", "cy@example.com", "200", ag("reborn-bot"))) // the day of its creation: the last use only, a day count could hold the older agent's calls
+	put(day(0, 9), gwMCP("wiki", "search", "tools/call", "cy@example.com", "200", ag("reborn-bot")))  // the day after
 	use, counted, err := a.AgentUse(ctx, []agentRef{{"grok-bot", day(60, 0)}, {"new-bot", day(60, 0)}, {"reborn-bot", day(1, 11)}}, now)
 	if err != nil || counted == "" || len(use) != 3 {
 		t.Fatalf("%v %q %+v", err, counted, use)
 	}
-	if r := use[2]; r.LastUsed == nil || r.LastUsed.Before(day(1, 12)) || r.Calls != 1 || r.Refused != 0 || !reflect.DeepEqual(r.Tools, []agentToolUse{{"wiki", "search", 1}}) {
-		t.Errorf("reborn-bot counts only what is after its creation day (the refusal and the call of the day before are the older agent's): %+v", r)
+	if r := use[2]; r.LastUsed == nil || r.LastUsed.Before(day(0, 9)) || r.Calls != 1 || r.Refused != 0 || !reflect.DeepEqual(r.Tools, []agentToolUse{{"wiki", "search", 1}}) {
+		t.Errorf("reborn-bot counts only the days after its creation day (the calls of the creation day and before are not counted): %+v", r)
 	}
 	g := use[0]
 	if g.LastUsed == nil || g.LastUsed.Before(day(1, 11)) || g.Calls != 3 || g.Refused != 4 || // the wiki search, the delete, the rate limit and the call with no tool name; not the 500, not the old one

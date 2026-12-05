@@ -14,7 +14,7 @@ import type { AgentView } from "@/lib/agents";
 import { agentsKey, useAgent, useAgentSettings } from "@/routes/agent-detail";
 
 // onReload: starts the form again from the agent as it is now (the person chose to drop what they typed).
-function EditForm({ a, onReload }: { a: AgentView; onReload: () => void }) {
+function EditForm({ a, onReload, refocus }: { a: AgentView; onReload: () => void; refocus: boolean }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const deleted = useDeleted();
@@ -23,7 +23,11 @@ function EditForm({ a, onReload }: { a: AgentView; onReload: () => void }) {
   const [scope, setScope] = useState(a.scope);
   // The agent changed elsewhere (another tab, another person) after this form was opened: what the person typed stays, and the
   // page says so (#574). The old form started again at every new revision and the typed name was lost.
-  const [openedAt] = useState(a.rev);
+  // A rename or a change of platform may leave rev as it is, so the fields are compared too.
+  const stamp = (x: AgentView) => JSON.stringify([x.rev, x.displayName, x.platform, x.scope]);
+  const [openedAt] = useState(stamp(a));
+  const formRef = useRef<HTMLFormElement>(null);
+  useEffect(() => { if (refocus) formRef.current?.querySelector<HTMLElement>("input")?.focus(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // A save that is still running when the person cancels, or leaves the page, still ends (the change is saved), but it does
   // not take the person back to the agent page.
   const here = useRef(true);
@@ -37,15 +41,15 @@ function EditForm({ a, onReload }: { a: AgentView; onReload: () => void }) {
   const f = useCreateForm({ problems: agentProblems({ displayName, platform, itself: false, group: "" }), mutation: save, values: { displayName, platform, scope },
     send: () => save.mutate(), fields: ["displayName", "name", "platform", "scope"] });
   return (
-    <form className="max-w-2xl space-y-4" aria-label="Change the agent" {...f.form}>
+    <form ref={formRef} className="max-w-2xl space-y-4" aria-label="Change the agent" {...f.form}>
       <NameField value={displayName} onChange={setDisplayName} error={f.errors.displayName ?? f.errors.name} label="Name" hint="Any characters. This is the name the console shows. The agent's object name stays the same." />
       <PlatformField value={platform} onChange={setPlatform} error={f.errors.platform} />
       <ScopePicker value={scope} onChange={setScope} />
       {f.errors.scope && <p role="alert" className="text-small text-bad">{f.errors.scope}</p>}
       <p className="text-small text-muted">A new scope is written into the agent's keys. The gateway uses it about a second after it has read the changed keys. If the answer is “try again”, the change may already be saved and a key may still carry the old scope: save again to finish it.</p>
-      {a.rev !== openedAt && (
+      {stamp(a) !== openedAt && (
         <p role="status" className="rounded-md border border-warn bg-warn-soft p-2.5" data-testid="changed-elsewhere">This agent was changed elsewhere after you opened this page. Saving replaces those changes with what is in this form.{" "}
-          <button type="button" className="text-accent-text underline" onClick={onReload}>Start again from the agent as it is now</button></p>)}
+          <button type="button" className="text-accent-text underline disabled:opacity-60" disabled={save.isPending} onClick={onReload}>Start again from the agent as it is now</button></p>)}
       <SubmitBar label="Save" verb="save the agent" pending={save.isPending || deleted} problems={f.problems} formError={f.formError} onCancel={cancel} />
     </form>
   );
@@ -66,7 +70,7 @@ export function AgentEditPage() {
           {a && <>
             <header className="mb-4"><TitleHeading>Change {a.displayName}</TitleHeading><p className="break-all font-mono text-small text-muted">{a.name}</p></header>
             {blocked ? <p role="status" className="rounded-md border border-warn bg-warn-soft p-2.5">{blocked} <Link to="/agents/$name" params={{ name }} className="text-accent-text underline">Back to the agent</Link></p>
-              : <EditForm key={`${a.name}-${round}`} a={a} onReload={() => setRound((r) => r + 1)} />}
+              : <EditForm key={`${a.name}-${round}`} a={a} refocus={round > 0} onReload={() => setRound((r) => r + 1)} />}
           </>}
         </DetailGate>
       </DetailPage>

@@ -255,7 +255,7 @@ function Keys({ a, keys, usable, admin, maxDays }: { a: AgentDetailData; keys: K
   const [keyBusy, setKeyBusy] = useState(false);
   // While a key is being made, leaving the page would lose its secret: the key would exist, never shown, and use one of the two
   // slots until it is revoked (#574). The person is asked first; closing the tab asks too.
-  useBlocker({ shouldBlockFn: () => keyBusy && !window.confirm("A key is being made for this agent. If you leave now, its secret is never shown and you will have to revoke the key. Leave anyway?"),
+  useBlocker({ shouldBlockFn: ({ current, next }) => keyBusy && next.pathname !== current.pathname && !window.confirm("A key is being made for this agent. If you leave now, its secret is never shown and you will have to revoke the key. Leave anyway?"),
     enableBeforeUnload: () => keyBusy, disabled: !keyBusy });
   const revoke = useMutation({
     mutationFn: (id: string) => sendJSON("DELETE", `${admin ? "/api/admin/keys/" : "/api/keys/"}${encodeURIComponent(id)}`),
@@ -304,7 +304,9 @@ function Keys({ a, keys, usable, admin, maxDays }: { a: AgentDetailData; keys: K
 // The calls of the last 30 days that the gateway accepted, from the audit trail, for the agent's owner and for admins.
 function ToolsUsed({ a, admin, keys }: { a: AgentView; admin: boolean; keys?: KeyView[] }) {
   const q = useAgentUse({ admin, agent: a.name });
-  const mine = q.data?.agents.find((x) => x.name === a.name);
+  // After a failed refresh the answer kept from before is not shown: it may be about an agent that is not the person's now.
+  const data = q.isError ? undefined : q.data;
+  const mine = data?.agents.find((x) => x.name === a.name);
   const last = lastUse(mine, keys);
   // A failed read of the usage does not hide the last use of the agent's keys, which the agent's own read has (#574): the
   // section shows the failure and Retry in its place, and the rest stays.
@@ -313,16 +315,16 @@ function ToolsUsed({ a, admin, keys }: { a: AgentView; admin: boolean; keys?: Ke
     <Section id="used" title="Tools used, last 30 days" query={reading}>
       <div className="space-y-1" data-testid="tools-used">
         {q.isError && <ErrorWithRetry error={q.error} onRetry={() => q.refetch()} />}
-        {q.isError && !q.data && last && <p data-testid="last-used">Last used: {utcTime(last.at)} <span className="text-small text-muted" data-testid="last-used-source">({lastUseSourceText[last.source]})</span></p>}
-        {q.data && !q.data.available && <p className="text-muted" role="status" data-testid="no-audit-trail">Not known: the console has no audit trail (ClickHouse is not set up).</p>}
-        {q.data && (q.data.available || last) && <p data-testid="last-used">Last used: {last ? <>{utcTime(last.at)} <span className="text-small text-muted" data-testid="last-used-source">({lastUseSourceText[last.source]})</span></> : <span className="text-muted">not yet</span>}</p>}
-        {q.data?.available && !q.data.summary && <p className="text-muted" role="status" data-testid="no-tool-counts">The tools are not counted yet: the console creates its usage summary after the audit trail is set up. The last use above is known.</p>}
-        {q.data?.available && q.data.summary && countedSinceNote(q.data.countedSince, q.data.days, new Date()) && <p className="text-small text-muted" data-testid="counted-since">{countedSinceNote(q.data.countedSince, q.data.days, new Date())}</p>}
-        {q.data?.available && q.data.summary && (!mine || mine.calls === 0) && <Empty>No accepted tool call by this agent in the last {q.data.days} days.</Empty>}
+        {q.isError && last && <p data-testid="last-used">Last used: {utcTime(last.at)} <span className="text-small text-muted" data-testid="last-used-source">({lastUseSourceText[last.source]})</span></p>}
+        {data && !data.available && <p className="text-muted" role="status" data-testid="no-audit-trail">Not known: the console has no audit trail (ClickHouse is not set up).</p>}
+        {data && (data.available || last) && <p data-testid="last-used">Last used: {last ? <>{utcTime(last.at)} <span className="text-small text-muted" data-testid="last-used-source">({lastUseSourceText[last.source]})</span></> : <span className="text-muted">not yet</span>}</p>}
+        {data?.available && !data.summary && <p className="text-muted" role="status" data-testid="no-tool-counts">The tools are not counted yet: the console creates its usage summary after the audit trail is set up. The last use above is known.</p>}
+        {data?.available && data.summary && countedSinceNote(data.countedSince, data.days, new Date()) && <p className="text-small text-muted" data-testid="counted-since">{countedSinceNote(data.countedSince, data.days, new Date())}</p>}
+        {data?.available && data.summary && (!mine || mine.calls === 0) && <Empty>No accepted tool call by this agent in the last {data.days} days.</Empty>}
         {mine && mine.tools.length > 0 && (
           <ul className="space-y-0.5">{mine.tools.map((t) => <li key={`${t.server}/${t.tool}`}><span className="font-mono">{toolLabel(t)}</span> <span className="text-muted">× {t.calls}</span></li>)}</ul>)}
         {mine && mine.toolsMore > 0 && <p className="text-small text-muted">and {plural(mine.toolsMore, "other tool")}.</p>}
-        {q.data?.available && q.data.summary && (
+        {data?.available && data.summary && (
           <p data-testid="refused">Refused by policy: {plural(mine?.refused ?? 0, "call")}.
             <span className="block text-small text-muted">Tool calls with the agent's name that a rule, a budget or the tool list refused. A call with a key that was already deleted is not counted.</span></p>)}
         {admin && <p><Link to="/audit" search={{ agent: a.name }} className={linkClass}>Search Audit for this agent</Link></p>}

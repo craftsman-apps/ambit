@@ -667,6 +667,63 @@ test.describe("edge cases of the agent page (#574)", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Grok Bot for sales" })).toBeVisible();
   });
 
+  test("the page's own links to the list on a phone: the Agents crumb stays on the list; only an address opened from outside goes to the page", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await setup(page, { agents: [mine()] });
+    await page.goto("/agents/grok-bot-x7k2pq");
+    await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Agents" }).click();
+    await expect(page).toHaveURL(/\/agents\?agent=grok-bot-x7k2pq$/);
+    await page.waitForTimeout(500);
+    await expect(page).toHaveURL(/\/agents\?agent=grok-bot-x7k2pq$/); // not sent back to the page
+    await expect(page.locator("[data-row='grok-bot-x7k2pq']")).toBeVisible(); // the list
+  });
+
+  test("a link inside the page does not ask while a key is being made", async ({ page }) => {
+    const dialogs: string[] = [];
+    page.on("dialog", (d) => { dialogs.push(d.message()); return d.dismiss(); });
+    await setup(page, { agents: [mine()], keyDelayMs: 1500, maxDays: 30 });
+    await page.goto("/agents/grok-bot-x7k2pq");
+    await page.getByRole("button", { name: "New key" }).click();
+    const form = page.getByRole("form", { name: "New key for the agent" });
+    await form.getByLabel("Key name").fill("grok connector");
+    await form.getByRole("button", { name: "Create key" }).click();
+    await expect(form.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    await page.getByRole("navigation", { name: "On this page" }).getByRole("link", { name: "History" }).click();
+    await page.waitForTimeout(300);
+    expect(dialogs).toEqual([]);
+    await expect(page.getByTestId("new-key")).toBeVisible({ timeout: 10_000 });
+  });
+
+  test("Change: a rename elsewhere with the same revision is noticed; Start again waits for a running save and then puts the focus in the form", async ({ page }) => {
+    const agents = [mine()];
+    await setup(page, { agents });
+    await page.route("**/api/agents/grok-bot-x7k2pq", async (r) => {
+      if (r.request().method() !== "PATCH") return r.fallback();
+      await new Promise((ok) => setTimeout(ok, 1500));
+      return r.fallback();
+    });
+    await page.goto("/agents/grok-bot-x7k2pq/edit");
+    const form = page.getByRole("form", { name: "Change the agent" });
+    await form.getByRole("button", { name: "Save" }).click(); // a save is running
+    agents[0].displayName = "Renamed elsewhere"; // rev is not changed by a rename
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    const again = page.getByRole("button", { name: "Start again from the agent as it is now" });
+    await expect(page.getByTestId("changed-elsewhere")).toBeVisible();
+    await expect(again).toBeDisabled();
+    await expect(page).toHaveURL(/\/agents\/grok-bot-x7k2pq$/, { timeout: 10_000 }); // the save ended and took the person back
+  });
+
+  test("Change: Start again puts the focus in the form", async ({ page }) => {
+    const agents = [mine()];
+    await setup(page, { agents });
+    await page.goto("/agents/grok-bot-x7k2pq/edit");
+    await expect(page.getByRole("form", { name: "Change the agent" })).toBeVisible();
+    agents[0].displayName = "Renamed elsewhere";
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await page.getByRole("button", { name: "Start again from the agent as it is now" }).click();
+    await expect(page.getByRole("form", { name: "Change the agent" }).getByLabel("Name", { exact: true })).toBeFocused();
+  });
+
   test("when the usage read fails, the last use from the agent's keys is still shown, with the failure and Retry", async ({ page }) => {
     await setup(page, { agents: [mine()], useStatus: 500, keys: [key({ id: "k1", agent: "grok-bot-x7k2pq", lastUsed: "2026-11-24T08:30:00Z" })] });
     await page.goto("/agents/grok-bot-x7k2pq");

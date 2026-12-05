@@ -61,11 +61,13 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
   const layout = useLayout();
   const navigate = useNavigate();
   const router = useRouter();
-  // opts.bookmarkOpensPage (agents): an old bookmark (?agent=<name>) opened on a phone opens the page, because no panel is drawn
+  // firstEntry(): the address was opened from outside (a bookmark), not reached by a link in the console, such as the Agents crumb of a page.
+  const firstEntry = () => ((window.history.state as { __TSR_index?: number } | null)?.__TSR_index ?? 0) === 0;
+// opts.bookmarkOpensPage (agents): an old bookmark (?agent=<name>) opened on a phone opens the page, because no panel is drawn
   // there (#574). Once, on arrival; a window that is made narrower later keeps its panel in the address.
   const bookmark = useRef(selected);
   useEffect(() => {
-    if (opts.bookmarkOpensPage && bookmark.current !== undefined && opts.page !== false && layout === "phone") navigate({ to: pagePath(bookmark.current), replace: true } as never);
+    if (opts.bookmarkOpensPage && bookmark.current !== undefined && opts.page !== false && layout === "phone" && firstEntry()) navigate({ to: pagePath(bookmark.current), replace: true } as never);
     bookmark.current = undefined;
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // This list pushed the entry that shows the panel: closing goes Back instead of adding another entry.

@@ -80,13 +80,13 @@ GROUP BY LogAttributes['ambit.agent']`
 const agentToolsSQL = `SELECT agent, server, tool, sumIf(calls, outcome IN ('ok', 'would-refuse', 'other')) AS n, sumIf(calls, outcome = 'refused') AS refused
 FROM ` + callsTable + `
 WHERE day >= {dfrom:Date} AND day <= {dto:Date} AND has({names:Array(String)}, agent) AND kind = 'mcp'
-  AND day >= toDate(fromUnixTimestamp64Nano(arrayElement({froms:Array(Int64)}, indexOf({names:Array(String)}, agent))), 'UTC')
+  AND day > toDate(fromUnixTimestamp64Nano(arrayElement({froms:Array(Int64)}, indexOf({names:Array(String)}, agent))), 'UTC')
 GROUP BY agent, server, tool
 ORDER BY agent, n DESC, server, tool`
 
 // agentRef names an agent and when it was created: the reads start there, so the calls of an older agent with the same
-// name are not counted. The daily summary counts whole days, so the tools start on the day of the creation (that day may
-// hold calls of the older agent made before it).
+// name are not counted. The daily summary counts whole days, so the tools start on the day after the creation: the creation day may
+// hold calls of the older agent made before it, and a person who now owns the name must not read them.
 type agentRef struct {
 	Name    string
 	Created time.Time

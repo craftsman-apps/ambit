@@ -1,0 +1,1 @@
+- Refusal records are more exact: a sign-in or consent refusal of `ambit-auth` records the status the person got (400 when Hydra could not take the refusal, not 302), and a refusal of a device sign-in grant names the person of the grant, not the person of a browser session sent along with it.

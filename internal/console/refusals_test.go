@@ -1,6 +1,7 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
@@ -497,4 +498,46 @@ func TestConsoleSignInRefusesUnverifiedEmail(t *testing.T) {
 			}
 		})
 	}
+}
+
+// #582: a refusal of the device sign-in grant names the person of the grant, never the person of a browser session that comes
+// with the request, and a refused key creation through the grant names the person the key is for.
+func TestGrantRefusalNamesThePersonOfTheGrant(t *testing.T) {
+	f := newCLIFixture(t)
+	sink := sinkFor(t, f.cat)
+	other := f.cookie("user21@acme.com", RoleAdmin)
+	withCookie := func(grant string, body any) int {
+		b, _ := json.Marshal(body)
+		req := httptest.NewRequest("POST", "/api/keys", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+grant)
+		req.AddCookie(other)
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	// a different key than the one approved, with the cookie of another person
+	grant, _ := f.grant(t, "user20@acme.com")
+	if c := withCookie(grant, map[string]any{"name": "other", "scope": "both", "days": 90}); c != http.StatusForbidden {
+		t.Fatal(c)
+	}
+	rec := wantRefusal(t, sink, map[string]string{"ambit.refusal": "different-key", "ambit.actor": "user20@acme.com", "ambit.refusal.status": "403"})
+	if rec["ambit.actor.role"] != "" {
+		t.Errorf("the role of the other person: %v", rec)
+	}
+
+	// the same grant used again, with the cookie of another person: the grant is spent and its person is known no more
+	if c := withCookie(grant, keyBody); c != http.StatusUnauthorized {
+		t.Fatal(c)
+	}
+	wantRefusal(t, sink, map[string]string{"ambit.refusal": "grant-expired", "ambit.actor": "", "ambit.actor.role": "", "ambit.refusal.status": "401"})
+
+	// a key that the key service refuses: the record names the person the key is for
+	grant, _ = f.grant(t, "user22@acme.com")
+	f.keys.Settings.Enabled = false
+	if c := withCookie(grant, keyBody); c != http.StatusConflict {
+		t.Fatal(c)
+	}
+	wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "key-create", "ambit.refusal": "keys-off", "ambit.actor": "user22@acme.com", "ambit.refusal.status": "409"})
 }

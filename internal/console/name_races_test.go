@@ -350,7 +350,7 @@ func TestDirectModelAddWhoseOwnNameIsTakenAnswers409AndEnds(t *testing.T) {
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "choose another name") {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	if creates != 1 {
+	if creates != 2 { // the name is tried, then once more (a twin request of the operation may have made the model), then 409
 		t.Fatalf("model creates: %d", creates)
 	}
 	if secs := e.secrets(t); len(secs) != 1 || secs[0].Name != "ambit-llm-my-model" {

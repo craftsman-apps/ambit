@@ -244,6 +244,7 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 	} else if own != "" {
 		cands = []string{own}
 	}
+	retriedOwn := false
 	for pass := 0; ; pass++ {
 		if pass >= maxModelNamePasses { // each pass either takes a name off the list or follows another writer's name: this is a safety stop
 			writeErr(w, http.StatusConflict, "no free name for this model was found; choose another name")
@@ -267,12 +268,15 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 		if own, err := c.operationModelName(ctx, in); err != nil {
 			serverErr(w, err)
 			return
-		} else if own == name {
+		} else if own == name && retriedOwn {
 			// The name that this operation used before is taken by someone else now, and this operation's own key (or pull
 			// request) still holds it: trying it again would never end. The person chooses another name.
 			writeErr(w, http.StatusConflict, "the name "+name+", which this operation used before, is taken; choose another name, or remove the key under Keys without a model")
 			return
 		} else if own != "" {
+			// One retry with the operation's own name: when a twin request of this operation took the name, the retry finds
+			// its model and answers with it.
+			retriedOwn = own == name
 			cands = []string{own}
 			continue
 		}

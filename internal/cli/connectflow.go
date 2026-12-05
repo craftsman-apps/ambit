@@ -73,6 +73,11 @@ func (j *job) change() (connect.FileChange, bool) {
 			c.KeepBackup = true // the first backup is the only place that holds a secret connect removed
 		}
 	case j.undo != nil:
+		if to, ok := connect.IsLink(j.path); ok && j.undo.Delete {
+			// A link points at the person's file: ambit leaves both, and says so (#567).
+			j.undo = &connect.Disconnected{After: j.before, Notes: append(slices.Clone(j.undo.Notes),
+				j.path+" is a link to "+to+"; left as it is, because ambit never deletes what a link points to. Remove the link yourself if you want it gone")}
+		}
 		if !j.exists || (!j.undo.Delete && string(j.undo.After) == string(j.before)) {
 			return c, false
 		}
@@ -99,6 +104,35 @@ func prevRecord(st *connect.State, tool, path string) *connect.FileRecord {
 		}
 	}
 	return nil
+}
+
+// unplanRecord is what disconnect does with one recorded file, by the kind of record.
+func unplanRecord(rec connect.FileRecord, before []byte, exists bool) (*connect.Disconnected, error) {
+	switch {
+	case rec.Owned:
+		return connect.UnplanOwnedFile(rec, before, exists), nil
+	case rec.Secret:
+		return connect.UnplanSecretFile(rec, before, exists), nil
+	case len(rec.Blocks) > 0 || len(rec.Wrote) > 0:
+		return connect.UnplanBlocks(&rec, before, exists)
+	}
+	return connect.UnplanJSON(rec, before, exists)
+}
+
+// recordFor picks the record that matches the file as it is now: rec, or the one a pending rec replaced when connect
+// stopped before it wrote the file. rec wins when both fit equally badly.
+func recordFor(rec connect.FileRecord, before []byte, exists bool) connect.FileRecord {
+	if rec.Earlier == nil {
+		return rec
+	}
+	clean := func(r connect.FileRecord) bool {
+		u, err := unplanRecord(r, before, exists)
+		return err == nil && (len(u.Notes) == 0 || u.Delete) // a deleted file matched; its notes name the backup
+	}
+	if !clean(rec) && clean(*rec.Earlier) {
+		return *rec.Earlier
+	}
+	return rec
 }
 
 // planErr turns an error of a plan function into What, Why and next lines.
@@ -317,6 +351,10 @@ func (a *app) runConnect(ctx context.Context, tool string, f connectFlags) error
 			return err
 		}
 		j.prev = prevRecord(st, tool, j.path)
+		if j.prev != nil {
+			r := recordFor(*j.prev, j.before, j.exists)
+			j.prev = &r
+		}
 		in := connect.Input{Path: j.path, File: j.before, Exists: j.exists, URL: url, Model: first(f.models), Models: f.models, AmbitPath: ambitPath, GOOS: d.GOOS,
 			Force: f.force, Getenv: d.Getenv, Prev: j.prev, MCPURL: f.mcpURL}
 		switch {
@@ -710,11 +748,13 @@ func (a *app) openCodeFunctions(d *connectDeps, st *connect.State) ([]*job, erro
 		if len(rec.Blocks) == 0 && len(rec.Wrote) == 0 {
 			continue
 		}
-		j := &job{path: rec.Path, rec: rec}
+		j := &job{path: rec.Path}
 		var err error
 		if j.before, j.exists, err = readConfig(j.path); err != nil {
 			return nil, err
 		}
+		rec = recordFor(rec, j.before, j.exists)
+		j.rec = rec
 		if j.undo, err = connect.UnplanBlocks(&rec, j.before, j.exists); err != nil {
 			return nil, planErr(err)
 		}
@@ -740,11 +780,13 @@ func openCodeKeyFiles(st *connect.State) ([]*job, error) {
 		if !rec.Secret {
 			continue
 		}
-		j := &job{path: rec.Path, rec: rec, secret: true}
+		j := &job{path: rec.Path, secret: true}
 		var err error
 		if j.before, j.exists, err = readConfig(j.path); err != nil {
 			return nil, err
 		}
+		rec = recordFor(rec, j.before, j.exists)
+		j.rec = rec
 		j.undo = connect.UnplanSecretFile(rec, j.before, j.exists)
 		jobs = append(jobs, j)
 	}
@@ -759,11 +801,13 @@ func codexProfileDrops(st *connect.State, jobs []*job) ([]*job, error) {
 		if !rec.Owned || containsPath(jobs, rec.Path) {
 			continue
 		}
-		j := &job{path: rec.Path, rec: rec, owned: true}
+		j := &job{path: rec.Path, owned: true}
 		var err error
 		if j.before, j.exists, err = readConfig(j.path); err != nil {
 			return nil, err
 		}
+		rec = recordFor(rec, j.before, j.exists)
+		j.rec = rec
 		j.undo = connect.UnplanOwnedFile(rec, j.before, j.exists)
 		drops = append(drops, j)
 	}
@@ -776,7 +820,14 @@ func codexProfileDrops(st *connect.State, jobs []*job) ([]*job, error) {
 func toolRecord(st *connect.State, tool, url string, jobs, drops []*job, pending bool) connect.ToolRecord {
 	rec := connect.ToolRecord{URL: url, Pending: pending}
 	for _, j := range jobs {
-		rec.Files = append(rec.Files, j.plan.Record)
+		f := j.plan.Record
+		f.Earlier = nil
+		if pending && j.prev != nil {
+			e := *j.prev
+			e.Earlier = nil
+			f.Earlier = &e
+		}
+		rec.Files = append(rec.Files, f)
 	}
 	gone := func(path string) bool {
 		for _, j := range drops {
@@ -788,6 +839,9 @@ func toolRecord(st *connect.State, tool, url string, jobs, drops []*job, pending
 	}
 	for _, old := range st.Tools[tool].Files {
 		if !containsPath(jobs, old.Path) && (pending || !gone(old.Path)) {
+			if !pending {
+				old.Earlier = nil
+			}
 			rec.Files = append(rec.Files, old)
 		}
 	}
@@ -1010,21 +1064,14 @@ func (a *app) runDisconnect(ctx context.Context, args []string, f disconnectFlag
 		var jobs []*job
 		if recorded {
 			for _, rec := range tr.Files {
-				j := &job{path: rec.Path, rec: rec}
+				j := &job{path: rec.Path}
 				if j.before, j.exists, err = readConfig(j.path); err != nil {
 					return err
 				}
+				rec = recordFor(rec, j.before, j.exists)
+				j.rec = rec
 				j.secret, j.owned = rec.Secret, rec.Owned
-				switch {
-				case rec.Owned:
-					j.undo = connect.UnplanOwnedFile(rec, j.before, j.exists)
-				case rec.Secret:
-					j.undo = connect.UnplanSecretFile(rec, j.before, j.exists)
-				case len(rec.Blocks) > 0 || len(rec.Wrote) > 0:
-					j.undo, err = connect.UnplanBlocks(&rec, j.before, j.exists)
-				default:
-					j.undo, err = connect.UnplanJSON(rec, j.before, j.exists)
-				}
+				j.undo, err = unplanRecord(rec, j.before, j.exists)
 				if err != nil {
 					return planErr(err)
 				}

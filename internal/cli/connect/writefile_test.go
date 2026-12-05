@@ -360,3 +360,46 @@ func TestWriteAllRefusesADanglingLink(t *testing.T) {
 		t.Fatalf("the link was replaced: %v", err)
 	}
 }
+
+// A delete never follows a link: the link target is the person's file (a dotfiles folder, another place), and removing
+// it is data loss. WriteAll refuses, and leaves both the link and the target.
+func TestWriteAllDeleteRefusesALink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "dotfiles", "profile.toml")
+	os.MkdirAll(filepath.Dir(target), 0o755)
+	os.WriteFile(target, []byte("model = \"x\"\n"), 0o644)
+	link := filepath.Join(dir, "profile.toml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	_, err := WriteAll([]FileChange{{Path: link, Before: []byte("model = \"x\"\n"), Exists: true, Delete: true}})
+	var oe *out.Error
+	if !errors.As(err, &oe) || !strings.Contains(oe.Why, "is a link") {
+		t.Fatalf("err = %v", err)
+	}
+	if read(t, target) != "model = \"x\"\n" {
+		t.Fatal("the target must stay")
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("the link must stay")
+	}
+}
+
+func TestIsLink(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "f")
+	os.WriteFile(file, nil, 0o644)
+	link := filepath.Join(dir, "l")
+	if err := os.Symlink(file, link); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	if to, ok := IsLink(link); !ok || to != file {
+		t.Fatalf("%q %v", to, ok)
+	}
+	if _, ok := IsLink(file); ok {
+		t.Fatal("a file is no link")
+	}
+	if _, ok := IsLink(filepath.Join(dir, "none")); ok {
+		t.Fatal("a missing path is no link")
+	}
+}

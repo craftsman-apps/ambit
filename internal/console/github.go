@@ -406,6 +406,25 @@ func (g *GitHub) OpenPullRequests(ctx context.Context) ([]PullRequest, error) {
 	return out, nil
 }
 
+// ReadFile reads a file of the repository at a branch (or commit); found is false when the file is not there.
+func (g *GitHub) ReadFile(ctx context.Context, ref, filePath string) (content []byte, found bool, err error) {
+	var f struct {
+		Content  string `json:"content"`
+		Encoding string `json:"encoding"`
+	}
+	if err := g.api(ctx, http.MethodGet, "/repos/"+g.Repository+"/contents/"+escapePath(filePath)+"?ref="+url.QueryEscape(ref), nil, &f); err != nil {
+		if isNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("read %s: %w", filePath, err)
+	}
+	if f.Encoding != "base64" {
+		return nil, false, fmt.Errorf("read %s: unexpected encoding %q", filePath, f.Encoding)
+	}
+	b, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(f.Content, "\n", ""))
+	return b, err == nil, err
+}
+
 // PullRequestState reads one pull request of the configuration repository.
 func (g *GitHub) PullRequestState(ctx context.Context, number int) (PullRequestState, error) {
 	var p struct {

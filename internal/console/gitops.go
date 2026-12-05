@@ -33,6 +33,8 @@ type PullRequester interface {
 	OpenPullRequestFiles(ctx context.Context, branch, title, body string, files []FileChange) (PullRequest, error)
 	PullRequestByBranch(ctx context.Context, branch string) (PullRequestState, bool, error)
 	DeleteBranch(ctx context.Context, branch string) error
+	// ReadFile reads a file at a branch or commit; found is false when it is not there.
+	ReadFile(ctx context.Context, ref, path string) (content []byte, found bool, err error)
 	// Contains reports whether revision includes commit (revision is commit or a descendant of it).
 	Contains(ctx context.Context, commit, revision string) (bool, error)
 }
@@ -134,6 +136,12 @@ func isUnixSuffix(s string, ok bool) bool {
 // ErrNameRace means another open pull request of the console adds the same object and was opened first.
 var ErrNameRace = errors.New("another pull request adds an object of this name")
 
+// nameRace is ErrNameRace with the pull request that stays.
+type nameRace struct{ Winner PullRequest }
+
+func (nameRace) Error() string        { return ErrNameRace.Error() }
+func (nameRace) Is(target error) bool { return target == ErrNameRace }
+
 // dropIfNotFirst is for an add that two people can make at the same moment: when pr was opened, an older open pull request
 // (a lower number) of the console may add the same object (same says so from the branch). Then pr is the second one: its branch
 // is deleted, which closes it, and the error is ErrNameRace. The older one stays, whichever of the two looks first.
@@ -147,7 +155,7 @@ func (g *GitOps) dropIfNotFirst(ctx context.Context, pr PullRequest, same func(b
 			if err := g.Repo.DeleteBranch(context.WithoutCancel(ctx), pr.Branch); err != nil {
 				return fmt.Errorf("the pull request %d adds an object that pull request %d adds, and its branch was not removed: %w", pr.Number, o.Number, err)
 			}
-			return ErrNameRace
+			return nameRace{Winner: o}
 		}
 	}
 	return nil

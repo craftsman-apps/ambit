@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -107,7 +108,7 @@ func (in ModelAddInput) storedInput() string {
 func (in *ModelAddInput) check() error {
 	in.ModelKeys.trim()
 	in.Model = strings.TrimSpace(in.Model)
-	if !operationRE.MatchString(in.Operation) {
+	if !validOperation(in.Operation) {
 		return errors.New("The form is out of date. Reload the page and try again.")
 	}
 	if in.Name != "" {
@@ -503,17 +504,44 @@ func (c *Catalog) dropSecret(sec *corev1.Secret, in ModelAddInput) {
 	if sec == nil {
 		return
 	}
+	c.removeKeySecret(sec, sec.UID, in)
+}
+
+// dropOwnSecret removes the key Secret of this operation after a pull request of another operation won the model's name,
+// whether this request made the Secret or an earlier try of the same operation did. It keeps the Secret when the model of the
+// winning pull request names it (the winner chose "Use an existing Secret"): that model needs it once it is merged.
+func (c *Catalog) dropOwnSecret(ctx context.Context, in ModelAddInput, winner PullRequest) {
+	if in.Credentials != "entered" {
+		return
+	}
+	sec, err := c.secretMeta(ctx, llmSecretPrefix+in.Name)
+	if err != nil || sec.Annotations[operationKey] != in.Operation {
+		return // gone, or not this operation's Secret
+	}
+	if c.GitOps != nil && winner.Branch != "" {
+		raw, found, err := c.GitOps.Repo.ReadFile(ctx, winner.Branch, c.GitOps.ObjectPath("models", in.Name))
+		if err != nil || !found || strings.Contains(string(raw), "name: "+sec.Name) {
+			// Unreadable or not there: keep the Secret, it is listed under Keys without a model.
+			slog.Warn("add model: the key secret is kept, because the pull request that won the name may use it", "secret", sec.Name, "pull_request", winner.Number, "err", err)
+			return
+		}
+	}
+	c.removeKeySecret(sec, sec.UID, in)
+}
+
+// removeKeySecret deletes a key Secret with a UID precondition, unless a Model uses it.
+func (c *Catalog) removeKeySecret(sec client.Object, uid types.UID, in ModelAddInput) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), 10*time.Second)
 	defer cancel()
 	// Another writer may have picked this Secret as the credentials of a Model that it made first: that Model needs it.
-	if m, err := c.modelUsing(ctx, sec.Name); err != nil {
-		slog.Error("add model: the key secret was not removed, because the models could not be read; it is listed under Keys without a model", "secret", sec.Name, "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
+	if m, err := c.modelUsing(ctx, sec.GetName()); err != nil {
+		slog.Error("add model: the key secret was not removed, because the models could not be read; it is listed under Keys without a model", "secret", sec.GetName(), "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
 		return
 	} else if m != "" {
 		return
 	}
-	if err := c.Client.Delete(ctx, sec, client.Preconditions{UID: ptrUID(sec.UID)}); err != nil && !apierrors.IsNotFound(err) {
-		slog.Error("add model: the key secret was not removed; it is listed under Keys without a model", "secret", sec.Name, "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
+	if err := c.Client.Delete(ctx, sec, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
+		slog.Error("add model: the key secret was not removed; it is listed under Keys without a model", "secret", sec.GetName(), "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
 	}
 }
 
@@ -627,7 +655,9 @@ func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session
 		})
 	}
 	if errors.Is(err, ErrNameRace) {
-		c.dropSecret(created, in)
+		var race nameRace
+		errors.As(err, &race)
+		c.dropOwnSecret(ctx, in, race.Winner)
 		if derived {
 			return true
 		}

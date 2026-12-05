@@ -68,7 +68,7 @@ func TestProposeAddLosesToAnOlderPullRequestOfTheSameName(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &raceRepo{open: tc.open, number: 6}
 			_, err := raceGitOps(repo).Propose(t.Context(), tc.verb, "AccessRule", "accessrules", "ml-time", "user10@example.com", manifest)
-			if (err == ErrNameRace) != tc.lost || (err != nil && !tc.lost) {
+			if errors.Is(err, ErrNameRace) != tc.lost || (err != nil && !tc.lost) {
 				t.Fatalf("err %v, want lost=%v", err, tc.lost)
 			}
 			if tc.wantDrop != (len(repo.deleted) == 1) {
@@ -81,7 +81,7 @@ func TestProposeAddLosesToAnOlderPullRequestOfTheSameName(t *testing.T) {
 func TestProposeBranchTakenInTheSameSecondIsANameRace(t *testing.T) {
 	repo := &raceRepo{taken: 1, number: 6}
 	manifest, _ := Manifest("AccessRule", "ml-time", nil, nil, map[string]any{"groups": []string{"ml"}, "models": []string{"gemma"}})
-	if _, err := raceGitOps(repo).Propose(t.Context(), "create", "AccessRule", "accessrules", "ml-time", "user10@example.com", manifest); err != ErrNameRace {
+	if _, err := raceGitOps(repo).Propose(t.Context(), "create", "AccessRule", "accessrules", "ml-time", "user10@example.com", manifest); !errors.Is(err, ErrNameRace) {
 		t.Fatalf("err %v", err)
 	}
 }
@@ -222,5 +222,90 @@ func TestCreateRuleInGitOpsSkipsADerivedNameThatALiveRuleHas(t *testing.T) {
 	r := do(t, e.h, "POST", "/api/access-rules", e.ck, RuleInput{DisplayName: "ML research", Groups: []string{"ml-research"}, Servers: []v1.ServerAccess{{Name: "time"}}})
 	if r.Code != http.StatusBadRequest || len(repo.openedNames) != 1 {
 		t.Fatalf("%d %s; tried %v", r.Code, r.Body, repo.openedNames)
+	}
+}
+
+// lateWinnerRepo shows no open pull request while the console looks before it opens its own, and one older pull request of
+// another operation afterwards: the race of two adds of one model name. file is what that pull request has for the model.
+type lateWinnerRepo struct {
+	PullRequester
+	winner PullRequest
+	file   string
+	calls  int
+	read   []string
+}
+
+func (l *lateWinnerRepo) OpenPullRequests(ctx context.Context) ([]PullRequest, error) {
+	l.calls++
+	if l.calls <= 1 {
+		return nil, nil
+	}
+	return []PullRequest{l.winner}, nil
+}
+func (l *lateWinnerRepo) ReadFile(_ context.Context, ref, path string) ([]byte, bool, error) {
+	l.read = append(l.read, ref+":"+path)
+	return []byte(l.file), l.file != "", nil
+}
+
+func TestAddModelThatLosesTheNameInGitOpsRemovesItsOwnKeyUnlessTheWinnerUsesIt(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		winner   string
+		wantKept bool
+	}{
+		{"the winner has its own credentials", "kind: Model\nmetadata:\n  name: dup\nspec:\n  credentialsRef:\n    name: ambit-llm-other\n", false},
+		{"the winner uses this Secret", "kind: Model\nmetadata:\n  name: dup\nspec:\n  credentialsRef:\n    name: ambit-llm-dup\n", true},
+		{"the winner's file cannot be read", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := modelFixture(t, true, interceptor.Funcs{})
+			repo := &lateWinnerRepo{PullRequester: e.cat.GitOps.Repo, file: tc.winner, winner: PullRequest{Number: 1, URL: "u1", Branch: "ambit/add-model-dup-opzzzzzz"}}
+			e.cat.GitOps.Repo = repo
+			rec := do(t, e.h, "POST", "/api/models", e.ck, enteredInput("op1abcde", "dup"))
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("%d %s", rec.Code, rec.Body)
+			}
+			if kept := len(e.secrets(t)) == 1; kept != tc.wantKept {
+				t.Fatalf("Secret kept: %v, want %v", kept, tc.wantKept)
+			}
+			if len(repo.read) != 1 || repo.read[0] != "ambit/add-model-dup-opzzzzzz:ambit/models/dup.yaml" {
+				t.Fatalf("the winner's file was read as %v", repo.read)
+			}
+		})
+	}
+}
+
+func TestAnOperationIDThatLooksLikeTheRetryEndingOfABranchIsRefused(t *testing.T) {
+	e := modelFixture(t, true, interceptor.Funcs{})
+	if rec := do(t, e.h, "POST", "/api/models", e.ck, enteredInput("r1759300000", "dup")); rec.Code != http.StatusBadRequest {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if !validOperation("op1abcde") || !validOperation("r1759a00000") || validOperation("r1759300000") {
+		t.Fatal("validOperation")
+	}
+}
+
+func TestReadFileReturnsTheFileAtABranch(t *testing.T) {
+	gh := proxiedGitHub(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != "GET" || !strings.Contains(r.URL.Path, "/contents/") {
+			return false
+		}
+		if strings.HasSuffix(r.URL.Path, "/gone.yaml") {
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"message":"Not Found"}`)
+			return true
+		}
+		if r.URL.Query().Get("ref") != "ambit/add-model-x-1" {
+			t.Errorf("read at %q", r.URL.Query().Get("ref"))
+		}
+		json.NewEncoder(w).Encode(map[string]string{"encoding": "base64", "content": "a2luZDog\nTW9kZWwK"})
+		return true
+	})
+	b, found, err := gh.ReadFile(t.Context(), "ambit/add-model-x-1", "ambit/models/x.yaml")
+	if err != nil || !found || string(b) != "kind: Model\n" {
+		t.Fatalf("%q %v %v", b, found, err)
+	}
+	if _, found, err := gh.ReadFile(t.Context(), "main", "ambit/models/gone.yaml"); err != nil || found {
+		t.Fatalf("missing file: %v %v", found, err)
 	}
 }

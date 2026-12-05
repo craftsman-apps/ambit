@@ -40,7 +40,10 @@ const panelFocus = { until: 0 };
 const wantPanelFocus = () => { panelFocus.until = Date.now() + 2000; };
 
 const isField = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input, textarea, select, [contenteditable='true']");
-const focusRow = (name: string) => setTimeout(() => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(name)}"]`)?.focus(), 0);
+// Focus goes back to the row after the next turn of the event loop. open() cancels a request that is still waiting: a busy
+// page can run the timer late, after Enter on the row already opened the panel, and it would take focus from the new heading.
+let rowFocusTimer: ReturnType<typeof setTimeout> | undefined;
+const focusRow = (name: string) => { clearTimeout(rowFocusTimer); rowFocusTimer = setTimeout(() => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(name)}"]`)?.focus(), 0); };
 
 // ---- List side: URL, Back, keyboard -------------------------------------------------------------------------------
 
@@ -64,6 +67,7 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
   const pushed = useRouterState({ select: (s) => (s.location.state as { quickLook?: boolean }).quickLook === true });
 
   const open = (name: string, byKeyboard = false) => {
+    clearTimeout(rowFocusTimer);
     if (opts.page !== false && layout === "phone") { navigate({ to: pagePath(name) } as never); return; }
     if (byKeyboard && name === selected) { document.querySelector<HTMLElement>("[data-detail-title]")?.focus(); return; } // already open: nothing navigates, so move focus now
     if (byKeyboard) wantPanelFocus();

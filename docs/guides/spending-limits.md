@@ -47,7 +47,7 @@ Dollar limits need a price. Ambit counts each answer as `input tokens × input p
 
 Add a price to `sales-model`. The prices are dollars per million tokens. They are made up for this guide, because the model is free.
 
-**In the console**, as an admin: open **Models**, choose `sales-model`, and choose **Edit price**. Enter `1` for **Input $ per million** and `4` for **Output $ per million**, then choose **Save price**. Then open **Budgets** and choose **New budget**. Enter the group `sales`, `0.01` for **Group dollars per day** and `0.001` for **Per person dollars per day**, then choose **Add budget**.
+**In the console**, as an admin: open **Models**, choose the name **Sales model** (a link), and choose **Edit price**. Enter `1` for **Input $ per million** and `4` for **Output $ per million**, then choose **Save price**. Then open **Budgets** and choose **New budget**. Enter the group `sales`, `0.01` for **Group dollars per day** and `0.001` for **Per person dollars per day**, then choose **Add budget**.
 
 **Or with kubectl:**
 

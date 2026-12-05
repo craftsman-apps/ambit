@@ -15,13 +15,13 @@ You need the cluster from the [Quick start](../quick-start.md), the groups and p
 
 ## 1. Add the server and allow one tool
 
-A `Server` is an MCP server in Ambit's catalog. An access rule lists the servers a group may use and, for each, the tools. If you leave the tools out, the group may use every tool of the server, including tools that the server adds later. Here, engineering may use one tool.
+A `Server` is an MCP server in Ambit's catalog. An access rule lists the servers a group may use and, for each, the tools. If you choose **All tools, including ones it adds later** (in YAML: leave `tools` out), the group may use every tool of the server, including tools that the server adds later. Here, engineering may use one tool.
 
 ### In the console
 
 Sign in as an admin.
 
-1. Open **MCP servers** and choose **Add server**. Fill in the form as in [Quick start, step 4](../quick-start.md#4-optional-an-mcp-server-that-needs-no-account): the name `Time`, **In the cluster, from a container image**, the image below, and the transport `stdio`. Choose **Add server**. The row shows **Running** after about a minute.
+1. Open **MCP servers** and choose **Add server**. Fill in the form as in [Quick start, step 4](../quick-start.md#4-optional-an-mcp-server-that-needs-no-account): the name `Time`, **In the cluster, from a container image**, the image below, and the transport `stdio`. Choose **Add server**. The row shows **Running** after about a minute. If you already added `time` in the Quick start, skip this step and use that server.
 
    ```text
    ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad14086b356790d2d61d06cab221b85950805427be9d06d949
@@ -57,7 +57,7 @@ kubectl -n ambit-system wait servers.ambitproject.dev/time --for=condition=Ready
 
 The image is pinned by its digest. A tag could later point to different code. A digest cannot.
 
-If you did not delete the quick-start rule `everyone-time`, delete it now. A rule only adds access, so that rule would give every signed-in person the tool. In the console, open **Access rules**, choose the rule **Everyone time**, and choose **Delete**. Or with kubectl:
+If you did not delete the quick-start rule `everyone-time`, delete it now. A rule only adds access, so that rule would give every signed-in person the tool. In the console, open **Access rules**, choose the rule `everyone-time` (shown as **Everyone time** if you made it in the console), choose **Delete**, and confirm with **Delete everyone-time**. Or with kubectl:
 
 ```sh
 kubectl -n ambit-system delete accessrule everyone-time --ignore-not-found

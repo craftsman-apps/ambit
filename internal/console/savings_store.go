@@ -155,8 +155,7 @@ func EnsureSummaries(ctx context.Context, db execer, days, callDays int) error {
 	if err := ensureCallsView(ctx, db); err != nil {
 		return err
 	}
-	retireCallsV2(ctx, db)
-	return nil
+	return retireCallsV2(ctx, db)
 }
 
 // Summaries tracks whether the summary tables exist, for the Savings page.

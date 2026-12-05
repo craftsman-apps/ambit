@@ -74,7 +74,9 @@ SELECT toDate(Timestamp, 'UTC') AS day,
        sum(toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens'])) AS input_tokens,
        sum(toInt64OrZero(LogAttributes['gen_ai.usage.output_tokens'])) AS output_tokens,
        -- agentgateway v1.7.0 writes this built-in attribute for every LLM record that has cache reads (telemetry/log.rs).
-       sum(toInt64OrZero(LogAttributes['gen_ai.usage.cache_read.input_tokens'])) AS cached_input_tokens,
+       -- Cached tokens are part of the input tokens: a record that says more is cut to its input count, so no sum of rows can
+       -- cost less than the records say (#523).
+       sum(greatest(0, least(toInt64OrZero(LogAttributes['gen_ai.usage.cache_read.input_tokens']), toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens'])))) AS cached_input_tokens,
        sum(c_dur) AS duration_ms,
        countIf(c_dur <= 100) AS lat_le_100,
        countIf(c_dur <= 500) AS lat_le_500,
@@ -142,15 +144,31 @@ func ensureCallsView(ctx context.Context, db execer) error {
 	return nil
 }
 
-// retireCallsV2 drops the table and view of the first layout. Version 2 was only in unreleased builds; its rows are a count
-// of records that are still in otel_logs, and the view would keep writing them. Failing to drop is not an error for the
-// console (the DROP right may be missing): the old table expires by its own TTL and holds nothing the new one does not.
-func retireCallsV2(ctx context.Context, db execer) {
+// retireCallsV2 drops the table and view of the first layout, if the database has them. Version 2 was only in unreleased
+// builds; its rows are a count of records that are still in otel_logs, and the view would keep writing them. The table
+// holds personal data (see the top of this file), so a failure to drop it is an error: the console says so and the
+// operator drops it by hand. A database without the table is not asked to drop anything (the DROP right may be missing),
+// and a database object without QueryRowContext (the fake of a unit test) is not checked.
+func retireCallsV2(ctx context.Context, db execer) error {
+	r, ok := db.(interface {
+		QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	})
+	if !ok {
+		return nil
+	}
+	var n uint64
+	if err := r.QueryRowContext(ctx, `SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('`+callsTableV2+`', '`+callsTableV2+`_mv')`).Scan(&n); err != nil {
+		return fmt.Errorf("look for the old usage summary %s: %w", callsTableV2, err)
+	}
+	if n == 0 {
+		return nil
+	}
 	for _, q := range []string{"DROP VIEW IF EXISTS " + callsTableV2 + "_mv", "DROP TABLE IF EXISTS " + callsTableV2} {
 		if _, err := db.ExecContext(ctx, q); err != nil {
-			slog.Warn("could not drop the old usage summary", "statement", q, "err", err)
+			return fmt.Errorf("%s (the old usage summary holds personal data: drop %s and %s_mv by hand): %w", q, callsTableV2, callsTableV2, err)
 		}
 	}
+	return nil
 }
 
 func callsTTL(days int) string {
@@ -348,8 +366,8 @@ type UsageFigures struct {
 
 // tokenCost is the cost in US dollars of in input tokens (cached of them served from the provider's cache) and out output
 // tokens. Without a cached-input price every input token is at the input price, as before. Cached tokens are part of the
-// input tokens, so they never exceed them: when a row says they do (or says less than none), the cached count is cut to
-// the input count (or to 0) and no amount is negative.
+// input tokens, so they never exceed them: the view cuts each record's cached count to its input count, and this cuts the
+// sum of a row again (a row from an older view), so no amount is negative.
 func tokenCost(p v1.ModelPrice, in, out, cached int64) float64 {
 	pin, _ := strconv.ParseFloat(p.InputPerMillionTokens, 64)
 	pout, _ := strconv.ParseFloat(p.OutputPerMillionTokens, 64)

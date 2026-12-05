@@ -450,3 +450,24 @@ func TestUsageSummaryV2IsDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// #523: a record that counts more cached tokens than input tokens is cut to its input count when the view stores it, so
+// regrouping the rows never changes the cost.
+func TestUsageCachedTokensAreCutPerRecord(t *testing.T) {
+	a := clickhouseTestDB(t, "usage_cached_clamp")
+	ctx := context.Background()
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
+		t.Fatal(err)
+	}
+	d := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	insertLog(t, a, d, gwLLM("mock/echo", "ana@example.com", "200", rec{"gen_ai.usage.input_tokens": "1000", "gen_ai.usage.cache_read.input_tokens": "1500"}))
+	insertLog(t, a, d.Add(time.Second), gwLLM("mock/echo", "bob@example.com", "200", rec{"gen_ai.usage.input_tokens": "1000"}))
+	insertLog(t, a, d.Add(2*time.Second), gwLLM("mock/echo", "bob@example.com", "200", rec{"gen_ai.usage.input_tokens": "1000", "gen_ai.usage.cache_read.input_tokens": "-5"}))
+	var in, cached int64
+	if err := a.DB.QueryRowContext(ctx, "SELECT sum(input_tokens), sum(cached_input_tokens) FROM "+callsTable).Scan(&in, &cached); err != nil {
+		t.Fatal(err)
+	}
+	if in != 3000 || cached != 1000 { // 1500 is cut to 1000, -5 to 0
+		t.Errorf("input %d, cached %d, want 3000 and 1000", in, cached)
+	}
+}

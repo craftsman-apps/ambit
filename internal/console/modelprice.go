@@ -81,10 +81,13 @@ func (c *Catalog) setModelPrice(w http.ResponseWriter, r *http.Request, s Sessio
 	// The controller writes the Model's status whenever budgets or rules change; a write between a read and an
 	// update is a conflict. The price applies to the newest object too, so read it again and retry.
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		if err := c.Client.Get(r.Context(), client.ObjectKeyFromObject(&m), &m); err != nil {
+		// A fresh object: decoding into m would keep a field that the newest object no longer has (a cleared cached price).
+		var cur v1.Model
+		if err := c.Client.Get(r.Context(), client.ObjectKeyFromObject(&m), &cur); err != nil {
 			return err
 		}
-		m.Spec.Price = priceFor(m.Spec.Price)
+		cur.Spec.Price = priceFor(cur.Spec.Price)
+		m = cur
 		return c.Client.Update(r.Context(), &m)
 	})
 	if err != nil {

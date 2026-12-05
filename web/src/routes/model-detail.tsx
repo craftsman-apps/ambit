@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { getJSON, isProposed, sendJSON, useConfig, useMe, useModels, useRules, type ModelPrice, type ModelView, type PriceInfo, type PullRequest, type TestResult } from "@/api";
+import { getJSON, isProposed, sendJSON, useBudgets, useConfig, useGatewayUrls, useMe, useModels, useRules, type BudgetView, type ModelPrice, type ModelView, type PriceInfo, type PullRequest, type TestResult } from "@/api";
 import { Button } from "@/components/ui/button";
 import { LinkButton, linkClass, Crumbs, DangerZone, DetailGate, DetailHeader, DetailPage, Empty, errorText, Facts, Menu, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { PullRequestNotice } from "@/components/pull-request";
@@ -12,7 +12,7 @@ import { Shell, Status } from "@/components/shell";
 import { providerName } from "@/lib/providers";
 import { noRuleText } from "@/lib/detail";
 import { keySource, modelProblems, modelResults, modelSnippet, modelTestNote, rulesNamingModel } from "@/lib/model-detail";
-import { CopyBlock, useKeys } from "@/routes/keys";
+import { CopyBlock } from "@/routes/keys";
 import { RecentUse } from "@/routes/recent-use";
 import { KeyFields, emptyKeys, keyBody, type KeyValues } from "@/routes/add-model";
 
@@ -161,8 +161,7 @@ export function ModelQuickLook({ name, onClose }: { name: string; onClose: () =>
   );
 }
 
-type Budget = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupDollarLimit: string; userDollarLimit: string; groupMinuteLimit?: number | null; userMinuteLimit?: number | null };
-const limits = (b: Budget) => [b.groupLimit != null && `${b.groupLimit} requests a day for the group`, b.userLimit != null && `${b.userLimit} for each person`,
+const limits = (b: BudgetView) => [b.groupLimit != null && `${b.groupLimit} requests a day for the group`, b.userLimit != null && `${b.userLimit} for each person`,
   b.groupDollarLimit && `$${b.groupDollarLimit} a day for the group`, b.userDollarLimit && `$${b.userDollarLimit} for each person`,
   b.groupMinuteLimit != null && `${b.groupMinuteLimit} requests a minute for the group`, b.userMinuteLimit != null && `${b.userMinuteLimit} a minute for each person`].filter(Boolean).join(", ");
 
@@ -170,7 +169,7 @@ const limits = (b: Budget) => [b.groupLimit != null && `${b.groupLimit} requests
 // query is off for everyone else (a section whose query is off shows its children).
 function PriceAndBudgets({ m }: { m: ModelView }) {
   const admin = useMe().data?.role === "admin";
-  const budgets = useQuery({ queryKey: ["budgets"], enabled: admin, queryFn: () => getJSON<Budget[]>("/api/budgets") });
+  const budgets = useBudgets({ enabled: admin });
   const applies = (budgets.data ?? []).filter((b) => m.allSignedIn || m.allowedGroups.includes(b.group));
   return (
     <>
@@ -212,10 +211,10 @@ function SendTestCall({ m }: { m: ModelView }) {
 }
 
 function TestModel({ m }: { m: ModelView }) {
-  const keys = useKeys(false);
-  const llm = keys.data?.urls?.llm ?? "http://<gateway address>";
+  const urls = useGatewayUrls();
+  const llm = urls.data?.llm ?? "http://<gateway address>";
   return (
-    <Section id="test" title="Test this model" query={keys}>
+    <Section id="test" title="Test this model" query={urls}>
       <SendTestCall m={m} />
       <p className="mb-2">Run this in a terminal. It sends one small call as the key's owner and may cost a few tokens. Paste an <span className="font-mono">ambit_</span> key when it asks (it is not shown). You make a key on <Link to="/keys" className={linkClass}>Keys</Link>.</p>
       <CopyBlock text={modelSnippet(llm, m.model)} testId="model-snippet" label="Test call (curl)" />

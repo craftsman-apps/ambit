@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|WebFetch|mcp__.*(playwright|chrome|browser|puppeteer|fetch|devtools).*",
+        "matcher": "Bash|WebFetch|mcp__.*",
         "hooks": [
           { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/hack/agent-guard.sh" }
         ]

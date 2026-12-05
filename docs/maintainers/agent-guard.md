@@ -31,11 +31,11 @@ The guard decides on the command text. It never runs the command. It refuses (ex
 | Command | Refused when |
 |---|---|
 | `kubectl`, `helm`, `k9s`, `stern`, `ambit` | the command names the context `kind-ambit`, or no own kubeconfig is set (see below) |
-| `make image`, `make install`, `make test`, `make test-ui`, `make kind-up`, `make kind-down` (and similar), `test/step*.sh` | no own kubeconfig is set |
+| `make image`, `make install`, `make test`, `make test-ui`, `make kind-up`, `make kind-down` (and similar), any script in `test/` | no own kubeconfig is set, or `KIND_CLUSTER` is not set to another name than `ambit` (the Makefile default) |
 | `kind` (any subcommand: `delete cluster`, `export`, `get kubeconfig`, `load`) | the cluster name is `ambit` (`--name ambit`, `-n ambit`) |
 | `curl`, `wget`, `http`, `node`, `npx`, Playwright, any other program that is not a plain text tool | its text names `localhost`, `127.x.x.x`, `0.0.0.0`, `*.localtest.me` or an IPv6 address (`[::1]`, `[::ffff:127.0.0.1]`) on port 8080 or 8443, with an optional trailing dot |
-| `docker`, `podman` `exec`, `stop`, `rm`, `kill`, `restart`, `pause`, `cp` | the container is `ambit-control-plane` (or `ambit-worker*`) |
-| `WebFetch` and browser tools | the URL or any argument names one of the addresses above, or `kind-ambit` |
+| `docker`, `podman` `exec`, `stop`, `rm`, `kill`, `restart`, `pause`, `cp`, `unpause` | the container is `ambit-control-plane` (or `ambit-worker*`) |
+| `WebFetch` and browser tools | the URL or any argument (except a `prompt`) names one of the addresses above, or `kind-ambit` |
 
 It allows reading and searching text that only mentions these names: `grep`, `rg`, `cat`, `sed`, `git commit -m`,
 `gh pr create --body`, `echo` and similar. Documents mention them often. Commands that never contact a cluster stay
@@ -58,6 +58,6 @@ session with it set). The host ports 8080 and 8443 stay yours; a worker's own cl
 
 ## Limits
 
-The guard reads text. It does not see an address built at run time (`host=localhost; port=8080; curl $host:$port`),
+The guard reads text. A quoted separator or a heredoc can make printed text look like a command (a false refusal), and `env -i` or a shell function can hide a command. It does not see an address built at run time (`host=localhost; port=8080; curl $host:$port`),
 an address written as a number (`2130706433`), or an address inside a script file that a command runs. It is a guard
 against mistakes, not a sandbox. The tests are in `test/agent-guard_test.sh` (run in CI, with the marker on and off).

@@ -259,3 +259,33 @@ test("screenshot: all calls, with the filters and the pages", async ({ page }) =
   await page.waitForLoadState("networkidle");
   await page.screenshot({ path: `${dir}/audit-search.png`, fullPage: true });
 });
+
+// Presses of the console test buttons (#577): a press with a key, and a press the console refused before it made a key.
+test("the Audit page lists the presses of the test buttons, the refused ones too, and keeps the search in the address", async ({ page }) => {
+  const seen: Seen = [];
+  await setup(page);
+  await page.route("**/api/audit?*tests=true*", (r) => {
+    seen.push(new URL(r.request().url()).searchParams);
+    return r.fulfill({ contentType: "application/json", body: JSON.stringify({ limited: false, tests: [
+      { time: "2026-12-04T09:58:00Z", actor: "user02@example.com", role: "viewer", object: "model/gpt", action: "call", tool: "", outcome: "console-refused", reason: "limit", keyId: "", keyDeleted: "", suppressed: 3 },
+      { time: "2026-12-04T09:50:00Z", actor: "user01@example.com", role: "viewer", object: "server/crm", action: "call", tool: "read", outcome: "answered", reason: "", keyId: "kkkkkkkkkkkk", keyDeleted: "true", suppressed: 0 },
+    ] }) });
+  });
+  await page.goto("/audit");
+  await page.locator("#audit-mode").selectOption("tests");
+  await expect(page.locator("#audit-model")).toHaveCount(0); // a press has no model or tool filter
+  await page.getByRole("button", { name: "Search" }).click();
+  await expect(page).toHaveURL(/mode=tests/);
+  const rows = page.getByTestId("test-presses").locator("tbody tr");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText("model/gpt · call");
+  await expect(rows.nth(0)).toContainText("console-refused");
+  await expect(rows.nth(0)).toContainText("+3 more");
+  await expect(rows.nth(0)).toContainText("none made");
+  await expect(rows.nth(1)).toContainText("server/crm · call read");
+  await expect(rows.nth(1)).toContainText("kkkkkkkkkkkk");
+  await expect(rows.nth(1)).toContainText("deleted");
+  expect(Object.fromEntries(seen.at(-1)!)).toMatchObject({ tests: "true", email: "", from: "2026-12-03", to: "2026-12-05" });
+  await page.reload(); // the search is in the address: the list is back
+  await expect(page.getByTestId("test-presses").locator("tbody tr")).toHaveCount(2);
+});

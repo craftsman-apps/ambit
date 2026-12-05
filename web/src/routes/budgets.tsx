@@ -1,22 +1,13 @@
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { isProposed, sendJSON, useConfig, useMe, type PullRequest } from "@/api";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { isProposed, sendJSON, useBudgets, useConfig, useMe, type BudgetView, type PullRequest } from "@/api";
 import { Button } from "@/components/ui/button";
 import { PullRequestNotice } from "@/components/pull-request";
 import { Shell, Status } from "@/components/shell";
 
-type UserUse = { email: string; used: number; spent: number };
-type BudgetView = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupUsed: number; users: UserUse[];
-  groupDollarLimit: string; userDollarLimit: string; groupSpent: number; groupMinuteLimit?: number | null; userMinuteLimit?: number | null;
-  ready: string; message: string; resetsAt: string; countsMissing?: boolean; gitManaged: boolean };
 type BudgetInput = { name?: string; group: string; groupRequestsPerDay: number | null; userRequestsPerDay: number | null;
   groupDollarsPerDay: string; userDollarsPerDay: string; groupRequestsPerMinute: number | null; userRequestsPerMinute: number | null };
 
-async function get<T>(url: string): Promise<T> {
-  const r = await fetch(url, { credentials: "same-origin" });
-  if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `${url} returned ${r.status}`);
-  return r.json();
-}
 const field = "w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-body outline-none focus:border-accent";
 // A Kubernetes name from a group name: "ML Research/EU" -> "ml-research-eu".
 const nameFor = (g: string) => g.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63) || "budget";
@@ -113,7 +104,7 @@ function BudgetForm({ editing, onDone }: { editing?: BudgetView; onDone: () => v
 
 // Budgets (journey A3): each group's daily LLM request budget, and how much of it is used today.
 export function BudgetsPage() {
-  const q = useQuery({ queryKey: ["budgets"], queryFn: () => get<BudgetView[]>("/api/budgets"), refetchInterval: 30_000 });
+  const q = useBudgets({ refetchInterval: 30_000 });
   const qc = useQueryClient();
   const me = useMe().data;
   const gitops = useConfig().data?.mode === "gitops";

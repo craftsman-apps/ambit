@@ -55,10 +55,21 @@ test("modelProblems: a complete form has none; each mistake names its field and 
   assert.deepEqual(modelProblems(model({ baseURL: "http://vllm.models.svc:8000/v1" })), []);
   assert.deepEqual(modelProblems(model({ provider: "Anthropic", baseURL: "not a url" })), []); // the base URL is only for OpenAI
   assert.deepEqual(fields(modelProblems(model({ provider: "Azure" }))), ["azureResourceName"]);
-  assert.deepEqual(fields(modelProblems(model({ provider: "Azure", azure: { resourceName: "r", resourceType: "Foundry", projectName: "" } }))), ["azureProjectName"]);
+  assert.deepEqual(fields(modelProblems(model({ provider: "Azure", azure: { resourceName: "acme", resourceType: "Foundry", projectName: "" } }))), ["azureProjectName"]);
+  // the CRD's rule for the resource name, so "A_" is refused in the browser and not by Kubernetes (#503)
+  for (const bad of ["A_", "a", "-acme", "acme-", "Acme", "a".repeat(65)])
+    assert.deepEqual(fields(modelProblems(model({ provider: "Azure", azure: { resourceName: bad, resourceType: "OpenAI", projectName: "" } }))), ["azureResourceName"], bad);
+  for (const ok of ["ab", "acme-openai", "a".repeat(64)])
+    assert.deepEqual(modelProblems(model({ provider: "Azure", azure: { resourceName: ok, resourceType: "OpenAI", projectName: "" } })), [], ok);
   assert.deepEqual(fields(modelProblems(model({ provider: "VertexAI" }))), ["projectId", "googleKeyFile"]);
   assert.deepEqual(fields(modelProblems(model({ provider: "Bedrock" }))), ["accessKey", "secretKey"]);
-  assert.match(modelProblems(model({ provider: "Bedrock", keys: { accessKey: "akia", secretKey: "s" } }))[0].message, /16 to 128 capital letters/);
+  assert.match(modelProblems(model({ provider: "Bedrock", keys: { accessKey: "akia", secretKey: "s", sessionToken: "" } }))[0].message, /16 to 128 capital letters/);
+  // a secret access key with a space is a mistake of that field, and so is a session token with one (#503)
+  const aws = (keys) => model({ provider: "Bedrock", keys: { accessKey: "AKIAFAKE0123456789AB", secretKey: "fake/Secret+0123", sessionToken: "", ...keys } });
+  assert.deepEqual(modelProblems(aws({})), []);
+  assert.deepEqual(fields(modelProblems(aws({ secretKey: "a b" }))), ["secretKey"]);
+  assert.deepEqual(fields(modelProblems(aws({ secretKey: "x".repeat(257) }))), ["secretKey"]);
+  assert.deepEqual(fields(modelProblems(aws({ sessionToken: "t k" }))), ["sessionToken"]);
   assert.deepEqual(fields(modelProblems(model({ credentials: "existing" }))), ["secretName"]);
   assert.deepEqual(modelProblems(model({ credentials: "cloud", provider: "Bedrock" })), []);
   // required fields are "missing" (shown after the person leaves the field); a wrong value is shown at once

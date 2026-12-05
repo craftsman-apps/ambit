@@ -11,6 +11,9 @@
 #     row for keytest has a last accepted call before, 0 accepted calls after and a first refused call after
 #   5 the access export for today: grants.csv equals the AccessRules (kubectl), with the published rules version; after
 #     a rule change the manifest lists both snapshots of the day
+#   6 refused sign-ins and console requests (#566): a request without a session, a viewer's 403, an offboarded person's key
+#     request and a wrong CLI sign-in code each write one refusal record with the person and the reason, and the audit
+#     export has them in refusals.csv; no gateway-call count changes
 # Run as one locked unit (CLAUDE.md): lockf /tmp/ambit-kind.lock sh -c 'make image install && test/stepevidence.sh'
 set -euo pipefail
 NS=${1:-ambit-system}
@@ -139,6 +142,9 @@ DEACTIVATED=1
 wait_for 10 '[[ $(mock "$(token keytest)") == 403 ]]' || fail "4 the offboarded person's call was not refused"
 sleep 6  # past the 5 s grace time
 [[ $(mock "$(token keytest)") == 403 ]] || fail "4 the offboarded person's later call was not refused"
+# 6 (first half): the same person asks the console for a key while offboarded: refused, and recorded below
+sign_in keycloak keytest keytest-test-pass || fail "6 keytest cannot sign in to the console"
+[[ $(api POST /api/keys '{"name":"refused-evidence","scope":"mcp","days":30}') == 403 ]] || fail "6 an offboarded person's key request was not refused: $(head -c 200 "$W/api")"
 for _ in $(seq 1 60); do
   n=$(ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['jwt.email'] = 'keytest@example.com' AND Timestamp >= now() - INTERVAL 2 MINUTE AND (LogAttributes['http.status'] = '403' OR LogAttributes['http.response.status_code'] = '403')")
   [[ "$n" -ge 2 ]] && break; sleep 2
@@ -228,4 +234,33 @@ atv=$(uv run --no-project python -c "import csv,io,json,sys,zipfile;z=zipfile.Zi
 [[ "$(command curl -s -b "$W/jar" -o /dev/null -w '%{http_code}' "$BASE/api/evidence/access.zip?date=$today&at=2000-01-01T00:00:00Z")" == 400 ]] || fail "5 an at outside the date was not refused with 400"
 kubectl -n "$NS" delete "accessrules.$G" evidence-snapshot --ignore-not-found >/dev/null
 pass "5 access export: grants.csv equals the AccessRules (rules version $v1); after a change the day lists $v1 and $v2; at=$at gives $v1; an at outside the date is refused"
+# 6 · refused sign-ins and console requests: each refusal is one record with the person and the reason (#566)
+[[ $(command curl -s -o /dev/null -w '%{http_code}' "$BASE/api/admin/keys") == 401 ]] || fail "6 a request without a session was not answered 401"
+sign_in keycloak user10 user10-test-pass
+[[ $(api POST /api/cli/lookup '{"code":"ZZZZ-ZZZZ"}') == 404 ]] || fail "6 a wrong CLI code was not answered 404"
+refs() { ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = 'refusal' AND Timestamp >= parseDateTime64BestEffort('$from', 9) AND $1"; }
+want6=(
+  "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not_signed_in' AND LogAttributes['ambit.refusal.source'] != '' AND LogAttributes['ambit.actor'] = ''"
+  "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not_allowed' AND LogAttributes['ambit.actor'] = 'user01@example.com' AND LogAttributes['ambit.actor.role'] = 'viewer' AND LogAttributes['ambit.refusal.route'] LIKE '%/api/evidence%' AND LogAttributes['ambit.refusal.status'] = '403'"
+  "LogAttributes['ambit.refusal.area'] = 'key-create' AND LogAttributes['ambit.refusal'] = 'offboarded' AND LogAttributes['ambit.actor'] = 'keytest@example.com'"
+  "LogAttributes['ambit.refusal.area'] = 'cli-sign-in' AND LogAttributes['ambit.refusal'] = 'wrong_code' AND LogAttributes['ambit.actor'] = 'user10@example.com' AND LogAttributes['ambit.refusal.source'] = ''"
+)
+for w in "${want6[@]}"; do
+  for _ in $(seq 1 60); do [[ "$(refs "$w")" -ge 1 ]] && break; sleep 2; done
+  [[ "$(refs "$w")" -ge 1 ]] || fail "6 no refusal record for: $w"
+done
+# a refusal record has no jwt.email, no key, no code and no content (the body is the word refusal)
+[[ "$(refs "LogAttributes['jwt.email'] != '' OR position(toString(LogAttributes), 'ambit_') > 0 OR position(toString(LogAttributes), 'ZZZZ') > 0 OR Body != 'refusal'")" == 0 ]] || fail "6 a refusal record has a jwt.email, a key, a typed code or a body"
+to=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+code=$(command curl -s -b "$W/jar" -o "$W/audit6.zip" -w '%{http_code}' "$BASE/api/evidence/audit.zip?from=$from&to=$to")
+[[ "$code" == 200 ]] || fail "6 audit export answered $code: $(head -c 300 "$W/audit6.zip")"
+uv run --no-project python - "$W/audit6.zip" "$(refs "Timestamp < parseDateTime64BestEffort('$to', 9)")" <<'PY' || fail "6 refusals.csv does not match the records"
+import csv, io, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+rows = list(csv.DictReader(io.StringIO(z.read("refusals.csv").decode("utf-8"), newline="")))
+assert len(rows) == int(sys.argv[2]), ("refusals.csv", len(rows), "records", sys.argv[2])
+assert any(r["area"] == "key-create" and r["reason"] == "offboarded" and r["actor"] == "keytest@example.com" for r in rows), "key-create row"
+assert any(r["area"] == "cli-sign-in" and r["reason"] == "wrong_code" for r in rows), "cli-sign-in row"
+PY
+pass "6 refusal records with person and reason: no session (401, address), a viewer (403, role, route), an offboarded person's key request, a wrong CLI code; none has a jwt.email, a key or a code; refusals.csv has all of them"
 done_step evidence

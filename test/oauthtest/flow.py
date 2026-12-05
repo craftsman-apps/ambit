@@ -481,6 +481,16 @@ check("8 registration: a native client on a loopback address is accepted", st ==
 big = Browser().req("POST", base_url("/register"), b"{" + b"a" * 20000, {"Content-Type": "application/json"})[0]
 check("8 registration: a body that is too large or not JSON is refused", big == 400, big)
 # ======================================================================================================================
+# 8b · every refusal above is recorded with its person and reason (#566). With evidence on the record goes to otel_logs (checked in
+#      test/stepevidence.sh); here each pod writes the same refusal as one log line, which the recorder always writes.
+import re
+alog = kube("logs", "-l", "app.kubernetes.io/name=ambit-auth", "--tail=-1", "--prefix=false", "--since=1h")
+def logged(area, reason):
+    return any(re.search(r'\barea"?[=:]"?' + area + r'\b', l) and re.search(r'\breason"?[=:]"?' + reason + r'\b', l) for l in alog.splitlines() if "refused" in l)
+for area, reason in (("oauth-sign-in", "offboarded"), ("oauth-sign-in", "idp_iss"), ("oauth-token", "stopped"), ("oauth-token", "offboarded"), ("oauth-consent", "denied"), ("oauth-consent", "server_not_allowed")):
+    check(f"8b the refusal {area} / {reason} is in the pod log", logged(area, reason), "no such line in " + str(len(alog.splitlines())) + " log lines")
+check("8b no refusal line holds a code, a token or a password", not re.search(r"(code|token|password)=[^ ]{8,}", "\n".join(l for l in alog.splitlines() if "refused" in l)))
+# ======================================================================================================================
 # 9 · restarts: a sign-in that is open while ambit-auth restarts still completes (nothing is kept in the pods)
 if os.environ.get("NO_RESTART"):
     print("skipped: 9 restart (no pods here)"); print("all checks passed" if not fails else "FAILED: " + ", ".join(fails)); sys.exit(1 if fails else 0)

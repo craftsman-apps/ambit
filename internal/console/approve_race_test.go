@@ -366,6 +366,7 @@ type lostRepo struct {
 
 func (r *lostRepo) OpenPullRequest(ctx context.Context, branch, title, body string, f FileChange) (PullRequest, error) {
 	pr, err := r.recordingRepo.OpenPullRequest(ctx, branch, title, body, f)
+	pr.Author = requestedBy(body)
 	r.opened = append(r.opened, pr)
 	if err != nil {
 		return pr, err
@@ -391,6 +392,19 @@ func TestLostPullRequestResponseIsLookedUpBeforeTheClaimIsReleased(t *testing.T)
 		q := requestOf(t, c, name)
 		if q.Status.PullRequest == "" || q.Status.PullRequestBranch != repo.opened[0].Branch || q.Status.DecidedAt != nil || q.Status.PullRequestBy != "user11@example.com" {
 			t.Fatalf("status %+v", q.Status)
+		}
+	})
+	t.Run("another person's pull request for the same name is not taken", func(t *testing.T) {
+		repo := &lostRepo{opened: []PullRequest{{Number: 5, Branch: "ambit/add-server-everything-1796471842", Author: "user12@example.com"}}}
+		g, f := gitopsRace(repo, interceptor.Funcs{})
+		h, c, a := raceFixture(t, g, f)
+		name := decodeAs[RequestView](t, do(t, h, "POST", "/api/server-requests", user(a, "user01@example.com", RoleViewer), RequestInput{ServerName: "everything", Image: echoDigest}).Body.String()).Name
+		// the lost answer of user11's approval: his own pull request is in the list as well, so it is found, and the other one is not
+		if r := do(t, h, "POST", "/api/server-requests/"+name+"/approve", user(a, "user11@example.com", RoleApprover), DecisionInput{}); r.Code != http.StatusAccepted {
+			t.Fatalf("approve: %d %s", r.Code, r.Body)
+		}
+		if q := requestOf(t, c, name); q.Status.PullRequestBranch != repo.opened[1].Branch {
+			t.Fatalf("took %q, want its own %q", q.Status.PullRequestBranch, repo.opened[1].Branch)
 		}
 	})
 	t.Run("not known: the claim stays", func(t *testing.T) {

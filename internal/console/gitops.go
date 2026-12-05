@@ -100,9 +100,10 @@ func (g *GitOps) Propose(ctx context.Context, verb, kind, plural, name, by strin
 	return g.Repo.OpenPullRequest(ctx, branch, title, b.String(), FileChange{Path: g.ObjectPath(plural, name), Content: manifest, MustBeNew: verb == "create" || verb == "add"})
 }
 
-// FindProposed returns the open pull request that Propose made for this verb, kind and name, or nil when there is none. It
-// is for a Propose whose answer was lost: the pull request may be there.
-func (g *GitOps) FindProposed(ctx context.Context, verb, kind, name string) (*PullRequest, error) {
+// FindProposed returns the open pull request that Propose made for this verb, kind and name on behalf of by, or nil when there
+// is none. It is for a Propose whose answer was lost: the pull request may be there. A pull request of another person's
+// approval (its body names another person) is not taken.
+func (g *GitOps) FindProposed(ctx context.Context, verb, kind, name, by string) (*PullRequest, error) {
 	prs, err := g.Repo.OpenPullRequests(ctx)
 	if err != nil {
 		return nil, err
@@ -110,7 +111,7 @@ func (g *GitOps) FindProposed(ctx context.Context, verb, kind, name string) (*Pu
 	prefix := fmt.Sprintf("%s%s-%s-%s-", branchPrefix, verb, strings.ToLower(kind), name)
 	for _, pr := range prs {
 		// What follows the name is the time and nothing else: "a" must not find the pull request of "a-b".
-		if rest, ok := strings.CutPrefix(pr.Branch, prefix); ok && rest != "" && strings.Trim(rest, "0123456789") == "" {
+		if rest, ok := strings.CutPrefix(pr.Branch, prefix); ok && rest != "" && strings.Trim(rest, "0123456789") == "" && strings.EqualFold(pr.Author, by) {
 			return &pr, nil
 		}
 	}

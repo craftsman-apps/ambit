@@ -169,7 +169,8 @@ export const useGroups = (enabled = true) => useQuery({ queryKey: ["groups"], en
 export const useRule = (name?: string) =>
   useQuery({ queryKey: ["rule", name], enabled: !!name, queryFn: () => getJSON<RuleDetail>(`/api/access-rules/${encodeURIComponent(name!)}`) });
 export const useServers = (o?: Fresh) => useQuery({ queryKey: ["servers"], ...o, queryFn: () => getJSON<ServerView[]>("/api/servers") });
-export const useRequests = (o?: Fresh) => useQuery({ queryKey: ["server-requests"], ...o, queryFn: () => getJSON<RequestView[]>("/api/server-requests") });
+// While someone approves a request the list is read again every 3 seconds, so the page shows when the approval is over.
+export const useRequests = (o?: Fresh) => useQuery({ queryKey: ["server-requests"], ...o, refetchInterval: (q) => q.state.data?.some((r) => r.approvingBy) ? 3000 : false, queryFn: () => getJSON<RequestView[]>("/api/server-requests") });
 // The other approvers and admins who signed in to the console in the last 90 days (never the caller). Empty: nobody else
 // is known who could decide, so a request would wait. Ambit has no user directory; it knows only people who signed in.
 export type Approvers = { approvers: { email: string; role: "admin" | "approver" }[] };

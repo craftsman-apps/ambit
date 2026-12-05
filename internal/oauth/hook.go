@@ -65,6 +65,9 @@ func (s *Server) tokenHook(w http.ResponseWriter, r *http.Request) {
 		}
 		mHook.WithLabelValues(res).Inc()
 		s.log().Info("token hook: refused", "reason", res, "agent", agent, "grant", grant, "client_id", in.Request.ClientID)
+		if res == "stopped" {
+			res = "agent-stopped" // the name the gateway uses for the same cause
+		}
 		refused(res, http.StatusForbidden)
 		return
 	}
@@ -90,7 +93,7 @@ func (s *Server) tokenHook(w http.ResponseWriter, r *http.Request) {
 	if gt, ok := GrantTime(grant); !ok || gt.After(s.now().Add(5*time.Minute)) || (!rotated.IsZero() && gt.Unix() <= rotated.Unix()) {
 		mHook.WithLabelValues("grant_before_rotation").Inc()
 		s.log().Info("token hook: the grant is older than the last key rotation: refused", "grant", grant)
-		refused("grant_before_rotation", http.StatusForbidden)
+		refused("grant-before-rotation", http.StatusForbidden)
 		return
 	}
 	// A grant lives at most MaxGrantDays: the groups in the token are those of the sign-in, so this is how a group
@@ -98,7 +101,7 @@ func (s *Server) tokenHook(w http.ResponseWriter, r *http.Request) {
 	if age, ok := GrantAge(grant, s.now()); !ok || (s.Cfg.MaxGrantDays > 0 && age > time.Duration(s.Cfg.MaxGrantDays)*24*time.Hour) {
 		mHook.WithLabelValues("grant_too_old").Inc()
 		s.log().Info("token hook: the grant is too old to be refreshed", "grant", grant)
-		refused("grant_too_old", http.StatusForbidden)
+		refused("grant-too-old", http.StatusForbidden)
 		return
 	}
 	// The agent must exist, be active and own this grant: deleting an agent (or ending its connection) ends its refresh for
@@ -116,13 +119,13 @@ func (s *Server) tokenHook(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		mHook.WithLabelValues("agent_unreadable").Inc()
 		s.log().Error("token hook: the agent could not be checked: the request is refused", "err", err)
-		refused("agent_unreadable", http.StatusServiceUnavailable)
+		refused("agent-unreadable", http.StatusServiceUnavailable)
 		return
 	}
 	if !active {
 		mHook.WithLabelValues("agent_inactive").Inc()
 		s.log().Info("token hook: the agent is not active", "agent", agent, "grant", grant)
-		refused("agent_inactive", http.StatusForbidden)
+		refused("agent-inactive", http.StatusForbidden)
 		return
 	}
 	s.touchClient(r, in.Request.ClientID)

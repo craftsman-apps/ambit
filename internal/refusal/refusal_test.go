@@ -89,7 +89,7 @@ func TestWithoutSendTheLogLineIsEnough(t *testing.T) {
 func TestAKeyIsNeverTheActor(t *testing.T) {
 	var got []*logspb.LogRecord
 	rec := &Recorder{Send: func(r *logspb.LogRecord) { got = append(got, r) }}
-	rec.Refused(Event{Area: OAuthSignIn, Reason: "email_unverified", Actor: "ambit_abcdefghijklmnopqrstuvwx@acme.com"})
+	rec.Refused(Event{Area: OAuthSignIn, Reason: "email-unverified", Actor: "ambit_abcdefghijklmnopqrstuvwx@acme.com"})
 	if len(got) != 1 || attrs(got[0])["ambit.actor"] != "(not shown)" {
 		t.Errorf("%v", got)
 	}

@@ -42,10 +42,10 @@ func wantRecord(t *testing.T, got *[]map[string]string, want map[string]string) 
 func TestRefusedSignInsAreRecordedWithThePerson(t *testing.T) {
 	for _, c := range []struct{ name, code, extra, actor, reason string }{
 		{"offboarded person", "bob", "", "bob@acme.test", "offboarded"},
-		{"email not verified", "carol", "", "carol@acme.test", "email_unverified"},
-		{"service account address", "svc", "", "x@svc.ambit.internal", "service_domain"},
-		{"no usable email: no person to name", "noat", "", "", "no_email"},
-		{"identity provider refused", "alice", "&error=access_denied", "", "idp_error"},
+		{"email not verified", "carol", "", "carol@acme.test", "email-unverified"},
+		{"service account address", "svc", "", "x@svc.ambit.internal", "service-domain"},
+		{"no usable email: no person to name", "noat", "", "", "no-email"},
+		{"identity provider refused", "alice", "&error=access_denied", "", "idp-error"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -87,7 +87,7 @@ func TestUnreadableOffboardingListIsRecorded(t *testing.T) {
 	st := e.startLogin(t, b, "A")
 	e.deny.err = errors.New("stale")
 	b.do("GET", "/callback?code=alice|"+url.QueryEscape(st)+"&state="+url.QueryEscape(st), nil, nil)
-	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-sign-in", "ambit.refusal": "deny_unreadable", "ambit.actor": "alice@acme.test", "ambit.refusal.status": "503"})
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-sign-in", "ambit.refusal": "deny-unreadable", "ambit.actor": "alice@acme.test", "ambit.refusal.status": "503"})
 }
 
 // G6: consent refusals name the person the sign-in was for and the client.
@@ -96,9 +96,9 @@ func TestConsentRefusalsAreRecorded(t *testing.T) {
 		mut    func(f url.Values, b *browser)
 		reason string
 	}{
-		"person pressed Deny":    {func(f url.Values, b *browser) { f.Set("action", "deny") }, "denied"},
-		"server not allowed":     {func(f url.Values, b *browser) { f.Add("server", "payroll") }, "server_not_allowed"},
-		"connection not allowed": {func(f url.Values, b *browser) { f.Add("server", "crm"); f.Add("connection", "wiki-login") }, "connection_not_allowed"},
+		"person pressed Deny":    {func(f url.Values, b *browser) { f.Set("action", "deny") }, "consent-denied"},
+		"server not allowed":     {func(f url.Values, b *browser) { f.Add("server", "payroll") }, "server-not-allowed"},
+		"connection not allowed": {func(f url.Values, b *browser) { f.Add("server", "crm"); f.Add("connection", "wiki-login") }, "connection-not-allowed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
@@ -122,7 +122,7 @@ func TestConsentOpenedInAnotherBrowserIsRecorded(t *testing.T) {
 	if w := b.do("GET", "/consent?consent_challenge=C1", nil, nil); w.Code != 403 {
 		t.Fatal(w.Code)
 	}
-	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-consent", "ambit.refusal": "not_bound", "ambit.actor": "alice@acme.test", "ambit.refusal.status": "403"})
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-consent", "ambit.refusal": "not-bound", "ambit.actor": "alice@acme.test", "ambit.refusal.status": "403"})
 }
 
 func TestConsentRefusedByTheConsoleIsRecorded(t *testing.T) {
@@ -134,7 +134,7 @@ func TestConsentRefusedByTheConsoleIsRecorded(t *testing.T) {
 	f := consentForm(t, b, "C1")
 	f.Set("action", "allow")
 	b.do("POST", "/consent", f, origin)
-	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-consent", "ambit.refusal": "agent_refused", "ambit.actor": "alice@acme.test"})
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-consent", "ambit.refusal": "agent-refused", "ambit.actor": "alice@acme.test"})
 }
 
 // G6: a refused token request names the person, the agent and the grant.
@@ -154,10 +154,10 @@ func TestRefusedTokenRequestsAreRecorded(t *testing.T) {
 		agent  string
 		status string
 	}{
-		{sess("a2", grant, "alice@acme.test"), "stopped", "alice@acme.test", "a2", "403"},
+		{sess("a2", grant, "alice@acme.test"), "agent-stopped", "alice@acme.test", "a2", "403"},
 		{sess("a4", grant, "bob@acme.test"), "offboarded", "bob@acme.test", "a4", "403"},
-		{sess("a1", NewGrantID(e.now.Add(-31*24*time.Hour)), "alice@acme.test"), "grant_too_old", "alice@acme.test", "a1", "403"},
-		{sess("a6", grant, "alice@acme.test"), "agent_inactive", "alice@acme.test", "a6", "403"},
+		{sess("a1", NewGrantID(e.now.Add(-31*24*time.Hour)), "alice@acme.test"), "grant-too-old", "alice@acme.test", "a1", "403"},
+		{sess("a6", grant, "alice@acme.test"), "agent-inactive", "alice@acme.test", "a6", "403"},
 		{sess("a1", "", "alice@acme.test"), "incomplete", "alice@acme.test", "a1", "403"},
 	} {
 		hook(e, c.sess)

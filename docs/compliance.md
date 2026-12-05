@@ -81,16 +81,18 @@ Every refused request that is not a call to a gateway is recorded, with who and 
 
 Fields (`LogAttributes`): `ambit.kind` (`refusal`), `ambit.refusal.area`, `ambit.refusal` (the reason, a fixed word: never text from the request), `ambit.actor` (the person's email, when known), `ambit.actor.role` (the console role, when the person is signed in to the console), `ambit.refusal.route` (console API: the route, for example `PUT /api/access-rules/{name}`), `ambit.refusal.status` (the HTTP status the caller got), `ambit.agent`, `ambit.grant_id` and `ambit.refusal.client` (the OAuth client ID), `ambit.refusal.source` (the caller's address, only where no person is known) and `ambit.refusal.suppressed`. The severity is WARN. These records have no `jwt.email`, so the Audit search for one person's calls, the Usage page and the Savings page do not count them as calls.
 
+The reason codes are lowercase words joined by hyphens, like the codes of the gateway's `ambit.refusal` (`offboarded` and `agent-stopped` mean the same in both).
+
 | `ambit.refusal.area` | Where | `ambit.refusal` (the reason) |
 |---|---|---|
-| `oauth-sign-in` | The sign-in of a person at your identity provider, for a hosted agent (`ambit-auth`) | `offboarded`, `email_unverified`, `service_domain`, `no_email`, `idp_error`, `idp_no_code`, `idp_exchange`, `idp_iss`, `nonce_or_issuer`, `deny_unreadable` (the offboarding list could not be read, so nobody is let in) |
-| `oauth-consent` | The consent page | `denied` (the person pressed Deny), `server_not_allowed`, `connection_not_allowed`, `agent_refused`, `bad_resource`, `not_bound` (the consent link was opened in another browser session than the sign-in) |
-| `oauth-token` | A token or a refresh of a hosted agent | `offboarded`, `stopped`, `incomplete`, `unreadable`, `grant_before_rotation`, `grant_too_old`, `agent_unreadable`, `agent_inactive` |
+| `oauth-sign-in` | The sign-in of a person at your identity provider, for a hosted agent (`ambit-auth`) | `offboarded`, `email-unverified`, `service-domain`, `no-email`, `idp-error`, `idp-no-code`, `idp-exchange`, `idp-iss`, `nonce-or-issuer`, `deny-unreadable` (the offboarding list could not be read, so nobody is let in) |
+| `oauth-consent` | The consent page | `consent-denied` (the person pressed Deny), `server-not-allowed`, `connection-not-allowed`, `agent-refused`, `bad-resource`, `not-bound` (the consent link was opened in another browser session than the sign-in) |
+| `oauth-token` | A token or a refresh of a hosted agent | `offboarded`, `agent-stopped`, `incomplete`, `unreadable`, `grant-before-rotation`, `grant-too-old`, `agent-unreadable`, `agent-inactive` |
 | `oauth-limit` | The sign-in rate limit of `ambit-auth` | the name of the limit that was reached; `ambit.refusal.source` is the caller's address |
-| `console-api` | A console API request answered with `401` or `403` | `not_signed_in` (`401`), `not_allowed` (`403`: the role is not enough, or a rule of the route). `ambit.refusal.route` names the route |
-| `cli-sign-in` | `ambit key create` and the page `/cli` | `wrong_code`, `locked_out`, `locked_out_all`, `open_budget`, `code_not_usable`, `code_cancelled`, `request_not_found`, `poll_after_deny`, `poll_expired`, `poll_too_fast`, `start_too_fast`, `grant_expired`, `different_key` (the key that was made is not the one the person approved) |
-| `key-create` | A personal key or service account key that the console would not make | `offboarded`, `keys_off`, `service_accounts_off`, `key_limit`, `not_allowed`, `sign_in_again` |
-| `agent-create` | An agent or an agent key that the console would not make | `offboarded`, `agents_off`, `agent_limit`, `agent_not_active`, `not_allowed`, `sign_in_again` |
+| `console-api` | A console API request answered with `401` or `403` | `not-signed-in` (`401`), `not-allowed` (`403`: the role is not enough, or a rule of the route). `ambit.refusal.route` names the route |
+| `cli-sign-in` | `ambit key create` and the page `/cli` | `wrong-code`, `locked-out`, `locked-out-all`, `open-budget`, `code-not-usable`, `code-cancelled`, `request-not-found`, `poll-after-deny`, `poll-expired`, `poll-too-fast`, `start-too-fast`, `grant-expired`, `different-key` (the key that was made is not the one the person approved) |
+| `key-create` | A personal key or service account key that the console would not make | `offboarded`, `keys-off`, `service-accounts-off`, `key-limit`, `not-allowed`, `sign-in-again` |
+| `agent-create` | An agent or an agent key that the console would not make | `offboarded`, `agents-off`, `agent-limit`, `agent-not-active`, `not-allowed`, `sign-in-again` |
 
 Press of the **Test** button on a tool that is not read-only: the record is a `console-test` record with `ambit.test.outcome` `console-refused` and `ambit.test.reason` `tool not read-only` or `no read-only tool` (see [API keys](api-keys.md)).
 

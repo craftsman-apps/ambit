@@ -81,7 +81,7 @@ func TestNotSignedInIsRecorded(t *testing.T) {
 	if r := f.call(t, "GET", "/api/keys", nil, nil); r.Code != http.StatusUnauthorized {
 		t.Fatal(r.Code)
 	}
-	rec := wantRefusal(t, sink, map[string]string{"ambit.kind": "refusal", "ambit.refusal.area": "console-api", "ambit.refusal": "not_signed_in",
+	rec := wantRefusal(t, sink, map[string]string{"ambit.kind": "refusal", "ambit.refusal.area": "console-api", "ambit.refusal": "not-signed-in",
 		"ambit.refusal.route": "GET /api/keys", "ambit.refusal.status": "401", "ambit.actor": ""})
 	if rec["ambit.refusal.source"] == "" {
 		t.Errorf("no caller address: %v", rec)
@@ -103,7 +103,7 @@ func TestRoleRefusalIsRecorded(t *testing.T) {
 		if r := f.call(t, c.method, c.path, ck, body); r.Code != http.StatusForbidden {
 			t.Fatalf("%s %s: %d %s", c.method, c.path, r.Code, r.Body.String())
 		}
-		wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "console-api", "ambit.refusal": "not_allowed", "ambit.actor": "viewer01@acme.com",
+		wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "console-api", "ambit.refusal": "not-allowed", "ambit.actor": "viewer01@acme.com",
 			"ambit.actor.role": "viewer", "ambit.refusal.route": c.route, "ambit.refusal.status": "403"})
 	}
 	// An allowed request writes no refusal.
@@ -165,12 +165,12 @@ func TestRefusedKeyCreationIsRecorded(t *testing.T) {
 	if r := f.call(t, "POST", "/api/keys", ck, good); r.Code != http.StatusTooManyRequests {
 		t.Fatal(r.Code, r.Body.String())
 	}
-	wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "key-create", "ambit.refusal": "key_limit", "ambit.actor": "user01@acme.com", "ambit.refusal.status": "429"})
+	wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "key-create", "ambit.refusal": "key-limit", "ambit.actor": "user01@acme.com", "ambit.refusal.status": "429"})
 	f.keys.Settings.Enabled = false
 	if r := f.call(t, "POST", "/api/keys", ck, good); r.Code != http.StatusConflict {
 		t.Fatal(r.Code, r.Body.String())
 	}
-	wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "key-create", "ambit.refusal": "keys_off", "ambit.actor": "user01@acme.com", "ambit.refusal.status": "409"})
+	wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "key-create", "ambit.refusal": "keys-off", "ambit.actor": "user01@acme.com", "ambit.refusal.status": "409"})
 	f.keys.Settings.Enabled = true
 	n := len(sink.refusals())
 	if r := f.call(t, "POST", "/api/keys", ck, map[string]any{"name": "", "scope": "both", "days": 90}); r.Code != http.StatusBadRequest {
@@ -197,7 +197,7 @@ func TestRefusedAgentCreationIsRecorded(t *testing.T) {
 	if r.Code != http.StatusConflict {
 		t.Fatal(r.Code, r.Body.String())
 	}
-	wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "agent-create", "ambit.refusal": "agents_off", "ambit.actor": "user01@acme.com", "ambit.refusal.status": "409"})
+	wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "agent-create", "ambit.refusal": "agents-off", "ambit.actor": "user01@acme.com", "ambit.refusal.status": "409"})
 }
 
 // G12: a test press for a tool that is not read-only, or for a server with no such tool, is recorded as a console-test refusal.
@@ -258,12 +258,12 @@ func TestCLISignInRefusalsAreRecorded(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": "BBBB-BBBB"})
 	}
-	wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "cli-sign-in", "ambit.refusal": "wrong_code", "ambit.actor": "user09@acme.com",
+	wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "cli-sign-in", "ambit.refusal": "wrong-code", "ambit.actor": "user09@acme.com",
 		"ambit.actor.role": "viewer", "ambit.refusal.status": "404", "ambit.refusal.route": "POST /api/cli/lookup"})
 	if r := f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": s.UserCode}); r.Code != 429 {
 		t.Fatal(r.Code)
 	}
-	wantRefusal(t, sink, map[string]string{"ambit.refusal": "locked_out", "ambit.actor": "user09@acme.com", "ambit.refusal.status": "429"})
+	wantRefusal(t, sink, map[string]string{"ambit.refusal": "locked-out", "ambit.actor": "user09@acme.com", "ambit.refusal.status": "429"})
 
 	// a code that is looked up too often is cancelled
 	f.advance(11 * 60e9)
@@ -272,7 +272,7 @@ func TestCLISignInRefusalsAreRecorded(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		f.call(t, "POST", "/api/cli/lookup", ck2, map[string]any{"code": s2.UserCode})
 	}
-	wantRefusal(t, sink, map[string]string{"ambit.refusal": "code_cancelled", "ambit.actor": "user10@acme.com", "ambit.refusal.status": "404"})
+	wantRefusal(t, sink, map[string]string{"ambit.refusal": "code-cancelled", "ambit.actor": "user10@acme.com", "ambit.refusal.status": "404"})
 
 	// poll after Deny, poll of an unknown or expired request
 	_, s3 := f.start(t, wantKey)
@@ -284,25 +284,25 @@ func TestCLISignInRefusalsAreRecorded(t *testing.T) {
 	if r, _ := f.poll(t, s3.DeviceSecret); r.Code != http.StatusForbidden {
 		t.Fatal(r.Code)
 	}
-	wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "cli-sign-in", "ambit.refusal": "poll_after_deny", "ambit.refusal.status": "403",
+	wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "cli-sign-in", "ambit.refusal": "poll-after-deny", "ambit.refusal.status": "403",
 		"ambit.refusal.route": "POST /auth/cli/poll", "ambit.actor": ""})
 	if r, _ := f.poll(t, "not-a-secret"); r.Code != http.StatusGone {
 		t.Fatal(r.Code)
 	}
-	wantRefusal(t, sink, map[string]string{"ambit.refusal": "poll_expired", "ambit.refusal.status": "410"})
+	wantRefusal(t, sink, map[string]string{"ambit.refusal": "poll-expired", "ambit.refusal.status": "410"})
 
 	// a key that is not the one the person approved: the record names the person who approved
 	grant, _ := f.grant(t, "user12@acme.com")
 	if r := f.createWith(t, grant, map[string]any{"name": "other", "scope": "both", "days": 90}); r.Code != http.StatusForbidden {
 		t.Fatal(r.Code, r.Body.String())
 	}
-	wantRefusal(t, sink, map[string]string{"ambit.refusal": "different_key", "ambit.actor": "user12@acme.com", "ambit.refusal.status": "403", "ambit.refusal.route": "POST /api/keys"})
+	wantRefusal(t, sink, map[string]string{"ambit.refusal": "different-key", "ambit.actor": "user12@acme.com", "ambit.refusal.status": "403", "ambit.refusal.route": "POST /api/keys"})
 
 	// an unknown or used grant: no person
 	if r := f.createWith(t, grant, keyBody); r.Code != http.StatusUnauthorized {
 		t.Fatal(r.Code)
 	}
-	wantRefusal(t, sink, map[string]string{"ambit.refusal": "grant_expired", "ambit.refusal.status": "401", "ambit.actor": ""})
+	wantRefusal(t, sink, map[string]string{"ambit.refusal": "grant-expired", "ambit.refusal.status": "401", "ambit.actor": ""})
 
 	for _, m := range sink.refusals() {
 		for k, val := range m {
@@ -323,7 +323,7 @@ func TestCLIStartRefusedIsRecorded(t *testing.T) {
 	if r, _ := f.start(t, wantKey); r.Code != http.StatusConflict {
 		t.Fatal(r.Code)
 	}
-	rec := wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "cli-sign-in", "ambit.refusal": "keys_off", "ambit.refusal.status": "409"})
+	rec := wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "cli-sign-in", "ambit.refusal": "keys-off", "ambit.refusal.status": "409"})
 	if rec["ambit.refusal.source"] == "" {
 		t.Errorf("no address: %v", rec)
 	}

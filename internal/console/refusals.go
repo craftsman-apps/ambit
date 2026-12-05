@@ -123,7 +123,7 @@ func (c *Catalog) refusals(a *Auth, next http.Handler) http.Handler {
 			ev.Area = refusal.ConsoleAPI
 		}
 		if ev.Reason == "" {
-			ev.Reason = map[bool]string{true: "not_signed_in", false: "not_allowed"}[status == http.StatusUnauthorized]
+			ev.Reason = map[bool]string{true: "not-signed-in", false: "not-allowed"}[status == http.StatusUnauthorized]
 		}
 		if ev.Actor == "" { // nobody is named: the address is the only thing to tell callers apart
 			ev.Source, _ = clientAddress(r)
@@ -140,21 +140,21 @@ func noteCreateRefusal(ctx context.Context, area string, err error) {
 	case errors.Is(err, ErrOffboarded):
 		reason = "offboarded"
 	case errors.Is(err, ErrKeysOff):
-		reason = "keys_off"
+		reason = "keys-off"
 	case errors.Is(err, ErrAgentsOff):
-		reason = "agents_off"
+		reason = "agents-off"
 	case errors.Is(err, ErrServicesOff):
-		reason = "service_accounts_off"
+		reason = "service-accounts-off"
 	case errors.Is(err, ErrTooMany), errors.Is(err, ErrTooFast), errors.Is(err, ErrTooManyAccountKeys), errors.Is(err, ErrTooManyAgentKeys), errors.Is(err, ErrTooManyAccounts):
-		reason = "key_limit"
+		reason = "key-limit"
 	case errors.Is(err, ErrAgentLimit):
-		reason = "agent_limit"
+		reason = "agent-limit"
 	case errors.Is(err, ErrAgentNotActive):
-		reason = "agent_not_active"
+		reason = "agent-not-active"
 	case errors.Is(err, ErrNotAllowed):
-		reason = "not_allowed"
+		reason = "not-allowed"
 	case errors.Is(err, ErrSignInAgain):
-		reason = "sign_in_again"
+		reason = "sign-in-again"
 	}
 	if reason != "" {
 		noteRefusal(ctx, area, reason, "")

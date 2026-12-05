@@ -42,7 +42,7 @@ func TestEvidenceOnClickHouse(t *testing.T) {
 	// Refusal records (internal/refusal): in refusals.csv, never in calls.csv.
 	insertLog(t, a, day.Add(5*time.Hour), map[string]string{"ambit.kind": "refusal", "ambit.refusal.area": "oauth-sign-in", "ambit.refusal": "offboarded",
 		"ambit.actor": "ana@example.com", "ambit.refusal.status": "302", "ambit.agent": "grok-y", "jwt.sub": "sub-ana"})
-	insertLog(t, a, day.Add(6*time.Hour), map[string]string{"ambit.kind": "refusal", "ambit.refusal.area": "console-api", "ambit.refusal": "not_signed_in",
+	insertLog(t, a, day.Add(6*time.Hour), map[string]string{"ambit.kind": "refusal", "ambit.refusal.area": "console-api", "ambit.refusal": "not-signed-in",
 		"ambit.refusal.route": "GET /api/keys", "ambit.refusal.status": "401", "ambit.refusal.source": "10.0.0.9", "ambit.refusal.suppressed": "4"})
 
 	if _, err := a.DB.ExecContext(exportContext(t.Context(), nil), "INSERT INTO otel_logs (Timestamp) VALUES (now64(9))"); err == nil {

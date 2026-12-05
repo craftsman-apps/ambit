@@ -282,17 +282,17 @@ func (s *CLISignIn) Lookup(sess Session, typed string) (cliView, cliInfo, error)
 		delete(s.opens, who)
 	}
 	if len(s.wrong[who]) >= cliWrongBySess {
-		return cliView{}, cliInfo{Refused: "locked_out"}, ErrTooFast
+		return cliView{}, cliInfo{Refused: "locked-out"}, ErrTooFast
 	}
 	if len(s.wrongAll) >= cliWrongTotal {
-		return cliView{}, cliInfo{Refused: "locked_out_all"}, ErrTooFast
+		return cliView{}, cliInfo{Refused: "locked-out-all"}, ErrTooFast
 	}
 	r := s.byCode(normaliseCode(typed))
-	reason := "wrong_code"
+	reason := "wrong-code"
 	if r != nil && r.state == "pending" && (r.viewer == "" || r.viewer == sessionID) {
 		first := r.lookups == 0
 		if first && len(s.opens[who]) >= cliOpenBudget {
-			return cliView{}, cliInfo{Refused: "open_budget"}, ErrTooFast // the budget is for new codes: typing a code again costs nothing
+			return cliView{}, cliInfo{Refused: "open-budget"}, ErrTooFast // the budget is for new codes: typing a code again costs nothing
 		}
 		if r.lookups++; r.lookups <= cliMaxLookups {
 			r.viewer = sessionID
@@ -304,9 +304,9 @@ func (s *CLISignIn) Lookup(sess Session, typed string) (cliView, cliInfo, error)
 			return cliView{ID: r.id, Name: r.want.Name, Scope: r.want.Scope, Days: r.want.Days, Machine: r.machine, Asked: r.created, Expires: r.expires}, info, nil
 		}
 		r.state = "cancelled"
-		reason = "code_cancelled"
+		reason = "code-cancelled"
 	} else if r != nil {
-		reason = "code_not_usable" // used, decided, or looked up by another session
+		reason = "code-not-usable" // used, decided, or looked up by another session
 	}
 	s.wrong[who] = append(s.wrong[who], now)
 	s.wrongAll = append(s.wrongAll, now)
@@ -321,7 +321,7 @@ func (s *CLISignIn) Decide(sess Session, id string, approve bool) (cliInfo, erro
 	s.prune(now)
 	r := s.byID(id)
 	if r == nil || r.state != "pending" || r.viewer != sess.ID {
-		return cliInfo{Refused: "request_not_found"}, ErrNotFound
+		return cliInfo{Refused: "request-not-found"}, ErrNotFound
 	}
 	if !approve {
 		r.state = "denied"
@@ -450,7 +450,7 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 		code, secret, err := c.cliSignIn().Start(in.cliKeyRequest, in.Machine, from, fwd)
 		if err != nil {
 			if errors.Is(err, ErrTooFast) {
-				noteRefusal(r.Context(), refusal.CLISignIn, "start_too_fast", "")
+				noteRefusal(r.Context(), refusal.CLISignIn, "start-too-fast", "")
 			} else {
 				noteCreateRefusal(r.Context(), refusal.CLISignIn, err)
 			}
@@ -473,13 +473,13 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 		status, grant, email, err := c.cliSignIn().Poll(in.DeviceSecret)
 		switch {
 		case err == ErrNotFound:
-			noteRefusal(r.Context(), refusal.CLISignIn, "poll_expired", "")
+			noteRefusal(r.Context(), refusal.CLISignIn, "poll-expired", "")
 			writeErr(w, http.StatusGone, errCLIExpired)
 		case err == ErrNotAllowed:
-			noteRefusal(r.Context(), refusal.CLISignIn, "poll_after_deny", "")
+			noteRefusal(r.Context(), refusal.CLISignIn, "poll-after-deny", "")
 			writeErr(w, http.StatusForbidden, "Sign-in denied.")
 		case err == ErrTooFast:
-			noteRefusal(r.Context(), refusal.CLISignIn, "poll_too_fast", "")
+			noteRefusal(r.Context(), refusal.CLISignIn, "poll-too-fast", "")
 			w.Header().Set("Retry-After", "2")
 			writeErr(w, http.StatusTooManyRequests, "poll less often")
 		case status == "approved":

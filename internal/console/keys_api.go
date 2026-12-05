@@ -338,13 +338,13 @@ func (c *Catalog) createKeyWithGrant(w http.ResponseWriter, r *http.Request, aut
 	}
 	s, want, via, ok := c.cliSignIn().Consume(grant)
 	if !ok || !auth.Sessions.Valid(s.ID) || time.Now().Unix() > s.Exp || identity.IsService(s.Email) {
-		noteRefusal(r.Context(), refusal.CLISignIn, "grant_expired", s.Email) // s.Email is empty when the grant is unknown
+		noteRefusal(r.Context(), refusal.CLISignIn, "grant-expired", s.Email) // s.Email is empty when the grant is unknown
 		writeErr(w, http.StatusUnauthorized, errCLIExpired)
 		return
 	}
 	in.Name = strings.TrimSpace(in.Name)
 	if in != want {
-		noteRefusal(r.Context(), refusal.CLISignIn, "different_key", s.Email) // the person who approved the other key
+		noteRefusal(r.Context(), refusal.CLISignIn, "different-key", s.Email) // the person who approved the other key
 		writeErr(w, http.StatusForbidden, "this sign-in approved a different key; run the command again")
 		return
 	}

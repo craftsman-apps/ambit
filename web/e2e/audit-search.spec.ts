@@ -79,13 +79,29 @@ test("each filter is sent under its name and kept in the address", async ({ page
   await page.locator("#audit-identity").selectOption("service-account");
   await page.locator("#audit-agent").fill("grok-bot-x7k2pq");
   await page.locator("#audit-ingress").selectOption("public");
+  await page.locator("#audit-refusal").selectOption("no-rule");
   await search(page);
   await expect(page.getByTestId("audit-count")).toBeVisible();
   const q = seen.at(-1)!;
-  expect(Object.fromEntries(["email", "model", "server", "tool", "outcome", "key", "identity", "agent", "ingress"].map((k) => [k, q.get(k)]))).toEqual({
-    email: "user01@example.com", model: "mock/echo", server: "github", tool: "create_issue", outcome: "refused", key: "bbbbbbbbbbbb", identity: "service-account", agent: "grok-bot-x7k2pq", ingress: "public" });
+  expect(Object.fromEntries(["email", "model", "server", "tool", "outcome", "key", "identity", "agent", "ingress", "refusal"].map((k) => [k, q.get(k)]))).toEqual({
+    email: "user01@example.com", model: "mock/echo", server: "github", tool: "create_issue", outcome: "refused", key: "bbbbbbbbbbbb", identity: "service-account", agent: "grok-bot-x7k2pq", ingress: "public", refusal: "no-rule" });
   const url = new URL(page.url());
-  expect(Object.fromEntries(url.searchParams)).toMatchObject({ email: "user01@example.com", model: "mock/echo", server: "github", tool: "create_issue", outcome: "refused", key: "bbbbbbbbbbbb", identity: "service-account", agent: "grok-bot-x7k2pq", ingress: "public", from: "2026-12-03", to: "2026-12-04" });
+  expect(Object.fromEntries(url.searchParams)).toMatchObject({ email: "user01@example.com", model: "mock/echo", server: "github", tool: "create_issue", outcome: "refused", key: "bbbbbbbbbbbb", identity: "service-account", agent: "grok-bot-x7k2pq", ingress: "public", refusal: "no-rule", from: "2026-12-03", to: "2026-12-04" });
+});
+
+test("the reason filter: any reason, or one code; an unknown code in the address is dropped", async ({ page }) => {
+  const seen: Seen = [];
+  await setup(page, { seen, total: 1 });
+  await page.goto("/audit?refusal=agent-stopped&from=2026-12-03&to=2026-12-04");
+  await expect(page.locator("#audit-refusal")).toHaveValue("agent-stopped");
+  expect(seen.at(-1)!.get("refusal")).toBe("agent-stopped");
+  await page.locator("#audit-refusal").selectOption("any");
+  await search(page);
+  await expect(page).toHaveURL(/refusal=any/);
+  expect(seen.at(-1)!.get("refusal")).toBe("any");
+  await page.goto("/audit?refusal=made-up&from=2026-12-03&to=2026-12-04");
+  await expect(page.locator("#audit-refusal")).toHaveValue("");
+  expect(seen.at(-1)!.get("refusal")).toBeNull();
 });
 
 test("the Key list shows names; the owner and prefix only tell apart the same name; no field takes a key", async ({ page }) => {
@@ -163,8 +179,8 @@ test("Export CSV holds every page of the current filters, with the call ID", asy
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export CSV" }).click()]);
   const lines = readFileSync(await download.path(), "utf8").trim().split("\n");
   expect(lines).toHaveLength(1201); // the header and 1,200 calls
-  expect(lines[0].endsWith(",ingress,call_id")).toBe(true);
-  expect(lines[1].endsWith('"call-0"')).toBe(true);
+  expect(lines[0].endsWith(",ingress,call_id,refusal,limit,limit_group,key_prefix,key_agent")).toBe(true); // the columns of #564 come last
+  expect(lines[1]).toContain('"call-0"');
   const exportQueries = seen.slice(before);
   expect(exportQueries.map((q) => [q.get("model"), q.get("limit"), q.get("offset")])).toEqual([["mock/echo", "1000", "0"], ["mock/echo", "1000", "1000"]]);
   expect(download.suggestedFilename()).toBe("audit-mock_echo-2026-12-03-2026-12-04.csv");

@@ -1,7 +1,7 @@
 // Recent use (issue 480): the days, the facts and the tool rows. Pure functions, so they run without a browser.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { answerDays, auditSearch, modelFacts, toolRows, usd } from "../src/lib/recent-use.ts";
+import { answerDays, auditSearch, modelFacts, msToNextUtcDay, rowsFit, settleTotals, toolRows, usd, utcDay } from "../src/lib/recent-use.ts";
 
 const fig = (o = {}) => ({ requests: 0, refused: 0, failed: 0, inputTokens: 0, outputTokens: 0, unpricedTokens: 0, ...o });
 
@@ -29,4 +29,23 @@ test("toolRows: a call with no tool name is told as a row, so the total equals A
   assert.equal(out.length, 3);
   assert.deepEqual([out[2].name, out[2].requests, out[2].refused, out[2].failed], ["No tool name", 2, 1, 1]);
   assert.equal(toolRows(fig({ requests: 8, refused: 1 }), rows).length, 2); // nothing left over: no extra row
+});
+
+test("utcDay and msToNextUtcDay: the key changes at midnight UTC, whatever the local zone", () => {
+  assert.equal(utcDay(new Date("2026-12-05T23:59:59.500Z")), "2026-12-05");
+  assert.equal(utcDay(new Date("2026-12-06T00:00:00Z")), "2026-12-06");
+  assert.equal(msToNextUtcDay(new Date("2026-12-05T23:59:50Z")), 11_000); // 10 s to midnight and 1 s more
+  assert.equal(msToNextUtcDay(new Date("2026-12-05T00:00:00Z")), 86_401_000);
+  assert.equal(msToNextUtcDay(new Date("2026-12-31T12:00:00Z")), 12 * 3600_000 + 1000); // across a year
+});
+
+test("rowsFit and settleTotals: rows above the total mean the two reads were not of one moment", () => {
+  const rows = [{ name: "a", ...fig({ requests: 5, refused: 1 }) }, { name: "b", ...fig({ requests: 3 }) }];
+  assert.equal(rowsFit(fig({ requests: 10, refused: 2, failed: 1 }), rows), true);
+  assert.equal(rowsFit(fig({ requests: 8, refused: 1 }), rows), true); // equal: nothing left over
+  assert.equal(rowsFit(fig({ requests: 7, refused: 1 }), rows), false); // a call came in between the reads
+  assert.equal(rowsFit(fig({ requests: 10, refused: 0 }), rows), false); // one column is enough
+  const t = settleTotals(fig({ requests: 7, refused: 0, failed: 2 }), rows);
+  assert.deepEqual([t.requests, t.refused, t.failed], [8, 1, 2]);
+  assert.equal(toolRows(t, rows).length, 2, "after settling there is no wrong 'No tool name' row");
 });

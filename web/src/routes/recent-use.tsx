@@ -2,17 +2,31 @@
 // (GET /api/usage/summary and /api/usage/breakdown), and an "Open in Audit" link with the same filter and the same days, so
 // the figures and Audit agree. The section is asked for on the page only (the quick look has sections 1 to 4), once, and is
 // not read again when the page's list refreshes.
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { getJSON, useMe } from "@/api";
+import { ApiError, getJSON, useMe } from "@/api";
 import { Empty, Facts, Section } from "@/components/detail";
-import { answerDays, auditSearch, modelFacts, noAuditTrail, toolRows, type AuditFilter, type Figures, type ToolRow } from "@/lib/recent-use";
+import { answerDays, auditSearch, modelFacts, msToNextUtcDay, noAuditTrail, rowsFit, settleTotals, toolRows, utcDay, type AuditFilter, type Figures, type ToolRow } from "@/lib/recent-use";
 import { useAllKeys } from "@/lib/overview-data";
 
 const linkClass = "text-accent-text underline";
 type Summary = { summary: boolean; from: string; to: string; countedSince?: string; totals: Figures };
 type Breakdown = { rows: ToolRow[] };
 type Answer = { summary: Summary; tools?: Breakdown };
+const notReady = "Not known: the usage summary is not ready yet. The console creates it after the audit collector has started.";
+
+// The UTC day now. It changes at midnight UTC (a timer) and when the tab is shown again (a sleeping tab's timer is late).
+function useUtcDay() {
+  const [day, setDay] = useState(() => utcDay());
+  useEffect(() => {
+    const t = setTimeout(() => setDay(utcDay()), msToNextUtcDay());
+    const now = () => setDay(utcDay());
+    document.addEventListener("visibilitychange", now);
+    return () => { clearTimeout(t); document.removeEventListener("visibilitychange", now); };
+  }, [day]);
+  return day;
+}
 
 // kind model: the facts of the model. kind server: the calls, and the calls per tool. value: the name Audit filters by (for a
 // model the name clients send, as the call rows show it; for a server its name).
@@ -21,25 +35,35 @@ export function RecentUse({ kind, value }: { kind: "model" | "server"; value: st
   const keys = useAllKeys(); // the same cached answer the menu reads: it says whether the console has an audit trail
   const trail = keys.data?.settings?.lastUsedAvailable;
   const enc = encodeURIComponent(value);
+  const day = useUtcDay();
   const q = useQuery({
-    queryKey: ["recent-use", kind, value], enabled: admin && trail !== false && !keys.isLoading, retry: false, staleTime: 5 * 60_000, refetchOnWindowFocus: false,
+    queryKey: ["recent-use", kind, value, day], enabled: admin && trail !== false && !keys.isLoading, retry: false, staleTime: 5 * 60_000, refetchOnWindowFocus: false,
+    // A server page needs the total and the rows of one moment. The summary is read first, so a call that comes in between
+    // can only make the rows larger than the total, which shows; then both are read again (three tries, then the rows win).
     queryFn: async (): Promise<Answer> => {
-      const [summary, tools] = await Promise.all([
-        getJSON<Summary>(`/api/usage/summary?period=7d&${kind}=${enc}`),
-        kind === "server" ? getJSON<Breakdown>(`/api/usage/breakdown?by=tool&top=20&period=7d&server=${enc}`) : undefined,
-      ]);
-      return { summary, tools };
+      let last: Answer | undefined;
+      for (let i = 0; i < 3; i++) {
+        const summary = await getJSON<Summary>(`/api/usage/summary?period=7d&${kind}=${enc}`);
+        if (kind !== "server" || !summary.summary) return { summary };
+        const tools = await getJSON<Breakdown>(`/api/usage/breakdown?by=tool&top=20&period=7d&server=${enc}`);
+        last = { summary, tools };
+        if (rowsFit(summary.totals, tools.rows)) return last;
+      }
+      return { ...last!, summary: { ...last!.summary, totals: settleTotals(last!.summary.totals, last!.tools!.rows) } };
     },
   });
+  // Before the table exists a filtered read is a 503 (an unfiltered one answers `summary: false`): the same sentence for both.
+  const tableMissing = q.error instanceof ApiError && q.error.status === 503;
   const s = q.data?.summary;
   const filter: AuditFilter = { [kind]: value };
   const link = (f: AuditFilter) => s ? <Link to="/audit" search={auditSearch(f, answerDays(s.from, s.to)) as never} className={linkClass}>Open in Audit</Link> : null;
   return (
-    <Section id="recent" title="Recent use" query={admin && trail !== false ? q : undefined}>
+    <Section id="recent" title="Recent use" query={admin && trail !== false && !tableMissing ? q : undefined}>
       {!admin ? <Empty>Only admins can see recent use.</Empty>
         : trail === false ? <Empty>{noAuditTrail}</Empty>
+        : tableMissing ? <Empty>{notReady}</Empty>
         : !s ? null
-        : !s.summary ? <Empty>Not known: the usage summary is not ready yet. The console creates it after the audit collector has started.</Empty>
+        : !s.summary ? <Empty>{notReady}</Empty>
         : (
           <>
             <p className="mb-2 text-small text-muted">The last 7 days (UTC days, today included).</p>

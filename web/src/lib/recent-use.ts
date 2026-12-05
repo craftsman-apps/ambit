@@ -40,3 +40,21 @@ export function toolRows(total: Figures, rows: ToolRow[]): ToolRow[] {
   if (rest.requests <= 0) return rows;
   return [...rows, { name: "No tool name", other: true, ...rest, inputTokens: 0, outputTokens: 0, unpricedTokens: 0 }];
 }
+
+// The UTC day ("2026-12-05"): the 7 days of Recent use end with it, so it is part of the query's key, and a page left open
+// past midnight UTC asks again (issue 554).
+export const utcDay = (now = new Date()) => now.toISOString().slice(0, 10);
+// Milliseconds from now to just after the next UTC midnight.
+export const msToNextUtcDay = (now = new Date()) => Date.parse(`${utcDay(now)}T00:00:00Z`) + 864e5 + 1000 - now.getTime();
+
+// The summary and the tool rows are two requests. A call that comes between them can make the rows add up to more than the
+// total (the summary was read first). That is told by the numbers, so the page asks again; the opposite, a total larger than
+// the rows, is the calls with no tool name, and nothing tells it apart from a call that came in between.
+export const rowsFit = (total: Figures, rows: ToolRow[]) =>
+  (["requests", "refused", "failed"] as const).every((k) => rows.reduce((s, r) => s + r[k], 0) <= total[k]);
+// After the last try the rows win: a total below its own parts would be a wrong number on the page.
+export function settleTotals(total: Figures, rows: ToolRow[]): Figures {
+  const t = { ...total };
+  for (const k of ["requests", "refused", "failed"] as const) t[k] = Math.max(t[k], rows.reduce((s, r) => s + r[k], 0));
+  return t;
+}

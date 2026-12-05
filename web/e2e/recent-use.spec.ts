@@ -74,6 +74,40 @@ test("server: calls per tool, a tool row opens Audit for the server and the tool
   await expect(page.getByTestId("section-recent").getByRole("link", { name: "Open in Audit" })).toHaveAttribute("href", /server=github/);
 });
 
+test("server: a call that comes in between the two reads does not make the tools add up to more than the total", async ({ page }) => {
+  const seen: string[] = [];
+  let round = 0;
+  await setup(page);
+  await usage(page, { trail: true });
+  await page.unroute("**/api/usage/**");
+  await page.route("**/api/usage/**", (r) => {
+    const u = new URL(r.request().url());
+    seen.push(u.pathname);
+    const json = (body: unknown) => r.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
+    if (u.pathname.endsWith("/summary")) { round++; return json(summary({ totals: totals({ requests: round === 1 ? 8 : 9, refused: 0, failed: 0 }) })); } // the first total is read before the 9th call
+    return json({ by: "tool", rows: [tool("create_issue", 5), tool("list_issues", 4)] });
+  });
+  await page.goto("/servers/github");
+  const table = page.getByTestId("tool-use");
+  await expect(page.getByTestId("section-recent")).toContainText("Calls9");
+  await expect(table.getByRole("row", { name: /create_issue/ })).toContainText("5");
+  await expect(table.getByRole("row", { name: /No tool name/ })).toHaveCount(0);
+  expect(seen).toEqual(["/api/usage/summary", "/api/usage/breakdown", "/api/usage/summary", "/api/usage/breakdown"]);
+});
+
+test("a page left open past midnight UTC asks again, so 'today included' is true", async ({ page }) => {
+  const seen: string[] = [];
+  await page.clock.install({ time: new Date("2026-12-05T23:59:40Z") });
+  await setup(page);
+  await usage(page, { seen });
+  await page.goto("/models/z-ai-glm-5-3");
+  await expect(page.getByTestId("section-recent")).toContainText("1,200");
+  const before = seen.filter((u) => u.startsWith("/api/usage/summary")).length;
+  expect(before).toBe(1);
+  await page.clock.fastForward(30_000); // 00:00:10 UTC on the next day
+  await expect.poll(() => seen.filter((u) => u.startsWith("/api/usage/summary")).length).toBe(2);
+});
+
 test("no audit trail: the section says so and asks nothing", async ({ page }) => {
   const seen: string[] = [];
   await setup(page);
@@ -90,6 +124,13 @@ test("the usage summary table is not there yet, and a failed read has Retry", as
   await usage(page, { sum: { summary: false, note: "x", usage: [] } });
   await page.goto("/models/z-ai-glm-5-3");
   await expect(page.getByTestId("section-recent")).toContainText("Not known: the usage summary is not ready yet.");
+  // Before the table exists a filtered request is a 503 with the API's own sentence (issue 554): the section does not show it.
+  await page.unroute("**/api/usage/**");
+  await page.route("**/api/usage/**", (r) => r.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "The usage summary is not available: ambit_calls_daily_v2 does not exist yet" }) }));
+  await page.goto("/models/z-ai-glm-5-3");
+  await expect(page.getByTestId("section-recent")).toContainText("Not known: the usage summary is not ready yet.");
+  await expect(page.getByTestId("section-recent")).not.toContainText("ambit_calls_daily_v2");
+  await expect(page.getByTestId("section-recent").getByRole("alert")).toHaveCount(0);
   let fail = true;
   await page.route("**/api/usage/**", (r) => fail ? r.fulfill({ status: 502, contentType: "application/json", body: JSON.stringify({ error: "the audit store did not answer" }) })
     : r.fulfill({ contentType: "application/json", body: JSON.stringify(summary()) }));

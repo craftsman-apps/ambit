@@ -251,7 +251,7 @@ Helm refuses `audit` when `evidence.enabled` is `false`. Only a change of this v
 - `gateway.replicas` is 2 or more. With two replicas the chart also adds a PodDisruptionBudget. A rolling update starts one extra pod first, so the nodes need room for one more.
 - `bootstrapAdmin.enabled` is `false` after company sign-in works.
 - `console.url` and all hosts use HTTPS, and `gateway.tls` is set.
-- `evidence.enabled` is `true`, with a `retention` that fits your rules. Check that audit records reach ClickHouse.
+- `evidence.enabled` is `true`, with a `retention` that fits your rules. Check that audit records reach ClickHouse. **The default is `false`, and then no request is recorded durably, refused requests included**: there is no Audit page, no usage history and no evidence export, and only pod logs remain (lost when a pod restarts). `ambit check` warns about it (H6), and `ambit check --production` fails (P4).
 - `limits.enabled` is `true`, and you decided `limits.failureMode`: `FailOpen` (the default) lets requests pass uncounted when the budget store is down; `FailClosed` refuses them.
 - Budget counters survive a restart only with an external Valkey that has persistence. The Valkey in the chart has none.
 - `protection.enabled` is `true` if you use MCP servers, for tool pinning and masking of personal data.

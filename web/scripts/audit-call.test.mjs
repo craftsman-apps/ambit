@@ -99,3 +99,23 @@ test("an invalid key shows its prefix, and the agent when a stop deleted the key
   assert.equal(facts({ ...c, keyAgent: undefined })["The key"], "starts with ambit_Ab12");
   assert.equal(facts({ ...c, identity: "key", keyPrefix: "" })["The key"], undefined);
 });
+
+test("masked personal data: the panel says how many places and that the data is not recorded; no masking, no line", () => {
+  assert.equal(facts({ ...base, method: "tools/call", masking: { count: 3 } })["Personal data masked"], "3 places in the result (the data is not recorded)");
+  assert.equal(facts({ ...base, method: "tools/call", masking: { count: 1 } })["Personal data masked"], "1 place in the result (the data is not recorded)");
+  assert.equal(facts({ ...base, method: "tools/call" })["Personal data masked"], undefined);
+});
+
+test("a guard refusal is refused by policy; a withheld result is a failed call with the guard's reason", () => {
+  const deny = { ...base, route: "ambit/mcp", method: "tools/call", tool: "echo", status: "200", error: "mcp: mcpGuardrails rejected: rule args-echo: argument message must not contain secret" };
+  assert.equal(outcome(deny), "Refused by policy");
+  const w = { ...base, route: "ambit/mcp", method: "tools/call", tool: "get_customer", status: "200", error: "MCP error -32603", withheld: { reason: "masking-failed" } };
+  assert.equal(outcome(w), "Failed");
+  assert.match(facts(w)["Result withheld by the guard"], /check for personal data failed/);
+  assert.equal(facts({ ...w, withheld: undefined })["Result withheld by the guard"], undefined);
+  // any JSON-RPC error of an MCP server is a failed call (before 0.7.0 it counted as OK)
+  assert.equal(outcome({ ...w, error: "MCP error -32602", withheld: undefined }), "Failed");
+  // a result that the injection check refused has the code -32001 (permission denied): refused; the guard's text is matched from the start
+  assert.equal(outcome({ ...w, error: "MCP error -32001", withheld: { reason: "injection-rejected" } }), "Refused by policy");
+  assert.equal(outcome({ ...deny, error: "upstream said: mcpGuardrails rejected: not the guard" }), "Failed");
+});

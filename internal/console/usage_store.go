@@ -2,7 +2,11 @@ package console
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -91,12 +95,48 @@ func callsDDL(days int) []string {
 ORDER BY (day, kind, model, server, tool, outcome, email, subject, key_id, agent, ingress, identity, router, groups)
 TTL day + INTERVAL {days} DAY`,
 		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + callsView + ` TO ` + callsTable + ` AS
-` + callsSelect(""),
+` + callsSelect("") + ` COMMENT '` + callsViewRevision() + `'`,
 	}
 	for i := range stmts {
 		stmts[i] = strings.ReplaceAll(stmts[i], "{days}", fmt.Sprint(days))
 	}
 	return stmts
+}
+
+// callsViewRevision is a short hash of the view's SELECT, kept as the view's comment. The view stores the outcome of a call
+// when its record arrives, so a change of the refused, failed or allowed rules changes the view; CREATE ... IF NOT EXISTS
+// would leave the old SELECT in place on a cluster that has the view (#565, found in the review of the guard records).
+func callsViewRevision() string {
+	h := sha256.Sum256([]byte(callsSelect("")))
+	return hex.EncodeToString(h[:8])
+}
+
+// ensureCallsView replaces the SELECT of the view when the revision in its comment is not the console's. Rows that are in the
+// table keep the outcome they were counted with; new rows follow the new rules. ALTER ... MODIFY QUERY is one step, so no
+// record is missed, and it changes the view only when the revision differs (the creation day of the view is "counted since").
+// A database object without QueryRowContext (the fake of a unit test) is not checked.
+func ensureCallsView(ctx context.Context, db execer) error {
+	r, ok := db.(interface {
+		QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	})
+	if !ok {
+		return nil
+	}
+	var have string
+	if err := r.QueryRowContext(ctx, `SELECT comment FROM system.tables WHERE database = currentDatabase() AND name = '`+callsView+`'`).Scan(&have); err != nil {
+		return fmt.Errorf("read the revision of %s: %w", callsView, err)
+	}
+	want := callsViewRevision()
+	if have == want {
+		return nil
+	}
+	slog.Info("replacing the SELECT of the usage summary view", "view", callsView, "from", have, "to", want)
+	for _, q := range []string{"ALTER TABLE " + callsView + " MODIFY QUERY " + callsSelect(""), "ALTER TABLE " + callsView + " MODIFY COMMENT '" + want + "'"} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("%s: %w", strings.SplitN(q, "\n", 2)[0], err)
+		}
+	}
+	return nil
 }
 
 func callsTTL(days int) string {

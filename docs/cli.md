@@ -259,7 +259,7 @@ Without flags it first prints the summary (see [ambit status](#ambit-status)), t
 | H3 | health | every pod is Ready, else the reason | live objects |
 | H4 | health | the gateway answers its readiness endpoint (active: port-forward) | live objects |
 | H5 | health | Dex answers its discovery document (active: port-forward) | live objects |
-| H6 | health | the chart's ClickHouse answers a ping when evidence is on (active: port-forward) | values, live objects |
+| H6 | health | the chart's ClickHouse answers a ping when evidence is on (active: port-forward); a warning when `evidence.enabled` is false, because then no request is recorded durably, refused ones too | values, live objects |
 | H7 | health | every Model, Server and AccessRule is Ready | live objects |
 | H8 | health | with `--deep`: each Ready model answers a test call | live objects |
 | P1 | production | `gateway.replicas` is 2 or more, with a PodDisruptionBudget and 2 Ready replicas | values, PDB, Deployment |

@@ -193,14 +193,15 @@ func h5Dex(ctx context.Context, e *Env) Result {
 	return probe(ctx, e, "app.kubernetes.io/name=dex", 5556, "/dex/.well-known/openid-configuration", "Dex")
 }
 
-// H6: the chart's ClickHouse accepts a ping when evidence is on.
+// H6: the chart's ClickHouse accepts a ping when evidence is on. With evidence off (the default) no request is recorded
+// durably, refused ones included: a warning, so a default install says so (#565).
 func h6ClickHouse(ctx context.Context, e *Env) Result {
 	_, all, err := e.values()
 	if err != nil {
 		return e.valuesUnknown("values")
 	}
 	if !boolean(all, "evidence.enabled") {
-		return res(NA, "values", "evidence.enabled is false")
+		return res(Warn, "values", "evidence.enabled is false: audit is off, so no request is recorded durably (refused ones too); only pod logs remain").next(installDocs)
 	}
 	if h := str(all, "evidence.clickhouse.external.host"); h != "" {
 		return res(NA, "values", "external ClickHouse %s is not probed by the CLI", h)

@@ -79,7 +79,7 @@ Each call is one line in the table: the time, what it was, the server or model, 
 
 ![The call panel next to the Audit table: an MCP call with its injection finding and its compressed result.](assets/console/audit-call.png)
 
-The call ID is in the address (`?call=<id>`), so you can send a link to one call. The page finds the call in the period of the search (the two days in the dates): if you open a link to an old call, set **From** and **To** to include it. The gateway gives a call ID to MCP tool calls. Any other call (a model request, a refused call, a call from before 0.5.0) has none; the panel names it by its time instead (`call=at-2026-12-04T09:58:00.123456789Z`), shows "no call ID", and a link to it finds it by that time.
+The call ID is in the address (`?call=<id>`), so you can send a link to one call. The page finds the call in the period of the search (the two days in the dates): if you open a link to an old call, set **From** and **To** to include it. The gateway gives a call ID to MCP tool calls. Any other call (a model request, a refused call, a call from before 0.5.0) has none; the panel names it by its time instead (`call=at-2026-12-04T09:58:00.123456789Z`) and shows that time to the nanosecond. A link finds the call by the exact time, so it must hold all nine digits that the call row's address holds. Two calls in the same millisecond have different names. In the rare case that two calls have the same nanosecond, the panel shows both, one after the other, with a note.
 
 ## The search is in the address
 
@@ -121,7 +121,7 @@ The refusals list shows each refusal that is not a call to a gateway: a refused 
 | `email` | A person's email. Empty or absent: everyone |
 | `agent` | An agent's name (`a-z`, `0-9`, `.`, `_`, `-`, at most 64 characters) |
 | `platform_declared` | A declared platform, same characters |
-| `ingress` | `private` or `public` |
+| `ingress` | `private` or `public`. A call on the private path logs no entrance, so `private` also finds the calls with an empty entrance |
 | `model`, `server`, `tool` | A name, at most 200 characters, exactly as the call rows show it |
 | `outcome` | `allowed`, `refused`, `failed` or `would-refuse` |
 | `call` | A call ID (the `callId` of a call): exactly one call, or none. Give a `from` and a `to` that include its time. The console uses it to open the call panel |

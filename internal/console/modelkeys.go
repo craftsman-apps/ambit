@@ -97,12 +97,13 @@ func (k ModelKeys) entries(provider string) (map[string]string, error) {
 			return nil, errors.New("Bedrock takes an AWS access key and secret key, not an API key or a key file")
 		case a == nil || a.AccessKey == "" || a.SecretKey == "":
 			return nil, errors.New("enter the AWS access key ID and the secret access key")
+		// These name their own field, so the form shows each reason under the value it is about (#503).
 		case !awsAccessKeyRE.MatchString(a.AccessKey):
-			return nil, errors.New("the AWS access key ID must be 16 to 128 capital letters and digits, like AKIA...")
+			return nil, &fieldError{Field: "accessKey", Msg: "the AWS access key ID must be 16 to 128 capital letters and digits, like AKIA..."}
 		case len(a.SecretKey) > 256 || !noSpaceRE.MatchString(a.SecretKey):
-			return nil, errors.New("the AWS secret access key must be at most 256 characters, without spaces")
+			return nil, &fieldError{Field: "secretKey", Msg: "the AWS secret access key must be at most 256 characters, without spaces"}
 		case a.SessionToken != "" && (len(a.SessionToken) > 4096 || !noSpaceRE.MatchString(a.SessionToken)):
-			return nil, errors.New("the AWS session token must be at most 4096 characters, without spaces")
+			return nil, &fieldError{Field: "sessionToken", Msg: "the AWS session token must be at most 4096 characters, without spaces"}
 		}
 		e := map[string]string{"accessKey": a.AccessKey, "secretKey": a.SecretKey}
 		if a.SessionToken != "" {

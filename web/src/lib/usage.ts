@@ -24,11 +24,13 @@ export type Breakdown = { by: string; from: string; to: string; countedSince: st
 
 // ---- The address ----
 
-export const FILTERS = ["group", "email", "model", "server", "tool", "outcome", "key", "agent", "ingress"] as const;
+export const FILTERS = ["group", "email", "model", "server", "tool", "outcome", "key", "agent", "ingress", "identity", "platform"] as const;
 export type FilterName = (typeof FILTERS)[number];
-export const FILTER_LABELS: Record<FilterName, string> = { group: "Group", email: "Person", model: "Model", server: "MCP server", tool: "Tool", outcome: "Outcome", key: "Key", agent: "Agent", ingress: "Entrance" };
+export const FILTER_LABELS: Record<FilterName, string> = { group: "Group", email: "Person", model: "Model", server: "MCP server", tool: "Tool", outcome: "Outcome", key: "Key", agent: "Agent", ingress: "Entrance", identity: "Called with", platform: "Platform" };
 export const OUTCOMES: [string, string][] = [["allowed", "OK"], ["refused", "Refused"], ["failed", "Failed"], ["would-refuse", "Would be refused (audit mode)"]];
 export const INGRESS: [string, string][] = [["private", "Private"], ["public", "Public"]];
+// The values of the identity filter and their words are the Audit page's ("Called with").
+export const IDENTITIES: [string, string][] = [["service-account", "Service accounts"], ["key", "Personal and agent keys"], ["jwt", "Sign-in tokens"]];
 
 export const PRESETS = [["24h", "24 h"], ["7d", "7 d"], ["30d", "30 d"]] as const;
 export type PresetId = (typeof PRESETS)[number][0];
@@ -66,8 +68,9 @@ export function filterProblem(name: FilterName, v: string): string {
   if (keyShaped(v)) return "A key value is never accepted here. Pick the key by name.";
   if (v === "") return "Give a value.";
   if (name === "key") return KEY_ID.test(v) ? "" : "A key is a key ID. Pick the key by name.";
-  if (name === "agent") return AGENT.test(v) ? "" : "An agent name has letters, digits, dots, underscores and hyphens (at most 64).";
+  if (name === "agent" || name === "platform") return AGENT.test(v) ? "" : `${name === "agent" ? "An agent name" : "A platform"} has letters, digits, dots, underscores and hyphens (at most 64).`;
   if (name === "ingress") return INGRESS.some(([x]) => x === v) ? "" : "The entrance is private or public.";
+  if (name === "identity") return IDENTITIES.some(([x]) => x === v) ? "" : "Called with is a service account, a key or a sign-in token.";
   if (name === "outcome") return OUTCOMES.some(([x]) => x === v) ? "" : "The outcome is OK, refused, failed or would be refused.";
   return text(v) ? "" : "A value has at most 200 bytes (a letter outside A to Z takes 2 to 4) and no control characters.";
 }
@@ -111,7 +114,7 @@ export function toSearch(st: UsageState): UsageSearch {
 // The query of the two endpoints. A custom period ends the day after its last day: the API does not include `to`.
 export function apiQuery(st: UsageState, extra: Record<string, string> = {}, withCompare = false): string {
   const p = new URLSearchParams(st.range.kind === "custom" ? { from: st.range.from, to: addDays(st.range.to, 1) } : { period: st.range.id });
-  for (const f of FILTERS) if (st.filters[f]) p.set(f, st.filters[f]!);
+  for (const f of FILTERS) if (st.filters[f]) p.set(f === "platform" ? "platform_declared" : f, st.filters[f]!); // the API's name for the platform
   if (withCompare && st.compare) p.set("compare", "true");
   for (const [k, v] of Object.entries(extra)) p.set(k, v);
   return p.toString();
@@ -223,14 +226,15 @@ export function rowName(by: string, r: Pick<BreakdownRow, "name" | "other">): st
 }
 export const FILTER_OF: Record<string, FilterName> = { model: "model", person: "email", group: "group", key: "key", agent: "agent", ingress: "ingress", server: "server", tool: "tool" };
 // The value a filter takes for a row, or undefined when the row cannot be a filter or an Audit link:
-//  - Other, and a call with no value;
-//  - the private entrance (its calls have no entrance logged, and `ingress=private` matches the word, not the empty value);
+//  - Other, and a call with no value (the private entrance is the exception: its calls log no entrance, and `ingress=private`
+//    matches the empty value as well as the word, #545);
 //  - a tool whose server is not known or not valid (the link would open the tool of every server);
 //  - a person that has no email (the name is then a token subject, and the email filter finds a subject only from an email);
 //  - a value the filters would refuse (a key value among them: it never goes into an address, even when a call logged one as a model name).
 export function rowFilter(by: string, r: BreakdownRow): string | undefined {
   const name = FILTER_OF[by];
-  if (r.other || r.name === "" || !name) return undefined;
+  if (r.other || !name) return undefined;
+  if (r.name === "") return by === "ingress" ? "private" : undefined;
   // a tool name is only meaningful with its server: another server may have a tool of the same name
   if (by === "tool" && (!r.server || filterProblem("server", r.server) !== "")) return undefined;
   if (by === "person" && !r.name.includes("@")) return undefined;

@@ -101,7 +101,7 @@ func TestQueryCost(t *testing.T) {
 			t.Logf("new summary queries: %d LLM rows, %d compression rows", len(l), len(c))
 		}
 	}
-	// #494: the Usage summary (ambit_calls_daily_v2) against the same answer from otel_logs. The summary is read as the
+	// #494: the Usage summary (ambit_calls_daily_v3) against the same answer from otel_logs. The summary is read as the
 	// endpoints read it: the rows of the 30 days, and one breakdown by person.
 	scanSQL := `SELECT toString(day), kind, model, outcome, sum(calls), sum(would_refuse), sum(input_tokens), sum(output_tokens), sum(cached_input_tokens), sum(duration_ms)
 FROM (` + callsSelect(" AND Timestamp >= {from:DateTime64(9)} AND Timestamp < {to:DateTime64(9)}") + `) GROUP BY day, kind, model, outcome`

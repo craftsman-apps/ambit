@@ -277,7 +277,7 @@ func (c *Catalog) apply(w http.ResponseWriter, r *http.Request, s Session, in Pr
 		pr, err := c.GitOps.ProposeObjects(ctx, branch, title, s.Email, objs)
 		if errors.Is(err, ErrPullRequestClosed) {
 			// Closed without merging: open a fresh branch and record it on the Secret.
-			branch = fmt.Sprintf("%s-r%d", branchFor(in), time.Now().Unix())
+			branch = fmt.Sprintf("%s-r%d", branchFor(in), time.Now().UnixNano())
 			if err = c.setBranch(ctx, in.Operation, branch); err == nil {
 				pr, err = c.GitOps.ProposeObjects(ctx, branch, title, s.Email, objs)
 			}
@@ -285,6 +285,17 @@ func (c *Catalog) apply(w http.ResponseWriter, r *http.Request, s Session, in Pr
 		var invalid *InvalidChange
 		if errors.As(err, &invalid) {
 			writeErr(w, http.StatusBadRequest, invalid.Error())
+			return
+		}
+		if errors.Is(err, ErrAlreadyInRepo) {
+			// The files in Git may be merged and not yet applied, and they may name this Secret: the client secret that this
+			// refused request stored must not be there when they are. It is removed; the person starts again with another name.
+			if sec, _, serr := c.operationSecret(ctx, in.Operation); serr == nil {
+				if derr := c.Conns.Store.Client.Delete(context.WithoutCancel(ctx), sec, client.Preconditions{UID: &sec.UID}); derr != nil && !apierrors.IsNotFound(derr) {
+					slog.Error("add from preset: the client secret of a refused addition was not removed; remove the addition under Unfinished additions", "app", in.Name, "operation", in.Operation, "err", derr)
+				}
+			}
+			writeErr(w, http.StatusConflict, inRepoAddMessage(c.GitOps.Repository, in.Name, "choose another name"))
 			return
 		}
 		if err != nil {

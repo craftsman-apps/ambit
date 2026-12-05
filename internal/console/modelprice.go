@@ -15,7 +15,9 @@ import (
 type PriceInput struct {
 	Input  string `json:"inputPerMillionTokens"`
 	Output string `json:"outputPerMillionTokens"`
-	Remove bool   `json:"remove"`
+	// Cached is the price of cached input tokens (#523). Absent: the Model keeps the one it has. Empty: the Model has none.
+	Cached *string `json:"cachedInputPerMillionTokens"`
+	Remove bool    `json:"remove"`
 }
 
 func (c *Catalog) modelPrice(w http.ResponseWriter, r *http.Request, _ Session) {
@@ -40,22 +42,38 @@ func (c *Catalog) setModelPrice(w http.ResponseWriter, r *http.Request, s Sessio
 	if !decodeInto(w, r, &in) {
 		return
 	}
-	var price *v1.ModelPrice
+	prices := []string{in.Input, in.Output}
+	if in.Cached != nil && *in.Cached != "" {
+		prices = append(prices, *in.Cached)
+	}
 	if !in.Remove {
-		for _, p := range []string{in.Input, in.Output} {
+		for _, p := range prices {
 			if _, err := pricing.PerTokenUnits(p); err != nil || !priceRE.MatchString(p) {
 				writeErr(w, http.StatusBadRequest, "a price is dollars per million tokens, like 0.15 (up to 6 digits before and after the point)")
 				return
 			}
 		}
-		price = &v1.ModelPrice{InputPerMillionTokens: in.Input, OutputPerMillionTokens: in.Output}
+	}
+	// priceFor is the price to store; old is the Model's price now, whose cached-input price stays when the request has none.
+	priceFor := func(old *v1.ModelPrice) *v1.ModelPrice {
+		if in.Remove {
+			return nil
+		}
+		p := &v1.ModelPrice{InputPerMillionTokens: in.Input, OutputPerMillionTokens: in.Output}
+		switch {
+		case in.Cached != nil:
+			p.CachedInputPerMillionTokens = *in.Cached
+		case old != nil:
+			p.CachedInputPerMillionTokens = old.CachedInputPerMillionTokens
+		}
+		return p
 	}
 	var m v1.Model
 	if err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: r.PathValue("name")}, &m); err != nil {
 		apiErr(w, err)
 		return
 	}
-	m.Spec.Price = price
+	m.Spec.Price = priceFor(m.Spec.Price)
 	if c.GitOps != nil {
 		c.propose(w, r, s, "update", "Model", "models", m.Name, m.Spec, m.Labels, consoleAnnotations(m.Annotations))
 		return
@@ -63,10 +81,13 @@ func (c *Catalog) setModelPrice(w http.ResponseWriter, r *http.Request, s Sessio
 	// The controller writes the Model's status whenever budgets or rules change; a write between a read and an
 	// update is a conflict. The price applies to the newest object too, so read it again and retry.
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		if err := c.Client.Get(r.Context(), client.ObjectKeyFromObject(&m), &m); err != nil {
+		// A fresh object: decoding into m would keep a field that the newest object no longer has (a cleared cached price).
+		var cur v1.Model
+		if err := c.Client.Get(r.Context(), client.ObjectKeyFromObject(&m), &cur); err != nil {
 			return err
 		}
-		m.Spec.Price = price
+		cur.Spec.Price = priceFor(cur.Spec.Price)
+		m = cur
 		return c.Client.Update(r.Context(), &m)
 	})
 	if err != nil {
@@ -77,7 +98,7 @@ func (c *Catalog) setModelPrice(w http.ResponseWriter, r *http.Request, s Sessio
 		apiErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"price": price})
+	writeJSON(w, http.StatusOK, map[string]any{"price": m.Spec.Price})
 }
 
 // priceRE is the Model CRD's price pattern.

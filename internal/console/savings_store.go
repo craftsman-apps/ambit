@@ -141,7 +141,7 @@ type execer interface {
 }
 
 // EnsureSummaries creates the summary tables and views when they do not exist and sets the retention: days for the
-// three counts-only summaries (evidence.summaryRetention) and callDays for ambit_calls_daily_v2 (evidence.retention; it
+// three counts-only summaries (evidence.summaryRetention) and callDays for ambit_calls_daily_v3 (evidence.retention; it
 // holds each person's email and key ID, see usage_store.go). It is safe to run again and on several replicas at once. It
 // fails until the collector has created otel_logs.
 func EnsureSummaries(ctx context.Context, db execer, days, callDays int) error {
@@ -152,7 +152,10 @@ func EnsureSummaries(ctx context.Context, db execer, days, callDays int) error {
 			return fmt.Errorf("%s: %w", strings.SplitN(q, "\n", 2)[0], err)
 		}
 	}
-	return ensureCallsView(ctx, db)
+	if err := ensureCallsView(ctx, db); err != nil {
+		return err
+	}
+	return retireCallsV2(ctx, db)
 }
 
 // Summaries tracks whether the summary tables exist, for the Savings page.

@@ -261,7 +261,7 @@ func TestEnsureSummaries(t *testing.T) {
 		!strings.Contains(a.stmts[8], classifierTable) {
 		t.Errorf("TTL statements: %q / %q", a.stmts[6], b.stmts[8])
 	}
-	// ambit_calls_daily_v2 follows the raw retention (the second number), not the summary retention.
+	// ambit_calls_daily_v3 follows the raw retention (the second number), not the summary retention.
 	if !strings.Contains(a.stmts[9], callsTable) || !strings.Contains(a.stmts[9], "TTL day + INTERVAL 365 DAY") || !strings.Contains(b.stmts[9], "TTL day + INTERVAL 400 DAY") ||
 		!strings.Contains(a.stmts[11], "MODIFY TTL day + INTERVAL 365 DAY") {
 		t.Errorf("usage table TTL: %q / %q", a.stmts[9], a.stmts[11])

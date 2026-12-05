@@ -73,7 +73,7 @@ See [Why a call was refused](audit.md#why-a-call-was-refused).
 
 ## To the release with the Usage summary (0.7.0)
 
-With `evidence.enabled`, the console creates one more ClickHouse table, `ambit_calls_daily_v2`, and a materialized view, when it starts. No action is needed. Two things to know:
+With `evidence.enabled`, the console creates one more ClickHouse table, `ambit_calls_daily_v3`, and a materialized view, when it starts. No action is needed. Two things to know:
 
 - **The table holds personal data**: each person's email and the ID of the key they used. It is kept for `evidence.retention` (default one year), the same as the raw records. It counts from the day the console creates it, with no backfill. See [Usage](usage.md) and [Offboarding](offboarding.md#stored-usage-data-of-the-person).
 - With an external ClickHouse the console user needs the same rights as for Savings (`CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT`, `SELECT`). If the creation fails, the Savings page shows the error and the console retries.

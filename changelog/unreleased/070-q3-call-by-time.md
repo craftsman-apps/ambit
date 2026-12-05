@@ -1,0 +1,1 @@
+- Audit call panel: a call that has no call ID (a model request, a refused call, a call from before 0.5.0) is named by its time to the nanosecond, and the panel shows that time instead of "no call ID". Two calls in the same millisecond are told apart. If two calls have exactly the same time, the panel shows both.

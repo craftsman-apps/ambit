@@ -10,5 +10,7 @@
   {"display": "!!! ???", "max": 63, "slug": ""},
   {"display": "Tools for sales & support!", "max": 40, "slug": "tools-for-sales-support"},
   {"display": "a very long name that goes on and on and on and on and on and on", "max": 40, "slug": "a-very-long-name-that-goes-on-and-on-and"},
-  {"display": "abcdefghi jkl", "max": 10, "slug": "abcdefghi"}
+  {"display": "abcdefghi jkl", "max": 10, "slug": "abcdefghi"},
+  {"display": "\ud833\udcd6\ud833\udcd7 team", "max": 63, "slug": "ab-team"},
+  {"display": "Outlined \ud833\udcf1\ud833\udcf2", "max": 63, "slug": "outlined-12"}
 ]

@@ -52,6 +52,9 @@ type FileRecord struct {
 	// printed; SHA256 is the hash of what connect wrote, so disconnect deletes only that.
 	Secret bool   `json:"secret,omitempty"`
 	SHA256 string `json:"sha256,omitempty"`
+	// Owned marks a whole file that only Ambit wrote and that holds no secret (a Codex profile file). SHA256 is the
+	// hash of what connect wrote, so disconnect deletes the file only while it is unchanged.
+	Owned bool `json:"owned,omitempty"`
 }
 
 // Entry is one JSON member Ambit wrote. Wrote and Previous are JSON texts; Previous nil means the member did not

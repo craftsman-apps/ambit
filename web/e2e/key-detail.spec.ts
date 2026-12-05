@@ -179,9 +179,18 @@ test.describe("My keys", () => {
     await page.getByRole("tab", { name: "opencode" }).click();
     await expect(page.getByTestId("snippet-opencode-1")).toContainText('"gpt-4o-mini": {');
     await expect(page.getByTestId("snippet-opencode-1")).toContainText('"model": "ambit/z-ai/glm-5.3"');
-    await page.getByRole("tab", { name: "Codex" }).click(); // today's Codex: the default model only
+    await page.getByRole("tab", { name: "Codex" }).click(); // the default model in config.toml, and a profile file for each model
     await expect(page.getByTestId("snippet-codex-0")).toContainText('model = "z-ai/glm-5.3"');
-    await expect(page.getByTestId("snippet-codex-0")).not.toContainText("gpt-4o-mini");
+    await expect(page.getByTestId("snippet-codex-0")).not.toContainText("profiles");
+    await expect(page.getByTestId("snippet-codex-2")).toContainText('model = "z-ai/glm-5.3"');
+    await expect(page.getByTestId("snippet-codex-3")).toContainText('model = "gpt-4o-mini"');
+    await expect(page.getByTestId("snippet-codex-3")).toContainText("codex --profile gpt-4o-mini");
+    await expect(page.getByTestId("snippet-codex-4")).toHaveText("codex --profile z-ai-glm-5-3\ncodex --profile gpt-4o-mini");
+    await expect(page.getByTestId("cli-command-codex")).toContainText("--model z-ai/glm-5.3 --model gpt-4o-mini");
+    await page.setViewportSize({ width: 1280, height: 1500 }); // the picture for the docs: the command, the files and the commands to start them
+    await page.getByRole("tab", { name: "Codex" }).evaluate((e) => e.scrollIntoView({ block: "start" }));
+    await snap(page, "console-connect-codex");
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.getByRole("tab", { name: "Cursor" }).click();
     await expect(page.getByTestId("snippet-cursor-2")).toHaveText("z-ai/glm-5.3");
     await expect(page.getByTestId("snippet-cursor-3")).toHaveText("gpt-4o-mini");

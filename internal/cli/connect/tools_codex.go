@@ -187,16 +187,21 @@ type tomlOp struct {
 	pad           bool
 }
 
+// tomlString is s as a TOML basic string. JSON strings are TOML strings, except that TOML refuses a raw DEL.
+func tomlString(s string) string {
+	return strings.ReplaceAll(marshalString(s), "\x7f", `\u007f`)
+}
+
 func codexProviderLines(in Input) []string {
 	return []string{
 		"[model_providers.ambit]",
 		`name = "Ambit"`,
-		"base_url = " + marshalString(in.URL+"/v1"),
+		"base_url = " + tomlString(in.URL+"/v1"),
 		`wire_api = "responses"`,
 		"",
 		"[model_providers.ambit.auth]",
-		"command = " + marshalString(in.AmbitPath),
-		`args = ["key", "print", "--url", ` + marshalString(in.URL) + `]`,
+		"command = " + tomlString(in.AmbitPath),
+		`args = ["key", "print", "--url", ` + tomlString(in.URL) + `]`,
 	}
 }
 
@@ -248,7 +253,7 @@ func PlanCodex(in Input) (*Plan, error) {
 	var top []string
 	for _, k := range []struct{ key, want string }{{"model", in.Model}, {"model_provider", "ambit"}} {
 		v, ok := origMap[k.key]
-		newLine := k.key + " = " + marshalString(k.want)
+		newLine := k.key + " = " + tomlString(k.want)
 		switch {
 		case !ok:
 			top = append(top, newLine)
@@ -313,6 +318,14 @@ func PlanCodex(in Input) (*Plan, error) {
 		return nil, fmt.Errorf("ambit could not edit %s safely (the result would not read as intended); nothing was changed — add the Ambit provider by hand", in.Path)
 	}
 
+	// Codex 0.134.0 and later refuses codex --profile <name> while config.toml has a [profiles.<name>] table.
+	if pr, ok := origMap["profiles"].(map[string]any); ok {
+		for _, cp := range CodexProfiles(in.ModelIDs()) {
+			if _, ok := pr[cp.Name]; ok {
+				p.Warnings = append(p.Warnings, "config.toml has the old table [profiles."+cp.Name+"]: Codex refuses codex --profile "+cp.Name+" while it exists; move its settings into "+cp.Name+".config.toml")
+			}
+		}
+	}
 	p.After = after
 	p.Record = FileRecord{Path: in.Path, Created: !in.Exists, Blocks: recs, Wrote: wrote}
 	if in.Prev != nil && in.Exists { // a disconnect restores the very first state

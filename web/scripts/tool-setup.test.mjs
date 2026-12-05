@@ -361,7 +361,7 @@ test("several models: Cursor has one Model name value for each model", () => {
   assert.deepEqual(names.map((b) => b.text), multi.models);
 });
 
-test("several models: Claude Code, Hermes Agent and Codex get the default only, and the steps say why", () => {
+test("several models: Claude Code and Hermes Agent get the default only, and the steps say why", () => {
   const env = mjson("claudeCode").env;
   assert.equal(env.ANTHROPIC_MODEL, "acme/b");
   assert.equal(env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY, "1");
@@ -369,16 +369,68 @@ test("several models: Claude Code, Hermes Agent and Codex get the default only, 
   assert.match(mtab("hermes").blocks[1].text, /default: acme\/b/);
   assert.ok(!mtab("hermes").blocks[1].text.includes("acme/a"));
   assert.match(mtab("hermes").steps.join("\n"), /only the default model acme\/b/);
-  assert.match(mtab("codex").blocks[0].text, /^model = "acme\/b"/);
-  assert.ok(!mtab("codex").blocks[0].text.includes("acme/a"));
-  assert.match(mtab("codex").steps.join("\n"), /codex -m <model ID>/);
+});
+
+// Codex has no model list for a custom provider: the default model in config.toml, and a profile file for each model
+// ($CODEX_HOME/<name>.config.toml, read by codex --profile <name>). The same names as internal/cli/connect/codex_profiles_test.go.
+const slugCases = [["gpt-5", "gpt-5"], ["nvidia/nemotron-3-super-120b-a12b:free", "nvidia-nemotron-3-super-120b-a12b-free"], ["GPT-4o Mini", "gpt-4o-mini"],
+  ["z-ai/glm-5.3", "z-ai-glm-5-3"], ['we"ird\\id # x', "we-ird-id-x"], ["=eq", "eq"], ["é日本", "model"], ["a_b", "a-b"],
+  ["NUL", "nul-profile"], ["com1", "com1-profile"], ["console", "console"], ["abcdefghij".repeat(6), "abcdefghij".repeat(4) + "abcdefgh"], ["abcdefg-".repeat(8), "abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg"]];
+const codexOf = (models) => toolTabs({ ...multi, models }, "llm").find((x) => x.id === "codex");
+const fileBlocks = (t) => t.blocks.filter((b) => /^~\/\.codex\/.+\.config\.toml$/.test(b.label) && b.label !== "~/.codex/config.toml");
+const modelOf = (b) => JSON.parse(b.text.match(/^model = (.+)$/m)[1]);
+
+test("several models: Codex gets the default model in config.toml, a profile file for each model, and the commands", () => {
+  const t = mtab("codex");
+  const toml = t.blocks[0].text;
+  assert.equal(t.blocks[0].label, "~/.codex/config.toml");
+  assert.match(toml, /^model = "acme\/b"\nmodel_provider = "ambit"\n\n\[model_providers\.ambit\]/);
+  assert.ok(!toml.includes("profiles") && !toml.includes("acme/a"), "config.toml has the default only");
+  const files = fileBlocks(t);
+  assert.deepEqual(files.map((b) => [b.label, modelOf(b)]), [["~/.codex/acme-b.config.toml", "acme/b"], ["~/.codex/acme-a.config.toml", "acme/a"], ["~/.codex/acme-c.config.toml", "acme/c"]]);
+  assert.equal(files[0].text, "# Written by `ambit connect codex`; `ambit disconnect codex` removes it. Start Codex with it: codex --profile acme-b\nmodel = \"acme/b\"\nmodel_provider = \"ambit\"");
+  const cmds = t.blocks.find((b) => /Start Codex/.test(b.label));
+  assert.equal(cmds.text, "codex --profile acme-b\ncodex --profile acme-a\ncodex --profile acme-c");
+  const prose = t.steps.join("\n");
+  assert.match(prose, /Codex shows no model list for a custom provider, so there is one profile file for each model\. To use another model, start Codex with its profile: codex --profile <profile name>\. Plain codex uses the default model acme\/b\./);
+  assert.match(prose, /~\/\.codex\/<profile name>\.config\.toml/);
+  assert.ok(!JSON.stringify([toml, files, cmds]).includes(setup.key), "the key is only in the shell variable");
+});
+
+test("several models: the Codex profile names are the ones ambit connect makes", () => {
+  for (const [id, name] of slugCases) {
+    const files = fileBlocks(codexOf([id, "zz-other"]));
+    assert.equal(files[0].label, `~/.codex/${name}.config.toml`, id);
+    assert.match(name, /^[a-z0-9]+(-[a-z0-9]+)*$/);
+  }
+  // two models with one name: -2, -3 in the order of the IDs, whatever the order given
+  for (const order of [["a/b", "a-b", "a-b-2", "a.b"], ["a.b", "a-b-2", "a-b", "a/b"]]) {
+    const names = Object.fromEntries(fileBlocks(codexOf(order)).map((b) => [modelOf(b), b.label.slice(9, -12)]));
+    assert.deepEqual(names, { "a-b": "a-b", "a-b-2": "a-b-2", "a.b": "a-b-3", "a/b": "a-b-4" });
+  }
+});
+
+test("several models: Codex model IDs are escaped in the files", () => {
+  const ids = ['we"ird\\id # x', "tab\tid\nnew", "\u007f", "[x]", "é日本"];
+  const t = codexOf(ids);
+  assert.equal(JSON.parse(t.blocks[0].text.match(/^model = (.+)$/m)[1]), ids[0]);
+  assert.deepEqual(fileBlocks(t).map(modelOf), ids);
+  const all = t.blocks.map((b) => b.text ?? "").join("\n");
+  assert.ok(!all.includes("\t") && !all.includes("\u007f"), "control characters are escaped, never raw");
+  assert.match(fileBlocks(t)[2].text, /^model = "\\u007f"$/m);
+});
+
+test("several models: the same model twice gives one profile, and one model gives none", () => {
+  assert.deepEqual(fileBlocks(codexOf(["a", "b", "a"])).map(modelOf), ["a", "b"]);
+  assert.deepEqual(fileBlocks(codexOf(["a", "a"])), []);
 });
 
 test("one model: the same output as before for the tools that list models, and no several-models steps", () => {
   const one = { ...setup, models: [setup.model] };
   assert.deepEqual(toolTabs(one, "both"), toolTabs(setup, "both"));
   assert.ok(!tab("claudeCode").steps.join("\n").includes("/model <model ID>"));
-  assert.ok(!tab("codex").steps.join("\n").includes("codex -m"));
+  assert.ok(!tab("codex").steps.join("\n").includes("--profile"));
+  assert.equal(tab("codex").blocks.length, 2); // the config and the key: no profile files
   assert.deepEqual(Object.keys(JSON.parse(tab("opencode").variants[0].blocks[1].text).providers.ambit.models), [setup.model]);
   assert.deepEqual(tab("cursor").blocks.map((b) => b.label), ["OpenAI API Key", "Override OpenAI Base URL", "Model name"]);
 });

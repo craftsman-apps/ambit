@@ -16,12 +16,14 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/otlplog"
+	"github.com/craftsman-apps/ambit/internal/refusal"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -317,6 +319,7 @@ func (c *Catalog) testServer(w http.ResponseWriter, r *http.Request, s Session, 
 	}
 	safe := readOnlyTools(&srv)
 	if len(safe) == 0 {
+		c.recordNotReadOnly(s, "server", srv.Name, kind, "no read-only tool")
 		writeErr(w, http.StatusConflict, "This server marks no tool as read-only, so the console does not test it. Use the test snippet.")
 		return
 	}
@@ -324,6 +327,7 @@ func (c *Catalog) testServer(w http.ResponseWriter, r *http.Request, s Session, 
 	if kind == "call" {
 		// The browser's choice of a tool is never trusted: only a tool the server marks read-only, and the key names that one tool.
 		if !slices.Contains(safe, in.Tool) {
+			c.recordNotReadOnly(s, "server", srv.Name, kind, "tool not read-only") // the tool's name came from the browser: it is not recorded
 			writeErr(w, http.StatusBadRequest, "This tool is not marked read-only by the server, so the console does not call it.")
 			return
 		}
@@ -502,8 +506,25 @@ func (c *Catalog) recordRefused(ctx context.Context, s Session, objKind, object,
 	case errors.Is(err, ErrSignInAgain):
 		reason = "sign in again"
 	}
+	noteRecorded(ctx) // the answer (a 403 for a person who is offboarded) has this record
 	slog.Info("console test refused", "person", s.Email, "object", objKind+"/"+object, "action", kind, "reason", reason)
 	c.sendTestRecord(s, objKind, object, kind, tool, otlplog.Str("ambit.test.outcome", "console-refused"), otlplog.Str("ambit.test.reason", reason))
+}
+
+// recordNotReadOnly writes the console-test record of a press that asks for a tool the console does not test (it is not
+// marked read-only), or for an object that has no such tool: refused before any key exists.
+func (c *Catalog) recordNotReadOnly(s Session, objKind, object, kind, reason string) {
+	// Like every refusal that needs no key, it is limited per person, so a loop of presses cannot fill the queue of the other records.
+	ev, ok := c.recorder().Admit(refusal.Event{Area: "console-test", Reason: reason, Actor: s.Email, Route: objKind + "/" + object + "/" + kind})
+	if !ok {
+		return
+	}
+	slog.Info("console test refused", "person", s.Email, "object", objKind+"/"+object, "action", kind, "reason", reason)
+	more := []*commonpb.KeyValue{otlplog.Str("ambit.test.outcome", "console-refused"), otlplog.Str("ambit.test.reason", reason)}
+	if ev.Suppressed > 0 {
+		more = append(more, otlplog.Str("ambit.refusal.suppressed", strconv.Itoa(ev.Suppressed)))
+	}
+	c.sendTestRecord(s, objKind, object, kind, "", more...)
 }
 
 func (c *Catalog) sendTestRecord(s Session, objKind, object, kind, tool string, more ...*commonpb.KeyValue) {

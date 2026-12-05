@@ -46,10 +46,11 @@ FROM otel_logs
 WHERE ` + evidenceCallsWhere + `
 ORDER BY Timestamp`)
 
-// evidenceCountSQL counts the rows of calls.csv and compression.csv, the files that can be large, for the maxRows check.
+// evidenceCountSQL counts the rows of calls.csv, compression.csv and refusals.csv, the files that can be large, for the maxRows check.
 const evidenceCountSQL = `SELECT count() FROM otel_logs
 WHERE (` + evidenceCallsWhere + `)
-   OR (` + evidenceCompressionWhere + `)`
+   OR (` + evidenceCompressionWhere + `)
+   OR (` + refusalsWhere + `)`
 
 const evidenceAppSQL = appEventsSelect + `
 ORDER BY Timestamp`
@@ -185,7 +186,7 @@ func (c *Catalog) prepareAuditExport(ctx context.Context, q url.Values) (*export
 		sources: map[string]any{"auditRetention": src.Retention, "auditRetentionFrom": src.RetentionFrom, "oldestRecordKept": src.Oldest,
 			"periodStartsInsideRetention": inside, "accessMode": c.publishedMode(ctx)},
 		queries: map[string]string{"calls.csv": evidenceCallsSQL, "daily-counts.csv": "calls.csv rows per UTC day", "app-requests.csv": evidenceAppSQL,
-			"compression.csv": evidenceCompressionSQL},
+			"compression.csv": evidenceCompressionSQL, "refusals.csv": evidenceRefusalsSQL},
 		notes:    []string{noteUTC, noteSigned, notePersonal, noteHashes},
 		filename: fmt.Sprintf("ambit-audit-%s-%s.zip", first, last),
 		period:   first + " to " + last,
@@ -195,9 +196,10 @@ func (c *Catalog) prepareAuditExport(ctx context.Context, q url.Values) (*export
 		"rules_version 'unknown': the gateway wrote no rules version on that record (records from before audit-only mode existed, or written while no access-log policy existed).",
 		"daily-counts.csv counts the rows of calls.csv per UTC day. A day with 0 records, or with far fewer than the days around it, may be a gap (the collector was down or records were dropped): the export cannot tell a gap from a quiet day.",
 		"app-requests.csv holds the MCP app requests, approvals, denials, approvals of changed tools, refused attempts and removals of the period (LogAttributes['ambit.kind'] = 'app-approval').",
+		"refusals.csv holds the refused requests that are not gateway calls (LogAttributes['ambit.kind'] = 'refusal'): refused OAuth sign-ins, consents and token requests, console requests refused for a missing sign-in or role, refused CLI device sign-ins, and refused key and agent creations. Each row has the area, a fixed reason, the person when known, and never a key, a token, a password or a typed code. A row with suppressed_before above 0 stands for that many more of the same refusal that were not written because they came too fast.",
 		"compression.csv holds the guard's records of the tool results it compressed (LogAttributes['ambit.kind'] = 'compression'): sizes and names, never content, one row per stored record (a record delivered twice is two rows; the same call_id and part). Its call_id is the call_id of the call's row in calls.csv. Calls from before 0.5.0, and records from an older gateway policy, have no call_id. With protection.compressionAudit.caller false the records have no email or key ID.")
 	if email != "" {
-		job.notes = append(job.notes, "Limited to "+email+": calls with that jwt.email, and calls without an email whose JWT subject (parameters.subjects) was seen with that email. app-requests.csv: the events this person did or that concern their request. compression.csv: the records with that email (records without an email are not in it).")
+		job.notes = append(job.notes, "Limited to "+email+": calls with that jwt.email, and calls without an email whose JWT subject (parameters.subjects) was seen with that email. app-requests.csv: the events this person did or that concern their request. refusals.csv: the refusals that name this person. compression.csv: the records with that email (records without an email are not in it).")
 	}
 	if !inside {
 		oldest := "none (the table is empty)"
@@ -256,6 +258,23 @@ func (c *Catalog) prepareAuditExport(ctx context.Context, q url.Values) (*export
 				p["from"], p["to"] = chTime(dayFrom), chTime(dayTo)
 				return c.writeCompression(ctx, w, p)
 			})
+		}},
+		{name: "refusals.csv", header: refusalsHeader, rows: func(ctx context.Context, w *csvWriter) error {
+			rows, err := c.Audit.DB.QueryContext(exportContext(ctx, params), evidenceRefusalsSQL)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				r, err := scanRefusal(rows)
+				if err != nil {
+					return err
+				}
+				if err := w.Row(csvTime(r.Time), r.Area, r.Reason, r.Actor, r.Role, r.Route, r.Status, r.Agent, r.Grant, r.Client, r.Source, r.Suppressed); err != nil {
+					return err
+				}
+			}
+			return rows.Err()
 		}},
 	}
 	job.notes = append(job.notes, "calls.csv is read one UTC day at a time with the query in queries (from and to set to each day's bounds inside the period), so ClickHouse sorts one day of records at a time; the rows are the same as one query over the whole period.")

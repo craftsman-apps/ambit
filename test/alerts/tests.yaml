@@ -146,6 +146,21 @@ tests:
             exp_annotations:
               summary: "The console could not send 3 MCP app request or approval records to the collector in 30 minutes"
               description: "The requests and decisions happened; the Audit page and otel_logs miss these records. The ServerRequest objects still hold them (kubectl -n ambit-system get serverrequests). Read why: kubectl -n ambit-system logs deploy/ambit-console | grep 'not delivered to the collector'; check the collector: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+  # ambit-auth could not send refusal records (issue #566); a pod with no failures is quiet.
+  - interval: 1m
+    input_series:
+      - series: 'ambit_auth_audit_send_failures_total{namespace="ambit-system",pod="ambit-auth-1",reason="send_failed"}'
+        values: '0x5 3x30'
+      - series: 'ambit_auth_audit_send_failures_total{namespace="ambit-system",pod="ambit-auth-2",reason="send_failed"}'
+        values: '0x35'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AmbitAuthAuditSendFailed
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-auth-1 }
+            exp_annotations:
+              summary: "ambit-auth could not send 3 refusal records to the collector in 30 minutes"
+              description: "The refusals happened; the Audit page and otel_logs miss these records (the pod log of ambit-auth has a line for each refusal, and a summary line for repeats that were not recorded). Read why: kubectl -n ambit-system logs deploy/ambit-auth | grep 'not delivered'; check the collector: kubectl -n ambit-system logs deploy/ambit-otel-collector"
   # Agents: a stop that a Gateway has not confirmed for more than a minute fires, naming the Gateway; a confirmed one does not.
   - interval: 1m
     input_series:

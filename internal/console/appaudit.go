@@ -89,6 +89,7 @@ func (c *Catalog) recordApp(ctx context.Context, ev AppEvent, obj client.Object)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second) // the browser may leave; the record stays
 	defer cancel()
 	if refusedAction(ev.Action) {
+		noteRecorded(ctx) // the answer is a refusal with its own record: the refusal record would repeat it
 		slog.Warn("app action refused", "action", ev.Action, "server", ev.Server, "request", ev.Request, "by", ev.Actor, "role", ev.Role, "reason", ev.Reason)
 	}
 	if obj != nil {

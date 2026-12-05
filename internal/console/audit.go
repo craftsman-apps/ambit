@@ -907,14 +907,19 @@ func period(r *http.Request) (time.Time, time.Time, error) {
 func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc) {
 	mux.HandleFunc("GET /api/audit", admin(func(w http.ResponseWriter, r *http.Request, s Session) {
 		q := r.URL.Query()
-		email, invalid, approvals := q.Get("email"), q.Get("invalidKey"), q.Get("approvals")
+		email, invalid, approvals, refusals := q.Get("email"), q.Get("invalidKey"), q.Get("approvals"), q.Get("refusals")
 		f, limit, err := callFilter(q)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		narrowed := f != CallFilter{Offset: f.Offset, CallsOnly: f.CallsOnly} // any filter besides paging and protocol messages
-		if approvals != "" {
+		if refusals != "" {
+			if refusals != "true" || approvals != "" || invalid != "" || narrowed {
+				writeErr(w, http.StatusBadRequest, "give refusals=true, with an optional email")
+				return
+			}
+		} else if approvals != "" {
 			if approvals != "true" || invalid != "" || narrowed {
 				writeErr(w, http.StatusBadRequest, "give approvals=true, with an optional email")
 				return
@@ -928,6 +933,15 @@ func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter
 		from, to, err := period(r)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if refusals != "" { // refused sign-ins, console requests, device sign-ins and key creations; email narrows to one person's
+			list, err := a.Refusals(r.Context(), email, from, to, 1000)
+			if err != nil {
+				storeErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"refusals": list, "email": email, "from": from, "to": to, "limited": len(list) == 1000})
 			return
 		}
 		if approvals != "" { // MCP app requests, decisions and refused attempts; email narrows to one person's

@@ -33,7 +33,7 @@ func newKeysFixture(t *testing.T) *keysFixture {
 	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: NewSessionStore()}
 	cat := &Catalog{Client: keys.Client, Namespace: keys.Namespace, Keys: keys,
 		LLMURL: "http://llm.localtest.me:8080", MCPURL: "http://mcp.localtest.me:8080/mcp"}
-	f := &keysFixture{h: NewServer(auth, testSPA, LoginOptions{}, cat), keys: keys, k8s: keys.Client, auth: auth}
+	f := &keysFixture{h: NewServer(auth, testSPA, LoginOptions{}, cat), keys: keys, k8s: keys.Client, auth: auth, cat: cat}
 	f.cookie = func(email, role string) *http.Cookie {
 		s := Session{ID: randomString(), Email: email, Role: role, Exp: time.Now().Add(time.Hour).Unix(), SignedIn: t0.Unix()}
 		auth.Sessions.Add(s.ID, s.Email, s.Exp)

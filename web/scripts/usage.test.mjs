@@ -40,6 +40,10 @@ test("filterProblem: the reason for each mistake; a valid value gives none", () 
   assert.match(filterProblem("key", "x"), /key ID/);
   assert.equal(filterProblem("key", "abcdefghijkl"), "");
   assert.match(filterProblem("ingress", "x"), /private or public/);
+  assert.match(filterProblem("identity", "admin"), /service account, a key or a sign-in token/);
+  assert.equal(filterProblem("identity", "service-account"), "");
+  assert.match(filterProblem("platform", "Bad Name"), /A platform has letters/);
+  assert.equal(filterProblem("platform", "claude-code"), "");
   assert.match(filterProblem("model", "a".repeat(201)), /200 bytes/);
   assert.match(filterProblem("tool", "a\u0007b"), /control characters/);
   assert.match(filterProblem("tool", "a\u0085b"), /control characters/, "a C1 control character too");
@@ -54,6 +58,16 @@ test("apiQuery: a preset, or a custom period that ends the day after its last da
   assert.equal(apiQuery(st, { by: "tool", format: "csv" }), "period=7d&model=gpt&outcome=refused&by=tool&format=csv");
   assert.equal(apiQuery(readSearch({ from: "2026-12-01", to: "2026-12-03", compare: "false" }), {}, true), "from=2026-12-01&to=2026-12-04");
   assert.equal(apiQuery(readSearch({ from: "2026-12-30", to: "2026-12-31" })), "from=2026-12-30&to=2027-01-01");
+});
+
+test("identity and platform: the API says platform_declared; the address and Audit say platform; a bad value is dropped and named", () => {
+  const st = readSearch({ period: "7d", identity: "jwt", platform: "opencode" });
+  assert.equal(apiQuery(st), "period=7d&identity=jwt&platform_declared=opencode");
+  assert.deepEqual(toSearch(st), { period: "7d", identity: "jwt", platform: "opencode" });
+  assert.deepEqual(auditSearchFor(st, { from: "2026-12-01", to: "2026-12-07" }).search, { from: "2026-12-01", to: "2026-12-07", identity: "jwt", platform: "opencode" });
+  const bad = readSearch({ identity: "root", platform: "Bad Name" });
+  assert.deepEqual(bad.filters, {});
+  assert.equal(bad.problems.length, 2);
 });
 
 test("auditSearchFor: the same period and filters under the Audit names, without the group; the answer's last day is included", () => {

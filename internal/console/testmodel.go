@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -56,7 +57,10 @@ func (g *GatewayClient) llmDo(ctx context.Context, key *TestKey, method, path st
 		return 0, nil, errUnreachable(err)
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, testMaxResponse))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, testMaxResponse))
+	if err != nil { // the connection ended before the whole answer came: do not read half an answer as an answer
+		return resp.StatusCode, nil, errors.New("the gateway cut off its reply")
+	}
 	return resp.StatusCode, data, nil
 }
 

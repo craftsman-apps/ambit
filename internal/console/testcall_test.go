@@ -41,6 +41,7 @@ type mockGateway struct {
 	// The LLM route: probeNotLoaded GET probes get 403 first; wires maps the wire name to the Model; modelAllowed says who may
 	// use which Model (by Model name); chatStatus/chatBody, when set, are the answer of the chat call.
 	probeNotLoaded int
+	chatCut        bool // the chat answer says 200 and a length, then the connection ends early
 	wires          map[string]string
 	modelAllowed   map[string]map[string]bool
 	chatStatus     int
@@ -109,6 +110,11 @@ func (g *mockGateway) serveLLM(w http.ResponseWriter, r *http.Request, value str
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if g.chatCut {
+			w.Header().Set("Content-Length", "500")
+			io.WriteString(w, `{"choices":[{"mess`)
+			return
+		}
 		if g.chatStatus != 0 {
 			w.WriteHeader(g.chatStatus)
 			io.WriteString(w, g.chatBody)

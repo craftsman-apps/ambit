@@ -47,6 +47,19 @@ func TestSendTestCallProbesThenSendsOneSmallChatCallAndDeletesTheKey(t *testing.
 	}
 }
 
+// A reply that ends early (the connection is cut after the status) is a failure, not an answer.
+func TestSendTestCallAReplyThatIsCutOffIsAFailure(t *testing.T) {
+	f := newTestFixture(t)
+	f.gw.chatCut = true
+	res := f.sendTest(t, "gpt", "user01@acme.com")
+	if res.Outcome != "failed" || !strings.Contains(res.Text, "cut off its reply") {
+		t.Errorf("%+v", res)
+	}
+	if f.liveKeys(t) != 0 {
+		t.Error("the test key is still there")
+	}
+}
+
 func TestSendTestCallRefusalsAndFailuresAreSaidInWords(t *testing.T) {
 	f := newTestFixture(t)
 	res := f.sendTest(t, "gpt", "user02@acme.com") // may not use the model

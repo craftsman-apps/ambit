@@ -33,6 +33,11 @@ The trade-off: a new code path in the console makes keys and uses them. We accep
 - **Readiness also needs the live LLM auth policy** (`ambit-llm-auth`) to carry the chat-path rule, and each live model object to have its authorization block with the clause, not only the objects the controller wrote.
 - **A wildcard Model** (a name with `*`) is not tested: the console has no one name to send (409, and the button is off).
 - **Audit-only mode:** a 200 carries an added sentence that the gateway answers even when the rules would refuse; the console does not compute what the rules would have said.
+- **Known limits (accepted, from the review of step 2):**
+  - *Rollback window.* When an older controller replaces this one, it writes its objects (without the clause) before it publishes `pending`, so for a few milliseconds the old mark can still pass the console's check. The same window exists for the MCP clause of step 1. It needs a controller-only downgrade, the key is already limited to 5 minutes, and the next check sees a different rules version. Closing it would need the controller to remove the mark before its first write; that is not in 0.7.0.
+  - *Refused presses are in the Audit export, not on the Audit page.* The Audit page lists gateway records only (`ambit.kind` is empty); a record of `ambit.kind = console-test` (a press, or a press the console refused before it made a key) is read from the Audit export and from the log store.
+  - *The probe may be slow.* The 10-second wait applies to repeated 403 answers; a first probe that is slow and then answers 200 still leads to the one chat call. The whole press ends at 60 seconds.
+  - *The e2e shows the model button against the real gateway only for an allowed model.* The refusal of another model, and of `/v1/models` without `client_version`, is shown by the chart test and the mock; a proof with a key of chosen targets needs the test hook of issue #559.
 
 ## How the key is made
 

@@ -292,7 +292,7 @@ func (a *app) requestKey(ctx context.Context, d *connectDeps, console string, wa
 	json.Unmarshal(raw, &e)
 	msg := plain(e.Error)
 	if msg == "" {
-		msg = "the console answered " + resp.Status
+		msg = "the console answered " + plain(resp.Status)
 	}
 	switch resp.StatusCode {
 	case http.StatusUnauthorized:
@@ -306,7 +306,7 @@ func (a *app) requestKey(ctx context.Context, d *connectDeps, console string, wa
 	case http.StatusForbidden, http.StatusServiceUnavailable:
 		return nil, fail(msg, "")
 	}
-	return nil, fail(msg+" ("+resp.Status+")", "")
+	return nil, fail(msg+" ("+plain(resp.Status)+")", "")
 }
 
 // keepKey stores the new key like ambit key set, and prints the result (progress on standard error, so that with --show standard output carries the key alone). The key exists in the console now: whatever

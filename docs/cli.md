@@ -186,7 +186,7 @@ The sign-in lets the command make this one key only: it works once, for 5 minute
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--console-url <address>` | none, required | The console address, for example `https://console.example.com`. `http://` is accepted only for `localhost`, `127.0.0.1` and `localtest.me` names (a local install), because the key would cross the network unencrypted. With `http://` the command also checks the connection itself: it refuses to connect to an address that is not a loopback address, and it never uses a proxy for it. |
+| `--console-url <address>` | none, required | The console address, for example `https://console.example.com`. `http://` is accepted only for `localhost`, `127.0.0.1`, `[::1]`, `localtest.me` and `*.localhost` names (and `*.localtest.me`) (a local install), because the key would cross the network unencrypted. With `http://` the command also checks the connection itself: it refuses to connect to an address that is not a loopback address, and it never uses a proxy for it. |
 | `--name <name>` | `ambit CLI on <this computer>` | The name of the key, 1 to 100 characters. The name is shown on the console page and kept in the history, so a value that looks like a key or a token is refused (exit 2). The command prints who confirmed the request (`key "..." created for <address>`); `--output json` has it as `owner`. |
 | `--scope llm\|mcp\|both` | `both` | What the key opens. Repeat the flag or separate with commas: `--scope llm,mcp` is `both`. |
 | `--expires 30d\|90d\|365d` | `90d` | The end date, counted from now: 30, 90 or 365 days, as in the console. The console refuses a date later than its longest end date; the command then says so, and `--expires 30d` is the safest. |

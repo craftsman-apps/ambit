@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -346,6 +348,35 @@ func TestDeviceSignInPrintsNoControlCharactersFromAnErrorText(t *testing.T) {
 	}
 	if !strings.Contains(out, "create the key in the console ("+d.URL+"/keys)") {
 		t.Fatalf("a switched-off console must send the person to the console page:\n%s", out)
+	}
+}
+
+// The reason phrase of the status line is console text too: a terminal command in it is not printed.
+func TestKeyCreatePrintsNoControlCharactersFromTheStatusLine(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(5 * time.Second))
+				http.ReadRequest(bufio.NewReader(c))
+				io.WriteString(c, "HTTP/1.1 502 Bad\x1b[2JGateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			}()
+		}
+	}()
+	r := newRig(t)
+	r.signIn = deviceSignIn{HTTP: func(string) *http.Client { return http.DefaultClient }, Every: 5 * time.Millisecond, Limit: 2 * time.Second}
+	code := r.run("key", "create", "--console-url", "http://"+l.Addr().String())
+	if out := outputOf(r); code == 0 || strings.Contains(out, "\x1b") {
+		t.Fatalf("code %d\n%q", code, out)
 	}
 }
 

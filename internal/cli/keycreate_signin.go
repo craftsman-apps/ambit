@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -177,18 +178,25 @@ func consoleClient(httpFor func(string) *http.Client, console string) *http.Clie
 
 // loopbackOnly returns a client that connects only to a loopback address, never through a proxy. A plain http console is
 // allowed only on this computer (isLocalConsole checks the name); this checks the address that the connection really
-// goes to, so a name that resolves elsewhere cannot make the key leave the computer. The check runs on the open
-// connection, before anything is sent.
+// goes to, so a name that resolves elsewhere cannot make the key leave the computer. The check runs before the connection
+// is made (and again on the open connection, for a transport that has its own dialer), before anything is sent.
 func loopbackOnly(c *http.Client) *http.Client {
 	tr, ok := c.Transport.(*http.Transport)
+	own := ok && tr.DialContext != nil // a transport with its own dialer (the local install's) keeps it
 	if c.Transport == nil || !ok {
 		tr, _ = http.DefaultTransport.(*http.Transport)
 	}
 	tr = tr.Clone()
 	tr.Proxy = nil
 	dial := tr.DialContext
-	if dial == nil {
-		dial = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	if !own {
+		// Control runs for each address before the connection is made: an address that is not loopback is never connected to.
+		dial = (&net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+			if host, _, err := net.SplitHostPort(address); err != nil || !net.ParseIP(host).IsLoopback() {
+				return fmt.Errorf("%s is not a loopback address: a plain http console is allowed only on this computer", address)
+			}
+			return nil
+		}}).DialContext
 	}
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		conn, err := dial(ctx, network, addr)

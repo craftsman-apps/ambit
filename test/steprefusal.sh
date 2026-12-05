@@ -61,7 +61,7 @@ wait_for 120 'has_call "refusal=no-credentials" "True"' || fail "1 no record wit
 pass "1 a request with no key and no token: 403, recorded as no-credentials"
 
 # 2 · a key that is not valid: invalid-key, and the record keeps the first 10 characters of the key, never more
-FAKE="ambit_$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 43)"; PFX=${FAKE:0:10}
+RND=$(openssl rand -hex 22); FAKE="ambit_${RND:0:43}"; PFX=${FAKE:0:10}   # 49 characters, as a real key
 [[ $(ask mock/echo -H "x-api-key: $FAKE") =~ ^40[13]$ ]] || fail "2 a made-up key: $(head -c 300 "$W/llm")"
 as_admin
 wait_for 120 'has_call "refusal=invalid-key" "c.get(\"keyPrefix\")==\"$PFX\" and c[\"identity\"]==\"invalid key\" and not c.get(\"email\")"' ||
@@ -135,6 +135,7 @@ wait_for 120 'has_call "refusal=invalid-key" "c.get(\"keyPrefix\")==\"$APFX\" an
 pass "6 after the stop deleted its key, a call with it is an invalid key (prefix $APFX), and Audit names the agent $AGENT (ambit.agent stays empty)"
 
 # 7 · an agent key whose scope does not list the tool: agent-scope (MCP: the answer is a JSON-RPC error, not a 401)
+sign_in keycloak user09 user09-test-pass || fail "7 user09 sign-in"   # user09 (ml-research) may use every tool: the scope is what takes tools away
 c=$(ag POST /api/agents '{"displayName":"scope bot","scope":["time/get_current_time"]}'); [[ "$c" == 201 ]] || fail "7 create agent: HTTP $c"
 SAGENT=$(field 'd["name"]'); AGENTS+=("$SAGENT")
 c=$(ag POST "/api/agents/$SAGENT/keys" '{"name":"scope","days":30,"sourceRanges":[]}'); [[ "$c" == 201 ]] || fail "7 agent key: HTTP $c"

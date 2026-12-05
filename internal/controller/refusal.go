@@ -214,7 +214,7 @@ func refusalExpr(in RefusalInput, level int) (string, []string) {
 		} else {
 			for _, m := range in.Unpriced {
 				groups := principalGroups + ".exists(g, g in [" + quoted(m.Groups) + "])"
-				add(refused+" && "+llm+" && llm.requestModel == "+strconv.Quote(m.Spec)+" && ("+m.Access+") && "+groups, "unpriced-model")
+				add(refused+" && "+llm+" && has(metadata.ambit_requested_model) && metadata.ambit_requested_model == "+strconv.Quote(m.Spec)+" && ("+m.Access+") && "+groups, "unpriced-model")
 			}
 		}
 	}
@@ -226,7 +226,7 @@ func refusalExpr(in RefusalInput, level int) (string, []string) {
 		if in.Enforce && !listsLeft {
 			inner = `"no-rule"`
 		}
-		residual = `(` + llm + ` ? (guardrails.exists(g, g.action == "reject") ? "" : ` + inner + `) : "denied")`
+		residual = `(` + llm + ` ? ((guardrails != null && guardrails.exists(g, g.action == "reject")) ? "" : ` + inner + `) : "denied")`
 	}
 	out := `(` + refused + ` && ` + gw + `) ? ` + residual + ` : ""`
 	if len(terms) > 0 {

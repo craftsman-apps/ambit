@@ -35,7 +35,7 @@ func refusalCatalog(t *testing.T, enforce bool) RefusalInput {
 var refusalEnv = func() *cel.Env {
 	env, err := cel.NewEnv(ext.Strings(), library.CIDR(), cel.Variable("request", cel.DynType), cel.Variable("response", cel.DynType),
 		cel.Variable("jwt", cel.DynType), cel.Variable("apiKey", cel.DynType), cel.Variable("mcp", cel.DynType), cel.Variable("llm", cel.DynType),
-		cel.Variable("source", cel.DynType), cel.Variable("guardrails", cel.ListType(cel.DynType)))
+		cel.Variable("source", cel.DynType), cel.Variable("guardrails", cel.DynType), cel.Variable("metadata", cel.DynType))
 	if err != nil {
 		panic(err)
 	}
@@ -66,16 +66,19 @@ func (r req) eval(t *testing.T, expr string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mcp, llm := map[string]any{}, map[string]any{}
+	// As the gateway binds them: llm and guardrails are null (not empty) when the request did not get that far or no guard ran.
+	var llm, guardrails any
+	mcp := map[string]any{}
 	if r.tool != nil {
 		mcp["tool"] = map[string]any{"target": r.tool[0], "name": r.tool[1]}
 	}
-	if r.isLLMRequest {
-		llm["requestModel"] = r.model
+	metadata := map[string]any{}
+	if r.isLLMRequest && r.model != "" {
+		llm = map[string]any{"requestModel": r.model}
+		metadata["ambit_requested_model"] = r.model // set from the request body, also on a request refused before the model router
 	}
-	guardrails := []any{}
 	if r.guardRejects {
-		guardrails = append(guardrails, map[string]any{"phase": "request", "guard": "regex", "action": "reject"})
+		guardrails = []any{map[string]any{"phase": "request", "guard": "regex", "action": "reject"}}
 	}
 	jwt, key, headers := r.jwt, r.key, r.headers
 	if jwt == nil {
@@ -89,7 +92,7 @@ func (r req) eval(t *testing.T, expr string) string {
 	}
 	v, _, err := prg.Eval(map[string]any{
 		"request":  map[string]any{"host": r.host, "headers": headers, "startTime": types.Timestamp{Time: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}},
-		"response": map[string]any{"code": r.code}, "jwt": jwt, "apiKey": key, "mcp": mcp, "llm": llm, "guardrails": guardrails,
+		"response": map[string]any{"code": r.code}, "jwt": jwt, "apiKey": key, "mcp": mcp, "llm": llm, "guardrails": guardrails, "metadata": metadata,
 		"source": map[string]any{"address": cmpDefault(r.sourceAddr, "10.1.2.3")}})
 	if err != nil {
 		return "ERROR: " + err.Error() // agentgateway leaves an attribute out when its expression fails

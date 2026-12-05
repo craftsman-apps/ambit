@@ -191,17 +191,8 @@ var ErrAlreadyInRepo = errors.New("the repository already has a file for this ob
 // API (trees) when a change needs several files in one commit.
 func (g *GitHub) OpenPullRequest(ctx context.Context, branch, title, body string, f FileChange) (PullRequest, error) {
 	repo := "/repos/" + g.Repository
-	var existing struct {
-		SHA string `json:"sha"`
-	}
-	contents := repo + "/contents/" + escapePath(f.Path)
-	err := g.api(ctx, http.MethodGet, contents+"?ref="+url.QueryEscape(g.Branch), nil, &existing)
-	if err != nil && !isNotFound(err) {
-		return PullRequest{}, fmt.Errorf("read %s: %w", f.Path, err)
-	}
-	if f.MustBeNew && existing.SHA != "" {
-		return PullRequest{}, fmt.Errorf("%s: %w", f.Path, ErrAlreadyInRepo)
-	}
+	// The head of the base branch first, then the file at that commit: the branch starts at the commit the file was read from,
+	// so a manifest that lands on the base branch in between cannot leave the branch and the file out of step (#526).
 	var ref struct {
 		Object struct {
 			SHA string `json:"sha"`
@@ -209,6 +200,17 @@ func (g *GitHub) OpenPullRequest(ctx context.Context, branch, title, body string
 	}
 	if err := g.api(ctx, http.MethodGet, repo+"/git/ref/heads/"+url.PathEscape(g.Branch), nil, &ref); err != nil {
 		return PullRequest{}, fmt.Errorf("read branch %s: %w", g.Branch, err)
+	}
+	var existing struct {
+		SHA string `json:"sha"`
+	}
+	contents := repo + "/contents/" + escapePath(f.Path)
+	err := g.api(ctx, http.MethodGet, contents+"?ref="+url.QueryEscape(ref.Object.SHA), nil, &existing)
+	if err != nil && !isNotFound(err) {
+		return PullRequest{}, fmt.Errorf("read %s: %w", f.Path, err)
+	}
+	if f.MustBeNew && existing.SHA != "" {
+		return PullRequest{}, fmt.Errorf("%s: %w", f.Path, ErrAlreadyInRepo)
 	}
 	if err := g.api(ctx, http.MethodPost, repo+"/git/refs", map[string]string{"ref": "refs/heads/" + branch, "sha": ref.Object.SHA}, nil); err != nil {
 		var ae *apiError

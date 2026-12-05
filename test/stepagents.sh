@@ -127,7 +127,7 @@ command curl -s -b "$W/jar" -o "$W/audit.zip" "$BASE/api/evidence/audit.zip?from
 unzip -p "$W/audit.zip" calls.csv | A1="$A1" python3 -c '
 import csv, sys, os
 rows = list(csv.reader(sys.stdin)); h = rows[0]
-want = "time,email,what,target,outcome,status,error,input_tokens,output_tokens,mark,rules_version,identity,key_id,subject,route,method,server,tool,model,router,path,access_mode,client_address,prompt_guard,call_id,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test"
+want = "time,email,what,target,outcome,status,error,input_tokens,output_tokens,mark,rules_version,identity,key_id,subject,route,method,server,tool,model,router,path,access_mode,client_address,prompt_guard,call_id,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test,refusal,limit,limit_group,key_prefix,key_agent"
 assert ",".join(h) == want, ",".join(h)
 i = {n: k for k, n in enumerate(h)}
 hit = [r for r in rows[1:] if r[i["agent"]] == os.environ["A1"] and r[i["agent_mode"]] == "person" and r[i["agent_owner_at_issue"]] == "user09@example.com"

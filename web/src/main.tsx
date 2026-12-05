@@ -44,9 +44,6 @@ import "./index.css";
 // A read the server refused or did not find (4xx) gives the same answer again: show it at once instead of after three tries.
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: (n, e) => n < 3 && !(e instanceof ApiError && e.status < 500) } } });
 
-// The router reads ?model=123 and ?server=true as a number and a boolean; an object name is always text.
-const objectName = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : undefined);
-
 // To /keys with a flag in the history state (never the value): My keys says why the address was changed.
 const dropFromAddress = () => redirect({ to: "/keys", search: {}, replace: true, state: { [addressDropped]: true } as never });
 
@@ -71,12 +68,12 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/access-rules/$name/edit", component: EditRulePage, validateSearch: ruleFormSearch }),
   createRoute({
     getParentRoute: () => rootRoute, path: "/models", component: ModelsPage,
-    validateSearch: (s: Record<string, unknown>): { model?: string } => ({ model: objectName(s.model) }),
+    validateSearch: (s: Record<string, unknown>): { model?: string } => ({ model: typeof s.model === "string" ? s.model : undefined }),
   }),
   createRoute({ getParentRoute: () => rootRoute, path: "/models/$name", component: ModelPage }),
   createRoute({
     getParentRoute: () => rootRoute, path: "/servers", component: ServersPage,
-    validateSearch: (s: Record<string, unknown>): { server?: string } => ({ server: objectName(s.server) }),
+    validateSearch: (s: Record<string, unknown>): { server?: string } => ({ server: typeof s.server === "string" ? s.server : undefined }),
   }),
   createRoute({
     getParentRoute: () => rootRoute, path: "/servers/new", component: ServerNewPage,
@@ -109,7 +106,7 @@ const routeTree = rootRoute.addChildren([
   }),
   createRoute({
     getParentRoute: () => rootRoute, path: "/agents", component: AgentsPage,
-    validateSearch: (s: Record<string, unknown>): { agent?: string } => ({ agent: objectName(s.agent) }),
+    validateSearch: (s: Record<string, unknown>): { agent?: string } => ({ agent: typeof s.agent === "string" ? s.agent : undefined }),
   }),
   createRoute({ getParentRoute: () => rootRoute, path: "/agents/$name", component: AgentPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/agents/$name/edit", component: AgentEditPage }),

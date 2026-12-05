@@ -35,6 +35,7 @@ type fakeGitHub struct {
 	branches           map[string]bool
 	prsByBranch        map[string]PullRequestState
 	failNextPullCreate bool
+	contentRefs        []string // the ref= of each read of a file
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -105,6 +106,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path[strings.Index(r.URL.Path, "/contents/")+len("/contents/"):]
 		switch r.Method {
 		case "GET":
+			f.contentRefs = append(f.contentRefs, r.URL.Query().Get("ref"))
 			if _, ok := f.files[p]; !ok {
 				reply(404, map[string]string{"message": "Not Found"})
 				return
@@ -396,5 +398,31 @@ func TestBranchGuardRefusesBeforeCallingGitHub(t *testing.T) {
 	}
 	if len(fake.calls) != 0 {
 		t.Fatalf("requests reached GitHub: %v", fake.calls)
+	}
+}
+
+// #526 item 2: the file and the base branch head are read as one snapshot: the head first, then the file at that commit, so
+// a manifest that lands on the base branch in between cannot make the branch and the file disagree.
+func TestOpenPullRequestReadsTheFileAtTheBaseCommit(t *testing.T) {
+	gh, fake := githubFixture(t, map[string]string{"ambit/accessrules/eng-time.yaml": "old"})
+	g := &GitOps{Repo: gh, Branch: "main", Dir: "ambit"}
+	manifest, _ := Manifest("AccessRule", "eng-time", nil, nil, map[string]any{"groups": []string{"eng"}, "models": []string{"gemma"}})
+	if _, err := g.Propose(t.Context(), "update", "AccessRule", "accessrules", "eng-time", "user10@example.com", manifest); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.contentRefs) != 1 || fake.contentRefs[0] != "base123" {
+		t.Fatalf("the file was read at %v, want the base commit base123", fake.contentRefs)
+	}
+	head, file := -1, -1
+	for i, c := range fake.calls {
+		if strings.HasSuffix(c, "/git/ref/heads/main") && head < 0 {
+			head = i
+		}
+		if strings.Contains(c, "/contents/") && file < 0 {
+			file = i
+		}
+	}
+	if head < 0 || file < 0 || head > file {
+		t.Fatalf("the base head must be read before the file: %v", fake.calls)
 	}
 }

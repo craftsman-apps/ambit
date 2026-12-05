@@ -37,6 +37,13 @@ has(apiKey.keyId) && timestamp(apiKey.until) > request.startTime
 {{- define "ambit.identity.logKeyId" -}}
 ({{ include "ambit.identity.validKey" . }}) ? apiKey.keyId : ""
 {{- end -}}
+{{/* internal/identity KeyPrefix (#564): the displayed prefix (10 characters) of a presented key that is not valid; never more of the key. */}}
+{{- define "ambit.identity.keyPrefix" -}}
+(({{ include "ambit.identity.presented" . }}) && !({{ include "ambit.identity.validKey" . }}) && type({{ include "ambit.identity.keyValue" . }}) == string && {{ include "ambit.identity.keyValue" . }}.startsWith("ambit_") && size({{ include "ambit.identity.keyValue" . }}) >= 10) ? {{ include "ambit.identity.keyValue" . }}.substring(0, 10) : ""
+{{- end -}}
+{{- define "ambit.identity.keyValue" -}}
+("x-api-key" in request.headers ? request.headers["x-api-key"] : request.headers["authorization"].replace("Bearer ", ""))
+{{- end -}}
 {{/* internal/identity ConsoleTestAttr and NoConsoleTest: the console test key (docs/maintainers/console-test-key.md). */}}
 {{- define "ambit.identity.consoleTestAttr" -}}
 (({{ include "ambit.identity.validKey" . }}) && has(apiKey.consoleTest)) ? "1" : ""

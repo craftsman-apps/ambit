@@ -14,6 +14,10 @@ func TestChartConsoleTestKey(t *testing.T) {
 		t.Errorf("ambit.console_test = %s, want %s", got, ConsoleTestAttr)
 	}
 
+	if got := attr(t, docs, "ambit.key_prefix"); got != KeyPrefix {
+		t.Errorf("ambit.key_prefix = %s, want %s", got, KeyPrefix)
+	}
+
 	front := render(t, "--set", "frontDoor.enabled=true", "--set", "frontDoor.host=mcp-public.example.com", "--set", "frontDoor.tls.certificateSecret=tls",
 		"--set", "evidence.enabled=true", "--set", "limits.enabled=true", "--set", "protection.enabled=true")
 	var refused bool

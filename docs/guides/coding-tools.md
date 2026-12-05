@@ -238,7 +238,7 @@ By hand, store the key with `ambit key set --url <llm>` (it asks for the key), a
 ```yaml
 model:
   provider: custom:ambit
-  default: nvidia/nemotron-3-super-120b-a12b:free
+  default: "nvidia/nemotron-3-super-120b-a12b:free"
 
 providers:
   ambit:

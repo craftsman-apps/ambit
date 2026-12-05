@@ -1,6 +1,7 @@
 package console
 
 import (
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -173,5 +175,36 @@ func TestUsageFilterIdentityAndPlatformParams(t *testing.T) {
 	}
 	if !strings.Contains(usageWhere, "platform_declared = {platform:String}") || !strings.Contains(usageWhere, "identity = {identity:String}") {
 		t.Error("usageWhere does not filter by identity and platform_declared")
+	}
+}
+
+// #523: cached input tokens are priced at the cached-input price; with none, as before; never a negative amount.
+func TestTokenCostWithCachedInput(t *testing.T) {
+	p := v1.ModelPrice{InputPerMillionTokens: "3", OutputPerMillionTokens: "15", CachedInputPerMillionTokens: "0.3"}
+	plain := v1.ModelPrice{InputPerMillionTokens: "3", OutputPerMillionTokens: "15"}
+	for _, c := range []struct {
+		name            string
+		p               v1.ModelPrice
+		in, out, cached int64
+		want            float64
+	}{
+		{"no cached tokens", p, 1_000_000, 1_000_000, 0, 3 + 15},
+		{"400k of 1M input cached", p, 1_000_000, 1_000_000, 400_000, 0.6*3 + 0.4*0.3 + 15},
+		{"all input cached", p, 1_000_000, 0, 1_000_000, 0.3},
+		{"cached more than input: all input at the cached price", p, 1_000_000, 0, 5_000_000, 0.3},
+		{"negative cached count counts as none", p, 1_000_000, 0, -50, 3},
+		{"model without a cached price: every input token at the input price", plain, 1_000_000, 1_000_000, 400_000, 3 + 15},
+		{"zero input with cached tokens", p, 0, 1_000_000, 100, 15},
+	} {
+		got := tokenCost(c.p, c.in, c.out, c.cached)
+		if got < 0 || math.Abs(got-c.want) > 1e-9 {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	// The totals use it: 2 rows of one model.
+	rows := []callRow{{Day: "2026-12-01", Kind: "llm", Model: "m", Outcome: "ok", Calls: 1, In: 1_000_000, Cached: 1_000_000}}
+	res := aggregateUsageRows(rows, "2026-12-01", "2026-12-01", map[string]v1.ModelPrice{"m": p})
+	if res.Totals.Cost == nil || math.Abs(*res.Totals.Cost-0.3) > 1e-9 {
+		t.Errorf("total cost %v, want 0.3", res.Totals.Cost)
 	}
 }

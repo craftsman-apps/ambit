@@ -341,9 +341,24 @@ type UsageFigures struct {
 	CachedInputTokens int64  `json:"cachedInputTokens"` // part of the input tokens, when the provider reports it; 0 until then
 	DurationMs        uint64 `json:"durationMs"`        // sum of the requests' times; the average is durationMs / requests
 	// UnpricedTokens are the tokens of models without a price (they are counted, never priced as $0). Cost is in US dollars
-	// at the current Model prices, with every input token at the full input price; nil when no priced model was used.
+	// at the current Model prices, with cached input tokens at the cached-input price when the Model has one; nil when no priced model was used.
 	UnpricedTokens int64    `json:"unpricedTokens"`
 	Cost           *float64 `json:"cost,omitempty"`
+}
+
+// tokenCost is the cost in US dollars of in input tokens (cached of them served from the provider's cache) and out output
+// tokens. Without a cached-input price every input token is at the input price, as before. Cached tokens are part of the
+// input tokens, so they never exceed them: when a row says they do (or says less than none), the cached count is cut to
+// the input count (or to 0) and no amount is negative.
+func tokenCost(p v1.ModelPrice, in, out, cached int64) float64 {
+	pin, _ := strconv.ParseFloat(p.InputPerMillionTokens, 64)
+	pout, _ := strconv.ParseFloat(p.OutputPerMillionTokens, 64)
+	if p.CachedInputPerMillionTokens == "" {
+		cached = 0
+	}
+	pcached, _ := strconv.ParseFloat(p.CachedInputPerMillionTokens, 64)
+	cached = max(0, min(cached, in))
+	return (float64(in-cached)*pin + float64(cached)*pcached + float64(out)*pout) / 1e6
 }
 
 // add counts one summed row; the cost uses the price of the row's model.
@@ -368,12 +383,10 @@ func (u *UsageFigures) add(model, outcome string, calls, wouldRefuse uint64, in,
 		u.UnpricedTokens += in + out
 		return true
 	}
-	pin, _ := strconv.ParseFloat(p.InputPerMillionTokens, 64)
-	pout, _ := strconv.ParseFloat(p.OutputPerMillionTokens, 64)
 	if u.Cost == nil {
 		u.Cost = new(float64)
 	}
-	*u.Cost += (float64(in)*pin + float64(out)*pout) / 1e6
+	*u.Cost += tokenCost(p, in, out, cached)
 	return false
 }
 

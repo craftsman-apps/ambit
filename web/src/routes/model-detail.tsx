@@ -17,7 +17,7 @@ import { RecentUse } from "@/routes/recent-use";
 import { KeyFields, emptyKeys, keyBody, type KeyValues } from "@/routes/add-model";
 
 const field = "w-28 rounded-md border border-line bg-surface px-2 py-1 font-mono text-small outline-none focus:border-accent";
-export const priceText = (p: ModelPrice) => `$${p.inputPerMillionTokens} / $${p.outputPerMillionTokens} per million`;
+export const priceText = (p: ModelPrice) => `$${p.inputPerMillionTokens} / $${p.outputPerMillionTokens} per million${p.cachedInputPerMillionTokens ? `, cached input $${p.cachedInputPerMillionTokens}` : ""}`;
 // The controller appends "refused for groups …: no price" to the Ready message when a dollar budget applies.
 export const refusedText = (message: string) => message.match(/refused for groups [^;]*/)?.[0];
 
@@ -29,6 +29,7 @@ export function PriceEditor({ m, onDone }: { m: ModelView; onDone: () => void })
   const info = useQuery({ queryKey: ["price", m.name], queryFn: () => getJSON<PriceInfo>(`/api/models/${encodeURIComponent(m.name)}/price`) });
   const [input, setInput] = useState(m.price?.inputPerMillionTokens ?? "");
   const [output, setOutput] = useState(m.price?.outputPerMillionTokens ?? "");
+  const [cached, setCached] = useState(m.price?.cachedInputPerMillionTokens ?? "");
   const [pr, setPR] = useState<PullRequest | null>(null);
   const save = useMutation({
     mutationFn: (body: object) => sendJSON("PUT", `/api/models/${encodeURIComponent(m.name)}/price`, body),
@@ -38,16 +39,19 @@ export function PriceEditor({ m, onDone }: { m: ModelView; onDone: () => void })
   const s = info.data?.suggestion;
   return (
     <form className="mt-2 space-y-2 rounded-md border border-line p-2" aria-label={`Price of ${m.name}`}
-      onSubmit={(e) => { e.preventDefault(); save.mutate({ inputPerMillionTokens: input.trim(), outputPerMillionTokens: output.trim() }); }}>
+      onSubmit={(e) => { e.preventDefault(); save.mutate({ inputPerMillionTokens: input.trim(), outputPerMillionTokens: output.trim(), cachedInputPerMillionTokens: cached.trim() }); }}>
       <div className="flex flex-wrap items-end gap-2">
         <label className="block"><span className="mb-1 block text-small text-muted">Input $ per million</span>
           <input id={`price-in-${m.name}`} inputMode="decimal" className={field} value={input} onChange={(e) => setInput(e.target.value)} required /></label>
         <label className="block"><span className="mb-1 block text-small text-muted">Output $ per million</span>
           <input id={`price-out-${m.name}`} inputMode="decimal" className={field} value={output} onChange={(e) => setOutput(e.target.value)} required /></label>
+        <label className="block"><span className="mb-1 block text-small text-muted">Cached input price $ per million (optional)</span>
+          <input id={`price-cached-${m.name}`} inputMode="decimal" className={field} value={cached} onChange={(e) => setCached(e.target.value)} aria-describedby={`price-cached-note-${m.name}`} /></label>
         <Button type="submit" className="w-auto" disabled={save.isPending}>Save price</Button>
         {m.price && <Button type="button" variant="outline" className="w-auto" disabled={save.isPending} onClick={() => save.mutate({ remove: true })}>Remove price</Button>}
         <Button type="button" variant="outline" className="w-auto" onClick={onDone}>Cancel</Button>
       </div>
+      <p id={`price-cached-note-${m.name}`} className="text-small text-muted">Cached input tokens are the input tokens that the provider served from its cache. Leave the cached price empty to count every input token at the input price. Usage uses it for cost; spending limits do not.</p>
       {s && (
         <p className="flex flex-wrap items-center gap-2 text-small text-muted">
           <span>Suggested: {priceText(s)} (LiteLLM list of {s.date}, {s.source})</span>

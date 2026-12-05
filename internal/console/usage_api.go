@@ -19,7 +19,7 @@ const (
 	usageMaxDays   = 1100 // the longest period; the table is never older than evidence.retention
 	usageDefTop    = 10
 	usageMaxTop    = 100
-	usageCostNote  = "Cost is an estimate at the current Model prices. Every input token is priced at the full input price: cached input tokens are not priced separately."
+	usageCostNote  = "Cost is an estimate at the current Model prices. Input tokens are priced at the input price; cached input tokens at the cached-input price of the Model, or at the input price when the Model has none."
 	usageNoSummary = "The usage summary table does not exist yet (the console creates it after the collector has created otel_logs). The answer is the old Usage answer: LLM requests and tokens per group and day."
 )
 

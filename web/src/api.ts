@@ -35,7 +35,7 @@ export function useLoginOptions() {
   });
 }
 
-export type ModelPrice = { inputPerMillionTokens: string; outputPerMillionTokens: string };
+export type ModelPrice = { inputPerMillionTokens: string; outputPerMillionTokens: string; cachedInputPerMillionTokens?: string };
 export type ModelView = {
   name: string; displayName: string; model: string; provider: string;
   allowedGroups: string[]; allowedUsers: string[]; allSignedIn: boolean; ready: string; message: string;

@@ -216,9 +216,21 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 		return
 	}
 	ctx := r.Context()
-	if in.Name == "" {
-		name, err := pickName(nameCandidates(in.DisplayName, 63, "model", opSuffixes(in.Operation)),
-			func(n string) (bool, error) { return c.modelNameTaken(ctx, in, n) })
+	if in.Name != "" {
+		c.addModelNamed(w, r, s, in, keys, false)
+		return
+	}
+	// The console derives the name. The operation's own model comes first (a retry must find it, even when the plain
+	// name became free again). Another writer can take the chosen name before this request writes: the next name is tried.
+	cands := nameCandidates(in.DisplayName, 63, "model", opSuffixes(in.Operation))
+	if own, err := c.operationModelName(ctx, in); err != nil {
+		serverErr(w, err)
+		return
+	} else if own != "" {
+		cands = []string{own}
+	}
+	for {
+		name, err := pickName(cands, func(n string) (bool, error) { return c.modelNameTaken(ctx, in, n) })
 		if err != nil {
 			if errors.Is(err, errNoFreeName) {
 				writeFieldErr(w, badField("displayName", "%s", errNoFreeName.Error()))
@@ -228,7 +240,58 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 			return
 		}
 		in.Name = name
+		if !c.addModelNamed(w, r, s, in, keys, true) {
+			return
+		}
+		cands = cands[slices.Index(cands, name)+1:]
 	}
+}
+
+// operationModelName is the name that this operation already used: a Model it added, the key Secret it made for one
+// (Direct mode keeps both), or the pull request branch it opened (GitOps). "" when there is none.
+func (c *Catalog) operationModelName(ctx context.Context, in ModelAddInput) (string, error) {
+	if in.Operation == "" {
+		return "", nil
+	}
+	var ms v1.ModelList
+	if err := c.Client.List(ctx, &ms, client.InNamespace(c.Namespace)); err != nil {
+		return "", err
+	}
+	for _, m := range ms.Items {
+		if m.Annotations[operationKey] == in.Operation {
+			return m.Name, nil
+		}
+	}
+	var secs metav1.PartialObjectMetadataList
+	secs.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("SecretList"))
+	if err := c.Client.List(ctx, &secs, client.InNamespace(c.Namespace), client.HasLabels{modelSecretLabel}); err != nil {
+		return "", err
+	}
+	for _, sec := range secs.Items {
+		if sec.Annotations[operationKey] == in.Operation && sec.Labels[modelSecretLabel] != "" {
+			return sec.Labels[modelSecretLabel], nil
+		}
+	}
+	if c.GitOps != nil {
+		prs, err := c.GitOps.Repo.OpenPullRequests(ctx)
+		if err != nil {
+			return "", err
+		}
+		for _, pr := range prs {
+			if rest, ok := strings.CutPrefix(pr.Branch, branchPrefix+"add-model-"); ok {
+				if name, ok := strings.CutSuffix(rest, "-"+in.Operation); ok && name != "" {
+					return name, nil
+				}
+			}
+		}
+	}
+	return "", nil
+}
+
+// addModelNamed adds the model under in.Name. It returns true, having written nothing, when the name was taken by
+// another writer in the meantime and the console derived it (derived): the caller then tries the next name.
+func (c *Catalog) addModelNamed(w http.ResponseWriter, r *http.Request, s Session, in ModelAddInput, keys []string, derived bool) (nameTaken bool) {
+	ctx := r.Context()
 	m := c.modelFrom(in, s.Email)
 	c.modelOps.Store(in.Operation, true) // the unfinished list skips an operation whose request is still running
 	defer c.modelOps.Delete(in.Operation)
@@ -239,26 +302,28 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 	case err == nil && cur.Annotations[operationKey] == in.Operation:
 		if !sameModel(cur, *m) {
 			writeErr(w, http.StatusConflict, "operation "+in.Operation+" already added model "+in.Name+" with other settings")
-			return
+			return false
 		}
 		writeJSON(w, http.StatusOK, modelView(cur))
-		return
+		return false
+	case err == nil && derived:
+		return true
 	case err == nil:
 		writeErr(w, http.StatusConflict, "a model named "+in.Name+" already exists; choose another name")
-		return
+		return false
 	case !apierrors.IsNotFound(err):
 		serverErr(w, err)
-		return
+		return false
 	}
 	if in.Credentials == "existing" {
 		var sec metav1.PartialObjectMetadata
 		sec.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
 		if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: in.SecretName}, &sec); apierrors.IsNotFound(err) {
 			writeErr(w, http.StatusBadRequest, "no Secret named "+in.SecretName+" in "+c.Namespace)
-			return
+			return false
 		} else if err != nil {
 			serverErr(w, err)
-			return
+			return false
 		}
 	}
 	if c.GitOps != nil {
@@ -266,17 +331,20 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 		if err != nil {
 			slog.Error("add model: list pull requests", "model", in.Name, "err", err)
 			writeErr(w, http.StatusBadGateway, "could not read pull requests from "+c.GitOps.Repository)
-			return
+			return false
 		}
 		for _, pr := range prs {
 			if strings.HasPrefix(pr.Branch, modelBranch(in)) {
 				writeJSON(w, http.StatusAccepted, Proposed{PullRequest: pr}) // this operation's own pull request
-				return
+				return false
 			}
+		}
+		if len(prs) > 0 && derived {
+			return true
 		}
 		if len(prs) > 0 {
 			writeErr(w, http.StatusConflict, "an open pull request already adds a model named "+in.Name+": "+prs[0].URL)
-			return
+			return false
 		}
 	}
 	// Nothing is written before the Model passes every CRD rule. Direct mode asks the API server for a dry-run
@@ -284,20 +352,23 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 	// that `ambit validate` and ProposeObjects use.
 	if c.GitOps == nil {
 		if err := c.Client.Create(ctx, m.DeepCopy(), client.DryRunAll); err != nil {
+			if apierrors.IsAlreadyExists(err) && derived {
+				return true
+			}
 			if apierrors.IsAlreadyExists(err) {
 				writeErr(w, http.StatusConflict, "a model named "+in.Name+" already exists; choose another name")
 			} else {
 				apiErrRedacted(w, err, keys...)
 			}
-			return
+			return false
 		}
 	} else if problems, err := validateModelOffline(ctx, m); err != nil {
 		slog.Error("add model: validator", "model", in.Name, "err", err)
 		writeErr(w, http.StatusInternalServerError, "the console could not check the model")
-		return
+		return false
 	} else if len(problems) > 0 {
 		writeErr(w, http.StatusBadRequest, (&InvalidChange{Problems: problems}).Error())
-		return
+		return false
 	}
 
 	var created *corev1.Secret // set only when this request created the Secret
@@ -305,14 +376,17 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 		var status int
 		var err error
 		if created, status, err = c.ensureModelSecret(ctx, s, in); err != nil {
+			if status == http.StatusConflict && derived { // a Secret of another operation has the name: the next name
+				return true
+			}
 			slog.Error("add model: key secret", "model", in.Name, "operation", in.Operation, "err", redact(err.Error(), keys...))
 			writeErr(w, status, redact(err.Error(), keys...))
-			return
+			return false
 		}
 	}
 	if c.GitOps != nil {
 		c.proposeModel(w, r, s, in, m)
-		return
+		return false
 	}
 	if err := c.Client.Create(ctx, m); err != nil {
 		slog.Error("add model", "model", in.Name, "operation", in.Operation, "err", redact(err.Error(), keys...))
@@ -325,10 +399,13 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 		case gerr == nil && got.Annotations[operationKey] == in.Operation && sameModel(got, *m):
 			logModelAdded(in, s, "direct")
 			writeJSON(w, http.StatusCreated, modelView(got))
-			return
+			return false
+		case gerr == nil && derived && got.Annotations[operationKey] != in.Operation: // another writer took the name: the next name
+			c.dropSecret(created, in)
+			return true
 		case gerr == nil: // another Model of this name, or this operation with other settings: keep the Secret, it is listed
 			writeErr(w, http.StatusConflict, "a model named "+in.Name+" already exists; choose another name")
-			return
+			return false
 		case apierrors.IsNotFound(gerr):
 			c.dropSecret(created, in)
 		default:
@@ -339,10 +416,11 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 		} else {
 			apiErrRedacted(w, err, keys...)
 		}
-		return
+		return false
 	}
 	logModelAdded(in, s, "direct")
 	writeJSON(w, http.StatusCreated, modelView(*m))
+	return false
 }
 
 // apiErrRedacted is apiErr for a request that carries a key: the message is cleaned before it is shown.

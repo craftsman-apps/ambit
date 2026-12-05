@@ -412,28 +412,65 @@ func (c *Catalog) createRequest(w http.ResponseWriter, r *http.Request, s Sessio
 	if !decodeInto(w, r, &in) {
 		return
 	}
-	if err := c.validateRequest(r, &in); err != nil {
-		var fe *fieldError
-		if errors.As(err, &fe) {
-			writeFieldErr(w, fe)
-		} else {
-			serverErr(w, err)
-		}
-		return
-	}
+	derived := in.ServerName == "" // the console picks the name; with a name from the caller, a taken name is an error
 	transport := defaultTransport(in)
-	q := &v1.ServerRequest{
-		ObjectMeta: metav1.ObjectMeta{GenerateName: in.ServerName + "-", Namespace: c.Namespace},
-		Spec: v1.ServerRequestSpec{ServerName: in.ServerName, Reason: in.Reason, RequestedBy: s.Email,
-			Server: v1.ServerSpec{Image: in.Image, URL: in.URL, Connection: in.Connection, Transport: transport, DisplayName: in.DisplayName}},
-	}
-	if err := c.Client.Create(r.Context(), q); err != nil {
-		apiErr(w, err)
+	var q *v1.ServerRequest
+	for attempt := 0; ; attempt++ {
+		if err := c.validateRequest(r, &in); err != nil {
+			var fe *fieldError
+			if errors.As(err, &fe) {
+				writeFieldErr(w, fe)
+			} else {
+				serverErr(w, err)
+			}
+			return
+		}
+		q = &v1.ServerRequest{
+			ObjectMeta: metav1.ObjectMeta{GenerateName: in.ServerName + "-", Namespace: c.Namespace},
+			Spec: v1.ServerRequestSpec{ServerName: in.ServerName, Reason: in.Reason, RequestedBy: s.Email,
+				Server: v1.ServerSpec{Image: in.Image, URL: in.URL, Connection: in.Connection, Transport: transport, DisplayName: in.DisplayName}},
+		}
+		if err := c.Client.Create(r.Context(), q); err != nil {
+			apiErr(w, err)
+			return
+		}
+		// The request has a generated object name, so two requests for one server name do not clash in the API server.
+		// Another request for the name may have been written between the check and the create: look again, and take this one
+		// back if so. Both writers may take theirs back; neither leaves two waiting requests.
+		other, err := c.otherWaitingRequest(r, q)
+		if err == nil && !other {
+			break
+		}
+		if derr := c.Client.Delete(context.WithoutCancel(r.Context()), q); derr != nil && !apierrors.IsNotFound(derr) {
+			slog.Error("server request: could not take back a duplicate", "request", q.Name, "err", derr)
+		}
+		switch {
+		case err != nil:
+			serverErr(w, err)
+		case !derived:
+			writeFieldErr(w, badField("serverName", "A server named %q already exists, or a request for it is waiting for an approver.", in.ServerName))
+		case attempt >= 2:
+			writeFieldErr(w, badField("displayName", "%s", errNoFreeName.Error()))
+		default:
+			in.ServerName = "" // pick again
+			continue
+		}
 		return
 	}
 	slog.Info("server requested", "request", q.Name, "server", in.ServerName, "image", in.Image, "url", in.URL, "connection", in.Connection, "by", s.Email)
 	c.recordApp(r.Context(), requestEvent(AppRequested, s, q, in.Reason), q)
 	writeJSON(w, http.StatusCreated, requestView(*q))
+}
+
+// otherWaitingRequest says whether a request other than q waits for a decision on the same server name.
+func (c *Catalog) otherWaitingRequest(r *http.Request, q *v1.ServerRequest) (bool, error) {
+	qs, err := c.requests(r)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(qs, func(o v1.ServerRequest) bool {
+		return o.Name != q.Name && o.Spec.ServerName == q.Spec.ServerName && o.Status.Decision == ""
+	}), nil
 }
 
 // pending loads a request that still waits for a decision by someone other than the requester.

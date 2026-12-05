@@ -350,7 +350,7 @@ func (l *listFailingRepo) DeleteBranch(context.Context, string) error { return l
 func TestPullRequestStaysWhenTheRaceCheckCannotRunOrCleanUp(t *testing.T) {
 	manifest, _ := Manifest("AccessRule", "ml-time", nil, nil, map[string]any{"groups": []string{"ml"}, "models": []string{"gemma"}})
 	list := &listFailingRepo{raceRepo: raceRepo{number: 6}}
-	if pr, err := raceGitOps(&list.raceRepo).Propose(t.Context(), "create", "AccessRule", "accessrules", "ml-time", "user10@example.com", manifest); err != nil || pr.Number != 6 {
+	if pr, err := (&GitOps{Repo: list, Repository: "acme/config", Branch: "main", Dir: "ambit"}).Propose(t.Context(), "create", "AccessRule", "accessrules", "ml-time", "user10@example.com", manifest); err != nil || pr.Number != 6 {
 		t.Fatalf("list failure: %+v %v", pr, err)
 	}
 	g := &GitOps{Repo: &deleteFailingRepo{raceRepo: raceRepo{number: 6, open: []PullRequest{{Number: 4, Branch: "ambit/create-accessrule-ml-time-1759300000"}}}}, Repository: "acme/config", Branch: "main", Dir: "ambit"}

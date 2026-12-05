@@ -2,7 +2,11 @@ package console
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -147,5 +151,76 @@ func TestOperationModelNameReadsTheBranchOfARetriedPullRequest(t *testing.T) {
 		if got, err := e.cat.operationModelName(t.Context(), ModelAddInput{Operation: op}); err != nil || got != want {
 			t.Errorf("operation %s: %q %v, want %q", op, got, err, want)
 		}
+	}
+}
+
+// proxiedGitHub points a GitHub client at the fake through a handler that can answer some requests itself.
+func proxiedGitHub(t *testing.T, answer func(w http.ResponseWriter, r *http.Request) bool) *GitHub {
+	t.Helper()
+	gh, fake := newFakeGitHub(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !answer(w, r) {
+			fake.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	gh.API = srv.URL
+	return gh
+}
+
+func TestOpenPullRequestsReadsEveryPage(t *testing.T) {
+	var pages []string
+	gh := proxiedGitHub(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, "/pulls") {
+			return false
+		}
+		pages = append(pages, r.URL.Query().Get("page"))
+		var prs []map[string]any
+		switch r.URL.Query().Get("page") {
+		case "1": // 100 newer pull requests that are not the console's
+			for i := 0; i < 100; i++ {
+				prs = append(prs, map[string]any{"number": 500 - i, "head": map[string]string{"ref": "renovate/x"}})
+			}
+		case "2":
+			prs = []map[string]any{{"number": 3, "html_url": "u3", "head": map[string]string{"ref": "ambit/create-accessrule-a-1"}}}
+		}
+		json.NewEncoder(w).Encode(prs)
+		return true
+	})
+	prs, err := gh.OpenPullRequests(t.Context())
+	if err != nil || len(prs) != 1 || prs[0].Number != 3 || len(pages) != 2 {
+		t.Fatalf("%+v %v pages %v", prs, err, pages)
+	}
+}
+
+func TestOpenPullRequestAnswers422OnTheBranchAsBranchExists(t *testing.T) {
+	gh := proxiedGitHub(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/git/refs") {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			io.WriteString(w, `{"message":"Reference already exists"}`)
+			return true
+		}
+		return false
+	})
+	_, err := gh.OpenPullRequest(t.Context(), "ambit/create-accessrule-a-1", "t", "b", FileChange{Path: "ambit/accessrules/a.yaml", Content: []byte("a")})
+	if !errors.Is(err, ErrBranchExists) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestCreateRuleInGitOpsSkipsADerivedNameThatALiveRuleHas(t *testing.T) {
+	repo := &raceRepo{taken: 1, number: 6}
+	e := modelFixture(t, false, interceptor.Funcs{Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*v1.AccessRule); ok && len(repo.openedNames) > 0 {
+			return nil // every name looked at after the lost race belongs to a live rule that Git does not have yet
+		}
+		return cl.Get(ctx, key, obj, opts...)
+	}}, &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "time", Namespace: testNS},
+		Spec:   v1.ServerSpec{Image: timeDigest, Transport: "stdio", DisplayName: "Time"},
+		Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "get_current_time"}}}})
+	e.cat.GitOps = raceGitOps(repo)
+	r := do(t, e.h, "POST", "/api/access-rules", e.ck, RuleInput{DisplayName: "ML research", Groups: []string{"ml-research"}, Servers: []v1.ServerAccess{{Name: "time"}}})
+	if r.Code != http.StatusBadRequest || len(repo.openedNames) != 1 {
+		t.Fatalf("%d %s; tried %v", r.Code, r.Body, repo.openedNames)
 	}
 }

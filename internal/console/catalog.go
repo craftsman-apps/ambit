@@ -757,6 +757,14 @@ func (c *Catalog) createRule(w http.ResponseWriter, r *http.Request, s Session) 
 		// A derived name that another change took after the console looked: the next candidate is tried.
 		for i := 1; derived && (errors.Is(err, ErrNameRace) || errors.Is(err, ErrAlreadyInRepo)) && i < len(candidates); i++ {
 			in.Name = candidates[i]
+			// A name that a live rule has (not yet in Git) is not free: a pull request for it would replace that rule.
+			if gerr := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: in.Name}, &v1.AccessRule{}); gerr == nil {
+				err = ErrNameRace
+				continue
+			} else if !apierrors.IsNotFound(gerr) {
+				serverErr(w, gerr)
+				return
+			}
 			if !c.refuseDuplicate(w, r, ar.Spec, "") {
 				return
 			}

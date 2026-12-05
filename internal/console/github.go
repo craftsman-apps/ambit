@@ -376,23 +376,29 @@ func (g *GitHub) PullRequestByBranch(ctx context.Context, branch string) (PullRe
 }
 
 // OpenPullRequests lists the console's open pull requests (branches named ambit/...), newest first.
+// It reads every page (up to 1000 open pull requests): a name race must see an older pull request behind many newer ones.
 func (g *GitHub) OpenPullRequests(ctx context.Context) ([]PullRequest, error) {
-	var prs []struct {
-		Number  int    `json:"number"`
-		HTMLURL string `json:"html_url"`
-		Title   string `json:"title"`
-		Head    struct {
-			Ref string `json:"ref"`
-		} `json:"head"`
-		Body string `json:"body"`
-	}
-	if err := g.api(ctx, http.MethodGet, "/repos/"+g.Repository+"/pulls?state=open&per_page=100&base="+url.QueryEscape(g.Branch), nil, &prs); err != nil {
-		return nil, err
-	}
 	out := []PullRequest{}
-	for _, p := range prs {
-		if strings.HasPrefix(p.Head.Ref, branchPrefix) {
-			out = append(out, PullRequest{Number: p.Number, URL: p.HTMLURL, Title: p.Title, Branch: p.Head.Ref, Author: requestedBy(p.Body)})
+	for page := 1; page <= 10; page++ {
+		var prs []struct {
+			Number  int    `json:"number"`
+			HTMLURL string `json:"html_url"`
+			Title   string `json:"title"`
+			Head    struct {
+				Ref string `json:"ref"`
+			} `json:"head"`
+			Body string `json:"body"`
+		}
+		if err := g.api(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/pulls?state=open&per_page=100&page=%d&base=%s", g.Repository, page, url.QueryEscape(g.Branch)), nil, &prs); err != nil {
+			return nil, err
+		}
+		for _, p := range prs {
+			if strings.HasPrefix(p.Head.Ref, branchPrefix) {
+				out = append(out, PullRequest{Number: p.Number, URL: p.HTMLURL, Title: p.Title, Branch: p.Head.Ref, Author: requestedBy(p.Body)})
+			}
+		}
+		if len(prs) < 100 {
+			break
 		}
 	}
 	return out, nil

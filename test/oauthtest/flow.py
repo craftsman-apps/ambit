@@ -487,7 +487,7 @@ import re
 alog = kube("logs", "-l", "app.kubernetes.io/name=ambit-auth", "--tail=-1", "--prefix=false", "--since=1h")
 def logged(area, reason):
     return any(re.search(r'\barea"?[=:]"?' + area + r'\b', l) and re.search(r'\breason"?[=:]"?' + reason + r'\b', l) for l in alog.splitlines() if "refused" in l)
-for area, reason in (("oauth-sign-in", "offboarded"), ("oauth-sign-in", "idp-iss"), ("oauth-token", "agent-stopped"), ("oauth-token", "offboarded"), ("oauth-consent", "consent-denied"), ("oauth-consent", "server-not-allowed")):
+for area, reason in (("oauth-sign-in", "offboarded"), ("oauth-sign-in", "idp-iss"), ("oauth-token", "agent-stopped"), ("oauth-token", "offboarded"), ("oauth-consent", "consent-denied"), ("oauth-consent", "server-not-allowed"), ("oauth-consent", "bad-origin"), ("oauth-consent", "bad-csrf")):
     check(f"8b the refusal {area} / {reason} is in the pod log", logged(area, reason), "no such line in " + str(len(alog.splitlines())) + " log lines")
 check("8b no refusal line holds a code, a token or a password", not re.search(r"(code|token|password)=[^ ]{8,}", "\n".join(l for l in alog.splitlines() if "refused" in l)))
 # ======================================================================================================================

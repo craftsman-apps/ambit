@@ -125,9 +125,7 @@ func (c *Catalog) refusals(a *Auth, next http.Handler) http.Handler {
 		if ev.Reason == "" {
 			ev.Reason = map[bool]string{true: "not-signed-in", false: "not-allowed"}[status == http.StatusUnauthorized]
 		}
-		if ev.Actor == "" { // nobody is named: the address is the only thing to tell callers apart
-			ev.Source, _ = clientAddress(r)
-		}
+		// No caller address: the console sits behind the gateway, so r.RemoteAddr is the gateway's. The gateway's access log has the caller's.
 		c.recorder().Refused(ev)
 	})
 }

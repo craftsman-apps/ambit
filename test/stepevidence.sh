@@ -240,7 +240,7 @@ sign_in keycloak user10 user10-test-pass
 [[ $(api POST /api/cli/lookup '{"code":"ZZZZ-ZZZZ"}') == 404 ]] || fail "6 a wrong CLI code was not answered 404"
 refs() { ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = 'refusal' AND Timestamp >= parseDateTime64BestEffort('$from', 9) AND $1"; }
 want6=(
-  "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-signed-in' AND LogAttributes['ambit.refusal.source'] != '' AND LogAttributes['ambit.actor'] = ''"
+  "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-signed-in' AND LogAttributes['ambit.actor'] = ''"
   "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-allowed' AND LogAttributes['ambit.actor'] = 'user01@example.com' AND LogAttributes['ambit.actor.role'] = 'viewer' AND LogAttributes['ambit.refusal.route'] LIKE '%/api/evidence%' AND LogAttributes['ambit.refusal.status'] = '403'"
   "LogAttributes['ambit.refusal.area'] = 'key-create' AND LogAttributes['ambit.refusal'] = 'offboarded' AND LogAttributes['ambit.actor'] = 'keytest@example.com'"
   "LogAttributes['ambit.refusal.area'] = 'cli-sign-in' AND LogAttributes['ambit.refusal'] = 'wrong-code' AND LogAttributes['ambit.actor'] = 'user10@example.com' AND LogAttributes['ambit.refusal.source'] = ''"

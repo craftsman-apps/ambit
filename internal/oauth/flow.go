@@ -55,6 +55,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.resourceOK(lr.RequestURL) {
 		mSignins.WithLabelValues("bad_resource").Inc()
+		s.refuseAt(r, refusal.OAuthSignIn, "bad-resource", http.StatusFound)
 		if first, err := s.claim(r.Context(), "login", ch); err != nil || !first {
 			plain(w, 400, "This sign-in link is not valid any more. Start again from the platform you are connecting.")
 			return
@@ -84,6 +85,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	for _, k := range []string{"state", "code", "error", "iss"} { // a parameter twice is read differently by different parts
 		if len(q[k]) > 1 {
+			s.refuseAt(r, refusal.OAuthSignIn, "bad-callback", 400)
 			plain(w, 400, "This sign-in could not be completed. Start again from the platform you are connecting.")
 			return
 		}
@@ -91,6 +93,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	t, err := s.Sealer.takeTx(w, r, q.Get("state"), s.now())
 	if err != nil {
 		mSignins.WithLabelValues("no_transaction").Inc()
+		s.refuseAt(r, refusal.OAuthSignIn, "no-transaction", 400)
 		s.log().Info("callback refused", "reason", err.Error())
 		plain(w, 400, "This sign-in has expired, or was started in another browser. Start again from the platform you are connecting.")
 		return
@@ -100,6 +103,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if !first {
 		mSignins.WithLabelValues("challenge_used").Inc()
+		s.refuseAt(r, refusal.OAuthSignIn, "challenge-used", 400)
 		plain(w, 400, "This sign-in link is not valid any more. Start again from the platform you are connecting.")
 		return
 	}
@@ -134,16 +138,16 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	// The same rule as everywhere else in Ambit: only A-Z are lower-cased (Unicode lower-casing could make two addresses one).
 	email, usable := identity.CanonicalEmail(claims.Email)
-	if usable && strings.Count(email, "@") == 1 && !strings.ContainsAny(email, " \t\r\n,;<>\"") {
-		who = email // a usable address: the refusals below name it
-	}
 	switch {
 	case !usable || strings.Count(email, "@") != 1 || strings.ContainsAny(email, " \t\r\n,;<>\""):
 		deny("no-email", "the identity provider sent no usable email address")
 		return
-	case !claims.EmailVerified:
+	case !claims.EmailVerified: // the address is only a claim: it is not written as the person
 		deny("email-unverified", "the email address is not verified")
 		return
+	}
+	who = email // verified: the refusals below name this person
+	switch {
 	case strings.HasSuffix(email, "@svc.ambit.internal"):
 		deny("service-domain", "this account cannot sign in")
 		return
@@ -312,6 +316,7 @@ func (s *Server) consentPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Origin") != s.Cfg.PublicURL {
 		mConsent.WithLabelValues("origin").Inc()
+		s.refuseAt(r, refusal.OAuthConsent, "bad-origin", 403)
 		plain(w, 403, "This request did not come from the consent page.")
 		return
 	}
@@ -324,6 +329,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 	ck, err := r.Cookie(csrfName(ch))
 	if err != nil || !s.Sealer.Equal(s.Sealer.Token("csrf", ck.Value, ch), r.PostForm.Get("csrf")) {
 		mConsent.WithLabelValues("csrf").Inc()
+		s.refuseAt(r, refusal.OAuthConsent, "bad-csrf", 403)
 		plain(w, 403, "This request did not come from the consent page.")
 		return
 	}
@@ -348,6 +354,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		if !first {
 			mConsent.WithLabelValues("challenge_used").Inc()
+			s.refuseAt(r, refusal.OAuthConsent, "challenge-used", 400)
 			plain(w, 400, "This consent link is not valid any more. Start again from the platform you are connecting.")
 			return false
 		}

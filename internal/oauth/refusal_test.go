@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"errors"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -42,7 +43,7 @@ func wantRecord(t *testing.T, got *[]map[string]string, want map[string]string) 
 func TestRefusedSignInsAreRecordedWithThePerson(t *testing.T) {
 	for _, c := range []struct{ name, code, extra, actor, reason string }{
 		{"offboarded person", "bob", "", "bob@acme.test", "offboarded"},
-		{"email not verified", "carol", "", "carol@acme.test", "email-unverified"},
+		{"email not verified: the address is only a claim, so no person", "carol", "", "", "email-unverified"},
 		{"service account address", "svc", "", "x@svc.ambit.internal", "service-domain"},
 		{"no usable email: no person to name", "noat", "", "", "no-email"},
 		{"identity provider refused", "alice", "&error=access_denied", "", "idp-error"},
@@ -187,4 +188,79 @@ func TestRateLimitedRequestIsRecorded(t *testing.T) {
 		b.do("GET", "/consent?consent_challenge=none", nil, nil)
 	}
 	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-limit", "ambit.refusal": "signin", "ambit.refusal.source": "203.0.113.7", "ambit.refusal.status": "429", "ambit.actor": ""})
+}
+
+// S3: the refusals that name no person are recorded too: the parameters of /oauth2/auth, a consent POST from another site or
+// without the CSRF token, a registration that is refused, and the client cap. Each has the caller's address (as the Gateway wrote it).
+func TestRefusalsWithoutAPersonAreRecorded(t *testing.T) {
+	e := newEnv(t)
+	got := e.records()
+	b := e.browser()
+	if w := b.do("GET", "/oauth2/auth?response_type=token&client_id=c1&redirect_uri=https%3A%2F%2Fchatgpt.com%2Fcb&state=state-0123", nil, nil); w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-authorize", "ambit.refusal": "response-type", "ambit.refusal.status": "400", "ambit.actor": ""})
+	if (*got)[len(*got)-1]["ambit.refusal.source"] == "" {
+		t.Error("no caller address")
+	}
+	if w := b.do("POST", "/consent", url.Values{"challenge": {"C1"}, "action": {"allow"}}, map[string]string{"Origin": "https://evil.example.com"}); w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-consent", "ambit.refusal": "bad-origin", "ambit.refusal.status": "403"})
+	if w := b.do("POST", "/consent", url.Values{"challenge": {"C1"}, "action": {"allow"}, "csrf": {"AAAA"}}, origin); w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-consent", "ambit.refusal": "bad-csrf"})
+	r := httptest.NewRequest("POST", "/register", strings.NewReader("{"))
+	r.Header.Set(ClientAddrHeader, b.addr)
+	w := httptest.NewRecorder()
+	b.h.ServeHTTP(w, r)
+	if w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-register", "ambit.refusal": "bad-json"})
+	if w, _ := post(b, map[string]any{"client_name": "x", "redirect_uris": []string{}, "application_type": "web"}, nil); w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-register", "ambit.refusal": "redirect-count"})
+	for _, rec := range *got {
+		if rec["ambit.actor"] != "" {
+			t.Errorf("a refusal that names no person has an actor: %v", rec)
+		}
+	}
+}
+
+func TestTheClientCapAndTheGlobalRegistrationLimitAreRecorded(t *testing.T) {
+	e := newEnv(t) // cap 3
+	got := e.records()
+	e.lim.Rates[BucketRegister] = Rate{Limit: 1000, Window: time.Hour}
+	b := e.browser()
+	for i := 0; i < 3; i++ {
+		post(b, reg("https://chatgpt.com/cb"), nil)
+	}
+	if w, _ := post(b, reg("https://chatgpt.com/cb"), nil); w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-register", "ambit.refusal": "cap"})
+	e.srv.Cfg.MaxClients = 500
+	e.lim.Rates[BucketRegisterAll] = Rate{Limit: 1, Window: time.Hour}
+	post(b, reg("https://chatgpt.com/cb"), nil)
+	if w, _ := post(b, reg("https://chatgpt.com/cb"), nil); w.Code != 429 {
+		t.Fatalf("the global limit: %d", w.Code)
+	}
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-limit", "ambit.refusal": BucketRegisterAll, "ambit.refusal.status": "429"})
+}
+
+func TestACallbackWithoutASignInIsRecordedWithTheCallersAddress(t *testing.T) {
+	e := newEnv(t)
+	got := e.records()
+	b := e.browser()
+	if w := b.do("GET", "/callback?code=x&state=y", nil, nil); w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-sign-in", "ambit.refusal": "no-transaction", "ambit.refusal.source": b.addr})
+	if w := b.do("GET", "/callback?state=a&state=b", nil, nil); w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-sign-in", "ambit.refusal": "bad-callback"})
 }

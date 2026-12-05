@@ -1,7 +1,10 @@
 package refusal
 
 import (
+	"bytes"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,8 +76,8 @@ func TestManyDifferentRefusalsStayBounded(t *testing.T) {
 	for i := 0; i < 3*maxKeys; i++ {
 		rec.Refused(Event{Area: CLISignIn, Reason: "wrong code", Actor: fmt.Sprintf("p%d@acme.com", i)})
 	}
-	if len(rec.seen) > maxKeys+1 {
-		t.Errorf("%d tracked refusals, want at most %d", len(rec.seen), maxKeys+1)
+	if len(rec.people) > maxKeys+1 {
+		t.Errorf("%d tracked refusals, want at most %d", len(rec.people), maxKeys+1)
 	}
 	if sent < maxKeys {
 		t.Errorf("only %d records for %d different people", sent, 3*maxKeys)
@@ -95,5 +98,53 @@ func TestAKeyIsNeverTheActor(t *testing.T) {
 	}
 	if ev, ok := rec.Admit(Event{Area: "console-test", Reason: "x", Actor: "ambit_k@acme.com"}); !ok || ev.Actor != "(not shown)" {
 		t.Errorf("%+v %v", ev, ok)
+	}
+}
+
+// S1: refusals without a person are one budget for each area and reason, whatever the address or the route: a caller who
+// changes address on each request cannot make new keys, and cannot take the budget of the people away.
+func TestRefusalsWithoutAPersonAreKeyedOnAreaAndReasonOnly(t *testing.T) {
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	var got []*logspb.LogRecord
+	rec := &Recorder{Send: func(r *logspb.LogRecord) { got = append(got, r) }, Now: func() time.Time { return now }}
+	for i := 0; i < 20000; i++ {
+		rec.Refused(Event{Area: OAuthLimit, Reason: "signin", Source: fmt.Sprintf("2001:db8:%x::1", i), Route: fmt.Sprintf("/r%d", i)})
+	}
+	if len(got) != burst || len(rec.anon) != 1 || len(rec.people) != 0 {
+		t.Fatalf("%d records, %d anonymous keys, %d people keys", len(got), len(rec.anon), len(rec.people))
+	}
+	// the flood did not touch the people: a person's refusal is recorded
+	rec.Refused(Event{Area: OAuthToken, Reason: "offboarded", Actor: "ana@acme.com"})
+	if len(got) != burst+1 {
+		t.Errorf("a person's refusal was held back by an anonymous flood")
+	}
+	// and a flood of people does not hold back the anonymous budget of another reason
+	for i := 0; i < 3*maxKeys; i++ {
+		rec.Refused(Event{Area: CLISignIn, Reason: "wrong-code", Actor: fmt.Sprintf("p%d@acme.com", i)})
+	}
+	n := len(got)
+	rec.Refused(Event{Area: ConsoleAPI, Reason: "not-signed-in"})
+	if len(got) != n+1 {
+		t.Errorf("an anonymous refusal was held back by a flood of people")
+	}
+}
+
+// S1: a refusal that is not recorded still leaves a pod log line (one for each refusal and interval, with the count).
+func TestSuppressedRefusalsLeaveASampledLogLine(t *testing.T) {
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	var buf bytes.Buffer
+	rec := &Recorder{Log: slog.New(slog.NewTextHandler(&buf, nil)), Now: func() time.Time { return now }}
+	ev := Event{Area: ConsoleAPI, Reason: "not-allowed", Actor: "viewer@acme.com", Route: "GET /api/x"}
+	for i := 0; i < 100; i++ {
+		rec.Refused(ev)
+	}
+	if n := strings.Count(buf.String(), "msg=refused "); n != burst {
+		t.Errorf("%d record log lines, want %d: %s", n, burst, buf.String())
+	}
+	if n := strings.Count(buf.String(), "repeats are not recorded"); n != 1 {
+		t.Errorf("%d summary lines for 95 left-out refusals in a moment, want 1: %s", n, buf.String())
+	}
+	if !strings.Contains(buf.String(), "viewer@acme.com") {
+		t.Errorf("the summary does not name the person")
 	}
 }

@@ -91,6 +91,12 @@ func (s *Server) refuse(ev refusal.Event) {
 	}
 }
 
+// refuseAt records a refusal that names no person (the caller is not known yet), with the caller's address as the Gateway wrote it.
+func (s *Server) refuseAt(r *http.Request, area, reason string, status int) {
+	key, _ := ClientKeyBits(r, 64)
+	s.refuse(refusal.Event{Area: area, Reason: strings.ReplaceAll(reason, "_", "-"), Source: key, Status: status})
+}
+
 func (s *Server) log() *slog.Logger {
 	if s.Log != nil {
 		return s.Log
@@ -199,6 +205,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	if reason, msg := s.checkAuthorize(q); reason != "" {
 		mFront.WithLabelValues(reason).Inc()
 		s.log().Info("authorization request refused", "reason", reason)
+		s.refuseAt(r, refusal.OAuthAuthorize, reason, 400)
 		oauthError(w, 400, "invalid_request", msg)
 		return
 	}
@@ -361,6 +368,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	if err := dec.Decode(&in); err != nil {
 		mRegs.WithLabelValues("bad_json").Inc()
+		s.refuseAt(r, refusal.OAuthRegister, "bad_json", 400)
 		invalidMeta(w, "the body must be a JSON object of at most 16 KiB")
 		return
 	}
@@ -376,6 +384,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	reject := func(reason, desc string) {
 		mRegs.WithLabelValues(reason).Inc()
 		s.log().Info("registration refused", "reason", reason)
+		s.refuseAt(r, refusal.OAuthRegister, reason, 400)
 		invalidMeta(w, desc)
 	}
 	switch {
@@ -440,6 +449,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		}
 		mRegs.WithLabelValues(reason).Inc()
 		s.log().Warn("registration refused: the client cap is reached or the count is unreadable", "reason", reason, "cap", s.Cfg.MaxClients)
+		s.refuseAt(r, refusal.OAuthRegister, reason, 400)
 		if err != nil {
 			oauthError(w, 503, "temporarily_unavailable", "registration is not available now")
 			return
@@ -449,6 +459,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	if ok, _ := s.Limits.Allow(ctx, BucketRegisterAll, "all"); !ok { // after the checks: a request that is refused does not use up the room of the others
 		mLimited.WithLabelValues(BucketRegisterAll).Inc()
+		s.refuse(refusal.Event{Area: refusal.OAuthLimit, Reason: BucketRegisterAll, Status: http.StatusTooManyRequests}) // all callers together: no address
 		w.Header().Set("Retry-After", "3600")
 		http.Error(w, "too many registrations, try again later", http.StatusTooManyRequests)
 		return
@@ -469,6 +480,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		_ = s.Hydra.DeleteClient(ctx, c.ID)
 		_ = s.Clients.Remove(ctx, c.ID)
 		mRegs.WithLabelValues("cap").Inc()
+		s.refuseAt(r, refusal.OAuthRegister, "cap", 400)
 		invalidMeta(w, "the number of registered clients has reached its limit")
 		return
 	}

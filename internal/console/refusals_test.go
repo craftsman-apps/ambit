@@ -11,6 +11,7 @@ import (
 
 	"github.com/craftsman-apps/ambit/internal/refusal"
 	collogs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	"google.golang.org/grpc"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -83,8 +84,8 @@ func TestNotSignedInIsRecorded(t *testing.T) {
 	}
 	rec := wantRefusal(t, sink, map[string]string{"ambit.kind": "refusal", "ambit.refusal.area": "console-api", "ambit.refusal": "not-signed-in",
 		"ambit.refusal.route": "GET /api/keys", "ambit.refusal.status": "401", "ambit.actor": ""})
-	if rec["ambit.refusal.source"] == "" {
-		t.Errorf("no caller address: %v", rec)
+	if rec["ambit.refusal.source"] != "" { // behind the gateway the console does not know the caller's address: it must not write the gateway's
+		t.Errorf("a source address that is the gateway's: %v", rec)
 	}
 }
 
@@ -324,8 +325,8 @@ func TestCLIStartRefusedIsRecorded(t *testing.T) {
 		t.Fatal(r.Code)
 	}
 	rec := wantRefusal(t, sink, map[string]string{"ambit.refusal.area": "cli-sign-in", "ambit.refusal": "keys-off", "ambit.refusal.status": "409"})
-	if rec["ambit.refusal.source"] == "" {
-		t.Errorf("no address: %v", rec)
+	if rec["ambit.refusal.source"] != "" {
+		t.Errorf("a source address that is the gateway's: %v", rec)
 	}
 }
 
@@ -365,5 +366,26 @@ func TestAuditRefusalsMode(t *testing.T) {
 		if rec.Code != code {
 			t.Errorf("%s: %d %s, want %d", u, rec.Code, rec.Body.String(), code)
 		}
+	}
+}
+
+// S3: the console's own sign-in refusals (/auth/callback) are recorded too: the reason is a fixed word, and no person is
+// named (the address is only a claim of the identity provider).
+func TestConsoleSignInRefusalsAreRecorded(t *testing.T) {
+	ts, c := newTestServer(t, newFakeIssuer(t))
+	var got []map[string]string
+	cat := &Catalog{Refusals: &refusal.Recorder{Send: func(r *logspb.LogRecord) {
+		m := map[string]string{}
+		for _, kv := range r.Attributes {
+			m[kv.Key] = kv.Value.GetStringValue()
+		}
+		got = append(got, m)
+	}}}
+	ts.Config.Handler = NewServer(testAuth, testSPA, LoginOptions{Bootstrap: true}, cat)
+	if r := get(t, c, ts.URL+"/auth/callback?code=abc&state=x"); r.StatusCode != http.StatusBadRequest {
+		t.Fatal(r.StatusCode)
+	}
+	if len(got) != 1 || got[0]["ambit.refusal.area"] != "console-sign-in" || got[0]["ambit.refusal"] != "no-sign-in" || got[0]["ambit.actor"] != "" {
+		t.Fatalf("%v", got)
 	}
 }

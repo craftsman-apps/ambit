@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,7 +22,14 @@ func bigResult(size int) []byte {
 
 // peakHeap runs f and returns the most heap in use at any 1 ms sample, minus what was in use before
 // (the input the caller holds is part of that baseline).
+//
+// The garbage collector runs at GOGC=1 while f runs. Garbage that it has not freed yet counts as heap in use, and how
+// much that is depends on when a collection starts and how fast it finishes, which varies on a loaded CI runner (the
+// peak was 6.4 times the result there and 5.4 times on a quiet machine). The container sets GOMEMLIMIT
+// (charts/ambit/templates/protection.yaml), which makes the collector run before the limit, so what must fit is the
+// data that is alive at the same time, and that is what the test measures.
 func peakHeap(f func()) uint64 {
+	defer debug.SetGCPercent(debug.SetGCPercent(1))
 	runtime.GC()
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
@@ -71,8 +79,9 @@ func BenchmarkMaskResult(b *testing.B) {
 	}
 }
 
-// A 10 MiB result must not need more than about 5 times its size on top of the input (issue 190: before the
-// fix it needed 5.8 times, and a 128 MiB container ran out of memory at 12 MiB).
+// A 10 MiB result must not need more than 5 times its size on top of the input (issue 190: before the fix it needed
+// 5.8 times counting uncollected garbage, and a 128 MiB container ran out of memory at 12 MiB). With the collector
+// at GOGC=1 (see peakHeap) it needs up to 3.2 times, on a loaded machine.
 func TestMaskResultPeakMemory(t *testing.T) {
 	if testing.Short() {
 		t.Skip("samples the heap")
@@ -87,7 +96,7 @@ func TestMaskResultPeakMemory(t *testing.T) {
 }
 
 // A result with a number of 16 digits or more is decoded with exact numbers (issue 360), which holds a second copy
-// of the result. It may need more than the 5 times above, but not 6.
+// of the result. It needs the same as above, up to 3.2 times, on a loaded machine.
 func TestMaskResultPeakMemoryWithLongNumber(t *testing.T) {
 	if testing.Short() {
 		t.Skip("samples the heap")
@@ -97,7 +106,7 @@ func TestMaskResultPeakMemoryWithLongNumber(t *testing.T) {
 	g := &Guard{Masker: Builtin{}}
 	p := peakHeap(func() { checkBig(t, g, append([]byte(nil), in...)) })
 	t.Logf("peak extra heap %.1f MiB for a %.1f MiB result (%.1f times)", float64(p)/(1<<20), float64(len(in))/(1<<20), float64(p)/float64(len(in)))
-	if p > 6*uint64(len(in)) {
-		t.Fatalf("peak extra heap is %d bytes, more than 6 times the result (%d bytes)", p, len(in))
+	if p > 5*uint64(len(in)) {
+		t.Fatalf("peak extra heap is %d bytes, more than 5 times the result (%d bytes)", p, len(in))
 	}
 }

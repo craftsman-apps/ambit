@@ -356,7 +356,12 @@ HDRF="LogAttributes['ambit.route'] != '' OR LogAttributes['ambit.routeReason'] !
 T0=$(ch "SELECT now64(3)")
 c=$(psend "$PA" '{"jsonrpc":"2.0","id":42,"method":"tools/list"}' "${HK[@]}" "${ROUTERH[@]}")
 [[ "$c" == 200 ]] || fail "9 a request with the router's headers: $c $(head -c 200 "$W/pub")"
-c=$(pub "$PA" /hdrprobe -X CONNECT "${ROUTERH[@]}")
+# curl cannot send a plain CONNECT to an origin, so the request is written by hand: the status line is the answer
+c=$("${PY[@]}" -c 'import socket,ssl,sys
+ctx=ssl.create_default_context(cafile=sys.argv[1]); h=sys.argv[3]
+s=ctx.wrap_socket(socket.create_connection(("127.0.0.1",int(sys.argv[2])),timeout=15),server_hostname=h)
+s.sendall(("CONNECT /hdrprobe HTTP/1.1\r\nHost: %s\r\nx-ambit-route: forged-label\r\nx-ambit-route-reason: forged-reason\r\nx-ambit-config: forged\r\nx-ambit-classifier-input-tokens: 999\r\nx-ambit-classifier-output-tokens: 999\r\nConnection: close\r\n\r\n" % h).encode())
+print(s.recv(64).decode().split(" ")[1])' "$W/ca.pem" "$PA" "$PUB" 2>"$W/connect.err" || true)
 [[ "$c" == 405 ]] || fail "9 CONNECT on the public Gateway: HTTP $c (want 405)"
 PUBREC="FROM otel.otel_logs WHERE LogAttributes['ambit.ingress'] = 'public' AND Timestamp >= toDateTime64('$T0', 3)"
 # each wait is for the record of the request just sent (nothing else sent a request since T0 that is answered like it)

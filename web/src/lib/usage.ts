@@ -223,14 +223,15 @@ export function rowName(by: string, r: Pick<BreakdownRow, "name" | "other">): st
 }
 export const FILTER_OF: Record<string, FilterName> = { model: "model", person: "email", group: "group", key: "key", agent: "agent", ingress: "ingress", server: "server", tool: "tool" };
 // The value a filter takes for a row, or undefined when the row cannot be a filter or an Audit link:
-//  - Other, and a call with no value;
-//  - the private entrance (its calls have no entrance logged, and `ingress=private` matches the word, not the empty value);
+//  - Other, and a call with no value (the private entrance is the exception: its calls log no entrance, and `ingress=private`
+//    matches the empty value as well as the word, #545);
 //  - a tool whose server is not known or not valid (the link would open the tool of every server);
 //  - a person that has no email (the name is then a token subject, and the email filter finds a subject only from an email);
 //  - a value the filters would refuse (a key value among them: it never goes into an address, even when a call logged one as a model name).
 export function rowFilter(by: string, r: BreakdownRow): string | undefined {
   const name = FILTER_OF[by];
-  if (r.other || r.name === "" || !name) return undefined;
+  if (r.other || !name) return undefined;
+  if (r.name === "") return by === "ingress" ? "private" : undefined;
   // a tool name is only meaningful with its server: another server may have a tool of the same name
   if (by === "tool" && (!r.server || filterProblem("server", r.server) !== "")) return undefined;
   if (by === "person" && !r.name.includes("@")) return undefined;

@@ -361,9 +361,9 @@ test("breakdowns: each tab asks for its own `by`; the key tab shows names; empty
   await expect(page.getByTestId("row-key").nth(1)).toContainText("zzzzzzzzzzzz"); // a deleted key: the ID
   await page.getByRole("tab", { name: "Entrance", exact: true }).click();
   await expect(page.getByTestId("row-ingress").first()).toContainText("private");
-  // the private entrance has no value that a filter or Audit can match, so its row has no actions; "public" has
-  await expect(page.getByTestId("row-ingress").first().getByRole("link")).toHaveCount(0);
-  await expect(page.getByTestId("row-ingress").first().getByRole("button")).toHaveCount(0);
+  // the private entrance logs no value, and ingress=private matches those calls (#545): its row has the actions too
+  await expect(page.getByTestId("row-ingress").first().getByRole("button", { name: "Filter by private" })).toBeVisible();
+  await expect(page.getByTestId("row-ingress").first().getByRole("link", { name: /Audit/ })).toHaveAttribute("href", /ingress=private/);
   await expect(page.getByTestId("row-ingress").nth(1).getByRole("button", { name: "Filter by public" })).toBeVisible();
   await page.getByRole("tab", { name: "Group", exact: true }).click();
   await expect(page.getByTestId("row-group").first().getByRole("link", { name: /Audit/ })).toHaveCount(0); // Audit has no group filter

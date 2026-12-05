@@ -90,7 +90,7 @@ The refusals list shows each refusal that is not a call to a gateway: a refused 
 | `email` | A person's email. Empty or absent: everyone |
 | `agent` | An agent's name (`a-z`, `0-9`, `.`, `_`, `-`, at most 64 characters) |
 | `platform_declared` | A declared platform, same characters |
-| `ingress` | `private` or `public` |
+| `ingress` | `private` or `public`. A call on the private path logs no entrance, so `private` also finds the calls with an empty entrance |
 | `model`, `server`, `tool` | A name, at most 200 characters, exactly as the call rows show it |
 | `outcome` | `allowed`, `refused`, `failed` or `would-refuse` |
 | `call` | A call ID (the `callId` of a call): exactly one call, or none. Give a `from` and a `to` that include its time. The console uses it to open the call panel |

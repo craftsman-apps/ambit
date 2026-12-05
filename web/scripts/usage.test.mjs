@@ -117,12 +117,12 @@ test("stackDays: one entry for each day; model parts, MCP calls and the rest add
   assert.equal(stackDays("2026-12-01", 1, daily, models, series)[0].prev, undefined);
 });
 
-test("rowName and rowFilter: empty names are told in words; Other, unknown people, the private entrance and key values cannot be filters", () => {
+test("rowName and rowFilter: empty names are told in words; Other, unknown people and key values cannot be filters; the private entrance filters by private", () => {
   assert.equal(rowName("person", { name: "" }), "(no person)");
   assert.equal(rowName("ingress", { name: "" }), "private");
   assert.equal(rowName("model", { name: "x", other: true }), "Other");
   assert.equal(rowFilter("person", { name: "" }), undefined);
-  assert.equal(rowFilter("ingress", { name: "" }), undefined, "the private entrance has no value to filter by");
+  assert.equal(rowFilter("ingress", { name: "" }), "private", "calls with no entrance are the private ones: ingress=private matches them (#545)");
   assert.equal(rowFilter("ingress", { name: "public" }), "public");
   assert.equal(rowFilter("person", { name: "abc-subject" }), undefined, "a token subject is not an email");
   assert.equal(rowFilter("person", { name: "a@example.com" }), "a@example.com");

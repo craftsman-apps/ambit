@@ -175,7 +175,7 @@ const groupsSQL = `if(empty(JSONExtract(groups, 'Array(String)')), ['(no group)'
 const usageWhere = `WHERE day >= {dfrom:Date} AND day <= {dto:Date}
   AND ({email:String} = '' OR email = {email:String} OR (email = '' AND has({subs:Array(String)}, subject)))
   AND ({agent:String} = '' OR agent = {agent:String})
-  AND ({ingress:String} = '' OR ingress = {ingress:String})
+  AND ({ingress:String} = '' OR ingress = {ingress:String} OR ({ingress:String} = 'private' AND ingress = '')) -- empty is private, as in Audit
   AND ({model:String} = '' OR model = {model:String} OR router = {model:String})
   AND ({server:String} = '' OR server = {server:String})
   AND ({tool:String} = '' OR tool = {tool:String})

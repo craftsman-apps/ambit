@@ -1,13 +1,19 @@
 package controller
 
 import (
+	"strings"
 	"testing"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/ext"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func limitBudget(name, group string, spec func(*v1.BudgetSpec)) v1.Budget {
@@ -84,5 +90,42 @@ func TestLimitFieldsNameTheLimitThatRefused(t *testing.T) {
 	}
 	if LimitFields(nil) != nil {
 		t.Error("no Budget: no fields")
+	}
+}
+
+// After a restart that switches the mode, the access log in force is of the other mode and its fields are not known: a change
+// of the lists must not write it again (it would drop the audit-mode fields until the steps of the change write the policy).
+// A state restored from the same mode, or written by this process, is written again when the lists differ.
+func TestSyncRefusalListsWritesOnlyFromAStateItKnows(t *testing.T) {
+	ns := "ambit-system"
+	base := baseConfigMap(testBase)
+	base.Namespace, base.UID = ns, ""
+	base.Data["llmHost"], base.Data["mcpHost"] = "llm.example.com", "mcp.example.com"
+	off := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: ns}, Data: map[string]string{"emails": `["leaver@example.com"]`}}
+	c := fake.NewClientBuilder().WithObjects(base, off).Build()
+	in := refusalCatalog(t, true)
+	r := &Reconciler{Client: c, Live: c, Namespace: ns, refusal: &refusalStatic{private: in, public: in}}
+	policy := func() *unstructured.Unstructured {
+		var u unstructured.Unstructured
+		u.SetGroupVersionKind(schema.GroupVersionKind{Group: "agentgateway.dev", Version: "v1alpha1", Kind: "AgentgatewayPolicy"})
+		if err := c.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: AccessLogPolicy}, &u); err != nil {
+			return nil
+		}
+		return &u
+	}
+	r.accessLog = &logState{mode: "audit", rulesVersion: "v1"} // restored from the other mode: listsKnown is false
+	if err := r.syncRefusalLists(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if policy() != nil {
+		t.Fatal("the access log was written from a state restored from another mode")
+	}
+	r.accessLog.listsKnown = true
+	if err := r.syncRefusalLists(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p := policy()
+	if p == nil || !strings.Contains(attributes(p)[RefusalAttr], "leaver@example.com") {
+		t.Fatal("a known state is not written again with the list of the offboarded people")
 	}
 }

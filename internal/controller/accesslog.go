@@ -160,7 +160,7 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 			return nil, err
 		}
 	}
-	r.accessLog = &logState{mode: mode, rulesVersion: rulesVersion, fields: fields, lists: lists}
+	r.accessLog = &logState{mode: mode, rulesVersion: rulesVersion, fields: fields, lists: lists, listsKnown: true}
 	return written, nil
 }
 
@@ -213,6 +213,10 @@ type logState struct {
 	mode, rulesVersion string
 	fields             []any
 	lists              refusalLists // the offboarded people and stopped agents it carries
+	// listsKnown: this process wrote the policy, or restored its state from the mode in force (same mode, so its fields are right).
+	// A state restored from another mode (a restart that switches the mode) has no fields to write again: the steps of the
+	// change write the policy.
+	listsKnown bool
 }
 
 // urgent applies what a change waiting for agentgateway must never hold back: the offboarding policy, from
@@ -260,9 +264,10 @@ func (r *Reconciler) urgent(ctx context.Context) error {
 }
 
 // syncRefusalLists rewrites the access log when the offboarded people or the stopped agents are not the ones it was written
-// with (#564): its refusal reason names them. Nothing is written before the access log was written by this process.
+// with (#564): its refusal reason names them. Nothing is written before the access log was written by this process, or
+// restored from the same mode: after a restart that switches the mode, the fields of the mode in force are not known.
 func (r *Reconciler) syncRefusalLists(ctx context.Context) error {
-	if r.accessLog == nil || r.refusal == nil {
+	if r.accessLog == nil || !r.accessLog.listsKnown || r.refusal == nil {
 		return nil
 	}
 	now, err := r.refusalLists(ctx)

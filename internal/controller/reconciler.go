@@ -365,9 +365,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		steps[0], steps[1] = steps[1], steps[0]
 	}
 	if r.accessLog == nil && published.Data["mode"] != "" { // after a restart: the values in force
-		r.accessLog = &logState{mode: published.Data["mode"], rulesVersion: published.Data["rulesVersion"]}
+		r.accessLog = &logState{mode: published.Data["mode"], rulesVersion: published.Data["rulesVersion"], listsKnown: published.Data["mode"] == mode}
 		if published.Data["mode"] == "audit" { // the current rules' fields: the published ones are not kept
 			r.accessLog.fields = fields
+		}
+		// A restart while the lists changed: the access log in force has the lists of before, and the steps may not write it.
+		if err := r.syncRefusalLists(ctx); err != nil {
+			return reconcile.Result{}, err
 		}
 	}
 	// Deletions never wait for agentgateway: each one removes access or a restriction an admin already removed.

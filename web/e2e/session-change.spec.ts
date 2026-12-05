@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { signInIfLive } from "./detail-mock";
 import { keysSetup, ids } from "./keys-mock";
 
 // Another person signs in, in another tab of the same browser: this tab must not keep the first person's answers (issue 550).
@@ -6,6 +7,7 @@ import { keysSetup, ids } from "./keys-mock";
 // finds out when the window gets focus again (the visibilitychange or focus event), as it does for a person who comes back to
 // it, and then loads the page again.
 test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
+test.beforeEach(async ({ page }) => { await signInIfLive(page); }); // the live console (CI) serves no page without a sign-in
 
 async function switchTo(page: Page, person: { email: string; role: string }, keys: object[], event: "focus" | "visibilitychange" = "visibilitychange") {
   const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });

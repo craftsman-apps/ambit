@@ -100,7 +100,8 @@ no last use is known at all.
 A call that the gateway served counts as used, also in audit-only mode. A call that was refused, and the protocol messages around a
 call (such as the list of tools), are not counted as a tool used. The counts start on the day the console created its usage summary
 (there is no backfill), and the page says from which day when that day is inside the 30 days. The counts are per UTC day, so the 30
-days are today and the 29 days before it. The page is for the owner and for admins.
+days are today and the 29 days before it. Nothing before the agent was created is counted: the last use starts at the creation time, and the tool
+counts start on the day of the creation, so the calls of an older agent that had the same name are not shown (that day can still hold some of them, because the counts are per day). The page is for the owner and for admins.
 
 ### Stop and start
 

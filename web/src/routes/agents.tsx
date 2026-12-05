@@ -94,7 +94,7 @@ export function AgentsPage() {
   const [creating, setCreating] = useState(false);
   const s = q.data?.settings;
   const agents = q.data?.agents ?? [];
-  const ql = useQuickLook("agent", agents.map((a) => a.name), agentPath);
+  const ql = useQuickLook("agent", agents.map((a) => a.name), agentPath, { bookmarkOpensPage: true });
   // Last used: the summary when it has the agent, else the newest use of the agent's keys.
   const fromKeys = lastUseByAgent(keys.data?.keys ?? []);
   const lastUsed = (name: string) => use.data?.agents.find((u) => u.name === name)?.lastUsed ?? fromKeys.get(name) ?? null;

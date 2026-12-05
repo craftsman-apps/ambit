@@ -176,12 +176,18 @@ func (a *Audit) storeDown(r *http.Request) error {
 	return a.DB.QueryRowContext(r.Context(), "SELECT 1").Scan(&one)
 }
 
-func (a *Audit) countedSince(r *http.Request) (string, bool) {
+// countedSince is the first day the summary counts. ok is false when the summary table does not exist yet (a note, not an
+// error); a store that fails is err (a 502), as agentUse does (#574).
+func (a *Audit) countedSince(r *http.Request) (since string, ok bool, err error) {
 	cov, err := a.summaryCover(r.Context(), callsTable, callsView)
-	if err != nil {
-		return "", false
+	var missing summaryMissing
+	if errors.As(err, &missing) {
+		return "", false, nil
 	}
-	return cov.Since.Format("2006-01-02"), true
+	if err != nil {
+		return "", false, err
+	}
+	return cov.Since.Format("2006-01-02"), true, nil
 }
 
 // usageSummary serves GET /api/usage/summary: totals, the daily series by kind and by model, the same for the
@@ -210,7 +216,11 @@ func (a *Audit) usageSummary(w http.ResponseWriter, r *http.Request, _ Session) 
 		return
 	}
 	prices := a.usagePrices(r)
-	since, ok := a.countedSince(r)
+	since, ok, err := a.countedSince(r)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
 	if !ok {
 		if csv {
 			if err := a.storeDown(r); err != nil {
@@ -298,7 +308,11 @@ func (a *Audit) usageBreakdown(w http.ResponseWriter, r *http.Request, _ Session
 		writeErr(w, http.StatusBadRequest, "format is json or csv")
 		return
 	}
-	since, ok := a.countedSince(r)
+	since, ok, err := a.countedSince(r)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
 	if !ok {
 		if err := a.storeDown(r); err != nil {
 			storeErr(w, err)

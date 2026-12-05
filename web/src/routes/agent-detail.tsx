@@ -4,11 +4,11 @@
 // Experimental in 0.6.x (docs/agents.md): the agent API and these screens may change.
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { Link, useBlocker, useNavigate, useParams } from "@tanstack/react-router";
 import { getJSON, sendJSON, useConnections, useMe } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Field, SubmitBar, useCreateForm } from "@/components/form";
-import { LinkButton, linkClass, Crumbs, DetailGate, DetailHeader, DetailPage, DangerZone, Empty, Facts, Menu, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
+import { LinkButton, linkClass, Crumbs, DetailGate, DetailHeader, DetailPage, DangerZone, Empty, ErrorWithRetry, Facts, Menu, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { Shell } from "@/components/shell";
 import { agentPath, agentBanners, agentHistory, agentUsable, callsAs, evidenceAvailable, evidenceHref, evidenceText, stateTone, toolLabel, countedSinceNote, lastUse, lastUseSourceText, type AgentUseAnswer } from "@/lib/agent-detail";
 import { headerLines, modeText, parseRanges, platformText, stateText, toggleName, utcTime, type AgentSettings, type AgentView } from "@/lib/agents";
@@ -253,6 +253,10 @@ function Keys({ a, keys, usable, admin, maxDays }: { a: AgentDetailData; keys: K
   const [addingKey, setAddingKey] = useState(false);
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
   const [keyBusy, setKeyBusy] = useState(false);
+  // While a key is being made, leaving the page would lose its secret: the key would exist, never shown, and use one of the two
+  // slots until it is revoked (#574). The person is asked first; closing the tab asks too.
+  useBlocker({ shouldBlockFn: () => keyBusy && !window.confirm("A key is being made for this agent. If you leave now, its secret is never shown and you will have to revoke the key. Leave anyway?"),
+    enableBeforeUnload: () => keyBusy, disabled: !keyBusy });
   const revoke = useMutation({
     mutationFn: (id: string) => sendJSON("DELETE", `${admin ? "/api/admin/keys/" : "/api/keys/"}${encodeURIComponent(id)}`),
     onSuccess: () => { setConfirmKey(null); qc.invalidateQueries({ queryKey: agentsKey }); },
@@ -302,9 +306,14 @@ function ToolsUsed({ a, admin, keys }: { a: AgentView; admin: boolean; keys?: Ke
   const q = useAgentUse({ admin, agent: a.name });
   const mine = q.data?.agents.find((x) => x.name === a.name);
   const last = lastUse(mine, keys);
+  // A failed read of the usage does not hide the last use of the agent's keys, which the agent's own read has (#574): the
+  // section shows the failure and Retry in its place, and the rest stays.
+  const reading = { isLoading: q.isLoading, isError: false, error: null, refetch: q.refetch };
   return (
-    <Section id="used" title="Tools used, last 30 days" query={q}>
+    <Section id="used" title="Tools used, last 30 days" query={reading}>
       <div className="space-y-1" data-testid="tools-used">
+        {q.isError && <ErrorWithRetry error={q.error} onRetry={() => q.refetch()} />}
+        {q.isError && !q.data && last && <p data-testid="last-used">Last used: {utcTime(last.at)} <span className="text-small text-muted" data-testid="last-used-source">({lastUseSourceText[last.source]})</span></p>}
         {q.data && !q.data.available && <p className="text-muted" role="status" data-testid="no-audit-trail">Not known: the console has no audit trail (ClickHouse is not set up).</p>}
         {q.data && (q.data.available || last) && <p data-testid="last-used">Last used: {last ? <>{utcTime(last.at)} <span className="text-small text-muted" data-testid="last-used-source">({lastUseSourceText[last.source]})</span></> : <span className="text-muted">not yet</span>}</p>}
         {q.data?.available && !q.data.summary && <p className="text-muted" role="status" data-testid="no-tool-counts">The tools are not counted yet: the console creates its usage summary after the audit trail is set up. The last use above is known.</p>}

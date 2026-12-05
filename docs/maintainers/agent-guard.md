@@ -58,6 +58,9 @@ session with it set). The host ports 8080 and 8443 stay yours; a worker's own cl
 
 ## Limits
 
-The guard reads text. A quoted separator or a heredoc can make printed text look like a command (a false refusal), and `env -i` or a shell function can hide a command. It does not see an address built at run time (`host=localhost; port=8080; curl $host:$port`),
-an address written as a number (`2130706433`), or an address inside a script file that a command runs. It is a guard
-against mistakes, not a sandbox. The tests are in `test/agent-guard_test.sh` (run in CI, with the marker on and off).
+The guard reads text. It follows quotes (a `;` inside quotes is text), heredocs (the body is text, unless a shell reads it:
+`bash <<EOF`, `cat <<EOF | bash`), `env -i`, `env -u` and `unset KUBECONFIG` (the session's own `KUBECONFIG` is then not
+inherited), numeric addresses (`2130706433`, `0x7f000001`, `017700000001`, `0x7f.0.0.1`), and variables that an earlier
+part of the same command sets (`host=localhost; port=8080; curl $host:$port`). It does not see an address built in a
+command substitution, in a program's own code (`python -c`, `node -e` with a string made at run time), or in a script file
+that a command runs. It is a guard against mistakes, not a sandbox. The tests are in `test/agent-guard_test.sh` (run in CI, with the marker on and off).

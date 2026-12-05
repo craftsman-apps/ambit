@@ -784,3 +784,19 @@ func TestAddModelReadOfAnAmbiguousSecretCreateHasATimeout(t *testing.T) {
 		t.Fatal("the Secret read after an ambiguous create has no timeout")
 	}
 }
+
+// #596: a model is not added over models/<name>.yaml that is on the base branch already; the key made for it is removed.
+func TestAddModelGitOpsOverAFileInGitIsRefused(t *testing.T) {
+	e := modelFixture(t, true, interceptor.Funcs{})
+	e.gh.files = map[string]string{"ambit/models/taken.yaml": "merged, not yet synced"}
+	rec := do(t, e.h, "POST", "/api/models", e.ck, enteredInput("op1abcde", "taken"))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already has a file for taken") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if e.gh.commits != 0 || len(e.gh.branches) != 0 || len(e.gh.prs) != 0 || len(e.secrets(t)) != 0 {
+		t.Fatalf("commits %d, branches %v, prs %d, secrets %d", e.gh.commits, e.gh.branches, len(e.gh.prs), len(e.secrets(t)))
+	}
+	if strings.Contains(rec.Body.String(), fakeKey) {
+		t.Fatal("the answer holds the key")
+	}
+}

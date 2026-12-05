@@ -1,0 +1,1 @@
+- In GitOps mode, adding an app from a preset or adding a model now answers 409 when the repository already has a file for it on its base branch (merged and not yet applied by Argo CD), instead of opening a pull request that would replace the file.

@@ -280,6 +280,23 @@ func (g *GitHub) OpenPullRequestFiles(ctx context.Context, branch, title, body s
 	if !isNotFound(err) {
 		return PullRequest{}, fmt.Errorf("read branch %s: %w", branch, err)
 	}
+	// A new branch only: a retry (the branch exists, above) is not checked again, and its files stay as they were. A file
+	// that is on the base branch already, merged and not yet applied by Argo CD, must not be replaced by the add.
+	for _, f := range files {
+		if !f.MustBeNew {
+			continue
+		}
+		var existing struct {
+			SHA string `json:"sha"`
+		}
+		err := g.api(ctx, http.MethodGet, repo+"/contents/"+escapePath(f.Path)+"?ref="+url.QueryEscape(g.Branch), nil, &existing)
+		if err != nil && !isNotFound(err) {
+			return PullRequest{}, fmt.Errorf("read %s: %w", f.Path, err)
+		}
+		if existing.SHA != "" {
+			return PullRequest{}, fmt.Errorf("%s: %w", f.Path, ErrAlreadyInRepo)
+		}
+	}
 	var ref struct {
 		Object struct {
 			SHA string `json:"sha"`

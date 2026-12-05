@@ -349,6 +349,39 @@ func TestOpenPullRequestFilesRetryReusesBranchAndPR(t *testing.T) {
 	}
 }
 
+// #596: a new branch is not made when a file of an add is on the base branch already (merged, not yet applied).
+func TestOpenPullRequestFilesRefusesAnAddOverAFileInGit(t *testing.T) {
+	gh, fake := githubFixture(t, map[string]string{"ambit/servers/github.yaml": "merged, not yet synced"})
+	files := []FileChange{{Path: "ambit/connections/github.yaml", Content: []byte("a"), MustBeNew: true}, {Path: "ambit/servers/github.yaml", Content: []byte("b"), MustBeNew: true}}
+	_, err := gh.OpenPullRequestFiles(t.Context(), "ambit/add-github-op1abc", "t", "b", files)
+	if !errors.Is(err, ErrAlreadyInRepo) || !strings.Contains(err.Error(), "ambit/servers/github.yaml") {
+		t.Fatalf("add over a file in Git: %v, want ErrAlreadyInRepo naming the file", err)
+	}
+	if fake.commits != 0 || len(fake.branches) != 0 || fake.pulls != 0 {
+		t.Fatalf("nothing may be written: commits %d, branches %v, pulls %d", fake.commits, fake.branches, fake.pulls)
+	}
+	// A file that is not marked as new is replaced as before.
+	files[1].MustBeNew = false
+	files[0].Path = "ambit/connections/other.yaml"
+	if _, err := gh.OpenPullRequestFiles(t.Context(), "ambit/add-github-op1abc", "t", "b", files); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A retry of an operation whose branch exists is not refused: the file that is on the base branch then is its own.
+func TestOpenPullRequestFilesRetryIsNotRefusedByItsOwnMergedFile(t *testing.T) {
+	gh, fake := githubFixture(t, nil)
+	files := []FileChange{{Path: "ambit/servers/github.yaml", Content: []byte("a"), MustBeNew: true}}
+	fake.failNextPullCreate = true
+	if _, err := gh.OpenPullRequestFiles(t.Context(), "ambit/add-github-op1abc", "t", "b", files); err == nil {
+		t.Fatal("expected the injected failure")
+	}
+	fake.files = map[string]string{"ambit/servers/github.yaml": "a"} // merged meanwhile
+	if pr, err := gh.OpenPullRequestFiles(t.Context(), "ambit/add-github-op1abc", "t", "b", files); err != nil || pr.Number == 0 {
+		t.Fatalf("retry: %+v %v", pr, err)
+	}
+}
+
 func TestOpenPullRequestFilesClosedPullRequestIsAnError(t *testing.T) {
 	gh, fake := newFakeGitHub(t)
 	fake.prsByBranch["ambit/add-x-1"] = PullRequestState{PullRequest: PullRequest{Number: 5, Branch: "ambit/add-x-1"}, Closed: true}

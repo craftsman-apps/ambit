@@ -108,7 +108,8 @@ type ProposedObject struct {
 
 // ProposeObjects opens one pull request, one commit, for several objects (e.g. an app and its server).
 // The caller must use a branch unique to one change (Task 13 uses one per operation ID): an existing
-// branch is reused as it is, and its content is not compared with objs.
+// branch is reused as it is, and its content is not compared with objs. A new branch is refused with ErrAlreadyInRepo
+// when any of the files is on the base branch already: this is for adds, not for changes.
 func (g *GitOps) ProposeObjects(ctx context.Context, branch, title, by string, objs []ProposedObject) (PullRequest, error) {
 	v, err := validator()
 	if err != nil {
@@ -125,7 +126,7 @@ func (g *GitOps) ProposeObjects(ctx context.Context, branch, title, by string, o
 		if problems, err := v.Object(ctx, obj); err != nil || len(problems) > 0 {
 			return PullRequest{}, &InvalidChange{Problems: problems}
 		}
-		files = append(files, FileChange{Path: g.ObjectPath(o.Plural, o.Name), Content: o.Manifest})
+		files = append(files, FileChange{Path: g.ObjectPath(o.Plural, o.Name), Content: o.Manifest, MustBeNew: true})
 		fmt.Fprintf(&b, "```yaml\n%s```\n\n", o.Manifest)
 	}
 	b.WriteString("Merging this pull request applies the change; Argo CD syncs it to the cluster. Review it like any other change.\n")

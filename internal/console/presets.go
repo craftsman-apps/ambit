@@ -287,6 +287,10 @@ func (c *Catalog) apply(w http.ResponseWriter, r *http.Request, s Session, in Pr
 			writeErr(w, http.StatusBadRequest, invalid.Error())
 			return
 		}
+		if errors.Is(err, ErrAlreadyInRepo) {
+			writeErr(w, http.StatusConflict, inRepoAddMessage(c.GitOps.Repository, in.Name, "remove this addition under Unfinished additions and choose another name"))
+			return
+		}
 		if err != nil {
 			slog.Error("add from preset: pull request", "app", in.Name, "operation", in.Operation, "err", err)
 			writeErr(w, http.StatusBadGateway, "could not open the pull request; it may still have been created. Finish it under Unfinished additions: "+err.Error())

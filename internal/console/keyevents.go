@@ -190,3 +190,27 @@ func (s *KeyService) cleanupEvents(ctx context.Context) error {
 	}
 	return errors.Join(errs...)
 }
+
+// AgentKeyPrefixes maps the displayed prefix of each key that an agent stop deleted (event agent-stop-key, which keeps the
+// prefix since 0.7.0) to the agent's name, for the kept history. A prefix that two agents' keys share (4 random characters
+// follow "ambit_") maps to "": the call is then not named after either. Audit uses it to name the agent of a call made with
+// such a key after the stop (docs/agents.md).
+func (s *KeyService) AgentKeyPrefixes(ctx context.Context) (map[string]string, error) {
+	now := s.now()
+	events, err := s.EventsBetween(ctx, now.Add(-eventRetention), now.Add(time.Hour), "agent-stop-key")
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, e := range events {
+		agent := strings.TrimPrefix(e.Detail, "agent=")
+		if e.KeyPrefix == "" || agent == e.Detail || agent == "" {
+			continue
+		}
+		if prev, ok := out[e.KeyPrefix]; ok && prev != agent {
+			agent = ""
+		}
+		out[e.KeyPrefix] = agent
+	}
+	return out, nil
+}

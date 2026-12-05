@@ -9,7 +9,7 @@ import { useConfig } from "@/api";
 import { csvRow } from "@/lib/csv";
 import { knownPlatforms } from "@/lib/agents";
 import { isStale, switchCheck, utcMinute, type WouldRefuse } from "@/lib/audit-mode";
-import { callKey, injectionTag, modeHelp, outcome, target, utc, what, type Call } from "@/lib/audit-call";
+import { callKey, injectionTag, modeHelp, outcome, refusalText, target, utc, what, type Call } from "@/lib/audit-call";
 import { AuditCallPanel, OutcomeCell } from "@/routes/audit-call";
 
 // One step of an MCP app's request and approval (issue #112): who did what, on which server, and why it was refused.
@@ -37,8 +37,8 @@ function csv(calls: Call[]) {
   const rows = calls.map((c) => csvRow([utc(c.time), c.email || "no person", what(c), target(c), outcome(c), c.status, c.error, c.inputTokens, c.outputTokens, c.mark ?? "", c.rulesVersion ?? "",
     c.compression?.bytesIn ?? "", c.compression?.bytesOut ?? "", c.compression?.parts.map((p) => `${c.compression!.mode} ${p.type} ${p.omitted}`).join("; ") ?? "",
     c.injection ? `${c.injection.action}: ${c.injection.rules.join("; ")}` : "",
-    c.agent ?? "", c.agentMode ?? "", c.agentOwnerAtIssue ?? "", c.agentOwnerNow ?? "", c.platformDeclared ?? "", c.grantId ?? "", c.tokenIssuer ?? "", c.ingress ?? "", c.callId ?? ""]));
-  return ["time_utc,email,what,server_or_model,outcome,status,reason,input_tokens,output_tokens,mark,rules_version,result_bytes_in,result_bytes_out,compression,injection,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,call_id", ...rows].join("\n") + "\n";
+    c.agent ?? "", c.agentMode ?? "", c.agentOwnerAtIssue ?? "", c.agentOwnerNow ?? "", c.platformDeclared ?? "", c.grantId ?? "", c.tokenIssuer ?? "", c.ingress ?? "", c.callId ?? "", c.refusal ?? "", c.limit ?? "", c.limitGroup ?? "", c.keyPrefix ?? "", c.keyAgent ?? ""]));
+  return ["time_utc,email,what,server_or_model,outcome,status,reason,input_tokens,output_tokens,mark,rules_version,result_bytes_in,result_bytes_out,compression,injection,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,call_id,refusal,limit,limit_group,key_prefix,key_agent", ...rows].join("\n") + "\n";
 }
 function download(name: string, text: string) {
   const a = document.createElement("a");
@@ -50,12 +50,12 @@ function download(name: string, text: string) {
 
 // The search state is in the address (#480): every field of the form, the period and the page, so a search can be shared
 // and Back works. A key is its ID, never the key itself.
-const searchKeys = ["email", "agent", "platform", "ingress", "model", "server", "tool", "outcome", "key", "identity", "from", "to", "page", "mode", "protocol", "call"] as const;
+const searchKeys = ["email", "agent", "platform", "ingress", "model", "server", "tool", "outcome", "key", "identity", "refusal", "from", "to", "page", "mode", "protocol", "call"] as const;
 export type AuditSearch = Partial<Record<(typeof searchKeys)[number], string>>;
 export const auditSearch = (s: Record<string, unknown>): AuditSearch => Object.fromEntries(searchKeys.map((k) => [k, typeof s[k] === "string" ? s[k] : undefined])) as AuditSearch;
 
 type Form = { invalidKey: boolean; approvals: boolean; email: string; agent: string; platform: string; ingress: string; model: string; server: string; tool: string;
-  outcome: string; key: string; identity: string; from: string; to: string };
+  outcome: string; key: string; identity: string; refusal: string; from: string; to: string };
 const pageSize = 100;
 const maxPage = 10_001; // the API's offset ends at 1,000,000
 const exportMax = 10_000;
@@ -63,9 +63,11 @@ const okName = (v?: string) => (v && /^[a-z0-9._-]{1,64}$/.test(v) ? v : undefin
 const okKey = (v?: string) => (v && /^[a-z2-7]{12}$/.test(v) ? v : undefined); // a key ID; anything else (a key included) is dropped
 const oneOf = (v: string | undefined, list: string[]) => (v && list.includes(v) ? v : "");
 const outcomes: [string, string][] = [["allowed", "OK"], ["refused", "Refused by policy"], ["failed", "Failed"]];
+// Why the gateway refused (ambit.refusal): any reason, or one code.
+const refusals: [string, string][] = [["any", "Any reason"], ...Object.entries(refusalText).map(([v, t]) => [v, t] as [string, string])];
 const identities: [string, string][] = [["service-account", "Service accounts"], ["key", "Personal and agent keys"], ["jwt", "Sign-in tokens"]];
 const yesterday = () => new Date(Date.now() - 864e5).toISOString().slice(0, 10);
-const blank = (): Form => ({ invalidKey: false, approvals: false, email: "", agent: "", platform: "", ingress: "", model: "", server: "", tool: "", outcome: "", key: "", identity: "", from: yesterday(), to: today() });
+const blank = (): Form => ({ invalidKey: false, approvals: false, email: "", agent: "", platform: "", ingress: "", model: "", server: "", tool: "", outcome: "", key: "", identity: "", refusal: "", from: yesterday(), to: today() });
 // A key's secret, wherever it is in a value: no field takes one, and one in a link is dropped.
 const keyShaped = (v?: string) => !!v && /ambit_[0-9A-Za-z]{10,}/.test(v);
 const noText = (v?: string) => (v && v.length <= 200 && !/[\u0000-\u001f\u007f]/.test(v) && !keyShaped(v) ? v : "");
@@ -82,7 +84,7 @@ function fromAddress(g: AuditSearch): { form: Form; page: number; protocol: bool
     page: Math.min(maxPage, Math.max(1, Math.floor(Number(g.page)) || 1)), protocol: g.protocol === "true", form: {
     invalidKey: g.mode === "invalid", approvals: g.mode === "approvals", email: keyShaped(g.email) ? "" : g.email ?? "", agent: okName(g.agent) ?? "", platform: okName(g.platform) ?? "",
     ingress: oneOf(g.ingress, ["private", "public"]), model: noText(g.model), server: noText(g.server), tool: noText(g.tool),
-    outcome: oneOf(g.outcome, [...outcomes.map(([v]) => v), "would-refuse"]), key: okKey(g.key) ?? "", identity: oneOf(g.identity, identities.map(([v]) => v)),
+    outcome: oneOf(g.outcome, [...outcomes.map(([v]) => v), "would-refuse"]), key: okKey(g.key) ?? "", identity: oneOf(g.identity, identities.map(([v]) => v)), refusal: oneOf(g.refusal, refusals.map(([v]) => v)),
     from: date(g.from, d.from), to: date(g.to, d.to) } };
 }
 // The address of a search: only what the search uses, so a link carries no stale fields.
@@ -90,7 +92,7 @@ function toAddress(f: Form, page: number, protocol: boolean): AuditSearch {
   const a: AuditSearch = { from: f.from, to: f.to };
   if (f.invalidKey) return { ...a, mode: "invalid" };
   if (f.approvals) return { ...a, mode: "approvals", email: f.email.trim() || undefined };
-  for (const k of ["email", "agent", "platform", "ingress", "model", "server", "tool", "outcome", "key", "identity"] as const) a[k] = f[k].trim() || undefined;
+  for (const k of ["email", "agent", "platform", "ingress", "model", "server", "tool", "outcome", "key", "identity", "refusal"] as const) a[k] = f[k].trim() || undefined;
   if (protocol) a.protocol = "true";
   if (page > 1) a.page = String(page);
   return a;
@@ -100,7 +102,7 @@ const callsParams = (q: Form, offset: number, limit: number, protocol: boolean, 
   ...(q.invalidKey ? { invalidKey: "true" } : {
     ...(q.email && { email: q.email }), ...(q.agent && { agent: q.agent }), ...(q.platform && { platform_declared: q.platform }), ...(q.ingress && { ingress: q.ingress }),
     ...(q.model && { model: q.model }), ...(q.server && { server: q.server }), ...(q.tool && { tool: q.tool }), ...(q.outcome && { outcome: q.outcome }),
-    ...(q.key && { key: q.key }), ...(q.identity && { identity: q.identity }), ...(!protocol && { protocol: "false" }), limit: String(limit), offset: String(offset) }),
+    ...(q.key && { key: q.key }), ...(q.identity && { identity: q.identity }), ...(q.refusal && { refusal: q.refusal }), ...(!protocol && { protocol: "false" }), limit: String(limit), offset: String(offset) }),
   from: q.from, to: until ?? nextDay(q.to) });
 type KeyChoice = { id: string; name: string; prefix: string; owner?: string };
 // A key is picked by its name. Its owner and prefix are added only to tell apart keys with the same name.
@@ -110,7 +112,7 @@ const keyText = (k: KeyChoice, all: KeyChoice[]) => `${k.name || k.prefix}${all.
 const describe = (q: Form, keys: KeyChoice[]) => [q.email && `by ${q.email}`, q.agent && `of the agent ${q.agent}`, q.platform && `with the declared platform ${q.platform}`,
   q.model && `of the model ${q.model}`, q.server && `to the server ${q.server}`, q.tool && `of the tool ${q.tool}`, q.key && `made with the key ${keys.find((k) => k.id === q.key)?.name ?? q.key}`,
   q.identity && `from ${identities.find(([v]) => v === q.identity)?.[1].toLowerCase()}`, q.outcome && `with the outcome ${q.outcome === "would-refuse" ? "would be refused" : outcomes.find(([v]) => v === q.outcome)?.[1]}`,
-  q.ingress && `through the ${q.ingress} entrance`].filter(Boolean).join(", ");
+  q.refusal && `refused for the reason ${q.refusal}`, q.ingress && `through the ${q.ingress} entrance`].filter(Boolean).join(", ");
 
 // Audit (journey A5): the gateway's calls in a period, refused ones included, one page of 100 at a time. With no filter it
 // lists every call; filters narrow it. Or every request made with an invalid key (wrong, revoked or expired), which has no
@@ -206,6 +208,8 @@ export function AuditPage() {
             <label><span className="mb-1 block text-muted">Outcome</span><select id="audit-outcome" className={field} value={form.outcome} onChange={set("outcome")}>
               <option value="">Any</option>{outcomes.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
               {(audit || hasVerdicts || form.outcome === "would-refuse") && <option value="would-refuse">Would be refused (audit-only mode)</option>}</select></label>
+            <label><span className="mb-1 block text-muted" title="The reason the gateway wrote when it refused the call (ambit.refusal)">Reason refused</span><select id="audit-refusal" className={field} value={form.refusal} onChange={set("refusal")}>
+              <option value="">Any call</option>{refusals.map(([v, t]) => <option key={v} value={v} title={t}>{v === "any" ? t : v}</option>)}</select></label>
             <label><span className="mb-1 block text-muted" title="Pick a key by its name. The address holds the key's ID, never the key.">Key</span><select id="audit-key" className={field} value={form.key} onChange={set("key")}>
               <option value="">Any key</option>{keyMissing && <option value={form.key}>Key {form.key} (not in the list)</option>}
               {keyList.map((k) => <option key={k.id} value={k.id}>{keyText(k, keyList)}</option>)}</select></label>

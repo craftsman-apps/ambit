@@ -19,7 +19,10 @@ export type Call = { time: string; email: string; route: string; method: string;
   // True for a call made by a console test button (a key the console made for one press).
   consoleTest?: boolean;
   // The call's ID (ambit.call_id), absent before 0.5.0: the call panel and links name a call by it.
-  callId?: string };
+  callId?: string;
+  // Why the gateway refused the call (ambit.refusal, a code; empty for a call nobody refused), which Budget limit refused a 429
+  // (ambit.limit and ambit.limit_group), the displayed prefix of an invalid key, and the agent whose deleted key it was (key history).
+  refusal?: string; limit?: string; limitGroup?: string; keyPrefix?: string; keyAgent?: string };
 export type Injection = { action: "found" | "masked" | "rejected"; mode: string; rules: string[] };
 export type Compression = { mode: string; bytesIn: number; bytesOut: number; match: string;
   parts: { part: number; type: string; bytesIn: number; bytesOut: number; omitted: number }[] };
@@ -46,8 +49,9 @@ export const agentLine = (c: Call) => [`${c.agent} (${c.agentMode === "itself" ?
 // or that changed since it was approved.
 // A 429 is a refusal only when the gateway's budget said so ("rate limit exceeded"); without that
 // reason it came from the model provider (its own limit), which is a failure, not a policy decision.
-export const refused = (c: Call) => ["401", "403"].includes(c.status) || (c.status === "429" && /rate limit/i.test(c.error))
-  || /Unknown tool|authorization denied for tool|changed since it was approved/.test(c.error);
+// A call with a refusal reason (ambit.refusal) or a refused Budget limit (ambit.limit) is a refusal whatever the status or the error text says.
+export const refused = (c: Call) => ["401", "403"].includes(c.status) || (c.status === "429" && (/rate limit/i.test(c.error) || !!c.limit))
+  || /Unknown tool|authorization denied for tool|changed since it was approved/.test(c.error) || !!c.refusal;
 export const failed = (c: Call) => !refused(c) && (c.error !== "" || Number(c.status) >= 400);
 export const utc = (t: string) => new Date(t).toISOString().replace("T", " ").slice(0, 19);
 export const what = (c: Call) => c.method ? `${c.method}${c.tool ? ` · ${c.tool}` : ""}` : c.path === "/v1/models" ? "Model list"
@@ -70,6 +74,29 @@ export const whoText = (c: Call) => c.identity === "invalid key" ? "No person: t
   : c.agent ? `Agent ${c.agent} (${c.agentMode === "itself" ? "itself mode" : "person mode"})`
   : c.identity === "service account" ? `Service account ${c.email || ""}`.trim() : c.email || "No person";
 
+// Why the gateway refused a call, in words: the code the gateway wrote (ambit.refusal), for a person who reads Audit.
+export const refusalText: Record<string, string> = {
+  "invalid-key": "The key was not valid: it is unknown, deleted, revoked or expired",
+  "no-credentials": "The request had no key and no valid token",
+  offboarded: "The person was offboarded (deactivated)",
+  "agent-stopped": "The agent was stopped",
+  "source-range": "The key may not be used from this address (its source ranges)",
+  "agent-scope": "The agent's key or token does not list this server or tool (its scope)",
+  "console-test": "A console test key may only be used for its one test target",
+  "no-rule": "No access rule lets this person use the model, server or tool",
+  "unpriced-model": "The model has no price, and the person's group has a dollar limit",
+  denied: "The gateway refused the call; none of the reasons Ambit can name applies",
+};
+// Which Budget limit refused a 429 (ambit.limit is "<group|user>:<requests|dollars>:<minute|day>", several joined by a comma when
+// more than one limit has the number the gateway reported).
+export const limitText = (c: Call) => !c.limit ? undefined : c.limit.split(",").map((l) => {
+  const [scope, unit, window] = l.split(":");
+  return `${scope === "group" ? "The group's" : "The person's"} ${unit} limit per ${window}`;
+}).join(" or ") + (c.limitGroup ? ` (group ${c.limitGroup})` : "");
+// A call made with a key that is not valid names the key by its displayed prefix, and the agent when a stop deleted the key.
+export const keyText = (c: Call) => c.identity === "invalid key" && c.keyPrefix
+  ? `starts with ${c.keyPrefix}${c.keyAgent ? `; it was a key of agent ${c.keyAgent}, deleted when the agent was stopped` : ""}` : undefined;
+
 // The facts of a call that need no link, as label and text. A fact with no value is left out; the caller adds the server and
 // model (links), the outcome, the injection findings and the compression lines.
 export function callFacts(c: Call): [label: string, value: string][] {
@@ -87,6 +114,9 @@ export function callFacts(c: Call): [label: string, value: string][] {
     ["Request path", c.path],
     ["From address", c.identity === "invalid key" ? c.clientAddress || "unknown" : undefined],
     ["Tokens", c.inputTokens || c.outputTokens ? `${c.inputTokens} in / ${c.outputTokens} out` : undefined],
+    ["Why refused", c.refusal ? refusalText[c.refusal] ?? c.refusal : undefined],
+    ["Which limit", limitText(c)],
+    ["The key", keyText(c)],
     ["Audit-only verdict", c.mark ? `${c.mark}${c.rulesVersion ? ` (rules version ${c.rulesVersion})` : ""}` : c.rulesVersion ? `rules version ${c.rulesVersion}` : undefined],
     ["Prompt guard", c.promptGuard ? guardText[c.promptGuard] ?? c.promptGuard : undefined],
     ["Call ID", c.callId],

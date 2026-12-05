@@ -279,6 +279,20 @@ func TestInjectionSQL(t *testing.T) {
 	}
 }
 
+// Masking records are read for the shown calls only, for the same person, once per call (#565); they are not calls and hold no data.
+func TestMaskingSQL(t *testing.T) {
+	for _, want := range []string{"LogAttributes['ambit.kind'] = 'masking'", "LogAttributes['jwt.email'] = {email:String}",
+		"has({ids:Array(String)}, LogAttributes['ambit.call_id'])", "Timestamp >= {from:DateTime64(9)}", "GROUP BY id, who"} {
+		if !strings.Contains(maskingSQL, want) {
+			t.Errorf("maskingSQL lacks %s", want)
+		}
+	}
+	calls := []Call{{Tool: "get_page"}, {Method: "tools/list"}}
+	if err := (&Audit{}).addMasking(context.Background(), "user01@example.com", time.Time{}, calls); err != nil || calls[0].Masking != nil {
+		t.Fatal(calls, err) // no call IDs, no query (DB is nil)
+	}
+}
+
 // topLevelCommas counts the commas outside brackets and quotes.
 func topLevelCommas(s string) int {
 	n, depth, quoted := 0, 0, false

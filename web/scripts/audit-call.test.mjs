@@ -57,3 +57,18 @@ test("a call made by a console test button says so in the call panel; a normal c
   assert.match(facts({ ...base, method: "tools/call", server: "time", tool: "get_current_time", consoleTest: true }).Test, /test button in the console/);
   assert.equal(facts(base).Test, undefined);
 });
+
+test("masked personal data: the panel says how many places and that the data is not recorded; no masking, no line", () => {
+  assert.equal(facts({ ...base, method: "tools/call", masking: { count: 3 } })["Personal data masked"], "3 places in the result (the data is not recorded)");
+  assert.equal(facts({ ...base, method: "tools/call", masking: { count: 1 } })["Personal data masked"], "1 place in the result (the data is not recorded)");
+  assert.equal(facts({ ...base, method: "tools/call" })["Personal data masked"], undefined);
+});
+
+test("a guard refusal is refused by policy; a withheld result is a failed call with the guard's reason", () => {
+  const deny = { ...base, route: "ambit/mcp", method: "tools/call", tool: "echo", status: "200", error: "mcp: mcpGuardrails rejected: rule args-echo: argument message must not contain secret" };
+  assert.equal(outcome(deny), "Refused by policy");
+  const w = { ...base, route: "ambit/mcp", method: "tools/call", tool: "get_customer", status: "200", error: "MCP error -32603", withheld: { reason: "masking-failed" } };
+  assert.equal(outcome(w), "Failed");
+  assert.match(facts(w)["Result withheld by the guard"], /check for personal data failed/);
+  assert.equal(facts({ ...w, withheld: undefined })["Result withheld by the guard"], undefined);
+});

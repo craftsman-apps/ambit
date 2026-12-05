@@ -9,7 +9,7 @@ import { useConfig } from "@/api";
 import { csvRow } from "@/lib/csv";
 import { knownPlatforms } from "@/lib/agents";
 import { isStale, switchCheck, utcMinute, type WouldRefuse } from "@/lib/audit-mode";
-import { callKey, injectionTag, modeHelp, outcome, target, utc, what, type Call } from "@/lib/audit-call";
+import { callKey, injectionTag, modeHelp, outcome, target, utc, what, withheldText, type Call } from "@/lib/audit-call";
 import { AuditCallPanel, OutcomeCell } from "@/routes/audit-call";
 
 // One step of an MCP app's request and approval (issue #112): who did what, on which server, and why it was refused.
@@ -37,8 +37,8 @@ function csv(calls: Call[]) {
   const rows = calls.map((c) => csvRow([utc(c.time), c.email || "no person", what(c), target(c), outcome(c), c.status, c.error, c.inputTokens, c.outputTokens, c.mark ?? "", c.rulesVersion ?? "",
     c.compression?.bytesIn ?? "", c.compression?.bytesOut ?? "", c.compression?.parts.map((p) => `${c.compression!.mode} ${p.type} ${p.omitted}`).join("; ") ?? "",
     c.injection ? `${c.injection.action}: ${c.injection.rules.join("; ")}` : "",
-    c.agent ?? "", c.agentMode ?? "", c.agentOwnerAtIssue ?? "", c.agentOwnerNow ?? "", c.platformDeclared ?? "", c.grantId ?? "", c.tokenIssuer ?? "", c.ingress ?? "", c.callId ?? ""]));
-  return ["time_utc,email,what,server_or_model,outcome,status,reason,input_tokens,output_tokens,mark,rules_version,result_bytes_in,result_bytes_out,compression,injection,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,call_id", ...rows].join("\n") + "\n";
+    c.agent ?? "", c.agentMode ?? "", c.agentOwnerAtIssue ?? "", c.agentOwnerNow ?? "", c.platformDeclared ?? "", c.grantId ?? "", c.tokenIssuer ?? "", c.ingress ?? "", c.callId ?? "", c.masking?.count ?? "", c.withheld?.reason ?? ""]));
+  return ["time_utc,email,what,server_or_model,outcome,status,reason,input_tokens,output_tokens,mark,rules_version,result_bytes_in,result_bytes_out,compression,injection,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,call_id,masked_places,withheld_reason", ...rows].join("\n") + "\n";
 }
 function download(name: string, text: string) {
   const a = document.createElement("a");
@@ -254,6 +254,8 @@ export function AuditPage() {
                         {c.consoleTest && <span data-testid="console-test-badge" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted" title="Made by a test button in the console">console test</span>}
                         {c.ingress === "public" && <span data-testid="ingress-badge" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted" title="The call came in through the public entrance">public</span>}
                         {c.injection && <span data-testid="injection-tag" className={`ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small ${injectionTag[c.injection.action].tone}`} title={injectionTag[c.injection.action].help}>{injectionTag[c.injection.action].text}</span>}
+                        {c.withheld && <span data-testid="withheld-tag" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-warn" title={withheldText[c.withheld.reason] ?? c.withheld.reason}>withheld</span>}
+                        {c.masking && <span data-testid="masking-tag" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted" title={`The guard masked personal data in ${c.masking.count} ${c.masking.count === 1 ? "place" : "places"} of the result`}>masked</span>}
                         {c.compression && <span data-testid="compression-tag" className="ml-1.5 whitespace-nowrap rounded border border-line px-1 font-sans text-small text-muted" title={modeHelp[c.compression.mode]}>{c.compression.mode === "shorten" ? "shortened" : "compressed"}</span>}</td>
                       <td className="max-w-64 truncate px-3 py-2 font-mono text-small" title={target(c)}>{target(c)}</td>
                       <td className="whitespace-nowrap px-3 py-2"><OutcomeCell c={c} /></td>

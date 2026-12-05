@@ -32,7 +32,7 @@ const evidenceCallsWhere = `LogAttributes['ambit.kind'] = ''
 const evidenceCallsColumns = `Timestamp, LogAttributes['jwt.email'], LogAttributes['route'], LogAttributes['mcp.method.name'], LogAttributes['mcp.target'],
        LogAttributes['gen_ai.tool.name'],
        if(LogAttributes['gen_ai.request.model'] != '', LogAttributes['gen_ai.request.model'], LogAttributes['agw.ai.original_model']),
-       {status}, LogAttributes['error'],
+       {status}, ` + callErrorSQL + `,
        toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens']), toInt64OrZero(LogAttributes['gen_ai.usage.output_tokens']),
        LogAttributes['ambit.router'], LogAttributes['ambit.route'], LogAttributes['ambit.routeReason'],
        LogAttributes['ambit.key_id'], LogAttributes['ambit.identity'], LogAttributes['jwt.sub'],
@@ -85,7 +85,7 @@ var appHeader = []string{"time", "action", "actor", "role", "server", "request",
 // The Audit page's reading of a call (web/src/routes/audit.tsx: what, target, outcome), so the export and the page
 // say the same.
 var (
-	refusedErr = regexp.MustCompile(`Unknown tool|authorization denied for tool|changed since it was approved`)
+	refusedErr = regexp.MustCompile(`Unknown tool|authorization denied for tool|changed since it was approved|mcpGuardrails rejected`)
 	rateLimit  = regexp.MustCompile(`(?i)rate limit`)
 )
 

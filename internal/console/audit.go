@@ -111,6 +111,12 @@ type Call struct {
 	// Injection is what the injection guard (protection.injectionGuard) found in the result; nil when it found nothing, or
 	// when no record of it arrived. From the guard's records, joined by the call ID; never the matched text.
 	Injection *Injection `json:"injection,omitempty"`
+	// Masking is how many places the guard masked personal data in the result (#565); nil when it masked none, or when no record
+	// of it arrived. From the guard's masking records, joined by the call ID; never the data.
+	Masking *Masking `json:"masking,omitempty"`
+	// Withheld is why the guard withheld the result (#565): one of the reasons of docs/audit.md; nil when it did not, or when no
+	// record of it arrived. The gateway's own record of such a call has only the error code.
+	Withheld *Withheld `json:"withheld,omitempty"`
 	// CallID (ambit.call_id) links the guard's records to this call and names it in the call panel; empty before 0.5.0.
 	CallID string `json:"callId,omitempty"`
 	// The agent of the call (docs/agents.md, experimental), read from a verified key or token; empty for a person's own
@@ -154,6 +160,17 @@ type Injection struct {
 	Rules  []string `json:"rules"`
 }
 
+// Masking is the guard's masking record of one call's result: the number of masked places.
+type Masking struct {
+	Count int64 `json:"count"`
+}
+
+// Withheld is the guard's withheld record of one call: the reason, as a fixed name (not-json-object, hidden-characters,
+// masking-failed, keys-collide, injection-rejected, injection-too-many, injection-webhook-failed).
+type Withheld struct {
+	Reason string `json:"reason"`
+}
+
 // CompressionPart is one compressed text of the result (its index in content[]).
 type CompressionPart struct {
 	Part     int    `json:"part"`
@@ -187,9 +204,15 @@ const callModelSQL = `if(LogAttributes['gen_ai.request.model'] != '', LogAttribu
 // and allowed) is read as the page reads it: refused by policy is 401, 403, a 429 with the budget's "rate limit" reason, or
 // a tool refusal; failed is any other error or a status of 400 and up; the rest is OK.
 const plainSQL = `c_outcome IN ('n/a', 'allow')`
+
+// A refusal of ambit-guard (an argument limit, a tool that is not approved or changed, a fail-closed refusal) is a status 200
+// with the JSON-RPC error text "mcp: mcpGuardrails rejected: <the guard's reason>" (measured on agentgateway v1.7.0, #565).
+// A result the guard withheld has no error text at all, only mcp.error.code (the text is removed from the log on purpose, issue
+// 335): callErrorSQL gives it the text "MCP error <code>", so it is a failed call and not an OK one.
+const callErrorSQL = `if(LogAttributes['error'] != '', LogAttributes['error'], if(LogAttributes['mcp.error.code'] != '', concat('MCP error ', LogAttributes['mcp.error.code']), ''))`
 const policyRefusedSQL = `(c_status IN ('401', '403') OR (c_status = '429' AND match(LogAttributes['error'], '(?i)rate limit'))
-       OR match(LogAttributes['error'], 'Unknown tool|authorization denied for tool|changed since it was approved'))`
-const errorSQL = `(LogAttributes['error'] != '' OR toUInt16OrZero(c_status) >= 400)`
+       OR match(LogAttributes['error'], 'Unknown tool|authorization denied for tool|changed since it was approved|mcpGuardrails rejected'))`
+const errorSQL = `(` + callErrorSQL + ` != '' OR toUInt16OrZero(c_status) >= 400)`
 const refusedSQL = `(c_outcome = 'refused' OR (` + plainSQL + ` AND ` + policyRefusedSQL + `))`
 const failedSQL = `(` + plainSQL + ` AND NOT ` + policyRefusedSQL + ` AND ` + errorSQL + `)`
 const allowedSQL = `(` + plainSQL + ` AND NOT ` + policyRefusedSQL + ` AND NOT ` + errorSQL + `)`
@@ -225,7 +248,7 @@ SELECT Timestamp,
        LogAttributes['gen_ai.tool.name'],
        -- a model the gateway refused itself has no gen_ai.request.model
        ` + callModelSQL + `,
-       {status}, LogAttributes['error'],
+       {status}, ` + callErrorSQL + `,
        toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens']), toInt64OrZero(LogAttributes['gen_ai.usage.output_tokens']),
        LogAttributes['ambit.router'], LogAttributes['ambit.route'], LogAttributes['ambit.routeReason'],
        LogAttributes['ambit.key_id'], LogAttributes['ambit.identity'], LogAttributes['jwt.sub'],
@@ -342,7 +365,13 @@ func (a *Audit) Calls(ctx context.Context, email string, from, to time.Time, lim
 	if err := a.addCompression(ctx, email, from, out); err != nil {
 		return out, err
 	}
-	return out, a.addInjection(ctx, email, from, out)
+	if err := a.addInjection(ctx, email, from, out); err != nil {
+		return out, err
+	}
+	if err := a.addMasking(ctx, email, from, out); err != nil {
+		return out, err
+	}
+	return out, a.addWithheld(ctx, email, from, out)
 }
 
 // injectionSQL reads the injection guard's records of the given calls by the same person: one row per call and rule, so a
@@ -393,6 +422,89 @@ func (a *Audit) addInjection(ctx context.Context, email string, from time.Time, 
 		c.Injection.Rules = append(c.Injection.Rules, rule)
 		if injectionRank[action] > injectionRank[c.Injection.Action] {
 			c.Injection.Action = action
+		}
+	}
+	return rows.Err()
+}
+
+// maskingSQL reads the guard's masking records of the given calls by the same person: one row per call and method, so a record
+// delivered twice counts once. Like the injection records it has no email with protection.compressionAudit.caller false and is
+// then not shown.
+const maskingSQL = `SELECT LogAttributes['ambit.call_id'] AS id, LogAttributes['jwt.email'] AS who,
+       argMin(toInt64OrZero(LogAttributes['ambit.masking.count']), Timestamp)
+FROM otel_logs
+WHERE LogAttributes['ambit.kind'] = 'masking' AND ({email:String} = '' OR LogAttributes['jwt.email'] = {email:String})
+  AND Timestamp >= {from:DateTime64(9)} AND has({ids:Array(String)}, LogAttributes['ambit.call_id'])
+GROUP BY id, who
+ORDER BY id`
+
+// addMasking sets Masking on the calls that have a masking record.
+func (a *Audit) addMasking(ctx context.Context, email string, from time.Time, calls []Call) error {
+	byID := map[string]*Call{}
+	var ids []string
+	for i := range calls {
+		if id := calls[i].CallID; id != "" && byID[id] == nil {
+			byID[id] = &calls[i]
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"email": chString(email), "ids": arrayLiteral(ids),
+		"from": from.UTC().Format("2006-01-02 15:04:05.000000000")})), maskingSQL)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, who string
+		var n int64
+		if err := rows.Scan(&id, &who, &n); err != nil {
+			return err
+		}
+		if c := byID[id]; c != nil && who != "" && who == c.Email { // a record without the caller is never tied to a person
+			c.Masking = &Masking{Count: n}
+		}
+	}
+	return rows.Err()
+}
+
+// withheldSQL reads the guard's withheld records of the given calls by the same person, like maskingSQL.
+const withheldSQL = `SELECT LogAttributes['ambit.call_id'] AS id, LogAttributes['jwt.email'] AS who,
+       argMin(LogAttributes['ambit.withheld.reason'], Timestamp)
+FROM otel_logs
+WHERE LogAttributes['ambit.kind'] = 'withheld' AND ({email:String} = '' OR LogAttributes['jwt.email'] = {email:String})
+  AND Timestamp >= {from:DateTime64(9)} AND has({ids:Array(String)}, LogAttributes['ambit.call_id'])
+GROUP BY id, who
+ORDER BY id`
+
+// addWithheld sets Withheld on the calls that have a withheld record.
+func (a *Audit) addWithheld(ctx context.Context, email string, from time.Time, calls []Call) error {
+	byID := map[string]*Call{}
+	var ids []string
+	for i := range calls {
+		if id := calls[i].CallID; id != "" && byID[id] == nil {
+			byID[id] = &calls[i]
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"email": chString(email), "ids": arrayLiteral(ids),
+		"from": from.UTC().Format("2006-01-02 15:04:05.000000000")})), withheldSQL)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, who, reason string
+		if err := rows.Scan(&id, &who, &reason); err != nil {
+			return err
+		}
+		if c := byID[id]; c != nil && who != "" && who == c.Email && reason != "" {
+			c.Withheld = &Withheld{Reason: reason}
 		}
 	}
 	return rows.Err()

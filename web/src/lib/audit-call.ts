@@ -13,6 +13,10 @@ export type Call = { time: string; email: string; route: string; method: string;
   compression?: Compression;
   // What the injection guard found in the tool result (protection.injectionGuard): the strongest action and the rule names; never the text.
   injection?: Injection;
+  // How many places the guard masked personal data in the tool result (#565); absent when it masked none or its record did not arrive. Never the data.
+  masking?: { count: number };
+  // Why the guard withheld the result (#565): a fixed name, see withheldText. The call itself has only an MCP error code.
+  withheld?: { reason: string };
   // The agent whose key or token made the call (docs/agents.md, experimental). The platform is what the owner declared, never a proof.
   agent?: string; agentMode?: "person" | "itself"; agentOwnerAtIssue?: string; agentOwnerNow?: string; platformDeclared?: string;
   grantId?: string; tokenIssuer?: string; ingress?: "private" | "public";
@@ -27,6 +31,16 @@ export const injectionTag: Record<Injection["action"], { text: string; help: str
   found: { text: "injection found", help: "Prompt-injection text was found in the result (audit mode: the result was not changed)", tone: "text-warn" },
   masked: { text: "injection masked", help: "Prompt-injection text was replaced or removed before the client got the result", tone: "text-warn" },
   rejected: { text: "injection refused", help: "The result was withheld because it held prompt-injection text", tone: "text-bad" },
+};
+// Why the guard withheld a result, in words. The names are in docs/audit.md.
+export const withheldText: Record<string, string> = {
+  "not-json-object": "The result was not a JSON object, so it could not be checked for personal data",
+  "hidden-characters": "The result had more hidden characters than the prompt-injection check can remove",
+  "masking-failed": "The check for personal data failed, so the result was not passed on",
+  "keys-collide": "Two keys of the result would have the same name after masking",
+  "injection-rejected": "The result matched the prompt-injection check (mode reject)",
+  "injection-too-many": "The result had too many matches for the prompt-injection check to handle",
+  "injection-webhook-failed": "The prompt-injection webhook did not answer (FailClosed)",
 };
 export const kb = (n: number) => n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} KB`;
 export const modeHelp: Record<string, string> = { shorten: "shorten: parts were left out", lossless: "lossless: same information, fewer bytes" };
@@ -47,7 +61,7 @@ export const agentLine = (c: Call) => [`${c.agent} (${c.agentMode === "itself" ?
 // A 429 is a refusal only when the gateway's budget said so ("rate limit exceeded"); without that
 // reason it came from the model provider (its own limit), which is a failure, not a policy decision.
 export const refused = (c: Call) => ["401", "403"].includes(c.status) || (c.status === "429" && /rate limit/i.test(c.error))
-  || /Unknown tool|authorization denied for tool|changed since it was approved/.test(c.error);
+  || /Unknown tool|authorization denied for tool|changed since it was approved|mcpGuardrails rejected/.test(c.error);
 export const failed = (c: Call) => !refused(c) && (c.error !== "" || Number(c.status) >= 400);
 export const utc = (t: string) => new Date(t).toISOString().replace("T", " ").slice(0, 19);
 export const what = (c: Call) => c.method ? `${c.method}${c.tool ? ` · ${c.tool}` : ""}` : c.path === "/v1/models" ? "Model list"
@@ -89,6 +103,8 @@ export function callFacts(c: Call): [label: string, value: string][] {
     ["Tokens", c.inputTokens || c.outputTokens ? `${c.inputTokens} in / ${c.outputTokens} out` : undefined],
     ["Audit-only verdict", c.mark ? `${c.mark}${c.rulesVersion ? ` (rules version ${c.rulesVersion})` : ""}` : c.rulesVersion ? `rules version ${c.rulesVersion}` : undefined],
     ["Prompt guard", c.promptGuard ? guardText[c.promptGuard] ?? c.promptGuard : undefined],
+    ["Result withheld by the guard", c.withheld ? withheldText[c.withheld.reason] ?? c.withheld.reason : undefined],
+    ["Personal data masked", c.masking ? `${c.masking.count} ${c.masking.count === 1 ? "place" : "places"} in the result (the data is not recorded)` : undefined],
     ["Call ID", c.callId],
   ];
   return f.filter((x): x is [string, string] => !!x[1]);

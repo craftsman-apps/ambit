@@ -333,3 +333,32 @@ func TestUsageSummaryFallbackOnClickHouse(t *testing.T) {
 		}
 	}
 }
+
+// #565 (G3): a refusal by ambit-guard and a result the guard withheld are counted the same way by Usage and by Audit: the first is
+// refused, the second failed. The gateway logs a guard refusal as status 200 with "mcp: mcpGuardrails rejected: ...", and a
+// withheld result with only mcp.error.code.
+func TestUsageCountsGuardRefusalsLikeAudit(t *testing.T) {
+	a := clickhouseTestDB(t, "usage_guard")
+	ctx := context.Background()
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
+		t.Fatal(err)
+	}
+	d := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	insertLog(t, a, d, gwMCP("everything", "echo", "tools/call", "ana@example.com", "200", rec{"error": "mcp: mcpGuardrails rejected: rule args-echo: argument message must not contain secret"}))
+	insertLog(t, a, d.Add(time.Second), gwMCP("crm", "get_customer", "tools/call", "ana@example.com", "200", rec{"mcp.error.code": "-32603", "ambit.call_id": "c_w"}))
+	insertLog(t, a, d.Add(2*time.Second), gwMCP("crm", "get_customer", "tools/call", "ana@example.com", "200", rec{"ambit.call_id": "c_ok"}))
+	from, to := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	rows, err := a.UsageRows(ctx, from, to.AddDate(0, 0, -1), UsageFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := aggregateUsageRows(rows, "2026-12-03", "2026-12-04", nil).Totals
+	if got.Requests != 3 || got.Refused != 1 || got.Failed != 1 {
+		t.Errorf("Usage: %+v, want 3 requests, 1 refused, 1 failed", got)
+	}
+	for outcome, want := range map[string]uint64{"": 3, "refused": got.Refused, "failed": got.Failed, "allowed": 1} {
+		if n, err := a.CountCalls(ctx, "", from, to, CallFilter{Outcome: outcome, CallsOnly: true}); err != nil || n != want {
+			t.Errorf("Audit outcome %q: %d %v, want %d", outcome, n, err, want)
+		}
+	}
+}

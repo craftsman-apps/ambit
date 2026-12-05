@@ -71,3 +71,26 @@ spec:
         namespaces:
           from: Same
     {{- end }}
+{{- if or (not .Values.llm.enabled) (.Values.frontDoor | default dict).enabled }}
+---
+# The headers ambit-router writes (route, reason, config hash, classifier tokens) are read by the access log, so a
+# client's own copy must never get through. The LLM policy (llm.yaml) removes them on Gateway "ambit" when llm.enabled;
+# this policy does it on every other Gateway. PreRouting, for the same reason as in llm.yaml.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: ambit-route-headers
+spec:
+  targetRefs:
+    {{- if not .Values.llm.enabled }}
+    - { group: gateway.networking.k8s.io, kind: Gateway, name: ambit }
+    {{- end }}
+    {{- if (.Values.frontDoor | default dict).enabled }}
+    - { group: gateway.networking.k8s.io, kind: Gateway, name: ambit-public }
+    {{- end }}
+  traffic:
+    phase: PreRouting
+    transformation:
+      request:
+        remove: [x-ambit-route, x-ambit-route-reason, x-ambit-config, x-ambit-classifier-input-tokens, x-ambit-classifier-output-tokens]
+{{- end }}

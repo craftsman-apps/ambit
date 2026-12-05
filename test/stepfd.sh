@@ -301,7 +301,7 @@ priv() { # priv JSON [curl args]: one request in the private session $PRSID; the
     -H "x-api-key: $K5" ${PRSID:+-H "Mcp-Session-Id: $PRSID"} -d "$1" "${@:2}"
   awk '/^data: /{print substr($0, 7); next} /^\{/{print}' "$W/priv" > "$W/privj"
 }
-mkkey fd-mcp-4 mcp; K5=$KEY
+mkkey fd-mcp-4 mcp; K5=$KEY; KID_K5=$KID
 wait_for 60 '[[ $(ptools "$PA" -H "x-api-key: $K5") == *time_get_current_time* ]]' || fail "9 the key of this step does not work"
 HK=(-H "x-api-key: $K5")
 pinit "$PA" "${HK[@]}"; [[ "$PCODE" == 200 && -n "$PSID" ]] || fail "9 initialize: $PCODE"
@@ -348,13 +348,20 @@ c=$(pm "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"tools/call\",\"params\":{\"n
 # forged headers have no effect, and a private session id is unknown on the public Gateway
 c=$(psend "$PA" '{"jsonrpc":"2.0","id":40,"method":"tools/list"}' "${HK[@]}" -H 'x-ambit-ingress: private' -H 'X-Ambit-User: other@example.com' -H 'x-ambit-agent: other')
 [[ "$c" == 200 && "$(names "$W/pubj")" == "$PUBTOOLS" ]] || fail "9 forged headers changed the answer: $c $(head -c 200 "$W/pub")"
+# the router's headers are removed at the public Gateway: the call's record has no route, reason or classifier tokens
+T0=$(ch "SELECT now()")
+c=$(psend "$PA" '{"jsonrpc":"2.0","id":42,"method":"tools/list"}' "${HK[@]}" -H 'x-ambit-route: forged-label' -H 'x-ambit-route-reason: forged-reason' -H 'x-ambit-config: forged' -H 'x-ambit-classifier-input-tokens: 999' -H 'x-ambit-classifier-output-tokens: 999')
+[[ "$c" == 200 ]] || fail "9 a request with the router's headers: $c $(head -c 200 "$W/pub")"
+RECS="FROM otel.otel_logs WHERE LogAttributes['ambit.ingress'] = 'public' AND LogAttributes['ambit.key_id'] = '$KID_K5' AND Timestamp >= toDateTime('$T0')"
+wait_for 90 '[[ $(ch "SELECT count() $RECS") -ge 1 ]]' || fail "9 no record of the request with the router's headers"
+[[ $(ch "SELECT count() $RECS AND (LogAttributes['ambit.route'] != '' OR LogAttributes['ambit.routeReason'] != '' OR LogAttributes['ambit.classifier.input_tokens'] != '' OR LogAttributes['ambit.classifier.output_tokens'] != '')") == 0 ]] || fail "9 a client's router headers reached the record"
 SAVE=$PSID; PSID=$PRSID
 c=$(psend "$PA" '{"jsonrpc":"2.0","id":41,"method":"tools/list"}' "${HK[@]}")
 [[ "$c" != 200 ]] || fail "9 a private session id was accepted on the public Gateway: $(head -c 200 "$W/pub")"
 PSID=$SAVE
 # the private route still has both servers' tools after all of this
 priv '{"jsonrpc":"2.0","id":50,"method":"tools/list"}' >/dev/null; [[ "$(names "$W/privj")" == "$PRIVTOOLS" ]] || fail "9 the private route lost tools"
-pass "9 public route: tools/list shows only the front-door server ($PUBTOOLS); every other method refused or without a private server's data:$R; forged headers and a private session id had no effect; the private route keeps both servers"
+pass "9 public route: tools/list shows only the front-door server ($PUBTOOLS); every other method refused or without a private server's data:$R; forged headers (the router's too, which the record does not show) and a private session id had no effect; the private route keeps both servers"
 
 # --- 10 · Ready says why a server is marked but not served; only front-door pods accept the public Gateway
 kubectl -n "$NS" apply -f - >/dev/null <<EOF

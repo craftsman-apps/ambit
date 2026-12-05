@@ -40,7 +40,10 @@ const panelFocus = { until: 0 };
 const wantPanelFocus = () => { panelFocus.until = Date.now() + 2000; };
 
 const isField = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input, textarea, select, [contenteditable='true']");
-const focusRow = (name: string) => setTimeout(() => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(name)}"]`)?.focus(), 0);
+// Focus goes back to the row after the next turn of the event loop. open() cancels a request that is still waiting: a busy
+// page can run the timer late, after Enter on the row already opened the panel, and it would take focus from the new heading.
+let rowFocusTimer: ReturnType<typeof setTimeout> | undefined;
+const focusRow = (name: string) => { clearTimeout(rowFocusTimer); rowFocusTimer = setTimeout(() => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(name)}"]`)?.focus(), 0); };
 
 // ---- List side: URL, Back, keyboard -------------------------------------------------------------------------------
 
@@ -69,6 +72,7 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
   const pushed = useRouterState({ select: (s) => (s.location.state as { quickLook?: boolean }).quickLook === true });
 
   const open = (name: string, byKeyboard = false) => {
+    clearTimeout(rowFocusTimer);
     if (opts.page !== false && layout === "phone") { navigate({ to: pagePath(name) } as never); return; }
     if (byKeyboard && name === selected) { document.querySelector<HTMLElement>("[data-detail-title]")?.focus(); return; } // already open: nothing navigates, so move focus now
     if (byKeyboard) wantPanelFocus();
@@ -77,7 +81,15 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
   };
   // Esc can reach close() twice (this list and the tablet drawer both listen); the guard lets it run once per selection.
   const closed = useRef<string | undefined>(undefined);
-  useEffect(() => { closed.current = undefined; }, [selected]);
+  // The row that takes focus once the panel is gone. Going Back is asynchronous (the popstate event comes later), and the
+  // tablet drawer gives focus back to where it was before it opened when it closes: a timer set at Esc can run before that
+  // and lose to it. This effect runs after the drawer's own clean-up, in the render where ?param is gone.
+  const returnTo = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    closed.current = undefined;
+    if (selected === undefined && returnTo.current) document.querySelector<HTMLElement>(`[data-row="${CSS.escape(returnTo.current)}"]`)?.focus();
+    returnTo.current = undefined;
+  }, [selected]);
   // F8: the panel closed (Back, or a link to another address) and nothing moved the focus: it fell to the page, or the tablet
   // drawer gave it back to the row that opened it, not the row that was selected last. It goes to the row that was open.
   // After a frame, so the drawer has finished giving the focus back.
@@ -109,9 +121,9 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
   const close = () => {
     if (selected === undefined || closed.current === selected) return;
     closed.current = selected;
+    returnTo.current = selected;
     if (pushed) router.history.back();
     else navigate({ search: ((p: Record<string, unknown>) => ({ ...p, [param]: undefined })) as never, replace: true, state: {} as never, resetScroll: false });
-    focusRow(selected);
   };
 
   useEffect(() => {

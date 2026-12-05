@@ -612,6 +612,9 @@ test.describe("right column of a list page", () => {
     await expect(dialog.getByRole("button", { name: "Close rule details" })).not.toBeFocused();
     // The real case: the rule heading takes focus on Enter, and Tab from it never leaves the dialog.
     await page.keyboard.press("Escape");
+    // Esc goes Back in the history: the drawer is gone only when that ends. An Enter before it opens nothing (the page still
+    // has the row selected), and the Back then closes the drawer the heading was in.
+    await expect(dialog).toHaveCount(0);
     await expect(page.getByRole("row", { name: /eng/ })).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(dialog.getByRole("heading", { name: "eng" })).toBeFocused();

@@ -224,6 +224,10 @@ out=$(gotest usage_summary '^TestUsageSummaryOnClickHouse$' 2>&1) || { echo "$ou
 grep -q -- "--- PASS: TestUsageSummaryOnClickHouse" <<<"$out" || fail "3 usage summary test did not run: $(tail -5 <<<"$out")"
 out=$(gotest usage_missing '^TestUsageSummaryFallbackOnClickHouse$' 2>&1) || { echo "$out" | tail -30; fail "3 usage summary fallback on ClickHouse"; }
 grep -q -- "--- PASS: TestUsageSummaryFallbackOnClickHouse" <<<"$out" || fail "3 usage fallback test did not run: $(tail -5 <<<"$out")"
+# #565: a refusal by ambit-guard counts as refused and a withheld result as failed, in Usage and in Audit alike.
+scratch usage_guard
+out=$(gotest usage_guard '^TestUsageCountsGuardRefusalsLikeAudit$' 2>&1) || { echo "$out" | tail -30; fail "3 guard refusals in Usage and Audit on ClickHouse"; }
+grep -q -- "--- PASS: TestUsageCountsGuardRefusalsLikeAudit" <<<"$out" || fail "3 guard refusal test did not run: $(tail -5 <<<"$out")"
 pass "3 summary views: equal to the Usage query, one all-groups row, router rows, guard records leave Audit unchanged; compression records annotate their own Audit row (ClickHouse $(ch 'SELECT version()'))"
 
 # 4 · query cost (slow; a few GB of disk): SAVINGS_BENCH=1

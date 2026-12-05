@@ -182,6 +182,8 @@ func ConsoleTestLLMLiveMissing(ctx context.Context, live client.Reader, ns strin
 		for i := range list.Items {
 			liveByName[list.Items[i].GetName()] = &list.Items[i]
 		}
+	} else {
+		missing = append(missing, "AgentgatewayModel list") // even with no model object wanted, an unread namespace proves nothing
 	}
 	for _, o := range objs {
 		if o.GetKind() != "AgentgatewayModel" || (!llmModelObject(o) && o.GetLabels()[RouterLabel] == "") {
@@ -197,10 +199,14 @@ func ConsoleTestLLMLiveMissing(ctx context.Context, live client.Reader, ns strin
 	// version) still serves: it must carry the clause too.
 	want := map[string]bool{}
 	for _, o := range objs {
-		want[o.GetName()] = true
+		if o.GetKind() == "AgentgatewayModel" {
+			want[o.GetName()] = true
+		}
 	}
 	for name, cur := range liveByName {
-		if !want[name] && ownedByAmbit(cur) && !llmClauseOK(cur) {
+		// It must be a model object or a router that carries its clause: an object with no authorization block at all (and no
+		// router label) passes llmClauseOK, but it would serve a test key.
+		if !want[name] && ownedByAmbit(cur) && !((llmModelObject(cur) || cur.GetLabels()[RouterLabel] != "") && llmClauseOK(cur)) {
 			missing = append(missing, name)
 		}
 	}

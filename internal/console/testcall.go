@@ -187,7 +187,7 @@ func (g *GatewayClient) post(ctx context.Context, hc *http.Client, key *TestKey,
 	out := gwReply{status: resp.StatusCode, session: resp.Header.Get("Mcp-Session-Id")}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, testMaxResponse))
 	if err != nil { // the connection ended before the whole answer came: do not read half an answer as an answer
-		return gwReply{}, errors.New("the gateway cut off its reply")
+		return gwReply{session: out.session}, errors.New("the gateway cut off its reply") // the session is still closed by the caller
 	}
 	// The gateway refuses a tool the rules do not allow with HTTP 400 and a JSON-RPC error (-32602), so that body is read too.
 	if (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusBadRequest) && id != 0 {
@@ -374,11 +374,11 @@ func (g *GatewayClient) runServerTest(ctx context.Context, key *TestKey, server,
 	hc := g.press()
 	defer hc.CloseIdleConnections()
 	session, r, err := g.open(ctx, hc, key)
+	defer g.closeSession(ctx, hc, key, session) // also after an initialize whose reply was cut off: it may have made a session
 	if err != nil {
 		res.Text = clean(err.Error(), testTextLimit)
 		return res
 	}
-	defer g.closeSession(ctx, hc, key, session)
 	switch {
 	case r.status == http.StatusForbidden || r.status == http.StatusUnauthorized:
 		res.Outcome, res.Text = "refused", "The gateway did not accept the test key. Wait a moment and try again. If it happens again, tell an administrator."

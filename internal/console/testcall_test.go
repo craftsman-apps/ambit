@@ -45,6 +45,7 @@ type mockGateway struct {
 	// use which Model (by Model name); chatStatus/chatBody, when set, are the answer of the chat call.
 	probeNotLoaded int
 	chatCut        bool // the chat answer says 200 and a length, then the connection ends early
+	initCut        bool // the answer to initialize carries a session and is cut off before the length it announced
 	mcpCut         bool // the answer to tools/call is one whole stream event, then the connection ends before the length it announced
 	// pods > 1: a gateway of several pods. Every new connection goes to the next pod, and the last pod has not loaded the key:
 	// it answers 403 as before the key is loaded. chatNotLoaded: only the chat call gets that plain 403.
@@ -230,6 +231,13 @@ func (g *mockGateway) serve(w http.ResponseWriter, r *http.Request) {
 	tool := strings.TrimPrefix(req.Params.Name, "crm_")
 	switch req.Method {
 	case "initialize":
+		if g.initCut {
+			w.Header().Set("Mcp-Session-Id", "s1")
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Content-Length", "5000")
+			fmt.Fprint(w, "event: message\n")
+			return
+		}
 		reply(map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}, "serverInfo": map[string]any{"name": "crm"}})
 	case "tools/list":
 		var tools []map[string]any
@@ -737,5 +745,18 @@ func TestServerPressACutOffReplyIsAFailure(t *testing.T) {
 	}
 	if f.liveKeys(t) != 0 {
 		t.Error("the test key is still there")
+	}
+}
+
+// An initialize whose reply is cut off may have made a session: the press still ends it.
+func TestServerPressClosesTheSessionOfACutOffInitialize(t *testing.T) {
+	f := newTestFixture(t)
+	f.gw.initCut = true
+	res := decodeResult(t, f.call(t, "POST", "/api/test/server/crm/call", f.cookie("user01@acme.com", RoleViewer), map[string]any{"tool": "read"}))
+	if res.Outcome != "failed" || !strings.Contains(res.Text, "cut off") {
+		t.Errorf("%+v", res)
+	}
+	if f.gw.deletes != 1 {
+		t.Errorf("the session of the cut-off initialize was not closed: %d", f.gw.deletes)
 	}
 }

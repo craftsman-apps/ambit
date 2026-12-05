@@ -314,7 +314,20 @@ func TestLiveLLMClauseReadsModelsWithOneList(t *testing.T) {
 	if m := missing(); len(m) != 1 || m[0] != "old-name" {
 		t.Errorf("an Ambit model object without the clause that the controller no longer wants must be found: %v", m)
 	}
+	bare := stale.DeepCopy() // an Ambit object with no authorization block and no router label would serve a test key
+	bare.SetName("old-bare")
+	bare.SetResourceVersion("")
+	unstructured.RemoveNestedField(bare.Object, "spec", "policies", "authorization")
+	if err := r.Create(t.Context(), bare); err != nil {
+		t.Fatal(err)
+	}
+	if m := missing(); len(m) != 2 {
+		t.Errorf("a stale Ambit object with no authorization block must be found too: %v", m)
+	}
 	listErr = context.DeadlineExceeded
+	if m := ConsoleTestLLMLiveMissing(t.Context(), r, "ns", nil); !slices.Contains(m, "AgentgatewayModel list") {
+		t.Errorf("a failed List with no model object wanted must prove nothing: %v", m)
+	}
 	if m := missing(); len(m) < len(objs) {
 		t.Errorf("a failed List must leave every model object unproven: %v", m)
 	}

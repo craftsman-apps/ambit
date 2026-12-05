@@ -246,7 +246,7 @@ export function AuditPage() {
               <option value="">Any</option><option value="private">Private</option><option value="public">Public</option></select></label></>}
           <label><span className="mb-1 block text-muted">From (UTC)</span><input id="audit-from" type="date" className={field} value={form.from} onChange={(e) => setForm({ ...form, from: e.target.value })} /></label>
           <label><span className="mb-1 block text-muted">To (UTC, inclusive)</span><input id="audit-to" type="date" className={field} value={form.to} onChange={(e) => setForm({ ...form, to: e.target.value })} /></label>
-          <Button type="submit" className="w-auto" disabled={res.isFetching || apps.isFetching || refs.isFetching}>{res.isFetching || apps.isFetching || refs.isFetching ? "Searching…" : "Search"}</Button>
+          <Button type="submit" className="w-auto" disabled={res.isFetching || apps.isFetching || refs.isFetching || prs.isFetching}>{res.isFetching || apps.isFetching || refs.isFetching || prs.isFetching ? "Searching…" : "Search"}</Button>
         </form>
         {droppedKey && <p className="text-bad" role="alert" data-testid="bad-key">Something that looks like a key was removed and not sent: a key in a link or a search box would leak. Pick a key by its name from the Key list.</p>}
         <WouldRefuseSummary />

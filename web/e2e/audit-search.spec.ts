@@ -285,6 +285,7 @@ test("the Audit page lists the presses of the test buttons, the refused ones too
   await expect(rows.nth(1)).toContainText("server/crm · call read");
   await expect(rows.nth(1)).toContainText("kkkkkkkkkkkk");
   await expect(rows.nth(1)).toContainText("deleted");
+  await expect(rows.nth(1)).not.toContainText("not deleted");
   expect(Object.fromEntries(seen.at(-1)!)).toMatchObject({ tests: "true", email: "", from: "2026-12-03", to: "2026-12-05" });
   await page.reload(); // the search is in the address: the list is back
   await expect(page.getByTestId("test-presses").locator("tbody tr")).toHaveCount(2);

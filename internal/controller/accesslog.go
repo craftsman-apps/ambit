@@ -229,14 +229,8 @@ type logState struct {
 // ambit-offboarded as it is now, the pass's deletions, and ambit-access-log when it was deleted (with the values
 // it was last written with). It runs before the steps of a change and on every poll of the gate.
 func (r *Reconciler) urgent(ctx context.Context) error {
-	p, err := r.offboarding(ctx)
-	if err != nil {
+	if err := r.applyOffboarding(ctx); err != nil {
 		return err
-	}
-	if p != nil {
-		if _, _, err := r.applyAll(ctx, []*unstructured.Unstructured{p}, map[string]metav1.Condition{}); err != nil {
-			return err
-		}
 	}
 	if r.deletions != nil {
 		if err := r.deletions(ctx); err != nil {
@@ -256,16 +250,31 @@ func (r *Reconciler) urgent(ctx context.Context) error {
 	for _, name := range names {
 		current := &unstructured.Unstructured{}
 		current.SetGroupVersionKind(AgentgatewayPolicyGVK)
-		err = r.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name}, current)
+		err := r.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name}, current)
 		if apierrors.IsNotFound(err) {
-			_, err = r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields)
-			return err
+			// The access log is evidence: a write that fails never holds back what comes after (the rules of the change). The
+			// steps of the pass write it again.
+			if _, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields); err != nil {
+				log.FromContext(ctx).Error(err, "the access log policy was deleted and could not be written again; the next pass tries again")
+			}
+			return nil
 		}
 		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// applyOffboarding writes the policy that refuses deactivated people, from ambit-offboarded as it is now. It needs nothing else:
+// no access log, no audit-only room, no other object of the pass.
+func (r *Reconciler) applyOffboarding(ctx context.Context) error {
+	p, err := r.offboarding(ctx)
+	if err != nil || p == nil {
+		return err
+	}
+	_, _, err = r.applyAll(ctx, []*unstructured.Unstructured{p}, map[string]metav1.Condition{})
+	return err
 }
 
 // accessLogSyncFailed counts the writes of the refusal lists into the access log that failed (the next pass tries again).

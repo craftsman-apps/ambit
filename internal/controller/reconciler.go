@@ -282,6 +282,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	if mode == "audit" {
 		room, err := r.auditRoom(ctx)
 		if err != nil {
+			// The base of the access log is unreadable: the pass stops, but offboarding does not wait for it.
+			if oerr := r.applyOffboarding(ctx); oerr != nil {
+				log.FromContext(ctx).Error(oerr, "apply the offboarding policy")
+			}
 			return reconcile.Result{}, err
 		}
 		var big *AuditTooLargeError
@@ -747,6 +751,9 @@ func (r *Reconciler) offboarding(ctx context.Context) (*unstructured.Unstructure
 // applyAll applies every generated object. It returns the agentgateway Models and Policies it wrote, with the
 // generation each write returned, for the activation gate.
 func (r *Reconciler) applyAll(ctx context.Context, objs []*unstructured.Unstructured, conds map[string]metav1.Condition) (applyFailed bool, written []gated, err error) {
+	// A shared object (no owner) that the API server refuses must not hold back the objects after it, the offboarding policy among
+	// them: the first such error is returned after every object was tried.
+	var sharedErr error
 	for _, desired := range objs {
 		name, kind := desired.GetName(), desired.GetKind()
 		owner := controllerOwner(desired) // "" for the shared MCP backend and policy
@@ -769,7 +776,10 @@ func (r *Reconciler) applyAll(ctx context.Context, objs []*unstructured.Unstruct
 		if err := r.Patch(ctx, desired, client.Apply, fieldOwner, client.ForceOwnership); err != nil {
 			log.FromContext(ctx).Error(err, "apply generated object", "kind", kind, "name", name)
 			if owner == "" {
-				return applyFailed, written, err
+				if sharedErr == nil {
+					sharedErr = err
+				}
+				continue
 			}
 			conds[owner] = cond(metav1.ConditionFalse, "ApplyFailed", err.Error())
 			applyFailed = true
@@ -791,7 +801,7 @@ func (r *Reconciler) applyAll(ctx context.Context, objs []*unstructured.Unstruct
 			conds[owner] = mcpServerCondition(current)
 		}
 	}
-	return applyFailed, written, nil
+	return applyFailed, written, sharedErr
 }
 
 // attachesToAbsentTarget is true for a policy that targets an AgentgatewayBackend (or one of its targets, by

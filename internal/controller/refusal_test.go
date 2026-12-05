@@ -1,0 +1,268 @@
+package controller
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/google/cel-go/cel"
+	"github.com/google/cel-go/common/types"
+	"github.com/google/cel-go/ext"
+	"k8s.io/apiserver/pkg/cel/library"
+)
+
+// refusalCatalog: gpt for eng; gemma for everyone signed in, with no price while eng has a dollar limit; secret with no rule;
+// the MCP server "time" whole for ml and its tool "now" for eng.
+func refusalCatalog(t *testing.T, enforce bool) RefusalInput {
+	t.Helper()
+	models := []v1.Model{model("gpt", "openai/gpt"), model("gemma", "google/gemma"), model("secret", "x/secret")}
+	rules := []v1.AccessRule{rule("eng-gpt", []string{"eng"}, false, "gpt"), rule("all-gemma", nil, true, "gemma"),
+		toolRule("ml-time", []string{"ml"}, false, v1.ServerAccess{Name: "time"}),
+		toolRule("eng-now", []string{"eng"}, false, v1.ServerAccess{Name: "time", Tools: []string{"now"}})}
+	res := Compile(models, []v1.Server{server("time", "stdio")}, rules, route)
+	prices := map[string]v1.ModelPrice{"openai/gpt": {InputPerMillionTokens: "1", OutputPerMillionTokens: "2"}}
+	refused := RefuseUnpriced(&res, models, prices, []string{"eng"})
+	hosts := RefusalHosts{LLM: "llm.example.com", MCP: "mcp.example.com", Public: "mcp-public.example.com"}
+	in := RefusalInputOf(res, refused, hosts, false, enforce)
+	in.Offboarded = []string{"gone@example.com"}
+	in.Stopped = Stopped{Agents: []string{"stopped-bot"}, Grants: []string{"grant-1"}}
+	return in
+}
+
+var refusalEnv = func() *cel.Env {
+	env, err := cel.NewEnv(ext.Strings(), library.CIDR(), cel.Variable("request", cel.DynType), cel.Variable("response", cel.DynType),
+		cel.Variable("jwt", cel.DynType), cel.Variable("apiKey", cel.DynType), cel.Variable("mcp", cel.DynType), cel.Variable("llm", cel.DynType),
+		cel.Variable("source", cel.DynType))
+	if err != nil {
+		panic(err)
+	}
+	return env
+}()
+
+// req is one gateway record's activation, as agentgateway gives it to an access-log attribute (cel-go here: the e2e
+// step test/steprefusal.sh checks the same on a real gateway).
+type req struct {
+	host         string
+	code         int64
+	headers      map[string]any
+	key, jwt     map[string]any
+	tool         []string // target, name; nil: no tool (tools/list, an LLM request)
+	model        string
+	sourceAddr   string
+	isLLMRequest bool
+}
+
+func (r req) eval(t *testing.T, expr string) string {
+	t.Helper()
+	ast, iss := refusalEnv.Compile(expr)
+	if iss.Err() != nil {
+		t.Fatalf("does not compile: %v\n%s", iss.Err(), expr)
+	}
+	prg, err := refusalEnv.Program(ast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcp, llm := map[string]any{}, map[string]any{}
+	if r.tool != nil {
+		mcp["tool"] = map[string]any{"target": r.tool[0], "name": r.tool[1]}
+	}
+	if r.isLLMRequest {
+		llm["requestModel"] = r.model
+	}
+	jwt, key, headers := r.jwt, r.key, r.headers
+	if jwt == nil {
+		jwt = map[string]any{}
+	}
+	if key == nil {
+		key = map[string]any{}
+	}
+	if headers == nil {
+		headers = map[string]any{}
+	}
+	v, _, err := prg.Eval(map[string]any{
+		"request":  map[string]any{"host": r.host, "headers": headers, "startTime": types.Timestamp{Time: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}},
+		"response": map[string]any{"code": r.code}, "jwt": jwt, "apiKey": key, "mcp": mcp, "llm": llm,
+		"source": map[string]any{"address": cmpDefault(r.sourceAddr, "10.1.2.3")}})
+	if err != nil {
+		return "ERROR: " + err.Error() // agentgateway leaves an attribute out when its expression fails
+	}
+	return fmt.Sprint(v.Value())
+}
+
+func cmpDefault(s, d string) string {
+	if s == "" {
+		return d
+	}
+	return s
+}
+
+var (
+	validUntil = "2027-01-01T00:00:00Z"
+	personKey  = func(email string, groups ...any) map[string]any {
+		return map[string]any{"keyId": "k1", "until": validUntil, "email": email, "groups": groups}
+	}
+	secretKey = map[string]any{"x-api-key": "ambit_Ab12CdEfGhIjKlMnOpQrStUvWxYz0123456789ABCDEF"}
+)
+
+func TestRefusalReasonsOfModelRequests(t *testing.T) {
+	expr, left := RefusalExpr(refusalCatalog(t, true))
+	if len(left) != 0 {
+		t.Fatalf("left out: %v", left)
+	}
+	llm := func(code int64, model string, key map[string]any) req {
+		return req{host: "llm.example.com", code: code, key: key, headers: secretKey, model: model, isLLMRequest: true}
+	}
+	withKey := func(email string, groups ...any) map[string]any { return personKey(email, groups...) }
+	for _, c := range []struct {
+		name string
+		r    req
+		want string
+	}{
+		{"a model request that was served", llm(200, "openai/gpt", withKey("a@example.com", "eng")), ""},
+		{"a key that is not known", req{host: "llm.example.com", code: 403, headers: secretKey, model: "openai/gpt"}, "invalid-key"},
+		{"no key and no token", req{host: "llm.example.com", code: 403, model: "openai/gpt"}, "no-credentials"},
+		{"a token with no email", req{host: "llm.example.com", code: 403, jwt: map[string]any{"sub": "s"}}, "no-credentials"},
+		{"a person with no rule for the model", llm(403, "x/secret", withKey("a@example.com", "eng")), "no-rule"},
+		{"a model the person's group may not use", llm(403, "openai/gpt", withKey("a@example.com", "sales")), "no-rule"},
+		{"an offboarded person (rules would allow)", llm(403, "openai/gpt", withKey("gone@example.com", "eng")), "offboarded"},
+		{"an offboarded person with a token", req{host: "llm.example.com", code: 403, jwt: map[string]any{"sub": "s", "email": "Gone@Example.com", "groups": []any{"eng"}}, model: "openai/gpt", isLLMRequest: true}, "offboarded"},
+		{"a stopped agent's key", llm(403, "openai/gpt", map[string]any{"keyId": "k1", "until": validUntil, "email": "a@example.com", "groups": []any{"eng"}, "agent": "stopped-bot"}), "agent-stopped"},
+		{"a stopped agent's OAuth grant", req{host: "llm.example.com", code: 403, jwt: map[string]any{"sub": "s", "email": "a@example.com", "iss": "https://auth.example.com", "ambit_grant": "grant-1"}, model: "openai/gpt"}, "no-rule"}, // no issuer in this catalog: tokens do not name agents
+		{"an unpriced model under a dollar limit", llm(403, "google/gemma", withKey("a@example.com", "eng")), "unpriced-model"},
+		{"an unpriced model for a group with no dollar limit", llm(200, "google/gemma", withKey("a@example.com", "sales")), ""},
+		{"a console test key on the model route", llm(403, "openai/gpt", map[string]any{"keyId": "k1", "until": validUntil, "email": "a@example.com", "groups": []any{"eng"}, "consoleTest": true}), "console-test"},
+		{"the console answers 401 itself", req{host: "console.example.com", code: 401}, ""},
+		{"the console answers 403 itself", req{host: "console.example.com", code: 403, headers: secretKey}, ""},
+		{"a 429 is a limit, not a refusal reason", llm(429, "openai/gpt", withKey("a@example.com", "eng")), ""},
+		{"a model provider's 500", llm(500, "openai/gpt", withKey("a@example.com", "eng")), ""},
+	} {
+		if got := c.r.eval(t, expr); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestRefusalReasonsOfToolCalls(t *testing.T) {
+	expr, _ := RefusalExpr(refusalCatalog(t, true))
+	call := func(code int64, key map[string]any, tool ...string) req {
+		return req{host: "mcp.example.com", code: code, key: key, tool: tool, headers: secretKey}
+	}
+	agent := func(scope ...any) map[string]any {
+		return map[string]any{"keyId": "k1", "until": validUntil, "email": "a@example.com", "groups": []any{"ml"}, "agent": "bot-x", "agentScope": scope}
+	}
+	for _, c := range []struct {
+		name string
+		r    req
+		want string
+	}{
+		{"an allowed call", call(200, personKey("a@example.com", "ml"), "time", "now"), ""},
+		{"tools/list", call(200, personKey("a@example.com", "ml")), ""},
+		{"a tool no rule grants (a JSON-RPC error, status 200)", call(200, personKey("a@example.com", "sales"), "time", "now"), "no-rule"},
+		{"the other tool of a per-tool grant", call(200, personKey("a@example.com", "eng"), "time", "zone"), "no-rule"},
+		{"a tool outside the agent's scope", call(200, agent("time/zone"), "time", "now"), "agent-scope"},
+		{"a tool inside the agent's scope", call(200, agent("time"), "time", "now"), ""},
+		{"a console test key for another tool", call(200, map[string]any{"keyId": "k1", "until": validUntil, "email": "a@example.com", "groups": []any{"ml"}, "consoleTest": true, "consoleTestTargets": []any{"tool:time/zone"}}, "time", "now"), "console-test"},
+		{"a console test key for its tool", call(200, map[string]any{"keyId": "k1", "until": validUntil, "email": "a@example.com", "groups": []any{"ml"}, "consoleTest": true, "consoleTestTargets": []any{"tool:time/now"}}, "time", "now"), ""},
+		{"an agent key from outside its source ranges", call(403, map[string]any{"keyId": "k1", "until": validUntil, "email": "a@example.com", "groups": []any{"ml"}, "agent": "bot-x", "agentScope": []any{"time"}, "sourceRanges": []any{"192.0.2.0/24"}}), "source-range"},
+		{"an agent key inside its source ranges", call(200, map[string]any{"keyId": "k1", "until": validUntil, "email": "a@example.com", "groups": []any{"ml"}, "agent": "bot-x", "agentScope": []any{"time"}, "sourceRanges": []any{"10.1.0.0/16"}}, "time", "now"), ""},
+		{"a stopped agent, before its keys were deleted", call(403, map[string]any{"keyId": "k1", "until": validUntil, "email": "a@example.com", "groups": []any{"ml"}, "agent": "stopped-bot", "agentScope": []any{"time"}}, "time", "now"), "agent-stopped"},
+		{"a key that a stop deleted", call(403, nil, "time", "now"), "invalid-key"},
+		{"an offboarded person calling a tool they may use", call(403, personKey("gone@example.com", "ml"), "time", "now"), "offboarded"},
+		{"a refusal no reason explains", call(403, personKey("a@example.com", "ml")), "denied"},
+	} {
+		if got := c.r.eval(t, expr); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// In audit-only mode no AccessRule refuses, so no-rule is never told; the agent's scope and the lists still are.
+func TestRefusalInAuditOnlyMode(t *testing.T) {
+	expr, _ := RefusalExpr(refusalCatalog(t, false))
+	for _, c := range []struct {
+		name string
+		r    req
+		want string
+	}{
+		{"a tool no rule grants is served", req{host: "mcp.example.com", code: 200, key: personKey("a@example.com", "sales"), tool: []string{"time", "now"}}, ""},
+		{"a model no rule grants is served", req{host: "llm.example.com", code: 200, key: personKey("a@example.com", "sales"), isLLMRequest: true, model: "x/secret"}, ""},
+		{"a refusal with no other reason", req{host: "llm.example.com", code: 403, headers: secretKey, key: personKey("a@example.com", "sales"), isLLMRequest: true, model: "x/secret"}, "denied"},
+		{"the agent's scope is still enforced", req{host: "mcp.example.com", code: 200, tool: []string{"time", "now"},
+			key: map[string]any{"keyId": "k1", "until": validUntil, "email": "a@example.com", "groups": []any{"ml"}, "agent": "bot-x", "agentScope": []any{"time/zone"}}}, "agent-scope"},
+		{"an offboarded person is still refused", req{host: "llm.example.com", code: 403, headers: secretKey, key: personKey("gone@example.com", "eng"), isLLMRequest: true, model: "openai/gpt"}, "offboarded"},
+	} {
+		if got := c.r.eval(t, expr); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// The front door's Gateway speaks only for its own host and uses the public scope clause: a token without the agent
+// issuer is refused there.
+func TestRefusalOnTheFrontDoor(t *testing.T) {
+	in := refusalCatalog(t, true)
+	pub := in
+	pub.Public = true
+	expr, _ := RefusalExpr(pub)
+	key := personKey("a@example.com", "ml")
+	for _, c := range []struct {
+		name string
+		r    req
+		want string
+	}{
+		{"an allowed call", req{host: "mcp-public.example.com", code: 200, key: key, tool: []string{"time", "now"}}, ""},
+		{"a wrong key", req{host: "mcp-public.example.com", code: 403, headers: secretKey}, "invalid-key"},
+		{"the private MCP host is not this Gateway's", req{host: "mcp.example.com", code: 403, headers: secretKey}, ""},
+		{"a sign-in host request", req{host: "auth.example.com", code: 403}, ""},
+	} {
+		if got := c.r.eval(t, expr); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// A list that does not fit one field is left out, with its reason; what stays is never wrong: a request the left-out list
+// would explain is "denied", not "no-rule".
+func TestRefusalWhenTheListsDoNotFit(t *testing.T) {
+	in := refusalCatalog(t, true)
+	for i := 0; i < 600; i++ {
+		in.Offboarded = append(in.Offboarded, fmt.Sprintf("person-with-a-long-name-%04d@example.com", i))
+	}
+	expr, left := RefusalExpr(in)
+	if len(expr) > refusalMaxChars {
+		t.Errorf("%d characters, at most %d", len(expr), refusalMaxChars)
+	}
+	if !strings.Contains(strings.Join(left, " "), "offboarded") {
+		t.Errorf("left out: %v", left)
+	}
+	r := req{host: "llm.example.com", code: 403, headers: secretKey, key: personKey("person-with-a-long-name-0001@example.com", "sales"), isLLMRequest: true, model: "x/secret"}
+	if got := r.eval(t, expr); got != "denied" {
+		t.Errorf("a refusal the left-out list would explain: %q, want denied", got)
+	}
+	// still told: the credentials and the agent's scope
+	r = req{host: "llm.example.com", code: 403, headers: secretKey}
+	if got := r.eval(t, expr); got != "invalid-key" {
+		t.Errorf("invalid key: %q", got)
+	}
+}
+
+// The expression holds codes and the names the operator wrote into the cluster, never a value of the request.
+func TestRefusalRecordsNoRequestContent(t *testing.T) {
+	expr, _ := RefusalExpr(refusalCatalog(t, true))
+	for _, bad := range []string{"request.body", "llmRequest", "mcp.params", "mcp.result", "request.headers[\"authorization\"]", "x-api-key\"]"} {
+		if strings.Contains(expr, bad) && !strings.Contains(expr, "startsWith(\"Bearer ambit_\")") {
+			t.Errorf("the expression reads %s", bad)
+		}
+	}
+	for _, r := range []req{
+		{host: "llm.example.com", code: 403, headers: secretKey},
+		{host: "mcp.example.com", code: 403, headers: secretKey, key: personKey("a@example.com", "ml"), tool: []string{"time", "now"}},
+	} {
+		got := r.eval(t, expr)
+		if strings.Contains(got, "ambit_") || strings.Contains(got, "@") || len(got) > 20 {
+			t.Errorf("the value %q is not a code", got)
+		}
+	}
+}

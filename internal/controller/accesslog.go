@@ -71,8 +71,8 @@ func accessLogPolicy(base *corev1.ConfigMap, mode, rulesVersion string, fields [
 // the rules of the private Gateways only, never the public one: its records say "enforce" and carry no "would be
 // refused" fields. Every other attribute is the private policy's, so a public request is recorded with the same identity
 // and MCP fields as a private one.
-func publicAccessLogPolicy(base *corev1.ConfigMap, rulesVersion, gateway string) (*unstructured.Unstructured, error) {
-	p, err := accessLogPolicy(base, "enforce", rulesVersion, nil)
+func publicAccessLogPolicy(base *corev1.ConfigMap, rulesVersion, gateway string, fields []any) (*unstructured.Unstructured, error) {
+	p, err := accessLogPolicy(base, "enforce", rulesVersion, fields)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +132,14 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: AccessLogBase}, &base); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
-	policies, err := accessLogPolicies(&base, mode, rulesVersion, fields, r.PublicGateway)
+	// The reasons of refusals (ambit.refusal, ambit.limit): the lists of offboarded people and stopped agents are read now,
+	// so that every write of the policy carries the lists as they are.
+	lists, err := r.refusalLists(ctx)
+	if err != nil {
+		return nil, err
+	}
+	all, publicFields := r.refusalFields(&base, lists)
+	policies, err := accessLogPolicies(&base, mode, rulesVersion, append(slices.Clone(fields), all...), publicFields, r.PublicGateway)
 	if err != nil {
 		return nil, err
 	}
@@ -153,19 +160,19 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 			return nil, err
 		}
 	}
-	r.accessLog = &logState{mode, rulesVersion, fields}
+	r.accessLog = &logState{mode: mode, rulesVersion: rulesVersion, fields: fields, lists: lists}
 	return written, nil
 }
 
 // accessLogPolicies is the policy of every Gateway: ambit-access-log, and with a public Gateway ambit-public-access-log.
-func accessLogPolicies(base *corev1.ConfigMap, mode, rulesVersion string, fields []any, publicGateway string) ([]*unstructured.Unstructured, error) {
+func accessLogPolicies(base *corev1.ConfigMap, mode, rulesVersion string, fields, publicFields []any, publicGateway string) ([]*unstructured.Unstructured, error) {
 	p, err := accessLogPolicy(base, mode, rulesVersion, fields)
 	if err != nil {
 		return nil, err
 	}
 	out := []*unstructured.Unstructured{p}
 	if publicGateway != "" {
-		q, err := publicAccessLogPolicy(base, rulesVersion, publicGateway)
+		q, err := publicAccessLogPolicy(base, rulesVersion, publicGateway, publicFields)
 		if err != nil {
 			return nil, err
 		}
@@ -205,6 +212,7 @@ func (r *Reconciler) auditRoom(ctx context.Context) (int, error) {
 type logState struct {
 	mode, rulesVersion string
 	fields             []any
+	lists              refusalLists // the offboarded people and stopped agents it carries
 }
 
 // urgent applies what a change waiting for agentgateway must never hold back: the offboarding policy, from
@@ -382,7 +390,7 @@ func (s *AccessLogStartup) ensure(ctx context.Context) error {
 			return err
 		}
 	}
-	policies, err := accessLogPolicies(&base, "enforce", RulesVersion(live), nil, s.PublicGateway)
+	policies, err := accessLogPolicies(&base, "enforce", RulesVersion(live), nil, nil, s.PublicGateway)
 	if err != nil {
 		return err
 	}

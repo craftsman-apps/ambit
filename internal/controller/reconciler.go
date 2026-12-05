@@ -91,6 +91,7 @@ type Reconciler struct {
 	carried          map[string]bool             // "<kind>/<name>" of what an ended wait still waited for; the next pass waits for it too
 	stalled          *stalledStep                // the step a change stopped at (single worker, no lock)
 	gateRetry        time.Duration               // the last wait before trying a stopped change again
+	refusal          *refusalStatic              // what the refusal fields are made of besides the lists (set by every pass)
 	accessLog        *logState                   // the mode and rules version ambit-access-log was last written with
 	deletions        func(context.Context) error // this pass's deletions of objects no longer generated; urgent runs them
 }
@@ -172,7 +173,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	all := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: r.Namespace, Name: "all"}}}
 	})
-	offboarded := predicate.NewPredicateFuncs(func(o client.Object) bool { return o.GetName() == OffboardedConfigMap || o.GetName() == AccessLogBase })
+	offboarded := predicate.NewPredicateFuncs(func(o client.Object) bool {
+		return o.GetName() == OffboardedConfigMap || o.GetName() == AccessLogBase || o.GetName() == StopsConfigMap
+	})
 	b := ctrl.NewControllerManagedBy(mgr).Named("ambit").
 		Watches(&corev1.ConfigMap{}, all, builder.WithPredicates(offboarded)).
 		// Only spec changes of Ambit objects: our own status writes must not trigger another pass.
@@ -275,6 +278,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	mode, version := r.accessMode(), RulesVersion(res.Objects)
 	var fields []any // audit mode: what each access-log record says the rules in force would have done
 	var tooLarge *metav1.Condition
+	enforced := res // the enforce compile, which audit-only mode replaces below: the refusal reasons read the rules from it
 	if mode == "audit" {
 		room, err := r.auditRoom(ctx)
 		if err != nil {
@@ -290,6 +294,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		default:
 			res.Objects = RelaxForAudit(res, refused, func(a *Result) { CompileRouters(routers.Items, models.Items, a, r.Route, refused, ci) })
 		}
+	}
+	// The reasons of refusals (#564). A change of the offboarded or stopped lists is written first, with the rules still in
+	// force, so that a refusal by the new policy is not recorded as one nobody explains; the rules of this pass go in the
+	// step "access log", after the rules are written.
+	if r.accessLog != nil && r.refusal != nil {
+		if now, err := r.refusalLists(ctx); err != nil {
+			return reconcile.Result{}, err
+		} else if !now.equal(r.accessLog.lists) {
+			if _, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields); err != nil {
+				return reconcile.Result{}, err
+			}
+		}
+	}
+	r.refusal = &refusalStatic{
+		private: RefusalInputOf(enforced, refused, RefusalHosts{}, false, mode != "audit"),
+		public:  RefusalInputOf(enforced, refused, RefusalHosts{}, true, true),
+	}
+	if r.RateLimit.Service != "" {
+		r.refusal.limits = LimitFields(budgets.Items)
 	}
 	classify := dep != nil && len(routerCfg.Routers) > 0
 	if dep != nil {
@@ -348,7 +371,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		steps[0], steps[1] = steps[1], steps[0]
 	}
 	if r.accessLog == nil && published.Data["mode"] != "" { // after a restart: the values in force
-		r.accessLog = &logState{published.Data["mode"], published.Data["rulesVersion"], nil}
+		r.accessLog = &logState{mode: published.Data["mode"], rulesVersion: published.Data["rulesVersion"]}
 		if published.Data["mode"] == "audit" { // the current rules' fields: the published ones are not kept
 			r.accessLog.fields = fields
 		}

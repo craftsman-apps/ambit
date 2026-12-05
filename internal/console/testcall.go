@@ -183,7 +183,8 @@ func (g *GatewayClient) post(ctx context.Context, key *TestKey, session string, 
 	defer resp.Body.Close()
 	out := gwReply{status: resp.StatusCode, session: resp.Header.Get("Mcp-Session-Id")}
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, testMaxResponse))
-	if resp.StatusCode == http.StatusOK && id != 0 {
+	// The gateway refuses a tool the rules do not allow with HTTP 400 and a JSON-RPC error (-32602), so that body is read too.
+	if (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusBadRequest) && id != 0 {
 		_ = json.Unmarshal(jsonOf(resp.Header.Get("Content-Type"), data), &out.rpc)
 	}
 	return out, nil
@@ -419,6 +420,13 @@ func listedName(server, wire string) string {
 	return strings.TrimPrefix(clean(wire, 120), server+"_")
 }
 
+// rpcInvalidParams is the JSON-RPC code the gateway answers for a tool that is unknown to the person (the rules hide it).
+const rpcInvalidParams = -32602
+
+// missingArguments recognizes a tool error that says a required argument is missing, in the words of the common MCP SDKs. A
+// heuristic: a tool that words it differently is shown as the tool's own error, which is still true.
+var missingArguments = regexp.MustCompile(`(?i)input validation|required property|missing required|required argument|required parameter|field required|invalid arguments`)
+
 func (g *GatewayClient) callTool(ctx context.Context, key *TestKey, session, server, tool string, res TestResult) TestResult {
 	t0 := time.Now()
 	r, err := g.post(ctx, key, session, 3, "tools/call", map[string]any{"name": server + "_" + tool, "arguments": map[string]any{}})
@@ -427,7 +435,9 @@ func (g *GatewayClient) callTool(ctx context.Context, key *TestKey, session, ser
 		return res
 	}
 	took := fmt.Sprintf("%.1f s", time.Since(t0).Seconds())
-	if r.status == http.StatusForbidden || (r.rpc.Error != nil) {
+	// Refused: HTTP 403, or the gateway's JSON-RPC error -32602 (an unknown or not allowed tool). Another protocol error (a
+	// timeout of the server, for example) is a failure.
+	if r.status == http.StatusForbidden || (r.rpc.Error != nil && r.rpc.Error.Code == rpcInvalidParams) {
 		res.Outcome, res.Text = "refused", tool+" is not allowed for you: no access rule lets you use this tool, or the tool needs a sign-in of yours at the server (My connections)."
 		return res
 	}
@@ -447,6 +457,11 @@ func (g *GatewayClient) callTool(ctx context.Context, key *TestKey, session, ser
 			first = clean(p.Text, testReplyLimit)
 			break
 		}
+	}
+	if c.IsError && missingArguments.MatchString(first) {
+		// The call reached the server and the rules allowed it; the test sends no arguments, so the tool says what it lacks.
+		res.Outcome, res.Text = "reached", "Reached "+tool+". It needs arguments that the test does not send."
+		return res
 	}
 	if c.IsError {
 		res.Text = tool + " returned an error: " + first + " (The test sends no arguments.)"

@@ -159,8 +159,9 @@ function TestButtons({ s }: { s: ServerView }) {
         {press.isPending && <span className="text-muted">Checking...</span>}
         {press.isError && <span className="text-bad">{errorText(press.error, "this test")}</span>}
         {press.data && !press.isPending && (
-          <span className={press.data.outcome === "answered" ? "" : press.data.outcome === "refused" ? "text-warn" : "text-bad"}>
-            <span className="font-medium">{press.data.outcome === "answered" ? "Answered. " : press.data.outcome === "refused" ? "Refused. " : "Failed. "}</span>{press.data.text}
+          <span className={press.data.outcome === "answered" || press.data.outcome === "reached" ? "" : press.data.outcome === "refused" ? "text-warn" : "text-bad"}>
+            {/* "reached": the call got to the tool and the rules allowed it; the text says what the tool lacked, so no label */}
+            {press.data.outcome !== "reached" && <span className="font-medium">{press.data.outcome === "answered" ? "Answered. " : press.data.outcome === "refused" ? "Refused. " : "Failed. "}</span>}{press.data.text}
           </span>
         )}
       </div>

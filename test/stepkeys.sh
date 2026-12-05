@@ -255,7 +255,7 @@ wait_for 90 'try_tools "$TK"; [[ $TOOLS == *time_get_current_time* ]]' || fail "
 [[ "$TOOLS" == time_get_current_time ]] || fail "8c the test key lists more than its one tool: $TOOLS"
 CONVERT='{"source_timezone":"UTC","time":"12:00","target_timezone":"Asia/Seoul"}'
 mcp_open "$TK"
-r=$(call time_get_current_time '{"timezone":"Asia/Seoul"}'); [[ "$r" == ok* ]] || fail "8c the listed tool was not answered: $r"
+r=$(call time_get_current_time '{"timezone":"Asia/Seoul"}'); [[ "$r" == ok*Asia/Seoul* ]] || fail "8c the listed tool was not answered: $r"
 r=$(call time_convert_time "$CONVERT"); [[ "$r" == error* ]] || fail "8c another tool of the same server was answered: $r"
 r=$(call everything_echo '{"message":"hello"}'); [[ "$r" == error* ]] || fail "8c a tool of another server was answered: $r"
 mcp_open "$(token user09)"
@@ -263,7 +263,9 @@ r=$(call time_convert_time "$CONVERT"); [[ "$r" == ok* ]] || fail "8c control: u
 r=$(call everything_echo '{"message":"hello"}'); [[ "$r" == ok* ]] || fail "8c control: user09's own token is refused for everything_echo: $r"
 # After its until time the gateway refuses the key on the next request (the key is still in its Secret)
 [[ $(mcp_status "$TK") == 200 ]] || fail "8c the test key is refused before its until time"
-while (( $(date +%s) <= FEND + 3 )); do sleep 2; done
+while (( $(date +%s) <= FEND + 5 )); do sleep 2; done
+# the Secret is still there (the console's repair would remove a test key older than two minutes): the refusal is the gateway's check of until
+console_kubectl get secret "ambit-key-$FKID" >/dev/null || fail "8c the test key's Secret is gone, so a refusal after its until time shows nothing"
 c=$(mcp_status "$TK"); [[ "$c" == 401 || "$c" == 403 ]] || fail "8c the test key was not refused after its until time: HTTP $c"
 [[ $(mcp_status "$(token user09)") == 200 ]] || fail "8c control: user09's own token is refused after the key ended"
 drop_forged_keys

@@ -432,10 +432,10 @@ pass "12 ratelimit port 8080: a pod with no label and a pod of the private Gatew
 # --- 13 · a console test key is for the private Gateway only (#559): the public Gateway refuses it
 # The key is made first and a real key after it (as in 4b of stepkeys): once the public pods accept the real key they have loaded the
 # test key too, so its refusal is the clause and not a key that is not known yet. The private route accepts the same test key.
-forge_test_key admin@ambit.local '[]' '["tool:time/get_current_time"]' 240; TK=$FKEY
+forge_test_key admin@ambit.local '[]' '["tool:time/get_current_time"]' 330; TK=$FKEY
 mkkey fd-mcp-13 mcp; K13=$KEY
 for port in "$PA" "$PB"; do wait_for 90 '[[ $(pubk "$port" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $K13") == ok ]]' || fail "13 the control key does not work on the public Gateway"; done
-wait_for 90 '[[ $(command curl -s -o /dev/null -w "%{http_code}" -X POST "$MCP" "${MCPH[@]}" -H "x-api-key: $TK" -d "$INIT") == 200 ]]' || fail "13 the private route does not accept the test key"
+wait_for 90 '[[ $(command curl -s --max-time 15 -o /dev/null -w "%{http_code}" -X POST "$MCP" "${MCPH[@]}" -H "x-api-key: $TK" -d "$INIT") == 200 ]]' || fail "13 the private route does not accept the test key"
 for port in "$PA" "$PB"; do
   [[ $(pub "$port" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $TK") == 403 ]] || fail "13 the public Gateway did not refuse a console test key: $(head -c 200 "$W/pub")"
 done

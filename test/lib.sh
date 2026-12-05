@@ -150,7 +150,7 @@ mcp_open() {
 }
 # mcp_status TOKEN: the HTTP status of one initialize request with the key or token.
 mcp_status() {
-  command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  command curl -s --max-time 15 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
     -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"step","version":"1"}}}' "$MCP"
 }
 # console_kubectl ARGS: kubectl as the console's service account with a pod name. Admission lets nobody else write key objects
@@ -163,9 +163,11 @@ console_kubectl() {
 # (docs/maintainers/console-test-key.md). The console never gives the key to a browser, so a test that holds the gateway to the
 # key's scope makes the key itself instead of a test hook in the console. Sets FKEY (the key), FKID and FEND (the epoch second
 # when it ends); drop_forged_keys deletes it. The console's hourly repair deletes a test key that ends later than six minutes.
-FORGED=()
+FORGED_IDS=()
 forge_test_key() {
-  local email=$1 id; id=$(printf 'scopekey%s' "$(printf '%04d' $((${#FORGED[@]} + 1)) | tr 0-9 a-j)")
+  # a random id: a key left by a run that stopped early must not make this create fail with "already exists"
+  local email=$1 id; id=$(printf 'scopekey%s' "$(printf '%04d' $((RANDOM % 10000)) | tr 0-9 a-j)")
+  FORGED_IDS+=("$id") # before the create: a create whose answer is lost is still deleted
   FKEY="ambit_$(openssl rand -hex 22)"
   local hash now end owner
   hash=$(printf %s "$FKEY" | shasum -a 256 | cut -d' ' -f1); owner=$(printf %s "$email" | shasum -a 256 | cut -c1-32)
@@ -192,9 +194,8 @@ type: Opaque
 stringData:
   key: '{"keyHash":"sha256:$hash","metadata":{"keyId":"$id","email":"$email","groups":$2,"until":"$end","consoleTest":true,"consoleTestTargets":$3}}'
 EOF
-  FORGED+=("$id")
 }
-drop_forged_keys() { for id in ${FORGED[@]+"${FORGED[@]}"}; do console_kubectl delete secret "ambit-key-$id" --ignore-not-found >/dev/null 2>&1 || true; done; }
+drop_forged_keys() { for id in ${FORGED_IDS[@]+"${FORGED_IDS[@]}"}; do console_kubectl delete secret "ambit-key-$id" --ignore-not-found >/dev/null 2>&1 || true; done; }
 # mcp_send JSON: one request in the open session; prints the JSON-RPC response (SSE or plain JSON).
 mcp_send() {
   command curl -s -H "Authorization: Bearer $TOK" -H "Mcp-Session-Id: $SID" -H 'Content-Type: application/json' \

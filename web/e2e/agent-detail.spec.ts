@@ -23,7 +23,7 @@ const sent = async (seen: NonNullable<Setup["seen"]>, method: string, path: stri
   return find();
 };
 const mine = (o: Partial<Parameters<typeof agent>[0]> = {}) => agent({ name: "grok-bot-x7k2pq", displayName: "Grok Bot for sales", scope: ["crm/read_contact", "wiki"], ...o });
-const use = [{ name: "grok-bot-x7k2pq", lastUsed: "2026-11-24T08:32:00Z", calls: 3, toolsMore: 2,
+const use = [{ name: "grok-bot-x7k2pq", lastUsed: "2026-11-24T08:32:00Z", calls: 3, refused: 3, toolsMore: 2,
   tools: [{ server: "crm", tool: "read_contact", calls: 2 }, { server: "wiki", tool: "search", calls: 1 }] }];
 const section = (page: Page, id: string) => page.getByTestId(`section-${id}`);
 const head = (page: Page) => page.getByRole("article").locator("header"); // the page's own header, not the top bar
@@ -55,6 +55,9 @@ test.describe("the page of an active agent", () => {
     await expect(section(page, "keys")).toContainText("2026-11-24");
     // tools used (issue 407): from the summary, for the owner too; the last use is the agent's, not a key's
     await expect(section(page, "used")).toContainText("Last used: 2026-11-24 08:32:00 UTC");
+    await expect(page.getByTestId("last-used-source")).toContainText("the newest call with the agent's name, from the audit trail");
+    await expect(page.getByTestId("refused")).toContainText("Refused by policy: 3 calls.");
+    await expect(page.getByTestId("refused")).toContainText("A call with a key that was already deleted is not counted.");
     await expect(section(page, "used")).toContainText("crm · read_contact × 2");
     await expect(section(page, "used")).toContainText("wiki · search × 1");
     await expect(section(page, "used")).toContainText("and 2 other tools.");
@@ -76,6 +79,17 @@ test.describe("the page of an active agent", () => {
     await setup(page, { agents: [mine()], useAvailable: false });
     await page.goto("/agents/grok-bot-x7k2pq");
     await expect(page.getByTestId("no-audit-trail")).toContainText("Not known: the console has no audit trail");
+    await expect(page.getByTestId("last-used")).toHaveCount(0); // no key has been used either: nothing to show, nothing invented
+    await expect(page.getByTestId("refused")).toHaveCount(0);
+
+    // no audit trail, but a key carries a last use: the page shows it and says it is the key's, not the agent's
+    await page.unrouteAll();
+    await setup(page, { agents: [mine()], useAvailable: false, keys: [key({ id: "k1", agent: "grok-bot-x7k2pq", lastUsed: "2026-11-23T07:00:00Z" }), key({ id: "k2", agent: "grok-bot-x7k2pq", lastUsed: "2026-11-24T08:00:00Z" })] });
+    await page.goto("/agents/grok-bot-x7k2pq");
+    await expect(page.getByTestId("no-audit-trail")).toBeVisible();
+    await expect(page.getByTestId("last-used")).toContainText("Last used: 2026-11-24 08:00:00 UTC");
+    await expect(page.getByTestId("last-used-source")).toContainText("the newest use of a key of this agent that still exists");
+    await expect(page.getByTestId("refused")).toHaveCount(0); // refusals are not known without the audit trail
 
     // the counting began inside the 30 days (no backfill): the page says from which day it counts, and still says no call was counted
     await page.unrouteAll();
@@ -98,6 +112,29 @@ test.describe("the page of an active agent", () => {
     await expect(section(page, "used").getByRole("button", { name: "Retry" })).toBeVisible();
     await expect(page.getByRole("heading", { level: 1, name: "Grok Bot for sales" })).toBeVisible();
     await expect(section(page, "keys")).toBeVisible();
+  });
+
+  test("refused calls: a count with its meaning, 0 when none; the audit trail's last use wins over a key's; no count while the tools are unknown", async ({ page }) => {
+    await setup(page, { agents: [mine()], use: [{ name: "grok-bot-x7k2pq", lastUsed: null, calls: 0, refused: 0, tools: [], toolsMore: 0 }],
+      keys: [key({ id: "k1", agent: "grok-bot-x7k2pq", lastUsed: "2026-11-24T08:00:00Z" })] });
+    await page.goto("/agents/grok-bot-x7k2pq");
+    await expect(page.getByTestId("refused")).toContainText("Refused by policy: 0 calls.");
+    // the audit trail has no call with the agent's name, a key was used: the key's time, labelled as the key's
+    await expect(page.getByTestId("last-used-source")).toContainText("a key of this agent");
+
+    await page.unrouteAll();
+    await setup(page, { agents: [mine()], use: [{ name: "grok-bot-x7k2pq", lastUsed: "2026-11-25T09:00:00Z", calls: 0, refused: 1, tools: [], toolsMore: 0 }],
+      keys: [key({ id: "k1", agent: "grok-bot-x7k2pq", lastUsed: "2026-11-24T08:00:00Z" })] });
+    await page.goto("/agents/grok-bot-x7k2pq");
+    await expect(page.getByTestId("refused")).toContainText("Refused by policy: 1 call.");
+    await expect(page.getByTestId("last-used")).toContainText("2026-11-25 09:00:00 UTC");
+    await expect(page.getByTestId("last-used-source")).toContainText("from the audit trail");
+
+    await page.unrouteAll();
+    await setup(page, { agents: [mine()], useSummary: false, use: [{ name: "grok-bot-x7k2pq", lastUsed: "2026-11-24T08:32:00Z", calls: 0, refused: 0, tools: [], toolsMore: 0 }] });
+    await page.goto("/agents/grok-bot-x7k2pq");
+    await expect(page.getByTestId("no-tool-counts")).toBeVisible();
+    await expect(page.getByTestId("refused")).toHaveCount(0); // not counted yet is not "0 refused"
   });
 
   test("an agent that was never used says so", async ({ page }) => {

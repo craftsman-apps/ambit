@@ -50,7 +50,7 @@ export const evidenceText = "Times of each step, the confirmation of each gatewa
 
 // ---- Last use and tools used (issue 407). The answer of the summary endpoint; the path is in routes/agent-detail.tsx. ----
 
-export type AgentUse = { name: string; lastUsed: string | null; calls: number; tools: { server: string; tool: string; calls: number }[]; toolsMore: number };
+export type AgentUse = { name: string; lastUsed: string | null; calls: number; refused: number; tools: { server: string; tool: string; calls: number }[]; toolsMore: number };
 // available: false when the console has no audit trail. summary: false when the usage summary table does not exist yet, so the tools are unknown (last use is still known).
 export type AgentUseAnswer = { available: boolean; summary: boolean; countedSince?: string; days: number; agents: AgentUse[] };
 
@@ -63,4 +63,15 @@ export function countedSinceNote(countedSince: string | undefined, days: number,
   if (!countedSince) return null;
   const first = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - (days - 1))).toISOString().slice(0, 10);
   return countedSince > first ? `The tools are counted since ${countedSince}, the day the console began to count them.` : null;
+}
+
+// The last use of an agent and where it comes from. The audit trail has the newest call with the agent's name; without an
+// answer (no audit trail, or no call with the name) the newest use of the agent's keys that still exist is the fallback, as in
+// the Agents list. The page says which, because they are not the same record.
+export type LastUse = { at: string; source: "audit" | "keys" };
+export const lastUseSourceText = { audit: "the newest call with the agent's name, from the audit trail", keys: "the newest use of a key of this agent that still exists" } as const;
+export function lastUse(use: { lastUsed: string | null } | undefined, keys: { lastUsed: string | null }[] | undefined): LastUse | null {
+  if (use?.lastUsed) return { at: use.lastUsed, source: "audit" };
+  const k = (keys ?? []).reduce<string | null>((m, x) => (x.lastUsed && (m ?? "") < x.lastUsed ? x.lastUsed : m), null); // ISO times sort as text
+  return k ? { at: k, source: "keys" } : null;
 }

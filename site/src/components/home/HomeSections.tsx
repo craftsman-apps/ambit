@@ -246,7 +246,7 @@ export default function HomeSections({version, released}: {version: string; rele
             </figure>
             <figure className="win" role="tabpanel" tabIndex={0} id="p1-b" aria-labelledby="p1-tb" hidden>
               <div className="win-bar"><span className="url">console / Grok Bot for sales</span><span className="tag">Sample data</span></div>
-              <div className="shot" style={{'--x': '212', '--y': '400', '--w': '1068', '--h': '300'} as CSSProperties}><img src="/console/agents-consent.png" width="1280" height="1070" alt="Ambit console, the page of one agent: the tools it may use and a checkbox for each app sign-in of the owner that the agent may use." loading="lazy" /></div>
+              <div className="shot" style={{'--x': '212', '--y': '400', '--w': '1068', '--h': '300'} as CSSProperties}><img src="/console/agents-consent.png" width="1280" height="1114" alt="Ambit console, the page of one agent: the tools it may use and a checkbox for each app sign-in of the owner that the agent may use." loading="lazy" /></div>
               <figcaption className="cap"><b>The agent's page.</b> The owner ticks which of their app sign-ins the agent may use.</figcaption>
             </figure>
           </div>
@@ -321,7 +321,7 @@ export default function HomeSections({version, released}: {version: string; rele
             </figure>
             <figure className="win" role="tabpanel" tabIndex={0} id="p3-b" aria-labelledby="p3-tb" hidden>
               <div className="win-bar"><span className="url">console / Grok Bot for sales</span><span className="tag">Sample data</span></div>
-              <div className="shot" style={{'--x': '212', '--y': '560', '--w': '1068', '--h': '260'} as CSSProperties}><img src="/console/agents-stopped.png" width="1280" height="1004" alt="Ambit console, the page of an agent in state Stopped: the history shows the stop requested at 10:00:00 UTC and confirmed on every gateway 8 seconds later." loading="lazy" /></div>
+              <div className="shot" style={{'--x': '212', '--y': '600', '--w': '1068', '--h': '260'} as CSSProperties}><img src="/console/agents-stopped.png" width="1280" height="1048" alt="Ambit console, the page of an agent in state Stopped: the history shows the stop requested at 10:00:00 UTC and confirmed on every gateway 8 seconds later." loading="lazy" /></div>
               <figcaption className="cap"><b>Stopped.</b> "Confirmed on every gateway 8 seconds after the request (measured)."</figcaption>
             </figure>
           </div>
@@ -346,15 +346,15 @@ export default function HomeSections({version, released}: {version: string; rele
           <div className="stop-screens">
             <figure className="win" role="tabpanel" tabIndex={0} id="s1" aria-labelledby="ts1">
               <div className="win-bar"><span className="url">console / You / Agents / Grok Bot for sales</span><span className="tag">Sample data</span></div>
-              <div className="shot" style={{'--x': '0', '--y': '0', '--w': '1280', '--h': '640'} as CSSProperties}><img src="/console/agents-stop-confirm.png" width="1280" height="1252" alt="Ambit console: a red box asks to confirm the stop of Grok Bot for sales and explains that its keys are deleted and cannot be brought back." loading="lazy" /></div>
+              <div className="shot" style={{'--x': '0', '--y': '0', '--w': '1280', '--h': '640'} as CSSProperties}><img src="/console/agents-stop-confirm.png" width="1280" height="1296" alt="Ambit console: a red box asks to confirm the stop of Grok Bot for sales and explains that its keys are deleted and cannot be brought back." loading="lazy" /></div>
             </figure>
             <figure className="win" role="tabpanel" tabIndex={0} id="s2" aria-labelledby="ts2" hidden>
               <div className="win-bar"><span className="url">console / You / Agents / Grok Bot for sales</span><span className="tag">Sample data</span></div>
-              <div className="shot" style={{'--x': '0', '--y': '0', '--w': '1280', '--h': '640'} as CSSProperties}><img src="/console/agents-stopping.png" width="1280" height="1036" alt="Ambit console: the agent is in state Stopping; the keys are being deleted." loading="lazy" /></div>
+              <div className="shot" style={{'--x': '0', '--y': '0', '--w': '1280', '--h': '640'} as CSSProperties}><img src="/console/agents-stopping.png" width="1280" height="1080" alt="Ambit console: the agent is in state Stopping; the keys are being deleted." loading="lazy" /></div>
             </figure>
             <figure className="win" role="tabpanel" tabIndex={0} id="s3" aria-labelledby="ts3" hidden>
               <div className="win-bar"><span className="url">console / You / Agents / Grok Bot for sales</span><span className="tag">Sample data</span></div>
-              <div className="shot" style={{'--x': '0', '--y': '0', '--w': '1280', '--h': '640'} as CSSProperties}><img src="/console/agents-stopped.png" width="1280" height="1004" alt="Ambit console: the agent is Stopped, confirmed on every gateway 8 seconds after the request." loading="lazy" /></div>
+              <div className="shot" style={{'--x': '0', '--y': '0', '--w': '1280', '--h': '640'} as CSSProperties}><img src="/console/agents-stopped.png" width="1280" height="1048" alt="Ambit console: the agent is Stopped, confirmed on every gateway 8 seconds after the request." loading="lazy" /></div>
             </figure>
             <figure className="win" role="tabpanel" tabIndex={0} id="s4" aria-labelledby="ts4" hidden>
               <div className="win-bar"><span className="url">console / Evidence / Audit</span><span className="tag">Sample data</span></div>

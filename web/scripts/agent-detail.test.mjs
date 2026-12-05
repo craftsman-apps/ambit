@@ -1,7 +1,7 @@
 // The agent page's helpers (issue 482): banner lines, stop history, facts, evidence link.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentBanners, agentHistory, agentUsable, callsAs, countedSinceNote, evidenceAvailable, evidenceHref, stateTone, toolLabel } from "../src/lib/agent-detail.ts";
+import { lastUse, agentBanners, agentHistory, agentUsable, callsAs, countedSinceNote, evidenceAvailable, evidenceHref, stateTone, toolLabel } from "../src/lib/agent-detail.ts";
 
 const agent = (o) => ({ name: "grok-bot-x7k2pq", displayName: "Grok Bot", owner: "user09@example.com", mode: "person", platform: "grok", scope: [], connectionConsent: [],
   state: "active", rev: 1, created: "2026-11-20T09:00:00Z", createdBy: "user09@example.com", manageable: true, ...o });
@@ -87,4 +87,13 @@ test("countedSinceNote: only when the counting began inside the period", () => {
   assert.equal(countedSinceNote("2026-01-01", 30, now), null);
   assert.match(countedSinceNote("2026-12-04", 30, now), /counted since 2026-12-04/);
   assert.equal(countedSinceNote(undefined, 30, now), null);
+});
+
+test("lastUse: the audit trail's time wins; without it the newest key's time, with its source; else nothing", () => {
+  const keys = [{ lastUsed: "2026-11-23T07:00:00Z" }, { lastUsed: null }, { lastUsed: "2026-11-24T08:00:00Z" }];
+  assert.deepEqual(lastUse({ lastUsed: "2026-11-25T09:00:00Z" }, keys), { at: "2026-11-25T09:00:00Z", source: "audit" });
+  assert.deepEqual(lastUse({ lastUsed: null }, keys), { at: "2026-11-24T08:00:00Z", source: "keys" });
+  assert.deepEqual(lastUse(undefined, keys), { at: "2026-11-24T08:00:00Z", source: "keys" });
+  assert.equal(lastUse({ lastUsed: null }, [{ lastUsed: null }]), null);
+  assert.equal(lastUse(undefined, undefined), null);
 });

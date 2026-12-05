@@ -84,11 +84,21 @@ date and, if you want, source address ranges. The key is shown **once**, togethe
 **Revoke** deletes one key. **Delete agent** deletes the agent, its keys and (itself mode) its service account.
 
 **Tools used, last 30 days** names the tools the agent used, with the number of accepted calls for each, the most used
-first (at most 10, then "and 3 other tools"), and the time of the agent's newest call. It is on the page for the owner and
-for admins, and the list's **Last used** column has the same time. Both come from the audit trail: without ClickHouse the
-page says "Not known". A call that the gateway served counts, also in audit-only mode. A call that was refused, and the protocol messages around a call (such as the list of tools), are not
-counted as a tool used. The counts start on the day the console created its usage summary (there is no backfill), and the page says from which day when that day is inside the 30 days. The counts are per UTC day, so the 30 days are today and the 29 days before it. A call with a key
-that was already deleted has no agent name, so it is not counted for the agent.
+first (at most 10, then "and 3 other tools"). Under it, **Refused by policy** counts the agent's tool calls that a rule, a
+budget or the tool list refused in the same days (the same class as the Audit filter `outcome=refused`: status 401 or 403, a
+budget's 429, a tool refusal). A call that failed for another reason is in neither count. A call with a key that was already
+deleted has no agent name in the record, so it is in neither count, and a count of 0 does not prove that no call was refused.
+
+**Last used** is the time of the agent's newest call. The page says where the time comes from. Normally it is the newest call
+with the agent's name, from the audit trail. Without a call in the audit trail, or without an audit trail (ClickHouse is not
+set up), it is the newest use of a key of the agent that still exists, and the page says so. If neither is known, the page says
+"Not known". The list's **Last used** column follows the same rule. The tools and the refused count need the audit trail: without
+it the page says "Not known".
+
+A call that the gateway served counts as used, also in audit-only mode. A call that was refused, and the protocol messages around a
+call (such as the list of tools), are not counted as a tool used. The counts start on the day the console created its usage summary
+(there is no backfill), and the page says from which day when that day is inside the 30 days. The counts are per UTC day, so the 30
+days are today and the 29 days before it. The page is for the owner and for admins.
 
 ### Stop and start
 
@@ -409,8 +419,8 @@ attributes above, and the columns appended to `calls.csv`.
 
 Answers to people who may not see an agent are `404`, not `403`, so a name is not confirmed.
 
-`GET /api/usage/agents` answers `{"available", "summary", "days", "agents": [{"name", "lastUsed", "calls", "tools": [{"server", "tool", "calls"}], "toolsMore"}]}`.
-`available` is false when the console has no audit trail (`agents` is then empty). `summary` is false when the usage summary table does not exist yet: `lastUsed` is known and the tools are not. `countedSince` is the first UTC day the tools are counted (empty when `summary` is false). `lastUsed` is null for an agent with no call in the records. `days` is 30.
+`GET /api/usage/agents` answers `{"available", "summary", "countedSince", "days", "agents": [{"name", "lastUsed", "calls", "refused", "tools": [{"server", "tool", "calls"}], "toolsMore"}]}`. `calls` and `tools` count accepted tool calls, `refused` the tool calls that policy refused, in the last `days` UTC days.
+`available` is false when the console has no audit trail (`agents` is then empty; the page then uses the keys' last use, from `GET /api/agents/{name}`). `summary` is false when the usage summary table does not exist yet: `lastUsed` is known and the tools are not. `countedSince` is the first UTC day the tools are counted (empty when `summary` is false). `lastUsed` is null for an agent with no call in the records. `days` is 30.
 An agent in `agents` is one the caller may see; `?agent=` for an agent the caller may not see is `404`, and `?all=true` for a person is `403`.
 
 The Agents page and the Audit filters use only the endpoints on this page and the key endpoints of [Personal API keys](api-keys.md) (`GET /api/keys`, `GET /api/admin/keys`, `DELETE /api/keys/{id}`, `DELETE /api/admin/keys/{id}`). They have no private API.

@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Field, SubmitBar, useCreateForm } from "@/components/form";
 import { LinkButton, linkClass, Crumbs, DetailGate, DetailHeader, DetailPage, DangerZone, Empty, Facts, Menu, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { Shell } from "@/components/shell";
-import { agentPath, agentBanners, agentHistory, agentUsable, callsAs, evidenceAvailable, evidenceHref, evidenceText, stateTone, toolLabel, countedSinceNote, type AgentUseAnswer } from "@/lib/agent-detail";
+import { agentPath, agentBanners, agentHistory, agentUsable, callsAs, evidenceAvailable, evidenceHref, evidenceText, stateTone, toolLabel, countedSinceNote, lastUse, lastUseSourceText, type AgentUseAnswer } from "@/lib/agent-detail";
 import { headerLines, modeText, parseRanges, platformText, stateText, toggleName, utcTime, type AgentSettings, type AgentView } from "@/lib/agents";
 import { keyProblems } from "@/lib/forms";
 import { CopyBlock, FirstUse, day, field, statusText, type KeySettings, type KeyView } from "@/routes/keys";
@@ -298,20 +298,24 @@ function Keys({ a, keys, usable, admin, maxDays }: { a: AgentDetailData; keys: K
 // ---- Section 7: tools used. Section 8: stop history and evidence --------------------------------------------------
 
 // The calls of the last 30 days that the gateway accepted, from the audit trail, for the agent's owner and for admins.
-function ToolsUsed({ a, admin }: { a: AgentView; admin: boolean }) {
+function ToolsUsed({ a, admin, keys }: { a: AgentView; admin: boolean; keys?: KeyView[] }) {
   const q = useAgentUse({ admin, agent: a.name });
   const mine = q.data?.agents.find((x) => x.name === a.name);
+  const last = lastUse(mine, keys);
   return (
     <Section id="used" title="Tools used, last 30 days" query={q}>
       <div className="space-y-1" data-testid="tools-used">
         {q.data && !q.data.available && <p className="text-muted" role="status" data-testid="no-audit-trail">Not known: the console has no audit trail (ClickHouse is not set up).</p>}
-        {q.data?.available && <p data-testid="last-used">Last used: {mine?.lastUsed ? utcTime(mine.lastUsed) : <span className="text-muted">not yet</span>}</p>}
+        {q.data && (q.data.available || last) && <p data-testid="last-used">Last used: {last ? <>{utcTime(last.at)} <span className="text-small text-muted" data-testid="last-used-source">({lastUseSourceText[last.source]})</span></> : <span className="text-muted">not yet</span>}</p>}
         {q.data?.available && !q.data.summary && <p className="text-muted" role="status" data-testid="no-tool-counts">The tools are not counted yet: the console creates its usage summary after the audit trail is set up. The last use above is known.</p>}
         {q.data?.available && q.data.summary && countedSinceNote(q.data.countedSince, q.data.days, new Date()) && <p className="text-small text-muted" data-testid="counted-since">{countedSinceNote(q.data.countedSince, q.data.days, new Date())}</p>}
         {q.data?.available && q.data.summary && (!mine || mine.calls === 0) && <Empty>No tool call by this agent in the last {q.data.days} days.</Empty>}
         {mine && mine.tools.length > 0 && (
           <ul className="space-y-0.5">{mine.tools.map((t) => <li key={`${t.server}/${t.tool}`}><span className="font-mono">{toolLabel(t)}</span> <span className="text-muted">× {t.calls}</span></li>)}</ul>)}
         {mine && mine.toolsMore > 0 && <p className="text-small text-muted">and {plural(mine.toolsMore, "other tool")}.</p>}
+        {q.data?.available && q.data.summary && (
+          <p data-testid="refused">Refused by policy: {plural(mine?.refused ?? 0, "call")}.
+            <span className="block text-small text-muted">Tool calls with the agent's name that a rule, a budget or the tool list refused. A call with a key that was already deleted is not counted.</span></p>)}
         {admin && <p><Link to="/audit" search={{ agent: a.name }} className={linkClass}>Search Audit for this agent</Link></p>}
       </div>
     </Section>
@@ -380,7 +384,7 @@ function Controls({ a, name }: { a: AgentDetailData; name: string }) {
         scopeAction={change} />
       <Apps a={a} canChange={a.manageable && a.mode === "person" && usable} />
       <Keys a={a} keys={keys} usable={usable} admin={admin} maxDays={maxDays} />
-      <ToolsUsed a={a} admin={admin} />
+      <ToolsUsed a={a} admin={admin} keys={a.keys} />
       <History a={a} admin={admin} />
       {mayAct && (
         <DangerZone>

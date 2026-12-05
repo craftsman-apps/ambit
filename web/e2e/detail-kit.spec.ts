@@ -147,6 +147,7 @@ test.describe("tablet and phone", () => {
     await page.getByRole("dialog").getByRole("heading", { name: "eng-models" }).focus();
     await page.keyboard.press("ArrowDown");
     await expect(page).toHaveURL(/\?rule=eng-time$/);
+    await expect(page.getByRole("dialog").getByRole("heading", { name: "eng-time" })).toBeFocused(); // the drawer shows the new rule
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page).toHaveURL(/\/access-rules$/);

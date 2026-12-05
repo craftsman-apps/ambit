@@ -17,14 +17,15 @@ import (
 	"github.com/craftsman-apps/ambit/internal/auditsql"
 )
 
-// ambit_calls_daily_v2 is the summary behind the Usage page (#494). One row for each UTC day, kind and combination of
+// ambit_calls_daily_v3 is the summary behind the Usage page (#494). One row for each UTC day, kind and combination of
 // the columns below; a SummingMergeTree adds the numbers of rows with the same key, so every read sums.
 //
 // Unlike the three summaries of savings_store.go, THIS TABLE HOLDS PERSONAL DATA: each person's email and token subject,
 // and the ID of the key they used. It follows the raw records' retention (evidence.retention, default one year), not
 // evidence.summaryRetention. docs/compliance.md and docs/offboarding.md say so, with the statement that deletes one person's rows.
 //
-// The columns are fixed on purpose: a summary cannot get history later, so a new column means a v3 table that starts empty.
+// The columns are fixed on purpose: a summary cannot get history later, so a new column means a new table that starts empty
+// (v3 added platform_declared for the Usage filter of that name, #523; v2 was never released and is dropped, see retireCallsV2).
 // There is no backfill (a copy from otel_logs cannot be exact, see savings_store.go).
 //
 // The population is the one of the Audit page with "protocol messages" left out: every gateway record (ambit.kind is empty)
@@ -36,8 +37,9 @@ import (
 //	groups   the record's jwt.groups text as it is, one row for each call (the page splits it when it reads)
 //	subject  jwt.sub; with email it finds the refusals the gateway logged without an email (see usageWhere)
 const (
-	callsTable = "ambit_calls_daily_v2"
-	callsView  = callsTable + "_mv"
+	callsTable   = "ambit_calls_daily_v3"
+	callsTableV2 = "ambit_calls_daily_v2"
+	callsView    = callsTable + "_mv"
 )
 
 // callDurationSQL reads the gateway's duration ("123ms") as whole milliseconds; 0 when it is absent.
@@ -60,6 +62,7 @@ SELECT toDate(Timestamp, 'UTC') AS day,
        LogAttributes['ambit.key_id'] AS key_id,
        LogAttributes['ambit.agent'] AS agent,
        LogAttributes['ambit.ingress'] AS ingress,
+       LogAttributes['ambit.platform_declared'] AS platform_declared,
        c_call_model AS model,
        if(LogAttributes['ambit.router'] = c_call_model, '', LogAttributes['ambit.router']) AS router,
        LogAttributes['mcp.target'] AS server,
@@ -71,7 +74,9 @@ SELECT toDate(Timestamp, 'UTC') AS day,
        sum(toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens'])) AS input_tokens,
        sum(toInt64OrZero(LogAttributes['gen_ai.usage.output_tokens'])) AS output_tokens,
        -- agentgateway v1.7.0 writes this built-in attribute for every LLM record that has cache reads (telemetry/log.rs).
-       sum(toInt64OrZero(LogAttributes['gen_ai.usage.cache_read.input_tokens'])) AS cached_input_tokens,
+       -- Cached tokens are part of the input tokens: a record that says more is cut to its input count, so no sum of rows can
+       -- cost less than the records say (#523).
+       sum(greatest(0, least(toInt64OrZero(LogAttributes['gen_ai.usage.cache_read.input_tokens']), toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens'])))) AS cached_input_tokens,
        sum(c_dur) AS duration_ms,
        countIf(c_dur <= 100) AS lat_le_100,
        countIf(c_dur <= 500) AS lat_le_500,
@@ -79,20 +84,20 @@ SELECT toDate(Timestamp, 'UTC') AS day,
        countIf(c_dur <= 10000) AS lat_le_10000
 FROM otel_logs
 WHERE LogAttributes['ambit.kind'] = '' AND LogAttributes['mcp.method.name'] IN ('', 'tools/call')` + where + `
-GROUP BY day, kind, email, subject, groups, identity, key_id, agent, ingress, model, router, server, tool, outcome`)
+GROUP BY day, kind, email, subject, groups, identity, key_id, agent, ingress, platform_declared, model, router, server, tool, outcome`)
 }
 
-// callsDDL are the statements that create ambit_calls_daily_v2 and its view; {days} is the retention in whole days.
+// callsDDL are the statements that create ambit_calls_daily_v3 and its view; {days} is the retention in whole days.
 func callsDDL(days int) []string {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS ` + callsTable + ` (
   day Date, kind LowCardinality(String), email String, subject String, groups String, identity LowCardinality(String), key_id String,
-  agent LowCardinality(String), ingress LowCardinality(String), model LowCardinality(String), router LowCardinality(String),
+  agent LowCardinality(String), ingress LowCardinality(String), platform_declared LowCardinality(String), model LowCardinality(String), router LowCardinality(String),
   server LowCardinality(String), tool String, outcome LowCardinality(String),
   calls UInt64, would_refuse UInt64, input_tokens Int64, output_tokens Int64, cached_input_tokens Int64,
   duration_ms UInt64, lat_le_100 UInt64, lat_le_500 UInt64, lat_le_2000 UInt64, lat_le_10000 UInt64
 ) ENGINE = SummingMergeTree
-ORDER BY (day, kind, model, server, tool, outcome, email, subject, key_id, agent, ingress, identity, router, groups)
+ORDER BY (day, kind, model, server, tool, outcome, email, subject, key_id, agent, ingress, platform_declared, identity, router, groups)
 TTL day + INTERVAL {days} DAY`,
 		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + callsView + ` TO ` + callsTable + ` AS
 ` + callsSelect("") + ` COMMENT '` + callsViewRevision() + `'`,
@@ -139,6 +144,33 @@ func ensureCallsView(ctx context.Context, db execer) error {
 	return nil
 }
 
+// retireCallsV2 drops the table and view of the first layout, if the database has them. Version 2 was only in unreleased
+// builds; its rows are a count of records that are still in otel_logs, and the view would keep writing them. The table
+// holds personal data (see the top of this file), so a failure to drop it is an error: the console says so and the
+// operator drops it by hand. A database without the table is not asked to drop anything (the DROP right may be missing),
+// and a database object without QueryRowContext (the fake of a unit test) is not checked.
+func retireCallsV2(ctx context.Context, db execer) error {
+	r, ok := db.(interface {
+		QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	})
+	if !ok {
+		return nil
+	}
+	var n uint64
+	if err := r.QueryRowContext(ctx, `SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('`+callsTableV2+`', '`+callsTableV2+`_mv')`).Scan(&n); err != nil {
+		return fmt.Errorf("look for the old usage summary %s: %w", callsTableV2, err)
+	}
+	if n == 0 {
+		return nil
+	}
+	for _, q := range []string{"DROP VIEW IF EXISTS " + callsTableV2 + "_mv", "DROP TABLE IF EXISTS " + callsTableV2} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("%s (the old usage summary holds personal data: drop %s and %s_mv by hand): %w", q, callsTableV2, callsTableV2, err)
+		}
+	}
+	return nil
+}
+
 func callsTTL(days int) string {
 	return fmt.Sprintf("ALTER TABLE %s MODIFY TTL day + INTERVAL %d DAY SETTINGS materialize_ttl_after_modify = 0", callsTable, days)
 }
@@ -161,6 +193,9 @@ func RetentionDays(s string) (int, error) {
 // does not filter. Outcome is allowed, refused, failed or would-refuse; Key is a key ID, never a key.
 type UsageFilter struct {
 	Group, Email, Model, Server, Tool, Outcome, Key, Agent, Ingress string
+	// Identity is how the caller was identified, as the Audit parameter spells it ("key", "service-account" or "jwt");
+	// Platform is the declared platform of the agent. Both are as in Audit (#523).
+	Identity, Platform string
 }
 
 // outcomeColumn maps the Audit outcome names to the values of the outcome column.
@@ -175,6 +210,8 @@ const groupsSQL = `if(empty(JSONExtract(groups, 'Array(String)')), ['(no group)'
 const usageWhere = `WHERE day >= {dfrom:Date} AND day <= {dto:Date}
   AND ({email:String} = '' OR email = {email:String} OR (email = '' AND has({subs:Array(String)}, subject)))
   AND ({agent:String} = '' OR agent = {agent:String})
+  AND ({platform:String} = '' OR platform_declared = {platform:String})
+  AND ({identity:String} = '' OR identity = {identity:String})
   AND ({ingress:String} = '' OR ingress = {ingress:String})
   AND ({model:String} = '' OR model = {model:String} OR router = {model:String})
   AND ({server:String} = '' OR server = {server:String})
@@ -184,7 +221,7 @@ const usageWhere = `WHERE day >= {dfrom:Date} AND day <= {dto:Date}
   AND ({group:String} = '' OR has(` + groupsSQL + `, {group:String}))`
 
 func (f UsageFilter) params(subs []string, from, to time.Time) clickhouse.Parameters {
-	return clickhouse.Parameters{"email": chString(f.Email), "subs": arrayLiteral(subs), "agent": f.Agent, "ingress": f.Ingress,
+	return clickhouse.Parameters{"email": chString(f.Email), "subs": arrayLiteral(subs), "agent": f.Agent, "ingress": f.Ingress, "platform": f.Platform, "identity": identities[f.Identity],
 		"model": chString(f.Model), "server": chString(f.Server), "tool": chString(f.Tool), "key": f.Key,
 		"outcome": outcomeColumn[f.Outcome], "group": chString(f.Group),
 		"dfrom": from.UTC().Format("2006-01-02"), "dto": to.UTC().Format("2006-01-02")}
@@ -322,9 +359,24 @@ type UsageFigures struct {
 	CachedInputTokens int64  `json:"cachedInputTokens"` // part of the input tokens, when the provider reports it; 0 until then
 	DurationMs        uint64 `json:"durationMs"`        // sum of the requests' times; the average is durationMs / requests
 	// UnpricedTokens are the tokens of models without a price (they are counted, never priced as $0). Cost is in US dollars
-	// at the current Model prices, with every input token at the full input price; nil when no priced model was used.
+	// at the current Model prices, with cached input tokens at the cached-input price when the Model has one; nil when no priced model was used.
 	UnpricedTokens int64    `json:"unpricedTokens"`
 	Cost           *float64 `json:"cost,omitempty"`
+}
+
+// tokenCost is the cost in US dollars of in input tokens (cached of them served from the provider's cache) and out output
+// tokens. Without a cached-input price every input token is at the input price, as before. Cached tokens are part of the
+// input tokens, so they never exceed them: the view cuts each record's cached count to its input count, and this cuts the
+// sum of a row again (a row from an older view), so no amount is negative.
+func tokenCost(p v1.ModelPrice, in, out, cached int64) float64 {
+	pin, _ := strconv.ParseFloat(p.InputPerMillionTokens, 64)
+	pout, _ := strconv.ParseFloat(p.OutputPerMillionTokens, 64)
+	if p.CachedInputPerMillionTokens == "" {
+		cached = 0
+	}
+	pcached, _ := strconv.ParseFloat(p.CachedInputPerMillionTokens, 64)
+	cached = max(0, min(cached, in))
+	return (float64(in-cached)*pin + float64(cached)*pcached + float64(out)*pout) / 1e6
 }
 
 // add counts one summed row; the cost uses the price of the row's model.
@@ -349,12 +401,10 @@ func (u *UsageFigures) add(model, outcome string, calls, wouldRefuse uint64, in,
 		u.UnpricedTokens += in + out
 		return true
 	}
-	pin, _ := strconv.ParseFloat(p.InputPerMillionTokens, 64)
-	pout, _ := strconv.ParseFloat(p.OutputPerMillionTokens, 64)
 	if u.Cost == nil {
 		u.Cost = new(float64)
 	}
-	*u.Cost += (float64(in)*pin + float64(out)*pout) / 1e6
+	*u.Cost += tokenCost(p, in, out, cached)
 	return false
 }
 

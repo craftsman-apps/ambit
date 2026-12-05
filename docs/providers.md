@@ -16,6 +16,11 @@ the `Model` only names it, so the `Model` is safe to keep in Git.
 A Model without a price shows tokens only in Usage, and a group with a dollar budget is refused it. Set the price
 in the console (Models) or in `spec.price`.
 
+`spec.price` has `inputPerMillionTokens` and `outputPerMillionTokens` (both required) and an optional
+`cachedInputPerMillionTokens`: the price of input tokens that the provider served from its cache. With it, Usage prices
+the cached input tokens of this model at that price; without it, every input token is at the input price. Spending limits
+(budgets) count every input token at the input price in both cases.
+
 ## Secrets
 
 An API key goes in the `Authorization` entry:

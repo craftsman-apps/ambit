@@ -139,3 +139,38 @@ func TestPriceEditKeepsMissingCredentialsRef(t *testing.T) {
 		t.Fatalf("manifest:\n%s", got)
 	}
 }
+
+// #523: the cached-input price is set with the price, kept when a request does not mention it, cleared by an empty value,
+// and a negative or malformed one is refused like the other prices.
+func TestCachedInputPrice(t *testing.T) {
+	h, c, a, _ := priceFixture(t, false)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	put := func(body map[string]string) int {
+		return do(t, h, "PUT", "/api/models/gpt/price", admin, body).Code
+	}
+	cached := func() string {
+		var m v1.Model
+		_ = c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "gpt"}, &m)
+		if m.Spec.Price == nil {
+			return "<no price>"
+		}
+		return m.Spec.Price.CachedInputPerMillionTokens
+	}
+	if code := put(map[string]string{"inputPerMillionTokens": "3", "outputPerMillionTokens": "15", "cachedInputPerMillionTokens": "0.3"}); code != http.StatusOK || cached() != "0.3" {
+		t.Fatalf("set: %d, cached %q", code, cached())
+	}
+	if code := put(map[string]string{"inputPerMillionTokens": "2", "outputPerMillionTokens": "10"}); code != http.StatusOK || cached() != "0.3" {
+		t.Fatalf("a request without the field must keep it: %d, cached %q", code, cached())
+	}
+	for _, bad := range []string{"-0.3", "abc", "1234567", "0.1234567"} {
+		if code := put(map[string]string{"inputPerMillionTokens": "2", "outputPerMillionTokens": "10", "cachedInputPerMillionTokens": bad}); code != http.StatusBadRequest {
+			t.Errorf("cached price %q: %d, want 400", bad, code)
+		}
+	}
+	if cached() != "0.3" {
+		t.Errorf("a refused request changed the price: %q", cached())
+	}
+	if code := put(map[string]string{"inputPerMillionTokens": "2", "outputPerMillionTokens": "10", "cachedInputPerMillionTokens": ""}); code != http.StatusOK || cached() != "" {
+		t.Fatalf("an empty value must clear it: %d, cached %q", code, cached())
+	}
+}

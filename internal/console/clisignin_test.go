@@ -589,10 +589,10 @@ func TestCLIStartCapIsPerCallerAddress(t *testing.T) {
 	}
 }
 
-// An IPv6 caller has a whole /64: its addresses share one limit. An IPv4-mapped IPv6 address is the IPv4 address.
+// An IPv6 caller has a whole /48 (a free tunnel gives one): its addresses share one limit. An IPv4-mapped IPv6 address is the IPv4 address.
 func TestCLIStartLimitCountsAnIPv6Prefix(t *testing.T) {
-	if addrKey("2001:db8:1:2::1") != addrKey("2001:db8:1:2:ffff::9") || addrKey("2001:db8:1:2::1") == addrKey("2001:db8:1:3::1") {
-		t.Fatal("a /64 is one caller")
+	if addrKey("2001:db8:1:2::1") != addrKey("2001:db8:1:2:ffff::9") || addrKey("2001:db8:1:2::1") != addrKey("2001:db8:1:3::1") || addrKey("2001:db8:1:2::1") == addrKey("2001:db8:2:2::1") {
+		t.Fatal("a /48 is one caller")
 	}
 	if addrKey("::ffff:203.0.113.7") != addrKey("203.0.113.7") || addrKey("") != "" || addrKey("not an address") != "" {
 		t.Fatal("mapped, empty and invalid addresses")
@@ -603,8 +603,8 @@ func TestCLIStartLimitCountsAnIPv6Prefix(t *testing.T) {
 			t.Fatalf("start %d: %d", i, r.Code)
 		}
 	}
-	if r := f.startFrom(t, "2001:db8:1:2::99"); r.Code != 429 {
-		t.Fatal("another address of the same /64:", r.Code)
+	if r := f.startFrom(t, "2001:db8:1:3::99"); r.Code != 429 {
+		t.Fatal("another address of the same /48:", r.Code)
 	}
 }
 
@@ -1069,6 +1069,50 @@ func TestSharedAddr(t *testing.T) {
 	} {
 		if got := sharedAddr(addr); got != want {
 			t.Errorf("sharedAddr(%q) = %v, want %v", addr, got, want)
+		}
+	}
+}
+
+// Security review of #617: behind a load balancer or a node that replaces the caller's address, every caller has the same private
+// address. A limit by it would hold back everyone together, and one caller could refuse all the others: such starts have the
+// global limit only, as before.
+func TestCLIStartFromAPrivateAddressHasTheGlobalLimitOnly(t *testing.T) {
+	for _, addr := range []string{"10.0.12.34", "172.16.4.9", "192.168.1.5", "100.64.0.7", "127.0.0.1", "169.254.3.3", "fd12:3456::9", "fe80::1"} {
+		f := newCLIFixture(t)
+		for i := 0; i < cliStartBurst; i++ {
+			if r := f.startFrom(t, addr); r.Code != 200 {
+				t.Fatalf("%s: start %d is limited by its address: %d %s", addr, i, r.Code, r.Body)
+			}
+		}
+		if r := f.startFrom(t, addr); r.Code != 429 {
+			t.Fatalf("%s: the global limit applies: %d", addr, r.Code)
+		}
+	}
+	f := newCLIFixture(t)
+	for i := 0; i < cliAddrOpen+5; i++ { // more waiting requests than the cap of one address
+		f.advance(cliAddrEvery)
+		if r := f.startFrom(t, "10.0.12.34"); r.Code != 200 {
+			t.Fatalf("start %d: the address cap applies to a private address: %d", i, r.Code)
+		}
+	}
+}
+
+// Security review of #617: a start that its own address limit refuses spends nothing of the global limit, so that one address
+// cannot empty the global limit alone.
+func TestCLIStartRefusedByItsAddressLimitLeavesTheGlobalLimitAlone(t *testing.T) {
+	f := newCLIFixture(t)
+	for i := 0; i < cliStartBurst+10; i++ { // no clock movement: the first cliAddrBurst pass, the rest are refused by the address
+		want := 429
+		if i < cliAddrBurst {
+			want = 200
+		}
+		if r := f.startFrom(t, "203.0.113.7"); r.Code != want {
+			t.Fatalf("start %d of one address: %d, want %d", i, r.Code, want)
+		}
+	}
+	for i := 0; i < cliStartBurst-cliAddrBurst; i++ { // the global tokens that are left are there for other callers
+		if r := f.startFrom(t, "198.51.100."+itoa(i+1)); r.Code != 200 {
+			t.Fatalf("another address, start %d: %d (refused starts spent the global limit)", i, r.Code)
 		}
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/craftsman-apps/ambit/internal/oauth"
 	"github.com/craftsman-apps/ambit/internal/refusal"
 	"golang.org/x/time/rate"
 )
@@ -127,16 +128,18 @@ type addrLimit struct {
 	last time.Time
 }
 
-// addrKey is the key of a caller address for the start limits: an IPv4 address, or the /64 of an IPv6 address (a caller has a whole
-// /64 and changes inside it at will). "" when the request has no valid address.
+// addrKey is the key of a caller address for the start limits: a public IPv4 address, or the /48 of a public IPv6 address (a
+// free tunnel gives one person a /48, as the OAuth registration limit counts it). "" when the request has no valid address, and
+// for a private, loopback, link-local or shared address: behind a load balancer or a node that replaces the caller's address,
+// every caller has the same one, so a limit by it would hold back everyone together; such a start has the global limit only.
 func addrKey(from string) string {
 	a, err := netip.ParseAddr(from)
-	if err != nil {
+	if err != nil || sharedAddr(from) {
 		return ""
 	}
 	a = a.Unmap()
 	if a.Is6() {
-		p, _ := a.Prefix(64)
+		p, _ := a.Prefix(oauth.RegistrationKeyBits)
 		return p.String()
 	}
 	return a.String()

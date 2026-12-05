@@ -106,6 +106,8 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 	dec := json.NewDecoder(bytes.NewReader(req.McpRequest))
 	dec.UseNumber() // exact numbers for argument limits
 	if err := dec.Decode(&p); err != nil {
+		// No err in the line: a decoder's message can quote a character of the call.
+		slog.Error("guard: tool call could not be read; call refused", "server", strings.Join(req.ServiceNames, ","))
 		return deny("the tool call could not be read, so it was not checked"), nil
 	}
 	// For tools/call the gateway sends the one target server and the tool's own (unprefixed) name.
@@ -277,7 +279,9 @@ func (g *Guard) maskResult(ctx context.Context, resp *extmcp.McpResponse) (*extm
 	if resp.Method == "tools/call" {
 		what = "tool result"
 	}
-	withhold := func(reason string) (*extmcp.McpResponseResult, error) {
+	// code is the reason as a record names it (Withheld constants); the record is made at once: the call then ends with an error.
+	withhold := func(code, reason string) (*extmcp.McpResponseResult, error) {
+		g.recordWithheld(resp, code)
 		return &extmcp.McpResponseResult{Result: &extmcp.McpResponseResult_Error{Error: &extmcp.AuthorizationError{
 			Code: extmcp.AuthorizationError_UNKNOWN, Reason: "the " + what + " " + reason}}}, nil
 	}
@@ -287,7 +291,7 @@ func (g *Guard) maskResult(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		// A result must be an object; anything else (a list, a string, broken JSON) could hold text the walk below
 		// would never see.
 		slog.Error("guard: result is not a JSON object; result withheld", "server", strings.Join(resp.ServiceNames, ","), "method", resp.Method)
-		return withhold("is not a JSON object, so it could not be checked for personal data and was withheld")
+		return withhold(WithheldNotObject, "is not a JSON object, so it could not be checked for personal data and was withheld")
 	}
 	// The decoded form is the only copy we need. Release the raw message now: a large result is held
 	// several times over while it is masked and encoded again, and the guard has a small memory limit.
@@ -354,13 +358,13 @@ func (g *Guard) maskResult(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		var over bool
 		if all, hidden, over = g.Injection.StripHidden(all); over {
 			g.reportInjection(resp, InjectionResult{Rules: hidden, Action: ActionRejected})
-			return withhold("has more hidden characters than the prompt-injection check can remove, so it was withheld")
+			return withhold(WithheldHiddenCharacters, "has more hidden characters than the prompt-injection check can remove, so it was withheld")
 		}
 	}
 	masked, total, maskErr := g.maskTexts(ctx, all)
 	if maskErr != nil {
 		slog.Error("guard: masking failed; result withheld", "server", strings.Join(resp.ServiceNames, ","), "err", maskErr)
-		return withhold("could not be checked for personal data, so it was withheld")
+		return withhold(WithheldMaskingFailed, "could not be checked for personal data, so it was withheld")
 	}
 	changed := total > 0 || compressed || len(hidden) > 0
 	var inj InjectionResult
@@ -369,7 +373,7 @@ func (g *Guard) maskResult(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		inj = g.Injection.Check(ctx, masked, hidden)
 		if inj.Withhold != "" {
 			g.reportInjection(resp, inj)
-			return withhold(inj.Withhold)
+			return withhold(inj.WithholdCode, inj.Withhold)
 		}
 		if inj.Changed {
 			masked, changed = inj.Texts, true
@@ -395,12 +399,13 @@ func (g *Guard) maskResult(ctx context.Context, resp *extmcp.McpResponse) (*extm
 				inj.Action = ActionRejected // the client gets no masked result
 			}
 			g.reportInjection(resp, inj)
-			return withhold("has two keys that mask to the same text, so it was withheld")
+			return withhold(WithheldKeysCollide, "has two keys that mask to the same text, so it was withheld")
 		}
 	}
 	sent()
 	if total > 0 {
 		slog.Info("guard: masked personal data", "server", strings.Join(resp.ServiceNames, ","), "method", resp.Method, "count", total)
+		g.recordMasking(resp, total)
 	}
 	return mutated(result)
 }
@@ -520,6 +525,33 @@ func (g *Guard) recordInjection(meta *structpb.Struct, r InjectionRecord) {
 	r.Email, r.KeyID = f["recordEmail"].GetStringValue(), f["keyId"].GetStringValue()
 	r.CallID, r.Tool = f["callId"].GetStringValue(), f["tool"].GetStringValue()
 	sink.RecordInjection(r)
+}
+
+// recordMasking hands one masked result to the record sink (when it takes masking records), with the caller and the call from
+// the gateway's metadata. Like an injection record it is kept without groups: it is evidence, not a statistic.
+func (g *Guard) recordMasking(resp *extmcp.McpResponse, count int) {
+	sink, ok := g.Records.(MaskingSink)
+	if !ok {
+		return
+	}
+	f := resp.MetadataContext.GetFields()
+	r := MaskingRecord{Server: strings.Join(resp.ServiceNames, ","), Method: resp.Method, Count: count,
+		Email: f["recordEmail"].GetStringValue(), KeyID: f["keyId"].GetStringValue(), CallID: f["callId"].GetStringValue(), Tool: f["tool"].GetStringValue()}
+	r.Groups, _ = metadataStrings(resp.MetadataContext, "groups")
+	sink.RecordMasking(r)
+}
+
+// recordWithheld hands one withheld result to the record sink (when it takes withheld records), like recordMasking.
+func (g *Guard) recordWithheld(resp *extmcp.McpResponse, code string) {
+	sink, ok := g.Records.(WithheldSink)
+	if !ok {
+		return
+	}
+	f := resp.MetadataContext.GetFields()
+	r := WithheldRecord{Server: strings.Join(resp.ServiceNames, ","), Method: resp.Method, Reason: code,
+		Email: f["recordEmail"].GetStringValue(), KeyID: f["keyId"].GetStringValue(), CallID: f["callId"].GetStringValue(), Tool: f["tool"].GetStringValue()}
+	r.Groups, _ = metadataStrings(resp.MetadataContext, "groups")
+	sink.RecordWithheld(r)
 }
 
 func (g *Guard) hasPresidio() bool {

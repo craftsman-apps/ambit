@@ -188,3 +188,21 @@ test("the History in Settings > All keys labels what the command's requests carr
   await expect(row).not.toContainText("forwardedFor");
   await expect(page.getByRole("row", { name: /revoke/ })).toContainText("plain text stays");
 });
+
+test("the address that asked is shown when the Gateway wrote one, and not shown when it did not", async ({ page }) => {
+  await setup(page, { lookup: () => ({ status: 200, body: { ...request, from: "203.0.113.7" } }) });
+  await page.goto("/cli");
+  await page.getByRole("textbox", { name: "Code" }).fill("BCDF-2345");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByTestId("cli-from")).toContainText("203.0.113.7");
+  await expect(page.getByTestId("cli-from")).toContainText("not of the computer");
+});
+
+test("with no address in the answer the page shows no address row", async ({ page }) => {
+  await setup(page);
+  await page.goto("/cli");
+  await page.getByRole("textbox", { name: "Code" }).fill("BCDF-2345");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByTestId("cli-machine")).toBeVisible();
+  await expect(page.getByTestId("cli-from")).toHaveCount(0);
+});

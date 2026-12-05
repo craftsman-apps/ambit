@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"regexp"
 	"slices"
@@ -70,7 +69,7 @@ type cliRequest struct {
 	secret  [32]byte
 	want    cliKeyRequest
 	machine string
-	from    string // the client address of the start, as the console saw it
+	from    string // the client address of the start, as the gateway wrote it ("" when the request has none)
 	fwd     string // X-Forwarded-For of the start, as reported by a proxy (not trusted)
 	created time.Time
 	expires time.Time
@@ -262,6 +261,7 @@ type cliView struct {
 	Machine string    `json:"machine"`
 	Asked   time.Time `json:"asked"`
 	Expires time.Time `json:"expires"`
+	From    string    `json:"from,omitempty"` // the address that started the request, as the gateway saw it
 }
 
 // Lookup finds the request of a typed code for the session. A wrong code counts against the person (every session of
@@ -301,7 +301,7 @@ func (s *CLISignIn) Lookup(sess Session, typed string) (cliView, cliInfo, error)
 			}
 			info := r.info()
 			info.First = first
-			return cliView{ID: r.id, Name: r.want.Name, Scope: r.want.Scope, Days: r.want.Days, Machine: r.machine, Asked: r.created, Expires: r.expires}, info, nil
+			return cliView{ID: r.id, Name: r.want.Name, Scope: r.want.Scope, Days: r.want.Days, Machine: r.machine, Asked: r.created, Expires: r.expires, From: r.from}, info, nil
 		}
 		r.state = "cancelled"
 		reason = "code-cancelled"
@@ -537,13 +537,11 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 	mux.HandleFunc("POST /api/cli/requests/{id}/deny", decide(false))
 }
 
-// clientAddress is the address of the caller as the console sees it, and the X-Forwarded-For header as a proxy
-// reported it (not trusted: anyone can send it). Both are only for the history and the log.
+// clientAddress is the address of the caller as the gateway wrote it in the oauth.ClientAddrHeader header ("" when there is none:
+// r.RemoteAddr is the gateway's, and is not the caller's), and the X-Forwarded-For header as a proxy reported it (not trusted:
+// anyone can send it). Both are only for the history, the log and the confirmation page.
 func clientAddress(r *http.Request) (from, forwarded string) {
-	from = r.RemoteAddr
-	if h, _, err := net.SplitHostPort(from); err == nil {
-		from = h
-	}
+	from = callerAddress(r)
 	forwarded = r.Header.Get("X-Forwarded-For")
 	if len(forwarded) > 200 {
 		forwarded = forwarded[:200]

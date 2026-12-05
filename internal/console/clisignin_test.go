@@ -687,7 +687,8 @@ func TestCLIHistoryLinksTheConfirmToTheKeyAndTheAddress(t *testing.T) {
 	req := httptest.NewRequest("POST", "/auth/cli/start", bytes.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Forwarded-For", "198.51.100.9")
-	req.RemoteAddr = "203.0.113.7:5555"
+	req.Header.Set("X-Ambit-Client-Address", "203.0.113.7") // written by the gateway
+	req.RemoteAddr = "10.244.0.9:5555"                      // the gateway pod: not recorded
 	w := httptest.NewRecorder()
 	f.h.ServeHTTP(w, req)
 	var s cliStart
@@ -777,5 +778,41 @@ func TestCLINamesAllowAnyPrintableText(t *testing.T) {
 	body := map[string]any{"name": "仕事用\u3000ノート 👨\u200d👩\u200d👧", "scope": "llm", "days": 30, "machine": "cli m"}
 	if r, _ := f.start(t, body); r.Code != 200 {
 		t.Fatal(r.Code, r.Body.String())
+	}
+}
+
+// #605: the confirmation page shows the address that started the request, as the gateway wrote it; with no valid address in
+// the header it shows none (the peer address is the gateway's), and X-Forwarded-For is never shown as the address.
+func TestCLILookupShowsTheAddressTheGatewayWrote(t *testing.T) {
+	for _, c := range []struct{ header, xff, want string }{
+		{"203.0.113.7", "198.51.100.9", "203.0.113.7"},
+		{"2001:db8::1", "", "2001:db8::1"},
+		{"", "198.51.100.9", ""},
+		{"not an address", "", ""},
+	} {
+		f := newCLIFixture(t)
+		b, _ := json.Marshal(wantKey)
+		req := httptest.NewRequest("POST", "/auth/cli/start", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "10.244.0.9:41234" // the gateway pod
+		if c.header != "" {
+			req.Header.Set("X-Ambit-Client-Address", c.header)
+		}
+		if c.xff != "" {
+			req.Header.Set("X-Forwarded-For", c.xff)
+		}
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, req)
+		var s cliStart
+		_ = json.Unmarshal(w.Body.Bytes(), &s)
+		if w.Code != 200 || s.UserCode == "" {
+			t.Fatalf("start: %d %s", w.Code, w.Body)
+		}
+		r := f.call(t, "POST", "/api/cli/lookup", f.cookie("user30@acme.com", RoleViewer), map[string]any{"code": s.UserCode})
+		var v cliView
+		_ = json.Unmarshal(r.Body.Bytes(), &v)
+		if r.Code != 200 || v.From != c.want || strings.Contains(r.Body.String(), "10.244.0.9") {
+			t.Errorf("header %q: from %q (want %q), %d %s", c.header, v.From, c.want, r.Code, r.Body)
+		}
 	}
 }

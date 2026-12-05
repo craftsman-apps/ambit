@@ -6,7 +6,7 @@ import { Shell } from "@/components/shell";
 import { field, scopeName } from "@/routes/keys";
 
 // What the command asked for. The console never shows the code or the device secret again.
-type CLIRequest = { id: string; name: string; scope: keyof typeof scopeName; days: number; machine: string; asked: string };
+type CLIRequest = { id: string; name: string; scope: keyof typeof scopeName; days: number; machine: string; asked: string; from?: string };
 
 // Sign-in of `ambit key create`: the person types the code that the command printed, sees what the command asks for,
 // and confirms or denies. The command then makes the key itself; nothing about the key is shown here.
@@ -58,6 +58,7 @@ export function CLIPage() {
               <dt className="text-muted">Opens</dt><dd>{scopeName[request.scope]}</dd>
               <dt className="text-muted">Valid for</dt><dd>{request.days} days</dd>
               <dt className="text-muted">Computer</dt><dd data-testid="cli-machine"><span className="font-mono">{request.machine}</span> <span className="text-small text-muted">(the command sends this name itself; Ambit cannot check it)</span></dd>
+              {request.from && <><dt className="text-muted">Asked from</dt><dd data-testid="cli-from"><span className="font-mono">{request.from}</span> <span className="text-small text-muted">(the network address that the command connected from, as the Gateway saw it; it is the address of your network, not of the computer. Deny if you do not know it)</span></dd></>}
               <dt className="text-muted">Asked at</dt><dd><time dateTime={request.asked}>{new Date(request.asked).toLocaleString()}</time></dd>
             </dl>
             <p>If you confirm, the command creates this one key for you and stores it on that computer. The key acts as you. <strong>Confirm only if you started the command yourself, just now.</strong> If you did not, choose Deny.</p>

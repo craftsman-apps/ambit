@@ -1,0 +1,1 @@
+- `ambit key create`: the console page where you confirm the command now shows the network address that the command connected from, as the Gateway saw it, and the key history keeps it (`from`). It was the Gateway's own address before.

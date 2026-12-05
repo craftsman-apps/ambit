@@ -5,7 +5,7 @@ import { Link } from "@tanstack/react-router";
 import { useModels } from "@/api";
 import { DetailGate, DetailHeader, Facts, Problems, QuickLook, Section, TitleHeading, useDetail } from "@/components/detail";
 import { Status } from "@/components/shell";
-import { compressionLines, callFacts, callKey, callWindow, failed, injectionTag, modeHelp, refused, target, what, type Call } from "@/lib/audit-call";
+import { compressionLines, callFacts, callKey, callWindow, exactTime, failed, injectionTag, modeHelp, refused, target, what, type Call } from "@/lib/audit-call";
 import { guardLabel, outcomeLabel } from "@/lib/audit-mode";
 
 const linkClass = "text-accent-text underline";
@@ -37,14 +37,19 @@ function Where({ c }: { c: Call }) {
   );
 }
 
-function CallTop({ c }: { c: Call }) {
+// of: how many calls share this name (a call with no call ID is named by its time; two can have the same nanosecond). The first
+// has the header; each of the others starts with its own line.
+function CallTop({ c, n = 1, of = 1 }: { c: Call; n?: number; of?: number }) {
   const facts = callFacts(c);
   const at = facts.findIndex(([l]) => l === "What") + 1; // the server or model comes right after what the call was
   const items: [string, React.ReactNode][] = facts.map(([l, v]) => [l, l === "Call ID" || l === "Request path" ? <span className="font-mono">{v}</span> : v]);
   if (c.server || c.model) items.splice(at, 0, [c.server ? "MCP server" : "Model", <Where c={c} />]);
   return (
     <>
-      <DetailHeader title={what(c)} name={c.callId || "no call ID"} status={<OutcomeCell c={c} note />} />
+      {n === 1
+        ? <DetailHeader title={what(c)} name={c.callId || exactTime(c.time)} status={<OutcomeCell c={c} note />} />
+        : <h3 className="mb-2 mt-6 border-t border-line pt-4 font-semibold" data-testid="same-time-call">Call {n} of {of} at this time: {what(c)} <span className="font-normal"><OutcomeCell c={c} /></span></h3>}
+      {n === 1 && of > 1 && <p role="status" className="mb-4 rounded-md border border-warn bg-warn-soft p-2.5" data-testid="same-time-note">{of} calls have no call ID and the same time, to the nanosecond. All {of} are shown.</p>}
       <Problems items={c.error ? [`Reason: ${c.error}`] : []} tone={refused(c) ? "bad" : "warn"} />
       <Facts items={items} />
       {c.injection && (
@@ -66,10 +71,10 @@ function CallTop({ c }: { c: Call }) {
 
 // q: the search's period, because a call is read by its ID inside it. A call that is on the page already is shown at once and read again.
 export function AuditCallPanel({ id, onClose, from, to, row }: { id: string; onClose: () => void; from: string; to: string; row?: Call }) {
-  const byTime = id.startsWith("at-"); // a call with no call ID is found by its time: one millisecond holds a few calls at most
+  const byTime = id.startsWith("at-"); // a call with no call ID is found by its time: the API is asked for that nanosecond
   const q = useQuery({
     // gcTime 0: a miss (the record had not arrived yet) is not kept for the next time the call is opened
-    queryKey: ["audit-call", id, from, to], retry: false, gcTime: 0, initialData: row ? { calls: [row] } : undefined, staleTime: row ? Infinity : 0, // a row on the page is the whole call
+    queryKey: ["audit-call", id, from, to], retry: false, gcTime: 0, initialData: row ? { calls: [row] } : undefined, staleTime: row && !byTime ? Infinity : 0, // a row with a call ID is the whole call; a row named by its time is read again (another call can have the same time)
     queryFn: async () => {
       const p: Record<string, string> = byTime ? { ...callWindow(id.slice(3)), limit: "100" } : { call: id, from, to, limit: "1" };
       const r = await fetch(`/api/audit?${new URLSearchParams(p)}`, { credentials: "same-origin" });
@@ -79,6 +84,7 @@ export function AuditCallPanel({ id, onClose, from, to, row }: { id: string; onC
     select: (d) => d.calls,
   });
   const d = useDetail(q, (c) => callKey(c) === id, id);
+  const same = (q.data ?? []).filter((c) => callKey(c) === id); // the window holds one millisecond; the name is the time to the nanosecond
   return (
     <QuickLook key={id} onClose={onClose}>
       {d.state === "notFound" ? (
@@ -88,7 +94,7 @@ export function AuditCallPanel({ id, onClose, from, to, row }: { id: string; onC
         </div>
       ) : (
         <DetailGate state={d.state} kind="call" name={id} error={d.error} onRetry={d.retry} listHref="/audit">
-          {d.item && <CallTop c={d.item} />}
+          {d.item && same.length > 1 ? same.map((c, i) => <CallTop key={i} c={c} n={i + 1} of={same.length} />) : d.item && <CallTop c={d.item} />}
         </DetailGate>
       )}
     </QuickLook>

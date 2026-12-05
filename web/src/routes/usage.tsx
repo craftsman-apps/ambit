@@ -10,7 +10,7 @@ import { useAllKeys } from "@/lib/overview-data";
 import { Tabs } from "@/components/tabs";
 import { cn } from "@/lib/utils";
 import {
-  FILTER_LABELS, FILTER_OF, FILTERS, INGRESS, MAX_DAYS, MCP, OUTCOMES, PRESETS, WHO, answerDays, apiQuery, auditSearchFor, dayCount, filterProblem,
+  FILTER_LABELS, FILTER_OF, FILTERS, IDENTITIES, INGRESS, MAX_DAYS, MCP, OUTCOMES, PRESETS, WHO, answerDays, apiQuery, auditSearchFor, dayCount, filterProblem,
   keyShaped, modelSeries, readSearch, rowFilter, rowName, stackDays, tiles, toSearch, usd, validDay,
   type Breakdown, type BreakdownRow, type FilterName, type Series, type Summary, type SummaryAnswer, type Tile, type UsageState,
 } from "@/lib/usage";
@@ -147,7 +147,7 @@ function Filters({ st, set, keys }: { st: UsageState; set: (s: UsageState) => vo
   const id = useId();
   const active = FILTERS.filter((f) => st.filters[f]);
   const shown = (f: FilterName) => f === "key" ? (() => { const k = keys.find((x) => x.id === st.filters.key); return k ? keyText(k, keys) : st.filters.key; })() : f === "outcome"
-    ? OUTCOMES.find(([v]) => v === st.filters.outcome)?.[1] : st.filters[f];
+    ? OUTCOMES.find(([v]) => v === st.filters.outcome)?.[1] : f === "identity" ? IDENTITIES.find(([v]) => v === st.filters.identity)?.[1] : st.filters[f];
   const add = () => {
     const v = value.trim();
     const problem = filterProblem(name, v);
@@ -180,9 +180,9 @@ function Filters({ st, set, keys }: { st: UsageState; set: (s: UsageState) => vo
           {name === "key" ? (
             <select id={`${id}-value`} value={value} onChange={(e) => setValue(e.target.value)} className={field} data-testid="filter-value" aria-invalid={!!why || undefined}>
               <option value="">Pick a key by name</option>{keys.map((k) => <option key={k.id} value={k.id}>{keyText(k, keys)}</option>)}</select>
-          ) : name === "outcome" || name === "ingress" ? (
+          ) : name === "outcome" || name === "ingress" || name === "identity" ? (
             <select id={`${id}-value`} value={value} onChange={(e) => setValue(e.target.value)} className={field} data-testid="filter-value" aria-invalid={!!why || undefined}>
-              <option value="">Choose</option>{(name === "outcome" ? OUTCOMES : INGRESS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+              <option value="">Choose</option>{(name === "outcome" ? OUTCOMES : name === "identity" ? IDENTITIES : INGRESS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
           ) : (
             <input id={`${id}-value`} value={value} onChange={(e) => setValue(e.target.value)} className={cn(field, "font-mono")} data-testid="filter-value" autoComplete="off"
               aria-invalid={!!why || undefined} aria-describedby={why ? `${id}-why` : undefined} />

@@ -37,6 +37,8 @@ const (
 	modelInputKey    = "ambitproject.dev/model-input"
 )
 
+var azureResourceNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])$`)
+
 var branchOpRE = regexp.MustCompile(`^[a-z0-9]{6,32}(-r[0-9]+)?$`)
 
 type ModelAddInput struct {
@@ -117,15 +119,25 @@ func (in *ModelAddInput) check() error {
 			return err
 		}
 	}
+	if in.Azure != nil {
+		in.Azure.ResourceName = strings.TrimSpace(in.Azure.ResourceName) // a pasted name often has a space at its end
+	}
 	switch {
 	case !slices.Contains(modelProviders, in.Provider):
 		return badField("provider", "Choose a provider from the list.")
+	case in.Provider == "Azure" && in.Azure != nil && !azureResourceNameRE.MatchString(in.Azure.ResourceName):
+		// The same rule as the CRD (api/v1alpha1/types.go), so the reason comes with the field and not from Kubernetes.
+		return badField("azureResourceName", "The Azure resource name must be lowercase letters, digits and dashes, 2 to 64 characters, starting and ending with a letter or digit.")
 	case in.Model == "":
 		return badField("model", "Give the model ID: the name the provider uses for the model, for example gpt-5.2.")
 	}
 	switch in.Credentials {
 	case "entered":
 		if _, err := in.ModelKeys.entries(in.Provider); err != nil {
+			var fe *fieldError // a reason that belongs to one key field names it; the others are about the key as a whole
+			if errors.As(err, &fe) {
+				return fe
+			}
 			return &fieldError{Field: "key", Msg: err.Error()}
 		}
 	case "existing":
@@ -394,8 +406,7 @@ func (c *Catalog) addModelNamed(w http.ResponseWriter, r *http.Request, s Sessio
 		}
 	}
 	if c.GitOps != nil {
-		c.proposeModel(w, r, s, in, m)
-		return false
+		return c.proposeModel(w, r, s, in, m, created, derived)
 	}
 	if err := c.Client.Create(ctx, m); err != nil {
 		slog.Error("add model", "model", in.Name, "operation", in.Operation, "err", redact(err.Error(), keys...))
@@ -566,13 +577,15 @@ func sameData(a, b map[string][]byte) bool {
 	return same
 }
 
-// proposeModel opens the pull request with the Model manifest only. The key is not in it.
-func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session, in ModelAddInput, m *v1.Model) {
+// proposeModel opens the pull request with the Model manifest only. The key is not in it. created is the key Secret that
+// this request made: it is removed when the repository already has the model's file (a retry cannot help). It returns true,
+// having written nothing, when the file is in the repository and the name was derived: the caller tries the next name.
+func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session, in ModelAddInput, m *v1.Model, created *corev1.Secret, derived bool) bool {
 	ctx := r.Context()
 	manifest, err := Manifest("Model", m.Name, nil, m.Annotations, m.Spec)
 	if err != nil {
 		serverErr(w, err)
-		return
+		return false
 	}
 	objs := []ProposedObject{{Kind: "Model", Plural: "models", Name: m.Name, Manifest: manifest}}
 	title := "Ambit: add model " + in.Name
@@ -583,7 +596,7 @@ func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session
 	}
 	pr, err := c.GitOps.ProposeObjects(ctx, branch, title, s.Email, objs)
 	if errors.Is(err, ErrPullRequestClosed) {
-		branch = fmt.Sprintf("%s-r%d", modelBranch(in), time.Now().Unix())
+		branch = fmt.Sprintf("%s-r%d", modelBranch(in), time.Now().UnixNano())
 		if sec != nil && sec.Annotations[operationKey] == in.Operation {
 			orig := sec.DeepCopy()
 			sec.Annotations[branchKey] = branch
@@ -598,15 +611,24 @@ func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session
 	var invalid *InvalidChange
 	if errors.As(err, &invalid) {
 		writeErr(w, http.StatusBadRequest, redact(invalid.Error(), in.ModelKeys.secrets()...))
-		return
+		return false
+	}
+	if errors.Is(err, ErrAlreadyInRepo) {
+		c.dropSecret(created, in)
+		if derived {
+			return true // the person did not choose this name: the next one is tried
+		}
+		writeErr(w, http.StatusConflict, inRepoAddMessage(c.GitOps.Repository, in.Name, "choose another name"))
+		return false
 	}
 	if err != nil {
 		slog.Error("add model: pull request", "model", in.Name, "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
 		writeErr(w, http.StatusBadGateway, "could not open the pull request in "+c.GitOps.Repository+"; retry, or remove the key under Keys without a model")
-		return
+		return false
 	}
 	logModelAdded(in, s, "gitops")
 	writeJSON(w, http.StatusAccepted, Proposed{PullRequest: pr})
+	return false
 }
 
 // secretMeta reads a Secret's metadata only: labels and annotations, never its data.

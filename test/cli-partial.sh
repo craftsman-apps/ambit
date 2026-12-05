@@ -81,4 +81,6 @@ for f in "$W"/up1.log "$W"/up2.log "$W"/down.log "$W"/foreign.log; do
 done
 pass "5 no password in the captured streams"
 # The script created this cluster with kind itself, so it removes it the same way (cleanup never deletes it).
-kind delete cluster --name "$NAME" --kubeconfig "$KUBECONFIG" >/dev/null
+# Every check has passed by now. Docker on the runner can fail to kill the node container ("did not receive an exit event",
+# issue 614); that is not a result of this test and the runner is discarded, so it is reported and does not fail the job.
+kind delete cluster --name "$NAME" --kubeconfig "$KUBECONFIG" >/dev/null || echo "warning: kind could not delete the cluster $NAME; the CI runner's teardown removes it" >&2

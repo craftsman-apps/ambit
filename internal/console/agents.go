@@ -272,24 +272,10 @@ func cleanRanges(in []string) ([]string, error) {
 	return slices.Compact(out), nil
 }
 
-// agentSlug is the readable part of a person-mode agent's name: letters and digits of the display name, at most 24.
+// agentSlug is the readable part of a person-mode agent's name: the display name as slugName makes it (accents
+// dropped: Zürich gives zurich), at most 24 characters; "agent" when nothing usable is left.
 func agentSlug(display string) string {
-	var b strings.Builder
-	dash := false
-	for _, r := range strings.ToLower(display) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			b.WriteRune(r)
-			dash = false
-		case !dash && b.Len() > 0:
-			b.WriteByte('-')
-			dash = true
-		}
-		if b.Len() >= 24 {
-			break
-		}
-	}
-	if s := strings.Trim(b.String(), "-"); s != "" {
+	if s := slugName(display, 24); s != "" {
 		return s
 	}
 	return "agent"

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { type Setup, server, setup, snap, panel, row, signInIfLive } from "./detail-mock";
+import { type Setup, requests, server, setup, snap, panel, row, signInIfLive } from "./detail-mock";
 
 // The MCP server page (issue 479): list, panel, page, tools and their states, test snippet, history, requests. The kit's contract is in detail-kit.spec.ts.
 test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
@@ -135,6 +135,15 @@ test.describe("MCP server page", () => {
     await page.goto("/servers/time");
     await expect(page.getByRole("button", { name: "List tools" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Call a tool" })).toHaveCount(0);
+  });
+
+  test("a request that an approver is approving right now says so and offers no decision (#526)", async ({ page }) => {
+    const claimed = requests.map((q) => q.name === "req-jira" ? { ...q, approvingBy: "user09@example.com" } : q);
+    await setup(page, { requests: claimed });
+    await page.goto("/servers");
+    await expect(page.getByTestId("approving-jira")).toContainText("Being approved by user09@example.com");
+    await expect(page.getByRole("button", { name: "Approve jira" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Deny" })).toBeDisabled();
   });
 
   test("the approver queue stays in the column; with a server selected, a bar says how many requests wait and Show returns to the queue", async ({ page }) => {

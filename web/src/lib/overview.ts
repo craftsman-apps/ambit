@@ -21,7 +21,7 @@ export const KIND_ORDER = [
 export type Kind = (typeof KIND_ORDER)[number];
 
 export type AttentionItem = {
-  kind: Kind; area: Area; severity: Severity; section: SectionId;
+  kind: Kind; area: Area; severity: Severity;
   path: string;        // the page that has the problem (a menu page: the badge goes on it)
   count: number;       // items, not lines: three servers are 3
   names: string[];     // what the items are called, up to all of them

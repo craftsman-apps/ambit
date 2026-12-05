@@ -29,7 +29,7 @@ func TestBudgetRefusalHasAnErrorBody(t *testing.T) {
 		}
 	}
 	meta := get(t, r, "metadata").(map[string]any)
-	if len(meta) != 3 {
+	if len(meta) != 4 {
 		t.Fatalf("metadata %v", meta)
 	}
 	flagExpr := meta["ambitBudgetRefusal"].(string)
@@ -328,6 +328,48 @@ func TestNoKeyRefusalSaysSo(t *testing.T) {
 			"metadata": map[string]any{"ambitBudgetRefusal": false}}
 		if eval(statusExpr, empty) != nil || eval(bodyExpr, empty) != nil {
 			t.Fatal("without the metadata key the response must be left alone")
+		}
+	}
+}
+
+// #564: the response policy copies the number of the limit that refused into the metadata the access log reads
+// (ambit.limit), for a Budget refusal only; the client still gets no x-ratelimit-* header.
+func TestBudgetRefusalCopiesTheLimitForTheAccessLog(t *testing.T) {
+	r := budgetResponse(t, render(t, "--set", "limits.enabled=true"))
+	expr := get(t, r, "metadata", "ambitLimit").(string)
+	env, err := cel.NewEnv(ext.Strings(), cel.Variable("request", cel.DynType), cel.Variable("response", cel.DynType))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ast, iss := env.Compile(expr)
+	if iss.Err() != nil {
+		t.Fatal(iss.Err())
+	}
+	prg, err := env.Program(ast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := map[string]any{"x-ratelimit-limit": "100", "x-ratelimit-remaining": "0", "x-ratelimit-reset": "56493", "retry-after": "56493"}
+	for _, c := range []struct {
+		name    string
+		code    int64
+		path    string
+		headers map[string]any
+		want    string
+	}{
+		{"budget refusal", 429, "/v1/chat/completions", refusal, "100"},
+		{"budget refusal of an embeddings request", 429, "/v1/embeddings", refusal, "100"},
+		{"a provider's 429 has a content type", 429, "/v1/chat/completions", merge(refusal, map[string]any{"content-type": "application/json"}), ""},
+		{"a provider's 429 without the remaining header", 429, "/v1/chat/completions", map[string]any{"retry-after": "20", "x-ratelimit-limit": "9"}, ""},
+		{"an answer", 200, "/v1/chat/completions", merge(refusal, map[string]any{"content-type": "application/json"}), ""},
+		{"another path", 429, "/mcp", refusal, ""},
+	} {
+		v, _, err := prg.Eval(map[string]any{"request": map[string]any{"path": c.path}, "response": map[string]any{"code": c.code, "headers": c.headers}})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if v.Value() != c.want {
+			t.Errorf("%s: %v, want %q", c.name, v.Value(), c.want)
 		}
 	}
 }

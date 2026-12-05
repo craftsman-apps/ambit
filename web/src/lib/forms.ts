@@ -73,6 +73,8 @@ export function sentence(msg: string): string {
 
 const baseURLRE = /^https?:\/\/[^/?#\s]+(\/[^?#\s]*)?$/;
 const awsAccessKeyRE = /^[A-Z0-9]{16,128}$/;
+const azureResourceNameRE = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])$/; // the CRD's rule for an Azure resource name
+const noSpaceRE = /^\S+$/;
 
 export type ModelForm = {
   displayName: string; provider: string; modelID: string; baseURL: string;
@@ -89,7 +91,9 @@ export function modelProblems(v: ModelForm): Problem[] {
   const url = v.baseURL.trim();
   if (v.provider === "OpenAI" && url !== "" && !baseURLRE.test(url)) ps.push(invalid("baseURL", "Base URL", "The base URL must look like http://vllm.models.svc:8000/v1: http or https, a host, and the API path."));
   if (v.provider === "Azure") {
-    if (v.azure.resourceName.trim() === "") ps.push(required("azureResourceName", "Azure resource name", "Give the name of the Azure resource."));
+    const resource = v.azure.resourceName.trim();
+    if (resource === "") ps.push(required("azureResourceName", "Azure resource name", "Give the name of the Azure resource."));
+    else if (!azureResourceNameRE.test(resource)) ps.push(invalid("azureResourceName", "Azure resource name", "The Azure resource name must be lowercase letters, digits and dashes, 2 to 64 characters, starting and ending with a letter or digit."));
     if (v.azure.resourceType === "Foundry" && v.azure.projectName.trim() === "") ps.push(required("azureProjectName", "Foundry project name", "Give the Foundry project name."));
   }
   if (v.provider === "VertexAI" && v.projectId.trim() === "") ps.push(required("projectId", "Google Cloud project ID", "Give the Google Cloud project ID."));
@@ -99,7 +103,11 @@ export function modelProblems(v: ModelForm): Problem[] {
     if (v.provider === "Bedrock") {
       if (k.accessKey.trim() === "") ps.push(required("accessKey", "AWS access key ID", "Enter the AWS access key ID."));
       else if (!awsAccessKeyRE.test(k.accessKey.trim())) ps.push(invalid("accessKey", "AWS access key ID", "The AWS access key ID must be 16 to 128 capital letters and digits, like AKIA..."));
-      if (k.secretKey.trim() === "") ps.push(required("secretKey", "AWS secret access key", "Enter the AWS secret access key."));
+      const secret = k.secretKey.trim();
+      if (secret === "") ps.push(required("secretKey", "AWS secret access key", "Enter the AWS secret access key."));
+      else if (secret.length > 256 || !noSpaceRE.test(secret)) ps.push(invalid("secretKey", "AWS secret access key", "The AWS secret access key must be at most 256 characters, without spaces."));
+      const token = k.sessionToken.trim();
+      if (token !== "" && (token.length > 4096 || !noSpaceRE.test(token))) ps.push(invalid("sessionToken", "AWS session token", "The AWS session token must be at most 4096 characters, without spaces."));
     } else if (v.provider === "VertexAI") {
       if (k.googleKeyFile.trim() === "") ps.push(required("googleKeyFile", "Google key file", "Upload the Google service-account key file."));
     } else if (k.apiKey.trim() === "") ps.push(required("apiKey", "API key", "Enter the provider's API key."));

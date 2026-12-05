@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -305,5 +306,23 @@ func TestSameSecondRequestsAreBothTakenBackWhateverTheirNames(t *testing.T) {
 	}
 	if got := waitingRequests(t, c); len(got) != 1 || got["zzz-late"] == "" { // the late one was made without a handler: it has nothing to withdraw it
 		t.Fatalf("waiting: %v", got)
+	}
+}
+
+// #607 with #598: a derived model name whose file is already in Git is a name that is taken: the next name is tried, and the
+// Secret made for the first name is removed.
+func TestAddModelWithADerivedNameOverAFileInGitTriesTheNextName(t *testing.T) {
+	e := modelFixture(t, true, interceptor.Funcs{})
+	e.gh.files = map[string]string{"ambit/models/dup.yaml": "merged, not yet synced"}
+	in := enteredInput("op1abcde", "")
+	in.DisplayName = "Dup"
+	rec := do(t, e.h, "POST", "/api/models", e.ck, in)
+	var got Proposed
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if rec.Code != http.StatusAccepted || !strings.HasPrefix(got.PullRequest.Title, "Ambit: add model dup-") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if secs := e.secrets(t); len(secs) != 1 || secs[0].Name == "ambit-llm-dup" {
+		t.Fatalf("secrets: %v", secs)
 	}
 }

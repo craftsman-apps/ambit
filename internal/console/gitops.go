@@ -96,8 +96,26 @@ func (g *GitOps) Propose(ctx context.Context, verb, kind, plural, name, by strin
 		fmt.Fprintf(&b, "Deletes `%s`.\n\n", g.ObjectPath(plural, name))
 	}
 	b.WriteString("Merging this pull request applies the change; Argo CD syncs it to the cluster. Review it like any other change.\n")
-	branch := fmt.Sprintf("%s%s-%s-%s-%d", branchPrefix, verb, strings.ToLower(kind), name, time.Now().Unix())
+	branch := fmt.Sprintf("%s%s-%s-%s-%d", branchPrefix, verb, strings.ToLower(kind), name, time.Now().UnixNano())
 	return g.Repo.OpenPullRequest(ctx, branch, title, b.String(), FileChange{Path: g.ObjectPath(plural, name), Content: manifest, MustBeNew: verb == "create" || verb == "add"})
+}
+
+// FindProposed returns the open pull request that Propose made for this verb, kind and name on behalf of by, or nil when there
+// is none. It is for a Propose whose answer was lost: the pull request may be there. A pull request of another person's
+// approval (its body names another person) is not taken.
+func (g *GitOps) FindProposed(ctx context.Context, verb, kind, name, by string) (*PullRequest, error) {
+	prs, err := g.Repo.OpenPullRequests(ctx)
+	if err != nil {
+		return nil, err
+	}
+	prefix := fmt.Sprintf("%s%s-%s-%s-", branchPrefix, verb, strings.ToLower(kind), name)
+	for _, pr := range prs {
+		// What follows the name is the time and nothing else: "a" must not find the pull request of "a-b".
+		if rest, ok := strings.CutPrefix(pr.Branch, prefix); ok && rest != "" && strings.Trim(rest, "0123456789") == "" && strings.EqualFold(pr.Author, by) {
+			return &pr, nil
+		}
+	}
+	return nil, nil
 }
 
 // ProposedObject is one manifest of a multi-object change.
@@ -108,7 +126,8 @@ type ProposedObject struct {
 
 // ProposeObjects opens one pull request, one commit, for several objects (e.g. an app and its server).
 // The caller must use a branch unique to one change (Task 13 uses one per operation ID): an existing
-// branch is reused as it is, and its content is not compared with objs.
+// branch is reused as it is, and its content is not compared with objs. A new branch is refused with ErrAlreadyInRepo
+// when any of the files is on the base branch already: this is for adds, not for changes.
 func (g *GitOps) ProposeObjects(ctx context.Context, branch, title, by string, objs []ProposedObject) (PullRequest, error) {
 	v, err := validator()
 	if err != nil {
@@ -125,7 +144,7 @@ func (g *GitOps) ProposeObjects(ctx context.Context, branch, title, by string, o
 		if problems, err := v.Object(ctx, obj); err != nil || len(problems) > 0 {
 			return PullRequest{}, &InvalidChange{Problems: problems}
 		}
-		files = append(files, FileChange{Path: g.ObjectPath(o.Plural, o.Name), Content: o.Manifest})
+		files = append(files, FileChange{Path: g.ObjectPath(o.Plural, o.Name), Content: o.Manifest, MustBeNew: true})
 		fmt.Fprintf(&b, "```yaml\n%s```\n\n", o.Manifest)
 	}
 	b.WriteString("Merging this pull request applies the change; Argo CD syncs it to the cluster. Review it like any other change.\n")

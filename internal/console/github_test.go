@@ -35,6 +35,7 @@ type fakeGitHub struct {
 	branches           map[string]bool
 	prsByBranch        map[string]PullRequestState
 	failNextPullCreate bool
+	contentRefs        []string // the ref= of each read of a file
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -105,6 +106,10 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path[strings.Index(r.URL.Path, "/contents/")+len("/contents/"):]
 		switch r.Method {
 		case "GET":
+			if ref := r.URL.Query().Get("ref"); ref != "main" && ref != "base123" { // the base branch, or its commit
+				f.t.Errorf("contents of %s read at %q, not at the base branch", p, ref)
+			}
+			f.contentRefs = append(f.contentRefs, r.URL.Query().Get("ref"))
 			if _, ok := f.files[p]; !ok {
 				reply(404, map[string]string{"message": "Not Found"})
 				return
@@ -349,6 +354,39 @@ func TestOpenPullRequestFilesRetryReusesBranchAndPR(t *testing.T) {
 	}
 }
 
+// #596: a new branch is not made when a file of an add is on the base branch already (merged, not yet applied).
+func TestOpenPullRequestFilesRefusesAnAddOverAFileInGit(t *testing.T) {
+	gh, fake := githubFixture(t, map[string]string{"ambit/servers/github.yaml": "merged, not yet synced"})
+	files := []FileChange{{Path: "ambit/connections/github.yaml", Content: []byte("a"), MustBeNew: true}, {Path: "ambit/servers/github.yaml", Content: []byte("b"), MustBeNew: true}}
+	_, err := gh.OpenPullRequestFiles(t.Context(), "ambit/add-github-op1abc", "t", "b", files)
+	if !errors.Is(err, ErrAlreadyInRepo) || !strings.Contains(err.Error(), "ambit/servers/github.yaml") {
+		t.Fatalf("add over a file in Git: %v, want ErrAlreadyInRepo naming the file", err)
+	}
+	if fake.commits != 0 || len(fake.branches) != 0 || fake.pulls != 0 {
+		t.Fatalf("nothing may be written: commits %d, branches %v, pulls %d", fake.commits, fake.branches, fake.pulls)
+	}
+	// A file that is not marked as new is replaced as before.
+	files[1].MustBeNew = false
+	files[0].Path = "ambit/connections/other.yaml"
+	if _, err := gh.OpenPullRequestFiles(t.Context(), "ambit/add-github-op1abc", "t", "b", files); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A retry of an operation whose branch exists is not refused: the file that is on the base branch then is its own.
+func TestOpenPullRequestFilesRetryIsNotRefusedByItsOwnMergedFile(t *testing.T) {
+	gh, fake := githubFixture(t, nil)
+	files := []FileChange{{Path: "ambit/servers/github.yaml", Content: []byte("a"), MustBeNew: true}}
+	fake.failNextPullCreate = true
+	if _, err := gh.OpenPullRequestFiles(t.Context(), "ambit/add-github-op1abc", "t", "b", files); err == nil {
+		t.Fatal("expected the injected failure")
+	}
+	fake.files = map[string]string{"ambit/servers/github.yaml": "a"} // merged meanwhile
+	if pr, err := gh.OpenPullRequestFiles(t.Context(), "ambit/add-github-op1abc", "t", "b", files); err != nil || pr.Number == 0 {
+		t.Fatalf("retry: %+v %v", pr, err)
+	}
+}
+
 func TestOpenPullRequestFilesClosedPullRequestIsAnError(t *testing.T) {
 	gh, fake := newFakeGitHub(t)
 	fake.prsByBranch["ambit/add-x-1"] = PullRequestState{PullRequest: PullRequest{Number: 5, Branch: "ambit/add-x-1"}, Closed: true}
@@ -396,5 +434,31 @@ func TestBranchGuardRefusesBeforeCallingGitHub(t *testing.T) {
 	}
 	if len(fake.calls) != 0 {
 		t.Fatalf("requests reached GitHub: %v", fake.calls)
+	}
+}
+
+// #526 item 2: the file and the base branch head are read as one snapshot: the head first, then the file at that commit, so
+// a manifest that lands on the base branch in between cannot make the branch and the file disagree.
+func TestOpenPullRequestReadsTheFileAtTheBaseCommit(t *testing.T) {
+	gh, fake := githubFixture(t, map[string]string{"ambit/accessrules/eng-time.yaml": "old"})
+	g := &GitOps{Repo: gh, Branch: "main", Dir: "ambit"}
+	manifest, _ := Manifest("AccessRule", "eng-time", nil, nil, map[string]any{"groups": []string{"eng"}, "models": []string{"gemma"}})
+	if _, err := g.Propose(t.Context(), "update", "AccessRule", "accessrules", "eng-time", "user10@example.com", manifest); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.contentRefs) != 1 || fake.contentRefs[0] != "base123" {
+		t.Fatalf("the file was read at %v, want the base commit base123", fake.contentRefs)
+	}
+	head, file := -1, -1
+	for i, c := range fake.calls {
+		if strings.HasSuffix(c, "/git/ref/heads/main") && head < 0 {
+			head = i
+		}
+		if strings.Contains(c, "/contents/") && file < 0 {
+			file = i
+		}
+	}
+	if head < 0 || file < 0 || head > file {
+		t.Fatalf("the base head must be read before the file: %v", fake.calls)
 	}
 }

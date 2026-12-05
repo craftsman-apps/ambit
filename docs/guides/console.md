@@ -33,10 +33,10 @@ On a wide screen (1280 px or wider) the quick look is a column beside the list; 
 
 | Key | What it does |
 |---|---|
-| Tab | Reaches each row, then the links and buttons in it. |
+| Tab | Reaches the list as one stop (the selected row, else the row you had last, else the first), then the links and buttons in that row. The other rows are reached with Up and Down. |
 | Enter or Space on a row | Opens the quick look and moves focus to its heading. |
 | Enter on the name | Opens the full page. |
-| Up and Down | While a quick look is open and focus is on a row or on the quick look heading: select the previous or next row. The quick look follows. |
+| Up and Down | With focus on a row: move to the previous or next row. While a quick look is open, and focus is on a row or on the quick look heading: select the previous or next row, and the quick look follows. |
 | Esc | Closes the quick look and returns focus to the row. |
 
 ## The model page

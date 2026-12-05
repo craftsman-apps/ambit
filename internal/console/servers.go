@@ -92,6 +92,8 @@ type RequestView struct {
 	// explains a request that went back to waiting ("pull request closed without merging").
 	State string `json:"state"`
 	Note  string `json:"note"`
+	// ApprovingBy is who is approving the request right now (its claim, #526): the page shows it and offers no decision meanwhile.
+	ApprovingBy string `json:"approvingBy"`
 }
 
 // RequestInput asks for a server that runs in the cluster (Image) or one reached by URL, usually
@@ -263,11 +265,17 @@ func inRepoMessage(repository, name, orElse string) string {
 	return fmt.Sprintf("The repository %s already has servers/%s.yaml on its base branch, so adding it again would replace that file. A pull request for it may be merged and not yet applied: wait for the sync, or %s.", repository, name, orElse)
 }
 
+// inRepoAddMessage is the 409 of an add (app or model) that finds a file of its objects on the base branch.
+func inRepoAddMessage(repository, name, orElse string) string {
+	return fmt.Sprintf("The repository %s already has a file for %s on its base branch, so adding it would replace that file. A pull request for it may be merged and not yet applied: wait for the sync, or %s.", repository, name, orElse)
+}
+
 func requestView(q v1.ServerRequest) RequestView {
 	v := RequestView{Name: q.Name, ServerName: q.Spec.ServerName, DisplayName: q.Spec.Server.DisplayName, Image: q.Spec.Server.Image,
 		URL: q.Spec.Server.URL, Connection: q.Spec.Server.Connection,
 		Transport: q.Spec.Server.Transport, Reason: q.Spec.Reason, RequestedBy: q.Spec.RequestedBy, RequestedAt: q.CreationTimestamp.Time,
 		Decision: q.Status.Decision, DecidedBy: q.Status.DecidedBy, Comment: q.Status.Comment, PullRequest: q.Status.PullRequest}
+	v.ApprovingBy = claimedBy(&q)
 	if q.Status.DecidedAt != nil && q.Status.Decision != "" { // before a decision it is the time of a claim
 		t := q.Status.DecidedAt.Time
 		v.DecidedAt = &t
@@ -615,6 +623,28 @@ func (c *Catalog) claim(w http.ResponseWriter, r *http.Request, s Session, q *v1
 	}, true
 }
 
+// ownServer says whether the Server srv exists and was made for request q. A lookup that fails is an error: nothing is known.
+// Not the request's context: a client that left must not decide the question by leaving.
+func (c *Catalog) ownServer(ctx context.Context, srv *v1.Server, q *v1.ServerRequest) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	var existing v1.Server
+	if err := c.Client.Get(ctx, client.ObjectKeyFromObject(srv), &existing); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return existing.Annotations[requestKey] == q.Name, nil
+}
+
+// findProposal looks for the open pull request that adds the Server name, for an approval whose answer was lost.
+func (c *Catalog) findProposal(ctx context.Context, name, by string) (*PullRequest, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	return c.GitOps.FindProposed(ctx, "add", "Server", name, by)
+}
+
 // decide records the decision on the request. The request's status can change only once (CRD rule),
 // and the resourceVersion check makes a second, concurrent decision fail instead of overwrite.
 func (c *Catalog) decide(w http.ResponseWriter, r *http.Request, s Session, q *v1.ServerRequest, decision, comment string) bool {
@@ -667,6 +697,19 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 			return
 		}
 		pr, err := c.GitOps.Propose(r.Context(), "add", "Server", "servers", srv.Name, s.Email, manifest)
+		var invalid *InvalidChange
+		if err != nil && !errors.Is(err, ErrAlreadyInRepo) && !errors.As(err, &invalid) {
+			// The pull request may be committed although the answer was lost: look for it before the claim is released (#526).
+			found, ferr := c.findProposal(r.Context(), srv.Name, s.Email)
+			switch {
+			case ferr != nil:
+				// Not known whether it exists: the claim stays and ends by itself, so no deny can succeed beside a pull request.
+				writeErr(w, http.StatusBadGateway, "could not tell whether the pull request in "+c.GitOps.Repository+" was opened ("+err.Error()+"); this request stays claimed for up to "+claimTTL.String()+" and then waits again")
+				return
+			case found != nil:
+				pr, err = *found, nil
+			}
+		}
 		if err != nil {
 			release()
 			if errors.Is(err, ErrAlreadyInRepo) {
@@ -699,17 +742,33 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 	}
 	if err := c.Client.Create(r.Context(), srv); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
-			release()
-			apiErr(w, err)
-			return
-		}
-		// A retry after the status update failed finds its own Server; anything else is a real clash.
-		var existing v1.Server
-		if err := c.Client.Get(r.Context(), client.ObjectKeyFromObject(srv), &existing); err != nil || existing.Annotations[requestKey] != q.Name {
-			release()
-			c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "a server with this name already exists"), q)
-			writeErr(w, http.StatusConflict, fmt.Sprintf("a server named %q already exists; deny this request", q.Spec.ServerName))
-			return
+			// The Server may be written although the answer was lost: look it up before the claim is released (#526).
+			ours, lerr := c.ownServer(r.Context(), srv, q)
+			if lerr != nil {
+				// Not known whether it exists: the claim stays and ends by itself, so no deny can succeed beside the Server.
+				writeErr(w, http.StatusBadGateway, "could not tell whether the server was created ("+err.Error()+"); this request stays claimed for up to "+claimTTL.String()+" and then waits again")
+				return
+			}
+			if !ours {
+				release()
+				apiErr(w, err)
+				return
+			}
+			slog.Warn("the answer to the create of a server was lost, but the server exists; the approval goes on", "request", q.Name, "server", srv.Name, "err", err)
+		} else {
+			// A retry after the status update failed finds its own Server; anything else is a real clash. A Server that cannot be
+			// read is not known to be a clash: the claim stays.
+			ours, lerr := c.ownServer(r.Context(), srv, q)
+			if lerr != nil {
+				writeErr(w, http.StatusBadGateway, "could not read the server that exists under this name ("+lerr.Error()+"); this request stays claimed for up to "+claimTTL.String()+" and then waits again")
+				return
+			}
+			if !ours {
+				release()
+				c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "a server with this name already exists"), q)
+				writeErr(w, http.StatusConflict, fmt.Sprintf("a server named %q already exists; deny this request", q.Spec.ServerName))
+				return
+			}
 		}
 	}
 	if !c.decide(w, r, s, q, "Approved", in.Comment) {

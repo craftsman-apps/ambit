@@ -55,12 +55,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.resourceOK(lr.RequestURL) {
 		mSignins.WithLabelValues("bad_resource").Inc()
-		s.refuseAt(r, refusal.OAuthSignIn, "bad-resource", http.StatusFound)
 		if first, err := s.claim(r.Context(), "login", ch); err != nil || !first {
+			s.refuseAt(r, refusal.OAuthSignIn, "bad-resource", http.StatusBadRequest)
 			plain(w, 400, "This sign-in link is not valid any more. Start again from the platform you are connecting.")
 			return
 		}
-		s.rejectLogin(w, r, ch, "invalid_target", "the resource parameter must be given once and be this server's MCP URL")
+		s.refuseAt(r, refusal.OAuthSignIn, "bad-resource", s.rejectLogin(w, r, ch, "invalid_target", "the resource parameter must be given once and be this server's MCP URL"))
 		return
 	}
 	t, err := s.Sealer.startTx(w, r, Tx{Login: ch, Nonce: random(24), Verifier: oauth2.GenerateVerifier()}, s.now())
@@ -71,13 +71,16 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	redirect(w, r, s.IdP.AuthURL(t.State, t.Nonce, t.Verifier))
 }
 
-func (s *Server) rejectLogin(w http.ResponseWriter, r *http.Request, ch, code, desc string) {
+// rejectLogin tells Hydra to refuse the login and sends the person on. It returns the status of the answer: 302, or 400
+// when Hydra did not take the refusal (a refusal record must say what the person got).
+func (s *Server) rejectLogin(w http.ResponseWriter, r *http.Request, ch, code, desc string) int {
 	to, err := s.Hydra.RejectLogin(r.Context(), ch, code, desc)
 	if err != nil {
 		plain(w, 400, "This sign-in link is not valid any more. Start again from the platform you are connecting.")
-		return
+		return http.StatusBadRequest
 	}
 	redirect(w, r, to)
+	return http.StatusFound
 }
 
 // callback is where the company's identity provider sends the person back.
@@ -110,8 +113,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	who := "" // the person's email, once the identity provider's answer has one
 	deny := func(result, why string) {
 		mSignins.WithLabelValues(strings.ReplaceAll(result, "-", "_")).Inc() // the metric keeps its label values
-		s.refuse(refusal.Event{Area: refusal.OAuthSignIn, Reason: result, Actor: who, Status: http.StatusFound})
-		s.rejectLogin(w, r, t.Login, "access_denied", why)
+		s.refuse(refusal.Event{Area: refusal.OAuthSignIn, Reason: result, Actor: who, Status: s.rejectLogin(w, r, t.Login, "access_denied", why)})
 	}
 	// RFC 9207 at the identity provider: when it says which server answered, it must be the one we sent the person to.
 	if (q.Has("iss") && q.Get("iss") != s.Cfg.IdPIssuer) || (!q.Has("iss") && s.IdP.IssRequired()) {
@@ -256,13 +258,15 @@ func requestRedirect(cr ConsentRequest) *url.URL {
 	return &url.URL{}
 }
 
-func (s *Server) rejectConsent(w http.ResponseWriter, r *http.Request, ch, code, desc string) {
+// rejectConsent is rejectLogin for the consent step.
+func (s *Server) rejectConsent(w http.ResponseWriter, r *http.Request, ch, code, desc string) int {
 	to, err := s.Hydra.RejectConsent(r.Context(), ch, code, desc)
 	if err != nil {
 		plain(w, 400, "This consent link is not valid any more. Start again from the platform you are connecting.")
-		return
+		return http.StatusBadRequest
 	}
 	redirect(w, r, to)
+	return http.StatusFound
 }
 
 // refuseConsent records a refusal at the consent step. The person is the one the sign-in was made for (the consent
@@ -290,8 +294,7 @@ func (s *Server) consentPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.resourceOK(cr.RequestURL) {
 		mConsent.WithLabelValues("bad_resource").Inc()
-		s.refuseConsent(cr, "bad-resource", http.StatusFound)
-		s.rejectConsent(w, r, ch, "invalid_target", "the resource parameter must be given once and be this server's MCP URL")
+		s.refuseConsent(cr, "bad-resource", s.rejectConsent(w, r, ch, "invalid_target", "the resource parameter must be given once and be this server's MCP URL"))
 		return
 	}
 	servers, err := s.Backend.Servers(r.Context(), cr.Subject, consentGroups(cr))
@@ -366,8 +369,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		setCookie(w, csrfName(ch), "", -1)
 		mConsent.WithLabelValues("bad_resource").Inc()
-		s.refuseConsent(cr, "bad-resource", http.StatusFound)
-		s.rejectConsent(w, r, ch, "invalid_target", "the resource parameter must be given once and be this server's MCP URL")
+		s.refuseConsent(cr, "bad-resource", s.rejectConsent(w, r, ch, "invalid_target", "the resource parameter must be given once and be this server's MCP URL"))
 		return
 	}
 	if r.PostForm.Get("action") != "allow" {
@@ -376,8 +378,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		setCookie(w, csrfName(ch), "", -1)
 		mConsent.WithLabelValues("denied").Inc()
-		s.refuseConsent(cr, "consent-denied", http.StatusFound)
-		s.rejectConsent(w, r, ch, "access_denied", "the person did not allow the connection")
+		s.refuseConsent(cr, "consent-denied", s.rejectConsent(w, r, ch, "access_denied", "the person did not allow the connection"))
 		return
 	}
 	// What was ticked must be what the person may offer now (AccessRules ∩ the front door's servers): the console
@@ -442,9 +443,8 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		var refused ErrRefused
 		if errors.As(err, &refused) {
 			mConsent.WithLabelValues("agent_refused").Inc()
-			s.refuseConsent(cr, "agent-refused", http.StatusFound)
 			s.log().Info("consent: the console refused the agent", "reason", refused.Msg)
-			s.rejectConsent(w, r, ch, "access_denied", "the connection could not be created")
+			s.refuseConsent(cr, "agent-refused", s.rejectConsent(w, r, ch, "access_denied", "the connection could not be created"))
 			return
 		}
 		s.log().Error("consent: the console did not create the agent", "err", err)

@@ -22,6 +22,10 @@ assert len(otlp)==1 and len(otlp[0]["from"])==2, n
 names=set(otlp[0]["from"][0]["podSelector"]["matchExpressions"][0]["values"]) | set(otlp[0]["from"][1]["podSelector"]["matchExpressions"][0]["values"])
 assert names=={"ambit","ambit-guard","ambit-controller","ambit-console","ambit-auth"}, names  # the public gateway only with the front door
 assert all("from" not in i for i in n["ingress"] if i["ports"]!=[{"port":4317}]) and [i["ports"] for i in n["ingress"] if "from" not in i]==[[{"port":8888},{"port":13133}]], n' "the collector's OTLP port admits Ambit's own senders only; the metrics and health ports stay open"
+check 'p=one("AgentgatewayPolicy","ambit-console-client-address")["spec"]
+assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-console"}], p
+t=p["traffic"]["transformation"]["request"]
+assert t=={"set":[{"name":"x-ambit-client-address","value":"string(source.address)"}]}, t' "the console route: the Gateway writes the caller address, replacing any value the caller sent"
 check 's=one("Service","ambit-router")["spec"]["ports"][0]
 assert s["port"]==9000 and s["appProtocol"]=="kubernetes.io/h2c"' "router Service is h2c on 9000"
 check 'sa=one("AgentgatewayParameters","ambit")["spec"]["serviceAccount"]["metadata"]["annotations"]

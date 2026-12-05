@@ -3,10 +3,12 @@ package console
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
 
+	"github.com/craftsman-apps/ambit/internal/oauth"
 	"github.com/craftsman-apps/ambit/internal/refusal"
 )
 
@@ -23,7 +25,9 @@ type refusalNote struct {
 	mu     sync.Mutex
 	area   string // "" means console-api
 	reason string
-	actor  string // when the session does not name the person (the grant of a device sign-in)
+	actor  string // the person the handler names (the grant of a device sign-in)
+	role   string // the role of that person, as the grant says
+	fixed  bool   // the person is the handler's, not the browser session's (a bearer grant): the session is not read
 	skip   bool   // recorded already, in its own kind
 }
 
@@ -36,7 +40,20 @@ func noteOf(ctx context.Context) *refusalNote {
 func noteRefused(ctx context.Context, area, reason, actor string) {
 	if n := noteOf(ctx); n != nil {
 		n.mu.Lock()
-		n.area, n.reason, n.actor = area, reason, actor
+		n.area, n.reason = area, reason
+		if actor != "" {
+			n.actor = actor
+		}
+		n.mu.Unlock()
+	}
+}
+
+// noteActor says that the person of this answer is actor ("" when unknown) with role, not the person of the browser session: the
+// request is authorized by a bearer grant, and a cookie that comes with it is not read.
+func noteActor(ctx context.Context, actor, role string) {
+	if n := noteOf(ctx); n != nil {
+		n.mu.Lock()
+		n.actor, n.role, n.fixed = actor, role, true
 		n.mu.Unlock()
 	}
 }
@@ -116,8 +133,10 @@ func (c *Catalog) refusals(a *Auth, next http.Handler) http.Handler {
 			return // the login page asks who is signed in; "nobody" is its normal answer
 		}
 		ev := refusal.Event{Area: note.area, Reason: note.reason, Actor: note.actor, Route: r.Pattern, Status: status}
-		if s, ok := a.Current(r); ok {
+		if s, ok := a.Current(r); ok && !note.fixed {
 			ev.Actor, ev.Role = s.Email, s.Role
+		} else if note.fixed {
+			ev.Role = note.role
 		}
 		if ev.Area == "" {
 			ev.Area = refusal.ConsoleAPI
@@ -125,9 +144,20 @@ func (c *Catalog) refusals(a *Auth, next http.Handler) http.Handler {
 		if ev.Reason == "" {
 			ev.Reason = map[bool]string{true: "not-signed-in", false: "not-allowed"}[status == http.StatusUnauthorized]
 		}
-		// No caller address: the console sits behind the gateway, so r.RemoteAddr is the gateway's. The gateway's access log has the caller's.
+		ev.Source = callerAddress(r)
 		c.recorder().Refused(ev)
 	})
+}
+
+// callerAddress is the address of the caller as the gateway wrote it in the oauth.ClientAddrHeader header (policy
+// ambit-console-client-address replaces any value the caller sent). It is "" when there is no valid address in the header
+// (the console reached without the gateway, for example with kubectl port-forward): r.RemoteAddr is the gateway's, and is not
+// recorded as the caller's. A pod that reaches the console's port directly can write any address here.
+func callerAddress(r *http.Request) string {
+	if ip := net.ParseIP(strings.TrimSpace(r.Header.Get(oauth.ClientAddrHeader))); ip != nil {
+		return ip.String()
+	}
+	return ""
 }
 
 // noteCreateRefusal marks the answer to a failed key or agent creation as a refusal when the key service refused it by

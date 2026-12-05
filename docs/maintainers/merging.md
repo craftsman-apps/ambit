@@ -102,6 +102,7 @@ Each part runs on its own runner and its own kind cluster. Measured in the merge
 | g1 | oauth1: checks 1 to 10, 12, 14, 17, 18 | | 12 |
 | g2 | oauth2: check 15 (two waits of 5 minutes) | | 16 |
 | g3 | oauth3: checks 16, 19, 20 | | 13 |
+| refusal | refusal (the reasons of refused requests, #564) | | not measured yet |
 
 The OAuth step (`test/stepoauth.sh`) is one script that took 33 minutes. It runs as three parts now: `test/stepoauth1.sh`
 to `stepoauth3.sh` set `OAUTH_PART` and run it. Every part runs check 0 (the install), the set-up that the later checks share

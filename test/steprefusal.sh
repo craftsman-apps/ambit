@@ -153,4 +153,15 @@ as_admin
 wait_for 120 'has_call "agent=$SAGENT&outcome=allowed" "c.get(\"tool\") and not c.get(\"refusal\")"' || fail "8 the allowed call is not recorded as allowed with no reason: $(head -c 1000 "$W/api")"
 pass "8 the allowed tool call has no refusal reason"
 
+# 9 · a key used from an address outside its source ranges: source-range (a valid key; the gateway answers 403)
+sign_in keycloak user09 user09-test-pass || fail "9 user09 sign-in"
+c=$(ag POST "/api/agents/$SAGENT/keys" '{"name":"range","days":30,"sourceRanges":["192.0.2.0/24"]}'); [[ "$c" == 201 ]] || fail "9 key with a source range: HTTP $c"
+RK=$(field 'd["key"]'); KEYIDS+=("$(field 'd["view"]["id"]')")
+code() { command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $RK" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"steprefusal","version":"1"}}}' "$MCP"; }
+wait_for 90 '[[ $(code) == 403 ]]' || fail "9 a key used outside its source range is not refused: HTTP $(code)"
+as_admin
+wait_for 120 'has_call "refusal=source-range&agent=$SAGENT" "True"' || fail "9 no source-range record: $(head -c 1000 "$W/api")"
+pass "9 a key used from outside its source ranges: 403, recorded as source-range"
+
 done_step refusal

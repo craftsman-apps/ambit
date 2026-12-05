@@ -211,7 +211,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 				slog.Error("sign-in: the offboarding list is not readable", "err", err)
 			}
 			if a.onRefused != nil { // the address matched the list: it names the person who was offboarded
-				ev := refusal.Event{Area: refusal.ConsoleAPI, Reason: reason, Status: http.StatusForbidden}
+				ev := refusal.Event{Area: refusal.ConsoleSignIn, Reason: reason, Status: http.StatusForbidden}
 				if off {
 					ev.Actor = cl.Email
 				}

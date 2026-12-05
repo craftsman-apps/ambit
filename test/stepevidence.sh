@@ -242,7 +242,7 @@ refs() { ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.kind'
 want6=(
   "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-signed-in' AND LogAttributes['ambit.actor'] = ''"
   "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-allowed' AND LogAttributes['ambit.actor'] = 'user01@example.com' AND LogAttributes['ambit.actor.role'] = 'viewer' AND LogAttributes['ambit.refusal.route'] LIKE '%/api/evidence%' AND LogAttributes['ambit.refusal.status'] = '403'"
-  "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'offboarded' AND LogAttributes['ambit.actor'] = 'keytest@example.com'"
+  "LogAttributes['ambit.refusal.area'] = 'console-sign-in' AND LogAttributes['ambit.refusal'] = 'offboarded' AND LogAttributes['ambit.actor'] = 'keytest@example.com'"
   "LogAttributes['ambit.refusal.area'] = 'cli-sign-in' AND LogAttributes['ambit.refusal'] = 'wrong-code' AND LogAttributes['ambit.actor'] = 'user10@example.com' AND LogAttributes['ambit.refusal.source'] = ''"
 )
 for w in "${want6[@]}"; do
@@ -261,7 +261,7 @@ import csv, io, sys, zipfile
 z = zipfile.ZipFile(sys.argv[1])
 rows = list(csv.DictReader(io.StringIO(z.read("refusals.csv").decode("utf-8"), newline="")))
 assert len(rows) == int(sys.argv[2]), ("refusals.csv", len(rows), "records", sys.argv[2])
-assert any(r["area"] == "console-api" and r["reason"] == "offboarded" and r["actor"] == "keytest@example.com" for r in rows), "offboarded sign-in row"
+assert any(r["area"] == "console-sign-in" and r["reason"] == "offboarded" and r["actor"] == "keytest@example.com" for r in rows), "offboarded sign-in row"
 assert any(r["area"] == "cli-sign-in" and r["reason"] == "wrong-code" for r in rows), "cli-sign-in row"
 PY
 pass "6 refusal records with person and reason: no session (401, address), a viewer (403, role, route), an offboarded person's console sign-in, a wrong CLI code; none has a jwt.email, a key or a code; refusals.csv has all of them"

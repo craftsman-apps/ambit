@@ -449,11 +449,12 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		}
 		mRegs.WithLabelValues(reason).Inc()
 		s.log().Warn("registration refused: the client cap is reached or the count is unreadable", "reason", reason, "cap", s.Cfg.MaxClients)
-		s.refuseAt(r, refusal.OAuthRegister, reason, 400)
 		if err != nil {
+			s.refuseAt(r, refusal.OAuthRegister, reason, 503)
 			oauthError(w, 503, "temporarily_unavailable", "registration is not available now")
 			return
 		}
+		s.refuseAt(r, refusal.OAuthRegister, reason, 400)
 		invalidMeta(w, "the number of registered clients has reached its limit")
 		return
 	}

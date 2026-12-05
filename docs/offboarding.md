@@ -61,11 +61,15 @@ Sources: [Google](https://developers.google.com/identity/protocols/oauth2/web-se
 
 Offboarding ends the person's console sessions at once. The console also refuses a **new** sign-in of a person on the
 offboarding list: the person sees "Sign-in refused: this account cannot sign in.", gets no session, and the refusal is
-recorded with the person's email (area `console-api`, reason `offboarded`, see
+recorded with the person's email (area `console-sign-in`, reason `offboarded`, see
 [Compliance](compliance.md#refused-sign-ins-and-console-requests)). If the offboarding list cannot be read, nobody signs
 in to the console (reason `deny-unreadable`); the bootstrap admin of a new install is the only exception, because it is
-not a person of your identity provider and cannot be on the list. A person is on the list until your identity provider
-reactivates them.
+not a person of your identity provider and cannot be on the list; to shut it out, set `bootstrapAdmin.enabled: false`
+(the advice for production). A person is on the list until your identity provider reactivates them.
+
+If the list cannot be read and the bootstrap admin is off, nobody can sign in until it is fixed. Look at the list with
+`kubectl -n ambit-system get configmap ambit-offboarded -o yaml`: `data.emails` must be a JSON list of email addresses, for
+example `["person@example.com"]`. Fix it with `kubectl -n ambit-system edit configmap ambit-offboarded`.
 
 ## Agents of the person (experimental)
 

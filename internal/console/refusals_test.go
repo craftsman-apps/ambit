@@ -395,8 +395,8 @@ func TestConsoleSignInRefusalsAreRecorded(t *testing.T) {
 func TestConsoleSignInRefusesOffboardedPeople(t *testing.T) {
 	for _, c := range []struct {
 		name, email, connector, list string
-		wantCode                      int
-		wantReason, wantActor         string
+		wantCode                     int
+		wantReason, wantActor        string
 	}{
 		{"offboarded person", "gone@acme.com", "okta", `["gone@acme.com"]`, http.StatusForbidden, "offboarded", "gone@acme.com"},
 		{"the list is case-insensitive", "Gone@Acme.com", "okta", `["gone@acme.com"]`, http.StatusForbidden, "offboarded", "Gone@Acme.com"},
@@ -440,7 +440,7 @@ func TestConsoleSignInRefusesOffboardedPeople(t *testing.T) {
 					t.Fatal("a session cookie was set for a refused sign-in")
 				}
 			}
-			if len(got) != 1 || got[0]["ambit.refusal.area"] != "console-api" || got[0]["ambit.refusal"] != c.wantReason || got[0]["ambit.actor"] != c.wantActor || got[0]["ambit.refusal.status"] != "403" {
+			if len(got) != 1 || got[0]["ambit.refusal.area"] != "console-sign-in" || got[0]["ambit.refusal"] != c.wantReason || got[0]["ambit.actor"] != c.wantActor || got[0]["ambit.refusal.status"] != "403" {
 				t.Fatalf("%v", got)
 			}
 		})

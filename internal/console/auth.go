@@ -181,7 +181,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	var cl struct {
 		Email         string   `json:"email"`
-		EmailVerified bool     `json:"email_verified"` // a missing claim counts as not verified
+		EmailVerified any      `json:"email_verified"` // only the boolean true counts: a missing or other value is not verified
 		Name          string   `json:"name"`
 		Groups        []string `json:"groups"`
 		Federated     struct {
@@ -192,7 +192,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		fail("no-email", "ID token has no email", err)
 		return
 	}
-	if !cl.EmailVerified { // the address is only a claim of the identity provider: it is not written as the person
+	if cl.EmailVerified != true { // the address is only a claim of the identity provider: it is not written as the person
 		slog.Warn("sign-in refused: email not verified", "connector", cl.Federated.ConnectorID)
 		if a.onRefused != nil {
 			a.onRefused(refusal.Event{Area: refusal.ConsoleSignIn, Reason: "email-unverified", Status: http.StatusForbidden})

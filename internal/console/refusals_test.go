@@ -448,21 +448,23 @@ func TestConsoleSignInRefusesOffboardedPeople(t *testing.T) {
 }
 
 func TestConsoleSignInRefusesUnverifiedEmail(t *testing.T) {
+	no := map[string]any{"email_verified": nil}
 	for _, c := range []struct {
-		name                string
-		unverified, noClaim bool
-		connector, email    string
-		wantCode            int
+		name             string
+		claims           map[string]any
+		connector, email string
+		wantCode         int
 	}{
-		{"verified email signs in", false, false, "okta", "dana@acme.com", http.StatusFound},
-		{"email_verified false is refused", true, false, "okta", "dana@acme.com", http.StatusForbidden},
-		{"a missing email_verified claim is refused", false, true, "okta", "dana@acme.com", http.StatusForbidden},
-		{"the bootstrap admin with a verified email signs in", false, false, "local", BootstrapEmail, http.StatusFound},
-		{"the bootstrap admin is not exempt from the check", true, false, "local", BootstrapEmail, http.StatusForbidden},
+		{"verified email signs in", nil, "okta", "dana@acme.com", http.StatusFound},
+		{"email_verified false is refused", map[string]any{"email_verified": false}, "okta", "dana@acme.com", http.StatusForbidden},
+		{"a missing email_verified claim is refused", no, "okta", "dana@acme.com", http.StatusForbidden},
+		{"a string \"true\" is refused", map[string]any{"email_verified": "true"}, "okta", "dana@acme.com", http.StatusForbidden},
+		{"the bootstrap admin with a verified email signs in", nil, "local", BootstrapEmail, http.StatusFound},
+		{"the bootstrap admin is not exempt from the check", map[string]any{"email_verified": false}, "local", BootstrapEmail, http.StatusForbidden},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFakeIssuer(t)
-			f.connector, f.email, f.unverified, f.noVerified = c.connector, c.email, c.unverified, c.noClaim
+			f.connector, f.email, f.claims = c.connector, c.email, c.claims
 			ts, cl := newTestServer(t, f)
 			var got []map[string]string
 			cat := &Catalog{Refusals: &refusal.Recorder{Send: func(r *logspb.LogRecord) {

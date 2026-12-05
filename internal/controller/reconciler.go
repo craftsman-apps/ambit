@@ -282,6 +282,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	if mode == "audit" {
 		room, err := r.auditRoom(ctx)
 		if err != nil {
+			// The base of the access log is unreadable: the pass stops, but offboarding does not wait for it.
+			if oerr := r.applyOffboarding(ctx); oerr != nil {
+				log.FromContext(ctx).Error(oerr, "apply the offboarding policy")
+			}
 			return reconcile.Result{}, err
 		}
 		var big *AuditTooLargeError

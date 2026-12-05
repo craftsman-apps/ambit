@@ -58,13 +58,23 @@ const focusRow = (name: string) => setTimeout(() => document.querySelector<HTMLE
 // opts.page false: the kind has no page, so a row click at phone width keeps the panel. opts.drop: query parameters
 // that a row click removes (the access rules list drops ?edit=, so the form closes when another rule is chosen).
 // opts.hint false: no panel shows for this result (Audit's invalid-key list), so a row says nothing about Enter.
-export function useQuickLook(kind: Kind, names: string[], pagePath: (name: string) => string, opts: { page?: boolean; drop?: string[]; hint?: boolean } = {}) {
+// opts.bookmarkOpensPage: an address with ?<kind>= opened on a phone goes to the page (only the agents list asks for it).
+export function useQuickLook(kind: Kind, names: string[], pagePath: (name: string) => string, opts: { page?: boolean; drop?: string[]; hint?: boolean; bookmarkOpensPage?: boolean } = {}) {
   const { param } = kinds[kind];
   const search = useSearch({ strict: false }) as Record<string, unknown>;
   const selected = typeof search[param] === "string" ? (search[param] as string) : undefined;
   const layout = useLayout();
   const navigate = useNavigate();
   const router = useRouter();
+  // firstEntry(): the address was opened from outside (a bookmark), not reached by a link in the console, such as the Agents crumb of a page.
+  const firstEntry = () => ((window.history.state as { __TSR_index?: number } | null)?.__TSR_index ?? 0) === 0;
+// opts.bookmarkOpensPage (agents): an old bookmark (?agent=<name>) opened on a phone opens the page, because no panel is drawn
+  // there (#574). Once, on arrival; a window that is made narrower later keeps its panel in the address.
+  const bookmark = useRef(selected);
+  useEffect(() => {
+    if (opts.bookmarkOpensPage && bookmark.current !== undefined && opts.page !== false && layout === "phone" && firstEntry()) navigate({ to: pagePath(bookmark.current), replace: true } as never);
+    bookmark.current = undefined;
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // This list pushed the entry that shows the panel: closing goes Back instead of adding another entry.
   const pushed = useRouterState({ select: (s) => (s.location.state as { quickLook?: boolean }).quickLook === true });
 
@@ -367,7 +377,11 @@ export function useDetail<T>(q: UseQueryResult<T[]> | UseQueryResult<T>, a: ((x:
   const key = single ? a : b!;
   const status = q.error instanceof ApiError ? q.error.status : 0;
   const missing = single && q.isError && status === 404; // the console says there is no such object (now)
-  const item = missing ? undefined : single ? (q.data as T | undefined) : (q.data as T[] | undefined)?.find(a as (x: T) => boolean);
+  // After a 404, a refresh that fails some other way (a 500) does not bring the object back: the data kept from before the
+  // 404 is not read again as "ok" (#574). Only an answer that succeeds does.
+  const was404 = useRef(false);
+  if (single) was404.current = missing || (was404.current && q.isError);
+  const item = missing || (single && was404.current) ? undefined : single ? (q.data as T | undefined) : (q.data as T[] | undefined)?.find(a as (x: T) => boolean);
   const seen = useRef<{ key: string; item: T }>(undefined);
   if (item) seen.current = { key, item };
   const gone = seen.current?.key === key ? seen.current.item : undefined;

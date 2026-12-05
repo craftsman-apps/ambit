@@ -38,7 +38,6 @@ spec:
     matchLabels: { app.kubernetes.io/name: ambit-console }
   policyTypes: [Ingress]
   ingress:
-    - ports: [{ port: 8080 }]
     - from: [{ podSelector: { matchLabels: { gateway.networking.k8s.io/gateway-name: ambit } } }]
       ports: [{ port: 8082 }]
     # Tool lists of per-user servers (metadata only), for the controller.

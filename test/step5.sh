@@ -251,5 +251,9 @@ gw="gateway.networking.k8s.io/gateway-name=ambit"
 [[ $(pod_curl "$gw" "http://ambit-console.$NS.svc:8082/healthz") == 200 ]] || fail "10 gateway cannot reach the broker (positive control)"
 [[ $(pod_curl "$gw" "http://ambit-console.$NS.svc:8083/v1/tools/whoami-p") == 000 ]] || fail "10 gateway reached the tools port"
 [[ $(pod_curl "$ctl" "http://ambit-console.$NS.svc:8082/healthz") == 000 ]] || fail "10 controller reached the broker"
-pass "10 network policy separates broker and tools ports"
+# the console's main port is for the gateway only (the gateway writes the caller address that the console records)
+[[ $(pod_curl "$gw" "http://ambit-console.$NS.svc:8080/healthz") == 200 ]] || fail "10 gateway cannot reach the console's main port (positive control)"
+[[ $(pod_curl "$ctl" "http://ambit-console.$NS.svc:8080/healthz") == 000 ]] || fail "10 controller reached the console's main port"
+[[ $(pod_curl "app=probe" "http://ambit-console.$NS.svc:8080/healthz") == 000 ]] || fail "10 a probe pod reached the console's main port"
+pass "10 network policy separates broker and tools ports, and keeps the console's main port to the gateway"
 done_step 5

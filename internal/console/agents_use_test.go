@@ -9,10 +9,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestShapeAgentUse(t *testing.T) {
@@ -115,9 +119,17 @@ func TestAgentUseOnClickHouse(t *testing.T) {
 	put(day(40, 9), gwMCP("crm", "delete_contact", "tools/call", "ana@example.com", "403", with(ag("grok-bot"), rec{"error": "authorization denied for tool delete_contact"}))) // before the period
 	put(day(1, 12), gwMCP("crm", "read_contact", "tools/call", "bob@example.com", "200", ag("other-bot")))
 	put(day(1, 13), gwMCP("crm", "read_contact", "tools/call", "bob@example.com", "200", nil)) // a person's own call: no agent
-	use, counted, err := a.AgentUse(ctx, []string{"grok-bot", "new-bot"}, day(60, 0), now)
-	if err != nil || counted == "" || len(use) != 2 {
+	// An agent of the same name was deleted and another one was created on day(1): its older calls are not this agent's.
+	put(day(3, 9), gwMCP("crm", "read_contact", "tools/call", "bob@example.com", "200", ag("reborn-bot")))
+	put(day(2, 9), gwMCP("crm", "read_contact", "tools/call", "bob@example.com", "403", with(ag("reborn-bot"), rec{"error": "authorization denied for tool read_contact"})))
+	put(day(1, 12), gwMCP("wiki", "search", "tools/call", "cy@example.com", "200", ag("reborn-bot"))) // the day of its creation: the last use only, a day count could hold the older agent's calls
+	put(day(0, 9), gwMCP("wiki", "search", "tools/call", "cy@example.com", "200", ag("reborn-bot")))  // the day after
+	use, counted, err := a.AgentUse(ctx, []agentRef{{"grok-bot", day(60, 0)}, {"new-bot", day(60, 0)}, {"reborn-bot", day(1, 11)}}, now)
+	if err != nil || counted == "" || len(use) != 3 {
 		t.Fatalf("%v %q %+v", err, counted, use)
+	}
+	if r := use[2]; r.LastUsed == nil || r.LastUsed.Before(day(0, 9)) || r.Calls != 1 || r.Refused != 0 || !reflect.DeepEqual(r.Tools, []agentToolUse{{"wiki", "search", 1}}) {
+		t.Errorf("reborn-bot counts only the days after its creation day (the calls of the creation day and before are not counted): %+v", r)
 	}
 	g := use[0]
 	if g.LastUsed == nil || g.LastUsed.Before(day(1, 11)) || g.Calls != 3 || g.Refused != 4 || // the wiki search, the delete, the rate limit and the call with no tool name; not the 500, not the old one
@@ -129,7 +141,7 @@ func TestAgentUseOnClickHouse(t *testing.T) {
 		t.Errorf("new-bot: %+v", n)
 	}
 	// since bounds the scan: a start after the newest call finds no last use
-	if use, _, err := a.AgentUse(ctx, []string{"grok-bot"}, day(0, 0), now); err != nil || use[0].LastUsed != nil {
+	if use, _, err := a.AgentUse(ctx, []agentRef{{"grok-bot", day(0, 0)}}, now); err != nil || use[0].LastUsed != nil {
 		t.Errorf("since: %v %+v", err, use)
 	}
 }
@@ -141,6 +153,7 @@ type useDB struct {
 	viewEr error
 	tools  [][]driver.Value
 	asked  []string
+	onLast func() // runs when the last-use query is asked: something that happens while the read runs
 }
 
 func (d *useDB) Connect(context.Context) (driver.Conn, error) { return useConn{d}, nil }
@@ -155,6 +168,9 @@ func (c useConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue
 	c.d.asked = append(c.d.asked, q)
 	switch {
 	case q == agentLastUsedSQL:
+		if c.d.onLast != nil {
+			c.d.onLast()
+		}
 		return &useRows{cols: 2, rows: [][]driver.Value{{"grok-bot", time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}}}, nil
 	case strings.Contains(q, "system.tables"):
 		if c.d.viewEr != nil {
@@ -192,7 +208,7 @@ func TestAgentUseSummaryMissingAndFailing(t *testing.T) {
 	since := now.AddDate(0, 0, -10)
 
 	d := &useDB{view: time.Unix(0, 0)} // ClickHouse answers 1970 for a view that does not exist
-	use, counted, err := (&Audit{DB: sql.OpenDB(d)}).AgentUse(context.Background(), []string{"grok-bot"}, since, now)
+	use, counted, err := (&Audit{DB: sql.OpenDB(d)}).AgentUse(context.Background(), []agentRef{{"grok-bot", since}}, now)
 	if err != nil || counted != "" || len(use) != 1 || use[0].LastUsed == nil || len(use[0].Tools) != 0 {
 		t.Fatalf("missing: %v %q %+v", err, counted, use)
 	}
@@ -203,14 +219,95 @@ func TestAgentUseSummaryMissingAndFailing(t *testing.T) {
 	}
 
 	d = &useDB{view: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC), tools: [][]driver.Value{{"grok-bot", "crm", "read_contact", uint64(4), uint64(1)}, {"grok-bot", "wiki", "search", uint64(0), uint64(2)}}}
-	use, counted, err = (&Audit{DB: sql.OpenDB(d)}).AgentUse(context.Background(), []string{"grok-bot"}, since, now)
+	use, counted, err = (&Audit{DB: sql.OpenDB(d)}).AgentUse(context.Background(), []agentRef{{"grok-bot", since}}, now)
 	if err != nil || counted != "2026-11-30" || use[0].Calls != 4 || use[0].Refused != 3 || len(use[0].Tools) != 1 { // a tool that was only refused is not named as used
 		t.Fatalf("there: %v %q %+v", err, counted, use)
 	}
 
 	boom := errors.New("clickhouse: connection reset")
-	use, counted, err = (&Audit{DB: sql.OpenDB(&useDB{viewEr: boom})}).AgentUse(context.Background(), []string{"grok-bot"}, since, now)
+	use, counted, err = (&Audit{DB: sql.OpenDB(&useDB{viewEr: boom})}).AgentUse(context.Background(), []agentRef{{"grok-bot", since}}, now)
 	if !errors.Is(err, boom) || counted != "" || use != nil {
 		t.Errorf("a failure is not a missing table: %v %q %+v", err, counted, use)
+	}
+}
+
+// The usage endpoints tell a missing summary table (a note) from a store that fails (a 502), like the agent use does (#574).
+func TestUsageCountedSinceSeparatesMissingFromFailing(t *testing.T) {
+	r := httptest.NewRequest("GET", "/api/usage/summary", nil)
+	if since, ok, err := (&Audit{DB: sql.OpenDB(&useDB{view: time.Unix(0, 0)})}).countedSince(r); err != nil || ok || since != "" {
+		t.Errorf("missing: %q %v %v", since, ok, err)
+	}
+	if since, ok, err := (&Audit{DB: sql.OpenDB(&useDB{view: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)})}).countedSince(r); err != nil || !ok || since != "2026-11-30" {
+		t.Errorf("there: %q %v %v", since, ok, err)
+	}
+	boom := errors.New("clickhouse: connection reset")
+	if _, ok, err := (&Audit{DB: sql.OpenDB(&useDB{viewEr: boom})}).countedSince(r); !errors.Is(err, boom) || ok {
+		t.Errorf("a failure is an error, not a missing table: %v %v", ok, err)
+	}
+}
+
+// The caller is checked before the read and again after it: an agent that was moved to another owner, or deleted, while the
+// read ran is not answered to the former owner (#574).
+func TestAgentUseChecksTheOwnerAgainAfterTheRead(t *testing.T) {
+	f, _ := saFixture(t, nil)
+	f.keys.Agents, f.keys.RecordKey = defaultAgents, testRecordKey
+	if err := f.keys.Client.Create(context.Background(), scopeReady()); err != nil {
+		t.Fatal(err)
+	}
+	ana := f.cookie("ana@acme.com", RoleViewer)
+	r := f.call(t, "POST", "/api/agents", ana, map[string]any{"displayName": "Grok Bot", "platform": "grok"})
+	var a agentView
+	_ = json.Unmarshal(r.Body.Bytes(), &a)
+	if r.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", r.Code, r.Body)
+	}
+	moved := false
+	d := &useDB{view: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC), onLast: func() {
+		if moved {
+			cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: agentRecordPrefix + a.Name, Namespace: f.keys.Namespace}}
+			if err := f.keys.Client.Delete(context.Background(), cm); err != nil {
+				t.Error(err)
+			}
+		}
+	}}
+	f.cat.Audit = &Audit{DB: sql.OpenDB(d)}
+	// nothing moves: the answer is given
+	if r := f.call(t, "GET", "/api/usage/agents?agent="+a.Name, ana, nil); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), a.Name) {
+		t.Fatalf("before the move: %d %s", r.Code, r.Body)
+	}
+	// the agent is gone from the person's agents while the read runs: no answer for one agent, and no entry in the list
+	moved = true
+	if r := f.call(t, "GET", "/api/usage/agents?agent="+a.Name, ana, nil); r.Code != http.StatusNotFound || strings.Contains(r.Body.String(), "lastUsed") {
+		t.Errorf("one agent: %d %s", r.Code, r.Body)
+	}
+	moved = false
+}
+
+func TestAgentUseListDropsAnAgentThatLeftWhileReading(t *testing.T) {
+	f, _ := saFixture(t, nil)
+	f.keys.Agents, f.keys.RecordKey = defaultAgents, testRecordKey
+	if err := f.keys.Client.Create(context.Background(), scopeReady()); err != nil {
+		t.Fatal(err)
+	}
+	ana := f.cookie("ana@acme.com", RoleViewer)
+	var names []string
+	for _, n := range []string{"Grok Bot", "Hermes Bot"} {
+		r := f.call(t, "POST", "/api/agents", ana, map[string]any{"displayName": n, "platform": "grok"})
+		var a agentView
+		_ = json.Unmarshal(r.Body.Bytes(), &a)
+		names = append(names, a.Name)
+	}
+	d := &useDB{view: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC), onLast: func() {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: agentRecordPrefix + names[0], Namespace: f.keys.Namespace}}
+		if err := f.keys.Client.Delete(context.Background(), cm); err != nil {
+			t.Error(err)
+		}
+	}}
+	f.cat.Audit = &Audit{DB: sql.OpenDB(d)}
+	r := f.call(t, "GET", "/api/usage/agents", ana, nil)
+	var ans struct{ Agents []agentUse }
+	_ = json.Unmarshal(r.Body.Bytes(), &ans)
+	if r.Code != http.StatusOK || len(ans.Agents) != 1 || ans.Agents[0].Name == names[0] {
+		t.Errorf("%d %s", r.Code, r.Body)
 	}
 }

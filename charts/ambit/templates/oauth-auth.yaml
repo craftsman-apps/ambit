@@ -172,8 +172,8 @@ metadata: { name: {{ .Release.Namespace }}-ambit-console-tokenreview }
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ .Release.Namespace }}-ambit-console-tokenreview }
 subjects: [{ kind: ServiceAccount, name: ambit-console, namespace: {{ .Release.Namespace }} }]
 ---
-# The console's internal API (port 8085) is for ambit-auth only. This policy also lists the console's other open ports, because a
-# pod that a policy selects refuses every port it does not list (the policy of the token broker adds its own).
+# The console's internal API (port 8085) is for ambit-auth only. Its other ports have their own policies (ambit-console for 8080
+# and 8084, ambit-console-broker for 8082 and 8083). Policies add up: a port is open when any policy that selects the pod lists it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: { name: ambit-console-oauth }
@@ -182,7 +182,6 @@ spec:
     matchLabels: { app.kubernetes.io/name: ambit-console }
   policyTypes: [Ingress]
   ingress:
-    - ports: [{ port: 8080 }, { port: 8084 }]
     - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: ambit-auth } } }]
       ports: [{ port: 8085 }]
 ---

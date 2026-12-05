@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -62,9 +64,12 @@ func shapeAgentUse(names []string, last map[string]time.Time, tools map[string][
 	return out
 }
 
+// Each agent is read from its own creation: names and froms (the creation times, in Unix nanoseconds) are two arrays in the
+// same order. A call of an older agent that had the same name (it was deleted) is not counted for the new one (#574).
 const agentLastUsedSQL = `SELECT LogAttributes['ambit.agent'], max(Timestamp) FROM otel_logs
 WHERE Timestamp >= {from:DateTime64(9)} AND LogAttributes['ambit.kind'] = ''
   AND has({names:Array(String)}, LogAttributes['ambit.agent'])
+  AND Timestamp >= fromUnixTimestamp64Nano(arrayElement({froms:Array(Int64)}, indexOf({names:Array(String)}, LogAttributes['ambit.agent'])))
 GROUP BY LogAttributes['ambit.agent']`
 
 // One read for both counts, of the tool calls (kind mcp: the method is tools/call; the protocol messages around a call are not). A
@@ -75,19 +80,38 @@ GROUP BY LogAttributes['ambit.agent']`
 const agentToolsSQL = `SELECT agent, server, tool, sumIf(calls, outcome IN ('ok', 'would-refuse', 'other')) AS n, sumIf(calls, outcome = 'refused') AS refused
 FROM ` + callsTable + `
 WHERE day >= {dfrom:Date} AND day <= {dto:Date} AND has({names:Array(String)}, agent) AND kind = 'mcp'
+  AND day > toDate(fromUnixTimestamp64Nano(arrayElement({froms:Array(Int64)}, indexOf({names:Array(String)}, agent))), 'UTC')
 GROUP BY agent, server, tool
 ORDER BY agent, n DESC, server, tool`
 
-// AgentUse reads both for the named agents. since bounds the scan of the call records (the oldest agent's creation).
+// agentRef names an agent and when it was created: the reads start there, so the calls of an older agent with the same
+// name are not counted. The daily summary counts whole days, so the tools start on the day after the creation: the creation day may
+// hold calls of the older agent made before it, and a person who now owns the name must not read them.
+type agentRef struct {
+	Name    string
+	Created time.Time
+}
+
+// AgentUse reads both for the agents; refs must be sorted by name. The oldest creation bounds the scan of the call records.
 // countedSince is the first day the usage summary table counts (it has no backfill), or empty when the table does not exist
 // yet: the tools are then unknown, not empty. A call counts as used when the gateway served it: allowed, or served in
 // audit-only mode (would-refuse, other).
-func (a *Audit) AgentUse(ctx context.Context, names []string, since time.Time, now time.Time) (use []agentUse, countedSince string, err error) {
+func (a *Audit) AgentUse(ctx context.Context, refs []agentRef, now time.Time) (use []agentUse, countedSince string, err error) {
+	names := make([]string, len(refs))
+	nanos := make([]string, len(refs))
+	since := now
+	for i, r := range refs {
+		names[i], nanos[i] = r.Name, strconv.FormatInt(r.Created.UnixNano(), 10)
+		if r.Created.Before(since) {
+			since = r.Created
+		}
+	}
+	froms := "[" + strings.Join(nanos, ",") + "]"
 	last := map[string]time.Time{}
 	tools := map[string][]agentToolUse{}
 	refused := map[string]uint64{}
 	if len(names) > 0 {
-		rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"names": arrayLiteral(names),
+		rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"names": arrayLiteral(names), "froms": froms,
 			"from": since.UTC().Format("2006-01-02 15:04:05.000000000")})), agentLastUsedSQL)
 		if err != nil {
 			return nil, "", err
@@ -112,7 +136,7 @@ func (a *Audit) AgentUse(ctx context.Context, names []string, since time.Time, n
 	}
 	if countedSince != "" && len(names) > 0 {
 		to := usageDay(now)
-		rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"names": arrayLiteral(names),
+		rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"names": arrayLiteral(names), "froms": froms,
 			"dfrom": to.AddDate(0, 0, 1-agentUseDays).Format("2006-01-02"), "dto": to.Format("2006-01-02")})), agentToolsSQL)
 		if err != nil {
 			return nil, "", err
@@ -182,19 +206,39 @@ func (c *Catalog) agentUseAnswer(w http.ResponseWriter, r *http.Request, s Sessi
 		writeJSON(w, http.StatusOK, map[string]any{"available": false, "summary": false, "countedSince": "", "days": agentUseDays, "agents": []agentUse{}})
 		return
 	}
-	names := make([]string, len(as))
-	oldest := time.Now()
+	sort.Slice(as, func(i, j int) bool { return as[i].Name < as[j].Name })
+	refs := make([]agentRef, len(as))
 	for i, a := range as {
-		names[i] = a.Name
-		if a.Created.Before(oldest) {
-			oldest = a.Created
-		}
+		refs[i] = agentRef{a.Name, a.Created}
 	}
-	sort.Strings(names)
-	use, since, err := c.Audit.AgentUse(r.Context(), names, oldest, time.Now())
+	use, since, err := c.Audit.AgentUse(r.Context(), refs, time.Now())
 	if err != nil {
 		storeErr(w, err)
 		return
+	}
+	// The owner is checked again after the read: an admin may have moved an agent while the read ran, and the former owner
+	// must not get calls made after the move (#574).
+	if s.Role != RoleAdmin {
+		now, err := c.Keys.AgentsOf(r.Context(), s.Email)
+		if err != nil {
+			keyErr(w, err)
+			return
+		}
+		mine := map[string]time.Time{}
+		for _, a := range now {
+			mine[a.Name] = a.Created
+		}
+		kept := use[:0]
+		for i, u := range use {
+			if created, ok := mine[u.Name]; ok && created.Equal(refs[i].Created) {
+				kept = append(kept, u)
+			}
+		}
+		if q.Get("agent") != "" && len(kept) == 0 {
+			keyErr(w, ErrNoAgent)
+			return
+		}
+		use = kept
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"available": true, "summary": since != "", "countedSince": since, "days": agentUseDays, "agents": use})
 }

@@ -46,10 +46,11 @@ export function toggleScope(scope: string[], entry: string): string[] {
 // One CIDR per line or separated by commas or spaces; the console checks the ranges.
 export const parseRanges = (text: string): string[] => text.split(/[\s,]+/).filter(Boolean);
 
-// The newest use of any key of each agent (ISO times sort as text). A key list has no agent without a key.
+// The newest use of any key of each agent, by instant (the offsets of the times may differ, so text order is wrong).
+// A key list has no agent without a key.
 export function lastUseByAgent(keys: { agent?: string; lastUsed: string | null }[]): Map<string, string> {
   const m = new Map<string, string>();
-  for (const k of keys) if (k.agent && k.lastUsed && (m.get(k.agent) ?? "") < k.lastUsed) m.set(k.agent, k.lastUsed);
+  for (const k of keys) if (k.agent && k.lastUsed && (!m.has(k.agent) || Date.parse(k.lastUsed) > Date.parse(m.get(k.agent)!))) m.set(k.agent, k.lastUsed);
   return m;
 }
 

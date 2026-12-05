@@ -375,7 +375,7 @@ test("several models: Claude Code and Hermes Agent get the default only, and the
 // ($CODEX_HOME/<name>.config.toml, read by codex --profile <name>). The same names as internal/cli/connect/codex_profiles_test.go.
 const slugCases = [["gpt-5", "gpt-5"], ["nvidia/nemotron-3-super-120b-a12b:free", "nvidia-nemotron-3-super-120b-a12b-free"], ["GPT-4o Mini", "gpt-4o-mini"],
   ["z-ai/glm-5.3", "z-ai-glm-5-3"], ['we"ird\\id # x', "we-ird-id-x"], ["=eq", "eq"], ["é日本", "model"], ["a_b", "a-b"],
-  ["abcdefghij".repeat(6), "abcdefghij".repeat(4) + "abcdefgh"], ["abcdefg-".repeat(8), "abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg"]];
+  ["NUL", "nul-profile"], ["com1", "com1-profile"], ["console", "console"], ["abcdefghij".repeat(6), "abcdefghij".repeat(4) + "abcdefgh"], ["abcdefg-".repeat(8), "abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg"]];
 const codexOf = (models) => toolTabs({ ...multi, models }, "llm").find((x) => x.id === "codex");
 const fileBlocks = (t) => t.blocks.filter((b) => /^~\/\.codex\/.+\.config\.toml$/.test(b.label) && b.label !== "~/.codex/config.toml");
 const modelOf = (b) => JSON.parse(b.text.match(/^model = (.+)$/m)[1]);

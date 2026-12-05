@@ -3,6 +3,7 @@ package connect
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -42,8 +43,14 @@ func codexProfileName(id string) string {
 	if name = strings.TrimRight(name, "-"); name == "" {
 		return "model"
 	}
+	if windowsReserved.MatchString(name) { // the file would be <name>.config.toml, which Windows cannot create for these
+		return name + "-profile"
+	}
 	return name
 }
+
+// windowsReserved are the file names that Windows keeps for devices, also with an extension.
+var windowsReserved = regexp.MustCompile(`^(con|prn|aux|nul|com[1-9]|lpt[1-9])$`)
 
 // CodexProfiles are the profiles of the models: one for each model when there are several (the default too, so that
 // every model starts the same way), none for one model, which config.toml already sets. A model twice counts once.
@@ -107,10 +114,9 @@ func PlanCodexProfile(in Input, name string) (*Plan, error) {
 	}
 	switch {
 	case !in.Exists:
-	case string(in.File) == string(want):
-		p.Already = true
 	case in.Prev != nil && in.Prev.Owned && FileSum(in.File) == in.Prev.SHA256: // Ambit's own file, unchanged since
-	default:
+		p.Already = string(in.File) == string(want)
+	default: // also a file with the same bytes: the person saved it, and a disconnect must not delete it
 		why := "--force replaces it (the old file is kept in " + in.Path + ".ambit.bak)"
 		p.Conflicts = append(p.Conflicts, Conflict{What: filepath.Base(in.Path) + " exists and ambit did not write it", Why: why})
 		if !in.Force {

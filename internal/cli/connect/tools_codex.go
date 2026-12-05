@@ -318,6 +318,14 @@ func PlanCodex(in Input) (*Plan, error) {
 		return nil, fmt.Errorf("ambit could not edit %s safely (the result would not read as intended); nothing was changed — add the Ambit provider by hand", in.Path)
 	}
 
+	// Codex 0.134.0 and later refuses codex --profile <name> while config.toml has a [profiles.<name>] table.
+	if pr, ok := origMap["profiles"].(map[string]any); ok {
+		for _, cp := range CodexProfiles(in.ModelIDs()) {
+			if _, ok := pr[cp.Name]; ok {
+				p.Warnings = append(p.Warnings, "config.toml has the old table [profiles."+cp.Name+"]: Codex refuses codex --profile "+cp.Name+" while it exists; move its settings into "+cp.Name+".config.toml")
+			}
+		}
+	}
 	p.After = after
 	p.Record = FileRecord{Path: in.Path, Created: !in.Exists, Blocks: recs, Wrote: wrote}
 	if in.Prev != nil && in.Exists { // a disconnect restores the very first state

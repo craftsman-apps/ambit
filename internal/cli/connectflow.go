@@ -66,8 +66,8 @@ func (j *job) change() (connect.FileChange, bool) {
 		}
 		c.After = j.plan.After
 		c.Private = j.secret
-		if j.secret && j.prev != nil && j.prev.Backup != "" {
-			c.KeepBackup = true // the backup holds the header file that connect replaced, maybe with another key
+		if (j.secret || j.owned) && j.prev != nil && j.prev.Backup != "" {
+			c.KeepBackup = true // the backup holds the file that connect replaced (the header file, maybe with another key; a person's profile file)
 		}
 		if j.prev != nil && len(j.prev.RemovedSecrets) > 0 {
 			c.KeepBackup = true // the first backup is the only place that holds a secret connect removed
@@ -780,7 +780,7 @@ func toolRecord(st *connect.State, tool, url string, jobs, drops []*job, pending
 	}
 	gone := func(path string) bool {
 		for _, j := range drops {
-			if j.path == path && len(j.undo.Notes) == 0 {
+			if j.path == path && (len(j.undo.Notes) == 0 || j.owned && j.undo.Delete) { // a note about the backup of a deleted file does not keep the record
 				return true
 			}
 		}

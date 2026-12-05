@@ -21,6 +21,9 @@ var codexSlugCases = []struct{ id, name string }{
 	{"=eq", "eq"},
 	{"é日本", "model"},
 	{"a_b", "a-b"},
+	{"NUL", "nul-profile"}, // Windows keeps these file names for devices
+	{"com1", "com1-profile"},
+	{"console", "console"},
 	{strings.Repeat("abcdefghij", 6), strings.Repeat("abcdefghij", 4) + "abcdefgh"},
 	{strings.Repeat("abcdefg-", 8), "abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg"},
 }
@@ -149,6 +152,11 @@ func TestPlanCodexProfileAFileThatIsNotOursIsAConflict(t *testing.T) {
 	}
 	// a file of ours that the person edited since is theirs now
 	first, _ := PlanCodexProfile(profileInput("", false, nil, false), "fast")
+	// a file with the same bytes that the person saved is theirs too: a disconnect must not delete it
+	same, err := PlanCodexProfile(profileInput(string(first.After), true, nil, false), "fast")
+	if err != nil || len(same.Conflicts) != 1 || same.Already {
+		t.Fatalf("%v %+v", err, same)
+	}
 	edited := string(first.After) + "approval_policy = \"never\"\n"
 	e, err := PlanCodexProfile(profileInput(edited, true, &first.Record, false), "fast")
 	if err != nil || len(e.Conflicts) != 1 {
@@ -174,6 +182,20 @@ func TestUnplanOwnedFile(t *testing.T) {
 	rec.Backup = rec.Path + ".ambit.bak"
 	if d := UnplanOwnedFile(rec, first.After, true); !d.Delete || len(d.Notes) != 1 || !strings.Contains(d.Notes[0], rec.Backup) {
 		t.Fatalf("a replaced file is in the backup: %+v", d)
+	}
+}
+
+// Codex 0.134.0 and later refuses codex --profile <name> while config.toml has [profiles.<name>]: connect says so.
+func TestPlanCodexWarnsAboutAnOldProfileTableWithTheName(t *testing.T) {
+	in := Input{Path: "/h/.codex/config.toml", File: []byte("[profiles.fast]\nmodel = \"x\"\n[profiles.other]\nmodel = \"y\"\n"), Exists: true, URL: "https://llm.example.com",
+		Model: "fast", Models: []string{"fast", "slow"}, AmbitPath: "/bin/ambit", Getenv: func(string) string { return "" }}
+	p, err := PlanCodex(in)
+	if err != nil || len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "[profiles.fast]") || !strings.Contains(p.Warnings[0], "fast.config.toml") {
+		t.Fatalf("%v %+v", err, p)
+	}
+	in.Models = []string{"fast"} // one model: no profile file, so no clash
+	if p, _ := PlanCodex(in); len(p.Warnings) != 0 {
+		t.Fatalf("%+v", p.Warnings)
 	}
 }
 

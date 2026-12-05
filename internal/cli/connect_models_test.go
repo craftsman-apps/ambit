@@ -166,6 +166,39 @@ func TestConnectCodexProfileFileConflicts(t *testing.T) {
 	}
 }
 
+// The backup of a file that --force replaced is the person's original: a later connect that writes the same file again
+// keeps it, and a deleted profile file leaves no record that could make disconnect delete a file that the person saves later.
+func TestConnectCodexProfileFileBackupAndRecords(t *testing.T) {
+	g, r := newGateway(t), newRig(t)
+	config := r.write(".codex/config.toml", "")
+	dir := filepath.Dir(config)
+	personal := "model = \"mine\"\n"
+	path := r.write(".codex/a-b.config.toml", personal)
+	run := func(force bool, models ...string) {
+		g.models = models
+		args := []string{"connect", "codex", "--url", g.URL, "--key-file", r.keyFile(), "--yes", "--no-test"}
+		if force {
+			args = append(args, "--force")
+		}
+		r.mustRun(args...)
+	}
+	run(true, "z", "a/b")  // a/b is a-b.config.toml: the person's file is replaced, and kept as the backup
+	run(false, "z", "a-b") // the same file again, for another model
+	if r.readFile(path+".ambit.bak") != personal || !strings.Contains(r.readFile(path), `model = "a-b"`) {
+		t.Fatalf("the backup must stay the person's original:\n%s", r.readFile(path+".ambit.bak"))
+	}
+	run(false, "z") // one model: the profile files are deleted
+	if r.exists(path) || r.exists(filepath.Join(dir, "z.config.toml")) {
+		t.Fatal("the files of Ambit are deleted")
+	}
+	again := "# Written by `ambit connect codex`; `ambit disconnect codex` removes it. Start Codex with it: codex --profile a-b\nmodel = \"a-b\"\nmodel_provider = \"ambit\"\n"
+	r.write(".codex/a-b.config.toml", again) // the person saves the same text later
+	r.mustRun("disconnect", "codex", "--yes")
+	if r.readFile(path) != again {
+		t.Fatal("disconnect must not delete a file that the person saved after Ambit deleted its own")
+	}
+}
+
 // A repeated connect changes the list: models are added and taken out, and the person's own entries stay. It is
 // no conflict, also when the person picked another of Ambit's models in the tool.
 func TestConnectAgainChangesTheModels(t *testing.T) {

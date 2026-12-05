@@ -93,7 +93,11 @@ const tomlStr = (s: string) =>
 // A plain name from a model ID: lowercase letters and digits joined by single dashes, at most 48 characters. The same as
 // codexProfileName and CodexProfiles in internal/cli/connect/codex_profiles.go (the Go test compares the texts, and both
 // test files have the same name cases). Models with one name get -2, -3, ... in the byte order of their IDs.
-const baseName = (id: string) => id.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 48).replace(/-+$/, "") || "model";
+// A name that Windows keeps for devices (the file is <name>.config.toml) gets -profile.
+const baseName = (id: string) => {
+  const n = id.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 48).replace(/-+$/, "") || "model";
+  return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(n) ? `${n}-profile` : n;
+};
 const utf8 = new TextEncoder();
 const byBytes = (a: string, b: string) => { const x = utf8.encode(a), y = utf8.encode(b); for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i]; return x.length - y.length; };
 const codexProfiles = (ms: string[]): { name: string; id: string }[] => {

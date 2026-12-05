@@ -47,14 +47,17 @@ export const utcDay = (now = new Date()) => now.toISOString().slice(0, 10);
 // Milliseconds from now to just after the next UTC midnight.
 export const msToNextUtcDay = (now = new Date()) => Date.parse(`${utcDay(now)}T00:00:00Z`) + 864e5 + 1000 - now.getTime();
 
-// The summary and the tool rows are two requests. A call that comes between them can make the rows add up to more than the
-// total (the summary was read first). That is told by the numbers, so the page asks again; the opposite, a total larger than
-// the rows, is the calls with no tool name, and nothing tells it apart from a call that came in between.
-export const rowsFit = (total: Figures, rows: ToolRow[]) =>
-  (["requests", "refused", "failed"] as const).every((k) => rows.reduce((s, r) => s + r[k], 0) <= total[k]);
+// The summary and the tool rows are separate requests, and a call that comes in between makes them disagree (the rows hold
+// a call the total does not, or the other way round; also a UTC midnight between them moves the 7 days). The summary is read
+// before and after the rows: if it is the same twice (the days and the three counts), nothing changed while the rows were read.
+export const sameMoment = (a: { from: string; to: string; totals: Figures }, b: { from: string; to: string; totals: Figures }) =>
+  a.from === b.from && a.to === b.to && (["requests", "refused", "failed"] as const).every((k) => a.totals[k] === b.totals[k]);
 // After the last try the rows win: a total below its own parts would be a wrong number on the page.
 export function settleTotals(total: Figures, rows: ToolRow[]): Figures {
   const t = { ...total };
   for (const k of ["requests", "refused", "failed"] as const) t[k] = Math.max(t[k], rows.reduce((s, r) => s + r[k], 0));
   return t;
 }
+
+// The API's 503 before the usage table exists. A 503 with other words (a proxy, a service that is down) is a failed read.
+export const usageTableMissing = (e: unknown) => e instanceof Error && (e as { status?: number }).status === 503 && e.message.startsWith("The usage summary table does not exist yet");

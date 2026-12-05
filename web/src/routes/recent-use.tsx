@@ -5,9 +5,9 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ApiError, getJSON, useMe } from "@/api";
+import { getJSON, useMe } from "@/api";
 import { Empty, Facts, Section } from "@/components/detail";
-import { answerDays, auditSearch, modelFacts, msToNextUtcDay, noAuditTrail, rowsFit, settleTotals, toolRows, utcDay, type AuditFilter, type Figures, type ToolRow } from "@/lib/recent-use";
+import { answerDays, auditSearch, modelFacts, msToNextUtcDay, noAuditTrail, sameMoment, settleTotals, toolRows, usageTableMissing, utcDay, type AuditFilter, type Figures, type ToolRow } from "@/lib/recent-use";
 import { useAllKeys } from "@/lib/overview-data";
 
 const linkClass = "text-accent-text underline";
@@ -20,6 +20,7 @@ const notReady = "Not known: the usage summary is not ready yet. The console cre
 function useUtcDay() {
   const [day, setDay] = useState(() => utcDay());
   useEffect(() => {
+    if (utcDay() !== day) { setDay(utcDay()); return; } // midnight passed between the render and this effect
     const t = setTimeout(() => setDay(utcDay()), msToNextUtcDay());
     const now = () => setDay(utcDay());
     document.addEventListener("visibilitychange", now);
@@ -38,22 +39,25 @@ export function RecentUse({ kind, value }: { kind: "model" | "server"; value: st
   const day = useUtcDay();
   const q = useQuery({
     queryKey: ["recent-use", kind, value, day], enabled: admin && trail !== false && !keys.isLoading, retry: false, staleTime: 5 * 60_000, refetchOnWindowFocus: false,
-    // A server page needs the total and the rows of one moment. The summary is read first, so a call that comes in between
-    // can only make the rows larger than the total, which shows; then both are read again (three tries, then the rows win).
+    // A server page needs the total and the rows of one moment. The summary is read before and after the rows; if the two
+    // summaries differ, a call came in (or midnight UTC passed) and all are read again: three tries, then the rows win.
     queryFn: async (): Promise<Answer> => {
-      let last: Answer | undefined;
+      const summaryUrl = `/api/usage/summary?period=7d&${kind}=${enc}`;
+      let summary = await getJSON<Summary>(summaryUrl);
+      if (kind !== "server" || !summary.summary) return { summary };
+      let tools: Breakdown = { rows: [] };
       for (let i = 0; i < 3; i++) {
-        const summary = await getJSON<Summary>(`/api/usage/summary?period=7d&${kind}=${enc}`);
-        if (kind !== "server" || !summary.summary) return { summary };
-        const tools = await getJSON<Breakdown>(`/api/usage/breakdown?by=tool&top=20&period=7d&server=${enc}`);
-        last = { summary, tools };
-        if (rowsFit(summary.totals, tools.rows)) return last;
+        tools = await getJSON<Breakdown>(`/api/usage/breakdown?by=tool&top=20&period=7d&server=${enc}`);
+        const again = await getJSON<Summary>(summaryUrl);
+        const same = sameMoment(summary, again);
+        summary = again;
+        if (same) return { summary, tools };
       }
-      return { ...last!, summary: { ...last!.summary, totals: settleTotals(last!.summary.totals, last!.tools!.rows) } };
+      return { summary: { ...summary, totals: settleTotals(summary.totals, tools.rows) }, tools };
     },
   });
   // Before the table exists a filtered read is a 503 (an unfiltered one answers `summary: false`): the same sentence for both.
-  const tableMissing = q.error instanceof ApiError && q.error.status === 503;
+  const tableMissing = usageTableMissing(q.error);
   const s = q.data?.summary;
   const filter: AuditFilter = { [kind]: value };
   const link = (f: AuditFilter) => s ? <Link to="/audit" search={auditSearch(f, answerDays(s.from, s.to)) as never} className={linkClass}>Open in Audit</Link> : null;

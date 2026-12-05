@@ -508,7 +508,7 @@ func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session
 	}
 	pr, err := c.GitOps.ProposeObjects(ctx, branch, title, s.Email, objs)
 	if errors.Is(err, ErrPullRequestClosed) {
-		branch = fmt.Sprintf("%s-r%d", modelBranch(in), time.Now().Unix())
+		branch = fmt.Sprintf("%s-r%d", modelBranch(in), time.Now().UnixNano())
 		if sec != nil && sec.Annotations[operationKey] == in.Operation {
 			orig := sec.DeepCopy()
 			sec.Annotations[branchKey] = branch

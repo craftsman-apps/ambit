@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { getJSON, isProposed, sendJSON, useConfig, useMe, useModels, useRules, type ModelPrice, type ModelView, type PriceInfo, type PullRequest } from "@/api";
 import { Button } from "@/components/ui/button";
-import { Crumbs, DangerZone, DetailGate, DetailHeader, DetailPage, Empty, Facts, Menu, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
+import { LinkButton, linkClass, Crumbs, DangerZone, DetailGate, DetailHeader, DetailPage, Empty, Facts, Menu, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { PullRequestNotice } from "@/components/pull-request";
 import { Shell, Status } from "@/components/shell";
 import { providerName } from "@/lib/providers";
@@ -115,11 +115,8 @@ export function DeleteModel({ m, onDone }: { m: ModelView; onDone: (result: stri
 }
 
 
-const linkClass = "text-accent-text underline";
 const pageHref = (name: string) => `/models/${encodeURIComponent(name)}`;
 // A link that looks like the outline buttons next to it.
-const LinkButton = ({ children, ...p }: React.ComponentProps<typeof Link>) =>
-  <Button asChild variant="outline" className="w-auto"><Link {...p}>{children}</Link></Button>;
 
 // Section 4. Every rule that names the model, as a link; the empty state says it is closed and what to do.
 function WhoCanUse({ m }: { m: ModelView }) {

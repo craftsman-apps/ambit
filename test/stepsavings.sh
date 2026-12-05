@@ -228,6 +228,11 @@ grep -q -- "--- PASS: TestUsageSummaryFallbackOnClickHouse" <<<"$out" || fail "3
 scratch usage_guard
 out=$(gotest usage_guard '^TestUsageCountsGuardRefusalsLikeAudit$' 2>&1) || { echo "$out" | tail -30; fail "3 guard refusals in Usage and Audit on ClickHouse"; }
 grep -q -- "--- PASS: TestUsageCountsGuardRefusalsLikeAudit" <<<"$out" || fail "3 guard refusal test did not run: $(tail -5 <<<"$out")"
+
+# #407: the last use and the tools used of agents (GET /api/usage/agents).
+scratch agent_use
+out=$(gotest agent_use '^TestAgentUseOnClickHouse$' 2>&1) || { echo "$out" | tail -30; fail "3 agent use on ClickHouse"; }
+grep -q -- "--- PASS: TestAgentUseOnClickHouse" <<<"$out" || fail "3 agent use test did not run: $(tail -5 <<<"$out")"
 pass "3 summary views: equal to the Usage query, one all-groups row, router rows, guard records leave Audit unchanged; compression records annotate their own Audit row (ClickHouse $(ch 'SELECT version()'))"
 
 # 4 · query cost (slow; a few GB of disk): SAVINGS_BENCH=1

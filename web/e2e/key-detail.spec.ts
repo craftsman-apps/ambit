@@ -111,7 +111,7 @@ test.describe("My keys", () => {
   test("a key that belongs to an agent links to the agent; a stopped key has no steps", async ({ page }) => {
     await keysSetup(page, { role: "viewer", myKeys: [...myKeys(), key({ id: "llllllllllll", name: "stopped mine", status: "stopped", stopsBecause: "inactivity", lastUsed: null })] });
     await page.goto(`/keys/${ids.mineAgent}`);
-    await expect(page.getByTestId("key-owner").locator("..").getByRole("link", { name: "grok-bot" })).toHaveAttribute("href", "/agents?agent=grok-bot");
+    await expect(page.getByTestId("key-owner").locator("..").getByRole("link", { name: "grok-bot" })).toHaveAttribute("href", "/agents/grok-bot");
     await expect(page.getByTestId("section-connect")).toContainText("This key belongs to the agent grok-bot and carries its scope");
     await page.goto("/keys/llllllllllll");
     await expect(page.getByTestId("problems")).toContainText("This key has stopped (its owner did not sign in)");
@@ -179,9 +179,18 @@ test.describe("My keys", () => {
     await page.getByRole("tab", { name: "opencode" }).click();
     await expect(page.getByTestId("snippet-opencode-1")).toContainText('"gpt-4o-mini": {');
     await expect(page.getByTestId("snippet-opencode-1")).toContainText('"model": "ambit/z-ai/glm-5.3"');
-    await page.getByRole("tab", { name: "Codex" }).click(); // today's Codex: the default model only
+    await page.getByRole("tab", { name: "Codex" }).click(); // the default model in config.toml, and a profile file for each model
     await expect(page.getByTestId("snippet-codex-0")).toContainText('model = "z-ai/glm-5.3"');
-    await expect(page.getByTestId("snippet-codex-0")).not.toContainText("gpt-4o-mini");
+    await expect(page.getByTestId("snippet-codex-0")).not.toContainText("profiles");
+    await expect(page.getByTestId("snippet-codex-2")).toContainText('model = "z-ai/glm-5.3"');
+    await expect(page.getByTestId("snippet-codex-3")).toContainText('model = "gpt-4o-mini"');
+    await expect(page.getByTestId("snippet-codex-3")).toContainText("codex --profile gpt-4o-mini");
+    await expect(page.getByTestId("snippet-codex-4")).toHaveText("codex --profile z-ai-glm-5-3\ncodex --profile gpt-4o-mini");
+    await expect(page.getByTestId("cli-command-codex")).toContainText("--model z-ai/glm-5.3 --model gpt-4o-mini");
+    await page.setViewportSize({ width: 1280, height: 1500 }); // the picture for the docs: the command, the files and the commands to start them
+    await page.getByRole("tab", { name: "Codex" }).evaluate((e) => e.scrollIntoView({ block: "start" }));
+    await snap(page, "console-connect-codex");
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.getByRole("tab", { name: "Cursor" }).click();
     await expect(page.getByTestId("snippet-cursor-2")).toHaveText("z-ai/glm-5.3");
     await expect(page.getByTestId("snippet-cursor-3")).toHaveText("gpt-4o-mini");
@@ -300,7 +309,7 @@ test.describe("All keys", () => {
     expect(await p.innerText()).not.toMatch(KEY_SHAPED);
     // an agent key: the owner cell links to the agent
     await row(page, ids.grok).locator("td").nth(1).click();
-    await expect(p.getByTestId("key-owner").getByRole("link", { name: "grok-bot" })).toHaveAttribute("href", "/agents?agent=grok-bot");
+    await expect(p.getByTestId("key-owner").getByRole("link", { name: "grok-bot" })).toHaveAttribute("href", "/agents/grok-bot");
     await expect(p.getByTestId("key-ranges")).toHaveText("203.0.113.0/24");
   });
 

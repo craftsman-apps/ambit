@@ -82,19 +82,52 @@ const connectWithMcp = (tool: string, llm: string, ms: string[], mcp: string, sc
   ({ command: `ambit connect ${tool} --url ${llm}${modelFlags(ms)}${scope === "both" ? ` --mcp-url ${mcp}` : ""}`, note });
 
 // What each tool gets from several models, the same as ambit connect (internal/cli/connectflow.go, modelNote):
-// opencode, Kilo Code, pi and Cursor get every model. Claude Code and Hermes Agent read the list from the gateway, so
-// they get the default only. Codex has no model list for a custom provider: the default only (change codexTab to
-// change that; the owner has not decided yet how Codex gets several models).
+// opencode, Kilo Code, pi and Cursor get every model. Claude Code and Hermes get the default only: they read the list
+// from the gateway. Codex has no model list for a custom provider: config.toml has the default model, and each model
+// has a profile file (Codex 0.134.0 and later reads $CODEX_HOME/<name>.config.toml for codex --profile <name>).
 const several = (ms: string[], text: string) => (ms.length > 1 ? [text] : []);
+// A TOML basic string (a JSON string, but a raw DEL is not allowed in TOML). A lone surrogate cannot be written in TOML:
+// it becomes U+FFFD, as the CLI does. The same as tomlString in internal/cli/connect/tools_codex.go.
+const tomlStr = (s: string) =>
+  JSON.stringify(s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\ufffd")).replace(/\u007f/g, "\\u007f");
+// A plain name from a model ID: lowercase letters and digits joined by single dashes, at most 48 characters. The same as
+// codexProfileName and CodexProfiles in internal/cli/connect/codex_profiles.go (the Go test compares the texts, and both
+// test files have the same name cases). Models with one name get -2, -3, ... in the byte order of their IDs.
+// A name that Windows keeps for devices (the file is <name>.config.toml) gets -profile.
+const baseName = (id: string) => {
+  const n = id.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 48).replace(/-+$/, "") || "model";
+  return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(n) ? `${n}-profile` : n;
+};
+const utf8 = new TextEncoder();
+const byBytes = (a: string, b: string) => { const x = utf8.encode(a), y = utf8.encode(b); for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i]; return x.length - y.length; };
+const codexProfiles = (ms: string[]): { name: string; id: string }[] => {
+  const ids = [...new Set(ms)];
+  if (ids.length < 2) return [];
+  const names = new Map<string, string>();
+  const taken = new Set<string>();
+  for (const id of [...ids].sort(byBytes)) {
+    let name = baseName(id);
+    for (let n = 2; taken.has(name); n++) name = `${baseName(id)}-${n}`;
+    taken.add(name);
+    names.set(id, name);
+  }
+  return ids.map((id) => ({ name: names.get(id)!, id }));
+};
+// The sentence of CodexProfilesNote in internal/cli/connect/codex_profiles.go (the Go test TestCodexTextsMatchTheConsole compares them).
+const codexProfilesNote = (m: string) => `Codex shows no model list for a custom provider, so there is one profile file for each model. To use another model, start Codex with its profile: codex --profile <profile name>. Plain codex uses the default model ${m}.`;
 const codexTab = ({ llm, key }: Setup, ms: string[]): ToolTab => {
   const m = ms[0];
+  const profiles = codexProfiles(ms);
   return { id: "codex", title: "Codex", cli: connectCmd("codex", llm, ms), blocks: [
-    { label: "~/.codex/config.toml", text: `model = "${m}"\nmodel_provider = "ambit"\n\n[model_providers.ambit]\nname = "Ambit"\nbase_url = "${llm}/v1"\nenv_key = "AMBIT_API_KEY"\nwire_api = "responses"` },
+    { label: "~/.codex/config.toml", text: `model = ${tomlStr(m)}\nmodel_provider = "ambit"\n\n[model_providers.ambit]\nname = "Ambit"\nbase_url = ${tomlStr(`${llm}/v1`)}\nenv_key = "AMBIT_API_KEY"\nwire_api = "responses"` },
     { label: "Key, in your terminal", shells: vars([["AMBIT_API_KEY", key]]) },
+    ...profiles.map(({ name, id }) => ({ label: `~/.codex/${name}.config.toml`,
+      text: "# Written by `ambit connect codex`; `ambit disconnect codex` removes it. Start Codex with it: codex --profile " + name + `\nmodel = ${tomlStr(id)}\nmodel_provider = "ambit"` })),
+    ...(profiles.length ? [{ label: "Start Codex with the profile of a model, in your terminal", text: profiles.map(({ name }) => `codex --profile ${name}`).join("\n") }] : []),
   ], steps: [
     "Add the settings to ~/.codex/config.toml. Put model and model_provider above the first [table] line.",
     "Set AMBIT_API_KEY in your terminal: Codex reads the key from it. " + keepShell + " Start Codex from that terminal.",
-    ...several(ms, `Codex shows no model list for a custom provider, so the file sets only the default model ${m}. For another model, run codex -m <model ID>.`),
+    ...(profiles.length ? ["Save each profile file next to config.toml, as ~/.codex/<profile name>.config.toml (or in $CODEX_HOME). Codex 0.134.0 or later reads them.", codexProfilesNote(m)] : []),
   ] };
 };
 

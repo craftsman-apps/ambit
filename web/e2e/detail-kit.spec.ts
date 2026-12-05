@@ -229,6 +229,132 @@ test.describe("access rules rows", () => {
   });
 });
 
+test.describe("agents (issue 482)", () => {
+  test("the access rule panel links the service account of an agent to its page; other accounts, and people, stay text (issue 537, agents)", async ({ page }) => {
+    await setup(page);
+    await page.route("**/api/access-rules/ops-nightly", (route) => route.fulfill({ json: { name: "ops-nightly", groups: [], allSignedIn: false, models: [], servers: [], ready: "True", reason: "", message: "",
+      gitManaged: false, createdBy: "", effective: [], effectiveServers: [], users: ["a@example.com", "nightly-report@svc.ambit.internal", "ghost-ci@svc.ambit.internal"] } }));
+    await page.goto("/access-rules?rule=ops-nightly");
+    const people = page.getByText("People:"); // the rules panel is a SideLayout, not a QuickLook
+    await expect(people).toContainText("a@example.com, nightly-report@svc.ambit.internal, ghost-ci@svc.ambit.internal");
+    await expect(people.getByRole("link")).toHaveCount(1); // not the person, and not an account that no agent uses
+    await expect(people.getByRole("link", { name: "nightly-report@svc.ambit.internal" })).toHaveAttribute("href", "/agents/nightly-report");
+    await people.getByRole("link").click();
+    await expect(page).toHaveURL(/\/agents\/nightly-report$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Nightly report" })).toBeVisible();
+  });
+
+  test("a row click opens the quick look; the name opens the page; the table keeps only read-only columns", async ({ page }) => {
+    await setup(page);
+    await page.goto("/agents");
+    await expect(row(page, "grok-bot-x7k2pq")).toBeVisible();
+    await expect(row(page, "grok-bot-x7k2pq").getByRole("button")).toHaveCount(0); // no Stop, Start, Revoke or Delete in the list
+    await row(page, "grok-bot-x7k2pq").locator("td").nth(1).click();
+    await expect(page).toHaveURL(/\/agents\?agent=grok-bot-x7k2pq$/);
+    const p = panel(page);
+    await expect(p.getByRole("heading", { level: 2, name: "Grok Bot for sales" })).toBeVisible();
+    await expect(p.getByText("grok-bot-x7k2pq", { exact: true })).toBeVisible();
+    await expect(p.getByTestId("section-scope")).toContainText("time/get_current_time");
+    await expect(p.getByTestId("section-keys")).toHaveCount(0); // the page has them, the panel does not
+    await expect(p.getByRole("link", { name: "Open full page →" })).toHaveAttribute("href", "/agents/grok-bot-x7k2pq");
+    await row(page, "grok-bot-x7k2pq").locator('a[href$="/agents/grok-bot-x7k2pq"]').click();
+    await expect(page).toHaveURL(/\/agents\/grok-bot-x7k2pq$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Grok Bot for sales" })).toBeVisible();
+  });
+
+  test("a direct link opens the page, and a direct quick-look link opens the panel; one Back closes the panel", async ({ page }) => {
+    await setup(page);
+    await page.goto("/agents/grok-bot-x7k2pq");
+    await expect(page.getByRole("heading", { level: 1, name: "Grok Bot for sales" })).toBeVisible();
+    await expect(panel(page)).toHaveCount(0);
+    await page.goto("/agents");
+    await row(page, "grok-bot-x7k2pq").locator("td").nth(1).click();
+    await row(page, "old-bot-aaaaaa").locator("td").nth(1).click();
+    await expect(page).toHaveURL(/\?agent=old-bot-aaaaaa$/);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/agents$/);
+    await expect(panel(page)).toHaveCount(0);
+  });
+
+  test("a direct page link reads one agent, not the list", async ({ page }) => {
+    const seen: { method: string; path: string }[] = [];
+    await setup(page, { seen });
+    await page.goto("/agents/grok-bot-x7k2pq");
+    await expect(page.getByRole("heading", { level: 1, name: "Grok Bot for sales" })).toBeVisible();
+    expect(seen.some((s) => s.path === "/api/agents/grok-bot-x7k2pq")).toBe(true);
+    expect(seen.some((s) => s.path === "/api/agents?all=true")).toBe(false);
+  });
+
+  test("Tab reaches a row; Enter opens the quick look and moves focus to its heading; the arrows move the selection; Esc closes and returns to the row", async ({ page }) => {
+    await setup(page);
+    await page.goto("/agents");
+    await row(page, "grok-bot-x7k2pq").focus();
+    await page.keyboard.press("Enter");
+    await expect(panel(page).getByRole("heading", { name: "Grok Bot for sales" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(page).toHaveURL(/\?agent=old-bot-aaaaaa$/);
+    await expect(row(page, "old-bot-aaaaaa")).toBeFocused();
+    await expect(panel(page).getByRole("heading", { name: "Old bot" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(panel(page)).toHaveCount(0);
+    await expect(row(page, "old-bot-aaaaaa")).toBeFocused();
+    await expect(page).toHaveURL(/\/agents$/);
+  });
+
+  test("at phone width a row click opens the full page", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await setup(page);
+    await page.goto("/agents");
+    await row(page, "grok-bot-x7k2pq").locator("td").nth(1).click();
+    await expect(page).toHaveURL(/\/agents\/grok-bot-x7k2pq$/);
+  });
+
+  test("the breadcrumb links back to the list with the row selected", async ({ page }) => {
+    await setup(page);
+    await page.goto("/agents/grok-bot-x7k2pq");
+    const crumbs = page.getByRole("navigation", { name: "Breadcrumb" });
+    await expect(crumbs).toHaveText("You/Agents/grok-bot-x7k2pq");
+    await crumbs.getByRole("link", { name: "Agents" }).click();
+    await expect(page).toHaveURL(/\/agents\?agent=grok-bot-x7k2pq$/);
+    await expect(panel(page)).toBeVisible();
+  });
+
+  test("on a tablet the quick look is a drawer", async ({ page }) => {
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await setup(page);
+    await page.goto("/agents");
+    await row(page, "grok-bot-x7k2pq").locator("td").nth(1).click();
+    await expect(page.getByRole("dialog")).toHaveAccessibleName("Quick look: grok-bot-x7k2pq");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
+  test("states: not found in the page and the panel; not allowed in words; deleted while open", async ({ page }) => {
+    await setup(page);
+    await page.goto("/agents/nothing-here");
+    await expect(page.getByText("There is no agent named nothing-here. It may have been deleted.")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Back to Agents" })).toHaveAttribute("href", "/agents");
+    await page.goto("/agents?agent=gone");
+    await expect(panel(page).getByText("There is no agent named gone. It may have been deleted.")).toBeVisible();
+
+    await page.unrouteAll();
+    await setup(page, { agentsStatus: 403 });
+    await page.goto("/agents/grok-bot-x7k2pq");
+    await expect(page.getByText("You can see only the agents you own. Admins can see every agent.")).toBeVisible();
+    await expect(page.locator("body")).not.toContainText(/403|forbidden/);
+
+    await page.unrouteAll();
+    const dropAgent = { name: "grok-bot-x7k2pq", value: false };
+    await setup(page, { dropAgent });
+    await page.goto("/agents/grok-bot-x7k2pq");
+    await expect(page.getByRole("button", { name: "Stop agent" })).toBeEnabled();
+    dropAgent.value = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByTestId("deleted-banner")).toContainText("This agent was deleted.");
+    await expect(page.getByRole("button", { name: "Stop agent" })).toBeDisabled();
+  });
+});
+
 test.describe("states", () => {
   test("loading shows the header and grey lines, not a blank area", async ({ page }) => {
     await setup(page, { modelsDelayMs: 1500 });
@@ -287,7 +413,7 @@ test.describe("accessibility (WCAG AA)", () => {
     test(`the panel and the pages have no violations, ${scheme}`, async ({ page }) => {
       await page.emulateMedia({ colorScheme: scheme });
       await setup(page);
-      for (const path of ["/models?model=free-model", "/models/z-ai-glm-5-3", "/servers?server=github", "/servers/github", "/servers/time#test"]) {
+      for (const path of ["/models?model=free-model", "/models/z-ai-glm-5-3", "/servers?server=github", "/servers/github", "/servers/time#test", "/agents?agent=grok-bot-x7k2pq", "/agents/grok-bot-x7k2pq", "/agents/nightly-report", "/agents/old-bot-aaaaaa"]) {
         await page.goto(path);
         await expect(page.getByText("Loading…")).toHaveCount(0);
         await page.waitForLoadState("networkidle");

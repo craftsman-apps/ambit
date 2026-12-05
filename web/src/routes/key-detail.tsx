@@ -7,15 +7,15 @@ import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tan
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { getJSON, sendJSON, useMe } from "@/api";
 import { Button } from "@/components/ui/button";
-import { Crumbs, DangerZone, DetailGate, DetailHeader, DetailPage, Empty, Facts, Menu, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
+import { Crumbs, DangerZone, DetailGate, DetailHeader, DetailPage, Empty, Facts, linkClass, Menu, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { accountName, eventsOfKey, historyRows, keyKind, keyNotes, stopsBecause, type HistoryRow, type KeyEventView } from "@/lib/key-detail";
+import { agentPath } from "@/lib/agent-detail";
 import { keySetCommand } from "@/lib/tool-setup";
 import { ConnectTool, CopyBlock, day, scopeName, statusText, useKeys, type KeyList, type KeyView, type KeySettings, type URLs } from "@/routes/keys";
 
 // Where the key goes in the steps of a key that is no longer shown: the person puts in the key they saved.
 const KEY_PLACEHOLDER = "ambit_...";
-const linkClass = "text-accent-text underline";
 const LinkButton = ({ children, ...p }: React.ComponentProps<typeof Link>) => <Button asChild variant="outline" className="w-auto"><Link {...p}>{children}</Link></Button>;
 
 export type AdminKeyList = { settings: KeySettings & { serviceAccounts?: { enabled: boolean; maxDays: number; exposureDays: number } }; keys: KeyView[] };
@@ -34,7 +34,7 @@ export function OwnerCell({ k }: { k: KeyView }) {
     <>
       {account ? <Link to={`/settings/service-accounts/${encodeURIComponent(account)}`} className={linkClass}>{k.owner}</Link> : k.owner}
       {k.consoleTest && <span className="block">Console test key for <span className="font-mono">{k.consoleTest}</span>: made for one press of a test button, deleted after it, and valid 5 minutes at most</span>}
-      {k.agent && <span className="block">Agent <Link to="/agents" search={{ agent: k.agent }} className={`font-mono ${linkClass}`}>{k.agent}</Link></span>}
+      {k.agent && <span className="block">Agent <Link to={agentPath(k.agent)} className={`font-mono ${linkClass}`}>{k.agent}</Link></span>}
     </>
   );
 }
@@ -99,7 +99,7 @@ function Connect({ k, urls }: { k: KeyView; urls?: URLs }) {
       {k.status === "stopped" ? <Empty>This key has stopped, so there is nothing to connect. Create a new key on <Link to="/keys" className={linkClass}>My keys</Link>.</Empty> : (
         <div className="space-y-3">
           <p>The console showed this key once, when it was created, and cannot show it again. Where the steps below show <span className="font-mono">{KEY_PLACEHOLDER}</span>, put in the key you saved. {k.agent
-            ? <>This key belongs to the agent <span className="font-mono">{k.agent}</span> and carries its scope. If you lost it, revoke this key and create a new key for the agent on the <Link to="/agents" search={{ agent: k.agent }} className="underline">Agents page</Link>; a key created on My keys has no scope.</>
+            ? <>This key belongs to the agent <span className="font-mono">{k.agent}</span> and carries its scope. If you lost it, revoke this key and create a new key for the agent on the <Link to={agentPath(k.agent)} className="underline">Agents page</Link>; a key created on My keys has no scope.</>
             : "If you lost it, revoke this key and create a new one."}</p>
           {urls ? (
             <>

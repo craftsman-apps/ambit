@@ -5,19 +5,21 @@ import { createColumnHelper, createSortedRowModel, rowSortingFeature, sortFn_tex
 import { isProposed, sendJSON, useChanges, useConfig, useMe, useModels, useRule, useRules, useServers, type PullRequest, type RuleView } from "@/api";
 import { PullRequestNotice } from "@/components/pull-request";
 import { Button } from "@/components/ui/button";
-import { DetailSkeleton, TitleHeading, useQuickLook } from "@/components/detail";
+import { DetailSkeleton, TitleHeading, linkClass, useQuickLook } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { SideLayout } from "@/components/side-layout";
 import { cn } from "@/lib/utils";
+import { agentPath } from "@/lib/agent-detail";
 import { closedWording } from "@/lib/audit-mode";
 import { listSearch, serverAccessText, serverText } from "@/lib/rule-form";
+import type { AgentView } from "@/lib/agents";
+import { useAgents } from "@/routes/agent-detail";
 
 // TanStack Table v9: features are declared up front; only sorting is used here.
 const features = tableFeatures({ rowSortingFeature, sortedRowModel: createSortedRowModel(), sortFns: { text: sortFn_text } });
 const col = createColumnHelper<typeof features, RuleView>();
 const who = (r: RuleView) => (r.allSignedIn ? "Everyone signed in" : [...r.groups, ...r.users].join(", "));
 const canUse = (r: RuleView) => [...r.models, ...r.servers.map(serverText)].join("; ");
-const linkClass = "text-accent-text underline";
 // A model or server name in the panel opens its page.
 // A name that no longer exists (a rule can outlive its model or server) stays text: its page would only say "not found".
 const ModelLink = ({ name }: { name: string }) => {
@@ -29,6 +31,13 @@ const ServerLink = ({ name }: { name: string }) => {
   const servers = useServers();
   return servers.data && !servers.data.some((s) => s.name === name) ? <span className="font-mono">{name}</span>
     : <Link to="/servers/$name" params={{ name }} className={`font-mono ${linkClass}`}>{name}</Link>;
+};
+
+// A person in the panel. The service account of an itself-mode agent opens the agent's page (issue 537, the agent part; people
+// and groups have no page yet). An account that is not an agent's, or an agent the caller may not see, stays text.
+const UserName = ({ email, agents }: { email: string; agents: AgentView[] }) => {
+  const a = agents.find((x) => x.identity === email);
+  return a ? <Link to={agentPath(a.name)} className={linkClass} title={`Agent ${a.displayName}`}>{email}</Link> : <>{email}</>;
 };
 
 export function AccessRulesPage() {
@@ -139,6 +148,7 @@ export function AccessRulesPage() {
 function RuleDetailPanel({ name, isAdmin, gitops, repository, onEdit, onDeleted }:
   { name: string; isAdmin: boolean; gitops: boolean; repository?: string; onEdit: () => void; onDeleted: () => void }) {
   const q = useRule(name);
+  const agents = useAgents(isAdmin).data?.agents ?? [];
   const qc = useQueryClient();
   const [confirm, setConfirm] = useState(false);
   const [pr, setPR] = useState<PullRequest | null>(null);
@@ -159,7 +169,7 @@ function RuleDetailPanel({ name, isAdmin, gitops, repository, onEdit, onDeleted 
       <dl className="grid grid-cols-[76px_1fr] gap-x-3 gap-y-2">
         <dt className="text-muted">Who</dt><dd>{r.allSignedIn ? "Every signed-in person (not service accounts)" : <>
           {r.groups.length > 0 && <span className="block">Members of <b>{r.groups.join(", ")}</b></span>}
-          {r.users.length > 0 && <span className="block">People: <span className="font-mono">{r.users.join(", ")}</span></span>}</>}</dd>
+          {r.users.length > 0 && <span className="block">People: <span className="font-mono">{r.users.map((u, i) => <Fragment key={u}>{i > 0 && ", "}<UserName email={u} agents={agents} /></Fragment>)}</span></span>}</>}</dd>
         <dt className="text-muted">Can use</dt>
         <dd>{r.models.map((m, i) => <Fragment key={m}>{i > 0 && ", "}<ModelLink name={m} /></Fragment>)}
           {r.servers.map((sa) => <span key={sa.name} className="block">MCP <ServerLink name={sa.name} />{serverAccessText(sa)}</span>)}</dd>

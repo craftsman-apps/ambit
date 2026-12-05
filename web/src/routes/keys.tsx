@@ -101,7 +101,7 @@ export function ConnectTool({ urls, keyText, scope, tabsFor = toolTabs, title = 
   useLayoutEffect(() => {
     if (!several && dfltFocused.current) {
       dfltFocused.current = false;
-      document.querySelector<HTMLElement>('[data-testid="model-picker"]')?.focus();
+      document.querySelector<HTMLElement>('[data-testid="model-picker"], [data-testid="no-model"]')?.focus(); // no model left: the sentence that says so
     }
   }, [several]);
   const tabs = tabsFor({ ...urls, key: keyText, model, models: model ? [model, ...picked.filter((m) => m !== model)] : undefined }, scope);
@@ -134,7 +134,7 @@ export function ConnectTool({ urls, keyText, scope, tabsFor = toolTabs, title = 
               onFocus={() => { dfltFocused.current = true; }} onBlur={() => setTimeout(() => { dfltFocused.current = false; })}>
               {picked.map((m) => <option key={m} value={m}>{m}</option>)}</select></label>}
         </div>
-      ) : models.data && access.data && <p className="text-muted">No model is open to you. The snippets show {"<model-id>"}: replace it with a provider model name once you have access.</p>)}
+      ) : models.data && access.data && <p className="text-muted" data-testid="no-model" tabIndex={-1}>No model is open to you. The snippets show {"<model-id>"}: replace it with a provider model name once you have access.</p>)}
       <Tabs id="tool" label="Tool" tabs={tabs.map((t) => [t.id, t.title] as const)} value={tab.id} onChange={setActive} panelClassName="space-y-3">
         {tab.warning && <p role="alert" data-testid="tab-warning" className="rounded-md bg-warn-soft p-2 text-warn">{tab.warning}</p>}
         {tab.cli && <div className="space-y-1" data-testid={`cli-${tab.id}`}>

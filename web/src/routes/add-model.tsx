@@ -86,7 +86,7 @@ export function AddModel({ onDone }: { onDone: () => void }) {
       const body: Record<string, unknown> = { operation, displayName: displayName.trim(), provider, model: modelID.trim(), credentials };
       if (provider === "OpenAI" && baseURL.trim()) { body.baseURL = baseURL.trim(); if (fmts.length) body.formats = fmts; }
       if (provider === "Azure") {
-        body.azure = { resourceName: azure.resourceName, resourceType: azure.resourceType,
+        body.azure = { resourceName: azure.resourceName.trim(), resourceType: azure.resourceType,
           ...(azure.apiVersion && { apiVersion: azure.apiVersion }), ...(azure.resourceType === "Foundry" && { projectName: azure.projectName }) };
       }
       if (provider === "Bedrock" && region) body.bedrock = { region };

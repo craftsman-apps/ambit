@@ -814,7 +814,7 @@ func TestAddModelNamesTheFieldOfAKeyOrAzureMistake(t *testing.T) {
 		}
 		e.noKey(t, rec)
 	}
-	ok := ModelAddInput{Operation: "op8abcde", Name: "az", Provider: "Azure", Model: "m", Credentials: "entered", APIKey: fakeKey, Azure: &v1.AzureSettings{ResourceName: "acme-openai", ResourceType: "OpenAI"}}
+	ok := ModelAddInput{Operation: "op8abcde", Name: "az", Provider: "Azure", Model: "m", Credentials: "entered", APIKey: fakeKey, Azure: &v1.AzureSettings{ResourceName: " acme-openai ", ResourceType: "OpenAI"}} // a pasted name with spaces is trimmed
 	if rec := do(t, e.h, "POST", "/api/models", e.ck, ok); rec.Code != http.StatusCreated {
 		t.Errorf("a valid Azure resource name: %d %s", rec.Code, rec.Body)
 	}

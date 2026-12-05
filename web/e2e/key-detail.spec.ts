@@ -234,6 +234,15 @@ test.describe("My keys", () => {
     await expect(page.getByTestId("model-picker")).toBeFocused();
   });
 
+  test("Connect a tool: when no model is left, the focus goes to the sentence that says so (#547)", async ({ page }) => {
+    await keysSetup(page, { role: "viewer" });
+    await page.goto(`/keys/${ids.mine}`);
+    await page.getByLabel("Default model").focus();
+    await page.route("**/api/me/access", (r) => r.fulfill({ json: { groups: ["eng"], models: [], servers: [] } }));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+    await expect(page.getByTestId("no-model")).toBeFocused();
+  });
+
   test("Connect a tool with several models works at phone width, with the keyboard, and passes axe", async ({ page }) => {
     await keysSetup(page, { role: "viewer" });
     await page.setViewportSize({ width: 390, height: 844 });

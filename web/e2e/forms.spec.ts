@@ -261,8 +261,10 @@ test("model: an answer that arrives after the person corrected the field is not 
   await form.getByLabel("API key").fill("sk-not-a-real-key");
   await form.getByRole("button", { name: "Create model" }).click();
   await form.getByLabel("Model ID").fill("gpt-4o-mini"); // corrected while the request runs
+  const answered = page.waitForResponse((r) => r.url().endsWith("/api/models") && r.request().method() === "POST");
   release();
-  await page.waitForTimeout(300);
+  await answered;
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))); // the answer has been drawn
   await expect(form.getByRole("alert")).toHaveCount(0);
   await expect(form.getByLabel("Model ID")).not.toHaveAttribute("aria-invalid", "true");
 });

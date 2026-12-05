@@ -119,6 +119,9 @@ func (in *ModelAddInput) check() error {
 			return err
 		}
 	}
+	if in.Azure != nil {
+		in.Azure.ResourceName = strings.TrimSpace(in.Azure.ResourceName) // a pasted name often has a space at its end
+	}
 	switch {
 	case !slices.Contains(modelProviders, in.Provider):
 		return badField("provider", "Choose a provider from the list.")

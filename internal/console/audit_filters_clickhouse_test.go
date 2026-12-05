@@ -318,4 +318,28 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	if got := gwhich("allowed"); len(got) != 1 || got[0].CallID != "call-ok" || got[0].Withheld != nil {
 		t.Errorf("the allowed call or a withheld record without a caller: %+v", got)
 	}
+
+	// guard=any (#529): a guard acted (reject, audit, mask); "allow", an empty list and no record did not. The field is JSON, so a
+	// value written with unicode escapes counts the same as plain text. Tool "pg_echo" keeps these rows out of the other checks.
+	p0 := base.Add(300 * time.Second)
+	for i, pg := range []string{`["request:regex:reject"]`, `["request:regex:allow","response:pii:mask"]`, `["request:regex:\u0072eject"]`, `["request:regex:allow"]`, `[]`, "", `["request:regex:audit"]`} {
+		r := mcp("everything", "pg_echo", "tools/call", "ana@example.com", "200", nil)
+		if pg != "" {
+			r["ambit.promptGuard"] = pg
+		}
+		exec(db, "INSERT INTO otel_logs (Timestamp, LogAttributes) VALUES (?, ?)", p0.Add(time.Duration(i)*time.Second), map[string]string(r))
+	}
+	pt0 := p0.Add(-time.Second)
+	any, err := a.Calls(ctx, "", pt0, pt0.Add(time.Minute), 10, CallFilter{Tool: "pg_echo", Guard: "any"})
+	n, cerr := a.CountCalls(ctx, "", pt0, pt0.Add(time.Minute), CallFilter{Tool: "pg_echo", Guard: "any"})
+	if err != nil || cerr != nil || int(n) != len(any) {
+		t.Fatalf("guard=any: %v %v total %d rows %d", err, cerr, n, len(any))
+	}
+	var gotAny []int
+	for _, c := range any {
+		gotAny = append(gotAny, int(c.Time.Sub(p0)/time.Second))
+	}
+	if want := []int{6, 2, 1, 0}; !slices.Equal(gotAny, want) {
+		t.Errorf("guard=any rows %v, want %v (a unicode-escaped value counts; allow, an empty list and no record do not)", gotAny, want)
+	}
 }

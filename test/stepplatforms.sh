@@ -72,6 +72,15 @@ agent() {
   KEY=$(field 'd["key"]'); KID=$(field 'd["view"]["id"]')
 }
 
+# gateway_logs: the last two minutes of the public gateway, the time server's proxy and the time server, for a failure that the
+# test's own output cannot explain (issue #562: the allowed call answered Timeout, and the CI log had no log of these pods).
+gateway_logs() {
+  local w
+  for w in deploy/ambit-public deploy/time pod/time-0; do
+    echo "--- kubectl logs $w --since=2m (last 60 lines)"; kubectl -n "$NS" logs "$w" --since=2m --tail=60 --all-containers 2>&1 || true
+  done
+}
+
 # replay HEADER-NAME VALUE-PREFIX PROTOCOL: the platform's request shape with the agent's key in the header it is told to use.
 # MCP: initialize, notifications/initialized, tools/list (one tool: the agent's scope), a call that the scope allows, a call that it
 # does not, then the session is closed (DELETE). A wrong key, and the key in the address, are refused.
@@ -88,7 +97,7 @@ replay() {
   local tools; tools=$("${PY[@]}" -c 'import json,sys;print(" ".join(sorted(t["name"] for t in json.load(open(sys.argv[1]))["result"]["tools"])))' "$W/pubj")
   [[ "$tools" == time_get_current_time ]] || fail "$label: tools/list shows '$tools', want only the tool in the agent's scope"
   c=$(psend "$PA" '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"UTC"}}}' "${KH[@]}" -H "MCP-Protocol-Version: $proto")
-  [[ "$c" == 200 ]] && grep -q '"result"' "$W/pubj" && ! grep -q '"isError":true' "$W/pubj" || fail "$label: the allowed call: $c $(head -c 300 "$W/pub")"
+  [[ "$c" == 200 ]] && grep -q '"result"' "$W/pubj" && ! grep -q '"isError":true' "$W/pubj" || { gateway_logs; fail "$label: the allowed call: $c $(head -c 300 "$W/pub")"; }
   c=$(psend "$PA" '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"time_convert_time","arguments":{"source_timezone":"UTC","time":"12:00","target_timezone":"UTC"}}}' "${KH[@]}" -H "MCP-Protocol-Version: $proto")
   # refused as an unknown tool: a JSON-RPC error (HTTP 400 on the public route), or a result with isError
   [[ "$c" == 200 || "$c" == 400 ]] && { grep -q '"error"' "$W/pubj" || grep -q '"isError":true' "$W/pubj"; } || fail "$label: a tool outside the scope was not refused with an error: HTTP $c $(head -c 300 "$W/pub")"

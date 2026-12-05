@@ -309,7 +309,7 @@ function ToolsUsed({ a, admin, keys }: { a: AgentView; admin: boolean; keys?: Ke
         {q.data && (q.data.available || last) && <p data-testid="last-used">Last used: {last ? <>{utcTime(last.at)} <span className="text-small text-muted" data-testid="last-used-source">({lastUseSourceText[last.source]})</span></> : <span className="text-muted">not yet</span>}</p>}
         {q.data?.available && !q.data.summary && <p className="text-muted" role="status" data-testid="no-tool-counts">The tools are not counted yet: the console creates its usage summary after the audit trail is set up. The last use above is known.</p>}
         {q.data?.available && q.data.summary && countedSinceNote(q.data.countedSince, q.data.days, new Date()) && <p className="text-small text-muted" data-testid="counted-since">{countedSinceNote(q.data.countedSince, q.data.days, new Date())}</p>}
-        {q.data?.available && q.data.summary && (!mine || mine.calls === 0) && <Empty>No tool call by this agent in the last {q.data.days} days.</Empty>}
+        {q.data?.available && q.data.summary && (!mine || mine.calls === 0) && <Empty>No accepted tool call by this agent in the last {q.data.days} days.</Empty>}
         {mine && mine.tools.length > 0 && (
           <ul className="space-y-0.5">{mine.tools.map((t) => <li key={`${t.server}/${t.tool}`}><span className="font-mono">{toolLabel(t)}</span> <span className="text-muted">× {t.calls}</span></li>)}</ul>)}
         {mine && mine.toolsMore > 0 && <p className="text-small text-muted">and {plural(mine.toolsMore, "other tool")}.</p>}

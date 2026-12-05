@@ -111,6 +111,7 @@ func TestAgentUseOnClickHouse(t *testing.T) {
 	put(day(1, 10), gwMCP("crm", "delete_contact", "tools/call", "ana@example.com", "403", with(ag("grok-bot"), rec{"error": "authorization denied for tool delete_contact"}))) // refused, and a tool that was only refused
 	put(day(1, 10), gwMCP("crm", "read_contact", "tools/call", "ana@example.com", "429", with(ag("grok-bot"), rec{"error": "rate limit exceeded"})))                            // refused by a budget
 	put(day(1, 10), gwMCP("crm", "read_contact", "tools/call", "ana@example.com", "500", with(ag("grok-bot"), rec{"error": "upstream failed"})))                                // failed: neither accepted nor refused
+	put(day(1, 10), gwMCP("", "", "tools/call", "ana@example.com", "403", with(ag("grok-bot"), rec{"error": "authorization denied for tool"})))                                 // refused before the tool had a name
 	put(day(40, 9), gwMCP("crm", "delete_contact", "tools/call", "ana@example.com", "403", with(ag("grok-bot"), rec{"error": "authorization denied for tool delete_contact"}))) // before the period
 	put(day(1, 12), gwMCP("crm", "read_contact", "tools/call", "bob@example.com", "200", ag("other-bot")))
 	put(day(1, 13), gwMCP("crm", "read_contact", "tools/call", "bob@example.com", "200", nil)) // a person's own call: no agent
@@ -119,7 +120,7 @@ func TestAgentUseOnClickHouse(t *testing.T) {
 		t.Fatalf("%v %q %+v", err, counted, use)
 	}
 	g := use[0]
-	if g.LastUsed == nil || g.LastUsed.Before(day(1, 11)) || g.Calls != 3 || g.Refused != 3 || // the wiki search, the delete and the rate limit; not the 500, not the old one
+	if g.LastUsed == nil || g.LastUsed.Before(day(1, 11)) || g.Calls != 3 || g.Refused != 4 || // the wiki search, the delete, the rate limit and the call with no tool name; not the 500, not the old one
 
 		!reflect.DeepEqual(g.Tools, []agentToolUse{{"crm", "read_contact", 2}, {"wiki", "search", 1}}) {
 		t.Errorf("grok-bot: %+v", g)

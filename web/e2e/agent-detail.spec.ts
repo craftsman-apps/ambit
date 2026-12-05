@@ -103,7 +103,7 @@ test.describe("the page of an active agent", () => {
     await page.goto("/agents/grok-bot-x7k2pq");
     await expect(page.getByTestId("no-tool-counts")).toContainText("The tools are not counted yet");
     await expect(page.getByTestId("last-used")).toContainText("2026-11-24 08:32:00 UTC");
-    await expect(section(page, "used").getByText(/No tool call by this agent/)).toHaveCount(0);
+    await expect(section(page, "used").getByText(/No accepted tool call by this agent/)).toHaveCount(0);
 
     await page.unrouteAll();
     await setup(page, { agents: [mine()], useStatus: 503 });
@@ -141,7 +141,7 @@ test.describe("the page of an active agent", () => {
     await setup(page, { agents: [mine()], use: [] });
     await page.goto("/agents/grok-bot-x7k2pq");
     await expect(section(page, "used")).toContainText("Last used: not yet");
-    await expect(section(page, "used")).toContainText("No tool call by this agent in the last 30 days.");
+    await expect(section(page, "used")).toContainText("No accepted tool call by this agent in the last 30 days.");
   });
 
   test("the audit store is not read again by a refresh of the list, a return to the window, or a stop (a clock that runs on its own)", async ({ page }) => {

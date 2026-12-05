@@ -87,13 +87,15 @@ date and, if you want, source address ranges. The key is shown **once**, togethe
 first (at most 10, then "and 3 other tools"). Under it, **Refused by policy** counts the agent's tool calls that a rule, a
 budget or the tool list refused in the same days (the same class as the Audit filter `outcome=refused`: status 401 or 403, a
 budget's 429, a tool refusal). A call that failed for another reason is in neither count. A call with a key that was already
-deleted has no agent name in the record, so it is in neither count, and a count of 0 does not prove that no call was refused.
+deleted has no agent name in the record, so it is in neither count, and a count of 0 does not prove that no call was refused. A call
+that was refused before the gateway recorded a tool name is counted as refused, and is not named in the list of tools.
 
 **Last used** is the time of the agent's newest call. The page says where the time comes from. Normally it is the newest call
-with the agent's name, from the audit trail. Without a call in the audit trail, or without an audit trail (ClickHouse is not
-set up), it is the newest use of a key of the agent that still exists, and the page says so. If neither is known, the page says
+with the agent's name, from the audit trail. When the audit trail has no call with the agent's name (for example, calls from
+before the console recorded the name), it is the newest use of a key of the agent that still exists, and the page says so. If neither is known, the page says
 "Not known". The list's **Last used** column follows the same rule. The tools and the refused count need the audit trail: without
-it the page says "Not known".
+ClickHouse the page says "Not known" for them. The last use of a key is read from the same audit trail, so without ClickHouse
+no last use is known at all.
 
 A call that the gateway served counts as used, also in audit-only mode. A call that was refused, and the protocol messages around a
 call (such as the list of tools), are not counted as a tool used. The counts start on the day the console created its usage summary

@@ -67,12 +67,14 @@ WHERE Timestamp >= {from:DateTime64(9)} AND LogAttributes['ambit.kind'] = ''
   AND has({names:Array(String)}, LogAttributes['ambit.agent'])
 GROUP BY LogAttributes['ambit.agent']`
 
-// One read for both counts. Accepted: the gateway served the call (allowed, or served in audit-only mode). Refused: the same class
+// One read for both counts, of the tool calls (kind mcp: the method is tools/call; the protocol messages around a call are not). A
+// refusal that came before the gateway had a tool name (a source range, say) is a row with an empty tool: it counts as refused.
+// Accepted: the gateway served the call (allowed, or served in audit-only mode). Refused: the same class
 // as the Audit filter outcome=refused (a policy refusal: 401, 403, a budget's 429, a tool refusal). A call that failed for another
 // reason is neither.
 const agentToolsSQL = `SELECT agent, server, tool, sumIf(calls, outcome IN ('ok', 'would-refuse', 'other')) AS n, sumIf(calls, outcome = 'refused') AS refused
 FROM ` + callsTable + `
-WHERE day >= {dfrom:Date} AND day <= {dto:Date} AND has({names:Array(String)}, agent) AND tool != ''
+WHERE day >= {dfrom:Date} AND day <= {dto:Date} AND has({names:Array(String)}, agent) AND kind = 'mcp'
 GROUP BY agent, server, tool
 ORDER BY agent, n DESC, server, tool`
 
@@ -124,7 +126,7 @@ func (a *Audit) AgentUse(ctx context.Context, names []string, since time.Time, n
 				return nil, "", err
 			}
 			refused[n] += r
-			if t.Calls > 0 { // a tool that was only refused is counted in refused, not named as used
+			if t.Calls > 0 && t.Tool != "" { // a tool that was only refused (or refused before it had a name) is counted in refused, not named as used
 				tools[n] = append(tools[n], t)
 			}
 		}

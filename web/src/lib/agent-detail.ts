@@ -72,6 +72,6 @@ export type LastUse = { at: string; source: "audit" | "keys" };
 export const lastUseSourceText = { audit: "the newest call with the agent's name, from the audit trail", keys: "the newest use of a key of this agent that still exists" } as const;
 export function lastUse(use: { lastUsed: string | null } | undefined, keys: { lastUsed: string | null }[] | undefined): LastUse | null {
   if (use?.lastUsed) return { at: use.lastUsed, source: "audit" };
-  const k = (keys ?? []).reduce<string | null>((m, x) => (x.lastUsed && (m ?? "") < x.lastUsed ? x.lastUsed : m), null); // ISO times sort as text
+  const k = (keys ?? []).reduce<string | null>((m, x) => (x.lastUsed && (m === null || Date.parse(x.lastUsed) > Date.parse(m)) ? x.lastUsed : m), null); // by instant: the offsets of the times may differ
   return k ? { at: k, source: "keys" } : null;
 }

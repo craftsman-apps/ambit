@@ -96,4 +96,6 @@ test("lastUse: the audit trail's time wins; without it the newest key's time, wi
   assert.deepEqual(lastUse(undefined, keys), { at: "2026-11-24T08:00:00Z", source: "keys" });
   assert.equal(lastUse({ lastUsed: null }, [{ lastUsed: null }]), null);
   assert.equal(lastUse(undefined, undefined), null);
+  // by instant, not as text: the offsets differ (05:55 UTC is older than 06:05 UTC)
+  assert.equal(lastUse(undefined, [{ lastUsed: "2026-11-01T01:55:00-04:00" }, { lastUsed: "2026-11-01T01:05:00-05:00" }]).at, "2026-11-01T01:05:00-05:00");
 });

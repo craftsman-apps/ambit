@@ -31,7 +31,7 @@ const (
 )
 
 // llmDo sends one request to the LLM route with the key in the x-api-key header. The body, when there is one, is JSON.
-func (g *GatewayClient) llmDo(ctx context.Context, key *TestKey, method, path string, body any) (int, []byte, error) {
+func (g *GatewayClient) llmDo(ctx context.Context, hc *http.Client, key *TestKey, method, path string, body any) (int, []byte, error) {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -52,7 +52,7 @@ func (g *GatewayClient) llmDo(ctx context.Context, key *TestKey, method, path st
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := g.llmHC.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return 0, nil, errUnreachable(err)
 	}
@@ -68,10 +68,10 @@ const testLLMTimeout = 60 * time.Second
 
 // waitForKey repeats the probe while the gateway answers 403 (the key is not loaded yet), until the key is testWaitForKey old.
 // Only the probe is repeated. It returns the last status.
-func (g *GatewayClient) waitForKey(ctx context.Context, key *TestKey) (int, error) {
+func (g *GatewayClient) waitForKey(ctx context.Context, hc *http.Client, key *TestKey) (int, error) {
 	start := time.Now()
 	for {
-		status, _, err := g.llmDo(ctx, key, http.MethodGet, testProbePath, nil)
+		status, _, err := g.llmDo(ctx, hc, key, http.MethodGet, testProbePath, nil)
 		if err != nil || status != http.StatusForbidden || time.Since(start) > testWaitForKey {
 			return status, err
 		}
@@ -116,7 +116,11 @@ func chatText(data []byte) (reply, errText string) {
 func (g *GatewayClient) runModelTest(ctx context.Context, key *TestKey, m *v1.Model, auditMode bool) TestResult {
 	res := TestResult{Kind: "model", Outcome: "failed"}
 	name := m.Name
-	if status, err := g.waitForKey(ctx, key); err != nil {
+	// One connection for the whole press: the gateway has several pods, and only the pod that answered the probe is known to have
+	// loaded the key. The connection is closed when the press ends.
+	hc := newHTTPClient(g.llmHost, true)
+	defer hc.CloseIdleConnections()
+	if status, err := g.waitForKey(ctx, hc, key); err != nil {
 		res.Text = clean(err.Error(), testTextLimit)
 		return res
 	} else if status != http.StatusOK {
@@ -124,7 +128,7 @@ func (g *GatewayClient) runModelTest(ctx context.Context, key *TestKey, m *v1.Mo
 		return res
 	}
 	t0 := time.Now()
-	status, data, err := g.llmDo(ctx, key, http.MethodPost, testChatPath, map[string]any{
+	status, data, err := g.llmDo(ctx, hc, key, http.MethodPost, testChatPath, map[string]any{
 		"model": m.Spec.Model, "max_tokens": testMaxTokens,
 		"messages": []map[string]string{{"role": "user", "content": testPrompt}},
 	})
@@ -145,6 +149,11 @@ func (g *GatewayClient) runModelTest(ctx context.Context, key *TestKey, m *v1.Mo
 		if auditMode {
 			res.Text += " Audit-only mode is on: the gateway answers even when your rules would refuse. The Audit page shows what it would have done."
 		}
+	case (status == http.StatusForbidden || status == http.StatusUnauthorized) && !bytes.Contains(data, []byte("model_authorization_denied")):
+		// Not the gateway's denial of a Model: the key is not loaded on the pod that got the call, or the identity check failed. The
+		// call is not repeated (it could be billed if it were let through), and the text does not blame the person's rules.
+		res.Outcome = "refused"
+		res.Text = "The gateway did not accept the test key. Wait a moment and try again. If it happens again, tell an administrator."
 	case status == http.StatusForbidden || status == http.StatusUnauthorized:
 		res.Outcome = "refused"
 		res.Text = "No access rule lets you use " + name + ". Add yourself or one of your groups to a rule. (A model with a price rule can also refuse a group that has a money budget; the Audit page shows why.)"

@@ -60,6 +60,31 @@ func TestSendTestCallAReplyThatIsCutOffIsAFailure(t *testing.T) {
 	}
 }
 
+// A gateway of several pods (the default is two): a new connection can reach a pod that has not loaded the key yet. The press
+// uses one connection, so the probe and the chat call reach the same pod and the first press is answered.
+func TestSendTestCallUsesOneConnectionSoTheProbeAndTheCallReachTheSamePod(t *testing.T) {
+	f := newTestFixture(t)
+	f.gw.pods = 2
+	res := f.sendTest(t, "gpt", "user01@acme.com")
+	if res.Outcome != "answered" || f.gw.chats != 1 {
+		t.Errorf("%+v (chat calls %d)", res, f.gw.chats)
+	}
+}
+
+// If the chat call still gets a plain 403 (the key is not loaded on the pod it reached), that is not "no access rule": the
+// answer says the gateway did not accept the key yet, and the call is not repeated.
+func TestSendTestCallAPlain403IsNotSaidToBeMissingAccess(t *testing.T) {
+	f := newTestFixture(t)
+	f.gw.chatNotLoaded = true
+	res := f.sendTest(t, "gpt", "user01@acme.com")
+	if res.Outcome != "refused" || strings.Contains(res.Text, "No access rule") || !strings.Contains(res.Text, "did not accept the test key") {
+		t.Errorf("%+v", res)
+	}
+	if f.gw.chats != 1 {
+		t.Errorf("the chat call must not be repeated: %d", f.gw.chats)
+	}
+}
+
 func TestSendTestCallRefusalsAndFailuresAreSaidInWords(t *testing.T) {
 	f := newTestFixture(t)
 	res := f.sendTest(t, "gpt", "user02@acme.com") // may not use the model
@@ -136,7 +161,7 @@ func TestAModelTestKeyReachesOnlyItsModelAndTheLLMRoute(t *testing.T) {
 	}
 	g := f.cat.TestCalls.Gateway
 	for model, want := range map[string]int{"gpt-4o-test": http.StatusOK, "main-wire": http.StatusForbidden} {
-		status, _, err := g.llmDo(ctx, key, http.MethodPost, testChatPath, map[string]any{"model": model, "messages": []any{}})
+		status, _, err := g.llmDo(ctx, newHTTPClient(g.llmHost, true), key, http.MethodPost, testChatPath, map[string]any{"model": model, "messages": []any{}})
 		if err != nil || status != want {
 			t.Errorf("%s: %d %v, want %d", model, status, err, want)
 		}

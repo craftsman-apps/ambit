@@ -76,14 +76,19 @@ func NewGatewayClient(rawURL, mcpURL, llmURL string) (*GatewayClient, error) {
 }
 
 // newHTTPClient is an HTTP client for one route host: no proxy, no redirect, the certificate checked for that host name.
-func newHTTPClient(serverName string) *http.Client {
+// With oneConn the client keeps its connection and uses no other: a press that sends several requests (the model test) must
+// reach the same gateway pod with all of them, because only that pod is known to have loaded the key.
+func newHTTPClient(serverName string, oneConn bool) *http.Client {
 	tr := &http.Transport{
 		Proxy:                 nil, // never a proxy, although HTTPS_PROXY may be set for the price list
 		TLSClientConfig:       &tls.Config{ServerName: serverName, MinVersion: tls.VersionTLS12},
 		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
 		TLSHandshakeTimeout:   5 * time.Second,
 		ResponseHeaderTimeout: testMCPTimeout,
-		DisableKeepAlives:     true,
+		DisableKeepAlives:     !oneConn,
+	}
+	if oneConn {
+		tr.MaxConnsPerHost, tr.MaxIdleConnsPerHost, tr.IdleConnTimeout = 1, 1, 30*time.Second
 	}
 	return &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
@@ -100,13 +105,15 @@ func newGatewayClient(rawURL, mcpURL, llmURL string, anyHost bool) (*GatewayClie
 	if err != nil || m.Hostname() == "" {
 		return nil, fmt.Errorf("the MCP URL %q is not a URL", mcpURL)
 	}
-	g := &GatewayClient{base: &url.URL{Scheme: u.Scheme, Host: u.Host}, host: m.Hostname(), path: cmpPath(m.Path), hc: newHTTPClient(m.Hostname())}
+	g := &GatewayClient{base: &url.URL{Scheme: u.Scheme, Host: u.Host}, host: m.Hostname(), path: cmpPath(m.Path), hc: newHTTPClient(m.Hostname(), false)}
 	if llmURL != "" {
 		l, err := url.Parse(llmURL)
-		if err != nil || l.Hostname() == "" {
+		if err != nil {
 			return nil, fmt.Errorf("the LLM URL %q is not a URL", llmURL)
 		}
-		g.llmHost, g.llmHC = l.Hostname(), newHTTPClient(l.Hostname())
+		if l.Hostname() != "" { // no host name (llm.host is empty): no model button; the console still starts
+			g.llmHost, g.llmHC = l.Hostname(), newHTTPClient(l.Hostname(), false)
+		}
 	}
 	return g, nil
 }

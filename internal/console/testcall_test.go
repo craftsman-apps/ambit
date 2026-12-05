@@ -42,12 +42,17 @@ type mockGateway struct {
 	// use which Model (by Model name); chatStatus/chatBody, when set, are the answer of the chat call.
 	probeNotLoaded int
 	chatCut        bool // the chat answer says 200 and a length, then the connection ends early
-	wires          map[string]string
-	modelAllowed   map[string]map[string]bool
-	chatStatus     int
-	chatBody       string
-	probes, chats  int
-	chatReqs       []map[string]any
+	// pods > 1: a gateway of several pods. Every new connection goes to the next pod, and the last pod has not loaded the key:
+	// it answers 403 as before the key is loaded. chatNotLoaded: only the chat call gets that plain 403.
+	pods          int
+	chatNotLoaded bool
+	conns         map[string]int // remote address of a connection -> its pod
+	wires         map[string]string
+	modelAllowed  map[string]map[string]bool
+	chatStatus    int
+	chatBody      string
+	probes, chats int
+	chatReqs      []map[string]any
 
 	mu       sync.Mutex
 	inits    int
@@ -83,6 +88,21 @@ func (g *mockGateway) keyOf(value string) (Key, bool) {
 // target list, then the person's rules). No model is called.
 func (g *mockGateway) serveLLM(w http.ResponseWriter, r *http.Request, value string) {
 	key, ok := g.keyOf(value)
+	if g.pods > 1 { // the pod of this connection has not loaded the key when it is the last one
+		g.mu.Lock()
+		if g.conns == nil {
+			g.conns = map[string]int{}
+		}
+		pod, seen := g.conns[r.RemoteAddr]
+		if !seen {
+			pod = len(g.conns) % g.pods
+			g.conns[r.RemoteAddr] = pod
+		}
+		g.mu.Unlock()
+		if pod == g.pods-1 {
+			ok = false
+		}
+	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/models" && r.URL.Query().Get("client_version") != "":
 		g.mu.Lock()
@@ -105,8 +125,12 @@ func (g *mockGateway) serveLLM(w http.ResponseWriter, r *http.Request, value str
 		g.mu.Unlock()
 		wire, _ := req["model"].(string)
 		name := g.wires[wire]
-		if !ok || key.Test == nil || !slices.Contains(key.Test.Targets, "model:"+name) || !g.modelAllowed[name][key.Email] {
+		if !ok || g.chatNotLoaded { // the key is not loaded on this pod: a plain 403, as the gateway answers an unknown key
 			http.Error(w, `{"error":{"message":"authorization failed"}}`, http.StatusForbidden)
+			return
+		}
+		if key.Test == nil || !slices.Contains(key.Test.Targets, "model:"+name) || !g.modelAllowed[name][key.Email] {
+			http.Error(w, `{"error":{"code":"model_authorization_denied","message":"model not allowed"}}`, http.StatusForbidden)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -598,5 +622,22 @@ func TestListToolsRedactsAnEchoedKeyAfterTheServerPrefix(t *testing.T) {
 	got := listedName("ambit", "ambit_"+strings.Repeat("A1b2", 11))
 	if strings.Contains(got, "A1b2A1b2") || got != "[key]" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// An LLM address without a host name ("https://", what the chart renders when llm.host is empty) means "no model button":
+// the console must still start. An address that is not a URL at all is still an error.
+func TestGatewayClientWithoutAnLLMHostHasNoModelButton(t *testing.T) {
+	for _, llm := range []string{"", "https://", "http://:8080"} {
+		g, err := newGatewayClient("http://ambit.ambit-system.svc.cluster.local:8080", "https://mcp.example.com/mcp", llm, false)
+		if err != nil {
+			t.Fatalf("%q: %v", llm, err)
+		}
+		if g.llmHC != nil {
+			t.Errorf("%q: the client has a model route", llm)
+		}
+	}
+	if _, err := newGatewayClient("http://ambit.ambit-system.svc.cluster.local:8080", "https://mcp.example.com/mcp", "http://[bad", false); err == nil {
+		t.Error("an LLM address that is not a URL was accepted")
 	}
 }

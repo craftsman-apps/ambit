@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -36,6 +37,8 @@ const (
 	modelSecretLabel = "ambitproject.dev/model-secret" // not one of the ambit-keys-writer selector labels (ambitproject.dev/key*)
 	modelInputKey    = "ambitproject.dev/model-input"
 )
+
+var branchRetryRE = regexp.MustCompile(`-r[0-9]+$`)
 
 var azureResourceNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])$`)
 
@@ -108,7 +111,7 @@ func (in ModelAddInput) storedInput() string {
 func (in *ModelAddInput) check() error {
 	in.ModelKeys.trim()
 	in.Model = strings.TrimSpace(in.Model)
-	if !operationRE.MatchString(in.Operation) {
+	if !validOperation(in.Operation) {
 		return errors.New("The form is out of date. Reload the page and try again.")
 	}
 	if in.Name != "" {
@@ -316,6 +319,8 @@ func (c *Catalog) operationModelName(ctx context.Context, in ModelAddInput) (str
 		}
 		for _, pr := range prs {
 			if rest, ok := strings.CutPrefix(pr.Branch, branchPrefix+"add-model-"); ok {
+				// A closed pull request moves the operation to a branch that ends in -r<unix time>.
+				rest = branchRetryRE.ReplaceAllString(rest, "")
 				if name, ok := strings.CutSuffix(rest, "-"+in.Operation); ok && name != "" {
 					return name, nil
 				}
@@ -515,10 +520,44 @@ func (c *Catalog) dropSecret(sec *corev1.Secret, in ModelAddInput) {
 	if sec == nil {
 		return
 	}
+	c.removeKeySecret(sec, sec.UID, in)
+}
+
+// dropOwnSecret removes the key Secret of this operation after a pull request of another operation won the model's name,
+// whether this request made the Secret or an earlier try of the same operation did. It keeps the Secret when the model of the
+// winning pull request names it (the winner chose "Use an existing Secret"): that model needs it once it is merged.
+func (c *Catalog) dropOwnSecret(ctx context.Context, in ModelAddInput, winner PullRequest) {
+	if in.Credentials != "entered" {
+		return
+	}
+	sec, err := c.secretMeta(ctx, llmSecretPrefix+in.Name)
+	if err != nil || sec.Annotations[operationKey] != in.Operation {
+		return // gone, or not this operation's Secret
+	}
+	if c.GitOps != nil && winner.Branch != "" {
+		raw, found, err := c.GitOps.Repo.ReadFile(ctx, winner.Branch, c.GitOps.ObjectPath("models", in.Name))
+		if err != nil || !found || strings.Contains(string(raw), "name: "+sec.Name) {
+			// Unreadable or not there: keep the Secret, it is listed under Keys without a model.
+			slog.Warn("add model: the key secret is kept, because the pull request that won the name may use it", "secret", sec.Name, "pull_request", winner.Number, "err", err)
+			return
+		}
+	}
+	c.removeKeySecret(sec, sec.UID, in)
+}
+
+// removeKeySecret deletes a key Secret with a UID precondition, unless a Model uses it.
+func (c *Catalog) removeKeySecret(sec client.Object, uid types.UID, in ModelAddInput) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), 10*time.Second)
 	defer cancel()
-	if err := c.Client.Delete(ctx, sec, client.Preconditions{UID: ptrUID(sec.UID)}); err != nil && !apierrors.IsNotFound(err) {
-		slog.Error("add model: the key secret was not removed; it is listed under Keys without a model", "secret", sec.Name, "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
+	// Another writer may have picked this Secret as the credentials of a Model that it made first: that Model needs it.
+	if m, err := c.modelUsing(ctx, sec.GetName()); err != nil {
+		slog.Error("add model: the key secret was not removed, because the models could not be read; it is listed under Keys without a model", "secret", sec.GetName(), "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
+		return
+	} else if m != "" {
+		return
+	}
+	if err := c.Client.Delete(ctx, sec, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
+		slog.Error("add model: the key secret was not removed; it is listed under Keys without a model", "secret", sec.GetName(), "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
 	}
 }
 
@@ -595,7 +634,8 @@ func sameData(a, b map[string][]byte) bool {
 
 // proposeModel opens the pull request with the Model manifest only. The key is not in it. created is the key Secret that
 // this request made: it is removed when the repository already has the model's file (a retry cannot help). It returns true,
-// having written nothing, when the file is in the repository and the name was derived: the caller tries the next name.
+// having written nothing, when the name is taken (another open pull request added it first, or the repository has its file)
+// and the name was derived: the caller tries the next name.
 func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session, in ModelAddInput, m *v1.Model, created *corev1.Secret, derived bool) bool {
 	ctx := r.Context()
 	manifest, err := Manifest("Model", m.Name, nil, m.Annotations, m.Spec)
@@ -623,6 +663,24 @@ func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session
 		if err == nil {
 			pr, err = c.GitOps.ProposeObjects(ctx, branch, title, s.Email, objs)
 		}
+	}
+	if err == nil {
+		// Another operation can open a pull request for this name in the same moment: the older pull request stays.
+		head := branchPrefix + "add-model-" + in.Name + "-"
+		err = c.GitOps.dropIfNotFirst(ctx, pr, func(b string) bool {
+			rest, ok := strings.CutPrefix(b, head)
+			return ok && branchOpRE.MatchString(rest)
+		})
+	}
+	if errors.Is(err, ErrNameRace) {
+		var race nameRace
+		errors.As(err, &race)
+		c.dropOwnSecret(ctx, in, race.Winner)
+		if derived {
+			return true
+		}
+		writeErr(w, http.StatusConflict, "another pull request already adds a model named "+in.Name+"; choose another name")
+		return false
 	}
 	var invalid *InvalidChange
 	if errors.As(err, &invalid) {

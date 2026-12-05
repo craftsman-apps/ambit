@@ -49,7 +49,7 @@ func envInt(k string, def int) int {
 
 // keySettingsFromEnv reads the key settings; values the service cannot work with stop the start.
 func keySettingsFromEnv() (console.KeySettings, error) {
-	k := console.KeySettings{Enabled: os.Getenv("AMBIT_KEYS_ENABLED") != "false",
+	k := console.KeySettings{Enabled: os.Getenv("AMBIT_KEYS_ENABLED") != "false", DeviceSignInOff: os.Getenv("AMBIT_KEYS_DEVICE_SIGNIN") == "false",
 		InactivityDays: envInt("AMBIT_KEYS_INACTIVITY_DAYS", 30), MaxDays: envInt("AMBIT_KEYS_MAX_DAYS", 365)}
 	if k.InactivityDays < 1 || k.InactivityDays > 365 {
 		return k, fmt.Errorf("AMBIT_KEYS_INACTIVITY_DAYS is %d; it must be 1 to 365", k.InactivityDays)

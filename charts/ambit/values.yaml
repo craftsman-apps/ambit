@@ -124,6 +124,9 @@ apiKeys:
   inactivityDays: 30
   # The longest end date a person may choose: 30, 90 or 365.
   maxDays: 365
+  # Sign-in of commands (`ambit key create` asks a person to confirm a code on the console page /cli). false: the console
+  # refuses it, while keys made in the console keep working. Set false where a policy blocks device sign-in flows.
+  deviceSignIn: true
 
 serviceAccounts:
   # Service accounts (console: Settings / Service accounts): identities <name>@svc.ambit.internal for CI jobs and

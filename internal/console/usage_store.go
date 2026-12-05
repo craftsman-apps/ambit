@@ -263,7 +263,7 @@ var usageDims = map[string]usageDim{
 	"group":   {name: "dim", name2: "''", join: "ARRAY JOIN arrayDistinct(" + groupsSQL + ") AS dim" /* a group listed twice counts once, as has() does */, keep: "({group:String} = '' OR dim = {group:String})"},
 	"key":     {name: "key_id", name2: "''", keep: "key_id != ''"},
 	"agent":   {name: "agent", name2: "''", keep: "agent != ''"},
-	"ingress": {name: "ingress", name2: "''"},
+	"ingress": {name: "if(ingress = '', 'private', ingress)", name2: "''"}, // the private path logs no entrance: one "private" row, as ingress=private counts both
 	"server":  {name: "server", name2: "''", keep: "server != ''"},
 	"tool":    {name: "tool", name2: "server", keep: "tool != ''"},
 }

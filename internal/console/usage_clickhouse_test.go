@@ -262,18 +262,18 @@ func TestUsageSummaryOnClickHouse(t *testing.T) {
 		t.Errorf("by agent: %v", rows)
 	}
 	rowsIngress, _ := by("ingress", "")
-	if len(rowsIngress) != 3 {
-		t.Errorf("by ingress (private, public, none): %v", rowsIngress)
+	if len(rowsIngress) != 2 {
+		t.Errorf("by ingress (private with the calls that logged none, and public): %v", rowsIngress)
 	}
 	// ingress=private counts the calls that logged no entrance as well as the word (#545): the private path logs none.
 	byName := map[string]float64{}
 	for _, r := range rowsIngress {
 		byName[r["name"].(string)] = r["requests"].(float64)
 	}
-	if byName[""] == 0 || byName["private"] == 0 || byName["public"] == 0 {
-		t.Fatalf("the test data needs calls with no entrance, private and public: %v", byName)
+	if byName["private"] == 0 || byName["public"] == 0 || byName[""] != 0 {
+		t.Fatalf("the test data needs private and public calls, and no row with an empty name: %v", byName)
 	}
-	for ingress, want := range map[string]float64{"private": byName[""] + byName["private"], "public": byName["public"]} {
+	for ingress, want := range map[string]float64{"private": byName["private"], "public": byName["public"]} {
 		code, out, body := usageGet(t, mux, "/api/usage/summary?"+base+"&ingress="+ingress)
 		if code != 200 || out["totals"].(map[string]any)["requests"] != want {
 			t.Errorf("ingress=%s: %d, want %v requests: %s", ingress, code, want, body)

@@ -214,9 +214,9 @@ const KeyValue = `("x-api-key" in request.headers ? request.headers["x-api-key"]
 
 // KeyPrefix is the access log's ambit.key_prefix (#564): the first 10 characters ("ambit_" and 4 more, the prefix the console shows
 // for the key) of a key that was presented and is not valid, so that the console can name an agent's key after a stop deleted it.
-// Only a value that starts with "ambit_" and has at least 10 characters gives one; a valid key is named by its key ID instead.
+// Only a value that starts with "ambit_" and has the length of a key (49 characters) gives one: a short or other text is not logged; a valid key is named by its key ID instead.
 // Never more than the displayed prefix: the rest of a key is never read into a record.
-const KeyPrefix = `((` + PresentedKey + `) && !(` + ValidKey + `) && type(` + KeyValue + `) == string && ` + KeyValue + `.startsWith("ambit_") && size(` + KeyValue + `) >= 10) ? ` + KeyValue + `.substring(0, 10) : ""`
+const KeyPrefix = `((` + PresentedKey + `) && !(` + ValidKey + `) && type(` + KeyValue + `) == string && ` + KeyValue + `.startsWith("ambit_") && size(` + KeyValue + `) == 49) ? ` + KeyValue + `.substring(0, 10) : ""`
 
 // ConsoleTestAttr is the access log's ambit.console_test: "1" for a valid test key, read from the key and never from a
 // request header; "" otherwise.

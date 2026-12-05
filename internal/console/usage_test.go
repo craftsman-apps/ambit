@@ -64,12 +64,14 @@ func TestUsageFilterChecks(t *testing.T) {
 		return err
 	}
 	key := "ambit_" + strings.Repeat("Q", 43)
-	for _, s := range []string{"key=" + key, "email=" + key, "group=" + key, "key=ABC", "outcome=bad", "ingress=other", "agent=Bad+Name", "key=abcdefghij23&key=" + key, "model=a&model=b", "model=" + strings.Repeat("x", 201), "tool=a%0Ab"} {
+	for _, s := range []string{"key=" + key, "email=" + key, "group=" + key, "key=ABC", "outcome=bad", "ingress=other", "agent=Bad+Name", "key=abcdefghij23&key=" + key, "model=a&model=b", "model=" + strings.Repeat("x", 201), "tool=a%0Ab",
+		"identity=admin", "identity=service+account", "identity=key&identity=jwt", "platform_declared=Bad+Name", "platform_declared=" + key, "platform_declared=a&platform_declared=b"} {
 		if err := q(s); err == nil || strings.Contains(err.Error(), key) {
 			t.Errorf("%q: %v", s, err)
 		}
 	}
-	for _, s := range []string{"", "key=abcdefghij23", "outcome=would-refuse", "outcome=allowed", "ingress=public", "agent=grok-bot", "model=mock/echo", "group=(no+group)"} {
+	for _, s := range []string{"", "key=abcdefghij23", "outcome=would-refuse", "outcome=allowed", "ingress=public", "agent=grok-bot", "model=mock/echo", "group=(no+group)",
+		"identity=key", "identity=service-account", "identity=jwt", "platform_declared=claude-code"} {
 		if err := q(s); err != nil {
 			t.Errorf("%q: %v", s, err)
 		}
@@ -152,5 +154,24 @@ func TestOldUsageEndpointIsMarkedDeprecated(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/usage", nil))
 	if rec.Header().Get("Deprecation") != "true" || !strings.Contains(rec.Header().Get("Link"), "/api/usage/summary") {
 		t.Errorf("headers %v", rec.Header())
+	}
+}
+
+// The two filters of #523 reach the SQL as Audit spells them: identity as the gateway records it, the platform as given.
+func TestUsageFilterIdentityAndPlatformParams(t *testing.T) {
+	v, _ := url.ParseQuery("identity=service-account&platform_declared=opencode")
+	f, err := usageFilter(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := f.params(nil, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC))
+	if p["identity"] != "service account" || p["platform"] != "opencode" {
+		t.Errorf("params: identity %q, platform %q", p["identity"], p["platform"])
+	}
+	if got := f.text(); got != "identity=service-account; platform_declared=opencode" {
+		t.Errorf("text: %q", got)
+	}
+	if !strings.Contains(usageWhere, "platform_declared = {platform:String}") || !strings.Contains(usageWhere, "identity = {identity:String}") {
+		t.Error("usageWhere does not filter by identity and platform_declared")
 	}
 }

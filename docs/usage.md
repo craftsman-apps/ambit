@@ -6,12 +6,12 @@ This page describes the table behind the Usage page and the two API endpoints it
 
 ## The summary table
 
-The console keeps one table in ClickHouse, `ambit_calls_daily_v2`, and fills it with a materialized view each time the collector writes a block of records. One row holds the calls of one UTC day with the same kind, person, key, agent, entrance, model, server, tool and outcome. The API reads this table, not every record of the period, so a 30-day answer reads thousands of rows, not millions.
+The console keeps one table in ClickHouse, `ambit_calls_daily_v3`, and fills it with a materialized view each time the collector writes a block of records. One row holds the calls of one UTC day with the same kind, person, key, agent, entrance, declared platform, model, server, tool and outcome. The API reads this table, not every record of the period, so a 30-day answer reads thousands of rows, not millions.
 
 | Column | Holds |
 |---|---|
 | `day`, `kind` | The UTC day, and `llm` (a model request), `mcp` (a tool call, `tools/call`) or `other` (a model-list call, or a request that is neither) |
-| `email`, `subject`, `groups`, `identity`, `key_id`, `agent`, `ingress` | Who and how: the email and token subject of the caller, the groups as the gateway logged them (JSON text), `jwt`, `key` or `service account`, the key ID, the agent, `private` or `public` |
+| `email`, `subject`, `groups`, `identity`, `key_id`, `agent`, `platform_declared`, `ingress` | Who and how: the email and token subject of the caller, the groups as the gateway logged them (JSON text), `jwt`, `key` or `service account`, the key ID, the agent, the platform the agent declared (a statement of the agent, not a proof), `private` or `public` |
 | `model`, `router`, `server`, `tool` | The model that answered (for a call that the gateway refused itself, the name that was asked for), the router the client asked for when it differs, the MCP server and the tool |
 | `outcome` | `ok`, `refused`, `failed`, `would-refuse` or `other`. The classes are those of the [Audit](audit.md#api) filter `outcome` (`ok` is `allowed`; `other` is a served call of audit-only mode that is neither allowed nor would-refuse) |
 | `calls`, `would_refuse` | Counts |
@@ -36,7 +36,7 @@ Both endpoints are for admins and answer `200` with JSON, `400` for a wrong para
 | `period` | `24h`, `7d` or `30d` (default). The summary is per UTC day, so these are whole days ending today: `24h` is yesterday and today, `7d` the last seven days. Do not combine with `from` and `to` |
 | `from`, `to` | `2026-12-03` or RFC 3339; the end is not included, as in Audit. A time inside a day counts that whole day (so a period with times is not the same period as in Audit). At most 1,100 days |
 | `group` | A group name (`(no group)` for calls without one) |
-| `email`, `model`, `server`, `tool`, `outcome`, `key`, `agent`, `ingress` | As in [Audit](audit.md#api): the same names, values and checks. Give each filter once. A key is a **key ID**; a pasted key gives `400` and is not repeated |
+| `email`, `model`, `server`, `tool`, `outcome`, `key`, `agent`, `platform_declared`, `identity`, `ingress` | As in [Audit](audit.md#api): the same names, values and checks. Give each filter once. A key is a **key ID**; a pasted key gives `400` and is not repeated |
 | `format` | `csv` for the current table: the first line names the period, the filters and the counting start, then the header and the rows |
 
 `model` also matches the router the client asked for. `email` also matches a refusal that the gateway logged with the token's subject but without the email, as Audit does.

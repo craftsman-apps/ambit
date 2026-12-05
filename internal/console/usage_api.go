@@ -12,7 +12,7 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 )
 
-// GET /api/usage/summary and GET /api/usage/breakdown (#494). Both read ambit_calls_daily_v2 (usage_store.go), so a
+// GET /api/usage/summary and GET /api/usage/breakdown (#494). Both read ambit_calls_daily_v3 (usage_store.go), so a
 // period is whole UTC days.
 
 const (
@@ -69,9 +69,10 @@ func usagePeriod(r *http.Request, now time.Time) (from, to time.Time, err error)
 // a key ID, names have a length limit.
 func usageFilter(q url.Values) (UsageFilter, error) {
 	f := UsageFilter{Group: q.Get("group"), Email: q.Get("email"), Model: q.Get("model"), Server: q.Get("server"), Tool: q.Get("tool"),
-		Outcome: q.Get("outcome"), Key: q.Get("key"), Agent: q.Get("agent"), Ingress: q.Get("ingress")}
+		Outcome: q.Get("outcome"), Key: q.Get("key"), Agent: q.Get("agent"), Ingress: q.Get("ingress"),
+		Identity: q.Get("identity"), Platform: q.Get("platform_declared")}
 	// Every value of every filter is checked, so a pasted key in a repeated parameter is refused too.
-	for _, name := range []string{"group", "email", "model", "server", "tool", "outcome", "key", "agent", "ingress"} {
+	for _, name := range []string{"group", "email", "model", "server", "tool", "outcome", "key", "agent", "ingress", "identity", "platform_declared"} {
 		if len(q[name]) > 1 {
 			for _, v := range q[name] {
 				if keyShaped.MatchString(v) {
@@ -81,13 +82,16 @@ func usageFilter(q url.Values) (UsageFilter, error) {
 			return f, usageErr("give %s once", name)
 		}
 	}
-	for _, v := range []string{f.Group, f.Email, f.Model, f.Server, f.Tool, f.Agent} {
+	for _, v := range []string{f.Group, f.Email, f.Model, f.Server, f.Tool, f.Agent, f.Platform} {
 		if keyShaped.MatchString(v) {
 			return f, errKeyValue
 		}
 	}
-	if !filterValue.MatchString(f.Agent) {
-		return f, usageErr("agent is a name (letters, digits, . _ -)")
+	if !filterValue.MatchString(f.Agent) || !filterValue.MatchString(f.Platform) {
+		return f, usageErr("agent and platform_declared are names (letters, digits, . _ -)")
+	}
+	if _, ok := identities[f.Identity]; !ok {
+		return f, usageErr("identity is key, service-account or jwt")
 	}
 	if f.Ingress != "" && f.Ingress != "private" && f.Ingress != "public" {
 		return f, usageErr("ingress is private or public")
@@ -110,7 +114,7 @@ func usageFilter(q url.Values) (UsageFilter, error) {
 func (f UsageFilter) text() string {
 	var parts []string
 	for _, p := range [][2]string{{"group", f.Group}, {"email", f.Email}, {"model", f.Model}, {"server", f.Server}, {"tool", f.Tool},
-		{"outcome", f.Outcome}, {"key", f.Key}, {"agent", f.Agent}, {"ingress", f.Ingress}} {
+		{"outcome", f.Outcome}, {"key", f.Key}, {"agent", f.Agent}, {"ingress", f.Ingress}, {"identity", f.Identity}, {"platform_declared", f.Platform}} {
 		if p[1] != "" {
 			parts = append(parts, p[0]+"="+p[1])
 		}

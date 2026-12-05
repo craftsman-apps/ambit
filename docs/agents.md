@@ -248,7 +248,8 @@ no stop policy applies.
 grants revoked, each Gateway's acknowledgment, stopped, with seconds from the request), `calls-after-request.csv` (every call that
 carries the agent's name from the request on, with its status) and `summary.csv`: **the measured number of accepted calls after the
 request, and the time to the first refused call**, per Gateway. There is no "expected 0" column. A call with a key that was already
-deleted is logged as an invalid key without the agent's name, so it is not in the file; a refusal by the stop policy is.
+deleted is logged as an invalid key without the agent's name, so it is not in the file; a refusal by the stop policy is. Audit does name the
+agent on such a call (see below: `ambit.key_prefix` and the key history), but only in the console, never in this file's agent filter.
 
 **When the owner leaves.** [Offboarding](offboarding.md) stops all of the person's person-mode agents with this state machine.
 Their itself-mode agents are marked **orphaned**: they keep working for `agents.orphanDays` (7), with `orphanedAt` in the
@@ -268,6 +269,12 @@ the verified key:
 | `ambit.grant_id` | The OAuth grant (empty until OAuth is available) |
 | `ambit.token_issuer` | The validated issuer of a token (empty for keys) |
 | `ambit.ingress` | `private` or `public`: the Gateway that took the call. Written only with the [public front door](front-door.md) (`frontDoor.enabled`); empty without it |
+
+A call with a key that no longer exists (a stop deleted it) is logged as an **invalid key** with no agent. Since 0.7.0 its record has
+`ambit.key_prefix`, the first 10 characters of the key, and the stop writes the prefix of each key it deletes into the key history
+(`agent-stop-key`, 400 days). The Audit page and `calls.csv` use it to name the agent (`keyAgent`) on those calls. `ambit.agent` stays
+empty, because it holds only what the gateway verified. The refusal of a stopped agent's call that still has its key (the stop list
+refuses it first) has `ambit.refusal` = `agent-stopped`. See [Why a call was refused](audit.md#why-a-call-was-refused).
 
 Records written before this release do not have them, and keep exporting with empty cells.
 
@@ -290,7 +297,7 @@ curl -s -b "$COOKIES" "$CONSOLE/api/audit?agent=grok-bot-for-sales-x7k2pq&from=2
 Each call in the answer has `agent`, `agentMode`, `agentOwnerAtIssue`, `agentOwnerNow` (the agent's record when you
 read, so a moved agent shows both), `platformDeclared`, `grantId`, `tokenIssuer` and `ingress`. The evidence export
 `calls.csv` appends the columns `agent, agent_mode, agent_owner_at_issue, agent_owner_now, platform_declared, grant_id,
-token_issuer, ingress` after `call_id`. The columns before them keep their place.
+token_issuer, ingress` after `call_id`; since 0.7.0 `console_test, refusal, limit, limit_group, key_prefix, key_agent` follow. The columns before them keep their place.
 
 ## Apps with a person's own sign-in
 

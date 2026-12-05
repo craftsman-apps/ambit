@@ -728,7 +728,7 @@ func TestCLIHistoryLinksTheConfirmToTheKeyAndTheAddress(t *testing.T) {
 	for _, action := range []string{"cli-signin-open", "cli-signin-confirm", "create"} {
 		found := false
 		for _, e := range evs {
-			if e.Action == action && strings.Contains(e.Detail, v.ID) && strings.Contains(e.Detail, "203.0.113.7") && strings.Contains(e.Detail, "198.51.100.9") && strings.Contains(e.Detail, `"via":"cli"`) {
+			if e.Action == action && strings.Contains(e.Detail, v.ID) && strings.Contains(e.Detail, `"from":"203.0.113.7"`) && strings.Contains(e.Detail, `"forwardedFor":"198.51.100.9"`) && strings.Contains(e.Detail, `"via":"cli"`) {
 				found = true
 			}
 		}

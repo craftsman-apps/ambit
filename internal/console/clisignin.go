@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -51,6 +52,14 @@ const (
 	cliMaxOpen     = 1000 // open requests (10 minutes of starts at the limit below); more are refused until some end
 	cliStartEvery  = 500 * time.Millisecond
 	cliStartBurst  = 20
+	// One caller address (an IPv6 address counts as its /64) may have 20 open requests and start one every 3 seconds, with a burst
+	// of 5, so that one caller cannot use up the global limit and the cap of everyone else's starts. The address is the one the
+	// gateway wrote; a start with none is limited only by the global limit.
+	cliAddrOpen    = 20
+	cliAddrEvery   = 3 * time.Second
+	cliAddrBurst   = 5
+	cliAddrIdle    = time.Hour
+	cliAddrTracks  = 10000 // addresses kept: the idlest is dropped for a new one beyond this
 	cliGrantPrefix = "ambitgrant_"
 
 	// cliCodeAlphabet has no vowels (no words), no 0/O, 1/I/L: a code read aloud or copied by eye is not mistaken.
@@ -102,13 +111,54 @@ type CLISignIn struct {
 	requests []*cliRequest
 	grants   []*cliGrant
 	starts   *rate.Limiter
+	byAddr   map[string]*addrLimit  // start limits by caller address
 	wrong    map[string][]time.Time // wrong codes by person (email)
 	opens    map[string][]time.Time // successful lookups by person (email)
 	wrongAll []time.Time
 }
 
 func NewCLISignIn(now func() time.Time) *CLISignIn {
-	return &CLISignIn{now: now, starts: rate.NewLimiter(rate.Every(cliStartEvery), cliStartBurst), wrong: map[string][]time.Time{}, opens: map[string][]time.Time{}}
+	return &CLISignIn{now: now, starts: rate.NewLimiter(rate.Every(cliStartEvery), cliStartBurst), byAddr: map[string]*addrLimit{}, wrong: map[string][]time.Time{}, opens: map[string][]time.Time{}}
+}
+
+type addrLimit struct {
+	lim  *rate.Limiter
+	last time.Time
+}
+
+// addrKey is the key of a caller address for the start limits: an IPv4 address, or the /64 of an IPv6 address (a caller has a whole
+// /64 and changes inside it at will). "" when the request has no valid address.
+func addrKey(from string) string {
+	a, err := netip.ParseAddr(from)
+	if err != nil {
+		return ""
+	}
+	a = a.Unmap()
+	if a.Is6() {
+		p, _ := a.Prefix(64)
+		return p.String()
+	}
+	return a.String()
+}
+
+// allowAddr counts one start of the address key against its limit. Call it holding mu.
+func (s *CLISignIn) allowAddr(key string, now time.Time) bool {
+	e := s.byAddr[key]
+	if e == nil {
+		if len(s.byAddr) >= cliAddrTracks {
+			idlest, at := "", now
+			for k, v := range s.byAddr {
+				if idlest == "" || v.last.Before(at) {
+					idlest, at = k, v.last
+				}
+			}
+			delete(s.byAddr, idlest)
+		}
+		e = &addrLimit{lim: rate.NewLimiter(rate.Every(cliAddrEvery), cliAddrBurst)}
+		s.byAddr[key] = e
+	}
+	e.last = now
+	return e.lim.AllowN(now, 1)
 }
 
 func hash(s string) [32]byte { return sha256.Sum256([]byte(s)) }
@@ -182,6 +232,11 @@ func (s *CLISignIn) prune(now time.Time) {
 		return !now.Before(r.expires) || r.state == "delivered" || r.state == "cancelled"
 	})
 	s.grants = slices.DeleteFunc(s.grants, func(g *cliGrant) bool { return !now.Before(g.expires) })
+	for k, v := range s.byAddr {
+		if now.Sub(v.last) > cliAddrIdle {
+			delete(s.byAddr, k)
+		}
+	}
 }
 
 // Start opens a request; ErrTooFast when too many were opened lately.
@@ -190,10 +245,25 @@ func (s *CLISignIn) Start(want cliKeyRequest, machine, from, fwd string) (userCo
 	defer s.mu.Unlock()
 	now := s.now()
 	s.prune(now)
-	// Starts need no sign-in and the limit is global (a per-address limit needs trusted proxy headers). The limit is high
-	// (2 a second), and the number of open requests is capped, so that one caller needs a steady 2 requests a second to keep
-	// every other person's start refused. A refused start is not counted, so it does not use up the limit.
-	if len(s.requests) >= cliMaxOpen || !s.starts.AllowN(now, 1) {
+	// Starts need no sign-in. The global limit is high (2 a second) and the open requests are capped, so that one caller needs a
+	// steady 2 requests a second to keep every other person's start refused; a caller address has its own, lower limit and cap, so
+	// one address cannot do that alone. A refused start does not use up the global limit (the address limit is counted first).
+	key := addrKey(from)
+	if len(s.requests) >= cliMaxOpen {
+		return "", "", ErrTooFast
+	}
+	if key != "" {
+		open := 0
+		for _, o := range s.requests {
+			if addrKey(o.from) == key {
+				open++
+			}
+		}
+		if open >= cliAddrOpen || !s.allowAddr(key, now) {
+			return "", "", ErrTooFast
+		}
+	}
+	if !s.starts.AllowN(now, 1) {
 		return "", "", ErrTooFast
 	}
 	secret = randomToken(32)
@@ -480,6 +550,11 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 			DeviceSecret string `json:"deviceSecret"`
 		}
 		if !decode(w, r, &in) {
+			return
+		}
+		if c.Keys.Settings.DeviceSignInOff {
+			noteCreateRefusal(r.Context(), refusal.CLISignIn, ErrDeviceSignInOff)
+			keyErr(w, ErrDeviceSignInOff)
 			return
 		}
 		status, grant, email, err := c.cliSignIn().Poll(in.DeviceSecret)

@@ -174,7 +174,11 @@ func keyErr(w http.ResponseWriter, err error) {
 		writeInputErr(w, err)
 	case errors.Is(err, ErrSignInAgain):
 		writeErr(w, http.StatusUnauthorized, err.Error())
-	case errors.Is(err, ErrKeysOff), errors.Is(err, ErrDeviceSignInOff), errors.Is(err, ErrServicesOff), errors.Is(err, ErrNameTaken), errors.Is(err, ErrAgentsOff),
+	case errors.Is(err, ErrKeysOff):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "reason": "keys-off"}) // the CLI words its next step by the reason
+	case errors.Is(err, ErrDeviceSignInOff):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "reason": "device-sign-in-off"})
+	case errors.Is(err, ErrServicesOff), errors.Is(err, ErrNameTaken), errors.Is(err, ErrAgentsOff),
 		errors.Is(err, ErrAgentLimit), errors.Is(err, ErrAgentNotActive):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrStartTooSoon):
@@ -334,6 +338,11 @@ func (c *Catalog) createKeyWithGrant(w http.ResponseWriter, r *http.Request, aut
 	}
 	in, ok := decodeKeyRequest(w, r)
 	if !ok {
+		return
+	}
+	if c.Keys.Settings.DeviceSignInOff { // before the grant is used: with the switch off a grant makes no key
+		noteCreateRefusal(r.Context(), refusal.CLISignIn, ErrDeviceSignInOff)
+		keyErr(w, ErrDeviceSignInOff)
 		return
 	}
 	noteActor(r.Context(), "", "") // the person is the grant's; a session cookie sent along is not read

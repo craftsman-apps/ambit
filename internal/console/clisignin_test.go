@@ -526,9 +526,121 @@ func TestCLIStartIsCappedByTheOpenRequests(t *testing.T) {
 			t.Fatal("start with every slot taken:", r.Code)
 		}
 	}
-	f.advance(cliRequestTTL + time.Second) // the open requests end
+	// The refused starts left the limit as it was: with the slots free again, a whole burst starts at once, before the clock moves.
+	s.requests = nil
+	for i := 0; i < cliStartBurst; i++ {
+		if r, _ := f.start(t, wantKey); r.Code != 200 {
+			t.Fatalf("start %d of the burst after the slots were free: %d (refused starts used the limit up)", i, r.Code)
+		}
+	}
+}
+
+// startFrom starts a request as a caller whose address the gateway wrote.
+func (f *cliFixture) startFrom(t *testing.T, addr string) *httptest.ResponseRecorder {
+	t.Helper()
+	b, _ := json.Marshal(wantKey)
+	req := httptest.NewRequest("POST", "/auth/cli/start", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "10.244.0.9:41234" // the gateway pod
+	req.Header.Set("X-Ambit-Client-Address", addr)
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, req)
+	return w
+}
+
+// #617 item 1: one caller address has its own start limit and cap; it cannot use up the limits of everyone else.
+func TestCLIStartLimitIsPerCallerAddress(t *testing.T) {
+	f := newCLIFixture(t)
+	for i := 0; i < cliAddrBurst; i++ {
+		if r := f.startFrom(t, "203.0.113.7"); r.Code != 200 {
+			t.Fatalf("start %d: %d %s", i, r.Code, r.Body)
+		}
+	}
+	if r := f.startFrom(t, "203.0.113.7"); r.Code != 429 {
+		t.Fatal("one start more than the burst of one address:", r.Code)
+	}
+	if r := f.startFrom(t, "203.0.113.8"); r.Code != 200 {
+		t.Fatal("another address is not held back:", r.Code, r.Body)
+	}
 	if r, _ := f.start(t, wantKey); r.Code != 200 {
-		t.Fatal("after the requests ended:", r.Code, r.Body.String())
+		t.Fatal("a start with no address is not held back by an address:", r.Code)
+	}
+	f.advance(cliAddrEvery + time.Second)
+	if r := f.startFrom(t, "203.0.113.7"); r.Code != 200 {
+		t.Fatal("after one interval:", r.Code)
+	}
+}
+
+func TestCLIStartCapIsPerCallerAddress(t *testing.T) {
+	f := newCLIFixture(t)
+	for i := 0; i < cliAddrOpen; i++ {
+		f.advance(cliAddrEvery + time.Second)
+		if r := f.startFrom(t, "203.0.113.7"); r.Code != 200 {
+			t.Fatalf("start %d: %d %s", i, r.Code, r.Body)
+		}
+	}
+	f.advance(time.Minute) // the limit is no reason now: the cap is
+	if r := f.startFrom(t, "203.0.113.7"); r.Code != 429 {
+		t.Fatal("start beyond the cap of one address:", r.Code)
+	}
+	if r := f.startFrom(t, "203.0.113.8"); r.Code != 200 {
+		t.Fatal("another address is not held back by the cap:", r.Code, r.Body)
+	}
+}
+
+// An IPv6 caller has a whole /64: its addresses share one limit. An IPv4-mapped IPv6 address is the IPv4 address.
+func TestCLIStartLimitCountsAnIPv6Prefix(t *testing.T) {
+	if addrKey("2001:db8:1:2::1") != addrKey("2001:db8:1:2:ffff::9") || addrKey("2001:db8:1:2::1") == addrKey("2001:db8:1:3::1") {
+		t.Fatal("a /64 is one caller")
+	}
+	if addrKey("::ffff:203.0.113.7") != addrKey("203.0.113.7") || addrKey("") != "" || addrKey("not an address") != "" {
+		t.Fatal("mapped, empty and invalid addresses")
+	}
+	f := newCLIFixture(t)
+	for i := 0; i < cliAddrBurst; i++ {
+		if r := f.startFrom(t, "2001:db8:1:2::"+itoa(i+1)); r.Code != 200 {
+			t.Fatalf("start %d: %d", i, r.Code)
+		}
+	}
+	if r := f.startFrom(t, "2001:db8:1:2::99"); r.Code != 429 {
+		t.Fatal("another address of the same /64:", r.Code)
+	}
+}
+
+// #617 item 2: with the switch off, a poll and a grant are refused too; a grant is not used up by the refusal.
+func TestCLIPollAndGrantAreRefusedWhenDeviceSignInIsOff(t *testing.T) {
+	f := newCLIFixture(t)
+	secret, _ := f.approve(t, "user09@acme.com")
+	f.advance(2 * time.Second)
+	_, m := f.poll(t, secret)
+	grant, _ := m["grant"].(string)
+	if grant == "" {
+		t.Fatalf("poll: %v", m)
+	}
+	f.keys.Settings.DeviceSignInOff = true
+	if r, m := f.poll(t, secret); r.Code != 409 || m["reason"] != "device-sign-in-off" {
+		t.Fatal("poll with the switch off:", r.Code, r.Body.String())
+	}
+	if r := f.createWith(t, grant, keyBody); r.Code != 409 || !strings.Contains(r.Body.String(), `"reason":"device-sign-in-off"`) {
+		t.Fatal("grant with the switch off:", r.Code, r.Body.String())
+	}
+	f.keys.Settings.DeviceSignInOff = false
+	if r := f.createWith(t, grant, keyBody); r.Code != 201 {
+		t.Fatal("the grant was used up by the refusal:", r.Code, r.Body.String())
+	}
+}
+
+// #617 item 3: a 409 of the start names its reason, so the CLI can say what to do.
+func TestCLIStartRefusalNamesItsReason(t *testing.T) {
+	f := newCLIFixture(t)
+	f.keys.Settings.DeviceSignInOff = true
+	if r, _ := f.start(t, wantKey); r.Code != 409 || !strings.Contains(r.Body.String(), `"reason":"device-sign-in-off"`) {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	f.keys.Settings.DeviceSignInOff = false
+	f.keys.Settings.Enabled = false
+	if r, _ := f.start(t, wantKey); r.Code != 409 || !strings.Contains(r.Body.String(), `"reason":"keys-off"`) {
+		t.Fatal(r.Code, r.Body.String())
 	}
 }
 

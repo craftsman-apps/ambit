@@ -184,6 +184,25 @@ func TestDeviceSignInStartRefusals(t *testing.T) {
 	}
 }
 
+// The console names why a start is refused with 409: with the device sign-in off the console page helps; with keys off it cannot.
+func TestDeviceSignInStartRefusalNextStepFollowsTheReason(t *testing.T) {
+	for reason, tc := range map[string]struct{ body, want, notWant string }{
+		"device-sign-in-off": {`{"error":"sign-in of commands is switched off","reason":"device-sign-in-off"}`, "create the key in the console (", "switch API keys on"},
+		"keys-off":           {`{"error":"keys are switched off","reason":"keys-off"}`, "switch API keys on", "create the key in the console ("},
+		"no reason":          {`{"error":"keys are switched off"}`, "create the key in the console (", "switch API keys on"},
+	} {
+		t.Run(reason, func(t *testing.T) {
+			r, d, _ := deviceRig(t)
+			d.startStatus, d.startBody = 409, tc.body
+			code := r.run("key", "create", "--console-url", d.URL)
+			out := outputOf(r)
+			if code != 1 || !strings.Contains(out, tc.want) || strings.Contains(out, tc.notWant) {
+				t.Fatalf("code %d\n%s", code, out)
+			}
+		})
+	}
+}
+
 func TestDeviceSignInSlowDownThenFailuresThenSuccess(t *testing.T) {
 	r, d, _ := deviceRig(t, pollStep{429, `{"error":"poll less often"}`}, pollStep{502, ``}, pending(), approved())
 	if code := r.run("key", "create", "--console-url", d.URL); code != 0 {

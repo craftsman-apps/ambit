@@ -75,6 +75,18 @@ func pass() *extmcp.McpRequestResult {
 	return &extmcp.McpRequestResult{Result: &extmcp.McpRequestResult_Pass{Pass: &extmcp.Pass{}}}
 }
 
+// withholdErrorCode is the error code of a withheld result. A result that the injection guard refused (a rule matched, too many
+// matches, hidden characters it cannot remove) is a policy decision: PERMISSION_DENIED makes agentgateway log it like a refused
+// request (the error text "mcpGuardrails rejected: ...", #565), so Audit, Usage and the Overview count it as refused. A result
+// that could not be checked (not an object, masking failed, colliding keys, the webhook failed) is a failure: UNKNOWN.
+func withholdErrorCode(reason string) extmcp.AuthorizationError_Code {
+	switch reason {
+	case WithheldInjectionRejected, WithheldInjectionTooMany, WithheldHiddenCharacters:
+		return extmcp.AuthorizationError_PERMISSION_DENIED
+	}
+	return extmcp.AuthorizationError_UNKNOWN
+}
+
 func deny(reason string) *extmcp.McpRequestResult {
 	return &extmcp.McpRequestResult{Result: &extmcp.McpRequestResult_Error{Error: &extmcp.AuthorizationError{
 		Code: extmcp.AuthorizationError_PERMISSION_DENIED, Reason: reason}}}
@@ -283,7 +295,7 @@ func (g *Guard) maskResult(ctx context.Context, resp *extmcp.McpResponse) (*extm
 	withhold := func(code, reason string) (*extmcp.McpResponseResult, error) {
 		g.recordWithheld(resp, code)
 		return &extmcp.McpResponseResult{Result: &extmcp.McpResponseResult_Error{Error: &extmcp.AuthorizationError{
-			Code: extmcp.AuthorizationError_UNKNOWN, Reason: "the " + what + " " + reason}}}, nil
+			Code: withholdErrorCode(code), Reason: "the " + what + " " + reason}}}, nil
 	}
 	// Numbers are exact when the result may hold a number of 16 digits or more (decodeResult, issue 360).
 	result, err := decodeResult(resp.McpResponse)

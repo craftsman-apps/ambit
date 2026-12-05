@@ -5,7 +5,7 @@
 #   2 a result with personal data: one masking record with the call ID, the person and the count; the Audit API shows it
 #     on the call; the record holds no personal data
 #   3 injection mode reject withholds a result: one withheld record with the reason; the Audit API shows the call as
-#     failed with the reason; the record holds no text of the result
+#     refused (the gateway logs the code -32001, permission denied) with the reason; the record holds no text of the result
 #   4 the same calls read with the console's own Go code (internal/console/guard_live_test.go, in the ClickHouse pod):
 #     refused and failed classes, masking and withheld fields, and Usage equal to Audit
 # A tools/call body that the guard cannot read is not made here: the gateway parses the body first, so only a unit test
@@ -107,12 +107,13 @@ wait_for 120 '[[ $(ch "$q3" | cut -f1) -ge 1 ]]' || fail "3 no withheld record w
 [[ $(ch "$q3") == $'1\t1\t0' ]] || fail "3 withheld records (all, complete, holding text): $(ch "$q3")"
 sign_in keycloak user10 user10-test-pass
 for _ in $(seq 1 30); do
-  [[ $(api GET "/api/audit?email=user01@example.com&server=crm&tool=get_injected&outcome=failed&from=$day&to=$next") == 200 && $(field 'len([c for c in d["calls"] if c.get("withheld") and c.get("injection")])') -ge 1 ]] && break
+  [[ $(api GET "/api/audit?email=user01@example.com&server=crm&tool=get_injected&outcome=refused&from=$day&to=$next") == 200 && $(field 'len([c for c in d["calls"] if c.get("withheld") and c.get("injection")])') -ge 1 ]] && break
   sleep 2
 done
-[[ $(field '[c["withheld"]["reason"] + "|" + c["error"] for c in d["calls"] if c.get("withheld")][0]') == "injection-rejected|MCP error -32603" ]] || fail "3 the Audit API does not show the withheld call as failed with the reason: $(head -c 600 "$W/api")"
+[[ $(field '[c["withheld"]["reason"] + "|" + c["error"] for c in d["calls"] if c.get("withheld")][0]') == "injection-rejected|MCP error -32001" ]] || fail "3 the Audit API does not show the withheld call as refused with the reason: $(head -c 600 "$W/api")"
 [[ "$(cat "$W/api")" != *evil.example* ]] || fail "3 the Audit API holds text of the result"
-pass "3 one withheld record (reason injection-rejected, call ID, person, no text); the Audit API shows a failed call with MCP error -32603 and the reason"
+[[ $(api GET "/api/audit?email=user01@example.com&server=crm&tool=get_injected&outcome=failed&from=$day&to=$next") == 200 && $(field 'd.get("total") or 0') == 0 ]] || fail "3 an injection refusal counts as failed: $(head -c 400 "$W/api")"
+pass "3 one withheld record (reason injection-rejected, call ID, person, no text); the Audit API shows a refused call (MCP error -32001) with the reason"
 
 # 4 · the console's own Go code reads the same records: classes, new fields, Usage equal to Audit
 command -v go >/dev/null || fail "4 needs go on the PATH"

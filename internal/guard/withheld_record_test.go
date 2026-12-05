@@ -61,6 +61,15 @@ func TestWithheldResultIsRecordedWithItsReason(t *testing.T) {
 			if err != nil || res.GetError() == nil {
 				t.Fatalf("want the result withheld: %v %v", res, err)
 			}
+			// The injection guard's refusals are policy decisions (PERMISSION_DENIED: the gateway logs the code -32001 and Audit counts the
+			// call as refused); a result that could not be checked is a failure (UNKNOWN: -32603, a failed call).
+			wantCode := extmcp.AuthorizationError_UNKNOWN
+			if c.reason == WithheldInjectionRejected || c.reason == WithheldInjectionTooMany || c.reason == WithheldHiddenCharacters {
+				wantCode = extmcp.AuthorizationError_PERMISSION_DENIED
+			}
+			if got := res.GetError().GetCode(); got != wantCode {
+				t.Errorf("error code %v, want %v", got, wantCode)
+			}
 			if len(s.recs) != 1 {
 				t.Fatalf("records %+v", s.recs)
 			}

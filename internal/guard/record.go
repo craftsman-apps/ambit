@@ -141,6 +141,12 @@ func (r *Recorder) RecordInjection(rec InjectionRecord) {
 	r.exp.Send(injectionLogRecord(rec, time.Now()))
 }
 
+// The guard finds these sinks by interface (guard.go): a renamed method would stop the records without a test failing.
+var (
+	_ MaskingSink  = (*Recorder)(nil)
+	_ WithheldSink = (*Recorder)(nil)
+)
+
 // RecordMasking queues r for sending. It returns at once.
 func (r *Recorder) RecordMasking(rec MaskingRecord) { r.exp.Send(maskingLogRecord(rec, time.Now())) }
 

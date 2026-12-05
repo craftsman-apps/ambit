@@ -347,18 +347,79 @@ func TestUsageCountsGuardRefusalsLikeAudit(t *testing.T) {
 	insertLog(t, a, d, gwMCP("everything", "echo", "tools/call", "ana@example.com", "200", rec{"error": "mcp: mcpGuardrails rejected: rule args-echo: argument message must not contain secret"}))
 	insertLog(t, a, d.Add(time.Second), gwMCP("crm", "get_customer", "tools/call", "ana@example.com", "200", rec{"mcp.error.code": "-32603", "ambit.call_id": "c_w"}))
 	insertLog(t, a, d.Add(2*time.Second), gwMCP("crm", "get_customer", "tools/call", "ana@example.com", "200", rec{"ambit.call_id": "c_ok"}))
+	// A JSON-RPC error of the MCP server itself (invalid params) is a failed call too.
+	insertLog(t, a, d.Add(3*time.Second), gwMCP("crm", "get_customer", "tools/call", "ana@example.com", "200", rec{"mcp.error.code": "-32602", "ambit.call_id": "c_inv"}))
+	// A result that the injection check refused (the code -32001, permission denied) is a refused call.
+	insertLog(t, a, d.Add(4*time.Second), gwMCP("crm", "get_injected", "tools/call", "ana@example.com", "200", rec{"mcp.error.code": "-32001", "ambit.call_id": "c_inj"}))
 	from, to := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	rows, err := a.UsageRows(ctx, from, to.AddDate(0, 0, -1), UsageFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := aggregateUsageRows(rows, "2026-12-03", "2026-12-04", nil).Totals
-	if got.Requests != 3 || got.Refused != 1 || got.Failed != 1 {
-		t.Errorf("Usage: %+v, want 3 requests, 1 refused, 1 failed", got)
+	if got.Requests != 5 || got.Refused != 2 || got.Failed != 2 {
+		t.Errorf("Usage: %+v, want 5 requests, 2 refused, 2 failed", got)
 	}
-	for outcome, want := range map[string]uint64{"": 3, "refused": got.Refused, "failed": got.Failed, "allowed": 1} {
+	for outcome, want := range map[string]uint64{"": 5, "refused": got.Refused, "failed": got.Failed, "allowed": 1} {
 		if n, err := a.CountCalls(ctx, "", from, to, CallFilter{Outcome: outcome, CallsOnly: true}); err != nil || n != want {
 			t.Errorf("Audit outcome %q: %d %v, want %d", outcome, n, err, want)
 		}
+	}
+}
+
+// #565: a cluster that already has the view from an older console (other rules) gets the new SELECT at the next start,
+// and the new rows are counted by the new rules. The view that the console makes carries the revision of its SELECT.
+func TestUsageViewIsReplacedWhenItsRulesChange(t *testing.T) {
+	a := clickhouseTestDB(t, "usage_view_replace")
+	ctx := context.Background()
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
+		t.Fatal(err)
+	}
+	comment := func() string {
+		var c string
+		if err := a.DB.QueryRowContext(ctx, "SELECT comment FROM system.tables WHERE database = currentDatabase() AND name = '"+callsView+"'").Scan(&c); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	if got := comment(); got != callsViewRevision() {
+		t.Fatalf("a new view has revision %q, want %q", got, callsViewRevision())
+	}
+	// An old console made the view without a revision and with a rule that counts a guard refusal as failed.
+	old := strings.ReplaceAll(callsSelect(""), "|^mcp: mcpGuardrails rejected: ", "")
+	if old == callsSelect("") {
+		t.Fatal("the test cannot make the old view: the refusal rule changed its text")
+	}
+	for _, q := range []string{"ALTER TABLE " + callsView + " MODIFY QUERY " + old, "ALTER TABLE " + callsView + " MODIFY COMMENT ''"} {
+		if _, err := a.DB.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	guardRefusal := gwMCP("everything", "echo", "tools/call", "ana@example.com", "200", rec{"error": "mcp: mcpGuardrails rejected: rule args-echo: argument message must not contain secret"})
+	insertLog(t, a, d, guardRefusal)
+	counts := func() (refused, failed uint64) {
+		rows, err := a.UsageRows(ctx, time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), UsageFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := aggregateUsageRows(rows, "2026-12-03", "2026-12-03", nil).Totals
+		return u.Refused, u.Failed
+	}
+	if r, f := counts(); r != 0 || f != 1 {
+		t.Fatalf("the old view counts refused %d failed %d, want 0 and 1", r, f)
+	}
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
+		t.Fatal(err)
+	}
+	if got := comment(); got != callsViewRevision() {
+		t.Errorf("revision after the start: %q", got)
+	}
+	insertLog(t, a, d.Add(time.Minute), guardRefusal)
+	if r, f := counts(); r != 1 || f != 1 { // the old row keeps its outcome; the new one follows the new rules
+		t.Errorf("after the replacement: refused %d failed %d, want 1 and 1", r, f)
+	}
+	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil { // again: nothing changes
+		t.Fatal(err)
 	}
 }

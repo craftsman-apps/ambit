@@ -128,17 +128,17 @@ With `protection.enabled`, `ambit-guard` masks personal data in the results of M
 
 #### Withheld results
 
-When the guard withholds a result instead of passing it, the call fails with the JSON-RPC error `-32603`, and (with `evidence.enabled`) the guard writes one record (`ambit.kind = 'withheld'`) with the server, the tool, the method, the reason, the call ID (`ambit.call_id`) and the caller's email and key ID (as for masking records). The gateway's own record of such a call has HTTP status `200` and no error text, only `mcp.error.code`; the Audit page shows the call as **failed** with `MCP error -32603` and the reason from the guard's record. **A record never holds the withheld text.**
+When the guard withholds a result instead of passing it, the call fails with a JSON-RPC error, and (with `evidence.enabled`) the guard writes one record (`ambit.kind = 'withheld'`) with the server, the tool, the method, the reason, the call ID (`ambit.call_id`) and the caller's email and key ID (as for masking records). The gateway's own record of such a call has HTTP status `200` and no error text, only `mcp.error.code`. The guard uses two codes. A result that the injection guard refused (a rule matched, too many matches, hidden characters) is a policy decision: the code is `-32001` (agentgateway's permission denied), and Audit, Usage, the Overview and the evidence export count the call as **refused**. A result that the guard could not check (not an object, masking failed, colliding keys, a failed webhook) is a failure: the code is `-32603`, and they count it as **failed**. The Audit page shows `MCP error <code>` and the reason from the guard's record. A JSON-RPC error that comes from the MCP server itself is a failed call, with its own code. **A record never holds the withheld text.** A tool list that the guard withholds (it is not a list of tools) is not a call, and has no record.
 
-| Reason (`ambit.withheld.reason`) | Why the result was withheld |
-|---|---|
-| `not-json-object` | The result is not a JSON object, so it cannot be checked |
-| `hidden-characters` | The result has more hidden characters than the injection check can remove |
-| `masking-failed` | Masking failed (for example Presidio did not answer); the guard fails closed |
-| `keys-collide` | Two object keys became the same text after masking |
-| `injection-rejected` | An injection rule matched (a rule of the guard or a pattern of your own), or the injection webhook rejected the result, and the mode withholds |
-| `injection-too-many` | One rule has more than 10,000 matches in one place, or the result holds more than 200,000 of the words the rules look for (see the injection guard limits above) |
-| `injection-webhook-failed` | The injection webhook failed and `failureMode` is `FailClosed` |
+| Reason (`ambit.withheld.reason`) | Why the result was withheld | Counts as |
+|---|---|---|
+| `not-json-object` | The result is not a JSON object, so it cannot be checked | Failed |
+| `hidden-characters` | The result has more hidden characters than the injection check can remove | Refused |
+| `masking-failed` | Masking failed (for example Presidio did not answer); the guard fails closed | Failed |
+| `keys-collide` | Two object keys became the same text after masking | Failed |
+| `injection-rejected` | An injection rule matched (a rule of the guard or a pattern of your own), or the injection webhook rejected the result, and the mode withholds | Refused |
+| `injection-too-many` | One rule has more than 10,000 matches in one place, or the result holds more than 200,000 of the words the rules look for (see the injection guard limits above) | Refused |
+| `injection-webhook-failed` | The injection webhook failed and `failureMode` is `FailClosed` | Failed |
 
 The reasons are fixed words. Records are best effort, like compression records.
 

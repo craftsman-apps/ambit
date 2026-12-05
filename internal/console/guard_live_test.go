@@ -59,12 +59,16 @@ func TestGuardRecordsLive(t *testing.T) {
 		t.Fatalf("no masking record on a get_customer call: %+v", masked)
 	}
 
-	// 3 · a withheld result: a failed call, the code as the error, the reason from the guard's record.
-	withheld := calls(CallFilter{Server: "crm", Tool: "get_injected", Outcome: "failed"})
+	// 3 · a result that the injection check refused: a refused call (the code -32001, permission denied, as the error), the reason
+	// from the guard's record; no failed call.
+	withheld := calls(CallFilter{Server: "crm", Tool: "get_injected", Outcome: "refused"})
 	if len(withheld) != 1 {
-		t.Fatalf("%d failed get_injected calls, want 1", len(withheld))
+		t.Fatalf("%d refused get_injected calls, want 1", len(withheld))
 	}
-	if w := withheld[0]; w.Error != "MCP error -32603" || w.Withheld == nil || w.Withheld.Reason != "injection-rejected" || w.Injection == nil || w.Injection.Action != "rejected" {
+	if n := len(calls(CallFilter{Server: "crm", Tool: "get_injected", Outcome: "failed"})); n != 0 {
+		t.Errorf("%d injection refusals count as failed", n)
+	}
+	if w := withheld[0]; w.Error != "MCP error -32001" || w.Withheld == nil || w.Withheld.Reason != "injection-rejected" || w.Injection == nil || w.Injection.Action != "rejected" {
 		t.Errorf("withheld call %+v withheld %+v injection %+v", w, w.Withheld, w.Injection)
 	}
 

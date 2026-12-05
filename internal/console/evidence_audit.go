@@ -85,7 +85,7 @@ var appHeader = []string{"time", "action", "actor", "role", "server", "request",
 // The Audit page's reading of a call (web/src/routes/audit.tsx: what, target, outcome), so the export and the page
 // say the same.
 var (
-	refusedErr = regexp.MustCompile(`Unknown tool|authorization denied for tool|changed since it was approved|mcpGuardrails rejected`)
+	refusedErr = regexp.MustCompile(`Unknown tool|authorization denied for tool|changed since it was approved|^mcp: mcpGuardrails rejected: |^MCP error ` + guardDeniedCode + `$`)
 	rateLimit  = regexp.MustCompile(`(?i)rate limit`)
 )
 

@@ -57,11 +57,12 @@ export const agentLine = (c: Call) => [`${c.agent} (${c.agentMode === "itself" ?
 
 // A refusal by policy: no or bad token, a rule or offboarding said no, over budget, or a tool the
 // person may not use (logged as "authorization denied for tool" since agentgateway v1.7.0, "Unknown tool" before)
-// or that changed since it was approved.
+// or that changed since it was approved. A guard refusal is "mcp: mcpGuardrails rejected: <reason>"; a result that the guard's
+// injection check refused has only the code -32001 (agentgateway's permission denied), shown as "MCP error -32001".
 // A 429 is a refusal only when the gateway's budget said so ("rate limit exceeded"); without that
 // reason it came from the model provider (its own limit), which is a failure, not a policy decision.
 export const refused = (c: Call) => ["401", "403"].includes(c.status) || (c.status === "429" && /rate limit/i.test(c.error))
-  || /Unknown tool|authorization denied for tool|changed since it was approved|mcpGuardrails rejected/.test(c.error);
+  || /Unknown tool|authorization denied for tool|changed since it was approved|^mcp: mcpGuardrails rejected: |^MCP error -32001$/.test(c.error);
 export const failed = (c: Call) => !refused(c) && (c.error !== "" || Number(c.status) >= 400);
 export const utc = (t: string) => new Date(t).toISOString().replace("T", " ").slice(0, 19);
 export const what = (c: Call) => c.method ? `${c.method}${c.tool ? ` · ${c.tool}` : ""}` : c.path === "/v1/models" ? "Model list"

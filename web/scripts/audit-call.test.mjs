@@ -71,4 +71,9 @@ test("a guard refusal is refused by policy; a withheld result is a failed call w
   assert.equal(outcome(w), "Failed");
   assert.match(facts(w)["Result withheld by the guard"], /check for personal data failed/);
   assert.equal(facts({ ...w, withheld: undefined })["Result withheld by the guard"], undefined);
+  // any JSON-RPC error of an MCP server is a failed call (before 0.7.0 it counted as OK)
+  assert.equal(outcome({ ...w, error: "MCP error -32602", withheld: undefined }), "Failed");
+  // a result that the injection check refused has the code -32001 (permission denied): refused; the guard's text is matched from the start
+  assert.equal(outcome({ ...w, error: "MCP error -32001", withheld: { reason: "injection-rejected" } }), "Refused by policy");
+  assert.equal(outcome({ ...deny, error: "upstream said: mcpGuardrails rejected: not the guard" }), "Failed");
 });

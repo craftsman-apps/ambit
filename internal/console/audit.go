@@ -205,13 +205,18 @@ const callModelSQL = `if(LogAttributes['gen_ai.request.model'] != '', LogAttribu
 // a tool refusal; failed is any other error or a status of 400 and up; the rest is OK.
 const plainSQL = `c_outcome IN ('n/a', 'allow')`
 
-// A refusal of ambit-guard (an argument limit, a tool that is not approved or changed, a fail-closed refusal) is a status 200
-// with the JSON-RPC error text "mcp: mcpGuardrails rejected: <the guard's reason>" (measured on agentgateway v1.7.0, #565).
-// A result the guard withheld has no error text at all, only mcp.error.code (the text is removed from the log on purpose, issue
-// 335): callErrorSQL gives it the text "MCP error <code>", so it is a failed call and not an OK one.
+// A refusal of ambit-guard in the request phase (an argument limit, a tool that is not approved or changed, a fail-closed
+// refusal) is a status 200 with the JSON-RPC error text "mcp: mcpGuardrails rejected: <the guard's reason>" (measured on
+// agentgateway v1.7.0, #565). The match is anchored on that text, so words in a tool name or a provider's error do not make a
+// failure look like a refusal. A result the guard withheld has no error text at all, only mcp.error.code (the text is removed
+// from the log on purpose, issue 335): callErrorSQL gives it the text "MCP error <code>". The guard answers a result that its
+// injection check refused with agentgateway's permission-denied code, -32001, and a result it could not check with -32603:
+// the first is a refused call, the second a failed one. Any other JSON-RPC error of an MCP server is a failed call.
+const guardDeniedCode = "-32001"
 const callErrorSQL = `if(LogAttributes['error'] != '', LogAttributes['error'], if(LogAttributes['mcp.error.code'] != '', concat('MCP error ', LogAttributes['mcp.error.code']), ''))`
 const policyRefusedSQL = `(c_status IN ('401', '403') OR (c_status = '429' AND match(LogAttributes['error'], '(?i)rate limit'))
-       OR match(LogAttributes['error'], 'Unknown tool|authorization denied for tool|changed since it was approved|mcpGuardrails rejected'))`
+       OR match(LogAttributes['error'], 'Unknown tool|authorization denied for tool|changed since it was approved|^mcp: mcpGuardrails rejected: ')
+       OR LogAttributes['mcp.error.code'] = '` + guardDeniedCode + `')`
 const errorSQL = `(` + callErrorSQL + ` != '' OR toUInt16OrZero(c_status) >= 400)`
 const refusedSQL = `(c_outcome = 'refused' OR (` + plainSQL + ` AND ` + policyRefusedSQL + `))`
 const failedSQL = `(` + plainSQL + ` AND NOT ` + policyRefusedSQL + ` AND ` + errorSQL + `)`

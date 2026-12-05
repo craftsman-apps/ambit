@@ -236,6 +236,11 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	putG(2, mcp("everything", "guard_echo", "tools/call", "ana@example.com", "200", rec{"ambit.call_id": "call-ok"}))
 	putG(3, rec{"ambit.kind": "withheld", "ambit.call_id": "call-w", "jwt.email": "ana@example.com", "ambit.withheld.reason": "masking-failed", "ambit.withheld.method": "tools/call"})
 	putG(4, rec{"ambit.kind": "withheld", "ambit.call_id": "call-ok", "ambit.withheld.reason": "keys-collide"}) // no caller: never tied to a person
+	// A result that the injection check refused: the guard answers PERMISSION_DENIED, agentgateway logs the code -32001 and no text.
+	putG(5, mcp("everything", "guard_echo", "tools/call", "ana@example.com", "200", rec{"mcp.error.code": "-32001", "ambit.call_id": "call-i"}))
+	putG(6, rec{"ambit.kind": "withheld", "ambit.call_id": "call-i", "jwt.email": "ana@example.com", "ambit.withheld.reason": "injection-rejected", "ambit.withheld.method": "tools/call"})
+	// Words of the guard's text in a tool name or a provider's error do not make a failure look like a refusal.
+	putG(7, mcp("everything", "guard_echo", "tools/call", "ana@example.com", "200", rec{"error": "upstream said: mcpGuardrails rejected: not the guard"}))
 	gt0 := g0.Add(-time.Second)
 	gwhich := func(outcome string) []Call {
 		t.Helper()
@@ -246,10 +251,11 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 		}
 		return got
 	}
-	if got := gwhich("refused"); len(got) != 1 || !strings.Contains(got[0].Error, "mcpGuardrails rejected: rule args-echo") {
-		t.Errorf("guard refusal is not refused by policy: %+v", got)
+	if got := gwhich("refused"); len(got) != 2 || !strings.Contains(got[1].Error, "mcpGuardrails rejected: rule args-echo") ||
+		got[0].CallID != "call-i" || got[0].Error != "MCP error -32001" || got[0].Withheld == nil || got[0].Withheld.Reason != "injection-rejected" {
+		t.Errorf("guard refusals are not refused by policy (the newest call first): %+v", got)
 	}
-	if got := gwhich("failed"); len(got) != 1 || got[0].CallID != "call-w" || got[0].Error != "MCP error -32603" || got[0].Withheld == nil || got[0].Withheld.Reason != "masking-failed" {
+	if got := gwhich("failed"); len(got) != 2 || got[0].Error != "upstream said: mcpGuardrails rejected: not the guard" || got[1].CallID != "call-w" || got[1].Error != "MCP error -32603" || got[1].Withheld == nil || got[1].Withheld.Reason != "masking-failed" {
 		t.Errorf("withheld result is not a failed call with its reason: %+v", got)
 	}
 	if got := gwhich("allowed"); len(got) != 1 || got[0].CallID != "call-ok" || got[0].Withheld != nil {

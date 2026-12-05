@@ -41,7 +41,7 @@ var (
 
 // TestKeySpec is what a press asks for. Targets are the entries of the gateway's scope clause; none is an error.
 type TestKeySpec struct {
-	Kind    string // "server" (a model test is a later step)
+	Kind    string // "server" (scope MCP) or "model" (scope LLM)
 	Object  string // the server's name
 	Scope   Scope
 	Targets []string
@@ -105,7 +105,7 @@ func (l *testLimits) give(email string) {
 // clause that limits a test key to its targets, and that no change is pending. Fail closed: any doubt is "not ready". An
 // older controller never writes the mark, and never removes one, so the comparison with the current version is the check.
 func (s *KeyService) gatewayReady(ctx context.Context, kind string) bool {
-	if kind != "server" {
+	if kind != "server" && kind != "model" {
 		return false
 	}
 	var cm corev1.ConfigMap
@@ -113,7 +113,11 @@ func (s *KeyService) gatewayReady(ctx context.Context, kind string) bool {
 		return false
 	}
 	d := cm.Data
-	return d[controller.ConsoleTestMCPKey] != "" && d[controller.ConsoleTestMCPKey] == d["rulesVersion"] && d["pending"] == ""
+	mark := controller.ConsoleTestMCPKey
+	if kind == "model" {
+		mark = controller.ConsoleTestLLMKey // the model button needs the model side's mark; an MCP-only mark is no proof for it
+	}
+	return d[mark] != "" && d[mark] == d["rulesVersion"] && d["pending"] == ""
 }
 
 // TestKey is a live test key. The value is reachable only through reveal, for the one request to the gateway; the type
@@ -179,7 +183,7 @@ func (s *KeyService) CreateTest(ctx context.Context, sess Session, spec TestKeyS
 	if identity.IsService(email) {
 		return nil, ErrReserved
 	}
-	if len(spec.Targets) == 0 || spec.Object == "" || (spec.Scope != ScopeMCP && spec.Scope != ScopeLLM) {
+	if len(spec.Targets) == 0 || spec.Object == "" || (spec.Kind == "server") != (spec.Scope == ScopeMCP) || (spec.Kind == "model") != (spec.Scope == ScopeLLM) {
 		return nil, ErrBadInput // a key with no target is never made: the list is never empty
 	}
 	if sess.SignedIn == 0 {

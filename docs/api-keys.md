@@ -297,12 +297,12 @@ ID, never the key.
 
 ## Console test keys
 
-The **List tools** and **Call a tool** buttons on an MCP server page ([the server page](guides/console.md#the-mcp-server-page)) need a key. The console makes one for each press, uses it once, and deletes it. You do not see it, you do not copy it, and the console never shows it, logs it, or sends it to your browser.
+The **List tools** and **Call a tool** buttons on an MCP server page ([the server page](guides/console.md#the-mcp-server-page)), and the **Send test call** button on a model page ([the model page](guides/console.md#test-a-model)), need a key. The console makes one for each press, uses it once, and deletes it. You do not see it, you do not copy it, and the console never shows it, logs it, or sends it to your browser.
 
-A console test key is an ordinary MCP key with these limits:
+A console test key is an ordinary key (for a server press an MCP key, for a model press an LLM key) with these limits:
 
 - It lives at most **5 minutes**. The gateway refuses it after that, even if the console cannot delete it.
-- It is for **one tool call or one list of tools** on one server. For **Call a tool** it can call only that one tool, and only a tool the server marks as read-only, with no arguments.
+- It is for **one model** (the model button: one small chat call and a probe that shows nothing) or for **one tool call or one list of tools** on one server. For **Call a tool** it can call only that one tool, and only a tool the server marks as read-only, with no arguments.
 - It has the groups you have now, so the gateway answers the same as for your own key. A refusal is a real answer, and it is in Audit.
 - It is not in **My keys** and does not count in your 20 keys and 10 keys an hour. Admins see live test keys in **All keys**, marked "Console test", and can revoke one by its ID.
 - Offboarding a person deletes their test keys with all their other keys.
@@ -313,8 +313,10 @@ The press is recorded in Audit as an app event with the person, the server, the 
 
 **For operators.**
 
-- The test key is safe only when the gateway applies the extra rule that the controller adds to the MCP access policies. The console makes no key until the controller has published that this rule is in force for the current rules (the setting `consoleTestMCP` in the ConfigMap `ambit-access-mode`). Until then the buttons answer "the gateway is not ready" (503, try again in a moment). Only the controller may write that ConfigMap; the admission policy `ambit-access-mode-writer` enforces it.
+- The test key is safe only when the gateway applies the extra rule that the controller adds to the MCP access policies (for the server buttons) and to every model object (for the model button; a router line and a fallback copy refuse test keys, so a test key reaches only the model it was made for). The controller publishes the second mark as `consoleTestLLM`. The model route of the chart accepts a test key on the chat path only, and on the Codex model-list route that the console uses to see that the key is loaded. The console makes no key until the controller has published that this rule is in force for the current rules (the settings `consoleTestMCP` for the server buttons and `consoleTestLLM` for the model button, in the ConfigMap `ambit-access-mode`). Until then the buttons answer "the gateway is not ready" (503, try again in a moment). Only the controller may write that ConfigMap; the admission policy `ambit-access-mode-writer` enforces it.
+- The model test sends the model's own name, so it is never routed by a ModelRouter. A model with a fallback is called through its failover: the main model answers, and the fallback copies refuse a test key. A test call is a real call: it counts in the person's budgets and limits, and it may cost a few tokens.
 - **A policy you write yourself that accepts keys by their label** (an `AgentgatewayPolicy` or a route that reads the Ambit key labels) would accept a test key as it accepts any key. Make it refuse keys that carry `consoleTest` in their metadata (`!has(apiKey.consoleTest)`). The public front door does this already.
+- The model button is shown only when the LLM route is on (`llm.enabled`) and has a host name (`llm.host`); the chart then gives the console the setting `AMBIT_TEST_LLM_URL`. With the route off, the button is not shown and the console starts as before.
 - The console sends the test call to the gateway inside the cluster (`AMBIT_GATEWAY_URL`, set by the chart). It does not use the public address and does not use a proxy.
 - Ten people pressing at the same moment can use all 20 live test keys. Others then get 429 for a short time.
 - The press record is sent without waiting. If the collector is down, a record can be lost; the alert `AmbitConsoleAuditSendFailed` ([Alerts](alerts.md)) fires. The access log of the gateway still has every call.

@@ -65,6 +65,11 @@ export const refused = (c: Call) => ["401", "403"].includes(c.status) || (c.stat
   || /Unknown tool|authorization denied for tool|changed since it was approved|^mcp: mcpGuardrails rejected: |^MCP error -32001$/.test(c.error);
 export const failed = (c: Call) => !refused(c) && (c.error !== "" || Number(c.status) >= 400);
 export const utc = (t: string) => new Date(t).toISOString().replace("T", " ").slice(0, 19);
+// The time as the API wrote it, to the nanosecond ("2026-12-04 09:58:00.123456789"): the name of a call that has no call ID (#555).
+export function exactTime(t: string): string {
+  const m = /^(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d)(?:\.(\d+))?Z$/.exec(t);
+  return m ? `${m[1]} ${m[2]}.${(m[3] ?? "").padEnd(9, "0")}` : utc(t);
+}
 export const what = (c: Call) => c.method ? `${c.method}${c.tool ? ` · ${c.tool}` : ""}` : c.path === "/v1/models" ? "Model list"
   : c.identity === "invalid key" ? c.path || c.route : c.model || /llm$/.test(c.route) ? "LLM request" : c.route;
 // In audit-only mode the server classifies a record (outcome); the page's own reading applies to every other record.
@@ -89,7 +94,7 @@ export const whoText = (c: Call) => c.identity === "invalid key" ? "No person: t
 // model (links), the outcome, the injection findings and the compression lines.
 export function callFacts(c: Call): [label: string, value: string][] {
   const f: [string, string | undefined][] = [
-    ["Time (UTC)", utc(c.time)],
+    ["Time (UTC)", c.callId ? utc(c.time) : exactTime(c.time)], // a call with no call ID is named by this time: all of it
     ["Who", whoText(c)],
     ["Owner when the key was made", c.agent ? c.agentOwnerAtIssue || "not recorded" : undefined],
     ["Owner now", c.agent ? c.agentOwnerNow || "not known (the agent was removed)" : undefined],
@@ -112,7 +117,8 @@ export function callFacts(c: Call): [label: string, value: string][] {
 }
 
 // What names a call in the address and in a row. The gateway gives a call ID to MCP tool calls only; any other call (an LLM
-// request, a refused call, a protocol message) is named by its time, as the API wrote it ("at-2026-12-04T09:58:00.123456789Z").
+// request, a refused call, a protocol message) is named by its time, as the API wrote it ("at-2026-12-04T09:58:00.123456789Z"),
+// to the nanosecond (owner decision, #555). Two calls with the same nanosecond share a name: the panel shows both.
 export const callKey = (c: Call) => c.callId || `at-${c.time}`;
 // The period that holds exactly one millisecond, for the API to find a call by its time: [from, to).
 export function callWindow(time: string): { from: string; to: string } {

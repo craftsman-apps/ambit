@@ -142,9 +142,32 @@ test("a call with no call ID is named by its time: its row opens the panel, and 
   await rowOf(page, noIdKey).locator("td").first().click();
   await expect(page).toHaveURL(/call=at-2026-12-04T09/);
   await expect(panel(page)).toContainText("Reason: rate limit exceeded");
-  await expect(panel(page)).toContainText("no call ID");
+  await expect(panel(page)).toContainText("2026-12-04 09:54:00.123456789"); // the name of a call with no call ID: its time, to the nanosecond
+  await expect(panel(page)).not.toContainText("no call ID");
   await page.goto(`/audit?from=2026-12-03&to=2026-12-04&call=${noIdKey}`); // a link: the call is read by the millisecond of its time
   await expect(panel(page)).toContainText("Reason: rate limit exceeded");
+});
+
+test("calls with no call ID in one millisecond are told apart by the nanosecond; two with the same nanosecond are both shown (#555)", async ({ page }) => {
+  const a = { ...noId, time: "2026-12-04T09:54:00.123456789Z", error: "first" };
+  const b = { ...noId, time: "2026-12-04T09:54:00.123999999Z", error: "second" }; // the same millisecond, another nanosecond
+  const c1 = { ...noId, time: "2026-12-04T09:55:00.5Z", error: "twin one" }, c2 = { ...noId, time: "2026-12-04T09:55:00.5Z", error: "twin two", status: "403" };
+  const seen: Seen = [];
+  await setup(page, { seen, byCall: (q) => ({ body: { calls: [a, b, c1, c2].filter((x) => Date.parse(x.time) >= Date.parse(q.get("from")!) && Date.parse(x.time) < Date.parse(q.get("to")!)), total: 0, limit: 100, offset: 0, limited: false } }) });
+  await page.goto(`/audit?from=2026-12-03&to=2026-12-04&call=at-${b.time}`);
+  await expect(panel(page)).toContainText("Reason: second");
+  await expect(panel(page)).not.toContainText("Reason: first");
+  await expect(panel(page)).toContainText("2026-12-04 09:54:00.123999999");
+  await expect(page.getByTestId("same-time-note")).toHaveCount(0);
+  await page.goto(`/audit?from=2026-12-03&to=2026-12-04&call=at-${a.time}`);
+  await expect(panel(page)).toContainText("Reason: first");
+  await expect(panel(page)).not.toContainText("Reason: second");
+  await page.goto(`/audit?from=2026-12-03&to=2026-12-04&call=at-${c1.time}`);
+  await expect(page.getByTestId("same-time-note")).toContainText("2 calls have no call ID and the same time, to the nanosecond. All 2 are shown.");
+  await expect(panel(page)).toContainText("Reason: twin one");
+  await expect(panel(page)).toContainText("Reason: twin two");
+  await expect(page.getByTestId("same-time-call")).toHaveCount(1); // the second call has its own line; the first has the header
+  await expect(panel(page)).toContainText("2026-12-04 09:55:00.500000000"); // a time the API wrote short is padded to nine digits
 });
 
 test("a row with a call ID is opened with the keyboard; Esc closes the panel", async ({ page }) => {

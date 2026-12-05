@@ -1,7 +1,7 @@
 // The call panel's facts (issue 480). Pure functions, so they run without a browser.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { callFacts, callKey, callWindow, whoText, what, outcome } from "../src/lib/audit-call.ts";
+import { callFacts, callKey, callWindow, exactTime, whoText, what, outcome } from "../src/lib/audit-call.ts";
 
 const base = { time: "2026-12-04T09:58:00Z", email: "user01@example.com", route: "ambit/llm", method: "", server: "", tool: "", model: "", status: "200", error: "", inputTokens: 0, outputTokens: 0, router: "", label: "", labelReason: "" };
 const facts = (c) => Object.fromEntries(callFacts(c));
@@ -76,4 +76,12 @@ test("a guard refusal is refused by policy; a withheld result is a failed call w
   // a result that the injection check refused has the code -32001 (permission denied): refused; the guard's text is matched from the start
   assert.equal(outcome({ ...w, error: "MCP error -32001", withheld: { reason: "injection-rejected" } }), "Refused by policy");
   assert.equal(outcome({ ...deny, error: "upstream said: mcpGuardrails rejected: not the guard" }), "Failed");
+});
+
+test("exactTime: the time to the nanosecond, short times padded; the Time fact of a call with no ID shows all of it (#555)", () => {
+  assert.equal(exactTime("2026-12-04T09:58:00.123456789Z"), "2026-12-04 09:58:00.123456789");
+  assert.equal(exactTime("2026-12-04T09:58:00.5Z"), "2026-12-04 09:58:00.500000000");
+  assert.equal(exactTime("2026-12-04T09:58:00Z"), "2026-12-04 09:58:00.000000000");
+  assert.equal(facts({ ...base, time: "2026-12-04T09:58:00.123456789Z" })["Time (UTC)"], "2026-12-04 09:58:00.123456789");
+  assert.equal(facts({ ...base, time: "2026-12-04T09:58:00.123456789Z", callId: "abc" })["Time (UTC)"], "2026-12-04 09:58:00");
 });

@@ -194,6 +194,27 @@ test("at most 5 lines; 'Show all' names what it hides, opens in place (aria-expa
   await expect(lines).toHaveCount(5);
 });
 
+test("'Show all' moves focus to the first new line, Tab goes on through the new lines, and 'Show fewer' keeps focus on its button (issue #528)", async ({ page }) => {
+  const s = fresh();
+  many(s);
+  await open(page, s);
+  const lines = strip(page).getByRole("listitem");
+  const toggle = strip(page).getByTestId("needs-you-toggle");
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(lines).toHaveCount(7);
+  await expect(lines.nth(5).getByRole("link")).toBeFocused();
+  await expect(strip(page).getByTestId("needs-you-live")).toHaveText("All 12 items are shown, 7 lines.");
+  await page.keyboard.press("Tab");
+  await expect(lines.nth(6).getByRole("link")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(lines).toHaveCount(5);
+  await expect(toggle).toBeFocused();
+  await expect(strip(page).getByTestId("needs-you-live")).toHaveText("");
+});
+
 test("if only one line would be hidden it is shown, with no 'Show all'", async ({ page }) => {
   const s = fresh();
   many(s);
@@ -443,6 +464,20 @@ test("the Refusals card is not coloured by access-rule problems; it says Check w
   s.previous = [{ day: day(8), kind: "llm", requests: 100, refused: 10, failed: 0 }];
   await page.reload();
   await expect(status(page, "refusals")).toHaveText("Check");
+  // The number is 24 hours and the word is the 7-day trend: the card says so (issue #531).
+  await expect(card(page, "refusals").getByTestId("refusals-trend")).toHaveText("Check: 20 in the last 7 days, 10 in the 7 days before");
+});
+
+test("the Refusals card shows no status word when the usage summary failed or is not ready (a guessed OK is worse)", async ({ page }) => {
+  const s = fresh();
+  s.summaryStatus = 500;
+  await open(page, s);
+  await expect(card(page, "refusals").getByTestId("card-main")).toHaveText("2");
+  await expect(status(page, "refusals")).toHaveCount(0);
+  await expect(card(page, "refusals").getByTestId("refusals-trend")).toHaveCount(0);
+  s.summaryStatus = 200;
+  await page.reload();
+  await expect(status(page, "refusals")).toHaveText("OK");
 });
 
 test("the Health card counts the parts that answer and names the ones that do not", async ({ page }) => {
@@ -476,7 +511,7 @@ test("the chart has seven bars, one per UTC day; each bar is the day's sum of th
   await expect(page.getByTestId("chart-total")).toHaveText(String(10 + 25 + 100 + 7));
   await expect(page.getByTestId("chart-cost")).toHaveText("$12.34");
   await expect(page.getByTestId("chart-unpriced")).toHaveText("8%");
-  await expect(card(page, "chart").getByRole("link", { name: "Open Usage" })).toHaveAttribute("href", "/usage");
+  await expect(card(page, "chart").getByRole("link", { name: "Open Usage" })).toHaveAttribute("href", "/usage?period=7d"); // the chart is 7 days: the Usage page opens on the same period (issue #530)
 });
 
 test("a new install's chart keeps its seven slots and says 'No calls yet'", async ({ page }) => {
@@ -528,14 +563,14 @@ test("the setup list goes away when the steps that are not optional are done", a
 
 // ---- States ----
 
-test("loading: each card says Loading… and is marked busy; nothing says 'Nothing needs you' before the data is in", async ({ page }) => {
+test("loading: each card shows the kit's loading lines and is marked busy; nothing says 'Nothing needs you' before the data is in", async ({ page }) => {
   const s = fresh();
   s.delay = 600;
   await page.setViewportSize(WIDE);
   await mock(page, s);
   await page.goto("/");
   await expect(card(page, "health")).toHaveAttribute("aria-busy", "true");
-  await expect(card(page, "health")).toContainText("Loading…");
+  await expect(card(page, "health").getByRole("status", { name: "Loading" })).toBeVisible(); // the detail kit's grey lines
   await expect(strip(page).getByTestId("needs-you-loading")).toHaveText("Checking…");
   await expect(page.getByText("Nothing needs you.")).toHaveCount(0);
   await expect(strip(page).getByTestId("needs-you-calm")).toBeVisible({ timeout: 10_000 });
@@ -585,6 +620,7 @@ test("keyboard: Tab reaches each line's button and 'Show all'; Enter opens and c
   await expect(toggle).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await toggle.focus(); // Enter moved focus to the first new line (issue #528): back to the button for "Show fewer"
   await page.keyboard.press("Enter");
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   const first = strip(page).getByRole("listitem").first().getByRole("link");

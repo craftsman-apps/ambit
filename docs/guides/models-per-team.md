@@ -153,7 +153,11 @@ Both ways need one more step. Each person signs in to the console and creates a 
 
 ## 1. Add a second model
 
-The quick start gave you `free-model`. Add a second model that uses the same Secret:
+The quick start gave you `free-model`. Add a second model that uses the same Secret.
+
+**In the console**, as an admin: open **Models** and choose **Add model**. Enter the name `Sales model` (the form shows the Kubernetes name it makes, `sales-model`), choose the provider **OpenRouter**, and enter the model ID `nvidia/nemotron-3.5-lightning:free`. For the key, choose **Use an existing Secret** and choose `ambit-llm-openrouter`. Choose **Create model**. The model is ready when its row says **Ready**.
+
+**Or with kubectl** (for example when you keep your configuration in Git):
 
 ```sh
 kubectl -n ambit-system apply -f - <<'EOF'
@@ -173,7 +177,18 @@ OpenRouter changes its free models often. If this one is gone, use another model
 
 ## 2. Replace the open rule with two group rules
 
-An `AccessRule` only adds access. The rule `everyone-local` from `ambit local up` (`everyone-free-model` if you used the [by-hand steps](../install-by-hand.md)) lets everyone use `free-model`, so delete it first. Then create one rule for each group:
+An `AccessRule` only adds access. The rule `everyone-local` from `ambit local up` (`everyone-free-model` if you used the [by-hand steps](../install-by-hand.md)) lets everyone use `free-model`, so delete it first.
+
+**In the console**, as an admin: open **Access rules**, choose the rule `everyone-local` (`everyone-free-model` if you used the by-hand steps), choose **Delete**, and confirm. Then choose **New rule** twice:
+
+| Name | Who | Can use |
+|---|---|---|
+| `Engineering models` | **Groups and people**, group `engineering` | `free-model` |
+| `Sales models` | **Groups and people**, group `sales` | `sales-model` |
+
+Choose **Create rule** for each.
+
+**Or with kubectl:** delete the open rule, then create one rule for each group:
 
 ```sh
 kubectl -n ambit-system delete accessrule everyone-local everyone-free-model --ignore-not-found

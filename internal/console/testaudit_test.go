@@ -134,3 +134,35 @@ func TestAPanicDuringThePressStillDeletesTheKey(t *testing.T) {
 		t.Errorf("the slots were not given back: %v", err)
 	}
 }
+
+// A model press is recorded like a server press (with the object "model/<name>" and no MCP target), and a refused one too.
+func TestModelPressesAreRecordedAndRefusedOnesToo(t *testing.T) {
+	f := newTestFixture(t)
+	sink := f.withAuditSink(t)
+	ck := f.cookie("user01@acme.com", RoleViewer)
+	if r := f.call(t, "POST", "/api/test/model/gpt/call", ck, map[string]any{}); r.Code != http.StatusOK {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	rec := sink.last()
+	for k, want := range map[string]string{"ambit.kind": "console-test", "ambit.actor": "user01@acme.com", "mcp.target": "", "ambit.test.object": "model/gpt",
+		"ambit.test.action": "call", "ambit.test.outcome": "answered", "ambit.test.key_deleted": "true"} {
+		if rec[k] != want {
+			t.Errorf("%s = %q, want %q", k, rec[k], want)
+		}
+	}
+	var cm corev1.ConfigMap
+	if err := f.k8s.Get(context.Background(), client.ObjectKey{Namespace: "ambit-system", Name: controller.AccessModeConfigMap}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	delete(cm.Data, controller.ConsoleTestLLMKey)
+	if err := f.k8s.Update(context.Background(), &cm); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.call(t, "POST", "/api/test/model/gpt/call", ck, map[string]any{}); r.Code != http.StatusServiceUnavailable {
+		t.Fatal(r.Code)
+	}
+	rec = sink.last()
+	if rec["ambit.test.outcome"] != "console-refused" || rec["ambit.test.reason"] != "gateway not ready" || rec["ambit.test.object"] != "model/gpt" || rec["ambit.test.key_id"] != "" {
+		t.Errorf("%v", rec)
+	}
+}

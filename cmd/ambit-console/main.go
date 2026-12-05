@@ -454,7 +454,7 @@ func run(ctx context.Context) error {
 	}
 	var testCalls *console.TestCalls
 	if os.Getenv("AMBIT_TEST_CALLS") == "true" && keySvc != nil { // the test buttons of the server page (docs/maintainers/console-test-key.md)
-		gw, err := console.NewGatewayClient(os.Getenv("AMBIT_GATEWAY_URL"), os.Getenv("AMBIT_MCP_URL"))
+		gw, err := console.NewGatewayClient(os.Getenv("AMBIT_GATEWAY_URL"), os.Getenv("AMBIT_MCP_URL"), os.Getenv("AMBIT_TEST_LLM_URL"))
 		if err != nil {
 			return fmt.Errorf("AMBIT_GATEWAY_URL: %w", err)
 		}

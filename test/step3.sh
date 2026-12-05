@@ -30,7 +30,8 @@ kc_admin() {
     "$KC/realms/master/protocol/openid-connect/token" | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)["access_token"])')
   command curl -s -X "$1" -H "Authorization: Bearer $tok" "$KC/admin/realms/acme$2"
 }
-expr_of() { kubectl -n "$NS" get agentgatewaymodel "$1" -o jsonpath='{.spec.policies.authorization.policy.matchExpressions[0]}'; }
+# The controller adds the console test-key clause last: "(<rule>) && (!has(apiKey.consoleTest) || ...)". The rule alone is compared here.
+expr_of() { kubectl -n "$NS" get agentgatewaymodel "$1" -o jsonpath='{.spec.policies.authorization.policy.matchExpressions[0]}' | sed -E 's/^\((.*)\) && \(!has\(apiKey\.consoleTest\).*$/\1/'; }
 wait_expr() { # wait_expr MODEL EXPECTED
   for _ in $(seq 1 30); do [[ "$(expr_of "$1")" == "$2" ]] && return 0; sleep 1; done
   fail "$1: expression is '$(expr_of "$1")', expected '$2'"

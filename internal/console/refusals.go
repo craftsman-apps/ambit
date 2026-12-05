@@ -32,8 +32,8 @@ func noteOf(ctx context.Context) *refusalNote {
 	return n
 }
 
-// noteRefusal says that the answer is a refusal of area for reason, whatever its status: it is recorded as such.
-func noteRefusal(ctx context.Context, area, reason, actor string) {
+// noteRefused says that the answer is a refusal of area for reason, whatever its status: it is recorded as such.
+func noteRefused(ctx context.Context, area, reason, actor string) {
 	if n := noteOf(ctx); n != nil {
 		n.mu.Lock()
 		n.area, n.reason, n.actor = area, reason, actor
@@ -157,6 +157,6 @@ func noteCreateRefusal(ctx context.Context, area string, err error) {
 		reason = "sign-in-again"
 	}
 	if reason != "" {
-		noteRefusal(ctx, area, reason, "")
+		noteRefused(ctx, area, reason, "")
 	}
 }

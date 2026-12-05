@@ -29,3 +29,9 @@ export const modelResults: { code: string; means: string }[] = [
   { code: "403 or unknown model", means: "No access rule allows this model for the key's owner." },
   { code: "502 or a provider error", means: "The provider refused the call: a wrong model ID or no credit." },
 ];
+
+// What the test button says about itself, or why it is off.
+export const modelTestNote = (on: boolean | undefined, wireName: string): string =>
+  !on ? "The test button is off on this installation. Use the test snippet below."
+    : wireName.includes("*") ? "This model is a pattern (a wildcard), so the console has no one model name to send. Use the test snippet below."
+    : "The console makes a key for you that works only for this model. It sends one small call, uses the key once and deletes it, and the key stops working after 5 minutes at the latest. The call may cost a few tokens. You see the first line of the answer. The call is in Audit, marked Console test.";

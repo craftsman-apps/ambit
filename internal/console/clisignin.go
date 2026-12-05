@@ -450,7 +450,7 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 		code, secret, err := c.cliSignIn().Start(in.cliKeyRequest, in.Machine, from, fwd)
 		if err != nil {
 			if errors.Is(err, ErrTooFast) {
-				noteRefusal(r.Context(), refusal.CLISignIn, "start-too-fast", "")
+				noteRefused(r.Context(), refusal.CLISignIn, "start-too-fast", "")
 			} else {
 				noteCreateRefusal(r.Context(), refusal.CLISignIn, err)
 			}
@@ -473,13 +473,13 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 		status, grant, email, err := c.cliSignIn().Poll(in.DeviceSecret)
 		switch {
 		case err == ErrNotFound:
-			noteRefusal(r.Context(), refusal.CLISignIn, "poll-expired", "")
+			noteRefused(r.Context(), refusal.CLISignIn, "poll-expired", "")
 			writeErr(w, http.StatusGone, errCLIExpired)
 		case err == ErrNotAllowed:
-			noteRefusal(r.Context(), refusal.CLISignIn, "poll-after-deny", "")
+			noteRefused(r.Context(), refusal.CLISignIn, "poll-after-deny", "")
 			writeErr(w, http.StatusForbidden, "Sign-in denied.")
 		case err == ErrTooFast:
-			noteRefusal(r.Context(), refusal.CLISignIn, "poll-too-fast", "")
+			noteRefused(r.Context(), refusal.CLISignIn, "poll-too-fast", "")
 			w.Header().Set("Retry-After", "2")
 			writeErr(w, http.StatusTooManyRequests, "poll less often")
 		case status == "approved":
@@ -505,10 +505,10 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 			}
 			writeJSON(w, http.StatusOK, v)
 		case ErrNotFound:
-			noteRefusal(r.Context(), refusal.CLISignIn, info.Refused, "")
+			noteRefused(r.Context(), refusal.CLISignIn, info.Refused, "")
 			writeErr(w, http.StatusNotFound, "This code was not found or has expired. Check the code in your terminal, or run the command again.")
 		default:
-			noteRefusal(r.Context(), refusal.CLISignIn, info.Refused, "")
+			noteRefused(r.Context(), refusal.CLISignIn, info.Refused, "")
 			keyErr(w, err)
 		}
 	}))
@@ -521,7 +521,7 @@ func (c *Catalog) registerCLISignIn(mux *http.ServeMux,
 			}
 			info, err := c.cliSignIn().Decide(s, r.PathValue("id"), approve)
 			if err != nil {
-				noteRefusal(r.Context(), refusal.CLISignIn, info.Refused, "")
+				noteRefused(r.Context(), refusal.CLISignIn, info.Refused, "")
 				writeErr(w, http.StatusNotFound, "This request was not found or has expired. Run the command again.")
 				return
 			}

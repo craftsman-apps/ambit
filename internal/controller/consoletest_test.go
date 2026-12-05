@@ -3,8 +3,10 @@ package controller
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/craftsman-apps/ambit/internal/identity"
 	corev1 "k8s.io/api/core/v1"
@@ -84,7 +86,7 @@ func testModeReconciler(cm *corev1.ConfigMap) *Reconciler {
 func TestPublishModeWritesTheConsoleTestMark(t *testing.T) {
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: AccessModeConfigMap, Namespace: "ambit-system"}, Data: map[string]string{"mode": "enforce"}}
 	r := testModeReconciler(cm)
-	if err := r.publishMode(t.Context(), "enforce", "v1", true); err != nil {
+	if err := r.publishMode(t.Context(), "enforce", "v1", true, true); err != nil {
 		t.Fatal(err)
 	}
 	var got corev1.ConfigMap
@@ -92,14 +94,14 @@ func TestPublishModeWritesTheConsoleTestMark(t *testing.T) {
 	if got.Data[ConsoleTestMCPKey] != "v1" || got.Data["rulesVersion"] != "v1" {
 		t.Fatalf("data %v", got.Data)
 	}
-	if err := r.publishMode(t.Context(), "enforce", "v2", true); err != nil {
+	if err := r.publishMode(t.Context(), "enforce", "v2", true, true); err != nil {
 		t.Fatal(err)
 	}
 	_ = r.Live.Get(t.Context(), client.ObjectKey{Namespace: "ambit-system", Name: AccessModeConfigMap}, &got)
 	if got.Data[ConsoleTestMCPKey] != "v2" {
 		t.Errorf("mark %q, want the new version", got.Data[ConsoleTestMCPKey])
 	}
-	if err := r.publishMode(t.Context(), "enforce", "v3", false); err != nil {
+	if err := r.publishMode(t.Context(), "enforce", "v3", false, false); err != nil {
 		t.Fatal(err)
 	}
 	_ = r.Live.Get(t.Context(), client.ObjectKey{Namespace: "ambit-system", Name: AccessModeConfigMap}, &got)
@@ -134,6 +136,128 @@ func TestLiveConsoleTestClauseNeedsAnObjectAmbitOwnsWithTheClause(t *testing.T) 
 	} {
 		if got := ConsoleTestLiveMissing(t.Context(), tc.r, "ns", objs); (len(got) > 0) != tc.miss {
 			t.Errorf("%s: missing %v", name, got)
+		}
+	}
+}
+
+// --- the model side (step 2) ---
+
+// A test key for one Model reaches the objects made for that Model (its endpoints too) and no other: a fallback copy and a
+// router line refuse it. The clause is added last, so audit-only relaxing cannot remove it.
+func TestConsoleTestLLMClauseOnModelsEndpointsFallbackCopiesAndRouters(t *testing.T) {
+	a, b := withEndpoints(model("a", "model-a"), "http://second.svc:8000/v1"), model("b", "model-b")
+	a = withFallback(a, "b")
+	rules := []v1.AccessRule{{ObjectMeta: metav1.ObjectMeta{Name: "all"}, Spec: v1.AccessRuleSpec{AllSignedIn: true, Models: []string{"a", "b", "auto"}}}}
+	res, _ := compileWithRouters([]v1.Model{a, b}, rules, router("auto", "Rules", "b", v1.RouterRoute{Model: "a", Keywords: []string{"x"}}))
+	if m := ConsoleTestLLMMissing(res.Objects); len(m) == 0 {
+		t.Fatal("before the clause is added, the inventory must find every model object and router line")
+	}
+	for name, final := range map[string][]*unstructured.Unstructured{
+		"enforce": res.Objects,
+		"audit": RelaxForAudit(res, nil, func(r *Result) {
+			CompileRouters([]v1.ModelRouter{router("auto", "Rules", "b", v1.RouterRoute{Model: "a", Keywords: []string{"x"}})}, []v1.Model{a, b}, r, route, nil, ClassifierInput{})
+		}),
+	} {
+		AddConsoleTestLLMClause(final)
+		AddConsoleTestLLMClause(final) // twice changes nothing
+		if m := ConsoleTestLLMMissing(final); len(m) != 0 {
+			t.Fatalf("%s: still missing %v", name, m)
+		}
+		objs := byName(final)
+		for obj, want := range map[string]string{
+			"a": `"model:a"`, "a-ep1": `"model:a"`, "b": `"model:b"`,
+			"a-fb1": identity.NoConsoleTest, // a copy of b made for a: it must not accept a test key for b
+		} {
+			o := objs[obj]
+			if o == nil {
+				t.Fatalf("%s: no object %s in %v", name, obj, keys(objs))
+			}
+			e := expr(t, o)
+			if !strings.HasSuffix(e, " && ("+modelClause(o)+")") || !strings.Contains(modelClause(o), want) {
+				t.Errorf("%s: %s: %s, want the clause for %s", name, obj, e, want)
+			}
+		}
+		if strings.Contains(expr(t, objs["a-fb1"]), `"model:b"`) {
+			t.Errorf("%s: a fallback copy must not use modelOf()", name)
+		}
+		routers := 0
+		for _, o := range final {
+			if o.GetLabels()[RouterLabel] == "" {
+				continue
+			}
+			routers++
+			for _, l := range targets(t, o) {
+				if !strings.HasSuffix(l[0], " && ("+identity.NoConsoleTest+")") {
+					t.Errorf("%s: router line %q lacks the refusal", name, l[0])
+				}
+			}
+		}
+		if routers != 1 {
+			t.Errorf("%s: %d router objects", name, routers)
+		}
+	}
+}
+
+func TestConsoleTestLLMMarkIsWrittenAndRemovedByItself(t *testing.T) {
+	r := &Reconciler{Client: fake.NewClientBuilder().Build(), Namespace: "ns", Now: func() time.Time { return time.Unix(0, 0) }}
+	r.Live = r.Client
+	for _, tc := range []struct{ mcp, llm bool }{{true, true}, {true, false}, {false, true}} {
+		if err := r.publishMode(t.Context(), "enforce", "v1", tc.mcp, tc.llm); err != nil {
+			t.Fatal(err)
+		}
+		var cm corev1.ConfigMap
+		if err := r.Live.Get(t.Context(), client.ObjectKey{Namespace: "ns", Name: AccessModeConfigMap}, &cm); err != nil {
+			t.Fatal(err)
+		}
+		if (cm.Data[ConsoleTestMCPKey] == "v1") != tc.mcp || (cm.Data[ConsoleTestLLMKey] == "v1") != tc.llm {
+			t.Errorf("%+v: data %v", tc, cm.Data)
+		}
+	}
+}
+
+func TestLiveLLMClauseNeedsObjectsAmbitOwns(t *testing.T) {
+	desired := agentgatewayModel(model("a", "model-a"), Access{AllSignedIn: true}, route)
+	AddConsoleTestLLMClause([]*unstructured.Unstructured{desired})
+	llmAuth := func(expr string) *unstructured.Unstructured {
+		o := policyWith(LLMAuthPolicy, "traffic", expr)
+		o.SetNamespace("ns")
+		return o
+	}
+	goodAuth := llmAuth(identity.NoConsoleTest + ` || request.path == "/v1/chat/completions"`)
+	mk := func(managed bool, e string, auth *unstructured.Unstructured) client.Reader {
+		o := desired.DeepCopy()
+		o.SetNamespace("ns")
+		if e == "" { // the authorization block is gone
+			unstructured.RemoveNestedField(o.Object, "spec", "policies", "authorization")
+		} else {
+			_ = unstructured.SetNestedStringSlice(o.Object, []string{e}, modelAuthPath...)
+		}
+		o.SetLabels(map[string]string{})
+		o.SetOwnerReferences(nil)
+		if managed {
+			o.SetLabels(map[string]string{"app.kubernetes.io/managed-by": "ambit"})
+		}
+		b := fake.NewClientBuilder().WithObjects(o)
+		if auth != nil {
+			b = b.WithObjects(auth)
+		}
+		return b.Build()
+	}
+	with := expr(t, desired)
+	for name, tc := range map[string]struct {
+		r    client.Reader
+		miss bool
+	}{
+		"own with clause":                    {mk(true, with, goodAuth), false},
+		"own without the clause":             {mk(true, "true", goodAuth), true},
+		"foreign with a copy":                {mk(false, with, goodAuth), true},
+		"absent":                             {fake.NewClientBuilder().WithObjects(goodAuth).Build(), true},
+		"the authorization block is gone":    {mk(true, "", goodAuth), true},
+		"the LLM auth policy is the old one": {mk(true, with, llmAuth(`request.path in ["/v1/chat/completions", "/v1/embeddings"]`)), true},
+		"no LLM auth policy":                 {mk(true, with, nil), true},
+	} {
+		if got := ConsoleTestLLMLiveMissing(t.Context(), tc.r, "ns", []*unstructured.Unstructured{desired}); (len(got) > 0) != tc.miss {
+			t.Errorf("%s: %v", name, got)
 		}
 	}
 }

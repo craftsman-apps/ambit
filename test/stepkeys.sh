@@ -218,8 +218,8 @@ pass "8 MCP: a key gets its owner's tools ($JWT_TOOLS)"
 press() { api POST "/api/test/server/$1/$2" "$3"; }  # press SERVER tools|call JSON -> HTTP status, body in $W/api
 sign_in keycloak user01 user01-test-pass
 # 503 until the controller has published that the test-key rule is in force for the current rules (up to the activation time)
+# (a person has 6 presses a minute and this block uses 6: the last press of the wait is List tools itself, it is not repeated)
 wait_for 150 '[[ $(press time tools "{}") != 503 ]]' || fail "8b the test buttons stay 'gateway not ready': $(cat "$W/api")"
-[[ $(press time tools "{}") == 200 ]] || fail "8b List tools: $(cat "$W/api")"
 [[ $(field 'd["outcome"]') == answered ]] || fail "8b List tools was not answered: $(cat "$W/api")"
 LT=$(field 'd["text"]')
 [[ "$LT" == *get_current_time* && "$LT" != *convert_time* ]] || fail "8b List tools shows more than the rules allow: $LT"
@@ -232,10 +232,19 @@ CT=$(press time call '{"tool":"convert_time"}')
 # a server that no rule names for this person: refused by the gateway (or not tested at all when it has no read-only tool)
 EV=$(press everything tools "{}")
 [[ "$EV" == 409 || ( "$EV" == 200 && $(field 'd["outcome"]') != answered ) ]] || fail "8b a press on a server the person may not use was answered: $EV $(cat "$W/api")"
+# Send test call on the mock model (the rule keys-everyone-mock allows it to everyone; no real provider is called). The probe waits until
+# the gateway has loaded the key, then one chat call is sent through the LLM route.
+mpress() { api POST "/api/test/model/$1/call" "{}"; }  # mpress MODEL -> HTTP status, body in $W/api
+# the controller publishes both readiness marks together, so the wait above covers this button too; the person has 6 presses a minute
+[[ $(mpress mock-echo) == 200 && $(field 'd["outcome"]') == answered ]] || fail "8b Send test call on mock-echo: $(cat "$W/api")"
+[[ $(field 'd["text"]') == mock-echo\ answered* ]] || fail "8b the model answer: $(cat "$W/api")"
+# a Model that only ml-research may use: the gateway's denial of a Model is shown as "No access rule" (a plain 403, as for a key
+# the pod has not loaded, is not: that text says the gateway did not accept the key)
+[[ $(mpress nemotron-3-super) == 200 && $(field 'd["outcome"]') == refused && $(field 'd["text"]') == "No access rule lets you use nemotron-3-super."* ]] || fail "8b a Model the person may not use: $(cat "$W/api")"
 sign_in local admin@ambit.local "$PW"
 [[ $(api GET /api/admin/keys) == 200 ]] || fail "8b all keys: $(cat "$W/api")"
 [[ $(field 'sum(1 for k in d.get("keys", d) if k.get("consoleTest"))') == 0 ]] || fail "8b a console test key is left after the presses: $(head -c 600 "$W/api")"
-pass "8b console test buttons: List tools and Call a tool answered with the owner's rights, a tool the rules do not allow is not answered, no key is left"
+pass "8b console test buttons: List tools, Call a tool and Send test call answered with the owner's rights (a Model the rules do not allow is refused with the rules' text), a tool the rules do not allow is not answered, no key is left"
 
 # 10 · mixed credentials: user09's key in x-api-key plus user01's JWT in Authorization is served as user09
 sign_in keycloak user09 user09-test-pass

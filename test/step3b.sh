@@ -19,7 +19,8 @@ llm() { # llm TOKEN MODEL -> status (retries free-tier 429)
     [[ "$code" == 429 && $i -lt 4 ]] || break; sleep 20
   done; echo "$code"
 }
-expr_of() { kubectl -n "$NS" get agentgatewaymodel "$1" -o jsonpath='{.spec.policies.authorization.policy.matchExpressions[0]}'; }
+# The controller adds the console test-key clause last: "(<rule>) && (!has(apiKey.consoleTest) || ...)". The rule alone is compared here.
+expr_of() { kubectl -n "$NS" get agentgatewaymodel "$1" -o jsonpath='{.spec.policies.authorization.policy.matchExpressions[0]}' | sed -E 's/^\((.*)\) && \(!has\(apiKey\.consoleTest\).*$/\1/'; }
 wait_expr() { for _ in $(seq 1 30); do [[ "$(expr_of "$1")" == "$2" ]] && return 0; sleep 1; done; fail "$1: '$(expr_of "$1")' != '$2'"; }
 ORIG='(has(apiKey.keyId) ? apiKey.groups : (has(jwt.groups) ? jwt.groups : [])).exists(g, g in ["ml-research"])'
 ensure_llm_setup "$NS"

@@ -48,3 +48,11 @@ test("modelProblems: a ready model has none; a degraded one says why", () => {
 test("modelSnippet quotes an address with shell characters", () => {
   assert.match(modelSnippet("http://h/$(id)", "m"), /'http:\/\/h\/\$\(id\)\/v1\/chat\/completions'/);
 });
+
+test("modelTestNote: the button's own words, or why it is off", async () => {
+  const { modelTestNote } = await import("../src/lib/model-detail.ts");
+  assert.match(modelTestNote(false, "gpt-4o"), /off on this installation/);
+  assert.match(modelTestNote(undefined, "gpt-4o"), /off on this installation/);
+  assert.match(modelTestNote(true, "vendor/*"), /wildcard/);
+  assert.match(modelTestNote(true, "gpt-4o"), /works only for this model.*5 minutes.*Console test/s);
+});

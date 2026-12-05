@@ -163,8 +163,8 @@ test("Export CSV holds every page of the current filters, with the call ID", asy
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export CSV" }).click()]);
   const lines = readFileSync(await download.path(), "utf8").trim().split("\n");
   expect(lines).toHaveLength(1201); // the header and 1,200 calls
-  expect(lines[0].endsWith(",ingress,call_id")).toBe(true);
-  expect(lines[1].endsWith('"call-0"')).toBe(true);
+  expect(lines[0].endsWith(",ingress,call_id,masked_places,withheld_reason")).toBe(true);
+  expect(lines[1].endsWith('"call-0","",""')).toBe(true); // then masked_places and withheld_reason, empty here
   const exportQueries = seen.slice(before);
   expect(exportQueries.map((q) => [q.get("model"), q.get("limit"), q.get("offset")])).toEqual([["mock/echo", "1000", "0"], ["mock/echo", "1000", "1000"]]);
   expect(download.suggestedFilename()).toBe("audit-mock_echo-2026-12-03-2026-12-04.csv");

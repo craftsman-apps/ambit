@@ -86,7 +86,7 @@ func TestH4GatewayAndH5Dex(t *testing.T) {
 
 func TestH6ClickHouse(t *testing.T) {
 	v := func(ev map[string]any) *fakeHelm { return &fakeHelm{all: map[string]any{"evidence": ev}} }
-	want(t, one(t, "H6", fx{helm: v(map[string]any{"enabled": false})}), NA, "evidence.enabled is false")
+	want(t, one(t, "H6", fx{helm: v(map[string]any{"enabled": false})}), Warn, "audit is off, so no request is recorded durably (refused ones too)")
 	want(t, one(t, "H6", fx{helm: v(map[string]any{"enabled": true, "clickhouse": map[string]any{"external": map[string]any{"host": "ch.example.com"}}})}), NA, "external ClickHouse ch.example.com")
 	want(t, one(t, "H6", fx{helm: v(map[string]any{"enabled": true}), forward: ok200}), Pass, "ClickHouse answers")
 	want(t, one(t, "H6", fx{helm: &fakeHelm{err: forbidden}}), Unknown, "cannot get secrets in ambit-system (Helm stores the release values there)")

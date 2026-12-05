@@ -151,6 +151,8 @@ ClickHouse (`LogAttributes['client.address']`). For the sign-in host, open a sig
 `kubectl -n ambit-system logs deploy/ambit-auth | grep "no client address"` must print nothing (the line appears when a request reaches it without
 the Gateway's header: then the limits count every caller together).
 
+**Refusals before HTTP are not recorded.** A connection with no PROXY protocol header (when `proxyProtocol` is set), or with a wrong TLS name or protocol, is closed before any HTTP request exists, so it has no Audit record. Ambit does not write a record for it; your load balancer's logs are the place to look. Every refusal after the TLS handshake (a wrong key, a rule, a rate limit) is an Audit record.
+
 **What is tested.** Ambit does not test cloud load balancers in CI. On kind, in CI: a connection with no PROXY header (`direct`); a
 connection that sends a made-up client address in a PROXY header (`proxyProtocol`), on the MCP host (`test/stepfd.sh`, check 8) and on the
 sign-in host (`test/stepoauth.sh`, check 19: five buckets, several made-up addresses, two Gateway pods); and callers that write

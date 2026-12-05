@@ -180,6 +180,8 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	put(2, rec{"ambit.kind": "compression", "ambit.call_id": "call-a", "jwt.email": "ana@example.com", "ambit.compress.part": "0", "ambit.compress.mode": "shorten", "ambit.compress.type": "logs", "ambit.compress.bytes_in": "900", "ambit.compress.bytes_out": "300"})
 	put(3, rec{"ambit.kind": "compression", "ambit.call_id": "call-b", "ambit.compress.part": "0", "ambit.compress.mode": "shorten", "ambit.compress.type": "logs", "ambit.compress.bytes_in": "900", "ambit.compress.bytes_out": "300"})
 	put(4, rec{"ambit.kind": "injection", "ambit.call_id": "call-b", "ambit.injection.rule": "chatml-marker", "ambit.injection.mode": "enforce", "ambit.injection.action": "masked"})
+	put(5, rec{"ambit.kind": "masking", "ambit.call_id": "call-a", "jwt.email": "ana@example.com", "ambit.masking.count": "3", "ambit.masking.method": "tools/call"})
+	put(6, rec{"ambit.kind": "masking", "ambit.call_id": "call-b", "ambit.masking.count": "2", "ambit.masking.method": "tools/call"})
 	for _, email := range []string{"", "ana@example.com"} {
 		got, err := a.Calls(ctx, email, t0.Add(-time.Second), t0.Add(time.Minute), 10, CallFilter{Tool: "get_current_time"})
 		if err != nil || len(got) != 2 {
@@ -187,6 +189,10 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 		}
 		if b, a2 := got[0], got[1]; b.CallID != "call-b" || b.Compression != nil || b.Injection != nil || a2.CallID != "call-a" || a2.Compression == nil || a2.Compression.BytesIn != 900 {
 			t.Errorf("email %q: call-b %+v %+v, call-a %+v", email, b.Compression, b.Injection, a2.Compression)
+		}
+		// The masking record (G4) joins by call ID and person like the others; one without the caller is never tied to a person.
+		if got[0].Masking != nil || got[1].Masking == nil || got[1].Masking.Count != 3 {
+			t.Errorf("email %q: masking of call-b %+v, of call-a %+v", email, got[0].Masking, got[1].Masking)
 		}
 	}
 
@@ -273,5 +279,43 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	}
 	if code, _ := get("refusals=true&approvals=true"); code != http.StatusBadRequest {
 		t.Errorf("refusals and approvals: %d", code)
+	}
+
+	// Guard refusals (#565, G3): ambit-guard denies with status 200 and the error "mcp: mcpGuardrails rejected: <reason>" (measured on
+	// agentgateway v1.7.0). That is a refusal by policy. A result the guard withheld has only mcp.error.code: a failed call, and
+	// the reason is in the guard's withheld record. Tool "guard_echo" keeps these rows out of the other checks.
+	g0 := base.Add(200 * time.Second)
+	putG := func(i int, r rec) {
+		exec(db, "INSERT INTO otel_logs (Timestamp, LogAttributes) VALUES (?, ?)", g0.Add(time.Duration(i)*time.Second), map[string]string(r))
+	}
+	putG(0, mcp("everything", "guard_echo", "tools/call", "ana@example.com", "200", rec{"error": "mcp: mcpGuardrails rejected: rule args-echo: argument message must not contain secret"}))
+	putG(1, mcp("everything", "guard_echo", "tools/call", "ana@example.com", "200", rec{"mcp.error.code": "-32603", "ambit.call_id": "call-w"}))
+	putG(2, mcp("everything", "guard_echo", "tools/call", "ana@example.com", "200", rec{"ambit.call_id": "call-ok"}))
+	putG(3, rec{"ambit.kind": "withheld", "ambit.call_id": "call-w", "jwt.email": "ana@example.com", "ambit.withheld.reason": "masking-failed", "ambit.withheld.method": "tools/call"})
+	putG(4, rec{"ambit.kind": "withheld", "ambit.call_id": "call-ok", "ambit.withheld.reason": "keys-collide"}) // no caller: never tied to a person
+	// A result that the injection check refused: the guard answers PERMISSION_DENIED, agentgateway logs the code -32001 and no text.
+	putG(5, mcp("everything", "guard_echo", "tools/call", "ana@example.com", "200", rec{"mcp.error.code": "-32001", "ambit.call_id": "call-i"}))
+	putG(6, rec{"ambit.kind": "withheld", "ambit.call_id": "call-i", "jwt.email": "ana@example.com", "ambit.withheld.reason": "injection-rejected", "ambit.withheld.method": "tools/call"})
+	// Words of the guard's text in a tool name or a provider's error do not make a failure look like a refusal.
+	putG(7, mcp("everything", "guard_echo", "tools/call", "ana@example.com", "200", rec{"error": "upstream said: mcpGuardrails rejected: not the guard"}))
+	gt0 := g0.Add(-time.Second)
+	gwhich := func(outcome string) []Call {
+		t.Helper()
+		got, err := a.Calls(ctx, "", gt0, gt0.Add(time.Minute), 10, CallFilter{Tool: "guard_echo", Outcome: outcome})
+		n, cerr := a.CountCalls(ctx, "", gt0, gt0.Add(time.Minute), CallFilter{Tool: "guard_echo", Outcome: outcome})
+		if err != nil || cerr != nil || int(n) != len(got) {
+			t.Fatalf("outcome %q: %v %v total %d rows %d", outcome, err, cerr, n, len(got))
+		}
+		return got
+	}
+	if got := gwhich("refused"); len(got) != 2 || !strings.Contains(got[1].Error, "mcpGuardrails rejected: rule args-echo") ||
+		got[0].CallID != "call-i" || got[0].Error != "MCP error -32001" || got[0].Withheld == nil || got[0].Withheld.Reason != "injection-rejected" {
+		t.Errorf("guard refusals are not refused by policy (the newest call first): %+v", got)
+	}
+	if got := gwhich("failed"); len(got) != 2 || got[0].Error != "upstream said: mcpGuardrails rejected: not the guard" || got[1].CallID != "call-w" || got[1].Error != "MCP error -32603" || got[1].Withheld == nil || got[1].Withheld.Reason != "masking-failed" {
+		t.Errorf("withheld result is not a failed call with its reason: %+v", got)
+	}
+	if got := gwhich("allowed"); len(got) != 1 || got[0].CallID != "call-ok" || got[0].Withheld != nil {
+		t.Errorf("the allowed call or a withheld record without a caller: %+v", got)
 	}
 }

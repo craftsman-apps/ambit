@@ -693,6 +693,14 @@ func TestCallReadingMatchesTheAuditPage(t *testing.T) {
 		{Call{Path: "/v1/models", Route: "ambit-system/ambit-llm", Status: "200"}, "Model list", "", "OK"},
 		{Call{Model: "gpt-5", Router: "auto", Label: "coding", Status: "403"}, "LLM request", "auto → gpt-5 (coding)", "Refused by policy"},
 		{Call{Model: "gpt-5", Status: "429", Error: "rate limit exceeded"}, "LLM request", "gpt-5", "Refused by policy"},
+		// ambit-guard (#565): a refusal is status 200 with the gateway's "mcpGuardrails rejected" text; a withheld result has only an MCP error code.
+		{Call{Method: "tools/call", Tool: "echo", Server: "everything", Status: "200", Error: "mcp: mcpGuardrails rejected: rule args-echo: argument message must not contain secret"}, "tools/call · echo", "everything", "Refused by policy"},
+		{Call{Method: "tools/call", Tool: "get_customer", Server: "crm", Status: "200", Error: "MCP error -32603"}, "tools/call · get_customer", "crm", "Failed"},
+		// A result that the guard's injection check refused: its code -32001 (permission denied) is a refusal; the match is anchored.
+		{Call{Method: "tools/call", Tool: "get_injected", Server: "crm", Status: "200", Error: "MCP error -32001"}, "tools/call · get_injected", "crm", "Refused by policy"},
+		{Call{Method: "tools/call", Tool: "get_customer", Server: "crm", Status: "200", Error: "upstream said: mcpGuardrails rejected: not the guard"}, "tools/call · get_customer", "crm", "Failed"},
+		// Any JSON-RPC error of an MCP server is a failed call (before 0.7.0 it counted as OK).
+		{Call{Method: "tools/call", Tool: "get_customer", Server: "crm", Status: "200", Error: "MCP error -32602"}, "tools/call · get_customer", "crm", "Failed"},
 		{Call{Model: "gpt-5", Status: "429", Error: "provider busy"}, "LLM request", "gpt-5", "Failed"},
 		{Call{Model: "gpt-5", Status: "502"}, "LLM request", "gpt-5", "Failed"},
 		{Call{Model: "gpt-5", Status: "403", PromptGuard: "reject"}, "LLM request", "gpt-5", "Refused by prompt guard"},

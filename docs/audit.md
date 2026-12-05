@@ -2,6 +2,8 @@
 
 The **Audit** page (**Evidence → Audit**, admins only) lists the calls that went through the gateway: model requests and MCP tool calls, the refused ones too. It reads the audit trail in ClickHouse (`evidence.enabled: true`). Without it the page says that the audit store did not answer.
 
+**What Audit records, and what it does not.** With audit on, every request that reaches a gateway as an HTTP request is a record, refused ones too, with who made it (when the credential was valid), what it asked for, the status and the reason the gateway or the guard gave. With audit off (the default install) no request is recorded durably. Two kinds of refusal never reach Audit: a connection that is refused before any HTTP request (no PROXY protocol header, a wrong TLS name; see [the public front door](front-door.md#load-balancers-and-the-client-address)), and a request that never reaches the gateway. **Delivery is best effort:** records travel from the gateway to ClickHouse through a collector that drops records under memory pressure or when its queue is full (the alert `AmbitAuditLogsDropped` fires, see [Alerts](alerts.md)), so a missing record does not prove that nothing happened. The guard's own records (compression, injection, masking and withheld results) are best effort in the same way.
+
 ## Search
 
 Press **Search** with no filter to list **all calls** of the period, newest first. No email is needed. The period starts as yesterday and today (UTC); change **From** and **To** (both days are included).
@@ -16,7 +18,7 @@ Every filter is optional. Filters work alone and together; a call must match all
 | **Model** | The model the call used. For a call the gateway refused before it chose a model, the name the client asked for. For a call that went through a [router](routing.md), the router's name matches too |
 | **MCP server** | The server of a tool call, by the name of the `McpServer` |
 | **Tool** | The tool name. Combine it with a server: two servers can have a tool with the same name |
-| **Outcome** | The same outcome as the Outcome column. **OK**; **Refused by policy** (no or bad sign-in, a rule, offboarding, a budget, an unpriced model, or a tool the person may not use); **Failed** (any other error, or a status of 400 and up); or **Would be refused (audit-only mode)** (served, and the rules would have refused it; shown only while [audit-only mode](guides/audit-only.md) is on or the page has such calls). Calls that audit-only mode marks in another way (no verdict, another model, mark missing) are in none of the first three |
+| **Outcome** | The same outcome as the Outcome column. **OK**; **Refused by policy** (no or bad sign-in, a rule, offboarding, a budget, an unpriced model, a tool the person may not use, a call that `ambit-guard` refused, or a result that the [injection guard](concepts.md#injection-guard) refused); **Failed** (any other error, or a status of 400 and up; this includes a JSON-RPC error that an MCP server answered, shown as `MCP error <code>`, which counted as OK before 0.7.0, and a result that the guard could not check); or **Would be refused (audit-only mode)** (served, and the rules would have refused it; shown only while [audit-only mode](guides/audit-only.md) is on or the page has such calls). Calls that audit-only mode marks in another way (no verdict, another model, mark missing) are in none of the first three |
 | **Key** | The calls made with one key. See below |
 | **Called with** | **Service accounts** (every call made with a [service account](service-accounts.md) key), **Personal and agent keys**, or **Sign-in tokens** |
 | **Agent**, **Declared platform** | Calls of one [agent](agents.md), or of agents that declare one platform |
@@ -41,8 +43,8 @@ Each call is one line in the table: the time, what it was, the server or model, 
 - the time (UTC), and who made it: a person, a service account, or an agent with its mode, its declared platform (what the owner said; Ambit does not check it), the owner when the key was made, and the owner now;
 - what it was called with (a personal or agent key, a service account key, a sign-in token) and the key ID, never a key;
 - the entrance (private or public), the request, and the **MCP server** or **model**, each a link to its page;
-- the outcome and the reason, and, in [audit-only mode](guides/audit-only.md), the verdict and the version of the rules;
-- what the prompt guard did, the injection rules that found something, and the result compression lines (never the content of a result);
+- the outcome and the reason (a call that `ambit-guard` refused shows the guard's rule and reason, for example `rule limit-message: argument message must not contain secret`, and counts as **refused**; a result that the injection guard refused counts as **refused** too (`MCP error -32001`), and a result that the guard could not check counts as **failed** (`MCP error -32603`), each with the reason of the withhold from the guard's record), and, in [audit-only mode](guides/audit-only.md), the verdict and the version of the rules;
+- what the prompt guard did, the injection rules that found something, the result compression lines, how many places the guard **masked** in the result, and the **reason** when the guard **withheld** the result (never the content of a result);
 - the tokens, and the call ID.
 
 ![The call panel next to the Audit table: an MCP call with its injection finding and its compressed result.](assets/console/audit-call.png)
@@ -71,7 +73,7 @@ Example: `/audit?server=github&outcome=refused&from=2026-12-03&to=2026-12-04` li
 
 ## Export CSV
 
-**Export CSV** exports exactly the current filters: all pages of the search, not only the page you see, up to the newest 10,000 calls. The export ends at the moment you press the button, so new calls do not shift its pages (a call the collector stores late, with an older time, can still move the pages by one). If **Only results with an injection finding** is ticked, the file holds only those calls. If there are more, the page says so; narrow the period or the filters. The last column is `call_id`.
+**Export CSV** exports exactly the current filters: all pages of the search, not only the page you see, up to the newest 10,000 calls. The export ends at the moment you press the button, so new calls do not shift its pages (a call the collector stores late, with an older time, can still move the pages by one). If **Only results with an injection finding** is ticked, the file holds only those calls. If there are more, the page says so; narrow the period or the filters. The last columns are `call_id`, `masked_places` (how many places the guard masked) and `withheld_reason`.
 
 ## Two other searches
 
@@ -102,7 +104,7 @@ The refusals list shows each refusal that is not a call to a gateway: a refused 
 
 `invalidKey=true`, `approvals=true` and `refusals=true` are separate searches and do not mix with the filters above or with each other. `refusals=true` takes `email`, `from` and `to`, and answers `{refusals, email, from, to, limited}`: the newest 1000 refusals first, `limited` is `true` when there are more. Each refusal has `time`, `area`, `reason`, `actor`, `role`, `route`, `status`, `agent`, `grant`, `client`, `source` and `suppressed`.
 
-The answer has `calls`, the `total` of calls that match (without `limit` and `offset`), `limit`, `offset`, and `limited`, which is `true` when more calls match than the answer holds. If only the count fails (for example a time-out on a very large period), the calls are still returned, `total` is `null` and `limited` is `true` when the answer is full. It also repeats the filters. Each call has `callId` (the gateway's ID of the call; absent for calls from before 0.5.0), `time`, `email`, `server`, `tool`, `model`, `status`, `error`, `keyId`, `identity`, the token counts and the fields described in [Agents](agents.md#audit).
+The answer has `calls`, the `total` of calls that match (without `limit` and `offset`), `limit`, `offset`, and `limited`, which is `true` when more calls match than the answer holds. If only the count fails (for example a time-out on a very large period), the calls are still returned, `total` is `null` and `limited` is `true` when the answer is full. It also repeats the filters. Each call has `callId` (the gateway's ID of the call; absent for calls from before 0.5.0), `masking` (`{"count": 3}`: how many places the guard masked in the result; absent when nothing was masked or without `evidence.enabled`), `withheld` (`{"reason": "injection-rejected"}`: why the guard withheld the result, see [Withheld results](concepts.md#withheld-results); absent otherwise), `time`, `email`, `server`, `tool`, `model`, `status`, `error`, `keyId`, `identity`, the token counts and the fields described in [Agents](agents.md#audit).
 
 ```sh
 # The refused calls of the last two days, 100 at a time (second page):

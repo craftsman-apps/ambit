@@ -10,8 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -77,7 +77,7 @@ type cliRequest struct {
 	secret  [32]byte
 	want    cliKeyRequest
 	machine string
-	from    string // the client address of the start, as the console saw it
+	from    string // the client address of the start, as the gateway wrote it ("" when the request has none)
 	fwd     string // X-Forwarded-For of the start, as reported by a proxy (not trusted)
 	created time.Time
 	expires time.Time
@@ -207,6 +207,19 @@ func (s *CLISignIn) Start(want cliKeyRequest, machine, from, fwd string) (userCo
 	return showCode(r.code), secret, nil
 }
 
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// sharedAddr says whether the address is one that many callers can have in common: private (10/8, 172.16/12, 192.168/16, fc00::/7),
+// loopback, link-local, shared address space (100.64/10), unspecified or multicast. "" and text that is no address are not shared.
+func sharedAddr(s string) bool {
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return false
+	}
+	a = a.Unmap()
+	return a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() || cgnat.Contains(a)
+}
+
 // byCode finds the request of a code, comparing every code so that the time does not tell which one is close.
 func (s *CLISignIn) byCode(code string) *cliRequest {
 	var found *cliRequest
@@ -272,6 +285,11 @@ type cliView struct {
 	Machine string    `json:"machine"`
 	Asked   time.Time `json:"asked"`
 	Expires time.Time `json:"expires"`
+	From    string    `json:"from,omitempty"` // the address that started the request, as the gateway saw it
+	// FromShared is true when From is a private, loopback, link-local or shared address: inside the cluster or a company
+	// network, where a node or a load balancer often replaces the caller's address with its own. The page then says that
+	// the address does not show who started the command.
+	FromShared bool `json:"fromShared,omitempty"`
 }
 
 // Lookup finds the request of a typed code for the session. A wrong code counts against the person (every session of
@@ -311,7 +329,7 @@ func (s *CLISignIn) Lookup(sess Session, typed string) (cliView, cliInfo, error)
 			}
 			info := r.info()
 			info.First = first
-			return cliView{ID: r.id, Name: r.want.Name, Scope: r.want.Scope, Days: r.want.Days, Machine: r.machine, Asked: r.created, Expires: r.expires}, info, nil
+			return cliView{ID: r.id, Name: r.want.Name, Scope: r.want.Scope, Days: r.want.Days, Machine: r.machine, Asked: r.created, Expires: r.expires, From: r.from, FromShared: sharedAddr(r.from)}, info, nil
 		}
 		r.state = "cancelled"
 		reason = "code-cancelled"
@@ -565,13 +583,11 @@ func (c *Catalog) refuseDeviceSignInOff(w http.ResponseWriter, r *http.Request) 
 	return true
 }
 
-// clientAddress is the address of the caller as the console sees it, and the X-Forwarded-For header as a proxy
-// reported it (not trusted: anyone can send it). Both are only for the history and the log.
+// clientAddress is the address of the caller as the gateway wrote it in the oauth.ClientAddrHeader header ("" when there is none:
+// r.RemoteAddr is the gateway's, and is not the caller's), and the X-Forwarded-For header as a proxy reported it (not trusted:
+// anyone can send it). Both are only for the history, the log and the confirmation page.
 func clientAddress(r *http.Request) (from, forwarded string) {
-	from = r.RemoteAddr
-	if h, _, err := net.SplitHostPort(from); err == nil {
-		from = h
-	}
+	from = callerAddress(r)
 	forwarded = r.Header.Get("X-Forwarded-For")
 	if len(forwarded) > 200 {
 		forwarded = forwarded[:200]

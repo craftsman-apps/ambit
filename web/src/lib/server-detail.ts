@@ -17,7 +17,7 @@ export const rulesNamingServer = (rules: RuleView[], server: string): RuleUse[] 
     const limited = live.some((s) => s.arguments?.length) ? " (with limits on the arguments)" : "";
     const tools = all ? "all tools" : [...new Set(live.flatMap((s) => s.tools ?? []))].join(", ");
     const off = dropped.length ? "A grant with limits on the arguments is not applied: it needs protection (ambit-guard), which is off." : "";
-    return [{ rule: r.name, what: live.length ? tools + limited + (off ? `. ${off}` : "") : off, who: ruleWho(r) }];
+    return [{ rule: r.name, what: live.length ? tools + limited + (off ? `. ${off}` : "") : off, who: ruleWho(r), ...(live.length ? {} : { none: true as const }) }];
   });
 
 // The state of one tool of a server. The controller lists a tool in changedTools when its definition differs from the

@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { key } from "./agents-mock";
 import { model, setup, snap, panel, row, signInIfLive } from "./detail-mock";
 
 // The detail kit's contract (issue 479): the click rule, URL and Back, keyboard, the states of an object, accessibility.
@@ -190,6 +191,13 @@ test.describe("keyboard", () => {
     await expect(page.locator("[data-row]").first()).toHaveAccessibleDescription("Enter opens the page");
   });
 
+  test("on a phone a server row says it opens the page", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setup(page);
+    await page.goto("/servers");
+    await expect(page.locator("[data-row]").first()).toHaveAccessibleDescription("Enter opens the page");
+  });
+
   // F8: Back while the panel heading has the focus closes the panel; the focus goes to the row, not to the page.
   test("Back with the focus in the panel returns the focus to the row", async ({ page }) => {
     await setup(page);
@@ -200,6 +208,43 @@ test.describe("keyboard", () => {
     await page.goBack();
     await expect(panel(page)).toHaveCount(0);
     await expect(row(page, "free-model")).toBeFocused();
+  });
+
+  // Codex review of the PR: the rule panel has no [data-quick-look], and the tablet drawer gives the focus back to its opener.
+  test("Back from a rule's panel returns the focus to the rule's row", async ({ page }) => {
+    await setup(page);
+    await page.goto("/access-rules");
+    await row(page, "eng-models").focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\?rule=eng-models$/);
+    await page.goBack();
+    await expect(page).not.toHaveURL(/rule=/);
+    await expect(row(page, "eng-models")).toBeFocused();
+  });
+
+  test("on a tablet, Back after the arrows returns the focus to the rule that was selected last", async ({ page }) => {
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await setup(page);
+    await page.goto("/access-rules");
+    await row(page, "eng-models").focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("dialog").getByRole("heading", { name: "eng-models" }).focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(page).toHaveURL(/\?rule=eng-time$/);
+    await page.goBack();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(row(page, "eng-time")).toBeFocused();
+  });
+
+  test("a deep link to a key that is not drawn yet leaves one row with the Tab stop", async ({ page }) => {
+    const id = (i: number) => "aaaaaaaaa" + [...i.toString(6).padStart(3, "0")].map((c) => String(+c + 2)).join(""); // 12 characters of a-z and 2-7
+    const keys = Array.from({ length: 201 }, (_, i) => key({ id: id(i), name: `key ${i}`, owner: `user${i}@example.com` }));
+    await setup(page, { role: "admin" });
+    await page.route("**/api/admin/keys", (r) => r.fulfill({ status: 200, contentType: "application/json",
+      body: JSON.stringify({ settings: { enabled: true, inactivityDays: 30, maxDays: 90, lastUsedAvailable: true }, keys, urls: {} }) }));
+    await page.goto(`/settings/keys?key=${id(200)}`);
+    await expect(page.locator("[data-row]")).toHaveCount(200);
+    await expect(page.locator("[data-row][tabindex='0']")).toHaveCount(1);
   });
 
   test("Tab reaches a row; Enter opens the quick look and moves focus to its heading; the arrows move the selection; Esc closes and returns to the row", async ({ page }) => {

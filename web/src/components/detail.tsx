@@ -57,7 +57,8 @@ const focusRow = (name: string) => setTimeout(() => document.querySelector<HTMLE
 // a tablet, not drawn on a phone. SideLayout owns its width, its close-on-Esc drawer and its accessible name.
 // opts.page false: the kind has no page, so a row click at phone width keeps the panel. opts.drop: query parameters
 // that a row click removes (the access rules list drops ?edit=, so the form closes when another rule is chosen).
-export function useQuickLook(kind: Kind, names: string[], pagePath: (name: string) => string, opts: { page?: boolean; drop?: string[] } = {}) {
+// opts.hint false: no panel shows for this result (Audit's invalid-key list), so a row says nothing about Enter.
+export function useQuickLook(kind: Kind, names: string[], pagePath: (name: string) => string, opts: { page?: boolean; drop?: string[]; hint?: boolean } = {}) {
   const { param } = kinds[kind];
   const search = useSearch({ strict: false }) as Record<string, unknown>;
   const selected = typeof search[param] === "string" ? (search[param] as string) : undefined;
@@ -77,21 +78,19 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
   // Esc can reach close() twice (this list and the tablet drawer both listen); the guard lets it run once per selection.
   const closed = useRef<string | undefined>(undefined);
   useEffect(() => { closed.current = undefined; }, [selected]);
-  // F8: the panel closed while the focus was in it, and nothing moved the focus (Back, or a link to another address): the
-  // focus fell to the page. It goes to the row that was open. focusin is the only way to know where the focus was, because
-  // nothing is sent when a focused element is removed.
-  const focusInPanel = useRef(false);
+  // F8: the panel closed (Back, or a link to another address) and nothing moved the focus: it fell to the page, or the tablet
+  // drawer gave it back to the row that opened it, not the row that was selected last. It goes to the row that was open.
+  // After a frame, so the drawer has finished giving the focus back.
   const lastSelected = useRef(selected);
-  useEffect(() => {
-    const onIn = (e: FocusEvent) => { focusInPanel.current = e.target instanceof HTMLElement && !!e.target.closest("[data-quick-look]"); };
-    document.addEventListener("focusin", onIn);
-    return () => document.removeEventListener("focusin", onIn);
-  }, []);
   useEffect(() => {
     const was = lastSelected.current;
     lastSelected.current = selected;
-    if (was !== undefined && selected === undefined && focusInPanel.current && (!document.activeElement || document.activeElement === document.body)) focusRow(was);
-    if (selected === undefined) focusInPanel.current = false;
+    if (was === undefined || selected !== undefined) return;
+    const id = requestAnimationFrame(() => {
+      const a = document.activeElement;
+      if (!a || a === document.body || (a instanceof HTMLElement && a.dataset.row !== undefined && a.dataset.row !== was)) focusRow(was);
+    });
+    return () => cancelAnimationFrame(id);
   }, [selected]);
   // F3: the one row that is in the Tab order.
   const [lastRow, setLastRow] = useState<string | undefined>(undefined);
@@ -140,7 +139,7 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
     // Spread on the row's <tr>: one row is in the Tab order (the others are reached with the arrows), it opens with Enter, Space
     // or a click; links and buttons inside keep their own click.
     rowProps: (name: string) => ({
-      tabIndex: name === tabStop ? 0 : -1, "data-row": name, "aria-current": selected === name ? ("true" as const) : undefined, "aria-describedby": ROW_HINT_ID,
+      tabIndex: name === tabStop ? 0 : -1, "data-row": name, "aria-current": selected === name ? ("true" as const) : undefined, "aria-describedby": opts.hint === false ? undefined : opts.page !== false && layout === "phone" ? PAGE_HINT_ID : ROW_HINT_ID,
       onFocus: (e: React.FocusEvent) => { if (e.target === e.currentTarget) setLastRow(name); },
       onClick: (e: React.MouseEvent) => { if (!(e.target as HTMLElement).closest("a, button, input, select, textarea, summary")) open(name); },
       onKeyDown: (e: React.KeyboardEvent) => { if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) { e.preventDefault(); open(name, true); } },
@@ -171,11 +170,11 @@ export function QuickLook({ fullPage, onClose, top, children }: { fullPage?: str
 }
 
 // F4: what Enter does on a row, said once for the whole list (the rows point at it with aria-describedby). Not drawn on
-// the page: a description may refer to hidden text. A phone opens the page, not a panel.
+// the page: a description may refer to hidden text. A kind with a page opens it on a phone, not a panel.
 export const ROW_HINT_ID = "row-hint";
-export function RowHint({ phoneOpensPage }: { phoneOpensPage: boolean }) {
-  const phone = useLayout() === "phone";
-  return <span id={ROW_HINT_ID} hidden>{phone && phoneOpensPage ? "Enter opens the page" : "Enter opens a quick look"}</span>;
+export const PAGE_HINT_ID = "row-hint-page";
+export function RowHint() {
+  return <><span id={ROW_HINT_ID} hidden>Enter opens a quick look</span><span id={PAGE_HINT_ID} hidden>Enter opens the page</span></>;
 }
 
 // ---- Page side ----------------------------------------------------------------------------------------------------

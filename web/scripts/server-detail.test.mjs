@@ -59,8 +59,10 @@ test("rulesNamingServer: with protection off a grant with argument limits is tol
   const only = rule({ name: "args", reason: off, groups: ["eng"], servers: [{ name: "time", tools: ["a"], arguments: [{ tool: "a" }] }] });
   const mixed = rule({ name: "mixed", reason: off, groups: ["eng"], servers: [{ name: "time", tools: ["a"], arguments: [{ tool: "a" }] }, { name: "time", tools: ["b"] }, { name: "other", arguments: [{ tool: "x" }] }] });
   const [a] = rulesNamingServer([only], "time");
+  assert.equal(a.none, true); // the page does not say the rule "lets in" anyone
   assert.match(a.what, /^A grant with limits on the arguments is not applied: it needs protection \(ambit-guard\), which is off\.$/);
   const [m] = rulesNamingServer([mixed], "time");
+  assert.equal(m.none, undefined);
   assert.equal(m.what, "b. A grant with limits on the arguments is not applied: it needs protection (ambit-guard), which is off.");
   // another reason, or protection on: the limits are enforced, so the grant is told as before
   const on = rule({ name: "ok", reason: "Valid", groups: ["eng"], servers: [{ name: "time", tools: ["a"], arguments: [{ tool: "a" }] }] });

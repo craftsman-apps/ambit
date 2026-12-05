@@ -167,7 +167,7 @@ export function AuditPage() {
   const hasInjection = all.some((c) => c.injection);
   const hasVerdicts = all.some((c) => c.outcome === "would-refuse" || c.outcome === "other-model" || c.outcome === "mark-missing");
   const shown = all.filter((c) => !onlyInjection || q?.invalidKey || c.injection); // the injection findings are read after the page is chosen: this page only
-  const ql = useQuickLook("call", shown.map(callKey), () => "/audit", { page: false });
+  const ql = useQuickLook("call", shown.map(callKey), () => "/audit", { page: false, hint: !(addr?.badKey || q?.approvals || q?.refusals || q?.invalidKey) });
   const go = (f: Form, p: number, proto: boolean) => navigate({ search: toAddress(f, p, proto) });
   const search = (e: React.FormEvent) => {
     e.preventDefault();

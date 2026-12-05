@@ -37,7 +37,7 @@ function WhoCanUse({ s }: { s: ServerView }) {
       {named.length === 0
         ? <Empty>{noRuleText("server", audit)} {admin && <Link to="/access-rules/new" search={{ server: s.name }} className={linkClass}>New rule with this server</Link>}</Empty>
         : <ul className="space-y-1">{named.map((r) => <li key={r.rule}><Link to="/access-rules" search={{ rule: r.rule }} className={`font-mono ${linkClass}`}>{r.rule}</Link>{" "}
-            <span className="text-muted">lets in {r.who}: {r.what}</span></li>)}</ul>}
+            <span className="text-muted">{r.none ? `names ${r.who}, but no grant of this server is applied. ${r.what}` : `lets in ${r.who}: ${r.what}`}</span></li>)}</ul>}
     </Section>
   );
 }

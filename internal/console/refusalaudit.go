@@ -35,7 +35,10 @@ const refusalsSelect = `SELECT Timestamp, LogAttributes['ambit.refusal.area'], L
        LogAttributes['ambit.agent'], LogAttributes['ambit.grant_id'], LogAttributes['ambit.refusal.client'], LogAttributes['ambit.refusal.source'],
        toUInt32OrZero(LogAttributes['ambit.refusal.suppressed'])
 FROM otel_logs
-WHERE LogAttributes['ambit.kind'] = '` + refusal.Kind + `'
+WHERE ` + refusalsWhere
+
+// refusalsWhere keeps the refusal records of the period [from, to), of one person when email is not empty. The export's row count uses it too.
+const refusalsWhere = `LogAttributes['ambit.kind'] = '` + refusal.Kind + `'
   AND Timestamp >= {from:DateTime64(9)} AND Timestamp < {to:DateTime64(9)}
   AND ({email:String} = '' OR lower(LogAttributes['ambit.actor']) = lower({email:String}))`
 

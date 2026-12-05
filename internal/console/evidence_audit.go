@@ -46,10 +46,11 @@ FROM otel_logs
 WHERE ` + evidenceCallsWhere + `
 ORDER BY Timestamp`)
 
-// evidenceCountSQL counts the rows of calls.csv and compression.csv, the files that can be large, for the maxRows check.
+// evidenceCountSQL counts the rows of calls.csv, compression.csv and refusals.csv, the files that can be large, for the maxRows check.
 const evidenceCountSQL = `SELECT count() FROM otel_logs
 WHERE (` + evidenceCallsWhere + `)
-   OR (` + evidenceCompressionWhere + `)`
+   OR (` + evidenceCompressionWhere + `)
+   OR (` + refusalsWhere + `)`
 
 const evidenceAppSQL = appEventsSelect + `
 ORDER BY Timestamp`

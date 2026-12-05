@@ -16,12 +16,14 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/otlplog"
+	"github.com/craftsman-apps/ambit/internal/refusal"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -475,8 +477,17 @@ func (c *Catalog) recordRefused(ctx context.Context, s Session, server, kind, to
 // recordNotReadOnly writes the console-test record of a press that asks for a tool the console does not test (it is not
 // marked read-only), or for a server that has no such tool: refused before any key exists.
 func (c *Catalog) recordNotReadOnly(s Session, server, kind, reason string) {
+	// Like every refusal that needs no key, it is limited per person, so a loop of presses cannot fill the queue of the other records.
+	ev, ok := c.recorder().Admit(refusal.Event{Area: "console-test", Reason: reason, Actor: s.Email, Route: server + "/" + kind})
+	if !ok {
+		return
+	}
 	slog.Info("console test refused", "person", s.Email, "server", server, "action", kind, "reason", reason)
-	c.sendTestRecord(s, server, kind, "", otlplog.Str("ambit.test.outcome", "console-refused"), otlplog.Str("ambit.test.reason", reason))
+	more := []*commonpb.KeyValue{otlplog.Str("ambit.test.outcome", "console-refused"), otlplog.Str("ambit.test.reason", reason)}
+	if ev.Suppressed > 0 {
+		more = append(more, otlplog.Str("ambit.refusal.suppressed", strconv.Itoa(ev.Suppressed)))
+	}
+	c.sendTestRecord(s, server, kind, "", more...)
 }
 
 func (c *Catalog) sendTestRecord(s Session, server, kind, tool string, more ...*commonpb.KeyValue) {

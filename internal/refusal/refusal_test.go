@@ -84,3 +84,16 @@ func TestManyDifferentRefusalsStayBounded(t *testing.T) {
 func TestWithoutSendTheLogLineIsEnough(t *testing.T) {
 	(&Recorder{}).Refused(Event{Area: KeyCreate, Reason: "offboarded"}) // must not panic
 }
+
+// An address that holds a key (an identity provider could send one) is never written as the person.
+func TestAKeyIsNeverTheActor(t *testing.T) {
+	var got []*logspb.LogRecord
+	rec := &Recorder{Send: func(r *logspb.LogRecord) { got = append(got, r) }}
+	rec.Refused(Event{Area: OAuthSignIn, Reason: "email_unverified", Actor: "ambit_abcdefghijklmnopqrstuvwx@acme.com"})
+	if len(got) != 1 || attrs(got[0])["ambit.actor"] != "(not shown)" {
+		t.Errorf("%v", got)
+	}
+	if ev, ok := rec.Admit(Event{Area: "console-test", Reason: "x", Actor: "ambit_k@acme.com"}); !ok || ev.Actor != "(not shown)" {
+		t.Errorf("%+v %v", ev, ok)
+	}
+}

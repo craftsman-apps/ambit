@@ -8,6 +8,7 @@ package refusal
 import (
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -109,10 +110,8 @@ func (r *Recorder) now() time.Time {
 
 // Refused logs and records ev. It never blocks and never fails: the answer to the caller does not depend on it.
 func (r *Recorder) Refused(ev Event) {
-	now := r.now()
-	ev.Time = now
-	ev.Suppressed = 0
-	if !r.allow(&ev, now) {
+	ev, ok := r.Admit(ev)
+	if !ok {
 		return
 	}
 	log := r.Log
@@ -124,6 +123,19 @@ func (r *Recorder) Refused(ev Event) {
 	if r.Send != nil {
 		r.Send(Record(ev))
 	}
+}
+
+// Admit applies the limit to ev without writing anything: it returns ev with its time and the count of the refusals left out
+// since the last one (Suppressed), and false when ev must not be recorded now. The actor is never a key: an identity provider
+// could send an address that holds one, and a record must not.
+func (r *Recorder) Admit(ev Event) (Event, bool) {
+	now := r.now()
+	ev.Time = now
+	ev.Suppressed = 0
+	if strings.Contains(ev.Actor, "ambit_") {
+		ev.Actor = "(not shown)"
+	}
+	return ev, r.allow(&ev, now)
 }
 
 // allow says whether ev is recorded now, and puts the count of the ones left out since the last record into ev.

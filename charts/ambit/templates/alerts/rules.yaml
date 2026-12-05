@@ -220,6 +220,20 @@ metadata:
 spec:
   selector: { matchLabels: { app.kubernetes.io/name: ambit-console } }
   podMetricsEndpoints: [{ port: metrics }]
+{{- if (.Values.oauth | default dict).enabled }}
+---
+# ambit-auth's /metrics (ambit_auth_audit_send_failures_total), on its ops port.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ambit-auth
+  {{- with .Values.alerts.labels }}
+  labels: {{ toJson . }}
+  {{- end }}
+spec:
+  selector: { matchLabels: { app.kubernetes.io/name: ambit-auth } }
+  podMetricsEndpoints: [{ port: ops }]
+{{- end }}
 ---
 # The controller's /metrics (ambit_controller_record_dropped_total), on its metrics port.
 apiVersion: monitoring.coreos.com/v1

@@ -90,13 +90,13 @@ Fields (`LogAttributes`): `ambit.kind` (`refusal`), `ambit.refusal.area`, `ambit
 | `console-api` | A console API request answered with `401` or `403` | `not_signed_in` (`401`), `not_allowed` (`403`: the role is not enough, or a rule of the route). `ambit.refusal.route` names the route |
 | `cli-sign-in` | `ambit key create` and the page `/cli` | `wrong_code`, `locked_out`, `locked_out_all`, `open_budget`, `code_not_usable`, `code_cancelled`, `request_not_found`, `poll_after_deny`, `poll_expired`, `poll_too_fast`, `start_too_fast`, `grant_expired`, `different_key` (the key that was made is not the one the person approved) |
 | `key-create` | A personal key or service account key that the console would not make | `offboarded`, `keys_off`, `service_accounts_off`, `key_limit`, `not_allowed`, `sign_in_again` |
-| `agent-create` | An agent or an agent key that the console would not make | `offboarded`, `agents_off`, `agent_limit`, `not_allowed`, `sign_in_again` |
+| `agent-create` | An agent or an agent key that the console would not make | `offboarded`, `agents_off`, `agent_limit`, `agent_not_active`, `not_allowed`, `sign_in_again` |
 
 Press of the **Test** button on a tool that is not read-only: the record is a `console-test` record with `ambit.test.outcome` `console-refused` and `ambit.test.reason` `tool not read-only` or `no read-only tool` (see [API keys](api-keys.md)).
 
 A refusal that has its own record is not written twice: the refused steps of an MCP app request (`*-refused`, above) and the refused test presses keep their records. The page `GET /api/me` answers `401` to a browser that is not signed in; that is its normal answer and is not recorded.
 
-A loop must not flood the record. The same refusal (same area, reason, person, route and address) is recorded 5 times at once and then once every 10 seconds. The repeats that were left out are counted in `ambit.refusal.suppressed` of the next record of the same refusal. A record never holds a key, a token, a password, a code a person typed, or the content of a request.
+A loop must not flood the record. The same refusal (same area, reason, person, route and address) is recorded 5 times at once and then once every 10 seconds. The repeats that were left out are counted in `ambit.refusal.suppressed` of the next record of the same refusal. If the loop stops, the last repeats are counted only when the same refusal happens again, so the count can be missing; and when very many different refusals are tracked at once (more than 4096), the count of the repeats can be shared between them. The limit applies to the `console-test` refusals above in the same way. If a sign-in address holds an Ambit key, the record shows the person as `(not shown)`. A record never holds a key, a token, a password, a code a person typed, or the content of a request.
 
 Example query: who was refused in the last 7 days, and why.
 

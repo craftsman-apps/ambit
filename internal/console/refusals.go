@@ -149,6 +149,8 @@ func noteCreateRefusal(ctx context.Context, area string, err error) {
 		reason = "key_limit"
 	case errors.Is(err, ErrAgentLimit):
 		reason = "agent_limit"
+	case errors.Is(err, ErrAgentNotActive):
+		reason = "agent_not_active"
 	case errors.Is(err, ErrNotAllowed):
 		reason = "not_allowed"
 	case errors.Is(err, ErrSignInAgain):

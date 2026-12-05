@@ -224,6 +224,28 @@ func TestConsoleTestRefusalsForToolsThatAreNotReadOnlyAreRecorded(t *testing.T) 
 	}
 }
 
+// A loop of such presses is limited like the other refusals: 5 records, the rest counted into the next one.
+func TestConsoleTestRefusalsAreRateLimited(t *testing.T) {
+	f := newTestFixture(t)
+	sink := f.withAuditSink(t)
+	ck := f.cookie("user01@acme.com", RoleViewer)
+	for i := 0; i < 50; i++ {
+		f.call(t, "POST", "/api/test/server/crm/call", ck, map[string]any{"tool": "wipe"})
+	}
+	sink.rec.Flush()
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	n := 0
+	for _, r := range sink.got {
+		if r["ambit.kind"] == "console-test" {
+			n++
+		}
+	}
+	if n != 5 {
+		t.Errorf("%d console-test records for 50 presses, want 5", n)
+	}
+}
+
 // G8: the refusals of the device sign-in are recorded: wrong codes (and the lockout after them), a cancelled code, a poll
 // after Deny, a poll of an expired request, and a key that is not the one the person approved. No record holds a code or a secret.
 func TestCLISignInRefusalsAreRecorded(t *testing.T) {

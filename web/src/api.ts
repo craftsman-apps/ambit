@@ -159,7 +159,7 @@ export async function sendJSON(method: string, url: string, body?: unknown) {
 // not asked again at each click. A page that shows the list keeps staleTime 0 and reads it again when it opens or gets focus;
 // a change made in the console refreshes its list at once (mutations invalidate their keys).
 export const ATTENTION_STALE = 30_000;
-type Fresh = { staleTime?: number };
+type Fresh = { staleTime?: number; enabled?: boolean };
 export const useModels = (o?: Fresh) => useQuery({ queryKey: ["models"], ...o, queryFn: () => getJSON<ModelView[]>("/api/models") });
 export const useRules = (o?: Fresh) => useQuery({ queryKey: ["rules"], ...o, queryFn: () => getJSON<RuleView[]>("/api/access-rules") });
 export type GroupView = { name: string; source: "rules" | "sign-in" | "both" };

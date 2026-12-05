@@ -72,13 +72,18 @@ agent() {
   KEY=$(field 'd["key"]'); KID=$(field 'd["view"]["id"]')
 }
 
-# gateway_logs: the last two minutes of the public gateway, the time server's proxy and the time server, for a failure that the
-# test's own output cannot explain (issue #562: the allowed call answered Timeout, and the CI log had no log of these pods).
+# gateway_logs: what the test's own output cannot explain when the allowed call fails (issue #562: it answered Timeout; ToolHive's
+# proxy writes "Timeout" for a cancelled request too, for example when its MCP server pod was replaced, and the CI log had no log
+# of these pods). The pods that carry the call with their age, the events of the last minutes, and the last two minutes of logs
+# of the public gateway, the time server's proxy and the time server (also of its previous container).
 gateway_logs() {
   local w
+  echo "--- pods of the call: $(date -u +%T)"; kubectl -n "$NS" get pods -o wide 2>&1 | grep -E 'NAME|ambit-public|^time|mcp-time' || true
+  echo "--- events (last 40)"; kubectl -n "$NS" get events --sort-by=.lastTimestamp 2>&1 | tail -40 || true
   for w in deploy/ambit-public deploy/time pod/time-0; do
     echo "--- kubectl logs $w --since=2m (last 60 lines)"; kubectl -n "$NS" logs "$w" --since=2m --tail=60 --all-containers 2>&1 || true
   done
+  echo "--- kubectl logs pod/time-0 --previous"; kubectl -n "$NS" logs pod/time-0 --previous --tail=30 --all-containers 2>&1 || true
 }
 
 # replay HEADER-NAME VALUE-PREFIX PROTOCOL: the platform's request shape with the agent's key in the header it is told to use.

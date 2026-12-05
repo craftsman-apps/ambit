@@ -149,3 +149,30 @@ func TestListGroupsIsAdminOnlyAndMergesSources(t *testing.T) {
 		t.Fatalf("%d %+v, want %+v", r.Code, got, want)
 	}
 }
+
+// Malformed JSON in the groups ConfigMap must read as "cannot read", not as "never seen".
+func TestLastSeenReportsMalformedJSON(t *testing.T) {
+	for name, raw := range map[string]string{"cut off": `[{"name":"ml","lastSeen":"2026-01-02"`, "wrong shape": `{"ml":"2026-01-02"}`, "text": `not json`} {
+		t.Run(name, func(t *testing.T) {
+			g, c := newGroupStore(t, "2026-02-01")
+			cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: groupsConfigMap, Namespace: testNS}, Data: map[string]string{"groups": raw}}
+			if err := c.Create(t.Context(), cm); err != nil {
+				t.Fatal(err)
+			}
+			if seen, err := g.LastSeen(t.Context()); err == nil {
+				t.Fatalf("want an error, got %v", seen)
+			}
+		})
+	}
+	g, c := newGroupStore(t, "2026-02-01")
+	if seen, err := g.LastSeen(t.Context()); err != nil || len(seen) != 0 { // no ConfigMap: never seen
+		t.Fatalf("missing map: %v %v", seen, err)
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: groupsConfigMap, Namespace: testNS}, Data: map[string]string{"groups": `[{"name":"ml","lastSeen":"2026-01-02"}]`}}
+	if err := c.Create(t.Context(), cm); err != nil {
+		t.Fatal(err)
+	}
+	if seen, err := g.LastSeen(t.Context()); err != nil || seen["ml"] != "2026-01-02" {
+		t.Fatalf("valid: %v %v", seen, err)
+	}
+}

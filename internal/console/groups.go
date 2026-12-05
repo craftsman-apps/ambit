@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -125,12 +126,24 @@ func (g *GroupStore) recordOnce(ctx context.Context, groups []string, today stri
 	return g.Client.Update(ctx, &cm)
 }
 
-func parseKnownGroups(raw string) []knownGroup {
+// parseKnownGroupsStrict returns an error for malformed JSON, so a reader can say "unknown" instead of "never seen".
+func parseKnownGroupsStrict(raw string) ([]knownGroup, error) {
 	var out []knownGroup
-	if raw != "" {
-		if err := json.Unmarshal([]byte(raw), &out); err != nil {
-			slog.Warn("ambit-console-groups is not valid JSON; starting over", "err", err)
-		}
+	if raw == "" {
+		return nil, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// parseKnownGroups is the lenient form: malformed JSON reads as empty (the writer starts over, the name list is empty).
+func parseKnownGroups(raw string) []knownGroup {
+	out, err := parseKnownGroupsStrict(raw)
+	if err != nil {
+		slog.Warn("ambit-console-groups is not valid JSON; starting over", "err", err)
+		return nil
 	}
 	return out
 }
@@ -160,8 +173,12 @@ func (g *GroupStore) LastSeen(ctx context.Context) (map[string]string, error) {
 		}
 		return nil, err
 	}
+	known, err := parseKnownGroupsStrict(cm.Data["groups"])
+	if err != nil {
+		return nil, fmt.Errorf("%s is not valid JSON: %w", groupsConfigMap, err)
+	}
 	out := map[string]string{}
-	for _, k := range parseKnownGroups(cm.Data["groups"]) {
+	for _, k := range known {
 		out[k.Name] = k.LastSeen
 	}
 	return out, nil

@@ -1,0 +1,1 @@
+- Changing an agent's scope so that it takes tools away now narrows each key only to what the key already allows, so a key never gets back a tool that another change removed in the meantime. If the agent's record changed meanwhile, the save is still refused (409) and the keys are at most narrower than the record.

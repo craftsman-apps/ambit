@@ -1,0 +1,1 @@
+- Controller: the offboarding policy is applied first in every pass, and it no longer waits for the access log. When the access log's base cannot be read, when its policy cannot be written, or when its step fails in audit-only mode, people who were offboarded are still refused in the same pass.

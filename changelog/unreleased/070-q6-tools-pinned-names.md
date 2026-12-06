@@ -1,0 +1,1 @@
+- The `ToolsPinned` condition of a server now lists at most 50 changed tool names (each cut to 100 bytes), then how many more. Before, a server with about 1000 changed tools made the message longer than the 32768 characters that a condition allows, and every status write of that server was refused.

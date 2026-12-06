@@ -194,7 +194,7 @@ func listTools(ctx context.Context, t mcp.Transport) ([]v1.Tool, error) {
 		}
 		out = append(out, vt)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
 

@@ -17,12 +17,15 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 )
 
-// refuseOffboarding is a client for which the API server refuses the offboarding policy.
-type refuseOffboarding struct{ client.Client }
+// refuse is a client for which the API server refuses the object called name.
+type refuse struct {
+	client.Client
+	name string
+}
 
-func (c refuseOffboarding) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-	if obj.GetName() == "ambit-offboarded" {
-		return errors.New("the offboarding policy is refused")
+func (c refuse) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	if obj.GetName() == c.name {
+		return errors.New(c.name + " is refused")
 	}
 	return c.Client.Patch(ctx, obj, patch, opts...)
 }
@@ -70,7 +73,7 @@ func TestRefusedOffboardingPolicyDoesNotStopThePass(t *testing.T) {
 	namespace(t, ns)
 	ctx := t.Context()
 	offboard(t, ns, `["leaver@example.com"]`)
-	r := &Reconciler{Client: refuseOffboarding{envClient}, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}}
+	r := &Reconciler{Client: refuse{envClient, "ambit-offboarded"}, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}}
 	ran := false
 	steps := []step{{"authorization", func() ([]gated, error) { ran = true; return nil, nil }}}
 	if _, _, err := r.runSteps(ctx, steps, false, pending{}); err != nil {
@@ -95,18 +98,15 @@ func TestOffboardingIsAppliedFirstInEveryPass(t *testing.T) {
 	ns := "ambit-apply-order"
 	namespace(t, ns)
 	ctx := t.Context()
-	for i := range 40 {
-		b := &v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("b%02d", i), Namespace: ns},
-			Spec: v1.BudgetSpec{Group: fmt.Sprintf("group-%02d", i), GroupRequestsPerDay: ptr.To[int64](100)}}
-		if err := envClient.Create(ctx, b); err != nil {
-			t.Fatal(err)
-		}
+	b := &v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: ns}, Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100)}}
+	if err := envClient.Create(ctx, b); err != nil {
+		t.Fatal(err)
 	}
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: ns}, Data: map[string]string{"emails": `["gone@example.com"]`}}
 	if err := envClient.Create(ctx, cm); err != nil {
 		t.Fatal(err)
 	}
-	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"},
+	r := &Reconciler{Client: refuse{envClient, BudgetPolicyName}, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"},
 		RateLimit: RateLimit{Service: "ambit-ratelimit", Port: 8081, FailureMode: "FailOpen"}}
 	if _, err := r.Reconcile(ctx, reconcile.Request{}); err == nil {
 		t.Fatal("the refused object was not reported")

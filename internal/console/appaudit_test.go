@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"encoding/json"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"net"
@@ -496,7 +497,7 @@ func TestToolApprovalRefusesAChangedToolWithoutARecordedDefinition(t *testing.T)
 		t.Fatal(err)
 	}
 	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
-	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "get_current_time is not recorded yet") {
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "get_current_time: its definition is not recorded yet") {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
 	if got := sink.last(); got["ambit.app.action"] != "tools-approve-refused" || got["ambit.app.refused_reason"] != "the definition of a changed tool was not recorded" {
@@ -537,5 +538,106 @@ func TestToolApprovalRefusesAChangedToolWhoseDefinitionIsNotShown(t *testing.T) 
 	}
 	if r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")}); r.Code != http.StatusOK {
 		t.Fatalf("an omitted definition of an unchanged tool refused the approval of another: %d %s", r.Code, r.Body)
+	}
+}
+
+// setTools writes the status of the server "time" for the approval tests below.
+func setTools(t *testing.T, c client.Client, tools []v1.Tool, pins []v1.ToolPin) {
+	t.Helper()
+	var srv v1.Server
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil {
+		t.Fatal(err)
+	}
+	srv.Status.Tools, srv.Status.ApprovedTools = tools, pins
+	if err := c.Status().Update(t.Context(), &srv); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func pinsOf(t *testing.T, c client.Client) map[string][]string {
+	t.Helper()
+	var srv v1.Server
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]string{}
+	for _, p := range srv.Status.ApprovedTools {
+		out[p.Name] = append(out[p.Name], p.Fingerprint)
+	}
+	return out
+}
+
+const tooLargeDef = `{"bytes":36406,"omitted":"too large"}`
+
+// Two changed tools, one of them too large to show: the shown one is approved, the other keeps its old pin and still waits, and the answer
+// and the page say which one waits.
+func TestToolApprovalApprovesTheShownToolsAndLeavesTheOmittedOneWaiting(t *testing.T) {
+	h, c, a, sink := appAuditFixture(t, nil)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	setTools(t, c, []v1.Tool{{Name: "big", Fingerprint: "big2", Definition: tooLargeDef}, {Name: "small", Fingerprint: "small2", Definition: `{"name":"small","description":"d"}`}},
+		[]v1.ToolPin{{Name: "big", Fingerprint: "big1", Definition: `{"name":"big"}`}, {Name: "small", Fingerprint: "small1", Definition: `{"name":"small"}`}})
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"approved":["small"]`) || !strings.Contains(r.Body.String(), `"waiting":["big"]`) {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if got := pinsOf(t, c); len(got) != 2 || got["small"][0] != "small2" || len(got["big"]) != 1 || got["big"][0] != "big1" {
+		t.Fatalf("pins %v", got)
+	}
+	if got := sink.last(); got["ambit.app.action"] != "tools-approved" || got["ambit.app.tools"] != `["small"]` {
+		t.Errorf("record: %v", got)
+	}
+	var list []ServerView
+	if r := do(t, h, "GET", "/api/servers", admin, nil); r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &list) != nil || len(list) == 0 {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	for _, sv := range list {
+		if sv.Name == "time" && (len(sv.ChangedTools) != 1 || sv.ChangedTools[0] != "big") {
+			t.Errorf("the omitted tool must still wait: %v", sv.ChangedTools)
+		}
+	}
+}
+
+// A new tool whose definition is not shown gets no pin (the guard keeps hiding it), and the approved list is not written empty.
+func TestToolApprovalGivesAnOmittedNewToolNoPin(t *testing.T) {
+	h, c, a, _ := appAuditFixture(t, nil)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	setTools(t, c, []v1.Tool{{Name: "kept", Fingerprint: "k1", Definition: `{"name":"kept"}`}, {Name: "fresh", Fingerprint: "f1", Definition: tooLargeDef}, {Name: "fresh2", Fingerprint: "g1", Definition: `{"name":"fresh2"}`}},
+		[]v1.ToolPin{{Name: "kept", Fingerprint: "k1"}})
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
+	if r.Code != http.StatusOK {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if got := pinsOf(t, c); len(got) != 2 || got["fresh2"][0] != "g1" || got["fresh"] != nil {
+		t.Fatalf("pins %v", got)
+	}
+}
+
+// Every changed tool is omitted: 409, and nothing changes (the list of pins is not emptied).
+func TestToolApprovalWithOnlyOmittedToolsChangesNothing(t *testing.T) {
+	h, c, a, _ := appAuditFixture(t, nil)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	setTools(t, c, []v1.Tool{{Name: "a", Fingerprint: "a2", Definition: tooLargeDef}, {Name: "b", Fingerprint: "b2", Definition: ""}},
+		[]v1.ToolPin{{Name: "a", Fingerprint: "a1"}, {Name: "b", Fingerprint: "b1"}})
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "a: its definition is too large") || !strings.Contains(r.Body.String(), "b: its definition is not recorded") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if got := pinsOf(t, c); len(got) != 2 || got["a"][0] != "a1" || got["b"][0] != "b1" {
+		t.Fatalf("pins %v", got)
+	}
+}
+
+// A name that appears twice with one omitted tool keeps all its old pins and gets no new one.
+func TestToolApprovalWithADuplicateNameAndAnOmittedToolKeepsTheOldPins(t *testing.T) {
+	h, c, a, _ := appAuditFixture(t, nil)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	setTools(t, c, []v1.Tool{{Name: "dup", Fingerprint: "d2", Definition: `{"name":"dup"}`}, {Name: "dup", Fingerprint: "d3", Definition: tooLargeDef}, {Name: "other", Fingerprint: "o2", Definition: `{"name":"other"}`}},
+		[]v1.ToolPin{{Name: "dup", Fingerprint: "d0"}, {Name: "dup", Fingerprint: "d1"}, {Name: "other", Fingerprint: "o1"}})
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
+	if r.Code != http.StatusOK {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if got := pinsOf(t, c); len(got["dup"]) != 2 || got["dup"][0] != "d0" || got["dup"][1] != "d1" || got["other"][0] != "o2" {
+		t.Fatalf("pins %v", got)
 	}
 }

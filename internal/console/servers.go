@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -422,24 +423,51 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 		writeErr(w, http.StatusConflict, "no tool of "+srv.Name+" is waiting for approval")
 		return
 	}
-	// An approval covers every field of a definition, so the definition must have been recorded and shown: the page shows it and the
-	// approval is what the admin read. A definition that is too large to keep is recorded as omitted: it is refused too.
+	// An approval covers every field of a definition, so it covers only the tools whose definition was recorded and shown. A changed tool
+	// whose definition is too large to show, or was not recorded, stays waiting: it keeps its earlier pin (or has none, if it is new), so the
+	// guard keeps hiding it, and the other tools are approved. A name with a waiting tool gets no new pin at all (names can repeat).
+	blocked := map[string]string{} // name -> why it cannot be approved yet
+	anyTooLarge := false
 	for _, t := range srv.Status.Tools {
-		if omitted(t.Definition) && slices.Contains(changed, t.Name) {
-			c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "the definition of a changed tool is too large to show"}, &srv)
-			writeErr(w, http.StatusConflict, "The definition of "+clean(t.Name, 120)+" is too large to show ("+strconv.Itoa(omittedBytes(t.Definition))+" bytes; the most that is shown for one tool is 32 KiB), so the page cannot show what an approval covers. The MCP server must make this tool shorter. A cluster admin can still approve it with a status patch (see the upgrade page).")
-			return
+		if !slices.Contains(changed, t.Name) {
+			continue
 		}
-		if t.Definition == "" && slices.Contains(changed, t.Name) {
-			c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "the definition of a changed tool was not recorded"}, &srv)
-			writeErr(w, http.StatusConflict, "The definition of "+clean(t.Name, 120)+" is not recorded yet, so the page cannot show what an approval covers. Wait for the controller to read the tools again, reload the page and approve again. If this stays so, the CRD chart (ambit-crds) is older than the controller: upgrade it.")
-			return
+		switch {
+		case omitted(t.Definition):
+			anyTooLarge = true
+			blocked[t.Name] = "its definition is too large to show (" + strconv.Itoa(omittedBytes(t.Definition)) + " bytes; the most that is shown for one tool is 32 KiB), so the MCP server must make it shorter"
+		case t.Definition == "":
+			blocked[t.Name] = "its definition is not recorded yet, so it is shown after the controller reads the tools again (within 10 minutes)"
 		}
 	}
-	srv.Status.ApprovedTools = nil
-	for _, t := range srv.Status.Tools {
-		srv.Status.ApprovedTools = append(srv.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
+	approved := slices.DeleteFunc(slices.Clone(changed), func(n string) bool { _, no := blocked[n]; return no })
+	waiting := slices.Sorted(maps.Keys(blocked))
+	if len(approved) == 0 {
+		reason := "the definition of a changed tool was not recorded"
+		if anyTooLarge {
+			reason = "the definition of a changed tool is too large to show"
+		}
+		c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: reason}, &srv)
+		msg := "No changed tool of " + srv.Name + " can be approved yet, so nothing was approved:"
+		for _, n := range waiting {
+			msg += " " + clean(n, 120) + ": " + blocked[n] + "."
+		}
+		msg += " If a definition is not recorded and this stays so, the CRD chart (ambit-crds) may be older than the controller: upgrade it. A cluster admin can approve a tool that is too large with a status patch (see the upgrade page): that is an approval of a definition that nobody has seen."
+		writeErr(w, http.StatusConflict, msg)
+		return
 	}
+	var pins []v1.ToolPin
+	for _, p := range srv.Status.ApprovedTools {
+		if _, no := blocked[p.Name]; no {
+			pins = append(pins, p) // its earlier approval stays: the guard keeps the new definition hidden
+		}
+	}
+	for _, t := range srv.Status.Tools {
+		if _, no := blocked[t.Name]; !no {
+			pins = append(pins, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
+		}
+	}
+	srv.Status.ApprovedTools = pins
 	if err := c.Client.Status().Update(r.Context(), &srv); err != nil {
 		if apierrors.IsConflict(err) { // the controller wrote the status after it was read: nothing was approved
 			c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "the tool definitions changed while the approval was saved"}, &srv)
@@ -449,9 +477,9 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 		apiErr(w, err)
 		return
 	}
-	slog.Info("tool definitions approved", "server", srv.Name, "tools", changed, "by", s.Email)
-	c.recordApp(r.Context(), AppEvent{Action: AppToolsApproved, Actor: s.Email, Role: s.Role, Server: srv.Name, Tools: changed}, &srv)
-	writeJSON(w, http.StatusOK, map[string]any{"approved": changed})
+	slog.Info("tool definitions approved", "server", srv.Name, "tools", approved, "waiting", waiting, "by", s.Email)
+	c.recordApp(r.Context(), AppEvent{Action: AppToolsApproved, Actor: s.Email, Role: s.Role, Server: srv.Name, Tools: approved}, &srv)
+	writeJSON(w, http.StatusOK, map[string]any{"approved": approved, "waiting": waiting})
 }
 
 // inRepoMessage answers an add of a Server whose file is already on the base branch: the add would replace it.

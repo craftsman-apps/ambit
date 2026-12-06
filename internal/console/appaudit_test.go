@@ -2,9 +2,12 @@ package console
 
 import (
 	"context"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"slices"
 	"strings"
 	"sync"
@@ -395,25 +398,78 @@ func TestToolApprovalCoversOnlyWhatTheAdminSaw(t *testing.T) {
 	if got := sink.last(); got["ambit.app.refused_reason"] != "no version of the tool definitions was sent" {
 		t.Errorf("no version record: %v", got)
 	}
-	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil || srv.Status.ApprovedTools[0].Fingerprint != "old" {
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil || !slices.Equal(srv.Status.ApprovedTools, []v1.ToolPin{{Name: "get_current_time", Fingerprint: "old"}}) {
 		t.Fatalf("nothing may be pinned: %+v %v", srv.Status.ApprovedTools, err)
+	}
+	// An empty body (with the JSON content type) is refused and recorded too, and so is a body of the wrong shape.
+	empty := httptest.NewRequest("POST", "/api/servers/time/approve-tools", strings.NewReader(""))
+	empty.Header.Set("Content-Type", "application/json")
+	empty.AddCookie(admin)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, empty)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty body: %d %s", rec.Code, rec.Body)
+	}
+	if got := sink.last(); got["ambit.app.refused_reason"] != "the request has no valid body" || got["ambit.actor"] != "user10@example.com" {
+		t.Errorf("empty body record: %v", got)
+	}
+	if r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, map[string]any{"toolsVersion": 7}); r.Code != http.StatusBadRequest {
+		t.Fatalf("wrong type: %d %s", r.Code, r.Body)
+	}
+	if got := sink.last(); got["ambit.app.action"] != "tools-approve-refused" || got["ambit.app.refused_reason"] != "the request has no valid body" {
+		t.Errorf("wrong type record: %v", got)
 	}
 	// The page read again shows the new definitions; approving that version works.
 	if r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")}); r.Code != 200 {
 		t.Fatalf("fresh: %d %s", r.Code, r.Body)
 	}
-	_ = c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv)
-	if srv.Status.ApprovedTools[0].Fingerprint != "newer" {
-		t.Fatalf("pinned %+v", srv.Status.ApprovedTools)
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil || !slices.Equal(srv.Status.ApprovedTools, []v1.ToolPin{{Name: "get_current_time", Fingerprint: "newer"}}) {
+		t.Fatalf("pinned %+v %v", srv.Status.ApprovedTools, err)
 	}
 }
 
-func TestToolsVersionIsStableAndFollowsTheDefinitions(t *testing.T) {
-	a := v1.Server{Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "a", Fingerprint: "1"}, {Name: "b", Fingerprint: "2"}}}}
-	b := v1.Server{Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "b", Fingerprint: "2"}, {Name: "a", Fingerprint: "1"}}}}
-	c := v1.Server{Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "a", Fingerprint: "1"}, {Name: "b", Fingerprint: "3"}}}}
-	d := v1.Server{Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "a1", Fingerprint: ""}, {Name: "b", Fingerprint: "2"}}}}
-	if toolsVersion(a) != toolsVersion(b) || toolsVersion(a) == toolsVersion(c) || toolsVersion(a) == toolsVersion(d) || toolsVersion(v1.Server{}) == toolsVersion(a) {
-		t.Fatalf("%s %s %s %s", toolsVersion(a), toolsVersion(b), toolsVersion(c), toolsVersion(d))
+func TestToolsVersionFollowsTheDefinitionsAndTheirOrder(t *testing.T) {
+	tools := func(ts ...v1.Tool) v1.Server { return v1.Server{Status: v1.ServerStatus{Tools: ts}} }
+	a := tools(v1.Tool{Name: "a", Fingerprint: "1"}, v1.Tool{Name: "b", Fingerprint: "2"})
+	same := tools(v1.Tool{Name: "a", Fingerprint: "1"}, v1.Tool{Name: "b", Fingerprint: "2"})
+	other := map[string]v1.Server{
+		"a fingerprint changed": tools(v1.Tool{Name: "a", Fingerprint: "1"}, v1.Tool{Name: "b", Fingerprint: "3"}),
+		"a name changed":        tools(v1.Tool{Name: "a1", Fingerprint: ""}, v1.Tool{Name: "b", Fingerprint: "2"}),
+		"a tool added":          tools(v1.Tool{Name: "a", Fingerprint: "1"}, v1.Tool{Name: "b", Fingerprint: "2"}, v1.Tool{Name: "c", Fingerprint: "4"}),
+		"no tools":              tools(),
+		// The guard takes the last pin of a name: two entries with one name in another order approve another definition.
+		"the order of two entries with one name": tools(v1.Tool{Name: "b", Fingerprint: "2"}, v1.Tool{Name: "a", Fingerprint: "1"}),
+		// A delimiter inside a name or a fingerprint must not make two lists equal.
+		"a separator in a name": tools(v1.Tool{Name: "a\x001", Fingerprint: ""}, v1.Tool{Name: "b", Fingerprint: "2"}),
+	}
+	if toolsVersion(a) != toolsVersion(same) || len(toolsVersion(a)) != 64 {
+		t.Fatalf("the same definitions must give the same full-length version: %s %s", toolsVersion(a), toolsVersion(same))
+	}
+	for name, o := range other {
+		if toolsVersion(o) == toolsVersion(a) {
+			t.Errorf("%s: the version did not change", name)
+		}
+	}
+}
+
+// The controller writes the status of the server between the check of the version and the write of the approval: Kubernetes refuses the
+// write (Conflict), nothing is pinned, and the answer is a recorded 409, not a 500.
+func TestToolApprovalConflictWithTheControllerIsRefusedAndRecorded(t *testing.T) {
+	_, base, a, _ := appAuditFixture(t, nil)
+	conflicting := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+		return apierrors.NewConflict(schema.GroupResource{Group: "ambitproject.dev", Resource: "servers"}, obj.GetName(), nil)
+	}})
+	h := NewServer(a, testSPA, LoginOptions{}, &Catalog{Client: conflicting, Namespace: testNS})
+	admin := user(a, "user10@example.com", RoleAdmin)
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "Nothing was approved") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if got, want := eventReasons(t, base, "time"), []string{"ToolsApproveRefused"}; !slices.Equal(got, want) {
+		t.Errorf("events %v, want %v", got, want)
+	}
+	var srv v1.Server
+	if err := base.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil || srv.Status.ApprovedTools[0].Fingerprint != "old" {
+		t.Fatalf("nothing may be pinned: %+v %v", srv.Status.ApprovedTools, err)
 	}
 }

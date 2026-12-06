@@ -3,7 +3,7 @@
 // There is no Danger zone: the console has no way to remove a server yet.
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { sendJSON, useConfig, useConnections, useGatewayUrls, useMe, useRequests, useRules, useServers, type RequestView, type ServerView, type TestResult } from "@/api";
 import { Button } from "@/components/ui/button";
 import { LinkButton, linkClass, Crumbs, DetailGate, DetailHeader, DetailPage, Empty, errorText, Facts, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
@@ -49,12 +49,16 @@ function ServerTop({ s, test }: { s: ServerView; test: React.ReactNode }) {
   const deleted = useDeleted();
   const connections = useConnections();
   const { approve } = useServerActions(s.name);
+  // The version of the tool definitions as they were when this page (or quick look) first showed this server. If a list that is read
+  // again brings other definitions, the approval is refused (409) and the admin reloads, reads them and approves again.
+  const read = useRef<{ name: string; version: string }>(undefined);
+  if (read.current?.name !== s.name) read.current = { name: s.name, version: s.toolsVersion };
   const app = connections.data?.find((c) => c.name === s.connection)?.displayName ?? s.connection;
   return (
     <>
       <DetailHeader title={s.displayName} name={s.name} status={<Status ready={s.ready} text={s.ready === "True" ? "Running" : undefined} />}
         actions={<>{test}
-          {admin && s.changedTools.length > 0 && <Button className="w-auto" disabled={deleted || approve.isPending} onClick={() => approve.mutate(s.toolsVersion)}>Approve changed tools</Button>}</>} />
+          {admin && s.changedTools.length > 0 && <Button className="w-auto" disabled={deleted || approve.isPending} onClick={() => approve.mutate(read.current!.version)}>Approve changed tools</Button>}</>} />
       {approve.isError && <p className="mb-3 text-bad" role="alert">{approve.error.message}</p>}
       <Problems items={serverProblems(s)} tone={s.ready === "False" ? "bad" : "warn"} />
       <Facts items={[

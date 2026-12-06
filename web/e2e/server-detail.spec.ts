@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { type Setup, requests, server, setup, snap, panel, row, signInIfLive } from "./detail-mock";
+import { type Setup, github, requests, server, setup, snap, panel, row, signInIfLive, timeSrv } from "./detail-mock";
 
 // The MCP server page (issue 479): list, panel, page, tools and their states, test snippet, history, requests. The kit's contract is in detail-kit.spec.ts.
 test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
@@ -44,6 +44,22 @@ test.describe("MCP server page", () => {
     const ids = await page.locator("main section[id]").evaluateAll((els) => els.map((e) => e.id));
     expect(ids).toEqual(["who", "tools", "test", "recent", "history"]); // no danger zone: the console cannot remove a server yet
     await snap(page, "console-server-page");
+  });
+
+  test("the approval sends the version of the tools that the page first showed, also after the list is read again (issue 665)", async ({ page }) => {
+    const seen: NonNullable<Setup["seen"]> = [];
+    const live = { ...github }; // the list that the mock answers with; the test changes it after the page is open
+    await setup(page, { seen, servers: [live, timeSrv] });
+    await page.goto("/servers/github");
+    await expect(page.getByRole("button", { name: "Approve changed tools" })).toBeVisible();
+    live.toolsVersion = "v-github-8"; // the server changed a tool again
+    const lists = () => seen.filter((s) => s.method === "GET" && s.path === "/api/servers").length;
+    const before = lists();
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange"))); // the page reads the list again
+    await expect.poll(lists).toBeGreaterThan(before);
+    await page.getByRole("button", { name: "Approve changed tools" }).click();
+    await expect.poll(() => seen.some((s) => s.method === "POST" && s.path === "/api/servers/github/approve-tools")).toBe(true);
+    expect(seen.find((s) => s.path === "/api/servers/github/approve-tools")?.body).toEqual({ toolsVersion: "v-github-7" }); // not the version read after
   });
 
   test("an admin approves the changed tools from the header; the front door and pinning are told", async ({ page }) => {

@@ -236,17 +236,18 @@ func changedTools(s v1.Server) []string {
 	return out
 }
 
-// toolsVersion names the tool definitions of a server as they are now: a digest of each tool's name and fingerprint, in name order.
-// The page sends it back when an admin approves, so the approval covers the definitions that the admin read and not those that
-// came after (a server can change a tool between the page and the click).
+// toolsVersion names the tool definitions of a server as they are now: the SHA-256 of the list of each tool's name and fingerprint,
+// in the order of the status (the guard takes the last pin of a name, so the order counts). The page sends it back when an admin
+// approves, so the approval covers the definitions that the admin read and not those that came after (a server can change a tool
+// between the page and the click).
 func toolsVersion(s v1.Server) string {
-	lines := make([]string, 0, len(s.Status.Tools))
+	pairs := make([][2]string, 0, len(s.Status.Tools))
 	for _, t := range s.Status.Tools {
-		lines = append(lines, t.Name+"\x00"+t.Fingerprint)
+		pairs = append(pairs, [2]string{t.Name, t.Fingerprint})
 	}
-	sort.Strings(lines)
-	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
-	return hex.EncodeToString(sum[:8])
+	b, _ := json.Marshal(pairs) // a list of string pairs always encodes
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // ApproveToolsInput is the body of the approval: the version of the tool definitions that the admin read (ServerView.ToolsVersion).
@@ -264,7 +265,11 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 		return
 	}
 	var in ApproveToolsInput
-	if !decodeInto(w, r, &in) {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil { // also an empty body: the refusal is recorded like the others
+		c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "the request has no valid body"}, &srv)
+		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error()+". Reload the page, read the changed tools and approve again.")
 		return
 	}
 	switch {
@@ -288,6 +293,11 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 		srv.Status.ApprovedTools = append(srv.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint})
 	}
 	if err := c.Client.Status().Update(r.Context(), &srv); err != nil {
+		if apierrors.IsConflict(err) { // the controller wrote the status after it was read: nothing was approved
+			c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "the tool definitions changed while the approval was saved"}, &srv)
+			writeErr(w, http.StatusConflict, "The tools of "+srv.Name+" changed while the approval was saved. Nothing was approved. Reload the page, read the changed tools and approve again.")
+			return
+		}
 		apiErr(w, err)
 		return
 	}

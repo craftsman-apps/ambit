@@ -11,7 +11,7 @@ kubectl -n "$NS" apply -f test/llm/router.yaml >/dev/null
 kubectl -n "$NS" delete -f test/llm/router-llm.yaml --ignore-not-found >/dev/null
 kubectl -n "$NS" wait pod -l app.kubernetes.io/name=ambit-router --for=delete --timeout=120s >/dev/null 2>&1 || true
 kubectl -n "$NS" wait modelrouters.ambitproject.dev/auto --for=condition=Ready --timeout=120s >/dev/null || fail "router not Ready: $(kubectl -n "$NS" get modelrouters.ambitproject.dev auto -o jsonpath='{.status.conditions}')"
-LLM=http://llm.localtest.me:8080/v1
+LLM=http://llm.localtest.me:$HOST_PORT/v1
 # answered TOKEN BODY [PATH] [HEADER]: prints "STATUS MODEL" (the mock answers with the model it was asked for)
 answered() {
   local code; code=$(command curl -s -o "$W/r" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $1" -H 'Content-Type: application/json' ${4:+-H "$4"} -d "$2" "$LLM${3:-/chat/completions}")
@@ -87,7 +87,7 @@ ask() {
   local code; code=$(command curl -s -o "$W/r" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' ${h[@]+"${h[@]}"} -d "$b" "$LLM/chat/completions")
   echo "$code $(uv run --no-project python -c "import json;print(json.load(open('$W/r')).get('model',''))" 2>/dev/null)"
 }
-mockstat() { kubectl -n "$NS" exec deploy/mock-classifier -- python -c 'import urllib.request;print(urllib.request.urlopen("http://localhost:8080/").read().decode())'; }
+mockstat() { kubectl -n "$NS" exec deploy/mock-classifier -- python -c 'import urllib.request;print(urllib.request.urlopen("http://localhost:'"$MOCK_PORT"'/").read().decode())'; }
 classified() { mockstat | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)["classify"])'; }
 hash_now() { kubectl -n "$NS" get configmap ambit-router-config -o jsonpath='{.data.config\.json}' | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)["hash"])'; }
 state() { kubectl -n "$NS" get modelrouters.ambitproject.dev smart -o jsonpath='{.status.classifierState}'; }

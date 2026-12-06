@@ -154,7 +154,7 @@ wait_for 30 '[[ $(init_code "$K4B") == 403 ]]' || fail "9 a deleted agent's key 
 pass "9 deleting the agent revoked its keys: refused (403)"
 
 # ---- stopping an agent (docs/agents.md): the gateway's stop policy, the acknowledgment, and the measured times ----
-CONNECT=${AMBIT_E2E_CONNECT:-127.0.0.1:8080}
+CONNECT=${AMBIT_E2E_CONNECT:-127.0.0.1:$HOST_PORT}
 now_ms() { perl -MTime::HiRes=time -e 'printf("%d", time*1000)'; }
 agent_state() { api GET "/api/agents/$1" >/dev/null && field 'd["state"]'; }
 # new_agent_key: a person agent of user09 with one key; sets AGENT, K, KID (the agent is deleted at the end, the key with it)

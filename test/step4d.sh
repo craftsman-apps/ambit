@@ -5,7 +5,7 @@ set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
-KC_ISSUER=http://keycloak.localtest.me:8080/realms/acme
+KC_ISSUER=http://keycloak.localtest.me:$HOST_PORT/realms/acme
 field() { uv run --no-project python -c "import json;d=json.load(open('$W/api'));print($1)"; }
 cleanup() {
   helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 5m >/dev/null || true

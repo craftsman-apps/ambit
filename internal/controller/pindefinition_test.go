@@ -3,6 +3,8 @@ package controller
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -255,5 +257,35 @@ func TestOneReadKeepsAtMostTheTotalOfDefinitions(t *testing.T) {
 	}
 	if total > maxReadDefinitions || kept == 0 || kept == len(tools) {
 		t.Errorf("total %d, kept %d of %d", total, kept, len(tools))
+	}
+}
+
+// Tools of equal size are bounded by name, not by the order of the server's list, so the same tools give the same definitions in any order.
+func TestBoundDefinitionsDoesNotDependOnTheOrderOfTheList(t *testing.T) {
+	mk := func(names ...string) []v1.Tool {
+		var out []v1.Tool
+		for _, n := range names {
+			out = append(out, v1.Tool{Name: n, Definition: `{"description":"` + strings.Repeat("x", 30_000) + `"}`})
+		}
+		return out
+	}
+	shownOf := func(tools []v1.Tool) map[string]bool {
+		out := map[string]bool{}
+		for _, tl := range tools {
+			out[tl.Name] = !DefinitionOmitted(tl.Definition)
+		}
+		return out
+	}
+	var names []string
+	for i := 0; i < 70; i++ { // 70 x 30 KB is more than the total
+		names = append(names, fmt.Sprintf("t%02d", i))
+	}
+	reversed := slices.Clone(names)
+	slices.Reverse(reversed)
+	forward, back := mk(names...), mk(reversed...)
+	boundDefinitions(forward)
+	boundDefinitions(back)
+	if got, want := shownOf(back), shownOf(forward); !maps.Equal(got, want) {
+		t.Errorf("the order of the list decided which definitions are kept")
 	}
 }

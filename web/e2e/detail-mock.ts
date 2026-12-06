@@ -54,7 +54,7 @@ export const requests = [
     requestedAt: "2026-12-02T10:00:00Z", decision: "", decidedBy: "", decidedAt: null, comment: "", pullRequest: "", state: "", note: "" },
 ];
 
-export type Setup = { role?: "admin" | "approver" | "viewer"; approvers?: { email: string; role: string }[]; gitops?: boolean; requests?: object[]; models?: object[]; servers?: object[]; agents?: object[]; agentsStatus?: number; dropAgent?: { name: string; value: boolean }; modelsDelayMs?: number; modelsStatus?: number; rulesFail?: { value: boolean }; seen?: { method: string; path: string; body?: unknown }[]; dropAfter?: { name: string; value: boolean }; testCalls?: boolean; testModels?: boolean; testAnswer?: { status: number; body: object } };
+export type Setup = { role?: "admin" | "approver" | "viewer"; approvers?: { email: string; role: string }[]; gitops?: boolean; requests?: object[]; models?: object[]; servers?: object[]; agents?: object[]; agentsStatus?: number; dropAgent?: { name: string; value: boolean }; modelsDelayMs?: number; modelsStatus?: number; rulesFail?: { value: boolean }; seen?: { method: string; path: string; body?: unknown }[]; dropAfter?: { name: string; value: boolean }; testCalls?: boolean; testModels?: boolean; testAnswer?: { status: number; body: object }; approve?: { answer: object; after: object[] } };
 
 export async function setup(page: Page, o: Setup = {}) {
   const role = o.role ?? "admin";
@@ -89,6 +89,7 @@ export async function setup(page: Page, o: Setup = {}) {
       return a ? json(route, { ...a, keys: [] }) : json(route, { error: "no such agent" }, 404);
     }
     if (p === "/api/usage/agents") return json(route, { available: true, summary: true, days: 30, agents: [] });
+    if (/^\/api\/servers\/[^/]+\/approve-tools$/.test(p) && m === "POST" && o.approve) { o.servers = o.approve.after; return json(route, o.approve.answer); }
     if (p === "/api/servers" && m === "GET") return json(route, o.servers ?? [timeSrv, github, wiki]);
     const oneRule = p.match(/^\/api\/access-rules\/([^/]+)$/);
     if (oneRule && m === "GET") return json(route, { ...rules.find((r) => r.name === oneRule[1]), effective: [], effectiveServers: [] });

@@ -191,7 +191,7 @@ const (
 	maxDefinitions = 512 << 10
 	// maxReadDefinitions bounds the definitions of one read, before pinTools fits them to the pins: a server with thousands of tools of
 	// 32 KiB must not fill the controller's memory, and the console's answer for a per-person server (read with a 4 MiB limit) must fit.
-	maxReadDefinitions = 2 << 20
+	maxReadDefinitions = 1536 << 10
 )
 
 // maxDescription is the longest description kept in a Server's status (Tool.Description, shown in lists). The full text is in the
@@ -245,7 +245,13 @@ func boundDefinitions(tools []v1.Tool) {
 	for i := range order {
 		order[i] = i
 	}
-	sort.SliceStable(order, func(a, b int) bool { return len(tools[order[a]].Definition) < len(tools[order[b]].Definition) })
+	sort.SliceStable(order, func(a, b int) bool { // equal sizes by name, so the same tools give the same definitions in any order
+		la, lb := len(tools[order[a]].Definition), len(tools[order[b]].Definition)
+		if la != lb {
+			return la < lb
+		}
+		return tools[order[a]].Name < tools[order[b]].Name
+	})
 	used := 0
 	for _, i := range order {
 		d := tools[i].Definition

@@ -131,6 +131,7 @@ function ChangedTools({ s }: { s: ServerView }) {
   const { approve } = useServerActions(s.name);
   const shown = useRef<ServerView>(undefined);
   const [, again] = useState(0);
+  const [result, setResult] = useState<{ approved: string[]; waiting: string[] }>();
   if (s.changedTools.length === 0) shown.current = undefined;
   else if (shown.current?.name !== s.name) shown.current = s;
   const read = shown.current;
@@ -145,6 +146,7 @@ function ChangedTools({ s }: { s: ServerView }) {
   const showable = read.changedTools.filter((n) => !left.has(n));
   return (
     <div className="mb-4 rounded-md border border-warn p-3" data-testid="changed-tools">
+      {result && result.approved.length > 0 && <p className="mb-2 text-small" role="status" data-testid="approve-result">Approved: {result.approved.map(showHidden).join(", ")}.{result.waiting.length > 0 && <> Still waiting: {result.waiting.map(showHidden).join(", ")}.</>}</p>}
       <h3 className="font-medium">Waiting for approval: {read.changedTools.map(showHidden).join(", ")}</h3>
       <p className="text-small text-muted">The gateway hides these tools and refuses calls to them. An approval covers the name, description, title, input and output schema and annotations shown here.</p>
       {changes.map((c) => (
@@ -160,7 +162,11 @@ function ChangedTools({ s }: { s: ServerView }) {
       {tooLarge.length > 0 && <p className="mt-2 text-small text-warn" role="alert">Too large to show, so not approved by this button (they stay hidden): {tooLarge.map(showHidden).join(", ")}. {tooLargeHint(changes)}</p>}
       {admin && (
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <Button className="w-auto" disabled={deleted || approve.isPending || stale || showable.length === 0} onClick={() => approve.mutate(read.toolsVersion)}>{left.size > 0 ? "Approve the shown tools" : "Approve changed tools"}</Button>
+          <Button className="w-auto" disabled={deleted || approve.isPending || stale || showable.length === 0} onClick={() => approve.mutate(read.toolsVersion, {
+            // After the answer (and the new list of servers, which the hook waits for) the page shows the tools that still wait, as they are now:
+            // the approval itself changed the version, which is not a change by the server.
+            onSuccess: (r) => { shown.current = undefined; setResult({ approved: r?.approved ?? [], waiting: r?.waiting ?? [] }); again((n) => n + 1); },
+          })}>{left.size > 0 ? "Approve the shown tools" : "Approve changed tools"}</Button>
           {stale && <>
             <span className="text-small text-warn" role="alert">The tools changed after this page showed them.</span>
             <Button variant="outline" className="w-auto" onClick={() => { shown.current = s; again((n) => n + 1); }}>Show the new definitions</Button>

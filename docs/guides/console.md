@@ -85,7 +85,7 @@ Make the key on the **Keys** page. The call is small and may cost a few tokens. 
 
 `/servers/<name>` has these sections:
 
-1. **Header:** display name, object name, status, **Test**, and **Approve changed tools** (admins, when a tool changed).
+1. **Header:** display name, object name, status, **Test**, and **Approve changed tools** (admins, when a tool changed). The button approves the tool definitions that the page showed when it was opened: when they changed since, the console refuses (409, "Reload the page") and nothing is approved. A script sends the `toolsVersion` that it read from `GET /api/servers`.
 2. **Problem banner:** `Degraded` with its reason, tools that changed since approval (the gateway hides them and refuses calls to them), and tool pinning off.
 3. **Facts:** the image or URL, the transport, whether each person signs in with their own account, whether the server is on the public front door (it is also served there only when the install's front door is on), how many tools it has, and who approved it.
 4. **Who can use it:** each access rule that names the server, with the tools it allows.

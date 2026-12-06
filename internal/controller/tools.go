@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -190,6 +191,22 @@ const (
 	maxDefinitions = 512 << 10
 )
 
+// maxDescription is the longest description kept in a Server's status (Tool.Description, shown in lists). The full text is in the
+// definition (as far as that is kept) and in the fingerprint, which are made from the whole tool.
+const maxDescription = 2 << 10
+
+// shortDescription cuts a description to maxDescription bytes at a character boundary and says so.
+func shortDescription(d string) string {
+	if len(d) <= maxDescription {
+		return d
+	}
+	cut := maxDescription
+	for cut > 0 && !utf8.RuneStart(d[cut]) {
+		cut--
+	}
+	return d[:cut] + fmt.Sprintf(" [cut: the description has %d bytes]", len(d))
+}
+
 // DefinitionOmitted reports that a definition is the marker of one that was too large to keep.
 func DefinitionOmitted(def string) bool {
 	return strings.HasPrefix(def, `{"bytes":`) && strings.Contains(def, `"omitted"`)
@@ -351,7 +368,7 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 		if ok {
 			def = raws[i]
 		}
-		vt := v1.Tool{Name: tool.Name, Description: tool.Description, Fingerprint: Fingerprint(tool.Name, def),
+		vt := v1.Tool{Name: tool.Name, Description: shortDescription(tool.Description), Fingerprint: Fingerprint(tool.Name, def),
 			LegacyFingerprint: LegacyFingerprint(tool.Name, tool.Description, def["inputSchema"])}
 		room := min(maxDefinition, (maxDefinitions-kept)/2) // the definitions of one server are kept up to a total
 		vt.Definition = ToolDefinition(def, max(room, 0))

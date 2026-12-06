@@ -5,7 +5,7 @@
 // the byte order mark, and the "tag" characters. They are shown as \u{...}, so that two texts that look the same but differ are not shown
 // as the same, and text cannot be reordered on the screen (an approval covers the exact text).
 // eslint-disable-next-line no-misleading-character-class
-const hidden = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB]|\uDB40[\uDC00-\uDFFF]/g;
+const hidden = /[\u0000-\u0008\u000B-\u001F\u007F-\u00A0\u00AD\u034F\u061C\u115F\u1160\u1680\u17B4\u17B5\u180B-\u180F\u2000-\u200F\u2028-\u202F\u205F-\u206F\u2800\u3000\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB]|\uDB40[\uDC00-\uDFFF]/g;
 export const showHidden = (s: string): string => s.replace(hidden, (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`);
 
 // A string that stands for itself in plain text: not empty, no space at either end, and not a word that reads as a JSON value (null, true,
@@ -60,6 +60,15 @@ export type DiffLine = { kind: "same" | "add" | "del"; text: string };
 // A line diff (longest common subsequence). Above a size that would be slow it shows all the old lines removed and all the new ones added:
 // the whole change is still shown, only not matched up.
 export function lineDiff(was: string[], now: string[], maxCells = 4_000_000): DiffLine[] {
+  // The lines that both have at the start and at the end are the same; only what is between is compared.
+  let head = 0;
+  while (head < was.length && head < now.length && was[head] === now[head]) head++;
+  let tail = 0;
+  while (tail < was.length - head && tail < now.length - head && was[was.length - 1 - tail] === now[now.length - 1 - tail]) tail++;
+  if (head + tail > 0) {
+    const same = (l: string[]): DiffLine[] => l.map((text) => ({ kind: "same" as const, text }));
+    return [...same(was.slice(0, head)), ...lineDiff(was.slice(head, was.length - tail), now.slice(head, now.length - tail), maxCells), ...same(was.slice(was.length - tail))];
+  }
   if (was.length * now.length > maxCells) return [...was.map((text) => ({ kind: "del" as const, text })), ...now.map((text) => ({ kind: "add" as const, text }))];
   const m = was.length;
   const n = now.length;
@@ -81,3 +90,29 @@ export function lineDiff(was: string[], now: string[], maxCells = 4_000_000): Di
 export const fieldLabel = (name: string): string =>
   name === "inputSchema" ? "Input schema" : name === "outputSchema" ? "Output schema" : name === "invalid" ? "Fields that could not be read"
     : name.startsWith("annotations.") ? `Annotation ${name.slice("annotations.".length)}` : name === "description" ? "Description" : name === "title" ? "Title" : name;
+
+export type DiffRow = DiffLine | { kind: "skip"; count: number };
+
+// Only the changed lines with `context` lines around them; each run of the other lines is one "skip" row (one row for the whole text when
+// no line changed).
+export function collapseDiff(lines: DiffLine[], context = 3): DiffRow[] {
+  const keep = lines.map(() => false);
+  lines.forEach((l, i) => {
+    if (l.kind !== "same") for (let j = Math.max(0, i - context); j <= Math.min(lines.length - 1, i + context); j++) keep[j] = true;
+  });
+  const out: DiffRow[] = [];
+  let skipped = 0;
+  lines.forEach((l, i) => {
+    if (keep[i]) {
+      if (skipped) out.push({ kind: "skip", count: skipped });
+      skipped = 0;
+      out.push(l);
+    } else skipped++;
+  });
+  if (skipped) out.push({ kind: "skip", count: skipped });
+  return out;
+}
+
+export const diffCounts = (lines: DiffLine[]): { added: number; removed: number } => ({
+  added: lines.filter((l) => l.kind === "add").length, removed: lines.filter((l) => l.kind === "del").length,
+});

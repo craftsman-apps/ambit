@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 )
@@ -114,5 +115,42 @@ func TestAnOmittedPinIsFilledWhenTheDefinitionFitsLater(t *testing.T) {
 	pinTools(s)
 	if p := s.Status.ApprovedTools; p[0].Definition != `{"d":1}` || !DefinitionOmitted(p[1].Definition) {
 		t.Fatalf("%+v", p)
+	}
+}
+
+// A server that lists its large tools in another order on each read must not make the approved list grow without end: the definitions of the
+// pins count against the same budget as those of the tools (60 tools of 29 KB with quote-heavy text, the list rotated by 8 on each read).
+func TestPinDefinitionsStayInTheBudgetWhenTheListRotates(t *testing.T) {
+	var tools []string
+	for i := 0; i < 60; i++ {
+		tools = append(tools, fmt.Sprintf(`{"name":"t%02d","inputSchema":{"type":"object","description":%q}}`, i, strings.Repeat(`"\`, 7400)))
+	}
+	s := &v1.Server{}
+	for read := 0; read < 8; read++ {
+		rot := append(append([]string{}, tools[(read*8)%60:]...), tools[:(read*8)%60]...)
+		srv := rawMCP(t, false, map[string]string{"": `{"tools":[` + strings.Join(rot, ",") + `]}`})
+		got, err := listToolsHTTP(t.Context(), srv.URL, "streamable-http", noRedirects)
+		srv.Close()
+		if err != nil || len(got) != 60 {
+			t.Fatalf("%v %d", err, len(got))
+		}
+		s.Status.Tools = got
+		pinTools(s)
+		b, _ := json.Marshal(s.Status)
+		if len(b) > 1100<<10 {
+			t.Fatalf("read %d: the status is %d bytes", read, len(b))
+		}
+	}
+}
+
+// The description in status is short; the whole tool is in the fingerprint.
+func TestLongDescriptionIsCutInStatus(t *testing.T) {
+	long := strings.Repeat("é", 5000)
+	got := shortDescription(long)
+	if len(got) > maxDescription+60 || !strings.Contains(got, "[cut: the description has 10000 bytes]") || !utf8.ValidString(got) {
+		t.Errorf("%d bytes: %q", len(got), got[len(got)-70:])
+	}
+	if shortDescription("short") != "short" {
+		t.Error("a short description was changed")
 	}
 }

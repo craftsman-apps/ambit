@@ -189,7 +189,7 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 	out := []ServerView{}
 	for _, s := range servers {
 		v := ServerView{Name: s.Name, DisplayName: s.Spec.DisplayName, Image: s.Spec.Image, URL: s.Spec.URL, Connection: s.Spec.Connection, Transport: s.Spec.Transport,
-			Ready: "Unknown", Tools: s.Status.Tools, RequestedBy: s.Annotations[requestedByKey], ApprovedBy: s.Annotations[approvedByKey],
+			Ready: "Unknown", Tools: listedTools(s.Status.Tools), RequestedBy: s.Annotations[requestedByKey], ApprovedBy: s.Annotations[approvedByKey],
 			AddedBy: s.Annotations[addedByKey], GitManaged: gitManaged(s.Annotations), Rules: []string{}, ChangedTools: changedTools(s), ToolChanges: toolChanges(s), ToolsVersion: toolsVersion(s),
 			ToolPinningOff: s.Spec.Connection != "" && len(s.Status.ApprovedTools) == 0,
 			FrontDoor:      controller.OnFrontDoor(s)}
@@ -350,6 +350,17 @@ func omitted(def string) bool {
 	return strings.HasPrefix(def, `{"bytes":`) && strings.Contains(def, `"omitted"`)
 }
 
+// listedTools is the tool list of a server for the page: without the definitions, which are large and which only toolChanges (for the tools
+// that wait for approval) carries.
+func listedTools(tools []v1.Tool) []v1.Tool {
+	out := make([]v1.Tool, len(tools))
+	for i, t := range tools {
+		t.Definition = ""
+		out[i] = t
+	}
+	return out
+}
+
 // toolsVersion names what the approval screen shows: the SHA-256 of the list of each tool's name and fingerprint, and of each approved
 // tool's name and fingerprint (what the screen shows as changed depends on both), in the order of the status (the guard takes the last
 // pin of a name, so the order counts). The page sends it back when an admin approves, so the approval covers the definitions that the
@@ -416,7 +427,7 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 	for _, t := range srv.Status.Tools {
 		if t.Definition == "" && slices.Contains(changed, t.Name) {
 			c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "the definition of a changed tool was not recorded"}, &srv)
-			writeErr(w, http.StatusConflict, "The definition of "+clean(t.Name, 120)+" is not recorded yet, so the page cannot show what an approval covers. Wait for the controller to read the tools again, reload the page and approve again.")
+			writeErr(w, http.StatusConflict, "The definition of "+clean(t.Name, 120)+" is not recorded yet, so the page cannot show what an approval covers. Wait for the controller to read the tools again, reload the page and approve again. If this stays so, the CRD chart (ambit-crds) is older than the controller: upgrade it.")
 			return
 		}
 	}

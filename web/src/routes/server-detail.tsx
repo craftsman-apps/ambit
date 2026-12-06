@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { LinkButton, linkClass, Crumbs, DetailGate, DetailHeader, DetailPage, Empty, errorText, Facts, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { noRuleText } from "@/lib/detail";
-import { fieldLabel, lineDiff, prettyJSON } from "@/lib/tool-diff";
+import { collapseDiff, diffCounts, fieldLabel, lineDiff, prettyJSON, showHidden } from "@/lib/tool-diff";
 import { pickTool, readOnlyTools, rulesNamingServer, serverProblems, serverResults, serverSnippet, testNote, toolState, toolStateText, waitingReadOnly } from "@/lib/server-detail";
 import { CopyBlock } from "@/routes/keys";
 import { RecentUse } from "@/routes/recent-use";
@@ -85,17 +85,27 @@ export function ServerQuickLook({ name, onClose, onShowQueue, waiting }: { name:
   );
 }
 
-// One field of a changed tool: what it says now and, when it changed, the lines that differ from the approved one.
+// One field of a changed tool: how many lines differ from the approved text, and those lines with 3 lines around them. "Show all" shows the
+// whole text (also of a field that did not change).
 function FieldView({ f, c }: { f: ToolChange["fields"][number]; c: ToolChange }) {
+  const [all, setAll] = useState(false);
   const now = prettyJSON(f.now);
-  const lines = f.changed && f.was !== undefined && f.was !== "" ? lineDiff(prettyJSON(f.was), now) : now.map((text) => ({ kind: f.changed ? "add" as const : "same" as const, text }));
-  const mark = { same: "  ", add: "+ ", del: "- " };
-  const tone = { same: "text-muted", add: "bg-ok/15 text-text", del: "bg-bad/15 text-text" };
+  const compared = f.changed && f.was !== undefined && f.was !== "";
+  const lines = compared ? lineDiff(prettyJSON(f.was!), now) : now.map((text) => ({ kind: f.changed ? "add" as const : "same" as const, text }));
+  const { added, removed } = diffCounts(lines);
+  // A text with no earlier one (a new tool) is shown whole: all of it is what the approval covers. Only a compared or an unchanged text is cut.
+  const rows = all || (!compared && f.changed) ? lines : collapseDiff(lines, 3);
+  const mark = { same: "  ", add: "+ ", del: "- ", skip: "" };
+  const tone = { same: "text-muted", add: "bg-ok/15 text-text", del: "bg-bad/15 text-text", skip: "text-muted italic" };
+  const count = compared ? `${added} ${added === 1 ? "line" : "lines"} added, ${removed} removed` : f.changed ? `${lines.length} ${lines.length === 1 ? "line" : "lines"}` : "";
+  const cut = rows.length !== lines.length;
   return (
     <div className="mt-2" data-testid={`field-${c.name}-${f.name}`}>
-      <p className="text-small font-medium">{fieldLabel(f.name)} <span className={f.changed ? "text-warn" : "text-muted"}>{f.changed ? (c.kind === "new" || c.noEarlier ? "to approve" : "changed") : "unchanged"}</span></p>
+      <p className="text-small font-medium">{fieldLabel(f.name)} <span className={f.changed ? "text-warn" : "text-muted"}>{f.changed ? (c.kind === "new" || c.noEarlier ? "to approve" : "changed") : "unchanged"}</span>
+        {count && <span className="font-normal text-muted"> ({count})</span>}
+        {(cut || all) && <button type="button" className="ml-2 font-normal text-accent-text underline" onClick={() => setAll(!all)}>{all ? "Show only the changes" : `Show all ${lines.length} lines`}</button>}</p>
       <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md border border-line-soft p-2 font-mono text-small">
-        {lines.map((l, i) => <span key={i} className={`block ${tone[l.kind]}`}>{mark[l.kind]}{l.text}</span>)}
+        {rows.map((l, i) => <span key={i} className={`block ${tone[l.kind]}`}>{l.kind === "skip" ? `… ${l.count} unchanged ${l.count === 1 ? "line" : "lines"}` : mark[l.kind] + l.text}</span>)}
       </pre>
     </div>
   );
@@ -120,18 +130,18 @@ function ChangedTools({ s }: { s: ServerView }) {
   const missing = read.changedTools.filter((n) => !changes.some((c) => c.name === n && !c.notRecorded));
   return (
     <div className="mb-4 rounded-md border border-warn p-3" data-testid="changed-tools">
-      <h3 className="font-medium">Waiting for approval: {read.changedTools.join(", ")}</h3>
+      <h3 className="font-medium">Waiting for approval: {read.changedTools.map(showHidden).join(", ")}</h3>
       <p className="text-small text-muted">The gateway hides these tools and refuses calls to them. An approval covers the name, description, title, input and output schema and annotations shown here.</p>
       {changes.map((c) => (
         <section key={c.name} className="mt-3 border-t border-line-soft pt-2" data-testid={`change-${c.name}`}>
-          <h4 className="font-mono text-small">{c.name} <span className="font-sans text-warn">{c.kind === "new" ? "New tool" : "Changed since the last approval"}</span></h4>
+          <h4 className="font-mono text-small">{showHidden(c.name)} <span className="font-sans text-warn">{c.kind === "new" ? "New tool" : "Changed since the last approval"}</span></h4>
           {c.noEarlier && <p className="text-small text-muted">The approved definition was not recorded, so everything is shown as changed.</p>}
           {c.tooLarge ? <p className="text-small text-warn">This definition is {c.tooLarge} bytes, too large to show. Approving it approves all of it. Read it from the server before you approve.</p> : null}
           {c.notRecorded && <p className="text-small text-warn">The controller did not record this definition yet.</p>}
           {c.fields.map((f) => <FieldView key={f.name} f={f} c={c} />)}
         </section>
       ))}
-      {missing.length > 0 && <p className="mt-2 text-small text-warn" role="alert">The console has no definition to show for: {missing.join(", ")}. Wait for the controller to read the tools again, then reload the page. These tools cannot be approved until then.</p>}
+      {missing.length > 0 && <p className="mt-2 text-small text-warn" role="alert">The console has no definition to show for: {missing.map(showHidden).join(", ")}. Wait for the controller to read the tools again, then reload the page. If this stays so, the CRD chart (ambit-crds) is older than the controller: upgrade it. These tools cannot be approved until then.</p>}
       {admin && (
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <Button className="w-auto" disabled={deleted || approve.isPending || stale || missing.length > 0} onClick={() => approve.mutate(read.toolsVersion)}>Approve changed tools</Button>
@@ -176,7 +186,7 @@ function Tools({ s }: { s: ServerView }) {
               const st = toolState(s, t.name);
               return (
                 <li key={t.name} className="flex flex-wrap items-baseline justify-between gap-x-4 py-1.5" data-testid={`tool-${t.name}`}>
-                  <span className="min-w-0"><span className="font-mono text-small">{t.name}</span>
+                  <span className="min-w-0"><span className="font-mono text-small">{showHidden(t.name)}</span>
                     {t.description && <span className="block text-small text-muted">{t.description}</span>}</span>
                   <span className={st === "approved" ? "text-small text-muted" : "text-small text-warn"}>{toolStateText[st]}</span>
                 </li>

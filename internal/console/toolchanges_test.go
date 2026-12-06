@@ -59,6 +59,11 @@ func TestServerViewShowsWhatChangedInEachTool(t *testing.T) {
 		ApprovedTools: []v1.ToolPin{{Name: "create_issue", Fingerprint: "f1", Definition: old}, {Name: "list_issues", Fingerprint: "l1", Definition: defn("List", `{}`)},
 			{Name: "close_issue", Fingerprint: "c1"}, {Name: "huge", Fingerprint: "h1", Definition: defn("Big", `{}`)}}})
 	v := shownServer(t, h, user(a, "user10@example.com", RoleAdmin))
+	for _, tl := range v.Tools {
+		if tl.Definition != "" {
+			t.Errorf("the tool list carries the definition of %s", tl.Name)
+		}
+	}
 	byName := map[string]ToolChange{}
 	for _, c := range v.ToolChanges {
 		byName[c.Name] = c

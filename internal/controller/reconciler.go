@@ -175,7 +175,9 @@ func pinTools(s *v1.Server) (repinned int) {
 		used += 2*len(def) - 2*len(s.Status.ApprovedTools[i].Definition)
 		s.Status.ApprovedTools[i].Definition = def
 	}
-	for i, m := range moves {
+	order := slices.Sorted(maps.Keys(moves)) // in index order: with a short budget the same pins get a definition on every pass
+	for _, i := range order {
+		m := moves[i]
 		p := s.Status.ApprovedTools[i]
 		if m.covered {
 			// the tool as it is now (after fitting; a definition that did not fit is the marker, which only says that it was too large)

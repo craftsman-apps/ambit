@@ -218,7 +218,7 @@ func TestWaitingToolsAreFittedBeforeApprovedOnes(t *testing.T) {
 func TestApprovedAfterKeepsThePinsOfUnlistedTools(t *testing.T) {
 	approved := []v1.ToolPin{{Name: "create_issue", Fingerprint: "c1", Definition: `{"d":"c"}`}, {Name: "get_issue", Fingerprint: "g1", Definition: `{"d":"g1"}`}}
 	tools := []v1.Tool{{Name: "get_issue", Fingerprint: "g2", Definition: `{"d":"g2"}`}}
-	got := ApprovedAfter(approved, tools)
+	got := ApprovedAfter(approved, tools, tools)
 	want := []v1.ToolPin{{Name: "create_issue", Fingerprint: "c1", Definition: `{"d":"c"}`}, {Name: "get_issue", Fingerprint: "g2", Definition: `{"d":"g2"}`}}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("%+v", got)
@@ -228,7 +228,7 @@ func TestApprovedAfterKeepsThePinsOfUnlistedTools(t *testing.T) {
 	for i := 0; i < maxKeptPins+50; i++ {
 		many = append(many, v1.ToolPin{Name: fmt.Sprintf("t%03d", i), Fingerprint: "f"})
 	}
-	got = ApprovedAfter(many, tools)
+	got = ApprovedAfter(many, tools, tools)
 	if len(got) != maxKeptPins+1 || got[0].Name != "t050" || got[len(got)-1].Name != "get_issue" {
 		t.Errorf("%d pins, first %s", len(got), got[0].Name)
 	}
@@ -238,7 +238,7 @@ func TestApprovedAfterKeepsThePinsOfUnlistedTools(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		heavy = append(heavy, v1.ToolPin{Name: fmt.Sprintf("h%02d", i), Fingerprint: "f", Definition: `{"d":"` + big + `"}`})
 	}
-	got = ApprovedAfter(heavy, tools)
+	got = ApprovedAfter(heavy, tools, tools)
 	total, bare := 0, 0
 	for _, p := range got {
 		total += 2 * len(p.Definition)
@@ -279,7 +279,7 @@ func TestApprovedAfterKeepsOnePinPerName(t *testing.T) {
 		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("t%03d", i), Fingerprint: "f"})
 	}
 	approved = append(approved, v1.ToolPin{Name: "t000", Fingerprint: "again"}) // a second pin of t000
-	got := ApprovedAfter(approved, nil)
+	got := ApprovedAfter(approved, nil, nil)
 	if len(got) != maxKeptPins {
 		t.Fatalf("%d pins", len(got))
 	}
@@ -370,5 +370,99 @@ func TestBoundDefinitionsDoesNotDependOnTheOrderOfTheList(t *testing.T) {
 	boundDefinitions(back)
 	if got, want := shownOf(back), shownOf(forward); !maps.Equal(got, want) {
 		t.Errorf("the order of the list decided which definitions are kept")
+	}
+}
+
+// A tool that waits (listed, but its definition is not shown) keeps its pin outside the cap of the pins of unlisted tools: a server cannot
+// push it out by listing many tools and then dropping them (#677, review of PR 684).
+func TestApprovedAfterKeepsThePinOfAWaitingToolOutsideTheCap(t *testing.T) {
+	approved := []v1.ToolPin{{Name: "create_issue", Fingerprint: "c1", Definition: `{"d":"c"}`}, {Name: "x", Fingerprint: "x1"}}
+	for i := 0; i < maxKeptPins; i++ {
+		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("zz%03d", i), Fingerprint: "z"})
+	}
+	listed := []v1.Tool{{Name: "create_issue", Fingerprint: "c2", Definition: `{"bytes":36406,"omitted":"too large"}`}, {Name: "x", Fingerprint: "x2", Definition: "{}"}}
+	got := ApprovedAfter(approved, listed, listed[1:])
+	fps := map[string]string{}
+	for _, p := range got {
+		fps[p.Name] = p.Fingerprint
+	}
+	if fps["create_issue"] != "c1" || fps["x"] != "x2" || len(got) != maxKeptPins+2 {
+		t.Errorf("%d pins, create_issue %q, x %q", len(got), fps["create_issue"], fps["x"])
+	}
+	if len(approved) != maxKeptPins+2 { // the same probe with 201 unlisted pins: the oldest unlisted one goes, the waiting one stays
+		t.Fatal("setup")
+	}
+	approved = append(approved, v1.ToolPin{Name: "extra", Fingerprint: "e"})
+	got = ApprovedAfter(approved, listed, listed[1:])
+	fps = map[string]string{}
+	for _, p := range got {
+		fps[p.Name] = p.Fingerprint
+	}
+	if fps["create_issue"] != "c1" || fps["zz000"] != "" || fps["extra"] != "e" {
+		t.Errorf("create_issue %q, zz000 %q, extra %q", fps["create_issue"], fps["zz000"], fps["extra"])
+	}
+}
+
+// A tool with only the defaults whose definition is not kept (above 32 KiB, or cut by a bound) still moves its legacy pin: the marker says so.
+func TestLegacyPinMovesForADefaultsOnlyToolThatIsTooLarge(t *testing.T) {
+	big := strings.Repeat("y", 33<<10)
+	d := def(t, `{"name":"x","description":"Look up","inputSchema":{"type":"object","description":"`+big+`"}}`)
+	marker := ToolDefinition(d, maxDefinition)
+	if !DefinitionOmitted(marker) || !strings.Contains(marker, `"defaultsOnly":true`) {
+		t.Fatalf("%s", marker)
+	}
+	mk := func(raw string) *v1.Server {
+		dd := def(t, raw)
+		return &v1.Server{Status: v1.ServerStatus{ApprovedTools: []v1.ToolPin{{Name: "x", Fingerprint: "legacy"}},
+			Tools: []v1.Tool{{Name: "x", Fingerprint: Fingerprint("x", dd), LegacyFingerprint: "legacy", Definition: ToolDefinition(dd, maxDefinition)}}}}
+	}
+	s := mk(`{"name":"x","description":"Look up","inputSchema":{"type":"object","description":"` + big + `"}}`)
+	if n := pinTools(s); n != 1 || s.Status.ApprovedTools[0].Fingerprint != s.Status.Tools[0].Fingerprint {
+		t.Errorf("moved %d: %+v", n, s.Status.ApprovedTools[0])
+	}
+	// with a title the tool is not covered, large or not
+	s = mk(`{"name":"x","description":"Look up","title":"T","inputSchema":{"type":"object","description":"` + big + `"}}`)
+	if strings.Contains(s.Status.Tools[0].Definition, "defaultsOnly") {
+		t.Errorf("a tool with a title is marked as defaults only: %s", s.Status.Tools[0].Definition)
+	}
+	if n := pinTools(s); n != 0 || s.Status.ApprovedTools[0].Fingerprint != "legacy" {
+		t.Errorf("moved %d: %+v", n, s.Status.ApprovedTools[0])
+	}
+	// a definition that the bound of a read replaced keeps the answer too
+	tools := []v1.Tool{{Name: "a", Definition: `{"description":"` + strings.Repeat("a", 1000) + `"}`}}
+	tools[0].Definition = ToolDefinition(def(t, `{"name":"a","description":"`+strings.Repeat("a", 1000)+`"}`), maxDefinition)
+	for i := 0; i < 60; i++ {
+		tools = append(tools, v1.Tool{Name: fmt.Sprintf("p%02d", i), Definition: `{"description":"` + strings.Repeat("p", 30_000) + `"}`})
+	}
+	boundDefinitions(tools)
+	var a v1.Tool
+	for _, tl := range tools {
+		if tl.Name == "a" {
+			a = tl
+		}
+	}
+	if DefinitionOmitted(a.Definition) { // the smallest is kept; only check the ones that were cut
+		t.Fatalf("the smallest tool was cut: %s", a.Definition)
+	}
+	big2 := ToolDefinition(def(t, `{"name":"b","description":"`+strings.Repeat("b", 1000)+`"}`), maxDefinition)
+	cut := []v1.Tool{{Name: "b", Definition: big2}}
+	for i := 0; i < 60; i++ {
+		cut = append(cut, v1.Tool{Name: fmt.Sprintf("a%02d", i), Definition: `{"description":"` + strings.Repeat("p", 30_000) + `"}`})
+	}
+	boundDefinitions(cut)
+	if got := cut[0]; got.Name == "b" && DefinitionOmitted(got.Definition) && !strings.Contains(got.Definition, `"defaultsOnly":true`) {
+		t.Errorf("a cut definition lost the answer: %s", got.Definition)
+	}
+}
+
+// The recorded approved definition of a legacy pin is written like a definition is (no HTML escaping), so the page marks only the fields
+// that were not approved as changed (#676, review of PR 684).
+func TestLegacyApprovedDefinitionIsNotHTMLEscaped(t *testing.T) {
+	raw := `{"name":"x","description":"Delete a file & its <backup>","inputSchema":{"type":"object","description":"a -> b"},"annotations":{"readOnlyHint":true}}`
+	now := ToolDefinition(def(t, raw), maxDefinition)
+	approved, covered := legacyApproved(now)
+	want := ToolDefinition(def(t, `{"name":"x","description":"Delete a file & its <backup>","inputSchema":{"type":"object","description":"a -> b"}}`), maxDefinition)
+	if covered || approved != want {
+		t.Errorf("covered %v\n%s\n%s", covered, approved, want)
 	}
 }

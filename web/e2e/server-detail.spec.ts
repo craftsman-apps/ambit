@@ -155,6 +155,30 @@ test.describe("MCP server page", () => {
     await expect(page.getByTestId("changed-tools")).not.toContainText("The tools changed after this page showed them.");
     await expect(page.getByTestId("change-create_issue")).toHaveCount(0);
     await expect(page.getByTestId("change-list_issues")).toBeVisible();
+    await expect(page.getByTestId("approve-dropped")).toHaveCount(0);
+  });
+
+  test("an approval that let old approvals go says how many (issue 688)", async ({ page }) => {
+    const changed = { ...github, changedTools: ["create_issue", "list_issues"], toolsVersion: "v-1", toolChanges: [
+      { name: "create_issue", kind: "changed", fields: [{ name: "description", now: '"a"', was: '"b"', changed: true }] },
+      { name: "list_issues", kind: "changed", fields: [], tooLarge: 90000 }] };
+    const after = { ...github, changedTools: ["list_issues"], toolsVersion: "v-2", toolChanges: [{ name: "list_issues", kind: "changed", fields: [], tooLarge: 90000 }] };
+    await setup(page, { servers: [changed, timeSrv], approve: { answer: { approved: ["create_issue"], waiting: ["list_issues"], dropped: 3 }, after: [after, timeSrv] } });
+    await page.goto("/servers/github");
+    await page.getByRole("button", { name: "Approve the shown tools" }).click();
+    await expect(page.getByTestId("approve-dropped")).toContainText("3 older approvals of tools that the server no longer lists were let go");
+    await expect(page.getByTestId("approve-dropped")).toContainText("shows as new");
+  });
+
+  test("the notice about old approvals that were let go shows also when no tool waits any more (issue 688)", async ({ page }) => {
+    const changed = { ...github, changedTools: ["create_issue"], toolsVersion: "v-1", toolChanges: [
+      { name: "create_issue", kind: "changed", fields: [{ name: "description", now: '"a"', was: '"b"', changed: true }] }] };
+    const after = { ...github, changedTools: [], toolsVersion: "v-2", toolChanges: [] };
+    await setup(page, { servers: [changed, timeSrv], approve: { answer: { approved: ["create_issue"], waiting: [], dropped: 2 }, after: [after, timeSrv] } });
+    await page.goto("/servers/github");
+    await page.getByRole("button", { name: "Approve changed tools" }).click();
+    await expect(page.getByTestId("approve-result")).toContainText("Approved: create_issue.");
+    await expect(page.getByTestId("approve-dropped")).toContainText("2 older approvals of tools that the server no longer lists were let go");
   });
 
   test("text that differs only by a hidden character is shown with the character (issue 668)", async ({ page }) => {

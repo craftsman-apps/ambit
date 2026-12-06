@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"k8s.io/apimachinery/pkg/api/meta"
 )
 
 // The pin keeps the definition that was approved, so that the console can show what changed since (#668).
@@ -207,10 +208,10 @@ func TestWaitingToolsAreFittedBeforeApprovedOnes(t *testing.T) {
 	}
 	total := 0
 	for _, tl := range s.Status.Tools {
-		total += 2 * len(tl.Definition)
+		total += storedSize(tl.Definition)
 	}
 	if total > maxDefinitions+4<<10 {
-		t.Errorf("the definitions of the tools are %d bytes (counted twice)", total)
+		t.Errorf("the definitions of the tools are %d bytes (as stored)", total)
 	}
 }
 
@@ -241,7 +242,7 @@ func TestApprovedAfterKeepsThePinsOfUnlistedTools(t *testing.T) {
 	got = ApprovedAfter(heavy, tools, tools)
 	total, bare := 0, 0
 	for _, p := range got {
-		total += 2 * len(p.Definition)
+		total += storedSize(p.Definition)
 		if p.Definition == "" {
 			bare++
 		}
@@ -265,10 +266,10 @@ func TestCoveredLegacyToolMovesWhenOthersFillTheRoom(t *testing.T) {
 	}
 	used := 0
 	for _, p := range s.Status.ApprovedTools {
-		used += 2 * len(p.Definition)
+		used += storedSize(p.Definition)
 	}
 	if used > maxDefinitions {
-		t.Errorf("the pins' definitions are %d bytes (counted twice)", used)
+		t.Errorf("the pins' definitions are %d bytes (as stored)", used)
 	}
 }
 
@@ -464,5 +465,242 @@ func TestLegacyApprovedDefinitionIsNotHTMLEscaped(t *testing.T) {
 	want := ToolDefinition(def(t, `{"name":"x","description":"Delete a file & its <backup>","inputSchema":{"type":"object","description":"a -> b"}}`), maxDefinition)
 	if covered || approved != want {
 		t.Errorf("covered %v\n%s\n%s", covered, approved, want)
+	}
+}
+
+// #688: a server lists many extra tools at one read (pinned on first use) and then stops listing them together with an approved tool. The
+// approved tool keeps its pin, so it comes back as changed, with its earlier definition, and not as new.
+func TestApprovedAfterKeepsAnOldPinAfterAFloodOfUnlistedTools(t *testing.T) {
+	approved := []v1.ToolPin{{Name: "create_issue", Fingerprint: "c1", Definition: `{"d":"c1"}`}}
+	for i := 0; i < 1000; i++ {
+		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("flood%04d", i), Fingerprint: "f"})
+	}
+	listed := []v1.Tool{{Name: "get_issue", Fingerprint: "g1", Definition: `{"d":"g"}`}}
+	got := ApprovedAfter(approved, listed, listed)
+	var pin v1.ToolPin
+	for _, p := range got {
+		if p.Name == "create_issue" {
+			pin = p
+		}
+	}
+	if pin.Fingerprint != "c1" || pin.Definition != `{"d":"c1"}` || len(got) != 1002 {
+		t.Fatalf("%d pins, create_issue %+v", len(got), pin)
+	}
+	// The tool comes back with another definition: its pin differs, so it waits as changed (it is not new, and its old definition is there).
+	s := &v1.Server{Status: v1.ServerStatus{ApprovedTools: got, Tools: []v1.Tool{{Name: "create_issue", Fingerprint: "c2", Definition: `{"d":"c2"}`}}}}
+	pinTools(s)
+	if c := meta.FindStatusCondition(s.Status.Conditions, "ToolsPinned"); c == nil || c.Reason != "ToolsChanged" {
+		t.Fatalf("cond %+v", c)
+	}
+	for _, p := range s.Status.ApprovedTools {
+		if p.Name == "create_issue" && p.Fingerprint != "c1" {
+			t.Fatalf("the pin was replaced: %+v", p)
+		}
+	}
+}
+
+// More than maxKeptPins unlisted tools: the oldest are dropped, the newest stay, and a tool that waits is never dropped.
+func TestApprovedAfterDropsTheOldestBeyondTheLimit(t *testing.T) {
+	var approved []v1.ToolPin
+	for i := 0; i < maxKeptPins+10; i++ {
+		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("t%04d", i), Fingerprint: "f"})
+	}
+	got := ApprovedAfter(approved, nil, nil)
+	if len(got) != maxKeptPins || got[0].Name != "t0010" || got[len(got)-1].Name != fmt.Sprintf("t%04d", maxKeptPins+9) {
+		t.Fatalf("%d pins, first %s", len(got), got[0].Name)
+	}
+}
+
+// Tool names have no length limit: the pins that are kept stay within maxKeptPinBytes, the oldest go first, and the budget of the definitions is
+// separate (a pin without definition costs its name and fingerprint only).
+func TestApprovedAfterKeepsLongNamesWithinTheByteLimit(t *testing.T) {
+	long := strings.Repeat("n", 8<<10)
+	var approved []v1.ToolPin
+	for i := 0; i < 100; i++ {
+		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("%03d%s", i, long), Fingerprint: strings.Repeat("a", 64)})
+	}
+	got := ApprovedAfter(approved, nil, nil)
+	bytes := 0
+	for _, p := range got {
+		bytes += len(p.Name) + len(p.Fingerprint) + pinOverhead
+	}
+	if len(got) == 0 || len(got) >= 100 || bytes > maxKeptPinBytes || got[len(got)-1].Name != approved[99].Name || got[0].Name == approved[0].Name {
+		t.Fatalf("%d pins, %d bytes", len(got), bytes)
+	}
+}
+
+// The budgets count the stored size of a definition: "<" takes 6 bytes in the stored object, so a status with 30 tools of "<" text stays below
+// what Kubernetes stores (before, it counted twice and the object was about 3 MB, which the API server refuses; PR 678 review).
+func TestDefinitionsOfAngleBracketHeavyToolsFitInTheObject(t *testing.T) {
+	s := &v1.Server{}
+	for i := 0; i < 30; i++ {
+		d := ToolDefinition(def(t, fmt.Sprintf(`{"name":"t%02d","description":%q}`, i, strings.Repeat("<", 30<<10))), maxDefinition)
+		s.Status.Tools = append(s.Status.Tools, v1.Tool{Name: fmt.Sprintf("t%02d", i), Fingerprint: fmt.Sprintf("f%02d", i), Definition: d})
+	}
+	pinTools(s)
+	b, err := json.Marshal(s.Status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > 1<<20 {
+		t.Errorf("the status is %d bytes", len(b))
+	}
+	kept := 0
+	for _, tl := range s.Status.Tools {
+		if !DefinitionOmitted(tl.Definition) {
+			kept++
+		}
+	}
+	if kept == 0 || kept == 30 {
+		t.Errorf("%d definitions kept: some stay, the rest says it was too large", kept)
+	}
+}
+
+// A pin is counted as it is stored (the name with its escapes, the fingerprint, 32 bytes of JSON): ordinary names fit about 2000 pins, and
+// names that escape do not make the limit drop every older pin.
+func TestApprovedAfterCountsPinsAsStored(t *testing.T) {
+	var approved []v1.ToolPin
+	for i := 0; i < 2200; i++ {
+		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("tool_%04d", i), Fingerprint: strings.Repeat("a", 64)})
+	}
+	got := ApprovedAfter(approved, nil, nil)
+	if len(got) != maxKeptPins { // 2000 pins of about 110 bytes are within the byte limit
+		t.Fatalf("%d pins for ordinary names", len(got))
+	}
+	// names of 100 quote characters take 202 bytes stored: about half as many pins fit, and some older ones stay
+	approved = nil
+	for i := 0; i < 2000; i++ {
+		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("%04d", i) + strings.Repeat(`"`, 100), Fingerprint: strings.Repeat("a", 64)})
+	}
+	got = ApprovedAfter(approved, nil, nil)
+	stored := 0
+	for _, p := range got {
+		stored += pinSize(p)
+	}
+	if len(got) < 500 || len(got) >= 2000 || stored > maxKeptPinBytes || got[len(got)-1].Name != approved[1999].Name {
+		t.Fatalf("%d pins, %d bytes", len(got), stored)
+	}
+}
+
+// The pins of tools that wait are written after those of tools that are not listed: a tool that waits is newer than they are, so a server
+// cannot make its pin the oldest, which the limit drops first, by listing the tool for one read.
+func TestApprovedAfterWritesWaitingPinsAfterUnlistedOnes(t *testing.T) {
+	approved := []v1.ToolPin{{Name: "waits", Fingerprint: "w1"}, {Name: "gone", Fingerprint: "g1"}, {Name: "shown", Fingerprint: "s1"}}
+	listed := []v1.Tool{{Name: "waits", Fingerprint: "w2"}, {Name: "shown", Fingerprint: "s2", Definition: "{}"}}
+	got := ApprovedAfter(approved, listed, listed[1:])
+	var names []string
+	for _, p := range got {
+		names = append(names, p.Name)
+	}
+	if fmt.Sprint(names) != "[gone waits shown]" {
+		t.Fatalf("%v", names)
+	}
+}
+
+// DroppedPins counts the names whose pin an approval let go.
+func TestDroppedPinsCountsTheNamesLetGo(t *testing.T) {
+	var approved []v1.ToolPin
+	for i := 0; i < maxKeptPins+7; i++ {
+		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("t%04d", i), Fingerprint: "f"})
+	}
+	approved = append(approved, v1.ToolPin{Name: "t0000", Fingerprint: "again"}) // a second pin of one name is not a second tool
+	got := ApprovedAfter(approved, nil, nil)
+	if n := DroppedPins(approved, got); n != 7 {
+		t.Fatalf("dropped %d", n)
+	}
+	if n := DroppedPins(approved[:10], ApprovedAfter(approved[:10], nil, nil)); n != 0 {
+		t.Fatalf("dropped %d with nothing over the limit", n)
+	}
+}
+
+// One very long name does not drop every older pin: the pin that does not fit is skipped and the next older one is tried.
+func TestApprovedAfterSkipsOneVeryLongNameAndKeepsOlderPins(t *testing.T) {
+	approved := []v1.ToolPin{{Name: "old_a", Fingerprint: "a"}, {Name: "old_b", Fingerprint: "b"}, {Name: strings.Repeat("x", maxKeptPinBytes), Fingerprint: "c"}, {Name: "newest", Fingerprint: "d"}}
+	got := ApprovedAfter(approved, nil, nil)
+	var names []string
+	for _, p := range got {
+		names = append(names, p.Name)
+	}
+	if fmt.Sprint(names) != "[old_a old_b newest]" {
+		t.Fatalf("%v", names)
+	}
+}
+
+// The room for definitions goes first to the pins that cannot get their definition back (a tool that waits, an unlisted one), then to the
+// pins of the shown tools, which get theirs at the next read: shown tools that fill the budget do not take the earlier definition of a waiting
+// tool away (#688).
+func TestApprovedAfterKeepsTheDefinitionOfAWaitingToolWhenShownToolsFillTheRoom(t *testing.T) {
+	big := `{"d":"` + strings.Repeat("x", 30<<10) + `"}`
+	approved := []v1.ToolPin{{Name: "waits", Fingerprint: "w1", Definition: `{"d":"earlier"}`}}
+	var listed, shown []v1.Tool
+	listed = append(listed, v1.Tool{Name: "waits", Fingerprint: "w2", Definition: `{"bytes":99999,"omitted":"too large"}`})
+	for i := 0; i < 20; i++ { // 20 x 30 KiB: more than the room
+		tl := v1.Tool{Name: fmt.Sprintf("s%02d", i), Fingerprint: "f", Definition: big}
+		listed, shown = append(listed, tl), append(shown, tl)
+	}
+	got := ApprovedAfter(approved, listed, shown)
+	var waits v1.ToolPin
+	bare, total := 0, 0
+	for _, p := range got {
+		if p.Name == "waits" {
+			waits = p
+		}
+		if p.Definition == "" {
+			bare++
+		}
+		total += storedSize(p.Definition)
+	}
+	if waits.Definition != `{"d":"earlier"}` || bare == 0 || total > maxDefinitions {
+		t.Fatalf("waiting pin %+v, %d pins without definition, %d bytes", waits, bare, total)
+	}
+}
+
+// A pin of a shown tool that got no definition because the room was used gets it at the next read of the tools, when the tool still has the
+// approved fingerprint and there is room.
+func TestAPinWithoutDefinitionGetsItAtTheNextReadWhenThereIsRoom(t *testing.T) {
+	s := &v1.Server{Status: v1.ServerStatus{
+		ApprovedTools: []v1.ToolPin{{Name: "a", Fingerprint: "f1"}},
+		Tools:         []v1.Tool{{Name: "a", Fingerprint: "f1", Definition: `{"d":"now"}`}}}}
+	pinTools(s)
+	if got := s.Status.ApprovedTools[0].Definition; got != `{"d":"now"}` {
+		t.Fatalf("definition %q", got)
+	}
+}
+
+// S2 of the review of PR 693: a tool that is listed and approved keeps its earlier definition when other approved tools stop being listed and
+// their pins would fill the room (the shown pins come before the unlisted ones; before, the unlisted pins held the room for good).
+func TestApprovedAfterKeepsTheDefinitionOfAShownToolBeforeThoseOfUnlistedOnes(t *testing.T) {
+	big := func(i int) string { return fmt.Sprintf(`{"d":"%s%02d"}`, strings.Repeat("x", 32700), i) }
+	approved := []v1.ToolPin{{Name: "create_issue", Fingerprint: "c1", Definition: `{"d":"` + strings.Repeat("c", 3000) + `"}`}}
+	var shown []v1.Tool
+	for i := 0; i < 16; i++ {
+		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("h%02d", i), Fingerprint: "f", Definition: big(i)})
+		if i >= 8 { // the first half stops being listed
+			shown = append(shown, v1.Tool{Name: fmt.Sprintf("h%02d", i), Fingerprint: "f", Definition: big(i)})
+		}
+	}
+	shown = append(shown, v1.Tool{Name: "create_issue", Fingerprint: "c1", Definition: approved[0].Definition}) // last in the list of the server
+	got := ApprovedAfter(approved, shown, shown)
+	total, bare := 0, 0
+	for _, p := range got {
+		if p.Name == "create_issue" && p.Definition != approved[0].Definition {
+			t.Errorf("create_issue lost its definition")
+		}
+		if p.Definition == "" {
+			bare++
+		}
+		total += storedSize(p.Definition)
+	}
+	if bare == 0 || total > maxDefinitions { // the room was short: the unlisted pins gave way
+		t.Errorf("%d pins without definition, %d bytes", bare, total)
+	}
+	// and again after more rounds: the definition stays
+	for round := 0; round < 5; round++ {
+		got = ApprovedAfter(got, shown, shown)
+	}
+	for _, p := range got {
+		if p.Name == "create_issue" && p.Definition != approved[0].Definition {
+			t.Errorf("create_issue lost its definition after more approvals")
+		}
 	}
 }

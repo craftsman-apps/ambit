@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/pricing"
@@ -167,13 +168,13 @@ func pinTools(s *v1.Server) (repinned int) {
 	// on each read would fill one pin after the other until the object is too large to store.
 	used := 0
 	for _, p := range s.Status.ApprovedTools {
-		used += 2 * len(p.Definition)
+		used += storedSize(p.Definition)
 	}
 	setDefinition := func(i int, def string) {
-		if used-2*len(s.Status.ApprovedTools[i].Definition)+2*len(def) > maxDefinitions {
+		if used-storedSize(s.Status.ApprovedTools[i].Definition)+storedSize(def) > maxDefinitions {
 			return // no room: the pin keeps what it has, and has no earlier definition to show if that is nothing
 		}
-		used += 2*len(def) - 2*len(s.Status.ApprovedTools[i].Definition)
+		used += storedSize(def) - storedSize(s.Status.ApprovedTools[i].Definition)
 		s.Status.ApprovedTools[i].Definition = def
 	}
 	order := slices.Sorted(maps.Keys(moves)) // in index order: with a short budget the same pins get a definition on every pass
@@ -222,10 +223,36 @@ func pinTools(s *v1.Server) (repinned int) {
 		Message: fmt.Sprintf("%d tools match their approved definitions", len(s.Status.Tools)), ObservedGeneration: s.Generation}
 	if len(changed) > 0 {
 		c.Status, c.Reason = metav1.ConditionFalse, "ToolsChanged"
-		c.Message = "changed or new since approval, hidden until an admin approves: " + strings.Join(changed, ", ")
+		c.Message = "changed or new since approval, hidden until an admin approves: " + toolNamesMessage(changed)
 	}
 	meta.SetStatusCondition(&s.Status.Conditions, c)
 	return repinned
+}
+
+// A condition message is limited to 32768 characters by the CRD, and the names come from the server: at most maxMessageNames of them, each
+// cut to maxMessageName bytes at a character boundary, then how many more there are.
+const (
+	maxMessageNames = 50
+	maxMessageName  = 100
+)
+
+func toolNamesMessage(names []string) string {
+	var out []string
+	for i, n := range names {
+		if i == maxMessageNames {
+			out = append(out, fmt.Sprintf("and %d more", len(names)-maxMessageNames))
+			break
+		}
+		if len(n) > maxMessageName {
+			cut := maxMessageName
+			for cut > 0 && !utf8.RuneStart(n[cut]) {
+				cut--
+			}
+			n = n[:cut] + "..."
+		}
+		out = append(out, n)
+	}
+	return strings.Join(out, ", ")
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {

@@ -22,7 +22,9 @@ var validator = sync.OnceValues(validate.New)
 // InvalidChange is a change the cluster would refuse; the console answers 400 instead of opening a pull request.
 type InvalidChange struct {
 	Problems []string
-	Git      bool // the file in Git cannot be changed by the console (not the person's mistake in a form)
+	// Reason is set when the cause is the content of the file in Git, not the person's input: the refusal is then recorded
+	// under this fixed reason (see writeProposed). Empty: the person's mistake in a form, not recorded.
+	Reason string
 }
 
 func (e *InvalidChange) Error() string {
@@ -97,7 +99,12 @@ func (g *GitOps) propose(ctx context.Context, verb, kind, plural, name, by strin
 			return PullRequest{}, err
 		}
 		if problems, err := v.Object(ctx, obj); err != nil || len(problems) > 0 {
-			return PullRequest{}, &InvalidChange{Problems: problems}
+			inv := &InvalidChange{Problems: problems}
+			if basis != nil && basis.Found {
+				// The input was checked before; what is left to refuse is the file in Git, or the merge of it with this change.
+				inv.Reason = reasonMergedInvalid
+			}
+			return PullRequest{}, inv
 		}
 	}
 	title := fmt.Sprintf("Ambit: %s %s %s", verb, humanKind(kind), name)

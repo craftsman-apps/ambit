@@ -43,6 +43,12 @@ var ErrBaseMoved = errors.New("the configuration repository changed while the pu
 // Writing the live object back would bring a deleted object back.
 var ErrNotInGit = errors.New("the repository has no file for this object")
 
+// The fixed reasons of the refusals that the content of the file in Git causes (the refusal records of the console API).
+const (
+	reasonFileNotChangeable = "gitops-file-not-changeable"
+	reasonMergedInvalid     = "gitops-merged-invalid"
+)
+
 // ErrGitRead means the file of the object could not be read from the repository.
 var ErrGitRead = errors.New("could not read the file in the repository")
 
@@ -89,10 +95,10 @@ func (g *GitOps) ProposeUpdate(ctx context.Context, kind, plural, name, by strin
 func (g *GitOps) mergeManifest(ctx context.Context, kind, name string, before, after any, raw []byte) ([]byte, error) {
 	obj, err := decodeOneObject(raw)
 	if err != nil {
-		return nil, &InvalidChange{Git: true, Problems: []string{"the file of " + name + " in Git cannot be changed by the console: " + err.Error()}}
+		return nil, &InvalidChange{Reason: reasonFileNotChangeable, Problems: []string{"the file of " + name + " in Git cannot be changed by the console: " + err.Error()}}
 	}
 	if md, _ := obj["metadata"].(map[string]any); obj["apiVersion"] != v1.GroupVersion.String() || obj["kind"] != kind || md["name"] != name {
-		return nil, &InvalidChange{Git: true, Problems: []string{fmt.Sprintf("the file of %s in Git holds %v %v %v", name, obj["apiVersion"], obj["kind"], md["name"])}}
+		return nil, &InvalidChange{Reason: reasonFileNotChangeable, Problems: []string{fmt.Sprintf("the file of %s in Git holds %v %v %v", name, obj["apiVersion"], obj["kind"], md["name"])}}
 	}
 	v, err := validator()
 	if err != nil {
@@ -112,7 +118,7 @@ func (g *GitOps) mergeManifest(ctx context.Context, kind, name string, before, a
 		}
 	}
 	if len(unknown) > 0 {
-		return nil, &InvalidChange{Git: true, Problems: append([]string{"the file of " + name + " in Git has fields that this version of the console does not know, so it cannot change the file safely"}, unknown...)}
+		return nil, &InvalidChange{Reason: reasonFileNotChangeable, Problems: append([]string{"the file of " + name + " in Git has fields that this version of the console does not know, so it cannot change the file safely"}, unknown...)}
 	}
 	theirs, err := generic(obj["spec"])
 	if err != nil {

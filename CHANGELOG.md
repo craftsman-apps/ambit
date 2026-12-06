@@ -13,7 +13,7 @@ Each pull request adds a file in changelog/unreleased/ (see its README); the rel
 Ambit 0.7.0 rebuilds the console (a new left menu, an Overview, a Usage page, a new Audit page, and a page for each
 model, MCP server, key and agent), shows why a request was refused, makes tool approval show what you approve, and
 adds `ambit status`, a one-step `ambit upgrade` and `ambit check` improvements. **Read the upgrade notes before you
-upgrade: three API calls now refuse a request without a version, and a few tools need approval again.** The agents,
+upgrade: four API calls now refuse a request without a version, and a few tools need approval again.** The agents,
 the public front door, OAuth sign-in and the injection guard of 0.6.0 are still experimental, as in 0.6.0 (the pages
 that describe them say so).
 
@@ -25,8 +25,8 @@ that describe them say so).
   pages of one section. A dot on a section shows that something waits for you or needs attention. The account, the
   color mode and a Help menu (documentation, website, report an issue, release notes, installed version) are at the
   bottom. The console works on tablets and phones, and you can change the width of its panels.
-- **Overview.** The first page now says what needs you, with one button for each problem ("Fails now", "Waits for you",
-  "Stops soon", "Near limit"; a calm day is one line, "Nothing needs you"), a chart of the calls of the last 7 days
+- **Overview.** The first page now says what needs you, with one button for each kind of problem ("Fails now", "Waits for you",
+  "Stops soon", "Near limit"; when no problem is found it says "Nothing needs you"), a chart of the calls of the last 7 days
   (LLM and MCP tool calls, estimated cost, failed calls) and six cards: Health, Models, MCP servers, Refusals and
   guard, Agents and keys, and Budgets. A person who is not an admin sees their own models, tools, keys and agents.
   A new install sees a setup list.
@@ -58,7 +58,7 @@ that describe them say so).
   shows it before you save), shows each mistake next to its field with the reason, and refuses to save over a change
   made by someone else (see the upgrade notes). The access rule form is a full page.
 - **Connect a tool** in the console and `ambit connect` take several models. `ambit connect codex` writes one Codex
-  profile for each model, and `ambit disconnect` never deletes a file that a link points to.
+  profile for each model (Codex 0.134.0 or later reads them with `codex --profile`), and `ambit disconnect` never deletes a file that a link points to.
 
 **Agents**
 
@@ -78,9 +78,9 @@ that describe them say so).
 - **Audit says why a call was refused**: `invalid-key`, `no-credentials`, `offboarded`, `agent-stopped`,
   `source-range`, `agent-scope`, `console-test`, `no-rule`, `unpriced-model` or `denied`, and for a Budget 429 which
   limit it hit. A call with a deleted key can be tied to the agent it probably belonged to.
-- Every refused sign-in, console request (`401`, `403`) and key request is recorded with the person and the reason, in
-  the new audit export file `refusals.csv`. The console refuses a person on the offboarding list, and refuses an ID
-  token without `email_verified: true` (see the upgrade notes). The guard records masking and withheld results
+- Refused sign-ins, console requests (`401`, `403`) and key requests are recorded with the reason and, when it is known,
+  the person, in the new audit export file `refusals.csv` (delivery is best effort, like all audit records). The console refuses a person on the offboarding list, and refuses an ID
+  token without `email_verified: true`, and records that refusal without a person (see the upgrade notes). The guard records masking and withheld results
   (never their data) in `guard-records.csv`.
 
 **Tool approval**
@@ -88,7 +88,7 @@ that describe them say so).
 - The approval of changed tools is on the server's page, in the Tools section. It shows every field the approval
   covers (description, title, input and output schema, annotations) and what changed since the last approval, and it
   approves what you read, not what is on the server at the click.
-- The tool pin now sees every digit of a large integer, hides a tool name that a server lists twice with different
+- The tool pin now keeps the exact value of a large integer, hides a tool name that a server lists twice with different
   definitions, keeps the earlier approval of a tool that the server does not list for a while, and keeps a per-person
   server pinned once a reader has read it.
 
@@ -118,39 +118,66 @@ Read [Upgrading](docs/upgrading.md), the sections marked 0.7.0. `ambit upgrade` 
   status gains `definition` in `tools` and `approvedTools` and the field `toolPinningRequired`, a `Model` price gains
   the cached input price, an `AccessRule` gains `spec.displayName`, and `ServerRequest` accepts the decision `Withdrawn`. With an old CRD the new fields are
   dropped and every tool approval is refused until the CRDs are upgraded.
-- **Three API calls now need a version, and refuse a request without it** (this breaks a script that sends none):
-  `PUT /api/access-rules/{name}` and `PUT /api/budgets/{name}` need `version`, `PATCH /api/agents/{name}` needs
-  `version`, and `POST /api/servers/{name}/approve-tools` needs `toolsVersion`. Read the object first and send the
-  version you read. A request without it gets 400, a request with an old one gets 409. A console tab that was open
-  before the upgrade shows "Reload the page" once when you save in it.
-- **Some tools need approval again, once**, on the Servers page. Only these: a tool whose input or output schema has an
-  integer that a 64-bit float cannot hold exactly (between 9007199254740993 and 18446744073709551615, or down to
-  -9223372036854775808); and a tool approved before 0.5.0 that has a title, an output schema or annotations other than
-  the defaults. A tool with only default fields, and every other tool, keeps its approval. A tool of the first kind is
-  hidden and refused until an admin approves it.
+- **Four API calls now need a version, and refuse a request without it** (this breaks a script that sends none):
+  `PUT /api/access-rules/{name}`, `PUT /api/budgets/{name}` and `PATCH /api/agents/{name}` need `version` (read it from
+  the rule, budget or agent API), and `POST /api/servers/{name}/approve-tools` needs `toolsVersion` (read it from
+  `GET /api/servers` after you looked at the changed tools). A request without it gets 400, a request with an old one
+  gets 409. A console tab that was open before the upgrade shows "Reload the page" once when you save in it.
+  `approve-tools` approves only the changed or new tools whose definition the console shows; the others stay waiting.
+  The answer is `{"approved": [...], "waiting": [...]}`, and it is 409 when nothing can be approved. A script must
+  check `waiting` and read `toolsVersion` again before the next approval.
+- **Other API changes.** The Audit searches for requests with an invalid key, MCP app requests, refusals and test
+  presses answer 400 when a request gives `limit` or `offset` (before, they were ignored). `POST /auth/cli/start` no
+  longer returns `verificationUrl`. An app's display name is limited to 100 characters (before, 200 bytes), and the
+  same limit applies to a model or an MCP server request that sends an explicit object name with a display name.
+  `ambit connect --dry-run` needs `--model`. `ambit install` and `ambit upgrade` ignore the `HELM_KUBE*` cluster
+  variables and use the cluster of your kubeconfig.
+- **Some tools need approval again, once**, on the Servers page, in two cases only. (1) A tool whose input or output
+  schema has a plain integer that a 64-bit float cannot hold exactly (between 9007199254740993 and
+  18446744073709551615, or down to -9223372036854775808). (2) A tool whose approval is still in the old form (made
+  before 0.5.0) and that has a title, an output schema or annotations other than the defaults. In both cases the tool
+  is hidden and refused until an admin approves it. Every other tool keeps its approval.
 - **Per-person servers with a chosen reader hide their tools until a read succeeds.** Before you upgrade, look at the
   per-person servers that show "Tool pinning off" and have a reader. If that reader's account lists no tool of the
-  server, users lose these tools after the upgrade. Choose a reader whose account sees the tools. A per-person server
-  with no reader chosen passes its tools without pinning, as before.
+  server, users lose these tools after the upgrade. Choose a reader whose account sees the tools. A reader that cannot
+  be used (the connection is broken, the account is offboarded, the server address changed) or whose read fails also
+  leaves everyone without these tools, and `status.toolPinningRequired` stays set once it is on. The Servers page and
+  the condition `ToolsRead` (reason `ReaderCannotRead` or `ReadFailed`) say so: connect the account again and choose
+  it as the reader again, or choose another reader. A per-person server with no reader chosen and no successful read
+  passes its tools without pinning, as before.
 - **New status fields** on `Server`: `status.tools[].definition`, `status.approvedTools[].definition` and
   `status.toolPinningRequired`; `GET /api/servers` gives `toolChanges`, `toolsVersion` and `frontDoor`.
 - **The console's port 8080 now admits only the private Gateway's pods** (new NetworkPolicy `ambit-console`). A pod or an
-  ingress of your own that calls `ambit-console:8080` must go through the Gateway. With `evidence.enabled`, the new
-  NetworkPolicy `ambit-otel-collector` admits the audit port (4317) only from Ambit's own pods.
+  ingress of your own that calls `ambit-console:8080` must go through the Gateway. The metrics port 8084 is now open
+  to the cluster. With `evidence.enabled`, the new NetworkPolicy `ambit-otel-collector` admits the audit port (4317)
+  only from Ambit's own pods: a pod of yours that sends records there needs one of their labels or a NetworkPolicy of
+  your own. The Gateway writes the caller's address on the console route with the new policy
+  `ambit-console-client-address`.
 - **The console sign-in refuses an ID token without `email_verified: true`**, and records the refusal. A provider that
   sends no `email_verified` (Microsoft Entra ID) is refused until you set `config.insecureSkipEmailVerified: true` on
   its connector in `sso.connectors`. Set it only if the provider guarantees that an address belongs to the person who
-  signs in.
+  signs in. The console also refuses a person on the offboarding list, and refuses every sign-in except the bootstrap
+  admin's when it cannot read that list.
+- **GitOps mode: a change to an existing object needs its file in your configuration repository.** The console makes
+  the change on that file; when the file is missing or conflicts with the change, it opens no pull request and says
+  why. Commit the missing manifests before you rely on console edits.
+- **Device sign-in (`ambit key create`) has a limit for each caller address** when the Gateway reports a public
+  address; callers behind a private or shared address (a load balancer that replaces the address) share the global
+  limit.
 - **New Helm values, all optional:** `gateway.service.externalTrafficPolicy` (`Cluster` is the default and changes
-  nothing; `Local` shows the real caller address on the private Gateway and also changes the address that the private
-  MCP route checks against the source ranges of agent keys, so review those ranges first; any other value fails the
+  nothing; `Local`, for a LoadBalancer or NodePort Service, shows the real caller address on the private Gateway,
+  reaches only nodes that run a Gateway pod (the load balancer must health-check the nodes), and also changes the
+  address that the private MCP route checks against the source ranges of agent keys, so review those ranges first; any other value fails the
   render, and so does a wrong `frontDoor.service.externalTrafficPolicy`), `apiKeys.deviceSignIn` (default `true`) and
   `console.testCalls.enabled` (default `true`).
 - **The example `ambit validate` workflow** in `deploy/argocd/ambit-validate-workflow.yaml` names the image tag
   `0.7.0`. If you copied it, raise the tag in your repository.
 - **Audit and the evidence export get more.** The access log has new attributes (`ambit.refusal`, `ambit.limit`,
   `ambit.limit_group`, `ambit.key_prefix`, `ambit.console_test`), and `calls.csv` and the Audit CSV get new columns at
-  the end (the old columns keep their place). The rules version shown in Audit changes once. A JSON-RPC error that an
+  the end (the old columns keep their place). The rules version shown in Audit changes once. In audit-only mode the
+  new fixed fields leave less room (the limit is 64 attributes for each Gateway): an install that used nearly all of
+  it gets the condition `AuditTooLarge` on its AccessRules and enforces the rules. Check the status of your
+  AccessRules after the upgrade. A JSON-RPC error that an
   MCP server answers itself, and a tool call that the guard refuses, are now counted (as failed and as refused), so a
   count of failures or refusals can be higher after the upgrade.
 - **With `evidence.enabled`, the console creates one more ClickHouse table**, `ambit_calls_daily_v3`, when it starts.
@@ -174,8 +201,9 @@ cosign verify ghcr.io/craftsman-apps/ambit-console:0.7.0 \
 
 ### Known limits and open issues
 
-- **Tool approval limits.** A server that lists and removes more than about 2000 tools can push the oldest approvals of
-  tools it no longer lists out, and such a tool then comes back as new. A tool that a server renames is always new,
+- **Tool approval limits.** The earlier approvals of tools that a server no longer lists are kept up to 2000 approvals or 256 KiB of stored names
+  and fingerprints (fewer for long names). A server that lists and removes more tools than that can push the oldest
+  approvals out, and such a tool then comes back as new. A tool that a server renames is always new,
   because its name is new. A tool whose definition is above 32 KiB waits until the server makes it shorter. A decimal
   number with 16 or more digits in a tool's schema can be read as two neighbouring numbers, so that tool stays hidden.
   An approval in the old form compares integers above 2^53 as floating-point numbers until it moves to the new form.
@@ -188,8 +216,7 @@ cosign verify ghcr.io/craftsman-apps/ambit-console:0.7.0 \
   before any HTTP request (no PROXY protocol header, a wrong TLS name) is not recorded.
 - **No hosted platform has been tested with a live account**, neither with a key nor with OAuth.
 - OAuth: the person is identified by the email address, so an identity provider that gives an old address to a new
-  person gives that person the old person's grants (#405). Two sign-ins of the **same** client in one browser disturb
-  each other (#404). Hydra's clean-up leaves two tables that grow by a few MB a day at 1,000 sign-ins a day (#435). To
+  person gives that person the old person's grants (#405). When the **same** client signs in twice in one browser, the second sign-in makes the first fail (#404). Hydra's clean-up leaves two tables that grow by a few MB a day at 1,000 sign-ins a day (#435). To
   roll back Hydra, restore the database backup (#437). Hydra's admin API trusts pod labels only (#402), the same
   browser may be able to send again an approval or denial after a restart of the bundled Valkey (#403, #421), and the
   authorization request is not compared with the first request after sign-in (#420).
@@ -207,7 +234,7 @@ cosign verify ghcr.io/craftsman-apps/ambit-console:0.7.0 \
   API in the same Google Cloud project. See [MCP servers and apps](docs/presets.md).
 - winget and Scoop are not available until the maintainers set them up; the release then skips them with a notice. On
   Windows, use `install.ps1` or npm.
-- The Databricks and PagerDuty presets are not verified and not offered in the console (#244).
+- The Databricks and PagerDuty presets were not verified again and are not offered in the console (#244).
 
 ### All changes
 

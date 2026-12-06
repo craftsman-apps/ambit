@@ -5,7 +5,7 @@ description: "Connect Grok Bot to the MCP servers that an admin put on Ambit's p
 
 # Grok Bot with Ambit's MCP tools
 
-**Request shape tested; not yet tested with a live account.** The test `test/stepplatforms.sh` sends the request that this page describes to the public front door of a test cluster. It does not use Grok Bot's own service, so how Grok Bot behaves is not verified (see [What is not verified](#what-is-not-verified)). The [public front door](../../front-door.md) and agents are experimental in 0.6.x.
+**Request shape tested; not yet tested with a live account.** The test `test/stepplatforms.sh` sends the request that this page describes to the public front door of a test cluster. It does not use Grok Bot's own service, so how Grok Bot behaves is not verified (see [What is not verified](#what-is-not-verified)). The [public front door](../../front-door.md) and agents are experimental in 0.7.x.
 
 Grok Bot runs on the internet, so it reaches Ambit through the [public front door](../../front-door.md), not through the company gateway. Each person connects **their own** agent: Grok Bot then acts as that person, with that person's access rules, never more.
 

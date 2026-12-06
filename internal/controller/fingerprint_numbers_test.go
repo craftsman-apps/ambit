@@ -3,10 +3,12 @@ package controller
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Fingerprints that were made before this change: a tool whose schema has only numbers that float64 holds exactly keeps its pin.
@@ -26,27 +28,41 @@ func TestFingerprintOfOrdinaryToolsIsUnchanged(t *testing.T) {
 	}
 }
 
-// #669: a number with more digits than float64 holds is a part of the definition. Two such numbers that float64 rounds to one
-// value are two definitions.
-func TestFingerprintSeesNumbersBeyondFloat64(t *testing.T) {
+// #669: an integer of 64 bits that float64 does not hold is a part of the definition, as the gateway passes it on. Two such integers that
+// float64 rounds to one value are two definitions. Every other number is the float64 it names (the gateway does not keep more).
+func TestFingerprintSeesIntegersBeyondFloat64(t *testing.T) {
 	mk := func(n string) string {
 		return Fingerprint("tool", def(t, `{"description":"d","inputSchema":{"type":"object","properties":{"id":{"type":"integer","default":`+n+`}}}}`))
 	}
-	if mk("1234567890123456789") == mk("1234567890123456800") {
-		t.Error("two ids that differ beyond float64 have one fingerprint")
+	for _, c := range [][2]string{
+		{"1234567890123456789", "1234567890123456800"},
+		{"9007199254740993", "9007199254740992"},
+		{"9223372036854775807", "9223372036854775806"},   // int64 max
+		{"-9223372036854775808", "-9223372036854775807"}, // int64 min
+		{"18446744073709551615", "18446744073709551614"}, // uint64 max
+	} {
+		if mk(c[0]) == mk(c[1]) {
+			t.Errorf("%s and %s have one fingerprint", c[0], c[1])
+		}
 	}
-	if mk("9007199254740993") == mk("9007199254740992") {
-		t.Error("2^53+1 and 2^53 have one fingerprint")
-	}
-	if mk("0.1000000000000000055511151231257827") == mk("0.1") {
-		t.Error("a decimal with more digits than float64 holds has the fingerprint of 0.1")
+	for _, c := range [][2]string{
+		{"1152921504606846976", "1152921504606846976.0"}, // 2^60: float64 holds it, so it keeps the fingerprint of before
+		{"1", "1.0"}, {"1000", "1e3"}, {"0.5", "0.50"},
+		{"9007199254740993E0", "9007199254740992"},         // not a plain integer: a float, like the gateway reads it
+		{"123456789012345678901", "123456789012345680000"}, // beyond 64 bits: a float, like the gateway reads it
+		{"0.1000000000000000055511151231257827", "0.1"},    // a decimal: a float, like the gateway reads it
+	} {
+		if mk(c[0]) != mk(c[1]) {
+			t.Errorf("%s and %s must have one fingerprint", c[0], c[1])
+		}
 	}
 	if mk("1234567890123456789") != mk("1234567890123456789") {
 		t.Error("the same number has two fingerprints")
 	}
-	for _, huge := range []string{"1e999999999999", "1e400", "-1e400", "1e-400", strings.Repeat("9", 400)} { // out of range: no crash, a stable value
-		if mk(huge) != mk(huge) || mk(huge) == mk("0") {
-			t.Errorf("%s: unstable or equal to 0", huge[:min(len(huge), 12)])
+	// out of float64's range: the schema does not decode, as before; it is a fingerprint that no read produces, and it does not crash
+	for _, huge := range []string{"1e999999999999", "1e400", "-1e400", strings.Repeat("9", 400)} {
+		if mk(huge) == mk("0") || mk(huge) != mk(huge) {
+			t.Errorf("%.12s: equal to 0 or unstable", huge)
 		}
 	}
 }
@@ -146,3 +162,101 @@ func TestListToolsKeepsTheNumbersOfTheAnswer(t *testing.T) {
 		})
 	}
 }
+
+// What go-sdk does not read as a message is not read here: another case of "tools", an event that is not a message (the endpoint of the old
+// event-stream transport), an event that is not complete, a body that was closed in the middle, a result with no tools, a batch.
+func TestCaptureReadsOnlyWhatIsAToolsResult(t *testing.T) {
+	msg := `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"a","inputSchema":{"default":1234567890123456789}}]}}`
+	for name, c := range map[string]struct {
+		contentType, body string
+		chunk             int  // bytes for each Read
+		closeAfterFirst   bool // the reader closes the body after its first Read
+		want              int  // tools captured
+	}{
+		"json":                           {"application/json", msg, 1000, false, 1},
+		"json, one byte at a time":       {"application/json", msg, 1, false, 1},
+		"json with a charset":            {"application/json; charset=utf-8", msg, 7, false, 1},
+		"events, one byte at a time":     {"text/event-stream", "event: message\ndata: " + msg + "\n\n", 1, false, 1},
+		"events with CRLF and a comment": {"text/event-stream", ": hi\r\nid: 7\r\nevent: message\r\ndata:" + msg + "\r\n\r\n", 5, false, 1},
+		"events with no type":            {"text/event-stream", "data: " + msg + "\n\n", 1000, false, 1},
+		"the endpoint event comes first": {"text/event-stream", "event: endpoint\ndata: /messages?sessionId=1\n\nevent: message\ndata: " + msg + "\n\n", 3, false, 1},
+		"an event of another type":       {"text/event-stream", "event: other\ndata: " + msg + "\n\n", 3, false, 0},
+		"an event that is not complete":  {"text/event-stream", "event: message\ndata: " + msg + "\n", 3, false, 0},
+		"a body closed in the middle":    {"application/json", msg, 4, true, 0},
+		"another case of tools":          {"application/json", strings.Replace(msg, `"tools"`, `"TOOLS"`, 1), 1000, false, 0},
+		"a result with no tools":         {"application/json", `{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}}}}`, 1000, false, 0},
+		"an error":                       {"application/json", `{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"x"}}`, 1000, false, 0},
+		"a batch":                        {"application/json", "[" + msg + "]", 1000, false, 0},
+		"text":                           {"text/plain", msg, 1000, false, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cap := &toolCapture{}
+			rt := captureTransport{c: cap, next: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {c.contentType}}, Body: io.NopCloser(strings.NewReader(c.body))}, nil
+			})}
+			resp, err := rt.RoundTrip(httptest.NewRequest("POST", "http://x/", nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var read strings.Builder
+			buf := make([]byte, c.chunk)
+			for {
+				n, err := resp.Body.Read(buf)
+				read.Write(buf[:n])
+				if err != nil || c.closeAfterFirst {
+					break
+				}
+			}
+			_ = resp.Body.Close()
+			if !c.closeAfterFirst && read.String() != c.body {
+				t.Errorf("the body that the reader got was changed: %q", read.String())
+			}
+			if len(cap.defs) != c.want || cap.bad {
+				t.Errorf("captured %d tools (bad %v), want %d", len(cap.defs), cap.bad, c.want)
+			}
+		})
+	}
+}
+
+// The SDK closes a stream while it reads it: Read and Close at once is not a race (run with -race), and nothing half read is kept.
+func TestCaptureBodyCloseWhileReading(t *testing.T) {
+	pr, pw := io.Pipe()
+	cap := &toolCapture{}
+	body := &captureBody{ReadCloser: pr, c: cap}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buf := make([]byte, 16)
+		for {
+			if _, err := body.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+	go func() { _, _ = pw.Write([]byte("event: message\ndata: {\"result\":{\"tools\":[{\"name\":\"a\"}]}}\n")) }()
+	time.Sleep(20 * time.Millisecond)
+	_ = body.Close()
+	_ = pw.Close()
+	<-done
+	if len(cap.defs) != 0 {
+		t.Errorf("an event without its empty line was kept: %d", len(cap.defs))
+	}
+}
+
+// An answer above the cap is not kept, and the tools are then read as the SDK decoded them.
+func TestCaptureOverTheCapFallsBack(t *testing.T) {
+	cap := &toolCapture{}
+	body := &captureBody{ReadCloser: io.NopCloser(strings.NewReader(strings.Repeat("x", maxCapturedAnswer+10))), c: cap, whole: true}
+	_, _ = io.Copy(io.Discard, body)
+	_ = body.Close()
+	if !cap.bad || len(cap.defs) != 0 {
+		t.Errorf("bad %v, tools %d", cap.bad, len(cap.defs))
+	}
+	if _, ok := cap.defsFor(nil); ok {
+		t.Error("a capture that is over the cap was used")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

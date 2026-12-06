@@ -114,9 +114,9 @@ func ListToolsAt(ctx context.Context, base *http.Client, endpoint, transport, be
 // with the MCP defaults for missing hints). def is the tool's JSON object as the server sends it; name is passed apart
 // because the gateway's tools/list prefixes it. Values are compared decoded, so key order, spacing and a default
 // written out do not change it. _meta, icons and unknown annotations are not pinned. The annotations are read by their
-// exact keys, like a client reads them (a key in another case is an unknown annotation). A number keeps all its digits
-// when float64 cannot hold it (#669); one that float64 holds exactly (1.0, 1e3, 0.50) counts as that float64, so the
-// fingerprint of a schema with such numbers is the one that was made before. A field of the wrong type makes a
+// exact keys, like a client reads them (a key in another case is an unknown annotation). An integer of 64 bits that float64
+// cannot hold keeps all its digits (#669, see normNumber); every other number counts as the float64 it names (1.0, 1e3 and 0.50
+// too), so the fingerprint of a schema without such an integer is the one that was made before. A field of the wrong type makes a
 // fingerprint that no read by the controller produces, so the tool stays hidden. ambit-guard computes the same value
 // from the gateway's tools/list response; the controller reads the same answer as raw JSON (listToolsHTTP).
 func Fingerprint(name string, def map[string]json.RawMessage) string {
@@ -151,7 +151,7 @@ func Fingerprint(name string, def map[string]json.RawMessage) string {
 		}
 		v, ok := decodeExact(raw)
 		if !ok {
-			bad[field] = true
+			bad[field], v = true, nil
 		}
 		return v // decoded: json.Marshal sorts map keys
 	}
@@ -167,8 +167,8 @@ func Fingerprint(name string, def map[string]json.RawMessage) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// decodeExact decodes JSON with every number kept as exact as the fingerprint needs (see normNumber). It reports false when raw is not
-// one JSON value.
+// decodeExact decodes JSON with the numbers read as normNumber says. It reports false when raw is not one JSON value or a number is out of
+// float64's range (as json.Unmarshal into an interface did before).
 func decodeExact(raw []byte) (any, bool) {
 	if !json.Valid(raw) {
 		return nil, false
@@ -179,45 +179,57 @@ func decodeExact(raw []byte) (any, bool) {
 	if d.Decode(&v) != nil {
 		return nil, false
 	}
-	return normNumbers(v), true
+	return normNumbers(v)
 }
 
-func normNumbers(v any) any {
+func normNumbers(v any) (any, bool) {
 	switch x := v.(type) {
 	case json.Number:
 		return normNumber(x)
 	case map[string]any:
 		for k, e := range x {
-			x[k] = normNumbers(e)
+			n, ok := normNumbers(e)
+			if !ok {
+				return nil, false
+			}
+			x[k] = n
 		}
 	case []any:
 		for i, e := range x {
-			x[i] = normNumbers(e)
+			n, ok := normNumbers(e)
+			if !ok {
+				return nil, false
+			}
+			x[i] = n
 		}
 	}
-	return v
+	return v, true
 }
 
-// normNumber gives the float64 for a number that float64 holds exactly (it is the number that its shortest float64 text names, so 1.0, 1e3
-// and 0.50 are 1, 1000 and 0.5, as they were read before #669), and the number's own text for any other (more digits than float64 holds,
-// or out of its range).
-func normNumber(n json.Number) any {
+// normNumber reads a number as the gateway passes it on. The gateway parses a tool's schema and writes it again before ambit-guard sees it, and
+// its parser keeps an integer of 64 bits as it is and every other number as a float64. So an integer that fits in 64 bits and that float64 does
+// not hold exactly (above 2^53, mostly) keeps its digits (#669); every other number is the float64 that it names, as it was before, which keeps
+// the fingerprint of every tool whose numbers float64 holds. A decimal with more digits than float64 holds is not told apart from its neighbours:
+// the gateway does not keep them either.
+func normNumber(n json.Number) (any, bool) {
 	s := string(n)
 	f, err := strconv.ParseFloat(s, 64)
-	if err != nil || len(s) > 100 {
-		return n
+	if err != nil {
+		return nil, false // out of range
 	}
-	if i := strings.IndexAny(s, "eE"); i >= 0 { // a huge exponent is never exact, and big.Rat would work on it
-		if e, err := strconv.Atoi(s[i+1:]); err != nil || e > 400 || e < -400 {
-			return n
+	if strings.Trim(s, "-0123456789") != "" || len(s) > 25 { // not a plain integer (a 64-bit integer has at most 20 digits)
+		return f, true
+	}
+	if _, err := strconv.ParseInt(s, 10, 64); err != nil {
+		if _, err := strconv.ParseUint(s, 10, 64); err != nil {
+			return f, true // beyond 64 bits: a float for the gateway too
 		}
 	}
-	a, okA := new(big.Rat).SetString(s)
-	b, okB := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', -1, 64))
-	if okA && okB && a.Cmp(b) == 0 {
-		return f
+	i, _ := new(big.Int).SetString(s, 10)
+	if h, acc := new(big.Float).SetFloat64(f).Int(nil); acc == big.Exact && h.Cmp(i) == 0 {
+		return f, true // float64 holds it: the same fingerprint as before
 	}
-	return n
+	return n, true
 }
 
 // LegacyFingerprint is the fingerprint before 0.5.0: name, description and input schema only. Approvals stored in
@@ -305,54 +317,51 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 
 // toolCapture collects the tools of the tools/list answers that pass an HTTP client, as raw JSON objects, in the order of the answers.
 type toolCapture struct {
-	mu   sync.Mutex
-	defs []map[string]json.RawMessage
-	bad  bool // an answer was too large or could not be read
+	mu    sync.Mutex
+	defs  []map[string]json.RawMessage
+	bytes int
+	bad   bool // an answer was too large, or too many tools came
 }
 
-const maxCapturedAnswer = 16 << 20 // like go-sdk's longest frame
+const (
+	maxCapturedAnswer = 16 << 20 // like go-sdk's longest frame
+	maxCapturedTotal  = 64 << 20 // all the tools of all the pages
+)
 
-// add reads one JSON-RPC message (or a batch) and keeps the tools of a result that has any.
+// add reads one JSON-RPC message and keeps the tools of its result, if it has any. A message that is not a result with a "tools" array of
+// objects (the endpoint of an event stream, a notification, an error) is nothing to keep. Keys are read exactly, like go-sdk reads them.
 func (c *toolCapture) add(msg []byte) {
-	msg = bytes.TrimSpace(msg)
-	if len(msg) == 0 {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(bytes.TrimSpace(msg), &m) != nil {
 		return
 	}
-	if msg[0] == '[' {
-		var batch []json.RawMessage
-		if json.Unmarshal(msg, &batch) != nil {
-			c.fail()
-			return
-		}
-		for _, m := range batch {
-			c.add(m)
-		}
+	var result map[string]json.RawMessage
+	if json.Unmarshal(m["result"], &result) != nil {
 		return
 	}
-	var m struct {
-		Result struct {
-			Tools []json.RawMessage `json:"tools"`
-		} `json:"result"`
-	}
-	if json.Unmarshal(msg, &m) != nil {
-		c.fail()
+	var tools []json.RawMessage
+	if json.Unmarshal(result["tools"], &tools) != nil {
 		return
 	}
-	for _, raw := range m.Result.Tools {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, raw := range tools {
 		var def map[string]json.RawMessage
 		if json.Unmarshal(raw, &def) != nil {
-			c.fail()
+			c.bad = true
 			return
 		}
-		c.mu.Lock()
+		if c.bytes += len(raw); c.bytes > maxCapturedTotal {
+			c.bad, c.defs = true, nil
+			return
+		}
 		c.defs = append(c.defs, def)
-		c.mu.Unlock()
 	}
 }
 
 func (c *toolCapture) fail() {
 	c.mu.Lock()
-	c.bad = true
+	c.bad, c.defs = true, nil
 	c.mu.Unlock()
 }
 
@@ -383,7 +392,7 @@ type captureTransport struct {
 // RoundTrip passes everything on unchanged and reads a copy of the answers that are JSON or event streams.
 func (t captureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := t.next.RoundTrip(r)
-	if err != nil || resp.StatusCode/100 != 2 {
+	if err != nil || resp.StatusCode/100 != 2 || resp.Body == nil {
 		return resp, err
 	}
 	switch mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt {
@@ -395,23 +404,29 @@ func (t captureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// captureBody copies what is read. A JSON body is one message and is read at its end; an event stream gives one message for each
-// event, from its data lines.
+// captureBody copies what is read. A JSON body is one message, read when it is complete; an event stream gives one message for each event
+// that is complete (ends with an empty line) and has the type "message" or none, from its data lines. Read and Close may run at the same
+// time (the SDK closes a stream that it is reading): the copy is guarded, the read of the underlying body is not.
 type captureBody struct {
 	io.ReadCloser
-	c      *toolCapture
-	whole  bool
-	buf    []byte // whole: the body; else: the bytes of the line that is not complete
-	data   []byte // event stream: the data lines of the event so far
-	over   bool
-	closed bool
+	c       *toolCapture
+	whole   bool
+	mu      sync.Mutex
+	buf     []byte // whole: the body; else: the bytes of the line that is not complete
+	scanned int    // event stream: the part of buf that has no newline
+	data    []byte // event stream: the data lines of the event so far
+	typ     string // event stream: the type of the event so far
+	over    bool
+	done    bool
 }
 
 func (b *captureBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if n > 0 && !b.over {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if n > 0 && !b.over && !b.done {
 		b.buf = append(b.buf, p[:n]...)
-		if len(b.buf) > maxCapturedAnswer {
+		if len(b.buf)+len(b.data) > maxCapturedAnswer {
 			b.over, b.buf, b.data = true, nil, nil
 			b.c.fail()
 		} else if !b.whole {
@@ -425,57 +440,54 @@ func (b *captureBody) Read(p []byte) (int, error) {
 }
 
 func (b *captureBody) Close() error {
+	b.mu.Lock()
 	b.finish()
+	b.mu.Unlock()
 	return b.ReadCloser.Close()
 }
 
+// finish reads a JSON body that is complete. What is not complete (a body that was closed in the middle, an event without its empty line)
+// is nothing: the SDK did not read it as a message either.
 func (b *captureBody) finish() {
-	if b.closed {
+	if b.done {
 		return
 	}
-	b.closed = true
-	if b.over {
-		return
-	}
-	if b.whole {
+	b.done = true
+	if b.whole && !b.over && json.Valid(b.buf) {
 		b.c.add(b.buf)
-		return
 	}
-	if len(b.buf) > 0 { // a last line without a newline
-		b.line(bytes.TrimSuffix(b.buf, []byte("\r")))
-	}
-	b.event()
+	b.buf, b.data = nil, nil
 }
 
 func (b *captureBody) lines() {
 	for {
-		i := bytes.IndexByte(b.buf, '\n')
+		i := bytes.IndexByte(b.buf[b.scanned:], '\n')
 		if i < 0 {
+			b.scanned = len(b.buf)
 			return
 		}
-		b.line(bytes.TrimSuffix(b.buf[:i], []byte("\r")))
-		b.buf = b.buf[i+1:]
+		b.line(bytes.TrimSuffix(b.buf[:b.scanned+i], []byte("\r")))
+		b.buf = b.buf[b.scanned+i+1:]
+		b.scanned = 0
 	}
 }
 
 func (b *captureBody) line(l []byte) {
-	if len(l) == 0 {
-		b.event()
+	if len(l) == 0 { // the event is complete
+		if len(b.data) > 0 && (b.typ == "" || b.typ == "message") {
+			b.c.add(b.data)
+		}
+		b.data, b.typ = nil, ""
 		return
 	}
-	if v, ok := bytes.CutPrefix(l, []byte("data:")); ok {
+	if v, ok := bytes.CutPrefix(l, []byte("event:")); ok {
+		b.typ = string(bytes.TrimPrefix(v, []byte(" ")))
+	} else if v, ok := bytes.CutPrefix(l, []byte("data:")); ok {
 		v = bytes.TrimPrefix(v, []byte(" "))
 		if len(b.data) > 0 {
 			b.data = append(b.data, '\n')
 		}
 		b.data = append(b.data, v...)
-	}
-}
-
-func (b *captureBody) event() {
-	if len(b.data) > 0 {
-		b.c.add(b.data)
-		b.data = nil
 	}
 }
 

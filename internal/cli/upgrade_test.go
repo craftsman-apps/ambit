@@ -245,12 +245,13 @@ func TestUpgradeLinksFrom050To060NameTheThreeSections(t *testing.T) {
 	}
 }
 
-func TestUpgradeLinksFrom060To070NameTheEightSections(t *testing.T) {
+func TestUpgradeLinksFrom060To070NameTheNineSections(t *testing.T) {
 	got := upgradeLinks("0.6.0", "0.7.0")
 	want := []string{"#to-the-release-with-the-exact-tool-fingerprint-070", "#to-the-release-with-refusal-reasons-070",
 		"#to-the-release-with-the-usage-summary-070", "#to-the-release-with-the-console-test-buttons-070",
 		"#to-the-release-with-the-consoles-port-policy-070", "#to-the-release-with-the-version-check-of-edit-forms-070",
-		"#to-the-release-with-the-approval-screen-070", "#to-the-release-with-the-model-and-mcp-server-pages-070"}
+		"#to-the-release-with-the-approval-screen-070", "#to-the-release-with-the-model-and-mcp-server-pages-070",
+		"#to-the-release-with-sign-in-network-and-api-changes-070"}
 	if len(got) != len(want)+1 {
 		t.Fatalf("links = %q", got)
 	}

@@ -8,7 +8,7 @@ NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
 G=ambitproject.dev
-LLM=http://llm.localtest.me:8080/v1/chat/completions
+LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
 # chat MODEL [curl args]: status of one chat request; the answer is in $W/llm
 chat() { local m=$1; shift; command curl -s -o "$W/llm" -w '%{http_code}' --max-time 60 "$LLM" -H 'Content-Type: application/json' "$@" \
   -d "{\"model\":\"$m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"; }

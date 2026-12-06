@@ -11,7 +11,7 @@ NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
 G=ambitproject.dev
-LLM=http://llm.localtest.me:8080/v1/chat/completions
+LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
 SOAK_SECONDS=${SOAK_SECONDS:-300}
 # First memory sample after this many seconds. The soak closes each MCP session, but with several gateway
 # replicas a closed session stays in the replicas that did not get the DELETE until they have not used it for 30

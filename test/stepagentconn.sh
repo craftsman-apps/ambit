@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 source test/lib.sh
 G=ambitproject.dev
 GRANTS=$NS-grants
-KC=http://keycloak.localtest.me:8080
+KC=http://keycloak.localtest.me:$HOST_PORT
 field() { uv run --no-project python -c "import json,sys;d=json.load(open(sys.argv[1]));print($1)" "$W/api"; }
 ag() { local c; for _ in $(seq 1 15); do c=$(api "$@"); [[ "$c" == 503 ]] || break; sleep 2; done; echo "$c"; }
 call_whoami() { # call_whoami TOKEN: prints the whoami tool's answer, or "not listed"

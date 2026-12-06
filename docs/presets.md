@@ -183,18 +183,26 @@ account for this.
   changes. Any admin can clear it with "Clear".
 - The controller gets tool metadata only, never tokens, from the console on port 8083. The network policy
   admits only the controller to that port.
-- With no usable reader the controller keeps the last list and sets `ToolsRead=False`, reason
-  `ReaderUnavailable`; the Servers page asks for another reader.
+- With no reader chosen the controller keeps the last list and sets `ToolsRead=False`, reason
+  `ReaderUnavailable`; the Servers page asks for a reader. When a reader was chosen but cannot be used, the reason is
+  `ReaderCannotRead` (see below).
 - A server that lists a tool name twice with different definitions gets `ToolsRead=False`, reason `DuplicateToolName`
   (also a server that is not per person): the name is hidden until the server lists it once.
-- Until a reader's account has read the tools once, tool pinning is off for that server: its tools are usable,
-  but a changed or new tool is not detected. This is also so while no reader is chosen, and when every attempt to
-  read has failed. The server has the condition `ToolsPinned=False`, reason `NotPinned`, and the Servers page shows
-  "Tool pinning off". The first successful read pins the tools, and the server keeps that fact in
-  `status.toolsReadOnce`. From then on pinning works as for any other server, also when the reader is cleared
-  later: a later read that fails, lists no tool, or gives another reason hides the tools that have no approval
-  (it never turns pinning off). If the first successful read lists no tool, the tools that appear later are pinned
-  at their first read, as on a shared server.
+- **Approval starts when an admin chooses a reader.** From that moment the tools of the server need approval, as on any
+  other server, even before the first read. Until a read succeeds, every tool of the server is hidden and calls are
+  refused. This holds when the chosen reader cannot be used (its connection is broken because the provider refused to
+  renew it, the person was offboarded, or the server URL changed) and when the vendor's read fails. The server then has
+  `ToolsRead=False` with the reason `ReaderCannotRead` (the connection or the account) or `ReadFailed` (the vendor's
+  read, or a read that took more than 10 seconds), and the Servers page says what to do: connect the app again and choose that account as the reader again (a connection that is made again carries no consent), or choose another reader. **A server whose reader
+  is broken therefore shows no tools to anyone until it is fixed**; this is the price of not letting a vendor keep the
+  tools unchecked by failing the reader. The first successful read pins the tools. The server keeps the fact in
+  `status.toolPinningRequired`, which is never cleared: it stays pinned when the reader is cleared or changed later, and a
+  later read that fails, lists no tool, or gives another reason hides the tools that have no approval (it never turns
+  pinning off). If the first successful read lists no tool, the tools that appear later are pinned at their first read,
+  as on a shared server.
+- **A server with no chosen reader has tool pinning off:** its tools are usable, but a changed or new tool is not
+  detected. The condition is `ToolsPinned=False`, reason `NotPinned`, and the Servers page shows "Tool pinning off".
+  Choose a reader on the Servers page to turn approval on.
 
 Known limit: with protection on, a tool that is hidden from one user's list can still be called by name, if
 the vendor shows that user a different definition than it shows the reader. Calls are checked against the

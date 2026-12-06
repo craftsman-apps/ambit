@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/controller"
@@ -26,6 +27,8 @@ type ToolReader struct {
 	Namespace string
 	List      func(ctx context.Context, hc *http.Client, endpoint, transport, bearer string) ([]v1.Tool, error)
 	TTL       time.Duration
+	// ReadBudget is how long the handler for the controller takes to answer (0: toolReadBudget).
+	ReadBudget time.Duration
 
 	consent sync.RWMutex // write: SetReader/ClearReader; read: a whole Tools call, so consent cannot change mid-read
 	mu      sync.Mutex
@@ -246,6 +249,37 @@ func (t *ToolReader) Tools(ctx context.Context, server string) (ToolsResult, err
 	if err != nil {
 		return ToolsResult{}, err
 	}
+	// Asked before the read, with the time of the request still whole: a vendor that holds the read or the renewal until the time is
+	// out must not leave the console without the answer to "was a reader chosen" (the lookups of consent would fail with the same context).
+	chosen, cerr := t.chosen(ctx, s)
+	res, err := t.read(ctx, s)
+	if err != nil && cerr == nil && chosen {
+		// An admin chose a reader for this server (their consent is stored, whatever state their grant is in): the controller is told,
+		// so that it turns approval of the server's tools on and shows why nothing is read.
+		return ToolsResult{}, &chosenErr{err}
+	}
+	return res, err
+}
+
+// chosenErr marks a failed read of a server whose reader was chosen. It unwraps to the cause.
+type chosenErr struct{ err error }
+
+func (e *chosenErr) Error() string { return e.err.Error() }
+func (e *chosenErr) Unwrap() error { return e.err }
+
+// chosen reports that an admin chose a reader for s: a grant of its connection carries the consent, connected or not, offboarded or not.
+func (t *ToolReader) chosen(ctx context.Context, s *v1.Server) (bool, error) {
+	grants, err := t.Conns.Store.List(ctx, "")
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(grants, func(g *Grant) bool {
+		return g.Connection == s.Spec.Connection && slices.Contains(g.ToolReaderFor, string(s.UID))
+	}), nil
+}
+
+// read is Tools after the server was found; the caller holds the consent lock.
+func (t *ToolReader) read(ctx context.Context, s *v1.Server) (ToolsResult, error) {
 	if err := t.bound(ctx, s); err != nil {
 		return ToolsResult{}, err
 	}
@@ -291,11 +325,55 @@ func (t *ToolReader) Tools(ctx context.Context, server string) (ToolsResult, err
 	return r, nil
 }
 
+// readerChosenHeader says on a failed answer that an admin chose a reader for the server. The controller turns approval on from it.
+const readerChosenHeader = "X-Ambit-Reader-Chosen"
+
+// toolReadBudget is how long the console takes to answer the controller (the renewal of the grant and the read of the vendor together); the
+// controller waits 20 s.
+const toolReadBudget = 10 * time.Second
+
+func (t *ToolReader) budget() time.Duration {
+	if t.ReadBudget > 0 {
+		return t.ReadBudget
+	}
+	return toolReadBudget
+}
+
+// cutReason shortens the text of an error that comes from the vendor to 300 bytes (at a character boundary).
+func cutReason(s string) string {
+	if len(s) <= 300 {
+		return s
+	}
+	s = s[:300]
+	for !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
 // Handler serves tool metadata to the controller on its own port; it never returns a token.
 func (t *ToolReader) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/tools/{server}", func(w http.ResponseWriter, r *http.Request) {
-		res, err := t.Tools(r.Context(), r.PathValue("server"))
+		// The controller waits longer than this (20 s), so that it always gets the answer, with the header below on a chosen reader.
+		ctx, cancel := context.WithTimeout(r.Context(), t.budget())
+		defer cancel()
+		res, err := t.Tools(ctx, r.PathValue("server"))
+		var chosen *chosenErr
+		if errors.As(err, &chosen) {
+			// An admin chose a reader for this server. The controller reads the fact from this header, which the vendor's text cannot push out
+			// (the reason is cut). 503: the reader cannot be used (what to do is in the reason); 502: the vendor's read failed or ran out of time.
+			w.Header().Set(readerChosenHeader, "true")
+			switch {
+			case errors.Is(err, ErrNoReader):
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"reason": "the account chosen to read this server's tools could not be used: its access could not be renewed in time, its connection is broken or was made again, the account is offboarded, or the server URL changed. The tools of the server stay hidden until a read succeeds. An admin may need to connect the account again and choose it as the reader again, or choose another reader, on the Servers page"})
+			case errors.Is(err, errNotBound):
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"reason": "the server is not bound to its connection; an admin must set the app's server URL"})
+			default:
+				writeJSON(w, http.StatusBadGateway, map[string]string{"reason": cutReason(err.Error())})
+			}
+			return
+		}
 		switch {
 		case errors.Is(err, ErrNoReader):
 			writeJSON(w, http.StatusNotFound, map[string]string{"reason": "no reader"})
@@ -304,7 +382,7 @@ func (t *ToolReader) Handler() http.Handler {
 		case errors.Is(err, errNotBound):
 			writeJSON(w, http.StatusConflict, map[string]string{"reason": "server is not bound to its connection"})
 		case err != nil:
-			writeJSON(w, http.StatusBadGateway, map[string]string{"reason": err.Error()})
+			writeJSON(w, http.StatusBadGateway, map[string]string{"reason": cutReason(err.Error())})
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			enc := json.NewEncoder(w)

@@ -349,7 +349,7 @@ func TestServersListShowsToolPinningOff(t *testing.T) {
 		}
 	}
 	// A reader has read the server once and the list is empty (nothing approved): pinned, not "off".
-	gh.Status.ApprovedTools, gh.Status.ToolsReadOnce = nil, true
+	gh.Status.ApprovedTools, gh.Status.ToolPinningRequired = nil, true
 	if err := c.Status().Update(t.Context(), gh); err != nil {
 		t.Fatal(err)
 	}

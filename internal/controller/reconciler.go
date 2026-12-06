@@ -129,6 +129,9 @@ func pinTools(s *v1.Server) (repinned int) {
 			c.Message = "tool pinning is off: no admin's account has read this server's tools, so changed or new tools are not detected; choose a reader on the Servers page"
 		} else if s.Spec.Connection != "" {
 			c.Message = "the reader's account listed no tools; ambit-guard hides and refuses every tool until a read lists them; choose a reader whose account sees the tools"
+			if tr := meta.FindStatusCondition(s.Status.Conditions, "ToolsRead"); tr != nil && (tr.Reason == "ReaderCannotRead" || tr.Reason == "ReadFailed") {
+				c.Message = "the reader chosen for this server cannot read it (see ToolsRead); ambit-guard hides and refuses every tool until a read succeeds"
+			}
 		}
 		meta.SetStatusCondition(&s.Status.Conditions, c)
 		return 0
@@ -684,7 +687,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		admitted := s.Spec.URL != "" || meta.IsStatusConditionTrue(s.Status.Conditions, "Serving")
 		if c.Status == metav1.ConditionTrue && r.ListTools != nil && admitted { // admission reads the others' tools
 			var tc *metav1.Condition
-			next.Status.Tools, tc = r.readTools(ctx, *s)
+			var chosen bool
+			next.Status.Tools, tc, chosen = r.readTools(ctx, *s)
 			if tc != nil {
 				tc.ObservedGeneration = s.Generation
 				meta.SetStatusCondition(&next.Status.Conditions, *tc)
@@ -694,10 +698,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			if result.RequeueAfter == 0 {
 				result.RequeueAfter = r.refresh()
 			}
-			// A reader has read this per-person server (even an empty list): from now on it is pinned. Approvals made
-			// before this field existed count the same.
-			if s.Spec.Connection != "" && (len(next.Status.ApprovedTools) > 0 || (tc != nil && (tc.Reason == "Read" || tc.Reason == "DuplicateToolName"))) {
-				next.Status.ToolsReadOnce = true
+			// An admin chose a reader for this per-person server, or a reader has read it (even an empty list): from now on it
+			// is pinned. Approvals made before this field existed count the same.
+			if s.Spec.Connection != "" && (chosen || len(next.Status.ApprovedTools) > 0 || (tc != nil && (tc.Reason == "Read" || tc.Reason == "DuplicateToolName"))) {
+				next.Status.ToolPinningRequired = true
 			}
 			if n := pinTools(next); n > 0 {
 				logger.Info("approvals made before 0.5.0 moved to the new tool fingerprint", "server", s.Name, "tools", n)
@@ -984,7 +988,8 @@ func awaitsAttachment(current, desired *unstructured.Unstructured, objs []*unstr
 // readTools returns the server's tools, reading them again when they are older than toolsRefresh.
 // On failure it keeps the last known list: a slow server must not make its tools vanish from the console.
 // For per-user servers it also returns the ToolsRead condition; nil means the condition does not apply.
-func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, *metav1.Condition) {
+// The third result is true when the console said that an admin chose a reader for the server: it is pinned from then on.
+func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, *metav1.Condition, bool) {
 	if r.toolsRead == nil {
 		r.toolsRead = map[types.UID]time.Time{}
 	}
@@ -996,13 +1001,13 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, *me
 		return c.DeepCopy()
 	}
 	if t, ok := r.toolsRead[s.UID]; ok && r.now().Sub(t) < r.refresh() {
-		return s.Status.Tools, last()
+		return s.Status.Tools, last(), false
 	}
 	// A server that could not be read is asked again only after toolsRetry: each try can wait up to the read
 	// timeout (directly, or through the console, which asks the vendor), and a down vendor must not make every
 	// pass, and every access change, slow.
 	if t, ok := r.toolsFailed[s.UID]; ok && r.now().Before(t.Add(toolsRetry)) {
-		return s.Status.Tools, last()
+		return s.Status.Tools, last(), false
 	}
 	tools, err := r.ListTools(ctx, s)
 	if r.toolsFailed == nil {
@@ -1013,21 +1018,33 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, *me
 		r.toolsFailed[s.UID] = r.now()
 	}
 	if errors.Is(err, errToolsNotRead) {
-		return s.Status.Tools, nil
+		return s.Status.Tools, nil, false
 	}
 	if errors.Is(err, ErrNoReader) {
 		c := cond(metav1.ConditionFalse, "ReaderUnavailable", "no admin's account is set to read this server's tools; choose one on the Servers page")
 		c.Type = "ToolsRead"
-		return s.Status.Tools, &c
+		return s.Status.Tools, &c, false
+	}
+	var chosen *ReaderChosenError
+	if errors.As(err, &chosen) && s.Spec.Connection != "" {
+		log.FromContext(ctx).Info("the chosen reader could not read the tools", "server", s.Name, "status", chosen.Status)
+		if chosen.CannotUse() {
+			c := cond(metav1.ConditionFalse, "ReaderCannotRead", cannotReadMessage(chosen.Reason))
+			c.Type = "ToolsRead"
+			return s.Status.Tools, &c, true
+		}
+		c := cond(metav1.ConditionFalse, "ReadFailed", "the last attempt to read this server's tools failed; the list shown is from an earlier read")
+		c.Type = "ToolsRead"
+		return s.Status.Tools, &c, true
 	}
 	if err != nil {
 		log.FromContext(ctx).Error(err, "read tools", "server", s.Name)
 		if s.Spec.Connection == "" {
-			return s.Status.Tools, last() // a duplicate name that was found stays said until a read lists the name once
+			return s.Status.Tools, last(), false // a duplicate name that was found stays said until a read lists the name once
 		}
 		c := cond(metav1.ConditionFalse, "ReadFailed", "the last attempt to read this server's tools failed; the list shown is from an earlier read")
 		c.Type = "ToolsRead"
-		return s.Status.Tools, &c
+		return s.Status.Tools, &c, false
 	}
 	r.toolsRead[s.UID] = r.now()
 	tools, clashing := dropDuplicateTools(tools)
@@ -1035,14 +1052,23 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, *me
 		log.FromContext(ctx).Info("tool names listed twice with different definitions are hidden", "server", s.Name, "tools", len(clashing))
 		c := cond(metav1.ConditionFalse, "DuplicateToolName", duplicateToolsMessage(clashing))
 		c.Type = "ToolsRead"
-		return tools, &c
+		return tools, &c, false
 	}
 	if s.Spec.Connection == "" {
-		return tools, nil
+		return tools, nil, false
 	}
 	c := cond(metav1.ConditionTrue, "Read", fmt.Sprintf("%d tools", len(tools)))
 	c.Type = "ToolsRead"
-	return tools, &c
+	return tools, &c, false
+}
+
+// cannotReadMessage is the ToolsRead message when the chosen reader cannot be used: the console's reason (bounded: it crosses a service
+// boundary) and what the guard does meanwhile.
+func cannotReadMessage(reason string) string {
+	if reason == "" || len(reason) > 400 || !utf8.ValidString(reason) {
+		reason = "the account chosen to read this server's tools cannot be used"
+	}
+	return reason + ". Until a read succeeds, ambit-guard hides and refuses every tool of this server."
 }
 
 func setReady(conds *[]metav1.Condition, c metav1.Condition, generation int64) {

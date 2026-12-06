@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -353,5 +355,36 @@ func TestUpgradeRepinsOnlyUnchangedApprovedTools(t *testing.T) {
 		Tools: []v1.Tool{{Name: "a", Fingerprint: "legacy-a"}}}}
 	if n := pinTools(old); n != 0 || readyOfType(old.Status.Conditions, "ToolsPinned") != "Pinned" {
 		t.Fatalf("old console: %d %+v", n, old.Status)
+	}
+}
+
+// The ToolsPinned message lists at most 50 names, each cut, then how many more: 1000 changed tools must not pass the 32768 characters that
+// the CRD allows for a condition message (issue 689).
+func TestToolsPinnedMessageStaysUnderTheConditionLimit(t *testing.T) {
+	s := &v1.Server{Status: v1.ServerStatus{ApprovedTools: []v1.ToolPin{{Name: "kept", Fingerprint: "k"}}}}
+	s.Status.Tools = append(s.Status.Tools, v1.Tool{Name: "kept", Fingerprint: "k"})
+	for i := 0; i < 1000; i++ {
+		s.Status.Tools = append(s.Status.Tools, v1.Tool{Name: fmt.Sprintf("tool_with_a_long_name_%010d", i), Fingerprint: "n"})
+	}
+	s.Status.Tools = append(s.Status.Tools, v1.Tool{Name: strings.Repeat("é", 400), Fingerprint: "n"}) // a name above the cut, with multi-byte characters
+	pinTools(s)
+	c := meta.FindStatusCondition(s.Status.Conditions, "ToolsPinned")
+	if c == nil || c.Reason != "ToolsChanged" {
+		t.Fatalf("%+v", c)
+	}
+	if len(c.Message) > 32768 || len(c.Message) > 6000 {
+		t.Errorf("the message has %d characters", len(c.Message))
+	}
+	if !strings.Contains(c.Message, "tool_with_a_long_name_0000000000") || !strings.Contains(c.Message, "and 951 more") || strings.Contains(c.Message, "tool_with_a_long_name_0000000050") {
+		t.Errorf("%s", c.Message)
+	}
+	if !utf8.ValidString(c.Message) {
+		t.Error("a name was cut inside a character")
+	}
+	// a few names are listed as before
+	few := &v1.Server{Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "a", Fingerprint: "1"}, {Name: "b", Fingerprint: "2"}}, ApprovedTools: []v1.ToolPin{{Name: "x", Fingerprint: "x"}}}}
+	pinTools(few)
+	if c := meta.FindStatusCondition(few.Status.Conditions, "ToolsPinned"); !strings.HasSuffix(c.Message, ": a, b") {
+		t.Errorf("%s", c.Message)
 	}
 }

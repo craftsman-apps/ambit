@@ -616,7 +616,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			// An admin chose a reader for this per-person server, or a reader has read it (even an empty list): from now on it
 			// is pinned. Approvals made before this field existed count the same.
 			if s.Spec.Connection != "" && (chosen || len(next.Status.ApprovedTools) > 0 || (tc != nil && (tc.Reason == "Read" || tc.Reason == "DuplicateToolName"))) {
-				next.Status.ToolsReadOnce = true
+				next.Status.ToolPinningRequired = true
 			}
 			if n := pinTools(next); n > 0 {
 				logger.Info("approvals made before 0.5.0 moved to the new tool fingerprint", "server", s.Name, "tools", n)

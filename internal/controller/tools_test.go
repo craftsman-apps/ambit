@@ -301,7 +301,7 @@ func TestPinningStateWithoutTools(t *testing.T) {
 	}
 	// A reader has read it once and it lists nothing now: pinned (hidden), no longer "off".
 	read := perPerson.DeepCopy()
-	read.Status.ToolsReadOnce = true
+	read.Status.ToolPinningRequired = true
 	pinTools(read)
 	c = meta.FindStatusCondition(read.Status.Conditions, "ToolsPinned")
 	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "NotRead" || strings.Contains(c.Message, "pinning is off") || !strings.Contains(c.Message, "choose a reader whose account sees the tools") {

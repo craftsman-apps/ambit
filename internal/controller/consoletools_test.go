@@ -218,20 +218,20 @@ func TestPerPersonServerReadOnceStaysPinned(t *testing.T) {
 		}
 	}
 	pass() // no reader was ever set: nothing was read, so pinning stays off
-	if s.Status.ToolsReadOnce {
-		t.Fatal("toolsReadOnce set without a read")
+	if s.Status.ToolPinningRequired {
+		t.Fatal("toolPinningRequired set without a read")
 	}
 	if c := meta.FindStatusCondition(s.Status.Conditions, "ToolsPinned"); c == nil || c.Reason != "NotPinned" {
 		t.Fatalf("cond %+v", c)
 	}
 	next = errors.New("console tools: status 502") // a failed first read is not a read
 	pass()
-	if s.Status.ToolsReadOnce {
-		t.Fatal("toolsReadOnce set by a failed read")
+	if s.Status.ToolPinningRequired {
+		t.Fatal("toolPinningRequired set by a failed read")
 	}
 	next, tools = nil, []v1.Tool{{Name: "get_issue", Fingerprint: "f1"}}
 	pass()
-	if !s.Status.ToolsReadOnce || len(s.Status.ApprovedTools) != 1 {
+	if !s.Status.ToolPinningRequired || len(s.Status.ApprovedTools) != 1 {
 		t.Fatalf("after the first read: %+v", s.Status)
 	}
 	// the approvals go away (an admin edit, or a status written by an older version): the fact keeps the server pinned
@@ -241,8 +241,8 @@ func TestPerPersonServerReadOnceStaysPinned(t *testing.T) {
 	}
 	next, tools = nil, nil // an empty read
 	pass()
-	if !s.Status.ToolsReadOnce {
-		t.Fatal("an empty read cleared toolsReadOnce")
+	if !s.Status.ToolPinningRequired {
+		t.Fatal("an empty read cleared toolPinningRequired")
 	}
 	if c := meta.FindStatusCondition(s.Status.Conditions, "ToolsPinned"); c == nil || c.Reason != "NotRead" || strings.Contains(c.Message, "pinning is off") {
 		t.Fatalf("after an empty read: %+v", c)
@@ -251,15 +251,15 @@ func TestPerPersonServerReadOnceStaysPinned(t *testing.T) {
 	pass()
 	next = ErrNoReader // the reader was taken away: the reason changes
 	pass()
-	if c := meta.FindStatusCondition(s.Status.Conditions, "ToolsRead"); c == nil || c.Reason != "ReaderUnavailable" || !s.Status.ToolsReadOnce {
-		t.Fatalf("after the reader went: %+v once=%v", c, s.Status.ToolsReadOnce)
+	if c := meta.FindStatusCondition(s.Status.Conditions, "ToolsRead"); c == nil || c.Reason != "ReaderUnavailable" || !s.Status.ToolPinningRequired {
+		t.Fatalf("after the reader went: %+v once=%v", c, s.Status.ToolPinningRequired)
 	}
 	if c := meta.FindStatusCondition(s.Status.Conditions, "ToolsPinned"); c == nil || c.Reason == "NotPinned" {
 		t.Fatalf("ToolsPinned %+v", c)
 	}
 }
 
-// A per-person server that was approved before toolsReadOnce existed gets the fact on the first pass.
+// A per-person server that was approved before toolPinningRequired existed gets the fact on the first pass.
 func TestPerPersonServerWithApprovalsGetsReadOnce(t *testing.T) {
 	needEnv(t)
 	ns := "ambit-reader-once-old"
@@ -279,7 +279,7 @@ func TestPerPersonServerWithApprovalsGetsReadOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = envClient.Get(ctx, client.ObjectKeyFromObject(s), s)
-	if !s.Status.ToolsReadOnce {
+	if !s.Status.ToolPinningRequired {
 		t.Fatalf("status %+v", s.Status)
 	}
 }
@@ -365,8 +365,8 @@ func TestChosenReaderTurnsApprovalOnBeforeTheFirstRead(t *testing.T) {
 			pass()
 			cond := meta.FindStatusCondition(s.Status.Conditions, "ToolsRead")
 			pinned := meta.FindStatusCondition(s.Status.Conditions, "ToolsPinned")
-			if s.Status.ToolsReadOnce != c.wantOnce || cond == nil || cond.Reason != c.wantReason || pinned == nil {
-				t.Fatalf("once %v cond %+v pinned %+v", s.Status.ToolsReadOnce, cond, pinned)
+			if s.Status.ToolPinningRequired != c.wantOnce || cond == nil || cond.Reason != c.wantReason || pinned == nil {
+				t.Fatalf("once %v cond %+v pinned %+v", s.Status.ToolPinningRequired, cond, pinned)
 			}
 			if c.wantOnce {
 				if pinned.Reason == "NotPinned" || !strings.Contains(pinned.Message, "cannot read it") {
@@ -381,7 +381,7 @@ func TestChosenReaderTurnsApprovalOnBeforeTheFirstRead(t *testing.T) {
 			// the reader works later: the tools are pinned as they are first read, and the fact stays
 			next = nil
 			pass()
-			if !s.Status.ToolsReadOnce || len(s.Status.ApprovedTools) != 1 {
+			if !s.Status.ToolPinningRequired || len(s.Status.ApprovedTools) != 1 {
 				t.Fatalf("after the first read: %+v", s.Status)
 			}
 		})

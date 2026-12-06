@@ -185,7 +185,7 @@ func TestPinsSharedAndPerPersonServersWithoutApprovals(t *testing.T) {
 	approvedPerPerson.Status.ApprovedTools = []v1.ToolPin{{Name: "get_customer", Fingerprint: good}}
 	approvedPerPerson.Status.Tools = []v1.Tool{{Name: "get_customer", Fingerprint: good}}
 	readPerPerson := perPerson.DeepCopy()
-	readPerPerson.Status.ToolsReadOnce = true
+	readPerPerson.Status.ToolPinningRequired = true
 	for _, c := range []struct {
 		name         string
 		s            *v1.Server
@@ -229,7 +229,7 @@ func TestPinsSharedAndPerPersonServersWithoutApprovals(t *testing.T) {
 func TestPinsPerPersonServerReadOnceStaysPinned(t *testing.T) {
 	list := `{"tools":[{"name":"get_customer","description":"Look up a customer","inputSchema":` + schema + `}]}`
 	for _, reason := range []string{"", "Read", "ReadFailed", "ReaderUnavailable", "DuplicateToolName"} {
-		p := &v1.Server{Spec: v1.ServerSpec{URL: "https://mcp.example.com", Connection: "github"}, Status: v1.ServerStatus{ToolsReadOnce: true}}
+		p := &v1.Server{Spec: v1.ServerSpec{URL: "https://mcp.example.com", Connection: "github"}, Status: v1.ServerStatus{ToolPinningRequired: true}}
 		p.Name = "github"
 		if reason != "" {
 			p.Status.Conditions = []metav1.Condition{{Type: "ToolsRead", Status: metav1.ConditionFalse, Reason: reason}}
@@ -268,7 +268,7 @@ func TestPinsRefuseANameWithTwoDefinitions(t *testing.T) {
 		t.Errorf("the list offered a name the controller did not list: %v", res)
 	}
 	// a per-person server without pins is pinned once a reader has read it, whatever its condition says now
-	p := &v1.Server{Spec: v1.ServerSpec{URL: "https://mcp.example.com", Connection: "github"}, Status: v1.ServerStatus{ToolsReadOnce: true, Conditions: []metav1.Condition{{Type: "ToolsRead", Status: metav1.ConditionFalse, Reason: "DuplicateToolName"}}}}
+	p := &v1.Server{Spec: v1.ServerSpec{URL: "https://mcp.example.com", Connection: "github"}, Status: v1.ServerStatus{ToolPinningRequired: true, Conditions: []metav1.Condition{{Type: "ToolsRead", Status: metav1.ConditionFalse, Reason: "DuplicateToolName"}}}}
 	p.Name = "github"
 	if approved, _, pinned := (KubePins{Client: pinReader{obj: p}, Namespace: "ambit-system"}).Pins(t.Context(), "github"); !pinned || len(approved) != 0 {
 		t.Errorf("per-person server with a duplicate name: pinned=%v approved=%v", pinned, approved)

@@ -196,7 +196,7 @@ account for this.
   read), and the Servers page says what to do: connect the app again, or choose another reader. **A server whose reader
   is broken therefore shows no tools to anyone until it is fixed**; this is the price of not letting a vendor keep the
   tools unchecked by failing the reader. The first successful read pins the tools. The server keeps the fact in
-  `status.toolsReadOnce`, which is never cleared: it stays pinned when the reader is cleared or changed later, and a
+  `status.toolPinningRequired`, which is never cleared: it stays pinned when the reader is cleared or changed later, and a
   later read that fails, lists no tool, or gives another reason hides the tools that have no approval (it never turns
   pinning off). If the first successful read lists no tool, the tools that appear later are pinned at their first read,
   as on a shared server.

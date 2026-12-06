@@ -627,11 +627,11 @@ func TestToolApprovalWithOnlyOmittedToolsChangesNothing(t *testing.T) {
 	}
 }
 
-// A name that appears twice with one omitted tool keeps all its old pins and gets no new one.
+// A name whose tool is omitted keeps all its old pins and gets no new one (a name listed twice with different definitions is refused: see TestToolApprovalRefusesANameWithTwoDefinitions).
 func TestToolApprovalWithADuplicateNameAndAnOmittedToolKeepsTheOldPins(t *testing.T) {
 	h, c, a, _ := appAuditFixture(t, nil)
 	admin := user(a, "user10@example.com", RoleAdmin)
-	setTools(t, c, []v1.Tool{{Name: "dup", Fingerprint: "d2", Definition: `{"name":"dup"}`}, {Name: "dup", Fingerprint: "d3", Definition: tooLargeDef}, {Name: "other", Fingerprint: "o2", Definition: `{"name":"other"}`}},
+	setTools(t, c, []v1.Tool{{Name: "dup", Fingerprint: "d3", Definition: tooLargeDef}, {Name: "other", Fingerprint: "o2", Definition: `{"name":"other"}`}},
 		[]v1.ToolPin{{Name: "dup", Fingerprint: "d0"}, {Name: "dup", Fingerprint: "d1"}, {Name: "other", Fingerprint: "o1"}})
 	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
 	if r.Code != http.StatusOK {
@@ -675,7 +675,7 @@ func TestToolsVersionCoversWhetherADefinitionIsShown(t *testing.T) {
 func TestToolApprovalAnswersWithEmptyWaitingAndOneNamePerTool(t *testing.T) {
 	h, c, a, _ := appAuditFixture(t, nil)
 	admin := user(a, "user10@example.com", RoleAdmin)
-	setTools(t, c, []v1.Tool{{Name: "dup", Fingerprint: "d2", Definition: `{"description":"1"}`}, {Name: "dup", Fingerprint: "d3", Definition: `{"description":"2"}`}},
+	setTools(t, c, []v1.Tool{{Name: "dup", Fingerprint: "d2", Definition: `{"description":"1"}`}, {Name: "dup", Fingerprint: "d2", Definition: `{"description":"1"}`}},
 		[]v1.ToolPin{{Name: "dup", Fingerprint: "d1"}})
 	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
 	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"approved":["dup"]`) || !strings.Contains(r.Body.String(), `"waiting":[]`) {

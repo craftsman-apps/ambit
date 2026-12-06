@@ -365,7 +365,7 @@ func TestGitConflictRefusalIsRecorded(t *testing.T) {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
 	wantRefusal(t, sink, map[string]string{"ambit.kind": "refusal", "ambit.refusal.area": "console-api", "ambit.refusal": "gitops-conflict",
-		"ambit.refusal.route": "PUT /api/models/{name}/price", "ambit.refusal.status": "409"})
+		"ambit.actor": "user10@example.com", "ambit.actor.role": "admin", "ambit.refusal.route": "PUT /api/models/{name}/price", "ambit.refusal.status": "409"})
 }
 
 func TestGitFileMissingAndUnchangeableRefusalsAreRecorded(t *testing.T) {
@@ -389,6 +389,19 @@ func TestGitFileMissingAndUnchangeableRefusalsAreRecorded(t *testing.T) {
 		}
 		wantRefusal(t, sink, map[string]string{"ambit.refusal": c.reason, "ambit.refusal.status": itoa(c.code)})
 	}
+}
+
+// The file in Git holds a value that the cluster refuses (not a field that this version does not know): the merged manifest fails the
+// final validation, and that 400 is recorded because Git's content causes it.
+func TestMergedManifestRefusedBecauseOfTheFileIsRecorded(t *testing.T) {
+	repo := &fileRepo{files: map[string]string{"ambit/models/gpt.yaml": strings.Replace(gitModel, "provider: OpenAI", "provider: NotAProvider", 1)}}
+	h, a, cat := priceFixtureCat(t, repo, &v1.ModelPrice{InputPerMillionTokens: "2", OutputPerMillionTokens: "8", CachedInputPerMillionTokens: "0.5"})
+	sink := sinkFor(t, cat)
+	r := do(t, h, "PUT", "/api/models/gpt/price", user(a, "user10@example.com", RoleAdmin), map[string]string{"inputPerMillionTokens": "1", "outputPerMillionTokens": "4"})
+	if r.Code != http.StatusBadRequest || repo.opened != 0 || !strings.Contains(r.Body.String(), "provider") {
+		t.Fatalf("%d %s opened %d", r.Code, r.Body, repo.opened)
+	}
+	wantRefusal(t, sink, map[string]string{"ambit.refusal": "gitops-merged-invalid", "ambit.refusal.status": "400", "ambit.actor": "user10@example.com"})
 }
 
 // A repository that cannot be read is a failure of the Git host (502), recorded under its own reason.

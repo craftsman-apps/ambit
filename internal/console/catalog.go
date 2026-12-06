@@ -474,7 +474,8 @@ func (c *Catalog) proposeOnce(r *http.Request, s Session, verb, kind, plural, na
 }
 
 // writeProposed answers for the pull request that a change made, or for the refusal. Each refusal is recorded (with the person,
-// from the session) under a fixed reason; the 502 for a failure of the Git host is not a refusal.
+// from the session) under a fixed reason. The 502 for a read that failed is recorded too (gitops-read-failed): the change was
+// not done, and the owner rule is that every refused request is recorded. The 502 for another failure of the Git host is not.
 func (c *Catalog) writeProposed(w http.ResponseWriter, r *http.Request, s Session, verb, kind, name string, pr PullRequest, err error) {
 	refuse := func(code int, reason, msg string) {
 		noteRefused(r.Context(), refusal.ConsoleAPI, reason, "")
@@ -485,10 +486,10 @@ func (c *Catalog) writeProposed(w http.ResponseWriter, r *http.Request, s Sessio
 	var differs *GitDiffers
 	switch {
 	case errors.As(err, &invalid):
-		// A file in Git that the console cannot change safely is a refusal of the change; the problems of a manifest the cluster
-		// would refuse are the person's mistakes in the form, not recorded.
-		if invalid.Git {
-			refuse(http.StatusBadRequest, "gitops-file-not-changeable", invalid.Error())
+		// A file in Git that the console cannot change safely, or that the merged manifest is refused because of, is a refusal that is
+		// recorded; the problems of a manifest that the person's input causes are the person's mistakes in the form, not recorded.
+		if invalid.Reason != "" {
+			refuse(http.StatusBadRequest, invalid.Reason, invalid.Error())
 			return
 		}
 		writeErr(w, http.StatusBadRequest, invalid.Error())

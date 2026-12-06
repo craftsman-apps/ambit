@@ -302,6 +302,7 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 		slog.Warn("tools: the raw tools/list answer is not the answer that was read; numbers beyond float64 are not seen", "tools", len(tools))
 	}
 	var out []v1.Tool
+	listedBefore := map[string]int{}
 	for i, tool := range tools {
 		def := sdk[i] // the tool as JSON, as ambit-guard sees it
 		if ok {
@@ -309,6 +310,12 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 		}
 		vt := v1.Tool{Name: tool.Name, Description: tool.Description, Fingerprint: Fingerprint(tool.Name, def),
 			LegacyFingerprint: LegacyFingerprint(tool.Name, tool.Description, def["inputSchema"])}
+		// Without the raw capture the numbers are float64: two definitions of one name that differ only in an integer beyond 2^53 would have
+		// one fingerprint and count as one (#686). A name that is listed again is then made different, so it counts as a clash and is hidden.
+		if n := listedBefore[tool.Name]; n > 0 && !ok {
+			vt.Fingerprint += "/listed-again-" + strconv.Itoa(n)
+		}
+		listedBefore[tool.Name]++
 		if a := tool.Annotations; a != nil {
 			ro := a.ReadOnlyHint
 			vt.ReadOnlyHint = &ro

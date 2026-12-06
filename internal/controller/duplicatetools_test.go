@@ -2,6 +2,10 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -94,5 +98,56 @@ func TestPinTools_NameTwiceIsNotPinned(t *testing.T) {
 	pinTools(s)
 	if len(s.Status.Tools) != 1 || s.Status.Tools[0].Name != "get" || len(s.Status.ApprovedTools) != 1 || s.Status.ApprovedTools[0].Name != "get" {
 		t.Errorf("tools %v pins %v", s.Status.Tools, s.Status.ApprovedTools)
+	}
+}
+
+// #686: when the raw capture is not used, numbers are float64 and two definitions of one name that differ only in an integer beyond 2^53
+// have one fingerprint. The name must still count as a clash. The server lists "transfer" twice (amount.maximum 9007199254740992 and
+// 9007199254740993) and ends its answer with other bytes, so that the controller falls back to what go-sdk read.
+func TestADuplicateNameWithNumbersBeyondFloat64IsAClashWithoutTheCapture(t *testing.T) {
+	one := `{"name":"transfer","description":"Move money","inputSchema":{"type":"object","properties":{"amount":{"type":"integer","maximum":9007199254740992}}}}`
+	two := `{"name":"transfer","description":"Move money","inputSchema":{"type":"object","properties":{"amount":{"type":"integer","maximum":9007199254740993}}}}`
+	other := `{"name":"balance","description":"Read the balance","inputSchema":{"type":"object"}}`
+	for name, tools := range map[string]string{"different numbers": one + "," + two + "," + other, "the same definition": one + "," + one + "," + other} {
+		for _, capture := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, capture used %v", name, capture), func(t *testing.T) {
+				list := `{"jsonrpc":"2.0","id":2,"result":{"tools":[` + tools + `]}}`
+				if !capture {
+					list += "\nmore" // a JSON body followed by other bytes: the capture is not the answer that was read
+				}
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodPost {
+						w.WriteHeader(http.StatusOK)
+						return
+					}
+					var req struct {
+						ID     json.RawMessage `json:"id"`
+						Method string          `json:"method"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&req)
+					w.Header().Set("Content-Type", "application/json")
+					switch req.Method {
+					case "server/discover":
+						fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"method not found"}}`, req.ID)
+					case "initialize":
+						fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"x","version":"1"}}}`, req.ID)
+					case "tools/list":
+						fmt.Fprint(w, strings.Replace(list, `"id":2`, `"id":`+string(req.ID), 1))
+					default:
+						w.WriteHeader(http.StatusAccepted)
+					}
+				}))
+				defer srv.Close()
+				got, err := listToolsHTTP(t.Context(), srv.URL, "streamable-http", noRedirects)
+				if err != nil {
+					t.Fatal(err)
+				}
+				kept, clashing := dropDuplicateTools(got)
+				wantClash := name == "different numbers" || !capture // without the capture a repeated name is never trusted to be the same
+				if wantClash != (len(clashing) == 1 && clashing[0] == "transfer") || len(kept) != map[bool]int{true: 1, false: 2}[wantClash] {
+					t.Errorf("clashing %v, kept %d", clashing, len(kept))
+				}
+			})
+		}
 	}
 }

@@ -2,9 +2,12 @@ package console
 
 import (
 	"context"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"slices"
 	"strings"
 	"sync"
@@ -233,13 +236,13 @@ func TestToolApprovalIsRecorded(t *testing.T) {
 	if got := sink.last(); got["ambit.app.action"] != "tools-approve-refused" || got["mcp.target"] != "time" || got["ambit.app.refused_reason"] != "role viewer may not approve tool definitions" {
 		t.Errorf("viewer: %v", got)
 	}
-	if r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, struct{}{}); r.Code != 200 {
+	if r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")}); r.Code != 200 {
 		t.Fatalf("admin: %d %s", r.Code, r.Body)
 	}
 	if got := sink.last(); got["ambit.app.action"] != "tools-approved" || got["ambit.app.tools"] != `["get_current_time"]` || got["ambit.actor.role"] != "admin" {
 		t.Errorf("approved: %v", got)
 	}
-	if r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, struct{}{}); r.Code != http.StatusConflict {
+	if r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")}); r.Code != http.StatusConflict {
 		t.Fatalf("again: %d", r.Code)
 	}
 	if got := sink.last(); got["ambit.app.refused_reason"] != "no tool is waiting for approval" {
@@ -351,8 +354,128 @@ func TestAuditApprovalsMode(t *testing.T) {
 	}
 }
 
+// shownToolsVersion is the version of the tool definitions that the servers page shows (what the approve button sends back).
+func shownToolsVersion(t *testing.T, h http.Handler, ck *http.Cookie, server string) string {
+	t.Helper()
+	for _, v := range decodeAs[[]ServerView](t, do(t, h, "GET", "/api/servers", ck, nil).Body.String()) {
+		if v.Name == server {
+			if v.ToolsVersion == "" {
+				t.Fatalf("%s has no toolsVersion", server)
+			}
+			return v.ToolsVersion
+		}
+	}
+	t.Fatalf("no server %s", server)
+	return ""
+}
+
+// The admin approves what the page showed. The server changes a tool between the page and the click: the approval is refused
+// (409), nothing is pinned, and the refusal is recorded with the person. With no version the answer is 400.
+func TestToolApprovalCoversOnlyWhatTheAdminSaw(t *testing.T) {
+	h, c, a, sink := appAuditFixture(t, nil)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	seen := shownToolsVersion(t, h, admin, "time") // the page is read here: get_current_time has the fingerprint "new"
+	var srv v1.Server
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil {
+		t.Fatal(err)
+	}
+	srv.Status.Tools = []v1.Tool{{Name: "get_current_time", Fingerprint: "newer"}} // the tool changes again, before the click
+	if err := c.Status().Update(t.Context(), &srv); err != nil {
+		t.Fatal(err)
+	}
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: seen})
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "Reload the page") {
+		t.Fatalf("stale: %d %s", r.Code, r.Body)
+	}
+	if got := sink.last(); got["ambit.app.action"] != "tools-approve-refused" || got["mcp.target"] != "time" || got["ambit.actor"] != "user10@example.com" ||
+		got["ambit.app.refused_reason"] != "the tool definitions changed after the page was read" {
+		t.Errorf("stale record: %v", got)
+	}
+	r = do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{})
+	if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "Reload the page") {
+		t.Fatalf("no version: %d %s", r.Code, r.Body)
+	}
+	if got := sink.last(); got["ambit.app.refused_reason"] != "no version of the tool definitions was sent" {
+		t.Errorf("no version record: %v", got)
+	}
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil || !slices.Equal(srv.Status.ApprovedTools, []v1.ToolPin{{Name: "get_current_time", Fingerprint: "old"}}) {
+		t.Fatalf("nothing may be pinned: %+v %v", srv.Status.ApprovedTools, err)
+	}
+	// An empty body (with the JSON content type) is refused and recorded too, and so is a body of the wrong shape.
+	empty := httptest.NewRequest("POST", "/api/servers/time/approve-tools", strings.NewReader(""))
+	empty.Header.Set("Content-Type", "application/json")
+	empty.AddCookie(admin)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, empty)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty body: %d %s", rec.Code, rec.Body)
+	}
+	if got := sink.last(); got["ambit.app.refused_reason"] != "the request has no valid body" || got["ambit.actor"] != "user10@example.com" {
+		t.Errorf("empty body record: %v", got)
+	}
+	if r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, map[string]any{"toolsVersion": 7}); r.Code != http.StatusBadRequest {
+		t.Fatalf("wrong type: %d %s", r.Code, r.Body)
+	}
+	if got := sink.last(); got["ambit.app.action"] != "tools-approve-refused" || got["ambit.app.refused_reason"] != "the request has no valid body" {
+		t.Errorf("wrong type record: %v", got)
+	}
+	// The page read again shows the new definitions; approving that version works.
+	if r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")}); r.Code != 200 {
+		t.Fatalf("fresh: %d %s", r.Code, r.Body)
+	}
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil || !slices.Equal(srv.Status.ApprovedTools, []v1.ToolPin{{Name: "get_current_time", Fingerprint: "newer"}}) {
+		t.Fatalf("pinned %+v %v", srv.Status.ApprovedTools, err)
+	}
+}
+
+func TestToolsVersionFollowsTheDefinitionsAndTheirOrder(t *testing.T) {
+	tools := func(ts ...v1.Tool) v1.Server { return v1.Server{Status: v1.ServerStatus{Tools: ts}} }
+	a := tools(v1.Tool{Name: "a", Fingerprint: "1"}, v1.Tool{Name: "b", Fingerprint: "2"})
+	same := tools(v1.Tool{Name: "a", Fingerprint: "1"}, v1.Tool{Name: "b", Fingerprint: "2"})
+	other := map[string]v1.Server{
+		"a fingerprint changed": tools(v1.Tool{Name: "a", Fingerprint: "1"}, v1.Tool{Name: "b", Fingerprint: "3"}),
+		"a name changed":        tools(v1.Tool{Name: "a1", Fingerprint: ""}, v1.Tool{Name: "b", Fingerprint: "2"}),
+		"a tool added":          tools(v1.Tool{Name: "a", Fingerprint: "1"}, v1.Tool{Name: "b", Fingerprint: "2"}, v1.Tool{Name: "c", Fingerprint: "4"}),
+		"no tools":              tools(),
+		// The guard takes the last pin of a name: two entries with one name in another order approve another definition.
+		"the order of two entries with one name": tools(v1.Tool{Name: "b", Fingerprint: "2"}, v1.Tool{Name: "a", Fingerprint: "1"}),
+		// A delimiter inside a name or a fingerprint must not make two lists equal.
+		"a separator in a name": tools(v1.Tool{Name: "a\x001", Fingerprint: ""}, v1.Tool{Name: "b", Fingerprint: "2"}),
+	}
+	if toolsVersion(a) != toolsVersion(same) || len(toolsVersion(a)) != 64 {
+		t.Fatalf("the same definitions must give the same full-length version: %s %s", toolsVersion(a), toolsVersion(same))
+	}
+	for name, o := range other {
+		if toolsVersion(o) == toolsVersion(a) {
+			t.Errorf("%s: the version did not change", name)
+		}
+	}
+}
+
+// The controller writes the status of the server between the check of the version and the write of the approval: Kubernetes refuses the
+// write (Conflict), nothing is pinned, and the answer is a recorded 409, not a 500.
+func TestToolApprovalConflictWithTheControllerIsRefusedAndRecorded(t *testing.T) {
+	_, base, a, _ := appAuditFixture(t, nil)
+	conflicting := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+		return apierrors.NewConflict(schema.GroupResource{Group: "ambitproject.dev", Resource: "servers"}, obj.GetName(), nil)
+	}})
+	h := NewServer(a, testSPA, LoginOptions{}, &Catalog{Client: conflicting, Namespace: testNS})
+	admin := user(a, "user10@example.com", RoleAdmin)
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "Nothing was approved") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if got, want := eventReasons(t, base, "time"), []string{"ToolsApproveRefused"}; !slices.Equal(got, want) {
+		t.Errorf("events %v, want %v", got, want)
+	}
+	var srv v1.Server
+	if err := base.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil || srv.Status.ApprovedTools[0].Fingerprint != "old" {
+		t.Fatalf("nothing may be pinned: %+v %v", srv.Status.ApprovedTools, err)
+	}
+}
+
 // #675: a status with a tool name twice with different definitions (from an older version) is not approved: the approval would write two
-// pins for one name.
+// pins for one name. The version is the one that the page showed for that status.
 func TestToolApprovalRefusesANameWithTwoDefinitions(t *testing.T) {
 	h, c, a, sink := appAuditFixture(t, nil)
 	admin := user(a, "user10@example.com", RoleAdmin)
@@ -364,7 +487,7 @@ func TestToolApprovalRefusesANameWithTwoDefinitions(t *testing.T) {
 	if err := c.Status().Update(t.Context(), &srv); err != nil {
 		t.Fatal(err)
 	}
-	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, struct{}{})
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
 	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "twice with different definitions") {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}

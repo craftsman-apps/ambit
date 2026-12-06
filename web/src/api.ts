@@ -67,7 +67,7 @@ export type RuleInput = { displayName?: string; name?: string; groups: string[];
 export type Tool = { name: string; description?: string; readOnlyHint?: boolean; destructiveHint?: boolean };
 export type ServerView = {
   name: string; displayName: string; image: string; url: string; connection: string; transport: string; ready: string; message: string;
-  tools: Tool[]; reader?: string; toolsReadAt?: string; toolsRead?: string; toolsReadMessage?: string; requestedBy: string; approvedBy: string; addedBy?: string; gitManaged: boolean; rules: string[]; changedTools: string[]; toolPinningOff: boolean; frontDoor?: boolean;
+  tools: Tool[]; reader?: string; toolsReadAt?: string; toolsRead?: string; toolsReadMessage?: string; toolsReadReason?: string; requestedBy: string; approvedBy: string; addedBy?: string; gitManaged: boolean; rules: string[]; changedTools: string[]; toolsVersion: string; toolPinningOff: boolean; frontDoor?: boolean;
 };
 export type RequestView = {
   name: string; serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string;

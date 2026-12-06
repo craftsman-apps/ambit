@@ -98,18 +98,18 @@ test("Edit opens the page with the rule's values, Save changes sends a PUT, Canc
 });
 
 // Issue 652: the form sends the version of the rule that it was opened on; the server refuses a save when the rule has changed since.
-test("Save sends the generation that the form was opened on, and a refusal for an old form is shown with its message", async ({ page }) => {
+test("Save sends the version that the form was opened on, and a refusal for an old form is shown with its message", async ({ page }) => {
   const { sent } = await mocks(page, { saveStatus: 409, saveBody: { error: "This access rule was changed after you opened the form. Reload the page and make your change again." } });
   await page.goto("/access-rules/eng-time/edit");
   await choose(page, "convert_time").check();
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByTestId("form-error")).toHaveText("This access rule was changed after you opened the form. Reload the page and make your change again.");
   expect(sent).toHaveLength(1);
-  expect(sent[0].body.generation).toBe(4); // eng-time's generation in the mock
+  expect(sent[0].body.version).toBe("u-time.4"); // eng-time's version in the mock
   await expect(page).toHaveURL(/\/access-rules\/eng-time\/edit$/); // the form stays; nothing was saved
 });
 
-test("a new rule sends no generation", async ({ page }) => {
+test("a new rule sends no version", async ({ page }) => {
   const { sent } = await mocks(page);
   await page.goto("/access-rules/new");
   const form = page.getByRole("form", { name: "New access rule" });
@@ -118,7 +118,7 @@ test("a new rule sends no generation", async ({ page }) => {
   await form.getByLabel("gpt").check();
   await form.getByRole("button", { name: "Create rule" }).click();
   await expect(page).toHaveURL("/access-rules?rule=finance-payments-eu"); // the mock answers with this name
-  expect(sent[0].body).not.toHaveProperty("generation");
+  expect(sent[0].body).not.toHaveProperty("version");
 });
 
 test("an old ?edit= link opens the form page", async ({ page }) => {

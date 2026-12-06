@@ -33,9 +33,9 @@ export const oldBot = agentOf({ name: "old-bot-aaaaaa", displayName: "Old bot", 
 export const nightly = agentOf({ name: "nightly-report", displayName: "Nightly report", mode: "itself", owner: "group:platform", group: "ops", identity: "nightly-report@svc.ambit.internal", orphanedAt: "2026-12-02T08:00:00Z" });
 
 export const rules = [
-  { name: "eng-models", groups: ["eng"], users: [], allSignedIn: false, models: ["z-ai-glm-5-3"], servers: [], ready: "True", reason: "", message: "", gitManaged: false, createdBy: "user10@example.com", generation: 2 },
-  { name: "eng-time", groups: ["eng"], users: ["a@example.com"], allSignedIn: false, models: [], servers: [{ name: "time", tools: ["get_current_time"] }], ready: "True", reason: "", message: "", gitManaged: false, createdBy: "", generation: 4 },
-  { name: "all-time", groups: [], users: [], allSignedIn: true, models: [], servers: [{ name: "time" }], ready: "True", reason: "", message: "", gitManaged: false, createdBy: "", generation: 4 },
+  { name: "eng-models", groups: ["eng"], users: [], allSignedIn: false, models: ["z-ai-glm-5-3"], servers: [], ready: "True", reason: "", message: "", gitManaged: false, createdBy: "user10@example.com", version: "u-models.2" },
+  { name: "eng-time", groups: ["eng"], users: ["a@example.com"], allSignedIn: false, models: [], servers: [{ name: "time", tools: ["get_current_time"] }], ready: "True", reason: "", message: "", gitManaged: false, createdBy: "", version: "u-time.4" },
+  { name: "all-time", groups: [], users: [], allSignedIn: true, models: [], servers: [{ name: "time" }], ready: "True", reason: "", message: "", gitManaged: false, createdBy: "", version: "u-time.4" },
 ];
 export const requests = [
   { name: "req-time", serverName: "time", displayName: "Time", image: timeSrv.image, url: "", connection: "", transport: "stdio", reason: "Engineering needs the time.", requestedBy: "user07@example.com",

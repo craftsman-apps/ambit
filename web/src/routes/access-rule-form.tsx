@@ -58,7 +58,10 @@ function ReadOnly({ r, onBack }: { r: RuleView; onBack: () => void }) {
   );
 }
 
-function RuleForm({ name, init, pre, repository, onDone }: { name?: string; init?: RuleView; pre: RuleFormSearch; repository?: string; onDone: (name?: string) => void }) {
+function RuleForm({ name, init: current, pre, repository, onDone }: { name?: string; init?: RuleView; pre: RuleFormSearch; repository?: string; onDone: (name?: string) => void }) {
+  // One snapshot of the rule: the values that the form shows and the version that it sends come from the same read. A list that
+  // is read again while the form is open does not change them; if the rule has changed, Save is refused (409) and the page is reloaded.
+  const [init] = useState(current);
   const deleted = useDeleted();
   const [pr, setPR] = useState<PullRequest | null>(null);
   const models = useModels();
@@ -84,8 +87,7 @@ function RuleForm({ name, init, pre, repository, onDone }: { name?: string; init
     setPickedServers([...chosenServers.filter((x) => x.name !== name), ...(sa ? [sa] : [])].sort((a, b) => a.name.localeCompare(b.name)));
   const toolCount = chosenServers.reduce((n, sa) =>
     n + (sa.tools?.length ?? servers.data?.find((x) => x.name === sa.name)?.tools.length ?? 0), 0);
-  // The version of the rule that this form was opened on: the server refuses a save when the rule has changed since (409).
-  const [openedOn] = useState(init?.generation);
+  const openedOn = init?.version; // the server refuses a save when the rule has changed since
   const save = useMutation({
     mutationFn: (body: RuleInput) =>
       name ? sendJSON("PUT", `/api/access-rules/${encodeURIComponent(name)}`, body) : sendJSON("POST", "/api/access-rules", body),
@@ -97,7 +99,7 @@ function RuleForm({ name, init, pre, repository, onDone }: { name?: string; init
   const f = useCreateForm({ problems, mutation: save, values: { ruleName, allSignedIn, chosenGroups, chosenUsers, chosen, chosenServers },
     send: () => save.mutate({ ...(name ? {} : { displayName: ruleName.trim() }), allSignedIn,
       groups: allSignedIn ? [] : chosenGroups, users: allSignedIn ? [] : chosenUsers, models: chosen, servers: chosenServers,
-      ...(name ? { generation: openedOn } : {}) }),
+      ...(name ? { version: openedOn } : {}) }),
     fields: ["displayName", "name", "who", "canUse"] });
   if (pr) return <PullRequestNotice pr={pr} repository={repository} onDone={() => onDone(name)} />;
   return (

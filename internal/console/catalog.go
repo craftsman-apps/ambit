@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -167,8 +168,8 @@ type RuleView struct {
 	Message     string            `json:"message"`
 	GitManaged  bool              `json:"gitManaged"`
 	CreatedBy   string            `json:"createdBy"`
-	// Generation is the version of the spec that the view shows. The edit form sends it back (RuleInput.Generation).
-	Generation int64 `json:"generation"`
+	// Version names the object and the generation of its spec that the view shows (objectVersion). The edit form sends it back (RuleInput.Version).
+	Version string `json:"version"`
 }
 
 // Effective is the policy the gateway enforces for one model, after merging every rule.
@@ -201,10 +202,11 @@ type RuleInput struct {
 	Models      []string `json:"models"`
 	// Servers replaces the rule's servers; left out (nil) keeps them, for clients that edit models only.
 	Servers []v1.ServerAccess `json:"servers"`
-	// Generation (an update only) is the generation of the rule that the form was opened on (RuleView.Generation). When the
-	// rule has changed since, the update is refused with 409, so a form that is out of date cannot write back old values of
-	// fields the person did not touch. Left out: no check (a script that sends the whole rule decides for itself).
-	Generation *int64 `json:"generation,omitempty"`
+	// Version (an update only) is the version of the rule that the form was opened on (RuleView.Version). When the rule has
+	// changed since (its spec, or it was deleted and made again), the update is refused with 409, so a form that is out of date
+	// cannot write back old values of fields the person did not touch. Left out: no check (a script that sends the whole rule
+	// decides for itself).
+	Version string `json:"version,omitempty"`
 }
 
 const (
@@ -576,7 +578,7 @@ func (c *Catalog) listModels(w http.ResponseWriter, r *http.Request, s Session) 
 func ruleView(ar v1.AccessRule) RuleView {
 	v := RuleView{Name: ar.Name, DisplayName: ar.Spec.DisplayName, Groups: nonNil(ar.Spec.Groups), Users: nonNil(ar.Spec.Users), AllSignedIn: ar.Spec.AllSignedIn, Models: nonNil(ar.Spec.Models),
 		Servers: ar.Spec.Servers,
-		Ready:   "Unknown", GitManaged: gitManaged(ar.Annotations), CreatedBy: ar.Annotations[createdByKey], Generation: ar.Generation}
+		Ready:   "Unknown", GitManaged: gitManaged(ar.Annotations), CreatedBy: ar.Annotations[createdByKey], Version: objectVersion(&ar)}
 	if cond := meta.FindStatusCondition(ar.Status.Conditions, "Ready"); cond != nil {
 		v.Ready, v.Reason, v.Message = string(cond.Status), cond.Reason, cond.Message
 	}
@@ -870,7 +872,7 @@ func (c *Catalog) updateRule(w http.ResponseWriter, r *http.Request, s Session) 
 		return
 	}
 	before := *ar.Spec.DeepCopy()
-	if refuseStale(w, r, "access rule", in.Generation, ar.Generation) {
+	if refuseStale(w, r, "access rule", in.Version, objectVersion(ar)) {
 		return
 	}
 	servers := ar.Spec.Servers
@@ -902,8 +904,8 @@ func (c *Catalog) updateRule(w http.ResponseWriter, r *http.Request, s Session) 
 	}
 	ar.Annotations[updatedByKey] = s.Email
 	if err := c.Client.Update(r.Context(), ar); err != nil {
-		if apierrors.IsConflict(err) { // changed between the read and the write: the same refusal
-			staleAnswer(w, r, "access rule")
+		if apierrors.IsConflict(err) { // changed between the read and the write (a status update counts too): nothing was saved
+			writeConflictAnswer(w, r, "access rule")
 			return
 		}
 		apiErr(w, err)
@@ -959,20 +961,30 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-// refuseStale answers 409 and records the refusal when a form that was opened on generation sent differs from the object's
-// generation now (sent is nil when the client did not send one: no check). It reports whether it refused. The message is
-// the same for every kind: the person reloads and makes the change again.
-func refuseStale(w http.ResponseWriter, r *http.Request, kind string, sent *int64, now int64) bool {
-	if sent == nil || *sent == now {
+// objectVersion is what an edit form sends back to say which object it was opened on: the object's UID (a deleted object that is
+// made again with the same name is another object) and the generation of its spec (counted by the API server for a change of the
+// spec, not for a status or metadata change).
+func objectVersion(o metav1.Object) string {
+	return string(o.GetUID()) + "." + strconv.FormatInt(o.GetGeneration(), 10)
+}
+
+// refuseStale answers 409 and records the refusal when a form that was opened on the version sent is not on the object's version
+// now (sent is empty when the client did not send one: no check). It reports whether it refused. The message is the same for
+// every kind: the person reloads and makes the change again.
+func refuseStale(w http.ResponseWriter, r *http.Request, kind, sent, now string) bool {
+	if sent == "" || sent == now {
 		return false
 	}
-	staleAnswer(w, r, kind)
+	noteRefused(r.Context(), refusal.ConsoleAPI, "stale-form", "")
+	writeErr(w, http.StatusConflict, "This "+kind+" was changed after you opened the form. Reload the page and make your change again.")
 	return true
 }
 
-func staleAnswer(w http.ResponseWriter, r *http.Request, kind string) {
-	noteRefused(r.Context(), refusal.ConsoleAPI, "stale-form", "")
-	writeErr(w, http.StatusConflict, "This "+kind+" was changed after you opened the form. Reload the page and make your change again.")
+// writeConflictAnswer: Kubernetes refused the write because the object changed after it was read (a status update by the
+// controller is enough). Nothing was saved; trying again reads the object again.
+func writeConflictAnswer(w http.ResponseWriter, r *http.Request, kind string) {
+	noteRefused(r.Context(), refusal.ConsoleAPI, "write-conflict", "")
+	writeErr(w, http.StatusConflict, "This "+kind+" changed while it was being saved. Nothing was saved; try again.")
 }
 
 func writeErr(w http.ResponseWriter, code int, msg string) {

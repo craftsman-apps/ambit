@@ -40,7 +40,7 @@ field 'd["values"]' >"$W/snippet.yaml"
 pass "3 client secret stored in ambit-sso-keycloak2; not in the response or the console log"
 
 # 4 · apply the values as an admin would; Dex restarts and offers the new option; user01 signs in through it
-uv run --no-project --with pyyaml python test/keycloak/merge_values.py test/keycloak/values-sso.yaml "$W/snippet.yaml" "$W/values-4d.yaml"
+uv run --no-project --with pyyaml python test/keycloak/merge_values.py "$(rendered test/keycloak/values-sso.yaml)" "$W/snippet.yaml" "$W/values-4d.yaml"
 helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f "$W/values-4d.yaml" --wait --timeout 5m >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-dex --timeout=180s >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-console --timeout=180s >/dev/null

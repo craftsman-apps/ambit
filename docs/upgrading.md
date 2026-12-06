@@ -58,6 +58,16 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release with the exact tool fingerprint (0.7.0)
+
+Nothing to do when you upgrade for almost every server. **A few tools need approval again**, on the Servers page, once. The tool pin (its fingerprint) is now made from the numbers and the annotations as a client reads them:
+
+- **An integer that a 64-bit float cannot hold is kept as it is.** Before, such an integer was rounded, so a change from `1234567890123456789` to `1234567890123456800` in a tool's schema (a default, a limit, an ID) was not seen as a change. A tool whose input or output schema has an integer between 9007199254740993 and 18446744073709551615 (or down to -9223372036854775808) that a 64-bit float does not hold exactly (`9223372036854775807`, the largest 64-bit integer, is one) is shown as changed after the upgrade, and stays hidden and refused until an admin approves it. Every other number counts as before, however it is written (`1.0`, `1e3`, `0.50`, `1152921504606846976`), so a tool whose schema has only such numbers keeps its approval. A decimal with more digits than a 64-bit float holds is still not told apart from its neighbours, because the gateway passes numbers on as 64-bit integers or 64-bit floats.
+- **The annotations are read by their exact keys, with nothing to do.** The guard now reads the annotation keys (`title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) as the controller and the clients do: a key that differs only in case (`READONLYHINT`) counts for no one. No pin changes for this, because the controller read the keys this way before.
+- **A decimal with 16 or more digits may stay hidden.** The gateway and the controller can read such a number (for example `0.12345678901234567`) as two neighbouring floats. A tool whose schema has one is hidden after its approval, as before this release.
+
+While the controller and the guard are upgraded one after the other, a tool of the first kind may be hidden for a moment. Nothing else changes: no pin of another tool, and no setting.
+
 ## To the release with refusal reasons (0.7.0)
 
 No action is needed. The gateway's access log gets new attributes, so the Audit page can say why a call was refused:
@@ -104,6 +114,8 @@ Nothing to do when you upgrade, unless a script of yours changes access rules, b
 - **A console tab that was open before the upgrade gets "Reload the page" once** when you save a rule or a budget in it. Reload the tab and make the change again.
 - A save that Kubernetes refuses because the object changed while it was being saved now answers 409 (`write-conflict`) instead of 500.
 - **`PATCH /api/agents/{name}` needs `version` in the body** (the same rule; for the name, platform, scope and app connections of an agent). Read the agent first with `GET /api/agents/{name}` and send its `version`. A console tab that was open before the upgrade gets "Reload the page" once when you save an agent in it.
+- **`POST /api/servers/{name}/approve-tools` needs `toolsVersion` in the body.** Read the server first and send the `toolsVersion` of `GET /api/servers` (or of `GET /api/servers/{name}`) that you read, after you looked at the changed tools. A request without it (or with no valid JSON body) gets 400; a request whose `toolsVersion` is no longer the server's (the tool definitions changed after you read them) gets 409, and nothing is approved. Both are recorded as `tools-approve-refused`, with the person and the reason (see [Refusal records](compliance.md)). A script that approved with an empty body must read `toolsVersion` first.
+- **A console tab that was open before the upgrade gets "Reload the page" once** when you click **Approve changed tools** in it.
 
 See [Refusal records](compliance.md) for the reasons.
 

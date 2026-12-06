@@ -31,16 +31,20 @@ func TestCompressorsStopAtTheDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		text string
-		run  func(ctx context.Context, text string) bool
+		// minLooks is about 70 % of the looks that the compressor makes in a whole run on this input (the input is the same every time).
+		// A pass of a compressor that stops looking at its context makes the count drop below it, and the cuts below would then
+		// all fall in the passes that still look.
+		minLooks int
+		run      func(ctx context.Context, text string) bool
 	}{
-		{"json", sized(queryRows, size), func(c context.Context, s string) bool { _, ok := compressJSON(c, s, true); return ok }},
-		{"logs-lossless", sized(func(n int) string { return serviceLog(n, n/250) }, size), func(c context.Context, s string) bool { _, _, ok := compressLogs(c, s, false); return ok }},
-		{"logs-shorten", sized(func(n int) string { return serviceLog(n, n/250) }, size), func(c context.Context, s string) bool { _, _, ok := compressLogs(c, s, true); return ok }},
-		{"test-shorten", sized(func(n int) string { return goTestVerbose(n, 2) }, size), func(c context.Context, s string) bool { _, _, ok := compressTestOutput(c, s, true); return ok }},
-		{"csv", sized(csvExport, size), func(c context.Context, s string) bool { _, ok := compressTable(c, s); return ok }},
-		{"markdown", sized(markdownTable, size), func(c context.Context, s string) bool { _, ok := compressTable(c, s); return ok }},
-		{"yaml-shorten", sized(podYAML, size), func(c context.Context, s string) bool { _, _, ok := compressYAML(c, s, true); return ok }},
-		{"detect", sized(podYAML, size), func(c context.Context, s string) bool {
+		{"json", sized(queryRows, size), 2000, func(c context.Context, s string) bool { _, ok := compressJSON(c, s, true); return ok }},
+		{"logs-lossless", sized(func(n int) string { return serviceLog(n, n/250) }, size), 450, func(c context.Context, s string) bool { _, _, ok := compressLogs(c, s, false); return ok }},
+		{"logs-shorten", sized(func(n int) string { return serviceLog(n, n/250) }, size), 900, func(c context.Context, s string) bool { _, _, ok := compressLogs(c, s, true); return ok }},
+		{"test-shorten", sized(func(n int) string { return goTestVerbose(n, 2) }, size), 400, func(c context.Context, s string) bool { _, _, ok := compressTestOutput(c, s, true); return ok }},
+		{"csv", sized(csvExport, size), 200, func(c context.Context, s string) bool { _, ok := compressTable(c, s); return ok }},
+		{"markdown", sized(markdownTable, size), 250, func(c context.Context, s string) bool { _, ok := compressTable(c, s); return ok }},
+		{"yaml-shorten", sized(podYAML, size), 1200, func(c context.Context, s string) bool { _, _, ok := compressYAML(c, s, true); return ok }},
+		{"detect", sized(podYAML, size), 1800, func(c context.Context, s string) bool {
 			_, typ, _ := detect(c, s, true, false)
 			return typ != "unknown"
 		}},
@@ -50,9 +54,8 @@ func TestCompressorsStopAtTheDeadline(t *testing.T) {
 			if !tc.run(whole, tc.text) { // the input is one the compressor accepts when it has time
 				t.Fatal("the input is not accepted without a deadline")
 			}
-			// A compressor that never looks at its context cannot stop: the test must not pass for it.
-			if whole.looks < 8 {
-				t.Fatalf("the compressor looked at its context %d times in a whole run", whole.looks)
+			if whole.looks < tc.minLooks {
+				t.Fatalf("the compressor looked at its context %d times in a whole run, want at least %d: a pass of it does not look often enough", whole.looks, tc.minLooks)
 			}
 			for _, n := range []int{0, whole.looks / 10, whole.looks / 2} {
 				c := &stopAfter{Context: t.Context(), n: n}

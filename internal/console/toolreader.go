@@ -249,13 +249,14 @@ func (t *ToolReader) Tools(ctx context.Context, server string) (ToolsResult, err
 	if err != nil {
 		return ToolsResult{}, err
 	}
+	// Asked before the read, with the time of the request still whole: a vendor that holds the read or the renewal until the time is
+	// out must not leave the console without the answer to "was a reader chosen" (the lookups of consent would fail with the same context).
+	chosen, cerr := t.chosen(ctx, s)
 	res, err := t.read(ctx, s)
-	if err != nil {
+	if err != nil && cerr == nil && chosen {
 		// An admin chose a reader for this server (their consent is stored, whatever state their grant is in): the controller is told,
 		// so that it turns approval of the server's tools on and shows why nothing is read.
-		if chosen, cerr := t.chosen(ctx, s); cerr == nil && chosen {
-			return ToolsResult{}, &chosenErr{err}
-		}
+		return ToolsResult{}, &chosenErr{err}
 	}
 	return res, err
 }

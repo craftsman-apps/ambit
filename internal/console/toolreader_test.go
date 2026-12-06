@@ -16,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 const jiraMCP = "https://mcp.jira.test/mcp"
@@ -511,5 +512,64 @@ func TestToolsHandlerAnswersChosenInTimeAndWithABoundedReason(t *testing.T) {
 	tr.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/tools/jira-mcp", nil))
 	if rec.Code != http.StatusBadGateway || rec.Header().Get(readerChosenHeader) != "true" || time.Since(start) > 2*time.Second {
 		t.Fatalf("%d header %q after %s", rec.Code, rec.Header().Get(readerChosenHeader), time.Since(start))
+	}
+}
+
+// Every lookup of the console fails once the time of the request is out, as it does with the real client. A vendor that holds the read, or the
+// renewal of the reader's token, until then still gets the answer with the header "a reader was chosen": it is decided before the read.
+func TestToolsHandlerSaysChosenWhenTheVendorHoldsTheReadOrTheRenewal(t *testing.T) {
+	for _, held := range []string{"read", "renewal"} {
+		t.Run(held, func(t *testing.T) {
+			saas := newFakeSaaS(t)
+			conns, c := connFixture(t, saas)
+			var conn v1.Connection
+			_ = c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "jira"}, &conn)
+			conn.Spec.ServerURL = jiraMCP
+			_ = c.Update(t.Context(), &conn)
+			connect(t, conns, testAuthOnly(), "admin@example.com", "admin")
+			_ = c.Create(t.Context(), &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "jira-mcp", Namespace: testNS, UID: "uid-jira-mcp"},
+				Spec: v1.ServerSpec{URL: jiraMCP, Connection: "jira", Transport: "streamable-http"}})
+			tr := &ToolReader{Conns: conns, Namespace: testNS, TTL: time.Nanosecond, ReadBudget: 300 * time.Millisecond,
+				List: func(ctx context.Context, _ *http.Client, _, _, _ string) ([]v1.Tool, error) {
+					if held == "read" {
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					return []v1.Tool{{Name: "get_issue"}}, nil
+				}}
+			if err := tr.SetReader(t.Context(), "admin@example.com", "jira-mcp"); err != nil {
+				t.Fatal(err)
+			}
+			// from now on the clients fail when the context of the call is done
+			gate := interceptor.Funcs{
+				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					return cl.Get(ctx, key, obj, opts...)
+				},
+				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					return cl.List(ctx, list, opts...)
+				},
+			}
+			wrapped := interceptor.NewClient(c.(client.WithWatch), gate)
+			conns.Client, conns.Store.Client = wrapped, wrapped
+			if held == "renewal" {
+				now := time.Now().Add(2 * time.Hour) // the token has run out: it is renewed, and the provider holds the renewal
+				conns.Now = func() time.Time { return now }
+				saas.mu.Lock()
+				saas.beforeRenew = func() { time.Sleep(1500 * time.Millisecond) }
+				saas.mu.Unlock()
+			}
+			start := time.Now()
+			rec := httptest.NewRecorder()
+			tr.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/tools/jira-mcp", nil))
+			if rec.Header().Get(readerChosenHeader) != "true" || rec.Code < 500 || time.Since(start) > time.Second {
+				t.Fatalf("%d header %q after %s: %s", rec.Code, rec.Header().Get(readerChosenHeader), time.Since(start), rec.Body)
+			}
+		})
 	}
 }

@@ -135,7 +135,12 @@ function ChangedTools({ s }: { s: ServerView }) {
   if (s.changedTools.length === 0) shown.current = undefined;
   else if (shown.current?.name !== s.name) shown.current = s;
   const read = shown.current;
-  if (!read) return null;
+  // What the approval did: shown also when no tool waits any more (then there is nothing else to show), so the admin always reads it.
+  const notice = result && (<>
+      {result.approved.length > 0 && <p className="mb-2 text-small" role="status" data-testid="approve-result">Approved: {result.approved.map(showHidden).join(", ")}.{result.waiting.length > 0 && <> Still waiting: {result.waiting.map(showHidden).join(", ")}.</>}</p>}
+      {result.dropped > 0 && <p className="mb-2 text-small text-warn" role="status" data-testid="approve-dropped">{result.dropped} older {result.dropped === 1 ? "approval" : "approvals"} of tools that the server no longer lists {result.dropped === 1 ? "was" : "were"} let go because of the limit. If {result.dropped === 1 ? "that tool" : "one of those tools"} comes back, it shows as new, with no earlier definition to compare with.</p>}
+  </>);
+  if (!read) return notice ? <div className="mb-4 rounded-md border border-line p-3" data-testid="approve-notice">{notice}</div> : null;
   const stale = read.toolsVersion !== s.toolsVersion;
   const changes = read.toolChanges ?? [];
   // The console refuses to approve a tool whose definition the controller did not record: the page could not show what the approval covers.
@@ -146,8 +151,7 @@ function ChangedTools({ s }: { s: ServerView }) {
   const showable = read.changedTools.filter((n) => !left.has(n));
   return (
     <div className="mb-4 rounded-md border border-warn p-3" data-testid="changed-tools">
-      {result && result.approved.length > 0 && <p className="mb-2 text-small" role="status" data-testid="approve-result">Approved: {result.approved.map(showHidden).join(", ")}.{result.waiting.length > 0 && <> Still waiting: {result.waiting.map(showHidden).join(", ")}.</>}</p>}
-      {result && result.dropped > 0 && <p className="mb-2 text-small text-warn" role="status" data-testid="approve-dropped">{result.dropped} older {result.dropped === 1 ? "approval" : "approvals"} of tools that the server no longer lists {result.dropped === 1 ? "was" : "were"} let go because of the limit. If {result.dropped === 1 ? "that tool" : "one of those tools"} comes back, it shows as new, with no earlier definition to compare with.</p>}
+      {notice}
       <h3 className="font-medium">Waiting for approval: {read.changedTools.map(showHidden).join(", ")}</h3>
       <p className="text-small text-muted">The gateway hides these tools and refuses calls to them. An approval covers the name, description, title, input and output schema and annotations shown here.</p>
       {changes.map((c) => (

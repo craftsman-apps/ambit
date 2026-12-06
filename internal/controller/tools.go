@@ -800,10 +800,8 @@ func ApprovedAfter(approved []v1.ToolPin, listed, shown []v1.Tool) []v1.ToolPin 
 	for _, t := range listed {
 		inList[t.Name] = true
 	}
-	used := 0
 	for _, t := range shown {
 		inShown[t.Name] = true
-		used += storedSize(t.Definition)
 	}
 	last := map[string]int{}
 	for i, p := range approved {
@@ -820,6 +818,10 @@ func ApprovedAfter(approved []v1.ToolPin, listed, shown []v1.Tool) []v1.ToolPin 
 		}
 	}
 	unlisted = newestPins(unlisted)
+	// The room for definitions goes first to the pins whose definition cannot come back (the tools that wait and the unlisted ones: the tool
+	// as it was approved is not read again), then to the pins of the shown tools: a pin without definition gets it at the next read of the
+	// tools, when the tool still has the approved fingerprint and there is room.
+	used := 0
 	keep := func(p v1.ToolPin) v1.ToolPin {
 		if n := storedSize(p.Definition); used+n > maxDefinitions {
 			p.Definition = ""
@@ -828,18 +830,18 @@ func ApprovedAfter(approved []v1.ToolPin, listed, shown []v1.Tool) []v1.ToolPin 
 		}
 		return p
 	}
-	// The waiting ones come first for the room of the definitions, but are written after the unlisted ones: a pin that waits is then newer than
-	// the unlisted ones, and a server cannot make it the oldest, which the limit drops first, by listing the tool for one read.
 	for i, p := range waiting {
 		waiting[i] = keep(p)
 	}
 	for i, p := range unlisted {
 		unlisted[i] = keep(p)
 	}
+	// The unlisted pins are written before the waiting ones: a pin that waits is then newer than they are, so a server cannot make it the
+	// oldest, which the limit drops first, by listing the tool for one read.
 	out := make([]v1.ToolPin, 0, len(unlisted)+len(waiting)+len(shown))
 	out = append(append(out, unlisted...), waiting...)
 	for _, t := range shown {
-		out = append(out, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
+		out = append(out, keep(v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition}))
 	}
 	return out
 }
@@ -857,17 +859,25 @@ func storedSize(s string) int {
 // pinSize is what a pin without definition takes in the stored object: its name as stored, its fingerprint, and the JSON around them.
 func pinSize(p v1.ToolPin) int { return storedSize(p.Name) + len(p.Fingerprint) + pinOverhead }
 
-// newestPins keeps the newest pins (the end of the list) up to maxKeptPins and maxKeptPinBytes; the oldest are dropped first.
+// newestPins keeps the newest pins (the end of the list) up to maxKeptPins and maxKeptPinBytes; the oldest are dropped first. A pin that does
+// not fit in what is left is skipped, and the next older one is tried: one very long name does not drop every older pin.
 func newestPins(pins []v1.ToolPin) []v1.ToolPin {
+	keep := make([]bool, len(pins))
 	used, n := 0, 0
 	for i := len(pins) - 1; i >= 0 && n < maxKeptPins; i-- {
-		used += pinSize(pins[i])
-		if used > maxKeptPinBytes {
-			break
+		if size := pinSize(pins[i]); used+size <= maxKeptPinBytes {
+			used += size
+			keep[i] = true
+			n++
 		}
-		n++
 	}
-	return pins[len(pins)-n:]
+	out := make([]v1.ToolPin, 0, n)
+	for i, p := range pins {
+		if keep[i] {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // DroppedPins counts the tools whose pin is in before and not in after (by name): the approvals that an approval let go because of the

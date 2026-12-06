@@ -170,6 +170,17 @@ test.describe("MCP server page", () => {
     await expect(page.getByTestId("approve-dropped")).toContainText("shows as new");
   });
 
+  test("the notice about old approvals that were let go shows also when no tool waits any more (issue 688)", async ({ page }) => {
+    const changed = { ...github, changedTools: ["create_issue"], toolsVersion: "v-1", toolChanges: [
+      { name: "create_issue", kind: "changed", fields: [{ name: "description", now: '"a"', was: '"b"', changed: true }] }] };
+    const after = { ...github, changedTools: [], toolsVersion: "v-2", toolChanges: [] };
+    await setup(page, { servers: [changed, timeSrv], approve: { answer: { approved: ["create_issue"], waiting: [], dropped: 2 }, after: [after, timeSrv] } });
+    await page.goto("/servers/github");
+    await page.getByRole("button", { name: "Approve changed tools" }).click();
+    await expect(page.getByTestId("approve-result")).toContainText("Approved: create_issue.");
+    await expect(page.getByTestId("approve-dropped")).toContainText("2 older approvals of tools that the server no longer lists were let go");
+  });
+
   test("text that differs only by a hidden character is shown with the character (issue 668)", async ({ page }) => {
     const hidden = { ...github, toolChanges: [{ name: "create_issue", kind: "changed", fields: [
       { name: "title", now: '"Create\u200b issue"', was: '"Create issue"', changed: true }] }] };

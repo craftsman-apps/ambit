@@ -498,7 +498,7 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 		return
 	}
 	slog.Info("tool definitions approved", "server", srv.Name, "tools", approved, "waiting", waiting, "droppedOldApprovals", dropped, "by", s.Email)
-	c.recordApp(r.Context(), AppEvent{Action: AppToolsApproved, Actor: s.Email, Role: s.Role, Server: srv.Name, Tools: approved}, &srv)
+	c.recordApp(r.Context(), AppEvent{Action: AppToolsApproved, Actor: s.Email, Role: s.Role, Server: srv.Name, Tools: approved, Dropped: dropped}, &srv)
 	writeJSON(w, http.StatusOK, map[string]any{"approved": approved, "waiting": waiting, "dropped": dropped})
 }
 

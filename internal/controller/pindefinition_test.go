@@ -612,3 +612,57 @@ func TestDroppedPinsCountsTheNamesLetGo(t *testing.T) {
 		t.Fatalf("dropped %d with nothing over the limit", n)
 	}
 }
+
+// One very long name does not drop every older pin: the pin that does not fit is skipped and the next older one is tried.
+func TestApprovedAfterSkipsOneVeryLongNameAndKeepsOlderPins(t *testing.T) {
+	approved := []v1.ToolPin{{Name: "old_a", Fingerprint: "a"}, {Name: "old_b", Fingerprint: "b"}, {Name: strings.Repeat("x", maxKeptPinBytes), Fingerprint: "c"}, {Name: "newest", Fingerprint: "d"}}
+	got := ApprovedAfter(approved, nil, nil)
+	var names []string
+	for _, p := range got {
+		names = append(names, p.Name)
+	}
+	if fmt.Sprint(names) != "[old_a old_b newest]" {
+		t.Fatalf("%v", names)
+	}
+}
+
+// The room for definitions goes first to the pins that cannot get their definition back (a tool that waits, an unlisted one), then to the
+// pins of the shown tools, which get theirs at the next read: shown tools that fill the budget do not take the earlier definition of a waiting
+// tool away (#688).
+func TestApprovedAfterKeepsTheDefinitionOfAWaitingToolWhenShownToolsFillTheRoom(t *testing.T) {
+	big := `{"d":"` + strings.Repeat("x", 30<<10) + `"}`
+	approved := []v1.ToolPin{{Name: "waits", Fingerprint: "w1", Definition: `{"d":"earlier"}`}}
+	var listed, shown []v1.Tool
+	listed = append(listed, v1.Tool{Name: "waits", Fingerprint: "w2", Definition: `{"bytes":99999,"omitted":"too large"}`})
+	for i := 0; i < 20; i++ { // 20 x 30 KiB: more than the room
+		tl := v1.Tool{Name: fmt.Sprintf("s%02d", i), Fingerprint: "f", Definition: big}
+		listed, shown = append(listed, tl), append(shown, tl)
+	}
+	got := ApprovedAfter(approved, listed, shown)
+	var waits v1.ToolPin
+	bare, total := 0, 0
+	for _, p := range got {
+		if p.Name == "waits" {
+			waits = p
+		}
+		if p.Definition == "" {
+			bare++
+		}
+		total += storedSize(p.Definition)
+	}
+	if waits.Definition != `{"d":"earlier"}` || bare == 0 || total > maxDefinitions {
+		t.Fatalf("waiting pin %+v, %d pins without definition, %d bytes", waits, bare, total)
+	}
+}
+
+// A pin of a shown tool that got no definition because the room was used gets it at the next read of the tools, when the tool still has the
+// approved fingerprint and there is room.
+func TestAPinWithoutDefinitionGetsItAtTheNextReadWhenThereIsRoom(t *testing.T) {
+	s := &v1.Server{Status: v1.ServerStatus{
+		ApprovedTools: []v1.ToolPin{{Name: "a", Fingerprint: "f1"}},
+		Tools:         []v1.Tool{{Name: "a", Fingerprint: "f1", Definition: `{"d":"now"}`}}}}
+	pinTools(s)
+	if got := s.Status.ApprovedTools[0].Definition; got != `{"d":"now"}` {
+		t.Fatalf("definition %q", got)
+	}
+}

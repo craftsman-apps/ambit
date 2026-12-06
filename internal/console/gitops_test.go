@@ -13,7 +13,10 @@ import (
 )
 
 // recordingRepo is a Git host that remembers what the console proposed.
-type recordingRepo struct{ files []FileChange }
+type recordingRepo struct {
+	files    []FileChange
+	existing map[string]string // files that the repository has, by path (ReadFile)
+}
 
 func (r *recordingRepo) OpenPullRequest(_ context.Context, branch, title, _ string, f FileChange) (PullRequest, error) {
 	r.files = append(r.files, f)
@@ -33,8 +36,9 @@ func (r *recordingRepo) PullRequestByBranch(context.Context, string) (PullReques
 	return PullRequestState{}, false, nil
 }
 func (r *recordingRepo) DeleteBranch(context.Context, string) error { return nil }
-func (r *recordingRepo) ReadFile(context.Context, string, string) ([]byte, bool, error) {
-	return nil, false, nil
+func (r *recordingRepo) ReadFile(_ context.Context, _, path string) ([]byte, bool, error) {
+	c, ok := r.existing[path]
+	return []byte(c), ok, nil
 }
 
 func TestProposeObjectsOpensOnePullRequestAndValidatesEach(t *testing.T) {
@@ -94,6 +98,8 @@ func TestGitOpsRuleChangesBecomePullRequests(t *testing.T) {
 	c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "eng-time"}, &ar)
 	ar.Annotations = map[string]string{"argocd.argoproj.io/tracking-id": "ambit-config:ambitproject.dev/AccessRule:ambit-system/eng-time"}
 	c.Update(t.Context(), &ar)
+	synced, _ := Manifest("AccessRule", "eng-time", nil, nil, ar.Spec) // the file that Argo CD synced
+	repo.existing = map[string]string{"ambit/accessrules/eng-time.yaml": string(synced)}
 	r = do(t, h, "PUT", "/api/access-rules/eng-time", admin, RuleInput{Groups: []string{"eng", "finance"}})
 	if r.Code != http.StatusAccepted || strings.Contains(string(repo.files[1].Content), "argocd") {
 		t.Fatalf("update: %d %s\n%s", r.Code, r.Body, repo.files[1].Content)

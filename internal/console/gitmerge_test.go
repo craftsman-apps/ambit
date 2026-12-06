@@ -3,6 +3,7 @@ package console
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -149,13 +150,13 @@ func TestPriceRemoveRefusesAPriceThatGitChanged(t *testing.T) {
 	}
 }
 
-// A file that Git does not have is written from the live object, as before.
-func TestPriceEditWithoutAFileInGitWritesTheObject(t *testing.T) {
+// A file that Git does not have is not written back from the live object: it may be a deletion that is merged and not pruned yet.
+func TestPriceEditWithoutAFileInGitIsRefused(t *testing.T) {
 	repo := &fileRepo{files: map[string]string{}}
 	h, a := priceFixtureRepo(t, repo, nil)
 	r := do(t, h, "PUT", "/api/models/gpt/price", user(a, "user10@example.com", RoleAdmin), map[string]string{"inputPerMillionTokens": "1", "outputPerMillionTokens": "4"})
-	if r.Code != http.StatusAccepted || !strings.Contains(string(repo.recordingRepo.files[0].Content), "team: x") {
-		t.Fatalf("%d %s", r.Code, r.Body)
+	if r.Code != http.StatusConflict || repo.opened != 0 || !strings.Contains(r.Body.String(), "no file for gpt") {
+		t.Fatalf("%d %s opened %d", r.Code, r.Body, repo.opened)
 	}
 }
 
@@ -214,24 +215,121 @@ func TestProposeUpdateReturnsTheConflictAsGitDiffers(t *testing.T) {
 // With GitHub's own client: the update is built on the file at the base commit, and a manifest built on another file is refused
 // before a branch is made.
 func TestGitHubUpdateIsBuiltOnTheFileAtTheBaseCommit(t *testing.T) {
-	path := "ambit/accessrules/eng-time.yaml"
-	file := "apiVersion: ambitproject.dev/v1alpha1\nkind: AccessRule\nmetadata:\n  name: eng-time\nspec:\n  groups: [eng]\n  models: [gemma]\n  servers: [{name: time}]\n"
-	gh, fake := githubFixture(t, map[string]string{path: file})
+	path := "ambit/models/gpt.yaml"
+	gh, fake := githubFixture(t, map[string]string{path: gitModel})
 	g := &GitOps{Repo: gh, Branch: "main", Dir: "ambit"}
-	// the request read a rule without the server that Git has since got: it changes the groups only
-	before := v1.AccessRuleSpec{Groups: []string{"eng"}, Models: []string{"gemma"}}
-	after := v1.AccessRuleSpec{Groups: []string{"eng", "ml"}, Models: []string{"gemma"}}
-	if _, err := g.ProposeUpdate(t.Context(), "AccessRule", "accessrules", "eng-time", "user10@example.com", before, after, nil, nil); err != nil {
+	// the request read the price 2 / 8 without the cached price that Git has since got: it changes the output price only
+	before := v1.ModelSpec{Provider: "OpenAI", Model: "gpt-4.1", DisplayName: "GPT", CredentialsRef: &v1.SecretRef{Name: "ambit-llm-openai"}, Price: &v1.ModelPrice{InputPerMillionTokens: "2", OutputPerMillionTokens: "8"}}
+	after := *before.DeepCopy()
+	after.Price.OutputPerMillionTokens = "7"
+	if _, err := g.ProposeUpdate(t.Context(), "Model", "models", "gpt", "user10@example.com", before, after, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	got := fake.fileCommits[path]
-	if !strings.Contains(got, "name: time") || !strings.Contains(got, "- ml") {
+	if !strings.Contains(got, `cachedInputPerMillionTokens: "0.5"`) || !strings.Contains(got, `outputPerMillionTokens: "7"`) {
 		t.Fatalf("committed %q", got)
 	}
 	n := len(fake.branches)
-	manifest, _ := Manifest("AccessRule", "eng-time", nil, nil, map[string]any{"groups": []string{"eng"}, "models": []string{"gemma"}})
-	_, err := g.propose(t.Context(), "update", "AccessRule", "accessrules", "eng-time", "user10@example.com", manifest, &Basis{Content: []byte("an older file"), Found: true})
+	manifest, _ := Manifest("Model", "gpt", nil, nil, after)
+	_, err := g.propose(t.Context(), "update", "Model", "models", "gpt", "user10@example.com", manifest, &Basis{Content: []byte("an older file"), Found: true})
 	if !errors.Is(err, ErrBaseMoved) || len(fake.branches) != n {
 		t.Fatalf("err %v, branches %d -> %d", err, n, len(fake.branches))
+	}
+}
+
+const gitRule = `apiVersion: ambitproject.dev/v1alpha1
+kind: AccessRule
+metadata:
+  name: eng
+spec:
+  groups: [eng]
+  models: [general, payroll]
+`
+
+func ruleUpdate(t *testing.T, file string, before, after v1.AccessRuleSpec) (*fileRepo, error) {
+	t.Helper()
+	repo := &fileRepo{files: map[string]string{"ambit/accessrules/eng.yaml": file}}
+	g := &GitOps{Repo: repo, Branch: "main", Dir: "ambit"}
+	_, err := g.ProposeUpdate(t.Context(), "AccessRule", "accessrules", "eng", "user10@example.com", before, after, nil, nil)
+	return repo, err
+}
+
+// The audience of one change and the resources of another do not combine into a grant that nobody made: Git added the payroll
+// model for Engineering; the request adds Contractors to the rule as it was, which had the general model only.
+func TestAccessRuleChangesDoNotMergeFieldByField(t *testing.T) {
+	before := v1.AccessRuleSpec{Groups: []string{"eng"}, Models: []string{"general"}}
+	after := v1.AccessRuleSpec{Groups: []string{"eng", "contractors"}, Models: []string{"general"}}
+	repo, err := ruleUpdate(t, gitRule, before, after)
+	var d *GitDiffers
+	if !errors.As(err, &d) || !reflect.DeepEqual(d.Paths, []string{"spec.models"}) || repo.opened != 0 {
+		t.Fatalf("err %v opened %d", err, repo.opened)
+	}
+}
+
+// A rule that only the request changed, and a rule that only Git changed, still go through.
+func TestAccessRuleOnlyOneSideChanged(t *testing.T) {
+	same := v1.AccessRuleSpec{Groups: []string{"eng"}, Models: []string{"general", "payroll"}}
+	after := v1.AccessRuleSpec{Groups: []string{"eng", "ml"}, Models: []string{"general", "payroll"}}
+	repo, err := ruleUpdate(t, gitRule, same, after)
+	if err != nil || !strings.Contains(string(repo.recordingRepo.files[0].Content), "- ml") {
+		t.Fatalf("%v", err)
+	}
+	// Git changed the models; the request changes nothing: the file stays as it is in Git
+	old := v1.AccessRuleSpec{Groups: []string{"eng"}, Models: []string{"general"}}
+	repo, err = ruleUpdate(t, gitRule, old, old)
+	if err != nil || !strings.Contains(string(repo.recordingRepo.files[0].Content), "- payroll") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// A budget's group and caps belong together: Git moved the budget to another group, and the request raises the cap shown for the old one.
+func TestBudgetChangesDoNotMergeFieldByField(t *testing.T) {
+	file := "apiVersion: ambitproject.dev/v1alpha1\nkind: Budget\nmetadata:\n  name: b\nspec:\n  group: prod\n  groupDollarsPerDay: \"100\"\n"
+	repo := &fileRepo{files: map[string]string{"ambit/budgets/b.yaml": file}}
+	g := &GitOps{Repo: repo, Branch: "main", Dir: "ambit"}
+	before := v1.BudgetSpec{Group: "eng", GroupDollarsPerDay: "100"}
+	after := v1.BudgetSpec{Group: "eng", GroupDollarsPerDay: "500"}
+	_, err := g.ProposeUpdate(t.Context(), "Budget", "budgets", "b", "user10@example.com", before, after, nil, nil)
+	var d *GitDiffers
+	if !errors.As(err, &d) || repo.opened != 0 {
+		t.Fatalf("err %v opened %d", err, repo.opened)
+	}
+}
+
+// The file must be the object that the request names, one object, and with only fields that this version knows.
+func TestMergeManifestRefusesFilesItCannotChangeSafely(t *testing.T) {
+	g := &GitOps{Repo: &fileRepo{}, Branch: "main", Dir: "ambit"}
+	spec := v1.ModelSpec{Provider: "OpenAI", Model: "gpt-4.1"}
+	head := "apiVersion: ambitproject.dev/v1alpha1\nkind: Model\nmetadata:\n  name: gpt\nspec:\n  provider: OpenAI\n  model: gpt-4.1\n"
+	for name, raw := range map[string]string{
+		"another name":      strings.Replace(head, "name: gpt", "name: other", 1),
+		"another kind":      strings.Replace(head, "kind: Model", "kind: Budget", 1),
+		"two objects":       head + "---\n" + head,
+		"a field not known": head + "  futureField: true\n",
+	} {
+		_, err := g.mergeManifest(t.Context(), "Model", "gpt", spec, spec, []byte(raw))
+		var inv *InvalidChange
+		if !errors.As(err, &inv) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if _, err := g.mergeManifest(t.Context(), "Model", "gpt", spec, spec, []byte("# a comment\n---\n"+head)); err != nil {
+		t.Fatalf("a leading separator and a comment: %v", err)
+	}
+}
+
+// A number keeps all its digits; false, "" and 0 in the file are the same as a field that the live object leaves out.
+func TestMerge3NumbersAndEmptyValues(t *testing.T) {
+	big := json.Number("9007199254740995")
+	var bad []string
+	got := merge3(map[string]any{"cap": big}, map[string]any{"cap": big, "x": "1"}, map[string]any{"cap": big, "x": ""}, "spec", &bad)
+	if len(bad) != 0 || !reflect.DeepEqual(got, map[string]any{"cap": big, "x": "1"}) {
+		t.Fatalf("%v %v", got, bad)
+	}
+	if !same(json.Number("9007199254740995"), json.Number("9007199254740995")) || same(json.Number("9007199254740995"), json.Number("9007199254740996")) {
+		t.Fatal("numbers compared by value in float64")
+	}
+	if !same(map[string]any{"all": false, "s": []any{map[string]any{"name": "a", "arguments": []any{}}}}, map[string]any{"s": []any{map[string]any{"name": "a"}}}) {
+		t.Fatal("empty values differ")
 	}
 }

@@ -484,6 +484,10 @@ func (c *Catalog) writeProposed(w http.ResponseWriter, s Session, verb, kind, na
 		writeErr(w, http.StatusConflict, "The repository "+c.GitOps.Repository+" has a change to "+name+" that is merged and not applied to the cluster yet, and it conflicts with this one (fields: "+strings.Join(differs.Paths, ", ")+"). Wait for the sync, then try again.")
 		return
 	}
+	if errors.Is(err, ErrNotInGit) {
+		writeErr(w, http.StatusConflict, "The repository "+c.GitOps.Repository+" has no file for "+name+": it was made outside Git, or a pull request that deletes it is merged and not applied yet. The console does not write it back.")
+		return
+	}
 	if errors.Is(err, ErrBaseMoved) {
 		writeErr(w, http.StatusConflict, "The repository "+c.GitOps.Repository+" changed while the pull request was prepared. Try again.")
 		return

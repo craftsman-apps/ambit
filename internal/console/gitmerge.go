@@ -1,11 +1,13 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -25,9 +27,19 @@ import (
 //   - a field that the request and Git both changed, to different values, is a conflict: no pull request is opened.
 //
 // A list is one value; two changes to the same list are a conflict.
+//
+// The fields of an access rule (who, which models, which servers) and of a budget (which group, which caps) belong together:
+// a merge field by field can combine an audience of one change with the resources of another into a grant that nobody made.
+// For these kinds the spec is one value: the request and Git must not both have changed it.
+// ponytail: a plain per-field merge for other kinds; a kind whose fields belong together is added to atomicSpec.
+var atomicSpec = map[string]bool{"AccessRule": true, "Budget": true}
 
 // ErrBaseMoved means the base branch got a commit between the read of the file and the commit of the pull request.
 var ErrBaseMoved = errors.New("the configuration repository changed while the pull request was prepared")
+
+// ErrNotInGit means the object has no file in the repository: it was made outside Git, or its deletion is merged and not synced.
+// Writing the live object back would bring a deleted object back.
+var ErrNotInGit = errors.New("the repository has no file for this object")
 
 // GitDiffers is the refusal of a change that conflicts with a change in Git that is not applied to the cluster yet.
 type GitDiffers struct {
@@ -53,12 +65,11 @@ func (g *GitOps) ProposeUpdate(ctx context.Context, kind, plural, name, by strin
 		if err != nil {
 			return PullRequest{}, err
 		}
-		var manifest []byte
-		if found {
-			if manifest, err = g.mergeManifest(ctx, kind, name, before, after, raw); err != nil {
-				return PullRequest{}, err
-			}
-		} else if manifest, err = Manifest(kind, name, labels, annotations, after); err != nil {
+		if !found {
+			return PullRequest{}, fmt.Errorf("%s: %w", g.ObjectPath(plural, name), ErrNotInGit)
+		}
+		manifest, err := g.mergeManifest(ctx, kind, name, before, after, raw)
+		if err != nil {
 			return PullRequest{}, err
 		}
 		pr, err := g.propose(ctx, "update", kind, plural, name, by, manifest, &Basis{Content: raw, Found: found})
@@ -71,17 +82,36 @@ func (g *GitOps) ProposeUpdate(ctx context.Context, kind, plural, name, by strin
 
 // mergeManifest is the file in Git with the request's change applied. The metadata stays as it is in the file.
 func (g *GitOps) mergeManifest(ctx context.Context, kind, name string, before, after any, raw []byte) ([]byte, error) {
+	if documents(raw) != 1 {
+		return nil, &InvalidChange{Problems: []string{"the file of " + name + " in Git holds more than one object; the console changes a file of one object"}}
+	}
 	obj, err := validate.Decode(raw)
 	if err != nil {
 		return nil, fmt.Errorf("the file of %s in Git is not valid YAML: %w", name, err)
+	}
+	if md, _ := obj["metadata"].(map[string]any); obj["kind"] != kind || md["name"] != name {
+		return nil, &InvalidChange{Problems: []string{fmt.Sprintf("the file of %s in Git holds %v %v", name, obj["kind"], md["name"])}}
 	}
 	v, err := validator()
 	if err != nil {
 		return nil, err
 	}
 	// Defaults are applied in place, as the API server does, so that a field the file leaves out compares with the live value.
-	// Problems are not reported here: the merged manifest is validated before the pull request is opened.
-	_, _ = v.Object(ctx, obj)
+	// The other problems are reported when the merged manifest is validated before the pull request is opened. A field that this
+	// version does not know is pruned here, and the merge would drop it from the file: the change is refused instead.
+	problems, err := v.Object(ctx, obj)
+	if err != nil {
+		return nil, err
+	}
+	var unknown []string
+	for _, p := range problems {
+		if strings.HasPrefix(p, "unknown field") {
+			unknown = append(unknown, p)
+		}
+	}
+	if len(unknown) > 0 {
+		return nil, &InvalidChange{Problems: append([]string{"the file of " + name + " in Git has fields that this version of the console does not know, so it cannot change the file safely"}, unknown...)}
+	}
 	theirs, err := generic(obj["spec"])
 	if err != nil {
 		return nil, err
@@ -95,7 +125,12 @@ func (g *GitOps) mergeManifest(ctx context.Context, kind, name string, before, a
 		return nil, err
 	}
 	var conflicts []string
-	spec := merge3(b, o, theirs, "spec", &conflicts)
+	var spec any
+	if atomicSpec[kind] {
+		spec = mergeWhole(b, o, theirs, &conflicts)
+	} else {
+		spec = merge3(b, o, theirs, "spec", &conflicts)
+	}
 	if len(conflicts) > 0 {
 		sort.Strings(conflicts)
 		return nil, &GitDiffers{Name: name, Paths: conflicts}
@@ -107,14 +142,54 @@ func (g *GitOps) mergeManifest(ctx context.Context, kind, name string, before, a
 	return yaml.Marshal(map[string]any{"apiVersion": v1.GroupVersion.String(), "kind": kind, "metadata": md, "spec": spec})
 }
 
-// generic is x as plain JSON values (maps, lists, strings, float64, bool, nil).
+// documents counts the YAML documents of a file that have content.
+func documents(raw []byte) int {
+	n := 0
+	for _, d := range regexp.MustCompile(`(?m)^---[ \t]*$`).Split(string(raw), -1) {
+		for _, line := range strings.Split(d, "\n") {
+			if l := strings.TrimSpace(line); l != "" && !strings.HasPrefix(l, "#") {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+// generic is x as plain JSON values (maps, lists, strings, json.Number, bool, nil); a number keeps all its digits.
 func generic(x any) (any, error) {
 	j, err := json.Marshal(x)
 	if err != nil {
 		return nil, err
 	}
 	var out any
-	return out, json.Unmarshal(j, &out)
+	d := json.NewDecoder(bytes.NewReader(j))
+	d.UseNumber()
+	return out, d.Decode(&out)
+}
+
+// mergeWhole is merge3 for a spec that is one value: the request and Git must not both have changed it. The paths of the
+// conflict are the top-level fields that Git changed, which the request's change cannot be combined with.
+func mergeWhole(b, o, t any, bad *[]string) any {
+	switch {
+	case same(o, b):
+		return t
+	case same(t, b), same(t, o):
+		return o
+	}
+	var changed []string
+	tm, _ := t.(map[string]any)
+	bm, _ := b.(map[string]any)
+	for k := range union(bm, tm) {
+		if !same(bm[k], tm[k]) {
+			changed = append(changed, "spec."+k)
+		}
+	}
+	if len(changed) == 0 {
+		changed = []string{"spec"}
+	}
+	*bad = append(*bad, changed...)
+	return o
 }
 
 // merge3 returns the merged value, nil for a field that is not there. Paths of the conflicts go to bad.
@@ -151,7 +226,8 @@ func union(ms ...map[string]any) map[string]struct{} {
 	return out
 }
 
-// same compares two values; a field that is not there, null, an empty map and an empty list are the same.
+// same compares two values; a field that is not there, null, false, "", 0, an empty map and an empty list are the same
+// (the live object leaves out what is empty, and a file in Git can say it).
 func same(a, b any) bool { return reflect.DeepEqual(prune(a), prune(b)) }
 
 func prune(x any) any {
@@ -169,6 +245,25 @@ func prune(x any) any {
 		return out
 	case []any:
 		if len(v) == 0 {
+			return nil
+		}
+		out := make([]any, len(v))
+		for i, e := range v {
+			if out[i] = prune(e); out[i] == nil {
+				out[i] = map[string]any{} // an element keeps its place in the list
+			}
+		}
+		return out
+	case bool:
+		if !v {
+			return nil
+		}
+	case string:
+		if v == "" {
+			return nil
+		}
+	case json.Number:
+		if f, err := v.Float64(); err == nil && f == 0 {
 			return nil
 		}
 	}

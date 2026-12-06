@@ -13,6 +13,7 @@ import (
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 )
 
 // Issue #611: a change in GitOps mode is built on the file in Git, not on the live object.
@@ -106,11 +107,17 @@ spec:
 
 func priceFixtureRepo(t *testing.T, repo PullRequester, livePrice *v1.ModelPrice) (http.Handler, *Auth) {
 	t.Helper()
+	h, a, _ := priceFixtureCat(t, repo, livePrice)
+	return h, a
+}
+
+func priceFixtureCat(t *testing.T, repo PullRequester, livePrice *v1.ModelPrice) (http.Handler, *Auth, *Catalog) {
+	t.Helper()
 	_, c, a := serversFixture(t)
 	_ = c.Create(t.Context(), &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "gpt", Namespace: testNS, Labels: map[string]string{"team": "x"}},
 		Spec: v1.ModelSpec{Provider: "OpenAI", Model: "gpt-4.1", DisplayName: "GPT", CredentialsRef: &v1.SecretRef{Name: "ambit-llm-openai"}, Price: livePrice}})
 	cat := &Catalog{Client: c, Namespace: testNS, GitOps: &GitOps{Repo: repo, Repository: "acme/config", Branch: "main", Dir: "ambit"}}
-	return NewServer(a, testSPA, LoginOptions{}, cat), a
+	return NewServer(a, testSPA, LoginOptions{}, cat), a, cat
 }
 
 // The live Model has the price 2 / 8; Git has merged a cached-input price that Argo CD has not synced. A price edit that
@@ -302,10 +309,14 @@ func TestMergeManifestRefusesFilesItCannotChangeSafely(t *testing.T) {
 	spec := v1.ModelSpec{Provider: "OpenAI", Model: "gpt-4.1"}
 	head := "apiVersion: ambitproject.dev/v1alpha1\nkind: Model\nmetadata:\n  name: gpt\nspec:\n  provider: OpenAI\n  model: gpt-4.1\n"
 	for name, raw := range map[string]string{
-		"another name":      strings.Replace(head, "name: gpt", "name: other", 1),
-		"another kind":      strings.Replace(head, "kind: Model", "kind: Budget", 1),
-		"two objects":       head + "---\n" + head,
-		"a field not known": head + "  futureField: true\n",
+		"another name": strings.Replace(head, "name: gpt", "name: other", 1),
+		"another kind": strings.Replace(head, "kind: Model", "kind: Budget", 1),
+		"two objects":  head + "---\n" + head,
+		"two objects, a comment after the separator": head + "--- # second\n" + head,
+		"two objects, CRLF line ends":                strings.ReplaceAll(head+"---\n"+head, "\n", "\r\n"),
+		"invalid YAML":                               "kind: [Model\nmetadata: {",
+		"another apiVersion":                         strings.Replace(head, "v1alpha1", "v1beta9", 1),
+		"a field not known":                          head + "  futureField: true\n",
 	} {
 		_, err := g.mergeManifest(t.Context(), "Model", "gpt", spec, spec, []byte(raw))
 		var inv *InvalidChange
@@ -331,5 +342,115 @@ func TestMerge3NumbersAndEmptyValues(t *testing.T) {
 	}
 	if !same(map[string]any{"all": false, "s": []any{map[string]any{"name": "a", "arguments": []any{}}}}, map[string]any{"s": []any{map[string]any{"name": "a"}}}) {
 		t.Fatal("empty values differ")
+	}
+}
+
+// The file of one object with CRLF line ends and a separator with a comment is a file of one object, and is changed.
+func TestMergeManifestAcceptsOneObjectWithCRLFAndASeparatorComment(t *testing.T) {
+	g := &GitOps{Repo: &fileRepo{}, Branch: "main", Dir: "ambit"}
+	spec := v1.ModelSpec{Provider: "OpenAI", Model: "gpt-4.1"}
+	head := "--- # the model\napiVersion: ambitproject.dev/v1alpha1\nkind: Model\nmetadata:\n  name: gpt\nspec:\n  provider: OpenAI\n  model: gpt-4.1\n---\n# nothing else\n"
+	if _, err := g.mergeManifest(t.Context(), "Model", "gpt", spec, spec, []byte(strings.ReplaceAll(head, "\n", "\r\n"))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Issue #611 review: every refused change is recorded with a fixed reason. A conflict with Git is one.
+func TestGitConflictRefusalIsRecorded(t *testing.T) {
+	repo := &fileRepo{files: map[string]string{"ambit/models/gpt.yaml": strings.Replace(gitModel, `"8"`, `"9"`, 1)}}
+	h, a, cat := priceFixtureCat(t, repo, &v1.ModelPrice{InputPerMillionTokens: "2", OutputPerMillionTokens: "8"})
+	sink := sinkFor(t, cat)
+	r := do(t, h, "PUT", "/api/models/gpt/price", user(a, "user10@example.com", RoleAdmin), map[string]string{"inputPerMillionTokens": "2", "outputPerMillionTokens": "7.2"})
+	if r.Code != http.StatusConflict {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	wantRefusal(t, sink, map[string]string{"ambit.kind": "refusal", "ambit.refusal.area": "console-api", "ambit.refusal": "gitops-conflict",
+		"ambit.refusal.route": "PUT /api/models/{name}/price", "ambit.refusal.status": "409"})
+}
+
+func TestGitFileMissingAndUnchangeableRefusalsAreRecorded(t *testing.T) {
+	for _, c := range []struct {
+		name, file, reason string
+		code               int
+	}{
+		{"no file", "", "gitops-not-in-git", http.StatusConflict},
+		{"two objects", gitModel + "---\n" + gitModel, "gitops-file-not-changeable", http.StatusBadRequest},
+		{"invalid YAML", "kind: [Model\n", "gitops-file-not-changeable", http.StatusBadRequest},
+	} {
+		repo := &fileRepo{files: map[string]string{}}
+		if c.file != "" {
+			repo.files["ambit/models/gpt.yaml"] = c.file
+		}
+		h, a, cat := priceFixtureCat(t, repo, nil)
+		sink := sinkFor(t, cat)
+		r := do(t, h, "PUT", "/api/models/gpt/price", user(a, "user10@example.com", RoleAdmin), map[string]string{"inputPerMillionTokens": "1", "outputPerMillionTokens": "4"})
+		if r.Code != c.code || repo.opened != 0 {
+			t.Fatalf("%s: %d %s opened %d", c.name, r.Code, r.Body, repo.opened)
+		}
+		wantRefusal(t, sink, map[string]string{"ambit.refusal": c.reason, "ambit.refusal.status": itoa(c.code)})
+	}
+}
+
+// A repository that cannot be read is a failure of the Git host (502), recorded under its own reason.
+type failingRead struct{ fileRepo }
+
+func (failingRead) ReadFile(context.Context, string, string) ([]byte, bool, error) {
+	return nil, false, errors.New("github: 500")
+}
+
+func TestGitReadErrorIsRecordedAndNothingIsOpened(t *testing.T) {
+	repo := &failingRead{}
+	h, a, cat := priceFixtureCat(t, repo, nil)
+	sink := sinkFor(t, cat)
+	r := do(t, h, "PUT", "/api/models/gpt/price", user(a, "user10@example.com", RoleAdmin), map[string]string{"inputPerMillionTokens": "1", "outputPerMillionTokens": "4"})
+	if r.Code != http.StatusBadGateway || len(repo.recordingRepo.files) != 0 || !strings.Contains(r.Body.String(), "could not read the file") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	wantRefusal(t, sink, map[string]string{"ambit.refusal": "gitops-read-failed", "ambit.refusal.status": "502"})
+}
+
+// A base that keeps moving is refused and recorded.
+func TestGitBaseMovedRefusalIsRecorded(t *testing.T) {
+	repo := &fileRepo{files: map[string]string{"ambit/models/gpt.yaml": gitModel}}
+	repo.onRead = func(n int) { repo.files["ambit/models/gpt.yaml"] = gitModel + fmt.Sprintf("# moved %d\n", n) }
+	h, a, cat := priceFixtureCat(t, repo, &v1.ModelPrice{InputPerMillionTokens: "2", OutputPerMillionTokens: "8"})
+	sink := sinkFor(t, cat)
+	r := do(t, h, "PUT", "/api/models/gpt/price", user(a, "user10@example.com", RoleAdmin), map[string]string{"inputPerMillionTokens": "1", "outputPerMillionTokens": "4"})
+	if r.Code != http.StatusConflict || repo.opened != 0 {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	wantRefusal(t, sink, map[string]string{"ambit.refusal": "gitops-base-moved", "ambit.refusal.status": "409"})
+}
+
+// HTTP level, a Budget in GitOps mode, with a file in Git. A Budget is changed as a whole: the file that equals the live object is
+// changed; a file that differs from it (a change that is merged and not synced) is a conflict, recorded, with no pull request.
+func TestBudgetEditOnAFileInGit(t *testing.T) {
+	const same = "apiVersion: ambitproject.dev/v1alpha1\nkind: Budget\nmetadata:\n  name: eng-a\nspec:\n  group: eng.a\n  userRequestsPerDay: 5\n"
+	for _, c := range []struct {
+		name, file   string
+		code, opened int
+	}{
+		{"file equals the live object", same, http.StatusAccepted, 1},
+		{"file has a merged change", strings.Replace(same, "5", "9", 1), http.StatusConflict, 0},
+	} {
+		_, cl, a := serversFixture(t)
+		repo := &recordingRepo{existing: map[string]string{"ambit/budgets/eng-a.yaml": c.file}}
+		cat := &Catalog{Client: cl, Namespace: testNS, GitOps: &GitOps{Repo: repo, Repository: "acme/config", Branch: "main", Dir: "ambit"}}
+		h := NewServer(a, testSPA, LoginOptions{}, cat)
+		sink := sinkFor(t, cat)
+		if err := cl.Create(t.Context(), &v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng-a", Namespace: testNS},
+			Spec: v1.BudgetSpec{Group: "eng.a", UserRequestsPerDay: ptr.To[int64](5)}}); err != nil {
+			t.Fatal(err)
+		}
+		r := do(t, h, "PUT", "/api/budgets/eng-a", user(a, "user10@example.com", RoleAdmin), BudgetInput{Group: "eng.a", UserRequestsPerDay: ptr.To[int64](7)})
+		if r.Code != c.code || len(repo.files) != c.opened {
+			t.Fatalf("%s: %d %s, %d files", c.name, r.Code, r.Body, len(repo.files))
+		}
+		if c.opened == 1 && !strings.Contains(string(repo.files[0].Content), "userRequestsPerDay: 7") {
+			t.Fatalf("%s: %s", c.name, repo.files[0].Content)
+		}
+		if c.opened == 0 {
+			wantRefusal(t, sink, map[string]string{"ambit.refusal": "gitops-conflict", "ambit.refusal.route": "PUT /api/budgets/{name}"})
+		}
 	}
 }

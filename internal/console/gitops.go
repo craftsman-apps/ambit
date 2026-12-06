@@ -20,7 +20,10 @@ import (
 var validator = sync.OnceValues(validate.New)
 
 // InvalidChange is a change the cluster would refuse; the console answers 400 instead of opening a pull request.
-type InvalidChange struct{ Problems []string }
+type InvalidChange struct {
+	Problems []string
+	Git      bool // the file in Git cannot be changed by the console (not the person's mistake in a form)
+}
 
 func (e *InvalidChange) Error() string {
 	return "the cluster would refuse this: " + strings.Join(e.Problems, "; ")

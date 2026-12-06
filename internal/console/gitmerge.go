@@ -1,18 +1,20 @@
 package console
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
-	"regexp"
 	"sort"
 	"strings"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/validate"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 )
 
@@ -41,6 +43,9 @@ var ErrBaseMoved = errors.New("the configuration repository changed while the pu
 // Writing the live object back would bring a deleted object back.
 var ErrNotInGit = errors.New("the repository has no file for this object")
 
+// ErrGitRead means the file of the object could not be read from the repository.
+var ErrGitRead = errors.New("could not read the file in the repository")
+
 // GitDiffers is the refusal of a change that conflicts with a change in Git that is not applied to the cluster yet.
 type GitDiffers struct {
 	Name  string
@@ -63,7 +68,7 @@ func (g *GitOps) ProposeUpdate(ctx context.Context, kind, plural, name, by strin
 	for range 3 {
 		raw, found, err := g.Repo.ReadFile(ctx, g.Branch, g.ObjectPath(plural, name))
 		if err != nil {
-			return PullRequest{}, err
+			return PullRequest{}, fmt.Errorf("%w: %w", ErrGitRead, err)
 		}
 		if !found {
 			return PullRequest{}, fmt.Errorf("%s: %w", g.ObjectPath(plural, name), ErrNotInGit)
@@ -82,15 +87,12 @@ func (g *GitOps) ProposeUpdate(ctx context.Context, kind, plural, name, by strin
 
 // mergeManifest is the file in Git with the request's change applied. The metadata stays as it is in the file.
 func (g *GitOps) mergeManifest(ctx context.Context, kind, name string, before, after any, raw []byte) ([]byte, error) {
-	if documents(raw) != 1 {
-		return nil, &InvalidChange{Problems: []string{"the file of " + name + " in Git holds more than one object; the console changes a file of one object"}}
-	}
-	obj, err := validate.Decode(raw)
+	obj, err := decodeOneObject(raw)
 	if err != nil {
-		return nil, fmt.Errorf("the file of %s in Git is not valid YAML: %w", name, err)
+		return nil, &InvalidChange{Git: true, Problems: []string{"the file of " + name + " in Git cannot be changed by the console: " + err.Error()}}
 	}
-	if md, _ := obj["metadata"].(map[string]any); obj["kind"] != kind || md["name"] != name {
-		return nil, &InvalidChange{Problems: []string{fmt.Sprintf("the file of %s in Git holds %v %v", name, obj["kind"], md["name"])}}
+	if md, _ := obj["metadata"].(map[string]any); obj["apiVersion"] != v1.GroupVersion.String() || obj["kind"] != kind || md["name"] != name {
+		return nil, &InvalidChange{Git: true, Problems: []string{fmt.Sprintf("the file of %s in Git holds %v %v %v", name, obj["apiVersion"], obj["kind"], md["name"])}}
 	}
 	v, err := validator()
 	if err != nil {
@@ -110,7 +112,7 @@ func (g *GitOps) mergeManifest(ctx context.Context, kind, name string, before, a
 		}
 	}
 	if len(unknown) > 0 {
-		return nil, &InvalidChange{Problems: append([]string{"the file of " + name + " in Git has fields that this version of the console does not know, so it cannot change the file safely"}, unknown...)}
+		return nil, &InvalidChange{Git: true, Problems: append([]string{"the file of " + name + " in Git has fields that this version of the console does not know, so it cannot change the file safely"}, unknown...)}
 	}
 	theirs, err := generic(obj["spec"])
 	if err != nil {
@@ -142,18 +144,36 @@ func (g *GitOps) mergeManifest(ctx context.Context, kind, name string, before, a
 	return yaml.Marshal(map[string]any{"apiVersion": v1.GroupVersion.String(), "kind": kind, "metadata": md, "spec": spec})
 }
 
-// documents counts the YAML documents of a file that have content.
-func documents(raw []byte) int {
-	n := 0
-	for _, d := range regexp.MustCompile(`(?m)^---[ \t]*$`).Split(string(raw), -1) {
-		for _, line := range strings.Split(d, "\n") {
-			if l := strings.TrimSpace(line); l != "" && !strings.HasPrefix(l, "#") {
-				n++
-				break
-			}
+// decodeOneObject reads the one object of a file. The documents are split as Argo CD and `ambit validate` split them
+// (k8s.io/apimachinery's YAML reader: "--- # comment", CRLF line ends), so that a second object is never left out of the new
+// file without being seen. A document without content (a comment) is not an object.
+func decodeOneObject(raw []byte) (map[string]any, error) {
+	rd := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(raw)))
+	var found map[string]any
+	for {
+		doc, err := rd.Read()
+		if errors.Is(err, io.EOF) {
+			break
 		}
+		if err != nil {
+			return nil, err
+		}
+		obj, err := validate.Decode(doc)
+		if err != nil {
+			return nil, fmt.Errorf("not valid YAML: %w", err)
+		}
+		if len(obj) == 0 {
+			continue
+		}
+		if found != nil {
+			return nil, errors.New("the file holds more than one object; the console changes a file of one object")
+		}
+		found = obj
 	}
-	return n
+	if found == nil {
+		return nil, errors.New("the file holds no object")
+	}
+	return found, nil
 }
 
 // generic is x as plain JSON values (maps, lists, strings, json.Number, bool, nil); a number keeps all its digits.
@@ -226,6 +246,8 @@ func union(ms ...map[string]any) map[string]struct{} {
 	return out
 }
 
+// A rule that this relies on: no field of Ambit's kinds means something else for false, "", 0 or an empty list than for a missing field
+// (checked for AccessRule, Budget, Model and Connection). A new field that does must not be added without changing same().
 // same compares two values; a field that is not there, null, false, "", 0, an empty map and an empty list are the same
 // (the live object leaves out what is empty, and a file in Git can say it).
 func same(a, b any) bool { return reflect.DeepEqual(prune(a), prune(b)) }

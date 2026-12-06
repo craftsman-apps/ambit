@@ -281,18 +281,21 @@ pass "7 Valkey down with the ratelimit service up: every request is refused with
 
 # --- 8 · the client address: direct (this test: the connection) and the PROXY protocol
 REQ=(uv run --no-project python -I test/frontdoor/request.py)
-c=$("${REQ[@]}" "$PA" "$W/ca.pem" "$PUB" /nothing); [[ "$c" == 404 ]] || fail "8 direct: no PROXY header, GET /nothing: $c"
+# Right after check 7 (Valkey back) the ratelimit service can still answer 400 for a few seconds (documented in docs/front-door.md;
+# seen in the merge queue, run 47620219884, right after 15 good answers in a row on each pod): wait for 404; a steady 400 or any other answer still fails.
+wait_for 60 '[[ $("${REQ[@]}" "$PA" "$W/ca.pem" "$PUB" /nothing) == 404 ]]' || fail "8 direct: no PROXY header, GET /nothing: $("${REQ[@]}" "$PA" "$W/ca.pem" "$PUB" /nothing) (want 404)"
 fdset --set frontDoor.clientAddress=proxyProtocol --set frontDoor.rateLimit.perSourcePerMinute=30 >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-public --timeout=300s >/dev/null
 reforward
 wait_for 60 '[[ $("${REQ[@]}" "$PA" "$W/ca.pem" "$PUB" /nothing --proxy 203.0.113.7) == 404 ]]' || fail "8 a request with a PROXY header is not answered: $("${REQ[@]}" "$PA" "$W/ca.pem" "$PUB" /nothing --proxy 203.0.113.7)"
 wait_for 90 'rlconfig "$NS" | grep -q "fd_source.*requests_per_unit=30"' || fail "8 source limit 30 not loaded"
-next_window
+new_window  # all 40 requests must fall in ONE minute (the limit counts in fixed minutes): start at the beginning of one
+t0=$SECONDS
 a=0
 # 203.0.113.7 floods the door with a WRONG key (403, never authenticated): the source limit must still count it (#390)
 for _ in $(seq 1 40); do c=$("${REQ[@]}" "$PA" "$W/ca.pem" "$PUB" /mcp --proxy 203.0.113.7 --header "x-api-key: ambit_wrongwrongwrongwrongwrongwrongwrongwrongwro" --post "$INIT"); [[ "$c" == 429 ]] && a=$((a+1)); done
 c8=$("${REQ[@]}" "$PA" "$W/ca.pem" "$PUB" /mcp --proxy 203.0.113.8 --header "x-api-key: $K3" --post "$INIT")
-(( a >= 1 )) || fail "8 203.0.113.7 was never limited with a wrong key ($a of 40; the last answer of 203.0.113.8: $c8)"
+(( a >= 1 )) || fail "8 203.0.113.7 was never limited with a wrong key ($a of 40; the last answer of 203.0.113.8: $c8; the 40 requests took $((SECONDS - t0)) s, 58 s or more means they may have split over two limit windows)"
 [[ "$c8" == 200 ]] || fail "8 203.0.113.8 got '$c8' while 203.0.113.7 was limited: the limit does not use the address in the PROXY header"
 wait_for 120 '[[ $(ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['"'"'ambit.ingress'"'"'] = '"'"'public'"'"' AND Timestamp >= now() - INTERVAL 5 MINUTE AND LogAttributes['"'"'client.address'"'"'] = '"'"'203.0.113.7'"'"'") -ge 1 ]]' || fail "8 the audit record does not carry the proxied client address"
 # last: a connection that the gateway refuses can end kubectl's port-forward

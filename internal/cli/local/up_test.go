@@ -37,6 +37,8 @@ type fakeKind struct {
 	// deleteErr makes Delete fail the way kind does when docker rm -f exits 1; deleteRemoves says whether the cluster is gone anyway.
 	deleteErr     error
 	deleteRemoves bool
+	// existsAfterDeleteErr is what Exists returns after a failed Delete.
+	existsAfterDeleteErr error
 }
 
 func (k *fakeKind) Exists(string) (bool, error) {
@@ -56,6 +58,7 @@ func (k *fakeKind) Create(name string, cfg []byte, _ string) error {
 func (k *fakeKind) Delete(string, string) error {
 	if k.deleteErr != nil {
 		k.exists = !k.deleteRemoves
+		k.existsErr = k.existsAfterDeleteErr
 		return k.deleteErr
 	}
 	k.deleted, k.exists = true, false
@@ -596,25 +599,34 @@ func TestDown(t *testing.T) {
 }
 
 // kind's delete can fail with "docker rm -f -v ... exit status 1" when the container is already gone (issue #636): the cluster is
-// removed, so `ambit local down` succeeds and drops its state file. When the cluster is still there, the error is kept.
+// removed, so `ambit local down` succeeds and drops its state file. When the cluster is still there, when Docker cannot say, or
+// when the error is another one (a kubeconfig context that stays), the error is kept.
 func TestDownTreatsAnAlreadyRemovedClusterAsDeleted(t *testing.T) {
+	dockerRm := errors.New("failed to delete nodes: command \"docker rm -f -v ambit-control-plane\" failed with error: exit status 1")
 	for _, c := range []struct {
-		name    string
-		removes bool
-	}{{"container already gone", true}, {"cluster still there", false}} {
+		name      string
+		err       error
+		removes   bool
+		existsErr error
+		ok        bool
+	}{
+		{"container already gone", dockerRm, true, nil, true},
+		{"cluster still there", dockerRm, false, nil, false},
+		{"docker cannot say", dockerRm, true, errors.New("docker ps failed"), false},
+		{"another error", errors.New("failed to update kubeconfig"), true, nil, false},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newRig(t, false)
 			r.kind.exists = true
-			r.kind.deleteErr = errors.New("failed to delete nodes: command \"docker rm -f -v ambit-control-plane\" failed with error: exit status 1")
-			r.kind.deleteRemoves = c.removes
+			r.kind.deleteErr, r.kind.deleteRemoves, r.kind.existsAfterDeleteErr = c.err, c.removes, c.existsErr
 			r.env.Store.Write(State{Name: "ambit", Status: "ready", ContainerID: cid})
 			err := Down(context.Background(), r.p, r.env, "ambit", strings.NewReader(""), false, true)
 			st, _ := r.env.Store.Read("ambit")
-			if c.removes && (err != nil || st != nil) {
-				t.Fatalf("a cluster that is gone: err %v, state kept %v", err, st != nil)
+			if c.ok && (err != nil || st != nil) {
+				t.Fatalf("err %v, state kept %v", err, st != nil)
 			}
-			if !c.removes && (err == nil || st == nil) {
-				t.Fatalf("a cluster that is still there: err %v, state kept %v", err, st != nil)
+			if !c.ok && (err == nil || st == nil) {
+				t.Fatalf("err %v, state kept %v: the error must be shown and the state kept", err, st != nil)
 			}
 		})
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/craftsman-apps/ambit/internal/cli/kube"
@@ -42,8 +43,9 @@ func Down(ctx context.Context, p *out.Printer, e *Env, name string, in io.Reader
 	start := time.Now()
 	if err := e.Kind.Delete(name, e.Kubeconfig); err != nil {
 		// `docker rm -f` of a node can exit 1 when the container is already gone (a race with Docker or with another process).
-		// A cluster that no longer exists is the wanted result.
-		if gone, xerr := e.Kind.Exists(name); xerr != nil || gone {
+		// A cluster that no longer exists is the wanted result. Only this error is taken so: another one (for example a
+		// kubeconfig context that could not be removed) must still be shown.
+		if gone, xerr := e.Kind.Exists(name); !strings.Contains(err.Error(), "docker rm") || xerr != nil || gone {
 			p.Step(false, "Deleted kind cluster "+name, time.Since(start))
 			return err
 		}

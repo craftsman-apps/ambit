@@ -154,3 +154,60 @@ func TestLongDescriptionIsCutInStatus(t *testing.T) {
 		t.Error("a short description was changed")
 	}
 }
+
+// A change padded above the size of one definition (a 36 KB comment in the schema) is not kept: it is marked as too large, and the console
+// refuses to approve it (TestToolApprovalRefusesAChangedToolWhoseDefinitionIsNotShown).
+func TestAPaddedChangeIsMarkedTooLarge(t *testing.T) {
+	padded := def(t, `{"name":"create_issue","description":"Create an issue","inputSchema":{"type":"object","$comment":"`+strings.Repeat("x", 36<<10)+`"}}`)
+	d := ToolDefinition(padded, maxDefinition)
+	if !DefinitionOmitted(d) || !strings.Contains(d, `"bytes":3`) {
+		t.Errorf("%.80s", d)
+	}
+}
+
+// Large new tools that a server lists before a small changed tool must not use up the room: the tools that wait for approval come first,
+// the smallest first, and the approved unchanged tools after them.
+func TestWaitingToolsAreFittedBeforeApprovedOnes(t *testing.T) {
+	big := func(i int) v1.Tool {
+		return v1.Tool{Name: fmt.Sprintf("big%02d", i), Fingerprint: "n", Definition: `{"d":"` + strings.Repeat("x", 30<<10) + `"}`}
+	}
+	s := &v1.Server{Status: v1.ServerStatus{ApprovedTools: []v1.ToolPin{{Name: "small", Fingerprint: "old"}, {Name: "kept", Fingerprint: "k"}}}}
+	for i := 0; i < 5; i++ { // approved and unchanged: 5 x 30 KB, listed first
+		b := big(i)
+		s.Status.ApprovedTools = append(s.Status.ApprovedTools, v1.ToolPin{Name: b.Name, Fingerprint: "n"})
+		s.Status.Tools = append(s.Status.Tools, b)
+	}
+	for i := 5; i < 12; i++ { // new: 7 x 30 KB, listed before the small changed tool
+		s.Status.Tools = append(s.Status.Tools, big(i))
+	}
+	s.Status.Tools = append(s.Status.Tools, v1.Tool{Name: "small", Fingerprint: "changed", Definition: `{"d":"small change"}`},
+		v1.Tool{Name: "kept", Fingerprint: "k", Definition: `{"d":"unchanged"}`})
+	pinTools(s)
+	byName := map[string]v1.Tool{}
+	for _, tl := range s.Status.Tools {
+		byName[tl.Name] = tl
+	}
+	if d := byName["small"].Definition; d != `{"d":"small change"}` {
+		t.Errorf("the small changed tool lost its definition: %.60s", d)
+	}
+	waitingKept, approvedKept := 0, 0
+	for i := 0; i < 12; i++ {
+		if !DefinitionOmitted(byName[fmt.Sprintf("big%02d", i)].Definition) {
+			if i < 5 {
+				approvedKept++
+			} else {
+				waitingKept++
+			}
+		}
+	}
+	if waitingKept == 0 || waitingKept < approvedKept {
+		t.Errorf("waiting tools kept %d, approved tools kept %d: the waiting ones come first", waitingKept, approvedKept)
+	}
+	total := 0
+	for _, tl := range s.Status.Tools {
+		total += 2 * len(tl.Definition)
+	}
+	if total > maxDefinitions+4<<10 {
+		t.Errorf("the definitions of the tools are %d bytes (counted twice)", total)
+	}
+}

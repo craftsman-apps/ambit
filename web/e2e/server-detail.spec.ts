@@ -112,6 +112,17 @@ test.describe("MCP server page", () => {
     expect(seen.some((s) => s.path === "/api/servers/github/approve-tools")).toBe(false);
   });
 
+  test("a changed tool that is too large to show cannot be approved, and the page says what to do (issue 668)", async ({ page }) => {
+    const seen: NonNullable<Setup["seen"]> = [];
+    const big = { ...github, toolChanges: [{ name: "create_issue", kind: "changed", fields: [], tooLarge: 36406 }] };
+    await setup(page, { seen, servers: [big, timeSrv] });
+    await page.goto("/servers/github");
+    await expect(page.getByTestId("section-tools").getByRole("button", { name: "Approve changed tools" })).toBeDisabled();
+    await expect(page.getByTestId("change-create_issue")).toContainText("36406 bytes, too large to show");
+    await expect(page.getByTestId("change-create_issue")).toContainText("status patch");
+    expect(seen.some((s) => s.path === "/api/servers/github/approve-tools")).toBe(false);
+  });
+
   test("text that differs only by a hidden character is shown with the character (issue 668)", async ({ page }) => {
     const hidden = { ...github, toolChanges: [{ name: "create_issue", kind: "changed", fields: [
       { name: "title", now: '"Create\u200b issue"', was: '"Create issue"', changed: true }] }] };

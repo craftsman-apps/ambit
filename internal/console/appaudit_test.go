@@ -506,3 +506,36 @@ func TestToolApprovalRefusesAChangedToolWithoutARecordedDefinition(t *testing.T)
 		t.Fatalf("pins %+v %v", srv.Status.ApprovedTools, err)
 	}
 }
+
+// A changed tool whose definition is not shown (it is above the size that is kept: the reviewer's 36 KB padding) is not approved either.
+func TestToolApprovalRefusesAChangedToolWhoseDefinitionIsNotShown(t *testing.T) {
+	h, c, a, sink := appAuditFixture(t, nil)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	var srv v1.Server
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil {
+		t.Fatal(err)
+	}
+	srv.Status.Tools = []v1.Tool{{Name: "get_current_time", Fingerprint: "new", Definition: `{"bytes":36406,"omitted":"too large"}`}}
+	if err := c.Status().Update(t.Context(), &srv); err != nil {
+		t.Fatal(err)
+	}
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "too large to show (36406 bytes") || !strings.Contains(r.Body.String(), "status patch") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if got := sink.last(); got["ambit.app.action"] != "tools-approve-refused" || got["ambit.app.refused_reason"] != "the definition of a changed tool is too large to show" {
+		t.Errorf("record: %v", got)
+	}
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil || srv.Status.ApprovedTools[0].Fingerprint != "old" {
+		t.Fatalf("pins %+v %v", srv.Status.ApprovedTools, err)
+	}
+	// an unchanged tool with an omitted definition is no reason to refuse: only a tool that waits for approval is
+	srv.Status.Tools = []v1.Tool{{Name: "get_current_time", Fingerprint: "old", Definition: `{"bytes":36406,"omitted":"too large"}`}, {Name: "x", Fingerprint: "n", Definition: "{}"}}
+	srv.Status.ApprovedTools = []v1.ToolPin{{Name: "get_current_time", Fingerprint: "old"}}
+	if err := c.Status().Update(t.Context(), &srv); err != nil {
+		t.Fatal(err)
+	}
+	if r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")}); r.Code != http.StatusOK {
+		t.Fatalf("an omitted definition of an unchanged tool refused the approval of another: %d %s", r.Code, r.Body)
+	}
+}

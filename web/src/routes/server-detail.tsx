@@ -128,6 +128,7 @@ function ChangedTools({ s }: { s: ServerView }) {
   const changes = read.toolChanges ?? [];
   // The console refuses to approve a tool whose definition the controller did not record: the page could not show what the approval covers.
   const missing = read.changedTools.filter((n) => !changes.some((c) => c.name === n && !c.notRecorded));
+  const tooLarge = changes.filter((c) => c.tooLarge).map((c) => c.name);
   return (
     <div className="mb-4 rounded-md border border-warn p-3" data-testid="changed-tools">
       <h3 className="font-medium">Waiting for approval: {read.changedTools.map(showHidden).join(", ")}</h3>
@@ -136,15 +137,16 @@ function ChangedTools({ s }: { s: ServerView }) {
         <section key={c.name} className="mt-3 border-t border-line-soft pt-2" data-testid={`change-${c.name}`}>
           <h4 className="font-mono text-small">{showHidden(c.name)} <span className="font-sans text-warn">{c.kind === "new" ? "New tool" : "Changed since the last approval"}</span></h4>
           {c.noEarlier && <p className="text-small text-muted">The approved definition was not recorded, so everything is shown as changed.</p>}
-          {c.tooLarge ? <p className="text-small text-warn">This definition is {c.tooLarge} bytes, too large to show. Approving it approves all of it. Read it from the server before you approve.</p> : null}
+          {c.tooLarge ? <p className="text-small text-warn" role="alert">This definition is {c.tooLarge} bytes, too large to show (at most 32 KiB are shown for one tool), so it cannot be approved here. The MCP server must make the tool shorter. A cluster admin can approve it with a status patch (see the upgrade page).</p> : null}
           {c.notRecorded && <p className="text-small text-warn">The controller did not record this definition yet.</p>}
           {c.fields.map((f) => <FieldView key={f.name} f={f} c={c} />)}
         </section>
       ))}
       {missing.length > 0 && <p className="mt-2 text-small text-warn" role="alert">The console has no definition to show for: {missing.map(showHidden).join(", ")}. Wait for the controller to read the tools again, then reload the page. If this stays so, the CRD chart (ambit-crds) is older than the controller: upgrade it. These tools cannot be approved until then.</p>}
+      {tooLarge.length > 0 && <p className="mt-2 text-small text-warn">No tool is approved while one of them is too large to show: {tooLarge.map(showHidden).join(", ")}.</p>}
       {admin && (
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <Button className="w-auto" disabled={deleted || approve.isPending || stale || missing.length > 0} onClick={() => approve.mutate(read.toolsVersion)}>Approve changed tools</Button>
+          <Button className="w-auto" disabled={deleted || approve.isPending || stale || missing.length > 0 || tooLarge.length > 0} onClick={() => approve.mutate(read.toolsVersion)}>Approve changed tools</Button>
           {stale && <>
             <span className="text-small text-warn" role="alert">The tools changed after this page showed them.</span>
             <Button variant="outline" className="w-auto" onClick={() => { shown.current = s; again((n) => n + 1); }}>Show the new definitions</Button>

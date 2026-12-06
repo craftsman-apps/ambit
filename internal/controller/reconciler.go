@@ -128,6 +128,7 @@ func pinTools(s *v1.Server) (repinned int) {
 		meta.SetStatusCondition(&s.Status.Conditions, c)
 		return 0
 	}
+	fitDefinitions(s)
 	if len(s.Status.ApprovedTools) == 0 {
 		for _, t := range s.Status.Tools {
 			s.Status.ApprovedTools = append(s.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})

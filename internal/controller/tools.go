@@ -224,9 +224,53 @@ func ToolDefinition(def map[string]json.RawMessage, max int) string {
 	}
 	b, _ := json.Marshal(m)
 	if len(b) > max {
-		b, _ = json.Marshal(map[string]any{"omitted": "too large", "bytes": len(b)})
+		return omittedDefinition(len(b))
 	}
 	return string(b)
+}
+
+func omittedDefinition(n int) string {
+	b, _ := json.Marshal(map[string]any{"omitted": "too large", "bytes": n})
+	return string(b)
+}
+
+// fitDefinitions keeps the definitions of a server's tools up to a total (maxDefinitions, each counted twice for escaping) and replaces
+// the others with the marker that says they are too large. The tools that wait for approval (changed or new) come first, the smallest
+// first, so that a server cannot use up the room with large tools and leave a small changed tool without its definition; the tools that
+// are approved and unchanged come after (their definition is only kept to show a later change).
+func fitDefinitions(s *v1.Server) {
+	pinned := map[string]map[string]bool{}
+	for _, p := range s.Status.ApprovedTools {
+		if pinned[p.Name] == nil {
+			pinned[p.Name] = map[string]bool{}
+		}
+		pinned[p.Name][p.Fingerprint] = true
+	}
+	waiting := func(t v1.Tool) bool { // with nothing approved yet, all tools are pinned as they are read (trust on first use)
+		return len(s.Status.ApprovedTools) > 0 && !pinned[t.Name][t.Fingerprint] && !(t.LegacyFingerprint != "" && pinned[t.Name][t.LegacyFingerprint])
+	}
+	order := make([]int, len(s.Status.Tools))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		ta, tb := s.Status.Tools[order[a]], s.Status.Tools[order[b]]
+		if wa, wb := waiting(ta), waiting(tb); wa != wb {
+			return wa
+		}
+		return len(ta.Definition) < len(tb.Definition)
+	})
+	used := 0
+	for _, i := range order {
+		t := &s.Status.Tools[i]
+		if t.Definition == "" {
+			continue
+		}
+		if !DefinitionOmitted(t.Definition) && used+2*len(t.Definition) > maxDefinitions {
+			t.Definition = omittedDefinition(len(t.Definition))
+		}
+		used += 2 * len(t.Definition)
+	}
 }
 
 // decodeExact decodes JSON with the numbers read as normNumber says. It reports false when raw is not one JSON value or a number is out of
@@ -362,7 +406,6 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 		slog.Warn("tools: the raw tools/list answer is not the answer that was read; numbers beyond float64 are not seen", "tools", len(tools))
 	}
 	var out []v1.Tool
-	kept := 0
 	for i, tool := range tools {
 		def := sdk[i] // the tool as JSON, as ambit-guard sees it
 		if ok {
@@ -370,9 +413,7 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 		}
 		vt := v1.Tool{Name: tool.Name, Description: shortDescription(tool.Description), Fingerprint: Fingerprint(tool.Name, def),
 			LegacyFingerprint: LegacyFingerprint(tool.Name, tool.Description, def["inputSchema"])}
-		room := min(maxDefinition, (maxDefinitions-kept)/2) // the definitions of one server are kept up to a total
-		vt.Definition = ToolDefinition(def, max(room, 0))
-		kept += 2 * len(vt.Definition)
+		vt.Definition = ToolDefinition(def, maxDefinition) // the total for a server is kept by fitDefinitions, which knows the pins
 		if a := tool.Annotations; a != nil {
 			ro := a.ReadOnlyHint
 			vt.ReadOnlyHint = &ro

@@ -249,7 +249,7 @@ type ToolChange struct {
 	// NoEarlier: the approved definition was not recorded (it was approved before definitions were recorded, or it was too large): nothing
 	// is said about what differs, and every field is marked as changed.
 	NoEarlier bool `json:"noEarlier,omitempty"`
-	// TooLarge: the definition is too large to be kept; the approval covers it all the same. Its size in bytes.
+	// TooLarge: the definition is too large to be shown (its size in bytes); the approval is refused until the server shortens the tool.
 	TooLarge int `json:"tooLarge,omitempty"`
 	// NotRecorded: the controller recorded no definition for this tool.
 	NotRecorded bool `json:"notRecorded,omitempty"`
@@ -422,9 +422,14 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 		writeErr(w, http.StatusConflict, "no tool of "+srv.Name+" is waiting for approval")
 		return
 	}
-	// An approval covers every field of a definition, so the definition must have been recorded: the page shows it and the approval is
-	// what the admin read. (One that is too large to keep is recorded as omitted; the page warns about it.)
+	// An approval covers every field of a definition, so the definition must have been recorded and shown: the page shows it and the
+	// approval is what the admin read. A definition that is too large to keep is recorded as omitted: it is refused too.
 	for _, t := range srv.Status.Tools {
+		if omitted(t.Definition) && slices.Contains(changed, t.Name) {
+			c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "the definition of a changed tool is too large to show"}, &srv)
+			writeErr(w, http.StatusConflict, "The definition of "+clean(t.Name, 120)+" is too large to show ("+strconv.Itoa(omittedBytes(t.Definition))+" bytes; the most that is shown for one tool is 32 KiB), so the page cannot show what an approval covers. The MCP server must make this tool shorter. A cluster admin can still approve it with a status patch (see the upgrade page).")
+			return
+		}
 		if t.Definition == "" && slices.Contains(changed, t.Name) {
 			c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "the definition of a changed tool was not recorded"}, &srv)
 			writeErr(w, http.StatusConflict, "The definition of "+clean(t.Name, 120)+" is not recorded yet, so the page cannot show what an approval covers. Wait for the controller to read the tools again, reload the page and approve again. If this stays so, the CRD chart (ambit-crds) is older than the controller: upgrade it.")

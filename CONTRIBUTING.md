@@ -56,6 +56,7 @@ kubectl's default server `localhost:8080`, which can be a real Ambit install. Us
 Without `AMBIT_E2E_CONTEXT`, Playwright loads pages only from a local Vite server and refuses the default console address (port 8080 or 8443).
 
 - Browser tests, mocked and live specs, and the address guard: [docs/maintainers/ui-testing.md](docs/maintainers/ui-testing.md)
+- Step scripts on your own cluster, and `AMBIT_ALLOW_DEFAULT_PORT`: [docs/maintainers/step-tests.md](docs/maintainers/step-tests.md)
 - Preset tests (catalog, contract, live, release gate): [docs/maintainers/preset-testing.md](docs/maintainers/preset-testing.md)
 - Release checklist (the CLI by hand on macOS and Windows, a failed `cli` job): [docs/maintainers/release-checklist.md](docs/maintainers/release-checklist.md)
 

@@ -19,7 +19,7 @@ set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
-LLM=http://llm.localtest.me:8080/v1/chat/completions
+LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
 CH_POD=ambit-clickhouse-0
 G=ambitproject.dev
 SCIM_ID=""; DEACTIVATED=""

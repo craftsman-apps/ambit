@@ -5,8 +5,8 @@ set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
-KC=http://keycloak.localtest.me:8080
-LLM=http://llm.localtest.me:8080/v1/chat/completions
+KC=http://keycloak.localtest.me:$HOST_PORT
+LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
 KEYFILE=${OPENROUTER_KEY_FILE:-$HOME/.config/ambit/openrouter-api-key}
 NEMO=nvidia/nemotron-3-super-120b-a12b:free
 G=ambitproject.dev

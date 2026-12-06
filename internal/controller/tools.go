@@ -679,6 +679,10 @@ type ConsoleTools struct {
 	HTTP *http.Client
 }
 
+// maxConsoleAnswer is the most that the controller reads of the console's answer: up to 1.5 MiB of definitions (maxReadDefinitions, which
+// escaping can double) and, for 300 or more tools, their descriptions of 2 KiB (escaped too) and the rest of each tool.
+const maxConsoleAnswer = 16 << 20
+
 // List returns ErrNoReader when the console has no reader for the server: 404 (no reader, or the
 // console has not seen the Server yet) and 409 (not bound to its connection). Other failures are
 // ordinary errors, so the controller retries.
@@ -706,7 +710,7 @@ func (c ConsoleTools) List(ctx context.Context, s v1.Server) ([]v1.Tool, error) 
 	var out struct {
 		Tools []v1.Tool `json:"tools"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxConsoleAnswer)).Decode(&out); err != nil {
 		return nil, err
 	}
 	return out.Tools, nil

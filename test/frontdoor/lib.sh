@@ -24,22 +24,32 @@ stop_forwards() { # each id is a loop: note its kubectl, stop the loop (or it st
 # The label is a change of the proxy Deployment's pod template. The new proxy pod starts, ToolHive's proxy runner recreates the MCP
 # server pod NAME-0, and only when the new proxy is Ready does the old proxy pod stop. A call that runs in between meets a proxy that
 # is shutting down or an MCP server that has just started, and ToolHive answers "-32000 Timeout" for both. So: the template has the
-# label, the Deployment is rolled out, and the pods of NAME are exactly the proxy and NAME-0, Ready, none being deleted.
-server_pods_settled() { # SERVER
-  kubectl -n "$NS" get pods -o json | "${PY[@]}" -c '
-import json, sys
+# label, the Deployment is rolled out, the pods are one proxy pod (owned by a ReplicaSet NAME-<hash>) and one MCP server pod (owned by
+# the StatefulSet NAME), both Ready and none being deleted, and the same pods and Deployment generation are there 8 seconds later
+# (a reconcile that comes late starts one more rollout). Each kubectl call has a time limit: wait_for tests its deadline between calls.
+server_state() { # SERVER: prints "settled <generation> <pod uids>" or "unsettled ..."
+  kubectl --request-timeout=20s -n "$NS" get deploy,pods -o json | "${PY[@]}" -c '
+import json, re, sys
 s = sys.argv[1]
-pods = [p for p in json.load(sys.stdin)["items"] if p["metadata"]["name"].startswith(s + "-")]
-ok = len(pods) == 2 and any(p["metadata"]["name"] == s + "-0" for p in pods) and all(
-    not p["metadata"].get("deletionTimestamp") and p["status"].get("phase") == "Running"
-    and all(c.get("ready") for c in p["status"].get("containerStatuses", [])) for p in pods)
-sys.exit(0 if ok else 1)' "$1"
+items = json.load(sys.stdin)["items"]
+gen = [d["metadata"]["generation"] for d in items if d["kind"] == "Deployment" and d["metadata"]["name"] == s]
+def owner(p, kind, ok):
+    return any(o["kind"] == kind and ok(o["name"]) for o in p["metadata"].get("ownerReferences", []))
+proxy = [p for p in items if p["kind"] == "Pod" and owner(p, "ReplicaSet", lambda n: re.fullmatch(re.escape(s) + "-[a-z0-9]+", n))]
+mcp = [p for p in items if p["kind"] == "Pod" and owner(p, "StatefulSet", lambda n: n == s)]
+ready = lambda p: not p["metadata"].get("deletionTimestamp") and any(c["type"] == "Ready" and c["status"] == "True" for c in p["status"].get("conditions", []))
+ok = len(gen) == 1 and len(proxy) == 1 and len(mcp) == 1 and all(map(ready, proxy + mcp))
+print("settled" if ok else "unsettled", gen, sorted(p["metadata"]["uid"] for p in proxy + mcp))' "$1"
+}
+server_pods_settled() { # SERVER: the state is "settled" and is the same 8 seconds later
+  local a b; a=$(server_state "$1") && [[ "$a" == settled* ]] || return 1
+  sleep 8; b=$(server_state "$1") && [[ "$a" == "$b" ]]
 }
 wait_server_settled() {
-  local s=$1
-  wait_for 180 "[[ \$(kubectl -n '$NS' get deploy '$s' -o jsonpath='{.spec.template.metadata.labels.ambitproject\\.dev/front-door}') == true ]]" || fail "0 the proxy Deployment of server $s has no front-door label in its pod template"
-  kubectl -n "$NS" rollout status "deploy/$s" --timeout=300s >/dev/null || fail "0 the proxy of server $s did not finish its rollout"
-  wait_for 180 "server_pods_settled '$s'" || fail "0 the pods of server $s did not settle: $(kubectl -n "$NS" get pods --no-headers 2>&1 | awk -v s="$s-" 'index($1, s) == 1' | tr '\n' ';')"
+  local s=$1 k="kubectl --request-timeout=20s -n $NS"
+  wait_for 180 "[[ \$($k get deploy '$s' -o jsonpath='{.spec.template.metadata.labels.ambitproject\\.dev/front-door}') == true ]]" || fail "0 the proxy Deployment of server $s has no front-door label in its pod template"
+  $k rollout status "deploy/$s" --timeout=300s >/dev/null || fail "0 the proxy of server $s did not finish its rollout"
+  wait_for 240 "server_pods_settled '$s'" || fail "0 the pods of server $s did not settle: $($k get pods --no-headers 2>&1 | awk -v s="$s-" 'index($1, s) == 1' | tr '\n' ';')"
 }
 # public_pods: PODS = the running public gateway pods that are not being deleted (an old pod of a rollout is still "Running")
 public_pods() {

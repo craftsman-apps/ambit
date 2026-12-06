@@ -117,6 +117,15 @@ Nothing to do when you upgrade, unless a script of yours changes access rules or
 
 See [Refusal records](compliance.md) for the reasons.
 
+## To the release with the approval screen (0.7.0)
+
+Nothing to do when you upgrade. What changes:
+
+- **The approval is on the server's page, in the Tools section.** **Approve changed tools** is no longer in the page header or in the quick look (the quick look links to the Tools section). The Tools section shows each new or changed tool with every field that the approval covers (description, title, input and output schema, annotations) and what changed since the last approval.
+- **The tool lists of `Server` objects have a new field `definition`** (`status.tools[].definition` and `status.approvedTools[].definition`, at most 40 KiB each; a larger definition is recorded as `{"bytes":N,"omitted":"too large"}`). The CRD chart (`ambit-crds`) must be upgraded with the controller (a CRD without the field drops it, and the page then shows each changed tool as new). **A tool that was approved before this release has no recorded definition**: the page shows its fields as new. The controller records the definition of an approved tool on its next read of the tools, when its fingerprint is the same; the next approval records the rest.
+- **One more field in the API.** `GET /api/servers` gives `toolChanges`: for each changed or new tool, its fields as JSON text, with the approved text when there is one. Scripts that approve need nothing new: they still send `toolsVersion`.
+- **The test button List tools now says when read-only tools wait for approval.** The gateway hides them, so a list without them is not read as a list of all the tools.
+
 ## To the release with the model and MCP server pages (0.7.0)
 
 Nothing to do when you upgrade. The console changes:

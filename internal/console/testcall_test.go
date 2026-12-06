@@ -376,6 +376,33 @@ func TestListToolsAnswersWithTheReadOnlyToolsAndDeletesTheKey(t *testing.T) {
 	}
 }
 
+// #668: List tools goes through the gateway, which hides a changed tool; the answer still names the tools that wait for approval.
+func TestListToolsNamesTheToolsThatWaitForApproval(t *testing.T) {
+	f := newTestFixture(t)
+	var srv v1.Server
+	if err := f.k8s.Get(t.Context(), client.ObjectKey{Namespace: "ambit-system", Name: "crm"}, &srv); err != nil {
+		t.Fatal(err)
+	}
+	srv.Status.ApprovedTools = []v1.ToolPin{{Name: "read", Fingerprint: "old"}, {Name: "echo", Fingerprint: ""}, {Name: "wipe", Fingerprint: ""}, {Name: "unmarked", Fingerprint: ""}}
+	if err := f.k8s.Update(t.Context(), &srv); err != nil {
+		t.Fatal(err)
+	}
+	// read has Fingerprint "" in the status and "old" in the pin: changed; the others match
+	res := decodeResult(t, f.call(t, "POST", "/api/test/server/crm/tools", f.cookie("user01@acme.com", RoleViewer), map[string]any{}))
+	if res.Outcome != "answered" || res.Text != "1 read-only tool: echo. Waiting for approval, hidden by the gateway until an admin approves them: read." {
+		t.Errorf("%+v", res)
+	}
+	// every read-only tool waits: the refusal says why, too
+	srv.Status.ApprovedTools[1].Fingerprint = "old"
+	if err := f.k8s.Update(t.Context(), &srv); err != nil {
+		t.Fatal(err)
+	}
+	r := f.call(t, "POST", "/api/test/server/crm/tools", f.cookie("user01@acme.com", RoleViewer), map[string]any{})
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "wait for approval: read, echo") {
+		t.Errorf("%d %s", r.Code, r.Body)
+	}
+}
+
 func TestCallAToolSendsNoArgumentsAndNamesOnlyThatTool(t *testing.T) {
 	f := newTestFixture(t)
 	r := f.call(t, "POST", "/api/test/server/crm/call", f.cookie("user01@acme.com", RoleViewer), map[string]any{"tool": "read"})

@@ -120,7 +120,24 @@ func ListToolsAt(ctx context.Context, base *http.Client, endpoint, transport, be
 // fingerprint that no read by the controller produces, so the tool stays hidden. ambit-guard computes the same value
 // from the gateway's tools/list response; the controller reads the same answer as raw JSON (listToolsHTTP).
 func Fingerprint(name string, def map[string]json.RawMessage) string {
-	bad := map[string]bool{} // fields that could not be decoded
+	t := readParts(def)
+	b, _ := json.Marshal([]any{"ambit-tool-v2", name, t.description, t.title, t.input, t.output,
+		[]any{t.annTitle, t.readOnly, t.destructive, t.idempotent, t.openWorld}, t.bad})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// toolParts is what the fingerprint covers besides the name, read from the tool's JSON, with the MCP defaults of the hints written out.
+type toolParts struct {
+	description, title, annTitle                 string
+	input, output                                any
+	readOnly, destructive, idempotent, openWorld bool
+	bad                                          []string // fields that could not be decoded, sorted; nil when all decoded
+}
+
+func readParts(def map[string]json.RawMessage) toolParts {
+	var t toolParts
+	bad := map[string]bool{}
 	var description, title string
 	for field, v := range map[string]any{"description": &description, "title": &title} {
 		if raw := def[field]; len(raw) > 0 && json.Unmarshal(raw, v) != nil {
@@ -155,16 +172,37 @@ func Fingerprint(name string, def map[string]json.RawMessage) string {
 		}
 		return v // decoded: json.Marshal sorts map keys
 	}
-	in, out := canonical("inputSchema"), canonical("outputSchema")
-	var fields []string // nil, not empty, when all decoded: the fingerprint of a tool that decodes was made with null here
-	for f := range bad {
-		fields = append(fields, f)
+	t.input, t.output = canonical("inputSchema"), canonical("outputSchema")
+	for f := range bad { // nil, not empty, when all decoded: the fingerprint of a tool that decodes was made with null here
+		t.bad = append(t.bad, f)
 	}
-	sort.Strings(fields)
-	b, _ := json.Marshal([]any{"ambit-tool-v2", name, description, title, in, out,
-		[]any{annTitle, hint(readOnly, false), hint(destructive, true), hint(idempotent, false), hint(openWorld, true)}, fields})
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	sort.Strings(t.bad)
+	t.description, t.title, t.annTitle = description, title, annTitle
+	t.readOnly, t.destructive, t.idempotent, t.openWorld = hint(readOnly, false), hint(destructive, true), hint(idempotent, false), hint(openWorld, true)
+	return t
+}
+
+// Sizes of the definitions kept in a Server's status (Tool.Definition): one tool, and all tools of one server.
+const (
+	maxDefinition  = 32 << 10
+	maxDefinitions = 512 << 10
+)
+
+// ToolDefinition is what Fingerprint covers (besides the name), as JSON for the screen that shows a change to an admin: the
+// description, title, input and output schema, and the five annotations, read the same way. "invalid" names the fields that could not be
+// decoded. A definition above max bytes is not kept: {"omitted":"too large","bytes":N}.
+func ToolDefinition(def map[string]json.RawMessage, max int) string {
+	t := readParts(def)
+	m := map[string]any{"description": t.description, "title": t.title, "inputSchema": t.input, "outputSchema": t.output,
+		"annotations": map[string]any{"title": t.annTitle, "readOnlyHint": t.readOnly, "destructiveHint": t.destructive, "idempotentHint": t.idempotent, "openWorldHint": t.openWorld}}
+	if len(t.bad) > 0 {
+		m["invalid"] = t.bad
+	}
+	b, _ := json.Marshal(m)
+	if len(b) > max {
+		b, _ = json.Marshal(map[string]any{"omitted": "too large", "bytes": len(b)})
+	}
+	return string(b)
 }
 
 // decodeExact decodes JSON with the numbers read as normNumber says. It reports false when raw is not one JSON value or a number is out of
@@ -289,6 +327,7 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 		slog.Warn("tools: the raw tools/list answer could not be matched to the tools that were read; numbers beyond float64 are not seen", "tools", len(tools))
 	}
 	var out []v1.Tool
+	kept := 0
 	for i, tool := range tools {
 		var def map[string]json.RawMessage // the tool as JSON, as ambit-guard sees it
 		if ok {
@@ -304,6 +343,9 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 		}
 		vt := v1.Tool{Name: tool.Name, Description: tool.Description, Fingerprint: Fingerprint(tool.Name, def),
 			LegacyFingerprint: LegacyFingerprint(tool.Name, tool.Description, def["inputSchema"])}
+		room := min(maxDefinition, maxDefinitions-kept) // the definitions of one server are kept up to a total
+		vt.Definition = ToolDefinition(def, max(room, 0))
+		kept += len(vt.Definition)
 		if a := tool.Annotations; a != nil {
 			ro := a.ReadOnlyHint
 			vt.ReadOnlyHint = &ro

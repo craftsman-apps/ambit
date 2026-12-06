@@ -130,7 +130,7 @@ func pinTools(s *v1.Server) (repinned int) {
 	}
 	if len(s.Status.ApprovedTools) == 0 {
 		for _, t := range s.Status.Tools {
-			s.Status.ApprovedTools = append(s.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint})
+			s.Status.ApprovedTools = append(s.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
 		}
 	}
 	// Upgrade: an approval in the legacy form moves to the new fingerprint only when the tool's legacy fingerprint
@@ -145,8 +145,19 @@ func pinTools(s *v1.Server) (repinned int) {
 	}
 	for i, p := range s.Status.ApprovedTools {
 		if t, ok := legacy[p.Fingerprint]; ok && t.Name == p.Name && t.Fingerprint != p.Fingerprint {
-			s.Status.ApprovedTools[i].Fingerprint = t.Fingerprint
+			s.Status.ApprovedTools[i].Fingerprint, s.Status.ApprovedTools[i].Definition = t.Fingerprint, t.Definition
 			repinned++
+		}
+	}
+	// An approval made before the definition was recorded (#668): a tool that still has the approved fingerprint has the approved
+	// definition, so it is recorded now. A tool that changed before the upgrade has no earlier definition to show.
+	current := map[string]v1.Tool{}
+	for _, t := range s.Status.Tools {
+		current[t.Name+"\x00"+t.Fingerprint] = t
+	}
+	for i, p := range s.Status.ApprovedTools {
+		if t, ok := current[p.Name+"\x00"+p.Fingerprint]; ok && p.Definition == "" {
+			s.Status.ApprovedTools[i].Definition = t.Definition
 		}
 	}
 	pinned := map[string]string{}

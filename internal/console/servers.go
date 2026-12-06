@@ -66,6 +66,9 @@ type ServerView struct {
 	Rules []string `json:"rules"`
 	// ChangedTools changed since approval (or are new); the gateway hides and refuses them.
 	ChangedTools []string `json:"changedTools"`
+	// ToolChanges: the tools in ChangedTools with what the approval covers (the definition as the controller read it) and what differs from
+	// the approved one, so that the admin reads the change and not only the names (#668).
+	ToolChanges []ToolChange `json:"toolChanges"`
 	// ToolsVersion names the tool definitions that the page shows (toolsVersion). Approving sends it back, so only what the admin read is approved.
 	ToolsVersion string `json:"toolsVersion"`
 	// ToolPinningOff: a per-person server with no approved tool definitions (no admin's account has read its tools).
@@ -187,7 +190,7 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 	for _, s := range servers {
 		v := ServerView{Name: s.Name, DisplayName: s.Spec.DisplayName, Image: s.Spec.Image, URL: s.Spec.URL, Connection: s.Spec.Connection, Transport: s.Spec.Transport,
 			Ready: "Unknown", Tools: s.Status.Tools, RequestedBy: s.Annotations[requestedByKey], ApprovedBy: s.Annotations[approvedByKey],
-			AddedBy: s.Annotations[addedByKey], GitManaged: gitManaged(s.Annotations), Rules: []string{}, ChangedTools: changedTools(s), ToolsVersion: toolsVersion(s),
+			AddedBy: s.Annotations[addedByKey], GitManaged: gitManaged(s.Annotations), Rules: []string{}, ChangedTools: changedTools(s), ToolChanges: toolChanges(s), ToolsVersion: toolsVersion(s),
 			ToolPinningOff: s.Spec.Connection != "" && len(s.Status.ApprovedTools) == 0,
 			FrontDoor:      controller.OnFrontDoor(s)}
 		if v.Tools == nil {
@@ -234,6 +237,117 @@ func changedTools(s v1.Server) []string {
 		}
 	}
 	return out
+}
+
+// ToolChange is one changed or new tool for the approval screen: every field that the approval covers, each with its value now and, when
+// there is an earlier definition, its approved value, and whether it differs. A value is JSON text (a string is quoted), so that a number
+// keeps all its digits on the way to the page.
+type ToolChange struct {
+	Name   string      `json:"name"`
+	Kind   string      `json:"kind"` // "new" or "changed"
+	Fields []ToolField `json:"fields"`
+	// NoEarlier: the approved definition was not recorded (it was approved before definitions were recorded, or it was too large): nothing
+	// is said about what differs, and every field is marked as changed.
+	NoEarlier bool `json:"noEarlier,omitempty"`
+	// TooLarge: the definition is too large to be kept; the approval covers it all the same. Its size in bytes.
+	TooLarge int `json:"tooLarge,omitempty"`
+	// NotRecorded: the controller recorded no definition for this tool.
+	NotRecorded bool `json:"notRecorded,omitempty"`
+}
+
+// ToolField: Name is "description", "title", "inputSchema", "outputSchema", "annotations.<title|readOnlyHint|destructiveHint|idempotentHint|openWorldHint>"
+// or "invalid" (the fields that could not be read).
+type ToolField struct {
+	Name    string `json:"name"`
+	Now     string `json:"now"`
+	Was     string `json:"was,omitempty"`
+	Changed bool   `json:"changed"`
+}
+
+var toolFieldOrder = []string{"description", "title", "inputSchema", "outputSchema", "annotations.title", "annotations.readOnlyHint", "annotations.destructiveHint", "annotations.idempotentHint", "annotations.openWorldHint", "invalid"}
+
+// definitionFields reads a definition (the controller's JSON) into its fields; ok is false when it is empty, too large, or not readable.
+func definitionFields(def string) (map[string]string, bool) {
+	var top map[string]json.RawMessage
+	if def == "" || omitted(def) || json.Unmarshal([]byte(def), &top) != nil {
+		return nil, false
+	}
+	out := map[string]string{}
+	for k, v := range top {
+		if k != "annotations" {
+			out[k] = string(v)
+		}
+	}
+	var ann map[string]json.RawMessage
+	_ = json.Unmarshal(top["annotations"], &ann)
+	for k, v := range ann {
+		out["annotations."+k] = string(v)
+	}
+	return out, true
+}
+
+func omittedBytes(def string) int {
+	var o struct {
+		Bytes int `json:"bytes"`
+	}
+	_ = json.Unmarshal([]byte(def), &o)
+	return o.Bytes
+}
+
+// toolChanges describes each tool of changedTools. A pin is found by name; the guard takes the last pin of a name, so does this.
+func toolChanges(s v1.Server) []ToolChange {
+	out := []ToolChange{}
+	changed := changedTools(s)
+	if len(changed) == 0 {
+		return out
+	}
+	pins := map[string]v1.ToolPin{}
+	for _, p := range s.Status.ApprovedTools {
+		pins[p.Name] = p
+	}
+	for _, t := range s.Status.Tools {
+		if !slices.Contains(changed, t.Name) {
+			continue
+		}
+		c := ToolChange{Name: t.Name, Kind: "changed", Fields: []ToolField{}}
+		pin, pinned := pins[t.Name]
+		if !pinned {
+			c.Kind = "new"
+		}
+		now, ok := definitionFields(t.Definition)
+		switch {
+		case omitted(t.Definition):
+			c.TooLarge = omittedBytes(t.Definition)
+		case !ok:
+			c.NotRecorded = true
+		}
+		was, hadWas := definitionFields(pin.Definition)
+		c.NoEarlier = pinned && !hadWas
+		for _, name := range toolFieldOrder {
+			v, here := now[name]
+			if !here {
+				continue
+			}
+			f := ToolField{Name: name, Now: v}
+			if hadWas {
+				f.Was = was[name]
+				f.Changed = was[name] != v
+			} else {
+				f.Changed = true
+			}
+			c.Fields = append(c.Fields, f)
+		}
+		if hadWas && ok && !slices.ContainsFunc(c.Fields, func(f ToolField) bool { return f.Changed }) {
+			// the fingerprint differs and nothing that is shown does: say so rather than show a change with no change in it
+			c.Fields = append(c.Fields, ToolField{Name: "invalid", Now: `"the fingerprint changed; no shown field differs"`, Changed: true})
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func omitted(def string) bool {
+	return strings.HasPrefix(def, `{"bytes":`) && strings.Contains(def, `"omitted"`)
 }
 
 // toolsVersion names the tool definitions of a server as they are now: the SHA-256 of the list of each tool's name and fingerprint,
@@ -290,7 +404,7 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 	}
 	srv.Status.ApprovedTools = nil
 	for _, t := range srv.Status.Tools {
-		srv.Status.ApprovedTools = append(srv.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint})
+		srv.Status.ApprovedTools = append(srv.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
 	}
 	if err := c.Client.Status().Update(r.Context(), &srv); err != nil {
 		if apierrors.IsConflict(err) { // the controller wrote the status after it was read: nothing was approved

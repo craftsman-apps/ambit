@@ -4,11 +4,12 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useRef, useState } from "react";
-import { sendJSON, useConfig, useConnections, useGatewayUrls, useMe, useRequests, useRules, useServers, type RequestView, type ServerView, type TestResult } from "@/api";
+import { sendJSON, useConfig, useConnections, useGatewayUrls, useMe, useRequests, useRules, useServers, type RequestView, type ServerView, type TestResult, type ToolChange } from "@/api";
 import { Button } from "@/components/ui/button";
 import { LinkButton, linkClass, Crumbs, DetailGate, DetailHeader, DetailPage, Empty, errorText, Facts, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { noRuleText } from "@/lib/detail";
+import { fieldLabel, lineDiff, prettyJSON } from "@/lib/tool-diff";
 import { pickTool, readOnlyTools, rulesNamingServer, serverProblems, serverResults, serverSnippet, testNote, toolState, toolStateText } from "@/lib/server-detail";
 import { CopyBlock } from "@/routes/keys";
 import { RecentUse } from "@/routes/recent-use";
@@ -46,27 +47,19 @@ function WhoCanUse({ s }: { s: ServerView }) {
 // Sections 1 to 4: what the quick look shows, and the top of the page.
 function ServerTop({ s, test }: { s: ServerView; test: React.ReactNode }) {
   const admin = useMe().data?.role === "admin";
-  const deleted = useDeleted();
   const connections = useConnections();
-  const { approve } = useServerActions(s.name);
-  // The version of the tool definitions as they were when this page (or quick look) first showed this server. If a list that is read
-  // again brings other definitions, the approval is refused (409) and the admin reloads, reads them and approves again.
-  const read = useRef<{ name: string; version: string }>(undefined);
-  if (read.current?.name !== s.name) read.current = { name: s.name, version: s.toolsVersion };
   const app = connections.data?.find((c) => c.name === s.connection)?.displayName ?? s.connection;
   return (
     <>
       <DetailHeader title={s.displayName} name={s.name} status={<Status ready={s.ready} text={s.ready === "True" ? "Running" : undefined} />}
-        actions={<>{test}
-          {admin && s.changedTools.length > 0 && <Button className="w-auto" disabled={deleted || approve.isPending} onClick={() => approve.mutate(read.current!.version)}>Approve changed tools</Button>}</>} />
-      {approve.isError && <p className="mb-3 text-bad" role="alert">{approve.error.message}</p>}
+        actions={test} />
       <Problems items={serverProblems(s)} tone={s.ready === "False" ? "bad" : "warn"} />
       <Facts items={[
         [s.url ? "URL" : "Image", <span className="font-mono">{s.url || s.image}</span>],
         ["Transport", s.transport],
         ["Sign-in", s.connection ? `Each person signs in to ${app} with their own account` : "Shared: one identity for everyone"],
         ["Front door", s.frontDoor ? "On for this server. The public front door must also be on in the install." : "Off"],
-        ["Tools", `${s.tools.length}${s.changedTools.length ? `, ${s.changedTools.length} changed or new` : ""}`],
+        ["Tools", <>{s.tools.length}{s.changedTools.length > 0 && <>, {s.changedTools.length} changed or new. <Link to={pageHref(s.name)} hash="tools" className={linkClass}>Review changed tools</Link>{admin ? "" : " (an admin approves them)"}</>}</>],
         ["Approved by", s.approvedBy || (s.gitManaged ? "A pull request" : "Added directly")],
       ]} />
       <WhoCanUse s={s} />
@@ -92,6 +85,66 @@ export function ServerQuickLook({ name, onClose, onShowQueue, waiting }: { name:
   );
 }
 
+// One field of a changed tool: what it says now and, when it changed, the lines that differ from the approved one.
+function FieldView({ f, c }: { f: ToolChange["fields"][number]; c: ToolChange }) {
+  const now = prettyJSON(f.now);
+  const lines = f.changed && f.was !== undefined && f.was !== "" ? lineDiff(prettyJSON(f.was), now) : now.map((text) => ({ kind: f.changed ? "add" as const : "same" as const, text }));
+  const mark = { same: "  ", add: "+ ", del: "- " };
+  const tone = { same: "text-muted", add: "bg-ok/15 text-text", del: "bg-bad/15 text-text" };
+  return (
+    <div className="mt-2" data-testid={`field-${c.name}-${f.name}`}>
+      <p className="text-small font-medium">{fieldLabel(f.name)} <span className={f.changed ? "text-warn" : "text-muted"}>{f.changed ? (c.kind === "new" || c.noEarlier ? "to approve" : "changed") : "unchanged"}</span></p>
+      <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md border border-line-soft p-2 font-mono text-small">
+        {lines.map((l, i) => <span key={i} className={`block ${tone[l.kind]}`}>{mark[l.kind]}{l.text}</span>)}
+      </pre>
+    </div>
+  );
+}
+
+// The tools that wait for approval, each with every field that the approval covers and what changed since the last approval. The admin
+// approves from here and from nowhere else, so what the approval covers is on the screen when it is pressed. The page keeps the definitions
+// it first showed; if the server changes them again, it says so and offers the new ones instead of approving what was not read (issue 665).
+function ChangedTools({ s }: { s: ServerView }) {
+  const admin = useMe().data?.role === "admin";
+  const deleted = useDeleted();
+  const { approve } = useServerActions(s.name);
+  const shown = useRef<ServerView>(undefined);
+  const [, again] = useState(0);
+  if (s.changedTools.length === 0) shown.current = undefined;
+  else if (shown.current?.name !== s.name) shown.current = s;
+  const read = shown.current;
+  if (!read) return null;
+  const stale = read.toolsVersion !== s.toolsVersion;
+  const changes = read.toolChanges ?? [];
+  return (
+    <div className="mb-4 rounded-md border border-warn p-3" data-testid="changed-tools">
+      <h3 className="font-medium">Waiting for approval: {read.changedTools.join(", ")}</h3>
+      <p className="text-small text-muted">The gateway hides these tools and refuses calls to them. An approval covers the name, description, title, input and output schema and annotations shown here.</p>
+      {changes.map((c) => (
+        <section key={c.name} className="mt-3 border-t border-line-soft pt-2" data-testid={`change-${c.name}`}>
+          <h4 className="font-mono text-small">{c.name} <span className="font-sans text-warn">{c.kind === "new" ? "New tool" : "Changed since the last approval"}</span></h4>
+          {c.noEarlier && <p className="text-small text-muted">The approved definition was not recorded, so everything is shown as changed.</p>}
+          {c.tooLarge ? <p className="text-small text-warn">This definition is {c.tooLarge} bytes, too large to show. Approving it approves all of it. Read it from the server before you approve.</p> : null}
+          {c.notRecorded && <p className="text-small text-warn">The controller did not record this definition. Wait for it to read the tools again.</p>}
+          {c.fields.map((f) => <FieldView key={f.name} f={f} c={c} />)}
+        </section>
+      ))}
+      {changes.length < read.changedTools.length && <p className="mt-2 text-small text-warn">The console shows no definition for: {read.changedTools.filter((n) => !changes.some((c) => c.name === n)).join(", ")}.</p>}
+      {admin && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <Button className="w-auto" disabled={deleted || approve.isPending || stale} onClick={() => approve.mutate(read.toolsVersion)}>Approve changed tools</Button>
+          {stale && <>
+            <span className="text-small text-warn" role="alert">The tools changed after this page showed them.</span>
+            <Button variant="outline" className="w-auto" onClick={() => { shown.current = s; again((n) => n + 1); }}>Show the new definitions</Button>
+          </>}
+        </div>
+      )}
+      {!admin && <p className="mt-3 text-small text-muted">An admin approves these tools.</p>}
+      {approve.isError && <p className="mt-2 text-bad" role="alert">{approve.error.message}</p>}
+    </div>
+  );
+}
+
 // Section 5: each tool with its state; an admin reads the tools of a per-person server with their own account.
 function Tools({ s }: { s: ServerView }) {
   const admin = useMe().data?.role === "admin";
@@ -100,6 +153,7 @@ function Tools({ s }: { s: ServerView }) {
   return (
     <Section id="tools" title="Tools">
       <p className="mb-2 text-small text-muted">Clients see these tools as <span className="font-mono">{s.name}_&lt;tool&gt;</span>.</p>
+      <ChangedTools s={s} />
       {s.connection && (
         <p className="mb-3 flex flex-wrap items-center gap-2 text-small" data-testid={`reader-${s.name}`}>
           {s.reader && s.toolsRead === "True" ? <span>Tools read with {s.reader}'s account{s.toolsReadAt && `, ${new Date(s.toolsReadAt).toLocaleString()}`}</span>

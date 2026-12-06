@@ -336,6 +336,8 @@ assert r==[{'from':[{'podSelector':{'matchLabels':{'gateway.networking.k8s.io/ga
 ! grep -q 'ambit.ingress' <<<"$dflt" || { echo "FAIL chart: no ambit.ingress attribute without the front door"; exit 1; }
 ! grep -q -- '--public-gateway' <<<"$dflt" || { echo "FAIL chart: no controller flag without the front door"; exit 1; }
 fd=$(fdt) || { echo "FAIL chart: the front door values must render"; exit 1; }
+! fdt --set frontDoor.service.externalTrafficPolicy=local >/dev/null 2>&1 || { echo "FAIL chart: a bad frontDoor.service.externalTrafficPolicy must fail the render"; exit 1; }
+[ "$fd" = "$(fdt --set frontDoor.service.externalTrafficPolicy=Local)" ] || { echo "FAIL chart: the default front door render must equal an explicit Local"; exit 1; }
 check_fd() { uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]

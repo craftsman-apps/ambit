@@ -9,12 +9,12 @@ export const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
 export const NOW = new Date("2026-11-25T10:00:00Z");
 
 export type Agent = { stopRequestedAt?: string; stoppedAt?: string; stopUnlisted?: boolean; stopNotConfirmedAt?: string; orphanedAt?: string; name: string; displayName: string; owner: string; mode: "person" | "itself"; group?: string; identity?: string; platform: string;
-  scope: string[]; connectionConsent: string[]; state: string; rev: number; created: string; createdBy: string; manageable: boolean };
+  scope: string[]; connectionConsent: string[]; state: string; rev: number; version: string; created: string; createdBy: string; manageable: boolean };
 export type Key = { id: string; name: string; prefix: string; scope: "mcp"; created: string; expires: string; until: string; lastUsed: string | null; status: string; stopsBecause: string;
   agent: string; sourceRanges?: string[] };
 
 export const agent = (o: Partial<Agent> & { name: string }): Agent => ({
-  displayName: o.name, owner: "user09@example.com", mode: "person", platform: "grok", scope: [], connectionConsent: [], state: "active", rev: 1,
+  displayName: o.name, owner: "user09@example.com", mode: "person", platform: "grok", scope: [], connectionConsent: [], state: "active", rev: 1, version: "u1.1",
   created: "2026-11-20T09:00:00Z", createdBy: "user09@example.com", manageable: true, ...o });
 export const key = (o: Partial<Key> & { id: string; agent: string }): Key => ({
   name: "connector", prefix: "ambit_AbCdE", scope: "mcp", created: "2026-11-20T09:00:00Z", expires: "2027-02-18T09:00:00Z", until: "2027-02-18T09:00:00Z",
@@ -88,7 +88,15 @@ export async function setup(page: Page, o: Setup = {}) {
         if (a.state === "stopping" && !a.stopNotConfirmedAt && ++polls >= (o.confirmAfter ?? 2)) { a.state = "stopped"; a.stoppedAt = "2026-11-25T10:00:08Z"; }
         return json(route, { ...a, keys: keys.filter((k) => k.agent === a.name) });
       }
-      if (m === "PATCH") { Object.assign(a, req.postDataJSON()); return json(route, a); }
+      if (m === "PATCH") {
+        // like the console: a change must carry the version of the agent it was made from
+        const { version, ...change } = req.postDataJSON();
+        if (!version) return json(route, { error: "This request has no version of the agent. Reload the page and make your change again." }, 400);
+        if (version !== a.version) return json(route, { error: "This agent was changed after you opened the form. Reload the page and make your change again." }, 409);
+        Object.assign(a, change);
+        a.version = `u1.${Number(a.version.split(".")[1]) + 1}`;
+        return json(route, a);
+      }
       if (m === "DELETE") { agents.splice(agents.indexOf(a), 1); return route.fulfill({ status: 204 }); }
     }
     const own = p.match(/^\/api\/agents\/([^/]+)\/owner$/);

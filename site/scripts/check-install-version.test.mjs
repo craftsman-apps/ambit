@@ -23,9 +23,15 @@ test('an old version fails and names file, line and version', () => {
   const p = installVersionProblems(CL, pages({'docs/install.md': 'a\nb\nhelm install --version 0.1.0\n' + good}));
   assert.deepEqual(p, ['docs/install.md:3: install version 0.1.0, latest release is 0.2.2']);
 });
-test('each of the three patterns is checked', () => {
-  const old = 'releases/download/v0.1.0 --version 0.1.0 cmd/ambit@v0.1.0';
-  assert.equal(installVersionProblems(CL, pages({'docs/quick-start.md': old})).length, 3);
+test('each of the four patterns is checked', () => {
+  const old = 'releases/download/v0.1.0 --version 0.1.0 cmd/ambit@v0.1.0 ghcr.io/o/ambit-console:0.1.0';
+  assert.equal(installVersionProblems(CL, pages({'docs/quick-start.md': old})).length, 4);
+});
+test('the image tag in the example workflow is checked: an old tag fails, the latest passes', () => {
+  const wf = 'deploy/argocd/ambit-validate-workflow.yaml';
+  assert.deepEqual(installVersionProblems(CL, pages({[wf]: 'ghcr.io/o/ambit-console:0.2.2 validate /repo/ambit'})), []);
+  assert.deepEqual(installVersionProblems(CL, pages({[wf]: 'a\nghcr.io/o/ambit-console:0.1.0 validate /repo/ambit'})), [`${wf}:2: install version 0.1.0, latest release is 0.2.2`]);
+  assert.ok(PAGES.includes(wf));
 });
 test('a required page with no match fails; quick-start may have none', () => {
   assert.equal(installVersionProblems(CL, pages({'docs/install-by-hand.md': 'no versions here'})).length, 1);

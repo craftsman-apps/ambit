@@ -480,7 +480,7 @@ type toolCapture struct {
 
 const (
 	maxCapturedAnswer = 16 << 20 // like go-sdk's longest frame
-	maxCapturedTotal  = 64 << 20 // all the tools of all the pages, each counted with toolOverhead
+	maxCapturedTotal  = 16 << 20 // all the tools of all the pages, each counted with toolOverhead
 	maxCapturedTools  = 10000    // all the tools of all the pages: a Server's status cannot hold many more
 	toolOverhead      = 1 << 10  // what a decoded tool costs besides its text: 16 MiB of {} gave 588 MiB on the heap
 )
@@ -490,6 +490,12 @@ const (
 // event stream, an error) is nothing to keep either. Keys are read exactly, like go-sdk reads them. The tools are read one by one, so
 // that a message of many empty tools stops at maxCapturedTools and is not held in memory.
 func (c *toolCapture) add(msg []byte) {
+	c.mu.Lock()
+	done := c.bad
+	c.mu.Unlock()
+	if done { // the capture is not used any more: read nothing more
+		return
+	}
 	var m map[string]json.RawMessage
 	if json.Unmarshal(bytes.TrimSpace(msg), &m) != nil {
 		return
@@ -689,6 +695,10 @@ type ConsoleTools struct {
 	HTTP *http.Client
 }
 
+// maxConsoleAnswer is the most that the controller reads of the console's answer: up to 1.5 MiB of definitions (maxReadDefinitions, which
+// escaping can double) and, for 300 or more tools, their descriptions of 2 KiB (escaped too) and the rest of each tool.
+const maxConsoleAnswer = 16 << 20
+
 // List returns ErrNoReader when the console has no reader for the server: 404 (no reader, or the
 // console has not seen the Server yet) and 409 (not bound to its connection). Other failures are
 // ordinary errors, so the controller retries.
@@ -716,7 +726,7 @@ func (c ConsoleTools) List(ctx context.Context, s v1.Server) ([]v1.Tool, error) 
 	var out struct {
 		Tools []v1.Tool `json:"tools"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxConsoleAnswer)).Decode(&out); err != nil {
 		return nil, err
 	}
 	return out.Tools, nil

@@ -1,0 +1,1 @@
+- **Chart: `frontDoor.service.externalTrafficPolicy` is checked.** Only `Cluster` or `Local` is allowed; any other value (for example `local`) now fails the render. The default (`Local`) does not change.

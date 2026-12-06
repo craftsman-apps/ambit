@@ -27,8 +27,10 @@ lockf /tmp/ambit-kind.lock sh -c 'make image install && test/step7.sh'
 `helm upgrade ambit charts/ambit` in the scripts sets `console.url` to `BASE` on your cluster, because `ambit check --deep`
 takes the address of its test call from it.
 
-The Keycloak files in `test/keycloak/` still name port 8080 in their host names and redirect addresses. Until they follow
-`BASE` too, a script that needs Keycloak works only on a cluster whose host port is 8080.
+The test files that name the host (`test/keycloak/keycloak.yaml`, `test/keycloak/values-sso.yaml`,
+`test/connections/objects.yaml`, `test/tls/values-tls.yaml`) keep port 8080 (and 8443 for https) in the repository.
+The scripts apply a copy with your ports: `rendered FILE` in `test/lib.sh` writes it, and the `helm` function there
+passes the copy to Helm. In your own commands, apply `"$(rendered test/keycloak/keycloak.yaml)"`, not the file.
 
 ## What `AMBIT_ALLOW_DEFAULT_PORT=1` does
 

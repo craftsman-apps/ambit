@@ -10,6 +10,7 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
@@ -142,7 +143,7 @@ func TestOneFailedStatusWriteDoesNotStopTheOthers(t *testing.T) {
 	for _, o := range []client.Object{
 		&v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "a-crm", Namespace: ns}, Spec: v1.ServerSpec{URL: "https://crm.example.com/mcp"}},
 		&v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "b-wiki", Namespace: ns}, Spec: v1.ServerSpec{URL: "https://wiki.example.com/mcp"}},
-		&v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: ns}, Spec: v1.BudgetSpec{Group: "eng"}},
+		&v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: ns}, Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100)}},
 	} {
 		if err := envClient.Create(ctx, o); err != nil {
 			t.Fatal(err)

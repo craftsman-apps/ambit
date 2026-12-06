@@ -4,7 +4,7 @@ export type AgentMode = "person" | "itself";
 export type AgentState = "pending" | "active" | "stopping" | "stopped" | "deleting";
 export type AgentView = {
   name: string; displayName: string; owner: string; mode: AgentMode; group?: string; identity?: string;
-  platform: string; scope: string[]; connectionConsent: string[]; state: AgentState; rev: number;
+  platform: string; scope: string[]; connectionConsent: string[]; state: AgentState; rev: number; version: string;
   created: string; createdBy: string; manageable: boolean;
   // The stop (docs/agents.md): measured by the console. Stopped only when every Gateway confirmed it.
   stopRequestedAt?: string; stoppedAt?: string; stopUnlisted?: boolean; stopNotConfirmedAt?: string; orphanedAt?: string;

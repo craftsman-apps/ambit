@@ -96,14 +96,14 @@ func TestAgentsAPI(t *testing.T) {
 		t.Errorf("my keys: %s", r.Body)
 	}
 	// patch: scope change; others refused
-	r = f.call(t, "PATCH", "/api/agents/"+a.Name, ana, map[string]any{"scope": []string{"wiki"}})
+	r = f.call(t, "PATCH", "/api/agents/"+a.Name, ana, map[string]any{"scope": []string{"wiki"}, "version": a.Version})
 	if r.Code != 200 || !strings.Contains(r.Body.String(), `"rev":2`) {
 		t.Fatalf("patch: %d %s", r.Code, r.Body)
 	}
-	if r := f.call(t, "PATCH", "/api/agents/"+a.Name, bob, map[string]any{"scope": []string{"wiki"}}); r.Code != http.StatusNotFound {
+	if r := f.call(t, "PATCH", "/api/agents/"+a.Name, bob, map[string]any{"scope": []string{"wiki"}, "version": a.Version}); r.Code != http.StatusNotFound {
 		t.Errorf("bob patches: %d", r.Code)
 	}
-	if r := f.call(t, "PATCH", "/api/agents/"+a.Name, ana, map[string]any{"owner": "bob@acme.com"}); r.Code != http.StatusBadRequest {
+	if r := f.call(t, "PATCH", "/api/agents/"+a.Name, ana, map[string]any{"owner": "bob@acme.com", "version": a.Version}); r.Code != http.StatusBadRequest {
 		t.Errorf("a person cannot give an agent away: %d", r.Code)
 	}
 	// itself mode: admins

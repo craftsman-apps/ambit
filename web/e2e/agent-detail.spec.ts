@@ -269,6 +269,25 @@ test.describe("the page of an active agent", () => {
     await expect(page.getByTestId("agents-empty")).toBeVisible();
   });
 
+  test("Save connections: an agent that changed after the boxes were ticked drops the draft, and a save sends the version the draft was made on (#666)", async ({ page }) => {
+    const agents = [mine()];
+    const seen: Setup["seen"] = [];
+    await setup(page, { agents, seen });
+    await page.goto("/agents/grok-bot-x7k2pq");
+    const consent = page.getByTestId("consent");
+    const slack = consent.getByLabel("May use my Slack connection");
+    await slack.check();
+    await expect(consent.getByRole("button", { name: "Save connections" })).toBeEnabled();
+    agents[0].scope = ["wiki"]; // another session narrows the scope: the version is new, the consent is the same
+    agents[0].version = "u1.2";
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await expect(slack).not.toBeChecked(); // the old draft is gone
+    await expect(consent.getByRole("button", { name: "Save connections" })).toBeDisabled();
+    await slack.check();
+    await consent.getByRole("button", { name: "Save connections" }).click();
+    expect(await sent(seen, "PATCH", "/api/agents/grok-bot-x7k2pq")).toEqual({ connectionConsent: ["slack"], version: "u1.2" });
+  });
+
   test("Save connections: none ticked by default; the owner ticks one and saves; it gives nothing alone", async ({ page }) => {
     const seen: Setup["seen"] = [];
     await setup(page, { agents: [mine()], seen });
@@ -283,7 +302,7 @@ test.describe("the page of an active agent", () => {
     await expect(consent.getByRole("button", { name: "Save connections" })).toBeDisabled();
     await slack.check();
     await consent.getByRole("button", { name: "Save connections" }).click();
-    expect(await sent(seen, "PATCH", "/api/agents/grok-bot-x7k2pq")).toEqual({ connectionConsent: ["slack"] });
+    expect(await sent(seen, "PATCH", "/api/agents/grok-bot-x7k2pq")).toEqual({ connectionConsent: ["slack"], version: "u1.1" });
     await expect(consent.getByText("Saved.")).toBeVisible();
     await expect(consent.getByLabel("May use my Slack connection")).toBeChecked();
     await snap(page, "agents-consent");
@@ -467,7 +486,7 @@ test.describe("the Change page (issue 505: the shared name field and field error
     await form.getByLabel("Name", { exact: true }).fill("Grok Bot for support");
     await form.getByLabel("All tools of wiki").check();
     await form.getByRole("button", { name: "Save" }).click();
-    expect(await sent(seen, "PATCH", "/api/agents/grok-bot-x7k2pq")).toEqual({ displayName: "Grok Bot for support", platform: "grok", scope: ["crm/read_contact", "wiki"] });
+    expect(await sent(seen, "PATCH", "/api/agents/grok-bot-x7k2pq")).toEqual({ displayName: "Grok Bot for support", platform: "grok", scope: ["crm/read_contact", "wiki"], version: "u1.1" });
     await expect(page).toHaveURL(/\/agents\/grok-bot-x7k2pq$/);
     await expect(section(page, "scope")).toContainText("wiki (all tools)");
     await expect(page.getByRole("heading", { level: 1, name: "Grok Bot for support" })).toBeVisible();
@@ -633,9 +652,15 @@ test.describe("edge cases of the agent page (#574)", () => {
     await expect(page.getByTestId("changed-elsewhere")).toHaveCount(0);
     agents[0].displayName = "Renamed elsewhere";
     agents[0].rev += 1;
+    agents[0].version = "u1.2";
     await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
     await expect(page.getByTestId("changed-elsewhere")).toContainText("This agent was changed elsewhere");
+    await expect(page.getByTestId("changed-elsewhere")).toContainText("Saving is refused");
     await expect(form.getByLabel("Name", { exact: true })).toHaveValue("My own new name");
+    // Save sends the version of the page that was opened: the console refuses it, and the change elsewhere stays (#666)
+    await form.getByRole("button", { name: "Save" }).click();
+    await expect(form.getByRole("alert")).toContainText("changed after you opened the form");
+    expect(agents[0].displayName).toBe("Renamed elsewhere");
     await page.getByRole("button", { name: "Start again from the agent as it is now" }).click();
     await expect(page.getByRole("form", { name: "Change the agent" }).getByLabel("Name", { exact: true })).toHaveValue("Renamed elsewhere");
     await expect(page.getByTestId("changed-elsewhere")).toHaveCount(0);
@@ -702,13 +727,14 @@ test.describe("edge cases of the agent page (#574)", () => {
     await setup(page, { agents });
     await page.route("**/api/agents/grok-bot-x7k2pq", async (r) => {
       if (r.request().method() !== "PATCH") return r.fallback();
-      await new Promise((ok) => setTimeout(ok, 1500));
-      return r.fallback();
+      await new Promise((ok) => setTimeout(ok, 1500)); // the console took the save at once, and answers late
+      return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(agents[0]) });
     });
     await page.goto("/agents/grok-bot-x7k2pq/edit");
     const form = page.getByRole("form", { name: "Change the agent" });
     await form.getByRole("button", { name: "Save" }).click(); // a save is running
-    agents[0].displayName = "Renamed elsewhere"; // rev is not changed by a rename
+    agents[0].displayName = "Renamed elsewhere"; // rev is not changed by a rename; the version is
+    agents[0].version = "u1.2";
     await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
     const again = page.getByRole("button", { name: "Start again from the agent as it is now" });
     await expect(page.getByTestId("changed-elsewhere")).toBeVisible();
@@ -722,6 +748,7 @@ test.describe("edge cases of the agent page (#574)", () => {
     await page.goto("/agents/grok-bot-x7k2pq/edit");
     await expect(page.getByRole("form", { name: "Change the agent" })).toBeVisible();
     agents[0].displayName = "Renamed elsewhere";
+    agents[0].version = "u1.2";
     await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
     await page.getByRole("button", { name: "Start again from the agent as it is now" }).click();
     await expect(page.getByRole("form", { name: "Change the agent" }).getByLabel("Name", { exact: true })).toBeFocused();

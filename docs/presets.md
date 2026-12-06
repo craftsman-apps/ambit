@@ -188,9 +188,13 @@ account for this.
 - A server that lists a tool name twice with different definitions gets `ToolsRead=False`, reason `DuplicateToolName`
   (also a server that is not per person): the name is hidden until the server lists it once.
 - Until a reader's account has read the tools once, tool pinning is off for that server: its tools are usable,
-  but a changed or new tool is not detected. The server has the condition `ToolsPinned=False`, reason
-  `NotPinned`, and the Servers page shows "Tool pinning off". The first read pins the tools; from then on
-  pinning works as for any other server, also when the reader is cleared later.
+  but a changed or new tool is not detected. This is also so while no reader is chosen, and when every attempt to
+  read has failed. The server has the condition `ToolsPinned=False`, reason `NotPinned`, and the Servers page shows
+  "Tool pinning off". The first successful read pins the tools, and the server keeps that fact in
+  `status.toolsReadOnce`. From then on pinning works as for any other server, also when the reader is cleared
+  later: a later read that fails, lists no tool, or gives another reason hides the tools that have no approval
+  (it never turns pinning off). If the first successful read lists no tool, the tools that appear later are pinned
+  at their first read, as on a shared server.
 
 Known limit: with protection on, a tool that is hidden from one user's list can still be called by name, if
 the vendor shows that user a different definition than it shows the reader. Calls are checked against the

@@ -740,6 +740,13 @@ func (b *captureBody) line(l []byte) {
 	}
 }
 
+// PerPersonUnpinned reports a per-person server (spec.connection) whose tools no reader has read: nothing is approved and nothing was
+// ever read, so its tools pass without pinning. Once a reader has read it (ToolsReadOnce) or an approval exists, it is pinned like a
+// shared server: a tool without an approval is hidden and refused, whatever a later read returns.
+func PerPersonUnpinned(s v1.Server) bool {
+	return s.Spec.Connection != "" && len(s.Status.ApprovedTools) == 0 && !s.Status.ToolsReadOnce
+}
+
 // errToolsNotRead: this lister does not read the server's tools (per-user server, no console configured).
 var errToolsNotRead = errors.New("tools are not read")
 

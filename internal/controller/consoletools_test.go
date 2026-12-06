@@ -192,6 +192,100 @@ func TestNoConsoleURLSetsNoToolsRead(t *testing.T) {
 	}
 }
 
+// A per-person server that a reader has read once stays pinned: an empty read, a failed read and a changed reason hide its tools
+// (they never turn pinning off), and the status keeps the fact. A server that no reader has read stays unpinned.
+func TestPerPersonServerReadOnceStaysPinned(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-reader-once"
+	namespace(t, ns)
+	ctx := t.Context()
+	s := perUserEnv(ns)
+	if err := envClient.Create(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	var tools []v1.Tool
+	var next error = ErrNoReader
+	now := time.Now()
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, ToolsRefresh: time.Nanosecond,
+		Now:       func() time.Time { return now },
+		ListTools: func(context.Context, v1.Server) ([]v1.Tool, error) { return tools, next }}
+	pass := func() {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(toolsRetry)
+		if err := envClient.Get(ctx, client.ObjectKeyFromObject(s), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass() // no reader was ever set: nothing was read, so pinning stays off
+	if s.Status.ToolsReadOnce {
+		t.Fatal("toolsReadOnce set without a read")
+	}
+	if c := meta.FindStatusCondition(s.Status.Conditions, "ToolsPinned"); c == nil || c.Reason != "NotPinned" {
+		t.Fatalf("cond %+v", c)
+	}
+	next = errors.New("console tools: status 502") // a failed first read is not a read
+	pass()
+	if s.Status.ToolsReadOnce {
+		t.Fatal("toolsReadOnce set by a failed read")
+	}
+	next, tools = nil, []v1.Tool{{Name: "get_issue", Fingerprint: "f1"}}
+	pass()
+	if !s.Status.ToolsReadOnce || len(s.Status.ApprovedTools) != 1 {
+		t.Fatalf("after the first read: %+v", s.Status)
+	}
+	// the approvals go away (an admin edit, or a status written by an older version): the fact keeps the server pinned
+	s.Status.ApprovedTools = nil
+	if err := envClient.Status().Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	next, tools = nil, nil // an empty read
+	pass()
+	if !s.Status.ToolsReadOnce {
+		t.Fatal("an empty read cleared toolsReadOnce")
+	}
+	if c := meta.FindStatusCondition(s.Status.Conditions, "ToolsPinned"); c == nil || c.Reason != "NotRead" || strings.Contains(c.Message, "pinning is off") {
+		t.Fatalf("after an empty read: %+v", c)
+	}
+	next = errors.New("console tools: status 502") // a failed read
+	pass()
+	next = ErrNoReader // the reader was taken away: the reason changes
+	pass()
+	if c := meta.FindStatusCondition(s.Status.Conditions, "ToolsRead"); c == nil || c.Reason != "ReaderUnavailable" || !s.Status.ToolsReadOnce {
+		t.Fatalf("after the reader went: %+v once=%v", c, s.Status.ToolsReadOnce)
+	}
+	if c := meta.FindStatusCondition(s.Status.Conditions, "ToolsPinned"); c == nil || c.Reason == "NotPinned" {
+		t.Fatalf("ToolsPinned %+v", c)
+	}
+}
+
+// A per-person server that was approved before toolsReadOnce existed gets the fact on the first pass.
+func TestPerPersonServerWithApprovalsGetsReadOnce(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-reader-once-old"
+	namespace(t, ns)
+	ctx := t.Context()
+	s := perUserEnv(ns)
+	if err := envClient.Create(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	s.Status.ApprovedTools = []v1.ToolPin{{Name: "get_issue", Fingerprint: "f1"}}
+	if err := envClient.Status().Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, ToolsRefresh: time.Nanosecond,
+		ListTools: func(context.Context, v1.Server) ([]v1.Tool, error) { return nil, ErrNoReader }}
+	if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	_ = envClient.Get(ctx, client.ObjectKeyFromObject(s), s)
+	if !s.Status.ToolsReadOnce {
+		t.Fatalf("status %+v", s.Status)
+	}
+}
+
 // The answer of the console for a server with many tools of quote-heavy descriptions (and definitions) is above 4 MiB and is still read.
 func TestConsoleToolsReadsALargeAnswer(t *testing.T) {
 	var tools []v1.Tool

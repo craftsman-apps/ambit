@@ -184,6 +184,8 @@ func TestPinsSharedAndPerPersonServersWithoutApprovals(t *testing.T) {
 	approvedPerPerson := perPerson.DeepCopy()
 	approvedPerPerson.Status.ApprovedTools = []v1.ToolPin{{Name: "get_customer", Fingerprint: good}}
 	approvedPerPerson.Status.Tools = []v1.Tool{{Name: "get_customer", Fingerprint: good}}
+	readPerPerson := perPerson.DeepCopy()
+	readPerPerson.Status.ToolsReadOnce = true
 	for _, c := range []struct {
 		name         string
 		s            *v1.Server
@@ -193,6 +195,7 @@ func TestPinsSharedAndPerPersonServersWithoutApprovals(t *testing.T) {
 		{"shared, tools not read", shared, true, 0},
 		{"per-person, no reader", perPerson, false, 0},
 		{"per-person, approved tools", approvedPerPerson, true, 1},
+		{"per-person, read once, nothing approved", readPerPerson, true, 0},
 	} {
 		approved, _, pinned := KubePins{Client: pinReader{obj: c.s}, Namespace: "ambit-system"}.Pins(t.Context(), c.s.Name)
 		if pinned != c.wantPinned || len(approved) != c.wantApproved {
@@ -220,6 +223,29 @@ func TestPinsSharedAndPerPersonServersWithoutApprovals(t *testing.T) {
 	}
 }
 
+// A per-person server that a reader has read once stays pinned when a later read is empty, fails, or gives another reason
+// (the status keeps the tools and the fact; the ToolsRead condition may say anything): with nothing approved every tool is
+// hidden and every call refused, and a tool that is approved stays usable.
+func TestPinsPerPersonServerReadOnceStaysPinned(t *testing.T) {
+	list := `{"tools":[{"name":"get_customer","description":"Look up a customer","inputSchema":` + schema + `}]}`
+	for _, reason := range []string{"", "Read", "ReadFailed", "ReaderUnavailable", "DuplicateToolName"} {
+		p := &v1.Server{Spec: v1.ServerSpec{URL: "https://mcp.example.com", Connection: "github"}, Status: v1.ServerStatus{ToolsReadOnce: true}}
+		p.Name = "github"
+		if reason != "" {
+			p.Status.Conditions = []metav1.Condition{{Type: "ToolsRead", Status: metav1.ConditionFalse, Reason: reason}}
+		}
+		g := &Guard{Pins: KubePins{Client: pinReader{obj: p}, Namespace: "ambit-system"}, Masker: Builtin{}}
+		res, _ := g.CheckResponse(t.Context(), &extmcp.McpResponse{ServiceNames: []string{"github"}, Method: "tools/list", McpResponse: []byte(list)})
+		if m := res.GetMutated(); m == nil || strings.Contains(string(m), "get_customer") {
+			t.Errorf("reason %q: tool listed: %v", reason, res)
+		}
+		call, _ := g.CheckRequest(t.Context(), &extmcp.McpRequest{ServiceNames: []string{"github"}, Method: "tools/call", McpRequest: []byte(`{"name":"get_customer","arguments":{}}`)})
+		if call.GetError() == nil {
+			t.Errorf("reason %q: call passed: %v", reason, call)
+		}
+	}
+}
+
 // #675: a name that the controller found twice with different definitions is not listed in the status (or, from an older version, is
 // listed twice): calls to it are refused, the list does not offer it, and a per-person server whose first read found such a name is not
 // left unpinned.
@@ -241,8 +267,8 @@ func TestPinsRefuseANameWithTwoDefinitions(t *testing.T) {
 	if m := res.GetMutated(); m == nil || strings.Contains(string(m), `"export"`) || !strings.Contains(string(m), "get_customer") {
 		t.Errorf("the list offered a name the controller did not list: %v", res)
 	}
-	// a per-person server without pins is usable, unless the controller says it found a name twice
-	p := &v1.Server{Spec: v1.ServerSpec{URL: "https://mcp.example.com", Connection: "github"}, Status: v1.ServerStatus{Conditions: []metav1.Condition{{Type: "ToolsRead", Status: metav1.ConditionFalse, Reason: "DuplicateToolName"}}}}
+	// a per-person server without pins is pinned once a reader has read it, whatever its condition says now
+	p := &v1.Server{Spec: v1.ServerSpec{URL: "https://mcp.example.com", Connection: "github"}, Status: v1.ServerStatus{ToolsReadOnce: true, Conditions: []metav1.Condition{{Type: "ToolsRead", Status: metav1.ConditionFalse, Reason: "DuplicateToolName"}}}}
 	p.Name = "github"
 	if approved, _, pinned := (KubePins{Client: pinReader{obj: p}, Namespace: "ambit-system"}).Pins(t.Context(), "github"); !pinned || len(approved) != 0 {
 		t.Errorf("per-person server with a duplicate name: pinned=%v approved=%v", pinned, approved)

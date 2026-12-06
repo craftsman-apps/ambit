@@ -74,7 +74,7 @@ type ServerView struct {
 	ToolChanges []ToolChange `json:"toolChanges"`
 	// ToolsVersion names the tool definitions that the page shows (toolsVersion). Approving sends it back, so only what the admin read is approved.
 	ToolsVersion string `json:"toolsVersion"`
-	// ToolPinningOff: a per-person server with no approved tool definitions (no admin's account has read its tools).
+	// ToolPinningOff: a per-person server that no admin's account has read yet and with no approved tool definitions.
 	// Its tools are usable, but a changed or new tool is not detected (issue 300).
 	ToolPinningOff bool `json:"toolPinningOff"`
 	// FrontDoor: the server is marked for the public front door, acknowledged, and has no per-person sign-in (the
@@ -194,7 +194,7 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 		v := ServerView{Name: s.Name, DisplayName: s.Spec.DisplayName, Image: s.Spec.Image, URL: s.Spec.URL, Connection: s.Spec.Connection, Transport: s.Spec.Transport,
 			Ready: "Unknown", Tools: listedTools(s.Status.Tools), RequestedBy: s.Annotations[requestedByKey], ApprovedBy: s.Annotations[approvedByKey],
 			AddedBy: s.Annotations[addedByKey], GitManaged: gitManaged(s.Annotations), Rules: []string{}, ChangedTools: changedTools(s), ToolChanges: toolChanges(s), ToolsVersion: toolsVersion(s),
-			ToolPinningOff: s.Spec.Connection != "" && len(s.Status.ApprovedTools) == 0,
+			ToolPinningOff: controller.PerPersonUnpinned(s),
 			FrontDoor:      controller.OnFrontDoor(s)}
 		if v.Tools == nil {
 			v.Tools = []v1.Tool{}

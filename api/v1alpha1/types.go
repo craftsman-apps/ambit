@@ -433,6 +433,12 @@ type ServerStatus struct {
 	// definition differs, or a new tool, is hidden and refused until an admin approves it again.
 	// +optional
 	ApprovedTools []ToolPin `json:"approvedTools,omitempty"`
+	// ToolsReadOnce is true once a reader has read this server's tools successfully, even if the list was empty. A
+	// per-person server (spec.connection) counts as pinned from then on, so an empty or failed later read hides its
+	// tools instead of letting them pass. It is never cleared. A per-person server that no reader has read stays
+	// unpinned. Set by ambit-controller.
+	// +optional
+	ToolsReadOnce bool `json:"toolsReadOnce,omitempty"`
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }

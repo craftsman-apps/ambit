@@ -6,7 +6,6 @@ import (
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/controller"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -26,14 +25,14 @@ func (k KubePins) Pins(ctx context.Context, server string) (approved, current ma
 		slog.Error("guard: cannot read the Server; its tools are refused", "server", server, "err", err)
 		return map[string]string{}, map[string]string{}, true
 	}
+	if controller.PerPersonUnpinned(s) {
+		// A per-person server that no reader has read: usable without pinning (issue 300, option C). The controller's
+		// ToolsPinned=False (NotPinned) condition and the Servers page show it. Once a reader has read it, it is pinned.
+		return nil, nil, false
+	}
 	if len(s.Status.ApprovedTools) == 0 {
-		if c := meta.FindStatusCondition(s.Status.Conditions, "ToolsRead"); s.Spec.Connection != "" && (c == nil || c.Reason != "DuplicateToolName") {
-			// A per-person server whose tools no admin has read: usable without pinning (issue 300, option C). The
-			// controller's ToolsPinned=False (NotPinned) condition and the Servers page show it.
-			return nil, nil, false
-		}
-		// A shared server whose tools have not been read yet: nothing is approved, so its tools are hidden and refused
-		// until the controller reads (and so pins) them.
+		// A server with nothing approved (shared and not read yet, or read and left without approvals): its tools are
+		// hidden and refused until the controller reads (and so pins) them or an admin approves them.
 		return map[string]string{}, map[string]string{}, true
 	}
 	approved, current = map[string]string{}, map[string]string{}

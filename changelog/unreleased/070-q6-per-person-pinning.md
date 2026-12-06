@@ -1,0 +1,1 @@
+- A per-person server that a reader has read once now stays pinned: a later read that lists nothing, fails, or gives another reason hides the tools without an approval instead of letting them pass. `Server` status gains `toolsReadOnce`. See [Upgrading](docs/upgrading.md).

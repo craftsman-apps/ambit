@@ -20,6 +20,27 @@ stop_forwards() { # each id is a loop: note its kubectl, stop the loop (or it st
   done
   : > "$W/forward.pids"
 }
+# wait_server_settled NAME: the front-door label has reached the proxy pod of server NAME and the rollout it starts has ended (issue #562).
+# The label is a change of the proxy Deployment's pod template. The new proxy pod starts, ToolHive's proxy runner recreates the MCP
+# server pod NAME-0, and only when the new proxy is Ready does the old proxy pod stop. A call that runs in between meets a proxy that
+# is shutting down or an MCP server that has just started, and ToolHive answers "-32000 Timeout" for both. So: the template has the
+# label, the Deployment is rolled out, and the pods of NAME are exactly the proxy and NAME-0, Ready, none being deleted.
+server_pods_settled() { # SERVER
+  kubectl -n "$NS" get pods -o json | "${PY[@]}" -c '
+import json, sys
+s = sys.argv[1]
+pods = [p for p in json.load(sys.stdin)["items"] if p["metadata"]["name"].startswith(s + "-")]
+ok = len(pods) == 2 and any(p["metadata"]["name"] == s + "-0" for p in pods) and all(
+    not p["metadata"].get("deletionTimestamp") and p["status"].get("phase") == "Running"
+    and all(c.get("ready") for c in p["status"].get("containerStatuses", [])) for p in pods)
+sys.exit(0 if ok else 1)' "$1"
+}
+wait_server_settled() {
+  local s=$1
+  wait_for 180 "[[ \$(kubectl -n '$NS' get deploy '$s' -o jsonpath='{.spec.template.metadata.labels.ambitproject\\.dev/front-door}') == true ]]" || fail "0 the proxy Deployment of server $s has no front-door label in its pod template"
+  kubectl -n "$NS" rollout status "deploy/$s" --timeout=300s >/dev/null || fail "0 the proxy of server $s did not finish its rollout"
+  wait_for 180 "server_pods_settled '$s'" || fail "0 the pods of server $s did not settle: $(kubectl -n "$NS" get pods --no-headers 2>&1 | awk -v s="$s-" 'index($1, s) == 1' | tr '\n' ';')"
+}
 # public_pods: PODS = the running public gateway pods that are not being deleted (an old pod of a rollout is still "Running")
 public_pods() {
   PODS=($(kubectl -n "$NS" get pods -l gateway.networking.k8s.io/gateway-name=ambit-public -o json | "${PY[@]}" -c '

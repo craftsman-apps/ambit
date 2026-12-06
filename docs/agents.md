@@ -1,8 +1,8 @@
 # Agents
 
-> **Experimental in 0.6.x.** The agent API, the agent fields of a key, and the audit columns of an agent may change in
-> 0.7.0, with a note in [Upgrading](upgrading.md). They do not change inside 0.6.x without a note. What other tools may
-> rely on in 0.6.0 is listed in [What is stable](#what-is-stable).
+> **Experimental in 0.7.x.** The agent API, the agent fields of a key, and the audit columns of an agent may change in
+> a later release, with a note in [Upgrading](upgrading.md). They do not change inside 0.7.x without a note. What other tools may
+> rely on in 0.7.0 is listed in [What is stable](#what-is-stable).
 
 An **agent** is a program or a hosted assistant that calls MCP tools with a key of its own: Grok Bot, a Copilot Studio
 agent, an AWS AgentCore gateway, a Cloudflare worker, a script. A key that belongs to an agent has three more properties
@@ -414,8 +414,8 @@ When the limit is reached the create request answers **409** `agent limit reache
 
 ## What is stable
 
-Everything on this page is experimental in 0.6.x. A later release may change it, with a note in
-[Upgrading](upgrading.md). What other tools may rely on in 0.6.0 is the `ambit_` key format (unchanged), the seven audit
+Everything on this page is experimental in 0.7.x. A later release may change it, with a note in
+[Upgrading](upgrading.md). What other tools may rely on in 0.7.0 is the `ambit_` key format (unchanged), the seven audit
 attributes above, and the columns appended to `calls.csv`.
 
 ## Public API (experimental)

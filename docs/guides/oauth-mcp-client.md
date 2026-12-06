@@ -5,7 +5,7 @@ description: "The requests that an MCP client (or a hosted platform) sends to co
 
 # Connect an OAuth MCP client to Ambit
 
-> **Experimental in 0.6.x.** The sign-in host, its endpoints and the token claims may change in 0.7.0, with an upgrade note
+> **Experimental in 0.7.x.** The sign-in host, its endpoints and the token claims may change in a later release, with an upgrade note
 > ([OAuth sign-in](../oauth.md)). This page describes standards-based OAuth for MCP clients. **No named platform has been
 > tested with a live account.** Every request on this page was sent to a test installation on kind, as written here (see
 > [What was tested](#what-was-tested)).

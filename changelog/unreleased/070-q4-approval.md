@@ -1,3 +1,0 @@
-- MCP server requests: while an approver is approving a request, the list says "Being approved by <person>" and does not offer Approve, Deny or Withdraw (the click used to fail with a 409).
-- MCP server requests: when the answer to the creation of the server or of its pull request is lost, the console looks the object up again before it gives the request back. A deny can no longer succeed beside a server that was created.
-- GitOps: a pull request that adds or changes one file is made from one commit of the base branch (the file and the branch no longer come from two reads), and its branch name has a finer time stamp, so a retry in the same second no longer fails with a duplicate branch.

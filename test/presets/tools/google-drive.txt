@@ -1,3 +1,4 @@
+add_comment_reply
 copy_file
 create_file
 download_file_content
@@ -9,7 +10,9 @@ list_recent_files
 list_shared_drives
 read_file_content
 request_access
+resolve_comment_thread
 search_files
+share_file
 trash_file
 update_file
 upload_file_revision

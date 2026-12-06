@@ -42,6 +42,7 @@ list_skills
 list_tables_for_base
 list_views_for_table
 list_workspaces
+manage_automation_sections
 ping
 publish_form
 publish_interface

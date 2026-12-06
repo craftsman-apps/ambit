@@ -36,6 +36,14 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.6.0", "To the release with agents (0.6.0)"},
 	{"0.6.0", "To the release with the public front door (0.6.0)"},
 	{"0.6.0", "To the release with OAuth sign-in and the injection guard (0.6.0)"},
+	{"0.7.0", "To the release with the exact tool fingerprint (0.7.0)"},
+	{"0.7.0", "To the release with refusal reasons (0.7.0)"},
+	{"0.7.0", "To the release with the Usage summary (0.7.0)"},
+	{"0.7.0", "To the release with the console test buttons (0.7.0)"},
+	{"0.7.0", "To the release with the console's port policy (0.7.0)"},
+	{"0.7.0", "To the release with the version check of edit forms (0.7.0)"},
+	{"0.7.0", "To the release with the approval screen (0.7.0)"},
+	{"0.7.0", "To the release with the model and MCP server pages (0.7.0)"},
 }
 
 type upgradeFlags struct {

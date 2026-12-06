@@ -1,6 +1,6 @@
 # The public front door
 
-> **Experimental in 0.6.x.** The front door, its Helm values (`frontDoor.*`), its routes and its audit field may change in 0.7.0, with an upgrade note. They never change silently inside 0.6.x.
+> **Experimental in 0.7.x.** The front door, its Helm values (`frontDoor.*`), its routes and its audit field may change in a later release, with an upgrade note. They never change silently inside 0.7.x.
 
 Hosted agents such as Grok Bot, Copilot Studio, AWS AgentCore and Cloudflare Agents run on the internet, not on your
 company network. They cannot reach the Ambit gateway of your company. The front door is a **second, public gateway**
@@ -339,7 +339,7 @@ account**):
 
 ## Public API (experimental)
 
-What this feature adds, all of it experimental in 0.6.x:
+What this feature adds, all of it experimental in 0.7.x:
 
 - Helm values `frontDoor.*` (all off or empty by default).
 - The field `Server.spec.frontDoor` (`enabled`, `acceptUnmaskedServerMessages`) and the `Ready` reasons

@@ -1,6 +1,0 @@
-- Console forms: a mouse click on "Create" no longer misses the button when an empty Name field has the focus (the "Give a name." message used to move the button before the mouse was released).
-- Console forms: an answer from the server that arrives after you corrected the field is no longer shown at the corrected value.
-- Add model: the console now checks the Azure resource name (lowercase letters, digits and dashes, 2 to 64 characters) and shows the reason at that field. A mistake in the AWS secret access key or the AWS session token is shown at its own field, not at the access key ID.
-- Apps API: an app's display name is limited to 100 characters, counted as characters, like every other name in the console (it was 200 bytes). The same limit applies to an MCP server request or a model that sends an explicit object name together with a display name.
-- Agents: a person's agent gets the same readable name as other objects (Zürich becomes `zurich`, not `z-rich`). The new itself-mode form no longer promises the name `stops@svc.ambit.internal`: the console always adds a suffix to the reserved names `stops` and `stops-ack`.
-- Connect a tool: when the list of models you may use shrinks to one while the default model list has the focus, the focus moves to the model list instead of the page.

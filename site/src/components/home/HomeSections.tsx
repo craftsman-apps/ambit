@@ -1,6 +1,6 @@
 // The homepage sections. Text and layout follow the approved design (Signal path, logo blue, hero A, Why Ambit).
 // The version and its date come from CHANGELOG.md (docusaurus.config.ts customFields); nothing here names a version by hand.
-// Update at each release: the experimental features named in the Security section and the FAQ ("0.6.x").
+// Update at each release: the experimental features named in the Security section and the FAQ ("0.7.x").
 import type {CSSProperties, ReactNode} from 'react';
 import Link from '@docusaurus/Link';
 
@@ -455,7 +455,7 @@ export default function HomeSections({version, released}: {version: string; rele
               <h3>Alpha. Read this before you rely on it.</h3>
               <ul>
                 <li><i></i><span><b>Alpha.</b> The API is <code>v1alpha1</code> and can change between releases.</span></li>
-                <li><i></i><span><b>Experimental in 0.6.x:</b> agents, the public front door, OAuth sign-in and the injection guard. They may change in 0.7.0, with an upgrade note.</span></li>
+                <li><i></i><span><b>Experimental in 0.7.x:</b> agents, the public front door, OAuth sign-in and the injection guard. They may change in a later release, with an upgrade note.</span></li>
                 <li><i></i><span><b>No SOC 2 report or ISO certificate,</b> and none planned now. Ambit runs in your cluster, so your audit covers it.</span></li>
                 <li><i></i><span><b>Hosted platforms are not yet tested with live accounts.</b> Their setups are tested with the request shapes the platforms send.</span></li>
               </ul>
@@ -489,7 +489,7 @@ export default function HomeSections({version, released}: {version: string; rele
             <details><summary>How is it different from agentgateway?</summary><div className="a"><p>Ambit is built on agentgateway. agentgateway moves the traffic and checks tokens. Ambit adds what a company needs around it: access rules from your identity provider, a console, agents with owners and scopes, per-person app sign-in, budgets, the audit log, and offboarding, in one Helm chart.</p></div></details>
             <details><summary>How is it different from LiteLLM?</summary><div className="a"><p>LiteLLM is an older and wider AI gateway, with a very large list of models and a paid tier for features such as SSO and audit logs. Ambit is narrower: it is built for Kubernetes, denies by default, keeps every feature under one open licence, and focuses on MCP tools, agents and evidence for auditors.</p><p>The two can work together: Ambit can use a LiteLLM server as an OpenAI-compatible model backend.</p></div></details>
             <details><summary>Which agents and platforms work?</summary><div className="a"><p>Coding tools such as Claude Code, Cursor and Codex, and SDKs, call models and MCP servers through Ambit with a personal key or a company token. <code>ambit connect</code> writes their settings (for Cursor it prints the steps).</p><p>For hosted platforms, the docs have setups for Grok Bot, Copilot Studio, AWS AgentCore, Cloudflare Agents and a shared Claude.ai team key. These are tested with the requests the platforms send, not yet with live accounts.</p></div></details>
-            <details><summary>What is experimental?</summary><div className="a"><p>In 0.6.x: agents, the public front door for hosted platforms, OAuth sign-in and the injection guard. They may change in 0.7.0, with a note in the upgrade guide. They do not change without a note inside 0.6.x. The rest of Ambit is alpha: the API is <code>v1alpha1</code>.</p></div></details>
+            <details><summary>What is experimental?</summary><div className="a"><p>In 0.7.x: agents, the public front door for hosted platforms, OAuth sign-in and the injection guard. They may change in a later release, with a note in the upgrade guide. They do not change without a note inside 0.7.x. The rest of Ambit is alpha: the API is <code>v1alpha1</code>.</p></div></details>
             <details><summary>Does Ambit slow down calls?</summary><div className="a"><p>A little. On a test cluster it added about 1.3 ms at the median to a model call with a personal key, and 1.5 to 4.0 ms to an MCP tool call through the guard. <Link to="/docs/performance">The method</Link> shows how to measure it on your cluster.</p></div></details>
             <details><summary>Does Ambit store our prompts?</summary><div className="a"><p>No. Ambit records metadata and token counts: who called what, when, and the result. It does not store the text of prompts or answers. If you need the content, record it elsewhere.</p></div></details>
           </div>

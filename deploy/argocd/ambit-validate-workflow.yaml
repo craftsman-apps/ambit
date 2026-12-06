@@ -23,4 +23,4 @@ jobs:
         # The directory is gitops.path of the chart values (default: ambit). Use the image tag of the Ambit version that you run.
         run: |
           docker run --rm -v "$PWD:/repo:ro" --entrypoint /ambit \
-            ghcr.io/craftsman-apps/ambit-console:0.6.0 validate /repo/ambit
+            ghcr.io/craftsman-apps/ambit-console:0.7.0 validate /repo/ambit

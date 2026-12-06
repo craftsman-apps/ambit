@@ -177,6 +177,7 @@ sign_in keycloak user10 user10-test-pass
 api GET /api/servers >/dev/null; TV=$(field '[s["toolsVersion"] for s in d if s["name"]=="crm"][0]')
 [[ $(api POST /api/servers/crm/approve-tools '{}') == 400 ]] || fail "4 approve without the version of the tools was not refused: $(cat "$W/api")"
 [[ $(api POST /api/servers/crm/approve-tools "{\"toolsVersion\":\"$TV\"}") == 200 ]] || fail "4 approve: $(cat "$W/api")"
+[[ $(field 'd["approved"]') == "['get_customer']" && $(field 'd["waiting"]') == "[]" ]] || fail "4 the answer does not say what was approved and what waits: $(cat "$W/api")"
 kubectl -n "$NS" wait "servers.$G" crm --for=condition=ToolsPinned --timeout=120s >/dev/null || fail "4 pins not updated"
 for _ in $(seq 1 20); do tools "$(token user01)"; [[ "$TOOLS" == *crm_get_customer* ]] && break; sleep 1; done
 back=$(raw_call crm_get_customer '{"id":"7"}')

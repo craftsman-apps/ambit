@@ -9,8 +9,8 @@ NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
 G=ambitproject.dev
-LLM=http://llm.localtest.me:8080/v1/chat/completions
-CONNECT=${AMBIT_E2E_CONNECT:-127.0.0.1:8080}
+LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
+CONNECT=${AMBIT_E2E_CONNECT:-127.0.0.1:$HOST_PORT}
 field() { uv run --no-project python -c "import json,sys;d=json.load(open(sys.argv[1]));print($1)" "$W/api"; }
 ag() { local c; for _ in $(seq 1 15); do c=$(api "$@"); [[ "$c" == 503 ]] || break; sleep 2; done; echo "$c"; }
 START=$(date -u -v-5S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '5 seconds ago' +%Y-%m-%dT%H:%M:%SZ)

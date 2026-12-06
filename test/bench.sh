@@ -84,8 +84,8 @@ echo '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"crm_get_ro
 printf '%s' "$KEY" | put key
 : | put none
 
-LLM_GW=http://llm.localtest.me:8080/v1/chat/completions
-MCP_GW=http://mcp.localtest.me:8080/mcp
+LLM_GW=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
+MCP_GW=http://mcp.localtest.me:$HOST_PORT/mcp
 LLM_DIRECT=http://mock-llm.$NS.svc:8080/v1/chat/completions
 MCP_DIRECT=http://crm.$NS.svc:8080/mcp
 ACCEPT='Accept: application/json, text/event-stream'

@@ -7,7 +7,7 @@ NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
 G=ambitproject.dev
-LLM=http://llm.localtest.me:8080/v1/chat/completions
+LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
 GEMMA=google/gemma-4-31b-it:free
 field() { uv run --no-project python -c "import json;d=json.load(open('$W/api'));print($1)"; }
 # outcome TOKEN: "blocked" when the gateway refused on budget, otherwise "passed:<status>".
@@ -74,13 +74,13 @@ pass "2 console Budgets: eng used 2 today; user01 2 (the refused third request i
 
 # 2b · a refusal on the Anthropic API (/v1/messages) has Anthropic's error format
 c=$(command curl -s -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $A" -H 'Content-Type: application/json' \
-  -d "{\"model\":\"$GEMMA\",\"max_tokens\":4,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}" http://llm.localtest.me:8080/v1/messages)
+  -d "{\"model\":\"$GEMMA\",\"max_tokens\":4,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}" http://llm.localtest.me:$HOST_PORT/v1/messages)
 [[ "$c" == 429 ]] && grep -q '"type":"error"' "$W/llm" && grep -q '"type":"rate_limit_error"' "$W/llm" || fail "2b /v1/messages refusal: $c $(cat "$W/llm")"
 pass "2b /v1/messages refusal: 429 with an Anthropic-format error body"
 # 2c · the transformation keeps the status and Retry-After on the other LLM endpoints too
 for ep in responses embeddings; do
   c=$(command curl -s -D "$W/h" -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $A" -H 'Content-Type: application/json' \
-    -d "{\"model\":\"$GEMMA\",\"input\":\"hi\"}" "http://llm.localtest.me:8080/v1/$ep")
+    -d "{\"model\":\"$GEMMA\",\"input\":\"hi\"}" "http://llm.localtest.me:$HOST_PORT/v1/$ep")
   [[ "$c" == 429 ]] && grep -qi '^retry-after: [0-9]' "$W/h" && grep -q '"code":"budget_exceeded"' "$W/llm" && ! grep -qi '^x-ratelimit-' "$W/h" ||
     fail "2c /v1/$ep refusal: $c $(tr -d '\r' <"$W/h" | tr '\n' ' ') $(cat "$W/llm")"
 done
@@ -121,10 +121,10 @@ tools "$A"
 kubectl -n "$NS" scale statefulset/ambit-clickhouse --replicas=1 >/dev/null
 idp down
 for _ in $(seq 1 30); do # the gateway sees the empty endpoints after a few seconds
-  [[ $(command curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://keycloak.localtest.me:8080/realms/acme/.well-known/openid-configuration) != 200 ]] && break
+  [[ $(command curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://keycloak.localtest.me:$HOST_PORT/realms/acme/.well-known/openid-configuration) != 200 ]] && break
   sleep 2
 done
-[[ $(command curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://keycloak.localtest.me:8080/realms/acme/.well-known/openid-configuration) != 200 ]] ||
+[[ $(command curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://keycloak.localtest.me:$HOST_PORT/realms/acme/.well-known/openid-configuration) != 200 ]] ||
   fail "5 the identity provider is still reachable after 60 seconds"
 tools "$A"
 [[ -n "$TOOLS" ]] || fail "5 user01's existing token stopped working with the identity provider down"
@@ -133,7 +133,7 @@ kubectl -n "$NS" rollout status statefulset/ambit-clickhouse --timeout=300s >/de
 pass "5 ClickHouse down: MCP still works (logs are not on the request path); identity provider down: existing tokens still work"
 # 6-11 · dollar budgets (ml-research, user09) with the priced mock model: each answer costs 3 units
 #        (12 input and 3 output tokens at $1 / $4 per million = $0.000024, rounded up). 1 unit = $0.00001.
-MOCK=http://llm.localtest.me:8080/v1
+MOCK=http://llm.localtest.me:$HOST_PORT/v1
 ask() { # ask TOKEN MODEL [CONTENT] [STREAM] [PATH]: prints the HTTP status; the body is in $W/llm
   command curl -s -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
     -d "{\"model\":\"$2\",\"stream\":${4:-false},\"input\":\"x\",\"messages\":[{\"role\":\"user\",\"content\":\"${3:-hi}\"}]}" "$MOCK${5:-/chat/completions}"
@@ -377,7 +377,7 @@ spec: { group: eng, groupRequestsPerMinute: 4 }
 YAML
 wait_rl "$NS" "ambit-llm.rpm_group_eng: unit=MINUTE requests_per_unit=4,"
 A=$(token user01); K=$(command curl -s -d grant_type=password -d client_id=ambit-cli-test -d username=keytest -d password=keytest-test-pass \
-  "${KEYCLOAK:-http://keycloak.localtest.me:8080}/realms/acme/protocol/openid-connect/token" | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)["access_token"])')
+  "${KEYCLOAK:-http://keycloak.localtest.me:$HOST_PORT}/realms/acme/protocol/openid-connect/token" | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)["access_token"])')
 new_minute; codes=""
 for t in "$A" "$K" "$A" "$K" "$A" "$K"; do codes+="$(ask_m "$t" mock/unpriced e) "; done
 [[ "$codes" == "200 200 200 200 429 429 " ]] || fail "20e group per minute 4, two people: $codes"

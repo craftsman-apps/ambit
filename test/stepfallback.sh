@@ -14,7 +14,7 @@ set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
-LLM=http://llm.localtest.me:8080/v1/chat/completions
+LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
 G=ambitproject.dev
 MOCK=http://mock-llm.$NS.svc.cluster.local:8080/v1
 MOCK2=http://mock-classifier.$NS.svc.cluster.local:8080/v1  # the same server, a second deployment
@@ -32,7 +32,7 @@ ask() {
 }
 # hits DEPLOYMENT MODEL: requests the mock server in that deployment has seen for the model name
 hits() {
-  kubectl -n "$NS" exec "deploy/$1" -- python -c 'import urllib.request,json,sys;print(json.load(urllib.request.urlopen("http://localhost:8080/")).get("models",{}).get(sys.argv[1],0))' "$2"
+  kubectl -n "$NS" exec "deploy/$1" -- python -c 'import urllib.request,json,sys;print(json.load(urllib.request.urlopen("http://localhost:'"$MOCK_PORT"'/")).get("models",{}).get(sys.argv[1],0))' "$2"
 }
 # until SECONDS DESCRIPTION CMD...: runs CMD until it succeeds
 until_ok() { local n=$1 what=$2; shift 2; for _ in $(seq 1 "$n"); do "$@" && return 0; sleep 1; done; fail "$what"; }

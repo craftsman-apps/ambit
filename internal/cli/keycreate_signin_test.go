@@ -184,6 +184,25 @@ func TestDeviceSignInStartRefusals(t *testing.T) {
 	}
 }
 
+// The console names why a start is refused with 409: with the device sign-in off the console page helps; with keys off it cannot.
+func TestDeviceSignInStartRefusalNextStepFollowsTheReason(t *testing.T) {
+	for reason, tc := range map[string]struct{ body, want, notWant string }{
+		"device-sign-in-off": {`{"error":"sign-in of commands is switched off","reason":"device-sign-in-off"}`, "create the key in the console (", "switch API keys on"},
+		"keys-off":           {`{"error":"keys are switched off","reason":"keys-off"}`, "switch API keys on", "create the key in the console ("},
+		"no reason":          {`{"error":"keys are switched off"}`, "create the key in the console (", "switch API keys on"},
+	} {
+		t.Run(reason, func(t *testing.T) {
+			r, d, _ := deviceRig(t)
+			d.startStatus, d.startBody = 409, tc.body
+			code := r.run("key", "create", "--console-url", d.URL)
+			out := outputOf(r)
+			if code != 1 || !strings.Contains(out, tc.want) || strings.Contains(out, tc.notWant) {
+				t.Fatalf("code %d\n%s", code, out)
+			}
+		})
+	}
+}
+
 func TestDeviceSignInSlowDownThenFailuresThenSuccess(t *testing.T) {
 	r, d, _ := deviceRig(t, pollStep{429, `{"error":"poll less often"}`}, pollStep{502, ``}, pending(), approved())
 	if code := r.run("key", "create", "--console-url", d.URL); code != 0 {
@@ -440,4 +459,38 @@ func TestKeyCreateCountsTheNameInCharacters(t *testing.T) {
 	if code := r.run("key", "create", "--console-url", c.URL, "--name", strings.Repeat("名", 101)); code == 0 || !strings.Contains(outputOf(r), "at most 100 characters") {
 		t.Fatalf("101 characters: code %d\n%s", code, outputOf(r))
 	}
+}
+
+// A switch that is turned off while the command waits (poll) or after the sign-in was approved (the key request) names
+// its reason too: the next step is the one of the start refusal, not "run the command again" or "use another --name".
+func TestDeviceSignInRefusalAfterTheStartFollowsTheReason(t *testing.T) {
+	for name, tc := range map[string]struct{ reason, want, notWant string }{
+		"device-sign-in-off": {"device-sign-in-off", "create the key in the console (", "another --name"},
+		"keys-off":           {"keys-off", "switch API keys on", "another --name"},
+	} {
+		t.Run("poll "+name, func(t *testing.T) {
+			r, d, _ := deviceRig(t, pollStep{409, `{"error":"sign-in of commands is switched off","reason":"` + tc.reason + `"}`})
+			code := r.run("key", "create", "--console-url", d.URL)
+			out := outputOf(r)
+			if code != 1 || !strings.Contains(out, tc.want) || strings.Contains(out, "run ambit key create again") {
+				t.Fatalf("code %d\n%s", code, out)
+			}
+		})
+		t.Run("key request "+name, func(t *testing.T) {
+			r, d, _ := deviceRig(t, approved())
+			d.keys.status, d.keys.message, d.keys.reason = 409, "sign-in of commands is switched off", tc.reason
+			code := r.run("key", "create", "--console-url", d.URL)
+			out := outputOf(r)
+			if code != 1 || !strings.Contains(out, tc.want) || strings.Contains(out, tc.notWant) {
+				t.Fatalf("code %d\n%s", code, out)
+			}
+		})
+	}
+	t.Run("a name that is taken keeps its hint", func(t *testing.T) {
+		r, d, _ := deviceRig(t, approved())
+		d.keys.status, d.keys.message = 409, "a key named laptop already exists"
+		if code := r.run("key", "create", "--console-url", d.URL); code != 1 || !strings.Contains(outputOf(r), "another --name") {
+			t.Fatalf("code %d\n%s", code, outputOf(r))
+		}
+	})
 }

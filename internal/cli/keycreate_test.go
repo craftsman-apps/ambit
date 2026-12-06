@@ -39,6 +39,7 @@ type keyConsole struct {
 	bodies  []map[string]any
 	status  int    // 0: 201 with a key
 	message string // the error text of a failure
+	reason  string // the short reason of a failure, when the console names one
 	llm     string // the llm address in the answer
 	mcp     string
 	key     string // the key in the answer
@@ -59,7 +60,7 @@ func newKeyConsole(t *testing.T, llm string) *keyConsole {
 		w.Header().Set("Content-Type", "application/json")
 		if c.status != 0 {
 			w.WriteHeader(c.status)
-			json.NewEncoder(w).Encode(map[string]string{"error": c.message})
+			json.NewEncoder(w).Encode(map[string]string{"error": c.message, "reason": c.reason})
 			return
 		}
 		w.WriteHeader(http.StatusCreated)

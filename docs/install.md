@@ -193,7 +193,7 @@ The directory layout, the Argo CD health check and an example Application are in
 
 In GitOps mode, what is merged into the base branch is what Argo CD applies. The console makes a pull request on the file as it is at the head of the base branch when the pull request is opened. The base branch can move before the pull request is merged. Git then merges the two text changes, and nothing checks that the result is what each person meant.
 
-Example: a pull request from the console removes the last person listed in an access rule (the rule still has a group). A later commit on the base branch removes the last group. Both changes are valid on their own, and Git merges them without a conflict because they are on different lines. The merged rule has no group, no person and no `allSignedIn`: the cluster refuses it, and Argo CD cannot apply the file.
+Example: a pull request from the console removes the last person listed in an access rule (the rule still has a group). A later commit on the base branch removes the last group. Both changes are valid on their own, and Git merges them without a conflict because they are on different lines. The merged rule has no group, no person and no `allSignedIn`: the cluster refuses it, and Argo CD cannot apply the file. Until the file is fixed, the old rule, which is wider, stays in force in the cluster.
 
 Set these on the base branch of the configuration repository (a branch protection rule with the exact branch name, or a ruleset whose enforcement is Active). They also give you the second pair of eyes that GitOps mode is for:
 
@@ -217,7 +217,9 @@ jobs:
     name: ambit validate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: ambit validate
         run: |
           docker run --rm -v "$PWD:/repo:ro" --entrypoint /ambit \
@@ -286,6 +288,8 @@ kubectl apply --server-side --force-conflicts -f crds.yaml
 helm upgrade ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version <new version> -n ambit-system
 helm upgrade ambit oci://ghcr.io/craftsman-apps/charts/ambit --version <new version> -n ambit-system -f values.yaml --wait
 ```
+
+If you use the check from [Protect the configuration repository](#protect-the-configuration-repository), raise the image tag in `.github/workflows/ambit-validate.yaml` to the new version too: an older `ambit validate` can refuse fields that the new version accepts.
 
 To remove Ambit, run `ambit uninstall` (it asks you to type the context name), or `helm uninstall ambit -n ambit-system`, then `helm uninstall ambit-crds -n ambit-system`. The CRDs carry `helm.sh/resource-policy: keep`, so Helm leaves them, and your objects, in the cluster.
 

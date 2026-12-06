@@ -3,11 +3,11 @@ import {fileURLToPath} from 'node:url';
 
 const root = new URL('../../', import.meta.url);
 // The pages that name the version a reader installs. The first two must contain at least one match.
-export const PAGES = ['docs/install-by-hand.md', 'docs/install.md', 'docs/quick-start.md'];
+export const PAGES = ['docs/install-by-hand.md', 'docs/install.md', 'docs/quick-start.md', 'deploy/argocd/ambit-validate-workflow.yaml'];
 const REQUIRED = ['docs/install-by-hand.md', 'docs/install.md'];
 const SEMVER = '\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?';
-// Only these three patterns are install versions. Kubernetes versions, image tags and digests are not.
-const PATTERNS = [`releases/download/v(${SEMVER})`, `--version (${SEMVER})`, `cmd/ambit@v(${SEMVER})`];
+// Only these four patterns are install versions (the image tag is the one that the example `ambit validate` workflow runs). Kubernetes versions, image tags and digests are not.
+const PATTERNS = [`releases/download/v(${SEMVER})`, `--version (${SEMVER})`, `cmd/ambit@v(${SEMVER})`, `ambit-console:(${SEMVER})`];
 
 // latestRelease is the first "## <version> (YYYY-MM-DD)" heading; "## Unreleased" and prereleases ("0.3.0-rc.1") do not match.
 // The site build also reads it (docusaurus.config.ts) for the version on the homepage.

@@ -41,8 +41,12 @@ func Down(ctx context.Context, p *out.Printer, e *Env, name string, in io.Reader
 	}
 	start := time.Now()
 	if err := e.Kind.Delete(name, e.Kubeconfig); err != nil {
-		p.Step(false, "Deleted kind cluster "+name, time.Since(start))
-		return err
+		// `docker rm -f` of a node can exit 1 when the container is already gone (a race with Docker or with another process).
+		// A cluster that no longer exists is the wanted result.
+		if gone, xerr := e.Kind.Exists(name); xerr != nil || gone {
+			p.Step(false, "Deleted kind cluster "+name, time.Since(start))
+			return err
+		}
 	}
 	if err := e.Store.Remove(name); err != nil {
 		return err

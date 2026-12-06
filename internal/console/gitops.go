@@ -78,6 +78,12 @@ func Manifest(kind, name string, labels, annotations map[string]string, spec any
 
 // Propose opens a pull request that writes (manifest set) or deletes (manifest nil) one object.
 func (g *GitOps) Propose(ctx context.Context, verb, kind, plural, name, by string, manifest []byte) (PullRequest, error) {
+	return g.propose(ctx, verb, kind, plural, name, by, manifest, nil)
+}
+
+// propose is Propose; basis, when set, is the file that the manifest was built from: the pull request is refused with
+// ErrBaseMoved when the file in the base branch is another one at the commit the branch starts from.
+func (g *GitOps) propose(ctx context.Context, verb, kind, plural, name, by string, manifest []byte, basis *Basis) (PullRequest, error) {
 	if manifest != nil {
 		v, err := validator()
 		if err != nil {
@@ -102,7 +108,7 @@ func (g *GitOps) Propose(ctx context.Context, verb, kind, plural, name, by strin
 	b.WriteString("Merging this pull request applies the change; Argo CD syncs it to the cluster. Review it like any other change.\n")
 	branch := fmt.Sprintf("%s%s-%s-%s-%d", branchPrefix, verb, strings.ToLower(kind), name, time.Now().UnixNano())
 	adds := verb == "create" || verb == "add"
-	pr, err := g.Repo.OpenPullRequest(ctx, branch, title, b.String(), FileChange{Path: g.ObjectPath(plural, name), Content: manifest, MustBeNew: adds})
+	pr, err := g.Repo.OpenPullRequest(ctx, branch, title, b.String(), FileChange{Path: g.ObjectPath(plural, name), Content: manifest, MustBeNew: adds, Basis: basis})
 	if err != nil {
 		if adds && errors.Is(err, ErrBranchExists) {
 			return PullRequest{}, ErrNameRace

@@ -455,6 +455,13 @@ func (c *Catalog) propose(w http.ResponseWriter, r *http.Request, s Session, ver
 	c.writeProposed(w, s, verb, kind, name, pr, err)
 }
 
+// proposeUpdate opens a pull request that changes one object from the spec the request read (before) to the spec it made (after),
+// on top of the file in Git (issue #611): a change that is merged and not synced yet stays.
+func (c *Catalog) proposeUpdate(w http.ResponseWriter, r *http.Request, s Session, kind, plural, name string, before, after any, labels, annotations map[string]string) {
+	pr, err := c.GitOps.ProposeUpdate(r.Context(), kind, plural, name, s.Email, before, after, labels, annotations)
+	c.writeProposed(w, s, "update", kind, name, pr, err)
+}
+
 func (c *Catalog) proposeOnce(r *http.Request, s Session, verb, kind, plural, name string, spec any, labels, annotations map[string]string) (PullRequest, error) {
 	var manifest []byte
 	if spec != nil {
@@ -470,6 +477,15 @@ func (c *Catalog) writeProposed(w http.ResponseWriter, s Session, verb, kind, na
 	var invalid *InvalidChange
 	if errors.As(err, &invalid) {
 		writeErr(w, http.StatusBadRequest, invalid.Error())
+		return
+	}
+	var differs *GitDiffers
+	if errors.As(err, &differs) {
+		writeErr(w, http.StatusConflict, "The repository "+c.GitOps.Repository+" has a change to "+name+" that is merged and not applied to the cluster yet, and it conflicts with this one (fields: "+strings.Join(differs.Paths, ", ")+"). Wait for the sync, then try again.")
+		return
+	}
+	if errors.Is(err, ErrBaseMoved) {
+		writeErr(w, http.StatusConflict, "The repository "+c.GitOps.Repository+" changed while the pull request was prepared. Try again.")
 		return
 	}
 	if errors.Is(err, ErrAlreadyInRepo) {
@@ -836,6 +852,7 @@ func (c *Catalog) updateRule(w http.ResponseWriter, r *http.Request, s Session) 
 	if !ok {
 		return
 	}
+	before := *ar.Spec.DeepCopy()
 	servers := ar.Spec.Servers
 	if in.Servers != nil {
 		servers = in.Servers
@@ -857,7 +874,7 @@ func (c *Catalog) updateRule(w http.ResponseWriter, r *http.Request, s Session) 
 		return
 	}
 	if c.GitOps != nil {
-		c.propose(w, r, s, "update", "AccessRule", "accessrules", ar.Name, ar.Spec, ar.Labels, consoleAnnotations(ar.Annotations))
+		c.proposeUpdate(w, r, s, "AccessRule", "accessrules", ar.Name, before, ar.Spec, ar.Labels, consoleAnnotations(ar.Annotations))
 		return
 	}
 	if ar.Annotations == nil {

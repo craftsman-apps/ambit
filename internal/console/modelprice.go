@@ -73,9 +73,10 @@ func (c *Catalog) setModelPrice(w http.ResponseWriter, r *http.Request, s Sessio
 		apiErr(w, err)
 		return
 	}
+	before := *m.Spec.DeepCopy()
 	m.Spec.Price = priceFor(m.Spec.Price)
 	if c.GitOps != nil {
-		c.propose(w, r, s, "update", "Model", "models", m.Name, m.Spec, m.Labels, consoleAnnotations(m.Annotations))
+		c.proposeUpdate(w, r, s, "Model", "models", m.Name, before, m.Spec, m.Labels, consoleAnnotations(m.Annotations))
 		return
 	}
 	// The controller writes the Model's status whenever budgets or rules change; a write between a read and an

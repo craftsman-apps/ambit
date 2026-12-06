@@ -1,3 +1,0 @@
-- New value `apiKeys.deviceSignIn` (default `true`). With `false` the console refuses the sign-in of commands (`ambit key create`) and records the refusal (`device-sign-in-off`); keys made in the console keep working.
-- `ambit key create`: with an `http://` console address the command connects only to a loopback address and never through a proxy. Text from the console is printed without control characters. The key name limit counts characters, not bytes.
-- Console: the answer to `POST /auth/cli/start` no longer has the field `verificationUrl`. The start limit is now 2 a second (a burst of 20), with at most 1000 open requests.

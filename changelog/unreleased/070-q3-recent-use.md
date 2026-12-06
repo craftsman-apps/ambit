@@ -1,1 +1,0 @@
-- Recent use (model page and MCP server page): the tool rows and the total of an MCP server come from one moment (the page reads the summary before and after the rows, and again when a call came in between), a page left open past midnight UTC reads the new 7 days, and a missing usage table shows "Not known: the usage summary is not ready yet." instead of the API's error text.

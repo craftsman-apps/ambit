@@ -30,6 +30,7 @@ create_workflow
 create_workspace
 delete_action
 delete_view
+delete_workflow
 discover_public_brains
 execute_code
 explore_meetings
@@ -50,6 +51,7 @@ get_graphql_schema
 get_meetings_content
 get_monday_dev_sprints_boards
 get_monday_knowledge
+get_notetaker_settings
 get_public_brain_file
 get_public_brain_files_index
 get_run_once_trigger_entities
@@ -60,6 +62,7 @@ get_updates
 get_user_context
 get_workflow_editor_link
 get_workflow_run_once_status
+invite_users
 invoke_process_planner
 invoke_workflow_reader
 invoke_workflow_updater
@@ -67,6 +70,7 @@ list_action_items
 list_actions
 list_agents_in_account
 list_automations
+list_upcoming_meetings
 list_users_and_teams
 list_workspaces
 manage_agent
@@ -76,9 +80,11 @@ manage_agent_skills
 manage_agent_tools
 manage_agent_triggers
 manage_automations
+manage_workflow_permissions
 move_object
 onboard_to_monday
 read_docs
+record_meeting
 run_action
 run_workflow_once
 search
@@ -90,6 +96,7 @@ show-monday
 show-table
 show-table-preview
 show_connect_integration
+skip_meeting
 stop_workflow_run_once
 submit_bug_or_feature_request
 update_action
@@ -98,6 +105,7 @@ update_doc
 update_folder
 update_form
 update_items
+update_notetaker_settings
 update_view
 update_view_table
 update_workspace

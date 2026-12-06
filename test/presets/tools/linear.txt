@@ -4,6 +4,7 @@ create_issue_label
 delete_attachment
 delete_comment
 delete_diff_comment
+delete_home_resource
 delete_status_update
 extract_images
 get_agent_skill
@@ -30,6 +31,7 @@ list_custom_views
 list_cycles
 list_diffs
 list_documents
+list_home_resources
 list_issue_labels
 list_issue_statuses
 list_issues
@@ -54,6 +56,8 @@ retire_project_label
 save_comment
 save_diff_comment
 save_document
+save_home_pin
+save_home_section
 save_issue
 save_issue_label
 save_milestone
@@ -63,8 +67,10 @@ save_release
 save_release_note
 save_status_update
 search_documentation
+share_document
 share_issue
 submit_diff_review
+unshare_document
 unshare_issue
 update_diff
 whoami

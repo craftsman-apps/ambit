@@ -10,7 +10,7 @@ alerts:
   labels: { release: kube-prometheus-stack }
 ```
 
-The alerts of agents (`AmbitAgentStopNotConfirmed`, `AmbitStopPolicyDegraded`) and of OAuth sign-in (`AmbitHydra*`, `AmbitOAuth*`, and the values `alerts.oauth.*`) are new in 0.6.0 and experimental: their names and values may change in 0.7.0, with an upgrade note.
+The alerts of agents (`AmbitAgentStopNotConfirmed`, `AmbitStopPolicyDegraded`) and of OAuth sign-in (`AmbitHydra*`, `AmbitOAuth*`, and the values `alerts.oauth.*`) are new in 0.6.0 and experimental: their names and values may change in a later release, with an upgrade note.
 
 | Alert | Severity | Fires when | First step |
 |---|---|---|---|

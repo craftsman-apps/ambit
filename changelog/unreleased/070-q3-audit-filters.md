@@ -1,1 +1,0 @@
-- Audit and Usage: the filter `ingress=private` now finds the calls on the private path. They log no entrance, and the filter compared with the word only, so it found no call. The Usage page's Entrance tab counts them in one "private" row, with the Filter button and the Audit link.

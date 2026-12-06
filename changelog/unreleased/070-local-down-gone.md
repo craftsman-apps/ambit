@@ -1,1 +1,0 @@
-- `ambit local down` no longer fails when Docker has already removed the cluster's node container: a cluster that is gone after a failed delete counts as deleted (#636).

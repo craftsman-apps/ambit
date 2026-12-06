@@ -3,17 +3,14 @@ copy-design
 create-brand-template-draft
 create-design
 create-design-from-brand-template
-create-design-from-candidate
 create-folder
 create-upload-url
 edit-design
 export-design
-generate-design
 generate-image
 get-assets
 get-brand-template-dataset
 get-create-design-async-job
-get-design-candidates
 get-design-dataset
 get-design-pages
 get-design-thumbnails

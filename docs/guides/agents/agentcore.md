@@ -5,7 +5,7 @@ description: "Add Ambit's public front door as an MCP server target of an Amazon
 
 # AWS AgentCore Gateway with Ambit's MCP tools
 
-**Request shape tested; not yet tested with a live account.** The test `test/stepplatforms.sh` sends the request that this page describes to the public front door of a test cluster. It does not use AWS AgentCore's own service, so how AWS AgentCore behaves is not verified (see [What is not verified](#what-is-not-verified)). The [public front door](../../front-door.md) and agents are experimental in 0.6.x.
+**Request shape tested; not yet tested with a live account.** The test `test/stepplatforms.sh` sends the request that this page describes to the public front door of a test cluster. It does not use AWS AgentCore's own service, so how AWS AgentCore behaves is not verified (see [What is not verified](#what-is-not-verified)). The [public front door](../../front-door.md) and agents are experimental in 0.7.x.
 
 An AgentCore Gateway runs in AWS, so it reaches Ambit through the [public front door](../../front-door.md). The gateway is one shared service of your team, so it uses **one agent of its own** (itself mode): Audit shows a service account, never a person.
 

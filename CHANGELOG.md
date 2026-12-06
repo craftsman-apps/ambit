@@ -8,6 +8,399 @@ For upgrade steps in detail, read [docs/upgrading.md](docs/upgrading.md).
 
 Each pull request adds a file in changelog/unreleased/ (see its README); the release assembles them here.
 
+## 0.7.0 (2026-12-07)
+
+Ambit 0.7.0 rebuilds the console (a new left menu, an Overview, a Usage page, a new Audit page, and a page for each
+model, MCP server, key and agent), shows why a request was refused, makes tool approval show what you approve, and
+adds `ambit status`, a one-step `ambit upgrade` and `ambit check` improvements. **Read the upgrade notes before you
+upgrade: four API calls now refuse a request without a version, and a few tools need approval again.** The agents,
+the public front door, OAuth sign-in and the injection guard of 0.6.0 are still experimental, as in 0.6.0 (the pages
+that describe them say so).
+
+### What is new
+
+**Console: the left menu, Overview, Usage and Audit**
+
+- **A new left menu.** A narrow rail with four sections (Govern, Evidence, You, Settings) sits next to the list of
+  pages of one section. A dot on a section shows that something waits for you or needs attention. The account, the
+  color mode and a Help menu (documentation, website, report an issue, release notes, installed version) are at the
+  bottom. The console works on tablets and phones, and you can change the width of its panels.
+- **Overview.** The first page now says what needs you, with one button for each kind of problem ("Fails now", "Waits for you",
+  "Stops soon", "Near limit"; when no problem is found it says "Nothing needs you"), a chart of the calls of the last 7 days
+  (LLM and MCP tool calls, estimated cost, failed calls) and six cards: Health, Models, MCP servers, Refusals and
+  guard, Agents and keys, and Budgets. A person who is not an admin sees their own models, tools, keys and agents.
+  A new install sees a setup list.
+- **Usage.** A new page built on a summary table (with `evidence.enabled`): six tiles with the change from the
+  previous period, a daily chart by model, and cards for LLM by model, MCP tool calls and Who (person, group, key,
+  agent, entrance). Filter by period, group, person, model, MCP server, tool, outcome, key, agent, entrance, how the
+  caller was identified and declared platform. Every table downloads as CSV and every row links to Audit with the same
+  filters, and the counts equal the Audit counts. A model without a price is marked "no price" and is never counted
+  as $0. A Model can have an optional price for cached input tokens
+  (`spec.price.cachedInputPerMillionTokens`).
+- **Audit.** One line for each call, and a call panel with everything about it (who, the entrance, the server or model,
+  the outcome and the reason, the guard results, the tokens), with a link to one call. Search all calls without an
+  email, with filters for model, MCP server, tool, outcome, key, entrance and more; the whole search is in the page
+  address. New search modes: refused sign-ins and console requests, and presses of the console test buttons. Export
+  CSV holds every page of the filter (up to 10,000 calls).
+
+**Console: detail views and forms**
+
+- **A page for each model, MCP server, key and agent.** A click on a row opens a quick look, the name opens the page.
+  The model page has who can use it, its price and budgets, a test call to copy and its recent use. The server page
+  has how it runs, who can use it, each tool with its state, the history of its request and its recent use. Keys have
+  a page (`/keys/<key ID>`; a key value is never in an address), and so have service accounts and agents.
+- **Test buttons.** The server page has **List tools** and **Call a tool**, and the model page has **Send test call**.
+  Each press uses a key that lives at most 5 minutes, is used once and is deleted, and each press is in Audit.
+- **Add a server directly.** An admin can add an MCP server at once (`/servers/new`, `POST /api/servers`); Audit
+  records it. Everyone else asks, and another approver decides, as before. The person who asked can withdraw a waiting
+  request.
+- **Forms.** Every create form takes a name with any characters (the console makes the Kubernetes name from it and
+  shows it before you save), shows each mistake next to its field with the reason, and refuses to save over a change
+  made by someone else (see the upgrade notes). The access rule form is a full page.
+- **Connect a tool** in the console and `ambit connect` take several models. `ambit connect codex` writes one Codex
+  profile for each model (Codex 0.134.0 or later reads them with `codex --profile`), and `ambit disconnect` never deletes a file that a link points to.
+
+**Agents**
+
+- An agent has a page with its owner, kind, tools, app connections, keys, the tools it used in the last 30 days, its
+  last use and the history of its stop. The stop evidence file says what each summary row counts. Changing an
+  agent's scope now narrows its keys first.
+
+**The public front door and OAuth follow-ups**
+
+- The front door gateway removes a client's own `x-ambit-*` routing headers, as the private gateway does.
+- Device sign-in for `ambit key create` has a limit for each caller address, the new value `apiKeys.deviceSignIn`
+  (default `true`) to turn it off, and shows the address that the command connected from.
+- Refusal records of `ambit-auth` hold the status the person got, and console refusals hold the caller's address.
+
+**Refusal logging**
+
+- **Audit says why a call was refused**: `invalid-key`, `no-credentials`, `offboarded`, `agent-stopped`,
+  `source-range`, `agent-scope`, `console-test`, `no-rule`, `unpriced-model` or `denied`, and for a Budget 429 which
+  limit it hit. A call with a deleted key can be tied to the agent it probably belonged to.
+- Refused sign-ins, console requests (`401`, `403`) and key requests are recorded with the reason and, when it is known,
+  the person, in the new audit export file `refusals.csv` (delivery is best effort, like all audit records). The console refuses a person on the offboarding list, and refuses an ID
+  token without `email_verified: true`, and records that refusal without a person (see the upgrade notes). The guard records masking and withheld results
+  (never their data) in `guard-records.csv`.
+
+**Tool approval**
+
+- The approval of changed tools is on the server's page, in the Tools section. It shows every field the approval
+  covers (description, title, input and output schema, annotations) and what changed since the last approval, and it
+  approves what you read, not what is on the server at the click.
+- The tool pin now keeps the exact value of a large integer, hides a tool name that a server lists twice with different
+  definitions, keeps the earlier approval of a tool that the server does not list for a while, and keeps a per-person
+  server pinned once a reader has read it.
+
+**GitOps**
+
+- A change to an existing object is made on the file in your configuration repository, so a merged change that Argo CD
+  has not synced is not undone by the next pull request. Adding a server, an app or a model is refused when the
+  repository already has its file. The install guide says how to protect the repository with the example `ambit
+  validate` workflow (`deploy/argocd/ambit-validate-workflow.yaml`).
+
+**Command-line tool**
+
+- **`ambit upgrade`** is one step: it updates the CLI with the package manager that installed it (Homebrew, npm, Scoop,
+  winget), asks first, and lets the new CLI upgrade the cluster. It keeps the Helm values that you set, and lists the
+  sections of the upgrade guide that apply. `ambit upgrade -f values.yaml --reuse-values` changes one setting and
+  keeps the rest. `ambit upgrade --local` upgrades a cluster made by `ambit local up`.
+- **`ambit status`** prints, on one screen, the cluster, the versions, each workload, the settings and the counts of
+  models, servers, rules and agents. `ambit local status` also shows Docker, the kind node and the host ports.
+- **`ambit check`** prints the same summary before its checklist and warns when audit is off.
+- **`ambit key create`** makes a personal key from the terminal; you confirm it on the console page `/cli`.
+
+### Upgrade notes
+
+Read [Upgrading](docs/upgrading.md), the sections marked 0.7.0. `ambit upgrade` lists them for you. In short:
+
+- **Upgrade `ambit-crds` first, then `ambit`** (`ambit upgrade` does both in this order). The CRDs change: `Server`
+  status gains `definition` in `tools` and `approvedTools` and the field `toolPinningRequired`, a `Model` price gains
+  the cached input price, an `AccessRule` gains `spec.displayName`, and `ServerRequest` accepts the decision `Withdrawn`. With an old CRD the new fields are
+  dropped and every tool approval is refused until the CRDs are upgraded.
+- **Four API calls now need a version, and refuse a request without it** (this breaks a script that sends none):
+  `PUT /api/access-rules/{name}`, `PUT /api/budgets/{name}` and `PATCH /api/agents/{name}` need `version` (read it from
+  the rule, budget or agent API), and `POST /api/servers/{name}/approve-tools` needs `toolsVersion` (read it from
+  `GET /api/servers` after you looked at the changed tools). A request without it gets 400, a request with an old one
+  gets 409. A console tab that was open before the upgrade shows "Reload the page" once when you save in it.
+  `approve-tools` approves only the changed or new tools whose definition the console shows; the others stay waiting.
+  The answer is `{"approved": [...], "waiting": [...]}`, and it is 409 when nothing can be approved. A script must
+  check `waiting` and read `toolsVersion` again before the next approval.
+- **Other API changes.** The Audit searches for requests with an invalid key, MCP app requests, refusals and test
+  presses answer 400 when a request gives `limit` or `offset` (before, they were ignored). `POST /auth/cli/start` no
+  longer returns `verificationUrl`. An app's display name is limited to 100 characters (before, 200 bytes), and the
+  same limit applies to a model or an MCP server request that sends an explicit object name with a display name.
+  `ambit connect --dry-run` needs `--model`. `ambit install` and `ambit upgrade` ignore the `HELM_KUBE*` cluster
+  variables and use the cluster of your kubeconfig.
+- **Some tools need approval again, once**, on the Servers page, in two cases only. (1) A tool whose input or output
+  schema has a plain integer that a 64-bit float cannot hold exactly (between 9007199254740993 and
+  18446744073709551615, or down to -9223372036854775808). (2) A tool whose approval is still in the old form (made
+  before 0.5.0) and that has a title, an output schema or annotations other than the defaults. In both cases the tool
+  is hidden and refused until an admin approves it. Every other tool keeps its approval.
+- **Per-person servers with a chosen reader hide their tools until a read succeeds.** Before you upgrade, look at the
+  per-person servers that show "Tool pinning off" and have a reader. If that reader's account lists no tool of the
+  server, users lose these tools after the upgrade. Choose a reader whose account sees the tools. A reader that cannot
+  be used (the connection is broken, the account is offboarded, the server address changed) or whose read fails also
+  leaves everyone without these tools, and `status.toolPinningRequired` stays set once it is on. The Servers page and
+  the condition `ToolsRead` (reason `ReaderCannotRead` or `ReadFailed`) say so: connect the account again and choose
+  it as the reader again, or choose another reader. A per-person server with no reader chosen and no successful read
+  passes its tools without pinning, as before.
+- **New status fields** on `Server`: `status.tools[].definition`, `status.approvedTools[].definition` and
+  `status.toolPinningRequired`; `GET /api/servers` gives `toolChanges`, `toolsVersion` and `frontDoor`.
+- **The console's port 8080 now admits only the private Gateway's pods** (new NetworkPolicy `ambit-console`). A pod or an
+  ingress of your own that calls `ambit-console:8080` must go through the Gateway. The metrics port 8084 is now open
+  to the cluster. With `evidence.enabled`, the new NetworkPolicy `ambit-otel-collector` admits the audit port (4317)
+  only from Ambit's own pods: a pod of yours that sends records there needs one of their labels or a NetworkPolicy of
+  your own. The Gateway writes the caller's address on the console route with the new policy
+  `ambit-console-client-address`.
+- **The console sign-in refuses an ID token without `email_verified: true`**, and records the refusal. A provider that
+  sends no `email_verified` (Microsoft Entra ID) is refused until you set `config.insecureSkipEmailVerified: true` on
+  its connector in `sso.connectors`. Set it only if the provider guarantees that an address belongs to the person who
+  signs in. The console also refuses a person on the offboarding list, and refuses every sign-in except the bootstrap
+  admin's when it cannot read that list.
+- **GitOps mode: a change to an existing object needs its file in your configuration repository.** The console makes
+  the change on that file; when the file is missing or conflicts with the change, it opens no pull request and says
+  why. Commit the missing manifests before you rely on console edits.
+- **Device sign-in (`ambit key create`) has a limit for each caller address** when the Gateway reports a public
+  address; callers behind a private or shared address (a load balancer that replaces the address) share the global
+  limit.
+- **New Helm values, all optional:** `gateway.service.externalTrafficPolicy` (`Cluster` is the default and changes
+  nothing; `Local`, for a LoadBalancer or NodePort Service, shows the real caller address on the private Gateway,
+  reaches only nodes that run a Gateway pod (the load balancer must health-check the nodes), and also changes the
+  address that the private MCP route checks against the source ranges of agent keys, so review those ranges first; any other value fails the
+  render, and so does a wrong `frontDoor.service.externalTrafficPolicy`), `apiKeys.deviceSignIn` (default `true`) and
+  `console.testCalls.enabled` (default `true`).
+- **The example `ambit validate` workflow** in `deploy/argocd/ambit-validate-workflow.yaml` names the image tag
+  `0.7.0`. If you copied it, raise the tag in your repository.
+- **Audit and the evidence export get more.** The access log has new attributes (`ambit.refusal`, `ambit.limit`,
+  `ambit.limit_group`, `ambit.key_prefix`, `ambit.console_test`), and `calls.csv` and the Audit CSV get new columns at
+  the end (the old columns keep their place). The rules version shown in Audit changes once. In audit-only mode the
+  new fixed fields leave less room (the limit is 64 attributes for each Gateway): an install that used nearly all of
+  it gets the condition `AuditTooLarge` on its AccessRules and enforces the rules. Check the status of your
+  AccessRules after the upgrade. A JSON-RPC error that an
+  MCP server answers itself, and a tool call that the guard refuses, are now counted (as failed and as refused), so a
+  count of failures or refusals can be higher after the upgrade.
+- **With `evidence.enabled`, the console creates one more ClickHouse table**, `ambit_calls_daily_v3`, when it starts.
+  It holds personal data (each person's email and key ID) for `evidence.retention` and counts from the day it is
+  created. With an external ClickHouse the console user needs `CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT` and
+  `SELECT`. `GET /api/usage` is deprecated and is removed in the next release: use `GET /api/usage/summary` and
+  `GET /api/usage/breakdown`.
+- **The test buttons add one admission policy**, `ambit-access-mode-writer`: only the controller may write the ConfigMap
+  `ambit-access-mode`. A policy of your own that accepts Ambit keys by their label must refuse test keys.
+- **A downgrade below 0.7.0 has not been tested.**
+
+### Verify the image signature
+
+With cosign 2.0 or newer:
+
+```sh
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.7.0 \
+  --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+### Known limits and open issues
+
+- **Tool approval limits.** The earlier approvals of tools that a server no longer lists are kept up to 2000 approvals or 256 KiB of stored names
+  and fingerprints (fewer for long names). A server that lists and removes more tools than that can push the oldest
+  approvals out, and such a tool then comes back as new. A tool that a server renames is always new,
+  because its name is new. A tool whose definition is above 32 KiB waits until the server makes it shorter. A decimal
+  number with 16 or more digits in a tool's schema can be read as two neighbouring numbers, so that tool stays hidden.
+  An approval in the old form compares integers above 2^53 as floating-point numbers until it moves to the new form.
+- **A per-person server with no reader chosen is not pinned**: its tools pass without approval.
+- **The MCP guard does not see JSON-RPC errors, log and progress notifications, and sampling or elicitation requests
+  from an MCP server**; they reach the client unmasked, because agentgateway sends only successful results to the guard
+  ([agentgateway issue 4245](https://github.com/agentgateway/agentgateway/issues/4245), Ambit #333). This is why a
+  server on the front door needs the written acknowledgment.
+- **Audit is off by default, and delivery of records is best effort** (a record can be dropped). A connection refused
+  before any HTTP request (no PROXY protocol header, a wrong TLS name) is not recorded.
+- **No hosted platform has been tested with a live account**, neither with a key nor with OAuth.
+- OAuth: the person is identified by the email address, so an identity provider that gives an old address to a new
+  person gives that person the old person's grants (#405). When the **same** client signs in twice in one browser, the second sign-in makes the first fail (#404). Hydra's clean-up leaves two tables that grow by a few MB a day at 1,000 sign-ins a day (#435). To
+  roll back Hydra, restore the database backup (#437). Hydra's admin API trusts pod labels only (#402), the same
+  browser may be able to send again an approval or denial after a restart of the bundled Valkey (#403, #421), and the
+  authorization request is not compared with the first request after sign-in (#420).
+- Access mode: when a switch from enforce to audit-only waits for the access log and a rule edit at that moment makes the
+  audit fields too large, authorization may be relaxed for a short time before Ambit falls back to enforcing (#446).
+- Front door: an MCP session that is already open keeps a server that was taken off the front door until the session
+  ends; its tool calls are still refused (#401). The stop of an agent with a key has not been measured on the public
+  gateway (#410).
+- The guard: a card number written as a JSON number with a decimal point or an exponent and above 2^53 can reach the
+  guard already rounded by the gateway (#385). Injection records of `resources/read` and `prompts/get` have no call ID
+  (#386), and the evidence export does not include injection records yet (#384).
+- A removed MCP app is not recorded when the controller was not running at the moment of the deletion (#376).
+- **Google presets: Google's MCP servers refuse tokens of an OAuth client that is not marked "Use this client for an
+  AI-powered agent"** (Google Auth Platform, Clients). Mark your client, and enable both the product's API and its MCP
+  API in the same Google Cloud project. See [MCP servers and apps](docs/presets.md).
+- winget and Scoop are not available until the maintainers set them up; the release then skips them with a notice. On
+  Windows, use `install.ps1` or npm.
+- The Databricks and PagerDuty presets were not verified again and are not offered in the console (#244).
+
+### All changes
+
+
+- Controller: the offboarding policy is applied first in every pass, and it no longer waits for the access log. When the access log's base cannot be read, when its policy cannot be written, or when its step fails in audit-only mode, people who were offboarded are still refused in the same pass.
+- Audit-only mode: a 429 that a model provider answered is counted as a failed call, as in enforce mode, and no longer as "Refused for real". Only a 429 from the gateway's own limit (a Budget, or its rate-limit error) is refused. The counts of Audit, Usage and the Overview now agree between the two modes.
+- MCP server approval: an approval now takes the request first and creates the `Server` (or opens the GitOps pull request) second. A deny or a withdrawal at the same moment can no longer leave a `Server` while the request says Denied or Withdrawn. If the create fails, the request goes back to waiting.
+- GitOps mode: approving a server request, or adding a server directly, is refused when `servers/<name>.yaml` is already on the base branch, so a merged manifest that Argo CD has not applied yet is not replaced.
+- **Chart: `frontDoor.service.externalTrafficPolicy` is checked.** Only `Cluster` or `Local` is allowed; any other value (for example `local`) now fails the render. The default (`Local`) does not change.
+- **New Helm value `gateway.service.externalTrafficPolicy` (public API).** `Cluster` (default, nothing changes) or `Local`; any other value fails the render. With `Local` the private Gateway sees the real address of callers that reach it by a public address, so the console's device sign-in page shows it and the per-address limit of `ambit key create` counts each address on its own. Callers on private addresses (an office network, a VPN) still share one address view. `Local` also changes the address that the private MCP route checks against the source ranges of agent keys, so review those ranges first. Traffic then reaches only nodes that run a Gateway pod, and the load balancer must health-check the nodes. See "Keep the callers' addresses" in the install guide.
+- **Audit says why the gateway refused a call (#564).** Each refused call now has a reason code in the access log (`ambit.refusal`): `invalid-key`, `no-credentials`, `offboarded`, `agent-stopped`, `source-range`, `agent-scope`, `console-test`, `no-rule`, `unpriced-model` or `denied`. The Audit call panel shows it as "Why refused", the new **Reason refused** filter (API: `refusal=`) searches it, and Audit, Usage, the Overview and the evidence export count these calls as refused in the same way, also when an MCP refusal comes back as HTTP 200. The public front door writes the same codes.
+- **A Budget 429 names the limit it hit.** The access log has `ambit.limit` (`group` or `user`, `requests` or `dollars`, `minute` or `day`) and `ambit.limit_group`; the call panel shows "Which limit".
+- **A call with a deleted key can be tied to its agent.** The access log keeps the first 10 characters of an invalid key (`ambit.key_prefix`), and an agent stop remembers the prefixes of the keys it deletes. Audit shows the agent (`keyAgent`) on such calls; `ambit.agent` still holds only what the gateway verified. The CSV and `calls.csv` get the columns `refusal`, `limit`, `limit_group`, `key_prefix` and `key_agent` at the end. See [Why a call was refused](docs/audit.md#why-a-call-was-refused).
+- **Audit: refusals by `ambit-guard` are counted as refused, with the guard's reason.** A tool call that breaks an argument limit, names an unknown tool or a tool that changed after approval was shown as **Failed** in Audit (agentgateway v1.7.0 answers it with HTTP 200 and the text `mcp: mcpGuardrails rejected: <reason>`). It now counts as **refused** in Audit, Usage, the Overview and the evidence export, with the guard's reason on the call. A result that the injection guard refused (a rule matched, too many matches, hidden characters) also counts as **refused** (the guard now answers with agentgateway's permission-denied code `-32001`; it was `-32603`); a result the guard could not check (not a JSON object, masking failed, colliding keys, a failed webhook) counts as **failed**. **A JSON-RPC error that an MCP server answers itself now counts as failed in Audit, Usage, the Overview and the export** (it counted as OK before), so a failure count can be higher after the upgrade; the call shows `MCP error <code>`. A `tools/call` the guard cannot read is refused as before and now leaves a line in the guard's log.
+- **Audit: masking and withheld results are recorded (public API).** With `evidence.enabled`, the guard writes a record into `otel_logs` each time it masks personal data in a result (`ambit.kind = 'masking'`: `mcp.target`, `gen_ai.tool.name`, `ambit.masking.method`, `ambit.masking.count`, `jwt.email`, `ambit.key_id`, `ambit.call_id`) and each time it withholds a result (`ambit.kind = 'withheld'`: the same fields, with `ambit.withheld.method` and `ambit.withheld.reason`, one of `not-json-object`, `hidden-characters`, `masking-failed`, `keys-collide`, `injection-rejected`, `injection-too-many`, `injection-webhook-failed`). A record never holds the data or the text of the result. `GET /api/audit` adds `masking` (`count`) and `withheld` (`reason`) to a call; the Audit page shows **masked** and **withheld** tags, the call panel says how many places and why, and **Export CSV** on the Audit page adds the columns `masked_places` and `withheld_reason` after `call_id`. The records are best effort, like the compression and injection records, and they are in the audit export as `guard-records.csv`.
+- **Docs and `ambit check`: what Audit does not record.** The Audit, concepts, install, front door and compliance pages now say that audit is off by default, that delivery of records is best effort (a record can be dropped), and that a connection refused before any HTTP request (no PROXY protocol header, a wrong TLS name) is not recorded. `ambit check` warns when `evidence.enabled` is false.
+- The console sign-in now refuses an ID token that does not say `email_verified: true`, and records the refusal (area `console-sign-in`, reason `email-unverified`, no person). A provider that sends no `email_verified` (Microsoft Entra ID) is refused until you set `config.insecureSkipEmailVerified: true` on its Dex connector in `sso.connectors`; that makes Dex say "verified" for every address, so set it only if the provider guarantees that an address belongs to the person who signs in.
+- Every refused request is now recorded with the person and the reason: refused sign-ins, consents, token requests and rate limits of hosted agents (`ambit-auth`), console API requests answered with `401` or `403`, refused `ambit key create` sign-ins, and keys or agents that the console would not make. The **Audit** page has a new search mode, **Refused sign-ins and console requests**; the audit evidence export has a new file, `refusals.csv`. `ambit-auth` has a new alert, `AmbitAuthAuditSendFailed`, and sends records when `evidence.enabled` is true.
+- The console sign-in now refuses a person on the offboarding list (the person gets no session), and refuses everybody except the bootstrap admin when the list cannot be read. Each refusal is recorded (area `console-sign-in`) with the person. Offboarding already ended the person's console sessions; now they cannot sign in again until your identity provider reactivates them.
+- `ambit local down` no longer fails when Docker has already removed the cluster's node container: a cluster that is gone after a failed delete counts as deleted (#636).
+- Budgets: a Budget whose limits the gateway cannot take is shown with `Ready` false and the reason `TooManyLimits`, and in the Overview's "Needs you" list. The oldest Budgets are enforced first, so a new Budget never takes the limits of an older one.
+- The console has a new left menu. A narrow rail with four sections (Govern, Evidence, You, Settings) sits next to a list
+  of the pages of one section; the section of the current page is always the one shown. Every page has an icon, and a
+  section shows a dot when something waits for you (a server request) or needs attention (an access rule that is not
+  applied, a degraded model or server). The account (name, role, color mode, Sign out) and a new Help menu (documentation,
+  website, GitHub, report an issue, release notes and the installed version) are at the bottom of the rail. The menu order is
+  now Models, Access rules, MCP servers, like the Overview cards. The two Keys pages are called "My keys" and "All keys",
+  and the Settings page "Evidence" is called "Evidence export". The counts next to Models, Access rules and MCP servers are gone.
+- You can change the width of the console panels: drag the edge of the page list (or use the arrow keys on it), double click
+  to reset; drag it below its minimum, or use the button, to collapse it to the rail. The right column of the Access rules
+  and MCP servers pages resizes the same way. Both widths and the collapsed state are remembered in the browser.
+- The console works on tablets and phones. From 768 to 1279 pixels the menu is a rail whose page lists open on click, tap or
+  Enter, and the right column is a drawer over the list. Under 768 pixels a Menu button in the top bar opens the menu as a
+  drawer, tables scroll inside themselves, and the page does not scroll sideways.
+- `GET /api/config` of the console also returns `version`, the installed Ambit version.
+- `ambit status` prints what your Ambit is and how it is set on one screen: the cluster, the versions, each workload, the settings (guard, audit, limits, front door, OAuth), the number of models, servers, access rules and agents, and a pointer to `ambit check` when something is wrong. It only reads. `ambit local status` does the same for the cluster that `ambit local up` made, and also shows Docker, the kind node and the host ports, with the command that fixes a stopped Docker or node. Both are short names for `ambit check --summary`; `ambit check` now prints the same summary before its checklist.
+- `ambit upgrade` is now the one-step update: it looks for a newer release, updates the CLI with the package manager that installed it (Homebrew, npm, Scoop or winget; it prints the exact command for other installs), asks first, and lets the new CLI upgrade the cluster. The cluster step keeps the Helm values you set (`protection.enabled`, `limits.enabled`, `frontDoor.*`), so `-f` or `--reuse-values` is no longer required. `ambit update` is the same command.
+- `ambit upgrade -f values.yaml --reuse-values` now works: the file goes on top of the stored values, so you can change one setting without resetting the others. `-f` alone still replaces all values.
+- `ambit upgrade --local` upgrades the cluster that `ambit local up` made and keeps your settings; `ambit local up` still resets them. A release left pending by a stopped run is recovered automatically only on such a cluster.
+- `ambit upgrade` and `ambit install` skip the production checklist when `console.url` is under `localtest.me`, as `ambit check` does.
+- Helm now acts on the cluster of your kubeconfig and context only: the `HELM_KUBEAPISERVER`, `HELM_KUBETOKEN` and the other `HELM_KUBE*` cluster variables no longer send `ambit install` or `ambit upgrade` to a different cluster than the one the CLI shows.
+- New command `ambit key create`: makes a personal key from the terminal, with the same scope and end date choices and rules as **Keys > Create key** in the console, and stores it in your keychain (or the key file) so that `ambit key print` and `ambit connect` use it at once. The key is printed only with `--show`. You confirm the request by typing a code on the new console page `/cli`. `--output json` is allowed for this command.
+- `ambit connect` takes several models: repeat `--model` (the first is the default), or leave it out to use every model that your key may use, read from the gateway. opencode, Kilo Code and pi get all of them in their file; Claude Code, Hermes Agent and Codex get the default model (the first two read the list from the gateway; for Claude Code connect now sets `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`). Running connect again adds or takes out models instead of refusing, and keeps a model you picked in the tool. `--dry-run` now needs `--model`. Also: `--force` replaces a Codex `model_providers.ambit` written with dotted keys or as an inline table (#490, #257).
+- **Docs: which models a coding tool shows.** The coding tools guide now says which tools read the model list of `GET /v1/models` (Claude Code on request, Hermes Agent, Claude Desktop) and which need the model names in their settings (Codex, opencode, Kilo Code, pi, Cursor), with how each was checked. `GET /v1/models` lists only the models that the key or token may use under your access rules; this is now tested for a token and for a key, with two people who have different access.
+- Console, My keys, **Connect a tool**: choose several models instead of one (all the models that you may use are on at first) and a **Default model**. The command and the settings of every tool match what `ambit connect` writes with several models: opencode, Kilo Code, pi and Cursor get every model, Claude Code and Hermes Agent get the default model (and read the list from the gateway), Codex gets the default model. The Claude Code settings now also set `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY` (#490).
+- `ambit connect codex` with several models writes one Codex profile for each model: a file `~/.codex/<name>.config.toml` (or `$CODEX_HOME/<name>.config.toml`) next to `config.toml`, which `codex --profile <name>` reads (Codex 0.134.0 and later; an older Codex needs `codex -m <model id>`). `config.toml` keeps the default model. `<name>` is made from the model ID (`nvidia/nemotron-3-super-120b-a12b:free` gives `nvidia-nemotron-3-super-120b-a12b-free`). Run connect again to change the models: the files of models that you may not use any more are deleted, and files that you wrote stay. A file of the same name that you wrote is a conflict (`--force` replaces it and keeps a backup). `ambit disconnect codex` deletes the files that connect wrote. With one model nothing changes. The console's Codex tab shows the same files and the `codex --profile` commands. Model IDs with special characters are now escaped in the Codex files (#490, #547).
+- `ambit disconnect` never deletes the file that a symbolic link points to, for every tool. When a file that it would delete is a link (for example a Codex profile file linked into your dotfiles folder), it leaves the link and the file and prints a `!` line that says so. A connect that stopped before it wrote its files is now undone by `ambit disconnect` (and finished by the next `ambit connect`) also when it changed a file that an earlier connect had written, and a `CODEX_HOME` that is a link to the folder of an earlier connect is treated as the same folder (#567).
+- Model IDs with special characters are quoted for your shell in the copied `ambit connect` command and in the command that `ambit connect` prints: a word that starts with `=` (zsh), an apostrophe (PowerShell, fish), and a space. The console's Connect a tool section shows the command for the shell you pick. The Hermes `config.yaml` model is always a quoted string, also with a DEL character in the ID (#547).
+- **Usage: a new summary table and two API endpoints.** With `evidence.enabled`, the console creates `ambit_calls_daily_v3` in ClickHouse (kept for `evidence.retention`, default one year). It counts every call per UTC day, kind (model request or tool call), person, key, agent, entrance, model, server, tool and outcome, with tokens (input, output and cached input) and request times. **It holds personal data: each person's email and the ID of the key they used.** There is no backfill: it counts from the day the console creates it. `GET /api/usage/summary` (totals, previous period, a daily series split by kind and by model, "counted since") and `GET /api/usage/breakdown?by=model|person|group|key|agent|ingress|server|tool` (top rows and "Other") take a period and the Audit filters, and export CSV with `format=csv`. For the same period and filter, their request and refused counts equal the Audit counts. `GET /api/usage` is deprecated and is removed in the next release. See [Usage](docs/usage.md) and [Offboarding](docs/offboarding.md#stored-usage-data-of-the-person) for how to delete one person's rows.
+- **Usage: the page is rebuilt on the usage summary.** **Evidence → Usage** now shows six tiles (requests, tokens, estimated cost, refused, errors and average time) with the change from the previous period, a daily chart stacked by model, and the cards LLM by model, MCP tool calls (server and tool) and Who (person, group, key, agent and entrance). Choose 24 h, 7 d, 30 d or your own days; filter by group, person, model, MCP server, tool, outcome, key (picked by name), agent and entrance. The period, filters and tabs are in the address, every table downloads as CSV, and every row and tile links to Audit with the same filters. A model without a price is marked **no price** and is never counted as `$0`. The page says from which day it counts, and that each person's email and key ID are kept for the evidence retention. Until the summary table exists, the page shows the old table of requests per group and day. See [Usage](docs/usage.md) and the [console guide](docs/console.md#the-usage-page).
+- The console has a new Overview page. At the top, **Needs you** lists what needs you, one line for each kind of problem with a
+  severity word (Fails now, Waits for you, Stops soon, Near limit) and one button; a calm day is one line, "Nothing needs you".
+  Below it are a chart of the calls of the last 7 days (LLM and MCP tool calls, estimated cost, failed calls) and six cards
+  with one status word each: Health, Models, MCP servers, Refusals and guard, Agents and keys, and Budgets. It now also shows what
+  it missed before: a model or MCP server that is not ready, a part of Ambit that does not answer, agent and service account
+  key problems, models and apps that were not added completely, and the server requests that wait for approvers. A new
+  install sees a setup list instead of "Nothing". A person who is not an admin sees their own models, tools, connections,
+  keys and agents. The menu badges and the Overview read the same list, so their counts are equal.
+- `GET /api/audit` has a new filter, `guard=any`: only the calls the prompt guard acted on (rejected, would have rejected in
+  audit-only mode, or masked). The Overview uses it for its count of guard findings.
+- Console: every create form (models, MCP server requests, service accounts, agents, keys) takes a name with any characters, such as `z-ai/glm-5.3` or `Zürich team`. The console makes the Kubernetes name from it (`z-ai-glm-5-3`), shows it before you save ("Saved as ..."), and adds a short code when that name is already used. The name you typed is the one the console shows; `kubectl` and the CLI use the Kubernetes name.
+- Console: every mistake in a create form is shown next to its field with the reason, the button says what is still to do, and an error from the server (for example a rejected image or a name that is not allowed) is shown in plain words in the form instead of being lost.
+- Console: a model and an MCP server each have a page (`/models/<name>`, `/servers/<name>`) and a quick look. A row click opens the quick look on the right, the name opens the page, and the quick look is the top of the page. Arrow keys, Enter and Esc work on the rows, and one Back closes the quick look.
+- Console: the model page has who can use the model, its price and budgets, and a test call to copy with the name that clients send. Edit price, Change key and Delete moved from the list to the page. The list shows the reason when a model is Degraded.
+- Console: the MCP server page has how the server runs, who can use it, each tool with its state, a test call to copy and the history of the request. The expanding row is gone. `GET /api/servers` gives `frontDoor` for each server.
+- On **Audit**, each call is now one line. Click a call to open a **call panel** with everything about it: who made it (a person, a service account, or an agent with its owner then and now), what it was called with, the entrance, the server or model (as links to their pages), the outcome and the reason, the audit-only verdict and the rules version, the guard results, the tokens and the call ID. The call ID is in the address (`?call=`), so you can send a link to one call.
+- The Audit API has a new filter `call=<call ID>`: it returns that one call, or no call.
+- The model page and the MCP server page have a **Recent use** section (admins): the calls, tokens and estimated cost of a model for the last 7 days, or the calls of a server and the calls per tool. **Open in Audit** opens Audit with the same filter and the same days, so the numbers match. Without an audit trail the section says "Not known: the console has no audit trail."
+- **Console: an agent has a page and a quick look.** In **You → Agents**, a click on a row opens a quick look on the right, and the agent's name opens its page (`/agents/<name>`). The page has the facts (owner, kind, declared platform, who it calls as), the tools it may use, the apps with the owner's sign-in, the keys, the tools used, the history of its stop, and a danger zone. **Change** (tools, name, declared platform) and **Delete agent** moved from the list to the page, and a new agent opens its page at the keys. The stop evidence link is on the page.
+- **Agents: last use and tools used.** The Agents list shows each agent's newest call, and the agent's page shows the tools it used in the last 30 days with the number of calls, and how many tool calls policy refused. Without an audit trail the last use comes from the agent's keys, and the page says so. New endpoint `GET /api/usage/agents` (experimental, with the agent API): the owner reads their own agents, admins read every agent. It needs the audit trail (ClickHouse).
+- **Agent stop evidence: each summary row says what it counts (#461).** `summary.csv` in `agent-stop.zip` has a new column `note`. An empty `first_refused_call_seconds_from_request` now says that a call with a key that was already deleted is not counted (it is logged without the agent's name), so an empty cell is not read as "no call was refused". The row "reported as not confirmed after 60 s" in `timeline.csv` is written only when that report was made.
+- **Console: an agent's service account in an access rule links to the agent.** In the access rule panel, under "People", the account `<name>@svc.ambit.internal` of an itself-mode agent opens the agent's page. Other accounts and people are text.
+- Console: if a web address holds something that is not a key ID (for example a pasted key) in `/keys/<value>` or `?key=<value>`, the console now replaces the address with `/keys` and a short message. The value does not stay in the address bar or in the Back history.
+- Console: a key has a page (`/keys/<key ID>`) with its facts, the steps to connect a tool and Revoke in the danger zone. **My keys** is a table; old `?key=` links go to the page. The address never holds a key.
+- Console: **Settings → All keys** shows the settings in words, a table with kind and notes (Stops soon, Not used for N days), search by key name, filters by kind, status and owner, and a quick look of one key with its own history and Revoke.
+- Console: the History of keys is a readable table with plain-word actions, who did it and why (the console says "Ambit (automatic)" and the reason when it deletes a key), filters by action and owner, and pages of 50. A key made by `ambit key create` shows the sign-in steps and "Forwarded for (not verified)". `GET /api/admin/key-events` gives `keyName` and `keyPrefix` for each event, and `cleanup-delete` says `because=inactivity` or `because=end-date`.
+- Console: **Settings → Service accounts** is a table, and each account has a page (`/settings/service-accounts/<name>`) with its facts, warnings, keys, history and Delete. The page warns when the account's group was last seen at a sign-in 30 days ago or more. `GET /api/admin/service-accounts` gives `groupSeen` for each account.
+- Console: an access rule's New and Edit forms are full-width pages (`/access-rules/new` and `/access-rules/<name>/edit`) instead of the narrow side panel. Cancel and Save return to the list with the same filter and the rule selected. The old `?edit=` address still works. In the rule's panel, model and MCP server names are links to their pages, and "New rule with this model" on a model page opens the new rule with that model chosen.
+- Console: Tab no longer leaves a drawer when focus is on a heading that is not a tab stop.
+- Console: the form to add an app (a custom app and an app from a preset) has one name field, like the other create forms: the name people see, with any characters. The form shows the Kubernetes name it makes from it, shows each mistake next to its field with the reason, and the button says what is still to do. The name of an app from a preset is now made from its display name (before: the preset's ID).
+- An admin can add an MCP server directly, with no request and no second person: `POST /api/servers` takes the same fields as a server request and creates the server at once. Audit records it as `added`, with no approval, and a person who is not an admin is refused and recorded (`add-refused`). Requests from anyone else keep the two-person rule: nobody, an admin included, approves their own request. The page for this follows in a later change.
+- The person who made a request can withdraw it while it waits: `POST /api/server-requests/{name}/withdraw`. The request stays as the record with the decision `Withdrawn`, and Audit records `withdrawn`. Upgrade the `ambit-crds` chart for this: the old `ServerRequest` definition does not accept the new decision.
+- `GET /api/server-requests/approvers` lists the other approvers and admins who signed in in the last 90 days, so a request form can warn when nobody else could decide.
+- The MCP servers page has a page for adding servers, `/servers/new`, instead of a form in the right column. An admin chooses **Add server**: the server is added at once, and Audit records that the admin added it, with no approval. Everyone else chooses **Request a server**, and another approver decides, as before. An admin can still choose to ask. The right column keeps the queue of requests that wait for an approver and the quick look of a server.
+- The request form warns before it sends when no other approver or admin is known. Ambit counts only people who signed in to the console in the last 90 days, and the warning says so. An admin can then add the server directly.
+- The person who asked can **Withdraw** a waiting request, from the queue or from the form page. In **Decisions**, the name of a request links to the server's History when the server exists.
+- Quick start step 4 shows the console way first (Add server, New rule, **Test this server**), with the kubectl commands under "Or with kubectl". Long lines in its code blocks are broken so that nothing is cut off.
+- A server cannot be named `new`: its page, `/servers/new`, is the page that adds a server. A display name "New" is saved as `new-` and four letters or digits.
+- **Call a tool** on the MCP server page now says "Refused" when the gateway does not let you use the tool (the real gateway answers HTTP 400, which the console showed as "Failed"). A tool that says a required argument is missing (the test sends none; the Time server's `get_current_time` does this) is shown as "Reached <tool>. It needs arguments that the test does not send." and no longer as a failure. The test-button sections of the model and server pages have screenshots in the console guide and the quick start (#484).
+- Audit and Usage: the filter `ingress=private` now finds the calls on the private path. They log no entrance, and the filter compared with the word only, so it found no call. The Usage page's Entrance tab counts them in one "private" row, with the Filter button and the Audit link.
+- **Models: an optional price for cached input tokens.** `spec.price.cachedInputPerMillionTokens` (dollars per million tokens, same format as the other prices) prices the input tokens that the provider served from its cache. The Usage cost estimate uses it; without it every input token stays at the input price, so nothing changes for a Model that does not set it. Spending limits do not use it. The console has the field in the price form of a model, and `PUT /api/models/{name}/price` takes `cachedInputPerMillionTokens` (left out: the Model keeps its cached price; empty: the Model has none).
+- Audit call panel: a call that has no call ID (a model request, a refused call, a call from before 0.5.0) is named by its time to the nanosecond, and the panel shows that time instead of "no call ID". Two calls in the same millisecond are told apart. If two calls have exactly the same time, the panel shows both.
+- Evidence export: the audit export (`audit.zip`) has a new file, `guard-records.csv`, with the guard's masking and withheld records: time, call ID, kind (`masking` or `withheld`), caller, key ID, server, tool, method, how many places were masked, why the result was withheld, and groups. It never holds the masked data or the result. It follows the same period and `email` filter as `compression.csv`, counts in `evidence.exports.maxRows`, and is named in `manifest.json`.
+- Console Overview: "Show all" in the Needs-you strip moves keyboard focus to the first new line and says that all lines are shown. "Open Usage" opens the Usage page on the last 7 days, the same period as the chart, so the totals agree. The Refusals card says which 7-day figures make it "Check" and shows no status word when the usage summary could not be read. Loading and error states of the cards are the same as on the model and MCP server pages.
+- Recent use (model page and MCP server page): the tool rows and the total of an MCP server come from one moment (the page reads the summary before and after the rows, and again when a call came in between), a page left open past midnight UTC reads the new 7 days, and a missing usage table shows "Not known: the usage summary is not ready yet." instead of the API's error text.
+- **Usage: filter by how the caller was identified and by declared platform.** The Usage page and `GET /api/usage/summary` and `GET /api/usage/breakdown` take `identity` (`key`, `service-account` or `jwt`) and `platform_declared`, with the same values and checks as in Audit. The page has them as the filters **Called with** and **Platform**, and its Audit links carry them. The summary table is now `ambit_calls_daily_v3` (one more column); it counts from the day the console creates it.
+- Agents: the last use of an agent starts at its creation time, and its tool counts start on the day after, so a deleted agent with the same name no longer adds its calls to a new agent. A usage read that fails now shows an error instead of a page without the "counted since" note; the agent's page still shows the last use of its keys with a Retry button.
+- Agent page: leaving the page while a key is being made asks first (the key's secret would be lost). An agent that was deleted stays marked as deleted when a later read fails. On a phone, an old `/agents?agent=<name>` address opens the agent's page.
+- Change agent: a change made elsewhere no longer replaces what you typed; the page says so and offers "Start again from the agent as it is now". A save that you cancelled no longer takes you back to the agent page after you went somewhere else.
+- Agents list: the last use of an agent compares times from different time zones as moments, not as text.
+- MCP server requests: while an approver is approving a request, the list says "Being approved by <person>" and does not offer Approve, Deny or Withdraw (the click used to fail with a 409).
+- MCP server requests: when the answer to the creation of the server or of its pull request is lost, the console looks the object up again before it gives the request back. A deny can no longer succeed beside a server that was created.
+- GitOps: a pull request that adds or changes one file is made from one commit of the base branch (the file and the branch no longer come from two reads), and its branch name has a finer time stamp, so a retry in the same second no longer fails with a duplicate branch.
+- Console lists: the rows of a list are one Tab stop. The Up and Down keys move between the rows, and Space or Enter opens the quick look. A screen reader says what Enter does on a row. When you close a quick look with the browser's Back button while the focus is inside it, the focus returns to the row.
+- MCP server page: when protection is off, a grant with limits on the arguments is shown as "not applied", because the controller does not apply it.
+- Console forms: a mouse click on "Create" no longer misses the button when an empty Name field has the focus (the "Give a name." message used to move the button before the mouse was released).
+- Console forms: an answer from the server that arrives after you corrected the field is no longer shown at the corrected value.
+- Add model: the console now checks the Azure resource name (lowercase letters, digits and dashes, 2 to 64 characters) and shows the reason at that field. A mistake in the AWS secret access key or the AWS session token is shown at its own field, not at the access key ID.
+- Apps API: an app's display name is limited to 100 characters, counted as characters, like every other name in the console (it was 200 bytes). The same limit applies to an MCP server request or a model that sends an explicit object name together with a display name.
+- Agents: a person's agent gets the same readable name as other objects (Zürich becomes `zurich`, not `z-rich`). The new itself-mode form no longer promises the name `stops@svc.ambit.internal`: the console always adds a suffix to the reserved names `stops` and `stops-ack`.
+- Connect a tool: when the list of models you may use shrinks to one while the default model list has the focus, the focus moves to the model list instead of the page.
+- The **Audit** page has a new search mode, **Console test presses**. It lists the presses of the test buttons on the server and model pages, including the presses the console refused before it made a key. The first press of a server test button no longer reports a refusal when the gateway had only not loaded the test key yet, and a reply that is cut off is reported as a failure. The check that every model object carries the test-key clause now reads all models of the namespace, so an old Ambit model object that the controller no longer wants is checked too.
+- The Audit searches for requests with an invalid key, MCP app requests, refusals and test presses now answer `400` when a request gives `limit` or `offset`; before, the two were ignored.
+- In GitOps mode, a change to an existing object (a model price, a budget, an access rule, an app binding) is now made on the file in your configuration repository, not on the live object, so a change that is merged and not yet synced by Argo CD is no longer undone by the next pull request from the console. When the file and the change conflict, or the repository has no file for the object, the console opens no pull request and says why.
+- After Esc closes a quick look, focus no longer jumps back to the row when you moved it to another control in the meantime, and Esc works again when the browser's Back leaves the same quick look open.
+- The access rule and budget edit forms now send the version of the object that the form was opened on (its identity and the generation of its spec). When the object has changed since (a synced change, another person's save, or it was deleted and made again), saving is refused with a message to reload the page, in Direct and in GitOps mode; before, the form wrote back the old values of the fields that you had not touched. **API change:** `PUT /api/access-rules/{name}` and `PUT /api/budgets/{name}` now require `version` in the body, the `version` that `GET /api/access-rules`, `GET /api/access-rules/{name}` and `GET /api/budgets` return. A script reads the object first and sends its version; a request without it gets 400, a request with an old one gets 409. Both refusals are recorded (reasons `version-missing` and `stale-form`). A save that Kubernetes refuses because the object changed while it was being saved now answers 409 (reason `write-conflict`) instead of 500.
+- The install guide now says how to protect the configuration repository in GitOps mode: require an approval and the check `ambit validate`, and make the check run on the merge result (merge queue, or "require branches to be up to date"), because two valid changes can merge into an object the cluster refuses. `deploy/argocd/ambit-validate-workflow.yaml` is a GitHub Actions workflow for that check.
+- Approving changed tools now approves the tool definitions that the admin read, not those that are on the server at the click. The Servers page sends the version of the tool list that it shows (`toolsVersion` in `GET /api/servers`) with `POST /api/servers/{name}/approve-tools`. If a tool changed after the page was read, the approval is refused with 409 and a message to reload; a request without `toolsVersion` gets 400. Both refusals are recorded in the tool approval audit records.
+- The agent edit form and the app connections of an agent now send the version of the agent that the page was opened on. When the agent has changed since (another tab, another person; a rename too), saving is refused with a message to reload the page, and nothing is changed; before, the form wrote back its old values. The ticks of the app connections of an agent are dropped when the agent changes, so an old draft cannot be saved. The warning "This agent was changed elsewhere" no longer offers to replace those changes. **API change:** `PATCH /api/agents/{name}` now requires `version` in the body, the `version` that `GET /api/agents` and `GET /api/agents/{name}` return. A request without it gets 400, a request with an old one gets 409. Both refusals are recorded (reasons `version-missing` and `stale-form`). The same request sent again after a 503 ("the change is saved but a key still has the old scope") is not refused: it changes nothing now, and it finishes the keys.
+- The approval of changed MCP server tools is on the server's page, in the Tools section, and shows every field that the approval covers (description, title, input and output schema, annotations) and what changed since the last approval. The quick look links to it, and **List tools** says when read-only tools wait for approval. If the server changes the tools again after the page showed them, the button is off until the page shows the new definitions. New field `definition` in `status.tools[]` and `status.approvedTools[]` of a `Server` (upgrade the CRD chart with the controller); `GET /api/servers` gives `toolChanges`. See [Upgrading](docs/upgrading.md).
+- Tool pinning now sees every digit of a large integer in a tool's schema. Before, an integer that a 64-bit float cannot hold (such as `1234567890123456789`) was rounded, so a change of it was not seen. A tool whose schema has such an integer (a plain integer from -9223372036854775808 to 18446744073709551615 that a 64-bit float does not hold) needs approval again once, on the Servers page; no other tool changes. The guard also reads annotation keys by their exact names, as the controller and the clients do; no pin changes for this. See [Upgrading](docs/upgrading.md).
+- Changing an agent's scope so that it takes tools away now narrows each key first, to what the key already allows and the new scope allows, and never lowers a key's revision. A key is never wider than the saved scope as long as every writer of agent records and keys runs in the console under its lock in the leader's term, as all of them do today. If the agent's record changed meanwhile, the save is still refused (409) and the keys are at most narrower than the record.
+- A tool name that an MCP server lists twice with different definitions is hidden (it cannot be approved and the gateway refuses it); the Server says why in the condition `ToolsRead=False`, reason `DuplicateToolName`. A name listed twice with the same definition counts once. See [Upgrading](docs/upgrading.md).
+- A tool approved before 0.5.0 that has a title, an output schema or annotations other than the defaults now needs approval once after the upgrade, with those fields marked as changed (before, they were taken over as approved without being shown). An approval now keeps the earlier approval of a tool that the server does not list at that moment, so the tool comes back as changed, with what changed since its approval. See [Upgrading](docs/upgrading.md). A tool that waits because its definition is not shown keeps its approval.
+- An approval keeps the earlier approvals of tools that the server does not list for much longer: up to 2000 (before, 200), within a size limit counted as stored, with their definitions kept while there is room. A tool that comes back after a long list of other tools shows as changed, not as new. When an approval lets old approvals go because of the limit, the Servers page says how many. The size budget of tool definitions now counts the stored size (a definition full of "<" no longer makes the status too large to store). See [Upgrading](docs/upgrading.md).
+- A per-person server that a reader has read once now stays pinned: a later read that lists nothing, fails, or gives another reason hides the tools without an approval instead of letting them pass. `Server` status gains `toolPinningRequired`. See [Upgrading](docs/upgrading.md).
+- Approval of a per-person server's tools now starts when an admin chooses a reader for it, not at the first successful read. Until a read succeeds its tools are hidden and calls are refused; if the chosen reader cannot be used (broken connection, offboarded account, changed server URL) or the vendor fails the read, the Servers page says why and what to do (connect the account again and choose it as the reader again, or choose another reader), and `ToolsRead` has the reason `ReaderCannotRead` or `ReadFailed`. A server with no chosen reader is unchanged. See [Upgrading](docs/upgrading.md).
+- The console now answers the controller's read of a per-person server's tools within 10 seconds (before, the renewal of the reader's token and the read could take up to 15 seconds each); a read that takes longer counts as failed (`ReadFailed`).
+- The `ToolsPinned` condition of a server now lists at most 50 changed tool names (each cut to 100 bytes), then how many more. Before, a server with about 1000 changed tools made the message longer than the 32768 characters that a condition allows, and every status write of that server was refused.
+- The public front door gateway, and the private gateway when `llm.enabled` is false, now remove a client's own `x-ambit-route`, `x-ambit-route-reason`, `x-ambit-config` and `x-ambit-classifier-*` request headers, as the private gateway with `llm.enabled` already did. Only `ambit-router` sets these headers, and the audit record of a call reads them.
+- Audit searches all calls without an email: press Search with no filter to list every call of the period, newest first,
+  100 to a page, with the total, Previous and Next. New filters: model, MCP server, tool, outcome (OK, refused by
+  policy, failed), key, service accounts (and personal or agent keys, or sign-in tokens), next to email, agent,
+  declared platform and entrance; entrance no longer needs another filter. A key is picked by its name from a list; the
+  address and the API hold the key ID, and a key pasted into any field or link is refused and never sent. The whole search is in the page
+  address, so it can be shared and Back works. Export CSV holds every page of the current filters (up to 10,000
+  calls) and has a `call_id` column. `GET /api/audit` takes `model`, `server`, `tool`, `outcome`, `key`, `identity`,
+  `protocol`, `limit` and `offset`, and answers with `total` and the `callId` of each call. See the new Audit page in the docs.
+- **Evidence: the collector takes records from Ambit's own pods only.** With `evidence.enabled`, a new NetworkPolicy `ambit-otel-collector` admits the OTLP port (4317) only from the gateways' pods, `ambit-guard`, `ambit-controller`, `ambit-console` and `ambit-auth`; the metrics and health ports stay open. A pod of yours that sends records to the audit trail needs one of these labels or a NetworkPolicy that admits it. See [Compliance](docs/compliance.md#limits).
+- The MCP server page has **List tools** and **Call a tool** buttons. Each press makes a key that lives at most 5 minutes, uses it once for one tool (a tool the server marks as read-only, no arguments) and deletes it. The gateway applies the person's own access, so a refusal is shown as a refusal. Each press is in Audit; calls made this way have the attribute `ambit.console_test`, a "console test" tag in Audit, and a `console_test` column in the evidence export. New chart value `console.testCalls.enabled` (default `true`); new admission policy `ambit-access-mode-writer` (only the controller writes the ConfigMap `ambit-access-mode`). A policy of your own that accepts keys by their label must refuse keys with `consoleTest` (see [Console test keys](docs/api-keys.md#console-test-keys)) (#484).
+- The model page has a **Send test call** button. The console makes a key that works only for this model and lives 5 minutes at most, waits until the gateway has loaded it (a probe on the Codex model-list route that no limit counts), sends one small chat call once, deletes the key and shows the answer. A refusal is shown as a refusal. The controller adds the test-key rule to every model object, and a router line or a fallback copy refuses test keys; it publishes `consoleTestLLM` in the ConfigMap `ambit-access-mode` when that is in force, and the button stays off until then. The button is shown only when the LLM route is on (`llm.enabled`) and has a host name (`llm.host`). The LLM route accepts a test key on `/v1/chat/completions` only. `/api/config` has a new field `testModels`; the endpoint `POST /api/test/model/{name}/call` is internal and unstable (#484).
+- `ambit key create`: the console page where you confirm the command now shows the address that the command connected from, as the Gateway saw it, and the key history keeps it (`from`). It was the Gateway's own address before. When the address is private, loopback, link-local or shared, the page says that a node or a load balancer may have put its own address in place of the caller's, so that the address does not show who started the command.
+- The console's main port (8080) now admits the private Gateway's pods only (new NetworkPolicy `ambit-console`; the policies of the token broker and of the internal API no longer open it). A pod of your own that called the console on port 8080 directly must now go through the Gateway. Port 8084 (metrics) is open to the cluster; with the quick start's settings (no OAuth) it was closed before when the token broker's policy selected the console.
+- New value `apiKeys.deviceSignIn` (default `true`). With `false` the console refuses the sign-in of commands (`ambit key create`) and records the refusal (`device-sign-in-off`); keys made in the console keep working.
+- `ambit key create`: with an `http://` console address the command connects only to a loopback address and never through a proxy. Text from the console is printed without control characters. The key name limit counts characters, not bytes.
+- Console: the answer to `POST /auth/cli/start` no longer has the field `verificationUrl`. The start limit is now 2 a second (a burst of 20), with at most 1000 open requests.
+- Console, GitOps mode: a pull request from a fork whose branch name starts with `ambit/` no longer counts as one of the console's pull requests, so it cannot block a name or be taken for a pending change.
+- In GitOps mode, adding an app from a preset or adding a model now answers 409 when the repository already has a file for it on its base branch (merged and not yet applied by Argo CD), instead of opening a pull request that would replace the file. Nothing is written in that case; the key that the console made for the model or the app is removed. Sending the same operation again after its pull request exists still returns that pull request.
+- Console, direct mode: when a model add loses its name and the console removes its key Secret at the same moment another model starts to use that Secret, the Secret is put back with its key, instead of leaving that model without a key.
+- Console, GitOps mode: when two people add an access rule or a model of the same name in the same moment, only the older pull request stays open; the newer one is closed and its caller gets 409 (or the next free name, when the name was made from a display name). A key Secret is no longer removed when another model already uses it, and a model add that is sent again after its pull request was closed keeps its name. In direct mode, a retry with a new derived name is checked again for an identical grant. A model add that loses its name in GitOps mode removes its own key Secret (also one left by an earlier try of the same operation), unless the winning pull request's model names that Secret. An operation ID like `r1759300000` (the ending of a moved branch) is refused with 400.
+- Console: when two admins add something with the same name at the same moment, the console now uses the next free name for the second one (models, access rules and server requests made from a display name), instead of answering 409 or leaving two waiting requests for one server name (the request that lost is withdrawn). A name typed by the caller is still refused: 409 for models and access rules, a field error (400) for server requests. A model operation that is sent again keeps the name it first got.
+- Refusal records are more exact: a sign-in or consent refusal of `ambit-auth` records the status the person got (400 when Hydra could not take the refusal, not 302), and a refusal of a device sign-in grant names the person and the role of the grant, not those of a browser session sent along with it.
+- Console refusal records now hold the caller's address (`ambit.refusal.source`). The Gateway writes it on the console route (new policy `ambit-console-client-address`); the console records no address when the request has no valid address in that header (for example with `kubectl port-forward` to the console).
+- Device sign-in (`ambit key create`): one caller address (an IPv6 address counts as its /48) can no longer keep every other person's sign-in start refused: each address has its own limit (a burst of 5, then one every 3 seconds) and at most 20 waiting requests, using the address the Gateway writes, when it is a public one (a private or shared address is the same for every caller behind a load balancer, so those starts have the global limit only). With `apiKeys.deviceSignIn: false`, polling and the key request with an approved sign-in are refused too. A refusal for switched-off keys or switched-off sign-in now has a `reason` field (`keys-off` or `device-sign-in-off`), and the command words its next step by it.
+- Console: the referrer policy is now `no-referrer`.
+- Console: an open tab loads its page again when another person signs in in another tab of the same browser, so it does not keep the first person's data.
+- Console: a service account's group detail says "Not known: the console cannot read the sign-in records" (instead of the warning that the group was never seen) when the console's list of groups cannot be read.
+- Console: the Audit filter for calls that a prompt guard acted on (`guard=any`) reads the guard field as JSON.
+- The new tagline of Ambit is "The enterprise control proxy for AI agents". It replaces the old tagline in the README, the documentation home page, the website and the package descriptions (npm, Homebrew, Scoop, winget, Helm chart).
+- The sub-line under the Ambit tagline now reads "Give each agent an owner, allowed tools, an audit trail, and a kill switch." in the README, the documentation home page and the website.
+- The website has a new home page in the logo blue, dark first with a light theme: the five checks on every call,
+  a quick start for each system, a "Why Ambit" section with an honest comparison with LiteLLM and agentgateway
+  (dated, with its sources), console screens, measured numbers, the security status and a FAQ. The docs use the
+  same colours, the navigation bar links to Agents and Compliance, and the social preview image shows the headline
+  and the five checks.
+
 ## 0.6.0 (2026-11-29)
 
 **Everything new in 0.6.0 is experimental.** The agent API, the agent fields of keys and audit records, the public

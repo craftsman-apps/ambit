@@ -1,1 +1,0 @@
-- Budgets: a Budget whose limits the gateway cannot take is shown with `Ready` false and the reason `TooManyLimits`, and in the Overview's "Needs you" list. The oldest Budgets are enforced first, so a new Budget never takes the limits of an older one.

@@ -1,1 +1,0 @@
-- A tool name that an MCP server lists twice with different definitions is hidden (it cannot be approved and the gateway refuses it); the Server says why in the condition `ToolsRead=False`, reason `DuplicateToolName`. A name listed twice with the same definition counts once. See [Upgrading](docs/upgrading.md).

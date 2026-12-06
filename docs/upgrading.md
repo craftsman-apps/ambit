@@ -154,6 +154,18 @@ Nothing to do when you upgrade. The console changes:
 - **The expanding row of the MCP servers list is gone.** The tools, **Use my account to read tools** and **Approve new definitions** (now **Approve changed tools**) are on the server's page.
 - **One more field in the API.** `GET /api/servers` gives `frontDoor` (true when the server is on the public front door).
 
+## To the release with sign-in, network and API changes (0.7.0)
+
+Read this before you upgrade. These changes are small, and each one can break an install that depends on the old behaviour.
+
+- **The console sign-in refuses an ID token without `email_verified: true`**, and records the refusal. A provider that sends no `email_verified` (Microsoft Entra ID) is refused until you set `config.insecureSkipEmailVerified: true` on its Dex connector in `sso.connectors`. That makes Dex say "verified" for every address: set it only if the provider guarantees that an address belongs to the person who signs in. The console also refuses a person on the offboarding list, and refuses everybody except the bootstrap admin when it cannot read that list.
+- **The console's metrics and the audit collector.** With `evidence.enabled`, the new NetworkPolicy `ambit-otel-collector` admits the audit port (4317) only from the Gateways' pods, `ambit-guard`, `ambit-controller`, `ambit-console` and `ambit-auth`. A pod of yours that sends records there needs one of these labels or a NetworkPolicy of your own. The Gateway also writes the caller's address on the console route with the new policy `ambit-console-client-address`.
+- **New Helm values, all optional.** `gateway.service.externalTrafficPolicy` (`Cluster` is the default and changes nothing; `Local` is for a LoadBalancer or NodePort Service, shows the real caller address on the private Gateway, reaches only nodes that run a Gateway pod, so the load balancer must health-check the nodes, and changes the address that the private MCP route checks against the source ranges of agent keys). Any other value fails the render, and so does a wrong `frontDoor.service.externalTrafficPolicy`. `apiKeys.deviceSignIn` (default `true`): with `false` the console refuses the sign-in of `ambit key create`. `console.testCalls.enabled` (default `true`).
+- **Device sign-in (`ambit key create`) has a limit for each caller address** when the Gateway reports a public address. A caller behind a private or shared address (a load balancer that replaces the address) shares the global limit. `POST /auth/cli/start` no longer returns `verificationUrl`.
+- **API changes.** The Audit searches for requests with an invalid key, MCP app requests, refusals and test presses answer 400 when a request gives `limit` or `offset` (before, they were ignored). An app's display name is limited to 100 characters (before, 200 bytes), and the same limit applies to a model or an MCP server request that sends an explicit object name with a display name.
+- **GitOps mode.** A change to an existing object (a model price, a budget, an access rule, an app binding) is made on the file in your configuration repository. When the file is missing or conflicts with the change, the console opens no pull request and says why: commit the missing manifests first. Adding a server, an app or a model is refused (409) when the repository already has its file on the base branch.
+- **Command line.** `ambit connect --dry-run` needs `--model`. `ambit install` and `ambit upgrade` ignore the `HELM_KUBE*` cluster variables and use the cluster of your kubeconfig.
+
 ## To the release with agents (0.6.0)
 
 This release adds [agents](agents.md): records, keys with a scope and source ranges, and audit fields. **The agent API, the

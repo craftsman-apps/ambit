@@ -1,1 +1,0 @@
-- Audit-only mode: a 429 that a model provider answered is counted as a failed call, as in enforce mode, and no longer as "Refused for real". Only a 429 from the gateway's own limit (a Budget, or its rate-limit error) is refused. The counts of Audit, Usage and the Overview now agree between the two modes.

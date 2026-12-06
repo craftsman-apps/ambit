@@ -1,1 +1,0 @@
-- The sub-line under the Ambit tagline now reads "Give each agent an owner, allowed tools, an audit trail, and a kill switch." in the README, the documentation home page and the website.

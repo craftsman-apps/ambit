@@ -1,2 +1,0 @@
-- Console lists: the rows of a list are one Tab stop. The Up and Down keys move between the rows, and Space or Enter opens the quick look. A screen reader says what Enter does on a row. When you close a quick look with the browser's Back button while the focus is inside it, the focus returns to the row.
-- MCP server page: when protection is off, a grant with limits on the arguments is shown as "not applied", because the controller does not apply it.

@@ -97,8 +97,9 @@ api() {
   [[ $# -ge 3 ]] && a+=(-H 'Content-Type: application/json' -d "$3")
   command curl "${a[@]}" "$BASE$2"
 }
-# object_version PATH: the version that an edit form opened now would send, from GET PATH (a rule or a budget). A PUT of
-# a rule or a budget must carry it ("version"); without it the console answers 400.
+# object_version PATH: the version that an edit form opened now would send, from GET PATH. It works for a rule
+# (GET /api/access-rules/NAME). A budget has no route of its own: read it from the list (GET /api/budgets). A PUT of a rule
+# or a budget must carry the version ("version"); without it the console answers 400.
 object_version() {
   api GET "$1" >/dev/null
   uv run --no-project python -c "import json;print(json.load(open('$W/api'))['version'])"

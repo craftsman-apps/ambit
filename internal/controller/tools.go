@@ -185,8 +185,9 @@ func readParts(def map[string]json.RawMessage) toolParts {
 }
 
 // Sizes of the definitions kept in a Server's status (Tool.Definition): one tool, and all tools of one server. The total counts each
-// definition twice: a definition is JSON text inside the JSON of the object, and escaping can double it. The tools and the approved tools
-// each hold the definitions, so the status stays below 1 MiB for them (etcd refuses an object above about 1.5 MiB).
+// definition as it is stored: a definition is JSON text inside the JSON of the object, so its quotes are escaped (and "<", ">" and "&" take 6
+// bytes each, as Kubernetes writes them). The tools and the approved tools each hold the definitions, so the status stays below 1 MiB for
+// them (etcd refuses an object above about 1.5 MiB).
 const (
 	maxDefinition  = 32 << 10
 	maxDefinitions = 512 << 10
@@ -276,7 +277,7 @@ func omittedDefinition(n int, defaultsOnly bool) string {
 	return string(b)
 }
 
-// fitDefinitions keeps the definitions of a server's tools up to a total (maxDefinitions, each counted twice for escaping) and replaces
+// fitDefinitions keeps the definitions of a server's tools up to a total (maxDefinitions, each counted as it is stored, with its escapes) and replaces
 // the others with the marker that says they are too large. The tools that wait for approval (changed or new) come first, the smallest
 // first, so that a server cannot use up the room with large tools and leave a small changed tool without its definition; the tools that
 // are approved and unchanged come after (their definition is only kept to show a later change); so do the tools that an upgrade of an old
@@ -309,11 +310,11 @@ func fitDefinitions(s *v1.Server, covered map[string]bool) {
 		if t.Definition == "" {
 			continue
 		}
-		if !DefinitionOmitted(t.Definition) && used+2*len(t.Definition) > maxDefinitions {
+		if !DefinitionOmitted(t.Definition) && used+storedSize(t.Definition) > maxDefinitions {
 			_, covered := legacyApproved(t.Definition)
 			t.Definition = omittedDefinition(len(t.Definition), covered)
 		}
-		used += 2 * len(t.Definition)
+		used += storedSize(t.Definition)
 	}
 }
 
@@ -776,14 +777,22 @@ func legacyApproved(def string) (approved string, covered bool) {
 	return string(bytes.TrimSuffix(buf.Bytes(), []byte("\n"))), covered
 }
 
-// maxKeptPins is how many pins of tools that are not listed an approval keeps (the newest ones).
-const maxKeptPins = 200
+// How many pins of tools that are not listed an approval keeps (the newest ones). A pin without its definition is small (a name and a
+// fingerprint), so many are kept: maxKeptPins pins, and at most maxKeptPinBytes of their names and fingerprints (a tool name has no length
+// limit of its own), so that they stay within the size budget of the object. The definitions of the kept pins have their own budget
+// (maxDefinitions) and are dropped first.
+const (
+	maxKeptPins     = 2000
+	maxKeptPinBytes = 256 << 10
+	pinOverhead     = 32 // the JSON around a pin's name and fingerprint
+)
 
 // ApprovedAfter is the approved list after an admin approved the tools in shown (#677). listed are all the tools of the last read: a listed
 // tool that is not in shown waits for approval (its definition is not shown) and keeps its earlier pin, outside the cap below, so that it
 // never loses its pin. A pin of a tool that is not listed at all (the server stopped listing it for a moment) is kept too, so that a tool
-// that comes back shows what changed since its approval; at most maxKeptPins of those are kept, the newest. A server that lists and removes
-// many tools can push older unlisted pins out: such a tool comes back as new (no count is safe against that). The definitions of kept pins
+// that comes back shows what changed since its approval; at most maxKeptPins of those are kept, the newest (and within maxKeptPinBytes). A
+// server that lists and removes more tools than that can push older unlisted pins out: such a tool comes back as new, as does a tool that
+// the server renamed (a new name is a new tool). The definitions of kept pins
 // are kept only up to the room that the shown tools leave in the budget (the waiting ones first); a pin without its definition still holds
 // the fingerprint. Only the last pin of a name is kept (the guard takes it).
 func ApprovedAfter(approved []v1.ToolPin, listed, shown []v1.Tool) []v1.ToolPin {
@@ -791,10 +800,8 @@ func ApprovedAfter(approved []v1.ToolPin, listed, shown []v1.Tool) []v1.ToolPin 
 	for _, t := range listed {
 		inList[t.Name] = true
 	}
-	used := 0
 	for _, t := range shown {
 		inShown[t.Name] = true
-		used += 2 * len(t.Definition)
 	}
 	last := map[string]int{}
 	for i, p := range approved {
@@ -810,27 +817,86 @@ func ApprovedAfter(approved []v1.ToolPin, listed, shown []v1.Tool) []v1.ToolPin 
 			unlisted = append(unlisted, p)
 		}
 	}
-	if len(unlisted) > maxKeptPins {
-		unlisted = unlisted[len(unlisted)-maxKeptPins:]
-	}
-	out := make([]v1.ToolPin, 0, len(unlisted)+len(waiting)+len(shown))
-	keep := func(p v1.ToolPin) {
-		if used+2*len(p.Definition) > maxDefinitions {
+	unlisted = newestPins(unlisted)
+	// The room for definitions goes first to the tools that wait (the tool as it was approved is not read again), then to the shown tools, then
+	// to the unlisted ones. A shown pin without definition gets it at a later read only when there is room.
+	used := 0
+	keep := func(p v1.ToolPin) v1.ToolPin {
+		if n := storedSize(p.Definition); used+n > maxDefinitions {
 			p.Definition = ""
+		} else {
+			used += n
 		}
-		used += 2 * len(p.Definition)
-		out = append(out, p)
+		return p
 	}
-	for _, p := range waiting { // first for the room of the definitions
-		keep(p)
+	for i, p := range waiting {
+		waiting[i] = keep(p)
 	}
-	for _, p := range unlisted {
-		keep(p)
-	}
+	// Then the pins of the tools that are shown (listed and approved): they keep their definition at every approval, which an unlisted pin
+	// must not take away. Their definition comes back at a later read only when there is room, and the unlisted pins would hold it.
+	pins := make([]v1.ToolPin, 0, len(shown))
 	for _, t := range shown {
-		out = append(out, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
+		pins = append(pins, keep(v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition}))
+	}
+	for i, p := range unlisted {
+		unlisted[i] = keep(p)
+	}
+	// The unlisted pins are written before the waiting ones: a pin that waits is then newer than they are, so a server cannot make it the
+	// oldest, which the limit drops first, by listing the tool for one read.
+	out := make([]v1.ToolPin, 0, len(unlisted)+len(waiting)+len(shown))
+	out = append(append(out, unlisted...), waiting...)
+	out = append(out, pins...)
+	return out
+}
+
+// storedSize is how many bytes a string takes in the stored object: its JSON form, with the escapes (a quote takes 2, "<", ">" and "&" take 6,
+// as Kubernetes writes them). The budgets of the definitions count this, so that escaping cannot make the object larger than the budget.
+func storedSize(s string) int {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return 6 * len(s)
+	}
+	return len(b)
+}
+
+// pinSize is what a pin without definition takes in the stored object: its name as stored, its fingerprint, and the JSON around them.
+func pinSize(p v1.ToolPin) int { return storedSize(p.Name) + len(p.Fingerprint) + pinOverhead }
+
+// newestPins keeps the newest pins (the end of the list) up to maxKeptPins and maxKeptPinBytes; the oldest are dropped first. A pin that does
+// not fit in what is left is skipped, and the next older one is tried: one very long name does not drop every older pin.
+func newestPins(pins []v1.ToolPin) []v1.ToolPin {
+	keep := make([]bool, len(pins))
+	used, n := 0, 0
+	for i := len(pins) - 1; i >= 0 && n < maxKeptPins; i-- {
+		if size := pinSize(pins[i]); used+size <= maxKeptPinBytes {
+			used += size
+			keep[i] = true
+			n++
+		}
+	}
+	out := make([]v1.ToolPin, 0, n)
+	for i, p := range pins {
+		if keep[i] {
+			out = append(out, p)
+		}
 	}
 	return out
+}
+
+// DroppedPins counts the tools whose pin is in before and not in after (by name): the approvals that an approval let go because of the
+// limits (maxKeptPins, maxKeptPinBytes). The console tells the admin, so that the loss of the comparison with an earlier definition is not silent.
+func DroppedPins(before, after []v1.ToolPin) int {
+	kept := map[string]bool{}
+	for _, p := range after {
+		kept[p.Name] = true
+	}
+	gone := map[string]bool{}
+	for _, p := range before {
+		if !kept[p.Name] {
+			gone[p.Name] = true
+		}
+	}
+	return len(gone)
 }
 
 // DefaultsOnly reports that a tool (as ambit-guard gets it from the gateway) has the default title, output schema and annotations: what an

@@ -5,6 +5,7 @@ package apprecord
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,8 +63,9 @@ type Event struct {
 	URL         string    `json:"url"`
 	Comment     string    `json:"comment"` // the request's reason, or the decision's comment
 	PullRequest string    `json:"pullRequest"`
-	Tools       []string  `json:"tools"`  // tools-approved: the tools whose new definitions were approved
-	Reason      string    `json:"reason"` // refused actions: why the console refused
+	Tools       []string  `json:"tools"`   // tools-approved: the tools whose new definitions were approved
+	Reason      string    `json:"reason"`  // refused actions: why the console refused
+	Dropped     int       `json:"dropped"` // tools-approved: how many old approvals of unlisted tools the approval let go because of the limit
 }
 
 // Record is the OTLP record of ev. It never sets jwt.email, so no query of gateway calls counts it.
@@ -73,11 +75,15 @@ func Record(ev Event) *logspb.LogRecord {
 		b, _ := json.Marshal(ev.Tools)
 		tools = string(b)
 	}
+	dropped := ""
+	if ev.Dropped > 0 {
+		dropped = strconv.Itoa(ev.Dropped)
+	}
 	attrs := []*commonpb.KeyValue{otlplog.Str("ambit.kind", Kind), otlplog.Str("ambit.app.action", ev.Action),
 		otlplog.Str("ambit.actor", ev.Actor), otlplog.Str("ambit.actor.role", ev.Role), otlplog.Str("mcp.target", ev.Server)}
 	for _, kv := range [][2]string{{"ambit.app.request", ev.Request}, {"ambit.app.requested_by", ev.RequestedBy},
 		{"ambit.app.image", ev.Image}, {"ambit.app.url", ev.URL}, {"ambit.app.comment", ev.Comment},
-		{"ambit.app.pull_request", ev.PullRequest}, {"ambit.app.tools", tools}, {"ambit.app.refused_reason", ev.Reason}} {
+		{"ambit.app.pull_request", ev.PullRequest}, {"ambit.app.tools", tools}, {"ambit.app.refused_reason", ev.Reason}, {"ambit.app.dropped_approvals", dropped}} {
 		if kv[1] != "" {
 			attrs = append(attrs, otlplog.Str(kv[0], kv[1]))
 		}

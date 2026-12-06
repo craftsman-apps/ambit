@@ -166,13 +166,13 @@ func pinTools(s *v1.Server) (repinned int) {
 	// on each read would fill one pin after the other until the object is too large to store.
 	used := 0
 	for _, p := range s.Status.ApprovedTools {
-		used += 2 * len(p.Definition)
+		used += storedSize(p.Definition)
 	}
 	setDefinition := func(i int, def string) {
-		if used-2*len(s.Status.ApprovedTools[i].Definition)+2*len(def) > maxDefinitions {
+		if used-storedSize(s.Status.ApprovedTools[i].Definition)+storedSize(def) > maxDefinitions {
 			return // no room: the pin keeps what it has, and has no earlier definition to show if that is nothing
 		}
-		used += 2*len(def) - 2*len(s.Status.ApprovedTools[i].Definition)
+		used += storedSize(def) - storedSize(s.Status.ApprovedTools[i].Definition)
 		s.Status.ApprovedTools[i].Definition = def
 	}
 	order := slices.Sorted(maps.Keys(moves)) // in index order: with a short budget the same pins get a definition on every pass

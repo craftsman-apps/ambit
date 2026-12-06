@@ -355,8 +355,12 @@ person's connection **only for the apps the person ticked for that agent**. The 
 
 ```sh
 curl -s -b "$COOKIES" -X PATCH "$CONSOLE/api/agents/grok-bot-for-sales-x7k2pq" -H 'Content-Type: application/json' \
-  -d '{"connectionConsent":["slack"]}'
+  -d '{"connectionConsent":["slack"],"version":"<version from GET /api/agents/grok-bot-for-sales-x7k2pq>"}'
 ```
+
+Every `PATCH /api/agents/{name}` needs `version`: the `version` that `GET /api/agents/{name}` (or the list) returned. When the agent
+has changed since (any change, a rename too), the console answers 409 and changes nothing; without `version` it answers 400. Both are
+recorded as refusals (`stale-form`, `version-missing`). A script reads the agent first and sends the version that it read.
 
 How it is checked, on every request that needs a connection token:
 

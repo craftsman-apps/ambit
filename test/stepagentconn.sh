@@ -103,18 +103,18 @@ pass "2 the agent has whoami in its scope but no consent: whoami is not listed f
 pass "3 x-ambit-agent sent by the client (as '-', as the agent's name, as another name) has no effect: the gateway names the agent from the key"
 
 # 4 · the owner ticks the connection: the agent reaches whoami as user09; she unticks it: gone again
-[[ $(ag PATCH "/api/agents/$A" '{"connectionConsent":["saas"]}') == 200 ]] || fail "4 consent: $(cat "$W/api")"
+[[ $(ag PATCH "/api/agents/$A" "{\"connectionConsent\":[\"saas\"],\"version\":\"$(object_version "/api/agents/$A")\"}") == 200 ]] || fail "4 consent: $(cat "$W/api")"
 for _ in $(seq 1 20); do got=$(who_as "$K"); [[ "$got" != "not listed" ]] && break; sleep 3; done
 [[ "$got" == *user09* ]] || fail "4 with consent the agent does not reach whoami as user09: $got"
-[[ $(ag PATCH "/api/agents/$A" '{"connectionConsent":[]}') == 200 ]] || fail "4 remove consent"
+[[ $(ag PATCH "/api/agents/$A" "{\"connectionConsent\":[],\"version\":\"$(object_version "/api/agents/$A")\"}") == 200 ]] || fail "4 remove consent"
 for _ in $(seq 1 20); do [[ $(who_as "$K") == "not listed" ]] && break; sleep 3; done
 [[ $(who_as "$K") == "not listed" ]] || fail "4 the agent still reaches whoami after the consent was removed"
 # 4b · a session that already called whoami loses the connection when the consent goes (the broker is asked on every call)
-[[ $(ag PATCH "/api/agents/$A" '{"connectionConsent":["saas"]}') == 200 ]] || fail "4b consent again"
+[[ $(ag PATCH "/api/agents/$A" "{\"connectionConsent\":[\"saas\"],\"version\":\"$(object_version "/api/agents/$A")\"}") == 200 ]] || fail "4b consent again"
 for _ in $(seq 1 20); do got=$(who_as "$K"); [[ "$got" != "not listed" ]] && break; sleep 3; done
 mcp_open "$K"
 r=$(call whoami_whoami '{}' 2>/dev/null || echo 'error no answer'); [[ "$r" == ok*user09* ]] || fail "4b the open session cannot call whoami with consent: $r"
-[[ $(ag PATCH "/api/agents/$A" '{"connectionConsent":[]}') == 200 ]] || fail "4b remove consent"
+[[ $(ag PATCH "/api/agents/$A" "{\"connectionConsent\":[],\"version\":\"$(object_version "/api/agents/$A")\"}") == 200 ]] || fail "4b remove consent"
 for _ in $(seq 1 30); do r=$(call whoami_whoami '{}' 2>/dev/null || echo 'error no answer'); [[ "$r" != ok*user09* ]] && break; sleep 2; done
 [[ "$r" != ok*user09* ]] || fail "4b the open session still reaches whoami as user09 after the consent was removed: $r"
 pass "4b the session that had called whoami is refused after the consent was removed ($r)"

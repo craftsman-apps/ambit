@@ -103,6 +103,7 @@ Nothing to do when you upgrade, unless a script of yours changes access rules or
 - **`PUT /api/access-rules/{name}` and `PUT /api/budgets/{name}` need `version` in the body.** Read the object first and send the `version` that you read: from `GET /api/access-rules/{name}` (or the list `GET /api/access-rules`) for a rule, and from the list `GET /api/budgets` for a budget. A request without `version` gets 400 ("Reload the page ..."). A request with a `version` that is no longer the object's gets 409: someone changed the object since you read it. Both are recorded as refusals (`version-missing`, `stale-form`). `POST` (create) does not take a version.
 - **A console tab that was open before the upgrade gets "Reload the page" once** when you save a rule or a budget in it. Reload the tab and make the change again.
 - A save that Kubernetes refuses because the object changed while it was being saved now answers 409 (`write-conflict`) instead of 500.
+- **`PATCH /api/agents/{name}` needs `version` in the body** (the same rule; for the name, platform, scope and app connections of an agent). Read the agent first with `GET /api/agents/{name}` and send its `version`. A console tab that was open before the upgrade gets "Reload the page" once when you save an agent in it.
 
 See [Refusal records](compliance.md) for the reasons.
 

@@ -637,7 +637,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		default:
 			first[b.Spec.Group] = b.Name
 			if budgetsOver[b.Name] {
-				c = cond(metav1.ConditionFalse, "TooManyLimits", fmt.Sprintf("not enforced: the gateway takes at most %d limits in all, and the Budgets before this one use them; remove limits from other Budgets", maxGatewayDescriptors))
+				c = cond(metav1.ConditionFalse, "TooManyLimits", fmt.Sprintf("not enforced: the gateway takes at most %d limits in all, and older Budgets use them; remove limits from other Budgets", maxGatewayDescriptors))
 			}
 		}
 		setReady(&next.Status.Conditions, c, b.Generation)

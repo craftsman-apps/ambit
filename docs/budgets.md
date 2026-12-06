@@ -113,9 +113,10 @@ ConfigMap, which Kubernetes refreshes on the kubelet's sync cycle (1 minute by d
 ## How many limits fit
 
 The gateway takes at most 16 limits in all. Each daily limit of a group and each daily limit of a person counts as one, and
-so does each per-minute limit and each dollar limit. Budgets are read in the order of their group names. A Budget whose
-limits do not fit in what is left is not enforced: its `Ready` condition is `False` with the reason `TooManyLimits`
-(`kubectl get budgets -o yaml`). Budgets after it that still fit are enforced. Remove limits from other Budgets to make room.
+so does each per-minute limit and each dollar limit. Budgets are taken oldest first (by creation time), so a new Budget never
+takes the limits of an older one. A Budget whose limits do not fit in what is left is not enforced: its `Ready` condition is
+`False` with the reason `TooManyLimits` (`kubectl get budgets -o yaml`), and the Overview's "Needs you" list shows it. Budgets
+after it that still fit are enforced. Remove limits from other Budgets to make room.
 
 ## Models without a price
 

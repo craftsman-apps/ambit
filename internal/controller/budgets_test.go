@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/google/cel-go/cel"
@@ -392,5 +393,26 @@ func TestBudgetsBeyondTheGatewayLimitAreNamedNotDropped(t *testing.T) {
 	_, _, over = compileBudgets(append(append([]v1.Budget(nil), budgets[:7]...), big, small), nil, "ambit-system", rl, "ambit-llm")
 	if !slices.Equal(over, []string{"big"}) {
 		t.Fatalf("not enforced: %v, want only big", over)
+	}
+}
+
+// A new Budget never takes the limit of an older one: the Budget left out is the newest, whatever its group name is.
+func TestTheNewestBudgetIsTheOneLeftOut(t *testing.T) {
+	var budgets []v1.Budget
+	for i := range 8 { // 16 descriptors, the oldest first; the group names sort after "aaa"
+		b := budget(fmt.Sprintf("old%d", i), fmt.Sprintf("zz-group-%d", i), ptr.To[int64](100), ptr.To[int64](10))
+		b.CreationTimestamp = metav1.NewTime(time.Date(2026, 1, 1+i, 0, 0, 0, 0, time.UTC))
+		budgets = append(budgets, b)
+	}
+	newest := budget("newest", "aaa-group", ptr.To[int64](5), nil) // sorts before every other group
+	newest.CreationTimestamp = metav1.NewTime(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	cfg, _, over := compileBudgets(append(budgets, newest), nil, "ambit-system", rl, "ambit-llm")
+	if !slices.Equal(over, []string{"newest"}) {
+		t.Fatalf("not enforced: %v, want only newest", over)
+	}
+	for i := range 8 {
+		if !strings.Contains(cfg, fmt.Sprintf("zz-group-%d", i)) {
+			t.Errorf("the limit of zz-group-%d was taken by a newer Budget", i)
+		}
 	}
 }

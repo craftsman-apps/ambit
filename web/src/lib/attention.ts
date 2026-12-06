@@ -14,7 +14,7 @@ export type { AttentionItem, Area, Kind, SectionId, Severity } from "@/lib/overv
 //   fails  a model, server, part of Ambit, agent stop, connection or access rule that is not working
 //   waits  a server request, changed tools, an unfinished add, an agent without an owner, a change that is not applied
 //   soon   a key (agent, service account or the person's own) that stops within 7 days
-//   near   a budget at 80% or more today
+//   near   a budget at 80% or more today (a budget the gateway has no room for is in "fails")
 
 type Text = [one: string, many: string]; // "{n}" is the count
 const KIND: Record<Kind, { area: Area; severity: Severity; path: string; text: Text; words: Text }> = {
@@ -31,6 +31,7 @@ const KIND: Record<Kind, { area: Area; severity: Severity; path: string; text: T
   "key-agent": { area: "agents", severity: "soon", path: "/agents", text: ["An agent key stops within 7 days", "{n} agent keys stop within 7 days"], words: ["1 key stops soon", "{n} keys stop soon"] },
   "key-service": { area: "agents", severity: "soon", path: "/settings/service-accounts", text: ["A service account key stops within 7 days", "{n} service account keys stop within 7 days"], words: ["1 key stops soon", "{n} keys stop soon"] },
   "key-own": { area: "agents", severity: "soon", path: "/keys", text: ["One of your keys stops within 7 days", "{n} of your keys stop within 7 days"], words: ["1 key stops soon", "{n} keys stop soon"] },
+  "budget-left-out": { area: "budgets", severity: "fails", path: "/budgets", text: ["A budget is not enforced: the gateway has no room for its limits", "{n} budgets are not enforced: the gateway has no room for their limits"], words: ["1 not enforced", "{n} not enforced"] },
   budget: { area: "budgets", severity: "near", path: "/budgets", text: ["A budget is at 80% or more of today's limit", "{n} budgets are at 80% or more of today's limit"], words: ["1 near its limit", "{n} near their limit"] },
   change: { area: "rules", severity: "waits", path: "/access-rules", text: ["An access change is not active yet", "{n} access changes are not active yet"], words: ["1 not active yet", "{n} not active yet"] },
   rule: { area: "rules", severity: "fails", path: "/access-rules", text: ["An access rule is not applied", "{n} access rules are not applied"], words: ["1 need attention", "{n} need attention"] },
@@ -131,6 +132,7 @@ export function useAttentionState(): AttentionState {
       || (Number(b.groupDollarLimit) > 0 && b.groupSpent >= 0.8 * Number(b.groupDollarLimit))
       || (Number(b.userDollarLimit) > 0 && users.some((u) => u.spent >= 0.8 * Number(b.userDollarLimit)));
   });
+  add("budget-left-out", budgets.filter((b) => b.ready === "False" && b.reason === "TooManyLimits").map((b) => b.group));
   add("budget", near.map((b) => b.group));
   if (admin && config?.pending) add("change", [config.pending.step || "pending"], config.pending.error ? "fails" : "waits");
   if (admin) add("rule", rules.filter((r) => r.ready !== "True").map(label));

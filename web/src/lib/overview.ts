@@ -16,7 +16,7 @@ export type Area = "health" | "models" | "servers" | "agents" | "budgets" | "rul
 // Inside one severity the lines keep this order: parts of Ambit, models, MCP servers, agents, keys, budgets, rules.
 export const KIND_ORDER = [
   "health", "model", "server", "server-tools", "request", "unfinished", "unfinished-app", "agent", "agent-orphan", "connection",
-  "key-agent", "key-service", "key-own", "budget", "change", "rule",
+  "key-agent", "key-service", "key-own", "budget-left-out", "budget", "change", "rule",
 ] as const;
 export type Kind = (typeof KIND_ORDER)[number];
 

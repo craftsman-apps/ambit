@@ -182,7 +182,7 @@ func TestOpenPullRequestsReadsEveryPage(t *testing.T) {
 				prs = append(prs, map[string]any{"number": 500 - i, "head": map[string]string{"ref": "renovate/x"}})
 			}
 		case "2":
-			prs = []map[string]any{{"number": 3, "html_url": "u3", "head": map[string]string{"ref": "ambit/create-accessrule-a-1"}}}
+			prs = []map[string]any{{"number": 3, "html_url": "u3", "head": map[string]any{"ref": "ambit/create-accessrule-a-1", "repo": ownRepo}, "base": map[string]any{"repo": ownRepo}}}
 		}
 		json.NewEncoder(w).Encode(prs)
 		return true

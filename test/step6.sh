@@ -41,7 +41,7 @@ mcp_code() { # HTTP status of an MCP initialize with TOKEN
 llm_code() { command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
   -d '{"model":"nvidia/nemotron-3-super-120b-a12b:free","max_tokens":4,"messages":[{"role":"user","content":"hi"}]}' "$LLM"; }
 cleanup() {
-  kubectl -n "$NS" delete -f test/connections/objects.yaml --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete -f "$(rendered test/connections/objects.yaml)" --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$GRANTS" delete secret -l 'ambitproject.dev/connection' --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$GRANTS" delete secret -l 'ambitproject.dev/scim-user' --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete configmap ambit-offboarded --ignore-not-found >/dev/null 2>&1 || true
@@ -54,7 +54,7 @@ if [[ $(command curl -s -o /dev/null -w '%{http_code}' "$KC/realms/saas/.well-kn
 fi
 cleanup
 kubectl -n "$GRANTS" create secret generic ambit-conn-saas --from-literal=clientSecret=saas-test-client-secret --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-kubectl -n "$NS" apply -f test/connections/objects.yaml >/dev/null
+kubectl -n "$NS" apply -f "$(rendered test/connections/objects.yaml)" >/dev/null
 kubectl -n "$NS" rollout status deploy/whoami --timeout=120s >/dev/null
 SCIM_TOKEN=$(kubectl -n "$NS" get secret ambit-console-keys -o jsonpath='{.data.scim-token}' | base64 -d)
 

@@ -67,15 +67,15 @@ printf 'subjectAltName=DNS:console.localtest.me,DNS:llm.localtest.me\n' > "$W/sa
 openssl x509 -req -in "$W/tls.csr" -CA "$W/ca.crt" -CAkey "$W/ca.key" -CAcreateserial -days 1 -extfile "$W/san.ext" -out "$W/tls.crt" 2>/dev/null
 kubectl -n "$NS" create secret tls ambit-tls --cert="$W/tls.crt" --key="$W/tls.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl -n "$NS" create secret generic ambit-test-ca --from-file=ca.crt="$W/ca.crt" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+# The https host port of the cluster: AMBIT_HTTPS_PORT, or 8443 on the CI cluster (host port 8080).
+HTTPS_PORT=${AMBIT_HTTPS_PORT:-}; [[ -n "$HTTPS_PORT" || "$HOST_PORT" != 8080 ]] || HTTPS_PORT=8443
+[[ -n "$HTTPS_PORT" ]] || fail "6 set AMBIT_HTTPS_PORT to the https host port of your cluster"
 helm upgrade ambit charts/ambit -n "$NS" "${LLM_VALUES[@]}" -f test/tls/values-tls.yaml --wait --timeout 5m >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-dex --timeout=180s >/dev/null
 kubectl -n "$NS" rollout status deploy/ambit-console --timeout=180s >/dev/null
 sso_settled "$NS"
 restore() { helm upgrade ambit charts/ambit -n "$NS" "${LLM_VALUES[@]}" --wait --timeout 5m >/dev/null; kubectl -n "$NS" rollout status deploy/ambit-console --timeout=180s >/dev/null; }
 trap 'rc=$?; restore; on_exit $rc' EXIT
-# The https host port of the cluster: AMBIT_HTTPS_PORT, or 8443 on the CI cluster (host port 8080).
-HTTPS_PORT=${AMBIT_HTTPS_PORT:-}; [[ -n "$HTTPS_PORT" || "$HOST_PORT" != 8080 ]] || HTTPS_PORT=8443
-[[ -n "$HTTPS_PORT" ]] || fail "6 set AMBIT_HTTPS_PORT to the https host port of your cluster"
 HTTPS=https://console.localtest.me:$HTTPS_PORT
 r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://console.localtest.me:$HOST_PORT/login)
 [[ "$r" == "301 $HTTPS/login" ]] || fail "6 http did not redirect to https: $r"

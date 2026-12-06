@@ -299,6 +299,14 @@ func TestPinningStateWithoutTools(t *testing.T) {
 	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "NotPinned" || !strings.Contains(c.Message, "tool pinning is off") {
 		t.Fatalf("per-person: %+v", c)
 	}
+	// A reader has read it once and it lists nothing now: pinned (hidden), no longer "off".
+	read := perPerson.DeepCopy()
+	read.Status.ToolsReadOnce = true
+	pinTools(read)
+	c = meta.FindStatusCondition(read.Status.Conditions, "ToolsPinned")
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "NotRead" || strings.Contains(c.Message, "pinning is off") || !strings.Contains(c.Message, "hidden and refused") {
+		t.Fatalf("per-person, read once: %+v", c)
+	}
 	// Tools read later (an admin chose a reader): pinned on first read, and the condition clears.
 	perPerson.Status.Tools = []v1.Tool{{Name: "list_issues", Fingerprint: "f1"}}
 	pinTools(perPerson)

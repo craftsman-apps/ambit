@@ -301,6 +301,15 @@ spec:
                   - name
                   type: object
                 type: array
+              toolsReadOnce:
+                description: 'ToolsReadOnce is true once a reader has read this server''s tools successfully, even if the list was empty. A
+
+                  per-person server (spec.connection) counts as pinned from then on, so an empty or failed later read hides its
+
+                  tools instead of letting them pass. It is never cleared. A per-person server that no reader has read stays
+
+                  unpinned. Set by ambit-controller.'
+                type: boolean
             type: object
         required:
         - spec

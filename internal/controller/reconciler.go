@@ -118,13 +118,16 @@ func pinTools(s *v1.Server) (repinned int) {
 		if len(s.Status.ApprovedTools) > 0 {
 			return 0 // the last read is empty; the approvals stay
 		}
-		// Nothing read and nothing approved (issue 300, option C): a shared server's tools are refused until they are
-		// read; a per-person server's tools are usable without pinning until an admin's account reads them.
+		// Nothing listed and nothing approved: a shared server's tools are refused until they are read. A per-person
+		// server's tools are usable without pinning until a reader has read it once (issue 300, option C); after that
+		// it is pinned like a shared one, so an empty or failed read hides its tools.
 		c := metav1.Condition{Type: "ToolsPinned", Status: metav1.ConditionFalse, Reason: "NotRead", ObservedGeneration: s.Generation,
 			Message: "no tools have been read from this server yet; ambit-guard keeps its tools hidden and refused until they are read"}
-		if s.Spec.Connection != "" {
+		if PerPersonUnpinned(*s) {
 			c.Reason = "NotPinned"
 			c.Message = "tool pinning is off: no admin's account has read this server's tools, so changed or new tools are not detected; choose a reader on the Servers page"
+		} else if s.Spec.Connection != "" {
+			c.Message = "the last read of this server listed no tools; ambit-guard keeps any tool hidden and refused until an admin approves it"
 		}
 		meta.SetStatusCondition(&s.Status.Conditions, c)
 		return 0
@@ -604,6 +607,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			}
 			if result.RequeueAfter == 0 {
 				result.RequeueAfter = r.refresh()
+			}
+			// A reader has read this per-person server (even an empty list): from now on it is pinned. Approvals made
+			// before this field existed count the same.
+			if s.Spec.Connection != "" && (len(next.Status.ApprovedTools) > 0 || (tc != nil && (tc.Reason == "Read" || tc.Reason == "DuplicateToolName"))) {
+				next.Status.ToolsReadOnce = true
 			}
 			if n := pinTools(next); n > 0 {
 				logger.Info("approvals made before 0.5.0 moved to the new tool fingerprint", "server", s.Name, "tools", n)

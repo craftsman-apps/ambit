@@ -348,6 +348,16 @@ func TestServersListShowsToolPinningOff(t *testing.T) {
 			t.Fatal("approved per-person server still flagged")
 		}
 	}
+	// A reader has read the server once and the list is empty (nothing approved): pinned, not "off".
+	gh.Status.ApprovedTools, gh.Status.ToolsReadOnce = nil, true
+	if err := c.Status().Update(t.Context(), gh); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range decodeAs[[]ServerView](t, do(t, h, "GET", "/api/servers", user(a, "user01@example.com", RoleViewer), nil).Body.String()) {
+		if s.Name == "github" && s.ToolPinningOff {
+			t.Fatal("per-person server that a reader has read is flagged as unpinned")
+		}
+	}
 }
 
 // Issue 479: the server page says whether the server is on the public front door: marked, acknowledged and without a

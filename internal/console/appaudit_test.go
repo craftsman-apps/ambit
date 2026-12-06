@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"net"
@@ -637,7 +638,8 @@ func TestToolApprovalWithADuplicateNameAndAnOmittedToolKeepsTheOldPins(t *testin
 	if r.Code != http.StatusOK {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
-	if got := pinsOf(t, c); len(got["dup"]) != 2 || got["dup"][0] != "d0" || got["dup"][1] != "d1" || got["other"][0] != "o2" {
+	// only the last pin of a name counts (the guard takes it), so it is the one that is kept
+	if got := pinsOf(t, c); len(got["dup"]) != 1 || got["dup"][0] != "d1" || got["other"][0] != "o2" {
 		t.Fatalf("pins %v", got)
 	}
 }
@@ -716,5 +718,24 @@ func TestToolApprovalRefusesANameWithTwoDefinitions(t *testing.T) {
 	}
 	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil || len(srv.Status.ApprovedTools) != 1 || srv.Status.ApprovedTools[0].Fingerprint != "old" {
 		t.Fatalf("pins %+v %v", srv.Status.ApprovedTools, err)
+	}
+}
+
+// Review of PR 684, probe (e): a changed tool that is too large waits, and 200 other pins are there: the approval of another tool must not
+// drop the pin of the waiting one (so the server cannot undo #677 with a poisoned shorter description).
+func TestToolApprovalKeepsThePinOfAWaitingToolWith200OtherPins(t *testing.T) {
+	h, c, a, _ := appAuditFixture(t, nil)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	pins := []v1.ToolPin{{Name: "create_issue", Fingerprint: "c1", Definition: `{"description":"c"}`}, {Name: "x", Fingerprint: "x1"}}
+	for i := 0; i < 200; i++ {
+		pins = append(pins, v1.ToolPin{Name: fmt.Sprintf("zz%03d", i), Fingerprint: "z"})
+	}
+	setTools(t, c, []v1.Tool{{Name: "create_issue", Fingerprint: "c2", Definition: tooLargeDef}, {Name: "x", Fingerprint: "x2", Definition: `{"description":"x"}`}}, pins)
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"waiting":["create_issue"]`) {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if got := pinsOf(t, c); got["create_issue"][0] != "c1" || got["x"][0] != "x2" {
+		t.Fatalf("pins create_issue %v x %v", got["create_issue"], got["x"])
 	}
 }

@@ -114,7 +114,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				reply(404, map[string]string{"message": "Not Found"})
 				return
 			}
-			reply(200, map[string]string{"sha": "file-" + p})
+			reply(200, map[string]string{"sha": "file-" + p, "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(f.files[p]))})
 		case "PUT", "DELETE":
 			if _, ok := f.files[p]; ok && in["sha"] != "file-"+p {
 				f.t.Errorf("%s %s without the current sha: %v", r.Method, p, in)

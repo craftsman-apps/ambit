@@ -187,6 +187,8 @@ gitops:
     application: argocd/ambit-config
 ```
 
+A change to an object that is already in the repository is made on the file in the repository, not on the object in the cluster. The cluster can be behind: a change that was merged and that Argo CD has not synced yet is not in the cluster. The pull request changes only the fields you changed and keeps the rest of the file, so it does not undo that merged change. For a model or an app, if the file and your change set the same field to different values, the console opens no pull request and says which fields. An access rule and a budget are changed as a whole, because their fields belong together (who, which models and servers; which group and which caps): if the file changed at all since the cluster last synced, and you changed it too, the console opens no pull request. It also opens none when the repository has no file for the object (made outside Git, or its deletion is merged and not synced yet). In each case, wait for the sync and try again.
+
 The directory layout, the Argo CD health check and an example Application are in [`deploy/argocd`](https://github.com/craftsman-apps/ambit/tree/main/deploy/argocd) in the repository.
 
 ### Protect the configuration repository

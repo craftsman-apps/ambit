@@ -350,16 +350,25 @@ func omitted(def string) bool {
 	return strings.HasPrefix(def, `{"bytes":`) && strings.Contains(def, `"omitted"`)
 }
 
-// toolsVersion names the tool definitions of a server as they are now: the SHA-256 of the list of each tool's name and fingerprint,
-// in the order of the status (the guard takes the last pin of a name, so the order counts). The page sends it back when an admin
-// approves, so the approval covers the definitions that the admin read and not those that came after (a server can change a tool
-// between the page and the click).
+// toolsVersion names what the approval screen shows: the SHA-256 of the list of each tool's name and fingerprint, and of each approved
+// tool's name and fingerprint (what the screen shows as changed depends on both), in the order of the status (the guard takes the last
+// pin of a name, so the order counts). The page sends it back when an admin approves, so the approval covers the definitions that the
+// admin read and not those that came after (a server can change a tool, or another admin can approve, between the page and the click).
 func toolsVersion(s v1.Server) string {
-	pairs := make([][2]string, 0, len(s.Status.Tools))
-	for _, t := range s.Status.Tools {
-		pairs = append(pairs, [2]string{t.Name, t.Fingerprint})
+	pairs := func(n int, get func(i int) (string, string)) [][2]string {
+		out := make([][2]string, 0, n)
+		for i := 0; i < n; i++ {
+			a, b := get(i)
+			out = append(out, [2]string{a, b})
+		}
+		return out
 	}
-	b, _ := json.Marshal(pairs) // a list of string pairs always encodes
+	b, _ := json.Marshal(map[string][][2]string{ // a map of string pairs always encodes, with its keys in order
+		"approved": pairs(len(s.Status.ApprovedTools), func(i int) (string, string) {
+			return s.Status.ApprovedTools[i].Name, s.Status.ApprovedTools[i].Fingerprint
+		}),
+		"tools": pairs(len(s.Status.Tools), func(i int) (string, string) { return s.Status.Tools[i].Name, s.Status.Tools[i].Fingerprint }),
+	})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -401,6 +410,15 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 		c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "no tool is waiting for approval"}, &srv)
 		writeErr(w, http.StatusConflict, "no tool of "+srv.Name+" is waiting for approval")
 		return
+	}
+	// An approval covers every field of a definition, so the definition must have been recorded: the page shows it and the approval is
+	// what the admin read. (One that is too large to keep is recorded as omitted; the page warns about it.)
+	for _, t := range srv.Status.Tools {
+		if t.Definition == "" && slices.Contains(changed, t.Name) {
+			c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "the definition of a changed tool was not recorded"}, &srv)
+			writeErr(w, http.StatusConflict, "The definition of "+clean(t.Name, 120)+" is not recorded yet, so the page cannot show what an approval covers. Wait for the controller to read the tools again, reload the page and approve again.")
+			return
+		}
 	}
 	srv.Status.ApprovedTools = nil
 	for _, t := range srv.Status.Tools {

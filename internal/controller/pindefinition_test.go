@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -66,5 +67,52 @@ func TestToolDefinitionHasEveryCoveredField(t *testing.T) {
 	big := def(t, `{"description":"`+strings.Repeat("x", 200)+`"}`)
 	if o := ToolDefinition(big, 100); !strings.HasPrefix(o, `{"bytes":`) || !strings.Contains(o, `"omitted":"too large"`) {
 		t.Errorf("%s", o)
+	}
+}
+
+// The definitions are JSON text inside the JSON of the object, and escaping doubles quote-heavy text. The status of a server, with the
+// definitions of its tools and of its approved tools, must stay far below what Kubernetes stores (about 1.5 MiB), also when a server sends
+// many large tools.
+func TestDefinitionsOfManyLargeQuoteHeavyToolsFitInTheObject(t *testing.T) {
+	var tools []string
+	for i := 0; i < 60; i++ {
+		tools = append(tools, fmt.Sprintf(`{"name":"t%02d","inputSchema":{"type":"object","description":%q}}`, i, strings.Repeat(`"\`, 3000)))
+	}
+	srv := rawMCP(t, false, map[string]string{"": `{"tools":[` + strings.Join(tools, ",") + `]}`})
+	defer srv.Close()
+	got, err := listToolsHTTP(t.Context(), srv.URL, "streamable-http", noRedirects)
+	if err != nil || len(got) != 60 {
+		t.Fatalf("%v %d", err, len(got))
+	}
+	s := &v1.Server{Status: v1.ServerStatus{Tools: got}}
+	pinTools(s)
+	b, err := json.Marshal(s.Status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > 1<<20 {
+		t.Errorf("the status is %d bytes", len(b))
+	}
+	kept, omitted := 0, 0
+	for _, tl := range got {
+		if DefinitionOmitted(tl.Definition) {
+			omitted++
+		} else {
+			kept++
+		}
+	}
+	if kept == 0 || omitted == 0 {
+		t.Errorf("kept %d, omitted %d: some definitions are kept, the rest says it was too large", kept, omitted)
+	}
+}
+
+// A pin whose definition was too large to keep gets the definition when the tool, with the same fingerprint, is read again and fits.
+func TestAnOmittedPinIsFilledWhenTheDefinitionFitsLater(t *testing.T) {
+	s := &v1.Server{Status: v1.ServerStatus{
+		ApprovedTools: []v1.ToolPin{{Name: "a", Fingerprint: "f1", Definition: `{"bytes":99999,"omitted":"too large"}`}, {Name: "b", Fingerprint: "f1", Definition: `{"bytes":99999,"omitted":"too large"}`}},
+		Tools:         []v1.Tool{{Name: "a", Fingerprint: "f1", Definition: `{"d":1}`}, {Name: "b", Fingerprint: "f1", Definition: `{"bytes":99999,"omitted":"too large"}`}}}}
+	pinTools(s)
+	if p := s.Status.ApprovedTools; p[0].Definition != `{"d":1}` || !DefinitionOmitted(p[1].Definition) {
+		t.Fatalf("%+v", p)
 	}
 }

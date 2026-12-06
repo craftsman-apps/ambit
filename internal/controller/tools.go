@@ -182,11 +182,18 @@ func readParts(def map[string]json.RawMessage) toolParts {
 	return t
 }
 
-// Sizes of the definitions kept in a Server's status (Tool.Definition): one tool, and all tools of one server.
+// Sizes of the definitions kept in a Server's status (Tool.Definition): one tool, and all tools of one server. The total counts each
+// definition twice: a definition is JSON text inside the JSON of the object, and escaping can double it. The tools and the approved tools
+// each hold the definitions, so the status stays below 1 MiB for them (etcd refuses an object above about 1.5 MiB).
 const (
 	maxDefinition  = 32 << 10
 	maxDefinitions = 512 << 10
 )
+
+// DefinitionOmitted reports that a definition is the marker of one that was too large to keep.
+func DefinitionOmitted(def string) bool {
+	return strings.HasPrefix(def, `{"bytes":`) && strings.Contains(def, `"omitted"`)
+}
 
 // ToolDefinition is what Fingerprint covers (besides the name), as JSON for the screen that shows a change to an admin: the
 // description, title, input and output schema, and the five annotations, read the same way. "invalid" names the fields that could not be
@@ -343,9 +350,9 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 		}
 		vt := v1.Tool{Name: tool.Name, Description: tool.Description, Fingerprint: Fingerprint(tool.Name, def),
 			LegacyFingerprint: LegacyFingerprint(tool.Name, tool.Description, def["inputSchema"])}
-		room := min(maxDefinition, maxDefinitions-kept) // the definitions of one server are kept up to a total
+		room := min(maxDefinition, (maxDefinitions-kept)/2) // the definitions of one server are kept up to a total
 		vt.Definition = ToolDefinition(def, max(room, 0))
-		kept += len(vt.Definition)
+		kept += 2 * len(vt.Definition)
 		if a := tool.Annotations; a != nil {
 			ro := a.ReadOnlyHint
 			vt.ReadOnlyHint = &ro

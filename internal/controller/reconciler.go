@@ -156,7 +156,7 @@ func pinTools(s *v1.Server) (repinned int) {
 		current[t.Name+"\x00"+t.Fingerprint] = t
 	}
 	for i, p := range s.Status.ApprovedTools {
-		if t, ok := current[p.Name+"\x00"+p.Fingerprint]; ok && p.Definition == "" {
+		if t, ok := current[p.Name+"\x00"+p.Fingerprint]; ok && (p.Definition == "" || DefinitionOmitted(p.Definition) && t.Definition != "" && !DefinitionOmitted(t.Definition)) {
 			s.Status.ApprovedTools[i].Definition = t.Definition
 		}
 	}

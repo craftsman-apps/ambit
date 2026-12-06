@@ -107,7 +107,7 @@ func appAuditFixture(t *testing.T, gitops *GitOps) (http.Handler, client.Client,
 	}
 	timeSrv := &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "time", Namespace: testNS},
 		Spec:   v1.ServerSpec{Image: timeDigest, Transport: "stdio"},
-		Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "get_current_time", Fingerprint: "new"}}, ApprovedTools: []v1.ToolPin{{Name: "get_current_time", Fingerprint: "old"}}}}
+		Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "get_current_time", Fingerprint: "new", Definition: "{}"}}, ApprovedTools: []v1.ToolPin{{Name: "get_current_time", Fingerprint: "old"}}}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(timeSrv).
 		WithStatusSubresource(&v1.Server{}, &v1.ServerRequest{}).Build()
 	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: NewSessionStore()}
@@ -379,7 +379,7 @@ func TestToolApprovalCoversOnlyWhatTheAdminSaw(t *testing.T) {
 	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil {
 		t.Fatal(err)
 	}
-	srv.Status.Tools = []v1.Tool{{Name: "get_current_time", Fingerprint: "newer"}} // the tool changes again, before the click
+	srv.Status.Tools = []v1.Tool{{Name: "get_current_time", Fingerprint: "newer", Definition: "{}"}} // the tool changes again, before the click
 	if err := c.Status().Update(t.Context(), &srv); err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +423,7 @@ func TestToolApprovalCoversOnlyWhatTheAdminSaw(t *testing.T) {
 	if r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")}); r.Code != 200 {
 		t.Fatalf("fresh: %d %s", r.Code, r.Body)
 	}
-	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil || !slices.Equal(srv.Status.ApprovedTools, []v1.ToolPin{{Name: "get_current_time", Fingerprint: "newer"}}) {
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil || !slices.Equal(srv.Status.ApprovedTools, []v1.ToolPin{{Name: "get_current_time", Fingerprint: "newer", Definition: "{}"}}) {
 		t.Fatalf("pinned %+v %v", srv.Status.ApprovedTools, err)
 	}
 }
@@ -441,6 +441,14 @@ func TestToolsVersionFollowsTheDefinitionsAndTheirOrder(t *testing.T) {
 		"the order of two entries with one name": tools(v1.Tool{Name: "b", Fingerprint: "2"}, v1.Tool{Name: "a", Fingerprint: "1"}),
 		// A delimiter inside a name or a fingerprint must not make two lists equal.
 		"a separator in a name": tools(v1.Tool{Name: "a\x001", Fingerprint: ""}, v1.Tool{Name: "b", Fingerprint: "2"}),
+	}
+	// What the screen shows as changed depends on the pins too: another admin's approval, then a change back, must not leave the version as it was.
+	withPins := func(ps ...v1.ToolPin) v1.Server { s := a; s.Status.ApprovedTools = ps; return s }
+	if toolsVersion(withPins(v1.ToolPin{Name: "a", Fingerprint: "1"})) == toolsVersion(withPins(v1.ToolPin{Name: "a", Fingerprint: "2"})) || toolsVersion(withPins()) == toolsVersion(withPins(v1.ToolPin{Name: "a", Fingerprint: "1"})) {
+		t.Error("the version did not change with the approved tools")
+	}
+	if toolsVersion(withPins(v1.ToolPin{Name: "a", Fingerprint: "1", Definition: "x"})) != toolsVersion(withPins(v1.ToolPin{Name: "a", Fingerprint: "1", Definition: "y"})) {
+		t.Error("a recorded definition of a pin that was not changed must not change the version")
 	}
 	if toolsVersion(a) != toolsVersion(same) || len(toolsVersion(a)) != 64 {
 		t.Fatalf("the same definitions must give the same full-length version: %s %s", toolsVersion(a), toolsVersion(same))
@@ -471,5 +479,30 @@ func TestToolApprovalConflictWithTheControllerIsRefusedAndRecorded(t *testing.T)
 	var srv v1.Server
 	if err := base.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil || srv.Status.ApprovedTools[0].Fingerprint != "old" {
 		t.Fatalf("nothing may be pinned: %+v %v", srv.Status.ApprovedTools, err)
+	}
+}
+
+// An approval covers every field of a definition: a changed tool whose definition the controller has not recorded (it is old, or the CRD
+// dropped the field) is not approved, because the page could not show what the approval covers.
+func TestToolApprovalRefusesAChangedToolWithoutARecordedDefinition(t *testing.T) {
+	h, c, a, sink := appAuditFixture(t, nil)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	var srv v1.Server
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil {
+		t.Fatal(err)
+	}
+	srv.Status.Tools = []v1.Tool{{Name: "get_current_time", Fingerprint: "new"}}
+	if err := c.Status().Update(t.Context(), &srv); err != nil {
+		t.Fatal(err)
+	}
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "get_current_time is not recorded yet") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if got := sink.last(); got["ambit.app.action"] != "tools-approve-refused" || got["ambit.app.refused_reason"] != "the definition of a changed tool was not recorded" {
+		t.Errorf("record: %v", got)
+	}
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil || srv.Status.ApprovedTools[0].Fingerprint != "old" {
+		t.Fatalf("pins %+v %v", srv.Status.ApprovedTools, err)
 	}
 }

@@ -1,12 +1,30 @@
 // The approval screen's text helpers (issue 668). A field value comes from the console as JSON text, and it stays text: it is never
 // parsed as a whole, so a number keeps every digit that the approval covers.
 
+// Characters that change what a reader sees without being seen: controls, zero-width and direction marks, line and paragraph separators,
+// the byte order mark, and the "tag" characters. They are shown as \u{...}, so that two texts that look the same but differ are not shown
+// as the same, and text cannot be reordered on the screen (an approval covers the exact text).
+// eslint-disable-next-line no-misleading-character-class
+const hidden = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB]|\uDB40[\uDC00-\uDFFF]/g;
+export const showHidden = (s: string): string => s.replace(hidden, (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`);
+
+// A string that stands for itself in plain text: not empty, no space at either end, and not a word that reads as a JSON value (null, true,
+// a number), so that the string "null" is not shown as the value null.
+const plain = (v: string) => v !== "" && v === v.trim() && !/^(null|true|false|-?\d[\d.eE+-]*)$/.test(v);
+
 // Lays out JSON text over lines (two spaces per level) without parsing it: a string is cut out by its quotes, the rest is copied.
-// A string value is shown as itself (the text of the description), not as its JSON form, when it is the whole value.
+// A string value is shown as itself (the text of the description), not as its JSON form, when it is the whole value and reads the same.
 export function prettyJSON(text: string): string[] {
+  return layOut(text).map(showHidden);
+}
+
+function layOut(text: string): string[] {
   const t = text.trim();
   if (t.startsWith('"')) {
-    try { return String(JSON.parse(t)).split("\n"); } catch { /* not a plain string: lay it out below */ }
+    try {
+      const v = JSON.parse(t) as string;
+      if (plain(v)) return v.split("\n");
+    } catch { /* not a plain string: lay it out below */ }
   }
   const lines: string[] = [];
   let line = "";

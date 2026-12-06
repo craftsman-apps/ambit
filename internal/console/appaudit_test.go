@@ -714,3 +714,27 @@ func TestToolApprovalKeepsThePinOfAWaitingToolWith200OtherPins(t *testing.T) {
 		t.Fatalf("pins create_issue %v x %v", got["create_issue"], got["x"])
 	}
 }
+
+// #688: an approval that lets old approvals of unlisted tools go because of the limit says how many; below the limit it says none.
+func TestToolApprovalTellsHowManyOldApprovalsWereLetGo(t *testing.T) {
+	h, c, a, _ := appAuditFixture(t, nil)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	pins := []v1.ToolPin{{Name: "get_current_time", Fingerprint: "old"}}
+	for i := 0; i < 2000+5; i++ {
+		pins = append(pins, v1.ToolPin{Name: fmt.Sprintf("gone%04d", i), Fingerprint: "f"})
+	}
+	setTools(t, c, []v1.Tool{{Name: "get_current_time", Fingerprint: "new", Definition: `{"name":"get_current_time"}`}}, pins)
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
+	var got struct {
+		Approved []string `json:"approved"`
+		Dropped  int      `json:"dropped"`
+	}
+	if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &got) != nil || got.Dropped != 5 {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	setTools(t, c, []v1.Tool{{Name: "get_current_time", Fingerprint: "new2", Definition: `{"name":"get_current_time"}`}}, []v1.ToolPin{{Name: "get_current_time", Fingerprint: "new"}, {Name: "gone", Fingerprint: "f"}})
+	r = do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"dropped":0`) {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+}

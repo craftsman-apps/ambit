@@ -208,10 +208,10 @@ func TestWaitingToolsAreFittedBeforeApprovedOnes(t *testing.T) {
 	}
 	total := 0
 	for _, tl := range s.Status.Tools {
-		total += 2 * len(tl.Definition)
+		total += storedSize(tl.Definition)
 	}
 	if total > maxDefinitions+4<<10 {
-		t.Errorf("the definitions of the tools are %d bytes (counted twice)", total)
+		t.Errorf("the definitions of the tools are %d bytes (as stored)", total)
 	}
 }
 
@@ -242,7 +242,7 @@ func TestApprovedAfterKeepsThePinsOfUnlistedTools(t *testing.T) {
 	got = ApprovedAfter(heavy, tools, tools)
 	total, bare := 0, 0
 	for _, p := range got {
-		total += 2 * len(p.Definition)
+		total += storedSize(p.Definition)
 		if p.Definition == "" {
 			bare++
 		}
@@ -266,10 +266,10 @@ func TestCoveredLegacyToolMovesWhenOthersFillTheRoom(t *testing.T) {
 	}
 	used := 0
 	for _, p := range s.Status.ApprovedTools {
-		used += 2 * len(p.Definition)
+		used += storedSize(p.Definition)
 	}
 	if used > maxDefinitions {
-		t.Errorf("the pins' definitions are %d bytes (counted twice)", used)
+		t.Errorf("the pins' definitions are %d bytes (as stored)", used)
 	}
 }
 
@@ -526,5 +526,89 @@ func TestApprovedAfterKeepsLongNamesWithinTheByteLimit(t *testing.T) {
 	}
 	if len(got) == 0 || len(got) >= 100 || bytes > maxKeptPinBytes || got[len(got)-1].Name != approved[99].Name || got[0].Name == approved[0].Name {
 		t.Fatalf("%d pins, %d bytes", len(got), bytes)
+	}
+}
+
+// The budgets count the stored size of a definition: "<" takes 6 bytes in the stored object, so a status with 30 tools of "<" text stays below
+// what Kubernetes stores (before, it counted twice and the object was about 3 MB, which the API server refuses; PR 678 review).
+func TestDefinitionsOfAngleBracketHeavyToolsFitInTheObject(t *testing.T) {
+	s := &v1.Server{}
+	for i := 0; i < 30; i++ {
+		d := ToolDefinition(def(t, fmt.Sprintf(`{"name":"t%02d","description":%q}`, i, strings.Repeat("<", 30<<10))), maxDefinition)
+		s.Status.Tools = append(s.Status.Tools, v1.Tool{Name: fmt.Sprintf("t%02d", i), Fingerprint: fmt.Sprintf("f%02d", i), Definition: d})
+	}
+	pinTools(s)
+	b, err := json.Marshal(s.Status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > 1<<20 {
+		t.Errorf("the status is %d bytes", len(b))
+	}
+	kept := 0
+	for _, tl := range s.Status.Tools {
+		if !DefinitionOmitted(tl.Definition) {
+			kept++
+		}
+	}
+	if kept == 0 || kept == 30 {
+		t.Errorf("%d definitions kept: some stay, the rest says it was too large", kept)
+	}
+}
+
+// A pin is counted as it is stored (the name with its escapes, the fingerprint, 32 bytes of JSON): ordinary names fit about 2000 pins, and
+// names that escape do not make the limit drop every older pin.
+func TestApprovedAfterCountsPinsAsStored(t *testing.T) {
+	var approved []v1.ToolPin
+	for i := 0; i < 2200; i++ {
+		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("tool_%04d", i), Fingerprint: strings.Repeat("a", 64)})
+	}
+	got := ApprovedAfter(approved, nil, nil)
+	if len(got) != maxKeptPins { // 2000 pins of about 110 bytes are within the byte limit
+		t.Fatalf("%d pins for ordinary names", len(got))
+	}
+	// names of 100 quote characters take 202 bytes stored: about half as many pins fit, and some older ones stay
+	approved = nil
+	for i := 0; i < 2000; i++ {
+		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("%04d", i) + strings.Repeat(`"`, 100), Fingerprint: strings.Repeat("a", 64)})
+	}
+	got = ApprovedAfter(approved, nil, nil)
+	stored := 0
+	for _, p := range got {
+		stored += pinSize(p)
+	}
+	if len(got) < 500 || len(got) >= 2000 || stored > maxKeptPinBytes || got[len(got)-1].Name != approved[1999].Name {
+		t.Fatalf("%d pins, %d bytes", len(got), stored)
+	}
+}
+
+// The pins of tools that wait are written after those of tools that are not listed: a tool that waits is newer than they are, so a server
+// cannot make its pin the oldest, which the limit drops first, by listing the tool for one read.
+func TestApprovedAfterWritesWaitingPinsAfterUnlistedOnes(t *testing.T) {
+	approved := []v1.ToolPin{{Name: "waits", Fingerprint: "w1"}, {Name: "gone", Fingerprint: "g1"}, {Name: "shown", Fingerprint: "s1"}}
+	listed := []v1.Tool{{Name: "waits", Fingerprint: "w2"}, {Name: "shown", Fingerprint: "s2", Definition: "{}"}}
+	got := ApprovedAfter(approved, listed, listed[1:])
+	var names []string
+	for _, p := range got {
+		names = append(names, p.Name)
+	}
+	if fmt.Sprint(names) != "[gone waits shown]" {
+		t.Fatalf("%v", names)
+	}
+}
+
+// DroppedPins counts the names whose pin an approval let go.
+func TestDroppedPinsCountsTheNamesLetGo(t *testing.T) {
+	var approved []v1.ToolPin
+	for i := 0; i < maxKeptPins+7; i++ {
+		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("t%04d", i), Fingerprint: "f"})
+	}
+	approved = append(approved, v1.ToolPin{Name: "t0000", Fingerprint: "again"}) // a second pin of one name is not a second tool
+	got := ApprovedAfter(approved, nil, nil)
+	if n := DroppedPins(approved, got); n != 7 {
+		t.Fatalf("dropped %d", n)
+	}
+	if n := DroppedPins(approved[:10], ApprovedAfter(approved[:10], nil, nil)); n != 0 {
+		t.Fatalf("dropped %d with nothing over the limit", n)
 	}
 }

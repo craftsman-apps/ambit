@@ -485,7 +485,9 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 			shown = append(shown, t)
 		}
 	}
-	srv.Status.ApprovedTools = controller.ApprovedAfter(srv.Status.ApprovedTools, srv.Status.Tools, shown) // also keeps the pins of tools not listed now (#677)
+	before := srv.Status.ApprovedTools
+	srv.Status.ApprovedTools = controller.ApprovedAfter(before, srv.Status.Tools, shown) // also keeps the pins of tools not listed now (#677)
+	dropped := controller.DroppedPins(before, srv.Status.ApprovedTools)                  // the oldest ones beyond the limit: the admin is told
 	if err := c.Client.Status().Update(r.Context(), &srv); err != nil {
 		if apierrors.IsConflict(err) { // the controller wrote the status after it was read: nothing was approved
 			c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "the tool definitions changed while the approval was saved"}, &srv)
@@ -495,9 +497,9 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 		apiErr(w, err)
 		return
 	}
-	slog.Info("tool definitions approved", "server", srv.Name, "tools", approved, "waiting", waiting, "by", s.Email)
+	slog.Info("tool definitions approved", "server", srv.Name, "tools", approved, "waiting", waiting, "droppedOldApprovals", dropped, "by", s.Email)
 	c.recordApp(r.Context(), AppEvent{Action: AppToolsApproved, Actor: s.Email, Role: s.Role, Server: srv.Name, Tools: approved}, &srv)
-	writeJSON(w, http.StatusOK, map[string]any{"approved": approved, "waiting": waiting})
+	writeJSON(w, http.StatusOK, map[string]any{"approved": approved, "waiting": waiting, "dropped": dropped})
 }
 
 // inRepoMessage answers an add of a Server whose file is already on the base branch: the add would replace it.

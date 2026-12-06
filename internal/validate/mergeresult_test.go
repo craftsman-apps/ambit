@@ -66,8 +66,8 @@ func TestMergeResultOfTwoValidChangesIsRefused(t *testing.T) {
 	}
 }
 
-// textMerge is what Git does when it merges two branches that changed one file: a three-way merge of the text, no conflict when the
-// changes are on different lines.
+// textMerge is what Git does when it merges two branches that changed one file: a three-way merge of the text. It is clean when
+// the changes do not touch the same lines, as the two deletions of the fixture do (the lines of models are between them).
 func textMerge(t *testing.T, base, ours, theirs string) string {
 	t.Helper()
 	dir := t.TempDir()

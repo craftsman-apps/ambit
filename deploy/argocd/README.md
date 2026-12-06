@@ -1,7 +1,7 @@
 # Argo CD with Ambit (GitOps mode)
 
 In GitOps mode the console opens pull requests in your configuration repository; Argo CD applies what
-is merged. Three pieces:
+is merged. Four pieces:
 
 1. **Health check** so Argo CD shows Ambit objects as Healthy, Progressing or Degraded — add
    `health.lua` to `argocd-cm` once per kind: `resource.customizations.health.ambitproject.dev_Model`,

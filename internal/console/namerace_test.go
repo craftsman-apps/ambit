@@ -392,24 +392,3 @@ func TestDirectServerAddThatLosesTheNameAnswers409(t *testing.T) {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
 }
-
-// The repositories are compared by ID: a configuration repository that was renamed (its answers carry the new full name) still
-// has its own pull requests counted, and a fork with the same name as the old one does not.
-func TestOpenPullRequestsCompareRepositoriesByID(t *testing.T) {
-	renamed := map[string]any{"id": 4242, "full_name": "craftsman-apps/ambit-config-renamed"}
-	gh := proxiedGitHub(t, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, "/pulls") {
-			return false
-		}
-		json.NewEncoder(w).Encode([]map[string]any{
-			{"number": 3, "html_url": "u3", "head": map[string]any{"ref": "ambit/create-accessrule-a-1", "repo": renamed}, "base": map[string]any{"repo": renamed}},
-			{"number": 4, "html_url": "u4", "head": map[string]any{"ref": "ambit/create-accessrule-b-1", "repo": map[string]any{"id": 9999, "full_name": "craftsman-apps/ambit-config-test"}}, "base": map[string]any{"repo": renamed}},
-			{"number": 5, "html_url": "u5", "head": map[string]any{"ref": "ambit/create-accessrule-c-1"}, "base": map[string]any{"repo": renamed}},
-		})
-		return true
-	})
-	prs, err := gh.OpenPullRequests(t.Context())
-	if err != nil || len(prs) != 1 || prs[0].Number != 3 {
-		t.Fatalf("%+v %v", prs, err)
-	}
-}

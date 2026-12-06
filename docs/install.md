@@ -201,11 +201,12 @@ gateway:
 
 What changes with `Local`:
 
-- The console sees each person's real address. The device sign-in page (`/cli`) shows it, the history of keys records it, and the per-address limit for `ambit key create` counts each address on its own ([API keys](api-keys.md#how-ambit-key-create-signs-in)).
-- Traffic reaches only nodes that run a Gateway pod. The load balancer must health-check the nodes, so that it sends no traffic to a node without a pod (cloud load balancers do this with the Service's health check port). Set `gateway.replicas` and pod placement so that every node the load balancer uses has a pod.
+- The console sees the real address of callers that reach the Gateway from outside the cluster by a public address. The device sign-in page (`/cli`) shows it, the history of keys records it, and the per-address limit for `ambit key create` counts each such address on its own ([API keys](api-keys.md#how-ambit-key-create-signs-in)). Callers on private addresses (an office network, a VPN to an internal load balancer) still share one address view: they get the shared-address page text and no per-address limit.
+- The private MCP route checks the source ranges of agent keys against this address. With `Local` it is the caller's real address, not a node's, so review those ranges before you switch.
+- Traffic reaches only nodes that run a Gateway pod. The load balancer must health-check the nodes, so that it sends no traffic to a node without a pod (cloud load balancers do this with the Service's health check port).
 - On some setups (for example a `NodePort` or a kind cluster with a fixed node port) a connection to a node without a Gateway pod fails.
 
-Use `Local` when your load balancer keeps the caller's address and people reach the console from outside the cluster, and you want the real address on the sign-in page and in the records. Keep `Cluster` when the pods are on few nodes and you cannot check the load balancer's health checks. The setting has no effect with `gateway.service.type: ClusterIP`. The public front door has the same setting, `frontDoor.service.externalTrafficPolicy` ([Front door](front-door.md)).
+Use `Local` when your load balancer keeps the caller's address and people reach the console from outside the cluster, and you want the real address on the sign-in page and in the records. Keep `Cluster` when you cannot check the load balancer's health checks. The setting has no effect with `gateway.service.type: ClusterIP`. The public front door has the same setting, `frontDoor.service.externalTrafficPolicy` ([Front door](front-door.md)).
 
 ## HTTPS
 

@@ -1,0 +1,1 @@
+- An approval keeps the earlier approvals of tools that the server does not list for much longer: up to 2000 (before, 200), within a size limit, with their definitions kept while there is room. A tool that comes back after a long list of other tools shows as changed, not as new. See [Upgrading](docs/upgrading.md).

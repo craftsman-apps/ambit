@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"k8s.io/apimachinery/pkg/api/meta"
 )
 
 // The pin keeps the definition that was approved, so that the console can show what changed since (#668).
@@ -464,5 +465,66 @@ func TestLegacyApprovedDefinitionIsNotHTMLEscaped(t *testing.T) {
 	want := ToolDefinition(def(t, `{"name":"x","description":"Delete a file & its <backup>","inputSchema":{"type":"object","description":"a -> b"}}`), maxDefinition)
 	if covered || approved != want {
 		t.Errorf("covered %v\n%s\n%s", covered, approved, want)
+	}
+}
+
+// #688: a server lists many extra tools at one read (pinned on first use) and then stops listing them together with an approved tool. The
+// approved tool keeps its pin, so it comes back as changed, with its earlier definition, and not as new.
+func TestApprovedAfterKeepsAnOldPinAfterAFloodOfUnlistedTools(t *testing.T) {
+	approved := []v1.ToolPin{{Name: "create_issue", Fingerprint: "c1", Definition: `{"d":"c1"}`}}
+	for i := 0; i < 1000; i++ {
+		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("flood%04d", i), Fingerprint: "f"})
+	}
+	listed := []v1.Tool{{Name: "get_issue", Fingerprint: "g1", Definition: `{"d":"g"}`}}
+	got := ApprovedAfter(approved, listed, listed)
+	var pin v1.ToolPin
+	for _, p := range got {
+		if p.Name == "create_issue" {
+			pin = p
+		}
+	}
+	if pin.Fingerprint != "c1" || pin.Definition != `{"d":"c1"}` || len(got) != 1002 {
+		t.Fatalf("%d pins, create_issue %+v", len(got), pin)
+	}
+	// The tool comes back with another definition: its pin differs, so it waits as changed (it is not new, and its old definition is there).
+	s := &v1.Server{Status: v1.ServerStatus{ApprovedTools: got, Tools: []v1.Tool{{Name: "create_issue", Fingerprint: "c2", Definition: `{"d":"c2"}`}}}}
+	pinTools(s)
+	if c := meta.FindStatusCondition(s.Status.Conditions, "ToolsPinned"); c == nil || c.Reason != "ToolsChanged" {
+		t.Fatalf("cond %+v", c)
+	}
+	for _, p := range s.Status.ApprovedTools {
+		if p.Name == "create_issue" && p.Fingerprint != "c1" {
+			t.Fatalf("the pin was replaced: %+v", p)
+		}
+	}
+}
+
+// More than maxKeptPins unlisted tools: the oldest are dropped, the newest stay, and a tool that waits is never dropped.
+func TestApprovedAfterDropsTheOldestBeyondTheLimit(t *testing.T) {
+	var approved []v1.ToolPin
+	for i := 0; i < maxKeptPins+10; i++ {
+		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("t%04d", i), Fingerprint: "f"})
+	}
+	got := ApprovedAfter(approved, nil, nil)
+	if len(got) != maxKeptPins || got[0].Name != "t0010" || got[len(got)-1].Name != fmt.Sprintf("t%04d", maxKeptPins+9) {
+		t.Fatalf("%d pins, first %s", len(got), got[0].Name)
+	}
+}
+
+// Tool names have no length limit: the pins that are kept stay within maxKeptPinBytes, the oldest go first, and the budget of the definitions is
+// separate (a pin without definition costs its name and fingerprint only).
+func TestApprovedAfterKeepsLongNamesWithinTheByteLimit(t *testing.T) {
+	long := strings.Repeat("n", 8<<10)
+	var approved []v1.ToolPin
+	for i := 0; i < 100; i++ {
+		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("%03d%s", i, long), Fingerprint: strings.Repeat("a", 64)})
+	}
+	got := ApprovedAfter(approved, nil, nil)
+	bytes := 0
+	for _, p := range got {
+		bytes += len(p.Name) + len(p.Fingerprint) + pinOverhead
+	}
+	if len(got) == 0 || len(got) >= 100 || bytes > maxKeptPinBytes || got[len(got)-1].Name != approved[99].Name || got[0].Name == approved[0].Name {
+		t.Fatalf("%d pins, %d bytes", len(got), bytes)
 	}
 }

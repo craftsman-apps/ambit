@@ -766,14 +766,22 @@ func legacyApproved(def string) (approved string, covered bool) {
 	return string(bytes.TrimSuffix(buf.Bytes(), []byte("\n"))), covered
 }
 
-// maxKeptPins is how many pins of tools that are not listed an approval keeps (the newest ones).
-const maxKeptPins = 200
+// How many pins of tools that are not listed an approval keeps (the newest ones). A pin without its definition is small (a name and a
+// fingerprint), so many are kept: maxKeptPins pins, and at most maxKeptPinBytes of their names and fingerprints (a tool name has no length
+// limit of its own), so that they stay within the size budget of the object. The definitions of the kept pins have their own budget
+// (maxDefinitions) and are dropped first.
+const (
+	maxKeptPins     = 2000
+	maxKeptPinBytes = 256 << 10
+	pinOverhead     = 64 // the JSON around a pin's name and fingerprint
+)
 
 // ApprovedAfter is the approved list after an admin approved the tools in shown (#677). listed are all the tools of the last read: a listed
 // tool that is not in shown waits for approval (its definition is not shown) and keeps its earlier pin, outside the cap below, so that it
 // never loses its pin. A pin of a tool that is not listed at all (the server stopped listing it for a moment) is kept too, so that a tool
-// that comes back shows what changed since its approval; at most maxKeptPins of those are kept, the newest. A server that lists and removes
-// many tools can push older unlisted pins out: such a tool comes back as new (no count is safe against that). The definitions of kept pins
+// that comes back shows what changed since its approval; at most maxKeptPins of those are kept, the newest (and within maxKeptPinBytes). A
+// server that lists and removes more tools than that can push older unlisted pins out: such a tool comes back as new, as does a tool that
+// the server renamed (a new name is a new tool). The definitions of kept pins
 // are kept only up to the room that the shown tools leave in the budget (the waiting ones first); a pin without its definition still holds
 // the fingerprint. Only the last pin of a name is kept (the guard takes it).
 func ApprovedAfter(approved []v1.ToolPin, listed, shown []v1.Tool) []v1.ToolPin {
@@ -800,9 +808,7 @@ func ApprovedAfter(approved []v1.ToolPin, listed, shown []v1.Tool) []v1.ToolPin 
 			unlisted = append(unlisted, p)
 		}
 	}
-	if len(unlisted) > maxKeptPins {
-		unlisted = unlisted[len(unlisted)-maxKeptPins:]
-	}
+	unlisted = newestPins(unlisted)
 	out := make([]v1.ToolPin, 0, len(unlisted)+len(waiting)+len(shown))
 	keep := func(p v1.ToolPin) {
 		if used+2*len(p.Definition) > maxDefinitions {
@@ -821,6 +827,19 @@ func ApprovedAfter(approved []v1.ToolPin, listed, shown []v1.Tool) []v1.ToolPin 
 		out = append(out, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
 	}
 	return out
+}
+
+// newestPins keeps the newest pins (the end of the list) up to maxKeptPins and maxKeptPinBytes; the oldest are dropped first.
+func newestPins(pins []v1.ToolPin) []v1.ToolPin {
+	used, n := 0, 0
+	for i := len(pins) - 1; i >= 0 && n < maxKeptPins; i-- {
+		used += len(pins[i].Name) + len(pins[i].Fingerprint) + pinOverhead
+		if used > maxKeptPinBytes {
+			break
+		}
+		n++
+	}
+	return pins[len(pins)-n:]
 }
 
 // DefaultsOnly reports that a tool (as ambit-guard gets it from the gateway) has the default title, output schema and annotations: what an

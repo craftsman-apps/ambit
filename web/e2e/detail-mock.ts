@@ -26,7 +26,7 @@ export const github = server({ name: "github", displayName: "GitHub", url: "http
 export const wiki = server({ name: "wiki", displayName: "Wiki", url: "https://wiki.example/mcp", transport: "streamable-http", tools: [{ name: "search" }], toolPinningOff: true, frontDoor: true, gitManaged: true });
 
 export const agentOf = (o: Record<string, unknown> & { name: string }) => ({
-  displayName: o.name, owner: "user10@example.com", mode: "person", platform: "grok", scope: [], connectionConsent: [], state: "active", rev: 1,
+  displayName: o.name, owner: "user10@example.com", mode: "person", platform: "grok", scope: [], connectionConsent: [], state: "active", rev: 1, version: "u1.1",
   created: "2026-11-20T09:00:00Z", createdBy: "user10@example.com", manageable: true, ...o });
 export const grok = agentOf({ name: "grok-bot-x7k2pq", displayName: "Grok Bot for sales", scope: ["time/get_current_time", "wiki"] });
 export const oldBot = agentOf({ name: "old-bot-aaaaaa", displayName: "Old bot", platform: "claude-ai", state: "stopped", stopRequestedAt: "2026-12-01T09:59:30Z", stoppedAt: "2026-12-01T09:59:38Z" });

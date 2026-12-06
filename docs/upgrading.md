@@ -108,11 +108,12 @@ Nothing to do when you upgrade. The MCP server page has two new buttons, **List 
 
 ## To the release with the version check of edit forms (0.7.0)
 
-Nothing to do when you upgrade, unless a script of yours changes access rules or budgets through the console API. **This is a breaking change of the API:**
+Nothing to do when you upgrade, unless a script of yours changes access rules, budgets or agents through the console API. **This is a breaking change of the API:**
 
 - **`PUT /api/access-rules/{name}` and `PUT /api/budgets/{name}` need `version` in the body.** Read the object first and send the `version` that you read: from `GET /api/access-rules/{name}` (or the list `GET /api/access-rules`) for a rule, and from the list `GET /api/budgets` for a budget. A request without `version` gets 400 ("Reload the page ..."). A request with a `version` that is no longer the object's gets 409: someone changed the object since you read it. Both are recorded as refusals (`version-missing`, `stale-form`). `POST` (create) does not take a version.
 - **A console tab that was open before the upgrade gets "Reload the page" once** when you save a rule or a budget in it. Reload the tab and make the change again.
 - A save that Kubernetes refuses because the object changed while it was being saved now answers 409 (`write-conflict`) instead of 500.
+- **`PATCH /api/agents/{name}` needs `version` in the body** (the same rule; for the name, platform, scope and app connections of an agent). Read the agent first with `GET /api/agents/{name}` and send its `version`. A console tab that was open before the upgrade gets "Reload the page" once when you save an agent in it.
 - **`POST /api/servers/{name}/approve-tools` needs `toolsVersion` in the body.** Read the server first and send the `toolsVersion` of `GET /api/servers` (or of `GET /api/servers/{name}`) that you read, after you looked at the changed tools. A request without it (or with no valid JSON body) gets 400; a request whose `toolsVersion` is no longer the server's (the tool definitions changed after you read them) gets 409, and nothing is approved. Both are recorded as `tools-approve-refused`, with the person and the reason (see [Refusal records](compliance.md)). A script that approved with an empty body must read `toolsVersion` first.
 - **A console tab that was open before the upgrade gets "Reload the page" once** when you click **Approve changed tools** in it.
 

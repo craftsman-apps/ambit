@@ -77,6 +77,8 @@ var (
 	ErrNoAgent        = errors.New("no such agent")
 	ErrNotAllowed     = errors.New("you may not do this")
 	ErrAgentNotActive = errors.New("this agent is not active")
+	// ErrStaleForm: the agent changed after the form that sent this change was opened.
+	ErrStaleForm = errors.New("the agent was changed after the form was opened")
 	// ErrAgentsNotReady: the controller has not published that the MCP policy in force carries the agent-scope clause
 	// (an older controller, or a change the gateway has not applied): no agent key is issued before it.
 	ErrAgentsNotReady   = errors.New("agents are not ready: the gateway has not applied the agent scope policy yet; try again in a minute")
@@ -189,7 +191,14 @@ type AgentInput struct {
 type AgentPatch struct {
 	DisplayName, Platform *string
 	Scope, Consent        *[]string
+	// Version: the version of the record that the change was made from (agentVersion). When it is set and the record is
+	// different, nothing is changed and the answer is ErrStaleForm. The API requires it; internal callers may leave it empty.
+	Version string
 }
+
+// agentVersion is the token that an edit form sends back: the record's UID and resource version. Any change of the record
+// (a rename too, which leaves Rev as it is) gives a new one, and so does a delete and create of the same name.
+func agentVersion(a Agent) string { return a.UID + "." + a.ResourceVersion }
 
 var grantPattern = regexp.MustCompile(`^g-[0-9a-z]{1,13}-[A-Za-z0-9_-]{6,24}$`)
 
@@ -634,15 +643,26 @@ func (s *KeyService) UpdateAgent(ctx context.Context, by Session, name string, p
 			return Agent{}, err
 		}
 	}
+	// A change from an old version is refused, except when it changes nothing now: that is the same request sent again after the
+	// record was saved and a key could not follow (ErrKeysBehind), and it only finishes the keys.
+	stale := func(a Agent) bool {
+		return p.Version != "" && p.Version != agentVersion(a) &&
+			!((p.DisplayName == nil || display == a.DisplayName) && (p.Platform == nil || platform == a.Platform) &&
+				(p.Scope == nil || slices.Equal(scope, a.Scope)) && (p.Consent == nil || slices.Equal(consent, a.ConnectionConsent)))
+	}
 	if p.Scope != nil {
 		// A scope that takes something away is enforced before it is saved: the keys are narrowed first. If that fails,
 		// nothing is saved, and the old scope stays in the record and in every key that was not narrowed.
+		// The version is checked first, so that a form opened on an old scope narrows no key. (The write below checks it again.)
 		cur, err := s.GetAgent(ctx, name)
 		if err != nil {
 			return Agent{}, err
 		}
 		if err := canManage(by, cur, actor); err != nil {
 			return Agent{}, err
+		}
+		if stale(cur) {
+			return Agent{}, ErrStaleForm
 		}
 		if cur.State != StateActive {
 			return Agent{}, ErrAgentNotActive
@@ -658,6 +678,9 @@ func (s *KeyService) UpdateAgent(ctx context.Context, by Session, name string, p
 		changed = nil
 		if err := canManage(by, *a, actor); err != nil {
 			return false, err
+		}
+		if stale(*a) { // changed after the check above: this is the write's own read
+			return false, ErrStaleForm
 		}
 		if a.State != StateActive {
 			return false, ErrAgentNotActive

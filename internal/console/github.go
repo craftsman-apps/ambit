@@ -407,17 +407,23 @@ func (g *GitHub) OpenPullRequests(ctx context.Context) ([]PullRequest, error) {
 			Head    struct {
 				Ref  string `json:"ref"`
 				Repo *struct {
-					FullName string `json:"full_name"`
+					ID int64 `json:"id"`
 				} `json:"repo"` // null when the fork was deleted
 			} `json:"head"`
+			Base struct {
+				Repo *struct {
+					ID int64 `json:"id"`
+				} `json:"repo"`
+			} `json:"base"`
 			Body string `json:"body"`
 		}
 		if err := g.api(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/pulls?state=open&per_page=100&page=%d&base=%s", g.Repository, page, url.QueryEscape(g.Branch)), nil, &prs); err != nil {
 			return nil, err
 		}
 		for _, p := range prs {
-			// A pull request from a fork can have any branch name: only a branch of this repository is the console's.
-			if strings.HasPrefix(p.Head.Ref, branchPrefix) && p.Head.Repo != nil && strings.EqualFold(p.Head.Repo.FullName, g.Repository) {
+			// A pull request from a fork can have any branch name: only a branch of this repository is the console's. The
+			// repositories are compared by their IDs, which a rename of the configuration repository does not change.
+			if strings.HasPrefix(p.Head.Ref, branchPrefix) && p.Head.Repo != nil && p.Base.Repo != nil && p.Head.Repo.ID != 0 && p.Head.Repo.ID == p.Base.Repo.ID {
 				out = append(out, PullRequest{Number: p.Number, URL: p.HTMLURL, Title: p.Title, Branch: p.Head.Ref, Author: requestedBy(p.Body)})
 			}
 		}
@@ -459,16 +465,21 @@ func (g *GitHub) PullRequestState(ctx context.Context, number int) (PullRequestS
 		MergedAt       time.Time `json:"merged_at"`
 		Head           struct {
 			Ref  string `json:"ref"`
-			Repo struct {
-				FullName string `json:"full_name"`
-			} `json:"repo"`
+			Repo *struct {
+				ID int64 `json:"id"`
+			} `json:"repo"` // null when the fork was deleted
 		} `json:"head"`
+		Base struct {
+			Repo *struct {
+				ID int64 `json:"id"`
+			} `json:"repo"`
+		} `json:"base"`
 		Body string `json:"body"`
 	}
 	if err := g.api(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", g.Repository, number), nil, &p); err != nil {
 		return PullRequestState{}, err
 	}
-	if !strings.EqualFold(p.Head.Repo.FullName, g.Repository) { // the console never opens one from a fork
+	if p.Head.Repo == nil || p.Base.Repo == nil || p.Head.Repo.ID == 0 || p.Head.Repo.ID != p.Base.Repo.ID { // the console never opens one from a fork
 		p.Head.Ref = ""
 	}
 	st := PullRequestState{PullRequest: PullRequest{Number: p.Number, URL: p.HTMLURL, Title: p.Title, Branch: p.Head.Ref, Author: requestedBy(p.Body)},

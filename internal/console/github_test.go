@@ -147,23 +147,23 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(200, []map[string]any{})
 	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/pulls"):
 		open := []map[string]any{
-			{"number": 9, "html_url": "u9", "title": "Ambit: update access rule eng-time", "head": map[string]any{"ref": "ambit/update-accessrule-eng-time-1", "repo": map[string]string{"full_name": "craftsman-apps/ambit-config-test"}}, "body": "Requested by user10@example.com in the Ambit console."},
-			{"number": 7, "html_url": "u7", "title": "From a fork", "head": map[string]any{"ref": "ambit/update-accessrule-eng-time-2", "repo": map[string]string{"full_name": "someone/ambit-config-test"}}, "body": ""},
-			{"number": 6, "html_url": "u6", "title": "From a deleted fork", "head": map[string]any{"ref": "ambit/update-accessrule-eng-time-3", "repo": nil}, "body": ""},
+			{"number": 9, "html_url": "u9", "title": "Ambit: update access rule eng-time", "head": map[string]any{"ref": "ambit/update-accessrule-eng-time-1", "repo": ownRepo}, "base": map[string]any{"repo": ownRepo}, "body": "Requested by user10@example.com in the Ambit console."},
+			{"number": 7, "html_url": "u7", "title": "From a fork", "head": map[string]any{"ref": "ambit/update-accessrule-eng-time-2", "repo": forkRepo}, "base": map[string]any{"repo": ownRepo}, "body": ""},
+			{"number": 6, "html_url": "u6", "title": "From a deleted fork", "head": map[string]any{"ref": "ambit/update-accessrule-eng-time-3", "repo": nil}, "base": map[string]any{"repo": ownRepo}, "body": ""},
 			{"number": 8, "html_url": "u8", "title": "Bump chart", "head": map[string]string{"ref": "renovate/chart"}, "body": ""},
 		}
 		for _, pr := range f.prs { // pull requests opened through this fake that are still open
 			if st := f.prsByBranch[pr["head"]]; strings.HasPrefix(pr["head"], "ambit/delete-") && !st.Closed && !st.Merged {
-				open = append(open, map[string]any{"number": st.Number, "html_url": "u" + itoa(st.Number), "title": pr["title"], "head": map[string]any{"ref": pr["head"], "repo": map[string]string{"full_name": "craftsman-apps/ambit-config-test"}}, "body": pr["body"]})
+				open = append(open, map[string]any{"number": st.Number, "html_url": "u" + itoa(st.Number), "title": pr["title"], "head": map[string]any{"ref": pr["head"], "repo": ownRepo}, "base": map[string]any{"repo": ownRepo}, "body": pr["body"]})
 			}
 		}
 		reply(200, open)
 	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/pulls/9"):
 		reply(200, map[string]any{"number": 9, "html_url": "u9", "title": "Ambit: update access rule eng-time", "state": "closed", "merged": true,
-			"merge_commit_sha": "abc1234def", "merged_at": "2026-10-01T06:00:00Z", "head": map[string]any{"ref": "ambit/update-accessrule-eng-time-1", "repo": map[string]string{"full_name": "craftsman-apps/ambit-config-test"}},
+			"merge_commit_sha": "abc1234def", "merged_at": "2026-10-01T06:00:00Z", "head": map[string]any{"ref": "ambit/update-accessrule-eng-time-1", "repo": ownRepo}, "base": map[string]any{"repo": ownRepo},
 			"body": "Requested by user10@example.com in the Ambit console."})
 	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/pulls/11"): // from a fork, with a console-like branch
-		reply(200, map[string]any{"number": 11, "state": "open", "head": map[string]any{"ref": "ambit/update-accessrule-eng-time-1", "repo": map[string]string{"full_name": "someone/ambit-config-test"}}})
+		reply(200, map[string]any{"number": 11, "state": "open", "head": map[string]any{"ref": "ambit/update-accessrule-eng-time-1", "repo": forkRepo}, "base": map[string]any{"repo": ownRepo}})
 	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/pulls/10"):
 		reply(200, map[string]any{"number": 10, "state": "closed", "merged": false, "merge_commit_sha": "tmp999", "head": map[string]string{"ref": "ambit/x"}})
 	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/compare/abc1234def...later"):
@@ -177,7 +177,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			state = "closed"
 		}
 		reply(200, map[string]any{"number": st.Number, "state": state, "merged": st.Merged,
-			"head": map[string]any{"ref": st.Branch, "repo": map[string]string{"full_name": "craftsman-apps/ambit-config-test"}}})
+			"head": map[string]any{"ref": st.Branch, "repo": ownRepo}, "base": map[string]any{"repo": ownRepo}})
 	default:
 		reply(404, map[string]string{"message": "Not Found: " + r.Method + " " + r.URL.Path})
 	}
@@ -286,6 +286,12 @@ func TestDeleteNeedsTheFileInGit(t *testing.T) {
 		t.Fatalf("want a clear error for an object that is not in Git, got %v", err)
 	}
 }
+
+// The repositories of a pull request answer, by ID: a rename of the configuration repository changes its full name, not its ID.
+var (
+	ownRepo  = map[string]any{"id": 4242, "full_name": "craftsman-apps/ambit-config-test"}
+	forkRepo = map[string]any{"id": 9999, "full_name": "someone/ambit-config-test"}
+)
 
 func TestOpenPullRequestsListsOnlyTheConsolesOwn(t *testing.T) {
 	gh, _ := githubFixture(t, nil)

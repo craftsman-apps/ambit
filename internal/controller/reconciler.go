@@ -893,10 +893,11 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, *me
 		r.toolsRead = map[types.UID]time.Time{}
 	}
 	last := func() *metav1.Condition {
-		if s.Spec.Connection == "" {
-			return nil // the condition applies to per-user servers only
+		c := meta.FindStatusCondition(s.Status.Conditions, "ToolsRead")
+		if s.Spec.Connection == "" && (c == nil || c.Reason != "DuplicateToolName") {
+			return nil // the condition applies to per-user servers, and to any server that lists a tool name twice
 		}
-		return meta.FindStatusCondition(s.Status.Conditions, "ToolsRead").DeepCopy()
+		return c.DeepCopy()
 	}
 	if t, ok := r.toolsRead[s.UID]; ok && r.now().Sub(t) < r.refresh() {
 		return s.Status.Tools, last()
@@ -933,6 +934,13 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, *me
 		return s.Status.Tools, &c
 	}
 	r.toolsRead[s.UID] = r.now()
+	tools, clashing := dropDuplicateTools(tools)
+	if len(clashing) > 0 {
+		log.FromContext(ctx).Info("tool names listed twice with different definitions are hidden", "server", s.Name, "tools", len(clashing))
+		c := cond(metav1.ConditionFalse, "DuplicateToolName", duplicateToolsMessage(clashing))
+		c.Type = "ToolsRead"
+		return tools, &c
+	}
 	if s.Spec.Connection == "" {
 		return tools, nil
 	}

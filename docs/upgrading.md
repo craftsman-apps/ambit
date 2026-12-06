@@ -66,6 +66,8 @@ Nothing to do when you upgrade for almost every server. **A few tools need appro
 - **The annotations are read by their exact keys, with nothing to do.** The guard now reads the annotation keys (`title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) as the controller and the clients do: a key that differs only in case (`READONLYHINT`) counts for no one. No pin changes for this, because the controller read the keys this way before.
 - **A decimal with 16 or more digits may stay hidden.** The gateway and the controller can read such a number (for example `0.12345678901234567`) as two neighbouring floats. A tool whose schema has one is hidden after its approval, as before this release.
 
+- **A tool name that a server lists twice is no longer taken from one of the two entries.** A name that appears twice with the same definition counts once. A name that appears with different definitions is hidden: the controller leaves it out of the server's tools (so it is not approved and not shown for approval), the gateway hides every entry of it, and the Server has the condition `ToolsRead=False`, reason `DuplicateToolName`, with the names. The condition goes when the server lists the name once. Nothing to do unless a server lists a name twice: then the server must be fixed.
+
 While the controller and the guard are upgraded one after the other, a tool of the first kind may be hidden for a moment. Nothing else changes: no pin of another tool, and no setting.
 
 ## To the release with refusal reasons (0.7.0)

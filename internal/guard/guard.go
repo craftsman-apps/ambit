@@ -249,11 +249,34 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 	if err := json.Unmarshal(result["tools"], &tools); err != nil || bytes.Equal(bytes.TrimSpace(result["tools"]), []byte("null")) {
 		return withhold()
 	}
+	// A name listed twice with different definitions has no definition that was approved: every entry of it is hidden (#675). Identical
+	// entries count once.
+	firstFP := map[string]string{}
+	clash := map[string]bool{}
+	for _, t := range tools {
+		var name string
+		_ = json.Unmarshal(t["name"], &name)
+		fp := controller.Fingerprint(name, t)
+		if first, ok := firstFP[name]; !ok {
+			firstFP[name] = fp
+		} else if first != fp {
+			clash[name] = true
+		}
+	}
 	keep := tools[:0:0]
+	listed := map[string]bool{}
 	for _, t := range tools {
 		var name, desc string
 		_ = json.Unmarshal(t["name"], &name)
 		_ = json.Unmarshal(t["description"], &desc)
+		if clash[name] {
+			slog.Warn("guard: hid a tool name that the server lists twice with different definitions", "tool", name)
+			continue
+		}
+		if listed[name] {
+			continue
+		}
+		listed[name] = true
 		server, tool := split(name, resp.ServiceNames)
 		approved, _, pinned := g.Pins.Pins(ctx, server)
 		// A legacy approval (made before 0.5.0) is accepted until the controller moves it to the new fingerprint, which

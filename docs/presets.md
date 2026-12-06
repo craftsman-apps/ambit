@@ -185,6 +185,8 @@ account for this.
   admits only the controller to that port.
 - With no usable reader the controller keeps the last list and sets `ToolsRead=False`, reason
   `ReaderUnavailable`; the Servers page asks for another reader.
+- A server that lists a tool name twice with different definitions gets `ToolsRead=False`, reason `DuplicateToolName`
+  (also a server that is not per person): the name is hidden until the server lists it once.
 - Until a reader's account has read the tools once, tool pinning is off for that server: its tools are usable,
   but a changed or new tool is not detected. The server has the condition `ToolsPinned=False`, reason
   `NotPinned`, and the Servers page shows "Tool pinning off". The first read pins the tools; from then on

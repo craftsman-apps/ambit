@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/big"
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -316,6 +318,48 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// dropDuplicateTools makes the list of a read have one entry per name (#675). The reconciler, the guard and the pins are all by name, so
+// a name with two definitions has no one definition to approve. A name that is listed twice with the same fingerprint counts once. A name
+// listed with different fingerprints is left out whole: it is not pinned, not shown for approval, and the gateway refuses calls to it; the
+// names are returned (sorted) so the Server can say why.
+func dropDuplicateTools(tools []v1.Tool) (kept []v1.Tool, clashing []string) {
+	first := map[string]string{}
+	clash := map[string]bool{}
+	for _, t := range tools {
+		if fp, ok := first[t.Name]; !ok {
+			first[t.Name] = t.Fingerprint
+		} else if fp != t.Fingerprint {
+			clash[t.Name] = true
+		}
+	}
+	seen := map[string]bool{}
+	for _, t := range tools {
+		if clash[t.Name] || seen[t.Name] {
+			continue
+		}
+		seen[t.Name] = true
+		kept = append(kept, t)
+	}
+	return kept, slices.Sorted(maps.Keys(clash))
+}
+
+// duplicateToolsMessage is the message of the ToolsRead condition when names were left out (the names come from the server: shown quoted
+// and cut, at most five).
+func duplicateToolsMessage(names []string) string {
+	var shown []string
+	for i, n := range names {
+		if i == 5 {
+			shown = append(shown, fmt.Sprintf("and %d more", len(names)-5))
+			break
+		}
+		if len(n) > 60 {
+			n = n[:60] + "..."
+		}
+		shown = append(shown, strconv.Quote(n))
+	}
+	return "the server lists these tool names more than once with different definitions, so they are hidden and cannot be approved: " + strings.Join(shown, ", ")
 }
 
 // toolCapture collects the tools of the tools/list answers that pass an HTTP client, as raw JSON objects, in the order of the answers.

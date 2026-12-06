@@ -127,7 +127,7 @@ func pinTools(s *v1.Server) (repinned int) {
 			c.Reason = "NotPinned"
 			c.Message = "tool pinning is off: no admin's account has read this server's tools, so changed or new tools are not detected; choose a reader on the Servers page"
 		} else if s.Spec.Connection != "" {
-			c.Message = "the last read of this server listed no tools; ambit-guard keeps any tool hidden and refused until an admin approves it"
+			c.Message = "the reader's account listed no tools; ambit-guard hides and refuses every tool until a read lists them; choose a reader whose account sees the tools"
 		}
 		meta.SetStatusCondition(&s.Status.Conditions, c)
 		return 0

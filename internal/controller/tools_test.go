@@ -304,7 +304,7 @@ func TestPinningStateWithoutTools(t *testing.T) {
 	read.Status.ToolsReadOnce = true
 	pinTools(read)
 	c = meta.FindStatusCondition(read.Status.Conditions, "ToolsPinned")
-	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "NotRead" || strings.Contains(c.Message, "pinning is off") || !strings.Contains(c.Message, "hidden and refused") {
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "NotRead" || strings.Contains(c.Message, "pinning is off") || !strings.Contains(c.Message, "choose a reader whose account sees the tools") {
 		t.Fatalf("per-person, read once: %+v", c)
 	}
 	// Tools read later (an admin chose a reader): pinned on first read, and the condition clears.

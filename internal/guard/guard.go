@@ -131,7 +131,7 @@ func (g *Guard) CheckRequest(ctx context.Context, req *extmcp.McpRequest) (*extm
 		if fp, ok := approved[tool]; !ok || current[tool] != fp {
 			slog.Warn("guard: refused unapproved tool", "server", server, "tool", tool)
 			if len(approved) == 0 {
-				return deny(fmt.Sprintf("%s has no approved tool definitions (its tools have not been read yet, or the Server could not be read), so tool %s is refused", server, tool)), nil
+				return deny(fmt.Sprintf("%s has no approved tool definitions (none read yet, the last read listed none, or the Server could not be read), so tool %s is refused", server, tool)), nil
 			}
 			return deny(fmt.Sprintf("tool %s on %s changed since it was approved; an admin must approve it again", tool, server)), nil
 		}

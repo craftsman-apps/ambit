@@ -2,6 +2,8 @@ package console
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,6 +66,8 @@ type ServerView struct {
 	Rules []string `json:"rules"`
 	// ChangedTools changed since approval (or are new); the gateway hides and refuses them.
 	ChangedTools []string `json:"changedTools"`
+	// ToolsVersion names the tool definitions that the page shows (toolsVersion). Approving sends it back, so only what the admin read is approved.
+	ToolsVersion string `json:"toolsVersion"`
 	// ToolPinningOff: a per-person server with no approved tool definitions (no admin's account has read its tools).
 	// Its tools are usable, but a changed or new tool is not detected (issue 300).
 	ToolPinningOff bool `json:"toolPinningOff"`
@@ -183,7 +187,7 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 	for _, s := range servers {
 		v := ServerView{Name: s.Name, DisplayName: s.Spec.DisplayName, Image: s.Spec.Image, URL: s.Spec.URL, Connection: s.Spec.Connection, Transport: s.Spec.Transport,
 			Ready: "Unknown", Tools: s.Status.Tools, RequestedBy: s.Annotations[requestedByKey], ApprovedBy: s.Annotations[approvedByKey],
-			AddedBy: s.Annotations[addedByKey], GitManaged: gitManaged(s.Annotations), Rules: []string{}, ChangedTools: changedTools(s),
+			AddedBy: s.Annotations[addedByKey], GitManaged: gitManaged(s.Annotations), Rules: []string{}, ChangedTools: changedTools(s), ToolsVersion: toolsVersion(s),
 			ToolPinningOff: s.Spec.Connection != "" && len(s.Status.ApprovedTools) == 0,
 			FrontDoor:      controller.OnFrontDoor(s)}
 		if v.Tools == nil {
@@ -232,6 +236,25 @@ func changedTools(s v1.Server) []string {
 	return out
 }
 
+// toolsVersion names the tool definitions of a server as they are now: the SHA-256 of the list of each tool's name and fingerprint,
+// in the order of the status (the guard takes the last pin of a name, so the order counts). The page sends it back when an admin
+// approves, so the approval covers the definitions that the admin read and not those that came after (a server can change a tool
+// between the page and the click).
+func toolsVersion(s v1.Server) string {
+	pairs := make([][2]string, 0, len(s.Status.Tools))
+	for _, t := range s.Status.Tools {
+		pairs = append(pairs, [2]string{t.Name, t.Fingerprint})
+	}
+	b, _ := json.Marshal(pairs) // a list of string pairs always encodes
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// ApproveToolsInput is the body of the approval: the version of the tool definitions that the admin read (ServerView.ToolsVersion).
+type ApproveToolsInput struct {
+	ToolsVersion string `json:"toolsVersion"`
+}
+
 // approveTools re-pins a server's tools to their current definitions (journey A6), after an admin has
 // read the changed descriptions. It writes status, like the controller: this is a decision, not config.
 func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session) {
@@ -239,6 +262,24 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 	if err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: r.PathValue("name")}, &srv); err != nil {
 		c.refuseTools(r.Context(), s, r.PathValue("name"), "no such server")
 		writeErr(w, http.StatusNotFound, "no server named "+r.PathValue("name"))
+		return
+	}
+	var in ApproveToolsInput
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil { // also an empty body: the refusal is recorded like the others
+		c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "the request has no valid body"}, &srv)
+		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error()+". Reload the page, read the changed tools and approve again.")
+		return
+	}
+	switch {
+	case in.ToolsVersion == "":
+		c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "no version of the tool definitions was sent"}, &srv)
+		writeErr(w, http.StatusBadRequest, "This request has no version of the tool definitions. Reload the page, read the changed tools and approve again.")
+		return
+	case in.ToolsVersion != toolsVersion(srv):
+		c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "the tool definitions changed after the page was read"}, &srv)
+		writeErr(w, http.StatusConflict, "The tools of "+srv.Name+" changed after you opened the page. Reload the page, read the changed tools and approve again.")
 		return
 	}
 	changed := changedTools(srv)
@@ -252,6 +293,11 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 		srv.Status.ApprovedTools = append(srv.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint})
 	}
 	if err := c.Client.Status().Update(r.Context(), &srv); err != nil {
+		if apierrors.IsConflict(err) { // the controller wrote the status after it was read: nothing was approved
+			c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "the tool definitions changed while the approval was saved"}, &srv)
+			writeErr(w, http.StatusConflict, "The tools of "+srv.Name+" changed while the approval was saved. Nothing was approved. Reload the page, read the changed tools and approve again.")
+			return
+		}
 		apiErr(w, err)
 		return
 	}

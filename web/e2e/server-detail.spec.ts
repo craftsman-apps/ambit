@@ -137,8 +137,24 @@ test.describe("MCP server page", () => {
     await expect(page.getByTestId("changed-tools")).toContainText("stay hidden): list_issues, merge_pr");
     await expect(page.getByTestId("changed-tools")).toContainText("The MCP server must make merge_pr shorter");
     await expect(page.getByTestId("changed-tools")).toContainText("list_issues fits in 32 KiB but the total for this server is full");
+    await expect(page.getByTestId("changed-tools")).toContainText("shown after a later read of the tools");
+    await expect(page.getByTestId("changed-tools")).toContainText("may stay waiting while many large tools wait");
     await approve.click();
     await expect.poll(() => seen.some((s) => s.method === "POST" && s.path === "/api/servers/github/approve-tools")).toBe(true);
+  });
+
+  test("after a partial approval the page names what was approved and what still waits, and does not call its own approval a change by the server (issue 668)", async ({ page }) => {
+    const mixed = { ...github, changedTools: ["create_issue", "list_issues"], toolsVersion: "v-1", toolChanges: [
+      { name: "create_issue", kind: "changed", fields: [{ name: "description", now: '"a"', was: '"b"', changed: true }] },
+      { name: "list_issues", kind: "changed", fields: [], tooLarge: 90000 }] };
+    const after = { ...github, changedTools: ["list_issues"], toolsVersion: "v-2", toolChanges: [{ name: "list_issues", kind: "changed", fields: [], tooLarge: 90000 }] };
+    await setup(page, { servers: [mixed, timeSrv], approve: { answer: { approved: ["create_issue"], waiting: ["list_issues"] }, after: [after, timeSrv] } });
+    await page.goto("/servers/github");
+    await page.getByRole("button", { name: "Approve the shown tools" }).click();
+    await expect(page.getByTestId("approve-result")).toContainText("Approved: create_issue. Still waiting: list_issues.");
+    await expect(page.getByTestId("changed-tools")).not.toContainText("The tools changed after this page showed them.");
+    await expect(page.getByTestId("change-create_issue")).toHaveCount(0);
+    await expect(page.getByTestId("change-list_issues")).toBeVisible();
   });
 
   test("text that differs only by a hidden character is shown with the character (issue 668)", async ({ page }) => {

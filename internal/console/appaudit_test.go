@@ -642,3 +642,55 @@ func TestToolApprovalWithADuplicateNameAndAnOmittedToolKeepsTheOldPins(t *testin
 		t.Fatalf("pins %v", got)
 	}
 }
+
+// A page that showed "x shown, y not shown" must not approve y when the status flips to "y shown, x not shown" with the same names and
+// fingerprints (the server's order of equal-sized tools decided which one is omitted): the version covers what is shown.
+func TestToolApprovalRefusesAPageWhenTheShownToolsFlipped(t *testing.T) {
+	h, c, a, _ := appAuditFixture(t, nil)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	pins := []v1.ToolPin{{Name: "x", Fingerprint: "x1", Definition: `{"description":"x"}`}, {Name: "y", Fingerprint: "y1", Definition: `{"description":"y"}`}}
+	setTools(t, c, []v1.Tool{{Name: "x", Fingerprint: "x2", Definition: `{"description":"x2"}`}, {Name: "y", Fingerprint: "y2", Definition: tooLargeDef}}, pins)
+	version := shownToolsVersion(t, h, admin, "time")
+	setTools(t, c, []v1.Tool{{Name: "x", Fingerprint: "x2", Definition: tooLargeDef}, {Name: "y", Fingerprint: "y2", Definition: `{"description":"y2"}`}}, pins)
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: version})
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "changed after you opened the page") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if got := pinsOf(t, c); got["x"][0] != "x1" || got["y"][0] != "y1" {
+		t.Fatalf("pins %v", got)
+	}
+}
+
+// A tool that was not recorded and then is, with the same fingerprint, also changes the version.
+func TestToolsVersionCoversWhetherADefinitionIsShown(t *testing.T) {
+	mk := func(def string) v1.Server {
+		return v1.Server{Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "x", Fingerprint: "f", Definition: def}}}}
+	}
+	a, b, c := toolsVersion(mk("")), toolsVersion(mk(tooLargeDef)), toolsVersion(mk(`{"description":"d"}`))
+	if a == b || b == c || a == c || c != toolsVersion(mk(`{"description":"e"}`)) {
+		t.Errorf("%s %s %s", a, b, c)
+	}
+}
+
+// The answer lists each approved name once and "waiting" is [] and not null when nothing waits.
+func TestToolApprovalAnswersWithEmptyWaitingAndOneNamePerTool(t *testing.T) {
+	h, c, a, _ := appAuditFixture(t, nil)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	setTools(t, c, []v1.Tool{{Name: "dup", Fingerprint: "d2", Definition: `{"description":"1"}`}, {Name: "dup", Fingerprint: "d3", Definition: `{"description":"2"}`}},
+		[]v1.ToolPin{{Name: "dup", Fingerprint: "d1"}})
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"approved":["dup"]`) || !strings.Contains(r.Body.String(), `"waiting":[]`) {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+}
+
+// A changed tool that is omitted although it is at or below 32 KiB (the total of the server is full) is not told to be shortened.
+func TestToolApprovalRefusalForASmallOmittedToolDoesNotAskForAShorterTool(t *testing.T) {
+	h, c, a, _ := appAuditFixture(t, nil)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	setTools(t, c, []v1.Tool{{Name: "a", Fingerprint: "a2", Definition: `{"bytes":3046,"omitted":"too large"}`}}, []v1.ToolPin{{Name: "a", Fingerprint: "a1"}})
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
+	if r.Code != http.StatusConflict || strings.Contains(r.Body.String(), "must make it shorter") || !strings.Contains(r.Body.String(), "total for this server is full") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+}

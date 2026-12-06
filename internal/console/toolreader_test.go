@@ -361,3 +361,22 @@ func TestReaderReadsImageServerThroughItsProxy(t *testing.T) {
 		t.Fatalf("res %+v err %v endpoints %v", res, err, endpoints)
 	}
 }
+
+// The answer to the controller holds "<", ">" and "&" of a definition as they are: with the escapes of json.NewEncoder each would be 6 bytes,
+// and the controller (which reads at most 4 MiB) would fail on a server whose definitions are about 2 MiB.
+func TestToolsHandlerDoesNotEscapeHTML(t *testing.T) {
+	tr, _, _ := readerFixture(t)
+	_ = tr.SetReader(t.Context(), "admin@example.com", "jira-mcp")
+	tr.List = func(context.Context, *http.Client, string, string, string) ([]v1.Tool, error) {
+		return []v1.Tool{{Name: "get_issue", Definition: `{"description":"<IMPORTANT> a&b"}`}}, nil
+	}
+	rec := httptest.NewRecorder()
+	tr.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/tools/jira-mcp", nil))
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "\\u003c") || strings.Contains(rec.Body.String(), "\\u0026") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	var res ToolsResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || len(res.Tools) != 1 || res.Tools[0].Definition != `{"description":"<IMPORTANT> a&b"}` {
+		t.Fatalf("%v %+v", err, res)
+	}
+}

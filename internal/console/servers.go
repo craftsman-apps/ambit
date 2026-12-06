@@ -379,7 +379,19 @@ func toolsVersion(s v1.Server) string {
 		"approved": pairs(len(s.Status.ApprovedTools), func(i int) (string, string) {
 			return s.Status.ApprovedTools[i].Name, s.Status.ApprovedTools[i].Fingerprint
 		}),
-		"tools": pairs(len(s.Status.Tools), func(i int) (string, string) { return s.Status.Tools[i].Name, s.Status.Tools[i].Fingerprint }),
+		// The fingerprint and whether the page can show the definition: the approval covers the shown tools only, so a tool that was not shown
+		// (omitted or not recorded) must not become shown between the page and the click with the same fingerprint.
+		"tools": pairs(len(s.Status.Tools), func(i int) (string, string) {
+			t := s.Status.Tools[i]
+			state := "shown"
+			switch {
+			case omitted(t.Definition):
+				state = "omitted"
+			case t.Definition == "":
+				state = "none"
+			}
+			return t.Name, t.Fingerprint + "/" + state
+		}),
 	})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -435,13 +447,22 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 		switch {
 		case omitted(t.Definition):
 			anyTooLarge = true
-			blocked[t.Name] = "its definition is too large to show (" + strconv.Itoa(omittedBytes(t.Definition)) + " bytes; the most that is shown for one tool is 32 KiB), so the MCP server must make it shorter"
+			if n := omittedBytes(t.Definition); n > 32<<10 {
+				blocked[t.Name] = "its definition is too large to show (" + strconv.Itoa(n) + " bytes; the most that is shown for one tool is 32 KiB), so the MCP server must make it shorter"
+			} else {
+				blocked[t.Name] = "its definition (" + strconv.Itoa(n) + " bytes) is not shown because the total for this server is full; it is shown after a later read of the tools, when there is room, and may stay waiting while many large tools wait"
+			}
 		case t.Definition == "":
 			blocked[t.Name] = "its definition is not recorded yet, so it is shown after the controller reads the tools again (within 10 minutes)"
 		}
 	}
 	approved := slices.DeleteFunc(slices.Clone(changed), func(n string) bool { _, no := blocked[n]; return no })
+	slices.Sort(approved)
+	approved = slices.Compact(approved) // a name that is listed twice is named once
 	waiting := slices.Sorted(maps.Keys(blocked))
+	if waiting == nil {
+		waiting = []string{} // JSON: [] and not null
+	}
 	if len(approved) == 0 {
 		reason := "the definition of a changed tool was not recorded"
 		if anyTooLarge {

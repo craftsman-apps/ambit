@@ -45,8 +45,14 @@ trap 'on_exit $?' EXIT
 # the chart with candidate subcharts, AMBIT_EXTRA_VALUES a values file with candidate images. Every
 # "helm upgrade ambit charts/ambit" in the steps goes through here; unset, nothing changes.
 helm() {
+  local a args=()
+  for a in "$@"; do
+    case "$a" in test/keycloak/values-sso.yaml|test/tls/values-tls.yaml) a=$(rendered "$a") ;; esac
+    args+=("$a")
+  done
+  set -- "${args[@]}"
   if [[ "${1:-}" == upgrade && "${3:-}" == charts/ambit ]]; then
-    local args=("$@")
+    args=("$@")
     args[2]=${AMBIT_CHART:-charts/ambit}
     # A cluster with its own port: console.url follows BASE (`ambit check` and the console build their addresses from it).
     # https (step 3c) keeps the chart's own values.
@@ -55,6 +61,13 @@ helm() {
   else
     command helm "$@"
   fi
+}
+# rendered FILE: a copy of a test manifest or values file (test/keycloak, test/connections, test/tls) with the host ports of
+# this cluster instead of the default 8080 (http) and 8443 (https, HTTPS_PORT); prints its path. On the default ports the
+# copy equals the file. The files name those ports in the addresses that browsers, Dex and the gateway use for the host.
+rendered() {
+  local o; mkdir -p "$W/rendered"; o="$W/rendered/$(basename "$1")"
+  sed -e "s/localtest\\.me:8080/localtest.me:$HOST_PORT/g" -e "s/localtest\\.me:8443/localtest.me:${HTTPS_PORT:-8443}/g" "$1" > "$o"; echo "$o"
 }
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; e2e_fail_line "$1"; [[ -t 1 ]] || { echo "FAIL $1" >&2; e2e_fail_line "$1" >&2; }; exit 1; }  # also stderr: stdout may be captured
@@ -144,7 +157,7 @@ wait_rl() {
 # Every LLM test calls this, so each can run on its own after `make install`.
 ensure_llm_setup() {
   local ns=$1 keyfile=${OPENROUTER_KEY_FILE:-$HOME/.config/ambit/openrouter-api-key}
-  kubectl -n "$ns" apply -f test/keycloak/keycloak.yaml >/dev/null
+  kubectl -n "$ns" apply -f "$(rendered test/keycloak/keycloak.yaml)" >/dev/null
   kubectl -n "$ns" rollout status deploy/keycloak --timeout=300s >/dev/null
   helm upgrade ambit charts/ambit -n "$ns" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 5m >/dev/null
   sso_settled "$ns"

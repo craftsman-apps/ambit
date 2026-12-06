@@ -75,6 +75,7 @@ test.describe("the page of an active agent", () => {
     await section(page, "used").getByRole("link", { name: "Search Audit for this agent" }).click();
     await expect(page).toHaveURL(/\/audit\?agent=grok-bot-x7k2pq$/);
 
+    await page.goto("about:blank"); // leave the page before the next person is mocked: an open page asks /api/me again when it gets focus, and would load itself again in the middle of the next goto (#641, as in server-new.spec.ts)
     await page.unrouteAll();
     await setup(page, { agents: [mine()], useAvailable: false });
     await page.goto("/agents/grok-bot-x7k2pq");
@@ -300,6 +301,7 @@ test.describe("the page of an active agent", () => {
     await page.goto("/agents/grok-bot-x7k2pq");
     await expect(page.getByTestId("consent")).toContainText("There are no apps with their own sign-in.");
 
+    await page.goto("about:blank"); // leave the page before the next person is mocked: an open page asks /api/me again when it gets focus, and would load itself again in the middle of the next goto (#641, as in server-new.spec.ts)
     await page.unrouteAll();
     const theirs = agent({ name: "theirs-bbbbbb", displayName: "Theirs", owner: "user02@example.com", manageable: false, connectionConsent: ["slack"] });
     const itself = agent({ name: "nightly-report", displayName: "Nightly", mode: "itself", owner: "group:platform", identity: "nightly-report@svc.ambit.internal" });
@@ -370,6 +372,7 @@ test.describe("the page of a stopped agent: history and evidence (issue 461)", (
     await expect(page.getByRole("button", { name: "Start agent" })).toBeVisible();
     await snap(page, "agents-evidence");
 
+    await page.goto("about:blank"); // leave the page before the next person is mocked: an open page asks /api/me again when it gets focus, and would load itself again in the middle of the next goto (#641, as in server-new.spec.ts)
     await page.unrouteAll();
     await setup(page, { agents: [stopped()] });
     await page.goto("/agents/grok-bot-x7k2pq");

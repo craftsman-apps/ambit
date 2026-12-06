@@ -248,3 +248,49 @@ func TestApprovedAfterKeepsThePinsOfUnlistedTools(t *testing.T) {
 		t.Errorf("definitions %d bytes, %d pins without one, %d pins", total, bare, len(got))
 	}
 }
+
+// A default-only legacy tool moves to the new fingerprint even when large changed tools use up the room for definitions (it needs no
+// approval, so it does not compete with the ones that wait), and the pins' definitions stay in the budget.
+func TestCoveredLegacyToolMovesWhenOthersFillTheRoom(t *testing.T) {
+	plain := def(t, `{"name":"legacy","description":"Look up","inputSchema":{"type":"object","description":"`+strings.Repeat("y", 31<<10)+`"}}`)
+	s := &v1.Server{Status: v1.ServerStatus{ApprovedTools: []v1.ToolPin{{Name: "legacy", Fingerprint: "old-legacy"}}}}
+	s.Status.Tools = []v1.Tool{{Name: "legacy", Fingerprint: Fingerprint("legacy", plain), LegacyFingerprint: "old-legacy", Definition: ToolDefinition(plain, maxDefinition)}}
+	for i := 0; i < 9; i++ { // changed or new tools of 30 KB each: 9 x 30 KB x 2 is more than the room
+		s.Status.Tools = append(s.Status.Tools, v1.Tool{Name: fmt.Sprintf("c%d", i), Fingerprint: "n", Definition: `{"d":"` + strings.Repeat("x", 30<<10) + `"}`})
+	}
+	if n := pinTools(s); n != 1 || s.Status.ApprovedTools[0].Fingerprint != s.Status.Tools[0].Fingerprint {
+		t.Fatalf("moved %d: %+v", n, s.Status.ApprovedTools[0])
+	}
+	used := 0
+	for _, p := range s.Status.ApprovedTools {
+		used += 2 * len(p.Definition)
+	}
+	if used > maxDefinitions {
+		t.Errorf("the pins' definitions are %d bytes (counted twice)", used)
+	}
+}
+
+// Only the last pin of a name counts, so only that one is kept, and a repeated name does not use up the places for other tools.
+func TestApprovedAfterKeepsOnePinPerName(t *testing.T) {
+	var approved []v1.ToolPin
+	for i := 0; i < maxKeptPins; i++ {
+		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("t%03d", i), Fingerprint: "f"})
+	}
+	approved = append(approved, v1.ToolPin{Name: "t000", Fingerprint: "again"}) // a second pin of t000
+	got := ApprovedAfter(approved, nil)
+	if len(got) != maxKeptPins {
+		t.Fatalf("%d pins", len(got))
+	}
+	count := 0
+	for _, p := range got {
+		if p.Name == "t000" {
+			count++
+			if p.Fingerprint != "again" {
+				t.Errorf("the first pin of t000 was kept: %+v", p)
+			}
+		}
+	}
+	if count != 1 {
+		t.Errorf("t000 has %d pins", count)
+	}
+}

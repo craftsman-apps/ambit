@@ -256,9 +256,12 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		_ = json.Unmarshal(t["description"], &desc)
 		server, tool := split(name, resp.ServiceNames)
 		approved, _, pinned := g.Pins.Pins(ctx, server)
-		// A legacy approval (made before 0.5.0) is accepted until the controller moves it to the new fingerprint, which
-		// it does on its next read of the server's tools if the legacy fingerprint still matches (issue 299).
-		if fp := approved[tool]; pinned && fp != controller.Fingerprint(tool, t) && fp != controller.LegacyFingerprint(tool, desc, t["inputSchema"]) {
+		// A legacy approval (made before 0.5.0) is accepted until the controller moves it to the new fingerprint, which it does on its next
+		// read of the server's tools if the legacy fingerprint still matches (issue 299). Only for a tool that has no title, output schema or
+		// annotations beyond the defaults: the legacy approval did not cover those, so a tool with them waits for an approval (#676).
+		fp := approved[tool]
+		legacyOK := fp == controller.LegacyFingerprint(tool, desc, t["inputSchema"]) && controller.DefaultsOnly(t)
+		if pinned && fp != controller.Fingerprint(tool, t) && !legacyOK {
 			slog.Warn("guard: hid changed or unapproved tool", "server", server, "tool", tool)
 			continue
 		}

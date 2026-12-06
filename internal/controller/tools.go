@@ -238,8 +238,9 @@ func omittedDefinition(n int) string {
 // fitDefinitions keeps the definitions of a server's tools up to a total (maxDefinitions, each counted twice for escaping) and replaces
 // the others with the marker that says they are too large. The tools that wait for approval (changed or new) come first, the smallest
 // first, so that a server cannot use up the room with large tools and leave a small changed tool without its definition; the tools that
-// are approved and unchanged come after (their definition is only kept to show a later change).
-func fitDefinitions(s *v1.Server) {
+// are approved and unchanged come after (their definition is only kept to show a later change); so do the tools that an upgrade of an old
+// approval covers (covered: name and fingerprint), which need no approval.
+func fitDefinitions(s *v1.Server, covered map[string]bool) {
 	pinned := map[string]map[string]bool{}
 	for _, p := range s.Status.ApprovedTools {
 		if pinned[p.Name] == nil {
@@ -248,7 +249,7 @@ func fitDefinitions(s *v1.Server) {
 		pinned[p.Name][p.Fingerprint] = true
 	}
 	waiting := func(t v1.Tool) bool { // with nothing approved yet, all tools are pinned as they are read (trust on first use)
-		return len(s.Status.ApprovedTools) > 0 && !pinned[t.Name][t.Fingerprint]
+		return len(s.Status.ApprovedTools) > 0 && !pinned[t.Name][t.Fingerprint] && !covered[t.Name+"\x00"+t.Fingerprint]
 	}
 	order := make([]int, len(s.Status.Tools))
 	for i := range order {
@@ -724,9 +725,13 @@ func ApprovedAfter(approved []v1.ToolPin, tools []v1.Tool) []v1.ToolPin {
 		listed[t.Name] = true
 		used += 2 * len(t.Definition)
 	}
+	last := map[string]int{} // only the last pin of a name counts (the guard takes it), so only that one is kept
+	for i, p := range approved {
+		last[p.Name] = i
+	}
 	var kept []v1.ToolPin
-	for _, p := range approved {
-		if !listed[p.Name] {
+	for i, p := range approved {
+		if !listed[p.Name] && last[p.Name] == i {
 			kept = append(kept, p)
 		}
 	}
@@ -745,4 +750,12 @@ func ApprovedAfter(approved []v1.ToolPin, tools []v1.Tool) []v1.ToolPin {
 		out = append(out, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
 	}
 	return out
+}
+
+// DefaultsOnly reports that a tool (as ambit-guard gets it from the gateway) has the default title, output schema and annotations: what an
+// approval in the legacy form (name, description, input schema) covers completely. For such a tool only, the guard accepts the legacy
+// fingerprint until the controller moves the pin; a tool with more must be approved again (#676).
+func DefaultsOnly(def map[string]json.RawMessage) bool {
+	t := readParts(def)
+	return t.title == "" && t.output == nil && t.annTitle == "" && !t.readOnly && t.destructive && !t.idempotent && t.openWorld && len(t.bad) == 0
 }

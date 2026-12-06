@@ -128,58 +128,82 @@ func pinTools(s *v1.Server) (repinned int) {
 		meta.SetStatusCondition(&s.Status.Conditions, c)
 		return 0
 	}
-	fitDefinitions(s)
-	if len(s.Status.ApprovedTools) == 0 {
-		for _, t := range s.Status.Tools {
-			s.Status.ApprovedTools = append(s.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
-		}
-	}
 	// Upgrade: an approval in the legacy form (before 0.5.0) covered the name, description and input schema only. It moves to the new
 	// fingerprint only when the tool's legacy fingerprint still equals it AND the title, annotations and output schema that the tool has now
 	// are the defaults, i.e. nothing that was never approved is taken over (#676). Otherwise the pin stays as it is, with the definition that
 	// was approved (the current one with those three parts at their defaults): the tool shows as changed, with those fields marked, until
-	// an admin approves it. A pin in the new form never equals a legacy fingerprint, so this is safe to repeat on a retry.
+	// an admin approves it. A pin in the new form never equals a legacy fingerprint, so this is safe to repeat on a retry. It is decided
+	// before the definitions are fitted into their budget, which would hide what a definition has.
 	legacy := map[string]v1.Tool{}
 	for _, t := range s.Status.Tools {
 		if t.LegacyFingerprint != "" {
 			legacy[t.LegacyFingerprint] = t
 		}
 	}
+	type move struct {
+		tool     v1.Tool
+		covered  bool
+		approved string
+	}
+	moves := map[int]move{}
+	covers := map[string]bool{} // tools that the upgrade covers: they need no approval, so they do not compete for room as the ones that wait
 	for i, p := range s.Status.ApprovedTools {
-		t, ok := legacy[p.Fingerprint]
-		if !ok || t.Name != p.Name || t.Fingerprint == p.Fingerprint {
-			continue
+		if t, ok := legacy[p.Fingerprint]; ok && t.Name == p.Name && t.Fingerprint != p.Fingerprint {
+			approved, covered := legacyApproved(t.Definition)
+			moves[i] = move{t, covered, approved}
+			if covered {
+				covers[t.Name+"\x00"+t.Fingerprint] = true
+			}
 		}
-		approved, covered := legacyApproved(t.Definition)
-		if covered {
-			s.Status.ApprovedTools[i].Fingerprint, s.Status.ApprovedTools[i].Definition = t.Fingerprint, t.Definition
+	}
+	fitDefinitions(s, covers)
+	if len(s.Status.ApprovedTools) == 0 {
+		for _, t := range s.Status.Tools {
+			s.Status.ApprovedTools = append(s.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
+		}
+	}
+	// The definitions of the pins count against the same budget as those of the tools: otherwise a server that lists its tools in another order
+	// on each read would fill one pin after the other until the object is too large to store.
+	used := 0
+	for _, p := range s.Status.ApprovedTools {
+		used += 2 * len(p.Definition)
+	}
+	setDefinition := func(i int, def string) {
+		if used-2*len(s.Status.ApprovedTools[i].Definition)+2*len(def) > maxDefinitions {
+			return // no room: the pin keeps what it has, and has no earlier definition to show if that is nothing
+		}
+		used += 2*len(def) - 2*len(s.Status.ApprovedTools[i].Definition)
+		s.Status.ApprovedTools[i].Definition = def
+	}
+	for i, m := range moves {
+		p := s.Status.ApprovedTools[i]
+		if m.covered {
+			// the tool as it is now (after fitting; a definition that did not fit is the marker, which only says that it was too large)
+			now := m.tool
+			for _, t := range s.Status.Tools {
+				if t.Name == m.tool.Name && t.Fingerprint == m.tool.Fingerprint {
+					now = t
+				}
+			}
+			s.Status.ApprovedTools[i].Fingerprint = now.Fingerprint
+			setDefinition(i, now.Definition)
 			repinned++
 		} else if p.Definition == "" || DefinitionOmitted(p.Definition) {
-			s.Status.ApprovedTools[i].Definition = approved // "" when the current definition is not known
+			setDefinition(i, m.approved) // "" when the current definition is not known
 		}
 	}
 	// An approval made before the definition was recorded (#668): a tool that still has the approved fingerprint has the approved
 	// definition, so it is recorded now. A tool that changed before the upgrade has no earlier definition to show.
-	// The definitions of the pins count against the same budget as those of the tools: otherwise a server that lists its tools in another order
-	// on each read would fill one pin after the other until the object is too large to store.
 	current := map[string]v1.Tool{}
 	for _, t := range s.Status.Tools {
 		current[t.Name+"\x00"+t.Fingerprint] = t
-	}
-	used := 0
-	for _, p := range s.Status.ApprovedTools {
-		used += 2 * len(p.Definition)
 	}
 	for i, p := range s.Status.ApprovedTools {
 		t, ok := current[p.Name+"\x00"+p.Fingerprint]
 		if !ok || t.Definition == "" || !(p.Definition == "" || DefinitionOmitted(p.Definition) && !DefinitionOmitted(t.Definition)) {
 			continue
 		}
-		if used-2*len(p.Definition)+2*len(t.Definition) > maxDefinitions {
-			continue // no room: the pin has no earlier definition to show, as for a tool that changed before this was recorded
-		}
-		used += 2*len(t.Definition) - 2*len(p.Definition)
-		s.Status.ApprovedTools[i].Definition = t.Definition
+		setDefinition(i, t.Definition)
 	}
 	pinned := map[string]string{}
 	for _, p := range s.Status.ApprovedTools {

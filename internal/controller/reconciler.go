@@ -979,7 +979,7 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, *me
 // cannotReadMessage is the ToolsRead message when the chosen reader cannot be used: the console's reason (bounded: it crosses a service
 // boundary) and what the guard does meanwhile.
 func cannotReadMessage(reason string) string {
-	if len(reason) > 400 || !utf8.ValidString(reason) {
+	if reason == "" || len(reason) > 400 || !utf8.ValidString(reason) {
 		reason = "the account chosen to read this server's tools cannot be used"
 	}
 	return reason + ". Until a read succeeds, ambit-guard hides and refuses every tool of this server."

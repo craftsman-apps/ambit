@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/controller"
@@ -26,6 +27,8 @@ type ToolReader struct {
 	Namespace string
 	List      func(ctx context.Context, hc *http.Client, endpoint, transport, bearer string) ([]v1.Tool, error)
 	TTL       time.Duration
+	// ReadBudget is how long the handler for the controller takes to answer (0: toolReadBudget).
+	ReadBudget time.Duration
 
 	consent sync.RWMutex // write: SetReader/ClearReader; read: a whole Tools call, so consent cannot change mid-read
 	mu      sync.Mutex
@@ -321,22 +324,52 @@ func (t *ToolReader) read(ctx context.Context, s *v1.Server) (ToolsResult, error
 	return r, nil
 }
 
+// readerChosenHeader says on a failed answer that an admin chose a reader for the server. The controller turns approval on from it.
+const readerChosenHeader = "X-Ambit-Reader-Chosen"
+
+// toolReadBudget is how long the console takes to answer the controller (the renewal of the grant and the read of the vendor together); the
+// controller waits 20 s.
+const toolReadBudget = 10 * time.Second
+
+func (t *ToolReader) budget() time.Duration {
+	if t.ReadBudget > 0 {
+		return t.ReadBudget
+	}
+	return toolReadBudget
+}
+
+// cutReason shortens the text of an error that comes from the vendor to 300 bytes (at a character boundary).
+func cutReason(s string) string {
+	if len(s) <= 300 {
+		return s
+	}
+	s = s[:300]
+	for !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
 // Handler serves tool metadata to the controller on its own port; it never returns a token.
 func (t *ToolReader) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/tools/{server}", func(w http.ResponseWriter, r *http.Request) {
-		res, err := t.Tools(r.Context(), r.PathValue("server"))
+		// The controller waits longer than this (20 s), so that it always gets the answer, with the header below on a chosen reader.
+		ctx, cancel := context.WithTimeout(r.Context(), t.budget())
+		defer cancel()
+		res, err := t.Tools(ctx, r.PathValue("server"))
 		var chosen *chosenErr
 		if errors.As(err, &chosen) {
-			// readerChosen: an admin chose a reader for this server. 503: the reader cannot be used (what to do is in the reason);
-			// 502: the vendor's read failed.
+			// An admin chose a reader for this server. The controller reads the fact from this header, which the vendor's text cannot push out
+			// (the reason is cut). 503: the reader cannot be used (what to do is in the reason); 502: the vendor's read failed or ran out of time.
+			w.Header().Set(readerChosenHeader, "true")
 			switch {
 			case errors.Is(err, ErrNoReader):
-				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"readerChosen": true, "reason": "the account chosen to read this server's tools cannot be used now (its connection is broken or was made again, the account is offboarded, or the server URL changed); an admin must connect it again or choose another reader on the Servers page"})
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"reason": "the account chosen to read this server's tools cannot be used now (its connection is broken or was made again, the account is offboarded, or the server URL changed); an admin must connect it again and choose it as the reader again, or choose another reader, on the Servers page"})
 			case errors.Is(err, errNotBound):
-				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"readerChosen": true, "reason": "the server is not bound to its connection; an admin must set the app's server URL"})
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"reason": "the server is not bound to its connection; an admin must set the app's server URL"})
 			default:
-				writeJSON(w, http.StatusBadGateway, map[string]any{"readerChosen": true, "reason": err.Error()})
+				writeJSON(w, http.StatusBadGateway, map[string]string{"reason": cutReason(err.Error())})
 			}
 			return
 		}
@@ -348,7 +381,7 @@ func (t *ToolReader) Handler() http.Handler {
 		case errors.Is(err, errNotBound):
 			writeJSON(w, http.StatusConflict, map[string]string{"reason": "server is not bound to its connection"})
 		case err != nil:
-			writeJSON(w, http.StatusBadGateway, map[string]string{"reason": err.Error()})
+			writeJSON(w, http.StatusBadGateway, map[string]string{"reason": cutReason(err.Error())})
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(res)

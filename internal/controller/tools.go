@@ -639,16 +639,16 @@ func (c ConsoleTools) List(ctx context.Context, s v1.Server) ([]v1.Tool, error) 
 	switch resp.StatusCode {
 	case http.StatusOK:
 	default:
-		// The console says when an admin chose a reader for the server: then the server is pinned from now on, whatever the answer.
-		var fail struct {
-			ReaderChosen bool   `json:"readerChosen"`
-			Reason       string `json:"reason"`
-		}
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&fail)
-		switch {
-		case fail.ReaderChosen:
+		// The console says in a header when an admin chose a reader for the server: then the server is pinned from now on, whatever the
+		// answer. The header comes before the body, so a body that is too long, or does not come, changes nothing.
+		if resp.Header.Get("X-Ambit-Reader-Chosen") == "true" {
+			var fail struct {
+				Reason string `json:"reason"`
+			}
+			_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&fail) // the text is a help; its failure is not an error
 			return nil, &ReaderChosenError{Status: resp.StatusCode, Reason: fail.Reason}
-		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusConflict:
+		}
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusConflict {
 			return nil, ErrNoReader
 		}
 		return nil, fmt.Errorf("console tools: status %d", resp.StatusCode)

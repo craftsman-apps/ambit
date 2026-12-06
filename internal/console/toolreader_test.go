@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -391,6 +392,9 @@ func TestToolsHandlerSaysWhenAReaderWasChosen(t *testing.T) {
 		tr.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/tools/jira-mcp", nil))
 		var body map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		if rec.Header().Get(readerChosenHeader) == "true" { // the controller reads the fact from the header
+			body["readerChosen"] = true
+		}
 		return rec.Code, body
 	}
 	// 1. no reader chosen: 404, nothing about a chosen reader
@@ -414,7 +418,7 @@ func TestToolsHandlerSaysWhenAReaderWasChosen(t *testing.T) {
 	now = now.Add(2 * time.Hour)
 	saas.refuseRenew = true
 	code, body := answer()
-	if code != http.StatusServiceUnavailable || body["readerChosen"] != true || !strings.Contains(body["reason"].(string), "choose another reader") {
+	if code != http.StatusServiceUnavailable || body["readerChosen"] != true || !strings.Contains(body["reason"].(string), "choose it as the reader again") {
 		t.Fatalf("renewal refused: %d %v", code, body)
 	}
 	if g, _ := conns.Store.Get(t.Context(), "admin@example.com", "jira"); g.State != grantBrokenState {
@@ -456,6 +460,9 @@ func TestToolsHandlerNotBoundWithAndWithoutAChosenReader(t *testing.T) {
 		tr.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/tools/jira-mcp", nil))
 		var body map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		if rec.Header().Get(readerChosenHeader) == "true" {
+			body["readerChosen"] = true
+		}
 		return rec.Code, body
 	}
 	conn.Spec.ServerURL = ""
@@ -472,5 +479,37 @@ func TestToolsHandlerNotBoundWithAndWithoutAChosenReader(t *testing.T) {
 	_ = c.Update(t.Context(), &conn)
 	if code, body := answer(); code != http.StatusServiceUnavailable || body["readerChosen"] != true {
 		t.Fatalf("not bound, reader chosen: %d %v", code, body)
+	}
+}
+
+// A vendor cannot keep the fact "a reader was chosen" from the controller: the reason is cut to 300 bytes whatever the vendor's error says, the
+// fact is in a header, and a read that does not end is cut off by the budget, so the answer comes in time.
+func TestToolsHandlerAnswersChosenInTimeAndWithABoundedReason(t *testing.T) {
+	tr, _, _ := readerFixture(t)
+	tr.ReadBudget = 200 * time.Millisecond
+	tr.TTL = time.Nanosecond
+	if err := tr.SetReader(t.Context(), "admin@example.com", "jira-mcp"); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{strings.Repeat("x", 5000), strings.Repeat("<", 700), strings.Repeat("é", 400)} {
+		tr.List = func(context.Context, *http.Client, string, string, string) ([]v1.Tool, error) {
+			return nil, errors.New(text)
+		}
+		rec := httptest.NewRecorder()
+		tr.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/tools/jira-mcp", nil))
+		var body struct{ Reason string }
+		if rec.Code != http.StatusBadGateway || rec.Header().Get(readerChosenHeader) != "true" || json.Unmarshal(rec.Body.Bytes(), &body) != nil || len(body.Reason) > 300 || !utf8.ValidString(body.Reason) || rec.Body.Len() > 4<<10 {
+			t.Fatalf("%d header %q body %d bytes", rec.Code, rec.Header().Get(readerChosenHeader), rec.Body.Len())
+		}
+	}
+	tr.List = func(ctx context.Context, _ *http.Client, _, _, _ string) ([]v1.Tool, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	start := time.Now()
+	rec := httptest.NewRecorder()
+	tr.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/tools/jira-mcp", nil))
+	if rec.Code != http.StatusBadGateway || rec.Header().Get(readerChosenHeader) != "true" || time.Since(start) > 2*time.Second {
+		t.Fatalf("%d header %q after %s", rec.Code, rec.Header().Get(readerChosenHeader), time.Since(start))
 	}
 }

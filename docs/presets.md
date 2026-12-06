@@ -193,7 +193,7 @@ account for this.
   refused. This holds when the chosen reader cannot be used (its connection is broken because the provider refused to
   renew it, the person was offboarded, or the server URL changed) and when the vendor's read fails. The server then has
   `ToolsRead=False` with the reason `ReaderCannotRead` (the connection or the account) or `ReadFailed` (the vendor's
-  read), and the Servers page says what to do: connect the app again, or choose another reader. **A server whose reader
+  read, or a read that took more than 10 seconds), and the Servers page says what to do: connect the app again and choose that account as the reader again (a connection that is made again carries no consent), or choose another reader. **A server whose reader
   is broken therefore shows no tools to anyone until it is fixed**; this is the price of not letting a vendor keep the
   tools unchecked by failing the reader. The first successful read pins the tools. The server keeps the fact in
   `status.toolPinningRequired`, which is never cleared: it stays pinned when the reader is cleared or changed later, and a

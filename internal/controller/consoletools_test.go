@@ -287,13 +287,25 @@ func TestPerPersonServerWithApprovalsGetsReadOnce(t *testing.T) {
 // The console says when an admin chose a reader: the controller gets a ReaderChosenError, and plain 404 and 409 stay "no reader".
 func TestConsoleToolsReportsAChosenReader(t *testing.T) {
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chosen := func(status int, body string) {
+			w.Header().Set("X-Ambit-Reader-Chosen", "true")
+			w.WriteHeader(status)
+			w.Write([]byte(body))
+		}
 		switch r.URL.Path {
 		case "/v1/tools/cannot-use":
-			w.WriteHeader(503)
-			w.Write([]byte(`{"readerChosen":true,"reason":"the account chosen to read this server's tools cannot be used now; choose another reader on the Servers page"}`))
+			chosen(503, `{"reason":"the account chosen to read this server's tools cannot be used now; choose another reader on the Servers page"}`)
 		case "/v1/tools/vendor-fails":
+			chosen(502, `{"reason":"list tools: status 500"}`)
+		case "/v1/tools/long-text": // the vendor's text is long: more than the 4 KiB that are read, so the body is not JSON
+			chosen(502, `{"reason":"`+strings.Repeat("x", 5000)+`"}`)
+		case "/v1/tools/angle-text": // 700 "<" are 4.2 KB as the console writes them
+			chosen(502, `{"reason":"`+strings.Repeat(`\u003c`, 700)+`"}`)
+		case "/v1/tools/header-then-silence": // the header is sent and the body never comes
+			w.Header().Set("X-Ambit-Reader-Chosen", "true")
 			w.WriteHeader(502)
-			w.Write([]byte(`{"readerChosen":true,"reason":"list tools: status 500"}`))
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
 		case "/v1/tools/vendor-fails-no-reader":
 			w.WriteHeader(502)
 			w.Write([]byte(`{"reason":"list tools: status 500"}`))
@@ -303,13 +315,18 @@ func TestConsoleToolsReportsAChosenReader(t *testing.T) {
 		}
 	}))
 	defer console.Close()
-	list := ConsoleTools{URL: console.URL}.List
+	list := ConsoleTools{URL: console.URL, HTTP: &http.Client{Timeout: 3 * time.Second}}.List
 	var chosen *ReaderChosenError
 	if _, err := list(t.Context(), perUser("cannot-use", "https://x.test/mcp", "jira")); !errors.As(err, &chosen) || !chosen.CannotUse() || !strings.Contains(chosen.Reason, "choose another reader") {
 		t.Fatalf("503: %v", err)
 	}
 	if _, err := list(t.Context(), perUser("vendor-fails", "https://x.test/mcp", "jira")); !errors.As(err, &chosen) || chosen.CannotUse() {
 		t.Fatalf("502 with a chosen reader: %v", err)
+	}
+	for _, name := range []string{"long-text", "angle-text", "header-then-silence"} { // a vendor cannot push the fact out of the answer
+		if _, err := list(t.Context(), perUser(name, "https://x.test/mcp", "jira")); !errors.As(err, &chosen) || chosen.CannotUse() {
+			t.Fatalf("%s: %v", name, err)
+		}
 	}
 	if _, err := list(t.Context(), perUser("vendor-fails-no-reader", "https://x.test/mcp", "jira")); err == nil || errors.As(err, &chosen) || errors.Is(err, ErrNoReader) {
 		t.Fatalf("502 without a chosen reader: %v", err)

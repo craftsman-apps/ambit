@@ -461,11 +461,22 @@ type Tool struct {
 	ReadOnlyHint *bool `json:"readOnlyHint,omitempty"`
 	// +optional
 	DestructiveHint *bool `json:"destructiveHint,omitempty"`
+	// Definition is what the fingerprint covers, as JSON, for the screen where an admin approves a change: the description,
+	// the title, the input and output schema and the five standard annotations (with the MCP defaults written out). A
+	// definition that is too large is not kept: it is then {"omitted":"too large","bytes":N}.
+	// +optional
+	// +kubebuilder:validation:MaxLength=40960
+	Definition string `json:"definition,omitempty"`
 }
 
 type ToolPin struct {
 	Name        string `json:"name"`
 	Fingerprint string `json:"fingerprint"`
+	// Definition is the definition (Tool.Definition) that was approved, so that the screen can show what changed since.
+	// Empty for an approval made before the definition was recorded.
+	// +optional
+	// +kubebuilder:validation:MaxLength=40960
+	Definition string `json:"definition,omitempty"`
 }
 
 // +kubebuilder:object:root=true

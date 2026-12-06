@@ -202,6 +202,12 @@ spec:
                   definition differs, or a new tool, is hidden and refused until an admin approves it again.'
                 items:
                   properties:
+                    definition:
+                      description: 'Definition is the definition (Tool.Definition) that was approved, so that the screen can show what changed since.
+
+                        Empty for an approval made before the definition was recorded.'
+                      maxLength: 40960
+                      type: string
                     fingerprint:
                       type: string
                     name:
@@ -276,6 +282,14 @@ spec:
                   Read by ambit-controller through ToolHive''s proxy; empty until the server is running.'
                 items:
                   properties:
+                    definition:
+                      description: 'Definition is what the fingerprint covers, as JSON, for the screen where an admin approves a change: the description,
+
+                        the title, the input and output schema and the five standard annotations (with the MCP defaults written out). A
+
+                        definition that is too large is not kept: it is then {"omitted":"too large","bytes":N}.'
+                      maxLength: 40960
+                      type: string
                     description:
                       type: string
                     destructiveHint:

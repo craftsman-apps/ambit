@@ -2,7 +2,9 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -281,5 +283,23 @@ func TestPerPersonServerWithApprovalsGetsReadOnce(t *testing.T) {
 	_ = envClient.Get(ctx, client.ObjectKeyFromObject(s), s)
 	if !s.Status.ToolsReadOnce {
 		t.Fatalf("status %+v", s.Status)
+	}
+}
+
+// The answer of the console for a server with many tools of quote-heavy descriptions (and definitions) is above 4 MiB and is still read.
+func TestConsoleToolsReadsALargeAnswer(t *testing.T) {
+	var tools []v1.Tool
+	for i := 0; i < 400; i++ {
+		tools = append(tools, v1.Tool{Name: fmt.Sprintf("tool%03d", i), Description: strings.Repeat(`"`, 2048), Definition: `{"description":"` + strings.Repeat(`\"`, 3000) + `"}`})
+	}
+	body, err := json.Marshal(map[string]any{"tools": tools, "reader": "admin@example.com"})
+	if err != nil || len(body) < 5<<20 {
+		t.Fatalf("%v %d", err, len(body))
+	}
+	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(body) }))
+	defer console.Close()
+	got, err := ConsoleTools{URL: console.URL}.List(t.Context(), perUser("jira-mcp", "https://mcp.jira.test/mcp", "jira"))
+	if err != nil || len(got) != 400 {
+		t.Fatalf("%d tools, err %v (the answer is %d bytes)", len(got), err, len(body))
 	}
 }

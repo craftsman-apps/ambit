@@ -4,12 +4,13 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useRef, useState } from "react";
-import { sendJSON, useConfig, useConnections, useGatewayUrls, useMe, useRequests, useRules, useServers, type RequestView, type ServerView, type TestResult } from "@/api";
+import { sendJSON, useConfig, useConnections, useGatewayUrls, useMe, useRequests, useRules, useServers, type RequestView, type ServerView, type TestResult, type ToolChange } from "@/api";
 import { Button } from "@/components/ui/button";
 import { LinkButton, linkClass, Crumbs, DetailGate, DetailHeader, DetailPage, Empty, errorText, Facts, Problems, QuickLook, Section, useDeleted, useDetail } from "@/components/detail";
 import { Shell, Status } from "@/components/shell";
 import { noRuleText } from "@/lib/detail";
-import { pickTool, readOnlyTools, rulesNamingServer, serverProblems, serverResults, serverSnippet, testNote, toolState, toolStateText } from "@/lib/server-detail";
+import { collapseDiff, diffCounts, fieldLabel, lineDiff, prettyJSON, showHidden } from "@/lib/tool-diff";
+import { pickTool, readOnlyTools, rulesNamingServer, serverProblems, serverResults, serverSnippet, testNote, toolState, toolStateText, waitingReadOnly } from "@/lib/server-detail";
 import { CopyBlock } from "@/routes/keys";
 import { RecentUse } from "@/routes/recent-use";
 
@@ -46,27 +47,19 @@ function WhoCanUse({ s }: { s: ServerView }) {
 // Sections 1 to 4: what the quick look shows, and the top of the page.
 function ServerTop({ s, test }: { s: ServerView; test: React.ReactNode }) {
   const admin = useMe().data?.role === "admin";
-  const deleted = useDeleted();
   const connections = useConnections();
-  const { approve } = useServerActions(s.name);
-  // The version of the tool definitions as they were when this page (or quick look) first showed this server. If a list that is read
-  // again brings other definitions, the approval is refused (409) and the admin reloads, reads them and approves again.
-  const read = useRef<{ name: string; version: string }>(undefined);
-  if (read.current?.name !== s.name) read.current = { name: s.name, version: s.toolsVersion };
   const app = connections.data?.find((c) => c.name === s.connection)?.displayName ?? s.connection;
   return (
     <>
       <DetailHeader title={s.displayName} name={s.name} status={<Status ready={s.ready} text={s.ready === "True" ? "Running" : undefined} />}
-        actions={<>{test}
-          {admin && s.changedTools.length > 0 && <Button className="w-auto" disabled={deleted || approve.isPending} onClick={() => approve.mutate(read.current!.version)}>Approve changed tools</Button>}</>} />
-      {approve.isError && <p className="mb-3 text-bad" role="alert">{approve.error.message}</p>}
+        actions={test} />
       <Problems items={serverProblems(s)} tone={s.ready === "False" ? "bad" : "warn"} />
       <Facts items={[
         [s.url ? "URL" : "Image", <span className="font-mono">{s.url || s.image}</span>],
         ["Transport", s.transport],
         ["Sign-in", s.connection ? `Each person signs in to ${app} with their own account` : "Shared: one identity for everyone"],
         ["Front door", s.frontDoor ? "On for this server. The public front door must also be on in the install." : "Off"],
-        ["Tools", `${s.tools.length}${s.changedTools.length ? `, ${s.changedTools.length} changed or new` : ""}`],
+        ["Tools", <>{s.tools.length}{s.changedTools.length > 0 && <>, {s.changedTools.length} changed or new. <Link to={pageHref(s.name)} hash="tools" className={linkClass}>Review changed tools</Link>{admin ? "" : " (an admin approves them)"}</>}</>],
         ["Approved by", s.approvedBy || (s.gitManaged ? "A pull request" : "Added directly")],
       ]} />
       <WhoCanUse s={s} />
@@ -92,6 +85,105 @@ export function ServerQuickLook({ name, onClose, onShowQueue, waiting }: { name:
   );
 }
 
+// One field of a changed tool: how many lines differ from the approved text, and those lines with 3 lines around them. "Show all" shows the
+// whole text (also of a field that did not change).
+function FieldView({ f, c }: { f: ToolChange["fields"][number]; c: ToolChange }) {
+  const [all, setAll] = useState(false);
+  const now = prettyJSON(f.now);
+  const compared = f.changed && f.was !== undefined && f.was !== "";
+  const lines = compared ? lineDiff(prettyJSON(f.was!), now) : now.map((text) => ({ kind: f.changed ? "add" as const : "same" as const, text }));
+  const { added, removed } = diffCounts(lines);
+  // A text with no earlier one (a new tool) is shown whole: all of it is what the approval covers. Only a compared or an unchanged text is cut.
+  const rows = all || (!compared && f.changed) ? lines : collapseDiff(lines, 3);
+  const mark = { same: "  ", add: "+ ", del: "- ", skip: "" };
+  const tone = { same: "text-muted", add: "bg-ok/15 text-text", del: "bg-bad/15 text-text", skip: "text-muted italic" };
+  const count = compared ? `${added} ${added === 1 ? "line" : "lines"} added, ${removed} removed` : f.changed ? `${lines.length} ${lines.length === 1 ? "line" : "lines"}` : "";
+  const cut = rows.length !== lines.length;
+  return (
+    <div className="mt-2" data-testid={`field-${c.name}-${f.name}`}>
+      <p className="text-small font-medium">{fieldLabel(f.name)} <span className={f.changed ? "text-warn" : "text-muted"}>{f.changed ? (c.kind === "new" || c.noEarlier ? "to approve" : "changed") : "unchanged"}</span>
+        {count && <span className="font-normal text-muted"> ({count})</span>}
+        {(cut || all) && <button type="button" className="ml-2 font-normal text-accent-text underline" onClick={() => setAll(!all)}>{all ? "Show only the changes" : `Show all ${lines.length} lines`}</button>}</p>
+      <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md border border-line-soft p-2 font-mono text-small">
+        {rows.map((l, i) => <span key={i} className={`block ${tone[l.kind]}`}>{l.kind === "skip" ? `… ${l.count} unchanged ${l.count === 1 ? "line" : "lines"}` : mark[l.kind] + l.text}</span>)}
+      </pre>
+    </div>
+  );
+}
+
+// A tool above 32 KiB cannot be approved here; one that is smaller is left out because the server's total is full, and it is shown after
+// a later read of the tools, when there is room (the approved tools make room; it can stay waiting while many large tools wait).
+function tooLargeHint(changes: ToolChange[]) {
+  const big = changes.filter((c) => (c.tooLarge ?? 0) > 32 << 10).map((c) => c.name);
+  const room = changes.filter((c) => (c.tooLarge ?? 0) > 0 && (c.tooLarge ?? 0) <= 32 << 10).map((c) => c.name);
+  return [
+    big.length > 0 && `The MCP server must make ${big.map(showHidden).join(", ")} shorter (more than 32 KiB).`,
+    room.length > 0 && `${room.map(showHidden).join(", ")} fit${room.length === 1 ? "s" : ""} in 32 KiB but the total for this server is full: ${room.length === 1 ? "it is" : "they are"} shown after a later read of the tools (within 10 minutes each), when there is room. ${room.length === 1 ? "It" : "They"} may stay waiting while many large tools wait. Approve the shown tools first.`,
+  ].filter(Boolean).join(" ");
+}
+
+// The tools that wait for approval, each with every field that the approval covers and what changed since the last approval. The admin
+// approves from here and from nowhere else, so what the approval covers is on the screen when it is pressed. The page keeps the definitions
+// it first showed; if the server changes them again, it says so and offers the new ones instead of approving what was not read (issue 665).
+function ChangedTools({ s }: { s: ServerView }) {
+  const admin = useMe().data?.role === "admin";
+  const deleted = useDeleted();
+  const { approve } = useServerActions(s.name);
+  const shown = useRef<ServerView>(undefined);
+  const [, again] = useState(0);
+  const [result, setResult] = useState<{ approved: string[]; waiting: string[]; dropped: number }>();
+  if (s.changedTools.length === 0) shown.current = undefined;
+  else if (shown.current?.name !== s.name) shown.current = s;
+  const read = shown.current;
+  // What the approval did: shown also when no tool waits any more (then there is nothing else to show), so the admin always reads it.
+  const notice = result && (<>
+      {result.approved.length > 0 && <p className="mb-2 text-small" role="status" data-testid="approve-result">Approved: {result.approved.map(showHidden).join(", ")}.{result.waiting.length > 0 && <> Still waiting: {result.waiting.map(showHidden).join(", ")}.</>}</p>}
+      {result.dropped > 0 && <p className="mb-2 text-small text-warn" role="status" data-testid="approve-dropped">{result.dropped} older {result.dropped === 1 ? "approval" : "approvals"} of tools that the server no longer lists {result.dropped === 1 ? "was" : "were"} let go because of the limit. If {result.dropped === 1 ? "that tool" : "one of those tools"} comes back, it shows as new, with no earlier definition to compare with.</p>}
+  </>);
+  if (!read) return notice ? <div className="mb-4 rounded-md border border-line p-3" data-testid="approve-notice">{notice}</div> : null;
+  const stale = read.toolsVersion !== s.toolsVersion;
+  const changes = read.toolChanges ?? [];
+  // The console refuses to approve a tool whose definition the controller did not record: the page could not show what the approval covers.
+  const missing = read.changedTools.filter((n) => !changes.some((c) => c.name === n && !c.notRecorded));
+  const tooLarge = changes.filter((c) => c.tooLarge).map((c) => c.name);
+  // Only the tools that are shown are approved. The others keep their old approval (or have none): the gateway keeps hiding them.
+  const left = new Set([...missing, ...tooLarge]);
+  const showable = read.changedTools.filter((n) => !left.has(n));
+  return (
+    <div className="mb-4 rounded-md border border-warn p-3" data-testid="changed-tools">
+      {notice}
+      <h3 className="font-medium">Waiting for approval: {read.changedTools.map(showHidden).join(", ")}</h3>
+      <p className="text-small text-muted">The gateway hides these tools and refuses calls to them. An approval covers the name, description, title, input and output schema and annotations shown here.</p>
+      {changes.map((c) => (
+        <section key={c.name} className="mt-3 border-t border-line-soft pt-2" data-testid={`change-${c.name}`}>
+          <h4 className="font-mono text-small">{showHidden(c.name)} <span className="font-sans text-warn">{c.kind === "new" ? "New tool" : "Changed since the last approval"}</span></h4>
+          {c.noEarlier && <p className="text-small text-muted">The approved definition was not recorded, so everything is shown as changed.</p>}
+          {c.tooLarge ? <p className="text-small text-warn" role="alert">This definition is {c.tooLarge} bytes and is not shown, so it cannot be approved here and stays hidden. {(c.tooLarge ?? 0) > 32 << 10 ? "The MCP server must make the tool shorter (the most that is shown for one tool is 32 KiB). A cluster admin can approve it with a status patch that nobody can read first (see the upgrade page)." : "It fits in 32 KiB, but the total for this server is full: it is shown after a later read of the tools (each read is within 10 minutes), when there is room. It may stay waiting while many large tools wait."}</p> : null}
+          {c.notRecorded && <p className="text-small text-warn">The controller did not record this definition yet.</p>}
+          {c.fields.map((f) => <FieldView key={f.name} f={f} c={c} />)}
+        </section>
+      ))}
+      {missing.length > 0 && <p className="mt-2 text-small text-warn" role="alert">The console has no definition to show for: {missing.map(showHidden).join(", ")}. {missing.length === 1 ? "This tool is" : "These tools are"} not approved by this button and stay{missing.length === 1 ? "s" : ""} hidden. The controller records them when it reads the tools again (within 10 minutes): reload the page then. If this stays so, the CRD chart (ambit-crds) is older than the controller: upgrade it.</p>}
+      {tooLarge.length > 0 && <p className="mt-2 text-small text-warn" role="alert">Too large to show, so not approved by this button (they stay hidden): {tooLarge.map(showHidden).join(", ")}. {tooLargeHint(changes)}</p>}
+      {admin && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <Button className="w-auto" disabled={deleted || approve.isPending || stale || showable.length === 0} onClick={() => approve.mutate(read.toolsVersion, {
+            // After the answer (and the new list of servers, which the hook waits for) the page shows the tools that still wait, as they are now:
+            // the approval itself changed the version, which is not a change by the server.
+            onSuccess: (r) => { shown.current = undefined; setResult({ approved: r?.approved ?? [], waiting: r?.waiting ?? [], dropped: r?.dropped ?? 0 }); again((n) => n + 1); },
+          })}>{left.size > 0 ? "Approve the shown tools" : "Approve changed tools"}</Button>
+          {stale && <>
+            <span className="text-small text-warn" role="alert">The tools changed after this page showed them.</span>
+            <Button variant="outline" className="w-auto" onClick={() => { shown.current = s; again((n) => n + 1); }}>Show the new definitions</Button>
+          </>}
+        </div>
+      )}
+      {!admin && <p className="mt-3 text-small text-muted">An admin approves these tools.</p>}
+      {approve.isError && <p className="mt-2 text-bad" role="alert">{approve.error.message}</p>}
+    </div>
+  );
+}
+
 // Section 5: each tool with its state; an admin reads the tools of a per-person server with their own account.
 function Tools({ s }: { s: ServerView }) {
   const admin = useMe().data?.role === "admin";
@@ -103,6 +195,7 @@ function Tools({ s }: { s: ServerView }) {
     <Section id="tools" title="Tools">
       <p className="mb-2 text-small text-muted">Clients see these tools as <span className="font-mono">{s.name}_&lt;tool&gt;</span>.</p>
       {duplicate && <p className="mb-3 text-small text-warn" role="status" data-testid="tools-duplicate">{s.toolsReadMessage}</p>}
+      <ChangedTools key={s.name} s={s} />
       {s.connection && (
         <p className="mb-3 flex flex-wrap items-center gap-2 text-small" data-testid={`reader-${s.name}`}>
           {s.reader && (s.toolsRead === "True" || duplicate) ? <span>Tools read with {s.reader}'s account{s.toolsReadAt && `, ${new Date(s.toolsReadAt).toLocaleString()}`}</span>
@@ -123,7 +216,7 @@ function Tools({ s }: { s: ServerView }) {
               const st = toolState(s, t.name);
               return (
                 <li key={t.name} className="flex flex-wrap items-baseline justify-between gap-x-4 py-1.5" data-testid={`tool-${t.name}`}>
-                  <span className="min-w-0"><span className="font-mono text-small">{t.name}</span>
+                  <span className="min-w-0"><span className="font-mono text-small">{showHidden(t.name)}</span>
                     {t.description && <span className="block text-small text-muted">{t.description}</span>}</span>
                   <span className={st === "approved" ? "text-small text-muted" : "text-small text-warn"}>{toolStateText[st]}</span>
                 </li>
@@ -149,7 +242,7 @@ function TestButtons({ s }: { s: ServerView }) {
   const can = !!on && tools.length > 0 && !deleted && !press.isPending;
   return (
     <div className="mb-4" data-testid="test-buttons">
-      <p className="mb-2 text-muted">{testNote(on, tools)}</p>
+      <p className="mb-2 text-muted">{testNote(on, tools, waitingReadOnly(s))}</p>
       {!!on && tools.length > 0 && (
         <div className="flex flex-wrap items-end gap-3">
           <Button variant="outline" className="w-auto" disabled={!can} onClick={() => press.mutate("tools")}>List tools</Button>

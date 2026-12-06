@@ -24,8 +24,9 @@ function EditForm({ a, onReload, refocus }: { a: AgentView; onReload: () => void
   // The agent changed elsewhere (another tab, another person) after this form was opened: what the person typed stays, and the
   // page says so (#574). The old form started again at every new revision and the typed name was lost.
   // A rename or a change of platform may leave rev as it is, so the fields are compared too.
-  const stamp = (x: AgentView) => JSON.stringify([x.rev, x.displayName, x.platform, x.scope]);
-  const [openedAt] = useState(stamp(a));
+  // The save sends the version of the agent that this form was opened on: the console refuses it when the agent has changed since
+  // (any change, a rename too; #666), so a save cannot replace what someone else did.
+  const [openedOn] = useState(a.version);
   const formRef = useRef<HTMLFormElement>(null);
   useEffect(() => { if (refocus) formRef.current?.querySelector<HTMLElement>("input")?.focus(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // A save that is still running when the person cancels, or leaves the page, still ends (the change is saved), but it does
@@ -35,7 +36,7 @@ function EditForm({ a, onReload, refocus }: { a: AgentView; onReload: () => void
   const back = () => navigate({ to: "/agents/$name", params: { name: a.name } });
   const cancel = () => { here.current = false; back(); };
   const save = useMutation({
-    mutationFn: () => sendJSON("PATCH", `/api/agents/${encodeURIComponent(a.name)}`, { displayName: displayName.trim(), platform, scope }),
+    mutationFn: () => sendJSON("PATCH", `/api/agents/${encodeURIComponent(a.name)}`, { displayName: displayName.trim(), platform, scope, version: openedOn }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: agentsKey }); if (here.current) back(); },
   });
   const f = useCreateForm({ problems: agentProblems({ displayName, platform, itself: false, group: "" }), mutation: save, values: { displayName, platform, scope },
@@ -47,8 +48,8 @@ function EditForm({ a, onReload, refocus }: { a: AgentView; onReload: () => void
       <ScopePicker value={scope} onChange={setScope} />
       {f.errors.scope && <p role="alert" className="text-small text-bad">{f.errors.scope}</p>}
       <p className="text-small text-muted">A new scope is written into the agent's keys. The gateway uses it about a second after it has read the changed keys. If the answer is “try again”, the change may already be saved and a key may still carry the old scope: save again to finish it.</p>
-      {stamp(a) !== openedAt && (
-        <p role="status" className="rounded-md border border-warn bg-warn-soft p-2.5" data-testid="changed-elsewhere">This agent was changed elsewhere after you opened this page. Saving replaces those changes with what is in this form.{" "}
+      {a.version !== openedOn && (
+        <p role="status" className="rounded-md border border-warn bg-warn-soft p-2.5" data-testid="changed-elsewhere">This agent was changed elsewhere after you opened this page. Saving is refused, so those changes are not replaced. What you typed stays here until you start again.{" "}
           <button type="button" className="text-accent-text underline disabled:opacity-60" disabled={save.isPending} onClick={onReload}>Start again from the agent as it is now</button></p>)}
       <SubmitBar label="Save" verb="save the agent" pending={save.isPending || deleted} problems={f.problems} formError={f.formError} onCancel={cancel} />
     </form>

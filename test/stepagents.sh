@@ -58,12 +58,12 @@ tools "$(token user09)"; [[ "$TOOLS" == *everything_echo* && "$TOOLS" == *time_c
 pass "1 agent $A1: tools/list = time_get_current_time, the call works, convert_time and everything_echo are refused; user09's own token still sees $TOOLS"
 
 # 2 · a scope change reaches the key (the gateway reads the key's metadata): a whole server, then nothing
-[[ $(ag PATCH "/api/agents/$A1" '{"scope":["time"]}') == 200 ]] || fail "2 patch scope: $(cat "$W/api")"
+[[ $(ag PATCH "/api/agents/$A1" "{\"scope\":[\"time\"],\"version\":\"$(object_version "/api/agents/$A1")\"}") == 200 ]] || fail "2 patch scope: $(cat "$W/api")"
 wait_for 60 'try_tools "$K1"; [[ "$TOOLS" == "time_convert_time time_get_current_time" ]]' || fail "2 whole server time: the agent sees $TOOLS"
-[[ $(ag PATCH "/api/agents/$A1" '{"scope":[]}') == 200 ]] || fail "2 patch empty scope: $(cat "$W/api")"
+[[ $(ag PATCH "/api/agents/$A1" "{\"scope\":[],\"version\":\"$(object_version "/api/agents/$A1")\"}") == 200 ]] || fail "2 patch empty scope: $(cat "$W/api")"
 wait_for 60 'try_tools "$K1"; [[ -z "$TOOLS" ]]' || fail "2 an empty scope: the agent sees $TOOLS"
 tools "$K1"; r=$(call time_get_current_time '{"timezone":"UTC"}'); [[ "$r" == error* ]] || fail "2 an empty scope allowed a call: $r"
-[[ $(ag PATCH "/api/agents/$A1" '{"scope":["time/get_current_time"]}') == 200 ]] || fail "2 patch back: $(cat "$W/api")"
+[[ $(ag PATCH "/api/agents/$A1" "{\"scope\":[\"time/get_current_time\"],\"version\":\"$(object_version "/api/agents/$A1")\"}") == 200 ]] || fail "2 patch back: $(cat "$W/api")"
 wait_for 60 'try_tools "$K1"; [[ "$TOOLS" == "time_get_current_time" ]]' || fail "2 back to one tool: $TOOLS"
 pass "2 scope time -> 2 tools; [] -> none (a call is refused); one tool again -> 1 tool; each change took effect within 60 s"
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/pricing"
@@ -132,26 +133,84 @@ func pinTools(s *v1.Server) (repinned int) {
 		meta.SetStatusCondition(&s.Status.Conditions, c)
 		return 0
 	}
-	if len(s.Status.ApprovedTools) == 0 {
-		for _, t := range s.Status.Tools {
-			s.Status.ApprovedTools = append(s.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint})
-		}
-	}
-	// Upgrade: an approval in the legacy form moves to the new fingerprint only when the tool's legacy fingerprint
-	// still equals it, i.e. its name, description and input schema are the approved ones. Title, annotations and
-	// output schema were not recorded before, so their current values are taken over. A pin in the new form never
-	// equals a legacy fingerprint, so this runs once per approval and is safe to repeat on a retry.
+	// Upgrade: an approval in the legacy form (before 0.5.0) covered the name, description and input schema only. It moves to the new
+	// fingerprint only when the tool's legacy fingerprint still equals it AND the title, annotations and output schema that the tool has now
+	// are the defaults, i.e. nothing that was never approved is taken over (#676). Otherwise the pin stays as it is, with the definition that
+	// was approved (the current one with those three parts at their defaults): the tool shows as changed, with those fields marked, until
+	// an admin approves it. A pin in the new form never equals a legacy fingerprint, so this is safe to repeat on a retry. It is decided
+	// before the definitions are fitted into their budget, which would hide what a definition has.
 	legacy := map[string]v1.Tool{}
 	for _, t := range s.Status.Tools {
 		if t.LegacyFingerprint != "" {
 			legacy[t.LegacyFingerprint] = t
 		}
 	}
+	type move struct {
+		tool     v1.Tool
+		covered  bool
+		approved string
+	}
+	moves := map[int]move{}
+	covers := map[string]bool{} // tools that the upgrade covers: they need no approval, so they do not compete for room as the ones that wait
 	for i, p := range s.Status.ApprovedTools {
 		if t, ok := legacy[p.Fingerprint]; ok && t.Name == p.Name && t.Fingerprint != p.Fingerprint {
-			s.Status.ApprovedTools[i].Fingerprint = t.Fingerprint
-			repinned++
+			approved, covered := legacyApproved(t.Definition)
+			moves[i] = move{t, covered, approved}
+			if covered {
+				covers[t.Name+"\x00"+t.Fingerprint] = true
+			}
 		}
+	}
+	fitDefinitions(s, covers)
+	if len(s.Status.ApprovedTools) == 0 {
+		for _, t := range s.Status.Tools {
+			s.Status.ApprovedTools = append(s.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
+		}
+	}
+	// The definitions of the pins count against the same budget as those of the tools: otherwise a server that lists its tools in another order
+	// on each read would fill one pin after the other until the object is too large to store.
+	used := 0
+	for _, p := range s.Status.ApprovedTools {
+		used += storedSize(p.Definition)
+	}
+	setDefinition := func(i int, def string) {
+		if used-storedSize(s.Status.ApprovedTools[i].Definition)+storedSize(def) > maxDefinitions {
+			return // no room: the pin keeps what it has, and has no earlier definition to show if that is nothing
+		}
+		used += storedSize(def) - storedSize(s.Status.ApprovedTools[i].Definition)
+		s.Status.ApprovedTools[i].Definition = def
+	}
+	order := slices.Sorted(maps.Keys(moves)) // in index order: with a short budget the same pins get a definition on every pass
+	for _, i := range order {
+		m := moves[i]
+		p := s.Status.ApprovedTools[i]
+		if m.covered {
+			// the tool as it is now (after fitting; a definition that did not fit is the marker, which only says that it was too large)
+			now := m.tool
+			for _, t := range s.Status.Tools {
+				if t.Name == m.tool.Name && t.Fingerprint == m.tool.Fingerprint {
+					now = t
+				}
+			}
+			s.Status.ApprovedTools[i].Fingerprint = now.Fingerprint
+			setDefinition(i, now.Definition)
+			repinned++
+		} else if p.Definition == "" || DefinitionOmitted(p.Definition) {
+			setDefinition(i, m.approved) // "" when the current definition is not known
+		}
+	}
+	// An approval made before the definition was recorded (#668): a tool that still has the approved fingerprint has the approved
+	// definition, so it is recorded now. A tool that changed before the upgrade has no earlier definition to show.
+	current := map[string]v1.Tool{}
+	for _, t := range s.Status.Tools {
+		current[t.Name+"\x00"+t.Fingerprint] = t
+	}
+	for i, p := range s.Status.ApprovedTools {
+		t, ok := current[p.Name+"\x00"+p.Fingerprint]
+		if !ok || t.Definition == "" || !(p.Definition == "" || DefinitionOmitted(p.Definition) && !DefinitionOmitted(t.Definition)) {
+			continue
+		}
+		setDefinition(i, t.Definition)
 	}
 	pinned := map[string]string{}
 	for _, p := range s.Status.ApprovedTools {
@@ -167,10 +226,36 @@ func pinTools(s *v1.Server) (repinned int) {
 		Message: fmt.Sprintf("%d tools match their approved definitions", len(s.Status.Tools)), ObservedGeneration: s.Generation}
 	if len(changed) > 0 {
 		c.Status, c.Reason = metav1.ConditionFalse, "ToolsChanged"
-		c.Message = "changed or new since approval, hidden until an admin approves: " + strings.Join(changed, ", ")
+		c.Message = "changed or new since approval, hidden until an admin approves: " + toolNamesMessage(changed)
 	}
 	meta.SetStatusCondition(&s.Status.Conditions, c)
 	return repinned
+}
+
+// A condition message is limited to 32768 characters by the CRD, and the names come from the server: at most maxMessageNames of them, each
+// cut to maxMessageName bytes at a character boundary, then how many more there are.
+const (
+	maxMessageNames = 50
+	maxMessageName  = 100
+)
+
+func toolNamesMessage(names []string) string {
+	var out []string
+	for i, n := range names {
+		if i == maxMessageNames {
+			out = append(out, fmt.Sprintf("and %d more", len(names)-maxMessageNames))
+			break
+		}
+		if len(n) > maxMessageName {
+			cut := maxMessageName
+			for cut > 0 && !utf8.RuneStart(n[cut]) {
+				cut--
+			}
+			n = n[:cut] + "..."
+		}
+		out = append(out, n)
+	}
+	return strings.Join(out, ", ")
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -229,6 +314,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	if err := r.Live.List(ctx, &conns, client.InNamespace(r.Namespace)); err != nil {
 		return reconcile.Result{}, err
 	}
+	var statusErrs []error      // a status that cannot be saved is reported at the end, after the others were written
 	saved := servers.DeepCopy() // the stored statuses: markRunning changes servers in memory before compiling
 	admitRetry, err := r.markRunning(ctx, servers.Items)
 	if err != nil {
@@ -573,7 +659,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		}
 		setReady(&next.Status.Conditions, c, m.Generation)
 		if err := r.updateStatus(ctx, m.Status, next.Status, next); err != nil {
-			return reconcile.Result{}, err
+			statusErrs = append(statusErrs, err) // one object whose status cannot be saved must not stop the others
 		}
 	}
 	seen := map[types.UID]bool{}
@@ -623,7 +709,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			// The tools just read (and any approvals moved to the new fingerprint) were not saved: read them again
 			// on the retry instead of reusing the stored list until the next refresh.
 			delete(r.toolsRead, s.UID)
-			return reconcile.Result{}, err
+			statusErrs = append(statusErrs, err)
 		}
 	}
 	for uid, t := range r.toolsFailed { // a failed tool read is tried again after toolsRetry, not at the next refresh
@@ -653,7 +739,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		}
 		setReady(&next.Status.Conditions, c, b.Generation)
 		if err := r.updateStatus(ctx, b.Status, next.Status, next); err != nil {
-			return reconcile.Result{}, err
+			statusErrs = append(statusErrs, err)
 		}
 	}
 	if classify && (result.RequeueAfter == 0 || result.RequeueAfter > time.Minute) {
@@ -701,7 +787,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		}
 		setReady(&next.Status.Conditions, c, mr.Generation)
 		if err := r.updateStatus(ctx, mr.Status, next.Status, next); err != nil {
-			return reconcile.Result{}, err
+			statusErrs = append(statusErrs, err)
 		}
 	}
 	if stall != nil {
@@ -709,7 +795,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			result.RequeueAfter = retry
 		}
 	}
-	return result, r.writeRuleStatuses(ctx, rules.Items, res.RuleConditions, stalled)
+	return result, errors.Join(append(statusErrs, r.writeRuleStatuses(ctx, rules.Items, res.RuleConditions, stalled))...)
 }
 
 const auditSuffix = "audit-only mode: recorded, not enforced"
@@ -717,6 +803,7 @@ const auditSuffix = "audit-only mode: recorded, not enforced"
 // writeRuleStatuses sets each AccessRule's Ready condition; a change that is not active in the gateway replaces
 // it on every rule.
 func (r *Reconciler) writeRuleStatuses(ctx context.Context, rules []v1.AccessRule, compiled map[string]metav1.Condition, stalled *metav1.Condition) error {
+	var errs []error
 	for i := range rules {
 		ar := &rules[i]
 		next := ar.DeepCopy()
@@ -729,10 +816,10 @@ func (r *Reconciler) writeRuleStatuses(ctx context.Context, rules []v1.AccessRul
 		}
 		meta.SetStatusCondition(&next.Status.Conditions, c)
 		if err := r.updateStatus(ctx, ar.Status, next.Status, next); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // notApplied names the first object (by owner) the API server refused in this pass.

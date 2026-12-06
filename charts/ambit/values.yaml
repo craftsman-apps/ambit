@@ -21,6 +21,10 @@ gateway:
     # LoadBalancer on EKS; values-kind.yaml switches to NodePort.
     type: LoadBalancer
     nodePort: null
+    # Cluster (default) or Local. With Cluster, the Gateway sees a node's address, not the caller's. Local keeps the
+    # caller's address, but traffic reaches only nodes that run a Gateway pod. Only for LoadBalancer and NodePort.
+    # See docs/install.md, "Keep the callers' addresses".
+    externalTrafficPolicy: Cluster
   tls:
     # Serve the console and LLM traffic over HTTPS on tls.port; plain HTTP then redirects to HTTPS.
     enabled: false

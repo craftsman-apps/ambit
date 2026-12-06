@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,10 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"math/big"
+	"mime"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
@@ -30,10 +36,7 @@ func ListTools(ctx context.Context, s v1.Server) ([]v1.Tool, error) {
 		// and rules grant "all tools". With it, WithConsoleTools sends them to the console instead.
 		return nil, errToolsNotRead
 	}
-	if s.Spec.Transport == "sse" {
-		return listTools(ctx, &mcp.SSEClientTransport{Endpoint: endpoint, HTTPClient: noRedirects})
-	}
-	return listTools(ctx, &mcp.StreamableClientTransport{Endpoint: endpoint, MaxRetries: -1, DisableStandaloneSSE: true, HTTPClient: noRedirects})
+	return listToolsHTTP(ctx, endpoint, s.Spec.Transport, noRedirects)
 }
 
 // ProbeProxy asks the proxy of an image server that needs a person's token (connection) whether the server
@@ -103,30 +106,36 @@ func BearerClient(base *http.Client, endpoint, token string) *http.Client {
 // ListToolsAt lists the tools of an MCP server at a URL with one user's token (per-user servers). It
 // follows no redirects, like ListTools.
 func ListToolsAt(ctx context.Context, base *http.Client, endpoint, transport, bearer string) ([]v1.Tool, error) {
-	hc := BearerClient(base, endpoint, bearer)
-	if transport == "sse" {
-		return listTools(ctx, &mcp.SSEClientTransport{Endpoint: endpoint, HTTPClient: hc})
-	}
-	return listTools(ctx, &mcp.StreamableClientTransport{Endpoint: endpoint, MaxRetries: -1, DisableStandaloneSSE: true, HTTPClient: hc})
+	return listToolsHTTP(ctx, endpoint, transport, BearerClient(base, endpoint, bearer))
 }
 
 // Fingerprint identifies a tool definition as clients see it (issue 299): the name, description, title, input schema,
 // output schema and the standard annotations (title, readOnlyHint, destructiveHint, idempotentHint, openWorldHint,
 // with the MCP defaults for missing hints). def is the tool's JSON object as the server sends it; name is passed apart
 // because the gateway's tools/list prefixes it. Values are compared decoded, so key order, spacing and a default
-// written out do not change it. _meta, icons and unknown annotations are not pinned. A field of the wrong type makes a
+// written out do not change it. _meta, icons and unknown annotations are not pinned. The annotations are read by their
+// exact keys, like a client reads them (a key in another case is an unknown annotation). A number keeps all its digits
+// when float64 cannot hold it (#669); one that float64 holds exactly (1.0, 1e3, 0.50) counts as that float64, so the
+// fingerprint of a schema with such numbers is the one that was made before. A field of the wrong type makes a
 // fingerprint that no read by the controller produces, so the tool stays hidden. ambit-guard computes the same value
-// from the gateway's tools/list response.
+// from the gateway's tools/list response; the controller reads the same answer as raw JSON (listToolsHTTP).
 func Fingerprint(name string, def map[string]json.RawMessage) string {
-	var bad []string // fields that could not be decoded
+	bad := map[string]bool{} // fields that could not be decoded
 	var description, title string
-	var ann struct {
-		Title                                                        string
-		ReadOnlyHint, DestructiveHint, IdempotentHint, OpenWorldHint *bool
-	}
-	for field, v := range map[string]any{"description": &description, "title": &title, "annotations": &ann} {
+	for field, v := range map[string]any{"description": &description, "title": &title} {
 		if raw := def[field]; len(raw) > 0 && json.Unmarshal(raw, v) != nil {
-			bad = append(bad, field)
+			bad[field] = true
+		}
+	}
+	var ann map[string]json.RawMessage // exact keys: encoding/json would match a struct's fields without case
+	if raw := def["annotations"]; len(raw) > 0 && json.Unmarshal(raw, &ann) != nil {
+		bad["annotations"] = true
+	}
+	var annTitle string
+	var readOnly, destructive, idempotent, openWorld *bool
+	for key, v := range map[string]any{"title": &annTitle, "readOnlyHint": &readOnly, "destructiveHint": &destructive, "idempotentHint": &idempotent, "openWorldHint": &openWorld} {
+		if raw := ann[key]; len(raw) > 0 && json.Unmarshal(raw, v) != nil {
+			bad["annotations"] = true
 		}
 	}
 	hint := func(b *bool, dflt bool) bool {
@@ -136,18 +145,79 @@ func Fingerprint(name string, def map[string]json.RawMessage) string {
 		return *b
 	}
 	canonical := func(field string) any {
-		var v any
-		if raw := def[field]; len(raw) > 0 && json.Unmarshal(raw, &v) != nil {
-			bad = append(bad, field)
+		raw := def[field]
+		if len(raw) == 0 {
+			return nil
+		}
+		v, ok := decodeExact(raw)
+		if !ok {
+			bad[field] = true
 		}
 		return v // decoded: json.Marshal sorts map keys
 	}
 	in, out := canonical("inputSchema"), canonical("outputSchema")
-	sort.Strings(bad)
+	var fields []string // nil, not empty, when all decoded: the fingerprint of a tool that decodes was made with null here
+	for f := range bad {
+		fields = append(fields, f)
+	}
+	sort.Strings(fields)
 	b, _ := json.Marshal([]any{"ambit-tool-v2", name, description, title, in, out,
-		[]any{ann.Title, hint(ann.ReadOnlyHint, false), hint(ann.DestructiveHint, true), hint(ann.IdempotentHint, false), hint(ann.OpenWorldHint, true)}, bad})
+		[]any{annTitle, hint(readOnly, false), hint(destructive, true), hint(idempotent, false), hint(openWorld, true)}, fields})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// decodeExact decodes JSON with every number kept as exact as the fingerprint needs (see normNumber). It reports false when raw is not
+// one JSON value.
+func decodeExact(raw []byte) (any, bool) {
+	if !json.Valid(raw) {
+		return nil, false
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var v any
+	if d.Decode(&v) != nil {
+		return nil, false
+	}
+	return normNumbers(v), true
+}
+
+func normNumbers(v any) any {
+	switch x := v.(type) {
+	case json.Number:
+		return normNumber(x)
+	case map[string]any:
+		for k, e := range x {
+			x[k] = normNumbers(e)
+		}
+	case []any:
+		for i, e := range x {
+			x[i] = normNumbers(e)
+		}
+	}
+	return v
+}
+
+// normNumber gives the float64 for a number that float64 holds exactly (it is the number that its shortest float64 text names, so 1.0, 1e3
+// and 0.50 are 1, 1000 and 0.5, as they were read before #669), and the number's own text for any other (more digits than float64 holds,
+// or out of its range).
+func normNumber(n json.Number) any {
+	s := string(n)
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || len(s) > 100 {
+		return n
+	}
+	if i := strings.IndexAny(s, "eE"); i >= 0 { // a huge exponent is never exact, and big.Rat would work on it
+		if e, err := strconv.Atoi(s[i+1:]); err != nil || e > 400 || e < -400 {
+			return n
+		}
+	}
+	a, okA := new(big.Rat).SetString(s)
+	b, okB := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', -1, 64))
+	if okA && okB && a.Cmp(b) == 0 {
+		return f
+	}
+	return n
 }
 
 // LegacyFingerprint is the fingerprint before 0.5.0: name, description and input schema only. Approvals stored in
@@ -163,7 +233,30 @@ func LegacyFingerprint(name, description string, inputSchema []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// listToolsHTTP reads the tools of the server at endpoint over hc. The answers of tools/list are also read as raw JSON on the way
+// (go-sdk decodes every number of a schema to float64, which loses digits), so the fingerprints are made from the same JSON that
+// ambit-guard gets from the gateway.
+func listToolsHTTP(ctx context.Context, endpoint, transport string, hc *http.Client) ([]v1.Tool, error) {
+	capture := &toolCapture{}
+	c := *hc // a copy: the caller's client is not changed
+	next := c.Transport
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	c.Transport = captureTransport{c: capture, next: next}
+	if transport == "sse" {
+		return readTools(ctx, &mcp.SSEClientTransport{Endpoint: endpoint, HTTPClient: &c}, capture)
+	}
+	return readTools(ctx, &mcp.StreamableClientTransport{Endpoint: endpoint, MaxRetries: -1, DisableStandaloneSSE: true, HTTPClient: &c}, capture)
+}
+
 func listTools(ctx context.Context, t mcp.Transport) ([]v1.Tool, error) {
+	return readTools(ctx, t, nil)
+}
+
+// readTools lists the tools over t. When capture holds the raw tools of the same answers (same count and names in the same order), each
+// tool is fingerprinted from its raw JSON; otherwise from what go-sdk decoded, which is the same for every number that float64 holds.
+func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1.Tool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	c := mcp.NewClient(&mcp.Implementation{Name: "ambit-controller", Version: v1.GroupVersion.Version}, nil)
@@ -172,18 +265,30 @@ func listTools(ctx context.Context, t mcp.Transport) ([]v1.Tool, error) {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
 	defer cs.Close()
-	var out []v1.Tool
+	var tools []*mcp.Tool
 	for tool, err := range cs.Tools(ctx, nil) { // follows pagination
 		if err != nil {
 			return nil, fmt.Errorf("tools/list: %w", err)
 		}
+		tools = append(tools, tool)
+	}
+	raws, ok := capture.defsFor(tools)
+	if capture != nil && !ok {
+		slog.Warn("tools: the raw tools/list answer could not be matched to the tools that were read; numbers beyond float64 are not seen", "tools", len(tools))
+	}
+	var out []v1.Tool
+	for i, tool := range tools {
 		var def map[string]json.RawMessage // the tool as JSON, as ambit-guard sees it
-		raw, err := json.Marshal(tool)
-		if err == nil {
-			err = json.Unmarshal(raw, &def)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("tool %s: %w", tool.Name, err)
+		if ok {
+			def = raws[i]
+		} else {
+			raw, err := json.Marshal(tool)
+			if err == nil {
+				err = json.Unmarshal(raw, &def)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("tool %s: %w", tool.Name, err)
+			}
 		}
 		vt := v1.Tool{Name: tool.Name, Description: tool.Description, Fingerprint: Fingerprint(tool.Name, def),
 			LegacyFingerprint: LegacyFingerprint(tool.Name, tool.Description, def["inputSchema"])}
@@ -194,8 +299,184 @@ func listTools(ctx context.Context, t mcp.Transport) ([]v1.Tool, error) {
 		}
 		out = append(out, vt)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// toolCapture collects the tools of the tools/list answers that pass an HTTP client, as raw JSON objects, in the order of the answers.
+type toolCapture struct {
+	mu   sync.Mutex
+	defs []map[string]json.RawMessage
+	bad  bool // an answer was too large or could not be read
+}
+
+const maxCapturedAnswer = 16 << 20 // like go-sdk's longest frame
+
+// add reads one JSON-RPC message (or a batch) and keeps the tools of a result that has any.
+func (c *toolCapture) add(msg []byte) {
+	msg = bytes.TrimSpace(msg)
+	if len(msg) == 0 {
+		return
+	}
+	if msg[0] == '[' {
+		var batch []json.RawMessage
+		if json.Unmarshal(msg, &batch) != nil {
+			c.fail()
+			return
+		}
+		for _, m := range batch {
+			c.add(m)
+		}
+		return
+	}
+	var m struct {
+		Result struct {
+			Tools []json.RawMessage `json:"tools"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(msg, &m) != nil {
+		c.fail()
+		return
+	}
+	for _, raw := range m.Result.Tools {
+		var def map[string]json.RawMessage
+		if json.Unmarshal(raw, &def) != nil {
+			c.fail()
+			return
+		}
+		c.mu.Lock()
+		c.defs = append(c.defs, def)
+		c.mu.Unlock()
+	}
+}
+
+func (c *toolCapture) fail() {
+	c.mu.Lock()
+	c.bad = true
+	c.mu.Unlock()
+}
+
+// defsFor gives the raw tools that belong to tools: the same count, with the same names in the same order.
+func (c *toolCapture) defsFor(tools []*mcp.Tool) ([]map[string]json.RawMessage, bool) {
+	if c == nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.bad || len(c.defs) != len(tools) {
+		return nil, false
+	}
+	for i, d := range c.defs {
+		var name string
+		if json.Unmarshal(d["name"], &name) != nil || name != tools[i].Name {
+			return nil, false
+		}
+	}
+	return c.defs, true
+}
+
+type captureTransport struct {
+	c    *toolCapture
+	next http.RoundTripper
+}
+
+// RoundTrip passes everything on unchanged and reads a copy of the answers that are JSON or event streams.
+func (t captureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(r)
+	if err != nil || resp.StatusCode/100 != 2 {
+		return resp, err
+	}
+	switch mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt {
+	case "application/json":
+		resp.Body = &captureBody{ReadCloser: resp.Body, c: t.c, whole: true}
+	case "text/event-stream":
+		resp.Body = &captureBody{ReadCloser: resp.Body, c: t.c}
+	}
+	return resp, nil
+}
+
+// captureBody copies what is read. A JSON body is one message and is read at its end; an event stream gives one message for each
+// event, from its data lines.
+type captureBody struct {
+	io.ReadCloser
+	c      *toolCapture
+	whole  bool
+	buf    []byte // whole: the body; else: the bytes of the line that is not complete
+	data   []byte // event stream: the data lines of the event so far
+	over   bool
+	closed bool
+}
+
+func (b *captureBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 && !b.over {
+		b.buf = append(b.buf, p[:n]...)
+		if len(b.buf) > maxCapturedAnswer {
+			b.over, b.buf, b.data = true, nil, nil
+			b.c.fail()
+		} else if !b.whole {
+			b.lines()
+		}
+	}
+	if err != nil {
+		b.finish()
+	}
+	return n, err
+}
+
+func (b *captureBody) Close() error {
+	b.finish()
+	return b.ReadCloser.Close()
+}
+
+func (b *captureBody) finish() {
+	if b.closed {
+		return
+	}
+	b.closed = true
+	if b.over {
+		return
+	}
+	if b.whole {
+		b.c.add(b.buf)
+		return
+	}
+	if len(b.buf) > 0 { // a last line without a newline
+		b.line(bytes.TrimSuffix(b.buf, []byte("\r")))
+	}
+	b.event()
+}
+
+func (b *captureBody) lines() {
+	for {
+		i := bytes.IndexByte(b.buf, '\n')
+		if i < 0 {
+			return
+		}
+		b.line(bytes.TrimSuffix(b.buf[:i], []byte("\r")))
+		b.buf = b.buf[i+1:]
+	}
+}
+
+func (b *captureBody) line(l []byte) {
+	if len(l) == 0 {
+		b.event()
+		return
+	}
+	if v, ok := bytes.CutPrefix(l, []byte("data:")); ok {
+		v = bytes.TrimPrefix(v, []byte(" "))
+		if len(b.data) > 0 {
+			b.data = append(b.data, '\n')
+		}
+		b.data = append(b.data, v...)
+	}
+}
+
+func (b *captureBody) event() {
+	if len(b.data) > 0 {
+		b.c.add(b.data)
+		b.data = nil
+	}
 }
 
 // errToolsNotRead: this lister does not read the server's tools (per-user server, no console configured).

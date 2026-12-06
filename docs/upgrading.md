@@ -58,6 +58,15 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release with the exact tool fingerprint (0.7.0)
+
+Nothing to do when you upgrade for almost every server. **A few tools need approval again**, on the Servers page, once. The tool pin (its fingerprint) is now made from the numbers and the annotations as a client reads them:
+
+- **A number with more digits than a 64-bit float holds is kept as it is.** Before, such a number was rounded, so a change from `1234567890123456789` to `1234567890123456800` in a tool's schema (a default, a limit, an ID) was not seen as a change. A tool whose input or output schema has such a number (an integer above 9007199254740992, or a decimal with more than 17 significant digits) is shown as changed after the upgrade, and stays hidden and refused until an admin approves it. A number that a 64-bit float holds exactly keeps its pin, however it is written (`1.0`, `1e3`, `0.50`): so does every tool whose schema has only such numbers or none.
+- **The annotations are read by their exact keys.** A key such as `READONLYHINT` was read as `readOnlyHint` for the pin, but no client reads it that way. A tool whose annotations have a key that differs from `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint` or `openWorldHint` only in case is shown as changed once, and needs approval.
+
+While the controller and the guard are upgraded one after the other, a tool of these two kinds may be hidden for a moment. Nothing else changes: no pin of another tool, and no setting.
+
 ## To the release with refusal reasons (0.7.0)
 
 No action is needed. The gateway's access log gets new attributes, so the Audit page can say why a call was refused:

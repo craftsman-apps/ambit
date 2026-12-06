@@ -361,3 +361,116 @@ func TestReaderReadsImageServerThroughItsProxy(t *testing.T) {
 		t.Fatalf("res %+v err %v endpoints %v", res, err, endpoints)
 	}
 }
+
+// A reader that an admin chose: every failed read says so (readerChosen), so that the controller turns approval on from then on. Without
+// a chosen reader the answers are the old ones (404, 409) and carry no such field.
+func TestToolsHandlerSaysWhenAReaderWasChosen(t *testing.T) {
+	saas := newFakeSaaS(t)
+	conns, c := connFixture(t, saas)
+	var conn v1.Connection
+	_ = c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "jira"}, &conn)
+	conn.Spec.ServerURL = jiraMCP
+	_ = c.Update(t.Context(), &conn)
+	connect(t, conns, testAuthOnly(), "admin@example.com", "admin")
+	connect(t, conns, testAuthOnly(), "user06@example.com", "user06")
+	_ = c.Create(t.Context(), &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "jira-mcp", Namespace: testNS, UID: "uid-jira-mcp"},
+		Spec: v1.ServerSpec{URL: jiraMCP, Connection: "jira", Transport: "streamable-http"}})
+	vendorFails := false
+	now := time.Now()
+	conns.Now = func() time.Time { return now }
+	tr := &ToolReader{Conns: conns, Namespace: testNS, TTL: time.Nanosecond,
+		List: func(context.Context, *http.Client, string, string, string) ([]v1.Tool, error) {
+			if vendorFails {
+				return nil, errors.New("vendor said 500")
+			}
+			return []v1.Tool{{Name: "get_issue"}}, nil
+		}}
+	answer := func() (int, map[string]any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		tr.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/tools/jira-mcp", nil))
+		var body map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		return rec.Code, body
+	}
+	// 1. no reader chosen: 404, nothing about a chosen reader
+	if code, body := answer(); code != http.StatusNotFound || body["readerChosen"] != nil {
+		t.Fatalf("no reader: %d %v", code, body)
+	}
+	// 2. the admin chose a reader: a read works, and the answer carries no readerChosen
+	if err := tr.SetReader(t.Context(), "admin@example.com", "jira-mcp"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := answer(); code != 200 || body["reader"] != "admin@example.com" {
+		t.Fatalf("read: %d %v", code, body)
+	}
+	// 3. the vendor refuses the reader from the first request (or fails): 502 and readerChosen
+	vendorFails = true
+	if code, body := answer(); code != http.StatusBadGateway || body["readerChosen"] != true {
+		t.Fatalf("vendor failure: %d %v", code, body)
+	}
+	vendorFails = false
+	// 4. the vendor refuses to renew the reader's grant (it is marked broken): 503, readerChosen, and a reason with what to do
+	now = now.Add(2 * time.Hour)
+	saas.refuseRenew = true
+	code, body := answer()
+	if code != http.StatusServiceUnavailable || body["readerChosen"] != true || !strings.Contains(body["reason"].(string), "choose another reader") {
+		t.Fatalf("renewal refused: %d %v", code, body)
+	}
+	if g, _ := conns.Store.Get(t.Context(), "admin@example.com", "jira"); g.State != grantBrokenState {
+		t.Fatalf("grant %+v", g)
+	}
+	if code, body := answer(); code != http.StatusServiceUnavailable || body["readerChosen"] != true { // the broken grant keeps the consent
+		t.Fatalf("broken grant: %d %v", code, body)
+	}
+	// 5. another admin is chosen instead (the reader changed): the broken grant's consent goes, the new reader reads
+	saas.refuseRenew = false
+	if err := tr.SetReader(t.Context(), "user06@example.com", "jira-mcp"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := answer(); code != 200 || body["reader"] != "user06@example.com" {
+		t.Fatalf("new reader: %d %v", code, body)
+	}
+	// 6. the reader is offboarded: 503 and readerChosen (the consent is still stored)
+	_ = c.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: OffboardedConfigMap, Namespace: testNS},
+		Data: map[string]string{"emails": `["user06@example.com"]`}})
+	if code, body := answer(); code != http.StatusServiceUnavailable || body["readerChosen"] != true {
+		t.Fatalf("offboarded: %d %v", code, body)
+	}
+	// 7. an admin removes the reader: no reader is chosen any more, the answer is the old 404
+	if err := tr.ClearReader(t.Context(), "jira-mcp"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := answer(); code != http.StatusNotFound || body["readerChosen"] != nil {
+		t.Fatalf("cleared: %d %v", code, body)
+	}
+}
+
+// A chosen reader on a server that is no longer bound to its connection: 503 and readerChosen. Without a chosen reader it is the old 409.
+func TestToolsHandlerNotBoundWithAndWithoutAChosenReader(t *testing.T) {
+	tr, c, _ := readerFixture(t)
+	var conn v1.Connection
+	_ = c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "jira"}, &conn)
+	answer := func() (int, map[string]any) {
+		rec := httptest.NewRecorder()
+		tr.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/tools/jira-mcp", nil))
+		var body map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		return rec.Code, body
+	}
+	conn.Spec.ServerURL = ""
+	_ = c.Update(t.Context(), &conn)
+	if code, body := answer(); code != http.StatusConflict || body["readerChosen"] != nil {
+		t.Fatalf("not bound, no reader: %d %v", code, body)
+	}
+	conn.Spec.ServerURL = jiraMCP
+	_ = c.Update(t.Context(), &conn)
+	if err := tr.SetReader(t.Context(), "admin@example.com", "jira-mcp"); err != nil {
+		t.Fatal(err)
+	}
+	conn.Spec.ServerURL = "https://other.test/mcp"
+	_ = c.Update(t.Context(), &conn)
+	if code, body := answer(); code != http.StatusServiceUnavailable || body["readerChosen"] != true {
+		t.Fatalf("not bound, reader chosen: %d %v", code, body)
+	}
+}

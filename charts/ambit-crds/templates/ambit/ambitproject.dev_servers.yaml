@@ -302,13 +302,15 @@ spec:
                   type: object
                 type: array
               toolsReadOnce:
-                description: 'ToolsReadOnce is true once a reader has read this server''s tools successfully, even if the list was empty. A
+                description: 'ToolsReadOnce is true once approval of a per-person server''s tools is on: from the first successful read of its tools (even
 
-                  per-person server (spec.connection) counts as pinned from then on, so an empty or failed later read hides its
+                  an empty list), or from the moment an admin chose a reader for it (the console says so when its read fails), whichever
 
-                  tools instead of letting them pass. It is never cleared. A per-person server that no reader has read stays
+                  comes first. A per-person server counts as pinned from then on, so an empty or failed later read hides its tools
 
-                  unpinned. Set by ambit-controller.'
+                  instead of letting them pass. It is never cleared. A per-person server with no chosen reader and no read stays unpinned.
+
+                  Set by ambit-controller.'
                 type: boolean
             type: object
         required:

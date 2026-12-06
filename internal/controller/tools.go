@@ -600,6 +600,18 @@ var errToolsNotRead = errors.New("tools are not read")
 // ErrNoReader: a per-user server has no admin who agreed to have its tools read with their account.
 var ErrNoReader = errors.New("no tool reader")
 
+// ReaderChosenError: the console could not read a per-user server's tools, and an admin has chosen a reader for it (consent is stored).
+// Status 503: the chosen reader cannot be used (Reason says why and what to do); another status: the read itself failed.
+type ReaderChosenError struct {
+	Status int
+	Reason string
+}
+
+func (e *ReaderChosenError) Error() string { return fmt.Sprintf("console tools: status %d", e.Status) }
+
+// CannotUse: the chosen reader cannot be used now (broken or offboarded account, server not bound), as opposed to a failed read.
+func (e *ReaderChosenError) CannotUse() bool { return e.Status == http.StatusServiceUnavailable }
+
 // ConsoleTools asks the console (port 8083) for a per-user server's tools; the console reads them with
 // the consenting admin's grant and returns metadata only.
 type ConsoleTools struct {
@@ -608,8 +620,8 @@ type ConsoleTools struct {
 }
 
 // List returns ErrNoReader when the console has no reader for the server: 404 (no reader, or the
-// console has not seen the Server yet) and 409 (not bound to its connection). Other failures are
-// ordinary errors, so the controller retries.
+// console has not seen the Server yet) and 409 (not bound to its connection). When the console says that a reader was chosen it returns
+// a *ReaderChosenError. Other failures are ordinary errors, so the controller retries.
 func (c ConsoleTools) List(ctx context.Context, s v1.Server) ([]v1.Tool, error) {
 	hc := c.HTTP
 	if hc == nil {
@@ -626,9 +638,19 @@ func (c ConsoleTools) List(ctx context.Context, s v1.Server) ([]v1.Tool, error) 
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
-	case http.StatusNotFound, http.StatusConflict:
-		return nil, ErrNoReader
 	default:
+		// The console says when an admin chose a reader for the server: then the server is pinned from now on, whatever the answer.
+		var fail struct {
+			ReaderChosen bool   `json:"readerChosen"`
+			Reason       string `json:"reason"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&fail)
+		switch {
+		case fail.ReaderChosen:
+			return nil, &ReaderChosenError{Status: resp.StatusCode, Reason: fail.Reason}
+		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusConflict:
+			return nil, ErrNoReader
+		}
 		return nil, fmt.Errorf("console tools: status %d", resp.StatusCode)
 	}
 	var out struct {

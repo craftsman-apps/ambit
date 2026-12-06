@@ -106,6 +106,7 @@ function Tools({ s }: { s: ServerView }) {
       {s.connection && (
         <p className="mb-3 flex flex-wrap items-center gap-2 text-small" data-testid={`reader-${s.name}`}>
           {s.reader && (s.toolsRead === "True" || duplicate) ? <span>Tools read with {s.reader}'s account{s.toolsReadAt && `, ${new Date(s.toolsReadAt).toLocaleString()}`}</span>
+            : s.toolsRead === "False" && s.toolsReadReason === "ReaderCannotRead" ? <span className="text-warn" data-testid="reader-cannot-read">{s.toolsReadMessage}</span>
             : s.reader && s.toolsRead === "False" ? <span className="text-warn">{s.reader}'s account could not read the tools: {s.toolsReadMessage}</span>
             : s.reader ? <span className="text-muted">Waiting to read tools with {s.reader}'s account</span>
             : <span className="text-muted">No account reads this server's tools yet</span>}

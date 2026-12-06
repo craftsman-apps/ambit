@@ -283,3 +283,107 @@ func TestPerPersonServerWithApprovalsGetsReadOnce(t *testing.T) {
 		t.Fatalf("status %+v", s.Status)
 	}
 }
+
+// The console says when an admin chose a reader: the controller gets a ReaderChosenError, and plain 404 and 409 stay "no reader".
+func TestConsoleToolsReportsAChosenReader(t *testing.T) {
+	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/tools/cannot-use":
+			w.WriteHeader(503)
+			w.Write([]byte(`{"readerChosen":true,"reason":"the account chosen to read this server's tools cannot be used now; choose another reader on the Servers page"}`))
+		case "/v1/tools/vendor-fails":
+			w.WriteHeader(502)
+			w.Write([]byte(`{"readerChosen":true,"reason":"list tools: status 500"}`))
+		case "/v1/tools/vendor-fails-no-reader":
+			w.WriteHeader(502)
+			w.Write([]byte(`{"reason":"list tools: status 500"}`))
+		default:
+			w.WriteHeader(404)
+			w.Write([]byte(`{"reason":"no reader"}`))
+		}
+	}))
+	defer console.Close()
+	list := ConsoleTools{URL: console.URL}.List
+	var chosen *ReaderChosenError
+	if _, err := list(t.Context(), perUser("cannot-use", "https://x.test/mcp", "jira")); !errors.As(err, &chosen) || !chosen.CannotUse() || !strings.Contains(chosen.Reason, "choose another reader") {
+		t.Fatalf("503: %v", err)
+	}
+	if _, err := list(t.Context(), perUser("vendor-fails", "https://x.test/mcp", "jira")); !errors.As(err, &chosen) || chosen.CannotUse() {
+		t.Fatalf("502 with a chosen reader: %v", err)
+	}
+	if _, err := list(t.Context(), perUser("vendor-fails-no-reader", "https://x.test/mcp", "jira")); err == nil || errors.As(err, &chosen) || errors.Is(err, ErrNoReader) {
+		t.Fatalf("502 without a chosen reader: %v", err)
+	}
+	if _, err := list(t.Context(), perUser("nobody", "https://x.test/mcp", "jira")); !errors.Is(err, ErrNoReader) {
+		t.Fatalf("404: %v", err)
+	}
+}
+
+// Approval is on from the moment a reader is chosen: a read that fails from the first request (the chosen reader cannot be used, or the
+// vendor fails) hides the tools, and the condition says why. A server with no chosen reader stays unpinned.
+func TestChosenReaderTurnsApprovalOnBeforeTheFirstRead(t *testing.T) {
+	needEnv(t)
+	for _, c := range []struct {
+		name       string
+		err        error
+		wantOnce   bool
+		wantReason string
+	}{
+		{"no reader chosen", ErrNoReader, false, "ReaderUnavailable"},
+		{"the chosen reader cannot be used", &ReaderChosenError{Status: 503, Reason: "the account chosen to read this server's tools cannot be used now; choose another reader on the Servers page"}, true, "ReaderCannotRead"},
+		{"the vendor fails the chosen reader", &ReaderChosenError{Status: 502, Reason: "list tools: status 500"}, true, "ReadFailed"},
+		{"a failure of the console itself", errors.New("console tools: status 502"), false, "ReadFailed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ns := "ambit-chosen-" + strings.NewReplacer(" ", "-").Replace(c.name)
+			namespace(t, ns)
+			ctx := t.Context()
+			s := perUserEnv(ns)
+			if err := envClient.Create(ctx, s); err != nil {
+				t.Fatal(err)
+			}
+			var next error = c.err
+			now := time.Now()
+			r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, ToolsRefresh: time.Nanosecond,
+				Now: func() time.Time { return now },
+				ListTools: func(context.Context, v1.Server) ([]v1.Tool, error) {
+					if next != nil {
+						return nil, next
+					}
+					return []v1.Tool{{Name: "get_issue", Fingerprint: "f1"}}, nil
+				}}
+			pass := func() {
+				t.Helper()
+				if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil {
+					t.Fatal(err)
+				}
+				now = now.Add(toolsRetry)
+				if err := envClient.Get(ctx, client.ObjectKeyFromObject(s), s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pass()
+			cond := meta.FindStatusCondition(s.Status.Conditions, "ToolsRead")
+			pinned := meta.FindStatusCondition(s.Status.Conditions, "ToolsPinned")
+			if s.Status.ToolsReadOnce != c.wantOnce || cond == nil || cond.Reason != c.wantReason || pinned == nil {
+				t.Fatalf("once %v cond %+v pinned %+v", s.Status.ToolsReadOnce, cond, pinned)
+			}
+			if c.wantOnce {
+				if pinned.Reason == "NotPinned" || !strings.Contains(pinned.Message, "cannot read it") {
+					t.Fatalf("ToolsPinned %+v", pinned)
+				}
+				if c.wantReason == "ReaderCannotRead" && !strings.Contains(cond.Message, "choose another reader") {
+					t.Fatalf("message %q", cond.Message)
+				}
+			} else if pinned.Reason != "NotPinned" {
+				t.Fatalf("ToolsPinned %+v", pinned)
+			}
+			// the reader works later: the tools are pinned as they are first read, and the fact stays
+			next = nil
+			pass()
+			if !s.Status.ToolsReadOnce || len(s.Status.ApprovedTools) != 1 {
+				t.Fatalf("after the first read: %+v", s.Status)
+			}
+		})
+	}
+}

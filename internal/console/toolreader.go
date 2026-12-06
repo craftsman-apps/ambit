@@ -246,6 +246,36 @@ func (t *ToolReader) Tools(ctx context.Context, server string) (ToolsResult, err
 	if err != nil {
 		return ToolsResult{}, err
 	}
+	res, err := t.read(ctx, s)
+	if err != nil {
+		// An admin chose a reader for this server (their consent is stored, whatever state their grant is in): the controller is told,
+		// so that it turns approval of the server's tools on and shows why nothing is read.
+		if chosen, cerr := t.chosen(ctx, s); cerr == nil && chosen {
+			return ToolsResult{}, &chosenErr{err}
+		}
+	}
+	return res, err
+}
+
+// chosenErr marks a failed read of a server whose reader was chosen. It unwraps to the cause.
+type chosenErr struct{ err error }
+
+func (e *chosenErr) Error() string { return e.err.Error() }
+func (e *chosenErr) Unwrap() error { return e.err }
+
+// chosen reports that an admin chose a reader for s: a grant of its connection carries the consent, connected or not, offboarded or not.
+func (t *ToolReader) chosen(ctx context.Context, s *v1.Server) (bool, error) {
+	grants, err := t.Conns.Store.List(ctx, "")
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(grants, func(g *Grant) bool {
+		return g.Connection == s.Spec.Connection && slices.Contains(g.ToolReaderFor, string(s.UID))
+	}), nil
+}
+
+// read is Tools after the server was found; the caller holds the consent lock.
+func (t *ToolReader) read(ctx context.Context, s *v1.Server) (ToolsResult, error) {
 	if err := t.bound(ctx, s); err != nil {
 		return ToolsResult{}, err
 	}
@@ -296,6 +326,20 @@ func (t *ToolReader) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/tools/{server}", func(w http.ResponseWriter, r *http.Request) {
 		res, err := t.Tools(r.Context(), r.PathValue("server"))
+		var chosen *chosenErr
+		if errors.As(err, &chosen) {
+			// readerChosen: an admin chose a reader for this server. 503: the reader cannot be used (what to do is in the reason);
+			// 502: the vendor's read failed.
+			switch {
+			case errors.Is(err, ErrNoReader):
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"readerChosen": true, "reason": "the account chosen to read this server's tools cannot be used now (its connection is broken or was made again, the account is offboarded, or the server URL changed); an admin must connect it again or choose another reader on the Servers page"})
+			case errors.Is(err, errNotBound):
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"readerChosen": true, "reason": "the server is not bound to its connection; an admin must set the app's server URL"})
+			default:
+				writeJSON(w, http.StatusBadGateway, map[string]any{"readerChosen": true, "reason": err.Error()})
+			}
+			return
+		}
 		switch {
 		case errors.Is(err, ErrNoReader):
 			writeJSON(w, http.StatusNotFound, map[string]string{"reason": "no reader"})

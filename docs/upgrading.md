@@ -110,15 +110,35 @@ Nothing to do when you upgrade. The MCP server page has two new buttons, **List 
 
 ## To the release with the version check of edit forms (0.7.0)
 
-Nothing to do when you upgrade, unless a script of yours changes access rules or budgets through the console API. **This is a breaking change of the API:**
+Nothing to do when you upgrade, unless a script of yours changes access rules, budgets or agents through the console API. **This is a breaking change of the API:**
 
 - **`PUT /api/access-rules/{name}` and `PUT /api/budgets/{name}` need `version` in the body.** Read the object first and send the `version` that you read: from `GET /api/access-rules/{name}` (or the list `GET /api/access-rules`) for a rule, and from the list `GET /api/budgets` for a budget. A request without `version` gets 400 ("Reload the page ..."). A request with a `version` that is no longer the object's gets 409: someone changed the object since you read it. Both are recorded as refusals (`version-missing`, `stale-form`). `POST` (create) does not take a version.
 - **A console tab that was open before the upgrade gets "Reload the page" once** when you save a rule or a budget in it. Reload the tab and make the change again.
 - A save that Kubernetes refuses because the object changed while it was being saved now answers 409 (`write-conflict`) instead of 500.
+- **`PATCH /api/agents/{name}` needs `version` in the body** (the same rule; for the name, platform, scope and app connections of an agent). Read the agent first with `GET /api/agents/{name}` and send its `version`. A console tab that was open before the upgrade gets "Reload the page" once when you save an agent in it.
 - **`POST /api/servers/{name}/approve-tools` needs `toolsVersion` in the body.** Read the server first and send the `toolsVersion` of `GET /api/servers` (or of `GET /api/servers/{name}`) that you read, after you looked at the changed tools. A request without it (or with no valid JSON body) gets 400; a request whose `toolsVersion` is no longer the server's (the tool definitions changed after you read them) gets 409, and nothing is approved. Both are recorded as `tools-approve-refused`, with the person and the reason (see [Refusal records](compliance.md)). A script that approved with an empty body must read `toolsVersion` first.
 - **A console tab that was open before the upgrade gets "Reload the page" once** when you click **Approve changed tools** in it.
 
 See [Refusal records](compliance.md) for the reasons.
+
+## To the release with the approval screen (0.7.0)
+
+Nothing to do when you upgrade. What changes:
+
+- **The approval is on the server's page, in the Tools section.** **Approve changed tools** is no longer in the page header or in the quick look (the quick look links to the Tools section). The Tools section shows each new or changed tool with every field that the approval covers (description, title, input and output schema, annotations) and what changed since the last approval.
+- **The tool lists of `Server` objects have a new field `definition`** (`status.tools[].definition` and `status.approvedTools[].definition`, at most 40 KiB each; a larger definition is recorded as `{"bytes":N,"omitted":"too large"}`). **Upgrade the CRD chart (`ambit-crds`) before or with the controller.** With an older CRD the field is dropped, no changed or new tool has a recorded definition, and every approval is refused (409) until the CRD chart is upgraded. **A tool that was approved before this release has no recorded definition**: the page shows its fields as new. The controller records the definition of an approved tool on its next read of the tools, when its fingerprint is the same; the next approval records the rest.
+- **One more field in the API.** `GET /api/servers` gives `toolChanges`: for each changed or new tool, its fields as JSON text, with the approved text when there is one. Scripts that approve still send `toolsVersion`, but its value now also depends on the approved tools and on which definitions are shown, so read it again after any approval. **`POST /api/servers/{name}/approve-tools` leaves a changed tool that has no recorded definition waiting** (the controller records it on its next read of the tools, usually within a minute), and answers 409 when no changed tool can be approved (recorded as `tools-approve-refused`).
+- **A changed or new tool whose definition is not shown is not approved by the page; the other tools are.** The page shows at most 32 KiB of definition for one tool, and a total for a server (room goes first to the tools that wait for approval, the smallest first; a read keeps at most 1.5 MiB of definitions). `POST /api/servers/{name}/approve-tools` approves the changed or new tools that are shown and leaves the others waiting: a changed tool keeps its earlier approval and a new tool has none, so the gateway keeps hiding it. The answer is `{"approved": [...], "waiting": [...]}`, and the page names each tool that waits and why. When no changed tool can be approved, the answer is 409 ("too large to show" or "not recorded yet"; recorded as `tools-approve-refused`) and nothing changes. The record `tools-approved` lists only the tools that were approved. A tool that waits because the total for the server is full is shown after a later read of the tools (reads are at most 10 minutes apart), when there is room: after the shown tools are approved there is usually room, so a large release is approved in rounds, but a tool can stay waiting while many large tools wait. A tool above 32 KiB waits until the MCP server makes it shorter.
+
+  Only for a single tool above 32 KiB that cannot be made shorter, a cluster admin can approve it with a status patch. **This is a blind approval.** The patch pins the fingerprint of the definition that the controller read, and nobody can see that definition on the page (a server can also answer the controller differently from your own client). Use it only for a server you trust, after its owner told you why the tool is so large. It approves **every** tool that is listed now, and the console writes no `tools-approved` record for it (only the Kubernetes audit log has it). `resourceVersion` makes the API server refuse the patch (409) when the controller wrote the status after you read it:
+
+  ```
+  kubectl -n ambit-system get server NAME -o json \
+    | jq '{metadata: {resourceVersion: .metadata.resourceVersion}, status: {approvedTools: [.status.tools[] | {name, fingerprint, definition}]}}' \
+    | kubectl -n ambit-system patch server NAME --subresource=status --type=merge --patch-file /dev/stdin
+  ```
+
+- **The test button List tools now says when read-only tools wait for approval.** The gateway hides them, so a list without them is not read as a list of all the tools.
 
 ## To the release with the model and MCP server pages (0.7.0)
 

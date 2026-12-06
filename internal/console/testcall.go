@@ -281,6 +281,19 @@ func readOnlyTools(s *v1.Server) []string {
 	return out
 }
 
+// waitingTools are the tools that changed or are new (the read-only ones only when readOnly): the gateway hides them, so a test cannot
+// show them, and the answer must not leave them out (#668). The names are the server's words and are cleaned like the listed ones.
+func waitingTools(s *v1.Server, readOnly bool) []string {
+	changed := changedTools(*s)
+	var out []string
+	for _, t := range s.Status.Tools {
+		if slices.Contains(changed, t.Name) && (!readOnly || t.ReadOnlyHint != nil && *t.ReadOnlyHint) {
+			out = append(out, clean(t.Name, 120))
+		}
+	}
+	return out
+}
+
 type testBody struct {
 	Tool string `json:"tool"`
 }
@@ -324,7 +337,11 @@ func (c *Catalog) testServer(w http.ResponseWriter, r *http.Request, s Session, 
 	safe := readOnlyTools(&srv)
 	if len(safe) == 0 {
 		c.recordNotReadOnly(s, "server", srv.Name, kind, "no read-only tool")
-		writeErr(w, http.StatusConflict, "This server marks no tool as read-only, so the console does not test it. Use the test snippet.")
+		msg := "This server marks no tool as read-only, so the console does not test it. Use the test snippet."
+		if w := waitingTools(&srv, true); len(w) > 0 {
+			msg = "The read-only tools of this server wait for approval: " + strings.Join(w, ", ") + ". The gateway hides them until an admin approves them on the server page."
+		}
+		writeErr(w, http.StatusConflict, msg)
 		return
 	}
 	targets := safe
@@ -358,6 +375,9 @@ func (c *Catalog) testServer(w http.ResponseWriter, r *http.Request, s Session, 
 	}()
 	start := time.Now()
 	res := c.TestCalls.Gateway.runServerTest(ctx, key, srv.Name, kind, in.Tool)
+	if w := waitingTools(&srv, false); kind == "tools" && (res.Outcome == "answered" || res.Outcome == "refused") && len(w) > 0 {
+		res.Text += " Waiting for approval, hidden by the gateway until an admin approves them: " + strings.Join(w, ", ") + "."
+	}
 	res.MS, res.KeyID = time.Since(start).Milliseconds(), key.Key().ID
 	closeErr := key.Close(r.Context())
 	closed = true

@@ -27,6 +27,11 @@ spec:
   service:
     spec:
       type: {{ .Values.gateway.service.type }}
+      {{- if not (has (.Values.gateway.service.externalTrafficPolicy | default "Cluster") (list "Cluster" "Local")) }}{{ fail "gateway.service.externalTrafficPolicy must be Cluster or Local" }}{{ end }}
+      {{- if and (ne .Values.gateway.service.type "ClusterIP") (eq (.Values.gateway.service.externalTrafficPolicy | default "Cluster") "Local") }}
+      # Local keeps the caller's address (docs/install.md, "Keep the callers' addresses").
+      externalTrafficPolicy: Local
+      {{- end }}
       {{- if or .Values.gateway.service.nodePort .Values.gateway.tls.nodePort }}
       ports:
         {{- with .Values.gateway.service.nodePort }}

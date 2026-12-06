@@ -236,32 +236,3 @@ func (s *KeyService) setKeyScope(ctx context.Context, name string, scope []strin
 	}
 	return errors.Join(errs...)
 }
-
-// narrowKeyScope is the first step of a scope change that takes something away, before the record is saved (#670): each key keeps only
-// the part of scope that it already allows, so it is never widened, and its revision is never lowered. Another writer may have narrowed
-// the keys since the record was read; this step then leaves what that writer did, where setKeyScope would write the older scope back.
-// The save that follows is refused (409) when the record changed, and the keys are then narrower than the record, which fails closed:
-// the person reloads and saves again, or the hourly repair, makes them equal. Call it holding s.mu.
-func (s *KeyService) narrowKeyScope(ctx context.Context, name string, scope []string, rev int) error {
-	keys, err := s.AgentKeys(ctx, name)
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, k := range keys {
-		if _, err := s.changeKey(ctx, k.ID, func(cur *Key) (keyOp, error) {
-			if cur.Agent == nil {
-				return keyKeep, nil
-			}
-			kept := keptScope(cur.Agent.Scope, scope)
-			if slices.Equal(cur.Agent.Scope, kept) {
-				return keyKeep, nil // nothing to take away: the revision follows when the record is saved
-			}
-			cur.Agent.Scope, cur.Agent.Rev = kept, max(cur.Agent.Rev, rev)
-			return keyUpdate, nil
-		}, "", consoleActor); err != nil && !apierrors.IsNotFound(err) {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}

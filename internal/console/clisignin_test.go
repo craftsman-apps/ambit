@@ -709,7 +709,8 @@ func TestCLIHistoryLinksTheConfirmToTheKeyAndTheAddress(t *testing.T) {
 	req := httptest.NewRequest("POST", "/auth/cli/start", bytes.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Forwarded-For", "198.51.100.9")
-	req.RemoteAddr = "203.0.113.7:5555"
+	req.Header.Set("X-Ambit-Client-Address", "203.0.113.7") // written by the gateway
+	req.RemoteAddr = "10.244.0.9:5555"                      // the gateway pod: not recorded
 	w := httptest.NewRecorder()
 	f.h.ServeHTTP(w, req)
 	var s cliStart
@@ -727,7 +728,7 @@ func TestCLIHistoryLinksTheConfirmToTheKeyAndTheAddress(t *testing.T) {
 	for _, action := range []string{"cli-signin-open", "cli-signin-confirm", "create"} {
 		found := false
 		for _, e := range evs {
-			if e.Action == action && strings.Contains(e.Detail, v.ID) && strings.Contains(e.Detail, "203.0.113.7") && strings.Contains(e.Detail, "198.51.100.9") && strings.Contains(e.Detail, `"via":"cli"`) {
+			if e.Action == action && strings.Contains(e.Detail, v.ID) && strings.Contains(e.Detail, `"from":"203.0.113.7"`) && strings.Contains(e.Detail, `"forwardedFor":"198.51.100.9"`) && strings.Contains(e.Detail, `"via":"cli"`) {
 				found = true
 			}
 		}
@@ -802,6 +803,46 @@ func TestCLINamesAllowAnyPrintableText(t *testing.T) {
 	}
 }
 
+// #605: the confirmation page shows the address that started the request, as the gateway wrote it; with no valid address in
+// the header it shows none (the peer address is the gateway's), and X-Forwarded-For is never shown as the address.
+func TestCLILookupShowsTheAddressTheGatewayWrote(t *testing.T) {
+	for _, c := range []struct {
+		header, xff, want string
+		shared            bool
+	}{
+		{"203.0.113.7", "198.51.100.9", "203.0.113.7", false},
+		{"2001:db8::1", "", "2001:db8::1", false},
+		{"", "198.51.100.9", "", false},
+		{"not an address", "", "", false},
+		{"10.0.12.34", "", "10.0.12.34", true}, // a node of the cluster
+	} {
+		f := newCLIFixture(t)
+		b, _ := json.Marshal(wantKey)
+		req := httptest.NewRequest("POST", "/auth/cli/start", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "10.244.0.9:41234" // the gateway pod
+		if c.header != "" {
+			req.Header.Set("X-Ambit-Client-Address", c.header)
+		}
+		if c.xff != "" {
+			req.Header.Set("X-Forwarded-For", c.xff)
+		}
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, req)
+		var s cliStart
+		_ = json.Unmarshal(w.Body.Bytes(), &s)
+		if w.Code != 200 || s.UserCode == "" {
+			t.Fatalf("start: %d %s", w.Code, w.Body)
+		}
+		r := f.call(t, "POST", "/api/cli/lookup", f.cookie("user30@acme.com", RoleViewer), map[string]any{"code": s.UserCode})
+		var v cliView
+		_ = json.Unmarshal(r.Body.Bytes(), &v)
+		if r.Code != 200 || v.From != c.want || v.FromShared != c.shared || strings.Contains(r.Body.String(), "10.244.0.9") {
+			t.Errorf("header %q: from %q (want %q), %d %s", c.header, v.From, c.want, r.Code, r.Body)
+		}
+	}
+}
+
 // The name limit counts characters, as the message says and as the key service does: 100 characters of 3 bytes start.
 func TestCLIStartCountsTheNameInCharacters(t *testing.T) {
 	f := newCLIFixture(t)
@@ -835,5 +876,19 @@ func TestCLISignInCanBeSwitchedOff(t *testing.T) {
 	f.keys.Settings.DeviceSignInOff = false
 	if r, _ := f.start(t, wantKey); r.Code != 200 {
 		t.Fatal("switched on again:", r.Code, r.Body.String())
+	}
+}
+
+// The page tells a person that a private or shared address does not show who started the command: these are the addresses
+// that a node or a load balancer puts in place of the caller's.
+func TestSharedAddr(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"10.0.12.34": true, "172.16.5.1": true, "172.31.255.254": true, "192.168.1.20": true, "100.64.0.1": true, "100.127.255.255": true,
+		"127.0.0.1": true, "169.254.1.1": true, "::1": true, "fe80::1": true, "fd12:3456::1": true, "::ffff:10.0.0.1": true, "0.0.0.0": true,
+		"203.0.113.7": false, "100.128.0.1": false, "172.32.0.1": false, "2001:db8::1": false, "::ffff:203.0.113.7": false, "": false, "not an address": false,
+	} {
+		if got := sharedAddr(addr); got != want {
+			t.Errorf("sharedAddr(%q) = %v, want %v", addr, got, want)
+		}
 	}
 }

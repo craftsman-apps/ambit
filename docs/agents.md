@@ -178,8 +178,8 @@ MCP URL of your install (`mcp.host`).
   address the gateway sees).
 - **Changing the scope or the platform** rewrites the metadata of the agent's keys, and the gateway uses the new scope
   as soon as it has read the changed key (about a second on kind; see [Measured](#measured)). If some key could not be
-  updated, the request fails with 503 and the saved change is finished by sending the same request again, or by the hourly
-  repair.
+  updated, the request fails with 503 and the saved change is finished by sending the same request again (with the same
+  `version`; it changes nothing now, so it is not refused), or by the hourly repair.
 - **Narrowing a scope** is enforced first: the keys are narrowed, and only then is the new scope saved. If a key cannot be
   narrowed, nothing is saved (503) and the old scope stays; send the request again.
 - **Deleting an agent** first records state `deleting` (no new keys), then deletes its keys, its service account (itself
@@ -359,8 +359,9 @@ curl -s -b "$COOKIES" -X PATCH "$CONSOLE/api/agents/grok-bot-for-sales-x7k2pq" -
 ```
 
 Every `PATCH /api/agents/{name}` needs `version`: the `version` that `GET /api/agents/{name}` (or the list) returned. When the agent
-has changed since (any change, a rename too), the console answers 409 and changes nothing; without `version` it answers 400. Both are
-recorded as refusals (`stale-form`, `version-missing`). A script reads the agent first and sends the version that it read.
+has changed since (any change, a rename too), the console answers 409 and saves nothing; without `version` it answers 400. Both are
+recorded as refusals (`stale-form`, `version-missing`). A script reads the agent first and sends the version that it read. The one
+exception: a request that changes nothing now (the same request sent again after a 503, see below) is not refused; it finishes the keys.
 
 How it is checked, on every request that needs a connection token:
 

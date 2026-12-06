@@ -268,6 +268,25 @@ test.describe("the page of an active agent", () => {
     await expect(page.getByTestId("agents-empty")).toBeVisible();
   });
 
+  test("Save connections: an agent that changed after the boxes were ticked drops the draft, and a save sends the version the draft was made on (#666)", async ({ page }) => {
+    const agents = [mine()];
+    const seen: Setup["seen"] = [];
+    await setup(page, { agents, seen });
+    await page.goto("/agents/grok-bot-x7k2pq");
+    const consent = page.getByTestId("consent");
+    const slack = consent.getByLabel("May use my Slack connection");
+    await slack.check();
+    await expect(consent.getByRole("button", { name: "Save connections" })).toBeEnabled();
+    agents[0].scope = ["wiki"]; // another session narrows the scope: the version is new, the consent is the same
+    agents[0].version = "u1.2";
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await expect(slack).not.toBeChecked(); // the old draft is gone
+    await expect(consent.getByRole("button", { name: "Save connections" })).toBeDisabled();
+    await slack.check();
+    await consent.getByRole("button", { name: "Save connections" }).click();
+    expect(await sent(seen, "PATCH", "/api/agents/grok-bot-x7k2pq")).toEqual({ connectionConsent: ["slack"], version: "u1.2" });
+  });
+
   test("Save connections: none ticked by default; the owner ticks one and saves; it gives nothing alone", async ({ page }) => {
     const seen: Setup["seen"] = [];
     await setup(page, { agents: [mine()], seen });

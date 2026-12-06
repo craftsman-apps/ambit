@@ -98,7 +98,7 @@ Nothing to do when you upgrade. The MCP server page has two new buttons, **List 
 
 ## To the release with the version check of edit forms (0.7.0)
 
-Nothing to do when you upgrade, unless a script of yours changes access rules or budgets through the console API. **This is a breaking change of the API:**
+Nothing to do when you upgrade, unless a script of yours changes access rules, budgets or agents through the console API. **This is a breaking change of the API:**
 
 - **`PUT /api/access-rules/{name}` and `PUT /api/budgets/{name}` need `version` in the body.** Read the object first and send the `version` that you read: from `GET /api/access-rules/{name}` (or the list `GET /api/access-rules`) for a rule, and from the list `GET /api/budgets` for a budget. A request without `version` gets 400 ("Reload the page ..."). A request with a `version` that is no longer the object's gets 409: someone changed the object since you read it. Both are recorded as refusals (`version-missing`, `stale-form`). `POST` (create) does not take a version.
 - **A console tab that was open before the upgrade gets "Reload the page" once** when you save a rule or a budget in it. Reload the tab and make the change again.

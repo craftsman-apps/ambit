@@ -643,6 +643,13 @@ func (s *KeyService) UpdateAgent(ctx context.Context, by Session, name string, p
 			return Agent{}, err
 		}
 	}
+	// A change from an old version is refused, except when it changes nothing now: that is the same request sent again after the
+	// record was saved and a key could not follow (ErrKeysBehind), and it only finishes the keys.
+	stale := func(a Agent) bool {
+		return p.Version != "" && p.Version != agentVersion(a) &&
+			!((p.DisplayName == nil || display == a.DisplayName) && (p.Platform == nil || platform == a.Platform) &&
+				(p.Scope == nil || slices.Equal(scope, a.Scope)) && (p.Consent == nil || slices.Equal(consent, a.ConnectionConsent)))
+	}
 	if p.Scope != nil {
 		// A scope that takes something away is enforced before it is saved: the keys are narrowed first. If that fails,
 		// nothing is saved, and the old scope stays in the record and in every key that was not narrowed.
@@ -654,7 +661,7 @@ func (s *KeyService) UpdateAgent(ctx context.Context, by Session, name string, p
 		if err := canManage(by, cur, actor); err != nil {
 			return Agent{}, err
 		}
-		if p.Version != "" && p.Version != agentVersion(cur) {
+		if stale(cur) {
 			return Agent{}, ErrStaleForm
 		}
 		if cur.State != StateActive {
@@ -672,7 +679,7 @@ func (s *KeyService) UpdateAgent(ctx context.Context, by Session, name string, p
 		if err := canManage(by, *a, actor); err != nil {
 			return false, err
 		}
-		if p.Version != "" && p.Version != agentVersion(*a) { // changed after the check above: this is the write's own read
+		if stale(*a) { // changed after the check above: this is the write's own read
 			return false, ErrStaleForm
 		}
 		if a.State != StateActive {

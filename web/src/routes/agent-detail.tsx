@@ -161,10 +161,11 @@ function Apps({ a, canChange }: { a: AgentView; canChange: boolean }) {
   const deleted = useDeleted();
   const conns = useConnections();
   const [picked, setPicked] = useState(a.connectionConsent);
-  // What the console has is the truth: when it changes (another session, a save), the boxes show it, so an old draft cannot grant again.
-  const served = a.connectionConsent.join(",");
-  useEffect(() => { setPicked(a.connectionConsent); }, [served]); // eslint-disable-line react-hooks/exhaustive-deps
-  const save = useMutation({ mutationFn: () => sendJSON("PATCH", `/api/agents/${encodeURIComponent(a.name)}`, { connectionConsent: picked, version: a.version }),
+  // What the console has is the truth: when the agent changes (another session, a save, a change of its scope too), the boxes show
+  // it and the draft is dropped, so an old draft cannot grant again. The save sends the version that the draft was made on (#666).
+  const [base, setBase] = useState(a.version);
+  useEffect(() => { setPicked(a.connectionConsent); setBase(a.version); }, [a.version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const save = useMutation({ mutationFn: () => sendJSON("PATCH", `/api/agents/${encodeURIComponent(a.name)}`, { connectionConsent: picked, version: base }),
     onSuccess: () => qc.invalidateQueries({ queryKey: agentsKey }) });
   const known = new Set((conns.data ?? []).map((c) => c.name));
   const gone = conns.data ? picked.filter((n) => !known.has(n)) : []; // unknown only once the connection list has arrived

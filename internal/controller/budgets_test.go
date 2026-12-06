@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"github.com/craftsman-apps/ambit/internal/identity"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,7 +23,7 @@ func budget(name, group string, groupN, userN *int64) v1.Budget {
 }
 
 func TestBudgetsCompileToSharedLimits(t *testing.T) {
-	cfg, p := compileBudgets([]v1.Budget{
+	cfg, p, _ := compileBudgets([]v1.Budget{
 		budget("ml", "ml-research", ptr.To[int64](1000), nil),
 		budget("eng", "eng", ptr.To[int64](500), ptr.To[int64](50)),
 	}, nil, "ambit-system", rl, "ambit-llm")
@@ -65,7 +66,7 @@ domain: ambit-llm
 // with 403 counted too (found 2026-10-13: 3 answers and 1 refusal showed "used 4"). A "Tokens" descriptor is
 // checked after the model is chosen and authorized, and charged its cost (here 1) after the answer.
 func TestRequestLimitsCountOnlyAnsweredRequests(t *testing.T) {
-	cfg, p := compileBudgets([]v1.Budget{budget("eng", "eng", ptr.To[int64](5), ptr.To[int64](3))}, nil, "ambit-system", rl, "ambit-llm")
+	cfg, p, _ := compileBudgets([]v1.Budget{budget("eng", "eng", ptr.To[int64](5), ptr.To[int64](3))}, nil, "ambit-system", rl, "ambit-llm")
 	ds, _, _ := unstructured.NestedSlice(p.Object, "spec", "traffic", "rateLimit", "global", "descriptors")
 	if len(ds) != 2 {
 		t.Fatalf("descriptors %v", ds)
@@ -83,7 +84,7 @@ func TestRequestLimitsCountOnlyAnsweredRequests(t *testing.T) {
 }
 
 func TestNoBudgetsMeansNoRateLimitCalls(t *testing.T) {
-	cfg, p := compileBudgets(nil, nil, "ambit-system", rl, "ambit-llm")
+	cfg, p, _ := compileBudgets(nil, nil, "ambit-system", rl, "ambit-llm")
 	if p != nil || !strings.Contains(cfg, "descriptors: []") {
 		t.Fatalf("policy %v cfg %s", p, cfg)
 	}
@@ -106,7 +107,7 @@ func TestCostCEL(t *testing.T) {
 }
 
 func TestDollarOnlyBudget(t *testing.T) {
-	cfg, p := compileBudgets([]v1.Budget{dollars("ml", "ml-research", "0.00005", "5")}, testPrices, "ambit-system", rl, "ambit-llm")
+	cfg, p, _ := compileBudgets([]v1.Budget{dollars("ml", "ml-research", "0.00005", "5")}, testPrices, "ambit-system", rl, "ambit-llm")
 	want := `descriptors:
 - descriptors:
   - key: spend_user
@@ -143,7 +144,7 @@ domain: ambit-llm
 }
 
 func TestRequestAndDollarLimitsInOneBudget(t *testing.T) {
-	cfg, p := compileBudgets([]v1.Budget{{ObjectMeta: metav1.ObjectMeta{Name: "eng"}, Spec: v1.BudgetSpec{Group: "eng",
+	cfg, p, _ := compileBudgets([]v1.Budget{{ObjectMeta: metav1.ObjectMeta{Name: "eng"}, Spec: v1.BudgetSpec{Group: "eng",
 		UserRequestsPerDay: ptr.To[int64](2), GroupDollarsPerDay: "50"}}}, testPrices, "ambit-system", rl, "ambit-llm")
 	if !strings.Contains(cfg, "key: group") || !strings.Contains(cfg, "key: spend_group") || !strings.Contains(cfg, "requests_per_unit: 5000000") {
 		t.Fatalf("config:\n%s", cfg)
@@ -160,7 +161,7 @@ func TestRequestAndDollarLimitsInOneBudget(t *testing.T) {
 
 // A person in two capped groups matches both group descriptors (each by membership), so both are charged.
 func TestTwoCappedGroupsAreChargedSeparately(t *testing.T) {
-	_, p := compileBudgets([]v1.Budget{dollars("a", "eng", "10", ""), dollars("b", "ml-research", "10", "")}, testPrices, "ambit-system", rl, "ambit-llm")
+	_, p, _ := compileBudgets([]v1.Budget{dollars("a", "eng", "10", ""), dollars("b", "ml-research", "10", "")}, testPrices, "ambit-system", rl, "ambit-llm")
 	ds, _, _ := unstructured.NestedSlice(p.Object, "spec", "traffic", "rateLimit", "global", "descriptors")
 	if len(ds) != 2 {
 		t.Fatalf("%v", ds)
@@ -201,7 +202,7 @@ func TestDollarBudgetNeedsNoUsageRewrite(t *testing.T) {
 		{ObjectMeta: metav1.ObjectMeta{Name: "ml"}, Spec: v1.BudgetSpec{Group: "ml-research", GroupDollarsPerDay: "50", UserDollarsPerDay: "5"}},
 		{ObjectMeta: metav1.ObjectMeta{Name: "eng"}, Spec: v1.BudgetSpec{Group: "eng", UserRequestsPerDay: ptr.To[int64](2)}},
 	}
-	_, p := compileBudgets(budgets, testPrices, "ambit-system", rl, "ambit-llm")
+	_, p, _ := compileBudgets(budgets, testPrices, "ambit-system", rl, "ambit-llm")
 	if p.GetName() != BudgetPolicyName {
 		t.Fatalf("policy %s", p.GetName())
 	}
@@ -219,7 +220,7 @@ func TestDollarBudgetNeedsNoUsageRewrite(t *testing.T) {
 // sends 0 hits, and each answer adds 1 afterwards.
 func TestRequestLimitAdmitsExactlyTheBudget(t *testing.T) {
 	for _, n := range []int64{1, 2, 5} {
-		cfg, _ := compileBudgets([]v1.Budget{budget("eng", "eng", nil, ptr.To(n))}, nil, "ambit-system", rl, "ambit-llm")
+		cfg, _, _ := compileBudgets([]v1.Budget{budget("eng", "eng", nil, ptr.To(n))}, nil, "ambit-system", rl, "ambit-llm")
 		var limit int64 = -1
 		for _, line := range strings.Split(cfg, "\n") {
 			if v, ok := strings.CutPrefix(strings.TrimSpace(line), "requests_per_unit: "); ok {
@@ -247,7 +248,7 @@ func TestRequestLimitAdmitsExactlyTheBudget(t *testing.T) {
 // agentgateway v1.7.0 runs the after-answer step for embeddings too (upstream PR #4029). So one descriptor per limit,
 // and it applies to /v1/embeddings: a refused embeddings request (403 or 429) is not counted.
 func TestEmbeddingsCountAfterTheAnswer(t *testing.T) {
-	_, p := compileBudgets([]v1.Budget{budget("eng", "eng", ptr.To[int64](10), ptr.To[int64](3))}, nil, "ambit-system", rl, "ambit-llm")
+	_, p, _ := compileBudgets([]v1.Budget{budget("eng", "eng", ptr.To[int64](10), ptr.To[int64](3))}, nil, "ambit-system", rl, "ambit-llm")
 	ds, _, _ := unstructured.NestedSlice(p.Object, "spec", "traffic", "rateLimit", "global", "descriptors")
 	env, err := cel.NewEnv(ext.Strings(), cel.Variable("request", cel.DynType), cel.Variable("jwt", cel.DynType), cel.Variable("apiKey", cel.DynType))
 	if err != nil {
@@ -300,7 +301,7 @@ func TestEmbeddingsCountAfterTheAnswer(t *testing.T) {
 func TestPerMinuteLimits(t *testing.T) {
 	b := v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "ml"}, Spec: v1.BudgetSpec{Group: "ml-research",
 		GroupRequestsPerMinute: ptr.To[int64](300), UserRequestsPerMinute: ptr.To[int64](30)}}
-	cfg, p := compileBudgets([]v1.Budget{b}, nil, "ambit-system", rl, "ambit-llm")
+	cfg, p, _ := compileBudgets([]v1.Budget{b}, nil, "ambit-system", rl, "ambit-llm")
 	want := `descriptors:
 - descriptors:
   - key: rpm_user
@@ -351,12 +352,45 @@ domain: ambit-llm
 func TestPerMinuteNextToDailyLimits(t *testing.T) {
 	b := budget("eng", "eng", nil, ptr.To[int64](50))
 	b.Spec.UserRequestsPerMinute = ptr.To[int64](5)
-	cfg, p := compileBudgets([]v1.Budget{b}, nil, "ambit-system", rl, "ambit-llm")
+	cfg, p, _ := compileBudgets([]v1.Budget{b}, nil, "ambit-system", rl, "ambit-llm")
 	if !strings.Contains(cfg, "key: rpm_group") || !strings.Contains(cfg, "key: group") || strings.Contains(cfg, "requests_per_unit: 5\n      unit: day") {
 		t.Fatalf("config:\n%s", cfg)
 	}
 	d, _, _ := unstructured.NestedSlice(p.Object, "spec", "traffic", "rateLimit", "global", "descriptors")
 	if len(d) != 2 { // day: after the answer; minute: one
 		t.Fatalf("gateway descriptors %v", d)
+	}
+}
+
+// More limits than the gateway's policy takes (16 descriptors): the Budgets that fit are enforced, the others are named and
+// left out of both the policy and the ratelimit service's config, so that the two agree.
+func TestBudgetsBeyondTheGatewayLimitAreNamedNotDropped(t *testing.T) {
+	var budgets []v1.Budget
+	for i := range 10 { // a group limit and a user limit each: two descriptors
+		budgets = append(budgets, budget(fmt.Sprintf("b%02d", i), fmt.Sprintf("group-%02d", i), ptr.To[int64](100), ptr.To[int64](10)))
+	}
+	cfg, p, over := compileBudgets(budgets, nil, "ambit-system", rl, "ambit-llm")
+	if !slices.Equal(over, []string{"b08", "b09"}) {
+		t.Fatalf("not enforced: %v, want b08 and b09", over)
+	}
+	d, _, _ := unstructured.NestedSlice(p.Object, "spec", "traffic", "rateLimit", "global", "descriptors")
+	if len(d) != maxGatewayDescriptors {
+		t.Fatalf("%d descriptors in the policy, want %d", len(d), maxGatewayDescriptors)
+	}
+	if !strings.Contains(cfg, "group-07") || strings.Contains(cfg, "group-08") || strings.Contains(cfg, "group-09") {
+		t.Fatalf("the ratelimit config does not match the policy:\n%s", cfg)
+	}
+	// Exactly 16 fit.
+	_, _, over = compileBudgets(budgets[:8], nil, "ambit-system", rl, "ambit-llm")
+	if len(over) != 0 {
+		t.Fatalf("not enforced with 16 descriptors: %v", over)
+	}
+	// A Budget with more descriptors than what is left is named, and a later one that fits is enforced.
+	big := v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "big"}, Spec: v1.BudgetSpec{Group: "group-08", GroupRequestsPerDay: ptr.To[int64](9), UserRequestsPerDay: ptr.To[int64](9),
+		GroupRequestsPerMinute: ptr.To[int64](9), UserRequestsPerMinute: ptr.To[int64](9)}}
+	small := budget("small", "group-09", ptr.To[int64](5), nil)
+	_, _, over = compileBudgets(append(append([]v1.Budget(nil), budgets[:7]...), big, small), nil, "ambit-system", rl, "ambit-llm")
+	if !slices.Equal(over, []string{"big"}) {
+		t.Fatalf("not enforced: %v, want only big", over)
 	}
 }

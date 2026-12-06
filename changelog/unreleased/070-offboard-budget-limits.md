@@ -1,0 +1,1 @@
+- Controller: the offboarding policy holds a list of any length. A Budget that does not fit in the gateway's budget policy is shown with `Ready` false and reason `TooManyLimits`, and the Budgets that fit are still enforced.

@@ -110,6 +110,13 @@ their own (for example `eng-ci`) with its own Budget.
 A change to a Budget takes up to about a minute to apply: the rate limit service reads budgets from a mounted
 ConfigMap, which Kubernetes refreshes on the kubelet's sync cycle (1 minute by default).
 
+## How many limits fit
+
+The gateway takes at most 16 limits in all. Each daily limit of a group and each daily limit of a person counts as one, and
+so does each per-minute limit and each dollar limit. Budgets are read in the order of their group names. A Budget whose
+limits do not fit in what is left is not enforced: its `Ready` condition is `False` with the reason `TooManyLimits`
+(`kubectl get budgets -o yaml`). Budgets after it that still fit are enforced. Remove limits from other Budgets to make room.
+
 ## Models without a price
 
 A model without a price cannot be counted, so it is **refused (403) to every group with a dollar limit**

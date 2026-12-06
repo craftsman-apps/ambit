@@ -5,7 +5,7 @@ set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
-KC=http://keycloak.localtest.me:8080
+KC=http://keycloak.localtest.me:$HOST_PORT
 VALUES=(-f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml)
 upgrade() {
   helm upgrade ambit charts/ambit -n "$NS" "${VALUES[@]}" "$@" --wait --timeout 5m >/dev/null

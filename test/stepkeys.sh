@@ -6,8 +6,8 @@ NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
 G=ambitproject.dev
-LLM=http://llm.localtest.me:8080/v1/chat/completions
-KC=http://keycloak.localtest.me:8080
+LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
+KC=http://keycloak.localtest.me:$HOST_PORT
 NC=system:serviceaccount:kube-system:namespace-controller
 body='{"model":"mock/echo","messages":[{"role":"user","content":"hi"}]}'
 # code [curl args]: HTTP status of one chat request; the answer is in $W/llm
@@ -72,7 +72,7 @@ pass "1 a key in either header reaches the model; the model received no ambit_ v
 
 # 1b · #115: a path the LLM host does not serve answers 404 with or without a key (a wrong base URL must not look like a
 # bad key), the body names the path, and the known paths keep their authentication
-LLMHOST=http://llm.localtest.me:8080
+LLMHOST=http://llm.localtest.me:$HOST_PORT
 at() { command curl -s -o "$W/llm" -w '%{http_code}' -X POST "$LLMHOST$1" -H 'Content-Type: application/json' "${@:2}" -d "$body"; }
 [[ $(at /v1/v1/messages -H "x-api-key: $K") == 404 ]] || fail "1b /v1/v1/messages with a valid key: $(cat "$W/llm")"
 grep -q 'no such path on the Ambit LLM gateway: /v1/v1/messages' "$W/llm" || fail "1b the 404 body does not name the path: $(cat "$W/llm")"

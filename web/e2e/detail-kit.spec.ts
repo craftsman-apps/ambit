@@ -172,6 +172,61 @@ test.describe("tablet and phone", () => {
     await expect(add).toBeFocused();
   });
 
+  // Issue 619 (Codex review): both at once. The user moves the focus, then Back arrives with the same selection: the guard is freed.
+  test("focus moved after Esc and a Back that keeps the selection: the next Esc still closes the panel", async ({ page }) => {
+    await page.addInitScript(() => {
+      const back = history.back.bind(history);
+      let first = true;
+      history.back = () => {
+        if (!first) { back(); return; }
+        first = false;
+        setTimeout(() => window.dispatchEvent(new PopStateEvent("popstate", { state: history.state })), 200);
+      };
+    });
+    await setup(page);
+    await page.goto("/models");
+    await row(page, "free-model").locator("td").nth(1).click();
+    await row(page, "free-model").focus();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Add model" }).focus(); // before Back is done
+    await page.waitForTimeout(500);
+    await expect(page).toHaveURL(/\?model=free-model$/);
+    await row(page, "free-model").focus();
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(/\/models$/);
+  });
+
+  // Issue 619 (Codex review): a link inside the row is a control the user chose, not the row.
+  test("focus on a link in the row after Esc stays there when Back arrives", async ({ page }) => {
+    await page.addInitScript(() => { const back = history.back.bind(history); history.back = () => { setTimeout(back, 300); }; });
+    await setup(page);
+    await page.goto("/models");
+    await row(page, "free-model").locator("td").nth(1).click();
+    await row(page, "free-model").focus();
+    await page.keyboard.press("Escape");
+    const link = row(page, "free-model").getByRole("link").first();
+    await link.focus();
+    await expect(page).toHaveURL(/\/models$/);
+    await page.waitForTimeout(200);
+    await expect(link).toBeFocused();
+  });
+
+  // Issue 619 (Codex review): the drawer gives the focus back to where it was before it opened, which here is a control outside the
+  // list; that is not the user's choice after Esc, and the row still gets the focus.
+  test("on a tablet, the drawer giving the focus back to an outside control does not cancel the return to the row", async ({ page }) => {
+    await setup(page);
+    await page.goto("/models");
+    await row(page, "free-model").locator("td").nth(1).click();
+    await expect(panel(page)).toBeVisible();
+    await page.getByRole("button", { name: "Add model" }).focus();
+    await page.setViewportSize({ width: 1000, height: 800 }); // the panel becomes the drawer, which saves this focus
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.getByRole("dialog").getByRole("heading", { name: "Free model" }).focus();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(row(page, "free-model")).toBeFocused();
+  });
+
   // Issue 619: Back that leaves the same selection must not leave the close guard set: the next Esc closes the panel.
   test("when Back leaves the same selection, the next Esc still closes the panel", async ({ page }) => {
     // The first Back does not leave the entry (the address and the selection stay, a popstate event comes); the next ones are real.

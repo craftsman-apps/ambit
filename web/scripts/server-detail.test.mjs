@@ -1,7 +1,7 @@
 // The MCP server page's helpers (issue 479): rules, tool states, banners, test call.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pickTool, readOnlyTools, rulesNamingServer, serverProblems, serverSnippet, testNote, toolState } from "../src/lib/server-detail.ts";
+import { pickTool, readOnlyTools, rulesNamingServer, serverProblems, serverSnippet, testNote, toolState, waitingReadOnly } from "../src/lib/server-detail.ts";
 
 const rule = (o) => ({ name: "r", groups: [], users: [], allSignedIn: false, models: [], servers: [], ...o });
 const server = (o) => ({ name: "time", ready: "True", message: "", tools: [], changedTools: [], toolPinningOff: false, image: "", url: "", ...o });
@@ -91,8 +91,15 @@ test("testNote: off, nothing to test, or what the test does", () => {
   assert.match(testNote(undefined, ["a"]), /off on this installation/);
   assert.match(testNote(false, ["a"]), /off on this installation/);
   assert.match(testNote(true, []), /marks no tool as read-only/);
+  assert.match(testNote(true, [], ["a"]), /read-only tools of this server wait for approval \(a\)/); // not "marks no tool as read-only" (issue 668)
   const on = testNote(true, ["a"]);
   assert.match(on, /deletes it/);
   assert.match(on, /5 minutes/);
   assert.match(on, /marked Console test/);
+});
+
+test("waitingReadOnly: the read-only tools that wait for approval (issue 668)", () => {
+  const s = { tools: [{ name: "a", readOnlyHint: true }, { name: "b", readOnlyHint: true }, { name: "c" }], changedTools: ["a", "c"] };
+  assert.deepEqual(waitingReadOnly(s), ["a"]);
+  assert.deepEqual(readOnlyTools(s), ["b"]);
 });

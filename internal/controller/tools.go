@@ -329,24 +329,27 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 		}
 		tools = append(tools, tool)
 	}
-	raws, ok := capture.defsFor(tools)
+	// What go-sdk decoded, as JSON: the description in status comes from it, so the fingerprint must be of the same tool.
+	sdk := make([]map[string]json.RawMessage, len(tools))
+	for i, tool := range tools {
+		raw, err := json.Marshal(tool)
+		if err == nil {
+			err = json.Unmarshal(raw, &sdk[i])
+		}
+		if err != nil {
+			return nil, fmt.Errorf("tool %s: %w", tool.Name, err)
+		}
+	}
+	raws, ok := capture.defsFor(tools, sdk)
 	if capture != nil && !ok {
-		slog.Warn("tools: the raw tools/list answer could not be matched to the tools that were read; numbers beyond float64 are not seen", "tools", len(tools))
+		slog.Warn("tools: the raw tools/list answer is not the answer that was read; numbers beyond float64 are not seen", "tools", len(tools))
 	}
 	var out []v1.Tool
 	kept := 0
 	for i, tool := range tools {
-		var def map[string]json.RawMessage // the tool as JSON, as ambit-guard sees it
+		def := sdk[i] // the tool as JSON, as ambit-guard sees it
 		if ok {
 			def = raws[i]
-		} else {
-			raw, err := json.Marshal(tool)
-			if err == nil {
-				err = json.Unmarshal(raw, &def)
-			}
-			if err != nil {
-				return nil, fmt.Errorf("tool %s: %w", tool.Name, err)
-			}
 		}
 		vt := v1.Tool{Name: tool.Name, Description: tool.Description, Fingerprint: Fingerprint(tool.Name, def),
 			LegacyFingerprint: LegacyFingerprint(tool.Name, tool.Description, def["inputSchema"])}
@@ -374,33 +377,42 @@ type toolCapture struct {
 
 const (
 	maxCapturedAnswer = 16 << 20 // like go-sdk's longest frame
-	maxCapturedTotal  = 64 << 20 // all the tools of all the pages
+	maxCapturedTotal  = 64 << 20 // all the tools of all the pages, each counted with toolOverhead
+	maxCapturedTools  = 10000    // all the tools of all the pages: a Server's status cannot hold many more
+	toolOverhead      = 1 << 10  // what a decoded tool costs besides its text: 16 MiB of {} gave 588 MiB on the heap
 )
 
-// add reads one JSON-RPC message and keeps the tools of its result, if it has any. A message that is not a result with a "tools" array of
-// objects (the endpoint of an event stream, a notification, an error) is nothing to keep. Keys are read exactly, like go-sdk reads them.
+// add reads one JSON-RPC message and keeps the tools of its result, if it has any. Only an answer is read (it has an id and no method):
+// a notification is nothing to keep, as for go-sdk. A message that is not a result with a "tools" array of objects (the endpoint of an
+// event stream, an error) is nothing to keep either. Keys are read exactly, like go-sdk reads them. The tools are read one by one, so
+// that a message of many empty tools stops at maxCapturedTools and is not held in memory.
 func (c *toolCapture) add(msg []byte) {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(bytes.TrimSpace(msg), &m) != nil {
+		return
+	}
+	if _, notification := m["method"]; notification || len(m["id"]) == 0 {
 		return
 	}
 	var result map[string]json.RawMessage
 	if json.Unmarshal(m["result"], &result) != nil {
 		return
 	}
-	var tools []json.RawMessage
-	if json.Unmarshal(result["tools"], &tools) != nil {
+	dec := json.NewDecoder(bytes.NewReader(result["tools"]))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, raw := range tools {
+	for dec.More() {
+		var raw json.RawMessage
 		var def map[string]json.RawMessage
-		if json.Unmarshal(raw, &def) != nil {
-			c.bad = true
+		if dec.Decode(&raw) != nil || json.Unmarshal(raw, &def) != nil {
+			c.bad, c.defs = true, nil
 			return
 		}
-		if c.bytes += len(raw); c.bytes > maxCapturedTotal {
+		// each tool counts its size and a fixed part for what a decoded tool costs in memory, whatever its size
+		if c.bytes += len(raw) + toolOverhead; c.bytes > maxCapturedTotal || len(c.defs) >= maxCapturedTools {
 			c.bad, c.defs = true, nil
 			return
 		}
@@ -414,8 +426,12 @@ func (c *toolCapture) fail() {
 	c.mu.Unlock()
 }
 
-// defsFor gives the raw tools that belong to tools: the same count, with the same names in the same order.
-func (c *toolCapture) defsFor(tools []*mcp.Tool) ([]map[string]json.RawMessage, bool) {
+// defsFor gives the raw tools that belong to tools, or false. The raw tools are used only when every one of them is the tool that go-sdk
+// read: the same name in the same order and, with the numbers of its schemas read as float64 (what go-sdk does), the same fingerprint.
+// So the capture can differ from what go-sdk read only in the digits that float64 does not hold. A server can make the two parsers read
+// different answers (an event at the end of a stream without its empty line, an unusual line end, bytes after a JSON body, a message that
+// is a notification); then the capture is not used, and what the page shows and what is pinned come from one answer.
+func (c *toolCapture) defsFor(tools []*mcp.Tool, sdk []map[string]json.RawMessage) ([]map[string]json.RawMessage, bool) {
 	if c == nil {
 		return nil, false
 	}
@@ -426,11 +442,28 @@ func (c *toolCapture) defsFor(tools []*mcp.Tool) ([]map[string]json.RawMessage, 
 	}
 	for i, d := range c.defs {
 		var name string
-		if json.Unmarshal(d["name"], &name) != nil || name != tools[i].Name {
+		if json.Unmarshal(d["name"], &name) != nil || name != tools[i].Name || Fingerprint(name, floatView(d)) != Fingerprint(name, sdk[i]) {
 			return nil, false
 		}
 	}
 	return c.defs, true
+}
+
+// floatView is a raw tool with the numbers of its schemas decoded to float64 and written again, as go-sdk reads them.
+func floatView(def map[string]json.RawMessage) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(def))
+	for k, v := range def {
+		out[k] = v
+	}
+	for _, field := range []string{"inputSchema", "outputSchema"} {
+		var v any
+		if raw := def[field]; len(raw) > 0 && json.Unmarshal(raw, &v) == nil {
+			if b, err := json.Marshal(v); err == nil {
+				out[field] = b
+			}
+		}
+	}
+	return out
 }
 
 type captureTransport struct {

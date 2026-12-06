@@ -189,6 +189,24 @@ gitops:
 
 The directory layout, the Argo CD health check and an example Application are in [`deploy/argocd`](https://github.com/craftsman-apps/ambit/tree/main/deploy/argocd) in the repository.
 
+## Keep the callers' addresses
+
+By default the Gateway Service has `externalTrafficPolicy: Cluster`. A node can then send a request on to a Gateway pod on another node and replaces the caller's address with its own. The console then sees a node's address, not the person's. To keep the real address, set:
+
+```yaml
+gateway:
+  service:
+    externalTrafficPolicy: Local
+```
+
+What changes with `Local`:
+
+- The console sees each person's real address. The device sign-in page (`/cli`) shows it, the history of keys records it, and the per-address limit for `ambit key create` counts each address on its own ([API keys](api-keys.md#how-ambit-key-create-signs-in)).
+- Traffic reaches only nodes that run a Gateway pod. The load balancer must health-check the nodes, so that it sends no traffic to a node without a pod (cloud load balancers do this with the Service's health check port). Set `gateway.replicas` and pod placement so that every node the load balancer uses has a pod.
+- On some setups (for example a `NodePort` or a kind cluster with a fixed node port) a connection to a node without a Gateway pod fails.
+
+Use `Local` when your load balancer keeps the caller's address and people reach the console from outside the cluster, and you want the real address on the sign-in page and in the records. Keep `Cluster` when the pods are on few nodes and you cannot check the load balancer's health checks. The setting has no effect with `gateway.service.type: ClusterIP`. The public front door has the same setting, `frontDoor.service.externalTrafficPolicy` ([Front door](front-door.md)).
+
 ## HTTPS
 
 Create a TLS Secret of type `kubernetes.io/tls` that covers `console.host`, `llm.host` and, if MCP is on, `mcp.host` (for example with cert-manager), and name it in the values:

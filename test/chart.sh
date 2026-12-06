@@ -54,6 +54,10 @@ check 's=one("Service","ambit-router")["spec"]["ports"][0]
 assert s["port"]==9000 and s["appProtocol"]=="kubernetes.io/h2c"' "router Service is h2c on 9000"
 check 'sa=one("AgentgatewayParameters","ambit")["spec"]["serviceAccount"]["metadata"]["annotations"]
 assert sa=={"ambitproject.dev/test":"kind"}, sa' "gateway ServiceAccount carries gateway.serviceAccount.annotations"
+etp() { helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml "$@" | sed -n '/kind: AgentgatewayParameters/,/^---/p' | grep -E 'externalTrafficPolicy' | tr -d ' '; }
+[ "$(etp)" = 'externalTrafficPolicy:Cluster' ] || { echo "FAIL chart: gateway Service defaults to externalTrafficPolicy Cluster"; exit 1; }
+[ "$(etp --set gateway.service.externalTrafficPolicy=Local)" = 'externalTrafficPolicy:Local' ] || { echo "FAIL chart: gateway.service.externalTrafficPolicy=Local reaches the Service"; exit 1; }
+[ -z "$(etp --set gateway.service.type=ClusterIP --set gateway.service.externalTrafficPolicy=Local)" ] || { echo "FAIL chart: no externalTrafficPolicy on a ClusterIP gateway Service"; exit 1; }
 none=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml)
 ! grep -q 'serviceAccount:' <<<"$(sed -n '/kind: AgentgatewayParameters/,/^---/p' <<<"$none")" || { echo "FAIL chart: no serviceAccount overlay without annotations"; exit 1; }
 check 'r=one("AgentgatewayPolicy","ambit-llm-route-headers")["spec"]["traffic"]["transformation"]["request"]["remove"]

@@ -20,7 +20,12 @@ import (
 var validator = sync.OnceValues(validate.New)
 
 // InvalidChange is a change the cluster would refuse; the console answers 400 instead of opening a pull request.
-type InvalidChange struct{ Problems []string }
+type InvalidChange struct {
+	Problems []string
+	// Reason is set when the cause is the content of the file in Git, not the person's input: the refusal is then recorded
+	// under this fixed reason (see writeProposed). Empty: the person's mistake in a form, not recorded.
+	Reason string
+}
 
 func (e *InvalidChange) Error() string {
 	return "the cluster would refuse this: " + strings.Join(e.Problems, "; ")
@@ -78,6 +83,12 @@ func Manifest(kind, name string, labels, annotations map[string]string, spec any
 
 // Propose opens a pull request that writes (manifest set) or deletes (manifest nil) one object.
 func (g *GitOps) Propose(ctx context.Context, verb, kind, plural, name, by string, manifest []byte) (PullRequest, error) {
+	return g.propose(ctx, verb, kind, plural, name, by, manifest, nil)
+}
+
+// propose is Propose; basis, when set, is the file that the manifest was built from: the pull request is refused with
+// ErrBaseMoved when the file in the base branch is another one at the commit the branch starts from.
+func (g *GitOps) propose(ctx context.Context, verb, kind, plural, name, by string, manifest []byte, basis *Basis) (PullRequest, error) {
 	if manifest != nil {
 		v, err := validator()
 		if err != nil {
@@ -88,7 +99,12 @@ func (g *GitOps) Propose(ctx context.Context, verb, kind, plural, name, by strin
 			return PullRequest{}, err
 		}
 		if problems, err := v.Object(ctx, obj); err != nil || len(problems) > 0 {
-			return PullRequest{}, &InvalidChange{Problems: problems}
+			inv := &InvalidChange{Problems: problems}
+			if basis != nil && basis.Found {
+				// The input was checked before; what is left to refuse is the file in Git, or the merge of it with this change.
+				inv.Reason = reasonMergedInvalid
+			}
+			return PullRequest{}, inv
 		}
 	}
 	title := fmt.Sprintf("Ambit: %s %s %s", verb, humanKind(kind), name)
@@ -102,7 +118,7 @@ func (g *GitOps) Propose(ctx context.Context, verb, kind, plural, name, by strin
 	b.WriteString("Merging this pull request applies the change; Argo CD syncs it to the cluster. Review it like any other change.\n")
 	branch := fmt.Sprintf("%s%s-%s-%s-%d", branchPrefix, verb, strings.ToLower(kind), name, time.Now().UnixNano())
 	adds := verb == "create" || verb == "add"
-	pr, err := g.Repo.OpenPullRequest(ctx, branch, title, b.String(), FileChange{Path: g.ObjectPath(plural, name), Content: manifest, MustBeNew: adds})
+	pr, err := g.Repo.OpenPullRequest(ctx, branch, title, b.String(), FileChange{Path: g.ObjectPath(plural, name), Content: manifest, MustBeNew: adds, Basis: basis})
 	if err != nil {
 		if adds && errors.Is(err, ErrBranchExists) {
 			return PullRequest{}, ErrNameRace

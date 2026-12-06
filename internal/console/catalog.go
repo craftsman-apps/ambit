@@ -452,7 +452,14 @@ func (c *Catalog) changes(w http.ResponseWriter, r *http.Request, _ Session) {
 // propose opens a pull request for one object and answers 202; manifest nil deletes it.
 func (c *Catalog) propose(w http.ResponseWriter, r *http.Request, s Session, verb, kind, plural, name string, spec any, labels, annotations map[string]string) {
 	pr, err := c.proposeOnce(r, s, verb, kind, plural, name, spec, labels, annotations)
-	c.writeProposed(w, s, verb, kind, name, pr, err)
+	c.writeProposed(w, r, s, verb, kind, name, pr, err)
+}
+
+// proposeUpdate opens a pull request that changes one object from the spec the request read (before) to the spec it made (after),
+// on top of the file in Git (issue #611): a change that is merged and not synced yet stays.
+func (c *Catalog) proposeUpdate(w http.ResponseWriter, r *http.Request, s Session, kind, plural, name string, before, after any, labels, annotations map[string]string) {
+	pr, err := c.GitOps.ProposeUpdate(r.Context(), kind, plural, name, s.Email, before, after, labels, annotations)
+	c.writeProposed(w, r, s, "update", kind, name, pr, err)
 }
 
 func (c *Catalog) proposeOnce(r *http.Request, s Session, verb, kind, plural, name string, spec any, labels, annotations map[string]string) (PullRequest, error) {
@@ -466,27 +473,47 @@ func (c *Catalog) proposeOnce(r *http.Request, s Session, verb, kind, plural, na
 	return c.GitOps.Propose(r.Context(), verb, kind, plural, name, s.Email, manifest)
 }
 
-func (c *Catalog) writeProposed(w http.ResponseWriter, s Session, verb, kind, name string, pr PullRequest, err error) {
+// writeProposed answers for the pull request that a change made, or for the refusal. Each refusal is recorded (with the person,
+// from the session) under a fixed reason. The 502 for a read that failed is recorded too (gitops-read-failed): the change was
+// not done, and the owner rule is that every refused request is recorded. The 502 for another failure of the Git host is not.
+func (c *Catalog) writeProposed(w http.ResponseWriter, r *http.Request, s Session, verb, kind, name string, pr PullRequest, err error) {
+	refuse := func(code int, reason, msg string) {
+		noteRefused(r.Context(), refusal.ConsoleAPI, reason, "")
+		slog.Warn("pull request refused", "kind", kind, "name", name, "verb", verb, "by", s.Email, "reason", reason, "err", err)
+		writeErr(w, code, msg)
+	}
 	var invalid *InvalidChange
-	if errors.As(err, &invalid) {
+	var differs *GitDiffers
+	switch {
+	case errors.As(err, &invalid):
+		// A file in Git that the console cannot change safely, or that the merged manifest is refused because of, is a refusal that is
+		// recorded; the problems of a manifest that the person's input causes are the person's mistakes in the form, not recorded.
+		if invalid.Reason != "" {
+			refuse(http.StatusBadRequest, invalid.Reason, invalid.Error())
+			return
+		}
 		writeErr(w, http.StatusBadRequest, invalid.Error())
-		return
-	}
-	if errors.Is(err, ErrAlreadyInRepo) {
-		writeErr(w, http.StatusConflict, "The repository "+c.GitOps.Repository+" already has a file for "+name+": a pull request for it may be merged and not yet applied. Wait for the sync, or choose another name.")
-		return
-	}
-	if errors.Is(err, ErrNameRace) {
-		writeErr(w, http.StatusConflict, "Another pull request in "+c.GitOps.Repository+" already adds "+name+". Wait for it, or choose another name.")
-		return
-	}
-	if err != nil {
-		slog.Error("open pull request", "kind", kind, "name", name, "err", err)
+	case errors.As(err, &differs):
+		refuse(http.StatusConflict, "gitops-conflict", "The repository "+c.GitOps.Repository+" has a change to "+name+" that is merged and not applied to the cluster yet, and it conflicts with this one (fields: "+strings.Join(differs.Paths, ", ")+"). Wait for the sync, then try again.")
+	case errors.Is(err, ErrNotInGit):
+		refuse(http.StatusConflict, "gitops-not-in-git", "The repository "+c.GitOps.Repository+" has no file for "+name+": it was made outside Git, or a pull request that deletes it is merged and not applied yet. The console does not write it back.")
+	case errors.Is(err, ErrBaseMoved):
+		refuse(http.StatusConflict, "gitops-base-moved", "The repository "+c.GitOps.Repository+" changed while the pull request was prepared. Try again.")
+	case errors.Is(err, ErrAlreadyInRepo):
+		refuse(http.StatusConflict, "gitops-already-in-git", "The repository "+c.GitOps.Repository+" already has a file for "+name+": a pull request for it may be merged and not yet applied. Wait for the sync, or choose another name.")
+	case errors.Is(err, ErrNameRace):
+		refuse(http.StatusConflict, "gitops-name-race", "Another pull request in "+c.GitOps.Repository+" already adds "+name+". Wait for it, or choose another name.")
+	case errors.Is(err, ErrGitRead):
+		slog.Error("read the file of the object in the repository", "kind", kind, "name", name, "by", s.Email, "err", err)
+		noteRefused(r.Context(), refusal.ConsoleAPI, "gitops-read-failed", "")
+		writeErr(w, http.StatusBadGateway, "could not read the file of "+name+" in "+c.GitOps.Repository+": "+err.Error())
+	case err != nil:
+		slog.Error("open pull request", "kind", kind, "name", name, "by", s.Email, "err", err)
 		writeErr(w, http.StatusBadGateway, "could not open a pull request in "+c.GitOps.Repository+": "+err.Error())
-		return
+	default:
+		slog.Info("pull request opened", "kind", kind, "name", name, "verb", verb, "by", s.Email, "url", pr.URL)
+		writeJSON(w, http.StatusAccepted, Proposed{PullRequest: pr})
 	}
-	slog.Info("pull request opened", "kind", kind, "name", name, "verb", verb, "by", s.Email, "url", pr.URL)
-	writeJSON(w, http.StatusAccepted, Proposed{PullRequest: pr})
 }
 
 func (c *Catalog) load(r *http.Request) ([]v1.Model, []v1.AccessRule, error) {
@@ -774,7 +801,7 @@ func (c *Catalog) createRule(w http.ResponseWriter, r *http.Request, s Session) 
 			writeFieldErr(w, badField("displayName", "%s", errNoFreeName.Error()))
 			return
 		}
-		c.writeProposed(w, s, "create", "AccessRule", in.Name, pr, err)
+		c.writeProposed(w, r, s, "create", "AccessRule", in.Name, pr, err)
 		return
 	}
 	if !c.refuseDuplicate(w, r, ar.Spec, "") {
@@ -836,6 +863,7 @@ func (c *Catalog) updateRule(w http.ResponseWriter, r *http.Request, s Session) 
 	if !ok {
 		return
 	}
+	before := *ar.Spec.DeepCopy()
 	servers := ar.Spec.Servers
 	if in.Servers != nil {
 		servers = in.Servers
@@ -857,7 +885,7 @@ func (c *Catalog) updateRule(w http.ResponseWriter, r *http.Request, s Session) 
 		return
 	}
 	if c.GitOps != nil {
-		c.propose(w, r, s, "update", "AccessRule", "accessrules", ar.Name, ar.Spec, ar.Labels, consoleAnnotations(ar.Annotations))
+		c.proposeUpdate(w, r, s, "AccessRule", "accessrules", ar.Name, before, ar.Spec, ar.Labels, consoleAnnotations(ar.Annotations))
 		return
 	}
 	if ar.Annotations == nil {

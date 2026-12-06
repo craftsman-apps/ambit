@@ -25,6 +25,11 @@ func priceFixture(t *testing.T, gitops bool) (http.Handler, client.Client, *Auth
 	repo := &recordingRepo{}
 	if gitops {
 		cat.GitOps = &GitOps{Repo: repo, Repository: "acme/config", Branch: "main", Dir: "ambit"}
+		// the Model is in the repository as it is in the cluster
+		var m v1.Model
+		_ = c.Get(context.Background(), client.ObjectKey{Namespace: testNS, Name: "gpt"}, &m)
+		file, _ := Manifest("Model", "gpt", m.Labels, nil, m.Spec)
+		repo.existing = map[string]string{"ambit/models/gpt.yaml": string(file)}
 	}
 	return NewServer(a, testSPA, LoginOptions{}, cat), c, a, repo
 }
@@ -131,6 +136,8 @@ func TestPriceEditKeepsMissingCredentialsRef(t *testing.T) {
 		Spec: v1.ModelSpec{Provider: "Bedrock", Model: "anthropic.claude-sonnet-4-5-20250929-v1:0"}}); err != nil {
 		t.Fatal(err)
 	}
+	file, _ := Manifest("Model", "claude", nil, nil, v1.ModelSpec{Provider: "Bedrock", Model: "anthropic.claude-sonnet-4-5-20250929-v1:0"})
+	repo.existing["ambit/models/claude.yaml"] = string(file)
 	r := do(t, h, "PUT", "/api/models/claude/price", user(a, "user10@example.com", RoleAdmin), map[string]string{"inputPerMillionTokens": "3", "outputPerMillionTokens": "15"})
 	if r.Code != http.StatusAccepted || len(repo.files) != 1 {
 		t.Fatalf("%d %s", r.Code, r.Body)

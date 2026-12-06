@@ -190,6 +190,9 @@ func readParts(def map[string]json.RawMessage) toolParts {
 const (
 	maxDefinition  = 32 << 10
 	maxDefinitions = 512 << 10
+	// maxReadDefinitions bounds the definitions of one read, before pinTools fits them to the pins: a server with thousands of tools of
+	// 32 KiB must not fill the controller's memory, and the console's answer for a per-person server (read with a 4 MiB limit) must fit.
+	maxReadDefinitions = 2 << 20
 )
 
 // maxDescription is the longest description kept in a Server's status (Tool.Description, shown in lists). The full text is in the
@@ -223,11 +226,36 @@ func ToolDefinition(def map[string]json.RawMessage, max int) string {
 	if len(t.bad) > 0 {
 		m["invalid"] = t.bad
 	}
-	b, _ := json.Marshal(m)
+	// No HTML escaping: json.Marshal writes each "<", ">" and "&" as a 6-byte escape, which makes a definition up to 6 times the text of
+	// the tool. The page shows the real characters. (The fingerprint is made apart, from the parts.)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(m) // a map of decoded JSON always encodes
+	b := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	if len(b) > max {
 		return omittedDefinition(len(b))
 	}
 	return string(b)
+}
+
+// boundDefinitions keeps the definitions of a read up to maxReadDefinitions in total, the smallest first; the others become the marker of
+// an omitted definition (their size is kept), which the approval screen says and which an approval refuses, like one above maxDefinition.
+func boundDefinitions(tools []v1.Tool) {
+	order := make([]int, len(tools))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool { return len(tools[order[a]].Definition) < len(tools[order[b]].Definition) })
+	used := 0
+	for _, i := range order {
+		d := tools[i].Definition
+		if used+len(d) > maxReadDefinitions && !DefinitionOmitted(d) {
+			d = omittedDefinition(len(d))
+		}
+		used += len(d)
+		tools[i].Definition = d
+	}
 }
 
 func omittedDefinition(n int) string {
@@ -423,6 +451,7 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 		}
 		out = append(out, vt)
 	}
+	boundDefinitions(out)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }

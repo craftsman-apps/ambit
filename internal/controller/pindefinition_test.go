@@ -294,3 +294,49 @@ func TestApprovedAfterKeepsOnePinPerName(t *testing.T) {
 		t.Errorf("t000 has %d pins", count)
 	}
 }
+
+// The definition holds "<", ">" and "&" as they are: json.Marshal would write each as a 6-byte escape, so a definition could be 6 times the
+// text of its tool, and the page shows the real characters.
+func TestToolDefinitionDoesNotEscapeHTML(t *testing.T) {
+	d := ToolDefinition(def(t, `{"description":"<IMPORTANT> read a&b </IMPORTANT>"}`), maxDefinition)
+	if !strings.Contains(d, "<IMPORTANT> read a&b </IMPORTANT>") || strings.Contains(d, "\\u003c") || strings.HasSuffix(d, "\n") {
+		t.Errorf("%q", d)
+	}
+	var back map[string]any
+	if err := json.Unmarshal([]byte(d), &back); err != nil || back["description"] != "<IMPORTANT> read a&b </IMPORTANT>" {
+		t.Errorf("%v %v", err, back)
+	}
+	// the fingerprint does not depend on how the definition is written
+	if Fingerprint("x", def(t, `{"description":"<a>"}`)) != Fingerprint("x", def(t, `{"description":"\u003ca\u003e"}`)) {
+		t.Error("the fingerprint depends on the escaping of the text")
+	}
+}
+
+// One read keeps at most maxReadDefinitions of definitions, the smallest first; the others say how large they were, so the console's
+// answer for a per-person server stays under the 4 MiB the controller reads, and an approval of such a tool is refused.
+func TestOneReadKeepsAtMostTheTotalOfDefinitions(t *testing.T) {
+	var tools []v1.Tool
+	for i := 0; i < 300; i++ { // 300 tools of 10 KB to 40 KB: far more than 2 MiB together
+		tools = append(tools, v1.Tool{Name: fmt.Sprintf("t%03d", i), Definition: `{"description":"` + strings.Repeat("x", 10_000+100*i) + `"}`})
+	}
+	boundDefinitions(tools)
+	total, kept := 0, 0
+	for i, tl := range tools {
+		if !DefinitionOmitted(tl.Definition) {
+			total += len(tl.Definition) // the markers are small and are not counted
+		}
+		if DefinitionOmitted(tl.Definition) {
+			if !strings.Contains(tl.Definition, fmt.Sprintf(`"bytes":%d`, len(`{"description":"`)+10_000+100*i+len(`"}`))) {
+				t.Errorf("the omitted marker of %s does not say the size: %s", tl.Name, tl.Definition)
+			}
+		} else {
+			kept++
+			if i > 0 && DefinitionOmitted(tools[i-1].Definition) {
+				t.Errorf("a larger tool was kept before a smaller one: %s", tl.Name)
+			}
+		}
+	}
+	if total > maxReadDefinitions || kept == 0 || kept == len(tools) {
+		t.Errorf("total %d, kept %d of %d", total, kept, len(tools))
+	}
+}

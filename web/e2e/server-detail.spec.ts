@@ -107,8 +107,8 @@ test.describe("MCP server page", () => {
     const bare = { ...github, toolChanges: [{ name: "create_issue", kind: "changed", fields: [], notRecorded: true }] };
     await setup(page, { seen, servers: [bare, timeSrv] });
     await page.goto("/servers/github");
-    await expect(page.getByTestId("section-tools").getByRole("button", { name: "Approve changed tools" })).toBeDisabled();
-    await expect(page.getByTestId("changed-tools")).toContainText("These tools cannot be approved until then.");
+    await expect(page.getByTestId("section-tools").getByRole("button", { name: "Approve the shown tools" })).toBeDisabled();
+    await expect(page.getByTestId("changed-tools")).toContainText("stays hidden");
     expect(seen.some((s) => s.path === "/api/servers/github/approve-tools")).toBe(false);
   });
 
@@ -117,10 +117,28 @@ test.describe("MCP server page", () => {
     const big = { ...github, toolChanges: [{ name: "create_issue", kind: "changed", fields: [], tooLarge: 36406 }] };
     await setup(page, { seen, servers: [big, timeSrv] });
     await page.goto("/servers/github");
-    await expect(page.getByTestId("section-tools").getByRole("button", { name: "Approve changed tools" })).toBeDisabled();
-    await expect(page.getByTestId("change-create_issue")).toContainText("36406 bytes, too large to show");
-    await expect(page.getByTestId("change-create_issue")).toContainText("status patch");
+    await expect(page.getByTestId("section-tools").getByRole("button", { name: "Approve the shown tools" })).toBeDisabled();
+    await expect(page.getByTestId("change-create_issue")).toContainText("36406 bytes and is not shown");
+    await expect(page.getByTestId("change-create_issue")).toContainText("status patch that nobody can read first");
+    await expect(page.getByTestId("changed-tools")).toContainText("stay hidden): create_issue");
     expect(seen.some((s) => s.path === "/api/servers/github/approve-tools")).toBe(false);
+  });
+
+  test("the shown tools are approved and the tool that is not shown is named as waiting, with the reason (issue 668)", async ({ page }) => {
+    const seen: NonNullable<Setup["seen"]> = [];
+    const mixed = { ...github, changedTools: ["create_issue", "list_issues", "merge_pr"], toolChanges: [
+      { name: "create_issue", kind: "changed", fields: [{ name: "description", now: '"a"', was: '"b"', changed: true }] },
+      { name: "list_issues", kind: "changed", fields: [], tooLarge: 3046 },
+      { name: "merge_pr", kind: "new", fields: [], tooLarge: 90000 }] };
+    await setup(page, { seen, servers: [mixed, timeSrv] });
+    await page.goto("/servers/github");
+    const approve = page.getByTestId("section-tools").getByRole("button", { name: "Approve the shown tools" });
+    await expect(approve).toBeEnabled();
+    await expect(page.getByTestId("changed-tools")).toContainText("stay hidden): list_issues, merge_pr");
+    await expect(page.getByTestId("changed-tools")).toContainText("The MCP server must make merge_pr shorter");
+    await expect(page.getByTestId("changed-tools")).toContainText("list_issues fits in 32 KiB but the total for this server is full");
+    await approve.click();
+    await expect.poll(() => seen.some((s) => s.method === "POST" && s.path === "/api/servers/github/approve-tools")).toBe(true);
   });
 
   test("text that differs only by a hidden character is shown with the character (issue 668)", async ({ page }) => {

@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/big"
 	"mime"
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -451,6 +453,7 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 		slog.Warn("tools: the raw tools/list answer is not the answer that was read; numbers beyond float64 are not seen", "tools", len(tools))
 	}
 	var out []v1.Tool
+	listedBefore := map[string]int{}
 	for i, tool := range tools {
 		def := sdk[i] // the tool as JSON, as ambit-guard sees it
 		if ok {
@@ -458,6 +461,12 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 		}
 		vt := v1.Tool{Name: tool.Name, Description: shortDescription(tool.Description), Fingerprint: Fingerprint(tool.Name, def),
 			LegacyFingerprint: LegacyFingerprint(tool.Name, tool.Description, def["inputSchema"])}
+		// Without the raw capture the numbers are float64: two definitions of one name that differ only in an integer beyond 2^53 would have
+		// one fingerprint and count as one (#686). A name that is listed again is then made different, so it counts as a clash and is hidden.
+		if n := listedBefore[tool.Name]; n > 0 && !ok {
+			vt.Fingerprint += "/listed-again-" + strconv.Itoa(n)
+		}
+		listedBefore[tool.Name]++
 		vt.Definition = ToolDefinition(def, maxDefinition) // the total for a server is kept by fitDefinitions, which knows the pins
 		if a := tool.Annotations; a != nil {
 			ro := a.ReadOnlyHint
@@ -469,6 +478,54 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 	boundDefinitions(out)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// dropDuplicateTools makes the list of a read have one entry per name (#675). The reconciler, the guard and the pins are all by name, so
+// a name with two definitions has no one definition to approve. A name that is listed twice with the same fingerprint counts once. A name
+// listed with different fingerprints is left out whole: it is not pinned, not shown for approval, and the gateway refuses calls to it; the
+// names are returned (sorted) so the Server can say why.
+func dropDuplicateTools(tools []v1.Tool) (kept []v1.Tool, clashing []string) {
+	clash := ClashingNames(tools)
+	seen := map[string]bool{}
+	for _, t := range tools {
+		if clash[t.Name] || seen[t.Name] {
+			continue
+		}
+		seen[t.Name] = true
+		kept = append(kept, t)
+	}
+	return kept, slices.Sorted(maps.Keys(clash))
+}
+
+// ClashingNames are the names that a list has more than once with different fingerprints.
+func ClashingNames(tools []v1.Tool) map[string]bool {
+	first := map[string]string{}
+	clash := map[string]bool{}
+	for _, t := range tools {
+		if fp, ok := first[t.Name]; !ok {
+			first[t.Name] = t.Fingerprint
+		} else if fp != t.Fingerprint {
+			clash[t.Name] = true
+		}
+	}
+	return clash
+}
+
+// duplicateToolsMessage is the message of the ToolsRead condition when names were left out (the names come from the server: shown quoted
+// and cut, at most five).
+func duplicateToolsMessage(names []string) string {
+	var shown []string
+	for i, n := range names {
+		if i == 5 {
+			shown = append(shown, fmt.Sprintf("and %d more", len(names)-5))
+			break
+		}
+		if len(n) > 60 {
+			n = n[:60] + "..."
+		}
+		shown = append(shown, strconv.Quote(n))
+	}
+	return "the server lists these tool names more than once with different definitions, so they are hidden and cannot be approved: " + strings.Join(shown, ", ")
 }
 
 // toolCapture collects the tools of the tools/list answers that pass an HTTP client, as raw JSON objects, in the order of the answers.

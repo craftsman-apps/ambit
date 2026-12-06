@@ -98,7 +98,7 @@ func TestDefinitionsOfManyLargeQuoteHeavyToolsFitInTheObject(t *testing.T) {
 		t.Errorf("the status is %d bytes", len(b))
 	}
 	kept, omitted := 0, 0
-	for _, tl := range got {
+	for _, tl := range s.Status.Tools { // pinTools works on its own copy of the list
 		if DefinitionOmitted(tl.Definition) {
 			omitted++
 		} else {

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { type Setup, github, requests, server, setup, snap, panel, row, signInIfLive, timeSrv } from "./detail-mock";
+import { type Setup, github, requests, server, setup, snap, panel, row, signInIfLive, timeSrv, wiki } from "./detail-mock";
 
 // The MCP server page (issue 479): list, panel, page, tools and their states, test snippet, history, requests. The kit's contract is in detail-kit.spec.ts.
 test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
@@ -202,6 +202,19 @@ test.describe("MCP server page", () => {
     await expect(page.getByTestId("problems")).toContainText("Tool pinning is off");
     await expect(page.getByTestId("tool-search")).toContainText("Not pinned");
     await expect(page.getByRole("button", { name: "Approve changed tools" })).toHaveCount(0);
+  });
+
+  test("a server that lists a tool name twice shows why the name is hidden, for a shared and for a per-person server (issue 675)", async ({ page }) => {
+    const msg = 'the server lists these tool names more than once with different definitions, so they are hidden and cannot be approved: "export"';
+    const shared = { ...wiki, toolsRead: "False", toolsReadReason: "DuplicateToolName", toolsReadMessage: msg };
+    const perPerson = { ...github, changedTools: [], toolChanges: [], toolsRead: "False", toolsReadReason: "DuplicateToolName", toolsReadMessage: msg };
+    await setup(page, { servers: [shared, perPerson, timeSrv] });
+    await page.goto("/servers/wiki");
+    await expect(page.getByTestId("tools-duplicate")).toContainText('more than once with different definitions');
+    await expect(page.getByTestId("tools-duplicate")).toContainText('"export"');
+    await page.goto("/servers/github");
+    await expect(page.getByTestId("tools-duplicate")).toContainText('"export"');
+    await expect(page.getByTestId("reader-github")).not.toContainText("could not read the tools");
   });
 
   test("a viewer does not get the approve button, and a server no rule names says it is closed", async ({ page }) => {

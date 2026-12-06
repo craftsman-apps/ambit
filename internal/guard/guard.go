@@ -249,13 +249,42 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 	if err := json.Unmarshal(result["tools"], &tools); err != nil || bytes.Equal(bytes.TrimSpace(result["tools"]), []byte("null")) {
 		return withhold()
 	}
+	// A name listed twice with different definitions has no definition that was approved: every entry of it is hidden (#675). Identical
+	// entries count once.
+	firstFP := map[string]string{}
+	clash := map[string]bool{}
+	for _, t := range tools {
+		var name string
+		_ = json.Unmarshal(t["name"], &name)
+		fp := controller.Fingerprint(name, t)
+		if first, ok := firstFP[name]; !ok {
+			firstFP[name] = fp
+		} else if first != fp {
+			clash[name] = true
+		}
+	}
 	keep := tools[:0:0]
+	listed := map[string]bool{}
 	for _, t := range tools {
 		var name, desc string
 		_ = json.Unmarshal(t["name"], &name)
 		_ = json.Unmarshal(t["description"], &desc)
+		if clash[name] {
+			slog.Warn("guard: hid a tool name that the server lists twice with different definitions", "tool", name)
+			continue
+		}
+		if listed[name] {
+			continue
+		}
+		listed[name] = true
 		server, tool := split(name, resp.ServiceNames)
-		approved, _, pinned := g.Pins.Pins(ctx, server)
+		approved, current, pinned := g.Pins.Pins(ctx, server)
+		if pinned && current[tool] == "" {
+			// The controller did not list this name in its last read (it lists a name that has two definitions in no way), so a call to it
+			// is refused: the list must not offer it either (a second page of the list can hold the other definition, #675).
+			slog.Warn("guard: hid a tool that the controller did not list", "server", server, "tool", tool)
+			continue
+		}
 		// A legacy approval (made before 0.5.0) is accepted until the controller moves it to the new fingerprint, which it does on its next
 		// read of the server's tools if the legacy fingerprint still matches (issue 299). Only for a tool that has no title, output schema or
 		// annotations beyond the defaults: the legacy approval did not cover those, so a tool with them waits for an approval (#676).

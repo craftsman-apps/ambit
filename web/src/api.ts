@@ -70,7 +70,7 @@ export type ToolField = { name: string; now: string; was?: string; changed: bool
 export type ToolChange = { name: string; kind: "new" | "changed"; fields: ToolField[]; noEarlier?: boolean; tooLarge?: number; notRecorded?: boolean };
 export type ServerView = {
   name: string; displayName: string; image: string; url: string; connection: string; transport: string; ready: string; message: string;
-  tools: Tool[]; reader?: string; toolsReadAt?: string; toolsRead?: string; toolsReadMessage?: string; requestedBy: string; approvedBy: string; addedBy?: string; gitManaged: boolean; rules: string[]; changedTools: string[]; toolChanges?: ToolChange[]; toolsVersion: string; toolPinningOff: boolean; frontDoor?: boolean;
+  tools: Tool[]; reader?: string; toolsReadAt?: string; toolsRead?: string; toolsReadMessage?: string; toolsReadReason?: string; requestedBy: string; approvedBy: string; addedBy?: string; gitManaged: boolean; rules: string[]; changedTools: string[]; toolChanges?: ToolChange[]; toolsVersion: string; toolPinningOff: boolean; frontDoor?: boolean;
 };
 export type RequestView = {
   name: string; serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string;

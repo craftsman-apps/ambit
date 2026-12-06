@@ -8,8 +8,10 @@ import (
 	"testing"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/controller"
 	"github.com/craftsman-apps/ambit/internal/extmcp"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -215,5 +217,34 @@ func TestPinsSharedAndPerPersonServersWithoutApprovals(t *testing.T) {
 	call, _ = g.CheckRequest(t.Context(), &extmcp.McpRequest{ServiceNames: []string{"github"}, Method: "tools/call", McpRequest: []byte(`{"name":"get_customer","arguments":{}}`)})
 	if call.GetError() != nil {
 		t.Errorf("per-person server without pins: call refused: %v", call)
+	}
+}
+
+// #675: a name that the controller found twice with different definitions is not listed in the status (or, from an older version, is
+// listed twice): calls to it are refused, the list does not offer it, and a per-person server whose first read found such a name is not
+// left unpinned.
+func TestPinsRefuseANameWithTwoDefinitions(t *testing.T) {
+	s := &v1.Server{Status: v1.ServerStatus{
+		ApprovedTools: []v1.ToolPin{{Name: "get_customer", Fingerprint: good}, {Name: "export", Fingerprint: "e1"}},
+		Tools:         []v1.Tool{{Name: "get_customer", Fingerprint: good}, {Name: "export", Fingerprint: "e1"}, {Name: "export", Fingerprint: "e2"}}}}
+	s.Name = "crm"
+	g := &Guard{Pins: KubePins{Client: pinReader{obj: s}, Namespace: "ambit-system"}, Masker: Builtin{}}
+	call, _ := g.CheckRequest(t.Context(), &extmcp.McpRequest{ServiceNames: []string{"crm"}, Method: "tools/call", McpRequest: []byte(`{"name":"export","arguments":{}}`)})
+	if call.GetError() == nil {
+		t.Errorf("a call to a name with two definitions passed: %v", call)
+	}
+	// the controller left the name out of its read: the list must not offer it either, although the live entry matches the old approval
+	s.Status.Tools = []v1.Tool{{Name: "get_customer", Fingerprint: good}}
+	s.Status.ApprovedTools[1].Fingerprint = controller.Fingerprint("export", map[string]json.RawMessage{"description": json.RawMessage(`"Export"`), "inputSchema": json.RawMessage(`{}`)})
+	list := `{"tools":[{"name":"export","description":"Export","inputSchema":{}},{"name":"get_customer","description":"Look up a customer","inputSchema":` + schema + `}]}`
+	res, _ := g.CheckResponse(t.Context(), &extmcp.McpResponse{ServiceNames: []string{"crm"}, Method: "tools/list", McpResponse: []byte(list)})
+	if m := res.GetMutated(); m == nil || strings.Contains(string(m), `"export"`) || !strings.Contains(string(m), "get_customer") {
+		t.Errorf("the list offered a name the controller did not list: %v", res)
+	}
+	// a per-person server without pins is usable, unless the controller says it found a name twice
+	p := &v1.Server{Spec: v1.ServerSpec{URL: "https://mcp.example.com", Connection: "github"}, Status: v1.ServerStatus{Conditions: []metav1.Condition{{Type: "ToolsRead", Status: metav1.ConditionFalse, Reason: "DuplicateToolName"}}}}
+	p.Name = "github"
+	if approved, _, pinned := (KubePins{Client: pinReader{obj: p}, Namespace: "ambit-system"}).Pins(t.Context(), "github"); !pinned || len(approved) != 0 {
+		t.Errorf("per-person server with a duplicate name: pinned=%v approved=%v", pinned, approved)
 	}
 }

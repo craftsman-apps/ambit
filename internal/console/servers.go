@@ -58,8 +58,10 @@ type ServerView struct {
 	// ToolsRead is the ToolsRead condition's status ("True", "False") and message; empty when the condition does not apply.
 	ToolsRead        string `json:"toolsRead,omitempty"`
 	ToolsReadMessage string `json:"toolsReadMessage,omitempty"`
-	RequestedBy      string `json:"requestedBy"`
-	ApprovedBy       string `json:"approvedBy"`
+	// ToolsReadReason is the reason of that condition (for example "ReadFailed", "DuplicateToolName").
+	ToolsReadReason string `json:"toolsReadReason,omitempty"`
+	RequestedBy     string `json:"requestedBy"`
+	ApprovedBy      string `json:"approvedBy"`
 	// AddedBy is the admin who added the server directly, with no request and no approval; then RequestedBy and ApprovedBy are empty.
 	AddedBy    string `json:"addedBy"`
 	GitManaged bool   `json:"gitManaged"`
@@ -211,7 +213,7 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 			v.ToolsReadAt = &cond.LastTransitionTime.Time
 		}
 		if cond := meta.FindStatusCondition(s.Status.Conditions, "ToolsRead"); cond != nil {
-			v.ToolsRead, v.ToolsReadMessage = string(cond.Status), cond.Message
+			v.ToolsRead, v.ToolsReadMessage, v.ToolsReadReason = string(cond.Status), cond.Message, cond.Reason
 		}
 		for _, ar := range rules {
 			if slices.ContainsFunc(ar.Spec.Servers, func(sa v1.ServerAccess) bool { return sa.Name == s.Name }) {
@@ -433,6 +435,11 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 	if len(changed) == 0 {
 		c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "no tool is waiting for approval"}, &srv)
 		writeErr(w, http.StatusConflict, "no tool of "+srv.Name+" is waiting for approval")
+		return
+	}
+	if clash := controller.ClashingNames(srv.Status.Tools); len(clash) > 0 { // the controller leaves such names out; a status from an older version may have them
+		c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "a tool name is listed twice with different definitions"}, &srv)
+		writeErr(w, http.StatusConflict, "The tool list of "+srv.Name+" has a tool name twice with different definitions, so no definition can be approved. Wait for the controller to read the tools again; if this stays so, the MCP server must list each tool name once.")
 		return
 	}
 	// An approval covers every field of a definition, so it covers only the tools whose definition was recorded and shown. A changed tool

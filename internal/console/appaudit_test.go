@@ -628,11 +628,11 @@ func TestToolApprovalWithOnlyOmittedToolsChangesNothing(t *testing.T) {
 	}
 }
 
-// A name that appears twice with one omitted tool keeps its old pin (the last one, which the guard uses) and gets no new one.
+// A name whose tool is omitted keeps all its old pins and gets no new one (a name listed twice with different definitions is refused: see TestToolApprovalRefusesANameWithTwoDefinitions).
 func TestToolApprovalWithADuplicateNameAndAnOmittedToolKeepsTheOldPins(t *testing.T) {
 	h, c, a, _ := appAuditFixture(t, nil)
 	admin := user(a, "user10@example.com", RoleAdmin)
-	setTools(t, c, []v1.Tool{{Name: "dup", Fingerprint: "d2", Definition: `{"name":"dup"}`}, {Name: "dup", Fingerprint: "d3", Definition: tooLargeDef}, {Name: "other", Fingerprint: "o2", Definition: `{"name":"other"}`}},
+	setTools(t, c, []v1.Tool{{Name: "dup", Fingerprint: "d3", Definition: tooLargeDef}, {Name: "other", Fingerprint: "o2", Definition: `{"name":"other"}`}},
 		[]v1.ToolPin{{Name: "dup", Fingerprint: "d0"}, {Name: "dup", Fingerprint: "d1"}, {Name: "other", Fingerprint: "o1"}})
 	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
 	if r.Code != http.StatusOK {
@@ -677,7 +677,7 @@ func TestToolsVersionCoversWhetherADefinitionIsShown(t *testing.T) {
 func TestToolApprovalAnswersWithEmptyWaitingAndOneNamePerTool(t *testing.T) {
 	h, c, a, _ := appAuditFixture(t, nil)
 	admin := user(a, "user10@example.com", RoleAdmin)
-	setTools(t, c, []v1.Tool{{Name: "dup", Fingerprint: "d2", Definition: `{"description":"1"}`}, {Name: "dup", Fingerprint: "d3", Definition: `{"description":"2"}`}},
+	setTools(t, c, []v1.Tool{{Name: "dup", Fingerprint: "d2", Definition: `{"description":"1"}`}, {Name: "dup", Fingerprint: "d2", Definition: `{"description":"1"}`}},
 		[]v1.ToolPin{{Name: "dup", Fingerprint: "d1"}})
 	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
 	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"approved":["dup"]`) || !strings.Contains(r.Body.String(), `"waiting":[]`) {
@@ -693,6 +693,31 @@ func TestToolApprovalRefusalForASmallOmittedToolDoesNotAskForAShorterTool(t *tes
 	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
 	if r.Code != http.StatusConflict || strings.Contains(r.Body.String(), "must make it shorter") || !strings.Contains(r.Body.String(), "total for this server is full") {
 		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+}
+
+// #675: a status with a tool name twice with different definitions (from an older version) is not approved: the approval would write two
+// pins for one name. The version is the one that the page showed for that status.
+func TestToolApprovalRefusesANameWithTwoDefinitions(t *testing.T) {
+	h, c, a, sink := appAuditFixture(t, nil)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	var srv v1.Server
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil {
+		t.Fatal(err)
+	}
+	srv.Status.Tools = []v1.Tool{{Name: "get_current_time", Fingerprint: "new"}, {Name: "get_current_time", Fingerprint: "other"}}
+	if err := c.Status().Update(t.Context(), &srv); err != nil {
+		t.Fatal(err)
+	}
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "twice with different definitions") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if got := sink.last(); got["ambit.app.action"] != "tools-approve-refused" || got["ambit.app.refused_reason"] != "a tool name is listed twice with different definitions" {
+		t.Errorf("record: %v", got)
+	}
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil || len(srv.Status.ApprovedTools) != 1 || srv.Status.ApprovedTools[0].Fingerprint != "old" {
+		t.Fatalf("pins %+v %v", srv.Status.ApprovedTools, err)
 	}
 }
 

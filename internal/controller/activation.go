@@ -441,8 +441,8 @@ func (r *Reconciler) runSteps(ctx context.Context, steps []step, changing bool, 
 		if err := r.urgent(ctx); err != nil {
 			return nil, ran, err
 		}
-	} else if err := r.applyOffboarding(ctx); err != nil { // audit-only mode writes the access log first: its failure must not hold this back
-		return nil, ran, err
+	} else {
+		r.applyOffboarding(ctx) // audit-only mode writes the access log first: its failure must not hold this back
 	}
 	for _, s := range steps {
 		var seen nackSeen

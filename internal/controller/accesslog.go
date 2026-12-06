@@ -229,9 +229,7 @@ type logState struct {
 // ambit-offboarded as it is now, the pass's deletions, and ambit-access-log when it was deleted (with the values
 // it was last written with). It runs before the steps of a change and on every poll of the gate.
 func (r *Reconciler) urgent(ctx context.Context) error {
-	if err := r.applyOffboarding(ctx); err != nil {
-		return err
-	}
+	r.applyOffboarding(ctx)
 	if r.deletions != nil {
 		if err := r.deletions(ctx); err != nil {
 			return err
@@ -267,14 +265,16 @@ func (r *Reconciler) urgent(ctx context.Context) error {
 }
 
 // applyOffboarding writes the policy that refuses deactivated people, from ambit-offboarded as it is now. It needs nothing else:
-// no access log, no audit-only room, no other object of the pass.
-func (r *Reconciler) applyOffboarding(ctx context.Context) error {
+// no access log, no audit-only room, no other object of the pass. An error is logged and does not stop the pass: the step
+// "authorization" writes the policy again and reports the error, and the objects and deletions after it must still run.
+func (r *Reconciler) applyOffboarding(ctx context.Context) {
 	p, err := r.offboarding(ctx)
-	if err != nil || p == nil {
-		return err
+	if err == nil && p != nil {
+		_, _, err = r.applyAll(ctx, []*unstructured.Unstructured{p}, map[string]metav1.Condition{})
 	}
-	_, _, err = r.applyAll(ctx, []*unstructured.Unstructured{p}, map[string]metav1.Condition{})
-	return err
+	if err != nil {
+		log.FromContext(ctx).Error(err, "apply the offboarding policy")
+	}
 }
 
 // accessLogSyncFailed counts the writes of the refusal lists into the access log that failed (the next pass tries again).

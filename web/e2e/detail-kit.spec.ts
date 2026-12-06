@@ -155,6 +155,49 @@ test.describe("tablet and phone", () => {
     await expect(row(page, "eng-time")).toBeFocused();
   });
 
+  // Issue 619: Esc goes Back, and the popstate event comes later. A control that the user focuses in between keeps the focus.
+  test("focus that the user moved to another control after Esc stays there when Back arrives", async ({ page }) => {
+    await page.addInitScript(() => { const back = history.back.bind(history); history.back = () => { setTimeout(back, 300); }; });
+    await setup(page);
+    await page.goto("/models");
+    await row(page, "free-model").locator("td").nth(1).click();
+    await expect(panel(page).getByRole("heading", { name: "Free model" })).toBeVisible();
+    await row(page, "free-model").focus();
+    await page.keyboard.press("Escape");
+    const add = page.getByRole("button", { name: "Add model" });
+    await add.focus(); // the user's own move, before Back is done
+    await expect(page).toHaveURL(/\/models$/);
+    await expect(panel(page)).toHaveCount(0);
+    await page.waitForTimeout(200); // the effects of the render in which ?model= is gone have run
+    await expect(add).toBeFocused();
+  });
+
+  // Issue 619: Back that leaves the same selection must not leave the close guard set: the next Esc closes the panel.
+  test("when Back leaves the same selection, the next Esc still closes the panel", async ({ page }) => {
+    // The first Back does not leave the entry (the address and the selection stay, a popstate event comes); the next ones are real.
+    await page.addInitScript(() => {
+      const back = history.back.bind(history);
+      let first = true;
+      history.back = () => {
+        if (!first) { back(); return; }
+        first = false;
+        setTimeout(() => window.dispatchEvent(new PopStateEvent("popstate", { state: history.state })), 50);
+      };
+    });
+    await setup(page);
+    await page.goto("/models");
+    await row(page, "free-model").locator("td").nth(1).click();
+    await expect(page).toHaveURL(/\?model=free-model$/);
+    await row(page, "free-model").focus();
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+    await expect(page).toHaveURL(/\?model=free-model$/); // that Back did not close it
+    await row(page, "free-model").focus();
+    await page.keyboard.press("Escape"); // the guard is not stuck: close() runs again
+    await expect(page).toHaveURL(/\/models$/);
+    await expect(panel(page)).toHaveCount(0);
+  });
+
   test("on a phone the hidden models panel does not take the arrow keys", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 });
     await setup(page);

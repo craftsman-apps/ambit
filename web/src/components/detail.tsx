@@ -95,11 +95,16 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
   // tablet drawer gives focus back to where it was before it opened when it closes: a timer set at Esc can run before that
   // and lose to it. This effect runs after the drawer's own clean-up, in the render where ?param is gone.
   const returnTo = useRef<string | undefined>(undefined);
+  // Until the address changes, the request to focus the row can be cancelled (issue 619): by the user moving the focus to a control
+  // outside the panel (focusin), and by a Back that arrives with the same selection (onResolved). Both listeners end with it.
+  const endWatch = useRef<(() => void) | undefined>(undefined);
+  const forgetReturn = () => { endWatch.current?.(); endWatch.current = undefined; returnTo.current = undefined; };
   useEffect(() => {
     closed.current = undefined;
     if (selected === undefined && returnTo.current) document.querySelector<HTMLElement>(`[data-row="${CSS.escape(returnTo.current)}"]`)?.focus();
-    returnTo.current = undefined;
-  }, [selected]);
+    forgetReturn();
+  }, [selected]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => forgetReturn, []); // eslint-disable-line react-hooks/exhaustive-deps
   // F8: the panel closed (Back, or a link to another address) and nothing moved the focus: it fell to the page, or the tablet
   // drawer gave it back to the row that opened it, not the row that was selected last. It goes to the row that was open.
   // After a frame, so the drawer has finished giving the focus back.
@@ -132,6 +137,14 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
     if (selected === undefined || closed.current === selected) return;
     closed.current = selected;
     returnTo.current = selected;
+    const closing = selected;
+    const away = (e: FocusEvent) => { if (e.target instanceof Element && !e.target.closest("[data-row], [data-quick-look], [role=dialog]")) forgetReturn(); };
+    document.addEventListener("focusin", away);
+    const unsubscribe = router.subscribe("onResolved", () => {
+      // Back is done and the panel is still open: the next Esc closes it, and no row is waiting for the focus.
+      if ((router.state.location.search as Record<string, unknown>)[param] === closing) { closed.current = undefined; forgetReturn(); }
+    });
+    endWatch.current = () => { document.removeEventListener("focusin", away); unsubscribe(); };
     if (pushed) router.history.back();
     else navigate({ search: ((p: Record<string, unknown>) => ({ ...p, [param]: undefined })) as never, replace: true, state: {} as never, resetScroll: false });
   };

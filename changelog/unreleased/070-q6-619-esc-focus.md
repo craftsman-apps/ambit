@@ -1,0 +1,1 @@
+- After Esc closes a quick look, focus no longer jumps back to the row when you moved it to another control in the meantime, and Esc works again when the browser's Back leaves the same quick look open.

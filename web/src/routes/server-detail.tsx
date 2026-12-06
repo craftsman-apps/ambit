@@ -112,13 +112,13 @@ function FieldView({ f, c }: { f: ToolChange["fields"][number]; c: ToolChange })
 }
 
 // A tool above 32 KiB cannot be approved here; one that is smaller is left out because the server's total is full, and it is shown after
-// the next read of the tools (the tools that are approved make room).
+// a later read of the tools, when there is room (the approved tools make room; it can stay waiting while many large tools wait).
 function tooLargeHint(changes: ToolChange[]) {
   const big = changes.filter((c) => (c.tooLarge ?? 0) > 32 << 10).map((c) => c.name);
   const room = changes.filter((c) => (c.tooLarge ?? 0) > 0 && (c.tooLarge ?? 0) <= 32 << 10).map((c) => c.name);
   return [
     big.length > 0 && `The MCP server must make ${big.map(showHidden).join(", ")} shorter (more than 32 KiB).`,
-    room.length > 0 && `${room.map(showHidden).join(", ")} fit${room.length === 1 ? "s" : ""} in 32 KiB but the total for this server is full: ${room.length === 1 ? "it is" : "they are"} shown after the next read of the tools (within 10 minutes). Approve the shown tools first.`,
+    room.length > 0 && `${room.map(showHidden).join(", ")} fit${room.length === 1 ? "s" : ""} in 32 KiB but the total for this server is full: ${room.length === 1 ? "it is" : "they are"} shown after a later read of the tools (within 10 minutes each), when there is room. ${room.length === 1 ? "It" : "They"} may stay waiting while many large tools wait. Approve the shown tools first.`,
   ].filter(Boolean).join(" ");
 }
 
@@ -153,7 +153,7 @@ function ChangedTools({ s }: { s: ServerView }) {
         <section key={c.name} className="mt-3 border-t border-line-soft pt-2" data-testid={`change-${c.name}`}>
           <h4 className="font-mono text-small">{showHidden(c.name)} <span className="font-sans text-warn">{c.kind === "new" ? "New tool" : "Changed since the last approval"}</span></h4>
           {c.noEarlier && <p className="text-small text-muted">The approved definition was not recorded, so everything is shown as changed.</p>}
-          {c.tooLarge ? <p className="text-small text-warn" role="alert">This definition is {c.tooLarge} bytes and is not shown, so it cannot be approved here and stays hidden. {(c.tooLarge ?? 0) > 32 << 10 ? "The MCP server must make the tool shorter (the most that is shown for one tool is 32 KiB). A cluster admin can approve it with a status patch that nobody can read first (see the upgrade page)." : "It fits in 32 KiB, but the total for this server is full: it is shown after the next read of the tools, when the approved tools have made room."}</p> : null}
+          {c.tooLarge ? <p className="text-small text-warn" role="alert">This definition is {c.tooLarge} bytes and is not shown, so it cannot be approved here and stays hidden. {(c.tooLarge ?? 0) > 32 << 10 ? "The MCP server must make the tool shorter (the most that is shown for one tool is 32 KiB). A cluster admin can approve it with a status patch that nobody can read first (see the upgrade page)." : "It fits in 32 KiB, but the total for this server is full: it is shown after a later read of the tools (each read is within 10 minutes), when there is room. It may stay waiting while many large tools wait."}</p> : null}
           {c.notRecorded && <p className="text-small text-warn">The controller did not record this definition yet.</p>}
           {c.fields.map((f) => <FieldView key={f.name} f={f} c={c} />)}
         </section>

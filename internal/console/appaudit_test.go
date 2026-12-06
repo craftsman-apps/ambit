@@ -682,3 +682,14 @@ func TestToolApprovalAnswersWithEmptyWaitingAndOneNamePerTool(t *testing.T) {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
 }
+
+// A changed tool that is omitted although it is at or below 32 KiB (the total of the server is full) is not told to be shortened.
+func TestToolApprovalRefusalForASmallOmittedToolDoesNotAskForAShorterTool(t *testing.T) {
+	h, c, a, _ := appAuditFixture(t, nil)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	setTools(t, c, []v1.Tool{{Name: "a", Fingerprint: "a2", Definition: `{"bytes":3046,"omitted":"too large"}`}}, []v1.ToolPin{{Name: "a", Fingerprint: "a1"}})
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")})
+	if r.Code != http.StatusConflict || strings.Contains(r.Body.String(), "must make it shorter") || !strings.Contains(r.Body.String(), "total for this server is full") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+}

@@ -137,6 +137,8 @@ test.describe("MCP server page", () => {
     await expect(page.getByTestId("changed-tools")).toContainText("stay hidden): list_issues, merge_pr");
     await expect(page.getByTestId("changed-tools")).toContainText("The MCP server must make merge_pr shorter");
     await expect(page.getByTestId("changed-tools")).toContainText("list_issues fits in 32 KiB but the total for this server is full");
+    await expect(page.getByTestId("changed-tools")).toContainText("shown after a later read of the tools");
+    await expect(page.getByTestId("changed-tools")).toContainText("may stay waiting while many large tools wait");
     await approve.click();
     await expect.poll(() => seen.some((s) => s.method === "POST" && s.path === "/api/servers/github/approve-tools")).toBe(true);
   });

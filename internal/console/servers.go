@@ -447,7 +447,11 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 		switch {
 		case omitted(t.Definition):
 			anyTooLarge = true
-			blocked[t.Name] = "its definition is too large to show (" + strconv.Itoa(omittedBytes(t.Definition)) + " bytes; the most that is shown for one tool is 32 KiB), so the MCP server must make it shorter"
+			if n := omittedBytes(t.Definition); n > 32<<10 {
+				blocked[t.Name] = "its definition is too large to show (" + strconv.Itoa(n) + " bytes; the most that is shown for one tool is 32 KiB), so the MCP server must make it shorter"
+			} else {
+				blocked[t.Name] = "its definition (" + strconv.Itoa(n) + " bytes) is not shown because the total for this server is full; it is shown after a later read of the tools, when there is room, and may stay waiting while many large tools wait"
+			}
 		case t.Definition == "":
 			blocked[t.Name] = "its definition is not recorded yet, so it is shown after the controller reads the tools again (within 10 minutes)"
 		}

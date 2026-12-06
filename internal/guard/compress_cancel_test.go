@@ -2,57 +2,71 @@ package guard
 
 import (
 	"context"
+	"math"
 	"sync"
 	"testing"
 	"time"
 )
 
-// Every compressor returns soon after its context ends, with ok false, and keeps no slot.
+// stopAfter is a context that is done after n looks at it (Err): a deadline counted in the compressors' own looks at their
+// context, not in time. A compressor looks at it once in a while as it works (poll), so n looks are a point in its work, and the
+// test does not depend on how fast or how busy the machine is (issue 641: a limit in milliseconds failed on a loaded runner).
+type stopAfter struct {
+	context.Context
+	n, looks int
+}
+
+func (s *stopAfter) Err() error {
+	s.looks++
+	if s.looks > s.n {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// Every compressor stops at the first look at its context after the context is done, reports no result, and does no more work
+// after that look. The 4 MB inputs are the largest text that the guard hands to a compressor (maxCompressBytes).
 func TestCompressorsStopAtTheDeadline(t *testing.T) {
-	const deadline = time.Millisecond
-	const slack = 50 * time.Millisecond
-	size := 4 << 20 // maxCompressBytes: the largest text the guard hands to a compressor
+	size := 4 << 20
 	for _, tc := range []struct {
 		name string
 		text string
-		run  func(ctx context.Context, text string) bool
+		// minLooks is about 70 % of the looks that the compressor makes in a whole run on this input (the input is the same every time).
+		// A pass of a compressor that stops looking at its context makes the count drop below it, and the cuts below would then
+		// all fall in the passes that still look.
+		minLooks int
+		run      func(ctx context.Context, text string) bool
 	}{
-		{"json", sized(queryRows, size), func(c context.Context, s string) bool { _, ok := compressJSON(c, s, true); return ok }},
-		{"logs-lossless", sized(func(n int) string { return serviceLog(n, n/250) }, size), func(c context.Context, s string) bool { _, _, ok := compressLogs(c, s, false); return ok }},
-		{"logs-shorten", sized(func(n int) string { return serviceLog(n, n/250) }, size), func(c context.Context, s string) bool { _, _, ok := compressLogs(c, s, true); return ok }},
-		{"test-shorten", sized(func(n int) string { return goTestVerbose(n, 2) }, size), func(c context.Context, s string) bool { _, _, ok := compressTestOutput(c, s, true); return ok }},
-		{"csv", sized(csvExport, size), func(c context.Context, s string) bool { _, ok := compressTable(c, s); return ok }},
-		{"markdown", sized(markdownTable, size), func(c context.Context, s string) bool { _, ok := compressTable(c, s); return ok }},
-		{"yaml-shorten", sized(podYAML, size), func(c context.Context, s string) bool { _, _, ok := compressYAML(c, s, true); return ok }},
-		{"detect", sized(podYAML, size), func(c context.Context, s string) bool {
+		{"json", sized(queryRows, size), 2000, func(c context.Context, s string) bool { _, ok := compressJSON(c, s, true); return ok }},
+		{"logs-lossless", sized(func(n int) string { return serviceLog(n, n/250) }, size), 450, func(c context.Context, s string) bool { _, _, ok := compressLogs(c, s, false); return ok }},
+		{"logs-shorten", sized(func(n int) string { return serviceLog(n, n/250) }, size), 900, func(c context.Context, s string) bool { _, _, ok := compressLogs(c, s, true); return ok }},
+		{"test-shorten", sized(func(n int) string { return goTestVerbose(n, 2) }, size), 400, func(c context.Context, s string) bool { _, _, ok := compressTestOutput(c, s, true); return ok }},
+		{"csv", sized(csvExport, size), 200, func(c context.Context, s string) bool { _, ok := compressTable(c, s); return ok }},
+		{"markdown", sized(markdownTable, size), 250, func(c context.Context, s string) bool { _, ok := compressTable(c, s); return ok }},
+		{"yaml-shorten", sized(podYAML, size), 1200, func(c context.Context, s string) bool { _, _, ok := compressYAML(c, s, true); return ok }},
+		{"detect", sized(podYAML, size), 1800, func(c context.Context, s string) bool {
 			_, typ, _ := detect(c, s, true, false)
 			return typ != "unknown"
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			begin := time.Now()
-			if !tc.run(context.Background(), tc.text) { // the input is one the compressor accepts when it has time
+			whole := &stopAfter{Context: t.Context(), n: math.MaxInt}
+			if !tc.run(whole, tc.text) { // the input is one the compressor accepts when it has time
 				t.Fatal("the input is not accepted without a deadline")
 			}
-			// Slower builds (the race detector) get a larger bound, in proportion to a full run. A loaded runner can
-			// delay one run by tens of milliseconds, so the bound must hold in one of three runs; a compressor that
-			// ignores its deadline needs about a full run every time and fails all three.
-			limit := deadline + max(slack, time.Since(begin)/2)
-			var elapsed time.Duration
-			for range 3 {
-				ctx, cancel := context.WithTimeout(t.Context(), deadline)
-				start := time.Now()
-				ok := tc.run(ctx, tc.text)
-				elapsed = time.Since(start)
-				cancel()
-				if ok {
-					t.Error("a compressor that ran past its deadline reported a result")
+			if whole.looks < tc.minLooks {
+				t.Fatalf("the compressor looked at its context %d times in a whole run, want at least %d: a pass of it does not look often enough", whole.looks, tc.minLooks)
+			}
+			for _, n := range []int{0, whole.looks / 10, whole.looks / 2} {
+				c := &stopAfter{Context: t.Context(), n: n}
+				if tc.run(c, tc.text) {
+					t.Errorf("done after %d looks: a compressor that ran past its deadline reported a result", n)
 				}
-				if elapsed <= limit {
-					return
+				// After the look that found the context done there is no more work; detect looks once more between compressors.
+				if c.looks > n+3 {
+					t.Errorf("done after %d looks: the compressor looked %d times, it went on after the deadline", n, c.looks)
 				}
 			}
-			t.Errorf("returned after %v in each of 3 runs; want at most %v", elapsed, limit)
 		})
 	}
 }

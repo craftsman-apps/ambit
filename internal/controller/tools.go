@@ -470,7 +470,7 @@ type toolCapture struct {
 
 const (
 	maxCapturedAnswer = 16 << 20 // like go-sdk's longest frame
-	maxCapturedTotal  = 64 << 20 // all the tools of all the pages, each counted with toolOverhead
+	maxCapturedTotal  = 16 << 20 // all the tools of all the pages, each counted with toolOverhead
 	maxCapturedTools  = 10000    // all the tools of all the pages: a Server's status cannot hold many more
 	toolOverhead      = 1 << 10  // what a decoded tool costs besides its text: 16 MiB of {} gave 588 MiB on the heap
 )
@@ -480,6 +480,12 @@ const (
 // event stream, an error) is nothing to keep either. Keys are read exactly, like go-sdk reads them. The tools are read one by one, so
 // that a message of many empty tools stops at maxCapturedTools and is not held in memory.
 func (c *toolCapture) add(msg []byte) {
+	c.mu.Lock()
+	done := c.bad
+	c.mu.Unlock()
+	if done { // the capture is not used any more: read nothing more
+		return
+	}
 	var m map[string]json.RawMessage
 	if json.Unmarshal(bytes.TrimSpace(msg), &m) != nil {
 		return

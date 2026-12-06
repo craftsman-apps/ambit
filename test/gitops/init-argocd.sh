@@ -41,7 +41,8 @@ go build -ldflags "-X github.com/craftsman-apps/ambit/internal/cli.version=$PREV
 mkdir "$W/repo" && cd "$W/repo"
 # Answers, in the order of the questions: console address, LLM host, MCP on?, company sign-in, gateway tokens, TLS
 # Secret, audit log?, budgets?, tool protection?, GitOps mode?, repository, branch, directory, parent?, replicas.
-printf '%s\n' http://console.localtest.me:8080 "" n "" dex none n n n n acme/ambit-config "" "" y 1 > "$W/answers"
+HOST_PORT=${HOST_PORT:-8080}   # the host port of the cluster (CI: 8080)
+printf '%s\n' "http://console.localtest.me:$HOST_PORT" "" n "" dex none n n n n acme/ambit-config "" "" y 1 > "$W/answers"
 script -qec "$W/ambit init --gitops argocd" /dev/null < "$W/answers" > "$W/init.log" 2>&1 || { cat "$W/init.log"; fail "1 ambit init --gitops argocd"; }
 grep -q "Wrote ambit/values.yaml" "$W/init.log" || { cat "$W/init.log"; fail "1 no values file"; }
 ls -R ambit argocd argocd-parent.yaml >/dev/null || fail "1 files missing"

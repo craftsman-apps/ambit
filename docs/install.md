@@ -191,6 +191,47 @@ A change to an object that is already in the repository is made on the file in t
 
 The directory layout, the Argo CD health check and an example Application are in [`deploy/argocd`](https://github.com/craftsman-apps/ambit/tree/main/deploy/argocd) in the repository.
 
+### Protect the configuration repository
+
+In GitOps mode, what is merged into the base branch is what Argo CD applies. The console makes a pull request on the file as it is at the head of the base branch when the pull request is opened. The base branch can move before the pull request is merged. Git then merges the two text changes, and nothing checks that the result is what each person meant.
+
+Example: a pull request from the console removes the last person listed in an access rule (the rule still has a group). A later commit on the base branch removes the last group. Both changes are valid on their own, and Git merges them without a conflict because they are on different lines. The merged rule has no group, no person and no `allSignedIn`: the cluster refuses it, and Argo CD cannot apply the file. Until the file is fixed, the old rule, which is wider, stays in force in the cluster.
+
+Set these on the base branch of the configuration repository (a branch protection rule with the exact branch name, or a ruleset whose enforcement is Active). They also give you the second pair of eyes that GitOps mode is for:
+
+1. **Require a pull request with at least one approval.** Do not allow bypass: turn on "Do not allow bypassing the above settings" (branch protection) or leave the bypass list empty (ruleset), so administrators need the approval too. The console's GitHub App only opens pull requests; give it no more rights than Contents and Pull requests: write, and do not add it, or any token that it can mint, to a bypass list. Dismiss stale approvals when new commits are pushed, so that a changed pull request needs a new review.
+2. **Require the status check `ambit validate`** from the workflow below. It runs [`ambit validate`](cli.md#ambit-validate) on the objects in the repository. Run the workflow once on a pull request first: GitHub offers a check as "required" only after it has run in the repository. Choose GitHub Actions as the source of the check.
+3. **Make the check run on the merge result**, with one of these. Without one of them, the check ran on an older base and the merge can still combine two changes:
+   - **Merge queue** (recommended; GitHub offers it for repositories of an organization, public, or private with GitHub Enterprise Cloud): the workflow runs on the event `merge_group` for the exact result of the merge. A merge group that fails is not merged.
+   - **Require branches to be up to date before merging**: GitHub then makes you update the pull request when the base moved, and the check runs again. It works in every plan.
+
+The workflow is [`deploy/argocd/ambit-validate-workflow.yaml`](https://github.com/craftsman-apps/ambit/blob/main/deploy/argocd/ambit-validate-workflow.yaml). Copy it to `.github/workflows/ambit-validate.yaml`, set the image tag to the Ambit version you run, and set the directory to your `gitops.path`:
+
+```yaml
+name: ambit-validate
+on:
+  pull_request:
+  merge_group:
+permissions:
+  contents: read
+jobs:
+  validate:
+    name: ambit validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: ambit validate
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" --entrypoint /ambit \
+            ghcr.io/craftsman-apps/ambit-console:0.6.0 validate /repo/ambit
+```
+
+With the example above, the check fails on the merged rule (`set groups, users or allSignedIn: true`) and the merge queue does not merge it. The test `TestMergeResultOfTwoValidChangesIsRefused` in `internal/validate` runs this case with `git merge-file`.
+
+`ambit validate` reads the YAML files with the schema and the rules that are built into it (the same CRD rules that the cluster applies on apply). It does not talk to the cluster or to Argo CD. It finds objects that the cluster would refuse. It does not decide whether two valid changes together are what you want: a reviewer still reads the diff of the pull request, and a merge that combines two grants is valid. Keep pull requests that change one object short-lived, and merge them one after the other.
+
 ## Keep the callers' addresses
 
 By default the Gateway Service has `externalTrafficPolicy: Cluster`. A node can then send a request on to a Gateway pod on another node and replaces the caller's address with its own. The console then sees a node's address, not the person's. To keep the real address, set:
@@ -249,6 +290,8 @@ kubectl apply --server-side --force-conflicts -f crds.yaml
 helm upgrade ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version <new version> -n ambit-system
 helm upgrade ambit oci://ghcr.io/craftsman-apps/charts/ambit --version <new version> -n ambit-system -f values.yaml --wait
 ```
+
+If you use the check from [Protect the configuration repository](#protect-the-configuration-repository), raise the image tag in `.github/workflows/ambit-validate.yaml` to the new version too: an older `ambit validate` can refuse fields that the new version accepts.
 
 To remove Ambit, run `ambit uninstall` (it asks you to type the context name), or `helm uninstall ambit -n ambit-system`, then `helm uninstall ambit-crds -n ambit-system`. The CRDs carry `helm.sh/resource-policy: keep`, so Helm leaves them, and your objects, in the cluster.
 

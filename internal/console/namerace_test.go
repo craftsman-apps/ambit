@@ -429,3 +429,32 @@ func TestKeySecretIsPutBackWhenAModelStartsUsingItDuringTheDelete(t *testing.T) 
 		t.Fatalf("the Secret must be removed: %+v", secs)
 	}
 }
+
+// A key that an admin changes in the same few milliseconds is not deleted and not undone: the delete needs the version that was read.
+func TestKeySecretChangedDuringTheRemovalIsKeptWithTheNewKey(t *testing.T) {
+	var cl client.Client
+	funcs := interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		if s, ok := obj.(*corev1.Secret); ok {
+			var cur corev1.Secret
+			if err := cl.Get(ctx, client.ObjectKeyFromObject(s), &cur); err != nil {
+				t.Fatal(err)
+			}
+			cur.Data = map[string][]byte{"apiKey": []byte("k-new")} // an admin changes the key just before the delete
+			if err := cl.Update(ctx, &cur); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return c.Delete(ctx, obj, opts...)
+	}}
+	e := modelFixture(t, false, funcs)
+	cl = e.cl
+	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ambit-llm-my-model", Namespace: testNS}, Data: map[string][]byte{"apiKey": []byte("k-123")}}
+	if err := e.cl.Create(t.Context(), sec); err != nil {
+		t.Fatal(err)
+	}
+	e.cat.dropSecret(sec, enteredInput("op1abcde", "my-model"))
+	secs := e.secrets(t)
+	if len(secs) != 1 || string(secs[0].Data["apiKey"]) != "k-new" {
+		t.Fatalf("the changed Secret must stay with its new key: %+v", secs)
+	}
+}

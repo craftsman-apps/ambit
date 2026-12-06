@@ -110,6 +110,22 @@ their own (for example `eng-ci`) with its own Budget.
 A change to a Budget takes up to about a minute to apply: the rate limit service reads budgets from a mounted
 ConfigMap, which Kubernetes refreshes on the kubelet's sync cycle (1 minute by default).
 
+## How many limits fit
+
+The gateway takes at most 16 limits in all. Each daily limit of a group and each daily limit of a person counts as one, and
+so does each per-minute limit and each dollar limit. A Budget with a group limit and a person limit uses two.
+
+Budgets are taken oldest first (by creation time), so a new Budget never takes the limits of an older one. A Budget whose
+limits do not fit in what is left is **not enforced**. Calls of that group go through **without its limits**, so the group can
+spend without a cap until you make room. Ambit tells admins in two places:
+
+- The Budget's `Ready` condition is `False` with the reason `TooManyLimits` (`kubectl get budgets -o yaml`).
+- The Overview's "Needs you" list shows "A budget is not enforced".
+
+To fix it, remove limits from other Budgets (for example a per-minute limit that you do not need, or a person limit), so that
+all the Budgets together use 16 limits or fewer. The Budget that was left out is enforced in the next pass. Budgets after it
+that still fit are enforced.
+
 ## Models without a price
 
 A model without a price cannot be counted, so it is **refused (403) to every group with a dollar limit**

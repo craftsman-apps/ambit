@@ -319,8 +319,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		res.Objects = append(res.Objects, classifyPolicy(r.Namespace, r.Route.Name, r.Classifier.Deployment, routerCfg))
 	}
 	budgetPolicy := false
+	budgetsOver := map[string]bool{} // Budgets that do not fit in the gateway's policy
 	if r.RateLimit.Service != "" {
-		cfg, p := compileBudgets(budgets.Items, prices, r.Namespace, r.RateLimit, r.Route.Name)
+		cfg, p, over := compileBudgets(budgets.Items, prices, r.Namespace, r.RateLimit, r.Route.Name)
+		for _, n := range over {
+			budgetsOver[n] = true
+		}
 		res.Objects = append(res.Objects, rateLimitConfigMap(r.Namespace, cfg))
 		if p != nil {
 			res.Objects = append(res.Objects, p)
@@ -634,6 +638,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			c = cond(metav1.ConditionFalse, "DuplicateGroup", "Budget "+first[b.Spec.Group]+" already covers group "+b.Spec.Group+"; this one is ignored")
 		default:
 			first[b.Spec.Group] = b.Name
+			if budgetsOver[b.Name] {
+				c = cond(metav1.ConditionFalse, "TooManyLimits", fmt.Sprintf("not enforced: the gateway takes at most %d limits in all, and older Budgets use them; remove limits from other Budgets", maxGatewayDescriptors))
+			}
 		}
 		setReady(&next.Status.Conditions, c, b.Generation)
 		if err := r.updateStatus(ctx, b.Status, next.Status, next); err != nil {

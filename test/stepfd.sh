@@ -124,7 +124,9 @@ pass "2 no key, wrong keys, an LLM-scoped key and a company token: 403; a valid 
 [[ $(api POST "/api/test/keys/$KID_K/expire" "{\"until\":\"$(past)\"}") == 204 ]] || fail "3 expire hook: $(cat "$W/api")"
 wait_for 20 '[[ $(pub "$PA" /mcp -X POST "${MCPH[@]}" -d "$INIT" "${KH[@]}") == 403 ]]' || fail "3 an expired key still works on the public Gateway"
 pass "3 an expired key is refused (403) on the public Gateway"
-kubectl -n "$NS" create configmap ambit-offboarded --from-literal=emails='["admin@ambit.local"]' >/dev/null
+# A long list (800 people before the owner): the policy needs more than one expression, and the owner is on the last one.
+LEAVERS=$("${PY[@]}" -c 'import json;print(json.dumps(["a-%04d@example.com" % i for i in range(800)] + ["admin@ambit.local"]))')
+kubectl -n "$NS" create configmap ambit-offboarded --from-literal=emails="$LEAVERS" >/dev/null
 wait_for 60 '[[ $(pub "$PA" /mcp -X POST "${MCPH[@]}" -d "$INIT" -H "x-api-key: $K2") == 403 ]]' || fail "3 an offboarded owner's key still works on the public Gateway"
 [[ $(command curl -s -o /dev/null -w '%{http_code}' -X POST "$MCP" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "x-api-key: $K2" -d "$INIT") == 403 ]] || fail "3 the private route does not refuse the offboarded owner"
 kubectl -n "$NS" delete configmap ambit-offboarded >/dev/null

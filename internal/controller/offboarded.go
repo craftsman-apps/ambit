@@ -31,17 +31,45 @@ func OffboardedEmails(cm *corev1.ConfigMap) (ok, rejected []string) {
 	return ok, rejected
 }
 
+// maxOffboardExpr is the most characters of one expression of the offboarding policy; the CRD allows 16,384 for each one.
+const maxOffboardExpr = 15000
+
+// offboardedExprs makes one expression for each part of the list. The expressions of a policy must all be true (CRD:
+// "must all evaluate to true"), so a person on any part is refused, and the list can be any length: one expression holds about
+// 450 ordinary emails. The parts are made in one pass and written in one object: no person is on no part while the list changes.
+func offboardedExprs(emails []string) []string {
+	if len(emails) == 0 {
+		return []string{"true"}
+	}
+	head, tail := "!("+principal()+" in [", "])"
+	var exprs []string
+	var part []string
+	size := len(head) + len(tail)
+	flush := func() {
+		if len(part) > 0 {
+			exprs = append(exprs, head+strings.Join(part, ", ")+tail)
+			part, size = nil, len(head)+len(tail)
+		}
+	}
+	for _, e := range emails {
+		q := strconv.Quote(e)
+		if size+len(q)+2 > maxOffboardExpr {
+			flush()
+		}
+		part = append(part, q)
+		size += len(q) + 2
+	}
+	flush()
+	return exprs
+}
+
 // offboardedPolicy requires that the request's identity (key or JWT) is not a deactivated user, so tokens and keys
 // stop working now instead of when they expire (journey A4). Require, not Deny: a Deny whose expression errors does
 // not deny.
 func offboardedPolicy(cm *corev1.ConfigMap, emails []string, routes []string) *unstructured.Unstructured {
-	expr := "true"
-	if len(emails) > 0 {
-		q := make([]string, len(emails))
-		for i, e := range emails {
-			q[i] = strconv.Quote(e)
-		}
-		expr = "!(" + principal() + " in [" + strings.Join(q, ", ") + "])"
+	exprs := make([]any, 0, 1)
+	for _, e := range offboardedExprs(emails) {
+		exprs = append(exprs, e)
 	}
 	var refs []any
 	for _, r := range routes {
@@ -51,7 +79,7 @@ func offboardedPolicy(cm *corev1.ConfigMap, emails []string, routes []string) *u
 		"targetRefs": refs,
 		"traffic": map[string]any{"authorization": map[string]any{
 			"action": "Require",
-			"policy": map[string]any{"matchExpressions": []any{expr}},
+			"policy": map[string]any{"matchExpressions": exprs},
 		}},
 	})
 	o.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: cm.Name, UID: cm.UID}})

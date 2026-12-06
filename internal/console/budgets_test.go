@@ -203,3 +203,16 @@ func TestBudgetViewSpendReadFailure(t *testing.T) {
 		}
 	}
 }
+
+// The view carries the reason of the Ready condition, so that the Overview can list a Budget the gateway has no room for.
+func TestBudgetViewShowsTheReasonOfAnUnenforcedBudget(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = v1.AddToScheme(scheme)
+	bu := &v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: testNS}, Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100)},
+		Status: v1.BudgetStatus{Conditions: []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: "TooManyLimits", Message: "not enforced"}}}}
+	b := &Budgets{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(bu).Build(), Namespace: testNS, Valkey: Valkey{Addr: "127.0.0.1:1"}}
+	got, err := b.views(t.Context())
+	if err != nil || len(got) != 1 || got[0].Ready != "False" || got[0].Reason != "TooManyLimits" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}

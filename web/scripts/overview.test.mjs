@@ -11,6 +11,11 @@ test("order: Fails now, Waits for you, Stops soon, Near limit; inside one severi
   assert.deepEqual(got.map((i) => i.kind), ["health", "model", "rule", "server-tools", "request", "key-own", "budget"]);
 });
 
+test("a budget the gateway has no room for is in Fails now, after the servers and before the keys", () => {
+  const got = sortItems([item("key-own", "soon"), item("budget-left-out", "fails", 1, "budgets"), item("budget", "near"), item("agent", "fails"), item("rule", "fails")]);
+  assert.deepEqual(got.map((i) => i.kind), ["agent", "budget-left-out", "rule", "key-own", "budget"]);
+});
+
 test("counts are items, not lines", () => {
   assert.equal(totalItems([item("request", "waits", 4), item("model", "fails", 2), item("budget", "near", 1)]), 7);
 });

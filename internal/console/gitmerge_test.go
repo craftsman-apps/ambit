@@ -455,7 +455,7 @@ func TestBudgetEditOnAFileInGit(t *testing.T) {
 			Spec: v1.BudgetSpec{Group: "eng.a", UserRequestsPerDay: ptr.To[int64](5)}}); err != nil {
 			t.Fatal(err)
 		}
-		r := do(t, h, "PUT", "/api/budgets/eng-a", user(a, "user10@example.com", RoleAdmin), BudgetInput{Group: "eng.a", UserRequestsPerDay: ptr.To[int64](7)})
+		r := do(t, h, "PUT", "/api/budgets/eng-a", user(a, "user10@example.com", RoleAdmin), BudgetInput{Group: "eng.a", UserRequestsPerDay: ptr.To[int64](7), Version: budgetV(t, cl, "eng-a")})
 		if r.Code != c.code || len(repo.files) != c.opened {
 			t.Fatalf("%s: %d %s, %d files", c.name, r.Code, r.Body, len(repo.files))
 		}

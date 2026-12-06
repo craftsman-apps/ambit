@@ -202,10 +202,9 @@ type RuleInput struct {
 	Models      []string `json:"models"`
 	// Servers replaces the rule's servers; left out (nil) keeps them, for clients that edit models only.
 	Servers []v1.ServerAccess `json:"servers"`
-	// Version (an update only) is the version of the rule that the form was opened on (RuleView.Version). When the rule has
-	// changed since (its spec, or it was deleted and made again), the update is refused with 409, so a form that is out of date
-	// cannot write back old values of fields the person did not touch. Left out: no check (a script that sends the whole rule
-	// decides for itself).
+	// Version (an update only) is the version of the rule that the form was opened on (RuleView.Version). Required: an update
+	// without it is refused with 400. When the rule has changed since (its spec, or it was deleted and made again), the update is
+	// refused with 409, so a form that is out of date cannot write back old values of fields the person did not touch.
 	Version string `json:"version,omitempty"`
 }
 
@@ -968,16 +967,23 @@ func objectVersion(o metav1.Object) string {
 	return string(o.GetUID()) + "." + strconv.FormatInt(o.GetGeneration(), 10)
 }
 
-// refuseStale answers 409 and records the refusal when a form that was opened on the version sent is not on the object's version
-// now (sent is empty when the client did not send one: no check). It reports whether it refused. The message is the same for
-// every kind: the person reloads and makes the change again.
+// refuseStale refuses a save from a form that was opened on another version of the object than the one now, and a save that names
+// no version at all: 409 and 400, each recorded (with the person) and logged with the object. It reports whether it refused. The
+// message is the same for every kind: the person reloads and makes the change again; a script reads the object first and sends
+// the version that it read.
 func refuseStale(w http.ResponseWriter, r *http.Request, s Session, kind, name, sent, now string) bool {
-	if sent == "" || sent == now {
+	switch {
+	case sent == "":
+		noteRefused(r.Context(), refusal.ConsoleAPI, "version-missing", "")
+		slog.Warn("save refused: no version of the object was sent", "kind", kind, "name", name, "by", s.Email)
+		writeErr(w, http.StatusBadRequest, "This request has no version of the "+kind+". Reload the page and make your change again. A script reads the "+kind+" first and sends its version.")
+	case sent != now:
+		noteRefused(r.Context(), refusal.ConsoleAPI, "stale-form", "")
+		slog.Warn("form refused: the object changed after it was opened", "kind", kind, "name", name, "by", s.Email)
+		writeErr(w, http.StatusConflict, "This "+kind+" was changed after you opened the form. Reload the page and make your change again.")
+	default:
 		return false
 	}
-	noteRefused(r.Context(), refusal.ConsoleAPI, "stale-form", "")
-	slog.Warn("form refused: the object changed after it was opened", "kind", kind, "name", name, "by", s.Email)
-	writeErr(w, http.StatusConflict, "This "+kind+" was changed after you opened the form. Reload the page and make your change again.")
 	return true
 }
 

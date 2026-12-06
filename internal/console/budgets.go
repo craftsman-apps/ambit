@@ -292,7 +292,7 @@ type BudgetInput struct {
 	GroupRequestsPerMinute *int64 `json:"groupRequestsPerMinute"`
 	UserRequestsPerMinute  *int64 `json:"userRequestsPerMinute"`
 	// Version (an update only): the version of the budget that the form was opened on (BudgetView.Version). When the budget has
-	// changed since, the update is refused with 409, so an out-of-date form cannot write back old limits. Left out: no check.
+	// changed since, the update is refused with 409, so an out-of-date form cannot write back old limits. Required: an update without it is refused with 400.
 	Version string `json:"version,omitempty"`
 }
 

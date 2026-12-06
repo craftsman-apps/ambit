@@ -187,12 +187,33 @@ func TestFormOpenedOnADeletedAndRecreatedRuleIsRefused(t *testing.T) {
 	e.wantStale(t, r.Code, r.Body.String())
 }
 
-// A client that sends no version is not checked (a script that sends the whole object decides for itself).
-func TestUpdateWithoutAVersionIsNotChecked(t *testing.T) {
-	e := staleFixture(t, false)
-	e.changeRule(t, v1.AccessRuleSpec{Groups: []string{"eng"}, Servers: []v1.ServerAccess{{Name: "time", Tools: []string{"get_current_time"}}}})
-	if r := do(t, e.h, "PUT", "/api/access-rules/eng-time", e.admin(), RuleInput{Groups: []string{"eng", "ops"}, Models: []string{}}); r.Code != http.StatusOK {
-		t.Fatalf("%d %s", r.Code, r.Body)
+// Owner decision: a save with no version is refused with 400 (a script reads the object first and sends its version), in Direct and in
+// GitOps mode, for a rule and for a budget; nothing is saved, no pull request is opened, and the refusal is recorded.
+func TestUpdateWithoutAVersionIsRefused(t *testing.T) {
+	for _, mode := range []string{"direct", "gitops"} {
+		t.Run(mode, func(t *testing.T) {
+			e := staleFixture(t, mode == "gitops")
+			e.changeRule(t, v1.AccessRuleSpec{Groups: []string{"eng"}, Servers: []v1.ServerAccess{{Name: "time", Tools: []string{"get_current_time"}}}})
+			e.changeBudget(t, v1.BudgetSpec{Group: "eng.a", UserRequestsPerDay: ptr.To[int64](5)})
+			for _, c := range []struct {
+				path string
+				body any
+			}{
+				{"/api/access-rules/eng-time", RuleInput{Groups: []string{"eng", "ops"}, Models: []string{}}},
+				{"/api/budgets/eng-a", BudgetInput{Group: "eng.a", UserRequestsPerDay: ptr.To[int64](9)}},
+			} {
+				r := do(t, e.h, "PUT", c.path, e.admin(), c.body)
+				if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "Reload the page") {
+					t.Fatalf("%s: %d %s", c.path, r.Code, r.Body)
+				}
+				wantRefusal(t, e.sink, map[string]string{"ambit.refusal": "version-missing", "ambit.refusal.status": "400", "ambit.actor": "user10@example.com"})
+			}
+			var live v1.AccessRule
+			_ = e.cl.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "eng-time"}, &live)
+			if len(live.Spec.Groups) != 1 || len(e.repo.filesOrNil()) != 0 {
+				t.Fatalf("a request without a version changed something: %+v", live.Spec)
+			}
+		})
 	}
 }
 
@@ -206,7 +227,7 @@ func TestRuleWriteConflictIsRefusedAndRecorded(t *testing.T) {
 	cat := &Catalog{Client: conflicting, Namespace: testNS}
 	h := NewServer(a, testSPA, LoginOptions{}, cat)
 	sink := sinkFor(t, cat)
-	r := do(t, h, "PUT", "/api/access-rules/eng-time", user(a, "user10@example.com", RoleAdmin), RuleInput{Groups: []string{"eng", "ops"}, Models: []string{}})
+	r := do(t, h, "PUT", "/api/access-rules/eng-time", user(a, "user10@example.com", RoleAdmin), RuleInput{Groups: []string{"eng", "ops"}, Models: []string{}, Version: ruleV(t, cl, "eng-time")})
 	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "changed while it was being saved") {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
@@ -224,4 +245,23 @@ func TestBudgetViewHasTheVersion(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Version != "u1.4" {
 		t.Fatalf("%+v %v", got, err)
 	}
+}
+
+// ruleV and budgetV are the version that a form opened now would send (what the list shows).
+func ruleV(t *testing.T, c client.Client, name string) string {
+	t.Helper()
+	var o v1.AccessRule
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: name}, &o); err != nil {
+		t.Fatal(err)
+	}
+	return objectVersion(&o)
+}
+
+func budgetV(t *testing.T, c client.Client, name string) string {
+	t.Helper()
+	var o v1.Budget
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: name}, &o); err != nil {
+		t.Fatal(err)
+	}
+	return objectVersion(&o)
 }

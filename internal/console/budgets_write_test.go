@@ -37,7 +37,7 @@ func TestBudgetWrites(t *testing.T) {
 			t.Errorf("%s accepted: %d %s", name, r.Code, r.Body)
 		}
 	}
-	if r := do(t, h, "PUT", "/api/budgets/eng", admin, BudgetInput{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100)}); r.Code != http.StatusOK {
+	if r := do(t, h, "PUT", "/api/budgets/eng", admin, BudgetInput{Version: budgetV(t, c, "eng"), Group: "eng", GroupRequestsPerDay: ptr.To[int64](100)}); r.Code != http.StatusOK {
 		t.Fatalf("update: %d %s", r.Code, r.Body)
 	}
 	b = v1.Budget{}
@@ -56,7 +56,7 @@ func TestBudgetWrites(t *testing.T) {
 	if err := c.Create(t.Context(), git); err != nil {
 		t.Fatal(err)
 	}
-	if r := do(t, h, "PUT", "/api/budgets/ml", admin, BudgetInput{Group: "ml-research", UserRequestsPerDay: ptr.To[int64](9)}); r.Code != http.StatusConflict {
+	if r := do(t, h, "PUT", "/api/budgets/ml", admin, BudgetInput{Version: budgetV(t, c, "ml"), Group: "ml-research", UserRequestsPerDay: ptr.To[int64](9)}); r.Code != http.StatusConflict {
 		t.Fatalf("git-managed: %d %s", r.Code, r.Body)
 	}
 }
@@ -97,7 +97,7 @@ func TestBudgetDollarLimits(t *testing.T) {
 	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "ml"}, &b); err != nil || b.Spec.GroupDollarsPerDay != "50" || b.Spec.UserDollarsPerDay != "5" {
 		t.Fatalf("created: %+v %v", b.Spec, err)
 	}
-	if r := do(t, h, "PUT", "/api/budgets/ml", admin, BudgetInput{Group: "ml", GroupDollarsPerDay: "20"}); r.Code != http.StatusOK {
+	if r := do(t, h, "PUT", "/api/budgets/ml", admin, BudgetInput{Version: budgetV(t, c, "ml"), Group: "ml", GroupDollarsPerDay: "20"}); r.Code != http.StatusOK {
 		t.Fatalf("update: %d %s", r.Code, r.Body)
 	}
 	_ = c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "ml"}, &b)
@@ -117,7 +117,7 @@ func TestBudgetPerMinuteLimits(t *testing.T) {
 	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "eng"}, &b); err != nil || *b.Spec.UserRequestsPerMinute != 30 || b.Spec.GroupRequestsPerMinute != nil {
 		t.Fatalf("created: %+v %v", b.Spec, err)
 	}
-	if r := do(t, h, "PUT", "/api/budgets/eng", admin, BudgetInput{Group: "eng", GroupRequestsPerMinute: ptr.To[int64](300), UserRequestsPerDay: ptr.To[int64](9)}); r.Code != http.StatusOK {
+	if r := do(t, h, "PUT", "/api/budgets/eng", admin, BudgetInput{Version: budgetV(t, c, "eng"), Group: "eng", GroupRequestsPerMinute: ptr.To[int64](300), UserRequestsPerDay: ptr.To[int64](9)}); r.Code != http.StatusOK {
 		t.Fatalf("update: %d %s", r.Code, r.Body)
 	}
 	b = v1.Budget{}

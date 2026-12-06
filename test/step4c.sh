@@ -94,7 +94,7 @@ pass "2 console service account cannot create, update or delete rules or create 
 
 # 3 · A1 through Git: user10 edits a rule -> pull request; nothing changes until it is merged
 sign_in keycloak user10 user10-test-pass
-code=$(api PUT /api/access-rules/eng-time '{"groups":["eng"],"allSignedIn":false,"models":[],"servers":[{"name":"time","tools":["convert_time","get_current_time"]}]}')
+code=$(api PUT /api/access-rules/eng-time "{\"version\":\"$(object_version /api/access-rules/eng-time)\",\"groups\":[\"eng\"],\"allSignedIn\":false,\"models\":[],\"servers\":[{\"name\":\"time\",\"tools\":[\"convert_time\",\"get_current_time\"]}]}")
 [[ "$code" == 202 ]] || fail "3 rule change: $code $(cat "$W/api")"
 PR=$(field "$W/api" 'd["pullRequest"]["url"]')
 [[ $(kubectl -n "$NS" get "accessrules.$G" eng-time -o jsonpath='{.spec.servers[0].tools}') == '["get_current_time"]' ]] || fail "3 cluster changed before merge"

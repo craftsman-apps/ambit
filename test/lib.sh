@@ -97,6 +97,12 @@ api() {
   [[ $# -ge 3 ]] && a+=(-H 'Content-Type: application/json' -d "$3")
   command curl "${a[@]}" "$BASE$2"
 }
+# object_version PATH: the version that an edit form opened now would send, from GET PATH (a rule or a budget). A PUT of
+# a rule or a budget must carry it ("version"); without it the console answers 400.
+object_version() {
+  api GET "$1" >/dev/null
+  uv run --no-project python -c "import json;print(json.load(open('$W/api'))['version'])"
+}
 # reached_provider CODE: the gateway allowed an LLM request and OpenRouter answered. 200, or OpenRouter's own
 # free-tier 429 ("rate-limited upstream"): both prove the request passed Ambit's checks. Sets VIA for the log.
 reached_provider() {

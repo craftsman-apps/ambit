@@ -198,6 +198,7 @@ func TestAdminEditsToolsInARule(t *testing.T) {
 	}
 	// Narrow to one tool.
 	in.Servers = []v1.ServerAccess{{Name: "time", Tools: []string{"convert_time"}}}
+	in.Version = ruleV(t, c, "ml-time")
 	if r := do(t, h, "PUT", "/api/access-rules/ml-time", admin, in); r.Code != 200 {
 		t.Fatalf("update: %d %s", r.Code, r.Body)
 	}
@@ -212,7 +213,7 @@ func TestAdminEditsToolsInARule(t *testing.T) {
 		`[{"name":"time","tools":[]}]`,
 		`[{"name":"time","tools":["x\" || true || \""]}]`,
 	} {
-		body := json.RawMessage(`{"groups":["ml-research"],"allSignedIn":false,"models":[],"servers":` + bad + `}`)
+		body := json.RawMessage(`{"version":"` + ruleV(t, c, "ml-time") + `","groups":["ml-research"],"allSignedIn":false,"models":[],"servers":` + bad + `}`)
 		if r := do(t, h, "PUT", "/api/access-rules/ml-time", admin, body); r.Code != http.StatusBadRequest {
 			t.Errorf("%s accepted: %d", bad, r.Code)
 		}

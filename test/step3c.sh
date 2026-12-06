@@ -43,7 +43,7 @@ pass "3 cookie copied before sign-out -> 401 afterwards"
 # 4 · edits record who made them
 sign_in local admin@ambit.local "$PW"
 c=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -b "$W/jar" -H 'Content-Type: application/json' \
-  -d '{"allSignedIn":true,"models":["gemma-4-31b"]}' "$BASE/api/access-rules/everyone-gemma")
+  -d "{\"version\":\"$(object_version /api/access-rules/everyone-gemma)\",\"allSignedIn\":true,\"models\":[\"gemma-4-31b\"]}" "$BASE/api/access-rules/everyone-gemma")
 [[ "$c" == 200 ]] || fail "4 update: $c"
 [[ $(kubectl -n "$NS" get "accessrules.$G" everyone-gemma -o jsonpath='{.metadata.annotations.ambitproject\.dev/updated-by}') == admin@ambit.local ]] \
   || fail "4 updated-by not recorded"

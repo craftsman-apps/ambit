@@ -62,6 +62,7 @@ type BudgetView struct {
 	ResetsAt         time.Time `json:"resetsAt"`
 	CountsMissing    bool      `json:"countsMissing,omitempty"` // Valkey unreachable
 	GitManaged       bool      `json:"gitManaged"`
+	Generation       int64     `json:"generation"` // the edit form sends it back (BudgetInput.Generation)
 }
 
 func (b *Budgets) register(mux *http.ServeMux, admin func(func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc) {
@@ -89,7 +90,7 @@ func (b *Budgets) views(ctx context.Context) ([]BudgetView, error) {
 	out := []BudgetView{}
 	for _, bu := range l.Items {
 		v := BudgetView{Name: bu.Name, Group: bu.Spec.Group, GroupLimit: bu.Spec.GroupRequestsPerDay, UserLimit: bu.Spec.UserRequestsPerDay,
-			Users: []UserUse{}, Ready: "Unknown", ResetsAt: day.Add(24 * time.Hour), GitManaged: gitManaged(bu.Annotations),
+			Users: []UserUse{}, Ready: "Unknown", ResetsAt: day.Add(24 * time.Hour), GitManaged: gitManaged(bu.Annotations), Generation: bu.Generation,
 			GroupDollarLimit: bu.Spec.GroupDollarsPerDay, UserDollarLimit: bu.Spec.UserDollarsPerDay,
 			GroupMinuteLimit: bu.Spec.GroupRequestsPerMinute, UserMinuteLimit: bu.Spec.UserRequestsPerMinute}
 		if c := meta.FindStatusCondition(bu.Status.Conditions, "Ready"); c != nil {
@@ -290,6 +291,9 @@ type BudgetInput struct {
 	// Per clock minute (issue #85); counted when a request arrives.
 	GroupRequestsPerMinute *int64 `json:"groupRequestsPerMinute"`
 	UserRequestsPerMinute  *int64 `json:"userRequestsPerMinute"`
+	// Generation (an update only): the generation of the budget that the form was opened on (BudgetView.Generation). When the
+	// budget has changed since, the update is refused with 409, so an out-of-date form cannot write back old limits. Left out: no check.
+	Generation *int64 `json:"generation,omitempty"`
 }
 
 func (in BudgetInput) spec() v1.BudgetSpec {
@@ -402,6 +406,9 @@ func (c *Catalog) updateBudget(w http.ResponseWriter, r *http.Request, s Session
 	if !ok {
 		return
 	}
+	if refuseStale(w, r, "budget", in.Generation, b.Generation) {
+		return
+	}
 	if code, err := c.checkBudget(r, in, b.Name); err != nil {
 		if code == http.StatusInternalServerError {
 			serverErr(w, err)
@@ -421,6 +428,10 @@ func (c *Catalog) updateBudget(w http.ResponseWriter, r *http.Request, s Session
 	}
 	b.Annotations[updatedByKey] = s.Email
 	if err := c.Client.Update(r.Context(), b); err != nil {
+		if apierrors.IsConflict(err) { // changed between the read and the write: the same refusal
+			staleAnswer(w, r, "budget")
+			return
+		}
 		apiErr(w, err)
 		return
 	}

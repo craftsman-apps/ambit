@@ -55,12 +55,13 @@ function BudgetForm({ editing, onDone }: { editing?: BudgetView; onDone: () => v
   const [groupMinute, setGroupMinute] = useState(editing?.groupMinuteLimit?.toString() ?? "");
   const [userMinute, setUserMinute] = useState(editing?.userMinuteLimit?.toString() ?? "");
   const [pr, setPR] = useState<PullRequest | null>(null);
+  const [openedOn] = useState(editing?.generation); // the budget's version when this form was opened; the server refuses a save after a change (409)
   const num = (v: string) => (v.trim() === "" ? null : Number(v));
   const save = useMutation({
     mutationFn: () => {
       const body: BudgetInput = { group: group.trim(), groupRequestsPerDay: num(groupLimit), userRequestsPerDay: num(userLimit),
         groupDollarsPerDay: groupDollars.trim(), userDollarsPerDay: userDollars.trim(),
-        groupRequestsPerMinute: num(groupMinute), userRequestsPerMinute: num(userMinute) };
+        groupRequestsPerMinute: num(groupMinute), userRequestsPerMinute: num(userMinute), ...(editing ? { generation: openedOn } : {}) };
       return editing ? sendJSON("PUT", `/api/budgets/${encodeURIComponent(editing.name)}`, body)
         : sendJSON("POST", "/api/budgets", { ...body, name: nameFor(group) });
     },

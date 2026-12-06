@@ -84,6 +84,8 @@ function RuleForm({ name, init, pre, repository, onDone }: { name?: string; init
     setPickedServers([...chosenServers.filter((x) => x.name !== name), ...(sa ? [sa] : [])].sort((a, b) => a.name.localeCompare(b.name)));
   const toolCount = chosenServers.reduce((n, sa) =>
     n + (sa.tools?.length ?? servers.data?.find((x) => x.name === sa.name)?.tools.length ?? 0), 0);
+  // The version of the rule that this form was opened on: the server refuses a save when the rule has changed since (409).
+  const [openedOn] = useState(init?.generation);
   const save = useMutation({
     mutationFn: (body: RuleInput) =>
       name ? sendJSON("PUT", `/api/access-rules/${encodeURIComponent(name)}`, body) : sendJSON("POST", "/api/access-rules", body),
@@ -94,7 +96,8 @@ function RuleForm({ name, init, pre, repository, onDone }: { name?: string; init
   const problems = ruleProblems({ displayName: ruleName, allSignedIn, groups: chosenGroups, users: chosenUsers, models: chosen, servers: chosenServers.length }, !name);
   const f = useCreateForm({ problems, mutation: save, values: { ruleName, allSignedIn, chosenGroups, chosenUsers, chosen, chosenServers },
     send: () => save.mutate({ ...(name ? {} : { displayName: ruleName.trim() }), allSignedIn,
-      groups: allSignedIn ? [] : chosenGroups, users: allSignedIn ? [] : chosenUsers, models: chosen, servers: chosenServers }),
+      groups: allSignedIn ? [] : chosenGroups, users: allSignedIn ? [] : chosenUsers, models: chosen, servers: chosenServers,
+      ...(name ? { generation: openedOn } : {}) }),
     fields: ["displayName", "name", "who", "canUse"] });
   if (pr) return <PullRequestNotice pr={pr} repository={repository} onDone={() => onDone(name)} />;
   return (

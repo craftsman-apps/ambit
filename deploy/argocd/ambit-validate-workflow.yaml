@@ -1,0 +1,24 @@
+# A GitHub Actions workflow for the configuration repository of GitOps mode. Copy it to
+# .github/workflows/ambit-validate.yaml, then require the check "ambit validate" on the main branch
+# (docs/install.md, "Protect the configuration repository").
+#
+# It runs `ambit validate` on the Ambit objects, the way the cluster would check them on apply. It runs
+#   - on a pull request (GitHub checks out the result of merging the pull request into the base branch), and
+#   - in GitHub's merge queue (event merge_group), where it checks the exact result that is about to be merged.
+name: ambit-validate
+on:
+  pull_request:
+  merge_group:
+permissions:
+  contents: read
+jobs:
+  validate:
+    name: ambit validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4 # pin to a commit SHA in your repository
+      - name: ambit validate
+        # The directory is gitops.path of the chart values (default: ambit). Use the image tag of the Ambit version that you run.
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" --entrypoint /ambit \
+            ghcr.io/craftsman-apps/ambit-console:v0.6.0 validate /repo/ambit

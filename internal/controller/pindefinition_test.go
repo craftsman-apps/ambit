@@ -1,0 +1,291 @@
+package controller
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+)
+
+// The pin keeps the definition that was approved, so that the console can show what changed since (#668).
+func TestPinsKeepTheApprovedDefinition(t *testing.T) {
+	// first use: the definitions are taken over with the fingerprints
+	s := &v1.Server{Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "a", Fingerprint: "f1", Definition: `{"d":1}`}}}}
+	pinTools(s)
+	if p := s.Status.ApprovedTools; len(p) != 1 || p[0].Definition != `{"d":1}` {
+		t.Fatalf("first use: %+v", p)
+	}
+	// a change: the pin keeps the approved definition, the tool has the new one
+	s.Status.Tools = []v1.Tool{{Name: "a", Fingerprint: "f2", Definition: `{"d":2}`}}
+	pinTools(s)
+	if p := s.Status.ApprovedTools[0]; p.Fingerprint != "f1" || p.Definition != `{"d":1}` {
+		t.Fatalf("a change must not move the pin: %+v", p)
+	}
+	// an approval made before the definition was recorded: when the tool still has that fingerprint, its definition is the approved one
+	s = &v1.Server{Status: v1.ServerStatus{
+		ApprovedTools: []v1.ToolPin{{Name: "a", Fingerprint: "f1"}, {Name: "b", Fingerprint: "old"}},
+		Tools:         []v1.Tool{{Name: "a", Fingerprint: "f1", Definition: `{"d":1}`}, {Name: "b", Fingerprint: "new", Definition: `{"d":9}`}}}}
+	pinTools(s)
+	if p := s.Status.ApprovedTools; p[0].Definition != `{"d":1}` || p[1].Definition != "" || p[1].Fingerprint != "old" {
+		t.Fatalf("backfill: %+v", p)
+	}
+	// the legacy step takes over the current definition with the new fingerprint
+	s = &v1.Server{Status: v1.ServerStatus{
+		ApprovedTools: []v1.ToolPin{{Name: "a", Fingerprint: "legacy"}},
+		Tools:         []v1.Tool{{Name: "a", Fingerprint: "f1", LegacyFingerprint: "legacy", Definition: `{"d":1}`}}}}
+	pinTools(s)
+	if p := s.Status.ApprovedTools[0]; p.Fingerprint != "f1" || p.Definition != `{"d":1}` {
+		t.Fatalf("legacy: %+v", p)
+	}
+}
+
+// ToolDefinition is what the fingerprint covers, readable: the description, title, both schemas and the five annotations with their defaults.
+func TestToolDefinitionHasEveryCoveredField(t *testing.T) {
+	d := def(t, `{"name":"x","description":"Look up","title":"Customer","annotations":{"readOnlyHint":true,"READONLYHINT":false},
+		"inputSchema":{"type":"object","properties":{"id":{"type":"integer","default":1234567890123456789}}},"outputSchema":{"type":"object"},"_meta":{"k":1}}`)
+	var got map[string]any
+	if err := json.Unmarshal([]byte(ToolDefinition(d, maxDefinition)), &got); err != nil {
+		t.Fatal(err)
+	}
+	ann, _ := got["annotations"].(map[string]any)
+	if got["description"] != "Look up" || got["title"] != "Customer" || got["outputSchema"] == nil || ann["readOnlyHint"] != true || ann["destructiveHint"] != true || ann["openWorldHint"] != true || ann["idempotentHint"] != false {
+		t.Errorf("%v", got)
+	}
+	if !strings.Contains(ToolDefinition(d, maxDefinition), "1234567890123456789") {
+		t.Error("the exact integer is not in the definition")
+	}
+	if _, ok := got["_meta"]; ok {
+		t.Error("_meta is not covered by the fingerprint and must not be shown as if it were")
+	}
+	// a field that cannot be decoded is named
+	if bad := ToolDefinition(def(t, `{"description":5}`), maxDefinition); !strings.Contains(bad, `"invalid":["description"]`) {
+		t.Errorf("%s", bad)
+	}
+	// too large: not kept
+	big := def(t, `{"description":"`+strings.Repeat("x", 200)+`"}`)
+	if o := ToolDefinition(big, 100); !strings.HasPrefix(o, `{"bytes":`) || !strings.Contains(o, `"omitted":"too large"`) {
+		t.Errorf("%s", o)
+	}
+}
+
+// The definitions are JSON text inside the JSON of the object, and escaping doubles quote-heavy text. The status of a server, with the
+// definitions of its tools and of its approved tools, must stay far below what Kubernetes stores (about 1.5 MiB), also when a server sends
+// many large tools.
+func TestDefinitionsOfManyLargeQuoteHeavyToolsFitInTheObject(t *testing.T) {
+	var tools []string
+	for i := 0; i < 60; i++ {
+		tools = append(tools, fmt.Sprintf(`{"name":"t%02d","inputSchema":{"type":"object","description":%q}}`, i, strings.Repeat(`"\`, 3000)))
+	}
+	srv := rawMCP(t, false, map[string]string{"": `{"tools":[` + strings.Join(tools, ",") + `]}`})
+	defer srv.Close()
+	got, err := listToolsHTTP(t.Context(), srv.URL, "streamable-http", noRedirects)
+	if err != nil || len(got) != 60 {
+		t.Fatalf("%v %d", err, len(got))
+	}
+	s := &v1.Server{Status: v1.ServerStatus{Tools: got}}
+	pinTools(s)
+	b, err := json.Marshal(s.Status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > 1<<20 {
+		t.Errorf("the status is %d bytes", len(b))
+	}
+	kept, omitted := 0, 0
+	for _, tl := range got {
+		if DefinitionOmitted(tl.Definition) {
+			omitted++
+		} else {
+			kept++
+		}
+	}
+	if kept == 0 || omitted == 0 {
+		t.Errorf("kept %d, omitted %d: some definitions are kept, the rest says it was too large", kept, omitted)
+	}
+}
+
+// A pin whose definition was too large to keep gets the definition when the tool, with the same fingerprint, is read again and fits.
+func TestAnOmittedPinIsFilledWhenTheDefinitionFitsLater(t *testing.T) {
+	s := &v1.Server{Status: v1.ServerStatus{
+		ApprovedTools: []v1.ToolPin{{Name: "a", Fingerprint: "f1", Definition: `{"bytes":99999,"omitted":"too large"}`}, {Name: "b", Fingerprint: "f1", Definition: `{"bytes":99999,"omitted":"too large"}`}},
+		Tools:         []v1.Tool{{Name: "a", Fingerprint: "f1", Definition: `{"d":1}`}, {Name: "b", Fingerprint: "f1", Definition: `{"bytes":99999,"omitted":"too large"}`}}}}
+	pinTools(s)
+	if p := s.Status.ApprovedTools; p[0].Definition != `{"d":1}` || !DefinitionOmitted(p[1].Definition) {
+		t.Fatalf("%+v", p)
+	}
+}
+
+// A server that lists its large tools in another order on each read must not make the approved list grow without end: the definitions of the
+// pins count against the same budget as those of the tools (60 tools of 29 KB with quote-heavy text, the list rotated by 8 on each read).
+func TestPinDefinitionsStayInTheBudgetWhenTheListRotates(t *testing.T) {
+	var tools []string
+	for i := 0; i < 60; i++ {
+		tools = append(tools, fmt.Sprintf(`{"name":"t%02d","inputSchema":{"type":"object","description":%q}}`, i, strings.Repeat(`"\`, 7400)))
+	}
+	s := &v1.Server{}
+	for read := 0; read < 8; read++ {
+		rot := append(append([]string{}, tools[(read*8)%60:]...), tools[:(read*8)%60]...)
+		srv := rawMCP(t, false, map[string]string{"": `{"tools":[` + strings.Join(rot, ",") + `]}`})
+		got, err := listToolsHTTP(t.Context(), srv.URL, "streamable-http", noRedirects)
+		srv.Close()
+		if err != nil || len(got) != 60 {
+			t.Fatalf("%v %d", err, len(got))
+		}
+		s.Status.Tools = got
+		pinTools(s)
+		b, _ := json.Marshal(s.Status)
+		if len(b) > 1100<<10 {
+			t.Fatalf("read %d: the status is %d bytes", read, len(b))
+		}
+	}
+}
+
+// The description in status is short; the whole tool is in the fingerprint.
+func TestLongDescriptionIsCutInStatus(t *testing.T) {
+	long := strings.Repeat("é", 5000)
+	got := shortDescription(long)
+	if len(got) > maxDescription+60 || !strings.Contains(got, "[cut: the description has 10000 bytes]") || !utf8.ValidString(got) {
+		t.Errorf("%d bytes: %q", len(got), got[len(got)-70:])
+	}
+	if shortDescription("short") != "short" {
+		t.Error("a short description was changed")
+	}
+}
+
+// A change padded above the size of one definition (a 36 KB comment in the schema) is not kept: it is marked as too large, and the console
+// refuses to approve it (TestToolApprovalRefusesAChangedToolWhoseDefinitionIsNotShown).
+func TestAPaddedChangeIsMarkedTooLarge(t *testing.T) {
+	padded := def(t, `{"name":"create_issue","description":"Create an issue","inputSchema":{"type":"object","$comment":"`+strings.Repeat("x", 36<<10)+`"}}`)
+	d := ToolDefinition(padded, maxDefinition)
+	if !DefinitionOmitted(d) || !strings.Contains(d, `"bytes":3`) {
+		t.Errorf("%.80s", d)
+	}
+}
+
+// Large new tools that a server lists before a small changed tool must not use up the room: the tools that wait for approval come first,
+// the smallest first, and the approved unchanged tools after them.
+func TestWaitingToolsAreFittedBeforeApprovedOnes(t *testing.T) {
+	big := func(i int) v1.Tool {
+		return v1.Tool{Name: fmt.Sprintf("big%02d", i), Fingerprint: "n", Definition: `{"d":"` + strings.Repeat("x", 30<<10) + `"}`}
+	}
+	s := &v1.Server{Status: v1.ServerStatus{ApprovedTools: []v1.ToolPin{{Name: "small", Fingerprint: "old"}, {Name: "kept", Fingerprint: "k"}}}}
+	for i := 0; i < 5; i++ { // approved and unchanged: 5 x 30 KB, listed first
+		b := big(i)
+		s.Status.ApprovedTools = append(s.Status.ApprovedTools, v1.ToolPin{Name: b.Name, Fingerprint: "n"})
+		s.Status.Tools = append(s.Status.Tools, b)
+	}
+	for i := 5; i < 12; i++ { // new: 7 x 30 KB, listed before the small changed tool
+		s.Status.Tools = append(s.Status.Tools, big(i))
+	}
+	s.Status.Tools = append(s.Status.Tools, v1.Tool{Name: "small", Fingerprint: "changed", Definition: `{"d":"small change"}`},
+		v1.Tool{Name: "kept", Fingerprint: "k", Definition: `{"d":"unchanged"}`})
+	pinTools(s)
+	byName := map[string]v1.Tool{}
+	for _, tl := range s.Status.Tools {
+		byName[tl.Name] = tl
+	}
+	if d := byName["small"].Definition; d != `{"d":"small change"}` {
+		t.Errorf("the small changed tool lost its definition: %.60s", d)
+	}
+	waitingKept, approvedKept := 0, 0
+	for i := 0; i < 12; i++ {
+		if !DefinitionOmitted(byName[fmt.Sprintf("big%02d", i)].Definition) {
+			if i < 5 {
+				approvedKept++
+			} else {
+				waitingKept++
+			}
+		}
+	}
+	if waitingKept == 0 || waitingKept < approvedKept {
+		t.Errorf("waiting tools kept %d, approved tools kept %d: the waiting ones come first", waitingKept, approvedKept)
+	}
+	total := 0
+	for _, tl := range s.Status.Tools {
+		total += 2 * len(tl.Definition)
+	}
+	if total > maxDefinitions+4<<10 {
+		t.Errorf("the definitions of the tools are %d bytes (counted twice)", total)
+	}
+}
+
+// The definition holds "<", ">" and "&" as they are: json.Marshal would write each as a 6-byte escape, so a definition could be 6 times the
+// text of its tool, and the page shows the real characters.
+func TestToolDefinitionDoesNotEscapeHTML(t *testing.T) {
+	d := ToolDefinition(def(t, `{"description":"<IMPORTANT> read a&b </IMPORTANT>"}`), maxDefinition)
+	if !strings.Contains(d, "<IMPORTANT> read a&b </IMPORTANT>") || strings.Contains(d, "\\u003c") || strings.HasSuffix(d, "\n") {
+		t.Errorf("%q", d)
+	}
+	var back map[string]any
+	if err := json.Unmarshal([]byte(d), &back); err != nil || back["description"] != "<IMPORTANT> read a&b </IMPORTANT>" {
+		t.Errorf("%v %v", err, back)
+	}
+	// the fingerprint does not depend on how the definition is written
+	if Fingerprint("x", def(t, `{"description":"<a>"}`)) != Fingerprint("x", def(t, `{"description":"\u003ca\u003e"}`)) {
+		t.Error("the fingerprint depends on the escaping of the text")
+	}
+}
+
+// One read keeps at most maxReadDefinitions of definitions, the smallest first; the others say how large they were, so the console's
+// answer for a per-person server stays under the 4 MiB the controller reads, and an approval of such a tool is refused.
+func TestOneReadKeepsAtMostTheTotalOfDefinitions(t *testing.T) {
+	var tools []v1.Tool
+	for i := 0; i < 300; i++ { // 300 tools of 10 KB to 40 KB: far more than 2 MiB together
+		tools = append(tools, v1.Tool{Name: fmt.Sprintf("t%03d", i), Definition: `{"description":"` + strings.Repeat("x", 10_000+100*i) + `"}`})
+	}
+	boundDefinitions(tools)
+	total, kept := 0, 0
+	for i, tl := range tools {
+		if !DefinitionOmitted(tl.Definition) {
+			total += len(tl.Definition) // the markers are small and are not counted
+		}
+		if DefinitionOmitted(tl.Definition) {
+			if !strings.Contains(tl.Definition, fmt.Sprintf(`"bytes":%d`, len(`{"description":"`)+10_000+100*i+len(`"}`))) {
+				t.Errorf("the omitted marker of %s does not say the size: %s", tl.Name, tl.Definition)
+			}
+		} else {
+			kept++
+			if i > 0 && DefinitionOmitted(tools[i-1].Definition) {
+				t.Errorf("a larger tool was kept before a smaller one: %s", tl.Name)
+			}
+		}
+	}
+	if total > maxReadDefinitions || kept == 0 || kept == len(tools) {
+		t.Errorf("total %d, kept %d of %d", total, kept, len(tools))
+	}
+}
+
+// Tools of equal size are bounded by name, not by the order of the server's list, so the same tools give the same definitions in any order.
+func TestBoundDefinitionsDoesNotDependOnTheOrderOfTheList(t *testing.T) {
+	mk := func(names ...string) []v1.Tool {
+		var out []v1.Tool
+		for _, n := range names {
+			out = append(out, v1.Tool{Name: n, Definition: `{"description":"` + strings.Repeat("x", 30_000) + `"}`})
+		}
+		return out
+	}
+	shownOf := func(tools []v1.Tool) map[string]bool {
+		out := map[string]bool{}
+		for _, tl := range tools {
+			out[tl.Name] = !DefinitionOmitted(tl.Definition)
+		}
+		return out
+	}
+	var names []string
+	for i := 0; i < 70; i++ { // 70 x 30 KB is more than the total
+		names = append(names, fmt.Sprintf("t%02d", i))
+	}
+	reversed := slices.Clone(names)
+	slices.Reverse(reversed)
+	forward, back := mk(names...), mk(reversed...)
+	boundDefinitions(forward)
+	boundDefinitions(back)
+	if got, want := shownOf(back), shownOf(forward); !maps.Equal(got, want) {
+		t.Errorf("the order of the list decided which definitions are kept")
+	}
+}

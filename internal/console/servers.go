@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -66,6 +67,9 @@ type ServerView struct {
 	Rules []string `json:"rules"`
 	// ChangedTools changed since approval (or are new); the gateway hides and refuses them.
 	ChangedTools []string `json:"changedTools"`
+	// ToolChanges: the tools in ChangedTools with what the approval covers (the definition as the controller read it) and what differs from
+	// the approved one, so that the admin reads the change and not only the names (#668).
+	ToolChanges []ToolChange `json:"toolChanges"`
 	// ToolsVersion names the tool definitions that the page shows (toolsVersion). Approving sends it back, so only what the admin read is approved.
 	ToolsVersion string `json:"toolsVersion"`
 	// ToolPinningOff: a per-person server with no approved tool definitions (no admin's account has read its tools).
@@ -186,8 +190,8 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 	out := []ServerView{}
 	for _, s := range servers {
 		v := ServerView{Name: s.Name, DisplayName: s.Spec.DisplayName, Image: s.Spec.Image, URL: s.Spec.URL, Connection: s.Spec.Connection, Transport: s.Spec.Transport,
-			Ready: "Unknown", Tools: s.Status.Tools, RequestedBy: s.Annotations[requestedByKey], ApprovedBy: s.Annotations[approvedByKey],
-			AddedBy: s.Annotations[addedByKey], GitManaged: gitManaged(s.Annotations), Rules: []string{}, ChangedTools: changedTools(s), ToolsVersion: toolsVersion(s),
+			Ready: "Unknown", Tools: listedTools(s.Status.Tools), RequestedBy: s.Annotations[requestedByKey], ApprovedBy: s.Annotations[approvedByKey],
+			AddedBy: s.Annotations[addedByKey], GitManaged: gitManaged(s.Annotations), Rules: []string{}, ChangedTools: changedTools(s), ToolChanges: toolChanges(s), ToolsVersion: toolsVersion(s),
 			ToolPinningOff: s.Spec.Connection != "" && len(s.Status.ApprovedTools) == 0,
 			FrontDoor:      controller.OnFrontDoor(s)}
 		if v.Tools == nil {
@@ -236,16 +240,159 @@ func changedTools(s v1.Server) []string {
 	return out
 }
 
-// toolsVersion names the tool definitions of a server as they are now: the SHA-256 of the list of each tool's name and fingerprint,
-// in the order of the status (the guard takes the last pin of a name, so the order counts). The page sends it back when an admin
-// approves, so the approval covers the definitions that the admin read and not those that came after (a server can change a tool
-// between the page and the click).
-func toolsVersion(s v1.Server) string {
-	pairs := make([][2]string, 0, len(s.Status.Tools))
-	for _, t := range s.Status.Tools {
-		pairs = append(pairs, [2]string{t.Name, t.Fingerprint})
+// ToolChange is one changed or new tool for the approval screen: every field that the approval covers, each with its value now and, when
+// there is an earlier definition, its approved value, and whether it differs. A value is JSON text (a string is quoted), so that a number
+// keeps all its digits on the way to the page.
+type ToolChange struct {
+	Name   string      `json:"name"`
+	Kind   string      `json:"kind"` // "new" or "changed"
+	Fields []ToolField `json:"fields"`
+	// NoEarlier: the approved definition was not recorded (it was approved before definitions were recorded, or it was too large): nothing
+	// is said about what differs, and every field is marked as changed.
+	NoEarlier bool `json:"noEarlier,omitempty"`
+	// TooLarge: the definition is too large to be shown (its size in bytes); the approval is refused until the server shortens the tool.
+	TooLarge int `json:"tooLarge,omitempty"`
+	// NotRecorded: the controller recorded no definition for this tool.
+	NotRecorded bool `json:"notRecorded,omitempty"`
+}
+
+// ToolField: Name is "description", "title", "inputSchema", "outputSchema", "annotations.<title|readOnlyHint|destructiveHint|idempotentHint|openWorldHint>"
+// or "invalid" (the fields that could not be read).
+type ToolField struct {
+	Name    string `json:"name"`
+	Now     string `json:"now"`
+	Was     string `json:"was,omitempty"`
+	Changed bool   `json:"changed"`
+}
+
+var toolFieldOrder = []string{"description", "title", "inputSchema", "outputSchema", "annotations.title", "annotations.readOnlyHint", "annotations.destructiveHint", "annotations.idempotentHint", "annotations.openWorldHint", "invalid"}
+
+// definitionFields reads a definition (the controller's JSON) into its fields; ok is false when it is empty, too large, or not readable.
+func definitionFields(def string) (map[string]string, bool) {
+	var top map[string]json.RawMessage
+	if def == "" || omitted(def) || json.Unmarshal([]byte(def), &top) != nil {
+		return nil, false
 	}
-	b, _ := json.Marshal(pairs) // a list of string pairs always encodes
+	out := map[string]string{}
+	for k, v := range top {
+		if k != "annotations" {
+			out[k] = string(v)
+		}
+	}
+	var ann map[string]json.RawMessage
+	_ = json.Unmarshal(top["annotations"], &ann)
+	for k, v := range ann {
+		out["annotations."+k] = string(v)
+	}
+	return out, true
+}
+
+func omittedBytes(def string) int {
+	var o struct {
+		Bytes int `json:"bytes"`
+	}
+	_ = json.Unmarshal([]byte(def), &o)
+	return o.Bytes
+}
+
+// toolChanges describes each tool of changedTools. A pin is found by name; the guard takes the last pin of a name, so does this.
+func toolChanges(s v1.Server) []ToolChange {
+	out := []ToolChange{}
+	changed := changedTools(s)
+	if len(changed) == 0 {
+		return out
+	}
+	pins := map[string]v1.ToolPin{}
+	for _, p := range s.Status.ApprovedTools {
+		pins[p.Name] = p
+	}
+	for _, t := range s.Status.Tools {
+		if !slices.Contains(changed, t.Name) {
+			continue
+		}
+		c := ToolChange{Name: t.Name, Kind: "changed", Fields: []ToolField{}}
+		pin, pinned := pins[t.Name]
+		if !pinned {
+			c.Kind = "new"
+		}
+		now, ok := definitionFields(t.Definition)
+		switch {
+		case omitted(t.Definition):
+			c.TooLarge = omittedBytes(t.Definition)
+		case !ok:
+			c.NotRecorded = true
+		}
+		was, hadWas := definitionFields(pin.Definition)
+		c.NoEarlier = pinned && !hadWas
+		for _, name := range toolFieldOrder {
+			v, here := now[name]
+			if !here {
+				continue
+			}
+			f := ToolField{Name: name, Now: v}
+			if hadWas {
+				f.Was = was[name]
+				f.Changed = was[name] != v
+			} else {
+				f.Changed = true
+			}
+			c.Fields = append(c.Fields, f)
+		}
+		if hadWas && ok && !slices.ContainsFunc(c.Fields, func(f ToolField) bool { return f.Changed }) {
+			// the fingerprint differs and nothing that is shown does: say so rather than show a change with no change in it
+			c.Fields = append(c.Fields, ToolField{Name: "invalid", Now: `"the fingerprint changed; no shown field differs"`, Changed: true})
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func omitted(def string) bool {
+	return strings.HasPrefix(def, `{"bytes":`) && strings.Contains(def, `"omitted"`)
+}
+
+// listedTools is the tool list of a server for the page: without the definitions, which are large and which only toolChanges (for the tools
+// that wait for approval) carries.
+func listedTools(tools []v1.Tool) []v1.Tool {
+	out := make([]v1.Tool, len(tools))
+	for i, t := range tools {
+		t.Definition = ""
+		out[i] = t
+	}
+	return out
+}
+
+// toolsVersion names what the approval screen shows: the SHA-256 of the list of each tool's name and fingerprint, and of each approved
+// tool's name and fingerprint (what the screen shows as changed depends on both), in the order of the status (the guard takes the last
+// pin of a name, so the order counts). The page sends it back when an admin approves, so the approval covers the definitions that the
+// admin read and not those that came after (a server can change a tool, or another admin can approve, between the page and the click).
+func toolsVersion(s v1.Server) string {
+	pairs := func(n int, get func(i int) (string, string)) [][2]string {
+		out := make([][2]string, 0, n)
+		for i := 0; i < n; i++ {
+			a, b := get(i)
+			out = append(out, [2]string{a, b})
+		}
+		return out
+	}
+	b, _ := json.Marshal(map[string][][2]string{ // a map of string pairs always encodes, with its keys in order
+		"approved": pairs(len(s.Status.ApprovedTools), func(i int) (string, string) {
+			return s.Status.ApprovedTools[i].Name, s.Status.ApprovedTools[i].Fingerprint
+		}),
+		// The fingerprint and whether the page can show the definition: the approval covers the shown tools only, so a tool that was not shown
+		// (omitted or not recorded) must not become shown between the page and the click with the same fingerprint.
+		"tools": pairs(len(s.Status.Tools), func(i int) (string, string) {
+			t := s.Status.Tools[i]
+			state := "shown"
+			switch {
+			case omitted(t.Definition):
+				state = "omitted"
+			case t.Definition == "":
+				state = "none"
+			}
+			return t.Name, t.Fingerprint + "/" + state
+		}),
+	})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -288,10 +435,60 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 		writeErr(w, http.StatusConflict, "no tool of "+srv.Name+" is waiting for approval")
 		return
 	}
-	srv.Status.ApprovedTools = nil
+	// An approval covers every field of a definition, so it covers only the tools whose definition was recorded and shown. A changed tool
+	// whose definition is too large to show, or was not recorded, stays waiting: it keeps its earlier pin (or has none, if it is new), so the
+	// guard keeps hiding it, and the other tools are approved. A name with a waiting tool gets no new pin at all (names can repeat).
+	blocked := map[string]string{} // name -> why it cannot be approved yet
+	anyTooLarge := false
 	for _, t := range srv.Status.Tools {
-		srv.Status.ApprovedTools = append(srv.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint})
+		if !slices.Contains(changed, t.Name) {
+			continue
+		}
+		switch {
+		case omitted(t.Definition):
+			anyTooLarge = true
+			if n := omittedBytes(t.Definition); n > 32<<10 {
+				blocked[t.Name] = "its definition is too large to show (" + strconv.Itoa(n) + " bytes; the most that is shown for one tool is 32 KiB), so the MCP server must make it shorter"
+			} else {
+				blocked[t.Name] = "its definition (" + strconv.Itoa(n) + " bytes) is not shown because the total for this server is full; it is shown after a later read of the tools, when there is room, and may stay waiting while many large tools wait"
+			}
+		case t.Definition == "":
+			blocked[t.Name] = "its definition is not recorded yet, so it is shown after the controller reads the tools again (within 10 minutes)"
+		}
 	}
+	approved := slices.DeleteFunc(slices.Clone(changed), func(n string) bool { _, no := blocked[n]; return no })
+	slices.Sort(approved)
+	approved = slices.Compact(approved) // a name that is listed twice is named once
+	waiting := slices.Sorted(maps.Keys(blocked))
+	if waiting == nil {
+		waiting = []string{} // JSON: [] and not null
+	}
+	if len(approved) == 0 {
+		reason := "the definition of a changed tool was not recorded"
+		if anyTooLarge {
+			reason = "the definition of a changed tool is too large to show"
+		}
+		c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: reason}, &srv)
+		msg := "No changed tool of " + srv.Name + " can be approved yet, so nothing was approved:"
+		for _, n := range waiting {
+			msg += " " + clean(n, 120) + ": " + blocked[n] + "."
+		}
+		msg += " If a definition is not recorded and this stays so, the CRD chart (ambit-crds) may be older than the controller: upgrade it. A cluster admin can approve a tool that is too large with a status patch (see the upgrade page): that is an approval of a definition that nobody has seen."
+		writeErr(w, http.StatusConflict, msg)
+		return
+	}
+	var pins []v1.ToolPin
+	for _, p := range srv.Status.ApprovedTools {
+		if _, no := blocked[p.Name]; no {
+			pins = append(pins, p) // its earlier approval stays: the guard keeps the new definition hidden
+		}
+	}
+	for _, t := range srv.Status.Tools {
+		if _, no := blocked[t.Name]; !no {
+			pins = append(pins, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
+		}
+	}
+	srv.Status.ApprovedTools = pins
 	if err := c.Client.Status().Update(r.Context(), &srv); err != nil {
 		if apierrors.IsConflict(err) { // the controller wrote the status after it was read: nothing was approved
 			c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "the tool definitions changed while the approval was saved"}, &srv)
@@ -301,9 +498,9 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 		apiErr(w, err)
 		return
 	}
-	slog.Info("tool definitions approved", "server", srv.Name, "tools", changed, "by", s.Email)
-	c.recordApp(r.Context(), AppEvent{Action: AppToolsApproved, Actor: s.Email, Role: s.Role, Server: srv.Name, Tools: changed}, &srv)
-	writeJSON(w, http.StatusOK, map[string]any{"approved": changed})
+	slog.Info("tool definitions approved", "server", srv.Name, "tools", approved, "waiting", waiting, "by", s.Email)
+	c.recordApp(r.Context(), AppEvent{Action: AppToolsApproved, Actor: s.Email, Role: s.Role, Server: srv.Name, Tools: approved}, &srv)
+	writeJSON(w, http.StatusOK, map[string]any{"approved": approved, "waiting": waiting})
 }
 
 // inRepoMessage answers an add of a Server whose file is already on the base branch: the add would replace it.

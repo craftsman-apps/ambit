@@ -53,9 +53,14 @@ export const pickTool = (tools: Tool[]): string | undefined => tools.find((t) =>
 export const readOnlyTools = (s: Pick<ServerView, "tools" | "changedTools">): string[] =>
   s.tools.filter((t) => t.readOnlyHint && !s.changedTools.includes(t.name)).map((t) => t.name);
 
+// The tools that the server marks read-only and that wait for approval: the gateway hides them, so the test cannot use them (issue 668).
+export const waitingReadOnly = (s: Pick<ServerView, "tools" | "changedTools">): string[] =>
+  s.tools.filter((t) => t.readOnlyHint && s.changedTools.includes(t.name)).map((t) => t.name);
+
 // What the test buttons say about themselves, or why they are off.
-export const testNote = (on: boolean | undefined, tools: string[]): string =>
+export const testNote = (on: boolean | undefined, tools: string[], waiting: string[] = []): string =>
   on === false || on === undefined ? "The test buttons are off on this installation. Use the test snippet below."
+    : tools.length === 0 && waiting.length > 0 ? `The read-only tools of this server wait for approval (${waiting.join(", ")}), and the gateway hides them until an admin approves them on the Tools section. The console tests only approved tools. Use the test snippet below.`
     : tools.length === 0 ? "This server marks no tool as read-only, so the console does not test it. Use the test snippet below."
     : "The console makes a key for you that works only for this server's read-only tools. It uses the key once and deletes it, and the key stops working after 5 minutes at the latest. You see the first line of the answer. The calls are in Audit, marked Console test.";
 

@@ -128,9 +128,10 @@ func pinTools(s *v1.Server) (repinned int) {
 		meta.SetStatusCondition(&s.Status.Conditions, c)
 		return 0
 	}
+	fitDefinitions(s)
 	if len(s.Status.ApprovedTools) == 0 {
 		for _, t := range s.Status.Tools {
-			s.Status.ApprovedTools = append(s.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint})
+			s.Status.ApprovedTools = append(s.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
 		}
 	}
 	// Upgrade: an approval in the legacy form moves to the new fingerprint only when the tool's legacy fingerprint
@@ -145,9 +146,32 @@ func pinTools(s *v1.Server) (repinned int) {
 	}
 	for i, p := range s.Status.ApprovedTools {
 		if t, ok := legacy[p.Fingerprint]; ok && t.Name == p.Name && t.Fingerprint != p.Fingerprint {
-			s.Status.ApprovedTools[i].Fingerprint = t.Fingerprint
+			s.Status.ApprovedTools[i].Fingerprint, s.Status.ApprovedTools[i].Definition = t.Fingerprint, t.Definition
 			repinned++
 		}
+	}
+	// An approval made before the definition was recorded (#668): a tool that still has the approved fingerprint has the approved
+	// definition, so it is recorded now. A tool that changed before the upgrade has no earlier definition to show.
+	// The definitions of the pins count against the same budget as those of the tools: otherwise a server that lists its tools in another order
+	// on each read would fill one pin after the other until the object is too large to store.
+	current := map[string]v1.Tool{}
+	for _, t := range s.Status.Tools {
+		current[t.Name+"\x00"+t.Fingerprint] = t
+	}
+	used := 0
+	for _, p := range s.Status.ApprovedTools {
+		used += 2 * len(p.Definition)
+	}
+	for i, p := range s.Status.ApprovedTools {
+		t, ok := current[p.Name+"\x00"+p.Fingerprint]
+		if !ok || t.Definition == "" || !(p.Definition == "" || DefinitionOmitted(p.Definition) && !DefinitionOmitted(t.Definition)) {
+			continue
+		}
+		if used-2*len(p.Definition)+2*len(t.Definition) > maxDefinitions {
+			continue // no room: the pin has no earlier definition to show, as for a tool that changed before this was recorded
+		}
+		used += 2*len(t.Definition) - 2*len(p.Definition)
+		s.Status.ApprovedTools[i].Definition = t.Definition
 	}
 	pinned := map[string]string{}
 	for _, p := range s.Status.ApprovedTools {
@@ -225,6 +249,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	if err := r.Live.List(ctx, &conns, client.InNamespace(r.Namespace)); err != nil {
 		return reconcile.Result{}, err
 	}
+	var statusErrs []error      // a status that cannot be saved is reported at the end, after the others were written
 	saved := servers.DeepCopy() // the stored statuses: markRunning changes servers in memory before compiling
 	admitRetry, err := r.markRunning(ctx, servers.Items)
 	if err != nil {
@@ -569,7 +594,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		}
 		setReady(&next.Status.Conditions, c, m.Generation)
 		if err := r.updateStatus(ctx, m.Status, next.Status, next); err != nil {
-			return reconcile.Result{}, err
+			statusErrs = append(statusErrs, err) // one object whose status cannot be saved must not stop the others
 		}
 	}
 	seen := map[types.UID]bool{}
@@ -614,7 +639,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			// The tools just read (and any approvals moved to the new fingerprint) were not saved: read them again
 			// on the retry instead of reusing the stored list until the next refresh.
 			delete(r.toolsRead, s.UID)
-			return reconcile.Result{}, err
+			statusErrs = append(statusErrs, err)
 		}
 	}
 	for uid, t := range r.toolsFailed { // a failed tool read is tried again after toolsRetry, not at the next refresh
@@ -644,7 +669,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		}
 		setReady(&next.Status.Conditions, c, b.Generation)
 		if err := r.updateStatus(ctx, b.Status, next.Status, next); err != nil {
-			return reconcile.Result{}, err
+			statusErrs = append(statusErrs, err)
 		}
 	}
 	if classify && (result.RequeueAfter == 0 || result.RequeueAfter > time.Minute) {
@@ -692,7 +717,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		}
 		setReady(&next.Status.Conditions, c, mr.Generation)
 		if err := r.updateStatus(ctx, mr.Status, next.Status, next); err != nil {
-			return reconcile.Result{}, err
+			statusErrs = append(statusErrs, err)
 		}
 	}
 	if stall != nil {
@@ -700,7 +725,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			result.RequeueAfter = retry
 		}
 	}
-	return result, r.writeRuleStatuses(ctx, rules.Items, res.RuleConditions, stalled)
+	return result, errors.Join(append(statusErrs, r.writeRuleStatuses(ctx, rules.Items, res.RuleConditions, stalled))...)
 }
 
 const auditSuffix = "audit-only mode: recorded, not enforced"
@@ -708,6 +733,7 @@ const auditSuffix = "audit-only mode: recorded, not enforced"
 // writeRuleStatuses sets each AccessRule's Ready condition; a change that is not active in the gateway replaces
 // it on every rule.
 func (r *Reconciler) writeRuleStatuses(ctx context.Context, rules []v1.AccessRule, compiled map[string]metav1.Condition, stalled *metav1.Condition) error {
+	var errs []error
 	for i := range rules {
 		ar := &rules[i]
 		next := ar.DeepCopy()
@@ -720,10 +746,10 @@ func (r *Reconciler) writeRuleStatuses(ctx context.Context, rules []v1.AccessRul
 		}
 		meta.SetStatusCondition(&next.Status.Conditions, c)
 		if err := r.updateStatus(ctx, ar.Status, next.Status, next); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // notApplied names the first object (by owner) the API server refused in this pass.

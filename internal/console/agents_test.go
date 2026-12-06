@@ -639,7 +639,7 @@ func TestNarrowingFailsClosedAndSavesNothing(t *testing.T) {
 		kept      string
 	}{
 		{[]string{"crm"}, []string{"crm/read"}, true, "[crm/read]"}, // a whole server becomes one tool: something is removed
-		{[]string{"crm/read"}, []string{"crm"}, false, "[]"},
+		{[]string{"crm/read"}, []string{"crm"}, false, "[crm/read]"}, // what both allow: the tool that the old scope has
 		{[]string{"a", "b"}, []string{"a"}, true, "[a]"},
 		{[]string{"a"}, []string{"a", "b"}, false, "[a]"},
 		{[]string{}, []string{"a"}, false, "[]"},

@@ -667,10 +667,10 @@ func (s *KeyService) UpdateAgent(ctx context.Context, by Session, name string, p
 		if cur.State != StateActive {
 			return Agent{}, ErrAgentNotActive
 		}
-		if removesFrom(cur.Scope, scope) {
-			if err := s.narrowKeyScope(ctx, cur.Name, keptScope(cur.Scope, scope), cur.Rev+1); err != nil {
-				return Agent{}, fmt.Errorf("%w: the keys could not be narrowed, so nothing was changed; send the request again", ErrKeysBehind)
-			}
+		// Also when the record that was read loses nothing: another writer may have added to a key since, and the save below replaces the
+		// scope of the record whatever it is now. A narrowing never widens a key, so this is safe to do always.
+		if err := s.narrowKeyScope(ctx, cur.Name, scope, cur.Rev+1); err != nil {
+			return Agent{}, fmt.Errorf("%w: the keys could not be narrowed, so nothing was changed; send the request again", ErrKeysBehind)
 		}
 	}
 	var changed []string
@@ -736,12 +736,23 @@ func removesFrom(old, next []string) bool {
 	return slices.ContainsFunc(old, func(e string) bool { return !scopeCovers(next, e) })
 }
 
-// keptScope is the part of next that old already allowed: what a key may keep while a change is saved.
+// keptScope is the part that both scopes allow: the entries of next that old covers, and the entries of old that next covers (a tool of a
+// server that the other list names whole). What a key may keep while a change is saved.
 func keptScope(old, next []string) []string {
 	out := []string{}
+	add := func(e string) {
+		if !slices.Contains(out, e) {
+			out = append(out, e)
+		}
+	}
 	for _, e := range next {
 		if scopeCovers(old, e) {
-			out = append(out, e)
+			add(e)
+		}
+	}
+	for _, e := range old {
+		if scopeCovers(next, e) {
+			add(e)
 		}
 	}
 	return out
@@ -772,7 +783,7 @@ func (s *KeyService) setKeyScope(ctx context.Context, name string, scope []strin
 // the part of scope that it already allows, so it is never widened, and its revision is never lowered. Another writer may have narrowed
 // the keys since the record was read; this step then leaves what that writer did, where setKeyScope would write the older scope back.
 // The save that follows is refused (409) when the record changed, and the keys are then narrower than the record, which fails closed:
-// the same request sent again, or the hourly repair, makes them equal. Call it holding s.mu.
+// the person reloads and saves again, or the hourly repair, makes them equal. Call it holding s.mu.
 func (s *KeyService) narrowKeyScope(ctx context.Context, name string, scope []string, rev int) error {
 	keys, err := s.AgentKeys(ctx, name)
 	if err != nil {
@@ -785,8 +796,8 @@ func (s *KeyService) narrowKeyScope(ctx context.Context, name string, scope []st
 				return keyKeep, nil
 			}
 			kept := keptScope(cur.Agent.Scope, scope)
-			if slices.Equal(cur.Agent.Scope, kept) && cur.Agent.Rev >= rev {
-				return keyKeep, nil
+			if slices.Equal(cur.Agent.Scope, kept) {
+				return keyKeep, nil // nothing to take away: the revision follows when the record is saved
 			}
 			cur.Agent.Scope, cur.Agent.Rev = kept, max(cur.Agent.Rev, rev)
 			return keyUpdate, nil
@@ -804,6 +815,16 @@ var ErrKeysBehind = errors.New("agent keys not up to date")
 // s.mu. The record is the truth; the keys follow it (also in the other direction of a narrowing: a key may only
 // ever be rewritten to the record's scope).
 func (s *KeyService) syncAgentKeys(ctx context.Context, a Agent) error {
+	// From the record as it is now, not as the caller saved it: another writer may have saved a newer scope since, and a key must never be
+	// written back to an older one.
+	switch now, err := s.GetAgent(ctx, a.Name); {
+	case errors.Is(err, ErrNoAgent):
+		return nil // the record is gone: the repair deletes the keys
+	case err != nil:
+		return err
+	default:
+		a = now
+	}
 	keys, err := s.AgentKeys(ctx, a.Name)
 	if err != nil {
 		return err

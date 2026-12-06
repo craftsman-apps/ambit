@@ -99,3 +99,111 @@ func TestSetKeyScopeNarrowOnlyNarrows(t *testing.T) {
 		t.Errorf("narrowed key: %v rev %d", k.Agent.Scope, k.Agent.Rev)
 	}
 }
+
+// What a key keeps is what both scopes allow, on both sides: a tool of a server that the other list names whole stays.
+func TestKeptScopeIsWhatBothAllow(t *testing.T) {
+	for _, c := range []struct{ key, scope, want []string }{
+		{[]string{"wiki/tool"}, []string{"wiki"}, []string{"wiki/tool"}},
+		{[]string{"wiki"}, []string{"wiki/tool", "crm"}, []string{"wiki/tool"}},
+		{[]string{"crm/read", "wiki"}, []string{"wiki"}, []string{"wiki"}},
+		{[]string{"a"}, []string{}, []string{}},
+		{[]string{"a", "a"}, []string{"a"}, []string{"a"}},
+	} {
+		if got := keptScope(c.key, c.scope); !slices.Equal(got, c.want) {
+			t.Errorf("keptScope(%v, %v) = %v, want %v", c.key, c.scope, got, c.want)
+		}
+	}
+}
+
+// A key that holds more than the new scope allows, and has a higher revision than the save will have, is narrowed and keeps its revision:
+// the write path does not lower it.
+func TestNarrowingAKeyWithAHigherRevisionKeepsTheRevision(t *testing.T) {
+	s, _ := newAgentSvc(t)
+	ctx := context.Background()
+	by := user01("eng")
+	a := mustAgent(t, s, by, AgentInput{DisplayName: "bot", Scope: []string{"crm/read", "wiki"}})
+	if _, _, err := s.CreateAgentKey(ctx, by, a.Name, "k", 30, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.setKeyScope(ctx, a.Name, []string{"crm/read", "wiki"}, 9); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.narrowKeyScope(ctx, a.Name, []string{"wiki"}, 2); err != nil {
+		t.Fatal(err)
+	}
+	keys, _ := s.AgentKeys(ctx, a.Name)
+	if k := keys[0]; !slices.Equal(k.Agent.Scope, []string{"wiki"}) || k.Agent.Rev != 9 {
+		t.Errorf("%v rev %d", k.Agent.Scope, k.Agent.Rev)
+	}
+}
+
+// The final sync writes the record as it is when the sync runs, not as the caller saved it: a key that another writer narrowed in the
+// meantime is not widened again.
+func TestSyncAgentKeysUsesTheRecordAsItIsNow(t *testing.T) {
+	s, _ := newAgentSvc(t)
+	ctx := context.Background()
+	by := user01("eng")
+	a := mustAgent(t, s, by, AgentInput{DisplayName: "bot", Scope: []string{"crm/read", "wiki"}})
+	if _, _, err := s.CreateAgentKey(ctx, by, a.Name, "k", 30, nil); err != nil {
+		t.Fatal(err)
+	}
+	older, err := s.changeAgent(ctx, a.Name, func(x *Agent) (bool, error) { x.Scope, x.Rev = []string{"wiki"}, x.Rev+1; return true, nil }) // saved by the first writer
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer, err := s.changeAgent(ctx, a.Name, func(x *Agent) (bool, error) { x.Scope, x.Rev = []string{}, x.Rev+1; return true, nil }) // then by a second one
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.syncAgentKeys(ctx, newer); err != nil { // the second writer's sync
+		t.Fatal(err)
+	}
+	if err := s.syncAgentKeys(ctx, older); err != nil { // the first writer's sync runs late, with the record that it saved
+		t.Fatal(err)
+	}
+	keys, _ := s.AgentKeys(ctx, a.Name)
+	if k := keys[0]; len(k.Agent.Scope) != 0 || k.Agent.Rev != newer.Rev {
+		t.Errorf("the key was written back to an older scope: %v rev %d", k.Agent.Scope, k.Agent.Rev)
+	}
+}
+
+// An update with no version (an internal call) that adds to the scope still takes away what a key got in the meantime: the keys are
+// narrowed to the new scope before the record is saved, also when the record that was read loses nothing.
+func TestNarrowingAlsoWhenTheReadRecordLosesNothing(t *testing.T) {
+	var s *KeyService
+	var other func()
+	fired := false
+	s, _ = newAgentSvcWith(t, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
+		if _, ok := l.(*corev1.SecretList); ok && other != nil && !fired {
+			fired = true
+			other()
+		}
+		return c.List(ctx, l, opts...)
+	}})
+	ctx := context.Background()
+	by := user01("eng")
+	a := mustAgent(t, s, by, AgentInput{DisplayName: "bot", Scope: []string{"wiki"}})
+	if _, _, err := s.CreateAgentKey(ctx, by, a.Name, "k", 30, nil); err != nil {
+		t.Fatal(err)
+	}
+	other = func() { // another writer adds crm to the record and to the key
+		saved, err := s.changeAgent(ctx, a.Name, func(x *Agent) (bool, error) { x.Scope, x.Rev = []string{"wiki", "crm"}, x.Rev+1; return true, nil })
+		if err == nil {
+			err = s.setKeyScope(ctx, a.Name, saved.Scope, saved.Rev)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	widen := []string{"wiki", "mail"}
+	if _, err := s.UpdateAgent(ctx, by, a.Name, AgentPatch{Scope: &widen}); err != nil && !errors.Is(err, ErrStaleForm) {
+		t.Fatal(err)
+	}
+	rec, _ := s.GetAgent(ctx, a.Name)
+	keys, _ := s.AgentKeys(ctx, a.Name)
+	for _, e := range keys[0].Agent.Scope {
+		if !scopeCovers(rec.Scope, e) {
+			t.Errorf("the key allows %s, the record %v", e, rec.Scope)
+		}
+	}
+}

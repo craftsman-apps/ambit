@@ -5,7 +5,7 @@ set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
-LLM=http://llm.localtest.me:8080/v1/chat/completions
+LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
 NEMO=nvidia/nemotron-3-super-120b-a12b:free
 CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
 field() { uv run --no-project python -c "import json;d=json.load(open('$W/api'));print($1)"; }
@@ -116,7 +116,7 @@ totals() { [[ $(api GET /api/usage) == 200 ]] && field "f\"{sum(u['inputTokens']
 read -r in0 out0 cost0 <<<"$(totals)"
 for s in false true; do
   code=$(command curl -s -o "$W/llm" -w '%{http_code}' -H "Authorization: Bearer $M" -H 'Content-Type: application/json' \
-    -d "{\"model\":\"mock/echo\",\"stream\":$s,\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}" http://llm.localtest.me:8080/v1/chat/completions)
+    -d "{\"model\":\"mock/echo\",\"stream\":$s,\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}" http://llm.localtest.me:$HOST_PORT/v1/chat/completions)
   [[ "$code" == 200 ]] || fail "4 mock model call (stream $s) answered $code: $(head -c 200 "$W/llm")"
 done
 for _ in $(seq 1 30); do

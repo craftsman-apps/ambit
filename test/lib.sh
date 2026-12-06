@@ -20,6 +20,7 @@ if [[ -z "${CI:-}" && "${AMBIT_ALLOW_DEFAULT_PORT:-}" != 1 ]]; then
     exit 1
   fi
 fi
+export MOCK_PORT=8080   # the port the mock servers listen on inside their pods (not a host port)
 CURL_CA=${CURL_CA:-}   # set to a CA file when BASE is https with a private CA
 W=$(mktemp -d)
 # A step passes only if it reaches done_step. macOS's bash 3.2 exits 0 from an EXIT trap after an

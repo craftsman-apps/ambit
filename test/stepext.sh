@@ -8,7 +8,7 @@ EXT=ambit-ext
 cd "$(dirname "$0")/.."
 source test/lib.sh
 G=ambitproject.dev
-LLM=http://llm.localtest.me:8080/v1/chat/completions
+LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
 field() { uv run --no-project python -c "import json;d=json.load(open('$W/api'));print($1)"; }
 outcome() { # blocked (the gateway refused on budget) or passed:<code>
   local code; code=$(command curl -s -D "$W/h" -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \

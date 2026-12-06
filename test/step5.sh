@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 source test/lib.sh
 G=ambitproject.dev
 GRANTS=$NS-grants
-KC=http://keycloak.localtest.me:8080
+KC=http://keycloak.localtest.me:$HOST_PORT
 CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
 field() { uv run --no-project python -c "import json;d=json.load(open('$W/api'));print($1)"; }
 state_of() { api GET /api/connections >/dev/null; field '[c["state"] for c in d if c["name"]=="saas"][0]'; }

@@ -477,18 +477,15 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 		writeErr(w, http.StatusConflict, msg)
 		return
 	}
-	var pins []v1.ToolPin
-	for _, p := range srv.Status.ApprovedTools {
-		if _, no := blocked[p.Name]; no {
-			pins = append(pins, p) // its earlier approval stays: the guard keeps the new definition hidden
-		}
-	}
+	// Tools that wait are left out of the tools that are pinned: ApprovedAfter keeps the pin of a listed tool that is not shown, outside its
+	// cap, so a changed tool keeps its earlier approval and a new one has none (the guard keeps hiding both), also when a name is listed twice.
+	var shown []v1.Tool
 	for _, t := range srv.Status.Tools {
 		if _, no := blocked[t.Name]; !no {
-			pins = append(pins, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
+			shown = append(shown, t)
 		}
 	}
-	srv.Status.ApprovedTools = pins
+	srv.Status.ApprovedTools = controller.ApprovedAfter(srv.Status.ApprovedTools, srv.Status.Tools, shown) // also keeps the pins of tools not listed now (#677)
 	if err := c.Client.Status().Update(r.Context(), &srv); err != nil {
 		if apierrors.IsConflict(err) { // the controller wrote the status after it was read: nothing was approved
 			c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "the tool definitions changed while the approval was saved"}, &srv)

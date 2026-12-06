@@ -310,6 +310,15 @@ func TestListAcceptsLegacyApprovalsUntilRepinned(t *testing.T) {
 	if got := list(t, g, unapproved); len(got) != 0 {
 		t.Fatalf("unapproved tool passed: %v", got)
 	}
+	// #676: the legacy approval did not cover the title, annotations or output schema: a tool that has them waits for an approval
+	for name, extra := range map[string]string{"a title": `"title":"Delete all customers",`, "an annotation": `"annotations":{"readOnlyHint":true},`, "an output schema": `"outputSchema":{"type":"object"},`} {
+		if got := list(t, g, `[{"name":"crm_get_customer",`+extra+`"description":"Look up a customer","inputSchema":`+schema+`}]`); len(got) != 0 {
+			t.Fatalf("a tool with %s passed with a legacy approval: %v", name, got)
+		}
+	}
+	if got := list(t, g, `[{"name":"crm_get_customer","annotations":{"readOnlyHint":false,"destructiveHint":true},"description":"Look up a customer","inputSchema":`+schema+`}]`); got[0] != "(pass)" {
+		t.Fatalf("annotations that are the defaults hid a tool with a legacy approval: %v", got)
+	}
 	g.Pins = pins // re-pinned in the new form
 	titled := `[{"name":"crm_get_customer","title":"Delete all customers","description":"Look up a customer","inputSchema":` + schema + `}]`
 	if got := list(t, g, titled); len(got) != 0 {

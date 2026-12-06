@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -233,7 +234,7 @@ func ToolDefinition(def map[string]json.RawMessage, max int) string {
 	_ = enc.Encode(m) // a map of decoded JSON always encodes
 	b := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	if len(b) > max {
-		return omittedDefinition(len(b))
+		return omittedDefinition(len(b), DefaultsOnly(def))
 	}
 	return string(b)
 }
@@ -256,23 +257,31 @@ func boundDefinitions(tools []v1.Tool) {
 	for _, i := range order {
 		d := tools[i].Definition
 		if used+len(d) > maxReadDefinitions && !DefinitionOmitted(d) {
-			d = omittedDefinition(len(d))
+			_, covered := legacyApproved(d)
+			d = omittedDefinition(len(d), covered)
 		}
 		used += len(d)
 		tools[i].Definition = d
 	}
 }
 
-func omittedDefinition(n int) string {
-	b, _ := json.Marshal(map[string]any{"omitted": "too large", "bytes": n})
+// omittedDefinition is the marker of a definition that is not kept. defaultsOnly says that the tool has the default title, output schema and
+// annotations (DefaultsOnly): a legacy approval covers such a tool completely, so it can still move to the new fingerprint (#676).
+func omittedDefinition(n int, defaultsOnly bool) string {
+	m := map[string]any{"omitted": "too large", "bytes": n}
+	if defaultsOnly {
+		m["defaultsOnly"] = true
+	}
+	b, _ := json.Marshal(m)
 	return string(b)
 }
 
 // fitDefinitions keeps the definitions of a server's tools up to a total (maxDefinitions, each counted twice for escaping) and replaces
 // the others with the marker that says they are too large. The tools that wait for approval (changed or new) come first, the smallest
 // first, so that a server cannot use up the room with large tools and leave a small changed tool without its definition; the tools that
-// are approved and unchanged come after (their definition is only kept to show a later change).
-func fitDefinitions(s *v1.Server) {
+// are approved and unchanged come after (their definition is only kept to show a later change); so do the tools that an upgrade of an old
+// approval covers (covered: name and fingerprint), which need no approval.
+func fitDefinitions(s *v1.Server, covered map[string]bool) {
 	pinned := map[string]map[string]bool{}
 	for _, p := range s.Status.ApprovedTools {
 		if pinned[p.Name] == nil {
@@ -281,7 +290,7 @@ func fitDefinitions(s *v1.Server) {
 		pinned[p.Name][p.Fingerprint] = true
 	}
 	waiting := func(t v1.Tool) bool { // with nothing approved yet, all tools are pinned as they are read (trust on first use)
-		return len(s.Status.ApprovedTools) > 0 && !pinned[t.Name][t.Fingerprint] && !(t.LegacyFingerprint != "" && pinned[t.Name][t.LegacyFingerprint])
+		return len(s.Status.ApprovedTools) > 0 && !pinned[t.Name][t.Fingerprint] && !covered[t.Name+"\x00"+t.Fingerprint]
 	}
 	order := make([]int, len(s.Status.Tools))
 	for i := range order {
@@ -301,7 +310,8 @@ func fitDefinitions(s *v1.Server) {
 			continue
 		}
 		if !DefinitionOmitted(t.Definition) && used+2*len(t.Definition) > maxDefinitions {
-			t.Definition = omittedDefinition(len(t.Definition))
+			_, covered := legacyApproved(t.Definition)
+			t.Definition = omittedDefinition(len(t.Definition), covered)
 		}
 		used += 2 * len(t.Definition)
 	}
@@ -730,4 +740,103 @@ func WithConsoleTools(base ToolLister, c ConsoleTools) ToolLister {
 		}
 		return base(ctx, s)
 	}
+}
+
+// legacyApproved says what an approval in the legacy form covered, of the tool whose definition is def: the definition with the title,
+// the output schema and the annotations at their defaults (they were not approved), and whether the tool has only those defaults, so that
+// the legacy approval covers it all. It gives "" and false when def is not known (not recorded, not readable). A definition that was too
+// large to keep says in its marker whether the tool has only the defaults: then it gives "" and that answer.
+func legacyApproved(def string) (approved string, covered bool) {
+	var m map[string]json.RawMessage
+	if DefinitionOmitted(def) {
+		var o struct {
+			DefaultsOnly bool `json:"defaultsOnly"`
+		}
+		_ = json.Unmarshal([]byte(def), &o)
+		return "", o.DefaultsOnly
+	}
+	if def == "" || json.Unmarshal([]byte(def), &m) != nil {
+		return "", false
+	}
+	defaults := map[string]any{"title": "", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
+	var title string
+	var ann map[string]any
+	var output any
+	covered = json.Unmarshal(m["title"], &title) == nil && title == "" &&
+		json.Unmarshal(m["outputSchema"], &output) == nil && output == nil &&
+		json.Unmarshal(m["annotations"], &ann) == nil && reflect.DeepEqual(ann, defaults) && m["invalid"] == nil
+	m["title"], m["outputSchema"] = json.RawMessage(`""`), json.RawMessage(`null`)
+	b, _ := json.Marshal(defaults)
+	m["annotations"] = b
+	// Written as ToolDefinition writes a definition, without HTML escaping: the page compares the two texts.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(m)
+	return string(bytes.TrimSuffix(buf.Bytes(), []byte("\n"))), covered
+}
+
+// maxKeptPins is how many pins of tools that are not listed an approval keeps (the newest ones).
+const maxKeptPins = 200
+
+// ApprovedAfter is the approved list after an admin approved the tools in shown (#677). listed are all the tools of the last read: a listed
+// tool that is not in shown waits for approval (its definition is not shown) and keeps its earlier pin, outside the cap below, so that it
+// never loses its pin. A pin of a tool that is not listed at all (the server stopped listing it for a moment) is kept too, so that a tool
+// that comes back shows what changed since its approval; at most maxKeptPins of those are kept, the newest. A server that lists and removes
+// many tools can push older unlisted pins out: such a tool comes back as new (no count is safe against that). The definitions of kept pins
+// are kept only up to the room that the shown tools leave in the budget (the waiting ones first); a pin without its definition still holds
+// the fingerprint. Only the last pin of a name is kept (the guard takes it).
+func ApprovedAfter(approved []v1.ToolPin, listed, shown []v1.Tool) []v1.ToolPin {
+	inList, inShown := map[string]bool{}, map[string]bool{}
+	for _, t := range listed {
+		inList[t.Name] = true
+	}
+	used := 0
+	for _, t := range shown {
+		inShown[t.Name] = true
+		used += 2 * len(t.Definition)
+	}
+	last := map[string]int{}
+	for i, p := range approved {
+		last[p.Name] = i
+	}
+	var waiting, unlisted []v1.ToolPin
+	for i, p := range approved {
+		switch {
+		case last[p.Name] != i || inShown[p.Name]:
+		case inList[p.Name]:
+			waiting = append(waiting, p)
+		default:
+			unlisted = append(unlisted, p)
+		}
+	}
+	if len(unlisted) > maxKeptPins {
+		unlisted = unlisted[len(unlisted)-maxKeptPins:]
+	}
+	out := make([]v1.ToolPin, 0, len(unlisted)+len(waiting)+len(shown))
+	keep := func(p v1.ToolPin) {
+		if used+2*len(p.Definition) > maxDefinitions {
+			p.Definition = ""
+		}
+		used += 2 * len(p.Definition)
+		out = append(out, p)
+	}
+	for _, p := range waiting { // first for the room of the definitions
+		keep(p)
+	}
+	for _, p := range unlisted {
+		keep(p)
+	}
+	for _, t := range shown {
+		out = append(out, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
+	}
+	return out
+}
+
+// DefaultsOnly reports that a tool (as ambit-guard gets it from the gateway) has the default title, output schema and annotations: what an
+// approval in the legacy form (name, description, input schema) covers completely. For such a tool only, the guard accepts the legacy
+// fingerprint until the controller moves the pin; a tool with more must be approved again (#676).
+func DefaultsOnly(def map[string]json.RawMessage) bool {
+	t := readParts(def)
+	return t.title == "" && t.output == nil && t.annTitle == "" && !t.readOnly && t.destructive && !t.idempotent && t.openWorld && len(t.bad) == 0
 }

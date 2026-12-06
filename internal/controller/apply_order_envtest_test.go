@@ -28,8 +28,7 @@ func (c refuseOffboarding) Patch(ctx context.Context, obj client.Object, patch c
 }
 
 // An MCP backend without an authorization rule allows every call (agentgateway), so the shared backend must never be written
-// after its policy was refused: applyAll stops at the first refused shared object. (The policy is one expression; ten rules with
-// 50 people each make it longer than the CRD allows.)
+// after its policy was refused: applyAll stops at the first refused shared object. (The rules below are a set that the API server refuses.)
 func TestRefusedMCPPolicyNeverLeavesTheBackendWithoutIt(t *testing.T) {
 	needEnv(t)
 	ns := "ambit-apply-order-mcp"
@@ -56,7 +55,7 @@ func TestRefusedMCPPolicyNeverLeavesTheBackendWithoutIt(t *testing.T) {
 	_, perr := genGet(ctx, ns, "AgentgatewayPolicy", MCPBackendName+"-access")
 	_, berr := genGet(ctx, ns, "AgentgatewayBackend", MCPBackendName)
 	if perr == nil {
-		t.Fatal("the test does not refuse the access policy any more: make it longer")
+		t.Fatal("the API server accepts the access policy: the test must use rules that it refuses")
 	}
 	if berr == nil {
 		t.Fatal("the MCP backend exists without its access policy")

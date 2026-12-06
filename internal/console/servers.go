@@ -265,6 +265,11 @@ func inRepoMessage(repository, name, orElse string) string {
 	return fmt.Sprintf("The repository %s already has servers/%s.yaml on its base branch, so adding it again would replace that file. A pull request for it may be merged and not yet applied: wait for the sync, or %s.", repository, name, orElse)
 }
 
+// inRepoAddMessage is the 409 of an add (app or model) that finds a file of its objects on the base branch.
+func inRepoAddMessage(repository, name, orElse string) string {
+	return fmt.Sprintf("The repository %s already has a file for %s on its base branch, so adding it would replace that file. A pull request for it may be merged and not yet applied: wait for the sync, or %s.", repository, name, orElse)
+}
+
 func requestView(q v1.ServerRequest) RequestView {
 	v := RequestView{Name: q.Name, ServerName: q.Spec.ServerName, DisplayName: q.Spec.Server.DisplayName, Image: q.Spec.Server.Image,
 		URL: q.Spec.Server.URL, Connection: q.Spec.Server.Connection,
@@ -415,28 +420,84 @@ func (c *Catalog) createRequest(w http.ResponseWriter, r *http.Request, s Sessio
 	if !decodeInto(w, r, &in) {
 		return
 	}
-	if err := c.validateRequest(r, &in); err != nil {
-		var fe *fieldError
-		if errors.As(err, &fe) {
-			writeFieldErr(w, fe)
-		} else {
-			serverErr(w, err)
-		}
-		return
-	}
+	derived := in.ServerName == "" // the console picks the name; with a name from the caller, a taken name is an error
 	transport := defaultTransport(in)
-	q := &v1.ServerRequest{
-		ObjectMeta: metav1.ObjectMeta{GenerateName: in.ServerName + "-", Namespace: c.Namespace},
-		Spec: v1.ServerRequestSpec{ServerName: in.ServerName, Reason: in.Reason, RequestedBy: s.Email,
-			Server: v1.ServerSpec{Image: in.Image, URL: in.URL, Connection: in.Connection, Transport: transport, DisplayName: in.DisplayName}},
-	}
-	if err := c.Client.Create(r.Context(), q); err != nil {
-		apiErr(w, err)
+	var q *v1.ServerRequest
+	for attempt := 0; ; attempt++ {
+		if err := c.validateRequest(r, &in); err != nil {
+			var fe *fieldError
+			if errors.As(err, &fe) {
+				writeFieldErr(w, fe)
+			} else {
+				serverErr(w, err)
+			}
+			return
+		}
+		q = &v1.ServerRequest{
+			ObjectMeta: metav1.ObjectMeta{GenerateName: in.ServerName + "-", Namespace: c.Namespace},
+			Spec: v1.ServerRequestSpec{ServerName: in.ServerName, Reason: in.Reason, RequestedBy: s.Email,
+				Server: v1.ServerSpec{Image: in.Image, URL: in.URL, Connection: in.Connection, Transport: transport, DisplayName: in.DisplayName}},
+		}
+		if err := c.Client.Create(r.Context(), q); err != nil {
+			apiErr(w, err)
+			return
+		}
+		// The request has a generated object name, so two requests for one server name do not clash in the API server.
+		// Another request for the name may have been written between the check and the create: look again. Of two such
+		// requests the one that is older (then the one whose name sorts first) stays; the other is withdrawn, so exactly one
+		// waits. The console cannot delete a request, but it may write the status: Withdrawn keeps the request as a record.
+		lost, err := c.losesTheName(r, q)
+		if err == nil && !lost {
+			break
+		}
+		if err == nil {
+			c.withdrawLoser(r, q)
+		}
+		switch {
+		case err != nil:
+			serverErr(w, err)
+		case !derived:
+			writeFieldErr(w, badField("serverName", "A server named %q already exists, or a request for it is waiting for an approver.", in.ServerName))
+		case attempt >= 2:
+			writeFieldErr(w, badField("displayName", "%s", errNoFreeName.Error()))
+		default:
+			in.ServerName = "" // pick again
+			continue
+		}
 		return
 	}
 	slog.Info("server requested", "request", q.Name, "server", in.ServerName, "image", in.Image, "url", in.URL, "connection", in.Connection, "by", s.Email)
 	c.recordApp(r.Context(), requestEvent(AppRequested, s, q, in.Reason), q)
 	writeJSON(w, http.StatusCreated, requestView(*q))
+}
+
+// losesTheName says whether another request for q's server name waits and is as old as q or older. Creation times have one-second
+// steps, and the order of names does not follow the order of the writes, so a tie is not broken by name: the later writer always
+// sees the earlier one (the client reads the API server, not a cache) and loses, and the earlier one stays. When two writers see
+// each other, both lose: a derived name tries again, and a name from the caller is refused, so no duplicate waits.
+func (c *Catalog) losesTheName(r *http.Request, q *v1.ServerRequest) (bool, error) {
+	qs, err := c.requests(r)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(qs, func(o v1.ServerRequest) bool {
+		if o.Name == q.Name || o.Spec.ServerName != q.Spec.ServerName || o.Status.Decision != "" {
+			return false
+		}
+		return !q.CreationTimestamp.Before(&o.CreationTimestamp)
+	}), nil
+}
+
+// withdrawLoser takes back a request that lost the race for its name, as its requester would have.
+func (c *Catalog) withdrawLoser(r *http.Request, q *v1.ServerRequest) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+	defer cancel()
+	now := metav1.Now()
+	q.Status.Decision, q.Status.DecidedBy, q.Status.DecidedAt = "Withdrawn", q.Spec.RequestedBy, &now
+	q.Status.Comment = "Another request for the same server name was made at the same moment."
+	if err := c.Client.Status().Update(ctx, q); err != nil {
+		slog.Error("server request: could not take back a duplicate", "request", q.Name, "err", err)
+	}
 }
 
 // pending loads a request that still waits for a decision by someone other than the requester.
@@ -637,7 +698,7 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 		}
 		pr, err := c.GitOps.Propose(r.Context(), "add", "Server", "servers", srv.Name, s.Email, manifest)
 		var invalid *InvalidChange
-		if err != nil && !errors.Is(err, ErrAlreadyInRepo) && !errors.As(err, &invalid) {
+		if err != nil && !errors.Is(err, ErrAlreadyInRepo) && !errors.Is(err, ErrNameRace) && !errors.As(err, &invalid) {
 			// The pull request may be committed although the answer was lost: look for it before the claim is released (#526).
 			found, ferr := c.findProposal(r.Context(), srv.Name, s.Email)
 			switch {
@@ -654,6 +715,13 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 			if errors.Is(err, ErrAlreadyInRepo) {
 				c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "the repository already has a file for this server"), q)
 				writeErr(w, http.StatusConflict, inRepoMessage(c.GitOps.Repository, srv.Name, "deny this request"))
+				return
+			}
+			if errors.Is(err, ErrNameRace) {
+				// Another pull request adds this server and was opened first; ours is closed. It is not this approval's: the
+				// lookup of a lost answer must not link the request to it.
+				c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "another pull request already adds this server"), q)
+				writeErr(w, http.StatusConflict, "Another pull request in "+c.GitOps.Repository+" already adds "+srv.Name+". Wait for it to be merged or closed, then approve again, or deny this request.")
 				return
 			}
 			writeErr(w, http.StatusBadGateway, "could not open a pull request in "+c.GitOps.Repository+": "+err.Error())
@@ -785,6 +853,10 @@ func (c *Catalog) addServer(w http.ResponseWriter, r *http.Request, s Session) {
 		pr, err := c.GitOps.Propose(r.Context(), "add", "Server", "servers", srv.Name, s.Email, manifest)
 		if errors.Is(err, ErrAlreadyInRepo) {
 			writeErr(w, http.StatusConflict, inRepoMessage(c.GitOps.Repository, srv.Name, "choose another name"))
+			return
+		}
+		if errors.Is(err, ErrNameRace) {
+			writeErr(w, http.StatusConflict, "Another pull request in "+c.GitOps.Repository+" already adds "+srv.Name+". Wait for it, or choose another name.")
 			return
 		}
 		if err != nil {

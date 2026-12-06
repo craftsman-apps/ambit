@@ -12,14 +12,14 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 )
 
-// GET /api/usage/summary and GET /api/usage/breakdown (#494). Both read ambit_calls_daily_v2 (usage_store.go), so a
+// GET /api/usage/summary and GET /api/usage/breakdown (#494). Both read ambit_calls_daily_v3 (usage_store.go), so a
 // period is whole UTC days.
 
 const (
 	usageMaxDays   = 1100 // the longest period; the table is never older than evidence.retention
 	usageDefTop    = 10
 	usageMaxTop    = 100
-	usageCostNote  = "Cost is an estimate at the current Model prices. Every input token is priced at the full input price: cached input tokens are not priced separately."
+	usageCostNote  = "Cost is an estimate at the current Model prices. Input tokens are priced at the input price; cached input tokens at the cached-input price of the Model, or at the input price when the Model has none."
 	usageNoSummary = "The usage summary table does not exist yet (the console creates it after the collector has created otel_logs). The answer is the old Usage answer: LLM requests and tokens per group and day."
 )
 
@@ -69,9 +69,10 @@ func usagePeriod(r *http.Request, now time.Time) (from, to time.Time, err error)
 // a key ID, names have a length limit.
 func usageFilter(q url.Values) (UsageFilter, error) {
 	f := UsageFilter{Group: q.Get("group"), Email: q.Get("email"), Model: q.Get("model"), Server: q.Get("server"), Tool: q.Get("tool"),
-		Outcome: q.Get("outcome"), Key: q.Get("key"), Agent: q.Get("agent"), Ingress: q.Get("ingress")}
+		Outcome: q.Get("outcome"), Key: q.Get("key"), Agent: q.Get("agent"), Ingress: q.Get("ingress"),
+		Identity: q.Get("identity"), Platform: q.Get("platform_declared")}
 	// Every value of every filter is checked, so a pasted key in a repeated parameter is refused too.
-	for _, name := range []string{"group", "email", "model", "server", "tool", "outcome", "key", "agent", "ingress"} {
+	for _, name := range []string{"group", "email", "model", "server", "tool", "outcome", "key", "agent", "ingress", "identity", "platform_declared"} {
 		if len(q[name]) > 1 {
 			for _, v := range q[name] {
 				if keyShaped.MatchString(v) {
@@ -81,13 +82,16 @@ func usageFilter(q url.Values) (UsageFilter, error) {
 			return f, usageErr("give %s once", name)
 		}
 	}
-	for _, v := range []string{f.Group, f.Email, f.Model, f.Server, f.Tool, f.Agent} {
+	for _, v := range []string{f.Group, f.Email, f.Model, f.Server, f.Tool, f.Agent, f.Platform} {
 		if keyShaped.MatchString(v) {
 			return f, errKeyValue
 		}
 	}
-	if !filterValue.MatchString(f.Agent) {
-		return f, usageErr("agent is a name (letters, digits, . _ -)")
+	if !filterValue.MatchString(f.Agent) || !filterValue.MatchString(f.Platform) {
+		return f, usageErr("agent and platform_declared are names (letters, digits, . _ -)")
+	}
+	if _, ok := identities[f.Identity]; !ok {
+		return f, usageErr("identity is key, service-account or jwt")
 	}
 	if f.Ingress != "" && f.Ingress != "private" && f.Ingress != "public" {
 		return f, usageErr("ingress is private or public")
@@ -110,7 +114,7 @@ func usageFilter(q url.Values) (UsageFilter, error) {
 func (f UsageFilter) text() string {
 	var parts []string
 	for _, p := range [][2]string{{"group", f.Group}, {"email", f.Email}, {"model", f.Model}, {"server", f.Server}, {"tool", f.Tool},
-		{"outcome", f.Outcome}, {"key", f.Key}, {"agent", f.Agent}, {"ingress", f.Ingress}} {
+		{"outcome", f.Outcome}, {"key", f.Key}, {"agent", f.Agent}, {"ingress", f.Ingress}, {"identity", f.Identity}, {"platform_declared", f.Platform}} {
 		if p[1] != "" {
 			parts = append(parts, p[0]+"="+p[1])
 		}
@@ -176,12 +180,18 @@ func (a *Audit) storeDown(r *http.Request) error {
 	return a.DB.QueryRowContext(r.Context(), "SELECT 1").Scan(&one)
 }
 
-func (a *Audit) countedSince(r *http.Request) (string, bool) {
+// countedSince is the first day the summary counts. ok is false when the summary table does not exist yet (a note, not an
+// error); a store that fails is err (a 502), as agentUse does (#574).
+func (a *Audit) countedSince(r *http.Request) (since string, ok bool, err error) {
 	cov, err := a.summaryCover(r.Context(), callsTable, callsView)
-	if err != nil {
-		return "", false
+	var missing summaryMissing
+	if errors.As(err, &missing) {
+		return "", false, nil
 	}
-	return cov.Since.Format("2006-01-02"), true
+	if err != nil {
+		return "", false, err
+	}
+	return cov.Since.Format("2006-01-02"), true, nil
 }
 
 // usageSummary serves GET /api/usage/summary: totals, the daily series by kind and by model, the same for the
@@ -210,7 +220,11 @@ func (a *Audit) usageSummary(w http.ResponseWriter, r *http.Request, _ Session) 
 		return
 	}
 	prices := a.usagePrices(r)
-	since, ok := a.countedSince(r)
+	since, ok, err := a.countedSince(r)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
 	if !ok {
 		if csv {
 			if err := a.storeDown(r); err != nil {
@@ -298,7 +312,11 @@ func (a *Audit) usageBreakdown(w http.ResponseWriter, r *http.Request, _ Session
 		writeErr(w, http.StatusBadRequest, "format is json or csv")
 		return
 	}
-	since, ok := a.countedSince(r)
+	since, ok, err := a.countedSince(r)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
 	if !ok {
 		if err := a.storeDown(r); err != nil {
 			storeErr(w, err)

@@ -79,7 +79,7 @@ Each call is one line in the table: the time, what it was, the server or model, 
 
 ![The call panel next to the Audit table: an MCP call with its injection finding and its compressed result.](assets/console/audit-call.png)
 
-The call ID is in the address (`?call=<id>`), so you can send a link to one call. The page finds the call in the period of the search (the two days in the dates): if you open a link to an old call, set **From** and **To** to include it. The gateway gives a call ID to MCP tool calls. Any other call (a model request, a refused call, a call from before 0.5.0) has none; the panel names it by its time instead (`call=at-2026-12-04T09:58:00.123456789Z`), shows "no call ID", and a link to it finds it by that time.
+The call ID is in the address (`?call=<id>`), so you can send a link to one call. The page finds the call in the period of the search (the two days in the dates): if you open a link to an old call, set **From** and **To** to include it. The gateway gives a call ID to MCP tool calls. Any other call (a model request, a refused call, a call from before 0.5.0) has none; the panel names it by its time instead (`call=at-2026-12-04T09:58:00.123456789Z`) and shows that time to the nanosecond. A link finds the call by the exact time, so it must hold all nine digits that the call row's address holds. Two calls in the same millisecond have different names. In the rare case that two calls have the same nanosecond, the panel shows both, one after the other, with a note.
 
 ## The search is in the address
 
@@ -108,7 +108,7 @@ Example: `/audit?server=github&outcome=refused&from=2026-12-03&to=2026-12-04` li
 
 ## Two other searches
 
-Choose another **Search** mode to list the requests made with an **invalid key** (wrong, revoked or expired; they have no person), the **MCP app requests and approvals**, or the **Refused sign-ins and console requests**. These take only the period (and, for approvals and refusals, an email).
+Choose another **Search** mode to list the requests made with an **invalid key** (wrong, revoked or expired; they have no person), the **MCP app requests and approvals**, the **Refused sign-ins and console requests**, or the **Console test presses**. These take only the period (and, for approvals, refusals and presses, an email).
 
 The refusals list shows each refusal that is not a call to a gateway: a refused sign-in of a hosted agent, a refused consent or token request, the sign-in rate limit, a console API request answered with `401` or `403`, a refused `ambit key create` sign-in, and a key or agent that the console would not make. Each row has the time, the area, the person (or, for `ambit-auth` refusals with no person, the caller's address), the console role, the route, the reason and the HTTP status. The areas and reasons are in [Compliance](compliance.md#refused-sign-ins-and-console-requests). **Export CSV** exports the list. Repeats of the same refusal in a loop are counted in the `suppressed` column of the next row, not written one by one.
 
@@ -121,7 +121,7 @@ The refusals list shows each refusal that is not a call to a gateway: a refused 
 | `email` | A person's email. Empty or absent: everyone |
 | `agent` | An agent's name (`a-z`, `0-9`, `.`, `_`, `-`, at most 64 characters) |
 | `platform_declared` | A declared platform, same characters |
-| `ingress` | `private` or `public` |
+| `ingress` | `private` or `public`. A call on the private path logs no entrance, so `private` also finds the calls with an empty entrance |
 | `model`, `server`, `tool` | A name, at most 200 characters, exactly as the call rows show it |
 | `outcome` | `allowed`, `refused`, `failed` or `would-refuse` |
 | `call` | A call ID (the `callId` of a call): exactly one call, or none. Give a `from` and a `to` that include its time. The console uses it to open the call panel |
@@ -134,7 +134,7 @@ The refusals list shows each refusal that is not a call to a gateway: a refused 
 | `limit` | Calls to return, 1 to 1000. Default 1000. The console asks for 100 |
 | `offset` | Calls to skip, newest first. Default 0 |
 
-`invalidKey=true`, `approvals=true` and `refusals=true` are separate searches and do not mix with the filters above or with each other. `refusals=true` takes `email`, `from` and `to`, and answers `{refusals, email, from, to, limited}`: the newest 1000 refusals first, `limited` is `true` when there are more. Each refusal has `time`, `area`, `reason`, `actor`, `role`, `route`, `status`, `agent`, `grant`, `client`, `source` and `suppressed`.
+`invalidKey=true`, `approvals=true`, `refusals=true` and `tests=true` are separate searches and do not mix with the filters above or with each other. They take no `limit` or `offset` (a request with one is answered 400): they show the newest 1000. `refusals=true` takes `email`, `from` and `to`, and answers `{refusals, email, from, to, limited}`: the newest 1000 refusals first, `limited` is `true` when there are more. Each refusal has `time`, `area`, `reason`, `actor`, `role`, `route`, `status`, `agent`, `grant`, `client`, `source` and `suppressed`. `tests=true` takes the same parameters and answers `{tests, email, from, to, limited}`: the presses of the test buttons of the server and model pages (including the presses the console refused before it made a key), newest 1000 first. Each press has `time`, `actor`, `role`, `object` (`server/<name>` or `model/<name>`), `action`, `tool`, `outcome`, `reason`, `keyId`, `keyDeleted` and `suppressed`.
 
 The answer has `calls`, the `total` of calls that match (without `limit` and `offset`), `limit`, `offset`, and `limited`, which is `true` when more calls match than the answer holds. If only the count fails (for example a time-out on a very large period), the calls are still returned, `total` is `null` and `limited` is `true` when the answer is full. It also repeats the filters. Each call has `callId` (the gateway's ID of the call; absent for calls from before 0.5.0), `masking` (`{"count": 3}`: how many places the guard masked in the result; absent when nothing was masked or without `evidence.enabled`), `withheld` (`{"reason": "injection-rejected"}`: why the guard withheld the result, see [Withheld results](concepts.md#withheld-results); absent otherwise), `time`, `email`, `server`, `tool`, `model`, `status`, `error`, `keyId`, `identity`, the token counts, the fields described in [Agents](agents.md#audit) and, when they apply, `refusal`, `limit`, `limitGroup`, `keyPrefix` and `keyAgent` (see [Why a call was refused](#why-a-call-was-refused)). Records from before 0.7.0 do not have them.
 

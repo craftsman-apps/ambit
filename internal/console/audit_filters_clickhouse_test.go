@@ -77,7 +77,7 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 		15: llm("gpt-4o", "ana@example.com", "200", rec{"ambit.accessMode": "audit", "ambit.wouldRefuse": "refuse:model"}),
 		// A name with a backslash and an n in it is a name, not a newline.
 		16: llm(`demo\net`, "ana@example.com", "200", nil),
-		// Audit-only mode: a 429 the provider answered is "Refused (429)" on the page, as the classifier says; a 200 with an error is a failure.
+		// Audit-only mode: a 429 the provider answered is a failure, as in enforce mode (#628); a 200 with an error is a failure too.
 		17: llm("gpt-4o", "bob@example.com", "429", rec{"error": "provider overloaded", "ambit.accessMode": "audit", "ambit.wouldRefuse": "allow"}),
 		18: llm("gpt-4o", "bob@example.com", "200", rec{"error": "stream cut", "ambit.accessMode": "audit", "ambit.wouldRefuse": "allow"}),
 	}
@@ -131,8 +131,8 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	check("agent", "", CallFilter{Agent: "grok-bot"}, 5)
 	check("ingress", "", CallFilter{Ingress: "public"}, 5)
 	check("service accounts", "", CallFilter{Identity: "service account"}, 4)
-	check("outcome refused", "", CallFilter{Outcome: "refused"}, 17, 11, 9, 8, 2)
-	check("outcome failed", "", CallFilter{Outcome: "failed"}, 18, 10, 3)
+	check("outcome refused", "", CallFilter{Outcome: "refused"}, 11, 9, 8, 2)
+	check("outcome failed", "", CallFilter{Outcome: "failed"}, 18, 17, 10, 3)
 	check("outcome allowed", "", CallFilter{Outcome: "allowed"}, 16, 14, 7, 6, 5, 4, 1, 0)
 	check("outcome would-refuse", "", CallFilter{Outcome: "would-refuse"}, 15)
 	check("outcome and server", "", CallFilter{Outcome: "refused", Server: "github"}, 8)
@@ -281,6 +281,37 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 		t.Errorf("refusals and approvals: %d", code)
 	}
 
+	// The presses of the console test buttons (#577): a press with a key, a press that was refused before any key, and a record
+	// of another kind that must not be listed.
+	for i, r := range []rec{
+		{"ambit.kind": "console-test", "ambit.actor": "ana@example.com", "ambit.actor.role": "viewer", "ambit.test.object": "server/crm", "ambit.test.action": "call",
+			"ambit.test.tool": "read", "ambit.test.outcome": "answered", "ambit.test.key_id": "kkkkkkkkkkkk", "ambit.test.key_deleted": "true"},
+		{"ambit.kind": "console-test", "ambit.actor": "bob@example.com", "ambit.actor.role": "viewer", "ambit.test.object": "model/gpt", "ambit.test.action": "call",
+			"ambit.test.outcome": "console-refused", "ambit.test.reason": "limit", "ambit.refusal.suppressed": "3"},
+		{"ambit.kind": "refusal", "ambit.refusal.area": "key-create", "ambit.refusal": "limit", "ambit.actor": "ana@example.com"},
+	} {
+		exec(db, "INSERT INTO otel_logs (Timestamp, LogAttributes) VALUES (?, ?)", tr.Add(time.Duration(10+i)*time.Second), map[string]string(r))
+	}
+	presses, err := a.TestPresses(ctx, "", from, to, 100)
+	if err != nil || len(presses) != 2 || presses[0].Actor != "bob@example.com" || presses[1].Actor != "ana@example.com" {
+		t.Fatalf("test presses: %+v %v", presses, err)
+	}
+	if p := presses[1]; p.Object != "server/crm" || p.Tool != "read" || p.Outcome != "answered" || p.KeyID != "kkkkkkkkkkkk" || p.KeyDeleted != "true" {
+		t.Errorf("the press with a key: %+v", p)
+	}
+	if p := presses[0]; p.Outcome != "console-refused" || p.Reason != "limit" || p.KeyID != "" || p.Suppressed != 3 {
+		t.Errorf("the press refused before a key: %+v", p)
+	}
+	if one, _ := a.TestPresses(ctx, "ANA@example.com", from, to, 100); len(one) != 1 {
+		t.Errorf("ana's presses: %+v", one)
+	}
+	if code, out := get("tests=true"); code != 200 || len(out["tests"].([]any)) != 2 || out["limited"] != false {
+		t.Errorf("test presses over HTTP: %d %v", code, out)
+	}
+	if n, _ := a.CountCalls(ctx, "", from, to, CallFilter{}); n != callsBefore {
+		t.Errorf("test presses are counted as calls: %d, was %d", n, callsBefore)
+	}
+
 	// Guard refusals (#565, G3): ambit-guard denies with status 200 and the error "mcp: mcpGuardrails rejected: <reason>" (measured on
 	// agentgateway v1.7.0). That is a refusal by policy. A result the guard withheld has only mcp.error.code: a failed call, and
 	// the reason is in the guard's withheld record. Tool "guard_echo" keeps these rows out of the other checks.
@@ -317,5 +348,65 @@ func TestAuditFiltersAgainstClickHouse(t *testing.T) {
 	}
 	if got := gwhich("allowed"); len(got) != 1 || got[0].CallID != "call-ok" || got[0].Withheld != nil {
 		t.Errorf("the allowed call or a withheld record without a caller: %+v", got)
+	}
+
+	// guard=any (#529): a guard acted (reject, audit, mask); "allow", an empty list and no record did not. The field is JSON, so a
+	// value written with unicode escapes counts the same as plain text. Tool "pg_echo" keeps these rows out of the other checks.
+	p0 := base.Add(300 * time.Second)
+	for i, pg := range []string{`["request:regex:reject"]`, `["request:regex:allow","response:pii:mask"]`, `["request:regex:\u0072eject"]`, `["request:regex:allow"]`, `[]`, "", `["request:regex:audit"]`, `["reject"]`} {
+		r := mcp("everything", "pg_echo", "tools/call", "ana@example.com", "200", nil)
+		if pg != "" {
+			r["ambit.promptGuard"] = pg
+		}
+		exec(db, "INSERT INTO otel_logs (Timestamp, LogAttributes) VALUES (?, ?)", p0.Add(time.Duration(i)*time.Second), map[string]string(r))
+	}
+	pt0 := p0.Add(-time.Second)
+	any, err := a.Calls(ctx, "", pt0, pt0.Add(time.Minute), 10, CallFilter{Tool: "pg_echo", Guard: "any"})
+	n, cerr := a.CountCalls(ctx, "", pt0, pt0.Add(time.Minute), CallFilter{Tool: "pg_echo", Guard: "any"})
+	if err != nil || cerr != nil || int(n) != len(any) {
+		t.Fatalf("guard=any: %v %v total %d rows %d", err, cerr, n, len(any))
+	}
+	var gotAny []int
+	for _, c := range any {
+		gotAny = append(gotAny, int(c.Time.Sub(p0)/time.Second))
+	}
+	if want := []int{6, 2, 1, 0}; !slices.Equal(gotAny, want) {
+		t.Errorf("guard=any rows %v, want %v (a unicode-escaped value counts; allow, an empty list, no record and an entry without phase and guard do not)", gotAny, want)
+	}
+
+	// ingress=private (#545). Tool "ingress_private" keeps these rows out of the other checks. The private path logs no entrance
+	// (docs/audit.md), so ingress=private must find an empty one as well as the word.
+	h0 := base.Add(300 * time.Second)
+	putH := func(i int, r rec) {
+		exec(db, "INSERT INTO otel_logs (Timestamp, LogAttributes) VALUES (?, ?)", h0.Add(time.Duration(i)*time.Second), map[string]string(r))
+	}
+	putH(0, mcp("everything", "ingress_private", "tools/call", "ana@example.com", "200", rec{"ambit.ingress": ""}))
+	putH(1, mcp("everything", "ingress_private", "tools/call", "ana@example.com", "200", rec{"ambit.ingress": "private"}))
+	putH(2, mcp("everything", "ingress_private", "tools/call", "ana@example.com", "200", rec{"ambit.ingress": "public"}))
+	ht0 := h0.Add(-time.Second)
+	hcalls := func(f CallFilter) []int {
+		t.Helper()
+		f.Tool = "ingress_private"
+		got, err := a.Calls(ctx, "", ht0, ht0.Add(time.Minute), 10, f)
+		n, cerr := a.CountCalls(ctx, "", ht0, ht0.Add(time.Minute), f)
+		if err != nil || cerr != nil || int(n) != len(got) {
+			t.Fatalf("%+v: %v %v total %d rows %d", f, err, cerr, n, len(got))
+		}
+		var at []int
+		for _, c := range got {
+			at = append(at, int(c.Time.Sub(h0)/time.Second))
+		}
+		return at
+	}
+	for name, c := range map[string]struct {
+		f    CallFilter
+		want string
+	}{
+		"ingress=private: an empty entrance and the word": {CallFilter{Ingress: "private"}, "[1 0]"},
+		"ingress=public": {CallFilter{Ingress: "public"}, "[2]"},
+	} {
+		if got := fmt.Sprint(hcalls(c.f)); got != c.want {
+			t.Errorf("%s: calls %s, want %s", name, got, c.want)
+		}
 	}
 }

@@ -119,7 +119,7 @@ func (panicTransport) RoundTrip(*http.Request) (*http.Response, error) {
 // If the call panics, the key is still deleted and its slot is given back (otherwise two panics would end the person's presses).
 func TestAPanicDuringThePressStillDeletesTheKey(t *testing.T) {
 	f := newTestFixture(t)
-	f.cat.TestCalls.Gateway.hc = &http.Client{Transport: panicTransport{}}
+	f.cat.TestCalls.Gateway.press = func() *http.Client { return &http.Client{Transport: panicTransport{}} }
 	ck := f.cookie("user01@acme.com", RoleViewer)
 	for i := 0; i < testConcurrent+1; i++ {
 		func() {

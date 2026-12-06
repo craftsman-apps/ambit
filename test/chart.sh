@@ -22,6 +22,34 @@ assert len(otlp)==1 and len(otlp[0]["from"])==2, n
 names=set(otlp[0]["from"][0]["podSelector"]["matchExpressions"][0]["values"]) | set(otlp[0]["from"][1]["podSelector"]["matchExpressions"][0]["values"])
 assert names=={"ambit","ambit-guard","ambit-controller","ambit-console","ambit-auth"}, names  # the public gateway only with the front door
 assert all("from" not in i for i in n["ingress"] if i["ports"]!=[{"port":4317}]) and [i["ports"] for i in n["ingress"] if "from" not in i]==[[{"port":8888},{"port":13133}]], n' "the collector's OTLP port admits Ambit's own senders only; the metrics and health ports stay open"
+check 'n=one("NetworkPolicy","ambit-console")["spec"]
+assert n["podSelector"]=={"matchLabels":{"app.kubernetes.io/name":"ambit-console"}} and n["policyTypes"]==["Ingress"], n
+assert n["ingress"]==[{"from":[{"podSelector":{"matchLabels":{"gateway.networking.k8s.io/gateway-name":"ambit"}}}],"ports":[{"port":8080}]},{"ports":[{"port":8084}]}], n
+# no other policy that selects the console opens 8080 (policies add up). A policy selects the console by an empty selector, by
+# matchLabels, or by matchExpressions; a rule opens 8080 when it lists no ports, a port entry without a port number (every port of
+# the protocol), the number 8080, the container port name "http", or a range that contains 8080.
+pod=one("Deployment","ambit-console")["spec"]["template"]["metadata"]["labels"]
+def selects(sel):
+    if any(pod.get(k)!=v for k,v in sel.get("matchLabels",{}).items()): return False
+    for e in sel.get("matchExpressions",[]):
+        has,v,op=e["key"] in pod,pod.get(e["key"]),e["operator"]
+        if (op=="In" and v not in e.get("values",[])) or (op=="NotIn" and v in e.get("values",[])) or (op=="Exists" and not has) or (op=="DoesNotExist" and has): return False
+    return True
+def opens(p):
+    if "port" not in p: return True
+    if p["port"] in (8080,"http"): return True
+    return isinstance(p["port"],int) and p.get("endPort") is not None and p["port"]<=8080<=p["endPort"]
+for d in docs:
+    if d["kind"]!="NetworkPolicy" or d["metadata"]["name"]=="ambit-console" or "Ingress" not in d["spec"].get("policyTypes",["Ingress"]) or not selects(d["spec"]["podSelector"]): continue
+    for i in d["spec"].get("ingress",[]):
+        assert i.get("ports") and not any(opens(p) for p in i["ports"]), d
+# the check itself: each kind of rule that opens 8080 is seen as one
+assert all(opens(p) for p in ({"port":8080},{"port":"http"},{"protocol":"TCP"},{"port":8000,"endPort":8090})) and not any(opens(p) for p in ({"port":8082},{"port":8084},{"port":8081,"endPort":8090},{"port":"metrics"}))
+assert selects({}) and selects({"matchExpressions":[{"key":"app.kubernetes.io/name","operator":"In","values":["ambit-console"]}]}) and selects({"matchExpressions":[{"key":"app.kubernetes.io/name","operator":"NotIn","values":["dex"]}]}) and not selects({"matchLabels":{"app.kubernetes.io/name":"dex"}})' "the console's port 8080 admits the private Gateway's pods only; no other policy of the console opens it"
+check 'p=one("AgentgatewayPolicy","ambit-console-client-address")["spec"]
+assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-console"}], p
+t=p["traffic"]["transformation"]["request"]
+assert t=={"set":[{"name":"x-ambit-client-address","value":"string(source.address)"}]}, t' "the console route: the Gateway writes the caller address, replacing any value the caller sent"
 check 's=one("Service","ambit-router")["spec"]["ports"][0]
 assert s["port"]==9000 and s["appProtocol"]=="kubernetes.io/h2c"' "router Service is h2c on 9000"
 check 'sa=one("AgentgatewayParameters","ambit")["spec"]["serviceAccount"]["metadata"]["annotations"]
@@ -146,6 +174,7 @@ check_qs "d=one('Deployment','ambit-console')['spec']
 assert d['strategy']=={'type':'RollingUpdate','rollingUpdate':{'maxSurge':0,'maxUnavailable':1}} and d['replicas']==1, d
 e={x['name']:x for x in d['template']['spec']['containers'][0]['env']}
 assert e['AMBIT_KEYS_ENABLED']['value']=='true' and e['AMBIT_KEYS_INACTIVITY_DAYS']['value']=='30' and e['AMBIT_KEYS_MAX_DAYS']['value']=='365', e
+assert e['AMBIT_KEYS_DEVICE_SIGNIN']['value']=='true', e
 assert e['AMBIT_POD_NAME']['valueFrom']['fieldRef']['fieldPath']=='metadata.name', e" "console: RollingUpdate maxSurge 0, key settings, pod name"
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set console.replicas=2 >/dev/null 2>&1 || { echo "FAIL chart: console.replicas>1 must be refused"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --kube-version 1.29.0 >/dev/null 2>&1 || { echo "FAIL chart: Kubernetes < 1.30 must be refused"; exit 1; }
@@ -591,7 +620,7 @@ assert {"name":"AMBIT_OAUTH_ADDR","value":":8085"} in e and {"name":"AMBIT_HYDRA
 assert {"name":"AMBIT_OAUTH_ISSUER","value":"https://auth.localtest.me"} in e and {"name":"AMBIT_OAUTH_RESOURCE","value":"https://mcp-public.localtest.me/mcp"} in e, e
 assert {"name":"oauth","port":8085,"targetPort":"oauth"} in one("Service","ambit-console")["spec"]["ports"]
 n=one("NetworkPolicy","ambit-console-oauth")["spec"]["ingress"]
-assert n[1]=={"from":[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"ambit-auth"}}}],"ports":[{"port":8085}]}, n
+assert n==[{"from":[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"ambit-auth"}}}],"ports":[{"port":8085}]}], n
 r=one("ClusterRole","ambit-system-ambit-console-tokenreview")["rules"]
 assert r==[{"apiGroups":["authentication.k8s.io"],"resources":["tokenreviews"],"verbs":["create"]}], r' "the console: an internal API on its own port for ambit-auth only (network policy and a token check), and the right to check tokens and nothing else of the authentication API"
 check_oa 'v=one("ValidatingAdmissionPolicy","ambit-oauth-block-fence")["spec"]

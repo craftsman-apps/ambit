@@ -73,7 +73,7 @@ See [Why a call was refused](audit.md#why-a-call-was-refused).
 
 ## To the release with the Usage summary (0.7.0)
 
-With `evidence.enabled`, the console creates one more ClickHouse table, `ambit_calls_daily_v2`, and a materialized view, when it starts. No action is needed. Two things to know:
+With `evidence.enabled`, the console creates one more ClickHouse table, `ambit_calls_daily_v3`, and a materialized view, when it starts. No action is needed. Two things to know:
 
 - **The table holds personal data**: each person's email and the ID of the key they used. It is kept for `evidence.retention` (default one year), the same as the raw records. It counts from the day the console creates it, with no backfill. See [Usage](usage.md) and [Offboarding](offboarding.md#stored-usage-data-of-the-person).
 - With an external ClickHouse the console user needs the same rights as for Savings (`CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT`, `SELECT`). If the creation fails, the Savings page shows the error and the console retries.
@@ -90,6 +90,11 @@ Nothing to do when you upgrade. The MCP server page has two new buttons, **List 
 - **The model page has a button too, "Send test call".** It needs the LLM route to be on (`llm.enabled`, with `llm.host` set; the chart then gives the console `AMBIT_TEST_LLM_URL`; with the route off the button is not shown) and a second readiness mark, `consoleTestLLM`, that the controller publishes when every model object, router line and the LLM route carry the test-key rule. Until then the button answers "the gateway is not ready". The LLM route accepts a test key on `/v1/chat/completions` only (other paths refuse it), and the Codex model-list route accepts it.
 - **New values and fields.** The chart value `console.testCalls.enabled` (default `true`) turns the buttons off. The access log has the attribute `ambit.console_test`. `GET /api/audit` rows have `consoleTest`, and `calls.csv` of the evidence export has the new last column `console_test`.
 - **Rolling back** to the earlier chart removes the buttons. A test key that is still alive ends by itself within 5 minutes.
+
+## To the release with the console's port policy (0.7.0)
+
+- **The console's main port (8080, the pages and the API) now admits only the private Gateway's pods.** The new network policy `ambit-console` does this. An ingress, an uptime check or a pod of your own that calls `ambit-console:8080` directly must go through the Gateway (the console's route), or you add a network policy of your own for it. Nothing of Ambit calls this port inside the cluster. The kubelet's health checks and `kubectl port-forward` are not limited by network policies, so they keep working. Network policies only act with a network plugin that enforces them.
+- **Port 8084 (the console's metrics, with `evidence.enabled`) is now open to the cluster in every setup.** Before, it was closed when the token broker's policy selected the console and OAuth was off, so a scrape from your Prometheus failed.
 
 ## To the release with the model and MCP server pages (0.7.0)
 

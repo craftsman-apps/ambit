@@ -294,6 +294,28 @@ test("filters: add one by choosing a kind and a value; a row's Filter button add
   await expect(page).toHaveURL(/tool=create_issue/);
 });
 
+test("filters: Called with (a choice) and Platform (a name) go to the API as identity and platform_declared, and to Audit as identity and platform (#523)", async ({ page }) => {
+  const seen = await open(page, fresh(), "/usage?period=7d");
+  await page.getByTestId("filter-name").selectOption("identity");
+  await page.getByTestId("filter-value").selectOption({ label: "Service accounts" });
+  await page.getByRole("button", { name: "Add filter" }).click();
+  await page.getByTestId("filter-name").selectOption("platform");
+  await page.getByTestId("filter-value").fill("opencode");
+  await page.getByRole("button", { name: "Add filter" }).click();
+  await expect(page).toHaveURL(/identity=service-account/);
+  await expect(page).toHaveURL(/platform=opencode/);
+  await expect(page.getByTestId("chip-identity")).toContainText("Called with: Service accounts");
+  await expect(page.getByTestId("chip-platform")).toContainText("Platform: opencode");
+  await expect.poll(() => seen.some((u) => u.includes("/api/usage/summary") && u.includes("identity=service-account") && u.includes("platform_declared=opencode"))).toBe(true);
+  expect(seen.some((u) => /[?&]platform=/.test(u))).toBe(false); // the API does not know "platform"
+  const href = (await tile(page, "refused").getByRole("link", { name: /Audit/ }).getAttribute("href"))!;
+  expect(Object.fromEntries(new URL(href, "http://x").searchParams)).toMatchObject({ identity: "service-account", platform: "opencode", outcome: "refused" });
+  await page.getByTestId("filter-name").selectOption("platform");
+  await page.getByTestId("filter-value").fill("Bad Name!");
+  await page.getByRole("button", { name: "Add filter" }).click();
+  await expect(page.getByTestId("filter-why")).toContainText("A platform has letters, digits");
+});
+
 test("a key is picked by name: the address holds the key ID, never a key value", async ({ page }) => {
   await open(page, fresh(), "/usage?period=7d");
   await page.getByTestId("filter-name").selectOption("key");
@@ -361,9 +383,9 @@ test("breakdowns: each tab asks for its own `by`; the key tab shows names; empty
   await expect(page.getByTestId("row-key").nth(1)).toContainText("zzzzzzzzzzzz"); // a deleted key: the ID
   await page.getByRole("tab", { name: "Entrance", exact: true }).click();
   await expect(page.getByTestId("row-ingress").first()).toContainText("private");
-  // the private entrance has no value that a filter or Audit can match, so its row has no actions; "public" has
-  await expect(page.getByTestId("row-ingress").first().getByRole("link")).toHaveCount(0);
-  await expect(page.getByTestId("row-ingress").first().getByRole("button")).toHaveCount(0);
+  // the private entrance logs no value, and ingress=private matches those calls (#545): its row has the actions too
+  await expect(page.getByTestId("row-ingress").first().getByRole("button", { name: "Filter by private" })).toBeVisible();
+  await expect(page.getByTestId("row-ingress").first().getByRole("link", { name: /Audit/ })).toHaveAttribute("href", /ingress=private/);
   await expect(page.getByTestId("row-ingress").nth(1).getByRole("button", { name: "Filter by public" })).toBeVisible();
   await page.getByRole("tab", { name: "Group", exact: true }).click();
   await expect(page.getByTestId("row-group").first().getByRole("link", { name: /Audit/ })).toHaveCount(0); // Audit has no group filter

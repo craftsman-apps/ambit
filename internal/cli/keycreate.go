@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -188,7 +189,7 @@ func (a *app) runKeyCreate(ctx context.Context, f keyCreateFlags) error {
 		name = "ambit CLI on " + hostPart(host)
 	case name == "":
 		return out.Usage("--name", "must not be empty", example+` --name "work laptop"`)
-	case len(name) > maxKeyName:
+	case utf8.RuneCountInString(name) > maxKeyName:
 		return out.Usage("--name", fmt.Sprintf("must have at most %d characters", maxKeyName), example)
 	case secretPatternIn(name):
 		return out.Usage("--name", "looks like a key or a token; the name is shown and kept in the console's history", example+` --name "work laptop"`)
@@ -270,9 +271,7 @@ func (a *app) requestKey(ctx context.Context, d *connectDeps, console string, wa
 		}
 		return nil, &out.Error{What: "sign in to the console", Why: err.Error(), Next: "run ambit key create again", Code: out.ExitFailed}
 	}
-	hc := *d.HTTP(console)
-	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := hc.Do(req)
+	resp, err := consoleClient(d.HTTP, console).Do(req)
 	if err != nil {
 		return nil, fail(err.Error(), "check --console-url "+console)
 	}
@@ -283,16 +282,18 @@ func (a *app) requestKey(ctx context.Context, d *connectDeps, console string, wa
 		if json.Unmarshal(raw, &c) != nil || !ambitKeyFormat.MatchString(c.Key) {
 			return nil, fail("the console answered without a valid key", "check --console-url "+console+"; look for the new key in "+console+"/keys and revoke it")
 		}
+		c.View.ID, c.View.Name, c.View.Scope = plain(c.View.ID), plain(c.View.Name), plain(c.View.Scope) // printed: no terminal commands
 		a.printer().Redactor().Add(c.Key)
 		return &c, nil
 	}
 	var e struct {
-		Error string `json:"error"`
+		Error  string `json:"error"`
+		Reason string `json:"reason"`
 	}
 	json.Unmarshal(raw, &e)
-	msg := e.Error
+	msg := plain(e.Error)
 	if msg == "" {
-		msg = "the console answered " + resp.Status
+		msg = "the console answered " + plain(resp.Status)
 	}
 	switch resp.StatusCode {
 	case http.StatusUnauthorized:
@@ -300,13 +301,16 @@ func (a *app) requestKey(ctx context.Context, d *connectDeps, console string, wa
 	case http.StatusBadRequest:
 		return nil, fail(msg+" (the console may allow a shorter end date than "+strconv.Itoa(want.Days)+" days)", "check --scope and --name, or try --expires 30d")
 	case http.StatusConflict:
+		if r := plain(e.Reason); r == "keys-off" || r == "device-sign-in-off" { // switched off after the sign-in was approved
+			return nil, fail(msg, switchedOffNext(console, r))
+		}
 		return nil, fail(msg, "if the name is the problem, use another --name")
 	case http.StatusTooManyRequests:
 		return nil, fail(msg, "try again later, or revoke keys you do not use in the console: "+console+"/keys")
 	case http.StatusForbidden, http.StatusServiceUnavailable:
 		return nil, fail(msg, "")
 	}
-	return nil, fail(msg+" ("+resp.Status+")", "")
+	return nil, fail(msg+" ("+plain(resp.Status)+")", "")
 }
 
 // keepKey stores the new key like ambit key set, and prints the result (progress on standard error, so that with --show standard output carries the key alone). The key exists in the console now: whatever

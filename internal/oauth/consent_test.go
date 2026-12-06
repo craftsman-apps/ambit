@@ -665,7 +665,7 @@ func TestJanitorKeepsAClientThatWasUsedBeforeTheUsedMark(t *testing.T) {
 	id := out["client_id"].(string)
 	md := e.hydra.clients[id]["metadata"].(map[string]any)
 	e.hydra.clients[id]["created_at"] = e.now.Add(-10 * 24 * time.Hour).Format(time.RFC3339) // registered 10 days ago
-	md["last_used"] = e.now.Add(-3 * 24 * time.Hour).Format(time.RFC3339)                   // a consent three days ago wrote the last use; no "used" mark
+	md["last_used"] = e.now.Add(-3 * 24 * time.Hour).Format(time.RFC3339)                    // a consent three days ago wrote the last use; no "used" mark
 	if n, err := e.srv.Janitor(context.Background()); err != nil || n != 0 {
 		t.Fatalf("a client that a consent used was deleted: %d %v", n, err)
 	}
@@ -681,7 +681,7 @@ func TestFloodOfRegistrationsFreesTheCapAfterAnHour(t *testing.T) {
 	e.srv.Cfg.MaxClients = 20
 	e.lim.Rates[BucketRegister] = Rate{Limit: 1000, Window: time.Hour}
 	e.lim.Rates[BucketRegisterAll] = Rate{Limit: 1000, Window: time.Hour} // the flood here comes from many networks over many hours: the global limit has its own test
-	for i := 0; i < 20; i++ { // 20 different networks, one registration each
+	for i := 0; i < 20; i++ {                                             // 20 different networks, one registration each
 		b := e.browser()
 		b.addr = fmt.Sprintf("203.0.113.%d", i+1)
 		if w, out := post(b, reg("https://chatgpt.com/cb"), nil); w.Code != 201 {
@@ -1417,13 +1417,13 @@ func TestRegistrationCapRule(t *testing.T) {
 		ok                 bool
 	}{
 		"the defaults (200 an hour, 1 hour, cap 500: 400)": {200, 1, 500, true},
-		"exactly the cap":                                   {250, 1, 500, true},
-		"one more than the cap":                             {251, 1, 500, false},
-		"the old defaults (15 an hour, 24 hours: 375)":      {15, 24, 500, true},
-		"200 an hour and 2 hours: 600":                      {200, 2, 500, false},
-		"a lower cap":                                       {200, 1, 300, false},
-		"hours 0 count as 1":                                {200, 0, 500, true},
-		"a limit that would overflow the product":           {1 << 62, 3, 500, false},
+		"exactly the cap":                              {250, 1, 500, true},
+		"one more than the cap":                        {251, 1, 500, false},
+		"the old defaults (15 an hour, 24 hours: 375)": {15, 24, 500, true},
+		"200 an hour and 2 hours: 600":                 {200, 2, 500, false},
+		"a lower cap":                                  {200, 1, 300, false},
+		"hours 0 count as 1":                           {200, 0, 500, true},
+		"a limit that would overflow the product":      {1 << 62, 3, 500, false},
 	} {
 		if err := CheckRegistrationCap(tc.global, tc.hours, tc.cap); (err == nil) != tc.ok {
 			t.Errorf("%s: %v, want ok=%v", name, err, tc.ok)

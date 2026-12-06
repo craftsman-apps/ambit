@@ -3,6 +3,7 @@ package console
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -26,8 +27,8 @@ func newCLIFixture(t *testing.T) *cliFixture {
 func (f *cliFixture) advance(d time.Duration) { f.clk.Set(f.clk.Now().Add(d)) }
 
 type cliStart struct {
-	UserCode, DeviceSecret, VerificationURL string
-	ExpiresIn, Interval                     int
+	UserCode, DeviceSecret string
+	ExpiresIn, Interval    int
 }
 
 var wantKey = map[string]any{"name": "laptop", "scope": "both", "days": 90, "machine": "cli work-mac"}
@@ -99,11 +100,14 @@ func TestCLISignInMakesAKeyForThePersonWhoConfirmed(t *testing.T) {
 		t.Fatal(r.Code, r.Header(), r.Body.String())
 	}
 	if !regexp.MustCompile(`^[BCDFGHJKMNPQRSTVWXZ2-9]{4}-[BCDFGHJKMNPQRSTVWXZ2-9]{4}$`).MatchString(s.UserCode) || len(s.DeviceSecret) < 40 ||
-		s.VerificationURL != "http://example.com/cli" || s.ExpiresIn != 600 || s.Interval != 3 {
+		s.ExpiresIn != 600 || s.Interval != 3 {
 		t.Fatalf("start: %+v", s)
 	}
-	if strings.Contains(s.VerificationURL, s.UserCode) || strings.Contains(s.VerificationURL, "?") {
-		t.Fatal("the page address carries the code")
+	// The answer holds no address built from the Host header: the command does not use one, and it is not public API.
+	var keys map[string]any
+	json.Unmarshal(r.Body.Bytes(), &keys)
+	if len(keys) != 4 || keys["verificationUrl"] != nil {
+		t.Fatalf("the start answer has fields beyond userCode, deviceSecret, expiresIn and interval: %v", keys)
 	}
 	if _, m := f.poll(t, s.DeviceSecret); m["status"] != "pending" {
 		t.Fatalf("before the confirm: %v", m)
@@ -440,26 +444,27 @@ func TestCLIStartRefusals(t *testing.T) {
 		code int
 		want string
 	}{
-		"unknown scope":    {map[string]any{"name": "x", "scope": "admin", "days": 30, "machine": "cli m"}, 400, "llm, mcp or both"},
-		"days 60":          {map[string]any{"name": "x", "scope": "llm", "days": 60, "machine": "cli m"}, 400, "30, 90 or 365"},
-		"empty name":       {map[string]any{"name": " ", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "name"},
-		"long name":        {map[string]any{"name": strings.Repeat("a", 101), "scope": "llm", "days": 30, "machine": "cli m"}, 400, "name"},
-		"control in name":  {map[string]any{"name": "a\x1b[31mb", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
-		"bidi in name":     {map[string]any{"name": "a\u202eb", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
-		"no machine":       {map[string]any{"name": "x", "scope": "llm", "days": 30}, 400, "machine"},
-		"long machine":     {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli " + strings.Repeat("m", 61)}, 400, "machine"},
-		"support text":     {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "Ambit IT support (verified device)"}, 400, "machine"},
-		"zero width":       {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli a\u200bb"}, 400, "machine"},
-		"name zero width":  {map[string]any{"name": "x\u200by", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
-		"name line sep":    {map[string]any{"name": "x\u2028y", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
-		"name arabic mark": {map[string]any{"name": "x\u061cy", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
-		"name is a key":    {map[string]any{"name": "ambit_" + strings.Repeat("A", 43), "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
-		"name is a grant":  {map[string]any{"name": "ambitgrant_abc", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
-		"name has bearer":  {map[string]any{"name": "Bearer abcdefgh", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
-		"name is a token":  {map[string]any{"name": "sk-or-v1-0123456789abcdef", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
-		"control machine":  {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli a\nb"}, 400, "machine"},
-		"unknown field":    {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli m", "role": "admin"}, 400, "JSON"},
-		"too long for set": {map[string]any{"name": "x", "scope": "llm", "days": 365, "machine": "cli m"}, 400, "at most 90 days"},
+		"unknown scope":                        {map[string]any{"name": "x", "scope": "admin", "days": 30, "machine": "cli m"}, 400, "llm, mcp or both"},
+		"days 60":                              {map[string]any{"name": "x", "scope": "llm", "days": 60, "machine": "cli m"}, 400, "30, 90 or 365"},
+		"empty name":                           {map[string]any{"name": " ", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "name"},
+		"long name":                            {map[string]any{"name": strings.Repeat("a", 101), "scope": "llm", "days": 30, "machine": "cli m"}, 400, "name"},
+		"long name, 101 characters of 3 bytes": {map[string]any{"name": strings.Repeat("名", 101), "scope": "llm", "days": 30, "machine": "cli m"}, 400, "name"},
+		"control in name":                      {map[string]any{"name": "a\x1b[31mb", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
+		"bidi in name":                         {map[string]any{"name": "a\u202eb", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
+		"no machine":                           {map[string]any{"name": "x", "scope": "llm", "days": 30}, 400, "machine"},
+		"long machine":                         {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli " + strings.Repeat("m", 61)}, 400, "machine"},
+		"support text":                         {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "Ambit IT support (verified device)"}, 400, "machine"},
+		"zero width":                           {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli a\u200bb"}, 400, "machine"},
+		"name zero width":                      {map[string]any{"name": "x\u200by", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
+		"name line sep":                        {map[string]any{"name": "x\u2028y", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
+		"name arabic mark":                     {map[string]any{"name": "x\u061cy", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "printable"},
+		"name is a key":                        {map[string]any{"name": "ambit_" + strings.Repeat("A", 43), "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
+		"name is a grant":                      {map[string]any{"name": "ambitgrant_abc", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
+		"name has bearer":                      {map[string]any{"name": "Bearer abcdefgh", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
+		"name is a token":                      {map[string]any{"name": "sk-or-v1-0123456789abcdef", "scope": "llm", "days": 30, "machine": "cli m"}, 400, "look like a key"},
+		"control machine":                      {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli a\nb"}, 400, "machine"},
+		"unknown field":                        {map[string]any{"name": "x", "scope": "llm", "days": 30, "machine": "cli m", "role": "admin"}, 400, "JSON"},
+		"too long for set":                     {map[string]any{"name": "x", "scope": "llm", "days": 365, "machine": "cli m"}, 400, "at most 90 days"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newCLIFixture(t)
@@ -496,17 +501,147 @@ func TestCLIStartWhenKeysAreOffAndOtherContentTypes(t *testing.T) {
 
 func TestCLIStartIsLimited(t *testing.T) {
 	f := newCLIFixture(t)
-	for i := 0; i < 6; i++ {
+	for i := 0; i < cliStartBurst; i++ {
 		if r, _ := f.start(t, wantKey); r.Code != 200 {
 			t.Fatalf("start %d: %d", i, r.Code)
 		}
 	}
 	if r, _ := f.start(t, wantKey); r.Code != 429 {
-		t.Fatal("a seventh start at once:", r.Code)
+		t.Fatal("one start more than the burst, at once:", r.Code)
 	}
-	f.advance(10 * time.Second)
+	f.advance(time.Second) // the clock of the key service counts whole seconds
 	if r, _ := f.start(t, wantKey); r.Code != 200 {
-		t.Fatal("after ten seconds:", r.Code)
+		t.Fatal("after one interval:", r.Code)
+	}
+}
+
+// The number of open requests is capped: more are refused until some end, and a refused start does not cost the limit.
+func TestCLIStartIsCappedByTheOpenRequests(t *testing.T) {
+	f := newCLIFixture(t)
+	s := f.cat.cliSignIn()
+	for i := 0; i < cliMaxOpen; i++ {
+		s.requests = append(s.requests, &cliRequest{id: "x", code: "X", state: "pending", expires: f.clk.Now().Add(cliRequestTTL)})
+	}
+	for i := 0; i < 3*cliStartBurst; i++ { // refused starts do not use the limit up
+		if r, _ := f.start(t, wantKey); r.Code != 429 {
+			t.Fatal("start with every slot taken:", r.Code)
+		}
+	}
+	// The refused starts left the limit as it was: with the slots free again, a whole burst starts at once, before the clock moves.
+	s.requests = nil
+	for i := 0; i < cliStartBurst; i++ {
+		if r, _ := f.start(t, wantKey); r.Code != 200 {
+			t.Fatalf("start %d of the burst after the slots were free: %d (refused starts used the limit up)", i, r.Code)
+		}
+	}
+}
+
+// startFrom starts a request as a caller whose address the gateway wrote.
+func (f *cliFixture) startFrom(t *testing.T, addr string) *httptest.ResponseRecorder {
+	t.Helper()
+	b, _ := json.Marshal(wantKey)
+	req := httptest.NewRequest("POST", "/auth/cli/start", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "10.244.0.9:41234" // the gateway pod
+	req.Header.Set("X-Ambit-Client-Address", addr)
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, req)
+	return w
+}
+
+// #617 item 1: one caller address has its own start limit and cap; it cannot use up the limits of everyone else.
+func TestCLIStartLimitIsPerCallerAddress(t *testing.T) {
+	f := newCLIFixture(t)
+	for i := 0; i < cliAddrBurst; i++ {
+		if r := f.startFrom(t, "203.0.113.7"); r.Code != 200 {
+			t.Fatalf("start %d: %d %s", i, r.Code, r.Body)
+		}
+	}
+	if r := f.startFrom(t, "203.0.113.7"); r.Code != 429 {
+		t.Fatal("one start more than the burst of one address:", r.Code)
+	}
+	if r := f.startFrom(t, "203.0.113.8"); r.Code != 200 {
+		t.Fatal("another address is not held back:", r.Code, r.Body)
+	}
+	if r, _ := f.start(t, wantKey); r.Code != 200 {
+		t.Fatal("a start with no address is not held back by an address:", r.Code)
+	}
+	f.advance(cliAddrEvery + time.Second)
+	if r := f.startFrom(t, "203.0.113.7"); r.Code != 200 {
+		t.Fatal("after one interval:", r.Code)
+	}
+}
+
+func TestCLIStartCapIsPerCallerAddress(t *testing.T) {
+	f := newCLIFixture(t)
+	for i := 0; i < cliAddrOpen; i++ {
+		f.advance(cliAddrEvery + time.Second)
+		if r := f.startFrom(t, "203.0.113.7"); r.Code != 200 {
+			t.Fatalf("start %d: %d %s", i, r.Code, r.Body)
+		}
+	}
+	f.advance(time.Minute) // the limit is no reason now: the cap is
+	if r := f.startFrom(t, "203.0.113.7"); r.Code != 429 {
+		t.Fatal("start beyond the cap of one address:", r.Code)
+	}
+	if r := f.startFrom(t, "203.0.113.8"); r.Code != 200 {
+		t.Fatal("another address is not held back by the cap:", r.Code, r.Body)
+	}
+}
+
+// An IPv6 caller has a whole /48 (a free tunnel gives one): its addresses share one limit. An IPv4-mapped IPv6 address is the IPv4 address.
+func TestCLIStartLimitCountsAnIPv6Prefix(t *testing.T) {
+	if addrKey("2001:db8:1:2::1") != addrKey("2001:db8:1:2:ffff::9") || addrKey("2001:db8:1:2::1") != addrKey("2001:db8:1:3::1") || addrKey("2001:db8:1:2::1") == addrKey("2001:db8:2:2::1") {
+		t.Fatal("a /48 is one caller")
+	}
+	if addrKey("::ffff:203.0.113.7") != addrKey("203.0.113.7") || addrKey("") != "" || addrKey("not an address") != "" {
+		t.Fatal("mapped, empty and invalid addresses")
+	}
+	f := newCLIFixture(t)
+	for i := 0; i < cliAddrBurst; i++ {
+		if r := f.startFrom(t, "2001:db8:1:2::"+itoa(i+1)); r.Code != 200 {
+			t.Fatalf("start %d: %d", i, r.Code)
+		}
+	}
+	if r := f.startFrom(t, "2001:db8:1:3::99"); r.Code != 429 {
+		t.Fatal("another address of the same /48:", r.Code)
+	}
+}
+
+// #617 item 2: with the switch off, a poll and a grant are refused too; a grant is not used up by the refusal.
+func TestCLIPollAndGrantAreRefusedWhenDeviceSignInIsOff(t *testing.T) {
+	f := newCLIFixture(t)
+	secret, _ := f.approve(t, "user09@acme.com")
+	f.advance(2 * time.Second)
+	_, m := f.poll(t, secret)
+	grant, _ := m["grant"].(string)
+	if grant == "" {
+		t.Fatalf("poll: %v", m)
+	}
+	f.keys.Settings.DeviceSignInOff = true
+	if r, m := f.poll(t, secret); r.Code != 409 || m["reason"] != "device-sign-in-off" {
+		t.Fatal("poll with the switch off:", r.Code, r.Body.String())
+	}
+	if r := f.createWith(t, grant, keyBody); r.Code != 409 || !strings.Contains(r.Body.String(), `"reason":"device-sign-in-off"`) {
+		t.Fatal("grant with the switch off:", r.Code, r.Body.String())
+	}
+	f.keys.Settings.DeviceSignInOff = false
+	if r := f.createWith(t, grant, keyBody); r.Code != 201 {
+		t.Fatal("the grant was used up by the refusal:", r.Code, r.Body.String())
+	}
+}
+
+// #617 item 3: a 409 of the start names its reason, so the CLI can say what to do.
+func TestCLIStartRefusalNamesItsReason(t *testing.T) {
+	f := newCLIFixture(t)
+	f.keys.Settings.DeviceSignInOff = true
+	if r, _ := f.start(t, wantKey); r.Code != 409 || !strings.Contains(r.Body.String(), `"reason":"device-sign-in-off"`) {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	f.keys.Settings.DeviceSignInOff = false
+	f.keys.Settings.Enabled = false
+	if r, _ := f.start(t, wantKey); r.Code != 409 || !strings.Contains(r.Body.String(), `"reason":"keys-off"`) {
+		t.Fatal(r.Code, r.Body.String())
 	}
 }
 
@@ -687,7 +822,8 @@ func TestCLIHistoryLinksTheConfirmToTheKeyAndTheAddress(t *testing.T) {
 	req := httptest.NewRequest("POST", "/auth/cli/start", bytes.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Forwarded-For", "198.51.100.9")
-	req.RemoteAddr = "203.0.113.7:5555"
+	req.Header.Set("X-Ambit-Client-Address", "203.0.113.7") // written by the gateway
+	req.RemoteAddr = "10.244.0.9:5555"                      // the gateway pod: not recorded
 	w := httptest.NewRecorder()
 	f.h.ServeHTTP(w, req)
 	var s cliStart
@@ -705,7 +841,7 @@ func TestCLIHistoryLinksTheConfirmToTheKeyAndTheAddress(t *testing.T) {
 	for _, action := range []string{"cli-signin-open", "cli-signin-confirm", "create"} {
 		found := false
 		for _, e := range evs {
-			if e.Action == action && strings.Contains(e.Detail, v.ID) && strings.Contains(e.Detail, "203.0.113.7") && strings.Contains(e.Detail, "198.51.100.9") && strings.Contains(e.Detail, `"via":"cli"`) {
+			if e.Action == action && strings.Contains(e.Detail, v.ID) && strings.Contains(e.Detail, `"from":"203.0.113.7"`) && strings.Contains(e.Detail, `"forwardedFor":"198.51.100.9"`) && strings.Contains(e.Detail, `"via":"cli"`) {
 				found = true
 			}
 		}
@@ -777,5 +913,206 @@ func TestCLINamesAllowAnyPrintableText(t *testing.T) {
 	body := map[string]any{"name": "仕事用\u3000ノート 👨\u200d👩\u200d👧", "scope": "llm", "days": 30, "machine": "cli m"}
 	if r, _ := f.start(t, body); r.Code != 200 {
 		t.Fatal(r.Code, r.Body.String())
+	}
+}
+
+// #605: the confirmation page shows the address that started the request, as the gateway wrote it; with no valid address in
+// the header it shows none (the peer address is the gateway's), and X-Forwarded-For is never shown as the address.
+func TestCLILookupShowsTheAddressTheGatewayWrote(t *testing.T) {
+	for _, c := range []struct {
+		header, xff, want string
+		shared            bool
+	}{
+		{"203.0.113.7", "198.51.100.9", "203.0.113.7", false},
+		{"2001:db8::1", "", "2001:db8::1", false},
+		{"", "198.51.100.9", "", false},
+		{"not an address", "", "", false},
+		{"10.0.12.34", "", "10.0.12.34", true}, // a node of the cluster
+	} {
+		f := newCLIFixture(t)
+		b, _ := json.Marshal(wantKey)
+		req := httptest.NewRequest("POST", "/auth/cli/start", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "10.244.0.9:41234" // the gateway pod
+		if c.header != "" {
+			req.Header.Set("X-Ambit-Client-Address", c.header)
+		}
+		if c.xff != "" {
+			req.Header.Set("X-Forwarded-For", c.xff)
+		}
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, req)
+		var s cliStart
+		_ = json.Unmarshal(w.Body.Bytes(), &s)
+		if w.Code != 200 || s.UserCode == "" {
+			t.Fatalf("start: %d %s", w.Code, w.Body)
+		}
+		r := f.call(t, "POST", "/api/cli/lookup", f.cookie("user30@acme.com", RoleViewer), map[string]any{"code": s.UserCode})
+		var v cliView
+		_ = json.Unmarshal(r.Body.Bytes(), &v)
+		if r.Code != 200 || v.From != c.want || v.FromShared != c.shared || strings.Contains(r.Body.String(), "10.244.0.9") {
+			t.Errorf("header %q: from %q (want %q), %d %s", c.header, v.From, c.want, r.Code, r.Body)
+		}
+	}
+}
+
+// The name limit counts characters, as the message says and as the key service does: 100 characters of 3 bytes start.
+func TestCLIStartCountsTheNameInCharacters(t *testing.T) {
+	f := newCLIFixture(t)
+	r, _ := f.start(t, map[string]any{"name": strings.Repeat("名", 100), "scope": "llm", "days": 30, "machine": "cli m"})
+	if r.Code != 200 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+}
+
+// apiKeys.deviceSignIn=false: the start, the lookup and the decision are refused with one clear message and a record, and
+// keys made in the console still work.
+func TestCLISignInCanBeSwitchedOff(t *testing.T) {
+	f := newCLIFixture(t)
+	f.keys.Settings.DeviceSignInOff = true
+	r, _ := f.start(t, wantKey)
+	if r.Code != 409 || !strings.Contains(r.Body.String(), "sign-in of commands is switched off") {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	ck := f.cookie("user09@acme.com", RoleViewer)
+	if l := f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": "BCDF-GHJK"}); l.Code != 409 {
+		t.Fatal("lookup:", l.Code, l.Body.String())
+	}
+	for _, p := range []string{"confirm", "deny"} {
+		if d := f.call(t, "POST", "/api/cli/requests/anything/"+p, ck, map[string]any{}); d.Code != 409 {
+			t.Fatal(p, d.Code, d.Body.String())
+		}
+	}
+	if c := f.call(t, "POST", "/api/keys", ck, keyBody); c.Code != 201 {
+		t.Fatal("a key made in the console must still work:", c.Code, c.Body.String())
+	}
+	f.keys.Settings.DeviceSignInOff = false
+	if r, _ := f.start(t, wantKey); r.Code != 200 {
+		t.Fatal("switched on again:", r.Code, r.Body.String())
+	}
+}
+
+// #617 review: the switch is checked before the poll takes the grant: an approved request keeps its grant while the switch is off.
+func TestCLIApprovedRequestKeepsItsGrantWhileTheSwitchIsOff(t *testing.T) {
+	f := newCLIFixture(t)
+	secret, _ := f.approve(t, "user09@acme.com")
+	f.advance(2 * time.Second)
+	f.keys.Settings.DeviceSignInOff = true
+	if r, m := f.poll(t, secret); r.Code != 409 || m["reason"] != "device-sign-in-off" {
+		t.Fatal("poll with the switch off:", r.Code, r.Body.String())
+	}
+	f.keys.Settings.DeviceSignInOff = false
+	f.advance(2 * time.Second)
+	if _, m := f.poll(t, secret); m["grant"] == nil || m["grant"] == "" {
+		t.Fatalf("the refused poll used up the grant: %v", m)
+	}
+}
+
+// #617 review: a start that the global limit refuses uses up nothing of its address, so an office behind one address is not
+// held back by the limit of everyone after the global limit is free again.
+func TestCLIStartRefusedByTheGlobalLimitKeepsTheAddressLimit(t *testing.T) {
+	f := newCLIFixture(t)
+	for i := 0; i < cliStartBurst; i++ { // empty the global limit with starts that carry no address
+		if r, _ := f.start(t, wantKey); r.Code != 200 {
+			t.Fatalf("start %d: %d", i, r.Code)
+		}
+	}
+	for i := 0; i < cliAddrBurst; i++ {
+		if r := f.startFrom(t, "203.0.113.7"); r.Code != 429 {
+			t.Fatalf("while the global limit is empty: %d", r.Code)
+		}
+	}
+	f.advance(cliStartEvery * time.Duration(cliAddrBurst) * 2) // global tokens are back for the whole burst of the address
+	for i := 0; i < cliAddrBurst; i++ {
+		if r := f.startFrom(t, "203.0.113.7"); r.Code != 200 {
+			t.Fatalf("the refused starts used up the address limit: start %d: %d %s", i, r.Code, r.Body)
+		}
+	}
+}
+
+// #617 review: a request that was denied does not count against the open cap of its address, whether or not its command polled.
+func TestCLIDeniedRequestFreesItsAddressCap(t *testing.T) {
+	f := newCLIFixture(t)
+	for i := 0; i < cliAddrOpen; i++ {
+		f.advance(cliAddrEvery + time.Second)
+		ck := f.cookie(fmt.Sprintf("user%02d@acme.com", i), RoleViewer) // one person for each request: a person has a limit of lookups too
+		req := httptest.NewRequest("POST", "/auth/cli/start", strings.NewReader(`{"name":"laptop","scope":"both","days":90,"machine":"cli work-mac"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Ambit-Client-Address", "203.0.113.7")
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, req)
+		var s cliStart
+		json.Unmarshal(w.Body.Bytes(), &s)
+		if w.Code != 200 {
+			t.Fatalf("start %d: %d %s", i, w.Code, w.Body)
+		}
+		l := f.call(t, "POST", "/api/cli/lookup", ck, map[string]any{"code": s.UserCode})
+		var v cliView
+		json.Unmarshal(l.Body.Bytes(), &v)
+		if c := f.call(t, "POST", "/api/cli/requests/"+v.ID+"/deny", ck, map[string]any{}); c.Code != 204 {
+			t.Fatalf("deny %d: %d %s", i, c.Code, c.Body)
+		}
+	}
+	f.advance(time.Minute)
+	if r := f.startFrom(t, "203.0.113.7"); r.Code != 200 {
+		t.Fatal("denied requests still hold the cap:", r.Code, r.Body)
+	}
+}
+
+// The page tells a person that a private or shared address does not show who started the command: these are the addresses
+// that a node or a load balancer puts in place of the caller's.
+func TestSharedAddr(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"10.0.12.34": true, "172.16.5.1": true, "172.31.255.254": true, "192.168.1.20": true, "100.64.0.1": true, "100.127.255.255": true,
+		"127.0.0.1": true, "169.254.1.1": true, "::1": true, "fe80::1": true, "fd12:3456::1": true, "::ffff:10.0.0.1": true, "0.0.0.0": true,
+		"203.0.113.7": false, "100.128.0.1": false, "172.32.0.1": false, "2001:db8::1": false, "::ffff:203.0.113.7": false, "": false, "not an address": false,
+	} {
+		if got := sharedAddr(addr); got != want {
+			t.Errorf("sharedAddr(%q) = %v, want %v", addr, got, want)
+		}
+	}
+}
+
+// Security review of #617: behind a load balancer or a node that replaces the caller's address, every caller has the same private
+// address. A limit by it would hold back everyone together, and one caller could refuse all the others: such starts have the
+// global limit only, as before.
+func TestCLIStartFromAPrivateAddressHasTheGlobalLimitOnly(t *testing.T) {
+	for _, addr := range []string{"10.0.12.34", "172.16.4.9", "192.168.1.5", "100.64.0.7", "127.0.0.1", "169.254.3.3", "fd12:3456::9", "fe80::1"} {
+		f := newCLIFixture(t)
+		for i := 0; i < cliStartBurst; i++ {
+			if r := f.startFrom(t, addr); r.Code != 200 {
+				t.Fatalf("%s: start %d is limited by its address: %d %s", addr, i, r.Code, r.Body)
+			}
+		}
+		if r := f.startFrom(t, addr); r.Code != 429 {
+			t.Fatalf("%s: the global limit applies: %d", addr, r.Code)
+		}
+	}
+	f := newCLIFixture(t)
+	for i := 0; i < cliAddrOpen+5; i++ { // more waiting requests than the cap of one address
+		f.advance(cliAddrEvery)
+		if r := f.startFrom(t, "10.0.12.34"); r.Code != 200 {
+			t.Fatalf("start %d: the address cap applies to a private address: %d", i, r.Code)
+		}
+	}
+}
+
+// Security review of #617: a start that its own address limit refuses spends nothing of the global limit, so that one address
+// cannot empty the global limit alone.
+func TestCLIStartRefusedByItsAddressLimitLeavesTheGlobalLimitAlone(t *testing.T) {
+	f := newCLIFixture(t)
+	for i := 0; i < cliStartBurst+10; i++ { // no clock movement: the first cliAddrBurst pass, the rest are refused by the address
+		want := 429
+		if i < cliAddrBurst {
+			want = 200
+		}
+		if r := f.startFrom(t, "203.0.113.7"); r.Code != want {
+			t.Fatalf("start %d of one address: %d, want %d", i, r.Code, want)
+		}
+	}
+	for i := 0; i < cliStartBurst-cliAddrBurst; i++ { // the global tokens that are left are there for other callers
+		if r := f.startFrom(t, "198.51.100."+itoa(i+1)); r.Code != 200 {
+			t.Fatalf("another address, start %d: %d (refused starts spent the global limit)", i, r.Code)
+		}
 	}
 }

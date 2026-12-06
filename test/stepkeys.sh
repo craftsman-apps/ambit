@@ -27,6 +27,7 @@ cleanup() {
   kubectl -n "$NS" delete "accessrules.$G" keys-everyone-mock keys-eng-mock keys-users-mock keys-users-tool --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "budgets.$G" keys-user09 --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete secret forge-test forge-scope --ignore-not-found >/dev/null 2>&1 || true
+  drop_forged_keys
   [[ -n "$DISABLED" ]] && helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 5m >/dev/null 2>&1 || true
   # R3-3: reactivation clears the block list and the owner flag (the console answers 503 until it holds the key Lease)
   [[ -n "$DEACTIVATED" ]] && { wait_for 60 '[[ $(scim PATCH "/Users/$SCIM_ID" "$PATCH_OFF") == 200 ]]' && wait_for 60 '[[ $(scim PATCH "/Users/$SCIM_ID" "$PATCH_ON") == 200 ]]'; } >/dev/null 2>&1 || true
@@ -245,6 +246,30 @@ sign_in local admin@ambit.local "$PW"
 [[ $(api GET /api/admin/keys) == 200 ]] || fail "8b all keys: $(cat "$W/api")"
 [[ $(field 'sum(1 for k in d.get("keys", d) if k.get("consoleTest"))') == 0 ]] || fail "8b a console test key is left after the presses: $(head -c 600 "$W/api")"
 pass "8b console test buttons: List tools, Call a tool and Send test call answered with the owner's rights (a Model the rules do not allow is refused with the rules' text), a tool the rules do not allow is not answered, no key is left"
+
+# 8c · #559: the scope of a console test key, held against the gateway directly. The console never gives the key to a browser, so
+# the key is made here (forge_test_key). user09 (group ml-research) may use every tool of both servers, so a refusal below comes
+# from the key's own target list, and the same call with user09's token is the control.
+forge_test_key user09@example.com '["ml-research"]' '["tool:time/get_current_time"]' 150; TK=$FKEY
+wait_for 90 'try_tools "$TK"; [[ $TOOLS == *time_get_current_time* ]]' || fail "8c the gateway does not accept the test key: $TOOLS"
+[[ "$TOOLS" == time_get_current_time ]] || fail "8c the test key lists more than its one tool: $TOOLS"
+CONVERT='{"source_timezone":"UTC","time":"12:00","target_timezone":"Asia/Seoul"}'
+mcp_open "$TK"
+r=$(call time_get_current_time '{"timezone":"Asia/Seoul"}'); [[ "$r" == ok*Asia/Seoul* ]] || fail "8c the listed tool was not answered: $r"
+r=$(call time_convert_time "$CONVERT"); [[ "$r" == error* ]] || fail "8c another tool of the same server was answered: $r"
+r=$(call everything_echo '{"message":"hello"}'); [[ "$r" == error* ]] || fail "8c a tool of another server was answered: $r"
+mcp_open "$(token user09)"
+r=$(call time_convert_time "$CONVERT"); [[ "$r" == ok* ]] || fail "8c control: user09's own token is refused for convert_time: $r"
+r=$(call everything_echo '{"message":"hello"}'); [[ "$r" == ok* ]] || fail "8c control: user09's own token is refused for everything_echo: $r"
+# After its until time the gateway refuses the key on the next request (the key is still in its Secret)
+[[ $(mcp_status "$TK") == 200 ]] || fail "8c the test key is refused before its until time"
+while (( $(date +%s) <= FEND + 5 )); do sleep 2; done
+# the Secret is still there (the console's repair would remove a test key older than two minutes): the refusal is the gateway's check of until
+console_kubectl get secret "ambit-key-$FKID" >/dev/null || fail "8c the test key's Secret is gone, so a refusal after its until time shows nothing"
+c=$(mcp_status "$TK"); [[ "$c" == 401 || "$c" == 403 ]] || fail "8c the test key was not refused after its until time: HTTP $c"
+[[ $(mcp_status "$(token user09)") == 200 ]] || fail "8c control: user09's own token is refused after the key ended"
+drop_forged_keys
+pass "8c a console test key with one tool: lists and answers only that tool, another tool of the server and a tool of another server are refused (user09's token is not), and the key is refused after its until time"
 
 # 10 · mixed credentials: user09's key in x-api-key plus user01's JWT in Authorization is served as user09
 sign_in keycloak user09 user09-test-pass

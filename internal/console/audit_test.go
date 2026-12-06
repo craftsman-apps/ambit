@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -419,21 +418,26 @@ func TestCallsSQLSharesTheFilterWithTheCount(t *testing.T) {
 	}
 }
 
-// guard=any keeps the calls a guard acted on (reject, audit, mask) and leaves out "allow" and no record. ClickHouse's match()
-// and Go's regexp are both RE2, so the pattern of callsWhere is tried here on the field's real values.
-func TestGuardFilterPattern(t *testing.T) {
-	m := regexp.MustCompile(`match\(LogAttributes\['ambit\.promptGuard'\], '([^']+)'\)`).FindStringSubmatch(callsWhere)
-	if m == nil {
-		t.Fatal("callsWhere has no guard filter")
+// guard=any keeps the calls a guard acted on (reject, audit, mask) and leaves out "allow" and no record. The query parses
+// the JSON (as the Action column does), so a value with unicode escapes counts; a regex on the raw text would miss it.
+func TestGuardFilterParsesTheJSON(t *testing.T) {
+	if strings.Contains(callsWhere, "match(LogAttributes['ambit.promptGuard']") {
+		t.Fatal("guard=any must not match the raw text of ambit.promptGuard")
 	}
-	re := regexp.MustCompile(m[1])
-	for field, want := range map[string]bool{
-		`["request:regex:reject"]`: true, `["request:regex:audit"]`: true, `["response:pii:mask"]`: true,
-		`["request:regex:allow","request:pii:mask"]`: true, `["request:regex:allow"]`: false, `[]`: false, ``: false,
-	} {
-		if got := re.MatchString(field); got != want {
-			t.Errorf("%q: matched %v, want %v", field, got, want)
-		}
+	want := "{guard:String} = 'any' AND hasAny(" + guardActionsSQL + ", ['reject', 'audit', 'mask'])"
+	if !strings.Contains(callsWhere, want) {
+		t.Fatalf("callsWhere has no guard filter on the parsed actions: %s", callsWhere)
+	}
+	if !strings.Contains(guardActionsSQL, "JSONExtract(LogAttributes['ambit.promptGuard'], 'Array(String)')") || !strings.Contains(promptGuardSQL, guardActionsSQL) {
+		t.Fatal("the filter and the Action column must read the field in the same way")
+	}
+}
+
+// The call ID is in the answer (the panel and the Audit link use it) and the CSV of the page reads it from there.
+// ingress=private finds the calls that logged no entrance (the private path), as well as a literal "private" (#545).
+func TestIngressPrivateMatchesAnEmptyEntrance(t *testing.T) {
+	if !strings.Contains(callsWhere, "{ingress:String} = 'private' AND LogAttributes['ambit.ingress'] = ''") {
+		t.Error("callsWhere: ingress=private does not match an empty entrance")
 	}
 }
 

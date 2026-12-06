@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func policyExpr(t *testing.T, o *unstructured.Unstructured) string {
@@ -259,5 +262,126 @@ func TestLiveLLMClauseNeedsObjectsAmbitOwns(t *testing.T) {
 		if got := ConsoleTestLLMLiveMissing(t.Context(), tc.r, "ns", []*unstructured.Unstructured{desired}); (len(got) > 0) != tc.miss {
 			t.Errorf("%s: %v", name, got)
 		}
+	}
+}
+
+// The live check reads the models of the namespace with one List, not one Get per model, and a failed List proves nothing.
+func TestLiveLLMClauseReadsModelsWithOneList(t *testing.T) {
+	var objs []*unstructured.Unstructured
+	var live []client.Object
+	for _, n := range []string{"a", "b", "c"} {
+		o := agentgatewayModel(model(n, "model-"+n), Access{AllSignedIn: true}, route)
+		AddConsoleTestLLMClause([]*unstructured.Unstructured{o})
+		objs = append(objs, o)
+		c := o.DeepCopy()
+		c.SetNamespace("ns")
+		c.SetLabels(map[string]string{"app.kubernetes.io/managed-by": "ambit"})
+		c.SetOwnerReferences(nil)
+		live = append(live, c)
+	}
+	var gets, lists int
+	var listErr error
+	r := fake.NewClientBuilder().WithObjects(live...).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*unstructured.Unstructured); ok && obj.GetObjectKind().GroupVersionKind().Kind == "AgentgatewayModel" {
+				gets++
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+		List: func(ctx context.Context, cl client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
+			lists++
+			if listErr != nil {
+				return listErr
+			}
+			return cl.List(ctx, l, opts...)
+		},
+	}).Build()
+	missing := func() []string { // the chart's LLM auth policy is not part of this test
+		return slices.DeleteFunc(ConsoleTestLLMLiveMissing(t.Context(), r, "ns", objs), func(n string) bool { return n == LLMAuthPolicy })
+	}
+	missing()
+	if gets != 0 || lists != 1 {
+		t.Errorf("%d Gets and %d Lists of models: want one List", gets, lists)
+	}
+	stale := objs[0].DeepCopy()
+	stale.SetName("old-name")
+	stale.SetNamespace("ns")
+	stale.SetLabels(map[string]string{"app.kubernetes.io/managed-by": "ambit"})
+	_ = unstructured.SetNestedStringSlice(stale.Object, []string{"true"}, modelAuthPath...)
+	if err := r.Create(t.Context(), stale); err != nil {
+		t.Fatal(err)
+	}
+	if m := missing(); len(m) != 1 || m[0] != "old-name" {
+		t.Errorf("an Ambit model object without the clause that the controller no longer wants must be found: %v", m)
+	}
+	bare := stale.DeepCopy() // an Ambit object with no authorization block and no router label would serve a test key
+	bare.SetName("old-bare")
+	bare.SetResourceVersion("")
+	unstructured.RemoveNestedField(bare.Object, "spec", "policies", "authorization")
+	if err := r.Create(t.Context(), bare); err != nil {
+		t.Fatal(err)
+	}
+	if m := missing(); len(m) != 2 {
+		t.Errorf("a stale Ambit object with no authorization block must be found too: %v", m)
+	}
+	listErr = context.DeadlineExceeded
+	if m := ConsoleTestLLMLiveMissing(t.Context(), r, "ns", nil); !slices.Contains(m, "AgentgatewayModel list") {
+		t.Errorf("a failed List with no model object wanted must prove nothing: %v", m)
+	}
+	m := missing()
+	for _, o := range objs {
+		if !slices.Contains(m, o.GetName()) {
+			t.Errorf("a failed List must leave %s unproven: %v", o.GetName(), m)
+		}
+	}
+}
+
+// A stale Ambit object (one the controller no longer wants) blocks the model button only when it lacks its clause: a router
+// line without the refusal and a model object without its clause block it; the same objects with the clause do not.
+func TestLiveLLMClauseStaleModelAndRouterObjects(t *testing.T) {
+	a, b := withEndpoints(model("a", "model-a"), "http://second.svc:8000/v1"), model("b", "model-b")
+	rules := []v1.AccessRule{{ObjectMeta: metav1.ObjectMeta{Name: "all"}, Spec: v1.AccessRuleSpec{AllSignedIn: true, Models: []string{"a", "b", "auto"}}}}
+	res, _ := compileWithRouters([]v1.Model{a, b}, rules, router("auto", "Rules", "b", v1.RouterRoute{Model: "a", Keywords: []string{"x"}}))
+	AddConsoleTestLLMClause(res.Objects)
+	var routerObj, modelObj *unstructured.Unstructured
+	for _, o := range res.Objects {
+		switch {
+		case o.GetKind() == "AgentgatewayModel" && o.GetLabels()[RouterLabel] != "" && routerObj == nil:
+			routerObj = o
+		case llmModelObject(o) && modelObj == nil:
+			modelObj = o
+		}
+	}
+	if routerObj == nil || modelObj == nil {
+		t.Fatal("the compiled objects hold no router and no model object")
+	}
+	stale := func(o *unstructured.Unstructured, edit func(*unstructured.Unstructured)) []string {
+		c := o.DeepCopy()
+		c.SetName("old-" + o.GetName())
+		c.SetNamespace("ns")
+		labels := o.GetLabels()
+		labels["app.kubernetes.io/managed-by"] = "ambit"
+		c.SetLabels(labels)
+		c.SetOwnerReferences(nil)
+		edit(c)
+		r := fake.NewClientBuilder().WithObjects(c).Build()
+		return slices.DeleteFunc(ConsoleTestLLMLiveMissing(t.Context(), r, "ns", nil), func(n string) bool { return n == LLMAuthPolicy })
+	}
+	noEdit := func(*unstructured.Unstructured) {}
+	if m := stale(routerObj, noEdit); len(m) != 0 {
+		t.Errorf("a stale router with the refusal on its lines must not block: %v", m)
+	}
+	if m := stale(modelObj, noEdit); len(m) != 0 {
+		t.Errorf("a stale model object with its clause must not block: %v", m)
+	}
+	if m := stale(routerObj, func(c *unstructured.Unstructured) {
+		lines := routerLines(c)
+		for _, l := range lines {
+			m := l.(map[string]any)
+			m["when"] = strings.TrimSuffix(m["when"].(string), suffixOf(identity.NoConsoleTest))
+		}
+		_ = unstructured.SetNestedSlice(c.Object, lines, "spec", "virtualModel", "conditional", "targets")
+	}); len(m) != 1 {
+		t.Errorf("a stale router without the refusal must block: %v", m)
 	}
 }

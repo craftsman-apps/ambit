@@ -74,6 +74,8 @@ jobs:
         run: |
           .github/scripts/merge-gate_test.sh
           .github/scripts/changed-files_test.sh
+      - name: The agent guard hook refuses commands against the maintainer's own cluster, and does nothing without its marker
+        run: test/agent-guard_test.sh
       - name: The e2e matrix of a manual run can be limited to some parts
         run: .github/scripts/e2e-parts_test.sh
       - name: The Scoop and winget steps of the release skip, with exit 0, without their secrets
@@ -135,7 +137,7 @@ jobs:
         env: { AMBIT_TEST_CLICKHOUSE_ADDR: "127.0.0.1:8123" }
         run: |
           set -o pipefail
-          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse"
+          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestAuditPeriodOfOneNanosecondAgainstClickHouse"
           go test -count=1 -v -run "^($(echo $tests | tr ' ' '|'))\$" ./internal/console | tee /tmp/clickhouse-tests.log
           for t in $tests; do grep -q -- "--- PASS: $t " /tmp/clickhouse-tests.log || { echo "::error::$t did not run or did not pass"; exit 1; }; done
       - name: Result compression saves tokens (offline tokenizer)

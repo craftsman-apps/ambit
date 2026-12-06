@@ -2,7 +2,9 @@ package console
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"strings"
 	"sync"
@@ -32,6 +34,8 @@ type PullRequester interface {
 	OpenPullRequestFiles(ctx context.Context, branch, title, body string, files []FileChange) (PullRequest, error)
 	PullRequestByBranch(ctx context.Context, branch string) (PullRequestState, bool, error)
 	DeleteBranch(ctx context.Context, branch string) error
+	// ReadFile reads a file at a branch or commit; found is false when it is not there.
+	ReadFile(ctx context.Context, ref, path string) (content []byte, found bool, err error)
 	// Contains reports whether revision includes commit (revision is commit or a descendant of it).
 	Contains(ctx context.Context, commit, revision string) (bool, error)
 }
@@ -97,7 +101,69 @@ func (g *GitOps) Propose(ctx context.Context, verb, kind, plural, name, by strin
 	}
 	b.WriteString("Merging this pull request applies the change; Argo CD syncs it to the cluster. Review it like any other change.\n")
 	branch := fmt.Sprintf("%s%s-%s-%s-%d", branchPrefix, verb, strings.ToLower(kind), name, time.Now().UnixNano())
-	return g.Repo.OpenPullRequest(ctx, branch, title, b.String(), FileChange{Path: g.ObjectPath(plural, name), Content: manifest, MustBeNew: verb == "create" || verb == "add"})
+	adds := verb == "create" || verb == "add"
+	pr, err := g.Repo.OpenPullRequest(ctx, branch, title, b.String(), FileChange{Path: g.ObjectPath(plural, name), Content: manifest, MustBeNew: adds})
+	if err != nil {
+		if adds && errors.Is(err, ErrBranchExists) {
+			return PullRequest{}, ErrNameRace
+		}
+		return PullRequest{}, err
+	}
+	if adds {
+		// Two adds of one name in different seconds have different branches and both pass MustBeNew: the older pull request stays.
+		prefix := fmt.Sprintf("%s%s-%s-%s-", branchPrefix, verb, strings.ToLower(kind), name)
+		if err := g.dropIfNotFirst(ctx, pr, func(b string) bool {
+			return isUnixSuffix(strings.TrimPrefix(b, prefix), b != strings.TrimPrefix(b, prefix))
+		}); err != nil {
+			return PullRequest{}, err
+		}
+	}
+	return pr, nil
+}
+
+// isUnixSuffix reports whether s is only digits (the timestamp that ends a console branch name); ok is false when the prefix did not match.
+func isUnixSuffix(s string, ok bool) bool {
+	if !ok || s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// ErrNameRace means another open pull request of the console adds the same object and was opened first.
+var ErrNameRace = errors.New("another pull request adds an object of this name")
+
+// nameRace is ErrNameRace with the pull request that stays.
+type nameRace struct{ Winner PullRequest }
+
+func (nameRace) Error() string        { return ErrNameRace.Error() }
+func (nameRace) Is(target error) bool { return target == ErrNameRace }
+
+// dropIfNotFirst is for an add that two people can make at the same moment: when pr was opened, an older open pull request
+// (a lower number) of the console may add the same object (same says so from the branch). Then pr is the second one: its branch
+// is deleted, which closes it, and the error is a nameRace (ErrNameRace). The older one stays, whichever of the two looks first.
+// pr is open when this runs, so a failure to list or to delete is logged and is not an error of the caller: Git refuses the second
+// merge anyway (the two files conflict), and a retry would only open a third pull request.
+func (g *GitOps) dropIfNotFirst(ctx context.Context, pr PullRequest, same func(branch string) bool) error {
+	prs, err := g.Repo.OpenPullRequests(ctx)
+	if err != nil {
+		slog.Error("name race: could not list the open pull requests; the new pull request stays open", "pull_request", pr.Number, "err", err)
+		return nil
+	}
+	for _, o := range prs {
+		if o.Number < pr.Number && o.Branch != pr.Branch && same(o.Branch) {
+			if err := g.Repo.DeleteBranch(context.WithoutCancel(ctx), pr.Branch); err != nil {
+				slog.Error("name race: the branch of the newer pull request was not removed; both stay open", "pull_request", pr.Number, "older", o.Number, "err", err)
+				return nil
+			}
+			return nameRace{Winner: o}
+		}
+	}
+	return nil
 }
 
 // FindProposed returns the open pull request that Propose made for this verb, kind and name on behalf of by, or nil when there
@@ -126,7 +192,8 @@ type ProposedObject struct {
 
 // ProposeObjects opens one pull request, one commit, for several objects (e.g. an app and its server).
 // The caller must use a branch unique to one change (Task 13 uses one per operation ID): an existing
-// branch is reused as it is, and its content is not compared with objs.
+// branch is reused as it is, and its content is not compared with objs. A new branch is refused with ErrAlreadyInRepo
+// when any of the files is on the base branch already: this is for adds, not for changes.
 func (g *GitOps) ProposeObjects(ctx context.Context, branch, title, by string, objs []ProposedObject) (PullRequest, error) {
 	v, err := validator()
 	if err != nil {
@@ -143,7 +210,7 @@ func (g *GitOps) ProposeObjects(ctx context.Context, branch, title, by string, o
 		if problems, err := v.Object(ctx, obj); err != nil || len(problems) > 0 {
 			return PullRequest{}, &InvalidChange{Problems: problems}
 		}
-		files = append(files, FileChange{Path: g.ObjectPath(o.Plural, o.Name), Content: o.Manifest})
+		files = append(files, FileChange{Path: g.ObjectPath(o.Plural, o.Name), Content: o.Manifest, MustBeNew: true})
 		fmt.Fprintf(&b, "```yaml\n%s```\n\n", o.Manifest)
 	}
 	b.WriteString("Merging this pull request applies the change; Argo CD syncs it to the cluster. Review it like any other change.\n")

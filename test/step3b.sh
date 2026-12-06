@@ -52,7 +52,7 @@ grep -qF '(has(apiKey.keyId) ? apiKey.groups : (has(jwt.groups) ? jwt.groups : [
 pass "3 rule detail shows the merged policy: eng + ml-research"
 
 # 4 · an edit takes effect: eng replaced by finance, user01 denied again (no provider call)
-c=$(api PUT /api/access-rules/eng-nemotron '{"groups":["finance"],"models":["nemotron-3-super"]}'); [[ "$c" == 200 ]] || fail "4 update: $c $(cat "$W/api")"
+c=$(api PUT /api/access-rules/eng-nemotron "{\"version\":\"$(object_version /api/access-rules/eng-nemotron)\",\"groups\":[\"finance\"],\"models\":[\"nemotron-3-super\"]}"); [[ "$c" == 200 ]] || fail "4 update: $c $(cat "$W/api")"
 wait_expr nemotron-3-super '(has(apiKey.keyId) ? apiKey.groups : (has(jwt.groups) ? jwt.groups : [])).exists(g, g in ["finance", "ml-research"])'
 [[ $(llm "$(token user01)" "$NEMO") == 403 ]] || fail "4 user01 kept access after the edit"
 pass "4 edit to finance -> user01 403 again"

@@ -69,7 +69,7 @@ pass "5 approved server is still closed until a rule names it (user01: $TOOLS)"
 
 # 6 · user10 (admin) grants eng one tool of time-b in the rules form; user01 sees it, and only it
 sign_in keycloak user10 user10-test-pass
-code=$(api PUT /api/access-rules/eng-time '{"groups":["eng"],"allSignedIn":false,"models":[],"servers":[{"name":"time","tools":["get_current_time"]},{"name":"time-b","tools":["convert_time"]}]}')
+code=$(api PUT /api/access-rules/eng-time "{\"version\":\"$(object_version /api/access-rules/eng-time)\",\"groups\":[\"eng\"],\"allSignedIn\":false,\"models\":[],\"servers\":[{\"name\":\"time\",\"tools\":[\"get_current_time\"]},{\"name\":\"time-b\",\"tools\":[\"convert_time\"]}]}")
 [[ "$code" == 200 ]] || fail "6 rule update: $code $(cat "$W/api")"
 code=$(api GET /api/access-rules/eng-time)
 cel=$(field '[e["cel"] for e in d["effectiveServers"] if e["server"] == "time-b"][0]')

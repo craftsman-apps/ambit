@@ -6,7 +6,7 @@ import { PullRequestNotice } from "@/components/pull-request";
 import { Shell, Status } from "@/components/shell";
 
 type BudgetInput = { name?: string; group: string; groupRequestsPerDay: number | null; userRequestsPerDay: number | null;
-  groupDollarsPerDay: string; userDollarsPerDay: string; groupRequestsPerMinute: number | null; userRequestsPerMinute: number | null };
+  groupDollarsPerDay: string; userDollarsPerDay: string; groupRequestsPerMinute: number | null; userRequestsPerMinute: number | null; version?: string };
 
 const field = "w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-body outline-none focus:border-accent";
 // A Kubernetes name from a group name: "ML Research/EU" -> "ml-research-eu".
@@ -55,12 +55,13 @@ function BudgetForm({ editing, onDone }: { editing?: BudgetView; onDone: () => v
   const [groupMinute, setGroupMinute] = useState(editing?.groupMinuteLimit?.toString() ?? "");
   const [userMinute, setUserMinute] = useState(editing?.userMinuteLimit?.toString() ?? "");
   const [pr, setPR] = useState<PullRequest | null>(null);
+  const [openedOn] = useState(editing?.version); // the budget's version when this form was opened; the server refuses a save after a change (409)
   const num = (v: string) => (v.trim() === "" ? null : Number(v));
   const save = useMutation({
     mutationFn: () => {
       const body: BudgetInput = { group: group.trim(), groupRequestsPerDay: num(groupLimit), userRequestsPerDay: num(userLimit),
         groupDollarsPerDay: groupDollars.trim(), userDollarsPerDay: userDollars.trim(),
-        groupRequestsPerMinute: num(groupMinute), userRequestsPerMinute: num(userMinute) };
+        groupRequestsPerMinute: num(groupMinute), userRequestsPerMinute: num(userMinute), ...(editing ? { version: openedOn } : {}) };
       return editing ? sendJSON("PUT", `/api/budgets/${encodeURIComponent(editing.name)}`, body)
         : sendJSON("POST", "/api/budgets", { ...body, name: nameFor(group) });
     },
@@ -127,7 +128,7 @@ export function BudgetsPage() {
           </div>
           {admin && !form && <Button className="w-auto shrink-0" onClick={() => setForm("new")}>New budget</Button>}
         </div>
-        {form && <BudgetForm editing={form === "new" ? undefined : form} onDone={() => setForm(null)} />}
+        {form && <BudgetForm key={form === "new" ? "new" : form.name} editing={form === "new" ? undefined : form} onDone={() => setForm(null)} />}
         {pr && <PullRequestNotice pr={pr} repository={repository} onDone={() => setPR(null)} />}
         {remove.isError && <p className="text-bad" role="alert">{remove.error.message}</p>}
         {q.isError && <p className="text-bad" role="alert">{q.error.message}</p>}

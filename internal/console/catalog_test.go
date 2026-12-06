@@ -143,7 +143,7 @@ func TestAdminCreatesUpdatesDeletesRule(t *testing.T) {
 	if r := do(t, h, "POST", "/api/access-rules", admin, RuleInput{Name: "eng-nemotron", AllSignedIn: true, Models: []string{"gemma-4-31b"}}); r.Code != http.StatusConflict {
 		t.Fatalf("duplicate: %d", r.Code)
 	}
-	if r := do(t, h, "PUT", "/api/access-rules/eng-nemotron", admin, RuleInput{Groups: []string{"eng", "finance"}, Models: []string{"nemotron-3-super"}}); r.Code != 200 {
+	if r := do(t, h, "PUT", "/api/access-rules/eng-nemotron", admin, RuleInput{Version: ruleV(t, c, "eng-nemotron"), Groups: []string{"eng", "finance"}, Models: []string{"nemotron-3-super"}}); r.Code != 200 {
 		t.Fatalf("update: %d %s", r.Code, r.Body)
 	}
 	c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "eng-nemotron"}, &got)
@@ -178,9 +178,9 @@ func TestInvalidInputIsRejectedWithReason(t *testing.T) {
 }
 
 func TestGitManagedRulesAreReadOnly(t *testing.T) {
-	h, _, auth := catalogFixture(t)
+	h, c, auth := catalogFixture(t)
 	admin := as(auth, RoleAdmin)
-	if r := do(t, h, "PUT", "/api/access-rules/ml-research-nemotron", admin, RuleInput{Groups: []string{"eng"}, Models: []string{"nemotron-3-super"}}); r.Code != http.StatusConflict {
+	if r := do(t, h, "PUT", "/api/access-rules/ml-research-nemotron", admin, RuleInput{Version: ruleV(t, c, "ml-research-nemotron"), Groups: []string{"eng"}, Models: []string{"nemotron-3-super"}}); r.Code != http.StatusConflict {
 		t.Errorf("update git-managed: %d", r.Code)
 	}
 	if r := do(t, h, "DELETE", "/api/access-rules/ml-research-nemotron", admin, nil); r.Code != http.StatusConflict {
@@ -210,7 +210,7 @@ func TestUpdateKeepsServerAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A server-only rule may be saved without models.
-	if r := do(t, h, "PUT", "/api/access-rules/eng-tools", admin, RuleInput{Groups: []string{"eng", "finance"}}); r.Code != 200 {
+	if r := do(t, h, "PUT", "/api/access-rules/eng-tools", admin, RuleInput{Version: ruleV(t, c, "eng-tools"), Groups: []string{"eng", "finance"}}); r.Code != 200 {
 		t.Fatalf("update: %d %s", r.Code, r.Body)
 	}
 	var got v1.AccessRule
@@ -221,7 +221,7 @@ func TestUpdateKeepsServerAccess(t *testing.T) {
 		t.Fatalf("spec after update: %+v", got.Spec)
 	}
 	// A rule with neither models nor servers is still refused.
-	if r := do(t, h, "PUT", "/api/access-rules/everyone-gemma", admin, RuleInput{AllSignedIn: true}); r.Code != http.StatusBadRequest {
+	if r := do(t, h, "PUT", "/api/access-rules/everyone-gemma", admin, RuleInput{Version: ruleV(t, c, "everyone-gemma"), AllSignedIn: true}); r.Code != http.StatusBadRequest {
 		t.Fatalf("empty rule: %d %s", r.Code, r.Body)
 	}
 }
@@ -267,10 +267,10 @@ func TestRuleWithUsers(t *testing.T) {
 		t.Fatalf("detail %+v", detail)
 	}
 	// Users only, then updated to everyone signed in (which clears nothing by itself: users must be removed).
-	if r := do(t, h, "PUT", "/api/access-rules/pilot", admin, RuleInput{Users: []string{"user02@acme.com"}, Models: []string{"nemotron-3-super"}}); r.Code != 200 {
+	if r := do(t, h, "PUT", "/api/access-rules/pilot", admin, RuleInput{Version: ruleV(t, c, "pilot"), Users: []string{"user02@acme.com"}, Models: []string{"nemotron-3-super"}}); r.Code != 200 {
 		t.Fatalf("update to users only: %d %s", r.Code, r.Body)
 	}
-	if r := do(t, h, "PUT", "/api/access-rules/pilot", admin, RuleInput{AllSignedIn: true, Users: []string{"user02@acme.com"}, Models: []string{"nemotron-3-super"}}); r.Code != http.StatusBadRequest {
+	if r := do(t, h, "PUT", "/api/access-rules/pilot", admin, RuleInput{Version: ruleV(t, c, "pilot"), AllSignedIn: true, Users: []string{"user02@acme.com"}, Models: []string{"nemotron-3-super"}}); r.Code != http.StatusBadRequest {
 		t.Fatalf("allSignedIn with users: %d %s", r.Code, r.Body)
 	}
 	var list []RuleView

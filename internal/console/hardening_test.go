@@ -90,7 +90,7 @@ func TestSessionStoreDropsExpired(t *testing.T) {
 func TestUpdateRecordsWhoChangedIt(t *testing.T) {
 	h, c, auth := catalogFixture(t)
 	admin := as(auth, RoleAdmin)
-	if r := do(t, h, "PUT", "/api/access-rules/everyone-gemma", admin, RuleInput{Groups: []string{"eng"}, Models: []string{"gemma-4-31b"}}); r.Code != 200 {
+	if r := do(t, h, "PUT", "/api/access-rules/everyone-gemma", admin, RuleInput{Version: ruleV(t, c, "everyone-gemma"), Groups: []string{"eng"}, Models: []string{"gemma-4-31b"}}); r.Code != 200 {
 		t.Fatalf("update: %d %s", r.Code, r.Body)
 	}
 	var got v1.AccessRule

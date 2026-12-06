@@ -115,10 +115,10 @@ func TestCreateAndUpdateRefuseDuplicateRules(t *testing.T) {
 		t.Fatalf("distinct rule: %d %s", r.Code, r.Body)
 	}
 	// Update: saving a rule unchanged is allowed; changing it to match another rule is refused and writes nothing.
-	if r := do(t, h, "PUT", "/api/access-rules/eng", admin, RuleInput{Groups: []string{"eng"}, Models: []string{"gemma-4-31b"}}); r.Code != 200 {
+	if r := do(t, h, "PUT", "/api/access-rules/eng", admin, RuleInput{Version: ruleV(t, c, "eng"), Groups: []string{"eng"}, Models: []string{"gemma-4-31b"}}); r.Code != 200 {
 		t.Fatalf("update unchanged: %d %s", r.Code, r.Body)
 	}
-	r = do(t, h, "PUT", "/api/access-rules/eng", admin, RuleInput{AllSignedIn: true, Models: []string{"gemma-4-31b"}})
+	r = do(t, h, "PUT", "/api/access-rules/eng", admin, RuleInput{Version: ruleV(t, c, "eng"), AllSignedIn: true, Models: []string{"gemma-4-31b"}})
 	if r.Code != http.StatusConflict || !contains(r.Body.String(), "everyone-gemma") {
 		t.Fatalf("update to duplicate: %d %s", r.Code, r.Body)
 	}

@@ -56,12 +56,13 @@ export type ServerAccess = { name: string; tools?: string[]; arguments?: Argumen
 export type RuleView = {
   name: string; displayName: string; groups: string[]; users: string[]; allSignedIn: boolean; models: string[]; servers: ServerAccess[];
   ready: string; reason: string; message: string; gitManaged: boolean; createdBy: string;
+  version: string; // the edit form sends it back, so a form that is out of date is refused (409)
 };
 export type RuleDetail = RuleView & {
   effective: { model: string; modelName: string; cel: string }[];
   effectiveServers: { server: string; cel: string }[];
 };
-export type RuleInput = { displayName?: string; name?: string; groups: string[]; users: string[]; allSignedIn: boolean; models: string[]; servers: ServerAccess[] };
+export type RuleInput = { displayName?: string; name?: string; groups: string[]; users: string[]; allSignedIn: boolean; models: string[]; servers: ServerAccess[]; version?: string };
 
 export type Tool = { name: string; description?: string; readOnlyHint?: boolean; destructiveHint?: boolean };
 export type ServerView = {
@@ -168,7 +169,7 @@ export const useRules = (o?: Fresh) => useQuery({ queryKey: ["rules"], ...o, que
 export type UserUse = { email: string; used: number; spent: number };
 export type BudgetView = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupUsed: number; users: UserUse[];
   groupDollarLimit: string; userDollarLimit: string; groupSpent: number; groupMinuteLimit?: number | null; userMinuteLimit?: number | null;
-  ready: string; reason?: string; message: string; resetsAt: string; countsMissing?: boolean; gitManaged: boolean };
+  ready: string; reason?: string; message: string; resetsAt: string; countsMissing?: boolean; gitManaged: boolean; version: string };
 export const useBudgets = (o?: Fresh) => useQuery({ queryKey: ["budgets"], ...o, queryFn: () => getJSON<BudgetView[]>("/api/budgets") });
 // The gateway addresses for the setup steps and test calls (null when the console does not know them). It is the same request as
 // the person's key list without last use (the menu's banner asks it too, so it is one request): same query key, only the addresses are read.

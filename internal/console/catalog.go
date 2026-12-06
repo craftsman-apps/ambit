@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -167,6 +168,8 @@ type RuleView struct {
 	Message     string            `json:"message"`
 	GitManaged  bool              `json:"gitManaged"`
 	CreatedBy   string            `json:"createdBy"`
+	// Version names the object and the generation of its spec that the view shows (objectVersion). The edit form sends it back (RuleInput.Version).
+	Version string `json:"version"`
 }
 
 // Effective is the policy the gateway enforces for one model, after merging every rule.
@@ -199,6 +202,10 @@ type RuleInput struct {
 	Models      []string `json:"models"`
 	// Servers replaces the rule's servers; left out (nil) keeps them, for clients that edit models only.
 	Servers []v1.ServerAccess `json:"servers"`
+	// Version (an update only) is the version of the rule that the form was opened on (RuleView.Version). Required: an update
+	// without it is refused with 400. When the rule has changed since (its spec, or it was deleted and made again), the update is
+	// refused with 409, so a form that is out of date cannot write back old values of fields the person did not touch.
+	Version string `json:"version,omitempty"`
 }
 
 const (
@@ -570,7 +577,7 @@ func (c *Catalog) listModels(w http.ResponseWriter, r *http.Request, s Session) 
 func ruleView(ar v1.AccessRule) RuleView {
 	v := RuleView{Name: ar.Name, DisplayName: ar.Spec.DisplayName, Groups: nonNil(ar.Spec.Groups), Users: nonNil(ar.Spec.Users), AllSignedIn: ar.Spec.AllSignedIn, Models: nonNil(ar.Spec.Models),
 		Servers: ar.Spec.Servers,
-		Ready:   "Unknown", GitManaged: gitManaged(ar.Annotations), CreatedBy: ar.Annotations[createdByKey]}
+		Ready:   "Unknown", GitManaged: gitManaged(ar.Annotations), CreatedBy: ar.Annotations[createdByKey], Version: objectVersion(&ar)}
 	if cond := meta.FindStatusCondition(ar.Status.Conditions, "Ready"); cond != nil {
 		v.Ready, v.Reason, v.Message = string(cond.Status), cond.Reason, cond.Message
 	}
@@ -864,6 +871,9 @@ func (c *Catalog) updateRule(w http.ResponseWriter, r *http.Request, s Session) 
 		return
 	}
 	before := *ar.Spec.DeepCopy()
+	if refuseStale(w, r, s, "access rule", ar.Name, in.Version, objectVersion(ar)) {
+		return
+	}
 	servers := ar.Spec.Servers
 	if in.Servers != nil {
 		servers = in.Servers
@@ -893,6 +903,10 @@ func (c *Catalog) updateRule(w http.ResponseWriter, r *http.Request, s Session) 
 	}
 	ar.Annotations[updatedByKey] = s.Email
 	if err := c.Client.Update(r.Context(), ar); err != nil {
+		if apierrors.IsConflict(err) { // changed between the read and the write (a status update counts too): nothing was saved
+			writeConflictAnswer(w, r, s, "access rule", ar.Name)
+			return
+		}
 		apiErr(w, err)
 		return
 	}
@@ -944,6 +958,41 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(v)
+}
+
+// objectVersion is what an edit form sends back to say which object it was opened on: the object's UID (a deleted object that is
+// made again with the same name is another object) and the generation of its spec (counted by the API server for a change of the
+// spec, not for a status or metadata change).
+func objectVersion(o metav1.Object) string {
+	return string(o.GetUID()) + "." + strconv.FormatInt(o.GetGeneration(), 10)
+}
+
+// refuseStale refuses a save from a form that was opened on another version of the object than the one now, and a save that names
+// no version at all: 409 and 400, each recorded (with the person) and logged with the object. It reports whether it refused. The
+// message is the same for every kind: the person reloads and makes the change again; a script reads the object first and sends
+// the version that it read.
+func refuseStale(w http.ResponseWriter, r *http.Request, s Session, kind, name, sent, now string) bool {
+	switch {
+	case sent == "":
+		noteRefused(r.Context(), refusal.ConsoleAPI, "version-missing", "")
+		slog.Warn("save refused: no version of the object was sent", "kind", kind, "name", name, "by", s.Email)
+		writeErr(w, http.StatusBadRequest, "This request has no version of the "+kind+". Reload the page and make your change again. A script reads the "+kind+" first and sends its version.")
+	case sent != now:
+		noteRefused(r.Context(), refusal.ConsoleAPI, "stale-form", "")
+		slog.Warn("form refused: the object changed after it was opened", "kind", kind, "name", name, "by", s.Email)
+		writeErr(w, http.StatusConflict, "This "+kind+" was changed after you opened the form. Reload the page and make your change again.")
+	default:
+		return false
+	}
+	return true
+}
+
+// writeConflictAnswer: Kubernetes refused the write because the object changed after it was read (a status update by the
+// controller is enough). Nothing was saved; trying again reads the object again.
+func writeConflictAnswer(w http.ResponseWriter, r *http.Request, s Session, kind, name string) {
+	noteRefused(r.Context(), refusal.ConsoleAPI, "write-conflict", "")
+	slog.Warn("save refused: the object changed while it was being saved", "kind", kind, "name", name, "by", s.Email)
+	writeErr(w, http.StatusConflict, "This "+kind+" changed while it was being saved. Nothing was saved; try again.")
 }
 
 func writeErr(w http.ResponseWriter, code int, msg string) {

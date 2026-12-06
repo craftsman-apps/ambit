@@ -204,7 +204,7 @@ func TestAccessRuleFromADisplayName(t *testing.T) {
 		t.Fatalf("stored: %v %+v", err, ar.Spec)
 	}
 	// An update keeps the display name when none is sent, and changes it when one is.
-	up := RuleInput{Groups: []string{"finance"}, Models: []string{"nemotron-3-super"}}
+	up := RuleInput{Groups: []string{"finance"}, Models: []string{"nemotron-3-super"}, Version: ruleV(t, c, "finance-payments-zurich")}
 	if r := do(t, h, "PUT", "/api/access-rules/finance-payments-zurich", admin, up); r.Code != http.StatusOK || decodeAs[RuleView](t, r.Body.String()).DisplayName != "Finance: payments / Zürich" {
 		t.Fatalf("update keeps: %d %s", r.Code, r.Body)
 	}

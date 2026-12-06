@@ -33,6 +33,9 @@ func (r *recordingRepo) PullRequestByBranch(context.Context, string) (PullReques
 	return PullRequestState{}, false, nil
 }
 func (r *recordingRepo) DeleteBranch(context.Context, string) error { return nil }
+func (r *recordingRepo) ReadFile(context.Context, string, string) ([]byte, bool, error) {
+	return nil, false, nil
+}
 
 func TestProposeObjectsOpensOnePullRequestAndValidatesEach(t *testing.T) {
 	repo := &recordingRepo{}

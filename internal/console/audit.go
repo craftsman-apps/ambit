@@ -198,9 +198,13 @@ type CompressionPart struct {
 	Omitted  int64  `json:"omitted"`
 }
 
+// guardActionsSQL is the list of actions of the guards of one call. It parses the JSON, so a value written with unicode
+// escapes reads the same as plain text. An entry without phase, guard and action ("reject" alone) is not a guard action.
+const guardActionsSQL = `arrayMap(x -> splitByChar(':', x)[-1], arrayFilter(x -> length(splitByChar(':', x)) >= 3, JSONExtract(LogAttributes['ambit.promptGuard'], 'Array(String)')))`
+
 // promptGuardSQL reads ambit.promptGuard (["request:regex:reject", ...], one "phase:guard:action" per guard) as the
 // strongest action of any guard. One column: the alias c_pg is defined inside the expression.
-const promptGuardSQL = `multiIf(has((arrayMap(x -> splitByChar(':', x)[-1], JSONExtract(LogAttributes['ambit.promptGuard'], 'Array(String)')) AS c_pg), 'reject'), 'reject',
+const promptGuardSQL = `multiIf(has((` + guardActionsSQL + ` AS c_pg), 'reject'), 'reject',
                has(c_pg, 'audit'), 'audit', has(c_pg, 'mask'), 'mask', has(c_pg, 'allow'), 'allow', '')`
 
 // routerOf is the router a call went through: the requested name when it differs from the answering model.
@@ -264,7 +268,7 @@ const callsWhere = `WHERE LogAttributes['ambit.kind'] = '' -- gateway records on
   AND ({key:String} = '' OR LogAttributes['ambit.key_id'] = {key:String})
   AND ({call:String} = '' OR LogAttributes['ambit.call_id'] = {call:String})
   AND ({identity:String} = '' OR LogAttributes['ambit.identity'] = {identity:String})
-  AND ({guard:String} = '' OR ({guard:String} = 'any' AND match(LogAttributes['ambit.promptGuard'], ':(reject|audit|mask)"'))) -- a guard acted: rejected, would have rejected (audit mode) or masked
+  AND ({guard:String} = '' OR ({guard:String} = 'any' AND hasAny(` + guardActionsSQL + `, ['reject', 'audit', 'mask']))) -- a guard acted: rejected, would have rejected (audit mode) or masked
   AND ({refusal:String} = '' OR LogAttributes['ambit.refusal'] = {refusal:String} OR ({refusal:String} = 'any' AND LogAttributes['ambit.refusal'] != '')) -- why the gateway refused: a reason code, or any
   AND ({calls_only:UInt8} = 0 OR LogAttributes['mcp.method.name'] IN ('', 'tools/call')) -- not the protocol messages
   AND ({outcome:String} = '' OR ({outcome:String} = 'refused' AND ` + refusedSQL + `)
@@ -969,14 +973,23 @@ func period(r *http.Request) (time.Time, time.Time, error) {
 func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc) {
 	mux.HandleFunc("GET /api/audit", admin(func(w http.ResponseWriter, r *http.Request, s Session) {
 		q := r.URL.Query()
-		email, invalid, approvals, refusals := q.Get("email"), q.Get("invalidKey"), q.Get("approvals"), q.Get("refusals")
+		email, invalid, approvals, refusals, tests := q.Get("email"), q.Get("invalidKey"), q.Get("approvals"), q.Get("refusals"), q.Get("tests")
 		f, limit, err := callFilter(q)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		narrowed := f != CallFilter{Offset: f.Offset, CallsOnly: f.CallsOnly} // any filter besides paging and protocol messages
-		if refusals != "" {
+		if (refusals != "" || approvals != "" || invalid != "" || tests != "") && (q.Has("limit") || q.Has("offset")) {
+			writeErr(w, http.StatusBadRequest, "limit and offset are for the search of calls; the other searches show the newest 1000")
+			return
+		}
+		if tests != "" {
+			if tests != "true" || refusals != "" || approvals != "" || invalid != "" || narrowed {
+				writeErr(w, http.StatusBadRequest, "give tests=true, with an optional email")
+				return
+			}
+		} else if refusals != "" {
 			if refusals != "true" || approvals != "" || invalid != "" || narrowed {
 				writeErr(w, http.StatusBadRequest, "give refusals=true, with an optional email")
 				return
@@ -995,6 +1008,15 @@ func (a *Audit) register(mux *http.ServeMux, admin func(func(http.ResponseWriter
 		from, to, err := period(r)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if tests != "" { // presses of the console test buttons, the refused ones too; email narrows to one person's
+			list, err := a.TestPresses(r.Context(), email, from, to, 1000)
+			if err != nil {
+				storeErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"tests": list, "email": email, "from": from, "to": to, "limited": len(list) == 1000})
 			return
 		}
 		if refusals != "" { // refused sign-ins, console requests, device sign-ins and key creations; email narrows to one person's

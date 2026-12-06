@@ -1,0 +1,4 @@
+- Console: the referrer policy is now `no-referrer`.
+- Console: an open tab loads its page again when another person signs in in another tab of the same browser, so it does not keep the first person's data.
+- Console: a service account's group detail says "Not known: the console cannot read the sign-in records" (instead of the warning that the group was never seen) when the console's list of groups cannot be read.
+- Console: the Audit filter for calls that a prompt guard acted on (`guard=any`) reads the guard field as JSON.

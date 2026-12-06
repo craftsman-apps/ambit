@@ -65,6 +65,7 @@ test.describe("Add server and Request a server", () => {
       await page.getByRole("button", { name: "Send request" }).click();
       await expect.poll(() => seenPosts(seen).length).toBe(1);
       expect(seenPosts(seen)[0].path).toBe("/api/server-requests");
+      await page.goto("about:blank"); // the open page asks /api/me again when it gets focus; with the next person mocked it would load itself again in the middle of the next goto
       await page.unroute("**/api/**");
     }
   });

@@ -34,6 +34,14 @@ test("lastUseByAgent: the newest key use per agent; keys without an agent or a u
   assert.equal(m.size, 1);
 });
 
+test("lastUseByAgent: times with different offsets are compared as instants, not as text (#574)", () => {
+  // 12:00 at +09:00 is 03:00 UTC, earlier than 10:00 UTC, though "2026-11-22T12:00..." sorts after "2026-11-22T10:00..." as text
+  const m = lastUseByAgent([{ agent: "a", lastUsed: "2026-11-22T10:00:00Z" }, { agent: "a", lastUsed: "2026-11-22T12:00:00+09:00" }]);
+  assert.equal(m.get("a"), "2026-11-22T10:00:00Z");
+  const n = lastUseByAgent([{ agent: "a", lastUsed: "2026-11-22T12:00:00+09:00" }, { agent: "a", lastUsed: "2026-11-22T04:00:00Z" }]);
+  assert.equal(n.get("a"), "2026-11-22T04:00:00Z");
+});
+
 test("platform and name checks follow the console's patterns", () => {
   assert.equal(platformText("claude-ai"), "Claude.ai");
   assert.equal(platformText("my-bot"), "my-bot");

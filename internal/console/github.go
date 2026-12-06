@@ -180,6 +180,9 @@ type FileChange struct {
 	MustBeNew bool
 }
 
+// ErrBranchExists means the branch of a change exists already (another change of the same name in the same second).
+var ErrBranchExists = errors.New("the branch already exists")
+
 // ErrAlreadyInRepo means a create found the file already in the repository.
 var ErrAlreadyInRepo = errors.New("the repository already has a file for this object")
 
@@ -210,6 +213,10 @@ func (g *GitHub) OpenPullRequest(ctx context.Context, branch, title, body string
 		return PullRequest{}, fmt.Errorf("%s: %w", f.Path, ErrAlreadyInRepo)
 	}
 	if err := g.api(ctx, http.MethodPost, repo+"/git/refs", map[string]string{"ref": "refs/heads/" + branch, "sha": ref.Object.SHA}, nil); err != nil {
+		var ae *apiError
+		if errors.As(err, &ae) && ae.Status == http.StatusUnprocessableEntity {
+			return PullRequest{}, fmt.Errorf("create branch %s: %w", branch, ErrBranchExists)
+		}
 		return PullRequest{}, fmt.Errorf("create branch %s: %w", branch, err)
 	}
 	change := map[string]any{"message": title, "branch": branch}
@@ -389,26 +396,51 @@ func (g *GitHub) PullRequestByBranch(ctx context.Context, branch string) (PullRe
 }
 
 // OpenPullRequests lists the console's open pull requests (branches named ambit/...), newest first.
+// It reads every page (up to 1000 open pull requests): a name race must see an older pull request behind many newer ones.
 func (g *GitHub) OpenPullRequests(ctx context.Context) ([]PullRequest, error) {
-	var prs []struct {
-		Number  int    `json:"number"`
-		HTMLURL string `json:"html_url"`
-		Title   string `json:"title"`
-		Head    struct {
-			Ref string `json:"ref"`
-		} `json:"head"`
-		Body string `json:"body"`
-	}
-	if err := g.api(ctx, http.MethodGet, "/repos/"+g.Repository+"/pulls?state=open&per_page=100&base="+url.QueryEscape(g.Branch), nil, &prs); err != nil {
-		return nil, err
-	}
 	out := []PullRequest{}
-	for _, p := range prs {
-		if strings.HasPrefix(p.Head.Ref, branchPrefix) {
-			out = append(out, PullRequest{Number: p.Number, URL: p.HTMLURL, Title: p.Title, Branch: p.Head.Ref, Author: requestedBy(p.Body)})
+	for page := 1; page <= 10; page++ {
+		var prs []struct {
+			Number  int    `json:"number"`
+			HTMLURL string `json:"html_url"`
+			Title   string `json:"title"`
+			Head    struct {
+				Ref string `json:"ref"`
+			} `json:"head"`
+			Body string `json:"body"`
+		}
+		if err := g.api(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/pulls?state=open&per_page=100&page=%d&base=%s", g.Repository, page, url.QueryEscape(g.Branch)), nil, &prs); err != nil {
+			return nil, err
+		}
+		for _, p := range prs {
+			if strings.HasPrefix(p.Head.Ref, branchPrefix) {
+				out = append(out, PullRequest{Number: p.Number, URL: p.HTMLURL, Title: p.Title, Branch: p.Head.Ref, Author: requestedBy(p.Body)})
+			}
+		}
+		if len(prs) < 100 {
+			break
 		}
 	}
 	return out, nil
+}
+
+// ReadFile reads a file of the repository at a branch (or commit); found is false when the file is not there.
+func (g *GitHub) ReadFile(ctx context.Context, ref, filePath string) (content []byte, found bool, err error) {
+	var f struct {
+		Content  string `json:"content"`
+		Encoding string `json:"encoding"`
+	}
+	if err := g.api(ctx, http.MethodGet, "/repos/"+g.Repository+"/contents/"+escapePath(filePath)+"?ref="+url.QueryEscape(ref), nil, &f); err != nil {
+		if isNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("read %s: %w", filePath, err)
+	}
+	if f.Encoding != "base64" {
+		return nil, false, fmt.Errorf("read %s: unexpected encoding %q", filePath, f.Encoding)
+	}
+	b, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(f.Content, "\n", ""))
+	return b, err == nil, err
 }
 
 // PullRequestState reads one pull request of the configuration repository.

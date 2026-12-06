@@ -52,6 +52,7 @@ kubectl -n "$NS" wait "servers.$G" time --for=condition=Ready --timeout=300s >/d
 kubectl -n "$NS" wait "servers.$G" time --for=condition=ToolsPinned --timeout=300s >/dev/null || fail "0 tools of time not pinned"
 kubectl -n "$NS" patch "servers.$G" time --type merge -p '{"spec":{"frontDoor":{"enabled":true,"acceptUnmaskedServerMessages":true}}}' >/dev/null
 wait_for 120 "kubectl -n '$NS' get agentgatewaybackend ambit-mcp-public >/dev/null" || fail "0 no public backend"
+wait_server_settled time  # the label restarts the proxy pod; a call during the rollout answers -32000 Timeout (issue #562)
 PW=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
 sign_in local admin@ambit.local "$PW" || fail "0 admin sign-in"
 [[ $(api POST /api/test/keys/reset-limits '{}') == 204 ]] || fail "0 reset-limits hook: $(cat "$W/api")"
@@ -103,7 +104,7 @@ replay() {
   PSID=$(awk 'tolower($1)=="mcp-session-id:"{print $2}' "$W/pubh" | tr -d '\r'); [[ -n "$PSID" ]] || fail "$label: no session id"
   c=$(psend "$PA" '{"jsonrpc":"2.0","method":"notifications/initialized"}' "${KH[@]}" -H "MCP-Protocol-Version: $proto"); [[ "$c" == 202 || "$c" == 200 ]] || fail "$label: initialized: $c"
   c=$(psend "$PA" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' "${KH[@]}" -H "MCP-Protocol-Version: $proto"); [[ "$c" == 200 ]] || fail "$label: tools/list: $c"
-  local tools; tools=$("${PY[@]}" -c 'import json,sys;print(" ".join(sorted(t["name"] for t in json.load(open(sys.argv[1]))["result"]["tools"])))' "$W/pubj")
+  local tools; tools=$("${PY[@]}" -c 'import json,sys;print(" ".join(sorted(t["name"] for t in json.load(open(sys.argv[1]))["result"]["tools"])))' "$W/pubj" 2>/dev/null) || { gateway_logs; fail "$label: tools/list has no result: $(head -c 300 "$W/pub")"; }
   [[ "$tools" == time_get_current_time ]] || fail "$label: tools/list shows '$tools', want only the tool in the agent's scope"
   c=$(psend "$PA" '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"UTC"}}}' "${KH[@]}" -H "MCP-Protocol-Version: $proto")
   [[ "$c" == 200 ]] && grep -q '"result"' "$W/pubj" && ! grep -q '"isError":true' "$W/pubj" || { gateway_logs; fail "$label: the allowed call: $c $(head -c 300 "$W/pub")"; }

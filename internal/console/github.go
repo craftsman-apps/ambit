@@ -178,6 +178,9 @@ type FileChange struct {
 	// MustBeNew makes the call fail with ErrAlreadyInRepo when the file exists: a create or add must not replace a merged
 	// object that the cluster does not show yet (Argo CD has not synced it).
 	MustBeNew bool
+	// Basis, when set, is the file that Content was built from. The call fails with ErrBaseMoved when the file at the commit
+	// that the branch starts from is another one (an update that is built on the file in Git, issue #611).
+	Basis *Basis
 }
 
 // ErrBranchExists means the branch of a change exists already (another change of the same name in the same second).
@@ -202,7 +205,9 @@ func (g *GitHub) OpenPullRequest(ctx context.Context, branch, title, body string
 		return PullRequest{}, fmt.Errorf("read branch %s: %w", g.Branch, err)
 	}
 	var existing struct {
-		SHA string `json:"sha"`
+		SHA      string `json:"sha"`
+		Content  string `json:"content"`
+		Encoding string `json:"encoding"`
 	}
 	contents := repo + "/contents/" + escapePath(f.Path)
 	err := g.api(ctx, http.MethodGet, contents+"?ref="+url.QueryEscape(ref.Object.SHA), nil, &existing)
@@ -211,6 +216,21 @@ func (g *GitHub) OpenPullRequest(ctx context.Context, branch, title, body string
 	}
 	if f.MustBeNew && existing.SHA != "" {
 		return PullRequest{}, fmt.Errorf("%s: %w", f.Path, ErrAlreadyInRepo)
+	}
+	if f.Basis != nil {
+		var current []byte
+		if existing.SHA != "" {
+			if existing.Encoding != "base64" {
+				return PullRequest{}, fmt.Errorf("read %s: unexpected encoding %q", f.Path, existing.Encoding)
+			}
+			var derr error
+			if current, derr = base64.StdEncoding.DecodeString(strings.ReplaceAll(existing.Content, "\n", "")); derr != nil {
+				return PullRequest{}, fmt.Errorf("read %s: %w", f.Path, derr)
+			}
+		}
+		if (existing.SHA != "") != f.Basis.Found || !bytes.Equal(current, f.Basis.Content) {
+			return PullRequest{}, fmt.Errorf("%s: %w", f.Path, ErrBaseMoved)
+		}
 	}
 	if err := g.api(ctx, http.MethodPost, repo+"/git/refs", map[string]string{"ref": "refs/heads/" + branch, "sha": ref.Object.SHA}, nil); err != nil {
 		var ae *apiError

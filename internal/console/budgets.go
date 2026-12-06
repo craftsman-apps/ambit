@@ -410,9 +410,10 @@ func (c *Catalog) updateBudget(w http.ResponseWriter, r *http.Request, s Session
 		}
 		return
 	}
+	before := *b.Spec.DeepCopy()
 	b.Spec = in.spec()
 	if c.GitOps != nil {
-		c.propose(w, r, s, "update", "Budget", "budgets", b.Name, b.Spec, b.Labels, consoleAnnotations(b.Annotations))
+		c.proposeUpdate(w, r, s, "Budget", "budgets", b.Name, before, b.Spec, b.Labels, consoleAnnotations(b.Annotations))
 		return
 	}
 	if b.Annotations == nil {

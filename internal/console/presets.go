@@ -624,9 +624,10 @@ func (c *Catalog) bindApp(w http.ResponseWriter, r *http.Request, s Session) {
 		writeErr(w, http.StatusConflict, "binding needs exactly one server using this app; found "+strconv.Itoa(len(urls)))
 		return
 	}
+	before := *conn.Spec.DeepCopy()
 	conn.Spec.ServerURL = urls[0]
 	if c.GitOps != nil {
-		c.propose(w, r, s, "update", "Connection", "connections", conn.Name, conn.Spec, conn.Labels, consoleAnnotations(conn.Annotations))
+		c.proposeUpdate(w, r, s, "Connection", "connections", conn.Name, before, conn.Spec, conn.Labels, consoleAnnotations(conn.Annotations))
 		return
 	}
 	update := func() error { return c.Client.Update(r.Context(), &conn) }

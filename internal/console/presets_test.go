@@ -282,6 +282,27 @@ func TestBindOlderApp(t *testing.T) {
 	}
 }
 
+// #611: in GitOps mode a bind is built on the file of the Connection in Git, and a file that is not there is refused.
+func TestBindOlderAppOnAFileInGit(t *testing.T) {
+	e := presetFixture(t, true)
+	_ = e.cl.Create(t.Context(), &v1.Connection{ObjectMeta: metav1.ObjectMeta{Name: "jira", Namespace: testNS}, Spec: v1.ConnectionSpec{DisplayName: "Jira",
+		AuthorizationURL: "https://a.test/a", TokenURL: "https://a.test/t", ClientID: "c", ClientSecretRef: v1.SecretRef{Name: "ambit-conn-jira"}}})
+	_ = e.cl.Create(t.Context(), &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "jira", Namespace: testNS}, Spec: v1.ServerSpec{URL: "https://mcp.jira.test/mcp", Connection: "jira"}})
+	sink := sinkFor(t, e.cat)
+	if rec := do(t, e.h, "PUT", "/api/apps/jira/bind", e.ck, map[string]string{}); rec.Code != http.StatusConflict || e.gh.pulls != 0 {
+		t.Fatalf("no file in Git: %d %s pulls %d", rec.Code, rec.Body, e.gh.pulls)
+	}
+	wantRefusal(t, sink, map[string]string{"ambit.refusal": "gitops-not-in-git", "ambit.refusal.status": "409"})
+	e.gh.files = map[string]string{"ambit/connections/jira.yaml": "apiVersion: ambitproject.dev/v1alpha1\nkind: Connection\nmetadata:\n  name: jira\n  labels:\n    only-in-git: \"yes\"\nspec:\n  displayName: Jira\n  authorizationURL: https://a.test/a\n  tokenURL: https://a.test/t\n  clientID: c\n  clientSecretRef:\n    name: ambit-conn-jira\n"}
+	if rec := do(t, e.h, "PUT", "/api/apps/jira/bind", e.ck, map[string]string{}); rec.Code != http.StatusAccepted || e.gh.pulls != 1 {
+		t.Fatalf("file in Git: %d %s pulls %d", rec.Code, rec.Body, e.gh.pulls)
+	}
+	got := e.gh.fileCommits["ambit/connections/jira.yaml"]
+	if !strings.Contains(got, "serverURL: https://mcp.jira.test/mcp") || !strings.Contains(got, "only-in-git") {
+		t.Fatalf("committed %q", got)
+	}
+}
+
 // failOnCreate fails Create for one kind, like a webhook or API server error.
 type failOnCreate struct {
 	client.Client

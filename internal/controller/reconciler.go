@@ -113,6 +113,7 @@ func (r *Reconciler) refresh() time.Duration {
 // tool whose definition no longer matches its pin, or that has none. ambit-guard hides and refuses those.
 // It returns how many approvals made before 0.5.0 it moved to the new fingerprint (issue 299).
 func pinTools(s *v1.Server) (repinned int) {
+	s.Status.Tools, _ = dropDuplicateTools(s.Status.Tools) // a name with two definitions is never pinned (#675)
 	if len(s.Status.Tools) == 0 {
 		if len(s.Status.ApprovedTools) > 0 {
 			return 0 // the last read is empty; the approvals stay
@@ -894,7 +895,7 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, *me
 	}
 	last := func() *metav1.Condition {
 		c := meta.FindStatusCondition(s.Status.Conditions, "ToolsRead")
-		if s.Spec.Connection == "" && (c == nil || c.Reason != "DuplicateToolName") {
+		if s.Spec.Connection == "" && (c == nil || c.Reason != "DuplicateToolName" || c.ObservedGeneration != s.Generation) {
 			return nil // the condition applies to per-user servers, and to any server that lists a tool name twice
 		}
 		return c.DeepCopy()
@@ -927,7 +928,7 @@ func (r *Reconciler) readTools(ctx context.Context, s v1.Server) ([]v1.Tool, *me
 	if err != nil {
 		log.FromContext(ctx).Error(err, "read tools", "server", s.Name)
 		if s.Spec.Connection == "" {
-			return s.Status.Tools, nil
+			return s.Status.Tools, last() // a duplicate name that was found stays said until a read lists the name once
 		}
 		c := cond(metav1.ConditionFalse, "ReadFailed", "the last attempt to read this server's tools failed; the list shown is from an earlier read")
 		c.Type = "ToolsRead"
@@ -1109,11 +1110,14 @@ func (r *Reconciler) markRunning(ctx context.Context, servers []v1.Server) (time
 		delete(r.admitAt, s.UID)
 		delete(r.admitWait, s.UID)
 		if s.Spec.Connection == "" { // a per-person server was only probed: its tools are read next, through the console
-			s.Status.Tools = answers[k].tools
-			if r.toolsRead == nil {
-				r.toolsRead = map[types.UID]time.Time{}
+			tools, clashing := dropDuplicateTools(answers[k].tools)
+			s.Status.Tools = tools
+			if len(clashing) == 0 { // otherwise the next pass reads again and says why a name is missing (DuplicateToolName)
+				if r.toolsRead == nil {
+					r.toolsRead = map[types.UID]time.Time{}
+				}
+				r.toolsRead[s.UID] = r.now()
 			}
-			r.toolsRead[s.UID] = r.now()
 		}
 		setServing(s, "Answered", "answered its first MCP introduction")
 	}

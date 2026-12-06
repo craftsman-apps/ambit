@@ -325,15 +325,7 @@ func readTools(ctx context.Context, t mcp.Transport, capture *toolCapture) ([]v1
 // listed with different fingerprints is left out whole: it is not pinned, not shown for approval, and the gateway refuses calls to it; the
 // names are returned (sorted) so the Server can say why.
 func dropDuplicateTools(tools []v1.Tool) (kept []v1.Tool, clashing []string) {
-	first := map[string]string{}
-	clash := map[string]bool{}
-	for _, t := range tools {
-		if fp, ok := first[t.Name]; !ok {
-			first[t.Name] = t.Fingerprint
-		} else if fp != t.Fingerprint {
-			clash[t.Name] = true
-		}
-	}
+	clash := ClashingNames(tools)
 	seen := map[string]bool{}
 	for _, t := range tools {
 		if clash[t.Name] || seen[t.Name] {
@@ -343,6 +335,20 @@ func dropDuplicateTools(tools []v1.Tool) (kept []v1.Tool, clashing []string) {
 		kept = append(kept, t)
 	}
 	return kept, slices.Sorted(maps.Keys(clash))
+}
+
+// ClashingNames are the names that a list has more than once with different fingerprints.
+func ClashingNames(tools []v1.Tool) map[string]bool {
+	first := map[string]string{}
+	clash := map[string]bool{}
+	for _, t := range tools {
+		if fp, ok := first[t.Name]; !ok {
+			first[t.Name] = t.Fingerprint
+		} else if fp != t.Fingerprint {
+			clash[t.Name] = true
+		}
+	}
+	return clash
 }
 
 // duplicateToolsMessage is the message of the ToolsRead condition when names were left out (the names come from the server: shown quoted

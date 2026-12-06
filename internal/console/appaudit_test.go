@@ -350,3 +350,28 @@ func TestAuditApprovalsMode(t *testing.T) {
 		}
 	}
 }
+
+// #675: a status with a tool name twice with different definitions (from an older version) is not approved: the approval would write two
+// pins for one name.
+func TestToolApprovalRefusesANameWithTwoDefinitions(t *testing.T) {
+	h, c, a, sink := appAuditFixture(t, nil)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	var srv v1.Server
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil {
+		t.Fatal(err)
+	}
+	srv.Status.Tools = []v1.Tool{{Name: "get_current_time", Fingerprint: "new"}, {Name: "get_current_time", Fingerprint: "other"}}
+	if err := c.Status().Update(t.Context(), &srv); err != nil {
+		t.Fatal(err)
+	}
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, struct{}{})
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "twice with different definitions") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if got := sink.last(); got["ambit.app.action"] != "tools-approve-refused" || got["ambit.app.refused_reason"] != "a tool name is listed twice with different definitions" {
+		t.Errorf("record: %v", got)
+	}
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil || len(srv.Status.ApprovedTools) != 1 || srv.Status.ApprovedTools[0].Fingerprint != "old" {
+		t.Fatalf("pins %+v %v", srv.Status.ApprovedTools, err)
+	}
+}

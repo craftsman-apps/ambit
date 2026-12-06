@@ -86,3 +86,13 @@ func TestDuplicateToolNameIsHiddenWithAReason(t *testing.T) {
 		t.Fatalf("the reason must go with the duplicate: %+v %v", c, s.Status.Tools)
 	}
 }
+
+// A status that already has a name twice (written by an older version, or the first answer of an image server) is cleaned before anything is
+// pinned: the first-use copy of the pins must not approve two definitions of one name.
+func TestPinTools_NameTwiceIsNotPinned(t *testing.T) {
+	s := &v1.Server{Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "export", Fingerprint: "e1"}, {Name: "export", Fingerprint: "e2"}, {Name: "get", Fingerprint: "g"}, {Name: "get", Fingerprint: "g"}}}}
+	pinTools(s)
+	if len(s.Status.Tools) != 1 || s.Status.Tools[0].Name != "get" || len(s.Status.ApprovedTools) != 1 || s.Status.ApprovedTools[0].Name != "get" {
+		t.Errorf("tools %v pins %v", s.Status.Tools, s.Status.ApprovedTools)
+	}
+}

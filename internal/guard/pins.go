@@ -5,6 +5,8 @@ import (
 	"log/slog"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/controller"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -25,7 +27,7 @@ func (k KubePins) Pins(ctx context.Context, server string) (approved, current ma
 		return map[string]string{}, map[string]string{}, true
 	}
 	if len(s.Status.ApprovedTools) == 0 {
-		if s.Spec.Connection != "" {
+		if c := meta.FindStatusCondition(s.Status.Conditions, "ToolsRead"); s.Spec.Connection != "" && (c == nil || c.Reason != "DuplicateToolName") {
 			// A per-person server whose tools no admin has read: usable without pinning (issue 300, option C). The
 			// controller's ToolsPinned=False (NotPinned) condition and the Servers page show it.
 			return nil, nil, false
@@ -38,8 +40,13 @@ func (k KubePins) Pins(ctx context.Context, server string) (approved, current ma
 	for _, p := range s.Status.ApprovedTools {
 		approved[p.Name] = p.Fingerprint
 	}
+	for name := range controller.ClashingNames(s.Status.Tools) {
+		current[name] = "" // two definitions: no pin matches, the calls are refused (#675)
+	}
 	for _, t := range s.Status.Tools {
-		current[t.Name] = t.Fingerprint
+		if _, clash := current[t.Name]; !clash {
+			current[t.Name] = t.Fingerprint
+		}
 	}
 	return approved, current, true
 }

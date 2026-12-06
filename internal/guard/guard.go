@@ -278,7 +278,13 @@ func (g *Guard) filterList(ctx context.Context, resp *extmcp.McpResponse) (*extm
 		}
 		listed[name] = true
 		server, tool := split(name, resp.ServiceNames)
-		approved, _, pinned := g.Pins.Pins(ctx, server)
+		approved, current, pinned := g.Pins.Pins(ctx, server)
+		if pinned && current[tool] == "" {
+			// The controller did not list this name in its last read (it lists a name that has two definitions in no way), so a call to it
+			// is refused: the list must not offer it either (a second page of the list can hold the other definition, #675).
+			slog.Warn("guard: hid a tool that the controller did not list", "server", server, "tool", tool)
+			continue
+		}
 		// A legacy approval (made before 0.5.0) is accepted until the controller moves it to the new fingerprint, which
 		// it does on its next read of the server's tools if the legacy fingerprint still matches (issue 299).
 		if fp := approved[tool]; pinned && fp != controller.Fingerprint(tool, t) && fp != controller.LegacyFingerprint(tool, desc, t["inputSchema"]) {

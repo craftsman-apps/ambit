@@ -247,6 +247,11 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 		writeErr(w, http.StatusConflict, "no tool of "+srv.Name+" is waiting for approval")
 		return
 	}
+	if clash := controller.ClashingNames(srv.Status.Tools); len(clash) > 0 { // the controller leaves such names out; a status from an older version may have them
+		c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "a tool name is listed twice with different definitions"}, &srv)
+		writeErr(w, http.StatusConflict, "The tool list of "+srv.Name+" has a tool name twice with different definitions, so no definition can be approved. Wait for the controller to read the tools again; if this stays so, the MCP server must list each tool name once.")
+		return
+	}
 	srv.Status.ApprovedTools = nil
 	for _, t := range srv.Status.Tools {
 		srv.Status.ApprovedTools = append(srv.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint})

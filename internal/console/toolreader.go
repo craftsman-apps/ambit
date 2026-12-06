@@ -366,7 +366,7 @@ func (t *ToolReader) Handler() http.Handler {
 			w.Header().Set(readerChosenHeader, "true")
 			switch {
 			case errors.Is(err, ErrNoReader):
-				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"reason": "the account chosen to read this server's tools cannot be used now (its connection is broken or was made again, the account is offboarded, or the server URL changed); an admin must connect it again and choose it as the reader again, or choose another reader, on the Servers page"})
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"reason": "the account chosen to read this server's tools could not be used: its access could not be renewed in time, its connection is broken or was made again, the account is offboarded, or the server URL changed. The tools of the server stay hidden until a read succeeds. An admin may need to connect the account again and choose it as the reader again, or choose another reader, on the Servers page"})
 			case errors.Is(err, errNotBound):
 				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"reason": "the server is not bound to its connection; an admin must set the app's server URL"})
 			default:

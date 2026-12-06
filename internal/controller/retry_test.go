@@ -10,6 +10,7 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
@@ -105,7 +106,7 @@ func TestUpgradeRepinSurvivesAFailedStatusWrite(t *testing.T) {
 		ListTools: func(context.Context, v1.Server) ([]v1.Tool, error) {
 			reads++
 			return []v1.Tool{
-				{Name: "get_customer", Fingerprint: "new-a", LegacyFingerprint: "legacy-a"},
+				{Name: "get_customer", Fingerprint: "new-a", LegacyFingerprint: "legacy-a", Definition: plainDef(t, "Look up")},
 				{Name: "export", Fingerprint: "new-b2", LegacyFingerprint: "legacy-b2"},   // changed after approval
 				{Name: "delete_all", Fingerprint: "new-c", LegacyFingerprint: "legacy-c"}, // new
 			}, nil
@@ -123,11 +124,45 @@ func TestUpgradeRepinSurvivesAFailedStatusWrite(t *testing.T) {
 	if err := envClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "crm"}, &got); err != nil {
 		t.Fatal(err)
 	}
-	want := []v1.ToolPin{{Name: "get_customer", Fingerprint: "new-a"}, {Name: "export", Fingerprint: "legacy-b"}}
+	want := []v1.ToolPin{{Name: "get_customer", Fingerprint: "new-a", Definition: plainDef(t, "Look up")}, {Name: "export", Fingerprint: "legacy-b"}}
 	if !slices.Equal(got.Status.ApprovedTools, want) {
 		t.Fatalf("approvals %+v, want %+v", got.Status.ApprovedTools, want)
 	}
 	if c := meta.FindStatusCondition(got.Status.Conditions, "ToolsPinned"); c == nil || c.Reason != "ToolsChanged" || !strings.Contains(c.Message, "export, delete_all") {
 		t.Fatalf("ToolsPinned %+v", c)
+	}
+}
+
+// One object whose status cannot be saved must not keep the others from being written: the reconcile goes on with the other servers and
+// with the Budgets, and reports the error at the end (so it is retried).
+func TestOneFailedStatusWriteDoesNotStopTheOthers(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-statusfail"
+	namespace(t, ns)
+	ctx := t.Context()
+	for _, o := range []client.Object{
+		&v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "a-crm", Namespace: ns}, Spec: v1.ServerSpec{URL: "https://crm.example.com/mcp"}},
+		&v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "b-wiki", Namespace: ns}, Spec: v1.ServerSpec{URL: "https://wiki.example.com/mcp"}},
+		&v1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: ns}, Spec: v1.BudgetSpec{Group: "eng", GroupRequestsPerDay: ptr.To[int64](100)}},
+	} {
+		if err := envClient.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failed := false // the first Server status write (a-crm) fails
+	r := &Reconciler{Client: statusFailsOnce{envClient, &failed}, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"},
+		ListTools: func(context.Context, v1.Server) ([]v1.Tool, error) {
+			return []v1.Tool{{Name: "get", Fingerprint: "f", Definition: "{}"}}, nil
+		}}
+	if _, err := r.Reconcile(ctx, reconcile.Request{}); err == nil || !strings.Contains(err.Error(), "injected conflict") {
+		t.Fatalf("the failed write was not reported: %v", err)
+	}
+	var wiki v1.Server
+	if err := envClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "b-wiki"}, &wiki); err != nil || len(wiki.Status.Tools) != 1 {
+		t.Errorf("the next server was not written: %+v %v", wiki.Status.Tools, err)
+	}
+	var b v1.Budget
+	if err := envClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "eng"}, &b); err != nil || readyOf(b.Status.Conditions) == "" {
+		t.Errorf("the Budget was not written: %+v %v", b.Status.Conditions, err)
 	}
 }

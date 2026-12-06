@@ -385,7 +385,9 @@ func (t *ToolReader) Handler() http.Handler {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"reason": cutReason(err.Error())})
 		default:
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(res)
+			enc := json.NewEncoder(w)
+			enc.SetEscapeHTML(false) // each "<", ">" and "&" of a definition would be 6 bytes: the controller reads at most 4 MiB
+			_ = enc.Encode(res)
 		}
 	})
 	return mux

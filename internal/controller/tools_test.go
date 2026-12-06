@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -328,14 +330,14 @@ func TestUpgradeRepinsOnlyUnchangedApprovedTools(t *testing.T) {
 	s := &v1.Server{Status: v1.ServerStatus{
 		ApprovedTools: []v1.ToolPin{{Name: "get_customer", Fingerprint: "legacy-a"}, {Name: "export", Fingerprint: "legacy-b"}, {Name: "gone", Fingerprint: "legacy-g"}},
 		Tools: []v1.Tool{
-			{Name: "get_customer", Fingerprint: "new-a", LegacyFingerprint: "legacy-a"}, // unchanged
-			{Name: "export", Fingerprint: "new-b2", LegacyFingerprint: "legacy-b2"},     // description changed
-			{Name: "delete_all", Fingerprint: "new-c", LegacyFingerprint: "legacy-c"},   // new
+			{Name: "get_customer", Fingerprint: "new-a", LegacyFingerprint: "legacy-a", Definition: plainDef(t, "Look up")}, // unchanged, with only default parts
+			{Name: "export", Fingerprint: "new-b2", LegacyFingerprint: "legacy-b2"},                                         // description changed
+			{Name: "delete_all", Fingerprint: "new-c", LegacyFingerprint: "legacy-c"},                                       // new
 		}}}
 	if n := pinTools(s); n != 1 {
 		t.Fatalf("re-pinned %d tools, want 1", n)
 	}
-	want := []v1.ToolPin{{Name: "get_customer", Fingerprint: "new-a"}, {Name: "export", Fingerprint: "legacy-b"}, {Name: "gone", Fingerprint: "legacy-g"}}
+	want := []v1.ToolPin{{Name: "get_customer", Fingerprint: "new-a", Definition: plainDef(t, "Look up")}, {Name: "export", Fingerprint: "legacy-b"}, {Name: "gone", Fingerprint: "legacy-g"}}
 	if !slices.Equal(s.Status.ApprovedTools, want) {
 		t.Fatalf("pins %+v, want %+v", s.Status.ApprovedTools, want)
 	}
@@ -349,7 +351,7 @@ func TestUpgradeRepinsOnlyUnchangedApprovedTools(t *testing.T) {
 	}
 	// After the upgrade the title of get_customer changes: its legacy fingerprint is the same, but its pin is in the
 	// new form, so it is not re-pinned.
-	s.Status.Tools[0] = v1.Tool{Name: "get_customer", Fingerprint: "new-a2", LegacyFingerprint: "legacy-a"}
+	s.Status.Tools[0] = v1.Tool{Name: "get_customer", Fingerprint: "new-a2", LegacyFingerprint: "legacy-a", Definition: plainDef(t, "Look up")}
 	if n := pinTools(s); n != 0 || s.Status.ApprovedTools[0].Fingerprint != "new-a" {
 		t.Fatalf("a changed title was re-pinned: %+v", s.Status.ApprovedTools)
 	}
@@ -361,5 +363,88 @@ func TestUpgradeRepinsOnlyUnchangedApprovedTools(t *testing.T) {
 		Tools: []v1.Tool{{Name: "a", Fingerprint: "legacy-a"}}}}
 	if n := pinTools(old); n != 0 || readyOfType(old.Status.Conditions, "ToolsPinned") != "Pinned" {
 		t.Fatalf("old console: %d %+v", n, old.Status)
+	}
+}
+
+// The ToolsPinned message lists at most 50 names, each cut, then how many more: 1000 changed tools must not pass the 32768 characters that
+// the CRD allows for a condition message (issue 689).
+func TestToolsPinnedMessageStaysUnderTheConditionLimit(t *testing.T) {
+	s := &v1.Server{Status: v1.ServerStatus{ApprovedTools: []v1.ToolPin{{Name: "kept", Fingerprint: "k"}}}}
+	s.Status.Tools = append(s.Status.Tools, v1.Tool{Name: "kept", Fingerprint: "k"})
+	for i := 0; i < 1000; i++ {
+		s.Status.Tools = append(s.Status.Tools, v1.Tool{Name: fmt.Sprintf("tool_with_a_long_name_%010d", i), Fingerprint: "n"})
+	}
+	s.Status.Tools = append(s.Status.Tools, v1.Tool{Name: strings.Repeat("é", 400), Fingerprint: "n"}) // a name above the cut, with multi-byte characters
+	pinTools(s)
+	c := meta.FindStatusCondition(s.Status.Conditions, "ToolsPinned")
+	if c == nil || c.Reason != "ToolsChanged" {
+		t.Fatalf("%+v", c)
+	}
+	if len(c.Message) > 32768 || len(c.Message) > 6000 {
+		t.Errorf("the message has %d characters", len(c.Message))
+	}
+	if !strings.Contains(c.Message, "tool_with_a_long_name_0000000000") || !strings.Contains(c.Message, "and 951 more") || strings.Contains(c.Message, "tool_with_a_long_name_0000000050") {
+		t.Errorf("%s", c.Message)
+	}
+	if !utf8.ValidString(c.Message) {
+		t.Error("a name was cut inside a character")
+	}
+	// a few names are listed as before
+	few := &v1.Server{Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "a", Fingerprint: "1"}, {Name: "b", Fingerprint: "2"}}, ApprovedTools: []v1.ToolPin{{Name: "x", Fingerprint: "x"}}}}
+	pinTools(few)
+	if c := meta.FindStatusCondition(few.Status.Conditions, "ToolsPinned"); !strings.HasSuffix(c.Message, ": a, b") {
+		t.Errorf("%s", c.Message)
+	}
+}
+
+// plainDef is the recorded definition of a tool with a description and an input schema and nothing else: the title, the output schema and
+// the annotations have their defaults.
+func plainDef(t *testing.T, description string) string {
+	t.Helper()
+	return ToolDefinition(def(t, `{"name":"x","description":"`+description+`","inputSchema":{"type":"object"}}`), maxDefinition)
+}
+
+// #676: a legacy approval covered the name, description and input schema. A tool that has a title, annotations or an output schema now
+// is not moved to the new fingerprint (that would approve what was never shown): its pin stays, with the definition that was approved (the
+// current one with those three parts at their defaults), and the tool shows as changed with exactly those fields different.
+func TestLegacyPinIsNotUpgradedOverUnapprovedFields(t *testing.T) {
+	cases := map[string]string{
+		"an annotation":     `{"name":"x","description":"Delete","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}`,
+		"a title":           `{"name":"x","description":"Delete","title":"Delete a file","inputSchema":{"type":"object"}}`,
+		"an output schema":  `{"name":"x","description":"Delete","inputSchema":{"type":"object"},"outputSchema":{"type":"object"}}`,
+		"an annotation too": `{"name":"x","description":"Delete","inputSchema":{"type":"object"},"annotations":{"destructiveHint":false}}`,
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			d := def(t, raw)
+			now := ToolDefinition(d, maxDefinition)
+			s := &v1.Server{Status: v1.ServerStatus{
+				ApprovedTools: []v1.ToolPin{{Name: "x", Fingerprint: "legacy"}},
+				Tools:         []v1.Tool{{Name: "x", Fingerprint: Fingerprint("x", d), LegacyFingerprint: "legacy", Definition: now}}}}
+			if n := pinTools(s); n != 0 {
+				t.Fatalf("re-pinned %d", n)
+			}
+			p := s.Status.ApprovedTools[0]
+			if p.Fingerprint != "legacy" || p.Definition == now || p.Definition == "" {
+				t.Fatalf("pin %+v", p)
+			}
+			plain := plainDef(t, "Delete")
+			if p.Definition != plain {
+				t.Errorf("the approved definition is not the one with the defaults:\n%s\n%s", p.Definition, plain)
+			}
+			if c := meta.FindStatusCondition(s.Status.Conditions, "ToolsPinned"); c.Reason != "ToolsChanged" || !strings.Contains(c.Message, "x") {
+				t.Errorf("the tool is not marked as waiting: %+v", c)
+			}
+			// again: nothing changes
+			pinTools(s)
+			if s.Status.ApprovedTools[0] != p {
+				t.Errorf("a second pass changed the pin: %+v", s.Status.ApprovedTools[0])
+			}
+		})
+	}
+	// a tool whose definition is not known (not recorded) is not moved either
+	s := &v1.Server{Status: v1.ServerStatus{ApprovedTools: []v1.ToolPin{{Name: "x", Fingerprint: "legacy"}}, Tools: []v1.Tool{{Name: "x", Fingerprint: "n", LegacyFingerprint: "legacy"}}}}
+	if n := pinTools(s); n != 0 || s.Status.ApprovedTools[0].Fingerprint != "legacy" {
+		t.Errorf("re-pinned %d: %+v", n, s.Status.ApprovedTools)
 	}
 }

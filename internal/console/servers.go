@@ -436,10 +436,7 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 			return
 		}
 	}
-	srv.Status.ApprovedTools = nil
-	for _, t := range srv.Status.Tools {
-		srv.Status.ApprovedTools = append(srv.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
-	}
+	srv.Status.ApprovedTools = controller.ApprovedAfter(srv.Status.ApprovedTools, srv.Status.Tools) // keeps the pins of tools not listed now
 	if err := c.Client.Status().Update(r.Context(), &srv); err != nil {
 		if apierrors.IsConflict(err) { // the controller wrote the status after it was read: nothing was approved
 			c.recordApp(r.Context(), AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: srv.Name, Reason: "the tool definitions changed while the approval was saved"}, &srv)

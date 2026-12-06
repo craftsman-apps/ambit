@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -247,7 +248,7 @@ func fitDefinitions(s *v1.Server) {
 		pinned[p.Name][p.Fingerprint] = true
 	}
 	waiting := func(t v1.Tool) bool { // with nothing approved yet, all tools are pinned as they are read (trust on first use)
-		return len(s.Status.ApprovedTools) > 0 && !pinned[t.Name][t.Fingerprint] && !(t.LegacyFingerprint != "" && pinned[t.Name][t.LegacyFingerprint])
+		return len(s.Status.ApprovedTools) > 0 && !pinned[t.Name][t.Fingerprint]
 	}
 	order := make([]int, len(s.Status.Tools))
 	for i := range order {
@@ -685,4 +686,63 @@ func WithConsoleTools(base ToolLister, c ConsoleTools) ToolLister {
 		}
 		return base(ctx, s)
 	}
+}
+
+// legacyApproved says what an approval in the legacy form covered, of the tool whose definition is def: the definition with the title,
+// the output schema and the annotations at their defaults (they were not approved), and whether the tool has only those defaults, so that
+// the legacy approval covers it all. It gives "" and false when def is not known (not recorded, too large, not readable).
+func legacyApproved(def string) (approved string, covered bool) {
+	var m map[string]json.RawMessage
+	if def == "" || DefinitionOmitted(def) || json.Unmarshal([]byte(def), &m) != nil {
+		return "", false
+	}
+	defaults := map[string]any{"title": "", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
+	var title string
+	var ann map[string]any
+	var output any
+	covered = json.Unmarshal(m["title"], &title) == nil && title == "" &&
+		json.Unmarshal(m["outputSchema"], &output) == nil && output == nil &&
+		json.Unmarshal(m["annotations"], &ann) == nil && reflect.DeepEqual(ann, defaults) && m["invalid"] == nil
+	m["title"], m["outputSchema"] = json.RawMessage(`""`), json.RawMessage(`null`)
+	b, _ := json.Marshal(defaults)
+	m["annotations"] = b
+	out, _ := json.Marshal(m)
+	return string(out), covered
+}
+
+// maxKeptPins is how many pins of tools that are not listed an approval keeps (the newest ones).
+const maxKeptPins = 200
+
+// ApprovedAfter is the approved list after an admin approved the tools now listed (#677): each listed tool with its fingerprint and
+// definition, and before them the pins of the tools that are not listed now (the server stopped listing them for a moment), so that a
+// tool that comes back shows what changed since its approval. At most maxKeptPins of those are kept, the newest, and their definitions are
+// kept only up to the room that the listed tools leave in the budget; a pin without its definition still holds the fingerprint.
+func ApprovedAfter(approved []v1.ToolPin, tools []v1.Tool) []v1.ToolPin {
+	listed := map[string]bool{}
+	used := 0
+	for _, t := range tools {
+		listed[t.Name] = true
+		used += 2 * len(t.Definition)
+	}
+	var kept []v1.ToolPin
+	for _, p := range approved {
+		if !listed[p.Name] {
+			kept = append(kept, p)
+		}
+	}
+	if len(kept) > maxKeptPins {
+		kept = kept[len(kept)-maxKeptPins:]
+	}
+	out := make([]v1.ToolPin, 0, len(kept)+len(tools))
+	for _, p := range kept {
+		if used+2*len(p.Definition) > maxDefinitions {
+			p.Definition = ""
+		}
+		used += 2 * len(p.Definition)
+		out = append(out, p)
+	}
+	for _, t := range tools {
+		out = append(out, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
+	}
+	return out
 }

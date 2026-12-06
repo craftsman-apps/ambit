@@ -105,7 +105,7 @@ func TestUpgradeRepinSurvivesAFailedStatusWrite(t *testing.T) {
 		ListTools: func(context.Context, v1.Server) ([]v1.Tool, error) {
 			reads++
 			return []v1.Tool{
-				{Name: "get_customer", Fingerprint: "new-a", LegacyFingerprint: "legacy-a"},
+				{Name: "get_customer", Fingerprint: "new-a", LegacyFingerprint: "legacy-a", Definition: plainDef(t, "Look up")},
 				{Name: "export", Fingerprint: "new-b2", LegacyFingerprint: "legacy-b2"},   // changed after approval
 				{Name: "delete_all", Fingerprint: "new-c", LegacyFingerprint: "legacy-c"}, // new
 			}, nil
@@ -123,7 +123,7 @@ func TestUpgradeRepinSurvivesAFailedStatusWrite(t *testing.T) {
 	if err := envClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "crm"}, &got); err != nil {
 		t.Fatal(err)
 	}
-	want := []v1.ToolPin{{Name: "get_customer", Fingerprint: "new-a"}, {Name: "export", Fingerprint: "legacy-b"}}
+	want := []v1.ToolPin{{Name: "get_customer", Fingerprint: "new-a", Definition: plainDef(t, "Look up")}, {Name: "export", Fingerprint: "legacy-b"}}
 	if !slices.Equal(got.Status.ApprovedTools, want) {
 		t.Fatalf("approvals %+v, want %+v", got.Status.ApprovedTools, want)
 	}

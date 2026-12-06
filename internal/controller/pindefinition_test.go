@@ -35,9 +35,9 @@ func TestPinsKeepTheApprovedDefinition(t *testing.T) {
 	// the legacy step takes over the current definition with the new fingerprint
 	s = &v1.Server{Status: v1.ServerStatus{
 		ApprovedTools: []v1.ToolPin{{Name: "a", Fingerprint: "legacy"}},
-		Tools:         []v1.Tool{{Name: "a", Fingerprint: "f1", LegacyFingerprint: "legacy", Definition: `{"d":1}`}}}}
+		Tools:         []v1.Tool{{Name: "a", Fingerprint: "f1", LegacyFingerprint: "legacy", Definition: plainDef(t, "Look up")}}}}
 	pinTools(s)
-	if p := s.Status.ApprovedTools[0]; p.Fingerprint != "f1" || p.Definition != `{"d":1}` {
+	if p := s.Status.ApprovedTools[0]; p.Fingerprint != "f1" || p.Definition != plainDef(t, "Look up") {
 		t.Fatalf("legacy: %+v", p)
 	}
 }
@@ -209,5 +209,42 @@ func TestWaitingToolsAreFittedBeforeApprovedOnes(t *testing.T) {
 	}
 	if total > maxDefinitions+4<<10 {
 		t.Errorf("the definitions of the tools are %d bytes (counted twice)", total)
+	}
+}
+
+// #677: an approval keeps the pins of tools that are not listed now, so that a tool that comes back shows what changed since its approval.
+func TestApprovedAfterKeepsThePinsOfUnlistedTools(t *testing.T) {
+	approved := []v1.ToolPin{{Name: "create_issue", Fingerprint: "c1", Definition: `{"d":"c"}`}, {Name: "get_issue", Fingerprint: "g1", Definition: `{"d":"g1"}`}}
+	tools := []v1.Tool{{Name: "get_issue", Fingerprint: "g2", Definition: `{"d":"g2"}`}}
+	got := ApprovedAfter(approved, tools)
+	want := []v1.ToolPin{{Name: "create_issue", Fingerprint: "c1", Definition: `{"d":"c"}`}, {Name: "get_issue", Fingerprint: "g2", Definition: `{"d":"g2"}`}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("%+v", got)
+	}
+	// many unlisted pins: the newest maxKeptPins stay
+	var many []v1.ToolPin
+	for i := 0; i < maxKeptPins+50; i++ {
+		many = append(many, v1.ToolPin{Name: fmt.Sprintf("t%03d", i), Fingerprint: "f"})
+	}
+	got = ApprovedAfter(many, tools)
+	if len(got) != maxKeptPins+1 || got[0].Name != "t050" || got[len(got)-1].Name != "get_issue" {
+		t.Errorf("%d pins, first %s", len(got), got[0].Name)
+	}
+	// definitions of kept pins stop when the budget is used; the fingerprints stay
+	big := strings.Repeat("x", 30<<10)
+	var heavy []v1.ToolPin
+	for i := 0; i < 20; i++ {
+		heavy = append(heavy, v1.ToolPin{Name: fmt.Sprintf("h%02d", i), Fingerprint: "f", Definition: `{"d":"` + big + `"}`})
+	}
+	got = ApprovedAfter(heavy, tools)
+	total, bare := 0, 0
+	for _, p := range got {
+		total += 2 * len(p.Definition)
+		if p.Definition == "" {
+			bare++
+		}
+	}
+	if total > maxDefinitions || bare == 0 || len(got) != 21 {
+		t.Errorf("definitions %d bytes, %d pins without one, %d pins", total, bare, len(got))
 	}
 }

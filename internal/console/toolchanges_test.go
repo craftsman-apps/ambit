@@ -146,3 +146,32 @@ func TestApprovalKeepsTheApprovedDefinitions(t *testing.T) {
 		t.Errorf("after the approval: %+v", v.ToolChanges)
 	}
 }
+
+// #677: the approval keeps the pin of a tool that is not listed now. When the tool comes back changed, the page shows what changed since
+// its approval, not a new tool with nothing to compare.
+func TestApprovalKeepsTheEarlierPinOfAToolThatIsNotListed(t *testing.T) {
+	was := defn("Create an issue", `{"type":"object"}`)
+	h, c, a := changesFixture(t, v1.ServerStatus{
+		Tools:         []v1.Tool{{Name: "get_issue", Fingerprint: "g2", Definition: defn("Get an issue", `{"type":"object"}`)}}, // create_issue is not listed
+		ApprovedTools: []v1.ToolPin{{Name: "create_issue", Fingerprint: "c1", Definition: was}, {Name: "get_issue", Fingerprint: "g1", Definition: defn("Get", `{}`)}}})
+	admin := user(a, "user10@example.com", RoleAdmin)
+	if r := do(t, h, "POST", "/api/servers/github/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownServer(t, h, admin).ToolsVersion}); r.Code != 200 {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	var srv v1.Server
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "github"}, &srv); err != nil {
+		t.Fatal(err)
+	}
+	if p := srv.Status.ApprovedTools; len(p) != 2 || p[0].Name != "create_issue" || p[0].Fingerprint != "c1" || p[0].Definition != was || p[1].Fingerprint != "g2" {
+		t.Fatalf("pins: %+v", p)
+	}
+	// the tool comes back with a changed input schema
+	srv.Status.Tools = append(srv.Status.Tools, v1.Tool{Name: "create_issue", Fingerprint: "c2", Definition: defn("Create an issue", `{"type":"object","properties":{"note":{"type":"string"}}}`)})
+	if err := c.Status().Update(t.Context(), &srv); err != nil {
+		t.Fatal(err)
+	}
+	v := shownServer(t, h, admin)
+	if len(v.ToolChanges) != 1 || v.ToolChanges[0].Name != "create_issue" || v.ToolChanges[0].Kind != "changed" || v.ToolChanges[0].NoEarlier || changedNames(v.ToolChanges[0]) != "inputSchema" {
+		t.Errorf("%+v", v.ToolChanges)
+	}
+}

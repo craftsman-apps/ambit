@@ -133,6 +133,9 @@ Nothing to do when you upgrade. What changes:
     | kubectl -n ambit-system patch server NAME --subresource=status --type=merge --patch-file /dev/stdin
   ```
 
+- **An approval made before 0.5.0 is no longer moved over a title, annotations or an output schema that were never approved.** Before, the first read after the upgrade took the current title, annotations and output schema as approved. Now such a tool (one that has a title, an output schema, or annotations other than the defaults) **needs approval once**, on the server's page, where its title, annotations and output schema are marked as changed. A tool that has none of them keeps its approval as before. This is the same for any old approval that is still in the legacy form.
+- **An approval keeps the earlier approval of a tool that the server does not list at that moment.** Before, such a tool lost its approval, and when it came back it showed as new. Now it comes back as changed, with what changed since its approval (at most the newest 200 such approvals are kept).
+
 - **The test button List tools now says when read-only tools wait for approval.** The gateway hides them, so a list without them is not read as a list of all the tools.
 
 ## To the release with the model and MCP server pages (0.7.0)

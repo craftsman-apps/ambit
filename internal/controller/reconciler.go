@@ -134,10 +134,11 @@ func pinTools(s *v1.Server) (repinned int) {
 			s.Status.ApprovedTools = append(s.Status.ApprovedTools, v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition})
 		}
 	}
-	// Upgrade: an approval in the legacy form moves to the new fingerprint only when the tool's legacy fingerprint
-	// still equals it, i.e. its name, description and input schema are the approved ones. Title, annotations and
-	// output schema were not recorded before, so their current values are taken over. A pin in the new form never
-	// equals a legacy fingerprint, so this runs once per approval and is safe to repeat on a retry.
+	// Upgrade: an approval in the legacy form (before 0.5.0) covered the name, description and input schema only. It moves to the new
+	// fingerprint only when the tool's legacy fingerprint still equals it AND the title, annotations and output schema that the tool has now
+	// are the defaults, i.e. nothing that was never approved is taken over (#676). Otherwise the pin stays as it is, with the definition that
+	// was approved (the current one with those three parts at their defaults): the tool shows as changed, with those fields marked, until
+	// an admin approves it. A pin in the new form never equals a legacy fingerprint, so this is safe to repeat on a retry.
 	legacy := map[string]v1.Tool{}
 	for _, t := range s.Status.Tools {
 		if t.LegacyFingerprint != "" {
@@ -145,9 +146,16 @@ func pinTools(s *v1.Server) (repinned int) {
 		}
 	}
 	for i, p := range s.Status.ApprovedTools {
-		if t, ok := legacy[p.Fingerprint]; ok && t.Name == p.Name && t.Fingerprint != p.Fingerprint {
+		t, ok := legacy[p.Fingerprint]
+		if !ok || t.Name != p.Name || t.Fingerprint == p.Fingerprint {
+			continue
+		}
+		approved, covered := legacyApproved(t.Definition)
+		if covered {
 			s.Status.ApprovedTools[i].Fingerprint, s.Status.ApprovedTools[i].Definition = t.Fingerprint, t.Definition
 			repinned++
+		} else if p.Definition == "" || DefinitionOmitted(p.Definition) {
+			s.Status.ApprovedTools[i].Definition = approved // "" when the current definition is not known
 		}
 	}
 	// An approval made before the definition was recorded (#668): a tool that still has the approved fingerprint has the approved

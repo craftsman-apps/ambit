@@ -20,7 +20,8 @@ function useServerActions(name: string) {
   const qc = useQueryClient();
   const done = { onSuccess: () => qc.invalidateQueries({ queryKey: ["servers"] }) };
   return {
-    approve: useMutation({ mutationFn: () => sendJSON("POST", `/api/servers/${encodeURIComponent(name)}/approve-tools`, {}), ...done }),
+    // The version of the tool definitions that the page shows: the console approves only those (409 when they changed since).
+    approve: useMutation({ mutationFn: (toolsVersion: string) => sendJSON("POST", `/api/servers/${encodeURIComponent(name)}/approve-tools`, { toolsVersion }), ...done }),
     readTools: useMutation({ mutationFn: () => sendJSON("PUT", `/api/servers/${encodeURIComponent(name)}/tool-reader`, {}), ...done }),
     clearReader: useMutation({ mutationFn: () => sendJSON("DELETE", `/api/servers/${encodeURIComponent(name)}/tool-reader`), ...done }),
   };
@@ -53,7 +54,7 @@ function ServerTop({ s, test }: { s: ServerView; test: React.ReactNode }) {
     <>
       <DetailHeader title={s.displayName} name={s.name} status={<Status ready={s.ready} text={s.ready === "True" ? "Running" : undefined} />}
         actions={<>{test}
-          {admin && s.changedTools.length > 0 && <Button className="w-auto" disabled={deleted || approve.isPending} onClick={() => approve.mutate()}>Approve changed tools</Button>}</>} />
+          {admin && s.changedTools.length > 0 && <Button className="w-auto" disabled={deleted || approve.isPending} onClick={() => approve.mutate(s.toolsVersion)}>Approve changed tools</Button>}</>} />
       {approve.isError && <p className="mb-3 text-bad" role="alert">{approve.error.message}</p>}
       <Problems items={serverProblems(s)} tone={s.ready === "False" ? "bad" : "warn"} />
       <Facts items={[

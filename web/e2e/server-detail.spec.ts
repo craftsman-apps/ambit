@@ -52,6 +52,8 @@ test.describe("MCP server page", () => {
     await page.goto("/servers/github");
     await page.getByRole("button", { name: "Approve changed tools" }).click();
     await expect.poll(() => seen.some((s) => s.method === "POST" && s.path === "/api/servers/github/approve-tools")).toBe(true);
+    // The approval carries the version of the tool definitions that the page showed (issue 665).
+    expect(seen.find((s) => s.path === "/api/servers/github/approve-tools")?.body).toEqual({ toolsVersion: "v-github-7" });
     await page.goto("/servers/wiki");
     await expect(page.getByText("On for this server. The public front door must also be on in the install.")).toBeVisible();
     await expect(page.getByTestId("problems")).toContainText("Tool pinning is off");

@@ -233,13 +233,13 @@ func TestToolApprovalIsRecorded(t *testing.T) {
 	if got := sink.last(); got["ambit.app.action"] != "tools-approve-refused" || got["mcp.target"] != "time" || got["ambit.app.refused_reason"] != "role viewer may not approve tool definitions" {
 		t.Errorf("viewer: %v", got)
 	}
-	if r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, struct{}{}); r.Code != 200 {
+	if r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")}); r.Code != 200 {
 		t.Fatalf("admin: %d %s", r.Code, r.Body)
 	}
 	if got := sink.last(); got["ambit.app.action"] != "tools-approved" || got["ambit.app.tools"] != `["get_current_time"]` || got["ambit.actor.role"] != "admin" {
 		t.Errorf("approved: %v", got)
 	}
-	if r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, struct{}{}); r.Code != http.StatusConflict {
+	if r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")}); r.Code != http.StatusConflict {
 		t.Fatalf("again: %d", r.Code)
 	}
 	if got := sink.last(); got["ambit.app.refused_reason"] != "no tool is waiting for approval" {
@@ -348,5 +348,72 @@ func TestAuditApprovalsMode(t *testing.T) {
 		if rec.Code != code {
 			t.Errorf("%s: %d %s, want %d", u, rec.Code, rec.Body.String(), code)
 		}
+	}
+}
+
+// shownToolsVersion is the version of the tool definitions that the servers page shows (what the approve button sends back).
+func shownToolsVersion(t *testing.T, h http.Handler, ck *http.Cookie, server string) string {
+	t.Helper()
+	for _, v := range decodeAs[[]ServerView](t, do(t, h, "GET", "/api/servers", ck, nil).Body.String()) {
+		if v.Name == server {
+			if v.ToolsVersion == "" {
+				t.Fatalf("%s has no toolsVersion", server)
+			}
+			return v.ToolsVersion
+		}
+	}
+	t.Fatalf("no server %s", server)
+	return ""
+}
+
+// The admin approves what the page showed. The server changes a tool between the page and the click: the approval is refused
+// (409), nothing is pinned, and the refusal is recorded with the person. With no version the answer is 400.
+func TestToolApprovalCoversOnlyWhatTheAdminSaw(t *testing.T) {
+	h, c, a, sink := appAuditFixture(t, nil)
+	admin := user(a, "user10@example.com", RoleAdmin)
+	seen := shownToolsVersion(t, h, admin, "time") // the page is read here: get_current_time has the fingerprint "new"
+	var srv v1.Server
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil {
+		t.Fatal(err)
+	}
+	srv.Status.Tools = []v1.Tool{{Name: "get_current_time", Fingerprint: "newer"}} // the tool changes again, before the click
+	if err := c.Status().Update(t.Context(), &srv); err != nil {
+		t.Fatal(err)
+	}
+	r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: seen})
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "Reload the page") {
+		t.Fatalf("stale: %d %s", r.Code, r.Body)
+	}
+	if got := sink.last(); got["ambit.app.action"] != "tools-approve-refused" || got["mcp.target"] != "time" || got["ambit.actor"] != "user10@example.com" ||
+		got["ambit.app.refused_reason"] != "the tool definitions changed after the page was read" {
+		t.Errorf("stale record: %v", got)
+	}
+	r = do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{})
+	if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "Reload the page") {
+		t.Fatalf("no version: %d %s", r.Code, r.Body)
+	}
+	if got := sink.last(); got["ambit.app.refused_reason"] != "no version of the tool definitions was sent" {
+		t.Errorf("no version record: %v", got)
+	}
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv); err != nil || srv.Status.ApprovedTools[0].Fingerprint != "old" {
+		t.Fatalf("nothing may be pinned: %+v %v", srv.Status.ApprovedTools, err)
+	}
+	// The page read again shows the new definitions; approving that version works.
+	if r := do(t, h, "POST", "/api/servers/time/approve-tools", admin, ApproveToolsInput{ToolsVersion: shownToolsVersion(t, h, admin, "time")}); r.Code != 200 {
+		t.Fatalf("fresh: %d %s", r.Code, r.Body)
+	}
+	_ = c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "time"}, &srv)
+	if srv.Status.ApprovedTools[0].Fingerprint != "newer" {
+		t.Fatalf("pinned %+v", srv.Status.ApprovedTools)
+	}
+}
+
+func TestToolsVersionIsStableAndFollowsTheDefinitions(t *testing.T) {
+	a := v1.Server{Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "a", Fingerprint: "1"}, {Name: "b", Fingerprint: "2"}}}}
+	b := v1.Server{Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "b", Fingerprint: "2"}, {Name: "a", Fingerprint: "1"}}}}
+	c := v1.Server{Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "a", Fingerprint: "1"}, {Name: "b", Fingerprint: "3"}}}}
+	d := v1.Server{Status: v1.ServerStatus{Tools: []v1.Tool{{Name: "a1", Fingerprint: ""}, {Name: "b", Fingerprint: "2"}}}}
+	if toolsVersion(a) != toolsVersion(b) || toolsVersion(a) == toolsVersion(c) || toolsVersion(a) == toolsVersion(d) || toolsVersion(v1.Server{}) == toolsVersion(a) {
+		t.Fatalf("%s %s %s %s", toolsVersion(a), toolsVersion(b), toolsVersion(c), toolsVersion(d))
 	}
 }

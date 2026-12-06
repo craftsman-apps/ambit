@@ -28,6 +28,7 @@ type agentView struct {
 	ConnectionConsent []string  `json:"connectionConsent"`
 	State             string    `json:"state"`
 	Rev               int       `json:"rev"`
+	Version           string    `json:"version"` // an edit sends it back; the change is refused when the agent has changed since
 	Created           time.Time `json:"created"`
 	CreatedBy         string    `json:"createdBy"`
 	// Manageable: the caller may change it (the owner in person mode, an admin in itself mode).
@@ -44,7 +45,7 @@ type agentView struct {
 func (c *Catalog) agentView(a Agent, s Session) agentView {
 	actor, _ := identity.CanonicalEmail(s.Email)
 	v := agentView{Name: a.Name, DisplayName: a.DisplayName, Owner: a.Owner, Mode: a.Mode, Group: a.Group, Platform: a.Platform,
-		Scope: nonNil(a.Scope), ConnectionConsent: nonNil(a.ConnectionConsent), State: a.State, Rev: a.Rev, Created: a.Created, CreatedBy: a.CreatedBy,
+		Scope: nonNil(a.Scope), ConnectionConsent: nonNil(a.ConnectionConsent), State: a.State, Rev: a.Rev, Version: agentVersion(a), Created: a.Created, CreatedBy: a.CreatedBy,
 		Manageable: canManage(s, a, actor) == nil, StopRequestedAt: a.StopRequestedAt, StoppedAt: a.StoppedAt, StopUnlisted: a.StopUnlisted,
 		StopNotConfirmedAt: a.StopNotConfirmedAt, OrphanedAt: a.OrphanedAt}
 	if a.Mode == ModeItself {
@@ -177,12 +178,22 @@ func (c *Catalog) patchAgent(w http.ResponseWriter, r *http.Request, s Session) 
 		Platform          *string   `json:"platform"`
 		Scope             *[]string `json:"scope"`
 		ConnectionConsent *[]string `json:"connectionConsent"`
+		Version           string    `json:"version"`
 	}
 	if err := decodeBody(w, r, &in, 64<<10); err != nil {
-		writeErr(w, http.StatusBadRequest, "send any of {displayName, platform, scope, connectionConsent} as JSON")
+		writeErr(w, http.StatusBadRequest, "send any of {displayName, platform, scope, connectionConsent} and the version as JSON")
 		return
 	}
-	a, err := c.Keys.UpdateAgent(r.Context(), s, r.PathValue("name"), AgentPatch{DisplayName: in.DisplayName, Platform: in.Platform, Scope: in.Scope, Consent: in.ConnectionConsent})
+	name := r.PathValue("name")
+	// A change without the version of the agent it was made from could replace a change that someone else made (#666).
+	if refuseStale(w, r, s, "agent", name, in.Version, in.Version) {
+		return
+	}
+	a, err := c.Keys.UpdateAgent(r.Context(), s, name, AgentPatch{DisplayName: in.DisplayName, Platform: in.Platform, Scope: in.Scope, Consent: in.ConnectionConsent, Version: in.Version})
+	if errors.Is(err, ErrStaleForm) {
+		refuseStale(w, r, s, "agent", name, in.Version, "") // 409, recorded and logged like the other forms
+		return
+	}
 	if err != nil {
 		keyErr(w, err)
 		return

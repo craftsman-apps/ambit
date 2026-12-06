@@ -26,7 +26,7 @@ signed_in_as() { # signed_in_as USER PASSWORD ROLE
 }
 
 # Setup: test IdP, then connect Ambit to it.
-kubectl -n "$NS" apply -f test/keycloak/keycloak.yaml >/dev/null
+kubectl -n "$NS" apply -f "$(rendered test/keycloak/keycloak.yaml)" >/dev/null
 kubectl -n "$NS" rollout status deploy/keycloak --timeout=300s >/dev/null
 upgrade --set bootstrapAdmin.enabled=true
 

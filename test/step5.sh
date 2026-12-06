@@ -45,7 +45,7 @@ cleanup() {
   kubectl -n "$NS" delete secret tokenhash-env --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$GRANTS" delete secret -l ambitproject.dev/connection=saas-img --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$GRANTS" delete secret ambit-conn-saas-img --ignore-not-found >/dev/null 2>&1 || true
-  kubectl -n "$NS" delete -f test/connections/objects.yaml --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$NS" delete -f "$(rendered test/connections/objects.yaml)" --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$GRANTS" delete secret -l ambitproject.dev/connection=saas --ignore-not-found >/dev/null 2>&1 || true
   cleanup_preset
 }
@@ -67,7 +67,7 @@ fi
 wait_for 400 'try_tools "$(token user09)"; [[ "$TOOLS" != "<error>" ]]' || fail "0 the gateway does not accept Keycloak tokens"
 kubectl -n "$GRANTS" create secret generic ambit-conn-saas --from-literal=clientSecret=saas-test-client-secret --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl -n "$GRANTS" delete secret -l ambitproject.dev/connection=saas --ignore-not-found >/dev/null
-kubectl -n "$NS" apply -f test/connections/objects.yaml >/dev/null
+kubectl -n "$NS" apply -f "$(rendered test/connections/objects.yaml)" >/dev/null
 kubectl -n "$NS" rollout status deploy/whoami --timeout=120s >/dev/null
 kubectl -n "$NS" wait "servers.$G" whoami --for=condition=Ready --timeout=120s >/dev/null || fail "0 whoami server not Ready"
 for _ in $(seq 1 60); do

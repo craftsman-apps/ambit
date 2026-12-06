@@ -1,5 +1,25 @@
 # Shared helpers for the step tests. Source after setting NS.
 BASE=${BASE:-http://console.localtest.me:8080}
+# url_port URL: the port of the URL's authority as a number (08080 is 8080), empty without one.
+url_port() { local a=${1#*://}; a=${a%%[/?#]*}; a=${a##*@}; [[ "$a" == *:* && "${a##*:}" =~ ^[0-9]+$ ]] && echo $((10#${a##*:})) || true; }
+# HOST_PORT: the host port of the cluster these tests run against; the gateway, Keycloak and MCP addresses below follow it.
+HOST_PORT=$(url_port "$BASE")
+# Ports 8080 and 8443 are the ones of a shared local Ambit (kind/cluster.yaml). A test that starts with them sends its requests
+# to that cluster, and `ambit check` takes its test-call address from console.url, so a script must run on a cluster of its own:
+# set BASE (http://console.localtest.me:<port>) to the port of that cluster. GitHub Actions (CI is set) has its own cluster on
+# 8080; on a machine that has no other Ambit, AMBIT_ALLOW_DEFAULT_PORT=1 says the same. A script that has such an address
+# written in its own code (not a comment) is not converted yet: it is refused too.
+if [[ -z "${CI:-}" && "${AMBIT_ALLOW_DEFAULT_PORT:-}" != 1 ]]; then
+  for _u in "$BASE" "${KEYCLOAK:-}" "${MCP:-}" "${AMBIT_LLM_URL:-}"; do
+    case "$(url_port "$_u")" in
+      8080|8443) echo "FAIL the address $_u uses port 8080 or 8443, the ports of a shared local Ambit. Run on a cluster of your own: set BASE=http://console.localtest.me:<its host port> (and KEYCLOAK, MCP, AMBIT_LLM_URL if you set them)."; exit 1 ;;
+    esac
+  done
+  if [[ -f "${BASH_SOURCE[1]:-}" ]] && grep -v '^[[:space:]]*#' "${BASH_SOURCE[1]}" | grep -Eq '(localtest\.me|localhost|127\.0\.0\.1):(8080|8443)'; then
+    echo "FAIL ${BASH_SOURCE[1]} has an address on port 8080 or 8443 in its code, the ports of a shared local Ambit, and is not converted to run on a cluster of its own yet (set AMBIT_ALLOW_DEFAULT_PORT=1 only on a machine that has no other Ambit)."
+    exit 1
+  fi
+fi
 CURL_CA=${CURL_CA:-}   # set to a CA file when BASE is https with a private CA
 W=$(mktemp -d)
 # A step passes only if it reaches done_step. macOS's bash 3.2 exits 0 from an EXIT trap after an
@@ -27,7 +47,10 @@ helm() {
   if [[ "${1:-}" == upgrade && "${3:-}" == charts/ambit ]]; then
     local args=("$@")
     args[2]=${AMBIT_CHART:-charts/ambit}
-    command helm "${args[@]}" ${AMBIT_EXTRA_VALUES:+-f "$AMBIT_EXTRA_VALUES"}
+    # A cluster with its own port: console.url follows BASE (`ambit check` and the console build their addresses from it).
+    # https (step 3c) keeps the chart's own values.
+    local own=(); [[ "$BASE" == http://* && "$HOST_PORT" != 8080 ]] && own=(--set "console.url=$BASE")
+    command helm "${args[@]}" ${AMBIT_EXTRA_VALUES:+-f "$AMBIT_EXTRA_VALUES"} ${own[@]+"${own[@]}"}
   else
     command helm "$@"
   fi
@@ -66,7 +89,7 @@ sign_in() {
 }
 # token USER: an access token from the Keycloak test realm (password grant, client ambit-cli-test).
 token() { command curl -s -d grant_type=password -d client_id=ambit-cli-test -d username="$1" -d password="$1-test-pass" \
-  "${KEYCLOAK:-http://keycloak.localtest.me:8080}/realms/acme/protocol/openid-connect/token" | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)["access_token"])'; }
+  "${KEYCLOAK:-http://keycloak.localtest.me:$HOST_PORT}/realms/acme/protocol/openid-connect/token" | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)["access_token"])'; }
 # api METHOD PATH [JSON]: console API call with the signed-in cookie jar; body in $W/api
 api() {
   local -a a=(-s -o "$W/api" -w '%{http_code}' -X "$1" -b "$W/jar")
@@ -136,7 +159,7 @@ ensure_llm_setup() {
 me_field() { uv run --no-project python -c "import json,sys;v=json.load(open('$W/me')).get('$1');print(json.dumps(v))"; }
 
 # MCP through the gateway.
-MCP=${MCP:-http://mcp.localtest.me:8080/mcp}
+MCP=${MCP:-http://mcp.localtest.me:$HOST_PORT/mcp}
 TOOLS=""
 # mcp_open TOKEN: starts an MCP session; sets TOK and SID.
 mcp_open() {

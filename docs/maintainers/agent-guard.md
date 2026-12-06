@@ -24,6 +24,14 @@ The hook is configured in `.claude/settings.json` and runs `hack/agent-guard.sh`
 `WebFetch` and every browser tool (Playwright, Chrome, DevTools). Claude Code reads `.claude/settings.json` in every
 worktree of this repository.
 
+## The step tests refuse the default ports
+
+The scripts in `test/` source `test/lib.sh`, which stops a script that starts with port 8080 or 8443 (`BASE`, `KEYCLOAK`, `MCP`
+or `AMBIT_LLM_URL`), unless `CI` is set (GitHub Actions has its own cluster on 8080) or `AMBIT_ALLOW_DEFAULT_PORT=1` is set. On a
+cluster of your own, set `BASE=http://console.localtest.me:<its host port>`: the other addresses follow that port, and
+`helm upgrade ambit charts/ambit` in the scripts sets `console.url` to it. This matters because `ambit check --deep` takes the
+address of its test call from `console.url`.
+
 ## What it refuses
 
 The guard decides on the command text. It never runs the command. It refuses (exit code 2, with a reason):

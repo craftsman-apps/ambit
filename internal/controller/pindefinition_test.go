@@ -666,3 +666,41 @@ func TestAPinWithoutDefinitionGetsItAtTheNextReadWhenThereIsRoom(t *testing.T) {
 		t.Fatalf("definition %q", got)
 	}
 }
+
+// S2 of the review of PR 693: a tool that is listed and approved keeps its earlier definition when other approved tools stop being listed and
+// their pins would fill the room (the shown pins come before the unlisted ones; before, the unlisted pins held the room for good).
+func TestApprovedAfterKeepsTheDefinitionOfAShownToolBeforeThoseOfUnlistedOnes(t *testing.T) {
+	big := func(i int) string { return fmt.Sprintf(`{"d":"%s%02d"}`, strings.Repeat("x", 32700), i) }
+	approved := []v1.ToolPin{{Name: "create_issue", Fingerprint: "c1", Definition: `{"d":"` + strings.Repeat("c", 3000) + `"}`}}
+	var shown []v1.Tool
+	for i := 0; i < 16; i++ {
+		approved = append(approved, v1.ToolPin{Name: fmt.Sprintf("h%02d", i), Fingerprint: "f", Definition: big(i)})
+		if i >= 8 { // the first half stops being listed
+			shown = append(shown, v1.Tool{Name: fmt.Sprintf("h%02d", i), Fingerprint: "f", Definition: big(i)})
+		}
+	}
+	shown = append(shown, v1.Tool{Name: "create_issue", Fingerprint: "c1", Definition: approved[0].Definition}) // last in the list of the server
+	got := ApprovedAfter(approved, shown, shown)
+	total, bare := 0, 0
+	for _, p := range got {
+		if p.Name == "create_issue" && p.Definition != approved[0].Definition {
+			t.Errorf("create_issue lost its definition")
+		}
+		if p.Definition == "" {
+			bare++
+		}
+		total += storedSize(p.Definition)
+	}
+	if bare == 0 || total > maxDefinitions { // the room was short: the unlisted pins gave way
+		t.Errorf("%d pins without definition, %d bytes", bare, total)
+	}
+	// and again after more rounds: the definition stays
+	for round := 0; round < 5; round++ {
+		got = ApprovedAfter(got, shown, shown)
+	}
+	for _, p := range got {
+		if p.Name == "create_issue" && p.Definition != approved[0].Definition {
+			t.Errorf("create_issue lost its definition after more approvals")
+		}
+	}
+}

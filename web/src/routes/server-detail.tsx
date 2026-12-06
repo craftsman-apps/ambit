@@ -192,7 +192,7 @@ function Tools({ s }: { s: ServerView }) {
   return (
     <Section id="tools" title="Tools">
       <p className="mb-2 text-small text-muted">Clients see these tools as <span className="font-mono">{s.name}_&lt;tool&gt;</span>.</p>
-      <ChangedTools s={s} />
+      <ChangedTools key={s.name} s={s} />
       {s.connection && (
         <p className="mb-3 flex flex-wrap items-center gap-2 text-small" data-testid={`reader-${s.name}`}>
           {s.reader && s.toolsRead === "True" ? <span>Tools read with {s.reader}'s account{s.toolsReadAt && `, ${new Date(s.toolsReadAt).toLocaleString()}`}</span>

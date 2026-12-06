@@ -818,9 +818,8 @@ func ApprovedAfter(approved []v1.ToolPin, listed, shown []v1.Tool) []v1.ToolPin 
 		}
 	}
 	unlisted = newestPins(unlisted)
-	// The room for definitions goes first to the pins whose definition cannot come back (the tools that wait and the unlisted ones: the tool
-	// as it was approved is not read again), then to the pins of the shown tools: a pin without definition gets it at the next read of the
-	// tools, when the tool still has the approved fingerprint and there is room.
+	// The room for definitions goes first to the tools that wait (the tool as it was approved is not read again), then to the shown tools, then
+	// to the unlisted ones. A shown pin without definition gets it at a later read only when there is room.
 	used := 0
 	keep := func(p v1.ToolPin) v1.ToolPin {
 		if n := storedSize(p.Definition); used+n > maxDefinitions {
@@ -833,6 +832,12 @@ func ApprovedAfter(approved []v1.ToolPin, listed, shown []v1.Tool) []v1.ToolPin 
 	for i, p := range waiting {
 		waiting[i] = keep(p)
 	}
+	// Then the pins of the tools that are shown (listed and approved): they keep their definition at every approval, which an unlisted pin
+	// must not take away. Their definition comes back at a later read only when there is room, and the unlisted pins would hold it.
+	pins := make([]v1.ToolPin, 0, len(shown))
+	for _, t := range shown {
+		pins = append(pins, keep(v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition}))
+	}
 	for i, p := range unlisted {
 		unlisted[i] = keep(p)
 	}
@@ -840,9 +845,7 @@ func ApprovedAfter(approved []v1.ToolPin, listed, shown []v1.Tool) []v1.ToolPin 
 	// oldest, which the limit drops first, by listing the tool for one read.
 	out := make([]v1.ToolPin, 0, len(unlisted)+len(waiting)+len(shown))
 	out = append(append(out, unlisted...), waiting...)
-	for _, t := range shown {
-		out = append(out, keep(v1.ToolPin{Name: t.Name, Fingerprint: t.Fingerprint, Definition: t.Definition}))
-	}
+	out = append(out, pins...)
 	return out
 }
 

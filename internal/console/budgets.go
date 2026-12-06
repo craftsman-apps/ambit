@@ -406,7 +406,7 @@ func (c *Catalog) updateBudget(w http.ResponseWriter, r *http.Request, s Session
 	if !ok {
 		return
 	}
-	if refuseStale(w, r, "budget", in.Version, objectVersion(b)) {
+	if refuseStale(w, r, s, "budget", b.Name, in.Version, objectVersion(b)) {
 		return
 	}
 	if code, err := c.checkBudget(r, in, b.Name); err != nil {
@@ -429,7 +429,7 @@ func (c *Catalog) updateBudget(w http.ResponseWriter, r *http.Request, s Session
 	b.Annotations[updatedByKey] = s.Email
 	if err := c.Client.Update(r.Context(), b); err != nil {
 		if apierrors.IsConflict(err) { // changed between the read and the write (a status update counts too): nothing was saved
-			writeConflictAnswer(w, r, "budget")
+			writeConflictAnswer(w, r, s, "budget", b.Name)
 			return
 		}
 		apiErr(w, err)

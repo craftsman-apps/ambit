@@ -872,7 +872,7 @@ func (c *Catalog) updateRule(w http.ResponseWriter, r *http.Request, s Session) 
 		return
 	}
 	before := *ar.Spec.DeepCopy()
-	if refuseStale(w, r, "access rule", in.Version, objectVersion(ar)) {
+	if refuseStale(w, r, s, "access rule", ar.Name, in.Version, objectVersion(ar)) {
 		return
 	}
 	servers := ar.Spec.Servers
@@ -905,7 +905,7 @@ func (c *Catalog) updateRule(w http.ResponseWriter, r *http.Request, s Session) 
 	ar.Annotations[updatedByKey] = s.Email
 	if err := c.Client.Update(r.Context(), ar); err != nil {
 		if apierrors.IsConflict(err) { // changed between the read and the write (a status update counts too): nothing was saved
-			writeConflictAnswer(w, r, "access rule")
+			writeConflictAnswer(w, r, s, "access rule", ar.Name)
 			return
 		}
 		apiErr(w, err)
@@ -971,19 +971,21 @@ func objectVersion(o metav1.Object) string {
 // refuseStale answers 409 and records the refusal when a form that was opened on the version sent is not on the object's version
 // now (sent is empty when the client did not send one: no check). It reports whether it refused. The message is the same for
 // every kind: the person reloads and makes the change again.
-func refuseStale(w http.ResponseWriter, r *http.Request, kind, sent, now string) bool {
+func refuseStale(w http.ResponseWriter, r *http.Request, s Session, kind, name, sent, now string) bool {
 	if sent == "" || sent == now {
 		return false
 	}
 	noteRefused(r.Context(), refusal.ConsoleAPI, "stale-form", "")
+	slog.Warn("form refused: the object changed after it was opened", "kind", kind, "name", name, "by", s.Email)
 	writeErr(w, http.StatusConflict, "This "+kind+" was changed after you opened the form. Reload the page and make your change again.")
 	return true
 }
 
 // writeConflictAnswer: Kubernetes refused the write because the object changed after it was read (a status update by the
 // controller is enough). Nothing was saved; trying again reads the object again.
-func writeConflictAnswer(w http.ResponseWriter, r *http.Request, kind string) {
+func writeConflictAnswer(w http.ResponseWriter, r *http.Request, s Session, kind, name string) {
 	noteRefused(r.Context(), refusal.ConsoleAPI, "write-conflict", "")
+	slog.Warn("save refused: the object changed while it was being saved", "kind", kind, "name", name, "by", s.Email)
 	writeErr(w, http.StatusConflict, "This "+kind+" changed while it was being saved. Nothing was saved; try again.")
 }
 

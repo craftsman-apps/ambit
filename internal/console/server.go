@@ -1,11 +1,15 @@
 package console
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"strings"
+
+	"github.com/craftsman-apps/ambit/internal/identity"
+	"github.com/craftsman-apps/ambit/internal/refusal"
 )
 
 // Connector is a sign-in option shown on the login page. It mirrors a Dex connector.
@@ -96,7 +100,20 @@ func NewServer(a *Auth, spa fs.FS, opts LoginOptions, catalog *Catalog) http.Han
 		}
 		index(w, r)
 	})
-	return securityHeaders(mux, a.secure)
+	if catalog != nil {
+		a.onRefused = func(r *http.Request, ev refusal.Event) { ev.Source = callerAddress(r); catalog.recorder().Refused(ev) }
+		if catalog.Keys != nil {
+			a.offboarded = func(ctx context.Context, email string) (bool, error) {
+				blocked, err := catalog.Keys.blockedEmails(ctx)
+				if err != nil {
+					return false, err
+				}
+				c, ok := identity.CanonicalEmail(email)
+				return ok && blocked[c], nil
+			}
+		}
+	}
+	return securityHeaders(catalog.refusals(a, mux), a.secure)
 }
 
 // securityHeaders applies to every console response. The CSP allows no inline script,
@@ -109,7 +126,7 @@ func securityHeaders(next http.Handler, https bool) http.Handler {
 		h.Set("Content-Security-Policy", csp)
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Referrer-Policy", "no-referrer") // a key typed into an address must not reach a Referer header, even from the same origin
 		if https {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
 		}

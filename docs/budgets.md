@@ -63,6 +63,8 @@ answer. Once the total is above the cap, new requests are refused.
 Requests that run at the same time can go over a request limit by the number of requests in flight: each one was
 checked before the others were counted. Dollar limits behave the same.
 
+The refusal says which limit it hit, in the access log (`ambit.limit`: `group` or `user`, `requests` or `dollars`, `minute` or `day`; `ambit.limit_group`: the group of a group limit). The [Audit](audit.md#why-a-call-was-refused) call panel shows it as "Which limit". The gateway reads it from the `x-ratelimit-limit` number of the refusal and tells the limits apart by their values; when two limits have the same value, both are listed.
+
 A refused request gets HTTP 429 and a `Retry-After` header: the seconds until midnight UTC for a daily limit,
 until the next minute for a per-minute limit. A per-minute limit is checked first, so when both are used up the
 first refusal says the rest of the minute, and the next request after that minute is refused with the seconds to
@@ -108,6 +110,22 @@ their own (for example `eng-ci`) with its own Budget.
 A change to a Budget takes up to about a minute to apply: the rate limit service reads budgets from a mounted
 ConfigMap, which Kubernetes refreshes on the kubelet's sync cycle (1 minute by default).
 
+## How many limits fit
+
+The gateway takes at most 16 limits in all. Each daily limit of a group and each daily limit of a person counts as one, and
+so does each per-minute limit and each dollar limit. A Budget with a group limit and a person limit uses two.
+
+Budgets are taken oldest first (by creation time), so a new Budget never takes the limits of an older one. A Budget whose
+limits do not fit in what is left is **not enforced**. Calls of that group go through **without its limits**, so the group can
+spend without a cap until you make room. Ambit tells admins in two places:
+
+- The Budget's `Ready` condition is `False` with the reason `TooManyLimits` (`kubectl get budgets -o yaml`).
+- The Overview's "Needs you" list shows "A budget is not enforced".
+
+To fix it, remove limits from other Budgets (for example a per-minute limit that you do not need, or a person limit), so that
+all the Budgets together use 16 limits or fewer. The Budget that was left out is enforced in the next pass. Budgets after it
+that still fit are enforced.
+
 ## Models without a price
 
 A model without a price cannot be counted, so it is **refused (403) to every group with a dollar limit**
@@ -118,8 +136,8 @@ prices, that name counts as having no price.
 
 ## Prices
 
-Admins edit a model's price on the Models page (Direct mode saves it; GitOps mode opens a pull request). The
-page also **suggests** a price from [LiteLLM's model price list](https://github.com/BerriAI/litellm), which
+Admins edit a model's price on the model's page with **Edit price** (Direct mode saves it; GitOps mode opens a pull request). The
+editor also **suggests** a price from [LiteLLM's model price list](https://github.com/BerriAI/litellm), which
 nothing applies until an admin clicks **Use this price**. Self-hosted models (`spec.baseURL`) get no suggestion.
 
 - **Built in:** each Ambit release carries a copy of the list (regenerated with `hack/prices.py`), so

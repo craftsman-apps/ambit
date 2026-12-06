@@ -73,7 +73,7 @@ The chart refuses `frontDoor.enabled: true` unless each of these is set, and the
    kubectl -n ambit-system get service ambit-public
    ```
 
-4. Check it from outside (a key with the MCP scope, from the console page **Keys**):
+4. Check it from outside (a key with the MCP scope, from the console page **My keys**):
 
    ```
    curl -si https://mcp-public.example.com:8443/                       # 404
@@ -83,6 +83,33 @@ The chart refuses `frontDoor.enabled: true` unless each of these is set, and the
 The main gateway, the console and Dex are not changed. To turn the front door off, set `frontDoor.enabled: false`: the
 Gateway, the load balancer and the policies are deleted. The chart refuses `apiKeys.enabled: false` while the front door is
 on, so the emergency stop of all keys is `frontDoor.enabled: false` and `apiKeys.enabled: false` together.
+
+### On a local cluster
+
+On a kind cluster of `ambit local up`, kind never gives a load balancer an address, so the install waits for one in vain. Use
+a Service of type `ClusterIP`, one replica (the default of 2 is heavy for a Docker VM of 6 GB), and turn the limits on. Put
+this in a file and apply it over your stored values (see [A local install](upgrading.md#a-local-install-upgrade-and-change-one-setting)):
+
+```yaml
+frontDoor:
+  enabled: true
+  host: mcp-public.localtest.me
+  replicas: 1
+  tls:
+    certificateSecret: ambit-public-tls
+  service:
+    type: ClusterIP
+limits:
+  enabled: true
+```
+
+```
+ambit upgrade --local --reuse-values -f front-door.yaml
+kubectl --context kind-ambit -n ambit-system port-forward svc/ambit-public 8443:8443
+```
+
+The certificate Secret must exist before the upgrade (step 1 above; a self-signed certificate is enough for a test), and the
+other requirements in the table above apply. Wait about a minute after the upgrade: the first call can fail once.
 
 ### Before you turn it on
 
@@ -123,6 +150,8 @@ connection is refused. Check once after install.
 ClickHouse (`LogAttributes['client.address']`). For the sign-in host, open a sign-in from that machine, and read `ambit-auth`'s log:
 `kubectl -n ambit-system logs deploy/ambit-auth | grep "no client address"` must print nothing (the line appears when a request reaches it without
 the Gateway's header: then the limits count every caller together).
+
+**Refusals before HTTP are not recorded.** A connection with no PROXY protocol header (when `proxyProtocol` is set), or with a wrong TLS name or protocol, is closed before any HTTP request exists, so it has no Audit record. Ambit does not write a record for it; your load balancer's logs are the place to look. Every refusal after the TLS handshake (a wrong key, a rule, a rate limit) is an Audit record.
 
 **What is tested.** Ambit does not test cloud load balancers in CI. On kind, in CI: a connection with no PROXY header (`direct`); a
 connection that sends a made-up client address in a PROXY header (`proxyProtocol`), on the MCP host (`test/stepfd.sh`, check 8) and on the
@@ -276,7 +305,7 @@ access policy `ambit-mcp-public-access`. The public route names that backend. Th
 | Access rules | the same rules as on the private route, restricted to the servers on the front door. Audit-only mode relaxes the private route only, never the public one. |
 | The guard (tool pinning, argument limits, masking) | the same guard, `FailClosed` |
 | Network | of the MCP server pods, the public gateway pods reach only the pods of front-door servers (network policy `ambit-mcp-servers-front-door`, pod label `ambitproject.dev/front-door`) |
-| The console's token broker (port 8082) | closed to the public gateway pods. Other ports of the console and Dex keep the network policies they had; they are not routes of `ambit-public`, but they are not closed to a pod in the cluster. Add a network policy of your own if you need that. |
+| The console's token broker (port 8082) | closed to the public gateway pods. The console's main port (8080) admits the private Gateway's pods only (network policy `ambit-console`). Its other ports and Dex keep the network policies they had; they are not routes of `ambit-public`, but they are not closed to a pod in the cluster. Add a network policy of your own if you need that. |
 | A header such as `x-ambit-ingress`, `X-Ambit-User` or `x-ambit-agent` sent by a client | no effect; the gateway removes `X-Ambit-User`, and nothing reads the others |
 | An MCP session id from the private gateway | unknown on the public gateway |
 

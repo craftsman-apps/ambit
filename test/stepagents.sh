@@ -121,12 +121,13 @@ wait_for 120 '[[ $(arecs "$A1") -ge 3 ]]' || fail "7 no Audit records for agent 
 [[ $(field 'sum(1 for c in d["calls"] if c.get("agent","")!="'"$A1"'")') == 0 ]] || fail "7 the agent filter returned other calls"
 wait_for 60 '[[ $(api GET "/api/audit?platform_declared=agentcore&from=$day&to=$next") == 200 && $(field "sum(1 for c in d[\"calls\"] if c.get(\"agent\")==\"$NIGHTLY\" and c.get(\"agentMode\")==\"itself\")") -ge 1 ]]' || fail "7 platform filter: $(head -c 800 "$W/api")"
 [[ $(api GET "/api/audit?email=user09@example.com&from=$day&to=$next") == 200 ]] && [[ $(field 'sum(1 for c in d["calls"] if c.get("agent","")=="" and c["identity"]=="jwt")') -ge 1 ]] || fail "7 the owner's own token calls carry no agent: $(head -c 600 "$W/api")"
-[[ $(api GET "/api/audit?ingress=public&from=$day&to=$next") == 400 ]] || fail "7 ingress alone must be refused"
+[[ $(api GET "/api/audit?ingress=public&from=$day&to=$next") == 200 && $(field 'all(c.get("ingress") == "public" for c in d["calls"])') == True ]] || fail "7 ingress alone lists the calls of that entrance: $(head -c 300 "$W/api")"
+[[ $(api GET "/api/audit?key=ambit_$(printf 'A%.0s' $(seq 43))&from=$day&to=$next") == 400 ]] || fail "7 a key value must be refused as a key filter"
 command curl -s -b "$W/jar" -o "$W/audit.zip" "$BASE/api/evidence/audit.zip?from=$day&to=$next"
 unzip -p "$W/audit.zip" calls.csv | A1="$A1" python3 -c '
 import csv, sys, os
 rows = list(csv.reader(sys.stdin)); h = rows[0]
-want = "time,email,what,target,outcome,status,error,input_tokens,output_tokens,mark,rules_version,identity,key_id,subject,route,method,server,tool,model,router,path,access_mode,client_address,prompt_guard,call_id,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress"
+want = "time,email,what,target,outcome,status,error,input_tokens,output_tokens,mark,rules_version,identity,key_id,subject,route,method,server,tool,model,router,path,access_mode,client_address,prompt_guard,call_id,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test,refusal,limit,limit_group,key_prefix,key_agent"
 assert ",".join(h) == want, ",".join(h)
 i = {n: k for k, n in enumerate(h)}
 hit = [r for r in rows[1:] if r[i["agent"]] == os.environ["A1"] and r[i["agent_mode"]] == "person" and r[i["agent_owner_at_issue"]] == "user09@example.com"
@@ -153,7 +154,7 @@ wait_for 30 '[[ $(init_code "$K4B") == 403 ]]' || fail "9 a deleted agent's key 
 pass "9 deleting the agent revoked its keys: refused (403)"
 
 # ---- stopping an agent (docs/agents.md): the gateway's stop policy, the acknowledgment, and the measured times ----
-CONNECT=${AMBIT_E2E_CONNECT:-127.0.0.1:8080}
+CONNECT=${AMBIT_E2E_CONNECT:-127.0.0.1:$HOST_PORT}
 now_ms() { perl -MTime::HiRes=time -e 'printf("%d", time*1000)'; }
 agent_state() { api GET "/api/agents/$1" >/dev/null && field 'd["state"]'; }
 # new_agent_key: a person agent of user09 with one key; sets AGENT, K, KID (the agent is deleted at the end, the key with it)

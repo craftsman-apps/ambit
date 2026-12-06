@@ -74,6 +74,8 @@ jobs:
         run: |
           .github/scripts/merge-gate_test.sh
           .github/scripts/changed-files_test.sh
+      - name: The agent guard hook refuses commands against the maintainer's own cluster, and does nothing without its marker
+        run: test/agent-guard_test.sh
       - name: The e2e matrix of a manual run can be limited to some parts
         run: .github/scripts/e2e-parts_test.sh
       - name: The Scoop and winget steps of the release skip, with exit 0, without their secrets
@@ -85,6 +87,17 @@ jobs:
     runs-on: ubuntu-latest
     # Static binaries (cgo off), as in the `image` job, so both use the same Go cache entries.
     env: { CGO_ENABLED: "0" }
+    # The ClickHouse of the chart (the same image and digest as clickhouse.image in charts/ambit/values.yaml), for the Go tests
+    # that make their own database and table (see "Go tests on a real ClickHouse" below). The default user has no password and
+    # may connect from any address: this container lives only for this job.
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:26.3.36.6@sha256:5b10577fc3382ee6b26c4916a1d915d90543ade66e85fc29e3a78c4ce08daeb3
+        env: { CLICKHOUSE_SKIP_USER_SETUP: "1" }
+        ports: ["8123:8123"]
+        options: >-
+          --health-cmd "wget -qO- http://127.0.0.1:8123/ping"
+          --health-interval 3s --health-timeout 3s --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 }
@@ -110,10 +123,23 @@ jobs:
       # The console binary embeds web/dist, so the front end must be built before Go compiles.
       - name: Front end type-check and build
         run: cd web && npm ci --no-fund --no-audit && npm run build
+      - name: Front end unit tests and the e2e kubectl guard (node:test)
+        run: cd web && npm test
       - name: npm packaging and Homebrew formula scripts (node:test)
         run: node --test scripts/npm/ scripts/homebrew/ scripts/scoop/ scripts/winget/
       - name: Go vet, unit and integration tests (envtest API server)
         run: go vet ./... && KUBEBUILDER_ASSETS="$(make -s envtest-assets)" go test -count=1 ./...
+      # Go tests on a real ClickHouse. A test that is skipped (no AMBIT_TEST_CLICKHOUSE_ADDR) passes without testing anything,
+      # which is how the Audit filters went untested in CI. So this step names the tests and fails if one did not report PASS.
+      # The tests that need the collector's own table (savings, usage, evidence) run in the e2e steps (test/stepsavings.sh,
+      # test/stepevidence.sh), where the collector creates it.
+      - name: Go tests on a real ClickHouse (Audit filters, outcome table, refusal reasons)
+        env: { AMBIT_TEST_CLICKHOUSE_ADDR: "127.0.0.1:8123" }
+        run: |
+          set -o pipefail
+          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestAuditPeriodOfOneNanosecondAgainstClickHouse"
+          go test -count=1 -v -run "^($(echo $tests | tr ' ' '|'))\$" ./internal/console | tee /tmp/clickhouse-tests.log
+          for t in $tests; do grep -q -- "--- PASS: $t " /tmp/clickhouse-tests.log || { echo "::error::$t did not run or did not pass"; exit 1; }; done
       - name: Result compression saves tokens (offline tokenizer)
         run: go test -count=1 -tags tokencheck -run TestTokenRatios ./internal/guard
       - name: Preset versions bumped

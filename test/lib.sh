@@ -1,5 +1,26 @@
 # Shared helpers for the step tests. Source after setting NS.
 BASE=${BASE:-http://console.localtest.me:8080}
+# url_port URL: the port of the URL's authority as a number (08080 is 8080), empty without one.
+url_port() { local a=${1#*://}; a=${a%%[/?#]*}; a=${a##*@}; [[ "$a" == *:* && "${a##*:}" =~ ^[0-9]+$ ]] && echo $((10#${a##*:})) || true; }
+# HOST_PORT: the host port of the cluster these tests run against; the gateway, Keycloak and MCP addresses below follow it.
+HOST_PORT=$(url_port "$BASE")
+# Ports 8080 and 8443 are the ones of a shared local Ambit (kind/cluster.yaml). A test that starts with them sends its requests
+# to that cluster, and `ambit check` takes its test-call address from console.url, so a script must run on a cluster of its own:
+# set BASE (http://console.localtest.me:<port>) to the port of that cluster. GitHub Actions (CI is set) has its own cluster on
+# 8080; on a machine that has no other Ambit, AMBIT_ALLOW_DEFAULT_PORT=1 says the same. A script that has such an address
+# written in its own code (not a comment) is not converted yet: it is refused too.
+if [[ -z "${CI:-}" && "${AMBIT_ALLOW_DEFAULT_PORT:-}" != 1 ]]; then
+  for _u in "$BASE" "${KEYCLOAK:-}" "${MCP:-}" "${AMBIT_LLM_URL:-}"; do
+    case "$(url_port "$_u")" in
+      8080|8443) echo "FAIL the address $_u uses port 8080 or 8443, the ports of a shared local Ambit. Run on a cluster of your own: set BASE=http://console.localtest.me:<its host port> (and KEYCLOAK, MCP, AMBIT_LLM_URL if you set them)."; exit 1 ;;
+    esac
+  done
+  if [[ -f "${BASH_SOURCE[1]:-}" ]] && grep -v '^[[:space:]]*#' "${BASH_SOURCE[1]}" | grep -Eq '(localtest\.me|localhost|127\.0\.0\.1):(8080|8443)'; then
+    echo "FAIL ${BASH_SOURCE[1]} has an address on port 8080 or 8443 in its code, the ports of a shared local Ambit, and is not converted to run on a cluster of its own yet (set AMBIT_ALLOW_DEFAULT_PORT=1 only on a machine that has no other Ambit)."
+    exit 1
+  fi
+fi
+export MOCK_PORT=8080   # the port the mock servers listen on inside their pods (not a host port)
 CURL_CA=${CURL_CA:-}   # set to a CA file when BASE is https with a private CA
 W=$(mktemp -d)
 # A step passes only if it reaches done_step. macOS's bash 3.2 exits 0 from an EXIT trap after an
@@ -27,7 +48,10 @@ helm() {
   if [[ "${1:-}" == upgrade && "${3:-}" == charts/ambit ]]; then
     local args=("$@")
     args[2]=${AMBIT_CHART:-charts/ambit}
-    command helm "${args[@]}" ${AMBIT_EXTRA_VALUES:+-f "$AMBIT_EXTRA_VALUES"}
+    # A cluster with its own port: console.url follows BASE (`ambit check` and the console build their addresses from it).
+    # https (step 3c) keeps the chart's own values.
+    local own=(); [[ "$BASE" == http://* && "$HOST_PORT" != 8080 ]] && own=(--set "console.url=$BASE")
+    command helm "${args[@]}" ${AMBIT_EXTRA_VALUES:+-f "$AMBIT_EXTRA_VALUES"} ${own[@]+"${own[@]}"}
   else
     command helm "$@"
   fi
@@ -66,7 +90,7 @@ sign_in() {
 }
 # token USER: an access token from the Keycloak test realm (password grant, client ambit-cli-test).
 token() { command curl -s -d grant_type=password -d client_id=ambit-cli-test -d username="$1" -d password="$1-test-pass" \
-  "${KEYCLOAK:-http://keycloak.localtest.me:8080}/realms/acme/protocol/openid-connect/token" | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)["access_token"])'; }
+  "${KEYCLOAK:-http://keycloak.localtest.me:$HOST_PORT}/realms/acme/protocol/openid-connect/token" | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)["access_token"])'; }
 # api METHOD PATH [JSON]: console API call with the signed-in cookie jar; body in $W/api
 api() {
   local -a a=(-s -o "$W/api" -w '%{http_code}' -X "$1" -b "$W/jar")
@@ -136,7 +160,7 @@ ensure_llm_setup() {
 me_field() { uv run --no-project python -c "import json,sys;v=json.load(open('$W/me')).get('$1');print(json.dumps(v))"; }
 
 # MCP through the gateway.
-MCP=${MCP:-http://mcp.localtest.me:8080/mcp}
+MCP=${MCP:-http://mcp.localtest.me:$HOST_PORT/mcp}
 TOOLS=""
 # mcp_open TOKEN: starts an MCP session; sets TOK and SID.
 mcp_open() {
@@ -148,6 +172,54 @@ mcp_open() {
   [[ -n "$SID" ]] || fail "no MCP session: $(head -1 "$W/mh")"
   mcp_send '{"jsonrpc":"2.0","method":"notifications/initialized"}' >/dev/null
 }
+# mcp_status TOKEN: the HTTP status of one initialize request with the key or token.
+mcp_status() {
+  command curl -s --max-time 15 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"step","version":"1"}}}' "$MCP"
+}
+# console_kubectl ARGS: kubectl as the console's service account with a pod name. Admission lets nobody else write key objects
+# (charts/ambit/templates/keys/admission.yaml); step 4c acts as the namespace controller the same way.
+console_kubectl() {
+  kubectl -n "$NS" --as="system:serviceaccount:$NS:ambit-console" \
+    --as-user-extra="authentication.kubernetes.io/pod-name=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-console -o jsonpath='{.items[0].metadata.name}')" "$@"
+}
+# forge_test_key EMAIL GROUPS-JSON TARGETS-JSON SECONDS: a console test key made the way the console makes it
+# (docs/maintainers/console-test-key.md). The console never gives the key to a browser, so a test that holds the gateway to the
+# key's scope makes the key itself instead of a test hook in the console. Sets FKEY (the key), FKID and FEND (the epoch second
+# when it ends); drop_forged_keys deletes it. The console's hourly repair deletes a test key that ends later than six minutes.
+FORGED_IDS=()
+forge_test_key() {
+  # a random id: a key left by a run that stopped early must not make this create fail with "already exists"
+  local email=$1 id; id=$(printf 'scopekey%s' "$(printf '%04d' $((RANDOM % 10000)) | tr 0-9 a-j)")
+  FORGED_IDS+=("$id") # before the create: a create whose answer is lost is still deleted
+  FKEY="ambit_$(openssl rand -hex 22)"
+  local hash now end owner
+  hash=$(printf %s "$FKEY" | shasum -a 256 | cut -d' ' -f1); owner=$(printf %s "$email" | shasum -a 256 | cut -c1-32)
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  end=$(date -u -v+"$4"S +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "$4 seconds" +%Y-%m-%dT%H:%M:%SZ)
+  FEND=$(( $(date +%s) + $4 )); FKID=$id
+  console_kubectl create -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ambit-key-$id
+  labels: { ambitproject.dev/key: "true", ambitproject.dev/key-owner: $owner, ambitproject.dev/key-console-test: "true", ambitproject.dev/key-mcp: "true" }
+  annotations:
+    ambitproject.dev/key-name: "console test: server time"
+    ambitproject.dev/key-prefix: console-test
+    ambitproject.dev/key-owner-email: $email
+    ambitproject.dev/key-created: $now
+    ambitproject.dev/key-expires: $end
+    ambitproject.dev/key-signed-in: $now
+    ambitproject.dev/key-ceiling: $end
+    ambitproject.dev/key-scope: mcp
+    ambitproject.dev/key-console-test: server/time
+type: Opaque
+stringData:
+  key: '{"keyHash":"sha256:$hash","metadata":{"keyId":"$id","email":"$email","groups":$2,"until":"$end","consoleTest":true,"consoleTestTargets":$3}}'
+EOF
+}
+drop_forged_keys() { for id in ${FORGED_IDS[@]+"${FORGED_IDS[@]}"}; do console_kubectl delete secret "ambit-key-$id" --ignore-not-found >/dev/null 2>&1 || true; done; }
 # mcp_send JSON: one request in the open session; prints the JSON-RPC response (SSE or plain JSON).
 mcp_send() {
   command curl -s -H "Authorization: Bearer $TOK" -H "Mcp-Session-Id: $SID" -H 'Content-Type: application/json' \
@@ -203,7 +275,7 @@ connect_app() {
   grep -q "connected=$1" "$W/all-headers" || fail "connect $1 for $2 did not return to /connections?connected=$1"
 }
 # pod_curl LABELS URL [CURL ARGS...]: HTTP status of URL seen from a short-lived pod with LABELS (comma separated,
-# e.g. "app.kubernetes.io/name=ambit-controller"); always 3 characters, 000 = no connection. Needs NS, CURL_IMAGE.
+# e.g. "app.kubernetes.io/name=ambit-controller"); always 3 characters, 000 = curl made no connection, ERR = no probe answered (a probe that did not run proves nothing). Needs NS, CURL_IMAGE.
 # kubectl run --rm -i can lose the output of a container that ends before it attaches (seen in CI: no
 # output within 2 s); an empty answer is retried, while curl's own 000 (no connection) is returned at once.
 pod_curl() {
@@ -214,7 +286,7 @@ pod_curl() {
     out=${out: -3}
     [[ $out =~ ^[0-9]{3}$ ]] && { echo "$out"; return; }
   done
-  echo 000
+  echo ERR
 }
 
 # Personal API keys. mkkey NAME SCOPE (llm|mcp|both): creates a key through the console API as the signed-in

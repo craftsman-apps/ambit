@@ -1,7 +1,11 @@
-import { execFileSync } from "node:child_process";
 import { expect, test, type Page } from "@playwright/test";
+import { goTo } from "./nav";
+import { kubeContext, kubectl as kubectlOn } from "./kube";
 
 const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
+
+// These tests sign in and run kubectl against a cluster: without the password and an explicit test context they do nothing.
+test.skip(!password || !kubeContext(), "needs AMBIT_ADMIN_PASSWORD and AMBIT_E2E_CONTEXT (use `make test-ui`)");
 
 // Screens for review: written only when AMBIT_SCREENSHOTS_DIR is set.
 async function snap(page: Page, name: string) {
@@ -63,7 +67,7 @@ test("theme switch changes and remembers the mode", async ({ page }) => {
 
 test("admin creates a rule in the form, sees the merged policy, and deletes it", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: /Access rules/ }).click();
+  await goTo(page, /Access rules/);
   await page.getByRole("button", { name: "New rule" }).click();
   await page.getByLabel("Name", { exact: true }).fill("ui-test-finance");
   await page.getByRole("combobox", { name: "Group names" }).fill("finance");
@@ -83,7 +87,7 @@ test("group field suggests known groups, adds and removes chips, and explains wh
   const made = await page.request.post("/api/access-rules", { data: { name: "ui-test-known-group", groups: ["e2e-payments-team"], models: ["nemotron-3-super"] } });
   expect(made.status()).toBe(201);
   try {
-    await page.goto("/access-rules?edit=new");
+    await page.goto("/access-rules/new");
     await expect(page.getByTestId("groups-help")).toContainText("Groups come from your identity provider. Ambit does not create them.");
     await expect(page.getByRole("link", { name: "Groups and console roles" })).toHaveAttribute("href", "https://ambitproject.dev/docs/install#groups-and-console-roles");
     const box = page.getByRole("combobox", { name: "Group names" });
@@ -112,7 +116,7 @@ test("group field suggests known groups, adds and removes chips, and explains wh
 test("a rule can name people by email, alone or with groups", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
   try {
-    await page.goto("/access-rules?edit=new");
+    await page.goto("/access-rules/new");
     await expect(page.getByTestId("people-help")).toHaveText("Prefer groups; use people for exceptions.");
     await page.getByLabel("Name", { exact: true }).fill("ui-test-people");
     const box = page.getByRole("textbox", { name: "Email addresses" });
@@ -138,7 +142,7 @@ test("creating a rule that duplicates another rule shows the refusal", async ({ 
   const made = await page.request.post("/api/access-rules", { data: { name: "ui-test-dup-a", groups: ["e2e-dup"], models: ["nemotron-3-super"] } });
   expect(made.status()).toBe(201);
   try {
-    await page.goto("/access-rules?edit=new");
+    await page.goto("/access-rules/new");
     await page.getByLabel("Name", { exact: true }).fill("ui-test-dup-b");
     await page.getByRole("combobox", { name: "Group names" }).fill("e2e-dup");
     await page.getByRole("combobox", { name: "Group names" }).press("Enter");
@@ -152,19 +156,23 @@ test("creating a rule that duplicates another rule shows the refusal", async ({ 
 
 test("MCP servers: tools are listed, and a request waits for another approver", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: /MCP servers/ }).click();
+  await goTo(page, /MCP servers/);
   await expect(page.getByRole("heading", { name: "MCP servers" })).toBeVisible();
-  const time = page.getByRole("row", { name: /^time\b/ }).first();
+  const time = page.getByRole("row", { name: /^time\b/i }).first();
   await expect(time.getByText("Running")).toBeVisible();
-  await time.click();
-  await expect(page.getByText("get_current_time", { exact: true })).toBeVisible();
+  await time.getByText("Running").click(); // a row click opens the quick look (issue 479); the name opens the page with the tools
+  await expect(page.locator("[data-quick-look]").getByRole("heading", { name: /time/i })).toBeVisible();
+  await time.locator('a[href$="/servers/time"]').first().click();
+  await expect(page).toHaveURL(/\/servers\/time$/);
+  await expect(page.getByTestId("tool-get_current_time")).toContainText("Approved");
+  await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "MCP servers" }).click();
 
   const name = `ui-${Date.now().toString(36)}`; // unique per run; step 4b's cleanup removes requests
-  await page.getByRole("button", { name: "Request a server" }).click();
+  await page.getByRole("link", { name: "Request a server" }).click();
   await page.getByLabel("Name", { exact: true }).fill(name);
   await page.getByLabel("Image, pinned by digest").fill("ghcr.io/stacklok/dockyard/uvx/mcp-server-time:2026.8.18");
   await page.getByRole("button", { name: "Send request" }).click();
-  await expect(page.getByText(/pin the image by digest/)).toBeVisible();
+  await expect(page.getByText(/Pin the image by digest/)).toBeVisible();
   await page.getByLabel("Image, pinned by digest").fill(
     "ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad14086b356790d2d61d06cab221b85950805427be9d06d949");
   await page.getByRole("button", { name: "Send request" }).click();
@@ -173,16 +181,38 @@ test("MCP servers: tools are listed, and a request waits for another approver", 
   await expect(card.getByRole("button", { name: /^Approve/ })).toHaveCount(0);
 });
 
+// Issue 479, against the real console: a row opens the quick look, the name opens the page, and the page holds the
+// test snippet with the name clients send. (e2e/detail-kit.spec.ts, model-detail.spec.ts and server-detail.spec.ts cover the states and the keyboard with mocked answers.)
+test("Models and MCP servers: the quick look and the page show real objects and a test snippet", async ({ page }) => {
+  await signInAsBootstrapAdmin(page);
+  await page.goto("/models");
+  const row = page.getByTestId("model-mock-unpriced");
+  const client = (await row.locator("td").nth(1).innerText()).trim();
+  await row.locator("td").nth(1).click();
+  await expect(page).toHaveURL(/\/models\?model=mock-unpriced$/);
+  await expect(page.locator("[data-quick-look]")).toContainText("mock-unpriced");
+  await row.locator('a[href$="/models/mock-unpriced"]').first().click();
+  await expect(page).toHaveURL(/\/models\/mock-unpriced$/);
+  await expect(page.getByTestId("model-snippet")).toContainText("/v1/chat/completions");
+  await expect(page.getByTestId("model-snippet")).toContainText(`"model":"${client}"`);
+  await snap(page, "5-model-page");
+  await page.goto("/servers/time");
+  await expect(page.getByTestId("tool-get_current_time")).toContainText("Approved");
+  // the call line names a tool only when the server marks one as read-only, so the test does not pin which
+  await expect(page.getByTestId("server-snippet")).toContainText('"method":"tools/list"');
+  await snap(page, "6-server-page");
+});
+
 test("MCP servers: a server already running elsewhere is requested by URL", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: /MCP servers/ }).click();
+  await goTo(page, /MCP servers/);
   const name = `ui-remote-${Date.now().toString(36)}`;
-  await page.getByRole("button", { name: "Request a server" }).click();
+  await page.getByRole("link", { name: "Request a server" }).click();
   await page.getByLabel("Name", { exact: true }).fill(name);
   await page.getByLabel("Already running elsewhere, reached by URL").check();
   await page.getByLabel("Server URL").fill("http://mcp.example.com/mcp");
   await page.getByRole("button", { name: "Send request" }).click();
-  await expect(page.getByText(/use https for a server outside the cluster/)).toBeVisible();
+  await expect(page.getByText(/Use https for a server outside the cluster/)).toBeVisible();
   await page.getByLabel("Server URL").fill("https://mcp.example.com/mcp");
   await page.getByRole("button", { name: "Send request" }).click();
   const card = page.getByTestId(`request-${name}`);
@@ -199,7 +229,7 @@ test("Audit lists MCP app requests and refused approvals", async ({ page }) => {
   const reqName = (await req.json()).name;
   expect((await page.request.post(`/api/server-requests/${reqName}/approve`, { data: {} })).status()).toBe(403); // own request
 
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Audit" }).click();
+  await goTo(page, "Audit");
   await page.locator("#audit-mode").selectOption("approvals");
   await expect(page.getByLabel("Email (optional)")).toHaveValue("");
   const rows = page.getByTestId("app-events").getByRole("row").filter({ hasText: name });
@@ -213,7 +243,7 @@ test("Audit lists MCP app requests and refused approvals", async ({ page }) => {
 
 test("rules form offers each server's tools", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.goto("/access-rules?edit=new");
+  await page.goto("/access-rules/new");
   await page.getByLabel(/^time\b/).check();
   await page.getByLabel("Only these tools").check();
   await expect(page.getByLabel("convert_time")).toBeVisible();
@@ -229,7 +259,7 @@ test("rules form offers each server's tools", async ({ page }) => {
 
 test("Sign-in settings: Check verifies the provider and shows the callback URL", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Sign-in" }).click();
+  await goTo(page, "Sign-in");
   await expect(page.getByRole("heading", { name: "Sign-in", exact: true })).toBeVisible();
   await page.getByLabel("Issuer URL").fill("http://keycloak.localtest.me:8080/realms/acme/");
   await page.getByRole("button", { name: "Check" }).click();
@@ -241,14 +271,14 @@ test("Sign-in settings: Check verifies the provider and shows the callback URL",
 
 test("My connections page lists the apps you can connect", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "My connections" }).click();
+  await goTo(page, "My connections");
   await expect(page.getByRole("heading", { name: "My connections" })).toBeVisible();
   await expect(page.getByText("Each call uses your grant, never someone else's.")).toBeVisible();
 });
 
 test("Offboarding page shows the SCIM endpoint and reveals the token on request", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Offboarding" }).click();
+  await goTo(page, "Offboarding");
   await expect(page.getByText("http://console.localtest.me:8080/scim/v2")).toBeVisible();
   await page.getByRole("button", { name: "Show token" }).click();
   await expect(page.getByRole("button", { name: "Show token" })).toHaveCount(0);
@@ -256,10 +286,10 @@ test("Offboarding page shows the SCIM endpoint and reveals the token on request"
 
 test("Audit page searches one person's calls", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Audit" }).click();
+  await goTo(page, "Audit");
   await page.getByLabel("Email").fill("user01@example.com");
   await page.getByRole("button", { name: "Search" }).click();
-  await expect(page.getByText(/\d+ tool and model calls: \d+ refused by policy, \d+ failed/)).toBeVisible();
+  await expect(page.getByTestId("audit-count")).toContainText(/\d+ calls?/);
   await expect(page.getByRole("button", { name: "Export CSV" })).toBeVisible();
 });
 
@@ -277,7 +307,7 @@ test("Audit page shows model lists, refused model names and invalid-key requests
   expect((await chat("mock/unpriced", { Authorization: "Bearer ambit_uitestuitestuitestuitestuitestuitestuitest1" })).status()).toBe(403);
 
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Audit" }).click();
+  await goTo(page, "Audit");
   await page.getByLabel("Email").fill("user01@example.com");
   await expect(async () => {
     await page.getByRole("button", { name: "Search" }).click();
@@ -296,7 +326,7 @@ test("Audit page shows model lists, refused model names and invalid-key requests
 
 test("Budgets page adds, changes and removes a group budget", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Budgets" }).click();
+  await goTo(page, "Budgets");
   await expect(page.getByRole("heading", { name: "Budgets" })).toBeVisible();
   await page.getByRole("button", { name: "New budget" }).click();
   await page.getByLabel("Group (as your identity provider names it)").fill("ui-test-group");
@@ -317,13 +347,13 @@ test("Budgets page adds, changes and removes a group budget", async ({ page }) =
 
 test("Apps page adds an app for per-user sign-in and removes it", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Apps" }).click();
+  await goTo(page, "Apps");
   await page.getByRole("button", { name: "Add an app" }).click();
   await page.getByRole("button", { name: "Custom app…" }).click();
   await expect(page.getByText(/\/connections\/callback/)).toBeVisible();
   const name = `ui-app-${Date.now().toString(36)}`;
-  await page.getByLabel("Name", { exact: true }).fill(name);
-  await page.getByLabel("Name users see").fill("UI Test App");
+  await page.getByLabel("Name users see").fill(`UI app ${name.slice(7)}`); // the console makes the object name from it: ui-app-<time>
+  await expect(page.getByTestId("saved-as-name")).toHaveText(name);
   await page.getByLabel("Authorization URL").fill("https://auth.example.com/authorize");
   await page.getByLabel("Token URL").fill("https://auth.example.com/token");
   await page.getByLabel(/Revocation URL/).fill("https://api.github.com/applications/ui-client/grant");
@@ -331,7 +361,7 @@ test("Apps page adds an app for per-user sign-in and removes it", async ({ page 
   await page.getByLabel("Client secret").fill("ui-secret-not-shown");
   await page.getByRole("button", { name: "Add app" }).click();
   const row = page.getByTestId(`app-${name}`);
-  await expect(row.getByText("UI Test App")).toBeVisible();
+  await expect(row.getByText(`UI app ${name.slice(7)}`)).toBeVisible();
   await expect(page.getByText("ui-secret-not-shown")).toHaveCount(0);
   await expect(row.getByRole("cell", { name: "Yes", exact: true })).toBeVisible();
   await row.getByRole("button", { name: "Remove" }).click();
@@ -341,7 +371,7 @@ test("Apps page adds an app for per-user sign-in and removes it", async ({ page 
 
 test("Dependencies page shows each component, its failure mode and its health", async ({ page }) => {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Dependencies" }).click();
+  await goTo(page, "Dependencies");
   const gateway = page.getByTestId("dep-Gateway");
   await expect(gateway.getByText("Answers")).toBeVisible();
   await expect(gateway.getByText(/All MCP and LLM requests fail/)).toBeVisible();
@@ -361,7 +391,7 @@ test("Budgets page sets a dollar limit and shows estimated spend", async ({ page
   await expect(row.getByText("$0.00 of $50 (estimated)")).toBeVisible();
   // 3 units ($0.00003) spent: shown exactly, not as $0.00
   const key = `ambit-llm_spend_group_ui-dollars_${Math.floor(Date.now() / 86_400_000) * 86_400}`;
-  const valkey = (...a: string[]) => execFileSync("kubectl", ["-n", "ambit-system", "exec", "deploy/ambit-valkey", "--", "valkey-cli", ...a]);
+  const valkey = (...a: string[]) => kubectlOn(["-n", "ambit-system", "exec", "deploy/ambit-valkey", "--", "valkey-cli", ...a]);
   valkey("SET", key, "3");
   try {
     await page.reload();
@@ -375,7 +405,7 @@ test("Budgets page sets a dollar limit and shows estimated spend", async ({ page
 });
 
 test.describe("model prices", () => {
-  const kubectl = (args: string[], input?: string) => execFileSync("kubectl", ["-n", "ambit-system", ...args], { input });
+  const kubectl = (args: string[], input?: string) => kubectlOn(["-n", "ambit-system", ...args], { input });
   test.beforeAll(() => {
     kubectl(["apply", "-f", "-"], `apiVersion: ambitproject.dev/v1alpha1
 kind: Model
@@ -385,30 +415,30 @@ spec: { provider: OpenAI, model: gpt-4o-mini, credentialsRef: { name: ambit-llm-
   });
   test.afterAll(() => { kubectl(["delete", "models.ambitproject.dev", "ui-gpt", "--ignore-not-found"]); });
 
-  test("Models page: an admin edits and removes a price", async ({ page }) => {
+  test("Model page: an admin edits and removes a price", async ({ page }) => {
     await signInAsBootstrapAdmin(page);
+    await page.goto("/models/mock-unpriced"); // Edit price is in the page header (issue 479)
+    const price = page.getByTestId("section-price");
+    await expect(price.getByText(/^No price/)).toBeVisible();
+    await page.getByRole("button", { name: "Edit price" }).click();
+    await page.getByLabel("Input $ per million").fill("1.00");
+    await page.getByLabel("Output $ per million").fill("4.00");
+    await page.getByRole("button", { name: "Save price" }).click();
+    await expect(price.getByText("$1.00 / $4.00 per million")).toBeVisible();
+    await page.getByRole("button", { name: "Edit price" }).click();
+    await page.getByRole("button", { name: "Remove price" }).click();
+    await expect(price.getByText(/^No price/)).toBeVisible();
     await page.goto("/models");
-    const row = page.getByTestId("model-mock-unpriced");
-    await expect(row.getByText("No price", { exact: true })).toBeVisible();
-    await row.getByRole("button", { name: "Edit price" }).click();
-    await row.getByLabel("Input $ per million").fill("1.00");
-    await row.getByLabel("Output $ per million").fill("4.00");
-    await row.getByRole("button", { name: "Save price" }).click();
-    await expect(row.getByText("$1.00 / $4.00 per million")).toBeVisible();
-    await row.getByRole("button", { name: "Edit price" }).click();
-    await row.getByRole("button", { name: "Remove price" }).click();
-    await expect(row.getByText("No price", { exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "LiteLLM licence" })).toBeVisible();
   });
 
-  test("Models page: Use this price saves the suggested price", async ({ page }) => {
+  test("Model page: Use this price saves the suggested price", async ({ page }) => {
     await signInAsBootstrapAdmin(page);
-    await page.goto("/models");
-    const row = page.getByTestId("model-ui-gpt");
-    await row.getByRole("button", { name: "Edit price" }).click();
-    await expect(row.getByText(/Suggested: \$0\.15 \/ \$0\.6 per million \(LiteLLM list of 2026-10-02, built in\)/)).toBeVisible();
-    await row.getByRole("button", { name: "Use this price" }).click();
-    await expect(row.getByText("$0.15 / $0.6 per million")).toBeVisible();
+    await page.goto("/models/ui-gpt");
+    await page.getByRole("button", { name: "Edit price" }).click();
+    await expect(page.getByText(/Suggested: \$0\.15 \/ \$0\.6 per million \(LiteLLM list of 2026-10-02, built in\)/)).toBeVisible();
+    await page.getByRole("button", { name: "Use this price" }).click();
+    await expect(page.getByTestId("section-price").getByText("$0.15 / $0.6 per million")).toBeVisible();
   });
 });
 
@@ -416,7 +446,7 @@ test.describe("add model", () => {
   // The later tests use the model the first one adds: a failure skips them instead of running them on a missing model.
   test.describe.configure({ mode: "serial" });
   const name = `ui-add-${Date.now().toString(36)}`;
-  const kubectl = (args: string[]) => execFileSync("kubectl", ["-n", "ambit-system", ...args]);
+  const kubectl = (args: string[]) => kubectlOn(["-n", "ambit-system", ...args]);
   test.afterAll(() => {
     kubectl(["delete", "models.ambitproject.dev", name, "--ignore-not-found"]);
     kubectl(["delete", "secret", `ambit-llm-${name}`, "--ignore-not-found"]);
@@ -444,10 +474,9 @@ test.describe("add model", () => {
     const meta = (path: string) => kubectl(["get", "secret", `ambit-llm-${name}`, "-o", `jsonpath={${path}}`]).toString();
     const uid = meta(".metadata.uid");
     await signInAsBootstrapAdmin(page);
-    await page.goto("/models");
-    const row = page.getByTestId(`model-${name}`);
-    await row.getByRole("button", { name: "Change key" }).click();
-    const form = row.getByRole("form", { name: `Key of ${name}` });
+    await page.goto(`/models/${name}`);
+    await page.getByRole("button", { name: "Change key" }).click();
+    const form = page.getByRole("form", { name: `Key of ${name}` });
     await expect(form.getByLabel("New API key")).toHaveAttribute("type", "password");
     await form.getByLabel("New API key").fill("sk-e2e-new-not-a-real-key");
     await form.getByRole("button", { name: "Save key" }).click();
@@ -460,17 +489,16 @@ test.describe("add model", () => {
 
   test("delete is refused while an access rule names the model, then removes the Model and its Secret", async ({ page }) => {
     const rule = `${name}-rule`;
-    execFileSync("kubectl", ["-n", "ambit-system", "apply", "-f", "-"], { input: `apiVersion: ambitproject.dev/v1alpha1
+    kubectlOn(["-n", "ambit-system", "apply", "-f", "-"], { input: `apiVersion: ambitproject.dev/v1alpha1
 kind: AccessRule
 metadata: { name: ${rule} }
 spec: { groups: [eng], models: [${name}] }
 ` });
     try {
       await signInAsBootstrapAdmin(page);
-      await page.goto("/models");
-      const row = page.getByTestId(`model-${name}`);
-      await row.getByRole("button", { name: "Delete" }).click();
-      const confirm = row.getByRole("group", { name: `Delete ${name}` });
+      await page.goto(`/models/${name}`);
+      await page.getByRole("button", { name: "Delete", exact: true }).click();
+      const confirm = page.getByRole("group", { name: `Delete ${name}` });
       await expect(confirm).toContainText(`The key Secret ambit-llm-${name} is deleted too.`);
       await confirm.getByRole("button", { name: "Delete model" }).click();
       await expect(confirm.getByRole("alert")).toContainText(`the access rules ${rule} name this model`);
@@ -478,10 +506,11 @@ spec: { groups: [eng], models: [${name}] }
       kubectl(["delete", "accessrules.ambitproject.dev", rule, "--ignore-not-found"]);
     }
     await page.reload();
-    const row = page.getByTestId(`model-${name}`);
-    await row.getByRole("button", { name: "Delete" }).click();
-    await row.getByRole("group", { name: `Delete ${name}` }).getByRole("button", { name: "Delete model" }).click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await page.getByRole("group", { name: `Delete ${name}` }).getByRole("button", { name: "Delete model" }).click();
     await expect(page.getByTestId("model-notice")).toContainText(`Model ${name} deleted. Its Secret ambit-llm-${name} was removed.`);
+    await expect(page.getByTestId("deleted-banner")).toBeVisible(); // the page says the model is gone and turns its actions off
+    await page.goto("/models");
     await expect(page.getByTestId(`model-${name}`)).toHaveCount(0);
     expect(kubectl(["get", "secret", "-o", "name"]).toString()).not.toContain(`secret/ambit-llm-${name}\n`);
   });
@@ -493,10 +522,10 @@ const presetsE2E = !!process.env.AMBIT_PRESETS_E2E;
 test.beforeAll(() => {
   if (!presetsE2E) return;
   const ns = process.env.AMBIT_NS ?? "ambit-system";
-  const secret = execFileSync("kubectl", ["-n", `${ns}-grants`, "create", "secret", "generic", "ambit-conn-saas", "--from-literal=clientSecret=saas-test-client-secret", "--dry-run=client", "-o", "yaml"], { encoding: "utf8" });
-  execFileSync("kubectl", ["apply", "-f", "-"], { input: secret });
-  execFileSync("kubectl", ["-n", ns, "apply", "-f", "../test/connections/objects.yaml"]);
-  execFileSync("kubectl", ["-n", ns, "rollout", "status", "deploy/whoami", "--timeout=120s"]);
+  const secret = kubectlOn(["-n", `${ns}-grants`, "create", "secret", "generic", "ambit-conn-saas", "--from-literal=clientSecret=saas-test-client-secret", "--dry-run=client", "-o", "yaml"], { encoding: "utf8" });
+  kubectlOn(["apply", "-f", "-"], { input: secret });
+  kubectlOn(["-n", ns, "apply", "-f", "../test/connections/objects.yaml"]);
+  kubectlOn(["-n", ns, "rollout", "status", "deploy/whoami", "--timeout=120s"]);
 });
 
 test("admin adds an app from a preset, reads its tools with their own account, and grants one tool", async ({ page }) => {
@@ -504,14 +533,15 @@ test("admin adds an app from a preset, reads its tools with their own account, a
   const name = `whoami-${Date.now().toString(36)}`;
   try {
   await signInAsBootstrapAdmin(page);
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Apps" }).click();
+  await goTo(page, "Apps");
   await page.getByRole("button", { name: "Add an app" }).click();
   await expect(page.getByRole("link", { name: /Who am I \(test preset\)/ })).toBeVisible();
   await snap(page, "1-apps-preset-grid");
   await page.getByPlaceholder(/Search/).fill("who am i");
   await page.getByRole("link", { name: /Who am I \(test preset\)/ }).click();
   await expect(page.getByText("/connections/callback").first()).toBeVisible();
-  await page.getByLabel("Name", { exact: true }).fill(name);
+  await page.getByLabel("Name users see").fill(name); // the object name is made from it: the same text
+  await expect(page.getByTestId("saved-as-name")).toHaveText(name);
   await page.getByLabel("Client ID").fill("ambit-connect");
   await page.getByLabel("Client secret").fill("saas-test-client-secret");
   await snap(page, "2-add-from-preset");
@@ -532,8 +562,8 @@ test("admin adds an app from a preset, reads its tools with their own account, a
   await snap(page, "3-pick-tools");
   await page.getByRole("button", { name: "Create access rule" }).click();
   await expect(page.getByText(/Groups: eng/)).toBeVisible();
-  await page.getByRole("navigation", { name: "Console" }).getByRole("link", { name: /MCP servers/ }).click();
-  await page.getByText(name, { exact: true }).first().click();
+  await goTo(page, /MCP servers/);
+  await page.goto(`/servers/${name}`); // the tools and who read them are on the server page (issue 479)
   await expect(page.getByTestId(`reader-${name}`)).toContainText("Tools read with");
   await snap(page, "4-servers-reader");
   } finally {
@@ -541,12 +571,12 @@ test("admin adds an app from a preset, reads its tools with their own account, a
     const ns = process.env.AMBIT_NS ?? "ambit-system";
     for (const kind of ["accessrules", "servers", "connections"]) {
       const obj = kind === "accessrules" ? `${name}-users` : name;
-      try { execFileSync("kubectl", ["-n", ns, "delete", `${kind}.ambitproject.dev`, obj, "--ignore-not-found"]); } catch { /* best effort */ }
+      try { kubectlOn(["-n", ns, "delete", `${kind}.ambitproject.dev`, obj, "--ignore-not-found"]); } catch { /* best effort */ }
     }
     try {
-      const secrets = execFileSync("kubectl", ["-n", `${ns}-grants`, "get", "secret", "-o", "name"], { encoding: "utf8" }).split("\n")
+      const secrets = kubectlOn(["-n", `${ns}-grants`, "get", "secret", "-o", "name"], { encoding: "utf8" }).split("\n")
         .filter((n) => n === `secret/ambit-conn-${name}` || n.startsWith(`secret/grant-${name}-`));
-      if (secrets.length) execFileSync("kubectl", ["-n", `${ns}-grants`, "delete", ...secrets, "--ignore-not-found"]);
+      if (secrets.length) kubectlOn(["-n", `${ns}-grants`, "delete", ...secrets, "--ignore-not-found"]);
     } catch { /* best effort */ }
   }
 });
@@ -557,7 +587,7 @@ test("an unfinished addition can be removed", async ({ page }) => {
   // The console refuses a taken name before it creates the Secret, so make the state a crashed request leaves: a Secret with no Connection or Server.
   const ns = process.env.AMBIT_NS ?? "ambit-system";
   const input = JSON.stringify({ operation: "e2eunfinished1", preset: "whoami-test", version: 1, name: "e2eunfin", displayName: "Unfinished", clientID: "x", clientSecret: "", values: {} });
-  const kubectl = (...a: string[]) => execFileSync("kubectl", ["-n", `${ns}-grants`, ...a]);
+  const kubectl = (...a: string[]) => kubectlOn(["-n", `${ns}-grants`, ...a]);
   kubectl("delete", "secret", "ambit-conn-e2eunfin", "--ignore-not-found");
   kubectl("create", "secret", "generic", "ambit-conn-e2eunfin", "--from-literal=clientSecret=y");
   kubectl("label", "secret", "ambit-conn-e2eunfin", "ambitproject.dev/app-secret=e2eunfin");

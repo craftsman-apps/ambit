@@ -1,7 +1,9 @@
 package controller
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/craftsman-apps/ambit/internal/identity"
@@ -49,6 +51,39 @@ func TestOffboardedUsersAreRefusedOnThePublicRouteToo(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("public gateway %q: routes %v, want %v", gateway, got, want)
+		}
+	}
+}
+
+// The list has no length limit: each expression stays under the CRD's 16,384 characters, every person is on exactly one of
+// them, and the expressions are all required (a person on any part is refused).
+func TestOffboardedListOfAnyLengthFitsTheCRD(t *testing.T) {
+	var emails []string
+	for i := range 20000 { // the longest email the shared rule accepts (254 characters) is covered by the second loop
+		emails = append(emails, fmt.Sprintf("leaver-%05d@a-company-domain.example.com", i))
+	}
+	for i := range 100 {
+		local := fmt.Sprintf("long-%03d-", i)
+		emails = append(emails, local+strings.Repeat("a", 64-len(local))+"@"+strings.Repeat("b", 63)+"."+strings.Repeat("c", 63)+"."+strings.Repeat("d", 50)+".com")
+	}
+	exprs := offboardedExprs(emails)
+	if len(exprs) < 2 {
+		t.Fatalf("one expression for %d people", len(emails))
+	}
+	for i, e := range exprs {
+		if len(e) > 16384 {
+			t.Fatalf("expression %d has %d characters, the CRD allows 16,384", i, len(e))
+		}
+	}
+	for _, e := range emails {
+		found := 0
+		for _, x := range exprs {
+			if strings.Contains(x, `"`+e+`"`) {
+				found++
+			}
+		}
+		if found != 1 {
+			t.Fatalf("%s is on %d expressions, want 1", e, found)
 		}
 	}
 }

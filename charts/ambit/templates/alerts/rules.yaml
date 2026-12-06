@@ -78,6 +78,12 @@ spec:
           annotations:
             summary: "The console could not send {{`{{ $value | printf \"%.0f\" }}`}} MCP app request or approval records to the collector in 30 minutes"
             description: "The requests and decisions happened; the Audit page and otel_logs miss these records. The ServerRequest objects still hold them (kubectl -n {{ $ns }} get serverrequests). Read why: kubectl -n {{ $ns }} logs deploy/ambit-console | grep 'not delivered to the collector'; check the collector: kubectl -n {{ $ns }} logs deploy/ambit-otel-collector"
+        - alert: AmbitAuthAuditSendFailed
+          expr: sum by (namespace, pod) (increase(ambit_auth_audit_send_failures_total{namespace="{{ $ns }}"}[30m])) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "ambit-auth could not send {{`{{ $value | printf \"%.0f\" }}`}} refusal records to the collector in 30 minutes"
+            description: "The refusals happened; the Audit page and otel_logs miss these records (the pod log of ambit-auth has a line for each refusal, and a summary line for repeats that were not recorded). Read why: kubectl -n {{ $ns }} logs deploy/ambit-auth | grep 'not delivered'; check the collector: kubectl -n {{ $ns }} logs deploy/ambit-otel-collector"
         - alert: AmbitControllerRecordsDropped
           expr: sum by (namespace, reason) (increase(ambit_controller_record_dropped_total{namespace="{{ $ns }}"}[30m])) > 0
           labels: { severity: warning }
@@ -214,6 +220,20 @@ metadata:
 spec:
   selector: { matchLabels: { app.kubernetes.io/name: ambit-console } }
   podMetricsEndpoints: [{ port: metrics }]
+{{- if (.Values.oauth | default dict).enabled }}
+---
+# ambit-auth's /metrics (ambit_auth_audit_send_failures_total), on its ops port.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ambit-auth
+  {{- with .Values.alerts.labels }}
+  labels: {{ toJson . }}
+  {{- end }}
+spec:
+  selector: { matchLabels: { app.kubernetes.io/name: ambit-auth } }
+  podMetricsEndpoints: [{ port: ops }]
+{{- end }}
 ---
 # The controller's /metrics (ambit_controller_record_dropped_total), on its metrics port.
 apiVersion: monitoring.coreos.com/v1

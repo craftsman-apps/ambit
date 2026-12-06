@@ -18,9 +18,11 @@ import (
 )
 
 const (
-	keyLabel         = "ambitproject.dev/key"
-	keyLLMLabel      = "ambitproject.dev/key-llm"
-	keyMCPLabel      = "ambitproject.dev/key-mcp"
+	keyLabel    = "ambitproject.dev/key"
+	keyLLMLabel = "ambitproject.dev/key-llm"
+	keyMCPLabel = "ambitproject.dev/key-mcp"
+	// keyTestLabel marks a console test key (internal; people who use kubectl will see it).
+	keyTestLabel     = "ambitproject.dev/key-console-test"
 	keyOwnerLabel    = "ambitproject.dev/key-owner"
 	ownerRecordLabel = "ambitproject.dev/key-owner-record"
 	// ownerKindLabel marks a service account's owner record, so the accounts can be listed without reading every
@@ -42,6 +44,8 @@ const (
 type KeySettings struct {
 	Enabled                 bool
 	InactivityDays, MaxDays int
+	// DeviceSignInOff turns the device sign-in of `ambit key create` off while console keys stay on (apiKeys.deviceSignIn: false).
+	DeviceSignInOff bool
 }
 
 type Key struct {
@@ -57,6 +61,16 @@ type Key struct {
 	Exposed time.Time
 	// Agent is set on an agent's key: what the gateway reads from the key's metadata (docs/agents.md).
 	Agent *KeyAgent
+	// Test is set on a console test key (docs/maintainers/console-test-key.md): the targets it may reach.
+	Test *KeyTest
+}
+
+// KeyTest marks a console test key. Object is "server/<name>" (for the admin's list); Targets are the only entries of the
+// gateway's scope clause the key may match. The gateway reads the mark and the targets as apiKey.consoleTest and
+// apiKey.consoleTestTargets; only the console writes them.
+type KeyTest struct {
+	Object  string
+	Targets []string
 }
 
 // KeyAgent is an agent key's metadata. The gateway reads these fields as apiKey.agent, apiKey.agentMode, and so on;
@@ -83,7 +97,9 @@ type Owner struct {
 	Kind string `json:"kind,omitempty"`
 	// Agent names the itself-mode agent this account is, "" for an ordinary account: the account's keys are then made
 	// only through the agent (they carry its scope).
-	Agent                string    `json:"agent,omitempty"`
+	Agent string `json:"agent,omitempty"`
+	// DisplayName is the name the admin typed for a service account; the account's name is made from it.
+	DisplayName          string    `json:"displayName,omitempty"`
 	Description          string    `json:"description,omitempty"`
 	CreatedBy            string    `json:"createdBy,omitempty"`
 	Created              time.Time `json:"created,omitzero"`
@@ -148,6 +164,10 @@ type keyEntry struct {
 		AgentScope        []string `json:"agentScope,omitempty"` // an empty list is omitted: the gateway then lets the key use no tool
 		AgentRev          int      `json:"agentRev,omitempty"`
 		SourceRanges      []string `json:"sourceRanges,omitempty"`
+		// Console test keys only. The mark is always present on a test key and every gateway check depends on it, never on the
+		// list: a mark with a missing, empty or wrong list refuses everything.
+		ConsoleTest        bool     `json:"consoleTest,omitempty"`
+		ConsoleTestTargets []string `json:"consoleTestTargets,omitempty"`
 	} `json:"metadata"`
 }
 
@@ -160,8 +180,14 @@ func (k Key) Secret(ns string) *corev1.Secret {
 		e.Metadata.Agent, e.Metadata.AgentMode, e.Metadata.AgentOwnerAtIssue = a.Name, a.Mode, a.OwnerAtIssue
 		e.Metadata.PlatformDeclared, e.Metadata.AgentScope, e.Metadata.AgentRev, e.Metadata.SourceRanges = a.Platform, a.Scope, a.Rev, a.SourceRanges
 	}
+	if t := k.Test; t != nil {
+		e.Metadata.ConsoleTest, e.Metadata.ConsoleTestTargets = true, t.Targets
+	}
 	b, _ := json.Marshal(e)
 	labels := map[string]string{keyLabel: "true", keyOwnerLabel: ownerHash(k.Email)}
+	if k.Test != nil {
+		labels[keyTestLabel] = "true"
+	}
 	if k.Agent != nil {
 		labels[agentLabel] = k.Agent.Name
 	}
@@ -181,6 +207,9 @@ func (k Key) Secret(ns string) *corev1.Secret {
 	}
 	if !k.Exposed.IsZero() {
 		ann[annPrefix+"exposed"] = ts(k.Exposed)
+	}
+	if k.Test != nil {
+		ann[annPrefix+"console-test"] = k.Test.Object
 	}
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "ambit-key-" + k.ID, Namespace: ns, Labels: labels, UID: typesUID(k.UID), ResourceVersion: k.ResourceVersion,
@@ -206,6 +235,9 @@ func KeyFromSecret(s *corev1.Secret) (Key, error) {
 	if m := e.Metadata; m.Agent != "" {
 		k.Agent = &KeyAgent{Name: m.Agent, Mode: m.AgentMode, OwnerAtIssue: m.AgentOwnerAtIssue, Platform: m.PlatformDeclared,
 			Scope: m.AgentScope, Rev: m.AgentRev, SourceRanges: m.SourceRanges}
+	}
+	if e.Metadata.ConsoleTest {
+		k.Test = &KeyTest{Object: a[annPrefix+"console-test"], Targets: e.Metadata.ConsoleTestTargets}
 	}
 	if v := a[annPrefix+"exposed"]; v != "" {
 		k.Exposed, _ = time.Parse(time.RFC3339, v) // unreadable: treated as never exposed; the ceiling holds the date

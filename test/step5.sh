@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 source test/lib.sh
 G=ambitproject.dev
 GRANTS=$NS-grants
-KC=http://keycloak.localtest.me:8080
+KC=http://keycloak.localtest.me:$HOST_PORT
 CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
 field() { uv run --no-project python -c "import json;d=json.load(open('$W/api'));print($1)"; }
 state_of() { api GET /api/connections >/dev/null; field '[c["state"] for c in d if c["name"]=="saas"][0]'; }
@@ -251,5 +251,9 @@ gw="gateway.networking.k8s.io/gateway-name=ambit"
 [[ $(pod_curl "$gw" "http://ambit-console.$NS.svc:8082/healthz") == 200 ]] || fail "10 gateway cannot reach the broker (positive control)"
 [[ $(pod_curl "$gw" "http://ambit-console.$NS.svc:8083/v1/tools/whoami-p") == 000 ]] || fail "10 gateway reached the tools port"
 [[ $(pod_curl "$ctl" "http://ambit-console.$NS.svc:8082/healthz") == 000 ]] || fail "10 controller reached the broker"
-pass "10 network policy separates broker and tools ports"
+# the console's main port is for the gateway only (the gateway writes the caller address that the console records)
+[[ $(pod_curl "$gw" "http://ambit-console.$NS.svc:8080/healthz") == 200 ]] || fail "10 gateway cannot reach the console's main port (positive control)"
+[[ $(pod_curl "$ctl" "http://ambit-console.$NS.svc:8080/healthz") == 000 ]] || fail "10 controller reached the console's main port"
+[[ $(pod_curl "app=probe" "http://ambit-console.$NS.svc:8080/healthz") == 000 ]] || fail "10 a probe pod reached the console's main port"
+pass "10 network policy separates broker and tools ports, and keeps the console's main port to the gateway"
 done_step 5

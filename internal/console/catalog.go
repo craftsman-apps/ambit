@@ -21,6 +21,7 @@ import (
 	"github.com/craftsman-apps/ambit/internal/identity"
 	"github.com/craftsman-apps/ambit/internal/oauth"
 	"github.com/craftsman-apps/ambit/internal/presets"
+	"github.com/craftsman-apps/ambit/internal/refusal"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -35,6 +36,8 @@ type Catalog struct {
 	Namespace string
 	// GitOps is set in GitOps mode: changes become pull requests instead of cluster writes.
 	GitOps *GitOps
+	// Version is the installed Ambit version, reported by /api/config.
+	Version string
 	// ArgoApplication (namespace/name) is the Argo CD Application that syncs the repository; the change
 	// timeline reads its sync status. Empty skips that step.
 	ArgoApplication string
@@ -61,10 +64,21 @@ type Catalog struct {
 	LastUsed    func(ctx context.Context, ids []string, from time.Time) (map[string]time.Time, error)
 	// Groups remembers group names seen at sign-in for the access rule form; nil suggests only names in rules.
 	Groups *GroupStore
+	// Approvers remembers who signed in as an approver or admin, for the request form's warning; nil means nobody is known.
+	Approvers *ApproverStore
 	// Conns serves "My connections" and the connect flow; nil when no grants namespace is configured.
 	Conns *Connections
 	// SCIM receives users from the identity provider and offboards deactivated ones; nil without Conns.
 	SCIM *SCIM
+	// CLI is the device sign-in of `ambit key create`; nil makes a new one (tests replace it to set the clock).
+	CLI     *CLISignIn
+	cliOnce sync.Once
+	// Refusals records the 401 and 403 answers of the API and the other refusals of this console (internal/refusal). nil makes one that
+	// sends to AppAudit (and logs); tests replace it.
+	Refusals    *refusal.Recorder
+	refusalOnce sync.Once
+	// TestCalls serves the test buttons of the server page; nil switches them off (console.testCalls.enabled, keys off).
+	TestCalls *TestCalls
 	// Audit searches the gateway's access logs; nil when evidence is off.
 	Audit *Audit
 	// AppAudit sends MCP app requests, decisions and refused attempts to the collector; nil when evidence is off.
@@ -99,6 +113,12 @@ type Config struct {
 	RulesVersion string       `json:"rulesVersion,omitempty"`
 	RulesSince   string       `json:"rulesSince,omitempty"`
 	Pending      *PendingMode `json:"pending,omitempty"`
+	// Version is the installed Ambit version (the chart's appVersion); the Help menu shows it and links its release notes.
+	Version string `json:"version,omitempty"`
+	// TestCalls says that the test buttons work: the console can call the gateway and keys are on.
+	TestCalls bool `json:"testCalls,omitempty"`
+	// TestModels says that the model page's "Send test call" works too: the install has an LLM address for the console.
+	TestModels bool `json:"testModels,omitempty"`
 }
 
 // PendingMode is the controller's "pending" entry of ambit-access-mode.
@@ -136,6 +156,7 @@ type ModelView struct {
 
 type RuleView struct {
 	Name        string            `json:"name"`
+	DisplayName string            `json:"displayName"`
 	Groups      []string          `json:"groups"`
 	Users       []string          `json:"users"`
 	AllSignedIn bool              `json:"allSignedIn"`
@@ -168,6 +189,9 @@ type RuleDetail struct {
 }
 
 type RuleInput struct {
+	// DisplayName is any text, 1 to 100 characters. Name is the object name: made from DisplayName unless the caller
+	// sends one (an API call, a script). An update keeps the display name when none is sent.
+	DisplayName string   `json:"displayName"`
 	Name        string   `json:"name"`
 	Groups      []string `json:"groups"`
 	Users       []string `json:"users"` // email addresses; lowercased and trimmed before saving
@@ -218,7 +242,8 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 			h(w, r, s)
 		})
 	}
-	c.registerKeys(mux, read, allow)
+	c.registerKeys(mux, auth, read, allow)
+	c.registerTestCalls(mux, allow)
 	write := func(h func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc {
 		return allow("only admins can change access rules", h, RoleAdmin)
 	}
@@ -256,6 +281,9 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 	}))
 	mux.HandleFunc("GET /api/server-requests", read(c.listRequests))
 	mux.HandleFunc("POST /api/server-requests", allow("", c.createRequest))
+	mux.HandleFunc("GET /api/server-requests/approvers", read(c.listApprovers))
+	mux.HandleFunc("POST /api/server-requests/{name}/withdraw", allow("", c.withdrawRequest))
+	mux.HandleFunc("POST /api/servers", allow("", c.addServer))
 	mux.HandleFunc("POST /api/server-requests/{name}/approve", decide(AppApproveRefused, c.approveRequest))
 	mux.HandleFunc("POST /api/server-requests/{name}/deny", decide(AppDenyRefused, c.denyRequest))
 	mux.HandleFunc("GET /api/me/access", read(c.myAccess))
@@ -363,10 +391,12 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 }
 
 func (c *Catalog) config(w http.ResponseWriter, r *http.Request, s Session) {
-	cfg := Config{Mode: "direct", Namespace: c.Namespace}
+	cfg := Config{Mode: "direct", Namespace: c.Namespace, Version: c.Version}
 	if c.GitOps != nil {
-		cfg = Config{Mode: "gitops", Namespace: c.Namespace, Repository: c.GitOps.Repository, Branch: c.GitOps.Branch}
+		cfg = Config{Mode: "gitops", Namespace: c.Namespace, Repository: c.GitOps.Repository, Branch: c.GitOps.Branch, Version: c.Version}
 	}
+	cfg.TestCalls = c.TestCalls != nil && c.Keys != nil && c.Keys.Settings.Enabled
+	cfg.TestModels = cfg.TestCalls && c.TestCalls.Gateway.llmHC != nil
 	cm := c.accessModeData(r)
 	cfg.AccessMode = cm.Data["mode"]
 	if cfg.AccessMode == "" {
@@ -421,18 +451,33 @@ func (c *Catalog) changes(w http.ResponseWriter, r *http.Request, _ Session) {
 
 // propose opens a pull request for one object and answers 202; manifest nil deletes it.
 func (c *Catalog) propose(w http.ResponseWriter, r *http.Request, s Session, verb, kind, plural, name string, spec any, labels, annotations map[string]string) {
+	pr, err := c.proposeOnce(r, s, verb, kind, plural, name, spec, labels, annotations)
+	c.writeProposed(w, s, verb, kind, name, pr, err)
+}
+
+func (c *Catalog) proposeOnce(r *http.Request, s Session, verb, kind, plural, name string, spec any, labels, annotations map[string]string) (PullRequest, error) {
 	var manifest []byte
 	if spec != nil {
 		var err error
 		if manifest, err = Manifest(kind, name, labels, annotations, spec); err != nil {
-			serverErr(w, err)
-			return
+			return PullRequest{}, err
 		}
 	}
-	pr, err := c.GitOps.Propose(r.Context(), verb, kind, plural, name, s.Email, manifest)
+	return c.GitOps.Propose(r.Context(), verb, kind, plural, name, s.Email, manifest)
+}
+
+func (c *Catalog) writeProposed(w http.ResponseWriter, s Session, verb, kind, name string, pr PullRequest, err error) {
 	var invalid *InvalidChange
 	if errors.As(err, &invalid) {
 		writeErr(w, http.StatusBadRequest, invalid.Error())
+		return
+	}
+	if errors.Is(err, ErrAlreadyInRepo) {
+		writeErr(w, http.StatusConflict, "The repository "+c.GitOps.Repository+" already has a file for "+name+": a pull request for it may be merged and not yet applied. Wait for the sync, or choose another name.")
+		return
+	}
+	if errors.Is(err, ErrNameRace) {
+		writeErr(w, http.StatusConflict, "Another pull request in "+c.GitOps.Repository+" already adds "+name+". Wait for it, or choose another name.")
 		return
 	}
 	if err != nil {
@@ -496,7 +541,7 @@ func (c *Catalog) listModels(w http.ResponseWriter, r *http.Request, s Session) 
 }
 
 func ruleView(ar v1.AccessRule) RuleView {
-	v := RuleView{Name: ar.Name, Groups: nonNil(ar.Spec.Groups), Users: nonNil(ar.Spec.Users), AllSignedIn: ar.Spec.AllSignedIn, Models: nonNil(ar.Spec.Models),
+	v := RuleView{Name: ar.Name, DisplayName: ar.Spec.DisplayName, Groups: nonNil(ar.Spec.Groups), Users: nonNil(ar.Spec.Users), AllSignedIn: ar.Spec.AllSignedIn, Models: nonNil(ar.Spec.Models),
 		Servers: ar.Spec.Servers,
 		Ready:   "Unknown", GitManaged: gitManaged(ar.Annotations), CreatedBy: ar.Annotations[createdByKey]}
 	if cond := meta.FindStatusCondition(ar.Status.Conditions, "Ready"); cond != nil {
@@ -559,13 +604,13 @@ func (c *Catalog) getRule(w http.ResponseWriter, r *http.Request, _ Session) {
 func (c *Catalog) validate(r *http.Request, in RuleInput, hasServers bool) error {
 	switch {
 	case in.AllSignedIn && (len(in.Groups) > 0 || len(in.Users) > 0):
-		return errors.New("everyone signed in already includes every group and person; remove the groups and people, or choose them instead")
+		return badField("who", "Everyone signed in already includes every group and person. Remove the groups and people, or choose them instead.")
 	case !in.AllSignedIn && len(in.Groups) == 0 && len(in.Users) == 0:
-		return errors.New("choose everyone signed in, or groups or people")
+		return badField("who", "Choose who the rule lets in: a group, a person, or everyone signed in.")
 	case len(in.Users) > 50:
-		return errors.New("name at most 50 people; use a group for more")
+		return badField("who", "Name at most 50 people. Use a group for more.")
 	case len(in.Models) == 0 && !hasServers:
-		return errors.New("choose at least one model or server")
+		return badField("canUse", "Choose at least one model or MCP server the rule gives access to.")
 	}
 	if len(in.Servers) > 0 {
 		servers, err := c.servers(r)
@@ -574,14 +619,14 @@ func (c *Catalog) validate(r *http.Request, in RuleInput, hasServers bool) error
 		}
 		for _, sa := range in.Servers {
 			if !slices.ContainsFunc(servers, func(x v1.Server) bool { return x.Name == sa.Name }) {
-				return fmt.Errorf("no server named %q", sa.Name)
+				return badField("canUse", "There is no server named %q. Reload the page.", sa.Name)
 			}
 			if sa.Tools != nil && len(sa.Tools) == 0 {
-				return fmt.Errorf("server %q: choose at least one tool, or all tools", sa.Name)
+				return badField("canUse", "Server %q: choose at least one tool, or all tools.", sa.Name)
 			}
 			for _, t := range sa.Tools {
 				if !toolRE.MatchString(t) {
-					return fmt.Errorf("server %q: %q is not a valid tool name", sa.Name, t)
+					return badField("canUse", "Server %q: %q is not a valid tool name.", sa.Name, t)
 				}
 			}
 			if err := minAboveMax(sa.Arguments); err != nil {
@@ -591,12 +636,12 @@ func (c *Catalog) validate(r *http.Request, in RuleInput, hasServers bool) error
 	}
 	for _, g := range in.Groups {
 		if !groupRE.MatchString(g) {
-			return fmt.Errorf("group %q may only contain letters, digits and . _ @ / -", g)
+			return badField("who", "The group %q may only have letters, digits and . _ @ / -.", g)
 		}
 	}
 	for _, u := range in.Users {
 		if c, ok := identity.CanonicalEmail(u); !ok || c != u || len(u) > 254 || !userRE.MatchString(u) {
-			return fmt.Errorf("%q is not an email address (lowercase letters, digits and . _ %% + - only)", u)
+			return badField("who", "%q is not an email address (lowercase letters, digits and . _ %% + - only).", u)
 		}
 	}
 	ms, _, err := c.load(r)
@@ -605,7 +650,7 @@ func (c *Catalog) validate(r *http.Request, in RuleInput, hasServers bool) error
 	}
 	for _, m := range in.Models {
 		if !slices.ContainsFunc(ms, func(x v1.Model) bool { return x.Name == m }) {
-			return fmt.Errorf("no model named %q", m)
+			return badField("canUse", "There is no model named %q. Reload the page.", m)
 		}
 	}
 	return nil
@@ -661,17 +706,43 @@ func (c *Catalog) createRule(w http.ResponseWriter, r *http.Request, s Session) 
 	canonicalUsers(&in)
 	c.ruleMu.Lock()
 	defer c.ruleMu.Unlock()
-	if !nameRE.MatchString(in.Name) {
-		writeErr(w, http.StatusBadRequest, "name must be lowercase letters, digits and dashes, starting and ending with a letter or digit")
+	if in.Name != "" && !nameRE.MatchString(in.Name) {
+		writeFieldErr(w, badField("name", "The object name must be lowercase letters, digits and dashes, starting and ending with a letter or digit, at most 63 characters."))
 		return
 	}
+	if in.DisplayName != "" || in.Name == "" {
+		var ferr *fieldError
+		if in.DisplayName, ferr = checkDisplayName("displayName", "name", in.DisplayName); ferr != nil {
+			writeFieldErr(w, ferr)
+			return
+		}
+	}
 	if err := c.validate(r, in, len(in.Servers) > 0); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeInputErr(w, err)
 		return
+	}
+	derived := in.Name == ""
+	var candidates []string
+	if derived {
+		candidates = nameCandidates(in.DisplayName, 63, "rule", randomSuffixes(3))
+		name, err := pickName(candidates, func(n string) (bool, error) {
+			err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: n}, &v1.AccessRule{})
+			return err == nil, client.IgnoreNotFound(err)
+		})
+		if err != nil {
+			if errors.Is(err, errNoFreeName) {
+				writeFieldErr(w, badField("displayName", "%s", errNoFreeName.Error()))
+			} else {
+				serverErr(w, err)
+			}
+			return
+		}
+		in.Name = name
+		candidates = candidates[slices.Index(candidates, name):]
 	}
 	ar := &v1.AccessRule{
 		ObjectMeta: metav1.ObjectMeta{Name: in.Name, Namespace: c.Namespace, Annotations: map[string]string{createdByKey: s.Email}},
-		Spec:       v1.AccessRuleSpec{Groups: in.Groups, Users: in.Users, AllSignedIn: in.AllSignedIn, Models: in.Models, Servers: in.Servers},
+		Spec:       v1.AccessRuleSpec{DisplayName: in.DisplayName, Groups: in.Groups, Users: in.Users, AllSignedIn: in.AllSignedIn, Models: in.Models, Servers: in.Servers},
 	}
 	if c.GitOps != nil {
 		var existing v1.AccessRule
@@ -682,13 +753,48 @@ func (c *Catalog) createRule(w http.ResponseWriter, r *http.Request, s Session) 
 		if !c.refuseDuplicate(w, r, ar.Spec, "") {
 			return
 		}
-		c.propose(w, r, s, "create", "AccessRule", "accessrules", in.Name, ar.Spec, ar.Labels, ar.Annotations)
+		pr, err := c.proposeOnce(r, s, "create", "AccessRule", "accessrules", in.Name, ar.Spec, ar.Labels, ar.Annotations)
+		// A derived name that another change took after the console looked: the next candidate is tried.
+		for i := 1; derived && (errors.Is(err, ErrNameRace) || errors.Is(err, ErrAlreadyInRepo)) && i < len(candidates); i++ {
+			in.Name = candidates[i]
+			// A name that a live rule has (not yet in Git) is not free: a pull request for it would replace that rule.
+			if gerr := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: in.Name}, &v1.AccessRule{}); gerr == nil {
+				err = ErrNameRace
+				continue
+			} else if !apierrors.IsNotFound(gerr) {
+				serverErr(w, gerr)
+				return
+			}
+			if !c.refuseDuplicate(w, r, ar.Spec, "") {
+				return
+			}
+			pr, err = c.proposeOnce(r, s, "create", "AccessRule", "accessrules", in.Name, ar.Spec, ar.Labels, ar.Annotations)
+		}
+		if derived && (errors.Is(err, ErrNameRace) || errors.Is(err, ErrAlreadyInRepo)) {
+			writeFieldErr(w, badField("displayName", "%s", errNoFreeName.Error()))
+			return
+		}
+		c.writeProposed(w, s, "create", "AccessRule", in.Name, pr, err)
 		return
 	}
 	if !c.refuseDuplicate(w, r, ar.Spec, "") {
 		return
 	}
-	if err := c.Client.Create(r.Context(), ar); err != nil {
+	err := c.Client.Create(r.Context(), ar)
+	// Another writer can take a name that the console derived after it looked: the next candidate is tried.
+	for i := 1; derived && apierrors.IsAlreadyExists(err) && i < len(candidates); i++ {
+		in.Name = candidates[i]
+		ar.Name, ar.ResourceVersion = in.Name, ""
+		if !c.refuseDuplicate(w, r, ar.Spec, "") {
+			return
+		}
+		err = c.Client.Create(r.Context(), ar)
+	}
+	if err != nil {
+		if apierrors.IsAlreadyExists(err) && derived {
+			writeFieldErr(w, badField("displayName", "%s", errNoFreeName.Error()))
+			return
+		}
 		if apierrors.IsAlreadyExists(err) {
 			writeErr(w, http.StatusConflict, "an access rule named "+in.Name+" already exists")
 			return
@@ -735,10 +841,18 @@ func (c *Catalog) updateRule(w http.ResponseWriter, r *http.Request, s Session) 
 		servers = in.Servers
 	}
 	if err := c.validate(r, in, len(servers) > 0); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeInputErr(w, err)
 		return
 	}
-	ar.Spec = v1.AccessRuleSpec{Groups: in.Groups, Users: in.Users, AllSignedIn: in.AllSignedIn, Models: in.Models, Servers: servers}
+	display := ar.Spec.DisplayName
+	if in.DisplayName != "" {
+		var ferr *fieldError
+		if display, ferr = checkDisplayName("displayName", "name", in.DisplayName); ferr != nil {
+			writeFieldErr(w, ferr)
+			return
+		}
+	}
+	ar.Spec = v1.AccessRuleSpec{DisplayName: display, Groups: in.Groups, Users: in.Users, AllSignedIn: in.AllSignedIn, Models: in.Models, Servers: servers}
 	if !c.refuseDuplicate(w, r, ar.Spec, ar.Name) {
 		return
 	}

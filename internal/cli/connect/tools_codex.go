@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -186,16 +187,30 @@ type tomlOp struct {
 	pad           bool
 }
 
+// quotedString is s as a TOML basic string or a YAML double-quoted string. A JSON string is both, except that TOML and
+// YAML refuse a raw DEL, and YAML the C1 controls (a model ID can hold any character, #547).
+func quotedString(s string) string {
+	var b strings.Builder
+	for _, r := range marshalString(s) {
+		if r >= 0x7f && r <= 0x9f { // DEL and the C1 controls: YAML refuses most of them, and reads U+0085 as a line break
+			fmt.Fprintf(&b, `\u%04x`, r)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func codexProviderLines(in Input) []string {
 	return []string{
 		"[model_providers.ambit]",
 		`name = "Ambit"`,
-		"base_url = " + marshalString(in.URL+"/v1"),
+		"base_url = " + quotedString(in.URL+"/v1"),
 		`wire_api = "responses"`,
 		"",
 		"[model_providers.ambit.auth]",
-		"command = " + marshalString(in.AmbitPath),
-		`args = ["key", "print", "--url", ` + marshalString(in.URL) + `]`,
+		"command = " + quotedString(in.AmbitPath),
+		`args = ["key", "print", "--url", ` + quotedString(in.URL) + `]`,
 	}
 }
 
@@ -247,7 +262,7 @@ func PlanCodex(in Input) (*Plan, error) {
 	var top []string
 	for _, k := range []struct{ key, want string }{{"model", in.Model}, {"model_provider", "ambit"}} {
 		v, ok := origMap[k.key]
-		newLine := k.key + " = " + marshalString(k.want)
+		newLine := k.key + " = " + quotedString(k.want)
 		switch {
 		case !ok:
 			top = append(top, newLine)
@@ -266,12 +281,16 @@ func PlanCodex(in Input) (*Plan, error) {
 	if mp, ok := origMap["model_providers"].(map[string]any); ok {
 		if _, ok := mp["ambit"]; ok {
 			if !decided(func(l string) bool {
-				h := headerPath(strings.TrimSpace(l))
-				return strings.HasPrefix(strings.TrimSpace(l), "[") && len(h) >= 2 && h[0] == "model_providers" && h[1] == "ambit"
+				t := strings.TrimSpace(l)
+				h := headerPath(t)
+				if strings.HasPrefix(t, "[") {
+					return len(h) >= 2 && h[0] == "model_providers" && h[1] == "ambit"
+				}
+				return len(ambitKeyPath(nil, l)) > 0 || len(ambitKeyPath([]string{"model_providers"}, l)) > 0
 			}) {
 				p.Conflicts = append(p.Conflicts, Conflict{What: "[model_providers.ambit] already exists", Why: "Ambit adds a table of that name"})
 			}
-			ranges := ambitTableRanges(lines, headers)
+			ranges := append(ambitTableRanges(lines, headers), ambitKeyRanges(lines, headers)...)
 			if len(ranges) == 0 && in.Force {
 				return nil, fmt.Errorf("%s defines model_providers.ambit in a way ambit cannot edit — change it by hand, then run the command again", in.Path)
 			}
@@ -308,6 +327,14 @@ func PlanCodex(in Input) (*Plan, error) {
 		return nil, fmt.Errorf("ambit could not edit %s safely (the result would not read as intended); nothing was changed — add the Ambit provider by hand", in.Path)
 	}
 
+	// Codex 0.134.0 and later refuses codex --profile <name> while config.toml has a [profiles.<name>] table.
+	if pr, ok := origMap["profiles"].(map[string]any); ok {
+		for _, cp := range CodexProfiles(in.ModelIDs()) {
+			if _, ok := pr[cp.Name]; ok {
+				p.Warnings = append(p.Warnings, "config.toml has the old table [profiles."+cp.Name+"]: Codex refuses codex --profile "+cp.Name+" while it exists; move its settings into "+cp.Name+".config.toml")
+			}
+		}
+	}
 	p.After = after
 	p.Record = FileRecord{Path: in.Path, Created: !in.Exists, Blocks: recs, Wrote: wrote}
 	if in.Prev != nil && in.Exists { // a disconnect restores the very first state
@@ -370,6 +397,62 @@ func ambitTableRanges(lines []line, hs []tomlHeader) [][2]int {
 			continue
 		}
 		out = append(out, [2]int{h.line, end})
+	}
+	return out
+}
+
+// ambitKeyPath returns the full key path of a "key = value" line in the table tablePath when it is inside
+// model_providers.ambit (a dotted key such as model_providers.ambit.base_url = "x", or ambit = { ... } in the
+// table [model_providers]); otherwise nil.
+func ambitKeyPath(tablePath []string, text string) []string {
+	if isComment(text) || strings.HasPrefix(strings.TrimLeft(text, " \t"), "[") {
+		return nil
+	}
+	end, q := -1, byte(0)
+	for j := 0; j < len(text) && end < 0; j++ {
+		switch c := text[j]; {
+		case q != 0:
+			if c == '\\' && q == '"' {
+				j++
+			} else if c == q {
+				q = 0
+			}
+		case c == '"' || c == '\'':
+			q = c
+		case c == '=':
+			end = j
+		}
+	}
+	if end < 0 {
+		return nil
+	}
+	full := append(slices.Clone(tablePath), headerPath("["+text[:end]+"]")...)
+	if len(full) < 2 || full[0] != "model_providers" || full[1] != "ambit" {
+		return nil
+	}
+	return full
+}
+
+// ambitKeyRanges are the line ranges of single lines outside the Ambit tables that set keys of model_providers.ambit
+// (dotted keys, or an inline table). A value over several lines is not seen here: the check after the edit refuses it.
+func ambitKeyRanges(lines []line, hs []tomlHeader) [][2]int {
+	skip := ambitTableRanges(lines, hs)
+	var out [][2]int
+	var table []string
+	next := 0
+	for i, l := range lines {
+		for next < len(hs) && hs[next].line <= i {
+			table = hs[next].path
+			next++
+		}
+		if slices.ContainsFunc(skip, func(r [2]int) bool { return i >= r[0] && i < r[1] }) || ambitKeyPath(table, l.text) == nil {
+			continue
+		}
+		if n := len(out); n > 0 && out[n-1][1] == i {
+			out[n-1][1] = i + 1
+			continue
+		}
+		out = append(out, [2]int{i, i + 1})
 	}
 	return out
 }
@@ -446,6 +529,7 @@ func UnplanBlocks(rec *FileRecord, current []byte, exists bool) (*Disconnected, 
 		return nil, err
 	}
 	r.Notes, _ = removeBlocks(t, rec)
+	r.Left = len(r.Notes) // every note of removeBlocks is a block that was edited
 	r.After = t.Bytes()
 	if rec != nil && rec.Created && len(r.After) == 0 {
 		r.Delete, r.RemoveDirs = true, rec.Dirs

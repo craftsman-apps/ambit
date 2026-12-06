@@ -189,6 +189,25 @@ gitops:
 
 The directory layout, the Argo CD health check and an example Application are in [`deploy/argocd`](https://github.com/craftsman-apps/ambit/tree/main/deploy/argocd) in the repository.
 
+## Keep the callers' addresses
+
+By default the Gateway Service has `externalTrafficPolicy: Cluster`. A node can then send a request on to a Gateway pod on another node and replaces the caller's address with its own. The console then sees a node's address, not the person's. To keep the real address, set:
+
+```yaml
+gateway:
+  service:
+    externalTrafficPolicy: Local
+```
+
+What changes with `Local`:
+
+- The console sees the real address of callers that reach the Gateway from outside the cluster by a public address. The device sign-in page (`/cli`) shows it, the history of keys records it, and the per-address limit for `ambit key create` counts each such address on its own ([API keys](api-keys.md#how-ambit-key-create-signs-in)). Callers on private addresses (an office network, a VPN to an internal load balancer) still share one address view: they get the shared-address page text and no per-address limit.
+- The private MCP route checks the source ranges of agent keys against this address. With `Local` it is the caller's real address, not a node's, so review those ranges before you switch.
+- Traffic reaches only nodes that run a Gateway pod. The load balancer must health-check the nodes, so that it sends no traffic to a node without a pod (cloud load balancers do this with the Service's health check port).
+- On some setups (for example a `NodePort` or a kind cluster with a fixed node port) a connection to a node without a Gateway pod fails.
+
+Use `Local` when your load balancer keeps the caller's address and people reach the console from outside the cluster, and you want the real address on the sign-in page and in the records. Keep `Cluster` when you cannot check the load balancer's health checks. The setting has no effect with `gateway.service.type: ClusterIP`. The public front door has the same setting, `frontDoor.service.externalTrafficPolicy` ([Front door](front-door.md)).
+
 ## HTTPS
 
 Create a TLS Secret of type `kubernetes.io/tls` that covers `console.host`, `llm.host` and, if MCP is on, `mcp.host` (for example with cert-manager), and name it in the values:
@@ -208,14 +227,17 @@ Agents that run on the internet (Grok Bot, Copilot Studio, AWS AgentCore, Cloudf
 
 ## Upgrade and uninstall
 
-Read [Upgrading](upgrading.md) before each upgrade. With the CLI of the new version:
+Read [Upgrading](upgrading.md) before each upgrade. One command updates the CLI and the cluster and keeps your settings
+(`ambit update` is the same command):
 
 ```sh
-ambit upgrade -f values.yaml
+ambit upgrade
 ```
 
-It finds the releases (also ones you installed with Helm), applies the dependency CRDs, upgrades `ambit-crds`, then
-`ambit`, waits and runs the production checklist. With Helm only, apply the new release's dependency CRDs and upgrade
+It updates the CLI when a newer release exists (it asks first), then finds the releases (also ones you installed with Helm),
+applies the dependency CRDs, upgrades `ambit-crds`, then `ambit`, waits and runs the production checklist. With
+`ambit upgrade -f values.yaml` the files replace all values, which is right when `values.yaml` in your repository is the one
+source of your settings. With Helm only, apply the new release's dependency CRDs and upgrade
 the CRD chart first, then Ambit:
 
 ```sh
@@ -248,7 +270,7 @@ Helm refuses `audit` when `evidence.enabled` is `false`. Only a change of this v
 - `gateway.replicas` is 2 or more. With two replicas the chart also adds a PodDisruptionBudget. A rolling update starts one extra pod first, so the nodes need room for one more.
 - `bootstrapAdmin.enabled` is `false` after company sign-in works.
 - `console.url` and all hosts use HTTPS, and `gateway.tls` is set.
-- `evidence.enabled` is `true`, with a `retention` that fits your rules. Check that audit records reach ClickHouse.
+- `evidence.enabled` is `true`, with a `retention` that fits your rules. Check that audit records reach ClickHouse. **The default is `false`, and then no request is recorded durably, refused requests included**: there is no Audit page, no usage history and no evidence export, and only pod logs remain (lost when a pod restarts). `ambit check` warns about it (H6), and `ambit check --production` fails (P4).
 - `limits.enabled` is `true`, and you decided `limits.failureMode`: `FailOpen` (the default) lets requests pass uncounted when the budget store is down; `FailClosed` refuses them.
 - Budget counters survive a restart only with an external Valkey that has persistence. The Valkey in the chart has none.
 - `protection.enabled` is `true` if you use MCP servers, for tool pinning and masking of personal data.

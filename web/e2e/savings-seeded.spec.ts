@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { goTo } from "./nav";
 
 // The Savings and Usage pages on records that look like real use (test/savings-seed/seed.sh: most people in one
 // group, one in ten in two). Skipped unless SAVINGS_SEEDED=1. With SCREENSHOT_DIR it saves a screenshot of each page.
@@ -15,7 +16,7 @@ test("Savings and Usage on seeded records", async ({ page }) => {
   await page.getByRole("button", { name: "Login" }).click();
   await expect(page.getByTestId("signed-in-as")).toHaveText("Signed in as admin (bootstrap)");
 
-  await page.getByRole("link", { name: "Savings" }).click();
+  await goTo(page, "Savings");
   await expect(page.getByRole("heading", { name: "Savings", level: 1 })).toBeVisible();
   const days = page.getByRole("table", { name: "Dollars saved per day" }).locator("tbody tr td:first-child");
   await expect(days.first()).toBeVisible();
@@ -29,9 +30,19 @@ test("Savings and Usage on seeded records", async ({ page }) => {
   expect(shares.reduce((a, b) => a + b, 0)).toBeGreaterThan(100);
   if (dir) await page.screenshot({ path: `${dir}/savings-after.png`, fullPage: true });
 
-  await page.getByRole("link", { name: "Usage" }).click();
+  await goTo(page, "Usage");
   await expect(page.getByRole("heading", { name: "Usage", level: 1 })).toBeVisible();
-  await expect(page.getByRole("table").locator("tbody tr").first()).toBeVisible();
-  expect(new Set(await page.getByRole("table").locator("tbody tr td:nth-child(2)").allInnerTexts())).toEqual(new Set(["eng", "support", "ml-research"]));
+  // The seeded records reach the usage summary through its view: the Group tab lists the groups. If the summary table does
+  // not exist yet, the page shows the old answer (requests per group and day) with a note.
+  await expect(page.getByTestId("tiles").or(page.getByTestId("usage-fallback"))).toBeVisible();
+  const groups = new Set(["eng", "support", "ml-research"]);
+  if (await page.getByTestId("tiles").isVisible()) {
+    await page.getByRole("tab", { name: "Group", exact: true }).click();
+    await expect(page.getByTestId("table-group")).toBeVisible();
+    const names = new Set(await page.getByTestId("row-group").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-name"))));
+    for (const g of groups) expect(names.has(g)).toBe(true);
+  } else {
+    expect(new Set(await page.getByTestId("usage-fallback").locator("tbody tr td:nth-child(2)").allInnerTexts())).toEqual(groups);
+  }
   if (dir) await page.screenshot({ path: `${dir}/usage-after.png`, fullPage: true });
 });

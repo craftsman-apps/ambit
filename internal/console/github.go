@@ -175,13 +175,24 @@ func (g *GitHub) api(ctx context.Context, method, path string, in, out any) erro
 type FileChange struct {
 	Path    string
 	Content []byte
+	// MustBeNew makes the call fail with ErrAlreadyInRepo when the file exists: a create or add must not replace a merged
+	// object that the cluster does not show yet (Argo CD has not synced it).
+	MustBeNew bool
 }
+
+// ErrBranchExists means the branch of a change exists already (another change of the same name in the same second).
+var ErrBranchExists = errors.New("the branch already exists")
+
+// ErrAlreadyInRepo means a create found the file already in the repository.
+var ErrAlreadyInRepo = errors.New("the repository already has a file for this object")
 
 // OpenPullRequest commits the change on a new branch off the base branch and opens a pull request.
 // ponytail: one file per pull request, which is all the console proposes today; use the Git data
 // API (trees) when a change needs several files in one commit.
 func (g *GitHub) OpenPullRequest(ctx context.Context, branch, title, body string, f FileChange) (PullRequest, error) {
 	repo := "/repos/" + g.Repository
+	// The head of the base branch first, then the file at that commit: the branch starts at the commit the file was read from,
+	// so a manifest that lands on the base branch in between cannot leave the branch and the file out of step (#526).
 	var ref struct {
 		Object struct {
 			SHA string `json:"sha"`
@@ -190,16 +201,23 @@ func (g *GitHub) OpenPullRequest(ctx context.Context, branch, title, body string
 	if err := g.api(ctx, http.MethodGet, repo+"/git/ref/heads/"+url.PathEscape(g.Branch), nil, &ref); err != nil {
 		return PullRequest{}, fmt.Errorf("read branch %s: %w", g.Branch, err)
 	}
-	if err := g.api(ctx, http.MethodPost, repo+"/git/refs", map[string]string{"ref": "refs/heads/" + branch, "sha": ref.Object.SHA}, nil); err != nil {
-		return PullRequest{}, fmt.Errorf("create branch %s: %w", branch, err)
-	}
 	var existing struct {
 		SHA string `json:"sha"`
 	}
 	contents := repo + "/contents/" + escapePath(f.Path)
-	err := g.api(ctx, http.MethodGet, contents+"?ref="+url.QueryEscape(g.Branch), nil, &existing)
+	err := g.api(ctx, http.MethodGet, contents+"?ref="+url.QueryEscape(ref.Object.SHA), nil, &existing)
 	if err != nil && !isNotFound(err) {
 		return PullRequest{}, fmt.Errorf("read %s: %w", f.Path, err)
+	}
+	if f.MustBeNew && existing.SHA != "" {
+		return PullRequest{}, fmt.Errorf("%s: %w", f.Path, ErrAlreadyInRepo)
+	}
+	if err := g.api(ctx, http.MethodPost, repo+"/git/refs", map[string]string{"ref": "refs/heads/" + branch, "sha": ref.Object.SHA}, nil); err != nil {
+		var ae *apiError
+		if errors.As(err, &ae) && ae.Status == http.StatusUnprocessableEntity {
+			return PullRequest{}, fmt.Errorf("create branch %s: %w", branch, ErrBranchExists)
+		}
+		return PullRequest{}, fmt.Errorf("create branch %s: %w", branch, err)
 	}
 	change := map[string]any{"message": title, "branch": branch}
 	if existing.SHA != "" {
@@ -278,6 +296,24 @@ func (g *GitHub) OpenPullRequestFiles(ctx context.Context, branch, title, body s
 	}
 	if err := g.api(ctx, http.MethodGet, repo+"/git/ref/heads/"+escapePath(g.Branch), nil, &ref); err != nil {
 		return PullRequest{}, fmt.Errorf("read branch %s: %w", g.Branch, err)
+	}
+	// A new branch only: a retry (the branch exists, above) is not checked again, and its files stay as they were. A file
+	// that is on the base branch already, merged and not yet applied by Argo CD, must not be replaced by the add. The files
+	// are read at the commit that the new commit is built on, so a merge in between cannot slip past the check.
+	for _, f := range files {
+		if !f.MustBeNew {
+			continue
+		}
+		var existing struct {
+			SHA string `json:"sha"`
+		}
+		err := g.api(ctx, http.MethodGet, repo+"/contents/"+escapePath(f.Path)+"?ref="+url.QueryEscape(ref.Object.SHA), nil, &existing)
+		if err != nil && !isNotFound(err) {
+			return PullRequest{}, fmt.Errorf("read %s: %w", f.Path, err)
+		}
+		if existing.SHA != "" {
+			return PullRequest{}, fmt.Errorf("%s: %w", f.Path, ErrAlreadyInRepo)
+		}
 	}
 	var base struct {
 		Tree struct {
@@ -360,26 +396,61 @@ func (g *GitHub) PullRequestByBranch(ctx context.Context, branch string) (PullRe
 }
 
 // OpenPullRequests lists the console's open pull requests (branches named ambit/...), newest first.
+// It reads every page (up to 1000 open pull requests): a name race must see an older pull request behind many newer ones.
 func (g *GitHub) OpenPullRequests(ctx context.Context) ([]PullRequest, error) {
-	var prs []struct {
-		Number  int    `json:"number"`
-		HTMLURL string `json:"html_url"`
-		Title   string `json:"title"`
-		Head    struct {
-			Ref string `json:"ref"`
-		} `json:"head"`
-		Body string `json:"body"`
-	}
-	if err := g.api(ctx, http.MethodGet, "/repos/"+g.Repository+"/pulls?state=open&per_page=100&base="+url.QueryEscape(g.Branch), nil, &prs); err != nil {
-		return nil, err
-	}
 	out := []PullRequest{}
-	for _, p := range prs {
-		if strings.HasPrefix(p.Head.Ref, branchPrefix) {
-			out = append(out, PullRequest{Number: p.Number, URL: p.HTMLURL, Title: p.Title, Branch: p.Head.Ref, Author: requestedBy(p.Body)})
+	for page := 1; page <= 10; page++ {
+		var prs []struct {
+			Number  int    `json:"number"`
+			HTMLURL string `json:"html_url"`
+			Title   string `json:"title"`
+			Head    struct {
+				Ref  string `json:"ref"`
+				Repo *struct {
+					ID int64 `json:"id"`
+				} `json:"repo"` // null when the fork was deleted
+			} `json:"head"`
+			Base struct {
+				Repo *struct {
+					ID int64 `json:"id"`
+				} `json:"repo"`
+			} `json:"base"`
+			Body string `json:"body"`
+		}
+		if err := g.api(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/pulls?state=open&per_page=100&page=%d&base=%s", g.Repository, page, url.QueryEscape(g.Branch)), nil, &prs); err != nil {
+			return nil, err
+		}
+		for _, p := range prs {
+			// A pull request from a fork can have any branch name: only a branch of this repository is the console's. The
+			// repositories are compared by their IDs, which a rename of the configuration repository does not change.
+			if strings.HasPrefix(p.Head.Ref, branchPrefix) && p.Head.Repo != nil && p.Base.Repo != nil && p.Head.Repo.ID != 0 && p.Head.Repo.ID == p.Base.Repo.ID {
+				out = append(out, PullRequest{Number: p.Number, URL: p.HTMLURL, Title: p.Title, Branch: p.Head.Ref, Author: requestedBy(p.Body)})
+			}
+		}
+		if len(prs) < 100 {
+			break
 		}
 	}
 	return out, nil
+}
+
+// ReadFile reads a file of the repository at a branch (or commit); found is false when the file is not there.
+func (g *GitHub) ReadFile(ctx context.Context, ref, filePath string) (content []byte, found bool, err error) {
+	var f struct {
+		Content  string `json:"content"`
+		Encoding string `json:"encoding"`
+	}
+	if err := g.api(ctx, http.MethodGet, "/repos/"+g.Repository+"/contents/"+escapePath(filePath)+"?ref="+url.QueryEscape(ref), nil, &f); err != nil {
+		if isNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("read %s: %w", filePath, err)
+	}
+	if f.Encoding != "base64" {
+		return nil, false, fmt.Errorf("read %s: unexpected encoding %q", filePath, f.Encoding)
+	}
+	b, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(f.Content, "\n", ""))
+	return b, err == nil, err
 }
 
 // PullRequestState reads one pull request of the configuration repository.
@@ -394,16 +465,21 @@ func (g *GitHub) PullRequestState(ctx context.Context, number int) (PullRequestS
 		MergedAt       time.Time `json:"merged_at"`
 		Head           struct {
 			Ref  string `json:"ref"`
-			Repo struct {
-				FullName string `json:"full_name"`
-			} `json:"repo"`
+			Repo *struct {
+				ID int64 `json:"id"`
+			} `json:"repo"` // null when the fork was deleted
 		} `json:"head"`
+		Base struct {
+			Repo *struct {
+				ID int64 `json:"id"`
+			} `json:"repo"`
+		} `json:"base"`
 		Body string `json:"body"`
 	}
 	if err := g.api(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", g.Repository, number), nil, &p); err != nil {
 		return PullRequestState{}, err
 	}
-	if !strings.EqualFold(p.Head.Repo.FullName, g.Repository) { // the console never opens one from a fork
+	if p.Head.Repo == nil || p.Base.Repo == nil || p.Head.Repo.ID == 0 || p.Head.Repo.ID != p.Base.Repo.ID { // the console never opens one from a fork
 		p.Head.Ref = ""
 	}
 	st := PullRequestState{PullRequest: PullRequest{Number: p.Number, URL: p.HTMLURL, Title: p.Title, Branch: p.Head.Ref, Author: requestedBy(p.Body)},

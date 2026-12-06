@@ -34,11 +34,29 @@ type KeyEvent struct {
 	KeyID  string    `json:"keyId"`
 	Email  string    `json:"email"`
 	Detail string    `json:"detail"`
+	// KeyName and KeyPrefix say which key an event is about, so the History can name a key that is deleted since.
+	// Events written before 0.7.0 have neither.
+	KeyName   string `json:"keyName,omitempty"`
+	KeyPrefix string `json:"keyPrefix,omitempty"`
+}
+
+func eventFrom(at time.Time, d map[string]string) KeyEvent {
+	return KeyEvent{At: at, Actor: d["actor"], Action: d["action"], KeyID: d["keyId"], Email: d["email"], Detail: d["detail"], KeyName: d["keyName"], KeyPrefix: d["keyPrefix"]}
 }
 
 // event records one key change as its own ConfigMap, never holding the key or its hash. Failure to record is
 // logged, not fatal: the change already happened. Call it holding s.mu.
 func (s *KeyService) event(ctx context.Context, actor, action, keyID, email, detail string) {
+	s.eventData(ctx, map[string]string{"actor": actor, "action": action, "keyId": keyID, "email": email, "detail": detail})
+}
+
+// keyEvent is event for a change of key k: it also records the key's name and display prefix (never the key or its hash).
+func (s *KeyService) keyEvent(ctx context.Context, actor, action string, k Key, email, detail string) {
+	s.eventData(ctx, map[string]string{"actor": actor, "action": action, "keyId": k.ID, "email": email, "detail": detail, "keyName": k.Name, "keyPrefix": k.Prefix})
+}
+
+func (s *KeyService) eventData(ctx context.Context, data map[string]string) {
+	actor, action, keyID, email, detail := data["actor"], data["action"], data["keyId"], data["email"], data["detail"]
 	at := s.now()
 	s.seq++
 	suffix, _ := newKeyID()
@@ -46,7 +64,7 @@ func (s *KeyService) event(ctx context.Context, actor, action, keyID, email, det
 		Name: fmt.Sprintf("ambit-key-event-%010d-%06d-%s", at.Unix(), s.seq%1000000, suffix), Namespace: s.Namespace,
 		Labels:      map[string]string{keyEventLabel: "true"},
 		Annotations: map[string]string{keyEventAtAnn: at.Format(time.RFC3339), keyEventActionAnn: action}},
-		Data: map[string]string{"actor": actor, "action": action, "keyId": keyID, "email": email, "detail": detail}}
+		Data: data}
 	if err := s.Client.Create(ctx, cm); err != nil {
 		slog.Error("key event not recorded", "action", action, "key", keyID, "err", err)
 	}
@@ -113,8 +131,7 @@ func (s *KeyService) eventsWhere(ctx context.Context, keep func(action string) b
 	out := make([]KeyEvent, 0, len(kept))
 	for _, cm := range kept {
 		at, _ := time.Parse(time.RFC3339, cm.Annotations[keyEventAtAnn])
-		d := cm.Data
-		out = append(out, KeyEvent{At: at, Actor: d["actor"], Action: d["action"], KeyID: d["keyId"], Email: d["email"], Detail: d["detail"]})
+		out = append(out, eventFrom(at, cm.Data))
 	}
 	return out, nil
 }
@@ -131,7 +148,7 @@ func (s *KeyService) EventsBetween(ctx context.Context, from, to time.Time, acti
 		for _, cm := range l.Items {
 			at, err := time.Parse(time.RFC3339, cm.Annotations[keyEventAtAnn])
 			if d := cm.Data; err == nil && !at.Before(from) && at.Before(to) && slices.Contains(actions, d["action"]) {
-				out = append(out, KeyEvent{At: at, Actor: d["actor"], Action: d["action"], KeyID: d["keyId"], Email: d["email"], Detail: d["detail"]})
+				out = append(out, eventFrom(at, d))
 			}
 		}
 		if cont = l.Continue; cont == "" {
@@ -172,4 +189,51 @@ func (s *KeyService) cleanupEvents(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// DeletedKey is one key that an agent stop deleted: the agent it belonged to and the time of the stop.
+type DeletedKey struct {
+	Agent string
+	At    time.Time
+}
+
+// KeyAgentWindow is how long after a stop a call with a key of that prefix is still named after the agent: the key may still
+// be used by a client that does not know it was deleted. A longer match is more likely a key of someone else with the same
+// first 10 characters (4 random characters follow "ambit_").
+const KeyAgentWindow = 30 * 24 * time.Hour
+
+// AgentKeyPrefixes lists, by displayed prefix, the keys that an agent stop deleted (event agent-stop-key, which keeps the
+// prefix since 0.7.0), for the kept history. The prefix is only the first 10 characters of a key, and the record of a call has
+// no more, so the match is a hint (NameKeyAgent), not a proof (docs/audit.md).
+func (s *KeyService) AgentKeyPrefixes(ctx context.Context) (map[string][]DeletedKey, error) {
+	now := s.now()
+	events, err := s.EventsBetween(ctx, now.Add(-eventRetention), now.Add(time.Hour), "agent-stop-key")
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]DeletedKey{}
+	for _, e := range events {
+		agent := strings.TrimPrefix(e.Detail, "agent=")
+		if e.KeyPrefix == "" || agent == e.Detail || agent == "" {
+			continue
+		}
+		out[e.KeyPrefix] = append(out[e.KeyPrefix], DeletedKey{Agent: agent, At: e.At})
+	}
+	return out, nil
+}
+
+// NameKeyAgent is the agent whose deleted key a call probably used: a key of that prefix was deleted by a stop before the call
+// and no more than KeyAgentWindow earlier. When the keys of two agents fit, it names neither.
+func NameKeyAgent(keys []DeletedKey, at time.Time) string {
+	agent := ""
+	for _, k := range keys {
+		if at.Before(k.At) || at.After(k.At.Add(KeyAgentWindow)) {
+			continue
+		}
+		if agent != "" && agent != k.Agent {
+			return ""
+		}
+		agent = k.Agent
+	}
+	return agent
 }

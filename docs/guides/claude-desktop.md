@@ -18,7 +18,7 @@ Anthropic's page [Deploy Claude Desktop on 3P with an LLM gateway](https://claud
 | What Claude Desktop needs | What Ambit does | Checked |
 |---|---|---|
 | `POST /v1/messages`, with streaming and tool use (required) | Serves it for models of your `Model` objects. | `curl`, 2026-10-15 |
-| `GET /v1/models` (optional). If it exists, Claude Desktop lists the models it returns. If not, you set `inferenceModels`. | Serves it. It returns the models that exist in the cluster, as `{"data":[{"id":...}]}`. | `curl`, 2026-10-15 |
+| `GET /v1/models` (optional). If it exists, Claude Desktop lists the models it returns. If not, you set `inferenceModels`. | Serves it. It returns the models that the key may use under the access rules, as `{"data":[{"id":...}]}`. | `curl`, 2026-10-15 |
 | The credential as `Authorization: Bearer <key>` (default) or `x-api-key: <key>` (setting `inferenceGatewayAuthScheme`) | Accepts both. A personal key starts with `ambit_`. | `curl`, 2026-10-15 |
 | `cache_control` fields should reach the provider | Ambit forwards the request to the provider. Whether a provider uses the fields depends on the provider and the model. | Request with `cache_control` accepted; no cache hit seen with the free model |
 
@@ -33,7 +33,7 @@ What to know before you start:
 ## Before you start
 
 1. An Ambit install with a model and an access rule that allows the person's group, as in the [Quick start](../quick-start.md) or [Different models for different teams](models-per-team.md).
-2. A personal API key with the scope **LLM** (or **LLM and MCP**). Make it in the console under **Keys**, as in [Connect your coding agents](coding-tools.md#before-you-start). The console shows the key once.
+2. A personal API key with the scope **LLM** (or **LLM and MCP**). Make it in the console under **My keys**, as in [Connect your coding agents](coding-tools.md#before-you-start). The console shows the key once.
 3. The LLM address of your install. These examples use the quick-start address `http://llm.localtest.me:8080` and the model `nvidia/nemotron-3-super-120b-a12b:free`. Replace both.
 4. Claude Desktop, installed from [claude.com/download](https://claude.com/download). Third-party mode needs a version that has the keys below; the keys were added in versions 1.2581.0 to 2.110.0 ([configuration reference](https://claude.com/docs/third-party/claude-desktop/configuration)).
 
@@ -137,7 +137,7 @@ When the key ends or is revoked, the gateway answers 403 and the person stores a
 
 ## Models
 
-If the gateway serves `GET /v1/models`, Claude Desktop lists the models it returns. Ambit returns only the models of its `Model` objects, so with one model the list is one entry. To choose the list yourself, set `inferenceModels`. Each `name` must be the exact ID that `/v1/models` returns ([`inferenceModels`](https://claude.com/docs/third-party/claude-desktop/configuration#inferencemodels)):
+If the gateway serves `GET /v1/models`, Claude Desktop lists the models it returns. Ambit returns only the models that the person's key may use under the access rules, so with one allowed model the list is one entry. Claude Desktop's own discovery shows only model IDs that are recognizably Claude, so a model such as `nvidia/nemotron-3-super-120b-a12b:free` is not in its picker unless you set `inferenceModels`. To choose the list yourself, set `inferenceModels`. Each `name` must be the exact ID that `/v1/models` returns ([`inferenceModels`](https://claude.com/docs/third-party/claude-desktop/configuration#inferencemodels)):
 
 ```json
 [

@@ -1,12 +1,109 @@
 # Upgrading
 
-For what each release changes, read the [release notes](https://ambitproject.dev/releases).
+For what each release changes, read the [release notes](https://ambitproject.dev/releases). Before an upgrade, `ambit status` shows the installed versions, the settings and the workloads (add `--local` for a cluster that `ambit local up` made); after it, run it again.
 
-`ambit upgrade -f values.yaml` does the upgrade in the right order (the dependency CRDs, `ambit-crds`, `ambit`) and
-lists the sections below that apply to your upgrade. It writes ordinary Helm releases, so `ambit upgrade` and
-`helm upgrade` are interchangeable, and `helm rollback` works on both. A release left in `pending-install` or
-`pending-upgrade` (a laptop that stopped in the middle of an upgrade) is refused; see
-[ambit upgrade](cli.md#ambit-upgrade) for `--recover-pending`.
+## Update in one step
+
+```sh
+ambit upgrade
+```
+
+`ambit update` is the same command. It looks for a newer release, updates this CLI with the package manager that installed
+it (Homebrew, npm, Scoop or winget; for a downloaded file or `npx` it prints the exact command and stops), asks first, and
+lets the new CLI upgrade the cluster. The cluster step does the upgrade in the right order (the dependency CRDs,
+`ambit-crds`, `ambit`), **keeps the Helm values that you set** (the question lists their names), and lists the sections
+below that apply to your upgrade. It writes ordinary Helm releases, so `ambit upgrade` and `helm upgrade` are
+interchangeable, and `helm rollback` works on both. `ambit upgrade --dry-run` shows what would change and changes nothing.
+A release left in `pending-install` or `pending-upgrade` (a laptop that stopped in the middle of an upgrade) is refused,
+because someone else may still be working on it; see [ambit upgrade](cli.md#ambit-upgrade) for `--recover-pending`. Only on a
+cluster that `ambit local up` made (`--local`) is such a release recovered without a flag.
+
+After `ambit upgrade` (or `ambit update`), run `ambit connect <tool> --url <llm address>` again, without `--model` and with the other flags you used before (for example `--mcp-url`: a connect without it takes the MCP entry out), to refresh the model list of a coding tool that does not read it from the gateway (opencode, Kilo Code, pi): it writes the models that your key may use now. See [Which models a tool shows](guides/coding-tools.md#which-models-a-tool-shows).
+
+Which values stay:
+
+| You run | The values |
+|---|---|
+| `ambit upgrade` (or `--reuse-values`) | the values stored in the release stay |
+| `ambit upgrade -f values.yaml` | the files **replace** all values (a value that is not in them goes back to the default). Use this when a file in your repository is the one source of your values (GitOps). |
+| `ambit upgrade --reuse-values -f change.yaml` | the stored values stay, and the file changes what it names |
+
+## A local install: upgrade, and change one setting
+
+A cluster that `ambit local up` made is upgraded with `--local` (whatever your current kubectl context is):
+
+```sh
+ambit status --local        # what runs now, and which version
+ambit upgrade --local       # the CLI first, then the cluster; your settings stay
+```
+
+It upgrades both charts, usually in under a minute, and keeps your servers, access rules, agents and audit records.
+**Do not use `ambit local up` for this.** It creates and repairs the cluster, and it applies its quick-start values every
+time, so a value that you changed later (for example `protection.enabled`) is reset.
+
+To change one setting on a local install, put it in a small file and layer it over the stored values. This example turns
+on the guard, which masks card numbers, emails and national IDs in tool results (the quick-start install has it off, so
+the masking that [Concepts](concepts.md#masking) describes does not happen until you do):
+
+```sh
+cat > guard.yaml <<'EOF'
+protection:
+  enabled: true
+EOF
+ambit upgrade --local --reuse-values -f guard.yaml
+```
+
+Without `--reuse-values`, `-f` replaces all values: your other settings would go back to the defaults of the chart. After
+the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard` runs. To turn it off again, put
+`enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
+on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
+
+## To the release with refusal reasons (0.7.0)
+
+No action is needed. The gateway's access log gets new attributes, so the Audit page can say why a call was refused:
+
+- `ambit.refusal` (a reason code), `ambit.limit` and `ambit.limit_group` (which Budget limit refused a 429) and `ambit.key_prefix` (the first 10 characters of an invalid key). Records from before the upgrade do not have them.
+- The access log holds more attributes than before (the limit is 64 per Gateway). The controller shortens the expression of `ambit.refusal` when the lists of offboarded people and stopped agents grow large; it then writes `denied` for the refusals it can no longer tell apart. The Audit page shows `denied` as "none of the reasons Ambit can name applies".
+- The console writes the prefix of each key an agent stop deletes into the key history (`agent-stop-key`, 400 days), so Audit can say which agent a later call with that key probably belongs to (a hint, for 30 days after the stop). Stops from before the upgrade have no prefix: those calls stay without an agent.
+- The Audit CSV and `calls.csv` get columns at the end: `refusal`, `limit`, `limit_group`, `key_prefix`, `key_agent`. The earlier columns keep their place.
+- The controller now also watches the stop list ConfigMap, so a new stop changes the access log within seconds. A failed write of the access log never holds back an offboarding or a rules change: the controller logs it and counts it in `ambit_access_log_refusal_sync_failures_total`.
+- In [audit-only mode](guides/audit-only.md) each Gateway has three attributes more than before for fixed fields (`ambit.key_prefix`, `ambit.refusal` and the limit fields), so room for the `ambit.wouldRefuse` fields is smaller. A cluster that used nearly all of it gets the condition `AuditTooLarge` on its AccessRules after the upgrade and enforces the rules, which is the safe side.
+
+See [Why a call was refused](audit.md#why-a-call-was-refused).
+
+## To the release with the Usage summary (0.7.0)
+
+With `evidence.enabled`, the console creates one more ClickHouse table, `ambit_calls_daily_v3`, and a materialized view, when it starts. No action is needed. Two things to know:
+
+- **The table holds personal data**: each person's email and the ID of the key they used. It is kept for `evidence.retention` (default one year), the same as the raw records. It counts from the day the console creates it, with no backfill. See [Usage](usage.md) and [Offboarding](offboarding.md#stored-usage-data-of-the-person).
+- With an external ClickHouse the console user needs the same rights as for Savings (`CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT`, `SELECT`). If the creation fails, the Savings page shows the error and the console retries.
+- `GET /api/usage` is deprecated and is removed in the next release. Use `GET /api/usage/summary` and `GET /api/usage/breakdown`.
+
+## To the release with the console test buttons (0.7.0)
+
+Nothing to do when you upgrade. The MCP server page has two new buttons, **List tools** and **Call a tool**. Each press makes a key that lives at most 5 minutes, uses it once and deletes it. See [Console test keys](api-keys.md#console-test-keys). Things to know:
+
+- **The buttons work after the controller has applied the rules once.** Right after an upgrade they can answer "the gateway is not ready" for a short time. The controller adds one rule to the MCP access policies, and publishes that it is in force.
+- **One new admission policy**, `ambit-access-mode-writer`: only the controller may create or change the ConfigMap `ambit-access-mode`. If your own tool writes that ConfigMap, it is refused now.
+- **A policy of your own that accepts Ambit keys by their label** must refuse test keys (`!has(apiKey.consoleTest)`). See [Console test keys](api-keys.md#console-test-keys).
+- **The rules version changes once.** The controller adds a fixed tag for the test-key rule to the rules version, so after the upgrade Audit and the evidence export show one rules change with no change in your access rules.
+- **The model page has a button too, "Send test call".** It needs the LLM route to be on (`llm.enabled`, with `llm.host` set; the chart then gives the console `AMBIT_TEST_LLM_URL`; with the route off the button is not shown) and a second readiness mark, `consoleTestLLM`, that the controller publishes when every model object, router line and the LLM route carry the test-key rule. Until then the button answers "the gateway is not ready". The LLM route accepts a test key on `/v1/chat/completions` only (other paths refuse it), and the Codex model-list route accepts it.
+- **New values and fields.** The chart value `console.testCalls.enabled` (default `true`) turns the buttons off. The access log has the attribute `ambit.console_test`. `GET /api/audit` rows have `consoleTest`, and `calls.csv` of the evidence export has the new last column `console_test`.
+- **Rolling back** to the earlier chart removes the buttons. A test key that is still alive ends by itself within 5 minutes.
+
+## To the release with the console's port policy (0.7.0)
+
+- **The console's main port (8080, the pages and the API) now admits only the private Gateway's pods.** The new network policy `ambit-console` does this. An ingress, an uptime check or a pod of your own that calls `ambit-console:8080` directly must go through the Gateway (the console's route), or you add a network policy of your own for it. Nothing of Ambit calls this port inside the cluster. The kubelet's health checks and `kubectl port-forward` are not limited by network policies, so they keep working. Network policies only act with a network plugin that enforces them.
+- **Port 8084 (the console's metrics, with `evidence.enabled`) is now open to the cluster in every setup.** Before, it was closed when the token broker's policy selected the console and OAuth was off, so a scrape from your Prometheus failed.
+
+## To the release with the model and MCP server pages (0.7.0)
+
+Nothing to do when you upgrade. The console changes:
+
+- **A row opens a quick look, the name opens a page.** Models and MCP servers have a page each (`/models/<name>`, `/servers/<name>`). A row click opens a quick look on the right; the name opens the page. See [Look at one model or MCP server in the console](guides/console.md).
+- **Edit price, Change key and Delete moved from the Models list to the model's page.** The list keeps the read-only columns and a **Test** link. The list also shows the reason when a model is Degraded.
+- **The expanding row of the MCP servers list is gone.** The tools, **Use my account to read tools** and **Approve new definitions** (now **Approve changed tools**) are on the server's page.
+- **One more field in the API.** `GET /api/servers` gives `frontDoor` (true when the server is on the public front door).
 
 ## To the release with agents (0.6.0)
 
@@ -118,7 +215,7 @@ attributes (`ambit.agent`, `ambit.agent_mode`, `ambit.agent_owner_at_issue`, `am
 - **More new Helm values, all optional:** `llm.promptGuard` (the prompt guard on the model path, `enabled: false` by
   default, so nothing changes until you turn it on), `evidence.exports.enabled` (default `true`),
   `evidence.exports.maxRows` (default `5000000`) and `evidence.exports.maxDays` (default `366`). Access reviews
-  (Settings → Evidence) cover dates from the upgrade on, and only with `evidence.enabled`.
+  (Settings → Evidence export) cover dates from the upgrade on, and only with `evidence.enabled`.
 - **Some answers change.** A model request with no key or an empty token gets 403 with the message "authorization
   failed: no Ambit key or token was sent", in Anthropic's error format for `/v1/messages` and OpenAI's for the other paths. A prompt guard refusal is a JSON error (code
   `prompt_guard`), no longer plain text. In audit-only mode, the summary's "refused" count no longer includes prompt

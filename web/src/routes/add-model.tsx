@@ -1,24 +1,21 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getJSON, isProposed, sendJSON, useConfig, type PullRequest } from "@/api";
+import { getJSON, isProposed, sendJSON, useConfig, useModels, type PullRequest } from "@/api";
 import { Button } from "@/components/ui/button";
+import { Field, inputClass, NameField, SubmitBar, useCreateForm } from "@/components/form";
 import { PullRequestNotice } from "@/components/pull-request";
+import { modelProblems, savedAs } from "@/lib/forms";
 import { providerName } from "@/lib/providers";
 
-const input = "w-full rounded-md border border-line bg-surface px-2 py-1 font-mono text-small outline-none focus:border-accent";
+const input = inputClass;
 const cloudOnly = (p: string) => p === "Bedrock" || p === "VertexAI";
 const formats = ["Completions", "Messages", "Responses", "Embeddings"];
-const nameRE = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 // The browser chooses the operation ID, so a retry of the same form repeats the same addition.
 // getRandomValues, not randomUUID: randomUUID exists only in secure contexts, and the console may be served over http.
 const newOperation = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 type Credentials = "entered" | "existing" | "cloud";
 type Unfinished = { secret: string; model: string; operation: string; deleted?: boolean; pullRequest?: PullRequest & { closed: boolean; merged: boolean } };
-
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
-  return <div><label className="block"><span className="mb-1 block text-small text-muted">{label}</span>{children}</label>{hint && <p className="mt-1 text-small text-muted">{hint}</p>}</div>;
-}
 
 // The keys an admin types for a provider: an API key, AWS keys (Bedrock) or a Google key file (Vertex AI). They stay
 // in this component's state until sent, and the caller clears them right after.
@@ -34,37 +31,40 @@ export function keyBody(provider: string, v: KeyValues): Record<string, unknown>
 export const enterLabel = (provider: string) =>
   provider === "Bedrock" ? "Enter the keys here" : provider === "VertexAI" ? "Upload the key file" : "Enter the key here";
 
-export function KeyFields({ provider, v, set, fresh }: { provider: string; v: KeyValues; set: (v: KeyValues) => void; fresh?: boolean }) {
+// errors: the form's mistakes by field name. Without it (the change-key form) the browser's own checks apply.
+export function KeyFields({ provider, v, set, fresh, errors }: { provider: string; v: KeyValues; set: (v: KeyValues) => void; fresh?: boolean; errors?: Record<string, string> }) {
   const pre = fresh ? "New " : "";
   const secret = { className: input, type: "password", autoComplete: "off", spellCheck: false } as const;
+  const req = !errors;
   if (provider === "Bedrock") return (
     <div className="grid gap-3 sm:grid-cols-2">
-      <Field label={`${pre}AWS access key ID`}><input {...secret} value={v.accessKey} onChange={(e) => set({ ...v, accessKey: e.target.value })} required /></Field>
-      <Field label={`${pre}AWS secret access key`}><input {...secret} value={v.secretKey} onChange={(e) => set({ ...v, secretKey: e.target.value })} required /></Field>
-      <Field label="AWS session token (optional)" hint="Only for temporary keys (access key ID ASIA...)."><input {...secret} value={v.sessionToken} onChange={(e) => set({ ...v, sessionToken: e.target.value })} /></Field>
+      <Field name="accessKey" label={`${pre}AWS access key ID`} error={errors?.accessKey}>{(p) => <input {...p} {...secret} value={v.accessKey} onChange={(e) => set({ ...v, accessKey: e.target.value })} required={req} />}</Field>
+      <Field name="secretKey" label={`${pre}AWS secret access key`} error={errors?.secretKey}>{(p) => <input {...p} {...secret} value={v.secretKey} onChange={(e) => set({ ...v, secretKey: e.target.value })} required={req} />}</Field>
+      <Field name="sessionToken" label="AWS session token" optional hint="Only for temporary keys (access key ID ASIA...)." error={errors?.sessionToken}>{(p) => <input {...p} {...secret} value={v.sessionToken} onChange={(e) => set({ ...v, sessionToken: e.target.value })} />}</Field>
     </div>
   );
   if (provider === "VertexAI") return (
-    <Field label={`${pre}Google service-account key file`} hint={v.fileName ? `Selected: ${v.fileName}` : "A JSON file of type service_account, from Google Cloud IAM."}>
-      <input className={input} type="file" accept=".json,application/json" required={!v.googleKeyFile}
-        onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) set({ ...v, googleKeyFile: await f.text(), fileName: f.name }); }} />
+    <Field name="googleKeyFile" label={`${pre}Google service-account key file`} error={errors?.googleKeyFile} hint={v.fileName ? `Selected: ${v.fileName}` : "A JSON file of type service_account, from Google Cloud IAM."}>
+      {(p) => <input {...p} className={input} type="file" accept=".json,application/json" required={req && !v.googleKeyFile}
+        onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) set({ ...v, googleKeyFile: await f.text(), fileName: f.name }); }} />}
     </Field>
   );
   return (
-    <Field label={`${pre}API key`}>
-      <input {...secret} value={v.apiKey} onChange={(e) => set({ ...v, apiKey: e.target.value })} required />
+    <Field name="apiKey" label={`${pre}API key`} error={errors?.apiKey}>
+      {(p) => <input {...p} {...secret} value={v.apiKey} onChange={(e) => set({ ...v, apiKey: e.target.value })} required={req} />}
     </Field>
   );
 }
 
 // Add a model (admins). A typed API key is stored only in Secret ambit-llm-<name>; the server never returns it.
+// The name is a display name with any characters; the console makes the object name (and the Secret's name) from it.
 export function AddModel({ onDone }: { onDone: () => void }) {
   const qc = useQueryClient();
   const config = useConfig().data;
   const gitops = config?.mode === "gitops";
   const namespace = config?.namespace ?? "ambit-system";
   const [operation] = useState(newOperation);
-  const [name, setName] = useState("");
+  const [displayName, setDisplayName] = useState("");
   const [provider, setProvider] = useState("OpenAI");
   const [modelID, setModelID] = useState("");
   const [baseURL, setBaseURL] = useState("");
@@ -79,13 +79,14 @@ export function AddModel({ onDone }: { onDone: () => void }) {
   const cloud = cloudOnly(provider);
   const credentials: Credentials = choice;
   const secrets = useQuery({ queryKey: ["model-secrets"], enabled: credentials === "existing", queryFn: () => getJSON<string[]>("/api/model-secrets") });
-  const nameOK = nameRE.test(name);
+  const models = useModels();
+  const taken = useMemo(() => new Set(models.data?.map((m) => m.name)), [models.data]);
   const save = useMutation({
     mutationFn: () => {
-      const body: Record<string, unknown> = { operation, name, provider, model: modelID.trim(), credentials };
+      const body: Record<string, unknown> = { operation, displayName: displayName.trim(), provider, model: modelID.trim(), credentials };
       if (provider === "OpenAI" && baseURL.trim()) { body.baseURL = baseURL.trim(); if (fmts.length) body.formats = fmts; }
       if (provider === "Azure") {
-        body.azure = { resourceName: azure.resourceName, resourceType: azure.resourceType,
+        body.azure = { resourceName: azure.resourceName.trim(), resourceType: azure.resourceType,
           ...(azure.apiVersion && { apiVersion: azure.apiVersion }), ...(azure.resourceType === "Foundry" && { projectName: azure.projectName }) };
       }
       if (provider === "Bedrock" && region) body.bedrock = { region };
@@ -100,34 +101,41 @@ export function AddModel({ onDone }: { onDone: () => void }) {
       if (isProposed(res)) setPR(res.pullRequest); else onDone();
     },
   });
+  const values = { displayName, provider, modelID, baseURL, azure, region, projectId, credentials, secretName, keys };
+  const problems = modelProblems({ displayName, provider, modelID, baseURL, azure, projectId, credentials, secretName, keys });
+  const f = useCreateForm({ problems, mutation: save, values, send: () => save.mutate(),
+    fields: ["displayName", "name", "provider", "model", "baseURL", "azureResourceName", "azureProjectName", "projectId", "credentials", "secretName", "key", "apiKey", "accessKey", "secretKey", "sessionToken", "googleKeyFile"] });
+  const e = f.errors;
+  // The server's reason for the key (a key it cannot use) belongs under the key fields, whichever fields they are.
+  const keyErrors = { ...e, ...(e.key && { [provider === "Bedrock" ? "accessKey" : provider === "VertexAI" ? "googleKeyFile" : "apiKey"]: e.key }) };
   if (pr) return <PullRequestNotice pr={pr} repository={config?.repository} onDone={onDone} />;
+  const objectName = displayName.trim() ? savedAs(displayName, 63, "model", taken, operation) : "";
   return (
-    <form className="mb-4 max-w-2xl space-y-3 rounded-md border border-line p-3" aria-label="Add model"
-      onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+    <form className="mb-4 max-w-2xl space-y-3 rounded-md border border-line p-3" aria-label="Add model" {...f.form}>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Name" hint="Lowercase letters, digits and dashes.">
-          <input className={input} value={name} onChange={(e) => setName(e.target.value)} required maxLength={63} autoComplete="off" aria-invalid={name !== "" && !nameOK} />
-        </Field>
-        <Field label="Provider">
-          <select className={input} value={provider} onChange={(e) => setProvider(e.target.value)}>
+        <NameField value={displayName} onChange={setDisplayName} error={e.displayName ?? e.name} placeholder="z-ai/glm-5.3"
+          naming={{ max: 63, fallback: "model", taken, opSuffix: operation }} />
+        <Field name="provider" label="Provider" error={e.provider}>
+          {(p) => <select {...p} className={input} value={provider} onChange={(ev) => setProvider(ev.target.value)}>
             {Object.entries(providerName).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-          </select>
+          </select>}
         </Field>
-        <Field label="Model ID" hint="The name clients send in their requests.">
-          <input className={input} value={modelID} onChange={(e) => setModelID(e.target.value)} required autoComplete="off" />
+        <Field name="model" label="Model ID" hint="The name clients send in their requests." error={e.model}>
+          {(p) => <input {...p} className={input} value={modelID} onChange={(ev) => setModelID(ev.target.value)} autoComplete="off" />}
         </Field>
         {provider === "OpenAI" && (
-          <Field label="Base URL" hint="Only for a self-hosted, OpenAI-compatible server, with its API path, like http://vllm.models.svc:8000/v1.">
-            <input className={input} value={baseURL} onChange={(e) => setBaseURL(e.target.value)} placeholder="optional" autoComplete="off" />
+          <Field name="baseURL" label="Base URL" optional error={e.baseURL}
+            hint="Only for a self-hosted, OpenAI-compatible server, with its API path, like http://vllm.models.svc:8000/v1.">
+            {(p) => <input {...p} className={input} value={baseURL} onChange={(ev) => setBaseURL(ev.target.value)} placeholder="optional" autoComplete="off" />}
           </Field>
         )}
       </div>
       {provider === "OpenAI" && baseURL.trim() !== "" && (
         <fieldset className="text-small"><legend className="mb-1 text-muted">Formats the server implements (optional)</legend>
           <div className="flex flex-wrap gap-x-4 gap-y-1">
-            {formats.map((f) => (
-              <label key={f} className="flex items-center gap-2">
-                <input type="checkbox" checked={fmts.includes(f)} onChange={(e) => setFmts(e.target.checked ? [...fmts, f] : fmts.filter((x) => x !== f))} /> {f}
+            {formats.map((fm) => (
+              <label key={fm} className="flex items-center gap-2">
+                <input type="checkbox" checked={fmts.includes(fm)} onChange={(ev) => setFmts(ev.target.checked ? [...fmts, fm] : fmts.filter((x) => x !== fm))} /> {fm}
               </label>
             ))}
           </div>
@@ -135,21 +143,21 @@ export function AddModel({ onDone }: { onDone: () => void }) {
       )}
       {provider === "Azure" && (
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Azure resource name"><input className={input} value={azure.resourceName} onChange={(e) => setAzure({ ...azure, resourceName: e.target.value })} required /></Field>
-          <Field label="Azure resource type">
-            <select className={input} value={azure.resourceType} onChange={(e) => setAzure({ ...azure, resourceType: e.target.value })}>
+          <Field name="azureResourceName" label="Azure resource name" error={e.azureResourceName}>{(p) => <input {...p} className={input} value={azure.resourceName} onChange={(ev) => setAzure({ ...azure, resourceName: ev.target.value })} />}</Field>
+          <Field name="azureResourceType" label="Azure resource type">
+            {(p) => <select {...p} className={input} value={azure.resourceType} onChange={(ev) => setAzure({ ...azure, resourceType: ev.target.value })}>
               <option value="OpenAI">OpenAI</option><option value="Foundry">Foundry</option>
-            </select>
+            </select>}
           </Field>
-          <Field label="API version (optional)"><input className={input} value={azure.apiVersion} onChange={(e) => setAzure({ ...azure, apiVersion: e.target.value })} placeholder="v1" /></Field>
-          {azure.resourceType === "Foundry" && <Field label="Foundry project name"><input className={input} value={azure.projectName} onChange={(e) => setAzure({ ...azure, projectName: e.target.value })} required /></Field>}
+          <Field name="azureApiVersion" label="API version" optional>{(p) => <input {...p} className={input} value={azure.apiVersion} onChange={(ev) => setAzure({ ...azure, apiVersion: ev.target.value })} placeholder="v1" />}</Field>
+          {azure.resourceType === "Foundry" && <Field name="azureProjectName" label="Foundry project name" error={e.azureProjectName}>{(p) => <input {...p} className={input} value={azure.projectName} onChange={(ev) => setAzure({ ...azure, projectName: ev.target.value })} />}</Field>}
         </div>
       )}
-      {provider === "Bedrock" && <Field label="AWS region (optional)" hint="Default us-east-1."><input className={input} value={region} onChange={(e) => setRegion(e.target.value)} placeholder="eu-west-1" /></Field>}
+      {provider === "Bedrock" && <Field name="region" label="AWS region" optional hint="Default us-east-1.">{(p) => <input {...p} className={input} value={region} onChange={(ev) => setRegion(ev.target.value)} placeholder="eu-west-1" />}</Field>}
       {provider === "VertexAI" && (
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Google Cloud project ID"><input className={input} value={projectId} onChange={(e) => setProjectId(e.target.value)} required /></Field>
-          <Field label="Region (optional)" hint="Default global."><input className={input} value={region} onChange={(e) => setRegion(e.target.value)} placeholder="europe-west4" /></Field>
+          <Field name="projectId" label="Google Cloud project ID" error={e.projectId}>{(p) => <input {...p} className={input} value={projectId} onChange={(ev) => setProjectId(ev.target.value)} />}</Field>
+          <Field name="region" label="Region" optional hint="Default global.">{(p) => <input {...p} className={input} value={region} onChange={(ev) => setRegion(ev.target.value)} placeholder="europe-west4" />}</Field>
         </div>
       )}
 
@@ -158,9 +166,9 @@ export function AddModel({ onDone }: { onDone: () => void }) {
         <label className="flex items-center gap-2"><input type="radio" name="credentials" checked={credentials === "entered"} onChange={() => setChoice("entered")} /> {enterLabel(provider)}</label>
         {credentials === "entered" && (
           <div className="ml-6 space-y-2">
-            <KeyFields provider={provider} v={keys} set={setKeys} />
+            <KeyFields provider={provider} v={keys} set={setKeys} errors={keyErrors} />
             <div className="space-y-1 rounded-md border border-line-soft bg-bg p-2 text-small text-muted" data-testid="key-caveat">
-              <p>The key is stored in the Kubernetes Secret <span className="font-mono">ambit-llm-{name || "<name>"}</span> in the namespace <span className="font-mono">{namespace}</span>. Anyone who can read Secrets in this namespace can read the key. The console never shows the key again. For production, create the Secret with your secret manager (for example External Secrets) and choose <strong>Use an existing Secret</strong>.</p>
+              <p>The key is stored in the Kubernetes Secret <span className="font-mono">ambit-llm-{objectName || "<name>"}</span> in the namespace <span className="font-mono">{namespace}</span>. Anyone who can read Secrets in this namespace can read the key. The console never shows the key again. For production, create the Secret with your secret manager (for example External Secrets) and choose <strong>Use an existing Secret</strong>.</p>
               {gitops && <p>The key is not put in Git. The console writes the Secret to the cluster now; the pull request adds only the Model. If you rebuild the cluster from Git, create the Secret again.</p>}
             </div>
           </div>
@@ -168,13 +176,13 @@ export function AddModel({ onDone }: { onDone: () => void }) {
         <label className="flex items-center gap-2"><input type="radio" name="credentials" checked={credentials === "existing"} onChange={() => setChoice("existing")} /> Use an existing Secret</label>
         {credentials === "existing" && (
           <div className="ml-6 space-y-2">
-            <Field label="Secret">
-              <select className={input} value={secretName} onChange={(e) => setSecretName(e.target.value)} required>
+            <Field name="secretName" label="Secret" error={e.secretName}>
+              {(p) => <select {...p} className={input} value={secretName} onChange={(ev) => setSecretName(ev.target.value)}>
                 <option value="">Choose a Secret</option>
                 {secrets.data?.map((n) => <option key={n} value={n}>{n}</option>)}
-              </select>
+              </select>}
             </Field>
-            {secrets.isError && <p className="text-small text-bad">{secrets.error.message}</p>}
+            {secrets.isError && <p className="text-small text-bad" role="alert">{secrets.error.message}</p>}
             {secrets.data?.length === 0 && <p className="text-small text-muted">No Secret named <span className="font-mono">ambit-llm-*</span> yet.</p>}
             <p className="text-small text-muted">Create one with: <code className="font-mono">kubectl -n {namespace} create secret generic ambit-llm-{"<name>"} --from-literal=Authorization=&lt;api key&gt;</code>{cloud && " (Bedrock keys: accessKey and secretKey; Vertex AI: credentials.json — see the provider docs)"}</p>
           </div>
@@ -182,13 +190,10 @@ export function AddModel({ onDone }: { onDone: () => void }) {
         {cloud && (
           <label className="flex items-center gap-2"><input type="radio" name="credentials" checked={credentials === "cloud"} onChange={() => setChoice("cloud")} /> Use the gateway's cloud identity</label>
         )}
+        {e.credentials && <p className="text-small text-bad" role="alert">{e.credentials}</p>}
       </fieldset>
 
-      <div className="flex gap-2">
-        <Button type="submit" className="w-auto" disabled={save.isPending || !nameOK}>Create model</Button>
-        <Button type="button" variant="outline" className="w-auto" onClick={onDone}>Cancel</Button>
-      </div>
-      {save.isError && <p className="text-small text-bad" role="alert">{save.error.message}</p>}
+      <SubmitBar label="Create model" verb="create the model" pending={save.isPending} problems={f.problems} formError={f.formError} onCancel={onDone} />
     </form>
   );
 }

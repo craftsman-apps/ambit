@@ -190,3 +190,34 @@ func StopList(agents, grants []string, tokenIssuer string) string {
 	}
 	return "!(" + strings.Join(hit, " || ") + ")"
 }
+
+// The console test key (docs/maintainers/console-test-key.md) carries the mark consoleTest (always present, always true)
+// and consoleTestTargets, the list of the only targets it may reach. Every check depends on the mark, never on the list:
+// a mark with no usable list refuses everything. Only the console writes these fields (key Secrets are fenced).
+
+// ConsoleTestScope returns the clause that limits a test key to the target in its list; a key without the mark passes.
+// target is a CEL expression for the target of the request.
+func ConsoleTestScope(target string) string {
+	return `!has(apiKey.consoleTest) || (apiKey.consoleTest == true && has(apiKey.consoleTestTargets) && type(apiKey.consoleTestTargets) == list && (` +
+		target + `) in apiKey.consoleTestTargets)`
+}
+
+// ConsoleTestMCPScope is the clause of every MCP access policy: a test key may use only the tools "tool:<server>/<tool>"
+// in its list.
+var ConsoleTestMCPScope = ConsoleTestScope(`"tool:" + mcp.tool.target + "/" + mcp.tool.name`)
+
+// NoConsoleTest is the clause of a route that is not made for test keys: it refuses a key with the mark.
+const NoConsoleTest = `!has(apiKey.consoleTest)`
+
+// KeyValue is the key a request presents, as the key authentication reads it (the chart's apiKeyAuthentication.location).
+const KeyValue = `("x-api-key" in request.headers ? request.headers["x-api-key"] : request.headers["authorization"].replace("Bearer ", ""))`
+
+// KeyPrefix is the access log's ambit.key_prefix (#564): the first 10 characters ("ambit_" and 4 more, the prefix the console shows
+// for the key) of a key that was presented and is not valid, so that the console can name an agent's key after a stop deleted it.
+// Only a value that starts with "ambit_" and has the length of a key (49 characters) gives one: a short or other text is not logged; a valid key is named by its key ID instead.
+// Never more than the displayed prefix: the rest of a key is never read into a record.
+const KeyPrefix = `((` + PresentedKey + `) && !(` + ValidKey + `) && type(` + KeyValue + `) == string && ` + KeyValue + `.startsWith("ambit_") && size(` + KeyValue + `) == 49) ? ` + KeyValue + `.substring(0, 10) : ""`
+
+// ConsoleTestAttr is the access log's ambit.console_test: "1" for a valid test key, read from the key and never from a
+// request header; "" otherwise.
+const ConsoleTestAttr = `((` + ValidKey + `) && has(apiKey.consoleTest)) ? "1" : ""`

@@ -9,8 +9,8 @@ cd "$(dirname "$0")/.."
 source test/lib.sh
 G=ambitproject.dev
 GRANTS=$NS-grants
-KC=http://keycloak.localtest.me:8080
-LLM=http://llm.localtest.me:8080/v1/chat/completions
+KC=http://keycloak.localtest.me:$HOST_PORT
+LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
 field() { uv run --no-project python -c "import json;d=json.load(open('$W/api'));print($1)"; }
 connect_saas() {
   hop GET "$BASE/connections/saas/connect"; follow

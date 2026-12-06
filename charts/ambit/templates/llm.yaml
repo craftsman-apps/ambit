@@ -66,7 +66,12 @@ spec:
     # Only the APIs the gateway parses. Any other path would pass through to the provider with the model's
     # credential, unlogged and uncounted (the route must match "/" above). /v1/completions is not parsed.
     # A request must also pass the identity gate: a valid key, or else a valid JWT.
-    {{- include "ambit.gatewayAuth" (dict "root" $ "jwt" $jwt "scope" "llm" "extra" (list (printf "request.path in [%s]" $paths))) | nindent 4 }}
+    # A console test key (docs/maintainers/console-test-key.md) may use one path here: the chat call of the model test button.
+    # Its model is limited by the clause the controller adds to each model object. The Codex models route above takes it too:
+    # that is the readiness probe, which shows nothing.
+    {{- $extra := list (printf "request.path in [%s]" $paths) }}
+    {{- if $.Values.apiKeys.enabled }}{{ $extra = append $extra (printf "%s || request.path == \"/v1/chat/completions\"" (include "ambit.identity.noConsoleTest" $)) }}{{ end }}
+    {{- include "ambit.gatewayAuth" (dict "root" $ "jwt" $jwt "scope" "llm" "extra" $extra) | nindent 4 }}
     # The model name the client asked for (a ModelRouter such as "auto"), kept for the access log (ambit.router)
     # and audit-only mode: after routing, llm.requestModel is the model that answered. agentgateway v1.6.0 kept it
     # in metadata.agentgateway_user_model; v1.7.0 no longer does. The key is missing when the body names no model.
@@ -119,6 +124,9 @@ spec:
           ambitNoKey: 'response.code == 403 && request.path in [{{ $paths }}] && request.host != null && request.host.startsWith({{ .Values.llm.host | quote }}) && !has(jwt.sub) && !has(apiKey.keyId) && !("x-api-key" in request.headers && request.headers["x-api-key"].trim() != "") && !("authorization" in request.headers && request.headers["authorization"].replace("Bearer", "").trim() != "")'
           {{- if .Values.limits.enabled }}
           ambitBudgetRefusal: 'response.code == 429 && !("content-type" in response.headers) && "retry-after" in response.headers && "x-ratelimit-remaining" in response.headers && response.headers["x-ratelimit-remaining"] == "0" && request.path in ["/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/embeddings", "/v1/messages"]'
+          # The number of the limit that refused, for the access log (ambit.limit says which Budget limit it is): the header is
+          # removed below, before the client sees it. Empty for every other response.
+          ambitLimit: 'response.code == 429 && !("content-type" in response.headers) && "retry-after" in response.headers && "x-ratelimit-remaining" in response.headers && response.headers["x-ratelimit-remaining"] == "0" && "x-ratelimit-limit" in response.headers && request.path in ["/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/embeddings", "/v1/messages"] ? response.headers["x-ratelimit-limit"] : ""'
           {{- end }}
         # The CRD takes a list of {name, value} here (agentgateway's standalone config takes a map).
         set:

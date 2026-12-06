@@ -5,8 +5,8 @@ set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
-KC=http://keycloak.localtest.me:8080
-LLM=http://llm.localtest.me:8080/v1/chat/completions
+KC=http://keycloak.localtest.me:$HOST_PORT
+LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
 KEYFILE=${OPENROUTER_KEY_FILE:-$HOME/.config/ambit/openrouter-api-key}
 NEMO=nvidia/nemotron-3-super-120b-a12b:free
 G=ambitproject.dev
@@ -19,7 +19,8 @@ llm() { # llm TOKEN MODEL -> status (retries free-tier 429)
     [[ "$code" == 429 && $i -lt 4 ]] || break; sleep 20
   done; echo "$code"
 }
-expr_of() { kubectl -n "$NS" get agentgatewaymodel "$1" -o jsonpath='{.spec.policies.authorization.policy.matchExpressions[0]}'; }
+# The controller adds the console test-key clause last: "(<rule>) && (!has(apiKey.consoleTest) || ...)". The rule alone is compared here.
+expr_of() { kubectl -n "$NS" get agentgatewaymodel "$1" -o jsonpath='{.spec.policies.authorization.policy.matchExpressions[0]}' | sed -E 's/^\((.*)\) && \(!has\(apiKey\.consoleTest\).*$/\1/'; }
 wait_expr() { for _ in $(seq 1 30); do [[ "$(expr_of "$1")" == "$2" ]] && return 0; sleep 1; done; fail "$1: '$(expr_of "$1")' != '$2'"; }
 ORIG='(has(apiKey.keyId) ? apiKey.groups : (has(jwt.groups) ? jwt.groups : [])).exists(g, g in ["ml-research"])'
 ensure_llm_setup "$NS"
@@ -58,7 +59,7 @@ pass "4 edit to finance -> user01 403 again"
 
 # 5 · invalid input and cross-site forms are refused with a reason
 [[ $(api POST /api/access-rules '{"name":"bad","groups":["eng"],"allSignedIn":true,"models":["gemma-4-31b"]}') == 400 ]] \
-  && grep -q 'everyone signed in already includes every group and person' "$W/api" || fail "5 invalid rule accepted: $(cat "$W/api")"
+  && grep -qi 'everyone signed in already includes every group and person' "$W/api" || fail "5 invalid rule accepted: $(cat "$W/api")"
 c=$(command curl -s -o /dev/null -w '%{http_code}' -b "$W/jar" -X POST -d 'name=x' "$BASE/api/access-rules")
 [[ "$c" == 415 ]] || fail "5 form post not refused: $c"
 pass "5 invalid rule -> 400 with the reason; form-encoded post -> 415"

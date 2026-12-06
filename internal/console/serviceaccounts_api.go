@@ -3,11 +3,13 @@ package console
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/craftsman-apps/ambit/internal/identity"
+	"github.com/craftsman-apps/ambit/internal/refusal"
 )
 
 // Service account endpoints (spec section 3.1): admins only, every write under the key writer Lease. Revoking a
@@ -22,15 +24,22 @@ type serviceSettingsView struct {
 }
 
 type accountView struct {
-	Name        string    `json:"name"`
-	Identity    string    `json:"identity"`
-	Group       string    `json:"group"`
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"` // empty for an account made before display names
+	Identity    string `json:"identity"`
+	Group       string `json:"group"`
+	// GroupSeen is the day the group was last seen at a sign-in: "" when it never was, null when the console cannot tell.
+	GroupSeen   *string   `json:"groupSeen"`
 	Description string    `json:"description"`
 	Created     time.Time `json:"created"`
 	CreatedBy   string    `json:"createdBy"`
 	Keys        []KeyView `json:"keys"`
 	Warnings    []string  `json:"warnings"`
 }
+
+// groupStaleAfter: a group that was seen at a sign-in before, and not for this long, gets a warning on the account
+// (it may have been deleted in the identity provider, which Ambit is not told about).
+const groupStaleAfter = 30 * 24 * time.Hour
 
 // unusedAfter: a key not used for this long gets a warning on the account (decision SA-6 A: a warning only).
 const unusedAfter = 30 * 24 * time.Hour
@@ -66,13 +75,27 @@ func (c *Catalog) listAccounts(w http.ResponseWriter, r *http.Request, _ Session
 		byID[v.ID] = v
 	}
 	settings, now := c.serviceSettings(), c.Keys.now()
+	var seen map[string]string // nil: unknown
+	if c.Groups != nil {
+		if seen, err = c.Groups.LastSeen(r.Context()); err != nil {
+			slog.Warn("service accounts: group last-seen dates unreadable; the group warning is left out", "err", err)
+		}
+	}
 	out := make([]accountView, 0, len(accts))
 	for _, a := range accts {
 		o := a.Owner
-		v := accountView{Name: strings.TrimSuffix(o.Email, identity.ServiceDomain), Identity: o.Email, Description: o.Description,
+		v := accountView{Name: strings.TrimSuffix(o.Email, identity.ServiceDomain), DisplayName: o.DisplayName, Identity: o.Email, Description: o.Description,
 			Created: o.Created, CreatedBy: o.CreatedBy, Keys: []KeyView{}, Warnings: []string{}}
 		if len(o.Groups) > 0 {
 			v.Group = o.Groups[0]
+		}
+		if seen != nil {
+			day := seen[v.Group]
+			v.GroupSeen = &day
+			if t, err := time.Parse(groupDay, day); err == nil && now.Sub(t) >= groupStaleAfter {
+				v.Warnings = append(v.Warnings, fmt.Sprintf("Group %q was last seen at a sign-in on %s (%d days ago). If it was deleted in the identity provider, no person has it any more; check that the account still needs it. The account keeps its keys, and rules that name the group still apply to it.",
+					v.Group, day, int(now.Sub(t).Hours()/24)))
+			}
 		}
 		for _, k := range a.Keys {
 			kv := byID[k.ID]
@@ -108,21 +131,29 @@ func decodeStrict(w http.ResponseWriter, r *http.Request, v any) bool {
 
 func (c *Catalog) createAccount(w http.ResponseWriter, r *http.Request, s Session) {
 	var in struct {
-		Name        string `json:"name"`
+		DisplayName string `json:"displayName"`
+		Name        string `json:"name"` // optional: the account name; without it the console makes one from DisplayName
 		Group       string `json:"group"`
 		Description string `json:"description"`
 	}
 	if !decodeStrict(w, r, &in) {
-		writeErr(w, http.StatusBadRequest, "send {name, group, description} as JSON")
+		writeErr(w, http.StatusBadRequest, "Send {displayName, group, description} as JSON.")
 		return
 	}
-	o, err := c.Keys.CreateAccount(r.Context(), s, in.Name, in.Group, in.Description)
+	var o Owner
+	var err error
+	if in.Name != "" {
+		o, err = c.Keys.CreateAccount(r.Context(), s, in.Name, in.Group, in.Description)
+	} else {
+		o, err = c.Keys.CreateNamedAccount(r.Context(), s, in.DisplayName, in.Group, in.Description)
+	}
 	if err != nil {
+		noteCreateRefusal(r.Context(), refusal.KeyCreate, err)
 		keyErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"account": accountView{Name: in.Name, Identity: o.Email, Group: in.Group,
-		Description: o.Description, Created: o.Created, CreatedBy: o.CreatedBy, Keys: []KeyView{}, Warnings: []string{}}})
+	writeJSON(w, http.StatusCreated, map[string]any{"account": accountView{Name: strings.TrimSuffix(o.Email, identity.ServiceDomain), DisplayName: o.DisplayName,
+		Identity: o.Email, Group: strings.TrimSpace(in.Group), Description: o.Description, Created: o.Created, CreatedBy: o.CreatedBy, Keys: []KeyView{}, Warnings: []string{}}})
 }
 
 func (c *Catalog) deleteAccount(w http.ResponseWriter, r *http.Request, s Session) {
@@ -145,6 +176,7 @@ func (c *Catalog) createAccountKey(w http.ResponseWriter, r *http.Request, s Ses
 	}
 	plain, k, err := c.Keys.CreateAccountKey(r.Context(), s, r.PathValue("name"), in.Name, in.Scope, in.Days)
 	if err != nil {
+		noteCreateRefusal(r.Context(), refusal.KeyCreate, err)
 		keyErr(w, err)
 		return
 	}

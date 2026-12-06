@@ -15,17 +15,18 @@
 #   after the switch back, P11 passes and the line is still there (audit mode was on in the last 24 h).
 # Reinstalls Ambit: run under the shared kind lock. Needs this checkout's image in the cluster (make image).
 #   AUDIT_STEPS             "0", "1" (steps 1-8) or "0 1" (default)
-#   MCP, KEYCLOAK           the gateway's MCP URL and Keycloak as the host reaches them (defaults: port 8080)
+#   BASE                    the console as the host reaches it: http://console.localtest.me:<the cluster's own host port> (see test/lib.sh)
+#   MCP, KEYCLOAK           the gateway's MCP URL and Keycloak as the host reaches them (defaults: the port of BASE)
 #   AMBIT_PREVIOUS_VERSION  the release to upgrade from (default 0.1.0)
-#   AMBIT_LLM_URL           the gateway as the host reaches it (default http://llm.localtest.me:8080)
+#   AMBIT_LLM_URL           the gateway as the host reaches it (default: the port of BASE)
 #   AMBIT_EXTRA_VALUES      extra values for this checkout's chart (e.g. another image tag)
 set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
 PREV=${AMBIT_PREVIOUS_VERSION:-0.1.0}
-LLM=${AMBIT_LLM_URL:-http://llm.localtest.me:8080}
-NEW=(-f charts/ambit/values-kind.yaml --set evidence.enabled=true)
+LLM=${AMBIT_LLM_URL:-http://llm.localtest.me:$HOST_PORT}
+NEW=(-f charts/ambit/values-kind.yaml --set evidence.enabled=true --set "console.url=$BASE")
 watcher=""
 trap 'rc=$?; [[ -n "$watcher" ]] && pkill -P "$watcher" 2>/dev/null; on_exit $rc' EXIT
 
@@ -137,8 +138,8 @@ wait_controller_policy "0d"
 records_reach_clickhouse "0d this chart again"
 fi
 if want 1; then
-MCP=${MCP:-http://mcp.localtest.me:8080/mcp}
-SSO=(-f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml ${AMBIT_EXTRA_VALUES:+-f "$AMBIT_EXTRA_VALUES"})
+MCP=${MCP:-http://mcp.localtest.me:$HOST_PORT/mcp}
+SSO=(-f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml ${AMBIT_EXTRA_VALUES:+-f "$AMBIT_EXTRA_VALUES"} --set "console.url=$BASE")
 U=user01 V=user09   # user01: group eng, the rules refuse her; user09: group ml-research, allowed
 PY=(uv run --no-project python test/stepaudit.py)
 ch_json() { ch "$1 FORMAT JSONEachRow"; }
@@ -182,7 +183,7 @@ v1=$(published rulesVersion)
 pass "1 enforce: $U is refused the model and the tool and sees no tools; $V sees both tools (rules version $v1)"
 
 # 2 · the call loop, every 0.5 s, until step 5 is done.
-"${PY[@]}" loop "$W/loop.jsonl" "$LLM" "$MCP" "${KEYCLOAK:-http://keycloak.localtest.me:8080}" "$U" "$V" &
+"${PY[@]}" loop "$W/loop.jsonl" "$LLM" "$MCP" "${KEYCLOAK:-http://keycloak.localtest.me:$HOST_PORT}" "$U" "$V" &
 loop=$!
 sleep 10
 [[ -s "$W/loop.jsonl" ]] || fail "2 the call loop wrote nothing"

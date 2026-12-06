@@ -14,12 +14,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/yaml"
 )
 
@@ -71,8 +74,8 @@ func accessLogPolicy(base *corev1.ConfigMap, mode, rulesVersion string, fields [
 // the rules of the private Gateways only, never the public one: its records say "enforce" and carry no "would be
 // refused" fields. Every other attribute is the private policy's, so a public request is recorded with the same identity
 // and MCP fields as a private one.
-func publicAccessLogPolicy(base *corev1.ConfigMap, rulesVersion, gateway string) (*unstructured.Unstructured, error) {
-	p, err := accessLogPolicy(base, "enforce", rulesVersion, nil)
+func publicAccessLogPolicy(base *corev1.ConfigMap, rulesVersion, gateway string, fields []any) (*unstructured.Unstructured, error) {
+	p, err := accessLogPolicy(base, "enforce", rulesVersion, fields)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +114,8 @@ func RulesVersion(objs []*unstructured.Unstructured) string {
 		}
 		auth[o.GetKind()+"/"+o.GetName()] = a
 	}
-	b, _ := json.Marshal(auth) // map keys are sorted
+	auth["contract"] = ConsoleTestContract // the test-key clause is part of the rules in force
+	b, _ := json.Marshal(auth)             // map keys are sorted
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])[:12]
 }
@@ -131,7 +135,14 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: AccessLogBase}, &base); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
-	policies, err := accessLogPolicies(&base, mode, rulesVersion, fields, r.PublicGateway)
+	// The reasons of refusals (ambit.refusal, ambit.limit): the lists of offboarded people and stopped agents are read now,
+	// so that every write of the policy carries the lists as they are.
+	lists, err := r.refusalLists(ctx)
+	if err != nil {
+		return nil, err
+	}
+	all, publicFields := r.refusalFields(&base, lists)
+	policies, err := accessLogPolicies(&base, mode, rulesVersion, append(slices.Clone(fields), all...), publicFields, r.PublicGateway)
 	if err != nil {
 		return nil, err
 	}
@@ -152,19 +163,19 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 			return nil, err
 		}
 	}
-	r.accessLog = &logState{mode, rulesVersion, fields}
+	r.accessLog = &logState{mode: mode, rulesVersion: rulesVersion, fields: fields, lists: lists, listsKnown: true}
 	return written, nil
 }
 
 // accessLogPolicies is the policy of every Gateway: ambit-access-log, and with a public Gateway ambit-public-access-log.
-func accessLogPolicies(base *corev1.ConfigMap, mode, rulesVersion string, fields []any, publicGateway string) ([]*unstructured.Unstructured, error) {
+func accessLogPolicies(base *corev1.ConfigMap, mode, rulesVersion string, fields, publicFields []any, publicGateway string) ([]*unstructured.Unstructured, error) {
 	p, err := accessLogPolicy(base, mode, rulesVersion, fields)
 	if err != nil {
 		return nil, err
 	}
 	out := []*unstructured.Unstructured{p}
 	if publicGateway != "" {
-		q, err := publicAccessLogPolicy(base, rulesVersion, publicGateway)
+		q, err := publicAccessLogPolicy(base, rulesVersion, publicGateway, publicFields)
 		if err != nil {
 			return nil, err
 		}
@@ -204,26 +215,29 @@ func (r *Reconciler) auditRoom(ctx context.Context) (int, error) {
 type logState struct {
 	mode, rulesVersion string
 	fields             []any
+	lists              refusalLists // the offboarded people and stopped agents it carries
+	// listsKnown: this process wrote the policy, or restored its state from the mode in force (same mode, so its fields are right).
+	// A state restored from another mode (a restart that switches the mode) has no fields to write again: the steps of the
+	// change write the policy.
+	listsKnown bool
+	// listsUnread: restored, so the lists the policy carries are not known: the first sync writes it whatever the lists are
+	// (a person reinstated, or an agent started again, while the controller was down).
+	listsUnread bool
 }
 
 // urgent applies what a change waiting for agentgateway must never hold back: the offboarding policy, from
 // ambit-offboarded as it is now, the pass's deletions, and ambit-access-log when it was deleted (with the values
 // it was last written with). It runs before the steps of a change and on every poll of the gate.
 func (r *Reconciler) urgent(ctx context.Context) error {
-	p, err := r.offboarding(ctx)
-	if err != nil {
-		return err
-	}
-	if p != nil {
-		if _, _, err := r.applyAll(ctx, []*unstructured.Unstructured{p}, map[string]metav1.Condition{}); err != nil {
-			return err
-		}
-	}
+	r.applyOffboarding(ctx)
 	if r.deletions != nil {
 		if err := r.deletions(ctx); err != nil {
 			return err
 		}
 	}
+	// The reasons of the refusals the new offboarding policy makes (#564). After the policy and the deletions: the access log is
+	// evidence, and a failed write of it never holds back a deny.
+	r.syncRefusalListsOrLog(ctx)
 	if r.accessLog == nil { // not written yet in this process: the pass (or the start) writes it
 		return nil
 	}
@@ -234,10 +248,14 @@ func (r *Reconciler) urgent(ctx context.Context) error {
 	for _, name := range names {
 		current := &unstructured.Unstructured{}
 		current.SetGroupVersionKind(AgentgatewayPolicyGVK)
-		err = r.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name}, current)
+		err := r.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name}, current)
 		if apierrors.IsNotFound(err) {
-			_, err = r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields)
-			return err
+			// The access log is evidence: a write that fails never holds back what comes after (the rules of the change). The
+			// steps of the pass write it again.
+			if _, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields); err != nil {
+				log.FromContext(ctx).Error(err, "the access log policy was deleted and could not be written again; the next pass tries again")
+			}
+			return nil
 		}
 		if err != nil {
 			return err
@@ -246,9 +264,52 @@ func (r *Reconciler) urgent(ctx context.Context) error {
 	return nil
 }
 
+// applyOffboarding writes the policy that refuses deactivated people, from ambit-offboarded as it is now. It needs nothing else:
+// no access log, no audit-only room, no other object of the pass. An error is logged and does not stop the pass: the step
+// "authorization" writes the policy again and reports the error, and the objects and deletions after it must still run.
+func (r *Reconciler) applyOffboarding(ctx context.Context) {
+	p, err := r.offboarding(ctx)
+	if err == nil && p != nil {
+		_, _, err = r.applyAll(ctx, []*unstructured.Unstructured{p}, map[string]metav1.Condition{})
+	}
+	if err != nil {
+		log.FromContext(ctx).Error(err, "apply the offboarding policy")
+	}
+}
+
+// accessLogSyncFailed counts the writes of the refusal lists into the access log that failed (the next pass tries again).
+var accessLogSyncFailed = promauto.With(metrics.Registry).NewCounter(prometheus.CounterOpts{Name: "ambit_access_log_refusal_sync_failures_total",
+	Help: "Writes of the offboarded people and stopped agents into the access log's refusal reason that failed. The offboarding policy and the rules are not held back by them."})
+
+// syncRefusalListsOrLog is syncRefusalLists for callers that must go on when the access log cannot be written: offboarding, the
+// deletions and the rules of a change come first, and the error is logged and counted, never returned.
+func (r *Reconciler) syncRefusalListsOrLog(ctx context.Context) {
+	if err := r.syncRefusalLists(ctx); err != nil {
+		accessLogSyncFailed.Inc()
+		log.FromContext(ctx).Error(err, "the refusal reasons of the access log were not updated with the offboarded people and stopped agents; the offboarding policy and the rules are not held back, the next pass tries again")
+	}
+}
+
+// syncRefusalLists rewrites the access log when the offboarded people or the stopped agents are not the ones it was written
+// with (#564): its refusal reason names them. Nothing is written before the access log was written by this process, or
+// restored from the same mode: after a restart that switches the mode, the fields of the mode in force are not known.
+func (r *Reconciler) syncRefusalLists(ctx context.Context) error {
+	if r.accessLog == nil || !r.accessLog.listsKnown || r.refusal == nil {
+		return nil
+	}
+	now, err := r.refusalLists(ctx)
+	if err != nil || (now.equal(r.accessLog.lists) && !r.accessLog.listsUnread) {
+		return err
+	}
+	_, err = r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields)
+	return err
+}
+
 // publishMode writes ambit-access-mode: the mode and the rules version in force, each with the time it last
 // changed, once the change is active (no pending entry).
-func (r *Reconciler) publishMode(ctx context.Context, mode, rulesVersion string) error {
+// consoleTestMCP and consoleTestLLM say that every MCP access policy, and every model object and router line, of this change
+// carries the test-key clause: then the mark is the version just published; otherwise it is removed.
+func (r *Reconciler) publishMode(ctx context.Context, mode, rulesVersion string, consoleTestMCP, consoleTestLLM bool) error {
 	now := r.now().UTC().Format(time.RFC3339)
 	return r.updateMode(ctx, func(d map[string]string) {
 		if d["mode"] != mode {
@@ -258,6 +319,13 @@ func (r *Reconciler) publishMode(ctx context.Context, mode, rulesVersion string)
 			d["rulesVersion"], d["rulesSince"] = rulesVersion, now
 		}
 		d[AgentScopeKey] = "1"
+		for key, ok := range map[string]bool{ConsoleTestMCPKey: consoleTestMCP, ConsoleTestLLMKey: consoleTestLLM} {
+			if ok {
+				d[key] = rulesVersion
+			} else {
+				delete(d, key)
+			}
+		}
 		delete(d, "pending")
 	})
 }
@@ -374,7 +442,7 @@ func (s *AccessLogStartup) ensure(ctx context.Context) error {
 			return err
 		}
 	}
-	policies, err := accessLogPolicies(&base, "enforce", RulesVersion(live), nil, s.PublicGateway)
+	policies, err := accessLogPolicies(&base, "enforce", RulesVersion(live), nil, nil, s.PublicGateway)
 	if err != nil {
 		return err
 	}

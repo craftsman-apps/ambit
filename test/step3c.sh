@@ -73,8 +73,11 @@ kubectl -n "$NS" rollout status deploy/ambit-console --timeout=180s >/dev/null
 sso_settled "$NS"
 restore() { helm upgrade ambit charts/ambit -n "$NS" "${LLM_VALUES[@]}" --wait --timeout 5m >/dev/null; kubectl -n "$NS" rollout status deploy/ambit-console --timeout=180s >/dev/null; }
 trap 'rc=$?; restore; on_exit $rc' EXIT
-HTTPS=https://console.localtest.me:8443
-r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://console.localtest.me:8080/login)
+# The https host port of the cluster: AMBIT_HTTPS_PORT, or 8443 on the CI cluster (host port 8080).
+HTTPS_PORT=${AMBIT_HTTPS_PORT:-}; [[ -n "$HTTPS_PORT" || "$HOST_PORT" != 8080 ]] || HTTPS_PORT=8443
+[[ -n "$HTTPS_PORT" ]] || fail "6 set AMBIT_HTTPS_PORT to the https host port of your cluster"
+HTTPS=https://console.localtest.me:$HTTPS_PORT
+r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://console.localtest.me:$HOST_PORT/login)
 [[ "$r" == "301 $HTTPS/login" ]] || fail "6 http did not redirect to https: $r"
 h=$(curl -s --cacert "$W/ca.crt" -D - -o /dev/null "$HTTPS/login")
 grep -qi '^HTTP/[0-9.]* 200' <<<"$h" && grep -qi 'strict-transport-security: max-age=31536000' <<<"$h" || fail "6 https /login: $h"
@@ -84,9 +87,9 @@ ck=$(grep -i '^set-cookie: ambit_session=' "$W/all-headers" | tail -1)
 [[ "$ck" == *Secure* && "$ck" == *HttpOnly* ]] || fail "6 session cookie over https lacks Secure: $ck"
 [[ $(me_status) == 200 ]] || fail "6 /api/me over https"
 tok=$(command curl -s -d grant_type=password -d client_id=ambit-cli-test -d username=user01 -d password=user01-test-pass \
-  http://keycloak.localtest.me:8080/realms/acme/protocol/openid-connect/token | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)["access_token"])')
+  http://keycloak.localtest.me:$HOST_PORT/realms/acme/protocol/openid-connect/token | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)["access_token"])')
 c=$(curl -s --cacert "$W/ca.crt" -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' \
-  -d '{"model":"nvidia/nemotron-3-super-120b-a12b:free","messages":[{"role":"user","content":"x"}]}' https://llm.localtest.me:8443/v1/chat/completions)
+  -d '{"model":"nvidia/nemotron-3-super-120b-a12b:free","messages":[{"role":"user","content":"x"}]}' https://llm.localtest.me:$HTTPS_PORT/v1/chat/completions)
 [[ "$c" == 403 ]] || fail "6 LLM route over https answered $c (want 403 for user01 on the restricted model)"
 pass "6 HTTPS: http->https 301, HSTS, Secure cookie, Dex sign-in over https, LLM route policy on https"
 done_step 3c

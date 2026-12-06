@@ -177,7 +177,7 @@ day=$(( t0 / 86400 * 86400 )); key="ambit-llm_group_eng_user_user01@example.com_
 count=""
 for _ in $(seq 1 60); do
   command curl -s -o /dev/null -H "Authorization: Bearer $A" -H 'Content-Type: application/json' \
-    -d '{"model":"google/gemma-4-31b-it:free","max_tokens":4,"messages":[{"role":"user","content":"hi"}]}' http://llm.localtest.me:8080/v1/chat/completions || true
+    -d '{"model":"google/gemma-4-31b-it:free","max_tokens":4,"messages":[{"role":"user","content":"hi"}]}' http://llm.localtest.me:$HOST_PORT/v1/chat/completions || true
   count=$(kubectl -n "$NS" exec deploy/ambit-valkey -- valkey-cli GET "$key" 2>/dev/null || true)
   [[ -n "$count" ]] && break; sleep 3
 done
@@ -251,7 +251,7 @@ else failed=$((failed + 1)); note "contracts     FAIL  $(grep '^FAIL' <<<"$out" 
 for s in $STEPS; do
   if [[ "$s" == ui ]]; then
     pw=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
-    if out=$(cd web && AMBIT_ADMIN_PASSWORD="$pw" npx playwright test 2>&1); then note "ui            PASS  $(grep -o '[0-9]* passed' <<<"$out" | tail -1)"
+    if out=$(cd web && AMBIT_E2E_CONTEXT="kind-${KIND_CLUSTER:-ambit}" AMBIT_ADMIN_PASSWORD="$pw" npx playwright test 2>&1); then note "ui            PASS  $(grep -o '[0-9]* passed' <<<"$out" | tail -1)"
     else failed=$((failed + 1)); note "ui            FAIL  $(grep -E '^\s+[0-9]+ failed|✘' <<<"$out" | head -2 | tr -s ' ')"; fi
     continue
   fi

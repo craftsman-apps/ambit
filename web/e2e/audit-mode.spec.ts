@@ -14,7 +14,7 @@ const enforce: Config = { mode: "direct", accessMode: "enforce", modeSince: "202
 
 const call = (time: string, extra: Record<string, unknown> = {}) => ({
   time, email: "user01@example.com", route: "ambit/llm", method: "", server: "", tool: "", model: "gpt-4o", status: "200", error: "",
-  inputTokens: 120, outputTokens: 40, router: "", label: "", labelReason: "", accessMode: "audit", mark: "allow", rulesVersion: "3f9a1c2b7d10", outcome: "allow", ...extra,
+  callId: `call-${time}`, inputTokens: 120, outputTokens: 40, router: "", label: "", labelReason: "", accessMode: "audit", mark: "allow", rulesVersion: "3f9a1c2b7d10", outcome: "allow", ...extra,
 });
 const calls = [
   call("2026-10-15T09:58:10Z", { mark: "refuse:model", outcome: "would-refuse" }),
@@ -42,7 +42,12 @@ async function setup(page: Page, o: { role?: string; config: Config; summary?: o
   await page.route("**/api/me", (r) => json(r, { email: "user10@example.com", name: "User10", role: o.role ?? "admin", bootstrap: false }));
   await page.route("**/api/keys*", (r) => json(r, { settings: { enabled: true }, keys: [] }));
   await page.route("**/api/config", (r) => json(r, o.config));
-  await page.route("**/api/audit?*", (r) => json(r, { email: "user01@example.com", calls: o.calls ?? calls, limited: false }));
+  // The server leaves out protocol messages (protocol=false) and filters by outcome; the mock does the same.
+  await page.route("**/api/audit?*", (r) => {
+    const q = new URL(r.request().url()).searchParams;
+    const list = ((o.calls ?? calls) as { method?: string; outcome?: string }[]).filter((c) => (q.get("protocol") !== "false" || c.method !== "tools/list") && (!q.get("outcome") || c.outcome === q.get("outcome")));
+    return json(r, { email: "user01@example.com", calls: list, total: list.length, limited: false });
+  });
   await page.route("**/api/audit/would-refuse*", (r) => { o.seen?.push(new URL(r.request().url()).search); return json(r, o.summary ?? summary); });
 }
 
@@ -134,7 +139,7 @@ test("Add model in GitOps mode: the caveat says the key is not in Git; Bedrock a
   await form.getByLabel("API key").fill("sk-not-a-real-key");
   await form.getByRole("button", { name: "Create model" }).click();
   await expect(page.getByText("Pull request #3 opened")).toBeVisible();
-  expect(sent).toMatchObject({ name: "m1", provider: "OpenAI", model: "gpt-4o", credentials: "entered", apiKey: "sk-not-a-real-key" });
+  expect(sent).toMatchObject({ displayName: "m1", provider: "OpenAI", model: "gpt-4o", credentials: "entered", apiKey: "sk-not-a-real-key" });
   expect(sent.operation).toMatch(/^[a-z0-9]{6,32}$/);
 });
 
@@ -179,27 +184,37 @@ test("the list tells a real refusal, a verdict and a missing mark apart", async 
   await search(page);
   const row = (re: RegExp) => page.getByRole("row", { name: re });
   await expect(row(/tools\/call · create_issue/)).toContainText("Would be refused (200)");
-  await expect(row(/tools\/call · create_issue/)).toContainText("refuse:tool");
+  const panel = page.locator("[data-quick-look]"); // a row is one line: the verdict, the reason and the notes are in the call panel
+  await row(/tools\/call · create_issue/).locator("td").first().click();
+  await expect(panel).toContainText("refuse:tool (rules version 3f9a1c2b7d10)");
   await expect(row(/09:58:10.*gpt-4o/)).toContainText("Would be refused (200)");
-  await expect(row(/auto → mock\/echo/)).toContainText("Would use another model (unless a later route matched)");
-  await expect(row(/authorization failed/)).toContainText("Refused (403)");
-  await expect(row(/authorization failed/)).not.toContainText("Would be refused");
+  await row(/auto → mock\/echo/).locator("td").first().click();
+  await expect(panel).toContainText("Would use another model (unless a later route matched)");
+  const real = row(/Refused \(403\)/);
+  await expect(real).toHaveCount(1);
+  await expect(real).not.toContainText("Would be refused");
+  await real.locator("td").first().click();
+  await expect(panel).toContainText("authorization failed");
   const missing = page.getByRole("row", { name: /Mark missing/ });
   await expect(missing).toHaveCount(1);
-  await expect(missing).toContainText("The rule expression failed, or the audit fields were not active yet.");
   await expect(missing).not.toContainText("Would be refused");
+  await missing.locator("td").first().click();
+  await expect(panel).toContainText("The rule expression failed, or the audit fields were not active yet.");
+  await page.keyboard.press("Escape");
   await snap(page, "audit-list");
 });
 
 test("the filter keeps only the calls the rules would refuse", async ({ page }) => {
   await setup(page, { config: audit });
   await search(page);
-  await page.getByLabel("Only calls the rules would refuse").check();
+  await page.locator("#audit-outcome").selectOption("would-refuse");
+  await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByText("Would be refused (200)")).toHaveCount(2);
   await expect(page.getByText("Mark missing")).toHaveCount(0);
   await expect(page.getByText("Refused (403)")).toHaveCount(0);
   await expect(page.getByText("Would use another model")).toHaveCount(0);
-  await page.getByLabel("Only calls the rules would refuse").uncheck();
+  await page.locator("#audit-outcome").selectOption("");
+  await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByText("Mark missing")).toHaveCount(1);
 });
 
@@ -208,7 +223,7 @@ test("CSV has the outcome, the mark and the rules version", async ({ page }) => 
   await search(page);
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export CSV" }).click()]);
   const lines = readFileSync(await download.path(), "utf8").trim().split("\n");
-  expect(lines[0]).toBe("time_utc,email,what,server_or_model,outcome,status,reason,input_tokens,output_tokens,mark,rules_version,result_bytes_in,result_bytes_out,compression,injection,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress");
+  expect(lines[0]).toBe("time_utc,email,what,server_or_model,outcome,status,reason,input_tokens,output_tokens,mark,rules_version,result_bytes_in,result_bytes_out,compression,injection,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,call_id,masked_places,withheld_reason,refusal,limit,limit_group,key_prefix,key_agent");
   expect(lines[1]).toContain('"Would be refused","200"');
   expect(lines[1]).toContain('"refuse:model","3f9a1c2b7d10"');
   expect(lines.find((l) => l.includes("authorization failed"))).toContain('"Refused","403"');
@@ -301,7 +316,7 @@ test("in enforce mode the Audit page is as before", async ({ page }) => {
   await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByText("OK (200)")).toBeVisible();
   await expect(page.getByText("Refused by policy (403)")).toBeVisible();
-  await expect(page.getByLabel("Only calls the rules would refuse")).toHaveCount(0);
+  await expect(page.locator('#audit-outcome option[value="would-refuse"]')).toHaveCount(0); // no audit-only verdicts to filter by
 });
 
 test("the pages say what happens to what no rule names, by mode", async ({ page }) => {
@@ -343,12 +358,11 @@ test("Delete model in GitOps mode opens a pull request; the Secret is named", as
     method = r.request().method();
     return json(r, { pullRequest: { number: 4, url: "https://github.test/pull/4", title: "Ambit: delete model m1", branch: "ambit/delete-model-m1-1" } }, 202);
   });
-  await page.goto("/models");
-  const row = page.getByTestId("model-m1");
-  await expect(row.getByRole("button", { name: "Change key" })).toBeVisible();
-  await row.getByRole("button", { name: "Delete" }).click();
-  await expect(row.getByRole("group", { name: "Delete m1" })).toContainText("The key Secret ambit-llm-m1 is deleted too.");
-  await row.getByRole("button", { name: "Delete model" }).click();
+  await page.goto("/models/m1"); // Change key and Delete are on the model's page (issue 479)
+  await expect(page.getByRole("button", { name: "Change key" })).toBeVisible();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByRole("group", { name: "Delete m1" })).toContainText("The key Secret ambit-llm-m1 is deleted too.");
+  await page.getByRole("button", { name: "Delete model" }).click();
   await expect(page.getByText("Pull request #4 opened")).toBeVisible();
   expect(method).toBe("DELETE");
 });
@@ -408,12 +422,14 @@ test("a compressed tool result is tagged on its own row, with its sizes", async 
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(0).getByTestId("compression-tag")).toHaveText("shortened");
   await expect(rows.nth(0).getByTestId("compression-tag")).toHaveAttribute("title", "shorten: parts were left out");
-  await expect(rows.nth(0)).toContainText("Result shortened: 37.2 KB → 9.8 KB (shorten, logs, 14 parts left out)");
+  await rows.nth(0).locator("td").first().click(); // the sizes are in the call panel; the row is one line
+  await expect(page.locator("[data-quick-look]")).toContainText("Result shortened: 37.2 KB → 9.8 KB (shorten, logs, 14 parts left out)");
   await expect(rows.nth(1).getByTestId("compression-tag")).toHaveCount(0);
   const both = page.getByRole("row", { name: /tools\/call · create_issue/ });
   await expect(both.getByTestId("compression-tag")).toHaveText("compressed");
-  await expect(both).toContainText("Text 1: result compressed: 2.0 KB → 1.2 KB (lossless, json)");
-  await expect(both).toContainText("Text 3: result compressed: 1000 bytes → 600 bytes (lossless, yaml)");
+  await both.locator("td").first().click();
+  await expect(page.locator("[data-quick-look]")).toContainText("Text 1: result compressed: 2.0 KB → 1.2 KB (lossless, json)");
+  await expect(page.locator("[data-quick-look]")).toContainText("Text 3: result compressed: 1000 bytes → 600 bytes (lossless, yaml)");
   await expect(page.getByText("has no compression record")).toBeVisible();
   await snap(page, "audit-compression");
 });
@@ -423,10 +439,10 @@ test("CSV has the compression columns at the end", async ({ page }) => {
   await search(page);
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export CSV" }).click()]);
   const lines = readFileSync(await download.path(), "utf8").trim().split("\n");
-  expect(lines[0]).toBe("time_utc,email,what,server_or_model,outcome,status,reason,input_tokens,output_tokens,mark,rules_version,result_bytes_in,result_bytes_out,compression,injection,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress");
-  expect(lines[1]).toMatch(/"38093","10035","shorten logs 14",""(?:,"[^"]*"){8}$/);
-  expect(lines[2]).toMatch(/"","","",""(?:,"[^"]*"){8}$/);
-  expect(lines[3]).toMatch(/"3000","1800","lossless json 0; lossless yaml 0",""(?:,"[^"]*"){8}$/);
+  expect(lines[0]).toBe("time_utc,email,what,server_or_model,outcome,status,reason,input_tokens,output_tokens,mark,rules_version,result_bytes_in,result_bytes_out,compression,injection,agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,call_id,masked_places,withheld_reason,refusal,limit,limit_group,key_prefix,key_agent");
+  expect(lines[1]).toMatch(/"38093","10035","shorten logs 14",""(?:,"[^"]*"){16}$/);
+  expect(lines[2]).toMatch(/"","","",""(?:,"[^"]*"){16}$/);
+  expect(lines[3]).toMatch(/"3000","1800","lossless json 0; lossless yaml 0",""(?:,"[^"]*"){16}$/);
 });
 
 // #82: what the injection guard found in a tool result is tagged on the row of its call (rule names, never the text),
@@ -446,7 +462,8 @@ test("an injection finding is tagged on its own row, with the rule names", async
   await search(page);
   const masked = page.getByRole("row", { name: /tools\/call · fetch_page/ }).first();
   await expect(masked.getByTestId("injection-tag")).toHaveText("injection masked");
-  await expect(masked.getByTestId("injection-rules")).toHaveText("Rules: chatml-marker, ignore-previous-instructions");
+  await masked.locator("td").first().click();
+  await expect(page.locator("[data-quick-look]").getByTestId("injection-rules")).toHaveText("Rules: chatml-marker, ignore-previous-instructions");
   await expect(page.getByRole("row", { name: /tools\/call · fetch_page/ }).nth(1).getByTestId("injection-tag")).toHaveCount(0);
   await expect(page.getByRole("row", { name: /tools\/call · read_file/ }).getByTestId("injection-tag")).toHaveText("injection refused");
   await expect(page.getByText("a tripwire")).toBeVisible();
@@ -473,7 +490,7 @@ test("CSV has the injection column at the end", async ({ page }) => {
   await search(page);
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export CSV" }).click()]);
   const lines = readFileSync(await download.path(), "utf8").trim().split("\n");
-  expect(lines[1]).toMatch(/"masked: chatml-marker; ignore-previous-instructions"(?:,"[^"]*"){8}$/);
-  expect(lines[2]).toMatch(/""(?:,"[^"]*"){8}$/);
-  expect(lines[3]).toMatch(/"rejected: hide-from-user"(?:,"[^"]*"){8}$/);
+  expect(lines[1]).toMatch(/"masked: chatml-marker; ignore-previous-instructions"(?:,"[^"]*"){16}$/);
+  expect(lines[2]).toMatch(/""(?:,"[^"]*"){16}$/);
+  expect(lines[3]).toMatch(/"rejected: hide-from-user"(?:,"[^"]*"){16}$/);
 });

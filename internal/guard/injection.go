@@ -268,6 +268,8 @@ type InjectionResult struct {
 	Action  string   // "" (nothing found), ActionFound, ActionRejected or ActionMasked
 	// Withhold, when set, is the reason to refuse the whole result: a rejection, or a webhook that failed with FailClosed.
 	Withhold string
+	// WithholdCode names the reason in a record (WithheldRecord.Reason); set with Withhold.
+	WithholdCode string
 	// HookError is set when the webhook failed (it also decides Withhold); the guard counts it.
 	HookError error
 }
@@ -357,11 +359,11 @@ func (in *Injector) Check(ctx context.Context, texts []string, hidden []string) 
 	if tooMany && in.mode != InjectionAudit {
 		// Not every match is masked or even counted: the result is not made safe, so it is withheld.
 		res.Action = ActionRejected
-		res.Withhold = "has too many matches for the prompt-injection check to handle, so it was withheld"
+		res.Withhold, res.WithholdCode = "has too many matches for the prompt-injection check to handle, so it was withheld", WithheldInjectionTooMany
 		return res
 	}
 	if in.mode == InjectionReject && len(res.Rules) > 0 {
-		res.Withhold = "matched the prompt-injection check (" + strings.Join(res.Rules, ", ") + "), so it was withheld"
+		res.Withhold, res.WithholdCode = "matched the prompt-injection check ("+strings.Join(res.Rules, ", ")+"), so it was withheld", WithheldInjectionRejected
 		return res
 	}
 	if in.hookURL != "" {
@@ -599,7 +601,7 @@ func (in *Injector) callHook(ctx context.Context, res *InjectionResult) {
 	if err != nil {
 		res.HookError = err
 		if in.mode != InjectionAudit && in.failure != "FailOpen" {
-			res.Withhold = "could not be checked by the prompt-injection webhook (FailClosed), so it was withheld"
+			res.Withhold, res.WithholdCode = "could not be checked by the prompt-injection webhook (FailClosed), so it was withheld", WithheldInjectionWebhook
 			if res.Action != "" {
 				res.Action = ActionRejected // the client gets no masked result
 			}
@@ -614,7 +616,7 @@ func (in *Injector) callHook(ctx context.Context, res *InjectionResult) {
 			return
 		}
 		res.Action = ActionRejected
-		res.Withhold = "matched the prompt-injection check (" + strings.Join(res.Rules, ", ") + "), so it was withheld"
+		res.Withhold, res.WithholdCode = "matched the prompt-injection check ("+strings.Join(res.Rules, ", ")+"), so it was withheld", WithheldInjectionRejected
 	case "mask":
 		res.Rules = append(res.Rules, RuleWebhook)
 		if in.mode == InjectionAudit {

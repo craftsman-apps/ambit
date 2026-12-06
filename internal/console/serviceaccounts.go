@@ -80,12 +80,47 @@ func adminEmail(by Session) (string, error) {
 func (s *KeyService) CreateAccount(ctx context.Context, by Session, name, group, description string) (Owner, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.createAccountLocked(ctx, by, name, group, description, "")
+	return s.createAccountLocked(ctx, by, "", name, group, description, "")
+}
+
+// CreateNamedAccount creates a service account from a display name with any characters: the account name is made
+// from it (names.go), with a suffix when that name was used before.
+func (s *KeyService) CreateNamedAccount(ctx context.Context, by Session, display, group, description string) (Owner, error) {
+	display, ferr := checkDisplayName("displayName", "name", display)
+	if ferr != nil {
+		return Owner{}, ferr
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, name := range nameCandidates(display, 40, "account", randomSuffixes(3)) {
+		o, err := s.createAccountLocked(ctx, by, display, name, group, description, "")
+		if !errors.Is(err, ErrNameTaken) {
+			return o, err
+		}
+	}
+	return Owner{}, badField("displayName", "%s", errNoFreeName.Error())
+}
+
+// checkAccountFields checks an account's group and description; the errors name the form field.
+func checkAccountFields(group, description string) error {
+	switch {
+	case group == "":
+		return badField("group", "Give a group. The account gets what AccessRules and Budgets give this group.")
+	case !groupPattern.MatchString(group) || len(group) > maxGroupLen:
+		return badField("group", "A group may have letters, digits and . _ @ / - only, must start with a letter or digit, and has at most %d characters.", maxGroupLen)
+	case slices.Contains(roleGroups, group):
+		return badField("group", "%s is a console role; a service account cannot be in it. Choose another group.", group)
+	case !utf8.ValidString(description):
+		return badField("description", "The description is not valid text. Type it again.")
+	case utf8.RuneCountInString(description) > maxDescription:
+		return badField("description", "The description is too long: at most %d characters (you typed %d).", maxDescription, utf8.RuneCountInString(description))
+	}
+	return nil
 }
 
 // createAccountLocked is CreateAccount; call it holding s.mu. An itself-mode agent creates its account with it
 // (agent names the agent; the account's keys are then made only through it).
-func (s *KeyService) createAccountLocked(ctx context.Context, by Session, name, group, description, agent string) (Owner, error) {
+func (s *KeyService) createAccountLocked(ctx context.Context, by Session, display, name, group, description, agent string) (Owner, error) {
 	if err := s.servicesOn(); err != nil {
 		return Owner{}, err
 	}
@@ -99,9 +134,11 @@ func (s *KeyService) createAccountLocked(ctx context.Context, by Session, name, 
 		return Owner{}, err
 	}
 	group, description = strings.TrimSpace(group), strings.TrimSpace(description)
-	if !accountNamePattern.MatchString(name) || !groupPattern.MatchString(group) || len(group) > maxGroupLen ||
-		slices.Contains(roleGroups, group) || utf8.RuneCountInString(description) > maxDescription || !utf8.ValidString(description) {
-		return Owner{}, ErrBadInput
+	if !accountNamePattern.MatchString(name) {
+		return Owner{}, badField("name", "The name must be lowercase letters, digits and dashes, starting and ending with a letter or digit, at most 40 characters.")
+	}
+	if err := checkAccountFields(group, description); err != nil {
+		return Owner{}, err
 	}
 	id := AccountIdentity(name)
 	var cur corev1.Secret
@@ -121,7 +158,7 @@ func (s *KeyService) createAccountLocked(ctx context.Context, by Session, name, 
 		if exists {
 			return false, ErrNameTaken
 		}
-		*o = Owner{Email: id, Kind: KindServiceAccount, Groups: []string{group}, Description: description, CreatedBy: actor, Created: s.now(), Agent: agent}
+		*o = Owner{Email: id, Kind: KindServiceAccount, Groups: []string{group}, DisplayName: display, Description: description, CreatedBy: actor, Created: s.now(), Agent: agent}
 		return true, nil
 	})
 	if apierrors.IsAlreadyExists(err) { // created meanwhile by something else: the name is taken
@@ -170,10 +207,8 @@ func (s *KeyService) createAccountKeyLocked(ctx context.Context, by Session, nam
 	if err != nil {
 		return "", Key{}, err
 	}
-	keyName = strings.TrimSpace(keyName)
-	if keyName == "" || len(keyName) > 100 || (scope != ScopeLLM && scope != ScopeMCP && scope != ScopeBoth) ||
-		!slices.Contains([]int{30, 90, 365}, days) || days > s.Services.MaxDays {
-		return "", Key{}, ErrBadInput
+	if keyName, err = checkKeyRequest(keyName, scope, days, s.Services.MaxDays); err != nil {
+		return "", Key{}, err
 	}
 	if blocked, err := s.blockedEmails(ctx); err != nil {
 		return "", Key{}, err
@@ -233,7 +268,7 @@ func (s *KeyService) createAccountKeyLocked(ctx context.Context, by Session, nam
 	}
 	k.UID, k.ResourceVersion = string(sec.UID), sec.ResourceVersion
 	s.created[actor] = append(recent, now)
-	s.event(ctx, actor, "create", k.ID, o.Email, "")
+	s.keyEvent(ctx, actor, "create", k, o.Email, "")
 	return plain, k, nil
 }
 
@@ -357,7 +392,7 @@ func (s *KeyService) ExposeIssuedBy(ctx context.Context, email, trigger string) 
 		}
 		if op == keyUpdate {
 			n++
-			s.event(ctx, trigger, "exposed", k.ID, k.Email, "issuedBy="+email+" stops="+stop.Format(time.RFC3339))
+			s.keyEvent(ctx, trigger, "exposed", k, k.Email, "issuedBy="+email+" stops="+stop.Format(time.RFC3339))
 		}
 	}
 	return n, errors.Join(errs...)

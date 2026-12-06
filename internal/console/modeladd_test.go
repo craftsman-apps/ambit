@@ -784,3 +784,54 @@ func TestAddModelReadOfAnAmbiguousSecretCreateHasATimeout(t *testing.T) {
 		t.Fatal("the Secret read after an ambiguous create has no timeout")
 	}
 }
+
+// #596: a model is not added over models/<name>.yaml that is on the base branch already; the key made for it is removed.
+func TestAddModelGitOpsOverAFileInGitIsRefused(t *testing.T) {
+	e := modelFixture(t, true, interceptor.Funcs{})
+	e.gh.files = map[string]string{"ambit/models/taken.yaml": "merged, not yet synced"}
+	rec := do(t, e.h, "POST", "/api/models", e.ck, enteredInput("op1abcde", "taken"))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already has a file for taken") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if e.gh.commits != 0 || len(e.gh.branches) != 0 || len(e.gh.prs) != 0 || len(e.secrets(t)) != 0 {
+		t.Fatalf("commits %d, branches %v, prs %d, secrets %d", e.gh.commits, e.gh.branches, len(e.gh.prs), len(e.secrets(t)))
+	}
+	if strings.Contains(rec.Body.String(), fakeKey) {
+		t.Fatal("the answer holds the key")
+	}
+}
+
+// A reason about one key, or about the Azure resource name, comes with the field it belongs to (#503), so the form
+// shows it under that field and not under the first key field or as a Kubernetes error without a field.
+func TestAddModelNamesTheFieldOfAKeyOrAzureMistake(t *testing.T) {
+	e := modelFixture(t, false, interceptor.Funcs{})
+	aws := func(access, secret, token string) ModelKeys {
+		return ModelKeys{AWSKeys: &AWSKeys{AccessKey: access, SecretKey: secret, SessionToken: token}}
+	}
+	for _, c := range []struct {
+		name  string
+		in    ModelAddInput
+		field string
+	}{
+		{"secret access key with a space", ModelAddInput{Operation: "op1abcde", Name: "bed", Provider: "Bedrock", Model: "m", Credentials: "entered", ModelKeys: aws(fakeAWSAccess, "a b", "")}, "secretKey"},
+		{"access key ID in lower case", ModelAddInput{Operation: "op2abcde", Name: "bed", Provider: "Bedrock", Model: "m", Credentials: "entered", ModelKeys: aws("akia1", fakeAWSSecret, "")}, "accessKey"},
+		{"session token with a space", ModelAddInput{Operation: "op3abcde", Name: "bed", Provider: "Bedrock", Model: "m", Credentials: "entered", ModelKeys: aws(fakeAWSAccess, fakeAWSSecret, "t k")}, "sessionToken"},
+		{"keys of the wrong kind", ModelAddInput{Operation: "op4abcde", Name: "bed", Provider: "Bedrock", Model: "m", Credentials: "entered", ModelKeys: ModelKeys{APIKey: fakeKey}}, "key"},
+		{"Azure resource name A_", ModelAddInput{Operation: "op5abcde", Name: "az", Provider: "Azure", Model: "m", Credentials: "entered", APIKey: fakeKey, Azure: &v1.AzureSettings{ResourceName: "A_", ResourceType: "OpenAI"}}, "azureResourceName"},
+		{"Azure resource name of one character", ModelAddInput{Operation: "op6abcde", Name: "az", Provider: "Azure", Model: "m", Credentials: "entered", APIKey: fakeKey, Azure: &v1.AzureSettings{ResourceName: "a", ResourceType: "OpenAI"}}, "azureResourceName"},
+		// An explicit name does not lift the shared display-name limit (#474, #503).
+		{"display name of 101 characters with an explicit name", ModelAddInput{Operation: "op7abcde", Name: "long", DisplayName: strings.Repeat("x", 101), Provider: "OpenAI", Model: "m", Credentials: "entered", APIKey: fakeKey}, "displayName"},
+	} {
+		rec := do(t, e.h, "POST", "/api/models", e.ck, c.in)
+		var got struct{ Field string }
+		_ = json.Unmarshal(rec.Body.Bytes(), &got)
+		if rec.Code != http.StatusBadRequest || got.Field != c.field {
+			t.Errorf("%s: %d %s, want field %s", c.name, rec.Code, rec.Body, c.field)
+		}
+		e.noKey(t, rec)
+	}
+	ok := ModelAddInput{Operation: "op8abcde", Name: "az", Provider: "Azure", Model: "m", Credentials: "entered", APIKey: fakeKey, Azure: &v1.AzureSettings{ResourceName: " acme-openai ", ResourceType: "OpenAI"}} // a pasted name with spaces is trimmed
+	if rec := do(t, e.h, "POST", "/api/models", e.ck, ok); rec.Code != http.StatusCreated {
+		t.Errorf("a valid Azure resource name: %d %s", rec.Code, rec.Body)
+	}
+}

@@ -16,6 +16,11 @@ the `Model` only names it, so the `Model` is safe to keep in Git.
 A Model without a price shows tokens only in Usage, and a group with a dollar budget is refused it. Set the price
 in the console (Models) or in `spec.price`.
 
+`spec.price` has `inputPerMillionTokens` and `outputPerMillionTokens` (both required) and an optional
+`cachedInputPerMillionTokens`: the price of input tokens that the provider served from its cache. With it, Usage prices
+the cached input tokens of this model at that price; without it, every input token is at the input price. Spending limits
+(budgets) count every input token at the input price in both cases.
+
 ## Secrets
 
 An API key goes in the `Authorization` entry:
@@ -95,8 +100,9 @@ What the gateway (agentgateway v1.6.0) cannot do yet:
 
 ## Add a model in the console
 
-An admin adds a model on the Models page with **Add model**. The form asks for the name, the provider, the model ID
-and the settings the provider needs. For the API key, choose one of three ways:
+An admin adds a model on the Models page with **Add model**. The form asks for a name (any characters, for example `z-ai/glm-5.3`; the form shows the Kubernetes name the console
+makes from it, here `z-ai-glm-5-3`), the provider, the model ID and the settings the provider needs. Each mistake is
+shown next to its field with the reason, and the **Create model** button says what is still missing. For the API key, choose one of three ways:
 
 - **Enter the key here.** The console stores the key in the Secret `ambit-llm-<name>` and the Model names it. For
   Bedrock the option is **Enter the keys here**: the AWS access key ID, the secret access key and, for temporary keys,
@@ -124,7 +130,7 @@ lists the key under **Keys without a model**, with **Remove key**.
 
 ### Change a model's key
 
-On the Models page an admin clicks **Change key** on a model's row, enters the new key and clicks **Save key**. The
+On the model's page (click the model's name on the Models page) an admin clicks **Change key** in the header, enters the new key and clicks **Save key**. The
 console writes it into the same Secret `ambit-llm-<name>` (same object, new value) and records who changed it and
 when in the annotations `ambitproject.dev/key-changed-by` and `ambitproject.dev/key-changed-at`. The key is never
 shown, logged or put in Git. This is the same in GitOps mode: the Model does not change, so there is no pull request.
@@ -144,7 +150,7 @@ them against real AWS and Google accounts. The Secret entries are the ones the g
 
 ### Delete a model
 
-On the Models page an admin clicks **Delete**, then **Delete model**. The console refuses while something names the
+On the model's page an admin clicks **Delete** in the **Danger zone**, then **Delete model**. The console refuses while something names the
 model, and says what:
 
 - an AccessRule that lists it in `models`;

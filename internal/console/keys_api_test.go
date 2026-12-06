@@ -23,6 +23,7 @@ type keysFixture struct {
 	keys   *KeyService
 	k8s    client.Client
 	auth   *Auth
+	cat    *Catalog
 	cookie func(email, role string) *http.Cookie
 }
 
@@ -32,7 +33,7 @@ func newKeysFixture(t *testing.T) *keysFixture {
 	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: NewSessionStore()}
 	cat := &Catalog{Client: keys.Client, Namespace: keys.Namespace, Keys: keys,
 		LLMURL: "http://llm.localtest.me:8080", MCPURL: "http://mcp.localtest.me:8080/mcp"}
-	f := &keysFixture{h: NewServer(auth, testSPA, LoginOptions{}, cat), keys: keys, k8s: keys.Client, auth: auth}
+	f := &keysFixture{h: NewServer(auth, testSPA, LoginOptions{}, cat), keys: keys, k8s: keys.Client, auth: auth, cat: cat}
 	f.cookie = func(email, role string) *http.Cookie {
 		s := Session{ID: randomString(), Email: email, Role: role, Exp: time.Now().Add(time.Hour).Unix(), SignedIn: t0.Unix()}
 		auth.Sessions.Add(s.ID, s.Email, s.Exp)
@@ -334,6 +335,16 @@ func TestKeyListWithoutLastUse(t *testing.T) {
 	if do(t, h, "GET", "/api/keys", ck, nil); queries != 1 {
 		t.Fatalf("the Keys page lost its last use (%d queries)", queries)
 	}
+	// the menu and the Overview read only the status of every key: no audit query for them either
+	admin := f.cookie("root@acme.com", RoleAdmin)
+	queries = 0
+	r = do(t, h, "GET", "/api/admin/keys?lastUsed=false", admin, nil)
+	if r.Code != 200 || !strings.Contains(r.Body.String(), `"lastUsed":null`) || queries != 0 {
+		t.Fatalf("admin lastUsed=false queried the audit %d times: %d %s", queries, r.Code, r.Body.String())
+	}
+	if do(t, h, "GET", "/api/admin/keys", admin, nil); queries != 1 {
+		t.Fatalf("All keys lost its last use (%d queries)", queries)
+	}
 }
 
 // Sessions created before the upgrade carry no sign-in time: the person is told to sign in again.
@@ -405,5 +416,27 @@ func TestKeySettingsSayWhetherLastUseIsKnown(t *testing.T) {
 	}
 	if avail() {
 		t.Error("the fixture has no audit: lastUsedAvailable must be false")
+	}
+}
+
+// All keys shows the settings of both kinds of key (they are Helm values), so the answer carries the service account ones.
+func TestKeySettingsCarryTheServiceAccountSettings(t *testing.T) {
+	f := newKeysFixture(t)
+	r := f.call(t, "GET", "/api/admin/keys", f.cookie("admin@example.com", RoleAdmin), nil)
+	var got struct {
+		Settings struct {
+			MaxDays         int `json:"maxDays"`
+			ServiceAccounts struct {
+				Enabled      bool `json:"enabled"`
+				MaxDays      int  `json:"maxDays"`
+				ExposureDays int  `json:"exposureDays"`
+			} `json:"serviceAccounts"`
+		} `json:"settings"`
+	}
+	if err := json.Unmarshal(r.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if s := got.Settings; s.MaxDays != 365 || !s.ServiceAccounts.Enabled || s.ServiceAccounts.MaxDays != 90 || s.ServiceAccounts.ExposureDays != 7 {
+		t.Fatalf("%d %s", r.Code, r.Body)
 	}
 }

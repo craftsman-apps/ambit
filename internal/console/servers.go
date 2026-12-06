@@ -14,9 +14,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/apprecord"
+	"github.com/craftsman-apps/ambit/internal/controller"
 	"github.com/craftsman-apps/ambit/internal/identity"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -29,6 +31,7 @@ const (
 	requestedByKey = apprecord.AnnRequestedBy
 	approvedByKey  = apprecord.AnnApprovedBy
 	requestKey     = apprecord.AnnRequest
+	addedByKey     = apprecord.AnnAddedBy
 )
 
 var (
@@ -54,7 +57,9 @@ type ServerView struct {
 	ToolsReadMessage string `json:"toolsReadMessage,omitempty"`
 	RequestedBy      string `json:"requestedBy"`
 	ApprovedBy       string `json:"approvedBy"`
-	GitManaged       bool   `json:"gitManaged"`
+	// AddedBy is the admin who added the server directly, with no request and no approval; then RequestedBy and ApprovedBy are empty.
+	AddedBy    string `json:"addedBy"`
+	GitManaged bool   `json:"gitManaged"`
 	// Rules that name this server.
 	Rules []string `json:"rules"`
 	// ChangedTools changed since approval (or are new); the gateway hides and refuses them.
@@ -62,6 +67,9 @@ type ServerView struct {
 	// ToolPinningOff: a per-person server with no approved tool definitions (no admin's account has read its tools).
 	// Its tools are usable, but a changed or new tool is not detected (issue 300).
 	ToolPinningOff bool `json:"toolPinningOff"`
+	// FrontDoor: the server is marked for the public front door, acknowledged, and has no per-person sign-in (the
+	// controller's OnFrontDoor; experimental in 0.6.x). It is served there only while the install's front door is on.
+	FrontDoor bool `json:"frontDoor"`
 }
 
 type RequestView struct {
@@ -84,6 +92,8 @@ type RequestView struct {
 	// explains a request that went back to waiting ("pull request closed without merging").
 	State string `json:"state"`
 	Note  string `json:"note"`
+	// ApprovingBy is who is approving the request right now (its claim, #526): the page shows it and offers no decision meanwhile.
+	ApprovingBy string `json:"approvingBy"`
 }
 
 // RequestInput asks for a server that runs in the cluster (Image) or one reached by URL, usually
@@ -173,8 +183,9 @@ func (c *Catalog) listServers(w http.ResponseWriter, r *http.Request, _ Session)
 	for _, s := range servers {
 		v := ServerView{Name: s.Name, DisplayName: s.Spec.DisplayName, Image: s.Spec.Image, URL: s.Spec.URL, Connection: s.Spec.Connection, Transport: s.Spec.Transport,
 			Ready: "Unknown", Tools: s.Status.Tools, RequestedBy: s.Annotations[requestedByKey], ApprovedBy: s.Annotations[approvedByKey],
-			GitManaged: gitManaged(s.Annotations), Rules: []string{}, ChangedTools: changedTools(s),
-			ToolPinningOff: s.Spec.Connection != "" && len(s.Status.ApprovedTools) == 0}
+			AddedBy: s.Annotations[addedByKey], GitManaged: gitManaged(s.Annotations), Rules: []string{}, ChangedTools: changedTools(s),
+			ToolPinningOff: s.Spec.Connection != "" && len(s.Status.ApprovedTools) == 0,
+			FrontDoor:      controller.OnFrontDoor(s)}
 		if v.Tools == nil {
 			v.Tools = []v1.Tool{}
 		}
@@ -249,12 +260,23 @@ func (c *Catalog) approveTools(w http.ResponseWriter, r *http.Request, s Session
 	writeJSON(w, http.StatusOK, map[string]any{"approved": changed})
 }
 
+// inRepoMessage answers an add of a Server whose file is already on the base branch: the add would replace it.
+func inRepoMessage(repository, name, orElse string) string {
+	return fmt.Sprintf("The repository %s already has servers/%s.yaml on its base branch, so adding it again would replace that file. A pull request for it may be merged and not yet applied: wait for the sync, or %s.", repository, name, orElse)
+}
+
+// inRepoAddMessage is the 409 of an add (app or model) that finds a file of its objects on the base branch.
+func inRepoAddMessage(repository, name, orElse string) string {
+	return fmt.Sprintf("The repository %s already has a file for %s on its base branch, so adding it would replace that file. A pull request for it may be merged and not yet applied: wait for the sync, or %s.", repository, name, orElse)
+}
+
 func requestView(q v1.ServerRequest) RequestView {
 	v := RequestView{Name: q.Name, ServerName: q.Spec.ServerName, DisplayName: q.Spec.Server.DisplayName, Image: q.Spec.Server.Image,
 		URL: q.Spec.Server.URL, Connection: q.Spec.Server.Connection,
 		Transport: q.Spec.Server.Transport, Reason: q.Spec.Reason, RequestedBy: q.Spec.RequestedBy, RequestedAt: q.CreationTimestamp.Time,
 		Decision: q.Status.Decision, DecidedBy: q.Status.DecidedBy, Comment: q.Status.Comment, PullRequest: q.Status.PullRequest}
-	if q.Status.DecidedAt != nil {
+	v.ApprovingBy = claimedBy(&q)
+	if q.Status.DecidedAt != nil && q.Status.Decision != "" { // before a decision it is the time of a claim
 		t := q.Status.DecidedAt.Time
 		v.DecidedAt = &t
 	}
@@ -303,51 +325,93 @@ func decodeInto(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-func (c *Catalog) validateRequest(r *http.Request, in RequestInput) error {
+// validateRequest checks a request and, when it carries no server name, makes one from the display name (names.go).
+// Every error names the form field it belongs to.
+func (c *Catalog) validateRequest(r *http.Request, in *RequestInput) error {
+	if in.ServerName != "" && !serverNameRE.MatchString(in.ServerName) {
+		return badField("serverName", "The server name must be lowercase letters, digits and dashes, starting and ending with a letter or digit, at most 40 characters.")
+	}
+	if in.DisplayName != "" || in.ServerName == "" {
+		var err *fieldError
+		if in.DisplayName, err = checkDisplayName("displayName", "name", in.DisplayName); err != nil {
+			return err
+		}
+	}
 	switch {
-	case !serverNameRE.MatchString(in.ServerName):
-		return errors.New("server name must be lowercase letters, digits and dashes, at most 40 characters")
-	case (in.Image == "") == (in.URL == ""):
-		return errors.New("give either an image or a URL, not both: an image runs the server in the cluster; a URL reaches one already running elsewhere")
+	case in.Image == "" && in.URL == "":
+		return badField("image", "Give an image (to run the server in the cluster) or a URL (for a server that already runs elsewhere).")
+	case in.Image != "" && in.URL != "":
+		return badField("url", "Give either an image or a URL, not both: an image runs the server in the cluster; a URL reaches one already running elsewhere.")
 	case in.Image != "" && !digestRE.MatchString(in.Image):
-		return errors.New("pin the image by digest, like ghcr.io/org/server@sha256:<64 hex characters>; a tag can later point to different code")
+		return badField("image", "Pin the image by digest, like ghcr.io/org/server@sha256:<64 hex characters>. A tag can later point to different code.")
 	case in.URL != "" && !validURL(in.URL):
-		return errors.New("the URL must look like https://host/path, without a query string or fragment")
+		return badField("url", "The URL must look like https://host/path, without a query string or a fragment (#).")
 	case in.URL != "" && strings.HasPrefix(in.URL, "http://") && !plainHTTPOK(in.URL):
-		return errors.New("use https for a server outside the cluster; plain http is only for in-cluster services (*.svc)")
+		return badField("url", "Use https for a server outside the cluster. Plain http is only for services inside the cluster (*.svc).")
 	case in.URL != "" && in.Transport == "stdio":
-		return errors.New("a server reached by URL speaks streamable-http or sse")
+		return badField("transport", "A server reached by URL speaks streamable-http or sse. Choose one of them.")
 	case in.Connection != "" && in.URL == "" && in.Transport != "streamable-http" && in.Transport != "sse":
-		return errors.New("a connection is for a server reached by URL, or an image that talks streamable-http or sse (a stdio server cannot receive a token)")
+		return badField("connection", "A sign-in for each user needs a server reached by URL, or an image that speaks streamable-http or sse (a stdio server cannot receive a token).")
 	case !slices.Contains([]string{"", "stdio", "streamable-http", "sse"}, in.Transport):
-		return errors.New("transport must be stdio, streamable-http or sse")
-	case len(in.Reason) > 2000 || len(in.DisplayName) > 200:
-		return errors.New("reason or display name is too long")
+		return badField("transport", "The transport must be stdio, streamable-http or sse.")
+	case len(in.Reason) > 2000:
+		return badField("reason", "The reason is too long: at most 2000 characters (you typed %d).", len(in.Reason))
 	}
 	if in.Connection != "" {
 		var conn v1.Connection
 		if err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: in.Connection}, &conn); apierrors.IsNotFound(err) {
-			return fmt.Errorf("no connection named %q; an admin adds apps under Settings, Apps", in.Connection)
+			return badField("connection", "There is no sign-in app named %q. An admin adds apps under Settings, Apps.", in.Connection)
 		} else if err != nil {
 			return err
 		}
-	}
-	var existing v1.Server
-	err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: in.ServerName}, &existing)
-	if err == nil {
-		return fmt.Errorf("a server named %q already exists", in.ServerName)
-	}
-	if !apierrors.IsNotFound(err) {
-		return err
 	}
 	qs, err := c.requests(r)
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(qs, func(q v1.ServerRequest) bool { return q.Spec.ServerName == in.ServerName && q.Status.Decision == "" }) {
-		return fmt.Errorf("a request for %q is already waiting for an approver", in.ServerName)
+	taken := func(name string) (bool, error) {
+		if name == reservedServerName { // a derived name from the display name "New" gets a suffix
+			return true, nil
+		}
+		var existing v1.Server
+		switch err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: name}, &existing); {
+		case err == nil:
+			return true, nil
+		case !apierrors.IsNotFound(err):
+			return false, err
+		}
+		return slices.ContainsFunc(qs, func(q v1.ServerRequest) bool { return q.Spec.ServerName == name && q.Status.Decision == "" }), nil
 	}
-	return nil
+	if in.ServerName == reservedServerName {
+		return badField("serverName", "The server name %q is reserved: the console page /servers/%s adds a server. Choose another name.", reservedServerName, reservedServerName)
+	}
+	if in.ServerName != "" { // an explicit name (an API call, a script): taken is an error
+		if t, err := taken(in.ServerName); err != nil {
+			return err
+		} else if t {
+			return badField("serverName", "A server named %q already exists, or a request for it is waiting for an approver.", in.ServerName)
+		}
+		return nil
+	}
+	name, err := pickName(nameCandidates(in.DisplayName, 40, "server", randomSuffixes(3)), taken)
+	if errors.Is(err, errNoFreeName) {
+		return badField("displayName", "%s", errNoFreeName.Error())
+	}
+	in.ServerName = name
+	return err
+}
+
+// reservedServerName cannot be a server's name: its page (/servers/new) is the page that adds a server.
+const reservedServerName = "new"
+
+func defaultTransport(in RequestInput) string {
+	switch {
+	case in.Transport != "":
+		return in.Transport
+	case in.URL != "":
+		return "streamable-http"
+	}
+	return "stdio"
 }
 
 // createRequest lets anyone signed in ask for a server; nothing runs until an approver approves.
@@ -356,23 +420,50 @@ func (c *Catalog) createRequest(w http.ResponseWriter, r *http.Request, s Sessio
 	if !decodeInto(w, r, &in) {
 		return
 	}
-	if err := c.validateRequest(r, in); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	transport := in.Transport
-	if transport == "" && in.URL != "" {
-		transport = "streamable-http"
-	} else if transport == "" {
-		transport = "stdio"
-	}
-	q := &v1.ServerRequest{
-		ObjectMeta: metav1.ObjectMeta{GenerateName: in.ServerName + "-", Namespace: c.Namespace},
-		Spec: v1.ServerRequestSpec{ServerName: in.ServerName, Reason: in.Reason, RequestedBy: s.Email,
-			Server: v1.ServerSpec{Image: in.Image, URL: in.URL, Connection: in.Connection, Transport: transport, DisplayName: in.DisplayName}},
-	}
-	if err := c.Client.Create(r.Context(), q); err != nil {
-		apiErr(w, err)
+	derived := in.ServerName == "" // the console picks the name; with a name from the caller, a taken name is an error
+	transport := defaultTransport(in)
+	var q *v1.ServerRequest
+	for attempt := 0; ; attempt++ {
+		if err := c.validateRequest(r, &in); err != nil {
+			var fe *fieldError
+			if errors.As(err, &fe) {
+				writeFieldErr(w, fe)
+			} else {
+				serverErr(w, err)
+			}
+			return
+		}
+		q = &v1.ServerRequest{
+			ObjectMeta: metav1.ObjectMeta{GenerateName: in.ServerName + "-", Namespace: c.Namespace},
+			Spec: v1.ServerRequestSpec{ServerName: in.ServerName, Reason: in.Reason, RequestedBy: s.Email,
+				Server: v1.ServerSpec{Image: in.Image, URL: in.URL, Connection: in.Connection, Transport: transport, DisplayName: in.DisplayName}},
+		}
+		if err := c.Client.Create(r.Context(), q); err != nil {
+			apiErr(w, err)
+			return
+		}
+		// The request has a generated object name, so two requests for one server name do not clash in the API server.
+		// Another request for the name may have been written between the check and the create: look again. Of two such
+		// requests the one that is older (then the one whose name sorts first) stays; the other is withdrawn, so exactly one
+		// waits. The console cannot delete a request, but it may write the status: Withdrawn keeps the request as a record.
+		lost, err := c.losesTheName(r, q)
+		if err == nil && !lost {
+			break
+		}
+		if err == nil {
+			c.withdrawLoser(r, q)
+		}
+		switch {
+		case err != nil:
+			serverErr(w, err)
+		case !derived:
+			writeFieldErr(w, badField("serverName", "A server named %q already exists, or a request for it is waiting for an approver.", in.ServerName))
+		case attempt >= 2:
+			writeFieldErr(w, badField("displayName", "%s", errNoFreeName.Error()))
+		default:
+			in.ServerName = "" // pick again
+			continue
+		}
 		return
 	}
 	slog.Info("server requested", "request", q.Name, "server", in.ServerName, "image", in.Image, "url", in.URL, "connection", in.Connection, "by", s.Email)
@@ -380,9 +471,53 @@ func (c *Catalog) createRequest(w http.ResponseWriter, r *http.Request, s Sessio
 	writeJSON(w, http.StatusCreated, requestView(*q))
 }
 
+// losesTheName says whether another request for q's server name waits and is as old as q or older. Creation times have one-second
+// steps, and the order of names does not follow the order of the writes, so a tie is not broken by name: the later writer always
+// sees the earlier one (the client reads the API server, not a cache) and loses, and the earlier one stays. When two writers see
+// each other, both lose: a derived name tries again, and a name from the caller is refused, so no duplicate waits.
+func (c *Catalog) losesTheName(r *http.Request, q *v1.ServerRequest) (bool, error) {
+	qs, err := c.requests(r)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(qs, func(o v1.ServerRequest) bool {
+		if o.Name == q.Name || o.Spec.ServerName != q.Spec.ServerName || o.Status.Decision != "" {
+			return false
+		}
+		return !q.CreationTimestamp.Before(&o.CreationTimestamp)
+	}), nil
+}
+
+// withdrawLoser takes back a request that lost the race for its name, as its requester would have.
+func (c *Catalog) withdrawLoser(r *http.Request, q *v1.ServerRequest) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+	defer cancel()
+	now := metav1.Now()
+	q.Status.Decision, q.Status.DecidedBy, q.Status.DecidedAt = "Withdrawn", q.Spec.RequestedBy, &now
+	q.Status.Comment = "Another request for the same server name was made at the same moment."
+	if err := c.Client.Status().Update(ctx, q); err != nil {
+		slog.Error("server request: could not take back a duplicate", "request", q.Name, "err", err)
+	}
+}
+
 // pending loads a request that still waits for a decision by someone other than the requester.
 // A refused attempt is recorded as refused (approve-refused or deny-refused).
 func (c *Catalog) pending(w http.ResponseWriter, r *http.Request, s Session, refused string) (*v1.ServerRequest, bool) {
+	q, ok := c.waiting(w, r, s, refused)
+	if !ok {
+		return nil, false
+	}
+	// Separation of duties: nobody approves their own request, admins included.
+	if strings.EqualFold(q.Spec.RequestedBy, s.Email) {
+		c.recordApp(r.Context(), requestEvent(refused, s, q, "own request"), q)
+		writeErr(w, http.StatusForbidden, "you made this request, so another approver must decide on it")
+		return nil, false
+	}
+	return q, true
+}
+
+// waiting loads a request that still waits for a decision, whoever asks; the refusals are recorded as refused.
+func (c *Catalog) waiting(w http.ResponseWriter, r *http.Request, s Session, refused string) (*v1.ServerRequest, bool) {
 	var q v1.ServerRequest
 	if err := c.Client.Get(r.Context(), client.ObjectKey{Namespace: c.Namespace, Name: r.PathValue("name")}, &q); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -400,14 +535,13 @@ func (c *Catalog) pending(w http.ResponseWriter, r *http.Request, s Session, ref
 		return nil, false
 	}
 	if q.Status.Decision != "" {
-		c.recordApp(r.Context(), requestEvent(refused, s, &q, "already "+lower(q.Status.Decision)), &q)
-		writeErr(w, http.StatusConflict, fmt.Sprintf("this request was already %s by %s", lower(q.Status.Decision), q.Status.DecidedBy))
+		c.recordApp(r.Context(), requestEvent(refused, s, &q, "already "+strings.ToLower(q.Status.Decision)), &q)
+		writeErr(w, http.StatusConflict, fmt.Sprintf("this request was already %s by %s", strings.ToLower(q.Status.Decision), q.Status.DecidedBy))
 		return nil, false
 	}
-	// Separation of duties: nobody approves their own request, admins included.
-	if q.Spec.RequestedBy == s.Email {
-		c.recordApp(r.Context(), requestEvent(refused, s, &q, "own request"), &q)
-		writeErr(w, http.StatusForbidden, "you made this request, so another approver must decide on it")
+	if by := claimedBy(&q); by != "" {
+		c.recordApp(r.Context(), requestEvent(refused, s, &q, "being approved by "+by), &q)
+		writeErr(w, http.StatusConflict, "this request is being approved by "+by+" right now; reload in a moment")
 		return nil, false
 	}
 	return &q, true
@@ -445,11 +579,70 @@ func (c *Catalog) refuseTools(ctx context.Context, s Session, name, reason strin
 	c.recordApp(ctx, AppEvent{Action: AppToolsRefused, Actor: s.Email, Role: s.Role, Server: name, Reason: reason}, obj)
 }
 
-func lower(decision string) string {
-	if decision == "Approved" {
-		return "approved"
+// An approval claims the request before it creates the Server (or opens the pull request): it writes who is approving
+// into the request's status (pullRequestBy, with decidedAt as the time and no decision). The write carries the
+// resourceVersion that was read, so a deny or withdraw written in between makes the claim fail; one that comes later
+// finds the claim (waiting) and is refused. A decision cannot be undone once written (CRD rule), which is why the claim,
+// which can be released, comes first. A claim older than claimTTL (the console stopped before it finished) is ignored.
+const claimTTL = 10 * time.Minute
+
+// claimedBy is who is approving the request right now, or "".
+func claimedBy(q *v1.ServerRequest) string {
+	st := q.Status
+	if st.Decision != "" || st.PullRequestBy == "" || st.DecidedAt == nil || time.Since(st.DecidedAt.Time) > claimTTL {
+		return ""
 	}
-	return "denied"
+	return st.PullRequestBy
+}
+
+// claim writes the claim for approver s on q. On a conflict (someone decided first) it answers and returns false.
+// release puts the status back as it was; call it when the create fails.
+func (c *Catalog) claim(w http.ResponseWriter, r *http.Request, s Session, q *v1.ServerRequest) (release func(), ok bool) {
+	prev := q.Status
+	now := metav1.Now()
+	// The branch of an earlier, closed pull request goes too: followPR must not credit this approver for it.
+	q.Status.PullRequestBy, q.Status.PullRequestBranch, q.Status.DecidedAt = s.Email, "", &now
+	if err := c.Client.Status().Update(r.Context(), q); err != nil {
+		q.Status = prev
+		if apierrors.IsConflict(err) {
+			c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "someone else decided first"), q)
+			writeErr(w, http.StatusConflict, "someone else decided on this request first; reload")
+		} else {
+			apiErr(w, err)
+		}
+		return nil, false
+	}
+	return func() {
+		// Not the request's context: a client that left must not leave the claim behind.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		defer cancel()
+		q.Status = prev
+		if err := c.Client.Status().Update(ctx, q); err != nil {
+			slog.Warn("could not release the claim on a server request; it expires by itself", "request", q.Name, "ttl", claimTTL, "err", err)
+		}
+	}, true
+}
+
+// ownServer says whether the Server srv exists and was made for request q. A lookup that fails is an error: nothing is known.
+// Not the request's context: a client that left must not decide the question by leaving.
+func (c *Catalog) ownServer(ctx context.Context, srv *v1.Server, q *v1.ServerRequest) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	var existing v1.Server
+	if err := c.Client.Get(ctx, client.ObjectKeyFromObject(srv), &existing); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return existing.Annotations[requestKey] == q.Name, nil
+}
+
+// findProposal looks for the open pull request that adds the Server name, for an approval whose answer was lost.
+func (c *Catalog) findProposal(ctx context.Context, name, by string) (*PullRequest, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	return c.GitOps.FindProposed(ctx, "add", "Server", name, by)
 }
 
 // decide records the decision on the request. The request's status can change only once (CRD rule),
@@ -459,7 +652,7 @@ func (c *Catalog) decide(w http.ResponseWriter, r *http.Request, s Session, q *v
 	q.Status = v1.ServerRequestStatus{Decision: decision, DecidedBy: s.Email, DecidedAt: &now, Comment: comment, PullRequest: q.Status.PullRequest}
 	if err := c.Client.Status().Update(r.Context(), q); err != nil {
 		if apierrors.IsConflict(err) {
-			c.recordApp(r.Context(), requestEvent(map[string]string{"Approved": AppApproveRefused, "Denied": AppDenyRefused}[decision], s, q, "someone else decided first"), q)
+			c.recordApp(r.Context(), requestEvent(map[string]string{"Approved": AppApproveRefused, "Denied": AppDenyRefused, "Withdrawn": AppWithdrawRefused}[decision], s, q, "someone else decided first"), q)
 			writeErr(w, http.StatusConflict, "someone else decided on this request first; reload")
 			return false
 		}
@@ -472,6 +665,11 @@ func (c *Catalog) decide(w http.ResponseWriter, r *http.Request, s Session, q *v
 func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Session) {
 	var in DecisionInput
 	if !decodeInto(w, r, &in) {
+		return
+	}
+	// Checked before the claim: the decision is written after the Server exists, and the CRD refuses a longer comment.
+	if n := utf8.RuneCountInString(in.Comment); n > 2000 {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("The comment is too long: at most 2000 characters (you typed %d).", n))
 		return
 	}
 	q, ok := c.pending(w, r, s, AppApproveRefused)
@@ -494,13 +692,43 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 			serverErr(w, err)
 			return
 		}
+		release, ok := c.claim(w, r, s, q)
+		if !ok {
+			return
+		}
 		pr, err := c.GitOps.Propose(r.Context(), "add", "Server", "servers", srv.Name, s.Email, manifest)
+		var invalid *InvalidChange
+		if err != nil && !errors.Is(err, ErrAlreadyInRepo) && !errors.Is(err, ErrNameRace) && !errors.As(err, &invalid) {
+			// The pull request may be committed although the answer was lost: look for it before the claim is released (#526).
+			found, ferr := c.findProposal(r.Context(), srv.Name, s.Email)
+			switch {
+			case ferr != nil:
+				// Not known whether it exists: the claim stays and ends by itself, so no deny can succeed beside a pull request.
+				writeErr(w, http.StatusBadGateway, "could not tell whether the pull request in "+c.GitOps.Repository+" was opened ("+err.Error()+"); this request stays claimed for up to "+claimTTL.String()+" and then waits again")
+				return
+			case found != nil:
+				pr, err = *found, nil
+			}
+		}
 		if err != nil {
+			release()
+			if errors.Is(err, ErrAlreadyInRepo) {
+				c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "the repository already has a file for this server"), q)
+				writeErr(w, http.StatusConflict, inRepoMessage(c.GitOps.Repository, srv.Name, "deny this request"))
+				return
+			}
+			if errors.Is(err, ErrNameRace) {
+				// Another pull request adds this server and was opened first; ours is closed. It is not this approval's: the
+				// lookup of a lost answer must not link the request to it.
+				c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "another pull request already adds this server"), q)
+				writeErr(w, http.StatusConflict, "Another pull request in "+c.GitOps.Repository+" already adds "+srv.Name+". Wait for it to be merged or closed, then approve again, or deny this request.")
+				return
+			}
 			writeErr(w, http.StatusBadGateway, "could not open a pull request in "+c.GitOps.Repository+": "+err.Error())
 			return
 		}
-		// The decision stays empty until the pull request is merged (followPR).
-		q.Status.PullRequest, q.Status.PullRequestBranch, q.Status.PullRequestBy, q.Status.Comment = pr.URL, pr.Branch, s.Email, in.Comment
+		// The decision stays empty until the pull request is merged (followPR); the claim ends here.
+		q.Status.PullRequest, q.Status.PullRequestBranch, q.Status.PullRequestBy, q.Status.Comment, q.Status.DecidedAt = pr.URL, pr.Branch, s.Email, in.Comment, nil
 		if err := c.Client.Status().Update(r.Context(), q); err != nil {
 			if apierrors.IsConflict(err) {
 				c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "someone else decided first"), q)
@@ -515,17 +743,39 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 		writeJSON(w, http.StatusAccepted, Proposed{PullRequest: pr})
 		return
 	}
+	release, ok := c.claim(w, r, s, q)
+	if !ok {
+		return
+	}
 	if err := c.Client.Create(r.Context(), srv); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
-			apiErr(w, err)
-			return
-		}
-		// A retry after the status update failed finds its own Server; anything else is a real clash.
-		var existing v1.Server
-		if err := c.Client.Get(r.Context(), client.ObjectKeyFromObject(srv), &existing); err != nil || existing.Annotations[requestKey] != q.Name {
-			c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "a server with this name already exists"), q)
-			writeErr(w, http.StatusConflict, fmt.Sprintf("a server named %q already exists; deny this request", q.Spec.ServerName))
-			return
+			// The Server may be written although the answer was lost: look it up before the claim is released (#526).
+			ours, lerr := c.ownServer(r.Context(), srv, q)
+			if lerr != nil {
+				// Not known whether it exists: the claim stays and ends by itself, so no deny can succeed beside the Server.
+				writeErr(w, http.StatusBadGateway, "could not tell whether the server was created ("+err.Error()+"); this request stays claimed for up to "+claimTTL.String()+" and then waits again")
+				return
+			}
+			if !ours {
+				release()
+				apiErr(w, err)
+				return
+			}
+			slog.Warn("the answer to the create of a server was lost, but the server exists; the approval goes on", "request", q.Name, "server", srv.Name, "err", err)
+		} else {
+			// A retry after the status update failed finds its own Server; anything else is a real clash. A Server that cannot be
+			// read is not known to be a clash: the claim stays.
+			ours, lerr := c.ownServer(r.Context(), srv, q)
+			if lerr != nil {
+				writeErr(w, http.StatusBadGateway, "could not read the server that exists under this name ("+lerr.Error()+"); this request stays claimed for up to "+claimTTL.String()+" and then waits again")
+				return
+			}
+			if !ours {
+				release()
+				c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, "a server with this name already exists"), q)
+				writeErr(w, http.StatusConflict, fmt.Sprintf("a server named %q already exists; deny this request", q.Spec.ServerName))
+				return
+			}
 		}
 	}
 	if !c.decide(w, r, s, q, "Approved", in.Comment) {
@@ -535,6 +785,101 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 		"requestedBy", q.Spec.RequestedBy, "approvedBy", s.Email)
 	c.recordApp(r.Context(), requestEvent(AppApproved, s, q, in.Comment), q)
 	writeJSON(w, http.StatusOK, requestView(*q))
+}
+
+// withdrawRequest lets the requester take back a request that still waits. It is recorded like a decision (Withdrawn),
+// so the request stays as the record. Only the requester may withdraw: an approver who disagrees denies.
+func (c *Catalog) withdrawRequest(w http.ResponseWriter, r *http.Request, s Session) {
+	var in DecisionInput
+	if !decodeInto(w, r, &in) {
+		return
+	}
+	q, ok := c.waiting(w, r, s, AppWithdrawRefused)
+	if !ok {
+		return
+	}
+	if !strings.EqualFold(q.Spec.RequestedBy, s.Email) {
+		c.recordApp(r.Context(), requestEvent(AppWithdrawRefused, s, q, "not the requester"), q)
+		writeErr(w, http.StatusForbidden, "only the person who made this request can withdraw it")
+		return
+	}
+	if !c.decide(w, r, s, q, "Withdrawn", in.Comment) {
+		return
+	}
+	slog.Info("server request withdrawn", "request", q.Name, "server", q.Spec.ServerName, "by", s.Email)
+	c.recordApp(r.Context(), requestEvent(AppWithdrawn, s, q, in.Comment), q)
+	writeJSON(w, http.StatusOK, requestView(*q))
+}
+
+// addServer lets an admin add a server directly, with no second person: the power an admin already has with kubectl,
+// written to Audit as "added" so it shows. In GitOps mode it opens the pull request instead. A request from anyone else
+// still needs another approver (createRequest).
+func (c *Catalog) addServer(w http.ResponseWriter, r *http.Request, s Session) {
+	if s.Role != RoleAdmin {
+		// The server name is best effort: the refusal does not depend on the body.
+		var asked RequestInput
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&asked)
+		if !serverNameRE.MatchString(asked.ServerName) {
+			asked.ServerName = ""
+		}
+		c.recordApp(r.Context(), AppEvent{Action: AppAddRefused, Actor: s.Email, Role: s.Role, Server: asked.ServerName, Reason: "role " + s.Role + " may not add servers directly"}, nil)
+		writeErr(w, http.StatusForbidden, "only admins can add a server directly; ask for it with a server request")
+		return
+	}
+	var in RequestInput
+	if !decodeInto(w, r, &in) {
+		return
+	}
+	if err := c.validateRequest(r, &in); err != nil {
+		var fe *fieldError
+		if errors.As(err, &fe) {
+			writeFieldErr(w, fe)
+		} else {
+			serverErr(w, err)
+		}
+		return
+	}
+	srv := &v1.Server{
+		ObjectMeta: metav1.ObjectMeta{Name: in.ServerName, Namespace: c.Namespace, Annotations: map[string]string{addedByKey: s.Email}},
+		Spec:       v1.ServerSpec{Image: in.Image, URL: in.URL, Connection: in.Connection, Transport: defaultTransport(in), DisplayName: in.DisplayName},
+	}
+	ev := AppEvent{Action: AppAdded, Actor: s.Email, Role: s.Role, Server: in.ServerName, Image: in.Image, URL: in.URL, Comment: in.Reason}
+	if c.GitOps != nil {
+		manifest, err := Manifest("Server", srv.Name, srv.Labels, srv.Annotations, srv.Spec)
+		if err != nil {
+			serverErr(w, err)
+			return
+		}
+		pr, err := c.GitOps.Propose(r.Context(), "add", "Server", "servers", srv.Name, s.Email, manifest)
+		if errors.Is(err, ErrAlreadyInRepo) {
+			writeErr(w, http.StatusConflict, inRepoMessage(c.GitOps.Repository, srv.Name, "choose another name"))
+			return
+		}
+		if errors.Is(err, ErrNameRace) {
+			writeErr(w, http.StatusConflict, "Another pull request in "+c.GitOps.Repository+" already adds "+srv.Name+". Wait for it, or choose another name.")
+			return
+		}
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "could not open a pull request in "+c.GitOps.Repository+": "+err.Error())
+			return
+		}
+		ev.PullRequest = pr.URL
+		slog.Info("server added directly; pull request opened", "server", srv.Name, "by", s.Email, "url", pr.URL)
+		c.recordApp(r.Context(), ev, nil)
+		writeJSON(w, http.StatusAccepted, Proposed{PullRequest: pr})
+		return
+	}
+	if err := c.Client.Create(r.Context(), srv); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			writeErr(w, http.StatusConflict, fmt.Sprintf("a server named %q already exists", srv.Name))
+			return
+		}
+		apiErr(w, err)
+		return
+	}
+	slog.Info("server added directly", "server", srv.Name, "image", in.Image, "url", in.URL, "connection", in.Connection, "by", s.Email)
+	c.recordApp(r.Context(), ev, srv)
+	writeJSON(w, http.StatusCreated, map[string]string{"name": srv.Name})
 }
 
 func (c *Catalog) denyRequest(w http.ResponseWriter, r *http.Request, s Session) {

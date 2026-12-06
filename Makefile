@@ -14,8 +14,9 @@ IMAGE ?= ambit-console:dev
 .PHONY: argocd-images preset-live verify-upgrade restore-pins contracts kind-up kind-down deps lint web test-go envtest-assets argocd metrics-server proto image install install-crds test test-ui test-presidio generate vendor-crds
 
 # Browser tests (Playwright) against the running kind install; needs the LLM test catalog (make test STEPS=3).
+# AMBIT_E2E_CONTEXT names the cluster for every kubectl call in the tests (web/e2e/kube.ts); they refuse to run without it.
 test-ui:
-	cd web && AMBIT_ADMIN_PASSWORD=$$(kubectl -n $(NS) get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d) npx playwright test
+	cd web && AMBIT_E2E_CONTEXT=kind-$(KIND_CLUSTER) AMBIT_ADMIN_PASSWORD=$$(kubectl --context kind-$(KIND_CLUSTER) -n $(NS) get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d) npx playwright test
 
 # Ambit's own CRDs and deepcopy code, from api/v1alpha1.
 generate:
@@ -110,7 +111,7 @@ test-presidio:
 	  curl -sf http://127.0.0.1:$(PRESIDIO_PORT)/health >/dev/null && \
 	  AMBIT_PRESIDIO_TEST_URL=http://127.0.0.1:$(PRESIDIO_PORT) go test -count=1 -v -run TestPresidioRecall ./internal/guard'
 
-STEPS ?= 0 1 2 3 3b 3c 4a 4b 4c 4d 5 6 7 8 9 10 12 keys ext args fallback compress savings guard sa agents agentconn evidence fd platforms oauth
+STEPS ?= 0 1 2 3 3b 3c 4a 4b 4c 4d 5 6 7 8 9 10 12 keys ext args fallback compress savings guardrec guard sa agents agentconn evidence fd platforms refusal oauth
 # make test            -> every step; make test STEPS=3b -> one step (each sets up what it needs)
 test:
 	@for s in $(STEPS); do ./test/step$$s.sh $(NS) || exit 1; done

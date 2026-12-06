@@ -41,6 +41,19 @@ func TestConfigReportsPublishedAccessMode(t *testing.T) {
 	}
 }
 
+// /api/config reports the installed version for the Help menu; an install without one reports none.
+func TestConfigReportsVersion(t *testing.T) {
+	for _, version := range []string{"0.7.0", ""} {
+		_, a := modeFixture(t, "", nil)
+		c := &Catalog{Client: fake.NewClientBuilder().Build(), Namespace: testNS, Version: version}
+		h := NewServer(a, testSPA, LoginOptions{}, c)
+		cfg := decodeAs[Config](t, do(t, h, "GET", "/api/config", user(a, "x@example.com", RoleViewer), nil).Body.String())
+		if cfg.Version != version {
+			t.Errorf("version %q: got %q", version, cfg.Version)
+		}
+	}
+}
+
 // Before the controller has published anything (a new install, or an old controller), the flag gives the mode;
 // without both, the mode is enforce.
 func TestConfigAccessModeFallsBack(t *testing.T) {

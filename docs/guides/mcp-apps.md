@@ -15,7 +15,23 @@ You need the cluster from the [Quick start](../quick-start.md), the groups and p
 
 ## 1. Add the server and allow one tool
 
-A `Server` is an MCP server in Ambit's catalog. An `AccessRule` lists the servers a group may use and, for each, the tools. If you leave `tools` out, the group may use every tool of the server, including tools that the server adds later. Here, engineering may use one tool.
+A `Server` is an MCP server in Ambit's catalog. An access rule lists the servers a group may use and, for each, the tools. If you choose **All tools, including ones it adds later** (in YAML: leave `tools` out), the group may use every tool of the server, including tools that the server adds later. Here, engineering may use one tool.
+
+### In the console
+
+Sign in as an admin.
+
+1. Open **MCP servers** and choose **Add server**. Fill in the form as in [Quick start, step 4](../quick-start.md#4-optional-an-mcp-server-that-needs-no-account): the name `Time`, **In the cluster, from a container image**, the image below, and the transport `stdio`. Choose **Add server**. The row shows **Running** after about a minute. If you already added `time` in the Quick start, skip this step and use that server.
+
+   ```text
+   ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad14086b356790d2d61d06cab221b85950805427be9d06d949
+   ```
+
+2. Open **Access rules** and choose **New rule**. Name it `Engineering time`. Under **Who**, choose **Groups and people** and add the group `engineering`. Under **MCP tools**, tick `time`, choose **Only these tools**, and tick `get_current_time`. Choose **Create rule**.
+
+### Or with kubectl
+
+The same two objects, for example when you keep your configuration in Git:
 
 ```sh
 kubectl -n ambit-system apply -f - <<'EOF'
@@ -41,7 +57,7 @@ kubectl -n ambit-system wait servers.ambitproject.dev/time --for=condition=Ready
 
 The image is pinned by its digest. A tag could later point to different code. A digest cannot.
 
-If you did not delete the quick-start rule `everyone-time`, delete it now. A rule only adds access, so that rule would give every signed-in person the tool.
+If you did not delete the quick-start rule `everyone-time`, delete it now. A rule only adds access, so that rule would give every signed-in person the tool. In the console, open **Access rules**, choose the rule `everyone-time` (shown as **Everyone time** if you made it in the console), choose **Delete**, and confirm with **Delete everyone-time**. Or with kubectl:
 
 ```sh
 kubectl -n ambit-system delete accessrule everyone-time --ignore-not-found
@@ -124,7 +140,7 @@ An admin adds an app in the console:
 1. Open **Apps** and choose **Add an app**, then choose a preset. Each card can show `tested <date>`, `preview` or `needs: ...`.
 2. On the **Set up** screen, follow the numbered steps to register an OAuth app at the vendor. The steps contain the callback address of your Ambit install. Then enter the client ID and the client secret.
 3. Choose **Add**. Ambit creates the client secret, a `Connection` and a `Server` together.
-4. Connect your own account. Then choose **Use my account to read tools** on the **Servers** page, tick the tools to allow, choose groups, and create the access rule. At first no tool is allowed.
+4. Connect your own account. Then open the server on the **Servers** page (click its name) and choose **Use my account to read tools** in the **Tools** section, tick the tools to allow, choose groups, and create the access rule. At first no tool is allowed.
 
 Each person who uses the app then connects their own account. A call without a connection gets a link to connect. The access rule works as in this guide: groups and tools.
 

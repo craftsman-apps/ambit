@@ -14,7 +14,7 @@ Think of Ambit as a building with one front desk. Every request to a model or to
 | Object | What it says | Main fields |
 |---|---|---|
 | `Model` | One model that clients may ask for, and where its provider credentials are. | `provider`, `model`, `credentialsRef`, `price`, `displayName` |
-| `AccessRule` | Who may use which models and which MCP servers. Rules only grant access. Nothing is allowed by default. | `groups`, `users` or `allSignedIn`, `models`, `servers` |
+| `AccessRule` | Who may use which models and which MCP servers. Rules only grant access. Nothing is allowed by default. | `groups`, `users` or `allSignedIn`, `models`, `servers`, `displayName` |
 | `Server` | One MCP server that clients may use. | `url` (a remote server) or `image` (run by ToolHive), `transport`, `mcpPort`, `connection`, `displayName` |
 | `Budget` | A daily limit for one identity-provider group, and for each person in it. | `group`, `groupRequestsPerDay`, `groupDollarsPerDay`, `userRequestsPerDay`, `userDollarsPerDay` |
 | `ModelRouter` | One model name (for example `auto`) that picks a `Model` for each request. | `model`, `default`, `classifier`, `routes` |
@@ -44,6 +44,21 @@ A change to an `AccessRule` (create, edit or delete) does not take effect in the
 
 These times are from runs on a kind cluster with the mock model (agentgateway v1.7.0, 2026-11-26), not guarantees. A test or a script that checks a deletion must repeat its call until it gets 403 and give up after a few seconds, not read the answer of the first call. This is what `test/step3.sh` does.
 
+### Names: the display name and the object name
+
+Every object has two names. The **display name** (`spec.displayName`) is what a person types in the console and what the console shows. It can have any characters: spaces, accents, symbols, other scripts. It has 1 to 100 characters and no line break. The **object name** (`metadata.name`) is the name that `kubectl`, the CLI, URLs and the API use. Kubernetes allows only lowercase letters, digits and dashes there, so the console makes it from the display name:
+
+| You type | Saved as |
+|---|---|
+| `z-ai/glm-5.3` | `z-ai-glm-5-3` |
+| `Zürich team` | `zurich-team` |
+| `Finance: payments / Q4` | `finance-payments-q4` |
+| `日本語` (no letter or digit that can be used) | `model-k3x9`, `server-k3x9`, `rule-k3x9`, `agent-k3x9` or `account-k3x9`: a fixed word and four random letters or digits |
+
+The console shows the object name under the field before you save ("Saved as ..."). When that name is already used, it adds a dash and four letters or digits (`z-ai-glm-5-3-k3x9`) and says so in the form. The longest object name is 63 characters for models and access rules, and 40 for MCP servers, service accounts and itself-mode agents; a longer display name is cut. The API still accepts an explicit `name` (`serverName` for a server request); then it uses exactly that name and answers 409 when it is taken. Without a name, it derives one from `displayName` the same way as the form.
+
+When the console refuses a form, the answer is `400` with `{"error": "<what is wrong and what to do>", "field": "<the form field>"}`. The browser shows the text next to that field.
+
 ### Server
 
 A `Server` is either a remote MCP server (`url`) or a container image that ToolHive runs inside your cluster (`image`, pinned by digest). A server with `connection` is either a remote server (`url`) or an image that talks HTTP (`transport: streamable-http` or `sse`). It cannot be an image that speaks `stdio`, because ToolHive's proxy cannot pass a per-person token to a stdio process. See [Run a server from an image](presets.md#run-a-server-from-an-image). Ambit also keeps the definition of each tool when it first sees it (tool pinning). The definition covers the name, description, title, input and output schema, and the standard annotations (`title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`); `_meta`, icons and other annotations are not covered. A tool whose definition changes later, and a new tool, is hidden and refused until an admin approves it again. A shared server (no `connection`) whose tools have not been read yet has nothing approved, so all its tools are hidden and refused until Ambit reads them. A server with `connection` is different: until an admin's account reads its tools (see [The tool reader](presets.md#the-tool-reader)), its tools are usable without pinning, and the server shows `ToolsPinned=False`, reason `NotPinned` ("Tool pinning off" on the Servers page). When the guard cannot read a `Server`, its tools are hidden and refused. An admin can also set `resultCompression` on a `Server` to make its tool results smaller (see [Compressing tool results](#compressing-tool-results)). An admin can put a server on the [public front door](front-door.md#choose-the-servers) with `frontDoor` (experimental): `enabled: true` and, as a written acknowledgment that the server's errors and notifications are not masked, `acceptUnmaskedServerMessages: true`. See [MCP servers and apps](presets.md).
@@ -68,7 +83,7 @@ Ambit accepts three kinds of identity.
 |---|---|---|
 | Company token | Your identity provider signs people in through a Dex connector, or the gateway trusts the provider's tokens directly (`llm.jwt` and `mcp.jwt`). | People and scripts that can refresh a sign-in |
 | Ambit's own Dex | The bundled Dex with the bootstrap admin (`admin@ambit.local`). Set `llm.jwt.dex` and `mcp.jwt.dex` to `true`. | The quick start and first setup |
-| Personal API key | A person creates it in the console (**Keys**). It starts with `ambit_`. | Claude Code, Cursor, SDKs and MCP clients that cannot refresh a sign-in |
+| Personal API key | A person creates it in the console (**My keys**). It starts with `ambit_`. | Claude Code, Cursor, SDKs and MCP clients that cannot refresh a sign-in |
 | Service account key | An admin creates a [service account](service-accounts.md) (`<name>@svc.ambit.internal`, one group) and its keys in the console. | CI jobs and background agents |
 | Agent key (experimental) | A person, or an admin for an itself-mode agent, creates an [agent](agents.md) and its keys. The key carries a scope of servers and tools, optional source ranges, and the agent's name and declared platform for the audit. | Hosted assistants such as Grok Bot, Copilot Studio and AgentCore |
 
@@ -90,7 +105,7 @@ Clients call `https://<llm host>/v1/chat/completions` (and the other OpenAI-comp
 4. **Router (optional).** If the requested name is a `ModelRouter`, Ambit picks one `Model` the person may use.
 5. **Prompt guard (optional).** With `llm.promptGuard`, the gateway checks the prompt and records, refuses or masks what matches. See [Prompt guard](#prompt-guard).
 6. **Provider.** The gateway adds the provider credentials from the Secret and forwards the request.
-7. **Audit.** The call is recorded, denied calls included.
+7. **Audit.** With `evidence.enabled: true` the call is recorded, denied calls included (who, what and the reason; see [Audit](audit.md)). `evidence.enabled` is `false` by default: with the default install **no request is recorded durably**, refused ones too; only the pod logs of the gateway and the guard remain, and they are lost when a pod restarts. `ambit check` warns about it (check H6).
 
 ### Request to an MCP server (`/mcp`)
 
@@ -101,13 +116,31 @@ Clients call `https://<mcp host>/mcp`.
 3. **Guard.** With `protection.enabled`, `ambit-guard` refuses a tool whose definition changed (tool pinning), checks the `arguments` limits of the rule, makes the tool result smaller if the `Server` has `resultCompression`, and masks personal data in tool results (for example card numbers and national ID numbers).
 4. **Token broker.** For a `Server` that has a `connection`, Ambit adds the calling person's own app token. The console refreshes the token when it expires.
 5. **MCP server.** The call reaches the remote server, or the server that ToolHive runs in your cluster. Only the gateway can reach ToolHive's pods.
-6. **Audit.** The call is recorded, denied calls included.
+6. **Audit.** With `evidence.enabled: true` the call is recorded, denied calls included, and so is a call that the guard refused (with the guard's reason) and a result in which the guard masked personal data (who, which call, how many places; never the data). With the default install (`evidence.enabled: false`) nothing is recorded durably: see the step above for the model path.
 
 Budgets belong to the model path. They count LLM requests.
 
 ## Masking
 
 With `protection.enabled`, `ambit-guard` masks personal data in the results of MCP tools before the client sees them. It reads every text in the result, including the structured content: strings, numbers, object keys and links (`uri`). A masked number becomes the placeholder text, for example `"card": 4111111111111111` becomes `"card": "<CARD_NUMBER>"`, so a client that checks the result against the tool's output schema may refuse it; that is better than an unmasked card number. The guard reads a number from the digits the server wrote, not from a rounded value: a 19-digit card number, `4111111111111111.0` and `4.111111111111111e15` are masked. (A number with an exponent is checked as the digits it stands for, up to an exponent of 64.) The guard can only be as exact as what it receives: agentgateway v1.7.0 reads a whole number up to 2^64 exactly, but reads a number with a decimal point or an exponent as a floating-point number before it hands the result to the guard, so such a number can arrive already rounded (and a rounded card number fails the card check; issue #385). A server that sends card numbers as JSON numbers should send them as plain integers or, better, as text. A result that has a number of 16 digits or more keeps every number as written when the guard changes the result, for example `12.50` stays `12.50`. If two object keys mask to the same text, the result is withheld. The results of `resources/read` and `prompts/get` are masked the same way (today access rules grant tools only, so these methods are refused before they reach a server). It does not mask tool arguments, and it does not mask the model path.
+
+**Masking records.** With `evidence.enabled`, each result in which the guard masked something leaves one record in the audit trail (`ambit.kind = 'masking'`): the server, the tool, how many places were masked, the call ID (`ambit.call_id`, also on the gateway's record of the call) and the caller's email and key ID (the same `protection.compressionAudit.caller` setting as for compression records). **A record never holds the masked data or its type.** The [Audit page](audit.md) tags the row of the call **masked** and the call panel says how many places. Records are best effort, like compression records.
+
+#### Withheld results
+
+When the guard withholds a result instead of passing it, the call fails with a JSON-RPC error, and (with `evidence.enabled`) the guard writes one record (`ambit.kind = 'withheld'`) with the server, the tool, the method, the reason, the call ID (`ambit.call_id`) and the caller's email and key ID (as for masking records). The gateway's own record of such a call has HTTP status `200` and no error text, only `mcp.error.code`. The guard uses two codes. A result that the injection guard refused (a rule matched, too many matches, hidden characters) is a policy decision: the code is `-32001` (agentgateway's permission denied), and Audit, Usage, the Overview and the evidence export count the call as **refused**. A result that the guard could not check (not an object, masking failed, colliding keys, a failed webhook) is a failure: the code is `-32603`, and they count it as **failed**. The Audit page shows `MCP error <code>` and the reason from the guard's record. A JSON-RPC error that comes from the MCP server itself is a failed call, with its own code. **A record never holds the withheld text.** A tool list that the guard withholds (it is not a list of tools) is not a call, and has no record.
+
+| Reason (`ambit.withheld.reason`) | Why the result was withheld | Counts as |
+|---|---|---|
+| `not-json-object` | The result is not a JSON object, so it cannot be checked | Failed |
+| `hidden-characters` | The result has more hidden characters than the injection check can remove | Refused |
+| `masking-failed` | Masking failed (for example Presidio did not answer); the guard fails closed | Failed |
+| `keys-collide` | Two object keys became the same text after masking | Failed |
+| `injection-rejected` | An injection rule matched (a rule of the guard or a pattern of your own), or the injection webhook rejected the result, and the mode withholds | Refused |
+| `injection-too-many` | One rule has more than 10,000 matches in one place, or the result holds more than 200,000 of the words the rules look for (see the injection guard limits above) | Refused |
+| `injection-webhook-failed` | The injection webhook failed and `failureMode` is `FailClosed` | Failed |
+
+The reasons are fixed words. Records are best effort, like compression records.
 
 - **Default masks.** Korean resident registration numbers and US Social Security numbers become `<NATIONAL_ID>`. Card numbers become `<CARD_NUMBER>`. Email addresses become `<EMAIL>`. These masks need no other service. They find these written forms:
 

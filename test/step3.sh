@@ -6,8 +6,8 @@ set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
-KC=http://keycloak.localtest.me:8080
-LLM=http://llm.localtest.me:8080/v1/chat/completions
+KC=http://keycloak.localtest.me:$HOST_PORT
+LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
 KEYFILE=${OPENROUTER_KEY_FILE:-$HOME/.config/ambit/openrouter-api-key}
 GEMMA=google/gemma-4-31b-it:free
 NEMO=nvidia/nemotron-3-super-120b-a12b:free
@@ -30,7 +30,8 @@ kc_admin() {
     "$KC/realms/master/protocol/openid-connect/token" | uv run --no-project python -c 'import json,sys;print(json.load(sys.stdin)["access_token"])')
   command curl -s -X "$1" -H "Authorization: Bearer $tok" "$KC/admin/realms/acme$2"
 }
-expr_of() { kubectl -n "$NS" get agentgatewaymodel "$1" -o jsonpath='{.spec.policies.authorization.policy.matchExpressions[0]}'; }
+# The controller adds the console test-key clause last: "(<rule>) && (!has(apiKey.consoleTest) || ...)". The rule alone is compared here.
+expr_of() { kubectl -n "$NS" get agentgatewaymodel "$1" -o jsonpath='{.spec.policies.authorization.policy.matchExpressions[0]}' | sed -E 's/^\((.*)\) && \(!has\(apiKey\.consoleTest\).*$/\1/'; }
 wait_expr() { # wait_expr MODEL EXPECTED
   for _ in $(seq 1 30); do [[ "$(expr_of "$1")" == "$2" ]] && return 0; sleep 1; done
   fail "$1: expression is '$(expr_of "$1")', expected '$2'"
@@ -53,6 +54,17 @@ pass "2 no token -> 401 or 403 (the Require rule answers 403: JWT auth is permis
 [[ $(llm "$A" "$NEMO") == 403 ]] || fail "3 user01 got $(cat "$W/llm") for the restricted model"
 grep -q '"code":"model_authorization_denied"' "$W/llm" || fail "3 denial has no reason: $(cat "$W/llm")"
 pass "3 user01 (eng) -> nemotron-super: 403 model_authorization_denied"
+
+# 3b · #490: the model list is per person: GET /v1/models holds only the models the caller may use, so a tool never lists
+#      a model that then answers 403
+list_ids() { # sets IDS to " id1 id2 ... " for the token in $1; the answer must be 200
+  [[ $(command curl -s -o "$W/models" -w '%{http_code}' -H "Authorization: Bearer $1" "${LLM%/chat/completions}/models") == 200 ]] || fail "3b GET /v1/models: $(cat "$W/models")"
+  IDS=" $(uv run --no-project python -c 'import json,sys;print(" ".join(sorted(m["id"] for m in json.load(open(sys.argv[1]))["data"])))' "$W/models") "
+}
+list_ids "$A"; la=$IDS; list_ids "$M"; lm=$IDS
+[[ "$la" == *" $GEMMA "* && "$la" != *" $NEMO "* && "$la" != *" mock/free "* && "$la" != *" mock/echo "* ]] || fail "3b user01's model list must hold gemma and none of the ml-research models: $la"
+[[ "$lm" == *" $GEMMA "* && "$lm" == *" $NEMO "* ]] || fail "3b user09's model list must hold gemma and nemotron-super: $lm"
+pass "3b /v1/models: user01 (eng) lists gemma and no model that only ml-research may use; user09 (ml-research) also lists nemotron-super"
 
 # 4-5 · allowed calls reach OpenRouter (free models)
 if $HAVE_KEY; then

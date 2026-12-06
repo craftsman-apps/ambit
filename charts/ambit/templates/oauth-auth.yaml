@@ -89,6 +89,10 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ $si.clientSecret.name | quote }}, key: {{ $si.clientSecret.key | quote }} } }
             - name: AMBIT_AUTH_COOKIE_SECRET
               valueFrom: { secretKeyRef: { name: {{ $o.cookieSecret.name | quote }}, key: {{ $o.cookieSecret.key | quote }} } }
+            {{- if .Values.evidence.enabled }}
+            # Refused sign-ins, consents, token requests and limited requests go to otel_logs through the collector (kind refusal).
+            - { name: AMBIT_OTLP_ENDPOINT, value: "ambit-otel-collector:4317" }
+            {{- end }}
             - { name: AMBIT_AUTH_HYDRA_ADMIN, value: "http://ambit-hydra-admin:4445" }
             - { name: AMBIT_AUTH_HYDRA_PUBLIC, value: "http://ambit-hydra-public:4444" }
             - { name: AMBIT_AUTH_CONSOLE_URL, value: {{ $au.consoleURL | default "http://ambit-console:8085" | quote }} }
@@ -168,8 +172,8 @@ metadata: { name: {{ .Release.Namespace }}-ambit-console-tokenreview }
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ .Release.Namespace }}-ambit-console-tokenreview }
 subjects: [{ kind: ServiceAccount, name: ambit-console, namespace: {{ .Release.Namespace }} }]
 ---
-# The console's internal API (port 8085) is for ambit-auth only. This policy also lists the console's other open ports, because a
-# pod that a policy selects refuses every port it does not list (the policy of the token broker adds its own).
+# The console's internal API (port 8085) is for ambit-auth only. Its other ports have their own policies (ambit-console for 8080
+# and 8084, ambit-console-broker for 8082 and 8083). Policies add up: a port is open when any policy that selects the pod lists it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: { name: ambit-console-oauth }
@@ -178,7 +182,6 @@ spec:
     matchLabels: { app.kubernetes.io/name: ambit-console }
   policyTypes: [Ingress]
   ingress:
-    - ports: [{ port: 8080 }, { port: 8084 }]
     - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: ambit-auth } } }]
       ports: [{ port: 8085 }]
 ---

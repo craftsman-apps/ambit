@@ -17,7 +17,8 @@ import (
 )
 
 // The audit export: every gateway record of a period (calls.csv), their number per UTC day (daily-counts.csv), the
-// MCP app requests and decisions (app-requests.csv), and the guard's compression records (compression.csv).
+// MCP app requests and decisions (app-requests.csv), the guard's compression records (compression.csv) and its masking and
+// withheld records (guard-records.csv).
 
 // evidenceCallsWhere selects the gateway's records (no ambit.kind: compression records, app events, access snapshots
 // and any later kind are other records) of [from, to), of everyone or of one person. A person's records are those
@@ -32,7 +33,7 @@ const evidenceCallsWhere = `LogAttributes['ambit.kind'] = ''
 const evidenceCallsColumns = `Timestamp, LogAttributes['jwt.email'], LogAttributes['route'], LogAttributes['mcp.method.name'], LogAttributes['mcp.target'],
        LogAttributes['gen_ai.tool.name'],
        if(LogAttributes['gen_ai.request.model'] != '', LogAttributes['gen_ai.request.model'], LogAttributes['agw.ai.original_model']),
-       {status}, LogAttributes['error'],
+       {status}, ` + callErrorSQL + `,
        toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens']), toInt64OrZero(LogAttributes['gen_ai.usage.output_tokens']),
        LogAttributes['ambit.router'], LogAttributes['ambit.route'], LogAttributes['ambit.routeReason'],
        LogAttributes['ambit.key_id'], LogAttributes['ambit.identity'], LogAttributes['jwt.sub'],
@@ -46,10 +47,13 @@ FROM otel_logs
 WHERE ` + evidenceCallsWhere + `
 ORDER BY Timestamp`)
 
-// evidenceCountSQL counts the rows of calls.csv and compression.csv, the files that can be large, for the maxRows check.
+// evidenceCountSQL counts the rows of calls.csv, compression.csv, guard-records.csv and refusals.csv, the files that can be
+// large, for the maxRows check.
 const evidenceCountSQL = `SELECT count() FROM otel_logs
 WHERE (` + evidenceCallsWhere + `)
-   OR (` + evidenceCompressionWhere + `)`
+   OR (` + evidenceCompressionWhere + `)
+   OR (` + evidenceGuardRecordsWhere + `)
+   OR (` + refusalsWhere + `)`
 
 const evidenceAppSQL = appEventsSelect + `
 ORDER BY Timestamp`
@@ -67,6 +71,23 @@ ORDER BY Timestamp`
 const evidenceCompressionWhere = `LogAttributes['ambit.kind'] = 'compression' AND Timestamp >= {from:DateTime64(9)} AND Timestamp < {to:DateTime64(9)}
   AND ({email:String} = '' OR LogAttributes['jwt.email'] = {email:String})`
 
+// evidenceGuardRecordsSQL reads the guard's masking and withheld records (#565, #576) of [from, to), of everyone or of one
+// person, as stored: a record delivered twice is two rows. masked_places is filled for a masking record, withheld_reason for a
+// withheld one; method is the MCP method of either. Never the masked data or the result.
+const evidenceGuardRecordsSQL = `SELECT Timestamp, LogAttributes['ambit.call_id'], LogAttributes['ambit.kind'], LogAttributes['jwt.email'], LogAttributes['ambit.key_id'],
+       LogAttributes['mcp.target'], LogAttributes['gen_ai.tool.name'],
+       if(LogAttributes['ambit.kind'] = 'masking', LogAttributes['ambit.masking.method'], LogAttributes['ambit.withheld.method']),
+       if(LogAttributes['ambit.kind'] = 'masking', LogAttributes['ambit.masking.count'], ''),
+       if(LogAttributes['ambit.kind'] = 'withheld', LogAttributes['ambit.withheld.reason'], ''), LogAttributes['jwt.groups']
+FROM otel_logs
+WHERE ` + evidenceGuardRecordsWhere + `
+ORDER BY Timestamp`
+
+const evidenceGuardRecordsWhere = `LogAttributes['ambit.kind'] IN ('masking', 'withheld') AND Timestamp >= {from:DateTime64(9)} AND Timestamp < {to:DateTime64(9)}
+  AND ({email:String} = '' OR LogAttributes['jwt.email'] = {email:String})`
+
+var guardRecordsHeader = []string{"time", "call_id", "kind", "email", "key_id", "server", "tool", "method", "masked_places", "withheld_reason", "groups"}
+
 var compressionHeader = []string{"time", "call_id", "email", "key_id", "server", "tool", "type", "mode", "part", "bytes_in", "bytes_out",
 	"omitted", "groups"}
 
@@ -75,7 +96,12 @@ var callsHeader = []string{"time", "email", "what", "target", "outcome", "status
 	"client_address", "prompt_guard", "call_id",
 	// Agents (experimental in 0.6.x), appended: the columns before them keep their place. agent_owner_at_issue is the
 	// owner when the key or token was issued; agent_owner_now is the agent's record today (empty: no record).
-	"agent", "agent_mode", "agent_owner_at_issue", "agent_owner_now", "platform_declared", "grant_id", "token_issuer", "ingress"}
+	"agent", "agent_mode", "agent_owner_at_issue", "agent_owner_now", "platform_declared", "grant_id", "token_issuer", "ingress",
+	// 0.7.0, appended: true for a call made by a console test button.
+	"console_test",
+	// 0.7.0 (#564), appended: why the gateway refused the call (a code, see docs/compliance.md), which Budget limit refused a
+	// 429, the displayed prefix of an invalid key, and the agent whose deleted key it was (from the key history).
+	"refusal", "limit", "limit_group", "key_prefix", "key_agent"}
 
 var appHeader = []string{"time", "action", "actor", "role", "server", "request", "requested_by", "image", "url", "tools", "comment",
 	"refused_reason", "pull_request"}
@@ -83,7 +109,7 @@ var appHeader = []string{"time", "action", "actor", "role", "server", "request",
 // The Audit page's reading of a call (web/src/routes/audit.tsx: what, target, outcome), so the export and the page
 // say the same.
 var (
-	refusedErr = regexp.MustCompile(`Unknown tool|authorization denied for tool|changed since it was approved`)
+	refusedErr = regexp.MustCompile(`Unknown tool|authorization denied for tool|changed since it was approved|^mcp: mcpGuardrails rejected: |^MCP error ` + guardDeniedCode + `$`)
 	rateLimit  = regexp.MustCompile(`(?i)rate limit`)
 )
 
@@ -139,7 +165,7 @@ func callOutcome(c Call) string {
 		return "Served, no verdict"
 	}
 	status, _ := strconv.Atoi(c.Status)
-	refused := c.Status == "401" || c.Status == "403" || (c.Status == "429" && rateLimit.MatchString(c.Error)) || refusedErr.MatchString(c.Error)
+	refused := c.Status == "401" || c.Status == "403" || (c.Status == "429" && (rateLimit.MatchString(c.Error) || c.Limit != "")) || refusedErr.MatchString(c.Error) || (c.Refusal != "" && (c.Error != "" || status >= 400))
 	switch {
 	case refused:
 		return "Refused by policy"
@@ -183,7 +209,7 @@ func (c *Catalog) prepareAuditExport(ctx context.Context, q url.Values) (*export
 		sources: map[string]any{"auditRetention": src.Retention, "auditRetentionFrom": src.RetentionFrom, "oldestRecordKept": src.Oldest,
 			"periodStartsInsideRetention": inside, "accessMode": c.publishedMode(ctx)},
 		queries: map[string]string{"calls.csv": evidenceCallsSQL, "daily-counts.csv": "calls.csv rows per UTC day", "app-requests.csv": evidenceAppSQL,
-			"compression.csv": evidenceCompressionSQL},
+			"compression.csv": evidenceCompressionSQL, "guard-records.csv": evidenceGuardRecordsSQL, "refusals.csv": evidenceRefusalsSQL},
 		notes:    []string{noteUTC, noteSigned, notePersonal, noteHashes},
 		filename: fmt.Sprintf("ambit-audit-%s-%s.zip", first, last),
 		period:   first + " to " + last,
@@ -193,9 +219,11 @@ func (c *Catalog) prepareAuditExport(ctx context.Context, q url.Values) (*export
 		"rules_version 'unknown': the gateway wrote no rules version on that record (records from before audit-only mode existed, or written while no access-log policy existed).",
 		"daily-counts.csv counts the rows of calls.csv per UTC day. A day with 0 records, or with far fewer than the days around it, may be a gap (the collector was down or records were dropped): the export cannot tell a gap from a quiet day.",
 		"app-requests.csv holds the MCP app requests, approvals, denials, approvals of changed tools, refused attempts and removals of the period (LogAttributes['ambit.kind'] = 'app-approval').",
-		"compression.csv holds the guard's records of the tool results it compressed (LogAttributes['ambit.kind'] = 'compression'): sizes and names, never content, one row per stored record (a record delivered twice is two rows; the same call_id and part). Its call_id is the call_id of the call's row in calls.csv. Calls from before 0.5.0, and records from an older gateway policy, have no call_id. With protection.compressionAudit.caller false the records have no email or key ID.")
+		"refusals.csv holds the refused requests that are not gateway calls (LogAttributes['ambit.kind'] = 'refusal'): refused OAuth sign-ins, consents and token requests, console requests refused for a missing sign-in or role, refused CLI device sign-ins, and refused key and agent creations. Each row has the area, a fixed reason, the person when known, and never a key, a token, a password or a typed code. A row with suppressed_before above 0 stands for that many more of the same refusal that were not written because they came too fast.",
+		"compression.csv holds the guard's records of the tool results it compressed (LogAttributes['ambit.kind'] = 'compression'): sizes and names, never content, one row per stored record (a record delivered twice is two rows; the same call_id and part). Its call_id is the call_id of the call's row in calls.csv. Calls from before 0.5.0, and records from an older gateway policy, have no call_id. With protection.compressionAudit.caller false the records have no email or key ID.",
+		"guard-records.csv holds the guard's masking and withheld records (LogAttributes['ambit.kind'] = 'masking' or 'withheld'): when personal data was masked in a tool result (masked_places: how many places; never the data) and why the guard withheld a result (withheld_reason, a fixed name; never the result). One row per stored record (a record delivered twice is two rows). Its call_id is the call_id of the call's row in calls.csv, when that row is in the period too (a record can have no call_id, or its call can fall on the other side of the period's edge). A record has an email and key_id only when protection.compressionAudit.caller is true.")
 	if email != "" {
-		job.notes = append(job.notes, "Limited to "+email+": calls with that jwt.email, and calls without an email whose JWT subject (parameters.subjects) was seen with that email. app-requests.csv: the events this person did or that concern their request. compression.csv: the records with that email (records without an email are not in it).")
+		job.notes = append(job.notes, "Limited to "+email+": calls with that jwt.email, and calls without an email whose JWT subject (parameters.subjects) was seen with that email. app-requests.csv: the events this person did or that concern their request. refusals.csv: the refusals that name this person. compression.csv and guard-records.csv: the records with that email (records without an email are not in them).")
 	}
 	if !inside {
 		oldest := "none (the table is empty)"
@@ -255,6 +283,30 @@ func (c *Catalog) prepareAuditExport(ctx context.Context, q url.Values) (*export
 				return c.writeCompression(ctx, w, p)
 			})
 		}},
+		{name: "guard-records.csv", header: guardRecordsHeader, rows: func(ctx context.Context, w *csvWriter) error {
+			return eachDay(from, to, func(dayFrom, dayTo time.Time) error {
+				p := maps.Clone(params)
+				p["from"], p["to"] = chTime(dayFrom), chTime(dayTo)
+				return c.writeGuardRecords(ctx, w, p)
+			})
+		}},
+		{name: "refusals.csv", header: refusalsHeader, rows: func(ctx context.Context, w *csvWriter) error {
+			rows, err := c.Audit.DB.QueryContext(exportContext(ctx, params), evidenceRefusalsSQL)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				r, err := scanRefusal(rows)
+				if err != nil {
+					return err
+				}
+				if err := w.Row(csvTime(r.Time), r.Area, r.Reason, r.Actor, r.Role, r.Route, r.Status, r.Agent, r.Grant, r.Client, r.Source, r.Suppressed); err != nil {
+					return err
+				}
+			}
+			return rows.Err()
+		}},
 	}
 	job.notes = append(job.notes, "calls.csv is read one UTC day at a time with the query in queries (from and to set to each day's bounds inside the period), so ClickHouse sorts one day of records at a time; the rows are the same as one query over the whole period.")
 	job.finish = func(j *exportJob) {
@@ -290,6 +342,7 @@ func (c *Catalog) writeCalls(ctx context.Context, w *csvWriter, query string, pa
 	if c.Audit != nil {
 		ownerNow = c.Audit.agentOwnerNow(ctx)
 	}
+	keyAgentOf := c.Audit.keyAgentLookup(ctx)
 	rows, err := c.Audit.DB.QueryContext(exportContext(ctx, params), query)
 	if err != nil {
 		return err
@@ -301,18 +354,23 @@ func (c *Catalog) writeCalls(ctx context.Context, w *csvWriter, query string, pa
 		if err := rows.Scan(&k.Time, &k.Email, &k.Route, &k.Method, &k.Server, &k.Tool, &k.Model, &k.Status, &k.Error, &k.InputTokens, &k.OutputTokens,
 			&requested, &k.Label, &k.LabelReason, &k.KeyID, &k.Identity, &k.Subject, &k.AccessMode, &k.Mark, &k.RulesVersion, &k.Outcome, &k.Path,
 			&k.PromptGuard, &k.ClientAddress, &k.CallID,
-			&k.Agent, &k.AgentMode, &k.AgentOwnerAtIssue, &k.PlatformDeclared, &k.GrantID, &k.TokenIssuer, &k.Ingress); err != nil {
+			&k.Agent, &k.AgentMode, &k.AgentOwnerAtIssue, &k.PlatformDeclared, &k.GrantID, &k.TokenIssuer, &k.Ingress, &k.ConsoleTest,
+			&k.Refusal, &k.Limit, &k.LimitGroup, &k.KeyPrefix); err != nil {
 			return err
 		}
 		k.Router = routerOf(requested, k.Model)
 		if ownerNow != nil && k.Agent != "" {
 			k.AgentOwnerNow = ownerNow(k.Agent)
 		}
+		if k.Identity == "invalid key" {
+			k.KeyAgent = keyAgentOf(k.KeyPrefix, k.Time)
+		}
 		seen(k)
 		if err := w.Row(append(prefix, csvTime(k.Time), k.Email, callWhat(k), callTarget(k), callOutcome(k), k.Status, k.Error, k.InputTokens, k.OutputTokens,
 			k.Mark, cmp.Or(k.RulesVersion, "unknown"), k.Identity, k.KeyID, k.Subject, k.Route, k.Method, k.Server, k.Tool, k.Model, k.Router,
 			k.Path, k.AccessMode, k.ClientAddress, k.PromptGuard, k.CallID,
-			k.Agent, k.AgentMode, k.AgentOwnerAtIssue, k.AgentOwnerNow, k.PlatformDeclared, k.GrantID, k.TokenIssuer, k.Ingress)...); err != nil {
+			k.Agent, k.AgentMode, k.AgentOwnerAtIssue, k.AgentOwnerNow, k.PlatformDeclared, k.GrantID, k.TokenIssuer, k.Ingress, k.ConsoleTest,
+			k.Refusal, k.Limit, k.LimitGroup, k.KeyPrefix, k.KeyAgent)...); err != nil {
 			return err
 		}
 	}
@@ -334,6 +392,26 @@ func (c *Catalog) writeCompression(ctx context.Context, w *csvWriter, params cli
 			return err
 		}
 		if err := w.Row(csvTime(t), callID, email, keyID, server, tool, typ, mode, part, in, out, omitted, groups); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// writeGuardRecords writes the masking and withheld records that evidenceGuardRecordsSQL selects with params.
+func (c *Catalog) writeGuardRecords(ctx context.Context, w *csvWriter, params clickhouse.Parameters) error {
+	rows, err := c.Audit.DB.QueryContext(exportContext(ctx, params), evidenceGuardRecordsSQL)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t time.Time
+		var callID, kind, email, keyID, server, tool, method, places, reason, groups string
+		if err := rows.Scan(&t, &callID, &kind, &email, &keyID, &server, &tool, &method, &places, &reason, &groups); err != nil {
+			return err
+		}
+		if err := w.Row(csvTime(t), callID, kind, email, keyID, server, tool, method, places, reason, groups); err != nil {
 			return err
 		}
 	}

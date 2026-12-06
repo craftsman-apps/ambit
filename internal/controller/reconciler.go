@@ -91,6 +91,7 @@ type Reconciler struct {
 	carried          map[string]bool             // "<kind>/<name>" of what an ended wait still waited for; the next pass waits for it too
 	stalled          *stalledStep                // the step a change stopped at (single worker, no lock)
 	gateRetry        time.Duration               // the last wait before trying a stopped change again
+	refusal          *refusalStatic              // what the refusal fields are made of besides the lists (set by every pass)
 	accessLog        *logState                   // the mode and rules version ambit-access-log was last written with
 	deletions        func(context.Context) error // this pass's deletions of objects no longer generated; urgent runs them
 }
@@ -172,7 +173,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	all := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: r.Namespace, Name: "all"}}}
 	})
-	offboarded := predicate.NewPredicateFuncs(func(o client.Object) bool { return o.GetName() == OffboardedConfigMap || o.GetName() == AccessLogBase })
+	offboarded := predicate.NewPredicateFuncs(func(o client.Object) bool {
+		return o.GetName() == OffboardedConfigMap || o.GetName() == AccessLogBase || o.GetName() == StopsConfigMap
+	})
 	b := ctrl.NewControllerManagedBy(mgr).Named("ambit").
 		Watches(&corev1.ConfigMap{}, all, builder.WithPredicates(offboarded)).
 		// Only spec changes of Ambit objects: our own status writes must not trigger another pass.
@@ -275,9 +278,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	mode, version := r.accessMode(), RulesVersion(res.Objects)
 	var fields []any // audit mode: what each access-log record says the rules in force would have done
 	var tooLarge *metav1.Condition
+	enforced := res // the enforce compile, which audit-only mode replaces below: the refusal reasons read the rules from it
 	if mode == "audit" {
 		room, err := r.auditRoom(ctx)
 		if err != nil {
+			// The base of the access log is unreadable: the pass stops, but offboarding does not wait for it.
+			r.applyOffboarding(ctx)
 			return reconcile.Result{}, err
 		}
 		var big *AuditTooLargeError
@@ -291,6 +297,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			res.Objects = RelaxForAudit(res, refused, func(a *Result) { CompileRouters(routers.Items, models.Items, a, r.Route, refused, ci) })
 		}
 	}
+	// The reasons of refusals (#564). A change of the offboarded or stopped lists is written first, with the rules still in
+	// force, so that a refusal by the new policy is not recorded as one nobody explains; the rules of this pass go in the
+	// step "access log", after the rules are written.
+	r.syncRefusalListsOrLog(ctx)
+	r.refusal = &refusalStatic{
+		private: RefusalInputOf(enforced, refused, RefusalHosts{}, false, mode != "audit"),
+		public:  RefusalInputOf(enforced, refused, RefusalHosts{}, true, true),
+	}
+	if r.RateLimit.Service != "" {
+		r.refusal.limits = LimitFields(budgets.Items)
+	}
 	classify := dep != nil && len(routerCfg.Routers) > 0
 	if dep != nil {
 		res.Objects = append(res.Objects, configMapObject(r.Namespace, routerCfg))
@@ -302,8 +319,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		res.Objects = append(res.Objects, classifyPolicy(r.Namespace, r.Route.Name, r.Classifier.Deployment, routerCfg))
 	}
 	budgetPolicy := false
+	budgetsOver := map[string]bool{} // Budgets that do not fit in the gateway's policy
 	if r.RateLimit.Service != "" {
-		cfg, p := compileBudgets(budgets.Items, prices, r.Namespace, r.RateLimit, r.Route.Name)
+		cfg, p, over := compileBudgets(budgets.Items, prices, r.Namespace, r.RateLimit, r.Route.Name)
+		for _, n := range over {
+			budgetsOver[n] = true
+		}
 		res.Objects = append(res.Objects, rateLimitConfigMap(r.Namespace, cfg))
 		if p != nil {
 			res.Objects = append(res.Objects, p)
@@ -321,6 +342,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	case p != nil:
 		res.Objects = append(res.Objects, p)
 	}
+
+	// Last: after audit-only mode and every other step, so that no mode and no later step removes the test-key clause.
+	AddConsoleTestClause(res.Objects)
+	AddConsoleTestLLMClause(res.Objects)
 
 	// Ready condition per Ambit object that controls a generated object, keyed "Kind/name".
 	conds := map[string]metav1.Condition{}
@@ -345,10 +370,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		steps[0], steps[1] = steps[1], steps[0]
 	}
 	if r.accessLog == nil && published.Data["mode"] != "" { // after a restart: the values in force
-		r.accessLog = &logState{published.Data["mode"], published.Data["rulesVersion"], nil}
+		// The lists are written again at once only when the rules in force are these (else the steps of the change write the policy,
+		// with the version of the new rules).
+		same := published.Data["mode"] == mode && published.Data["rulesVersion"] == version
+		r.accessLog = &logState{mode: published.Data["mode"], rulesVersion: published.Data["rulesVersion"], listsKnown: same, listsUnread: same}
 		if published.Data["mode"] == "audit" { // the current rules' fields: the published ones are not kept
 			r.accessLog.fields = fields
 		}
+		// A restart while the lists changed: the access log in force has the lists of before, and the steps may not write it.
+		r.syncRefusalListsOrLog(ctx)
 	}
 	// Deletions never wait for agentgateway: each one removes access or a restriction an admin already removed.
 	// urgent runs them before the steps and on every poll of the gate; they run once more after the steps.
@@ -472,7 +502,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	var stalled *metav1.Condition
 	if stall == nil {
 		r.gateRetry = 0
-		if err := r.publishMode(ctx, mode, version); err != nil {
+		if err := r.publishMode(ctx, mode, version,
+			len(ConsoleTestMCPMissing(res.Objects)) == 0 && len(ConsoleTestLiveMissing(ctx, r.Live, r.Namespace, res.Objects)) == 0,
+			len(ConsoleTestLLMMissing(res.Objects)) == 0 && len(ConsoleTestLLMLiveMissing(ctx, r.Live, r.Namespace, res.Objects)) == 0); err != nil {
 			return reconcile.Result{}, err
 		}
 		r.Snapshots.Observe(ctx, mode, version, rules.Items) // the rules that now decide requests
@@ -606,6 +638,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			c = cond(metav1.ConditionFalse, "DuplicateGroup", "Budget "+first[b.Spec.Group]+" already covers group "+b.Spec.Group+"; this one is ignored")
 		default:
 			first[b.Spec.Group] = b.Name
+			if budgetsOver[b.Name] {
+				c = cond(metav1.ConditionFalse, "TooManyLimits", fmt.Sprintf("not enforced: the gateway takes at most %d limits in all, and older Budgets use them; remove limits from other Budgets", maxGatewayDescriptors))
+			}
 		}
 		setReady(&next.Status.Conditions, c, b.Generation)
 		if err := r.updateStatus(ctx, b.Status, next.Status, next); err != nil {

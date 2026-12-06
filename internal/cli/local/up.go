@@ -38,6 +38,9 @@ type Env struct {
 	Containers  func(cluster string) ([]kindx.Container, error)
 	Docker      func() DockerInfo
 	PortFree    func(port int) bool
+	// ContainerRunning reports whether a container runs (docker inspect); nil: every node is taken as running. Only
+	// `ambit status` uses it.
+	ContainerRunning func(container string) (bool, error)
 	// OpenOps is always called with the context kind-<name>, never the user's current context.
 	OpenOps      func(kubeconfig, kubeContext string) (Ops, error)
 	HTTP         func(port int) *http.Client

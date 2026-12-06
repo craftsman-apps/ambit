@@ -46,6 +46,17 @@ The console is at http://console.localtest.me:8080. `make kind-down` deletes the
 
 `make test-go` and `go test ./...` need no cluster and can run in many places at once.
 
+Run one browser test file with `cd web && AMBIT_E2E_CONTEXT=kind-ambit AMBIT_ADMIN_PASSWORD=<password> npx playwright test e2e/<file>.spec.ts`
+(`make test-ui` sets both variables and runs all files). Always give the file path. A bare word filter such as
+`npx playwright test console` matches every file whose path contains the word, including files that run `kubectl`.
+`web/e2e/console.spec.ts` runs `kubectl` only with `--context $AMBIT_E2E_CONTEXT` (and `--kubeconfig $AMBIT_E2E_KUBECONFIG`
+when set). It skips itself when `AMBIT_ADMIN_PASSWORD` or `AMBIT_E2E_CONTEXT` is missing, so it never falls back to
+kubectl's default server `localhost:8080`, which can be a real Ambit install. Use `web/e2e/kube.ts` for every new
+`kubectl` call in the e2e tests. `cd web && npm test` checks the guard with a fake `kubectl` and needs no cluster.
+Without `AMBIT_E2E_CONTEXT`, Playwright loads pages only from a local Vite server and refuses the default console address (port 8080 or 8443).
+
+- Browser tests, mocked and live specs, and the address guard: [docs/maintainers/ui-testing.md](docs/maintainers/ui-testing.md)
+- Step scripts on your own cluster, and `AMBIT_ALLOW_DEFAULT_PORT`: [docs/maintainers/step-tests.md](docs/maintainers/step-tests.md)
 - Preset tests (catalog, contract, live, release gate): [docs/maintainers/preset-testing.md](docs/maintainers/preset-testing.md)
 - Release checklist (the CLI by hand on macOS and Windows, a failed `cli` job): [docs/maintainers/release-checklist.md](docs/maintainers/release-checklist.md)
 

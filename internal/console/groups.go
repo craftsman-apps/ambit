@@ -3,6 +3,8 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -77,7 +79,11 @@ func (g *GroupStore) recordOnce(ctx context.Context, groups []string, today stri
 	} else if err != nil {
 		return err
 	}
-	known := parseKnownGroups(cm.Data["groups"])
+	known, err := parseKnownGroupsStrict(cm.Data["groups"])
+	if err != nil {
+		// Writing now would replace every group seen before with today's: the console would then report them as never seen.
+		return fmt.Errorf("%s is not a list of groups; it is left as it is (fix or delete it): %w", groupsConfigMap, err)
+	}
 	idx := map[string]int{}
 	for i, k := range known {
 		idx[k.Name] = i
@@ -125,12 +131,27 @@ func (g *GroupStore) recordOnce(ctx context.Context, groups []string, today stri
 	return g.Client.Update(ctx, &cm)
 }
 
-func parseKnownGroups(raw string) []knownGroup {
+// parseKnownGroupsStrict returns an error for malformed JSON, so a reader can say "unknown" instead of "never seen".
+func parseKnownGroupsStrict(raw string) ([]knownGroup, error) {
 	var out []knownGroup
-	if raw != "" {
-		if err := json.Unmarshal([]byte(raw), &out); err != nil {
-			slog.Warn("ambit-console-groups is not valid JSON; starting over", "err", err)
-		}
+	if raw == "" {
+		return nil, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		return nil, errors.New("not a list") // "null" decodes without an error, and is not a list of groups
+	}
+	return out, nil
+}
+
+// parseKnownGroups is the lenient form: malformed JSON reads as empty (the writer starts over, the name list is empty).
+func parseKnownGroups(raw string) []knownGroup {
+	out, err := parseKnownGroupsStrict(raw)
+	if err != nil {
+		slog.Warn("ambit-console-groups is not valid JSON; starting over", "err", err)
+		return nil
 	}
 	return out
 }
@@ -147,6 +168,26 @@ func (g *GroupStore) Names(ctx context.Context) ([]string, error) {
 	var out []string
 	for _, k := range parseKnownGroups(cm.Data["groups"]) {
 		out = append(out, k.Name)
+	}
+	return out, nil
+}
+
+// LastSeen returns the day (UTC, YYYY-MM-DD) each recorded group was last seen at a sign-in.
+func (g *GroupStore) LastSeen(ctx context.Context) (map[string]string, error) {
+	var cm corev1.ConfigMap
+	if err := g.Client.Get(ctx, client.ObjectKey{Namespace: g.Namespace, Name: groupsConfigMap}, &cm); err != nil {
+		if apierrors.IsNotFound(err) {
+			return map[string]string{}, nil
+		}
+		return nil, err
+	}
+	known, err := parseKnownGroupsStrict(cm.Data["groups"])
+	if err != nil {
+		return nil, fmt.Errorf("%s is not valid JSON: %w", groupsConfigMap, err)
+	}
+	out := map[string]string{}
+	for _, k := range known {
+		out[k.Name] = k.LastSeen
 	}
 	return out, nil
 }

@@ -66,6 +66,9 @@ spec:
 
                   (<name>@svc.ambit.internal): name its group or identity in groups or users.'
                 type: boolean
+              displayName:
+                description: DisplayName is shown in the console. Without it the console shows the object name.
+                type: string
               groups:
                 description: Groups from the identity provider's "groups" claim. A member of any listed group is allowed.
                 items:

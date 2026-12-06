@@ -6,8 +6,8 @@ NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
 G=ambitproject.dev
-LLM=http://llm.localtest.me:8080/v1/chat/completions
-KC=http://keycloak.localtest.me:8080
+LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
+KC=http://keycloak.localtest.me:$HOST_PORT
 NC=system:serviceaccount:kube-system:namespace-controller
 body='{"model":"mock/echo","messages":[{"role":"user","content":"hi"}]}'
 # code [curl args]: HTTP status of one chat request; the answer is in $W/llm
@@ -27,6 +27,7 @@ cleanup() {
   kubectl -n "$NS" delete "accessrules.$G" keys-everyone-mock keys-eng-mock keys-users-mock keys-users-tool --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete "budgets.$G" keys-user09 --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete secret forge-test forge-scope --ignore-not-found >/dev/null 2>&1 || true
+  drop_forged_keys
   [[ -n "$DISABLED" ]] && helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 5m >/dev/null 2>&1 || true
   # R3-3: reactivation clears the block list and the owner flag (the console answers 503 until it holds the key Lease)
   [[ -n "$DEACTIVATED" ]] && { wait_for 60 '[[ $(scim PATCH "/Users/$SCIM_ID" "$PATCH_OFF") == 200 ]]' && wait_for 60 '[[ $(scim PATCH "/Users/$SCIM_ID" "$PATCH_ON") == 200 ]]'; } >/dev/null 2>&1 || true
@@ -71,7 +72,7 @@ pass "1 a key in either header reaches the model; the model received no ambit_ v
 
 # 1b · #115: a path the LLM host does not serve answers 404 with or without a key (a wrong base URL must not look like a
 # bad key), the body names the path, and the known paths keep their authentication
-LLMHOST=http://llm.localtest.me:8080
+LLMHOST=http://llm.localtest.me:$HOST_PORT
 at() { command curl -s -o "$W/llm" -w '%{http_code}' -X POST "$LLMHOST$1" -H 'Content-Type: application/json' "${@:2}" -d "$body"; }
 [[ $(at /v1/v1/messages -H "x-api-key: $K") == 404 ]] || fail "1b /v1/v1/messages with a valid key: $(cat "$W/llm")"
 grep -q 'no such path on the Ambit LLM gateway: /v1/v1/messages' "$W/llm" || fail "1b the 404 body does not name the path: $(cat "$W/llm")"
@@ -89,6 +90,13 @@ models() { command curl -s -o "$W/llm" -w '%{http_code}' "$LLMHOST/v1/models$1" 
 [[ $(models '' -H "x-api-key: $K") == 200 && "$(cat "$W/llm")" == *'"object":"list"'* && "$(cat "$W/llm")" == *'"data":['* ]] || fail "1c OpenAI model list: $(cat "$W/llm")"
 [[ $(models '?client_version=0.159.3') =~ ^40[13]$ && $(models '?client_version=0.159.3' -H "x-api-key: ambit_wrongwrongwrongwrongwrongwrongwrongwrongwro") == 403 ]] || fail "1c Codex model list without a valid key: $(cat "$W/llm")"
 pass "1c GET /v1/models?client_version= answers {\"models\":[]} for Codex, the OpenAI list otherwise; both need a key"
+# 1d · #490: a key lists only the models its owner may use. K belongs to the local admin: the models granted to everyone
+#      (mock/echo, gemma) are listed, and the models that only ml-research may use are not
+[[ $(models '' -H "x-api-key: $K") == 200 ]] || fail "1d GET /v1/models with the key: $(cat "$W/llm")"
+ids=" $(uv run --no-project python -c 'import json,sys;print(" ".join(m["id"] for m in json.load(open(sys.argv[1]))["data"]))' "$W/llm") "
+[[ "$ids" == *" mock/echo "* && "$ids" == *" google/gemma-4-31b-it:free "* ]] || fail "1d the key's model list lacks mock/echo or gemma: $ids"
+[[ "$ids" != *" nvidia/nemotron-3-super-120b-a12b:free "* && "$ids" != *" mock/free "* ]] || fail "1d the key's model list holds a model that only ml-research may use: $ids"
+pass "1d GET /v1/models with a key lists only the models its owner may use"
 
 # 2 · refused: no credential, wrong key, broken JWT, wrong-scope key, valid JWT + wrong key
 TOK=$(token user01)
@@ -203,6 +211,65 @@ tools "$(token user09)"; JWT_TOOLS=$TOOLS
 wait_for 60 'try_tools "$MK"; [[ "$TOOLS" == "$JWT_TOOLS" ]]' || fail "8 key tools '$TOOLS' differ from JWT tools '$JWT_TOOLS'"
 [[ -n "$JWT_TOOLS" ]] || fail "8 user09 sees no tools"
 pass "8 MCP: a key gets its owner's tools ($JWT_TOOLS)"
+
+# 8b · #484: the console test buttons make a key for one press, the real gateway answers it with the owner's rights, and no key
+# is left. user01 (group eng) may use only get_current_time of the time server (see step4a) and not the everything server.
+# The buttons are a console API (the key never reaches this script), so the scope is shown by what the gateway answers to the
+# console's own key: the allowed tool is answered, the tool list holds only what the rules allow.
+press() { api POST "/api/test/server/$1/$2" "$3"; }  # press SERVER tools|call JSON -> HTTP status, body in $W/api
+sign_in keycloak user01 user01-test-pass
+# 503 until the controller has published that the test-key rule is in force for the current rules (up to the activation time)
+# (a person has 6 presses a minute and this block uses 6: the last press of the wait is List tools itself, it is not repeated)
+wait_for 150 '[[ $(press time tools "{}") != 503 ]]' || fail "8b the test buttons stay 'gateway not ready': $(cat "$W/api")"
+[[ $(field 'd["outcome"]') == answered ]] || fail "8b List tools was not answered: $(cat "$W/api")"
+LT=$(field 'd["text"]')
+[[ "$LT" == *get_current_time* && "$LT" != *convert_time* ]] || fail "8b List tools shows more than the rules allow: $LT"
+# The test sends no arguments, so the time server answers the call with an input error ("timezone is required"): the console
+# shows that as "reached" (the call got to the server and the rules allowed it). A tool the rules hide is "refused".
+[[ $(press time call '{"tool":"get_current_time"}') == 200 && $(field 'd["outcome"]') == reached ]] || fail "8b Call a tool did not reach the server: $(cat "$W/api")"
+# convert_time is read-only, so the console may send it, but the key has user01's rights and the gateway refuses it
+CT=$(press time call '{"tool":"convert_time"}')
+[[ "$CT" == 400 || ( "$CT" == 200 && $(field 'd["outcome"]') == refused ) ]] || fail "8b a tool the person's rules do not allow was not refused: $CT $(cat "$W/api")"
+# a server that no rule names for this person: refused by the gateway (or not tested at all when it has no read-only tool)
+EV=$(press everything tools "{}")
+[[ "$EV" == 409 || ( "$EV" == 200 && $(field 'd["outcome"]') != answered ) ]] || fail "8b a press on a server the person may not use was answered: $EV $(cat "$W/api")"
+# Send test call on the mock model (the rule keys-everyone-mock allows it to everyone; no real provider is called). The probe waits until
+# the gateway has loaded the key, then one chat call is sent through the LLM route.
+mpress() { api POST "/api/test/model/$1/call" "{}"; }  # mpress MODEL -> HTTP status, body in $W/api
+# the controller publishes both readiness marks together, so the wait above covers this button too; the person has 6 presses a minute
+[[ $(mpress mock-echo) == 200 && $(field 'd["outcome"]') == answered ]] || fail "8b Send test call on mock-echo: $(cat "$W/api")"
+[[ $(field 'd["text"]') == mock-echo\ answered* ]] || fail "8b the model answer: $(cat "$W/api")"
+# a Model that only ml-research may use: the gateway's denial of a Model is shown as "No access rule" (a plain 403, as for a key
+# the pod has not loaded, is not: that text says the gateway did not accept the key)
+[[ $(mpress nemotron-3-super) == 200 && $(field 'd["outcome"]') == refused && $(field 'd["text"]') == "No access rule lets you use nemotron-3-super."* ]] || fail "8b a Model the person may not use: $(cat "$W/api")"
+sign_in local admin@ambit.local "$PW"
+[[ $(api GET /api/admin/keys) == 200 ]] || fail "8b all keys: $(cat "$W/api")"
+[[ $(field 'sum(1 for k in d.get("keys", d) if k.get("consoleTest"))') == 0 ]] || fail "8b a console test key is left after the presses: $(head -c 600 "$W/api")"
+pass "8b console test buttons: List tools, Call a tool and Send test call answered with the owner's rights (a Model the rules do not allow is refused with the rules' text), a tool the rules do not allow is not answered, no key is left"
+
+# 8c · #559: the scope of a console test key, held against the gateway directly. The console never gives the key to a browser, so
+# the key is made here (forge_test_key). user09 (group ml-research) may use every tool of both servers, so a refusal below comes
+# from the key's own target list, and the same call with user09's token is the control.
+forge_test_key user09@example.com '["ml-research"]' '["tool:time/get_current_time"]' 150; TK=$FKEY
+wait_for 90 'try_tools "$TK"; [[ $TOOLS == *time_get_current_time* ]]' || fail "8c the gateway does not accept the test key: $TOOLS"
+[[ "$TOOLS" == time_get_current_time ]] || fail "8c the test key lists more than its one tool: $TOOLS"
+CONVERT='{"source_timezone":"UTC","time":"12:00","target_timezone":"Asia/Seoul"}'
+mcp_open "$TK"
+r=$(call time_get_current_time '{"timezone":"Asia/Seoul"}'); [[ "$r" == ok*Asia/Seoul* ]] || fail "8c the listed tool was not answered: $r"
+r=$(call time_convert_time "$CONVERT"); [[ "$r" == error* ]] || fail "8c another tool of the same server was answered: $r"
+r=$(call everything_echo '{"message":"hello"}'); [[ "$r" == error* ]] || fail "8c a tool of another server was answered: $r"
+mcp_open "$(token user09)"
+r=$(call time_convert_time "$CONVERT"); [[ "$r" == ok* ]] || fail "8c control: user09's own token is refused for convert_time: $r"
+r=$(call everything_echo '{"message":"hello"}'); [[ "$r" == ok* ]] || fail "8c control: user09's own token is refused for everything_echo: $r"
+# After its until time the gateway refuses the key on the next request (the key is still in its Secret)
+[[ $(mcp_status "$TK") == 200 ]] || fail "8c the test key is refused before its until time"
+while (( $(date +%s) <= FEND + 5 )); do sleep 2; done
+# the Secret is still there (the console's repair would remove a test key older than two minutes): the refusal is the gateway's check of until
+console_kubectl get secret "ambit-key-$FKID" >/dev/null || fail "8c the test key's Secret is gone, so a refusal after its until time shows nothing"
+c=$(mcp_status "$TK"); [[ "$c" == 401 || "$c" == 403 ]] || fail "8c the test key was not refused after its until time: HTTP $c"
+[[ $(mcp_status "$(token user09)") == 200 ]] || fail "8c control: user09's own token is refused after the key ended"
+drop_forged_keys
+pass "8c a console test key with one tool: lists and answers only that tool, another tool of the server and a tool of another server are refused (user09's token is not), and the key is refused after its until time"
 
 # 10 · mixed credentials: user09's key in x-api-key plus user01's JWT in Authorization is served as user09
 sign_in keycloak user09 user09-test-pass

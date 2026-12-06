@@ -15,14 +15,73 @@ check 'r=one("Role","ambit-router")["rules"]
 assert all(x.get("resourceNames") and set(x["resourceNames"])<={"ambit-router-config","ambit-router-credentials"} for x in r), r' "router RBAC names its two objects only"
 check 'n=one("NetworkPolicy","ambit-router")["spec"]["ingress"]
 assert any(f.get("podSelector",{}).get("matchLabels",{}).get("gateway.networking.k8s.io/gateway-name")=="ambit" for i in n for f in i.get("from",[]))' "only the gateway reaches port 9000"
+check 'n=one("NetworkPolicy","ambit-otel-collector")["spec"]
+assert n["podSelector"]["matchLabels"]=={"app.kubernetes.io/name":"ambit-otel-collector"} and n["policyTypes"]==["Ingress"], n
+otlp=[i for i in n["ingress"] if i["ports"]==[{"port":4317}]]
+assert len(otlp)==1 and len(otlp[0]["from"])==2, n
+names=set(otlp[0]["from"][0]["podSelector"]["matchExpressions"][0]["values"]) | set(otlp[0]["from"][1]["podSelector"]["matchExpressions"][0]["values"])
+assert names=={"ambit","ambit-guard","ambit-controller","ambit-console","ambit-auth"}, names  # the public gateway only with the front door
+assert all("from" not in i for i in n["ingress"] if i["ports"]!=[{"port":4317}]) and [i["ports"] for i in n["ingress"] if "from" not in i]==[[{"port":8888},{"port":13133}]], n' "the collector's OTLP port admits Ambit's own senders only; the metrics and health ports stay open"
+check 'n=one("NetworkPolicy","ambit-console")["spec"]
+assert n["podSelector"]=={"matchLabels":{"app.kubernetes.io/name":"ambit-console"}} and n["policyTypes"]==["Ingress"], n
+assert n["ingress"]==[{"from":[{"podSelector":{"matchLabels":{"gateway.networking.k8s.io/gateway-name":"ambit"}}}],"ports":[{"port":8080}]},{"ports":[{"port":8084}]}], n
+# no other policy that selects the console opens 8080 (policies add up). A policy selects the console by an empty selector, by
+# matchLabels, or by matchExpressions; a rule opens 8080 when it lists no ports, a port entry without a port number (every port of
+# the protocol), the number 8080, the container port name "http", or a range that contains 8080.
+pod=one("Deployment","ambit-console")["spec"]["template"]["metadata"]["labels"]
+def selects(sel):
+    if any(pod.get(k)!=v for k,v in sel.get("matchLabels",{}).items()): return False
+    for e in sel.get("matchExpressions",[]):
+        has,v,op=e["key"] in pod,pod.get(e["key"]),e["operator"]
+        if (op=="In" and v not in e.get("values",[])) or (op=="NotIn" and v in e.get("values",[])) or (op=="Exists" and not has) or (op=="DoesNotExist" and has): return False
+    return True
+def opens(p):
+    if "port" not in p: return True
+    if p["port"] in (8080,"http"): return True
+    return isinstance(p["port"],int) and p.get("endPort") is not None and p["port"]<=8080<=p["endPort"]
+for d in docs:
+    if d["kind"]!="NetworkPolicy" or d["metadata"]["name"]=="ambit-console" or "Ingress" not in d["spec"].get("policyTypes",["Ingress"]) or not selects(d["spec"]["podSelector"]): continue
+    for i in d["spec"].get("ingress",[]):
+        assert i.get("ports") and not any(opens(p) for p in i["ports"]), d
+# the check itself: each kind of rule that opens 8080 is seen as one
+assert all(opens(p) for p in ({"port":8080},{"port":"http"},{"protocol":"TCP"},{"port":8000,"endPort":8090})) and not any(opens(p) for p in ({"port":8082},{"port":8084},{"port":8081,"endPort":8090},{"port":"metrics"}))
+assert selects({}) and selects({"matchExpressions":[{"key":"app.kubernetes.io/name","operator":"In","values":["ambit-console"]}]}) and selects({"matchExpressions":[{"key":"app.kubernetes.io/name","operator":"NotIn","values":["dex"]}]}) and not selects({"matchLabels":{"app.kubernetes.io/name":"dex"}})' "the console's port 8080 admits the private Gateway's pods only; no other policy of the console opens it"
+check 'p=one("AgentgatewayPolicy","ambit-console-client-address")["spec"]
+assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-console"}], p
+t=p["traffic"]["transformation"]["request"]
+assert t=={"set":[{"name":"x-ambit-client-address","value":"string(source.address)"}]}, t' "the console route: the Gateway writes the caller address, replacing any value the caller sent"
 check 's=one("Service","ambit-router")["spec"]["ports"][0]
 assert s["port"]==9000 and s["appProtocol"]=="kubernetes.io/h2c"' "router Service is h2c on 9000"
 check 'sa=one("AgentgatewayParameters","ambit")["spec"]["serviceAccount"]["metadata"]["annotations"]
 assert sa=={"ambitproject.dev/test":"kind"}, sa' "gateway ServiceAccount carries gateway.serviceAccount.annotations"
+etp() { helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml "$@" | sed -n '/kind: AgentgatewayParameters/,/^---/p' | grep -E 'externalTrafficPolicy' | tr -d ' '; }
+[ -z "$(etp)" ] || { echo "FAIL chart: the default gateway Service has no externalTrafficPolicy field"; exit 1; }
+! helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set gateway.service.externalTrafficPolicy=local >/dev/null 2>&1 || { echo "FAIL chart: a bad gateway.service.externalTrafficPolicy must fail the render"; exit 1; }
+[ "$(etp --set gateway.service.externalTrafficPolicy=Local)" = 'externalTrafficPolicy:Local' ] || { echo "FAIL chart: gateway.service.externalTrafficPolicy=Local reaches the Service"; exit 1; }
+[ -z "$(etp --set gateway.service.type=ClusterIP --set gateway.service.externalTrafficPolicy=Local)" ] || { echo "FAIL chart: no externalTrafficPolicy on a ClusterIP gateway Service"; exit 1; }
 none=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml)
 ! grep -q 'serviceAccount:' <<<"$(sed -n '/kind: AgentgatewayParameters/,/^---/p' <<<"$none")" || { echo "FAIL chart: no serviceAccount overlay without annotations"; exit 1; }
 check 'r=one("AgentgatewayPolicy","ambit-llm-route-headers")["spec"]["traffic"]["transformation"]["request"]["remove"]
 assert set(r)=={"x-ambit-route","x-ambit-route-reason","x-ambit-config","x-ambit-classifier-input-tokens","x-ambit-classifier-output-tokens"}, r' "Gateway strips every header ambit-router sets, so a client cannot forge them"
+# Every Gateway removes a client's copy of the router headers: "ambit" through the LLM policy or ambit-route-headers, "ambit-public" through ambit-route-headers.
+hdr='r=[p["spec"]["traffic"]["transformation"]["request"]["remove"] for p in docs if p["kind"]=="AgentgatewayPolicy" and p["spec"].get("traffic",{}).get("phase")=="PreRouting" and "transformation" in p["spec"]["traffic"] and any(t["name"]==GW and t["kind"]=="Gateway" for t in p["spec"]["targetRefs"])]
+assert len(r)==1 and set(r[0])>={"x-ambit-route","x-ambit-route-reason","x-ambit-config","x-ambit-classifier-input-tokens","x-ambit-classifier-output-tokens"}, (GW, r)'
+nollm=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set llm.enabled=false)
+bothgw=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml -f test/frontdoor/values.yaml)
+for c in 'ambit out' 'ambit nollm' 'ambit bothgw' 'ambit-public bothgw'; do
+  set -- $c
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+GW='$1'
+$hdr" <<<"${!2}" || { echo "FAIL chart: Gateway $1 removes the router headers ($2)"; exit 1; }
+done
+# A refused request is recorded as it came in, so the record fields that read these headers do so only for a request that was routed to a backend (an LLM call refused after routing keeps its label).
+uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+c=[x for x in docs if x['kind']=='ConfigMap' and x['metadata']['name']=='ambit-access-log-base'][0]
+a={x['name']:x['expression'] for x in yaml.safe_load(c['data']['spec.yaml'])['frontend']['accessLog']['attributes']['add']}
+for n,h in [('ambit.route','x-ambit-route'),('ambit.routeReason','x-ambit-route-reason'),('ambit.classifier.input_tokens','x-ambit-classifier-input-tokens'),('ambit.classifier.output_tokens','x-ambit-classifier-output-tokens')]:
+    assert a[n]=='has(backend.name) ? request.headers[\"'+h+'\"] : \"\"', (n, a[n])" <<<"$bothgw" || { echo "FAIL chart: the access log reads the router headers only after routing"; exit 1; }
 grep -q -- '--router-deployment=ambit-router' <<<"$out" || { echo "FAIL chart: controller flag"; exit 1; }
 off=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --set routing.router.enabled=false)
 ! grep -q 'name: ambit-router$' <<<"$off" || { echo "FAIL chart: routing.router.enabled=false renders no ambit-router"; exit 1; }
@@ -79,7 +138,7 @@ noemail=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.
 grep -q -- '--require-email=false' <<<"$noemail" || { echo "FAIL chart: controller flag"; exit 1; }
 check_qs "pols={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicy'}
 # No Lease-holder check in admission: the API server's parameter cache can go stale and lock out every key write.
-assert set(pols)=={'ambit-keys-writer','ambit-key-lease','ambit-agent-ack-writer'}, list(pols)
+assert set(pols)=={'ambit-keys-writer','ambit-key-lease','ambit-agent-ack-writer','ambit-access-mode-writer'}, list(pols)
 assert all('paramKind' not in p for p in pols.values()), pols
 w=pols['ambit-keys-writer']
 assert w['failurePolicy']=='Fail', w
@@ -93,9 +152,9 @@ assert [v['expression'] for v in w['validations']]==['variables.console || varia
 assert w['validations'][0]['message']=='only the Ambit console may write personal API key objects', w
 sel=['ambitproject.dev/key','ambitproject.dev/key-owner-record','ambitproject.dev/key-event','ambitproject.dev/agent','ambitproject.dev/agent-stops','ambitproject.dev/oauth-rotation']
 bs={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding'}
-assert set(bs)=={'ambit-keys-writer-%d'%i for i in range(6)}|{'ambit-key-lease','ambit-agent-ack-writer','ambit-keys-writer-stops-name'}, list(bs)
+assert set(bs)=={'ambit-keys-writer-%d'%i for i in range(6)}|{'ambit-key-lease','ambit-agent-ack-writer','ambit-keys-writer-stops-name','ambit-access-mode-writer'}, list(bs)
 assert all('paramRef' not in b for b in bs.values()), bs
-bs.pop('ambit-key-lease'); bs.pop('ambit-agent-ack-writer'); bs.pop('ambit-keys-writer-stops-name')
+bs.pop('ambit-key-lease'); bs.pop('ambit-agent-ack-writer'); bs.pop('ambit-keys-writer-stops-name'); bs.pop('ambit-access-mode-writer')
 for n,b in bs.items():
   i=int(n[-1])
   assert b['policyName']=='ambit-keys-writer' and b['validationActions']==['Deny'], b
@@ -120,6 +179,7 @@ check_qs "d=one('Deployment','ambit-console')['spec']
 assert d['strategy']=={'type':'RollingUpdate','rollingUpdate':{'maxSurge':0,'maxUnavailable':1}} and d['replicas']==1, d
 e={x['name']:x for x in d['template']['spec']['containers'][0]['env']}
 assert e['AMBIT_KEYS_ENABLED']['value']=='true' and e['AMBIT_KEYS_INACTIVITY_DAYS']['value']=='30' and e['AMBIT_KEYS_MAX_DAYS']['value']=='365', e
+assert e['AMBIT_KEYS_DEVICE_SIGNIN']['value']=='true', e
 assert e['AMBIT_POD_NAME']['valueFrom']['fieldRef']['fieldPath']=='metadata.name', e" "console: RollingUpdate maxSurge 0, key settings, pod name"
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set console.replicas=2 >/dev/null 2>&1 || { echo "FAIL chart: console.replicas>1 must be refused"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --kube-version 1.29.0 >/dev/null 2>&1 || { echo "FAIL chart: Kubernetes < 1.30 must be refused"; exit 1; }
@@ -165,7 +225,7 @@ assert m=={"tools/list":"Response","tools/call":"Full","resources/read":"Respons
 check_qs 'assert not [x for x in docs if x["kind"]=="AgentgatewayPolicy" and x["metadata"]["name"]=="ambit-access-log"]
 s=yaml.safe_load(one("ConfigMap","ambit-access-log-base")["data"]["spec.yaml"])
 assert s["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"Gateway","name":"ambit"}], s
-assert [x["name"] for x in s["frontend"]["accessLog"]["attributes"]["add"]]==["jwt.email","jwt.groups","jwt.sub","ambit.key_id","ambit.identity","ambit.agent","ambit.agent_mode","ambit.agent_owner_at_issue","ambit.platform_declared","ambit.grant_id","ambit.token_issuer","ambit.router","ambit.route","ambit.routeReason","ambit.classifier.input_tokens","ambit.classifier.output_tokens"], s
+assert [x["name"] for x in s["frontend"]["accessLog"]["attributes"]["add"]]==["jwt.email","jwt.groups","jwt.sub","ambit.key_id","ambit.console_test","ambit.identity","ambit.key_prefix","ambit.agent","ambit.agent_mode","ambit.agent_owner_at_issue","ambit.platform_declared","ambit.grant_id","ambit.token_issuer","ambit.router","ambit.route","ambit.routeReason","ambit.classifier.input_tokens","ambit.classifier.output_tokens"], s
 assert s["frontend"]["accessLog"]["attributes"]["remove"]==["mcp.error.message"], s
 assert s["frontend"]["accessLog"]["otlp"]=={"protocol":"GRPC","backendRef":{"name":"ambit-otel-collector","port":4317}}, s' "access-log base ConfigMap, no chart AgentgatewayPolicy ambit-access-log"
 noev=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set evidence.enabled=false)
@@ -303,8 +363,9 @@ assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute"
 assert "jwtAuthentication" not in t, "no token is accepted on the public route"
 assert t["apiKeyAuthentication"]["secretSelector"]["matchLabels"]=={"ambitproject.dev/key":"true","ambitproject.dev/key-mcp":"true"}, t
 e=t["authorization"]["policy"]["matchExpressions"]
-assert t["authorization"]["action"]=="Require" and len(e)==2 and "sourceRanges" in e[0] and "cidr(r).containsIP(source.address)" in e[0], e
-assert "has(apiKey.keyId)" in e[1] and "Bearer ambit_" in e[1] and "timestamp(apiKey.until)" in e[1], e' "public route: keys only (no JWT), a valid unexpired MCP key is required"
+assert t["authorization"]["action"]=="Require" and len(e)==3 and "sourceRanges" in e[0] and "cidr(r).containsIP(source.address)" in e[0], e
+assert e[1]=="!has(apiKey.consoleTest)", e  # a console test key never passes the public front door
+assert "has(apiKey.keyId)" in e[2] and "Bearer ambit_" in e[2] and "timestamp(apiKey.until)" in e[2], e' "public route: keys only (no JWT), a valid unexpired MCP key is required"
 check_fd 'p=one("AgentgatewayPolicy","ambit-public-limits")["spec"]
 assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"Gateway","name":"ambit-public"}], p
 g=p["traffic"]["rateLimit"]["global"]
@@ -348,9 +409,9 @@ s=yaml.safe_load(one("ConfigMap","ambit-access-log-base")["data"]["spec.yaml"])[
 assert {"name":"ambit.ingress","expression":"\"private\""} in s, s
 # Nothing rendered by the chart is a load balancer except through the gateways Parameters; no Service names the public gateway.
 assert all(x["spec"].get("type","ClusterIP")=="ClusterIP" for x in docs if x["kind"]=="Service"), [x["metadata"]["name"] for x in docs if x["kind"]=="Service" and x["spec"].get("type","ClusterIP")!="ClusterIP"]
-# The only policies aimed at the public Gateway or its route are the chart'"'"'s three; the controller adds its access-log and offboarding policies.
+# The only policies aimed at the public Gateway or its route are the chart'"'"'s four; the controller adds its access-log and offboarding policies.
 t=sorted(x["metadata"]["name"] for x in docs if x["kind"]=="AgentgatewayPolicy" and any(r["kind"] in ("Gateway","HTTPRoute") and r["name"] in ("ambit-public","ambit-mcp-public") for r in x["spec"].get("targetRefs",[])))
-assert t==["ambit-mcp-public-auth","ambit-public-limits","ambit-public-source-limit"], t' "public gateway: ClusterIP in the test values, controller flag, ambit.ingress in the access-log base, only three chart policies target it"
+assert t==["ambit-mcp-public-auth","ambit-public-limits","ambit-public-source-limit","ambit-route-headers"], t' "public gateway: ClusterIP in the test values, controller flag, ambit.ingress in the access-log base, only four chart policies target it"
 check_fd 'g=one("AgentgatewayPolicy","ambit-mcp-guard")["spec"]["targetRefs"]
 assert [t["name"] for t in g]==["ambit-mcp","ambit-mcp-public"], g
 n=one("NetworkPolicy","ambit-mcp-servers-front-door")["spec"]
@@ -362,6 +423,8 @@ b=one("NetworkPolicy","ambit-console-broker")["spec"]["ingress"]
 assert not any("ambit-public" in json.dumps(i) for i in b), b
 gd=one("NetworkPolicy","ambit-guard")["spec"]["ingress"][0]["from"]
 assert {"podSelector":{"matchLabels":{"gateway.networking.k8s.io/gateway-name":"ambit-public"}}} in gd, gd' "public gateway: the guard covers the public backend; only front-door server pods and the guard admit the public gateway pods; the token broker does not"
+check_fd 'n=one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"][0]["from"][0]["podSelector"]["matchExpressions"][0]["values"]
+assert n==["ambit","ambit-public"], n' "front door: the public gateway may send its access log to the collector"
 # The load balancer defaults of the real thing (type LoadBalancer): the client address is kept and the source ranges are passed on.
 lb=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml -f test/frontdoor/values.yaml --set frontDoor.service.type=LoadBalancer --set 'frontDoor.service.loadBalancerSourceRanges={203.0.113.0/24}' --set 'frontDoor.service.annotations.service\.beta\.kubernetes\.io/aws-load-balancer-type=nlb')
 fd=$lb check_fd 'a=one("AgentgatewayParameters","ambit-public")["spec"]["service"]
@@ -403,6 +466,17 @@ check_oa() { uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
 $1" <<<"$oa" || { echo "FAIL chart: $2"; exit 1; }; }
+# Every workload that sends records (AMBIT_OTLP_ENDPOINT) and every Gateway is admitted by the collector's NetworkPolicy: a new sender
+# that is not in its list would have its records dropped on a cluster that enforces NetworkPolicy.
+check_oa 'n=one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"][0]["from"]
+gw=set(n[0]["podSelector"]["matchExpressions"][0]["values"]); names=set(n[1]["podSelector"]["matchExpressions"][0]["values"])
+senders=[d for d in docs if d["kind"]=="Deployment" and any(e.get("name")=="AMBIT_OTLP_ENDPOINT" for c in d["spec"]["template"]["spec"]["containers"] for e in c.get("env",[]))]
+assert {d["metadata"]["name"] for d in senders}>={"ambit-guard","ambit-controller","ambit-console","ambit-auth"}, [d["metadata"]["name"] for d in senders]
+for d in senders:
+    l=d["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/name"]
+    assert l in names, (d["metadata"]["name"], l, names)
+gateways={d["metadata"]["name"] for d in docs if d["kind"]=="Gateway"}
+assert gateways<=gw and gw<=gateways, (gateways, gw)' "the collector's NetworkPolicy admits every workload that sends records and every Gateway"
 check_oa 'l=one("Gateway","ambit-public")["spec"]["listeners"]
 assert [(x["name"],x["hostname"],x["protocol"]) for x in l]==[("https","mcp-public.localtest.me","HTTPS"),("https-auth","auth.localtest.me","HTTPS")], l
 assert all(x["tls"]["mode"]=="Terminate" and x["tls"]["certificateRefs"]==[{"name":"ambit-public-tls"}] for x in l), l' "public Gateway: a second HTTPS listener for the sign-in host, same certificate, no HTTP listener"
@@ -551,7 +625,7 @@ assert {"name":"AMBIT_OAUTH_ADDR","value":":8085"} in e and {"name":"AMBIT_HYDRA
 assert {"name":"AMBIT_OAUTH_ISSUER","value":"https://auth.localtest.me"} in e and {"name":"AMBIT_OAUTH_RESOURCE","value":"https://mcp-public.localtest.me/mcp"} in e, e
 assert {"name":"oauth","port":8085,"targetPort":"oauth"} in one("Service","ambit-console")["spec"]["ports"]
 n=one("NetworkPolicy","ambit-console-oauth")["spec"]["ingress"]
-assert n[1]=={"from":[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"ambit-auth"}}}],"ports":[{"port":8085}]}, n
+assert n==[{"from":[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"ambit-auth"}}}],"ports":[{"port":8085}]}], n
 r=one("ClusterRole","ambit-system-ambit-console-tokenreview")["rules"]
 assert r==[{"apiGroups":["authentication.k8s.io"],"resources":["tokenreviews"],"verbs":["create"]}], r' "the console: an internal API on its own port for ambit-auth only (network policy and a token check), and the right to check tokens and nothing else of the authentication API"
 check_oa 'v=one("ValidatingAdmissionPolicy","ambit-oauth-block-fence")["spec"]

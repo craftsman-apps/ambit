@@ -50,7 +50,17 @@ spec:
             {{- $scheme := (urlParse .Values.console.url).scheme }}
             {{- $port := regexFind ":[0-9]+$" (urlParse .Values.console.url).host }}
             - { name: AMBIT_LLM_URL, value: {{ printf "%s://%s%s" $scheme .Values.llm.host $port | quote }} }
+            {{- /* The model test button needs the LLM route: its address is given to the console only when the route is on and has a host name. */}}
+            {{- if and .Values.llm.enabled .Values.llm.host }}
+            - { name: AMBIT_TEST_LLM_URL, value: {{ printf "%s://%s%s" $scheme .Values.llm.host $port | quote }} }
+            {{- end }}
             - { name: AMBIT_MCP_URL, value: {{ printf "%s://%s%s/mcp" $scheme .Values.mcp.host $port | quote }} }
+            {{- /* Where the test buttons reach the gateway: its Service in this cluster, with the route's host name in the Host header. Internal; never a free setting. */}}
+            {{- $tls := (.Values.gateway.tls | default dict).enabled }}
+            - { name: AMBIT_GATEWAY_URL, value: {{ ternary (printf "https://ambit.%s.svc.cluster.local:%v" .Release.Namespace .Values.gateway.tls.port) (printf "http://ambit.%s.svc.cluster.local:%v" .Release.Namespace .Values.gateway.port) (default false $tls) | quote }} }
+            {{- if ne (toString (.Values.console.testCalls | default dict).enabled) "false" }}
+            - { name: AMBIT_TEST_CALLS, value: "true" }
+            {{- end }}
             {{- $opts := list }}
             {{- range .Values.sso.connectors }}
             {{- $opts = append $opts (dict "id" .id "name" (.name | default .id)) }}
@@ -69,6 +79,7 @@ spec:
             - { name: AMBIT_KEYS_ENABLED, value: {{ .Values.apiKeys.enabled | quote }} }
             - { name: AMBIT_KEYS_INACTIVITY_DAYS, value: {{ .Values.apiKeys.inactivityDays | quote }} }
             - { name: AMBIT_KEYS_MAX_DAYS, value: {{ .Values.apiKeys.maxDays | quote }} }
+            - { name: AMBIT_KEYS_DEVICE_SIGNIN, value: {{ ternary .Values.apiKeys.deviceSignIn true (hasKey .Values.apiKeys "deviceSignIn") | quote }} }{{/* missing after --reuse-values from before 0.7.0 */}}
             {{- $sa := .Values.serviceAccounts | default dict }}{{/* missing after --reuse-values from before 0.5.0 */}}
             - { name: AMBIT_SA_ENABLED, value: {{ ne (toString $sa.enabled) "false" | quote }} }
             - { name: AMBIT_SA_MAX_DAYS, value: {{ $sa.maxDays | default 90 | quote }} }
@@ -104,6 +115,10 @@ spec:
             # MCP app requests and decisions go to otel_logs through the collector, like the gateway's records.
             - { name: AMBIT_OTLP_ENDPOINT, value: "ambit-otel-collector:4317" }
             - { name: AMBIT_CLICKHOUSE_ADDR, value: {{ include "ambit.clickhouse.http" . | quote }} }
+            {{- if eq (toString $exports.enabled) "false" }}
+            # The Usage summary table keeps each person's email and key ID for the raw records' retention (the exports block sets it too).
+            - { name: AMBIT_EVIDENCE_RETENTION, value: {{ .Values.evidence.retention | default "8760h" | quote }} }
+            {{- end }}
             - { name: AMBIT_SUMMARY_RETENTION, value: {{ .Values.evidence.summaryRetention | default "26280h" | quote }} }
             {{- with (.Values.console.savings | default dict).referenceInputPricePerMillion }}
             - { name: AMBIT_SAVINGS_REFERENCE_PRICE, value: {{ . | quote }} }

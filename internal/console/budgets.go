@@ -57,6 +57,7 @@ type BudgetView struct {
 	UserMinuteLimit  *int64    `json:"userMinuteLimit"`
 	Users            []UserUse `json:"users"` // today's users, most used first
 	Ready            string    `json:"ready"`
+	Reason           string    `json:"reason,omitempty"` // of the Ready condition: "TooManyLimits" when the gateway does not take this Budget's limits
 	Message          string    `json:"message"`
 	ResetsAt         time.Time `json:"resetsAt"`
 	CountsMissing    bool      `json:"countsMissing,omitempty"` // Valkey unreachable
@@ -92,7 +93,7 @@ func (b *Budgets) views(ctx context.Context) ([]BudgetView, error) {
 			GroupDollarLimit: bu.Spec.GroupDollarsPerDay, UserDollarLimit: bu.Spec.UserDollarsPerDay,
 			GroupMinuteLimit: bu.Spec.GroupRequestsPerMinute, UserMinuteLimit: bu.Spec.UserRequestsPerMinute}
 		if c := meta.FindStatusCondition(bu.Status.Conditions, "Ready"); c != nil {
-			v.Ready, v.Message = string(c.Status), c.Message
+			v.Ready, v.Reason, v.Message = string(c.Status), c.Reason, c.Message
 		}
 		groupKey := budgetDomain + "_group_" + bu.Spec.Group
 		counts, err := b.Valkey.counts(ctx, groupKey+"_*"+suffix)

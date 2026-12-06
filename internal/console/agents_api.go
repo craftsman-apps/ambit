@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/craftsman-apps/ambit/internal/identity"
+	"github.com/craftsman-apps/ambit/internal/refusal"
 )
 
 // Agent endpoints (docs/agents.md), EXPERIMENTAL in 0.6.x. Any signed-in person creates and manages person-mode agents
@@ -70,6 +71,7 @@ func (c *Catalog) registerAgents(mux *http.ServeMux, read func(func(http.Respons
 	allow func(string, func(http.ResponseWriter, *http.Request, Session), ...string) http.HandlerFunc) {
 	mux.HandleFunc("GET /api/agents", read(c.listAgents))
 	mux.HandleFunc("POST /api/agents", allow("", c.createAgent))
+	mux.HandleFunc("GET /api/usage/agents", read(c.agentUseAnswer))
 	mux.HandleFunc("GET /api/agents/{name}", read(c.getAgent))
 	mux.HandleFunc("PATCH /api/agents/{name}", allow("", c.patchAgent))
 	mux.HandleFunc("DELETE /api/agents/{name}", allow("", c.deleteAgent))
@@ -162,6 +164,7 @@ func (c *Catalog) createAgent(w http.ResponseWriter, r *http.Request, s Session)
 	a, err := c.Keys.CreateAgent(r.Context(), s, AgentInput{Mode: in.Mode, DisplayName: in.DisplayName, Platform: in.Platform, Scope: in.Scope,
 		Consent: in.ConnectionConsent, Name: in.Name, Group: in.Group, Owner: in.Owner})
 	if err != nil {
+		noteCreateRefusal(r.Context(), refusal.AgentCreate, err)
 		keyErr(w, err)
 		return
 	}
@@ -207,6 +210,7 @@ func (c *Catalog) createAgentKey(w http.ResponseWriter, r *http.Request, s Sessi
 	}
 	plain, k, err := c.Keys.CreateAgentKey(r.Context(), s, r.PathValue("name"), in.Name, in.Days, in.SourceRanges)
 	if err != nil {
+		noteCreateRefusal(r.Context(), refusal.AgentCreate, err)
 		keyErr(w, err)
 		return
 	}

@@ -19,6 +19,10 @@ func ClaudeSettingsPath(getenv func(string) string, home string) string {
 // claudeModelVars are the variables that name the model. The console snippet sets all four.
 var claudeModelVars = []string{"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"}
 
+// claudeDiscoveryVar turns on Claude Code's read of the gateway's GET /v1/models for its /model picker. It is off by
+// default (https://code.claude.com/docs/en/llm-gateway-protocol), so the picker shows the person's models only with it.
+const claudeDiscoveryVar = "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"
+
 // claudeSecretVars outrank apiKeyHelper in Claude Code. In settings.json they are a conflict.
 var claudeSecretVars = []string{"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"}
 
@@ -55,7 +59,7 @@ func claudeSets(in Input) []Set {
 	for _, v := range claudeModelVars {
 		sets = append(sets, Set{Path: []string{"env", v}, Value: marshalString(in.Model)})
 	}
-	return sets
+	return append(sets, Set{Path: []string{"env", claudeDiscoveryVar}, Value: marshalString("1")})
 }
 
 func parseOrNew(in Input) (*Doc, *string, error) {
@@ -190,6 +194,7 @@ func UnplanJSON(rec FileRecord, current []byte, exists bool) (*Disconnected, err
 	for _, p := range left {
 		r.Notes = append([]string{dotted(p) + " was changed after connect; left as it is"}, r.Notes...)
 	}
+	r.Left = len(left)
 	r.After = d.Bytes()
 	if string(r.After) == string(NewJSON(d.eol).Bytes()) {
 		switch {

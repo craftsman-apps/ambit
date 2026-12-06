@@ -49,7 +49,7 @@ func envInt(k string, def int) int {
 
 // keySettingsFromEnv reads the key settings; values the service cannot work with stop the start.
 func keySettingsFromEnv() (console.KeySettings, error) {
-	k := console.KeySettings{Enabled: os.Getenv("AMBIT_KEYS_ENABLED") != "false",
+	k := console.KeySettings{Enabled: os.Getenv("AMBIT_KEYS_ENABLED") != "false", DeviceSignInOff: os.Getenv("AMBIT_KEYS_DEVICE_SIGNIN") == "false",
 		InactivityDays: envInt("AMBIT_KEYS_INACTIVITY_DAYS", 30), MaxDays: envInt("AMBIT_KEYS_MAX_DAYS", 365)}
 	if k.InactivityDays < 1 || k.InactivityDays > 365 {
 		return k, fmt.Errorf("AMBIT_KEYS_INACTIVITY_DAYS is %d; it must be 1 to 365", k.InactivityDays)
@@ -279,6 +279,7 @@ func run(ctx context.Context) error {
 		}
 	}()
 	groupStore := &console.GroupStore{Client: objects, Namespace: ns}
+	approverStore := &console.ApproverStore{Client: objects, Namespace: ns}
 	var auth *console.Auth
 	if err := retry(ctx, "dex discovery", func() (e error) {
 		auth, e = console.NewAuth(ctx, console.AuthConfig{
@@ -286,6 +287,7 @@ func run(ctx context.Context) error {
 			PublicURL: publicURL, SessionKey: keys.SessionKey, SessionTTL: time.Duration(hours) * time.Hour,
 			OnSignIn: func(c context.Context, sess console.Session) {
 				groupStore.RecordAsync(c, sess.Groups)
+				approverStore.RecordAsync(c, sess)
 				go func() { // never make sign-in wait for the key lock; Refresh keeps the newest sign-in, so order does not matter
 					switch err := keySvc.RefreshAtSignIn(c, sess); {
 					case errors.Is(err, console.ErrNotLeader):
@@ -352,6 +354,7 @@ func run(ctx context.Context) error {
 		audit = console.OpenAudit(console.ClickHouse{Addr: addr, User: os.Getenv("AMBIT_CLICKHOUSE_USER"),
 			Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE"), Password: pw, TLS: tlsc})
 		audit.AgentOwners = keySvc.AgentOwners
+		audit.KeyAgents = keySvc.AgentKeyPrefixes
 		audit.Prices = func(ctx context.Context) map[string]v1.ModelPrice { // by the model name clients send
 			var l v1.ModelList
 			if objects.List(ctx, &l, client.InNamespace(ns)) != nil {
@@ -383,7 +386,11 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		go audit.RunSummaries(ctx, days, 15*time.Second) // retries until the collector has created otel_logs
+		callDays, err := console.RetentionDays(cmp.Or(os.Getenv("AMBIT_EVIDENCE_RETENTION"), "8760h")) // the usage summary follows the raw records
+		if err != nil {
+			return err
+		}
+		go audit.RunSummaries(ctx, days, callDays, 15*time.Second) // retries until the collector has created otel_logs
 	}
 	var appAudit *console.AppRecorder
 	if ep := os.Getenv("AMBIT_OTLP_ENDPOINT"); ep != "" {
@@ -446,9 +453,17 @@ func run(ctx context.Context) error {
 		}
 		evidence = &console.EvidenceExports{MaxRows: maxRows, MaxDays: maxDays, Retention: env("AMBIT_EVIDENCE_RETENTION", "8760h"), Version: os.Getenv("AMBIT_VERSION")}
 	}
+	var testCalls *console.TestCalls
+	if os.Getenv("AMBIT_TEST_CALLS") == "true" && keySvc != nil { // the test buttons of the server page (docs/maintainers/console-test-key.md)
+		gw, err := console.NewGatewayClient(os.Getenv("AMBIT_GATEWAY_URL"), os.Getenv("AMBIT_MCP_URL"), os.Getenv("AMBIT_TEST_LLM_URL"))
+		if err != nil {
+			return fmt.Errorf("AMBIT_GATEWAY_URL: %w", err)
+		}
+		testCalls = &console.TestCalls{Gateway: gw}
+	}
 	srv := &http.Server{Addr: ":8080", Handler: console.NewServer(auth, web.FS(), loginOpts,
-		&console.Catalog{Hydra: hydra, OAuthIssuer: os.Getenv("AMBIT_OAUTH_ISSUER"), OAuthResource: os.Getenv("AMBIT_OAUTH_RESOURCE"), HydraPublic: os.Getenv("AMBIT_HYDRA_PUBLIC"), Client: objects, Namespace: ns, GitOps: gitops, ArgoApplication: os.Getenv("AMBIT_ARGOCD_APPLICATION"), PublicURL: publicURL, Connectors: sso, Conns: conns, SCIM: scim, Audit: audit, AppAudit: appAudit, Evidence: evidence, Budgets: budgets, Dependencies: deps, AccessMode: os.Getenv("AMBIT_ACCESS_MODE"), Prices: prices, Tools: reader, Presets: catalogPresets,
-			Groups: groupStore, Keys: keySvc, LLMURL: os.Getenv("AMBIT_LLM_URL"), MCPURL: os.Getenv("AMBIT_MCP_URL")}), ReadHeaderTimeout: 10 * time.Second}
+		&console.Catalog{Hydra: hydra, OAuthIssuer: os.Getenv("AMBIT_OAUTH_ISSUER"), OAuthResource: os.Getenv("AMBIT_OAUTH_RESOURCE"), HydraPublic: os.Getenv("AMBIT_HYDRA_PUBLIC"), Client: objects, Namespace: ns, Version: os.Getenv("AMBIT_VERSION"), GitOps: gitops, ArgoApplication: os.Getenv("AMBIT_ARGOCD_APPLICATION"), PublicURL: publicURL, Connectors: sso, Conns: conns, SCIM: scim, Audit: audit, AppAudit: appAudit, Evidence: evidence, Budgets: budgets, Dependencies: deps, AccessMode: os.Getenv("AMBIT_ACCESS_MODE"), Prices: prices, Tools: reader, Presets: catalogPresets,
+			Groups: groupStore, Approvers: approverStore, Keys: keySvc, TestCalls: testCalls, LLMURL: os.Getenv("AMBIT_LLM_URL"), MCPURL: os.Getenv("AMBIT_MCP_URL")}), ReadHeaderTimeout: 10 * time.Second}
 	shutDone := make(chan struct{})
 	go func() {
 		defer close(shutDone)

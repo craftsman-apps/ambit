@@ -87,6 +87,11 @@ React, TanStack, Tailwind CSS, Radix UI - MIT
   https://github.com/tailwindlabs/tailwindcss
   https://github.com/radix-ui/primitives
 
+Lucide icons 0.460.0 (the menu icons, copied into web/src/components/icons.tsx) - ISC
+  https://lucide.dev
+  Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT).
+  All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+
 IBM Plex (Fontsource) - SIL OFL 1.1
   https://github.com/IBM/plex
   https://github.com/fontsource/font-files

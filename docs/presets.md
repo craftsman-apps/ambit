@@ -19,7 +19,9 @@ Open Apps, then "Add an app". There are four screens.
    - "At <vendor>": numbered steps to register an OAuth app. The steps contain the callback URL of your Ambit
      install, with a Copy button.
    - "In Ambit": values the preset needs from you (for example your Salesforce My Domain or ServiceNow
-     instance name), a name, the name users see, the client ID and the client secret. "Advanced" shows the
+     instance name), the name users see (any characters; the form shows the Kubernetes name the console
+     makes from it, for example `jira-cloud`), the client ID and the client secret. A mistake is shown next to
+     its field with the reason, and the button says what is still to do. "Advanced" shows the
      MCP server URL and the scopes. Changing either is allowed; the app is then a custom app. The screen says
      whether Ambit can revoke a person's access at that vendor when they leave (see
      [offboarding.md](offboarding.md)).
@@ -170,11 +172,11 @@ the running server.
 A per-user server has no shared account, so Ambit cannot list its tools by itself. An admin lends their own
 account for this.
 
-- On the Servers page, an admin clicks "Use my account to read tools". Only that admin, from their own
+- On the server's page (click the server's name on the Servers page), an admin clicks "Use my account to read tools" in the Tools section. Only that admin, from their own
   session, can give this consent.
 - The console lists the server's tools with that account and shows names, descriptions and the server's own
   hints (`read-only`, `can delete or change data`). The hints are claims of the server, not checked by Ambit.
-- Every admin can see the tool descriptions on the Servers page, with "Tools read with <email>'s account" and
+- Every admin can see the tool descriptions on the server's page, with "Tools read with <email>'s account" and
   the time. The consent button says so.
 - There is one reader per server. A new consent replaces the old one.
 - Consent ends when the reader disconnects the app, reconnects it, is offboarded, or when the server URL

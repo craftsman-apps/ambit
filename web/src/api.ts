@@ -35,7 +35,7 @@ export function useLoginOptions() {
   });
 }
 
-export type ModelPrice = { inputPerMillionTokens: string; outputPerMillionTokens: string };
+export type ModelPrice = { inputPerMillionTokens: string; outputPerMillionTokens: string; cachedInputPerMillionTokens?: string };
 export type ModelView = {
   name: string; displayName: string; model: string; provider: string;
   allowedGroups: string[]; allowedUsers: string[]; allSignedIn: boolean; ready: string; message: string;
@@ -54,26 +54,28 @@ export type PriceInfo = {
 export type ArgumentRule = { name: string; oneOf?: string[]; notContains?: string[]; min?: string; max?: string };
 export type ServerAccess = { name: string; tools?: string[]; arguments?: ArgumentRule[] };
 export type RuleView = {
-  name: string; groups: string[]; users: string[]; allSignedIn: boolean; models: string[]; servers: ServerAccess[];
+  name: string; displayName: string; groups: string[]; users: string[]; allSignedIn: boolean; models: string[]; servers: ServerAccess[];
   ready: string; reason: string; message: string; gitManaged: boolean; createdBy: string;
 };
 export type RuleDetail = RuleView & {
   effective: { model: string; modelName: string; cel: string }[];
   effectiveServers: { server: string; cel: string }[];
 };
-export type RuleInput = { name?: string; groups: string[]; users: string[]; allSignedIn: boolean; models: string[]; servers: ServerAccess[] };
+export type RuleInput = { displayName?: string; name?: string; groups: string[]; users: string[]; allSignedIn: boolean; models: string[]; servers: ServerAccess[] };
 
 export type Tool = { name: string; description?: string; readOnlyHint?: boolean; destructiveHint?: boolean };
 export type ServerView = {
   name: string; displayName: string; image: string; url: string; connection: string; transport: string; ready: string; message: string;
-  tools: Tool[]; reader?: string; toolsReadAt?: string; toolsRead?: string; toolsReadMessage?: string; requestedBy: string; approvedBy: string; gitManaged: boolean; rules: string[]; changedTools: string[]; toolPinningOff: boolean;
+  tools: Tool[]; reader?: string; toolsReadAt?: string; toolsRead?: string; toolsReadMessage?: string; requestedBy: string; approvedBy: string; addedBy?: string; gitManaged: boolean; rules: string[]; changedTools: string[]; toolPinningOff: boolean; frontDoor?: boolean;
 };
 export type RequestView = {
   name: string; serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string;
-  requestedBy: string; requestedAt: string; decision: "" | "Approved" | "Denied"; decidedBy: string; decidedAt: string | null; comment: string;
+  requestedBy: string; requestedAt: string; decision: "" | "Approved" | "Denied" | "Withdrawn"; decidedBy: string; decidedAt: string | null; comment: string;
   pullRequest: string;
   // GitOps: set while an approval waits for its pull request; note says why a request went back to waiting.
   state: "" | "PullRequestOpen" | "PullRequestUnknown"; note: string;
+  // Who is approving the request right now (its claim); "" when nobody is. Decisions are not offered meanwhile.
+  approvingBy?: string;
 };
 export type PullRequest = { number: number; url: string; title: string; branch: string; author?: string };
 // A change in GitOps mode answers 202 with the pull request it opened; nothing changed yet.
@@ -86,39 +88,108 @@ export type Config = {
   // The access mode as the controller published it; pending is a change agentgateway has not applied (admins only).
   accessMode: "enforce" | "audit"; modeSince?: string; rulesVersion?: string; rulesSince?: string;
   pending?: { mode: string; rulesVersion: string; step: string; error?: string; objects?: string[] };
+  version?: string; // the installed Ambit version
+  testModels?: boolean; // "Send test call" on the model page works too
+  testCalls?: boolean; // the test buttons of the server page work (console.testCalls.enabled, keys on)
 };
+// The answer to a press of a test button (docs/maintainers/console-test-key.md): plain words, never a key.
+export type TestResult = { kind: "tools" | "call"; outcome: "answered" | "refused" | "failed" | "reached"; text: string; ms: number; keyId?: string };
 export type RequestInput = { serverName: string; displayName: string; image: string; url: string; connection: string; transport: string; reason: string };
 export type MyAccess = {
   groups: string[]; models: string[];
   servers: { server: string; allTools: boolean; tools: string[]; rules: string[] }[];
 };
 
+// An error from the console API: Message is plain words for the person; Field names the form field it belongs to
+// (the server sets it for an input mistake), so a form can show it next to that field.
+export class ApiError extends Error {
+  status: number;
+  field?: string;
+  constructor(message: string, status: number, field?: string) {
+    super(message);
+    this.status = status;
+    this.field = field;
+  }
+}
+
+// What a person reads when the answer has no message of its own.
+export function plainStatus(status: number): string {
+  if (status === 401) return "You are signed out. Sign in again.";
+  if (status === 403) return "You are not allowed to do this. Ask an admin.";
+  if (status === 404) return "The console could not find this. Reload the page and try again.";
+  if (status === 408 || status === 504) return "The console took too long to answer. Try again.";
+  if (status === 409) return "This conflicts with something that already exists. Reload the page and try again.";
+  if (status === 413) return "What you sent is too large.";
+  if (status === 429) return "There were too many requests. Wait a moment and try again.";
+  if (status >= 500) return "The console had a problem. Try again. If it happens again, ask an admin to look at the console log.";
+  return `The console answered with an error (status ${status}).`;
+}
+
+async function failure(r: Response): Promise<ApiError> {
+  const body = await r.json().catch(() => null);
+  const message = typeof body?.error === "string" && body.error !== "" ? body.error : plainStatus(r.status);
+  return new ApiError(message, r.status, typeof body?.field === "string" ? body.field : undefined);
+}
+
+// fetch fails with a TypeError when the console cannot be reached at all.
+async function send(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch {
+    throw new ApiError("Could not reach the console. Check your network connection and try again.", 0);
+  }
+}
+
 export async function getJSON<T>(url: string): Promise<T> {
-  const r = await fetch(url, { credentials: "same-origin" });
-  if (r.status === 401) { window.location.assign("/login"); throw new Error("signed out"); }
-  if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `${url} returned ${r.status}`);
+  const r = await send(url, { credentials: "same-origin" });
+  if (r.status === 401) { window.location.assign("/login"); throw new ApiError("signed out", 401); }
+  if (!r.ok) throw await failure(r);
   return r.json();
 }
 
 export async function sendJSON(method: string, url: string, body?: unknown) {
-  const r = await fetch(url, {
+  const r = await send(url, {
     method, credentials: "same-origin",
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `${method} ${url} returned ${r.status}`);
+  if (!r.ok) throw await failure(r);
   return r.status === 204 ? null : r.json();
 }
 
-export const useModels = () => useQuery({ queryKey: ["models"], queryFn: () => getJSON<ModelView[]>("/api/models") });
-export const useRules = () => useQuery({ queryKey: ["rules"], queryFn: () => getJSON<RuleView[]>("/api/access-rules") });
+// The menu reads these lists on every page (useAttention), so its observers pass { staleTime: ATTENTION_STALE }: the list is
+// not asked again at each click. A page that shows the list keeps staleTime 0 and reads it again when it opens or gets focus;
+// a change made in the console refreshes its list at once (mutations invalidate their keys).
+export const ATTENTION_STALE = 30_000;
+type Fresh = { staleTime?: number; enabled?: boolean; retry?: number; refetchInterval?: number };
+export const useModels = (o?: Fresh) => useQuery({ queryKey: ["models"], ...o, queryFn: () => getJSON<ModelView[]>("/api/models") });
+export const useRules = (o?: Fresh) => useQuery({ queryKey: ["rules"], ...o, queryFn: () => getJSON<RuleView[]>("/api/access-rules") });
+// The budgets (admins only: pass { enabled } for a page that others open too). One query key for every page that reads them.
+export type UserUse = { email: string; used: number; spent: number };
+export type BudgetView = { name: string; group: string; groupLimit: number | null; userLimit: number | null; groupUsed: number; users: UserUse[];
+  groupDollarLimit: string; userDollarLimit: string; groupSpent: number; groupMinuteLimit?: number | null; userMinuteLimit?: number | null;
+  ready: string; reason?: string; message: string; resetsAt: string; countsMissing?: boolean; gitManaged: boolean };
+export const useBudgets = (o?: Fresh) => useQuery({ queryKey: ["budgets"], ...o, queryFn: () => getJSON<BudgetView[]>("/api/budgets") });
+// The gateway addresses for the setup steps and test calls (null when the console does not know them). It is the same request as
+// the person's key list without last use (the menu's banner asks it too, so it is one request): same query key, only the addresses are read.
+export type GatewayUrls = { llm: string; mcp: string };
+// The person's own keys, one definition for every reader (the keys page, the banner, the menu, the setup steps): the same query key
+// and request. Without last use it costs no audit query, and it is the one the menu asks on every page.
+export const ownKeysQuery = <T,>(lastUsed: boolean) => ({ queryKey: ["keys", lastUsed] as const, staleTime: lastUsed ? 0 : ATTENTION_STALE, refetchInterval: 60_000,
+  queryFn: () => getJSON<T>(lastUsed ? "/api/keys" : "/api/keys?lastUsed=false") });
+export const useGatewayUrls = () => useQuery({ ...ownKeysQuery<{ urls?: GatewayUrls }>(false), select: (d): GatewayUrls | null => d.urls ?? null });
 export type GroupView = { name: string; source: "rules" | "sign-in" | "both" };
 export const useGroups = (enabled = true) => useQuery({ queryKey: ["groups"], enabled, queryFn: () => getJSON<GroupView[]>("/api/groups") });
 export const useRule = (name?: string) =>
   useQuery({ queryKey: ["rule", name], enabled: !!name, queryFn: () => getJSON<RuleDetail>(`/api/access-rules/${encodeURIComponent(name!)}`) });
-export const useServers = () => useQuery({ queryKey: ["servers"], queryFn: () => getJSON<ServerView[]>("/api/servers") });
-export const useRequests = () => useQuery({ queryKey: ["server-requests"], queryFn: () => getJSON<RequestView[]>("/api/server-requests") });
-export const useMyAccess = () => useQuery({ queryKey: ["my-access"], queryFn: () => getJSON<MyAccess>("/api/me/access") });
+export const useServers = (o?: Fresh) => useQuery({ queryKey: ["servers"], ...o, queryFn: () => getJSON<ServerView[]>("/api/servers") });
+// While someone approves a request the list is read again every 3 seconds, so the page shows when the approval is over.
+export const useRequests = (o?: Fresh) => useQuery({ queryKey: ["server-requests"], ...o, refetchInterval: (q) => q.state.data?.some((r) => r.approvingBy) ? 3000 : false, queryFn: () => getJSON<RequestView[]>("/api/server-requests") });
+// The other approvers and admins who signed in to the console in the last 90 days (never the caller). Empty: nobody else
+// is known who could decide, so a request would wait. Ambit has no user directory; it knows only people who signed in.
+export type Approvers = { approvers: { email: string; role: "admin" | "approver" }[] };
+export const useApprovers = () => useQuery({ queryKey: ["approvers"], queryFn: () => getJSON<Approvers>("/api/server-requests/approvers") });
+export const useMyAccess = (o?: Fresh) => useQuery({ queryKey: ["my-access"], ...o, queryFn: () => getJSON<MyAccess>("/api/me/access") });
 export const useConfig = () => useQuery({ queryKey: ["config"], staleTime: 60_000, refetchInterval: 60_000, queryFn: () => getJSON<Config>("/api/config") });
 export const useChanges = (enabled: boolean) =>
   useQuery({ queryKey: ["changes"], enabled, queryFn: () => getJSON<PullRequest[]>("/api/changes") });
@@ -126,7 +197,7 @@ export type ConnectionView = {
   name: string; displayName: string; state: "not-connected" | "connected" | "broken"; error?: string;
   connectedAt?: string; checkedAt?: string; revocable: boolean; connectURL: string; servers: string[];
 };
-export const useConnections = () => useQuery({ queryKey: ["connections"], queryFn: () => getJSON<ConnectionView[]>("/api/connections") });
+export const useConnections = (o?: Fresh) => useQuery({ queryKey: ["connections"], ...o, queryFn: () => getJSON<ConnectionView[]>("/api/connections") });
 
 export type Placeholder = { name: string; label: string; pattern: string; example: string };
 export type PresetView = { id: string; version: number; displayName: string; category: string; serverHost: string; serverURL: string;

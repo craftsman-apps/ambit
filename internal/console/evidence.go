@@ -143,6 +143,8 @@ func csvCell(v any) string {
 		s = strconv.FormatInt(x, 10)
 	case uint64:
 		s = strconv.FormatUint(x, 10)
+	case bool:
+		s = strconv.FormatBool(x)
 	default:
 		panic(fmt.Sprintf("csvCell: %T", v))
 	}

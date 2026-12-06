@@ -43,7 +43,9 @@ type fakeCH struct {
 	blocked    chan struct{} // closed when it starts waiting
 	canceled   chan struct{} // closed when a query saw its context end
 	app        [][]driver.Value
+	refusals   [][]driver.Value
 	compress   [][]driver.Value // rows of evidenceCompressionSQL: the first (day's) query gets them all
+	guard      [][]driver.Value // rows of evidenceGuardRecordsSQL, the same way
 	subjects   []string
 	queries    []string
 	snapshots  [][]driver.Value   // access snapshots: time, rules version, hash, mode, body (oldest first)
@@ -108,7 +110,7 @@ func (c fakeConn) QueryContext(ctx context.Context, q string, _ []driver.NamedVa
 		n := f.calls
 		f.calls = 0
 		f.mu.Unlock()
-		return &fakeRows{ctx: ctx, f: f, cols: len(callsHeader) - 1, n: n, row: f.callRow, failAfter: f.failAfter, blockAt: f.blockAt}, nil
+		return &fakeRows{ctx: ctx, f: f, cols: len(callsHeader) - 2, n: n, row: f.callRow, failAfter: f.failAfter, blockAt: f.blockAt}, nil
 	case q == firstSnapshotSQL:
 		if len(f.snapshots) == 0 {
 			return one(2, int64(0), time.Unix(0, 0)), nil
@@ -136,21 +138,30 @@ func (c fakeConn) QueryContext(ctx context.Context, q string, _ []driver.NamedVa
 		rows := f.after[0]
 		f.after = f.after[1:]
 		f.mu.Unlock()
-		return &fakeRows{ctx: ctx, f: f, cols: len(callsHeader) - 1, n: len(rows), row: func(i int) []driver.Value { return rows[i] }}, nil
+		return &fakeRows{ctx: ctx, f: f, cols: len(callsHeader) - 2, n: len(rows), row: func(i int) []driver.Value { return rows[i] }}, nil
 	case q == evidenceCompressionSQL:
 		f.mu.Lock()
 		rows := f.compress
 		f.compress = nil
 		f.mu.Unlock()
 		return &fakeRows{ctx: ctx, f: f, cols: len(compressionHeader), n: len(rows), row: func(i int) []driver.Value { return rows[i] }}, nil
+	case q == evidenceGuardRecordsSQL:
+		f.mu.Lock()
+		rows := f.guard
+		f.guard = nil
+		f.mu.Unlock()
+		return &fakeRows{ctx: ctx, f: f, cols: len(guardRecordsHeader), n: len(rows), row: func(i int) []driver.Value { return rows[i] }}, nil
 	case strings.Contains(q, "LogAttributes['ambit.agent'] = {agent:String}"):
 		return &fakeRows{ctx: ctx, f: f, cols: 6, n: len(f.agentCalls), row: func(i int) []driver.Value { return f.agentCalls[i] }}, nil
 	case q == evidenceAppSQL:
 		return &fakeRows{ctx: ctx, f: f, cols: 13, n: len(f.app), row: func(i int) []driver.Value { return f.app[i] }}, nil
+	case q == evidenceRefusalsSQL:
+		return &fakeRows{ctx: ctx, f: f, cols: len(refusalsHeader), n: len(f.refusals), row: func(i int) []driver.Value { return f.refusals[i] }}, nil
 	}
 	return nil, fmt.Errorf("fakeCH: unexpected query %.80s", q)
 }
 
+// The calls query returns every column of callsHeader except agent_owner_now and key_agent, which the console fills in.
 type fakeRows struct {
 	ctx                context.Context
 	f                  *fakeCH
@@ -216,7 +227,7 @@ func seededCall(i int) []driver.Value {
 	}
 	return []driver.Value{evT0.Add(time.Duration(i) * 3 * time.Hour), email, "ambit-system/ambit-llm", method, "", tool, "gpt-5", status, errText,
 		int64(12), int64(3), "", "", "", "k1", identity, "sub-ana", mode, "", rules, "n/a", "/v1/chat/completions", "", client, fmt.Sprintf("call-%d", i),
-		agent, agentMode, agentOwner, platform, "", "", "private"}
+		agent, agentMode, agentOwner, platform, "", "", "private", i%9 == 4, "", "", "", ""}
 }
 
 type evidenceFixture struct {
@@ -430,6 +441,9 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	ch := goodCH(40)
 	ch.compress = [][]driver.Value{{evT0.Add(time.Hour), "call-0", "ana@example.com", "k1", "github", "list_issues", "json", "shorten", int64(0),
 		int64(48000), int64(9000), int64(14), `["eng"]`}}
+	ch.guard = [][]driver.Value{
+		{evT0.Add(2 * time.Hour), "call-1", "masking", "ana@example.com", "k1", "crm", "get_customer", "tools/call", "3", "", `["eng"]`},
+		{evT0.Add(3 * time.Hour), "call-2", "withheld", "ana@example.com", "k1", "crm", "get_customer", "tools/call", "", "masking-failed", `["eng"]`}}
 	ch.app = [][]driver.Value{{evT0.Add(time.Hour), "approved", "=cmd@example.com", "admin", "github", "req-1", "ana@example.com", "ghcr.io/x/y@sha256:1", "", "ok", "", `["a","b"]`, ""}}
 	e := newEvidenceFixture(t, ch)
 	// the agent's record today: moved since the keys were issued
@@ -468,7 +482,7 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 			t.Errorf("%s: manifest %d rows %s; file %d rows %x (%v)", f.Name, f.Rows, f.SHA256, len(recs)-1, sum, err)
 		}
 	}
-	if strings.Join(names, " ") != "calls.csv daily-counts.csv app-requests.csv compression.csv" {
+	if strings.Join(names, " ") != "calls.csv daily-counts.csv app-requests.csv compression.csv guard-records.csv refusals.csv" {
 		t.Errorf("files %v", names)
 	}
 	calls, _ := csv.NewReader(bytes.NewReader(files["calls.csv"])).ReadAll()
@@ -483,8 +497,13 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	if got := callsHeader[:25]; strings.Join(got, ",") != "time,email,what,target,outcome,status,error,input_tokens,output_tokens,mark,rules_version,identity,key_id,subject,route,method,server,tool,model,router,path,access_mode,client_address,prompt_guard,call_id" {
 		t.Errorf("the first 25 columns changed: %v", got)
 	}
-	if got := strings.Join(callsHeader[25:], ","); got != "agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress" {
+	if got := strings.Join(callsHeader[25:], ","); got != "agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test,refusal,limit,limit_group,key_prefix,key_agent" {
 		t.Errorf("appended columns: %s", got)
+	}
+	for i, r := range calls[1:] { // the seeded calls are in time order: every 9th (from the 4th) is a test-button call
+		if want := fmt.Sprint(i%9 == 4); r[col["console_test"]] != want {
+			t.Errorf("row %d console_test = %q, want %s", i, r[col["console_test"]], want)
+		}
 	}
 	var agents int
 	for _, r := range calls[1:] {
@@ -547,6 +566,16 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 		strings.Join(comp[1], ",") != `2026-10-01T09:00:00Z,call-0,ana@example.com,k1,github,list_issues,json,shorten,0,48000,9000,14,["eng"]` {
 		t.Errorf("compression %v", comp)
 	}
+	// guard-records.csv (#576): one row per masking or withheld record; the masking row has the places, the withheld row the reason.
+	gr, _ := csv.NewReader(bytes.NewReader(files["guard-records.csv"])).ReadAll()
+	if len(gr) != 3 || strings.Join(gr[0], ",") != "time,call_id,kind,email,key_id,server,tool,method,masked_places,withheld_reason,groups" ||
+		strings.Join(gr[1], ",") != `2026-10-01T10:00:00Z,call-1,masking,ana@example.com,k1,crm,get_customer,tools/call,3,,["eng"]` ||
+		strings.Join(gr[2], ",") != `2026-10-01T11:00:00Z,call-2,withheld,ana@example.com,k1,crm,get_customer,tools/call,,masking-failed,["eng"]` {
+		t.Errorf("guard records %v", gr)
+	}
+	if !strings.Contains(m.Queries["guard-records.csv"], "ambit.kind'] IN ('masking', 'withheld')") || strings.Contains(m.Queries["guard-records.csv"], "ambit.masking.data") {
+		t.Errorf("guard-records query: %.300s", m.Queries["guard-records.csv"])
+	}
 	app, _ := csv.NewReader(bytes.NewReader(files["app-requests.csv"])).ReadAll()
 	if len(app) != 2 || app[1][2] != "'=cmd@example.com" || app[1][9] != "a, b" {
 		t.Errorf("app requests %v", app)
@@ -559,7 +588,7 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	}
 	h := e.history(t)
 	zipSum := sha256.Sum256(body)
-	if len(h) != 2 || h[0].Result != "started" || h[1].Result != "complete" || h[1].Rows != 42 || h[1].ZipSHA256 != hex.EncodeToString(zipSum[:]) {
+	if len(h) != 2 || h[0].Result != "started" || h[1].Result != "complete" || h[1].Rows != 44 || h[1].ZipSHA256 != hex.EncodeToString(zipSum[:]) {
 		t.Errorf("history %+v", h)
 	}
 	for _, ev := range h {
@@ -685,6 +714,14 @@ func TestCallReadingMatchesTheAuditPage(t *testing.T) {
 		{Call{Path: "/v1/models", Route: "ambit-system/ambit-llm", Status: "200"}, "Model list", "", "OK"},
 		{Call{Model: "gpt-5", Router: "auto", Label: "coding", Status: "403"}, "LLM request", "auto → gpt-5 (coding)", "Refused by policy"},
 		{Call{Model: "gpt-5", Status: "429", Error: "rate limit exceeded"}, "LLM request", "gpt-5", "Refused by policy"},
+		// ambit-guard (#565): a refusal is status 200 with the gateway's "mcpGuardrails rejected" text; a withheld result has only an MCP error code.
+		{Call{Method: "tools/call", Tool: "echo", Server: "everything", Status: "200", Error: "mcp: mcpGuardrails rejected: rule args-echo: argument message must not contain secret"}, "tools/call · echo", "everything", "Refused by policy"},
+		{Call{Method: "tools/call", Tool: "get_customer", Server: "crm", Status: "200", Error: "MCP error -32603"}, "tools/call · get_customer", "crm", "Failed"},
+		// A result that the guard's injection check refused: its code -32001 (permission denied) is a refusal; the match is anchored.
+		{Call{Method: "tools/call", Tool: "get_injected", Server: "crm", Status: "200", Error: "MCP error -32001"}, "tools/call · get_injected", "crm", "Refused by policy"},
+		{Call{Method: "tools/call", Tool: "get_customer", Server: "crm", Status: "200", Error: "upstream said: mcpGuardrails rejected: not the guard"}, "tools/call · get_customer", "crm", "Failed"},
+		// Any JSON-RPC error of an MCP server is a failed call (before 0.7.0 it counted as OK).
+		{Call{Method: "tools/call", Tool: "get_customer", Server: "crm", Status: "200", Error: "MCP error -32602"}, "tools/call · get_customer", "crm", "Failed"},
 		{Call{Model: "gpt-5", Status: "429", Error: "provider busy"}, "LLM request", "gpt-5", "Failed"},
 		{Call{Model: "gpt-5", Status: "502"}, "LLM request", "gpt-5", "Failed"},
 		{Call{Model: "gpt-5", Status: "403", PromptGuard: "reject"}, "LLM request", "gpt-5", "Refused by prompt guard"},
@@ -694,5 +731,12 @@ func TestCallReadingMatchesTheAuditPage(t *testing.T) {
 		if w, g, o := callWhat(c.call), callTarget(c.call), callOutcome(c.call); w != c.what || g != c.target || o != c.outcome {
 			t.Errorf("%+v → %q %q %q", c.call, w, g, o)
 		}
+	}
+}
+
+// The maxRows check counts guard-records.csv as well as calls.csv, compression.csv and refusals.csv (#576).
+func TestEvidenceCountIncludesGuardRecords(t *testing.T) {
+	if !strings.Contains(evidenceCountSQL, evidenceGuardRecordsWhere) {
+		t.Error("evidenceCountSQL does not count guard-records.csv")
 	}
 }

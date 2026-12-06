@@ -79,7 +79,7 @@ The page sorts every request of audit mode into one of these outcomes, and never
 
 | Outcome | What it means | Counted as "would be refused"? |
 |---|---|---|
-| **Refused (403)** | The request got 401, 403 or 429 in audit mode too: sign-in, offboarding, a budget, or an unpriced model. A real refusal | No. Shown on its own line, "Refused for real" |
+| **Refused (403)** | The request got 401 or 403 in audit mode too (sign-in, offboarding, or an unpriced model), or a 429 from the gateway's own limit (a budget). A real refusal. A 429 that the model provider answered is not one: it is a failed call, as in enforce mode | No. Shown on its own line, "Refused for real" |
 | **Would be refused** | The request was served, and the rules in force then would have refused it | Yes |
 | **Would use another model (unless a later route matched)** | A ModelRouter line was answered, the person may not use that line's model, and enforcing would send them to the default model | No |
 | **Mark missing** | A model request or a tool call was served but its record has no valid verdict. The rule expression failed, or the audit fields were not active yet | **No.** Counted on its own line: "Call records with a missing or failed mark" |

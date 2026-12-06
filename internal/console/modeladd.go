@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -37,14 +38,24 @@ const (
 	modelInputKey    = "ambitproject.dev/model-input"
 )
 
+var branchRetryRE = regexp.MustCompile(`-r[0-9]+$`)
+
+var azureResourceNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])$`)
+
+// maxModelNamePasses stops the loop that tries derived model names.
+const maxModelNamePasses = 10
+
 var branchOpRE = regexp.MustCompile(`^[a-z0-9]{6,32}(-r[0-9]+)?$`)
 
 type ModelAddInput struct {
 	Operation string `json:"operation"`
-	Name      string `json:"name"`
-	Provider  string `json:"provider"`
-	Model     string `json:"model"`
-	BaseURL   string `json:"baseURL,omitempty"`
+	// DisplayName is what the console shows: any characters, 1 to 100. Name is the object name: the console makes it
+	// from DisplayName (names.go) unless the caller sends one (an API call, a script).
+	DisplayName string `json:"displayName"`
+	Name        string `json:"name"`
+	Provider    string `json:"provider"`
+	Model       string `json:"model"`
+	BaseURL     string `json:"baseURL,omitempty"`
 	// Formats only with provider OpenAI and a baseURL (self-hosted).
 	Formats  []v1.ModelFormat     `json:"formats,omitempty"`
 	Azure    *v1.AzureSettings    `json:"azure,omitempty"`
@@ -95,45 +106,107 @@ func (in ModelAddInput) storedInput() string {
 	return string(b)
 }
 
-// check validates what needs no cluster; the CRD's own rules run later, in the dry-run create.
+// check validates what needs no cluster; the CRD's own rules run later, in the dry-run create. Every error names
+// the form field it belongs to.
 func (in *ModelAddInput) check() error {
 	in.ModelKeys.trim()
+	in.Model = strings.TrimSpace(in.Model)
+	if !validOperation(in.Operation) {
+		return errors.New("The form is out of date. Reload the page and try again.")
+	}
+	if in.Name != "" {
+		if !nameRE.MatchString(in.Name) || len(in.Name) > 63 {
+			return badField("name", "The object name must be lowercase letters, digits and dashes, starting and ending with a letter or digit, at most 63 characters.")
+		}
+	}
+	if in.DisplayName != "" || in.Name == "" {
+		var err *fieldError
+		if in.DisplayName, err = checkDisplayName("displayName", "name", in.DisplayName); err != nil {
+			return err
+		}
+	}
+	if in.Azure != nil {
+		in.Azure.ResourceName = strings.TrimSpace(in.Azure.ResourceName) // a pasted name often has a space at its end
+	}
 	switch {
-	case !operationRE.MatchString(in.Operation):
-		return errors.New("missing operation ID; reload the page")
-	case !nameRE.MatchString(in.Name) || len(in.Name) > 63:
-		return errors.New("name must be lowercase letters, digits and dashes, starting and ending with a letter or digit")
 	case !slices.Contains(modelProviders, in.Provider):
-		return errors.New("choose a provider from the list")
-	case strings.TrimSpace(in.Model) == "":
-		return errors.New("give the model ID")
+		return badField("provider", "Choose a provider from the list.")
+	case in.Provider == "Azure" && in.Azure != nil && !azureResourceNameRE.MatchString(in.Azure.ResourceName):
+		// The same rule as the CRD (api/v1alpha1/types.go), so the reason comes with the field and not from Kubernetes.
+		return badField("azureResourceName", "The Azure resource name must be lowercase letters, digits and dashes, 2 to 64 characters, starting and ending with a letter or digit.")
+	case in.Model == "":
+		return badField("model", "Give the model ID: the name the provider uses for the model, for example gpt-5.2.")
 	}
 	switch in.Credentials {
 	case "entered":
 		if _, err := in.ModelKeys.entries(in.Provider); err != nil {
-			return err
+			var fe *fieldError // a reason that belongs to one key field names it; the others are about the key as a whole
+			if errors.As(err, &fe) {
+				return fe
+			}
+			return &fieldError{Field: "key", Msg: err.Error()}
 		}
 	case "existing":
 		if !strings.HasPrefix(in.SecretName, llmSecretPrefix) {
-			return errors.New("the Secret's name must start with " + llmSecretPrefix)
+			return badField("secretName", "Choose a Secret whose name starts with %s.", llmSecretPrefix)
 		}
 	case "cloud":
 		if !cloudOnly(in.Provider) {
-			return errors.New("the gateway's cloud identity is only for Bedrock and VertexAI")
+			return badField("credentials", "The gateway's cloud identity is only for Bedrock and Vertex AI. Enter a key or choose a Secret.")
 		}
 	default:
-		return errors.New("choose how the API key is given: enter it, use an existing Secret, or the gateway's cloud identity")
+		return badField("credentials", "Choose how the provider key is given: enter it, use an existing Secret, or use the gateway's cloud identity.")
 	}
 	if in.Credentials != "entered" && !in.ModelKeys.empty() || in.Credentials != "existing" && in.SecretName != "" {
-		return errors.New("a key or Secret name was sent that the chosen credential does not use")
+		return badField("credentials", "A key or Secret name was sent that the chosen way of giving the key does not use.")
 	}
 	return nil
+}
+
+// opSuffixes are the suffixes tried, in order, when the plain name is taken. They come from the operation ID, so a
+// retry of the same form makes the same choice.
+func opSuffixes(op string) []string {
+	var out []string
+	for _, n := range []int{suffixLen, 6, 12} {
+		if n <= len(op) && (len(out) == 0 || len(out[len(out)-1]) < n) {
+			out = append(out, op[:n])
+		}
+	}
+	return out
+}
+
+// modelNameTaken: an object of another operation has the name (a Model, the key Secret, or an open pull request).
+func (c *Catalog) modelNameTaken(ctx context.Context, in ModelAddInput, name string) (bool, error) {
+	var cur v1.Model
+	switch err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, &cur); {
+	case err == nil:
+		return cur.Annotations[operationKey] != in.Operation, nil
+	case !apierrors.IsNotFound(err):
+		return false, err
+	}
+	if in.Credentials == "entered" {
+		switch sec, err := c.secretMeta(ctx, llmSecretPrefix+name); {
+		case err == nil:
+			return sec.Annotations[operationKey] != in.Operation, nil
+		case !apierrors.IsNotFound(err):
+			return false, err
+		}
+	}
+	if c.GitOps != nil {
+		in.Name = name
+		prs, err := c.openModelPRs(ctx, in)
+		if err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(prs, func(pr PullRequest) bool { return !strings.HasPrefix(pr.Branch, modelBranch(in)) }), nil
+	}
+	return false, nil
 }
 
 func (c *Catalog) modelFrom(in ModelAddInput, by string) *v1.Model {
 	m := &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: in.Name, Namespace: c.Namespace,
 		Annotations: map[string]string{createdByKey: by, operationKey: in.Operation}},
-		Spec: v1.ModelSpec{Provider: in.Provider, Model: strings.TrimSpace(in.Model), BaseURL: in.BaseURL, Formats: in.Formats,
+		Spec: v1.ModelSpec{DisplayName: in.DisplayName, Provider: in.Provider, Model: strings.TrimSpace(in.Model), BaseURL: in.BaseURL, Formats: in.Formats,
 			Azure: in.Azure, Bedrock: in.Bedrock, VertexAI: in.VertexAI}}
 	switch in.Credentials {
 	case "entered":
@@ -152,9 +225,114 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 	in.ModelKeys.trim()
 	keys := in.ModelKeys.secrets()
 	if err := in.check(); err != nil {
-		writeErr(w, http.StatusBadRequest, redact(err.Error(), keys...))
+		var fe *fieldError
+		if errors.As(err, &fe) {
+			writeFieldErr(w, &fieldError{Field: fe.Field, Msg: redact(fe.Msg, keys...)})
+		} else {
+			writeErr(w, http.StatusBadRequest, redact(err.Error(), keys...))
+		}
 		return
 	}
+	ctx := r.Context()
+	if in.Name != "" {
+		c.addModelNamed(w, r, s, in, keys, false)
+		return
+	}
+	// The console derives the name. The operation's own model comes first (a retry must find it, even when the plain
+	// name became free again). Another writer can take the chosen name before this request writes: the next name is tried.
+	cands := nameCandidates(in.DisplayName, 63, "model", opSuffixes(in.Operation))
+	if own, err := c.operationModelName(ctx, in); err != nil {
+		serverErr(w, err)
+		return
+	} else if own != "" {
+		cands = []string{own}
+	}
+	retriedOwn := false
+	for pass := 0; ; pass++ {
+		if pass >= maxModelNamePasses { // each pass either takes a name off the list or follows another writer's name: this is a safety stop
+			writeErr(w, http.StatusConflict, "no free name for this model was found; choose another name")
+			return
+		}
+		name, err := pickName(cands, func(n string) (bool, error) { return c.modelNameTaken(ctx, in, n) })
+		if err != nil {
+			if errors.Is(err, errNoFreeName) {
+				writeFieldErr(w, badField("displayName", "%s", errNoFreeName.Error()))
+			} else {
+				serverErr(w, err)
+			}
+			return
+		}
+		in.Name = name
+		if !c.addModelNamed(w, r, s, in, keys, true) {
+			return
+		}
+		// The name was taken in the meantime. A request of this same operation that ran at the same moment may have taken
+		// it: then its name is this operation's, and the retry of it finds that model.
+		if own, err := c.operationModelName(ctx, in); err != nil {
+			serverErr(w, err)
+			return
+		} else if own == name && retriedOwn {
+			// The name that this operation used before is taken by someone else now, and this operation's own key (or pull
+			// request) still holds it: trying it again would never end. The person chooses another name.
+			writeErr(w, http.StatusConflict, "the name "+name+", which this operation used before, is taken; choose another name, or remove the key under Keys without a model")
+			return
+		} else if own != "" {
+			// One retry with the operation's own name: when a twin request of this operation took the name, the retry finds
+			// its model and answers with it.
+			retriedOwn = own == name
+			cands = []string{own}
+			continue
+		}
+		cands = cands[slices.Index(cands, name)+1:]
+	}
+}
+
+// operationModelName is the name that this operation already used: a Model it added, the key Secret it made for one
+// (Direct mode keeps both), or the pull request branch it opened (GitOps). "" when there is none.
+func (c *Catalog) operationModelName(ctx context.Context, in ModelAddInput) (string, error) {
+	if in.Operation == "" {
+		return "", nil
+	}
+	var ms v1.ModelList
+	if err := c.Client.List(ctx, &ms, client.InNamespace(c.Namespace)); err != nil {
+		return "", err
+	}
+	for _, m := range ms.Items {
+		if m.Annotations[operationKey] == in.Operation {
+			return m.Name, nil
+		}
+	}
+	var secs metav1.PartialObjectMetadataList
+	secs.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("SecretList"))
+	if err := c.Client.List(ctx, &secs, client.InNamespace(c.Namespace), client.HasLabels{modelSecretLabel}); err != nil {
+		return "", err
+	}
+	for _, sec := range secs.Items {
+		if sec.Annotations[operationKey] == in.Operation && sec.Labels[modelSecretLabel] != "" {
+			return sec.Labels[modelSecretLabel], nil
+		}
+	}
+	if c.GitOps != nil {
+		prs, err := c.GitOps.Repo.OpenPullRequests(ctx)
+		if err != nil {
+			return "", err
+		}
+		for _, pr := range prs {
+			if rest, ok := strings.CutPrefix(pr.Branch, branchPrefix+"add-model-"); ok {
+				// A closed pull request moves the operation to a branch that ends in -r<unix time>.
+				rest = branchRetryRE.ReplaceAllString(rest, "")
+				if name, ok := strings.CutSuffix(rest, "-"+in.Operation); ok && name != "" {
+					return name, nil
+				}
+			}
+		}
+	}
+	return "", nil
+}
+
+// addModelNamed adds the model under in.Name. It returns true, having written nothing, when the name was taken by
+// another writer in the meantime and the console derived it (derived): the caller then tries the next name.
+func (c *Catalog) addModelNamed(w http.ResponseWriter, r *http.Request, s Session, in ModelAddInput, keys []string, derived bool) (nameTaken bool) {
 	ctx := r.Context()
 	m := c.modelFrom(in, s.Email)
 	c.modelOps.Store(in.Operation, true) // the unfinished list skips an operation whose request is still running
@@ -166,26 +344,28 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 	case err == nil && cur.Annotations[operationKey] == in.Operation:
 		if !sameModel(cur, *m) {
 			writeErr(w, http.StatusConflict, "operation "+in.Operation+" already added model "+in.Name+" with other settings")
-			return
+			return false
 		}
 		writeJSON(w, http.StatusOK, modelView(cur))
-		return
+		return false
+	case err == nil && derived:
+		return true
 	case err == nil:
 		writeErr(w, http.StatusConflict, "a model named "+in.Name+" already exists; choose another name")
-		return
+		return false
 	case !apierrors.IsNotFound(err):
 		serverErr(w, err)
-		return
+		return false
 	}
 	if in.Credentials == "existing" {
 		var sec metav1.PartialObjectMetadata
 		sec.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
 		if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: in.SecretName}, &sec); apierrors.IsNotFound(err) {
 			writeErr(w, http.StatusBadRequest, "no Secret named "+in.SecretName+" in "+c.Namespace)
-			return
+			return false
 		} else if err != nil {
 			serverErr(w, err)
-			return
+			return false
 		}
 	}
 	if c.GitOps != nil {
@@ -193,17 +373,20 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 		if err != nil {
 			slog.Error("add model: list pull requests", "model", in.Name, "err", err)
 			writeErr(w, http.StatusBadGateway, "could not read pull requests from "+c.GitOps.Repository)
-			return
+			return false
 		}
 		for _, pr := range prs {
 			if strings.HasPrefix(pr.Branch, modelBranch(in)) {
 				writeJSON(w, http.StatusAccepted, Proposed{PullRequest: pr}) // this operation's own pull request
-				return
+				return false
 			}
+		}
+		if len(prs) > 0 && derived {
+			return true
 		}
 		if len(prs) > 0 {
 			writeErr(w, http.StatusConflict, "an open pull request already adds a model named "+in.Name+": "+prs[0].URL)
-			return
+			return false
 		}
 	}
 	// Nothing is written before the Model passes every CRD rule. Direct mode asks the API server for a dry-run
@@ -211,20 +394,23 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 	// that `ambit validate` and ProposeObjects use.
 	if c.GitOps == nil {
 		if err := c.Client.Create(ctx, m.DeepCopy(), client.DryRunAll); err != nil {
+			if apierrors.IsAlreadyExists(err) && derived {
+				return true
+			}
 			if apierrors.IsAlreadyExists(err) {
 				writeErr(w, http.StatusConflict, "a model named "+in.Name+" already exists; choose another name")
 			} else {
 				apiErrRedacted(w, err, keys...)
 			}
-			return
+			return false
 		}
 	} else if problems, err := validateModelOffline(ctx, m); err != nil {
 		slog.Error("add model: validator", "model", in.Name, "err", err)
 		writeErr(w, http.StatusInternalServerError, "the console could not check the model")
-		return
+		return false
 	} else if len(problems) > 0 {
 		writeErr(w, http.StatusBadRequest, (&InvalidChange{Problems: problems}).Error())
-		return
+		return false
 	}
 
 	var created *corev1.Secret // set only when this request created the Secret
@@ -232,14 +418,16 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 		var status int
 		var err error
 		if created, status, err = c.ensureModelSecret(ctx, s, in); err != nil {
+			if status == http.StatusConflict && derived { // a Secret of another operation has the name: the next name
+				return true
+			}
 			slog.Error("add model: key secret", "model", in.Name, "operation", in.Operation, "err", redact(err.Error(), keys...))
 			writeErr(w, status, redact(err.Error(), keys...))
-			return
+			return false
 		}
 	}
 	if c.GitOps != nil {
-		c.proposeModel(w, r, s, in, m)
-		return
+		return c.proposeModel(w, r, s, in, m, created, derived)
 	}
 	if err := c.Client.Create(ctx, m); err != nil {
 		slog.Error("add model", "model", in.Name, "operation", in.Operation, "err", redact(err.Error(), keys...))
@@ -252,10 +440,13 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 		case gerr == nil && got.Annotations[operationKey] == in.Operation && sameModel(got, *m):
 			logModelAdded(in, s, "direct")
 			writeJSON(w, http.StatusCreated, modelView(got))
-			return
+			return false
+		case gerr == nil && derived && got.Annotations[operationKey] != in.Operation: // another writer took the name: the next name
+			c.dropSecret(created, in)
+			return true
 		case gerr == nil: // another Model of this name, or this operation with other settings: keep the Secret, it is listed
 			writeErr(w, http.StatusConflict, "a model named "+in.Name+" already exists; choose another name")
-			return
+			return false
 		case apierrors.IsNotFound(gerr):
 			c.dropSecret(created, in)
 		default:
@@ -266,10 +457,11 @@ func (c *Catalog) addModel(w http.ResponseWriter, r *http.Request, s Session) {
 		} else {
 			apiErrRedacted(w, err, keys...)
 		}
-		return
+		return false
 	}
 	logModelAdded(in, s, "direct")
 	writeJSON(w, http.StatusCreated, modelView(*m))
+	return false
 }
 
 // apiErrRedacted is apiErr for a request that carries a key: the message is cleaned before it is shown.
@@ -328,10 +520,79 @@ func (c *Catalog) dropSecret(sec *corev1.Secret, in ModelAddInput) {
 	if sec == nil {
 		return
 	}
+	c.removeKeySecret(sec, sec.UID, in)
+}
+
+// dropOwnSecret removes the key Secret of this operation after a pull request of another operation won the model's name,
+// whether this request made the Secret or an earlier try of the same operation did. It keeps the Secret when the model of the
+// winning pull request names it (the winner chose "Use an existing Secret"): that model needs it once it is merged.
+func (c *Catalog) dropOwnSecret(ctx context.Context, in ModelAddInput, winner PullRequest) {
+	if in.Credentials != "entered" {
+		return
+	}
+	sec, err := c.secretMeta(ctx, llmSecretPrefix+in.Name)
+	if err != nil || sec.Annotations[operationKey] != in.Operation {
+		return // gone, or not this operation's Secret
+	}
+	if c.GitOps != nil && winner.Branch != "" {
+		raw, found, err := c.GitOps.Repo.ReadFile(ctx, winner.Branch, c.GitOps.ObjectPath("models", in.Name))
+		if err != nil || !found || strings.Contains(string(raw), "name: "+sec.Name) {
+			// Unreadable or not there: keep the Secret, it is listed under Keys without a model.
+			slog.Warn("add model: the key secret is kept, because the pull request that won the name may use it", "secret", sec.Name, "pull_request", winner.Number, "err", err)
+			return
+		}
+	}
+	c.removeKeySecret(sec, sec.UID, in)
+}
+
+// removeKeySecret deletes a key Secret with a UID precondition, unless a Model uses it.
+func (c *Catalog) removeKeySecret(sec client.Object, uid types.UID, in ModelAddInput) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), 10*time.Second)
 	defer cancel()
-	if err := c.Client.Delete(ctx, sec, client.Preconditions{UID: ptrUID(sec.UID)}); err != nil && !apierrors.IsNotFound(err) {
-		slog.Error("add model: the key secret was not removed; it is listed under Keys without a model", "secret", sec.Name, "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
+	// Another writer may have picked this Secret as the credentials of a Model that it made first: that Model needs it.
+	if m, err := c.modelUsing(ctx, sec.GetName()); err != nil {
+		slog.Error("add model: the key secret was not removed, because the models could not be read; it is listed under Keys without a model", "secret", sec.GetName(), "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
+		return
+	} else if m != "" {
+		return
+	}
+	// A Secret that this request made (it holds its key) is read once more and deleted only if it is still that version: a key
+	// that an admin changed in the meantime is not deleted, and so is never put back as the older key.
+	pre := client.Preconditions{UID: &uid}
+	var held *corev1.Secret
+	if s, ok := sec.(*corev1.Secret); ok && len(s.Data) > 0 {
+		var cur corev1.Secret
+		if err := c.Client.Get(ctx, client.ObjectKeyFromObject(s), &cur); err != nil {
+			if !apierrors.IsNotFound(err) {
+				slog.Error("add model: the key secret was not removed; it is listed under Keys without a model", "secret", s.Name, "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
+			}
+			return
+		}
+		if cur.UID != uid {
+			return // not the Secret this request made
+		}
+		held, sec = &cur, &cur
+		pre.ResourceVersion = &cur.ResourceVersion
+	}
+	if err := c.Client.Delete(ctx, sec, pre); err != nil {
+		if !apierrors.IsNotFound(err) {
+			slog.Error("add model: the key secret was not removed (it changed, or the delete failed); it is listed under Keys without a model", "secret", sec.GetName(), "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
+		}
+		return
+	}
+	// A Model that names the Secret can be stored between the read above and the delete. Read again: that Model needs its key.
+	if m, err := c.modelUsing(ctx, sec.GetName()); err != nil || m == "" {
+		return
+	} else if held != nil {
+		back := held.DeepCopy()
+		back.UID, back.ResourceVersion, back.CreationTimestamp = "", "", metav1.Time{}
+		if err := c.Client.Create(ctx, back); err != nil {
+			slog.Error("add model: the key secret was removed while model "+m+" started to use it, and could not be put back; add the key again under Keys", "secret", sec.GetName(), "model", m, "err", redact(err.Error(), in.ModelKeys.secrets()...))
+		} else {
+			slog.Warn("add model: model "+m+" started to use the key secret while it was removed; it was put back", "secret", sec.GetName(), "model", m)
+		}
+	} else {
+		slog.Error("add model: the key secret was removed while model "+m+" started to use it; add the key again under Keys", "secret", sec.GetName(), "model", m)
 	}
 }
 
@@ -406,13 +667,16 @@ func sameData(a, b map[string][]byte) bool {
 	return same
 }
 
-// proposeModel opens the pull request with the Model manifest only. The key is not in it.
-func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session, in ModelAddInput, m *v1.Model) {
+// proposeModel opens the pull request with the Model manifest only. The key is not in it. created is the key Secret that
+// this request made: it is removed when the repository already has the model's file (a retry cannot help). It returns true,
+// having written nothing, when the name is taken (another open pull request added it first, or the repository has its file)
+// and the name was derived: the caller tries the next name.
+func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session, in ModelAddInput, m *v1.Model, created *corev1.Secret, derived bool) bool {
 	ctx := r.Context()
 	manifest, err := Manifest("Model", m.Name, nil, m.Annotations, m.Spec)
 	if err != nil {
 		serverErr(w, err)
-		return
+		return false
 	}
 	objs := []ProposedObject{{Kind: "Model", Plural: "models", Name: m.Name, Manifest: manifest}}
 	title := "Ambit: add model " + in.Name
@@ -423,7 +687,7 @@ func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session
 	}
 	pr, err := c.GitOps.ProposeObjects(ctx, branch, title, s.Email, objs)
 	if errors.Is(err, ErrPullRequestClosed) {
-		branch = fmt.Sprintf("%s-r%d", modelBranch(in), time.Now().Unix())
+		branch = fmt.Sprintf("%s-r%d", modelBranch(in), time.Now().UnixNano())
 		if sec != nil && sec.Annotations[operationKey] == in.Operation {
 			orig := sec.DeepCopy()
 			sec.Annotations[branchKey] = branch
@@ -435,18 +699,45 @@ func (c *Catalog) proposeModel(w http.ResponseWriter, r *http.Request, s Session
 			pr, err = c.GitOps.ProposeObjects(ctx, branch, title, s.Email, objs)
 		}
 	}
+	if err == nil {
+		// Another operation can open a pull request for this name in the same moment: the older pull request stays.
+		head := branchPrefix + "add-model-" + in.Name + "-"
+		err = c.GitOps.dropIfNotFirst(ctx, pr, func(b string) bool {
+			rest, ok := strings.CutPrefix(b, head)
+			return ok && branchOpRE.MatchString(rest)
+		})
+	}
+	if errors.Is(err, ErrNameRace) {
+		var race nameRace
+		errors.As(err, &race)
+		c.dropOwnSecret(ctx, in, race.Winner)
+		if derived {
+			return true
+		}
+		writeErr(w, http.StatusConflict, "another pull request already adds a model named "+in.Name+"; choose another name")
+		return false
+	}
 	var invalid *InvalidChange
 	if errors.As(err, &invalid) {
 		writeErr(w, http.StatusBadRequest, redact(invalid.Error(), in.ModelKeys.secrets()...))
-		return
+		return false
+	}
+	if errors.Is(err, ErrAlreadyInRepo) {
+		c.dropSecret(created, in)
+		if derived {
+			return true // the person did not choose this name: the next one is tried
+		}
+		writeErr(w, http.StatusConflict, inRepoAddMessage(c.GitOps.Repository, in.Name, "choose another name"))
+		return false
 	}
 	if err != nil {
 		slog.Error("add model: pull request", "model", in.Name, "operation", in.Operation, "err", redact(err.Error(), in.ModelKeys.secrets()...))
 		writeErr(w, http.StatusBadGateway, "could not open the pull request in "+c.GitOps.Repository+"; retry, or remove the key under Keys without a model")
-		return
+		return false
 	}
 	logModelAdded(in, s, "gitops")
 	writeJSON(w, http.StatusAccepted, Proposed{PullRequest: pr})
+	return false
 }
 
 // secretMeta reads a Secret's metadata only: labels and annotations, never its data.

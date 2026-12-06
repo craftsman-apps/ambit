@@ -36,9 +36,23 @@ func TestEvidenceOnClickHouse(t *testing.T) {
 	insertLog(t, a, day.Add(2*time.Second), map[string]string{"ambit.kind": "compression", "mcp.target": "github", "jwt.groups": `["eng"]`, "ambit.call_id": "c-1",
 		"jwt.email": "ana@example.com", "ambit.compress.mode": "shorten", "ambit.compress.bytes_in": "48000", "ambit.compress.bytes_out": "9000", "ambit.compress.part": "0"})
 	insertLog(t, a, day.Add(2*time.Hour), map[string]string{"ambit.kind": "compression", "mcp.target": "github", "jwt.groups": `["eng"]`}) // caller: false
+	// The guard's masking and withheld records (#576): in guard-records.csv, never in calls.csv; one has no caller.
+	insertLog(t, a, day.Add(2*time.Hour+time.Second), map[string]string{"ambit.kind": "masking", "mcp.target": "crm", "gen_ai.tool.name": "get_customer", "jwt.groups": `["eng"]`,
+		"ambit.call_id": "c-1", "jwt.email": "ana@example.com", "ambit.key_id": "aaaaaaaaaaaa", "ambit.masking.method": "tools/call", "ambit.masking.count": "3"})
+	insertLog(t, a, day.Add(2*time.Hour+2*time.Second), map[string]string{"ambit.kind": "masking", "mcp.target": "crm", "ambit.masking.method": "tools/call", "ambit.masking.count": "1"}) // caller: false
+	insertLog(t, a, day.Add(2*time.Hour+3*time.Second), map[string]string{"ambit.kind": "withheld", "mcp.target": "crm", "gen_ai.tool.name": "get_customer", "jwt.groups": `["eng"]`,
+		"ambit.call_id": "c-3", "jwt.email": "ana@example.com", "ambit.withheld.method": "tools/call", "ambit.withheld.reason": "masking-failed"})
+	insertLog(t, a, day.Add(30*time.Hour), map[string]string{"ambit.kind": "withheld", "mcp.target": "github", "gen_ai.tool.name": "list_issues", "jwt.email": "bob@example.com",
+		"ambit.call_id": "c-4", "ambit.withheld.method": "tools/call", "ambit.withheld.reason": "keys-collide"})
+	insertLog(t, a, day.AddDate(0, 0, -2), map[string]string{"ambit.kind": "masking", "mcp.target": "crm", "ambit.masking.count": "9"}) // before the period
 	insertLog(t, a, day.Add(3*time.Hour), map[string]string{"ambit.kind": "access-snapshot", "ambit.rulesVersion": "3f9a1c0e2b7d", "ambit.snapshot.accessMode": "enforce"})
 	insertLog(t, a, day.Add(4*time.Hour), map[string]string{"ambit.kind": "app-approval", "ambit.app.action": "approved", "ambit.actor": "admin@example.com",
 		"ambit.app.requested_by": "ana@example.com", "mcp.target": "github"})
+	// Refusal records (internal/refusal): in refusals.csv, never in calls.csv.
+	insertLog(t, a, day.Add(5*time.Hour), map[string]string{"ambit.kind": "refusal", "ambit.refusal.area": "oauth-sign-in", "ambit.refusal": "offboarded",
+		"ambit.actor": "ana@example.com", "ambit.refusal.status": "302", "ambit.agent": "grok-y", "jwt.sub": "sub-ana"})
+	insertLog(t, a, day.Add(6*time.Hour), map[string]string{"ambit.kind": "refusal", "ambit.refusal.area": "console-api", "ambit.refusal": "not-signed-in",
+		"ambit.refusal.route": "GET /api/keys", "ambit.refusal.status": "401", "ambit.refusal.source": "10.0.0.9", "ambit.refusal.suppressed": "4"})
 
 	if _, err := a.DB.ExecContext(exportContext(t.Context(), nil), "INSERT INTO otel_logs (Timestamp) VALUES (now64(9))"); err == nil {
 		t.Error("an export's settings allowed a write")
@@ -89,6 +103,19 @@ func TestEvidenceOnClickHouse(t *testing.T) {
 	if c := files["compression.csv"]; len(c) != 3 || c[1][1] != "c-1" || c[1][2] != "ana@example.com" || c[1][9] != "48000" || c[1][10] != "9000" || c[2][2] != "" {
 		t.Errorf("compression %v", c)
 	}
+	// guard-records.csv: the four records of the period, oldest first; masked_places for masking, withheld_reason for withheld; no content.
+	if g := files["guard-records.csv"]; len(g) != 5 || strings.Join(g[0], ",") != strings.Join(guardRecordsHeader, ",") ||
+		strings.Join(g[1][1:], ",") != `c-1,masking,ana@example.com,aaaaaaaaaaaa,crm,get_customer,tools/call,3,,["eng"]` ||
+		strings.Join(g[2][1:], ",") != `,masking,,,crm,,tools/call,1,,` ||
+		strings.Join(g[3][1:], ",") != `c-3,withheld,ana@example.com,,crm,get_customer,tools/call,,masking-failed,["eng"]` ||
+		strings.Join(g[4][1:], ",") != `c-4,withheld,bob@example.com,,github,list_issues,tools/call,,keys-collide,` {
+		t.Errorf("guard records %v", g)
+	}
+	for _, r := range files["calls.csv"][1:] {
+		if r[3] == "crm" {
+			t.Errorf("a masking or withheld record is in calls.csv: %v", r)
+		}
+	}
 	if r := files["calls.csv"][1]; r[24] != "c-1" {
 		t.Errorf("the first call's call_id: %v", r)
 	} else if r[25] != "grok-y" || r[26] != "person" || r[27] != "ana@example.com" || r[29] != "grok" || r[32] != "private" {
@@ -97,15 +124,19 @@ func TestEvidenceOnClickHouse(t *testing.T) {
 	if len(files["app-requests.csv"]) != 2 || files["app-requests.csv"][1][1] != "approved" {
 		t.Errorf("app requests %v", files["app-requests.csv"])
 	}
+	if rf := files["refusals.csv"]; len(rf) != 3 || strings.Join(rf[0], ",") != strings.Join(refusalsHeader, ",") || rf[1][1] != "oauth-sign-in" || rf[1][2] != "offboarded" ||
+		rf[1][3] != "ana@example.com" || rf[1][6] != "302" || rf[2][1] != "console-api" || rf[2][3] != "" || rf[2][5] != "GET /api/keys" || rf[2][10] != "10.0.0.9" || rf[2][11] != "4" {
+		t.Errorf("refusals %v", files["refusals.csv"])
+	}
 	if m.Sources["oldestRecordKept"] == nil || m.Sources["periodStartsInsideRetention"] != true {
 		t.Errorf("sources %v", m.Sources)
 	}
 	t.Logf("retention %v from %v", m.Sources["auditRetention"], m.Sources["auditRetentionFrom"])
 
-	// maxRows counts the compression records too: 6 calls and 2 compression records are more than 7.
+	// maxRows counts the compression, guard and refusal records too: 6 calls, 2 compression, 4 guard and 2 refusal records are more than 7.
 	e.cat.Evidence.MaxRows = int64(want) + 1
 	if resp, body, err := e.get(t, t.Context(), "/api/evidence/audit.zip?from=2026-10-01&to=2026-10-03", e.admin); err != nil || resp.StatusCode != 413 ||
-		!strings.Contains(string(body), "has 8 records") {
+		!strings.Contains(string(body), "has 14 records") {
 		t.Errorf("maxRows %d: %v %v %s", want+1, resp.StatusCode, err, body)
 	}
 	e.cat.Evidence.MaxRows = 1000
@@ -117,8 +148,14 @@ func TestEvidenceOnClickHouse(t *testing.T) {
 	if c := files["compression.csv"]; len(c) != 2 || c[1][1] != "c-1" {
 		t.Errorf("ana's compression records: %v", c)
 	}
+	if g := files["guard-records.csv"]; len(g) != 3 || g[1][1] != "c-1" || g[2][1] != "c-3" {
+		t.Errorf("ana's guard records (the one without an email is not in them): %v", g)
+	}
 	if len(files["app-requests.csv"]) != 2 {
 		t.Errorf("ana's app requests: %v", files["app-requests.csv"])
+	}
+	if rf := files["refusals.csv"]; len(rf) != 2 || rf[1][2] != "offboarded" {
+		t.Errorf("ana's refusals: %v", rf)
 	}
 }
 

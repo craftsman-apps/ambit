@@ -27,26 +27,57 @@ You need the cluster from the [Quick start](../quick-start.md), with a model and
 
 - LLM address: `http://llm.localtest.me:8080`. MCP address: `http://mcp.localtest.me:8080/mcp`.
 - Model name: the provider's model name, not the name of the `Model` object. The console page **Models** shows it. The examples use `nvidia/nemotron-3-super-120b-a12b:free`.
-- A key: in the console, open **Keys**, choose **Create key**, choose the scope **LLM** (**MCP** or **LLM and MCP** for MCP) and an end date. The key starts with `ambit_`. The console shows it once. Treat it like a password. The next section shows the steps.
+- A key: in a terminal, run `ambit key create --console-url http://console.localtest.me:8080` (see [`ambit key create`](../cli.md#ambit-key-create)): you type a code on the console page that the command names, and the key is stored in your keychain without being shown. Or, in the console, open **My keys**, choose **Create key**, choose the scope **LLM** (**MCP** or **LLM and MCP** for MCP) and an end date. The key starts with `ambit_`. The console shows it once. Treat it like a password. The next section shows the steps in the console.
 
-`ambit connect <tool> --url <llm> --model <model>` needs the `ambit` CLI 0.2.0 or later ([install it](../quick-start.md#1-install-the-cli)). It asks for the key (hidden), shows a diff, and asks `Write these changes? [y/N]`. Then it stores the key in your system keychain, saves `<file>.ambit.bak`, writes the change, and makes one test call. It never changes a project file, and it writes the key to a file only for the tools that cannot read it from the keychain: opencode 2 and Kilo Code, and the MCP server of Hermes Agent (see their sections). Options: `--dry-run` shows the diff and changes nothing; `--yes` with `--key-file <path>` or `AMBIT_API_KEY` is for scripts. If the file has an entry that defeats Ambit's, the command stops and lists it; `--force` replaces it. See [Where the Ambit CLI keeps the key](../api-keys.md#where-the-ambit-cli-keeps-the-key).
+`ambit connect <tool> --url <llm> [--model <model>]...` needs the `ambit` CLI 0.2.0 or later ([install it](../quick-start.md#1-install-the-cli)). It asks for the key (hidden), shows a diff, and asks `Write these changes? [y/N]`. Then it stores the key in your system keychain, saves `<file>.ambit.bak`, writes the change, and makes one test call. It never changes a project file, and it writes the key to a file only for the tools that cannot read it from the keychain: opencode 2 and Kilo Code, and the MCP server of Hermes Agent (see their sections). Repeat `--model` for several models (the first is the default). Without `--model`, connect reads the models that your key may use from the gateway and uses all of them. Run it again to add or take out models, or to refresh the list after an administrator changed your access or after `ambit upgrade`: it replaces the list, and is no conflict. opencode, Kilo Code and pi get every model in their file; Codex gets a profile file for each model (see [Codex](#codex)); Claude Code and Hermes Agent get the default model only (see [Which models a tool shows](#which-models-a-tool-shows)). Options: `--dry-run` shows the diff and changes nothing; `--yes` with `--key-file <path>` or `AMBIT_API_KEY` is for scripts. If the file has an entry that defeats Ambit's, the command stops and lists it; `--force` replaces it. See [Where the Ambit CLI keeps the key](../api-keys.md#where-the-ambit-cli-keeps-the-key).
 
-Tested on 2026-10-14 with Nemotron at OpenRouter: Claude Code 2.1.299, Codex 0.159.3, opencode 1.18.34, Hermes Agent v0.13.0. opencode 2.2.5 was tested on 2026-11-17 with a mock model: `ambit connect opencode`, calls through the opencode service, a key change, and `ambit disconnect opencode`. For Hermes Agent, Kilo Code and pi, only the config files that `ambit connect` writes and removes were tested (2026-11-19), not the tools themselves. Their formats come from the documentation and source code of Hermes Agent v0.23.2, Kilo Code 7.8.30 and pi 1.5.2, read on 2026-11-19.
+Tested on 2026-10-14 with Nemotron at OpenRouter: Claude Code 2.1.299, Codex 0.159.3, opencode 1.18.34, Hermes Agent v0.13.0. opencode 2.2.5 was tested on 2026-11-17 with a mock model: `ambit connect opencode`, calls through the opencode service, a key change, and `ambit disconnect opencode`. For Hermes Agent, Kilo Code and pi, only the config files that `ambit connect` writes and removes were tested on 2026-11-19. On 2026-12-04, Kilo Code 7.8.12 (the CLI) and pi 1.5.2 were run with the files that `ambit connect` writes (key file or `key print`), in a temporary home folder, against a test cluster with a mock model: each answered one prompt through Ambit. opencode 2.4.1 did the same. Hermes Agent was not run: the installed v0.13.0 is older than the `providers:` section. Their formats come from the documentation and source code of Hermes Agent v0.23.2, Kilo Code 7.8.30 and pi 1.5.2, read on 2026-11-19.
+
+## Which models a tool shows
+
+`GET /v1/models` on the LLM address lists only the models that the key (or token) in the request may use under your access rules. Two people with different rules get different lists, and a model that nobody may use is in no list. A model that no rule names is closed to everyone, so it is not listed. This holds for each model that you add with a Model object, with access rules in enforce mode. A model name that a failover or a router adds is checked against its target models when it is called, so it can be in the list for a person who then gets `403` for it; and with audit mode on, rules do not block calls. The call is not counted in budgets, and **Audit** shows it as "Model list". This is the behavior of agentgateway 1.7, tested with Ambit on 2026-12-04 for a token and for a key (a person who may use one model, and a person who may use three).
+
+A tool that reads this list shows the person's models, and it sees an administrator's change the next time it fetches the list (Claude Code and Claude Desktop fetch it at start). A tool that does not read it needs the model names in its settings file. The table says which is which. It is from each tool's documentation and source code, and from a run of the tool in a temporary home folder against a test cluster with a mock model, where the table says so.
+
+| Tool | Reads `/v1/models` of a custom provider | Why, and how it was checked |
+|---|---|---|
+| Claude Code | Yes, when discovery is enabled: `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1` | The setting is off by default. `/model` then shows the models of the list whose ID contains `claude` or `anthropic`; other IDs are not shown. Source: Claude Code's gateway page ([protocol](https://code.claude.com/docs/en/llm-gateway-protocol)). Not run (Ambit does not test Claude Code). |
+| Codex | No: when Codex asks for its catalog, Ambit answers an empty list; Ambit writes one profile file for each model next to `config.toml` ([Codex](#codex)) | Codex reads `/models` only from an `https` base URL, or from `model_catalog_url`, and expects its own format: for each model a description with the system prompt (`base_instructions`). Ambit has none to give, so the gateway answers `{"models":[]}` and the model comes from `model` in `config.toml`. Run with Codex 0.171.0 and `codex debug models`: an answer without `base_instructions` was refused, and the list stayed empty. |
+| opencode 1 and 2 | No | The documentation says to list the models of a custom provider in the file. Discovery for OpenAI-compatible providers is an open change in opencode's repository, behind a flag, and is not in a release. Run with opencode 2.4.1: `opencode models` listed only the model in the file, although the key may use more. opencode 1 was not run. |
+| Kilo Code | The CLI uses the model IDs in `kilo.jsonc`. In VS Code, the "custom provider" dialog can fetch the IDs when you add a provider | The Kilo CLI (a fork of opencode) needs the models in `provider.<id>.models`. Run with Kilo 7.8.12: `kilo models ambit` listed only the model in the file. Kilo's documentation says the dialog in the VS Code extension fetches the list from the Base URL when you add a provider there; Ambit writes the file and does not use that dialog. |
+| Hermes Agent | Yes, in releases that have the `providers:` section (v0.23 and later) | A `providers:` entry reads the list of its endpoint unless `discover_models: false` is set; the picker of `/model` uses it (Hermes source, `hermes_cli/model_switch_providers.py`). Not run: the installed Hermes (v0.13.0) is older and has no `providers:` section. An older Hermes needs the model in `model.default`. |
+| pi | No | pi has no discovery; it needs `models` in `models.json` (its documentation: discovery needs an extension). Run with pi 1.5.2: `pi --list-models` listed only the model in the file. |
+| Cursor | No | You add each model name by hand in Settings, Models. Cursor's forum says "Refresh Model List" reloads only Cursor's own catalog. Not run. |
+| Claude Desktop | Yes, but only for IDs that are recognizably Claude; set `inferenceModels` for other IDs | With `inferenceModels` not set, it fills its picker from the gateway (its documentation: `modelDiscoveryEnabled`, since 1.8089.0; its gateway page: "Auto-discovery shows only models whose IDs are recognizably Claude"). The answer of `/v1/models` is the OpenAI format with `id`, and the page does not say whether Claude Desktop needs more fields. See [Claude Desktop with Ambit's models](claude-desktop.md). Not run. |
+| Other agents | Varies | Most give a `models` field or a model name to type. Read the tool's page. |
+
+Plain summary: Claude Code (when discovery is enabled), Hermes Agent and Claude Desktop read the list. Codex, opencode, Kilo Code (file), pi and Cursor need the model names in their settings (Codex: as profile files).
+
+## Create a key in the terminal
+
+```sh
+ambit key create --console-url http://console.localtest.me:8080 --name "my laptop"
+ambit connect claude-code --url http://llm.localtest.me:8080 --model nvidia/nemotron-3-super-120b-a12b:free
+```
+
+The first command prints a code and the address `<console>/cli`. Open that page (the command opens it on a terminal), sign in if the console asks, type the code, check the key name, the scope and the end date, and choose **Confirm**. The command then makes the key and stores it in your keychain; it prints no key. `ambit connect` finds it and does not ask for a key. Add `--show` to print the key once, for a tool that is not in the list. The scope and the end date have the console's choices: `--scope llm|mcp|both` and `--expires 30d|90d|365d`.
 
 ## Create a key and connect from the console
 
 1. Open the console. In the quick start, the address is `http://console.localtest.me:8080`.
-2. Open **Keys**, then choose **Create key**.
+2. Open **My keys**, then choose **Create key**.
 3. In the form **New key**, fill in **Name** (for example `my laptop`), **Scope** (**LLM**, **MCP** or **LLM and MCP**) and **End date** (**30 days from now**, **90 days from now** or **365 days from now**).
 4. Choose **Create**.
 5. The console shows **Key ‘<name>’ created**. It says: "This is the only time the key is shown. Store it now." Choose **Copy** under **Key** and save the key.
-6. Under **Connect a tool**, if the scope includes LLM, pick the **Model name**. Then choose the tab of your tool: **Claude Code**, **Codex**, **opencode**, **Hermes Agent**, **Kilo Code**, **pi**, **Cursor**, **SDK** or **MCP**. The **opencode** tab shows opencode 2 first; choose **opencode 1** under **Version** for the older version. For a key with the scope **LLM and MCP**, the command of Hermes Agent, Kilo Code and pi also has `--mcp-url`, which adds the MCP gateway.
+6. Under **Connect a tool**, if the scope includes LLM, choose the **Models for the tool**. All the models that you may use are on at first; turn off the ones you do not want (at least one stays on). With two or more models, **Default model** names the one that the tool uses first. The command and the settings below change with your choice and match what `ambit connect` writes (see [Which models a tool shows](#which-models-a-tool-shows)). Then choose the tab of your tool: **Claude Code**, **Codex**, **opencode**, **Hermes Agent**, **Kilo Code**, **pi**, **Cursor**, **SDK** or **MCP**. The **opencode** tab shows opencode 2 first; choose **opencode 1** under **Version** for the older version. For a key with the scope **LLM and MCP**, the command of Hermes Agent, Kilo Code and pi also has `--mcp-url`, which adds the MCP gateway.
 7. Choose **Copy** next to the command, and run it in a terminal.
 8. Choose **Done**.
 
 The key is shown only once. After **Done**, the console cannot show it again. If you lose it, revoke it and create a new key.
 
-To see the steps again later, choose the key's name in the list on **Keys**. The key's page shows its name, scope, dates, last use and owner, the command `ambit key set --url <llm>` (it stores the key you saved in your keychain), and the same **Connect a tool** tabs. The tabs show `ambit_...` where the key goes: put in the key you saved.
+To see the steps again later, choose the key's name in the list on **My keys**. The key's page shows its name, scope, dates, last use and owner, the command `ambit key set --url <llm>` (it stores the key you saved in your keychain), and the same **Connect a tool** tabs. The tabs show `ambit_...` where the key goes: put in the key you saved.
+
+![Connect a tool with two models: both are on, one is the default, and the command repeats --model.](../assets/console/console-connect-models.png)
 
 The sections below are the reference for each tool.
 
@@ -75,12 +106,18 @@ The **Claude Code** tab under **Connect a tool** gives the same command.
 
 ## Codex
 
-The **Codex** tab under **Connect a tool** gives the same command.
+The **Codex** tab under **Connect a tool** gives the same command. With several models it also shows the profile files and the command that starts Codex with each.
+
+![The Codex tab with two models: the command, config.toml, one profile file for each model, and the commands that start Codex with them.](../assets/console/console-connect-codex.png)
 
 - Codex speaks only the OpenAI Responses format (`/v1/responses`). It worked with an OpenRouter model. Try your own provider with one prompt first.
-- `ambit connect codex` writes two blocks, between `# >>> ambit` and `# <<< ambit <<<`, into `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`). Codex reads the key with `ambit key print`, so the file has no key.
+- `ambit connect codex` writes marked blocks, between `# >>> ambit` and `# <<< ambit <<<`, into `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`): `model` and `model_provider` at the top, and the provider `ambit` at the end. Codex reads the key with `ambit key print`, so the file has no key.
 - By hand, Codex reads the key from `AMBIT_API_KEY`: `export AMBIT_API_KEY=ambit_...`. Codex does not allow `env_key` and the `auth` command together.
-- At start, Codex asks `GET /v1/models?client_version=...` and reads the answer as `{"models": [...]}`. The gateway answers that one request with `{"models":[]}` (it needs a valid key like every other request). Before this change, Codex logged `failed to decode models response` on every run; the run still worked. Other clients get the usual OpenAI list.
+- At start, Codex asks `GET /v1/models?client_version=...` and reads the answer as `{"models": [...]}`. The gateway answers that one request with `{"models":[]}` (it needs a valid key like every other request). Before this change, Codex logged `failed to decode models response` on every run; the run still worked. Other clients get the usual OpenAI list. Ambit does not fill the Codex list, because Codex needs a system prompt for each model there ([Which models a tool shows](#which-models-a-tool-shows)). So Codex gets its models as profile files.
+- **Several models: one profile for each model.** With two or more models (`--model a --model b`, or no `--model`: every model your key may use), the first model is the default: `config.toml` sets it as `model`. Each model also gets a Codex profile, a file next to `config.toml`: `~/.codex/<name>.config.toml` (or `$CODEX_HOME/<name>.config.toml`) with `model` and `model_provider = "ambit"`. Start Codex with one: `codex --profile <name>`; plain `codex` uses the default model. Codex accepts only a plain name for a profile, so `<name>` is made from the model ID: lowercase letters and digits, joined by dashes (`nvidia/nemotron-3-super-120b-a12b:free` gives `nvidia-nemotron-3-super-120b-a12b-free`; two models with the same name get `-2`, `-3`; a name that Windows keeps for devices, such as `nul`, gets `-profile`). The command prints the command for each model. In the files, a model ID with a quote, a backslash or another special character is escaped. With one model there is no profile file.
+- Profile files need Codex 0.134.0 or later (released 2026-05-26): that is the first release where `--profile <name>` reads `<name>.config.toml`. An older Codex does not read them; there use `codex -m <model id>`. This comes from Codex's repository on GitHub (the changes that made the flag read these files and removed the old `[profiles]` tables of `config.toml`), and it was run with Codex 0.171.0 and a mock address: `codex --profile <name> exec` showed the model of the file. The old `[profiles.<name>]` tables are not used: Codex 0.171.0 refuses `--profile <name>` while `config.toml` has a table with that name, so connect warns when it finds one; move its settings into `<name>.config.toml`.
+- Run `ambit connect codex` again to change the models. Ambit rewrites its own files: a new model gets a profile file, and the file of a model that is not in the list any more (for example because an administrator closed it) is deleted. A file that you wrote stays as it is. If you wrote a file with the same name, the command stops and lists it as a conflict; `--force` replaces it and keeps the old file as `<file>.ambit.bak`. If you edit a file that Ambit wrote, Ambit treats it as yours: connect stops with a conflict, and disconnect leaves it with a note.
+- `ambit disconnect codex` deletes the profile files that connect wrote (it knows them from its state file) and the marked blocks of `config.toml`. It deletes a profile file only while it is exactly as connect wrote it.
 - Put `model` and `model_provider` above the first `[table]` line. The warning "Model metadata not found" is harmless. In a script, add `< /dev/null` to `codex exec`.
 - MCP: add the block below. The gateway serves tools only, so Codex's request for MCP resources gets `Method not found`.
 
@@ -201,7 +238,7 @@ By hand, store the key with `ambit key set --url <llm>` (it asks for the key), a
 ```yaml
 model:
   provider: custom:ambit
-  default: nvidia/nemotron-3-super-120b-a12b:free
+  default: "nvidia/nemotron-3-super-120b-a12b:free"
 
 providers:
   ambit:
@@ -276,7 +313,7 @@ mkdir -p ~/.config/ambit && touch ~/.config/ambit/kilo-key && chmod 600 ~/.confi
 }
 ```
 
-Known limits: the Kilo Code extensions for JetBrains and for the browser were not checked. A Kilo setting in the VS Code settings (not in `kilo.jsonc`) is not changed by `ambit connect`.
+Known limits: the Kilo Code extension for JetBrains was not run. Kilo's documentation says the CLI, VS Code and JetBrains read the same `kilo.jsonc`, so the entries should apply there too. The browser version was not checked. A Kilo setting in the VS Code settings (not in `kilo.jsonc`) is not changed by `ambit connect`.
 
 ## pi
 
@@ -359,7 +396,7 @@ MCP gateway: some of these agents take a URL and a header. Use `<mcp>/mcp` with 
 
 ## Disconnect, check, revoke
 
-- `ambit disconnect claude-code` (or `codex`, `opencode`, `cursor`, `hermes`, `kilocode`, `pi`, or `--all`) removes exactly what `connect` added. An entry you changed after `connect` stays, and the command says so. **It does not revoke the key.** Revoke it in the console under **Keys** ([Personal API keys](../api-keys.md#revoke-a-key)).
+- `ambit disconnect claude-code` (or `codex`, `opencode`, `cursor`, `hermes`, `kilocode`, `pi`, or `--all`) removes exactly what `connect` added. An entry you changed after `connect` stays, and the command says so. **It does not revoke the key.** Revoke it in the console under **My keys** ([Personal API keys](../api-keys.md#revoke-a-key)).
 - Check: read the key without showing it, then call the gateway. The answer ends with `HTTP 200`. A wrong key gives `HTTP 403`. For Claude Code, call `/v1/messages` with `x-api-key: $KEY` and `anthropic-version: 2023-06-01`.
 
 ```sh

@@ -136,3 +136,57 @@ func TestEventListsArePaged(t *testing.T) {
 		t.Fatalf("cleanup did not reach every page: %d left", len(all.Items))
 	}
 }
+
+// An event of a key says which key: its name and display prefix, so the History can name a key that is deleted since.
+// A cleanup deletion says why: the owner did not sign in (inactivity) or the end date came.
+func TestKeyEventsNameTheKeyAndSayWhyTheConsoleDeletedIt(t *testing.T) {
+	s, clk := newKeySvc(t)
+	ctx := context.Background()
+	_, laptop, _ := s.Create(ctx, user01(), "my laptop", ScopeLLM, 365)
+	_, short, _ := s.Create(ctx, user01(), "short one", ScopeLLM, 30)
+	if err := s.Revoke(ctx, user01(), short.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	clk.Set(t0.AddDate(0, 0, 31)) // the owner has not signed in for 31 days: the 365-day key stops by inactivity
+	if _, err := s.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ev, _ := keyChanges(s)
+	by := map[string]KeyEvent{}
+	for _, e := range ev {
+		by[e.Action+"/"+e.KeyID] = e
+	}
+	if e := by["create/"+laptop.ID]; e.KeyName != "my laptop" || e.KeyPrefix != laptop.Prefix {
+		t.Errorf("create event: %+v", e)
+	}
+	if e := by["revoke/"+short.ID]; e.KeyName != "short one" || e.KeyPrefix != short.Prefix {
+		t.Errorf("revoke event: %+v", e)
+	}
+	if e := by["cleanup-delete/"+laptop.ID]; e.KeyName != "my laptop" || e.Actor != consoleActor || e.Detail != "because=inactivity" {
+		t.Errorf("cleanup event: %+v", e)
+	}
+}
+
+func TestCleanupDeleteBecauseOfTheEndDate(t *testing.T) {
+	s, clk := newKeySvc(t)
+	ctx := context.Background()
+	sess := user01()
+	_, k, _ := s.Create(ctx, sess, "ends", ScopeLLM, 30)
+	clk.Set(t0.AddDate(0, 0, 20))
+	sess.SignedIn = clk.Now().Unix()
+	_, _, _ = s.Create(ctx, sess, "refreshes the owner", ScopeLLM, 30) // a sign-in at day 20: the owner is active until day 50
+	clk.Set(t0.AddDate(0, 0, 31))
+	if _, err := s.Repair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ev, _ := keyChanges(s)
+	for _, e := range ev {
+		if e.Action == "cleanup-delete" && e.KeyID == k.ID {
+			if e.Detail != "because=end-date" {
+				t.Fatalf("detail %q", e.Detail)
+			}
+			return
+		}
+	}
+	t.Fatalf("no cleanup event: %+v", ev)
+}

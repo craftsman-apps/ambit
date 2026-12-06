@@ -16,10 +16,18 @@
   --color-accent-ink: #ffffff;   /* text on the main color: 5.17:1 */
   --color-accent-text: #2563eb;  /* blue text on light surfaces: 5.17:1 */
   --color-selected: #eef3fd;
+  --color-hover: #eef1f4;         /* menu row under the pointer: ink on it 15.9:1, muted text 4.86:1 */
+  --color-tip: #16191d;           /* tooltip background and its text */
+  --color-tip-ink: #ffffff;
+  --color-bad-soft: #fbeae8;
+  --color-scrim: rgb(13 17 20 / 0.45);
   --color-ok: #1e7a55;
   --color-warn: #8a5a06;
   --color-warn-soft: #fbf0dc;
   --color-bad: #a7392f;
+  /* Chart series of the Usage page: five models and "other". Each is 3:1 or more against the surface (non-text contrast);
+     the legend and the figures carry the names, so colour is not the only signal. */
+  --color-s1: #2563eb; --color-s2: #0e7490; --color-s3: #b45309; --color-s4: #7c3aed; --color-s5: #be185d; --color-s-other: #606a74;
   --radius-md: 4px;
 
   /* Type scale, decided 2026-10-14 (option C). 1rem = 16px. Use as text-body, text-small, text-label, text-h2, text-h1. */
@@ -47,10 +55,16 @@
     --color-line-soft: #1e252c;
     --color-accent-text: #5b8def; /* #2563EB is 3.5:1 on this background; text needs 4.5:1 */
     --color-selected: #16212b;
+    --color-hover: #1b2229;
+    --color-tip: #e4e9ee;
+    --color-tip-ink: #111519;
+    --color-bad-soft: #2b1714;
+    --color-scrim: rgb(0 0 0 / 0.6);
     --color-ok: #4dbb8a;
     --color-warn: #e0a845;
     --color-warn-soft: #2a2113;
     --color-bad: #ef8578;
+    --color-s1: #5b8def; --color-s2: #2dd4bf; --color-s3: #f59e0b; --color-s4: #a78bfa; --color-s5: #f472b6; --color-s-other: #8e99a4;
     color-scheme: dark;
   }
 }
@@ -64,10 +78,16 @@
   --color-line-soft: #1e252c;
   --color-accent-text: #5b8def;
   --color-selected: #16212b;
+  --color-hover: #1b2229;
+  --color-tip: #e4e9ee;
+  --color-tip-ink: #111519;
+  --color-bad-soft: #2b1714;
+  --color-scrim: rgb(0 0 0 / 0.6);
   --color-ok: #4dbb8a;
   --color-warn: #e0a845;
   --color-warn-soft: #2a2113;
   --color-bad: #ef8578;
+  --color-s1: #5b8def; --color-s2: #2dd4bf; --color-s3: #f59e0b; --color-s4: #a78bfa; --color-s5: #f472b6; --color-s-other: #8e99a4;
   color-scheme: dark;
 }
 
@@ -77,4 +97,16 @@ body {
   font-family: var(--font-sans);
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Reduced motion: nothing in the console animates except short color changes; those stop too. */
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { transition-duration: 0s !important; animation-duration: 0s !important; scroll-behavior: auto !important; }
+}
+
+/* Phone width (issue #481): a table that is wider than the screen scrolls inside itself, never the page. */
+@media (max-width: 767px) {
+  main table { display: block; max-width: 100%; overflow-x: auto; }
+  /* A long address or name breaks onto the next line instead of widening the page. */
+  main { overflow-wrap: anywhere; }
 }

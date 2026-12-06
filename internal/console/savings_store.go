@@ -140,15 +140,22 @@ type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-// EnsureSummaries creates the summary tables and views when they do not exist and sets the retention. It is safe to
-// run again and on several replicas at once. It fails until the collector has created otel_logs.
-func EnsureSummaries(ctx context.Context, db execer, days int) error {
-	for _, q := range append(summaryDDL(days), summaryTTL(days)...) {
+// EnsureSummaries creates the summary tables and views when they do not exist and sets the retention: days for the
+// three counts-only summaries (evidence.summaryRetention) and callDays for ambit_calls_daily_v3 (evidence.retention; it
+// holds each person's email and key ID, see usage_store.go). It is safe to run again and on several replicas at once. It
+// fails until the collector has created otel_logs.
+func EnsureSummaries(ctx context.Context, db execer, days, callDays int) error {
+	stmts := append(summaryDDL(days), summaryTTL(days)...)
+	stmts = append(append(stmts, callsDDL(callDays)...), callsTTL(callDays))
+	for _, q := range stmts {
 		if _, err := db.ExecContext(ctx, q); err != nil {
 			return fmt.Errorf("%s: %w", strings.SplitN(q, "\n", 2)[0], err)
 		}
 	}
-	return nil
+	if err := ensureCallsView(ctx, db); err != nil {
+		return err
+	}
+	return retireCallsV2(ctx, db)
 }
 
 // Summaries tracks whether the summary tables exist, for the Savings page.
@@ -159,18 +166,18 @@ type summaryState struct {
 
 // RunSummaries calls EnsureSummaries until it succeeds, retrying every retry, and records the result. Usage and Audit
 // do not depend on it.
-func (a *Audit) RunSummaries(ctx context.Context, days int, retry time.Duration) {
-	a.runSummaries(ctx, a.DB, days, retry)
+func (a *Audit) RunSummaries(ctx context.Context, days, callDays int, retry time.Duration) {
+	a.runSummaries(ctx, a.DB, days, callDays, retry)
 }
 
-func (a *Audit) runSummaries(ctx context.Context, db execer, days int, retry time.Duration) {
+func (a *Audit) runSummaries(ctx context.Context, db execer, days, callDays int, retry time.Duration) {
 	for ctx.Err() == nil {
-		err := EnsureSummaries(ctx, db, days)
+		err := EnsureSummaries(ctx, db, days, callDays)
 		a.sumMu.Lock()
 		a.sum = summaryState{err: err, ok: err == nil}
 		a.sumMu.Unlock()
 		if err == nil {
-			slog.Info("savings summaries ready", "retentionDays", days)
+			slog.Info("usage and savings summaries ready", "retentionDays", days, "callsRetentionDays", callDays)
 			return
 		}
 		slog.Warn("savings summaries not created yet", "err", err)
@@ -280,6 +287,11 @@ type cover struct {
 	Full  time.Time // the first day that is complete: the day after the views were created (that day is partial)
 }
 
+// summaryMissing: the view of a summary does not exist yet (the console creates it after the collector has created otel_logs).
+type summaryMissing struct{ view string }
+
+func (e summaryMissing) Error() string { return "the summary view " + e.view + " does not exist" }
+
 // summaryCover reads the creation day of the views and the oldest row of the tables, given as (table, view) pairs.
 // A row older than the views can only come from a copy or a test, so the summary then counts from that row.
 func (a *Audit) summaryCover(ctx context.Context, pairs ...string) (cover, error) {
@@ -289,12 +301,12 @@ func (a *Audit) summaryCover(ctx context.Context, pairs ...string) (cover, error
 		if err := a.DB.QueryRowContext(ctx, `SELECT toDate(min(metadata_modification_time), 'UTC') FROM system.tables WHERE database = currentDatabase() AND name = '`+pairs[i+1]+`'`).Scan(&c); err != nil {
 			return cover{}, err
 		}
+		if c.Year() < 2000 { // checked before the table is read: a missing view is "not there yet", any other failure is an error
+			return cover{}, summaryMissing{pairs[i+1]}
+		}
 		var r sql.NullTime
 		if err := a.DB.QueryRowContext(ctx, `SELECT minOrNull(day) FROM `+pairs[i]).Scan(&r); err != nil {
 			return cover{}, err
-		}
-		if c.Year() < 2000 {
-			return cover{}, fmt.Errorf("the summary view %s does not exist", pairs[i+1])
 		}
 		if created.IsZero() || c.Before(created) {
 			created = c

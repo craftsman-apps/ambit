@@ -11,17 +11,21 @@ type CursorGuide struct {
 	KeyHint string // how to copy the stored key; empty when no key is stored for this address
 }
 
-func ConnectCursor(url, model string, keyStored bool) CursorGuide {
-	if model == "" {
-		model = "<model-id>"
+// ConnectCursor: Cursor does not read the model list of the address, so each model name is added by hand.
+func ConnectCursor(url string, models []string, keyStored bool) CursorGuide {
+	if len(models) == 0 {
+		models = []string{"<model-id>"}
 	}
 	g := CursorGuide{
-		Values: [][2]string{{"OpenAI API Key", "your Ambit key"}, {"Override OpenAI Base URL", url + "/v1"}, {"Model name", model}},
+		Values: [][2]string{{"OpenAI API Key", "your Ambit key"}, {"Override OpenAI Base URL", url + "/v1"}},
 		Steps: []string{
 			"In Cursor, open Settings, then Models.",
 			"Under API Keys, turn on \"OpenAI API Key\" and paste the key. Turn on \"Override OpenAI Base URL\" and paste the address.",
 			"Add the model name with \"Add model\". Cursor has no settings file for this.",
 		},
+	}
+	for _, m := range models {
+		g.Values = append(g.Values, [2]string{"Model name", m})
 	}
 	if !IsPublicHTTPS(url) {
 		g.Warning = "Cursor sends its requests from Cursor's servers, not from your computer. The LLM address " + url + " is not a public HTTPS address, so Cursor cannot reach it. The address must be public HTTPS."

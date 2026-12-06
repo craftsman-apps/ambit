@@ -46,18 +46,12 @@ export function toggleScope(scope: string[], entry: string): string[] {
 // One CIDR per line or separated by commas or spaces; the console checks the ranges.
 export const parseRanges = (text: string): string[] => text.split(/[\s,]+/).filter(Boolean);
 
-// The newest use of any key of each agent (ISO times sort as text). A key list has no agent without a key.
+// The newest use of any key of each agent, by instant (the offsets of the times may differ, so text order is wrong).
+// A key list has no agent without a key.
 export function lastUseByAgent(keys: { agent?: string; lastUsed: string | null }[]): Map<string, string> {
   const m = new Map<string, string>();
-  for (const k of keys) if (k.agent && k.lastUsed && (m.get(k.agent) ?? "") < k.lastUsed) m.set(k.agent, k.lastUsed);
+  for (const k of keys) if (k.agent && k.lastUsed && (!m.has(k.agent) || Date.parse(k.lastUsed) > Date.parse(m.get(k.agent)!))) m.set(k.agent, k.lastUsed);
   return m;
-}
-
-// Tool calls of one agent from Audit: "server · tool" with a count, most used first.
-export function toolsUsed(calls: { method: string; server: string; tool: string }[]): [string, number][] {
-  const n = new Map<string, number>();
-  for (const c of calls) if (c.method === "tools/call" && c.tool) { const k = c.server ? `${c.server} · ${c.tool}` : c.tool; n.set(k, (n.get(k) ?? 0) + 1); }
-  return [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
 // The header the platform sends. Both forms are accepted by the gateway; the key is shown once.
@@ -66,23 +60,6 @@ export const headerLines = (key: string) => [`Authorization: Bearer ${key}`, `x-
 // "2026-11-26 09:15:02 UTC"
 export const utcTime = (iso: string) => `${new Date(iso).toISOString().replace("T", " ").slice(0, 19)} UTC`;
 export const secondsBetween = (from: string, to: string) => Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 1000));
-
-// What the page says about a stop, from the console's own record. It never says "no calls": the console measures them
-// (the evidence export), and a stop is complete only when every Gateway confirmed it.
-export type StopNote = { tone: "info" | "warn" | "ok"; text: string };
-export function stopNotes(a: AgentView): StopNote[] {
-  const out: StopNote[] = [];
-  if (a.state === "stopping") {
-    out.push({ tone: "info", text: `Stopping since ${a.stopRequestedAt ? utcTime(a.stopRequestedAt) : "a moment ago"}. The keys are being deleted. The agent is shown as Stopped only after every gateway has confirmed the stop. Until then a call can still be accepted.` });
-    if (a.stopNotConfirmedAt) out.push({ tone: "warn", text: `Not confirmed on every gateway after 60 seconds (since ${utcTime(a.stopNotConfirmedAt)}). The steps are repeated until every gateway confirms. Ask your administrator to check the alert “stop not confirmed” and the controllers.` });
-    if (a.stopUnlisted) out.push({ tone: "warn", text: "The stop list is full (1,000 agents). The keys are deleted, but the stop is not complete until there is room on the list." });
-  }
-  if (a.state === "stopped") {
-    const took = a.stopRequestedAt && a.stoppedAt ? ` It was confirmed on every gateway ${secondsBetween(a.stopRequestedAt, a.stoppedAt)} seconds after the request (measured).` : "";
-    out.push({ tone: "ok", text: `Stopped${a.stoppedAt ? ` at ${utcTime(a.stoppedAt)}` : ""}.${took} Its keys were deleted and stay deleted. Start lets the agent get new keys.` });
-  }
-  return out;
-}
 
 // The connections an agent may use are names; the person's own connections are the choices.
 export const toggleName = (list: string[], name: string) => (list.includes(name) ? list.filter((n) => n !== name) : [...list, name]);

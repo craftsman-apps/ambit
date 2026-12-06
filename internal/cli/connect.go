@@ -27,6 +27,9 @@ const defaultKeychainService = "ambit"
 // keyPrintPath is the command path of `ambit key print`.
 const keyPrintPath = "ambit key print"
 
+// keyCreatePath is the command path of `ambit key create`: with --show its standard output carries only the key.
+const keyCreatePath = "ambit key create"
+
 // connectDeps is where connect, disconnect and key print keep their data. Tests replace it with in-memory stores.
 type connectDeps struct {
 	Keychain, File  connect.Store
@@ -43,6 +46,8 @@ type connectDeps struct {
 	ReadSecret      func(ctx context.Context, prompt string) (string, error) // nil: there is no terminal to ask in
 	SaveState       func(st *connect.State, path string) error               // nil: st.Save; tests replace it to interrupt connect
 	OpenCodeVersion func() (string, error)                                   // the output of `opencode --version`
+	SignIn          consoleSignIn                                            // the console sign-in of ambit key create; nil: none
+	OpenBrowser     func(url string) error                                   // nil: the browser is not opened
 }
 
 func (d *connectDeps) save(st *connect.State) error {
@@ -77,6 +82,7 @@ func (a *app) connectEnv(service string) (*connectDeps, error) {
 	if runtime.GOOS == "windows" {
 		d.ScriptPolicy = connect.PowerShellPolicy
 	}
+	d.SignIn, d.OpenBrowser = deviceSignIn{HTTP: gatewayClient, Every: cliPollEvery, Limit: cliSignInLimit}, openBrowser
 	if a.stdinTTY() {
 		fd := int(a.in.(*os.File).Fd())
 		d.ReadSecret = func(ctx context.Context, prompt string) (string, error) {
@@ -171,7 +177,7 @@ this command: the keychain keeps the key from other users and from config files,
 	print.Flags().StringVar(&urlFlag, "url", "", "LLM gateway address, for example https://llm.example.com")
 	print.Flags().BoolVar(&reveal, "reveal", false, "print on a terminal too")
 	addKeyringFlag(print, &service)
-	key.AddCommand(print, a.keySetCmd())
+	key.AddCommand(print, a.keySetCmd(), a.keyCreateCmd())
 	return key
 }
 
@@ -205,7 +211,6 @@ ambit disconnect --all deletes a stored key that no tool uses.`,
 // runKeySet stores the new key, saves the state file, then deletes the old key from the other store, so that the
 // state file names the store that holds the key at every step.
 func (a *app) runKeySet(ctx context.Context, f connectFlags) error {
-	p := a.printer()
 	if f.url == "" {
 		return out.Usage("--url", "is required", "ambit key set --url https://llm.example.com")
 	}
@@ -234,10 +239,23 @@ func (a *app) runKeySet(ctx context.Context, f connectFlags) error {
 	if err != nil {
 		return err
 	}
+	if stored, err := a.storeKey(d, st, url, key, f.keyStore, f.consoleURL); err != nil {
+		if !stored {
+			return &out.Error{What: "store the key", Why: err.Error(), Next: "unlock your keychain, or run the command again with --key-store file", Code: out.ExitFailed}
+		}
+		return err
+	}
+	return a.renewKeyFiles(d, st, url, key)
+}
+
+// storeKey stores the key for url, records the store in the state file (Set: it stays until disconnect --all), and
+// deletes the old key from the other store. stored is false when the key reached no store at all.
+func (a *app) storeKey(d *connectDeps, st *connect.State, url, key, mode, consoleURL string) (stored bool, err error) {
+	p := a.printer()
 	old, hadOld := d.store(st, url)
-	store, warning, err := connect.Put(d.Keychain, d.File, d.GOOS, f.keyStore, url, key)
+	store, warning, err := connect.Put(d.Keychain, d.File, d.GOOS, mode, url, key)
 	if err != nil {
-		return &out.Error{What: "store the key", Why: err.Error(), Next: "unlock your keychain, or run the command again with --key-store file", Code: out.ExitFailed}
+		return false, err
 	}
 	if warning != "" {
 		p.Line("%s %s", p.Mark("warn"), warning)
@@ -245,21 +263,21 @@ func (a *app) runKeySet(ctx context.Context, f connectFlags) error {
 	kr := st.Keys[url]
 	oldStore := kr.Store
 	kr.Store, kr.Set = store, true
-	if f.consoleURL != "" {
-		kr.ConsoleURL = strings.TrimRight(f.consoleURL, "/")
+	if consoleURL != "" {
+		kr.ConsoleURL = strings.TrimRight(consoleURL, "/")
 	}
 	st.SetKey(url, kr)
 	if err := d.save(st); err != nil {
-		return err
+		return true, err
 	}
 	if hadOld && oldStore != store {
 		if err := old.Delete(url); err != nil {
-			return &out.Error{What: "delete the old key of " + url + " from " + storeName(d.GOOS, oldStore, d.File, url), Why: err.Error(),
+			return true, &out.Error{What: "delete the old key of " + url + " from " + storeName(d.GOOS, oldStore, d.File, url), Why: err.Error(),
 				Next: "unlock your keychain and delete it there; the new key is stored", Code: out.ExitFailed}
 		}
 	}
 	p.Line("%s key for %s stored in %s", p.Mark("ok"), url, storeName(d.GOOS, store, d.File, url))
-	return a.renewKeyFiles(d, st, url, key)
+	return true, nil
 }
 
 // renewKeyFiles writes the new key into the files that hold the key and that connect wrote for url (the opencode 2 and
@@ -312,13 +330,24 @@ func (a *app) renewKeyFiles(d *connectDeps, st *connect.State, url, key string) 
 func (a *app) connectCmd() *cobra.Command {
 	var f connectFlags
 	c := &cobra.Command{
-		Use:   "connect <claude-code|codex|opencode|cursor|claude-desktop-mcp|hermes|kilocode|pi> --url <address> [--model <model id>]",
+		Use:   "connect <claude-code|codex|opencode|cursor|claude-desktop-mcp|hermes|kilocode|pi> --url <address> [--model <model id>]...",
 		Short: "Point a coding tool at Ambit and store the key in your keychain",
 		Long: `Adds Ambit's entries to the tool's user config file, stores the key in the operating system keychain, and ends
 with one test call in the tool's own request format. The key is never written to a config file: the tool runs
 "ambit key print" to read it.
 
-Only user-level files are changed: ~/.claude/settings.json, ~/.codex/config.toml, ~/.config/opencode/opencode.json
+--model names the model that the tool sends. Repeat it for several models; the first is the default. Without
+--model, connect reads the models that the key may use from the gateway (GET /v1/models) and uses all of them.
+opencode, Kilo Code and pi get every model in their config file, because they do not read the list themselves.
+Claude Code and Hermes Agent get the default model only: they read the list from the gateway. Codex has no model
+list for a custom provider, so with several models it gets the default model in config.toml and one profile file
+for each model, ~/.codex/<name>.config.toml (Codex 0.134.0 and later; the name is made from the model ID): start it
+with codex --profile <name>. Cursor gets one model name step for each model. Run connect again, with the same other flags (for example --mcp-url), to add models or take them
+out: the list in the file is replaced (Codex: Ambit's profile files are rewritten or deleted, and a file that you wrote stays).
+In opencode, Kilo Code and pi, a model that you picked in the tool among the models of the list stays the default.
+--dry-run needs --model.
+
+Only user-level files are changed: ~/.claude/settings.json, ~/.codex/config.toml (and the profile files next to it), ~/.config/opencode/opencode.json
 and, for opencode 1, a function in your shell profile; ~/.hermes/config.yaml, ~/.config/kilo/kilo.jsonc, and
 ~/.pi/agent/models.json and settings.json. Each file is copied to <file>.ambit.bak first. Cursor has no config file
 for this: connect prints the steps and writes nothing.
@@ -344,7 +373,7 @@ hidden prompt. ambit disconnect removes exactly what connect added.`,
 	}
 	fl := c.Flags()
 	fl.StringVar(&f.url, "url", "", "LLM gateway address, for example https://llm.example.com; the MCP address for claude-desktop-mcp (required)")
-	fl.StringVar(&f.model, "model", "", "model ID that the tool sends (required except for cursor and claude-desktop-mcp)")
+	fl.StringArrayVar(&f.models, "model", nil, "model ID that the tool sends; repeat the flag for several models, the first is the default (none: every model the key may use, read from the gateway)")
 	fl.StringVar(&f.consoleURL, "console-url", "", "console address; disconnect prints the key page of the console from it")
 	fl.StringVar(&f.keyFile, "key-file", "", "read the key from this file (else AMBIT_API_KEY, else a hidden prompt)")
 	fl.BoolVar(&f.replaceKey, "replace-key", false, "ask for a new key even if one is stored for this address")

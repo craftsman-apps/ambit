@@ -11,12 +11,15 @@
 #     row for keytest has a last accepted call before, 0 accepted calls after and a first refused call after
 #   5 the access export for today: grants.csv equals the AccessRules (kubectl), with the published rules version; after
 #     a rule change the manifest lists both snapshots of the day
+#   6 refused sign-ins and console requests (#566): a request without a session, a viewer's 403, an offboarded person's console
+#     sign-in and a wrong CLI sign-in code each write one refusal record with the person and the reason, and the audit
+#     export has them in refusals.csv; no gateway-call count changes
 # Run as one locked unit (CLAUDE.md): lockf /tmp/ambit-kind.lock sh -c 'make image install && test/stepevidence.sh'
 set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
-LLM=http://llm.localtest.me:8080/v1/chat/completions
+LLM=http://llm.localtest.me:$HOST_PORT/v1/chat/completions
 CH_POD=ambit-clickhouse-0
 G=ambitproject.dev
 SCIM_ID=""; DEACTIVATED=""
@@ -139,6 +142,9 @@ DEACTIVATED=1
 wait_for 10 '[[ $(mock "$(token keytest)") == 403 ]]' || fail "4 the offboarded person's call was not refused"
 sleep 6  # past the 5 s grace time
 [[ $(mock "$(token keytest)") == 403 ]] || fail "4 the offboarded person's later call was not refused"
+# 6 (first half): the same person signs in to the console while offboarded: refused (#569), no session, and recorded below
+sign_in keycloak keytest keytest-test-pass || true  # the callback answers 403: there is no session
+[[ $(me_status) == 401 ]] || fail "6 an offboarded person has a console session: GET /api/me answered $(me_status)"
 for _ in $(seq 1 60); do
   n=$(ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['jwt.email'] = 'keytest@example.com' AND Timestamp >= now() - INTERVAL 2 MINUTE AND (LogAttributes['http.status'] = '403' OR LogAttributes['http.response.status_code'] = '403')")
   [[ "$n" -ge 2 ]] && break; sleep 2
@@ -228,4 +234,59 @@ atv=$(uv run --no-project python -c "import csv,io,json,sys,zipfile;z=zipfile.Zi
 [[ "$(command curl -s -b "$W/jar" -o /dev/null -w '%{http_code}' "$BASE/api/evidence/access.zip?date=$today&at=2000-01-01T00:00:00Z")" == 400 ]] || fail "5 an at outside the date was not refused with 400"
 kubectl -n "$NS" delete "accessrules.$G" evidence-snapshot --ignore-not-found >/dev/null
 pass "5 access export: grants.csv equals the AccessRules (rules version $v1); after a change the day lists $v1 and $v2; at=$at gives $v1; an at outside the date is refused"
+# 6 · refused sign-ins and console requests: each refusal is one record with the person and the reason (#566)
+[[ $(command curl -s -o /dev/null -w '%{http_code}' "$BASE/api/admin/keys") == 401 ]] || fail "6 a request without a session was not answered 401"
+sign_in keycloak user10 user10-test-pass
+refs() { ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = 'refusal' AND Timestamp >= parseDateTime64BestEffort('$from', 9) AND $1"; }
+wrongcode="LogAttributes['ambit.refusal'] = 'wrong-code' AND LogAttributes['ambit.refusal.source'] != ''"
+n0=$(refs "$wrongcode") # the wrong-code records with a source so far: the two lookups below add two
+[[ $(api POST /api/cli/lookup '{"code":"ZZZZ-ZZZZ"}') == 404 ]] || fail "6 a wrong CLI code was not answered 404"
+# a caller cannot write the address of its own refusal: the Gateway replaces x-ambit-client-address on the console route (the page of the sign-in shows it)
+[[ $(command curl -s -o /dev/null -w '%{http_code}' -X POST -b "$W/jar" -H 'Content-Type: application/json' -H 'X-Ambit-Client-Address: 192.0.2.99' -d '{"code":"YYYY-YYYY"}' "$BASE/api/cli/lookup") == 404 ]] || fail "6 a wrong CLI code with a forged address header was not answered 404"
+want6=(
+  "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-signed-in' AND LogAttributes['ambit.actor'] = ''"
+  "LogAttributes['ambit.refusal.area'] = 'console-api' AND LogAttributes['ambit.refusal'] = 'not-allowed' AND LogAttributes['ambit.actor'] = 'user01@example.com' AND LogAttributes['ambit.actor.role'] = 'viewer' AND LogAttributes['ambit.refusal.route'] LIKE '%/api/evidence%' AND LogAttributes['ambit.refusal.status'] = '403'"
+  "LogAttributes['ambit.refusal.area'] = 'console-sign-in' AND LogAttributes['ambit.refusal'] = 'offboarded' AND LogAttributes['ambit.actor'] = 'keytest@example.com'"
+  "LogAttributes['ambit.refusal.area'] = 'cli-sign-in' AND LogAttributes['ambit.refusal'] = 'wrong-code' AND LogAttributes['ambit.actor'] = 'user10@example.com' AND LogAttributes['ambit.refusal.source'] != ''"
+)
+for w in "${want6[@]}"; do
+  for _ in $(seq 1 60); do [[ "$(refs "$w")" -ge 1 ]] && break; sleep 2; done
+  [[ "$(refs "$w")" -ge 1 ]] || fail "6 no refusal record for: $w"
+done
+# the forged address did not reach the record: the Gateway wrote the address of the connection
+for _ in $(seq 1 60); do [[ "$(refs "$wrongcode")" -ge $((n0 + 2)) ]] && break; sleep 2; done
+[[ "$(refs "$wrongcode")" -ge $((n0 + 2)) ]] || fail "6 the record of the wrong CLI code with a forged address header never arrived, so the check of the address proves nothing"
+[[ "$(refs "LogAttributes['ambit.refusal.source'] = '192.0.2.99'")" == 0 ]] || fail "6 a caller-sent x-ambit-client-address reached a refusal record"
+# a refusal record has no jwt.email, no key, no code and no content (the body is the word refusal)
+for bad in "LogAttributes['jwt.email'] != ''" "match(toString(LogAttributes), 'ambit_[a-z2-7]{20}')" "position(toString(LogAttributes), 'ZZZZ') > 0" "Body != 'refusal'"; do
+  [[ "$(refs "$bad")" == 0 ]] || fail "6 a refusal record matches [$bad]: $(ch "SELECT toString(LogAttributes) FROM otel.otel_logs WHERE LogAttributes['ambit.kind'] = 'refusal' AND Timestamp >= parseDateTime64BestEffort('$from', 9) AND $bad LIMIT 1" | cut -c1-600)"
+done
+to=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+code=$(command curl -s -b "$W/jar" -o "$W/audit6.zip" -w '%{http_code}' "$BASE/api/evidence/audit.zip?from=$from&to=$to")
+[[ "$code" == 200 ]] || fail "6 audit export answered $code: $(head -c 300 "$W/audit6.zip")"
+uv run --no-project python - "$W/audit6.zip" "$(refs "Timestamp < parseDateTime64BestEffort('$to', 9)")" <<'PY' || fail "6 refusals.csv does not match the records"
+import csv, io, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+rows = list(csv.DictReader(io.StringIO(z.read("refusals.csv").decode("utf-8"), newline="")))
+assert len(rows) == int(sys.argv[2]), ("refusals.csv", len(rows), "records", sys.argv[2])
+assert any(r["area"] == "console-sign-in" and r["reason"] == "offboarded" and r["actor"] == "keytest@example.com" for r in rows), "offboarded sign-in row"
+assert any(r["area"] == "cli-sign-in" and r["reason"] == "wrong-code" for r in rows), "cli-sign-in row"
+PY
+pass "6 refusal records with person and reason: no session (401, address), a viewer (403, role, route), an offboarded person's console sign-in, a wrong CLI code; none has a jwt.email, a key or a code; refusals.csv has all of them"
+
+# 7 · the collector's OTLP port takes records from Ambit's own senders only (the chart's NetworkPolicy ambit-otel-collector, whose
+#     list test/chart.sh checks against every workload that sends records): a pod without a sender's label times out (curl exit 28,
+#     no HTTP answer); a pod with the label of each sender gets an HTTP answer from the collector (any status: it is not a gRPC call).
+CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
+otlp_try() { # otlp_try NAME [LABELS]: "R:<http code> <curl exit code>" of an HTTP/2 request to the OTLP port
+  kubectl -n "$NS" run "$1" --rm -i --restart=Never --image="$CURL_IMAGE" ${2:+--labels="$2"} --command -- \
+    curl --http2-prior-knowledge -s -o /dev/null -w 'R:%{http_code} %{exitcode}' --connect-timeout 5 --max-time 8 http://ambit-otel-collector:4317 2>&1 | grep -o 'R:[0-9]* [0-9]*' | tail -1 || true
+}
+[[ $(otlp_try otlp-outsider) == "R:000 28" ]] || fail "7 a pod without a sender's label did not time out at the collector's OTLP port"
+n=0
+for label in app.kubernetes.io/name=ambit-auth app.kubernetes.io/name=ambit-console app.kubernetes.io/name=ambit-controller app.kubernetes.io/name=ambit-guard gateway.networking.k8s.io/gateway-name=ambit; do
+  n=$((n + 1)); got=$(otlp_try "otlp-sender-$n" "$label")
+  [[ "$got" =~ ^R:[1-5][0-9][0-9]\ 0$ ]] || fail "7 a pod with the label $label got no HTTP answer from the collector's OTLP port: '$got'"
+done
+pass "7 the collector's OTLP port: a pod without a sender's label times out; a pod with the label of the guard, the console, the controller, ambit-auth or the gateway gets an answer"
 done_step evidence

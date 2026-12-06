@@ -23,7 +23,7 @@ NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
 G=ambitproject.dev
-LLM=http://llm.localtest.me:8080/v1
+LLM=http://llm.localtest.me:$HOST_PORT/v1
 MSG="Refused by the Ambit prompt guard (test)."
 cleanup() {
   [[ -z "${HNS_CREATED:-}" ]] || kubectl delete namespace "$HNS_CREATED" --ignore-not-found --wait=false >/dev/null 2>&1 || true
@@ -48,7 +48,7 @@ post() { command curl -s -o "$W/llm" -w '%{http_code}' --max-time 60 -H "Authori
 # hits [KEY]: requests the mock model has seen for mock/echo (or the webhook calls, with KEY webhook)
 hits() {
   kubectl -n "$NS" exec deploy/mock-llm -- python -c 'import urllib.request,json,sys
-c=json.load(urllib.request.urlopen("http://localhost:8080/"))
+c=json.load(urllib.request.urlopen("http://localhost:'"$MOCK_PORT"'/"))
 print(c["webhook"] if sys.argv[1]=="webhook" else c["models"].get("mock/echo",0))' "${1:-model}"
 }
 # guard VALUES-YAML: helm upgrade with these llm.promptGuard values (empty: the guard off)
@@ -68,7 +68,7 @@ answer() { uv run --no-project python -c 'import json,sys;print(json.load(open(s
 # classifier [text]: the mock classifier's request count, or (with an argument) the last prompt it got
 classifier() {
   kubectl -n "$NS" exec deploy/mock-classifier -- python -c 'import urllib.request,json,sys
-c=json.load(urllib.request.urlopen("http://localhost:8080/"))
+c=json.load(urllib.request.urlopen("http://localhost:'"$MOCK_PORT"'/"))
 print(c["text"] if len(sys.argv) > 1 else c["classify"])' "$@"
 }
 # smart TOKEN PROMPT: POST /v1/chat/completions to ModelRouter smart; prints "STATUS MODEL", body in $W/llm
@@ -146,7 +146,7 @@ kubectl create namespace "$HNS" >/dev/null || fail "2b cannot create namespace $
 HNS_CREATED=$HNS
 kubectl -n "$HNS" apply -f test/llm/mock.yaml >/dev/null
 kubectl -n "$HNS" rollout status deploy/mock-llm --timeout=180s >/dev/null || fail "2b mock webhook in $HNS not ready"
-hookhits() { kubectl -n "$HNS" exec deploy/mock-llm -- python -c 'import urllib.request,json;print(json.load(urllib.request.urlopen("http://localhost:8080/"))["webhook"])'; }
+hookhits() { kubectl -n "$HNS" exec deploy/mock-llm -- python -c 'import urllib.request,json;print(json.load(urllib.request.urlopen("http://localhost:'"$MOCK_PORT"'/"))["webhook"])'; }
 guard "    enabled: true
     mode: reject
 $PATTERNS

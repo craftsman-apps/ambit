@@ -21,6 +21,10 @@ gateway:
     # LoadBalancer on EKS; values-kind.yaml switches to NodePort.
     type: LoadBalancer
     nodePort: null
+    # Cluster (default) or Local. With Cluster, the Gateway sees a node's address, not the caller's. Local keeps the
+    # caller's address, but traffic reaches only nodes that run a Gateway pod. Only for LoadBalancer and NodePort.
+    # See docs/install.md, "Keep the callers' addresses".
+    externalTrafficPolicy: Cluster
   tls:
     # Serve the console and LLM traffic over HTTPS on tls.port; plain HTTP then redirects to HTTPS.
     enabled: false
@@ -51,6 +55,11 @@ console:
   testPresets: false
   # Test-only endpoints (expire a key on demand); never enable in production.
   testHooks: false
+  # The test buttons on the server page (List tools, Call a tool). The console makes a gateway key for the person that
+  # works for one target, is deleted after the call and ends after 5 minutes at the latest (docs/api-keys.md,
+  # "Console test keys"). false: no test key is made. apiKeys.enabled=false also switches the buttons off.
+  testCalls:
+    enabled: true
   savings:
     # The Savings page prices tool-result compression with each group's own average input price (from its LLM
     # requests through Ambit). A group without priced LLM requests uses this price, in US dollars per million input
@@ -65,6 +74,10 @@ bootstrapAdmin:
 sso:
   # Dex connectors shown as "Continue with ..." on the login page. See https://dexidp.io/docs/connectors/
   # Never put a secret value here: write "$ENV_NAME" and supply it through dex.envVars from a Secret.
+  # The console signs a person in only when the ID token says email_verified: true. A provider that sends no
+  # email_verified (Microsoft Entra ID does not) is refused. Setting config.insecureSkipEmailVerified: true on its oidc
+  # connector makes Dex say "verified" for every address: do it only if the provider guarantees that an address belongs
+  # to the person who signs in.
   connectors: []
 
 llm:
@@ -115,6 +128,9 @@ apiKeys:
   inactivityDays: 30
   # The longest end date a person may choose: 30, 90 or 365.
   maxDays: 365
+  # Sign-in of commands (`ambit key create` asks a person to confirm a code on the console page /cli). false: the console
+  # refuses it, while keys made in the console keep working. Set false where a policy blocks device sign-in flows.
+  deviceSignIn: true
 
 serviceAccounts:
   # Service accounts (console: Settings / Service accounts): identities <name>@svc.ambit.internal for CI jobs and
@@ -367,7 +383,8 @@ accessRules:
 
 evidence:
   # Audit trail: the gateway's access logs through an OpenTelemetry Collector into ClickHouse, searchable
-  # in the console (Audit, Usage). Every call is kept, denied ones included, for `retention`.
+  # in the console (Audit, Usage). Every call is kept, denied ones included, for `retention`. The Usage summary table
+  # (ambit_calls_daily_v3) also keeps each person's email and key ID for `retention` (docs/usage.md).
   enabled: false
   retention: 8760h  # one year
   # How long the daily summaries behind the Savings page are kept (counts only: no email, no content; group names are

@@ -618,15 +618,20 @@ func TestAuditModeWritesTrueAndTheRuleSuffix(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, _ = genGet(ctx, ns, "AgentgatewayModel", "gemma")
-	if e, _, _ := unstructured.NestedStringSlice(m.Object, "spec", "policies", "authorization", "policy", "matchExpressions"); len(e) != 1 || e[0] != "true" {
-		t.Errorf("audit mode expression %q, want [true]", e)
+	if e, _, _ := unstructured.NestedStringSlice(m.Object, "spec", "policies", "authorization", "policy", "matchExpressions"); len(e) != 1 || !strings.HasPrefix(e[0], "(true) && (") || !strings.Contains(e[0], `"model:gemma"`) {
+		t.Errorf("audit mode expression %q, want true with only the test-key clause", e)
 	}
 	c := ruleReady(t, ns, "eng")
 	if c.Status != metav1.ConditionTrue || c.Reason != "Compiled" || c.Message != "applied to every listed model and server; audit-only mode: recorded, not enforced" {
 		t.Errorf("audit mode rule condition %+v", c)
 	}
 	a := attributes(func() *unstructured.Unstructured { p, _ := accessLogOf(ctx, ns); return p }())
-	if a["ambit.accessMode"] != `"audit"` || !strings.Contains(a["ambit.wouldRefuse"], "("+enforceExpr[0]+")") || !strings.HasPrefix(a["ambit.wouldRefuseTool"], "has(mcp.tool)") {
+	// The would-refuse text holds the rule only; the enforce expression also ends with the test-key clause (added last).
+	rule := enforceExpr[0]
+	if i := strings.LastIndex(rule, " && (!has(apiKey.consoleTest)"); i >= 0 {
+		rule = rule[:i]
+	}
+	if a["ambit.accessMode"] != `"audit"` || !strings.Contains(a["ambit.wouldRefuse"], "("+rule+")") || !strings.HasPrefix(a["ambit.wouldRefuseTool"], "has(mcp.tool)") {
 		t.Errorf("audit mode access log %v", a)
 	}
 }

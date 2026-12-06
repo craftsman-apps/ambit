@@ -1,0 +1,1 @@
+- Console: if a web address holds something that is not a key ID (for example a pasted key) in `/keys/<value>` or `?key=<value>`, the console now replaces the address with `/keys` and a short message. The value does not stay in the address bar or in the Back history.

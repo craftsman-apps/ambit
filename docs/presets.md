@@ -235,11 +235,11 @@ Maintainers: see [Preset testing](https://github.com/craftsman-apps/ambit/blob/m
 | servicenow | ServiceNow | your instance (service-now.com) | yes | MCP Server Console, Zurich Patch 9 or Australia Patch 2 or later | not yet |
 | databricks | Databricks | your workspace host | no | SQL warehouse; account admin creates the app connection | not now (see below) |
 | pagerduty | PagerDuty | mcp.pagerduty.com | yes | Advanced Permissions | not now (see below) |
-| gmail | Gmail | gmailmcp.googleapis.com | yes | Google Workspace Developer Preview Program; Workspace organization (Internal consent screen) | 2026-10-08 |
-| google-calendar | Google Calendar | calendarmcp.googleapis.com | yes | Google Workspace Developer Preview Program; Workspace organization (Internal consent screen) | 2026-10-08 |
-| google-drive | Google Drive | drivemcp.googleapis.com | yes | Google Workspace Developer Preview Program; Workspace organization (Internal consent screen) | 2026-10-08 |
-| google-docs | Google Docs | docsmcp.googleapis.com | yes | Google Workspace Developer Preview Program; Workspace organization (Internal consent screen) | 2026-10-08 |
-| google-sheets | Google Sheets | sheetsmcp.googleapis.com | yes | Google Workspace Developer Preview Program; Workspace organization (Internal consent screen) | 2026-10-08 |
+| gmail | Gmail | gmailmcp.googleapis.com | yes | Workspace organization (Internal consent screen) | 2026-10-08 |
+| google-calendar | Google Calendar | calendarmcp.googleapis.com | yes | Workspace organization (Internal consent screen) | 2026-10-08 |
+| google-drive | Google Drive | drivemcp.googleapis.com | yes | Workspace organization (Internal consent screen) | 2026-10-08 |
+| google-docs | Google Docs | docsmcp.googleapis.com | yes | Workspace organization (Internal consent screen) | 2026-10-08 |
+| google-sheets | Google Sheets | sheetsmcp.googleapis.com | yes | Workspace organization (Internal consent screen) | 2026-10-08 |
 
 **The Google presets need an OAuth client marked for AI agents.** Google's MCP servers refuse tokens of an OAuth client
 that is not marked as one (enforced since November 2026). In the Google Cloud console, open Google Auth Platform, then
@@ -248,6 +248,9 @@ option existed must be changed too. Google's console says that the change can ta
 that it may not be possible to undo it. If you cannot select it, or the client also serves other apps, create a new
 client for Ambit with the option selected, and enter its Client ID and Client secret in Ambit. See Google's
 [Configure the Google Workspace MCP servers](https://developers.google.com/workspace/guides/configure-mcp-servers).
+
+**Google's MCP servers are generally available** (since 2026-11-24); no preview program is needed. The standard tier
+allows 5,000 requests a day per project per product; Google plans billing for a Scaled tier from 2027-04-01 (for which products, see Google's [quota and pricing guide](https://developers.google.com/workspace/guides/quota-pricing)).
 
 **They also need two APIs each** in the Google Cloud project of your OAuth client (APIs & Services, Library,
 then Enable): the product's own API and its MCP API. The MCP APIs are Gmail MCP API (`gmailmcp.googleapis.com`),

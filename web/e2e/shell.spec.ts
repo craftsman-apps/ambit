@@ -292,11 +292,19 @@ test.describe("menu: expand in the middle layout (768 to 1279 px, issue 707)", (
     await expect(expand(page)).toBeVisible();
   });
 
-  test("at 768 px with the list docked, the MCP servers page does not scroll sideways", async ({ page }) => {
-    await open(page, "/servers", { width: 768, height: 800 });
-    await expand(page).click();
-    await expect(page.locator("#menu-pages")).toBeVisible();
-    expect(await noSidewaysScroll(page)).toBe(true);
+  test("at 768 px with the list docked, no page scrolls sideways", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("ambit-menu-tablet", JSON.stringify({ width: 208, collapsed: false })));
+    await page.setViewportSize({ width: 768, height: 800 });
+    await mock(page);
+    for (const path of ["/", "/models", "/access-rules?rule=eng", "/servers", "/servers/new", "/budgets", "/audit", "/usage", "/savings", "/connections", "/keys", "/agents",
+      "/settings/sign-in", "/settings/apps", "/settings/keys", "/settings/service-accounts", "/settings/offboarding", "/settings/evidence", "/settings/dependencies"]) {
+      await page.goto(path);
+      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      await expect(page.locator("#menu-pages")).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      const wide = await page.evaluate(() => [...document.body.querySelectorAll("*")].filter((e) => e.getBoundingClientRect().right > innerWidth + 1 && !(function clipped(n: Element | null): boolean { return !!n && n !== document.body && (getComputedStyle(n).overflowX !== "visible" || clipped(n.parentElement)); })(e.parentElement)).slice(0, 3).map((e) => `${e.tagName}.${String((e as HTMLElement).className).slice(0, 50)}`));
+      expect(await noSidewaysScroll(page), `${path} scrolls sideways; wider than the window: ${wide.join(" | ")}`).toBe(true);
+    }
   });
 
   test("a pinned layer is gone after a resize through a docked layout", async ({ page }) => {
@@ -307,8 +315,10 @@ test.describe("menu: expand in the middle layout (768 to 1279 px, issue 707)", (
     await expect(page.locator("#menu-layer")).toBeVisible();
     await page.setViewportSize(TABLET); // docked here
     await expect(page.locator("#menu-pages")).toBeVisible();
+    await expect(section(page, "Evidence")).toBeFocused(); // the layer had the focus: it moves to the button, not to <body>
     await page.setViewportSize(WIDE);
     await expect(page.locator("#menu-layer")).toHaveCount(0);
+    await expect(section(page, "Evidence")).toBeFocused();
   });
 
   test("an open layer closes when the list is docked", async ({ page }) => {
@@ -336,6 +346,24 @@ test.describe("menu: expand in the middle layout (768 to 1279 px, issue 707)", (
     await page.setViewportSize(WIDE);
     await expect(page.locator("#menu-pages")).toHaveCount(0);
     expect(JSON.parse((await saved(page, "ambit-menu"))!).collapsed).toBe(true);
+  });
+
+  test("a stored width out of range is clamped, in both layouts", async ({ page }) => {
+    await page.addInitScript(() => { localStorage.setItem("ambit-menu", '{"width":5000,"collapsed":false}'); localStorage.setItem("ambit-menu-tablet", '{"width":5000,"collapsed":false}'); });
+    await open(page, "/models", WIDE);
+    await expect(menu(page).getByRole("separator", { name: "Resize menu" })).toHaveAttribute("aria-valuenow", "320");
+    expect((await page.locator("#menu-pages").boundingBox())!.width).toBe(320);
+    await page.setViewportSize(TABLET);
+    expect((await page.locator("#menu-pages").boundingBox())!.width).toBe(320);
+    expect(await noSidewaysScroll(page)).toBe(true);
+  });
+
+  test("the right column drawer covers the rail and the docked list", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("ambit-menu-tablet", JSON.stringify({ width: 208, collapsed: false })));
+    await open(page, "/access-rules", TABLET);
+    await page.getByRole("row", { name: /eng/ }).click();
+    await expect(page.getByRole("dialog", { name: "Rule details" })).toBeVisible();
+    for (const x of [30, 150]) expect(await page.evaluate((px) => document.elementFromPoint(px, 400)?.getAttribute("data-testid"), x)).toBe("drawer-scrim");
   });
 
   test("a damaged saved value is ignored: the rail", async ({ page }) => {

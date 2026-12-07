@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { useConfig, useMe, type Me } from "@/api";
 import { Button } from "@/components/ui/button";
@@ -250,12 +250,20 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
   const buttons = useRef<Partial<Record<SectionId, HTMLButtonElement | null>>>({});
 
   const collapsed = mode !== "drawer" && saved.collapsed;
-  const width = mode === "drawer" ? 248 : saved.width;
+  const width = mode === "drawer" ? 248 : clamp(saved.width, MIN, MAX); // a stored value out of range (an edited or damaged one) cannot hide the page
   const sections = SECTIONS.filter((s) => !s.admin || me?.role === "admin");
 
   // The section of the current page is the one shown, after every navigation (rule 1 of #493).
   useEffect(() => { setLayer(null); if (current) setShown(current); }, [path, current]);
-  useEffect(() => { setLayer(null); }, [mode, collapsed]); // a layer does not outlive a change of layout or of the docked state
+  // A layer does not outlive a change of layout or of the docked state. When the focus was in it, the layer's removal drops the
+  // focus to <body>: it goes to the section button first, as Esc does.
+  const focusInLayer = useRef(false);
+  useLayoutEffect(() => {
+    if (layer && focusInLayer.current) buttons.current[layer.sec]?.focus();
+    focusInLayer.current = false;
+    setLayer(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, collapsed]);
   useEffect(() => {
     if (layer?.pinned) layerBox.current?.querySelector<HTMLElement>("a")?.focus();
   }, [layer?.sec, layer?.pinned]);
@@ -341,8 +349,9 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
       )}
 
       {collapsed && layer && (
-        <div id="menu-layer" ref={layerBox} className="absolute inset-y-0 left-16 z-(--z-menu) w-[220px] overflow-y-auto border-r border-line bg-sunken pb-3 shadow-xl"
+        <div id="menu-layer" ref={layerBox} onFocus={() => { focusInLayer.current = true; }} className="absolute inset-y-0 left-16 z-(--z-menu) w-[220px] overflow-y-auto border-r border-line bg-sunken pb-3 shadow-xl"
           onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) focusInLayer.current = false;
             if (layer.pinned && !e.currentTarget.contains(e.relatedTarget as Node) && e.relatedTarget !== buttons.current[layer.sec]) setLayer(null);
           }}>
           <PageLinks section={section} badges={badges} onNavigate={done} large={false} />

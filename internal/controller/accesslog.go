@@ -197,19 +197,22 @@ func (r *Reconciler) deleteAccessLog(ctx context.Context, name string) error {
 	return client.IgnoreNotFound(r.Delete(ctx, u))
 }
 
-// auditRoom is how many attributes ambit.wouldRefuse may use beside the base's and the fixed ones; no base: 0.
-func (r *Reconciler) auditRoom(ctx context.Context) (int, error) {
+// auditRoom is how many attributes ambit.wouldRefuse may use beside the base's and the fixed ones; no base: 0. id is
+// the base it read (baseID; no base: "").
+func (r *Reconciler) auditRoom(ctx context.Context) (room int, id string, err error) {
 	var base corev1.ConfigMap
 	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: AccessLogBase}, &base); err != nil {
-		return 0, client.IgnoreNotFound(err)
+		return 0, "", client.IgnoreNotFound(err)
 	}
 	p, err := accessLogPolicy(&base, "", "", nil)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	add, _, _ := unstructured.NestedSlice(p.Object, "spec", "frontend", "accessLog", "attributes", "add")
-	return maxLogFields - (len(add) - 2) - fixedLogFields, nil
+	return maxLogFields - (len(add) - 2) - fixedLogFields, baseID(&base), nil
 }
+
+func baseID(b *corev1.ConfigMap) string { return string(b.UID) + "/" + b.ResourceVersion }
 
 // logState is what ambit-access-log was last written with.
 type logState struct {

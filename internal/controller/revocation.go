@@ -4,12 +4,17 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -134,4 +139,61 @@ func (r *Reconciler) sleepWatching(ctx context.Context, d time.Duration) error {
 		}
 	}
 	return nil
+}
+
+// auditInputs is what the audit fields and their room are made of besides the AccessRules (#446): "<Kind>/<name>" ->
+// the uid and generation of each Model, ModelRouter and Budget, and baseID of the access-log base ("": none).
+func auditInputs(models []v1.Model, routers []v1.ModelRouter, budgets []v1.Budget, base string) map[string]string {
+	in := map[string]string{"ConfigMap/" + AccessLogBase: base}
+	for _, m := range models {
+		in["Model/"+m.Name] = fmt.Sprint(m.UID, "/", m.Generation)
+	}
+	for _, mr := range routers {
+		in["ModelRouter/"+mr.Name] = fmt.Sprint(mr.UID, "/", mr.Generation)
+	}
+	for _, b := range budgets {
+		in["Budget/"+b.Name] = fmt.Sprint(b.UID, "/", b.Generation)
+	}
+	return in
+}
+
+// auditInputsChanged reads the inputs of the audit fields again from the API server: true when they differ from was,
+// the inputs at the start of the pass. A change can make the audit fields too large (AuditTooLarge keeps enforcing).
+func (r *Reconciler) auditInputsChanged(ctx context.Context, was map[string]string) (bool, error) {
+	var models v1.ModelList
+	var routers v1.ModelRouterList
+	var budgets v1.BudgetList
+	for _, l := range []client.ObjectList{&models, &routers, &budgets} {
+		if err := r.Live.List(ctx, l, client.InNamespace(r.Namespace)); err != nil {
+			return false, err
+		}
+	}
+	var base corev1.ConfigMap
+	id := ""
+	switch err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: AccessLogBase}, &base); {
+	case err == nil:
+		id = baseID(&base)
+	case !apierrors.IsNotFound(err):
+		return false, err
+	}
+	return !maps.Equal(was, auditInputs(models.Items, routers.Items, budgets.Items, id)), nil
+}
+
+// accessLogActive returns "" when the access log that this pass wrote (written: the result of the step "access log")
+// is active in agentgateway at that generation, else what is missing. Audit mode relaxes the authorization only then:
+// the wait of the step can be empty (no base, or an unchanged policy after a restart of the controller).
+func (r *Reconciler) accessLogActive(ctx context.Context, written []gated) (string, error) {
+	i := slices.IndexFunc(written, func(g gated) bool { return g.kind == AgentgatewayPolicyGVK.Kind && g.name == AccessLogPolicy })
+	if i < 0 {
+		return "the access log was not written: the ConfigMap " + AccessLogBase + " is missing", nil
+	}
+	o := &unstructured.Unstructured{}
+	o.SetGroupVersionKind(AgentgatewayPolicyGVK)
+	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: AccessLogPolicy}, o); apierrors.IsNotFound(err) {
+		o = nil
+	} else if err != nil {
+		return "", err
+	}
+	waiting, _ := activationOf(o, written[i])
+	return waiting, nil
 }

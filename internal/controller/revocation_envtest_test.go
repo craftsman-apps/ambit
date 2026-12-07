@@ -202,12 +202,24 @@ func TestRemovedRuleInAuditModeRestartsButKeepsTheOrder(t *testing.T) {
 	}
 }
 
-// #446: a switch from enforce to audit waits for the access log; meanwhile a rule edit (here a grant: many more groups)
-// makes the audit fields too large. The authorization of audit mode (every signed-in request allowed) must not be
-// written: the waiting pass ends, and the next one decides AuditTooLarge and keeps enforcing.
-func TestRuleEditThatMakesAuditTooLargeEndsTheSwitchToAudit(t *testing.T) {
-	needEnv(t)
-	ns := "ambit-revoke-audit-too-large"
+// longGroups are enough groups for one model's branch of ambit.wouldRefuse to take about 11000 characters: with two
+// models it needs two attributes.
+func longGroups() []string {
+	var gs []string
+	for i := range 300 {
+		gs = append(gs, fmt.Sprintf("team-with-a-long-group-name-%04d", i))
+	}
+	return gs
+}
+
+// auditTooLargeDuringSwitch: enforce is active; the switch to audit waits for the access log; change makes the audit
+// fields too large (the access log has room for one attribute of ambit.wouldRefuse). With verdict, agentgateway then
+// accepts the access log, so only the look before the authorization step can stop the relaxing. The relaxed
+// authorization (every signed-in request allowed) must never be written: the waiting pass ends, and the next one
+// decides AuditTooLarge and keeps enforcing. Rule eng grants the models gemma and other with groups; start: the Models
+// that exist at the start.
+func auditTooLargeDuringSwitch(t *testing.T, ns string, groups, start []string, verdict bool, change func(ctx context.Context) error) {
+	t.Helper()
 	namespace(t, ns)
 	ctx := t.Context()
 	var attrs strings.Builder
@@ -219,23 +231,22 @@ func TestRuleEditThatMakesAuditTooLargeEndsTheSwitchToAudit(t *testing.T) {
 	if err := envClient.Create(ctx, base); err != nil {
 		t.Fatal(err)
 	}
-	for _, o := range []client.Object{
-		&v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "gemma", Namespace: ns}, Spec: v1.ModelSpec{Provider: "Openrouter", Model: "google/gemma", CredentialsRef: &v1.SecretRef{Name: "ambit-llm-k"}}},
-		&v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: ns}, Spec: v1.ModelSpec{Provider: "Openrouter", Model: "google/other", CredentialsRef: &v1.SecretRef{Name: "ambit-llm-k"}}},
-		&v1.AccessRule{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: ns}, Spec: v1.AccessRuleSpec{Groups: []string{"eng"}, Models: []string{"gemma", "other"}}},
-	} {
-		if err := envClient.Create(ctx, o); err != nil {
+	for _, m := range start {
+		if err := envClient.Create(ctx, gemmaLike(ns, m)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	models := []string{"gemma", "other"}
+	if err := envClient.Create(ctx, &v1.AccessRule{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: ns},
+		Spec: v1.AccessRuleSpec{Groups: groups, Models: []string{"gemma", "other"}}}); err != nil {
+		t.Fatal(err)
+	}
 	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, AccessMode: "enforce",
 		Activation: &Activation{Timeout: 20 * time.Second, Poll: 50 * time.Millisecond}}
-	if room, err := r.auditRoom(ctx); room != 1 {
+	if room, _, err := r.auditRoom(ctx); room != 1 {
 		t.Fatalf("room %d, want 1: %v", room, err)
 	}
 	done := reconcileAsync(r)
-	for _, m := range models {
+	for _, m := range start {
 		eventually(t, "authorization written", func() error { _, err := modelExpr(ctx, ns, m); return err })
 		playAgentgateway(t, ns, "AgentgatewayModel", m)
 	}
@@ -255,33 +266,29 @@ func TestRuleEditThatMakesAuditTooLargeEndsTheSwitchToAudit(t *testing.T) {
 		}
 		return err
 	})
-	var eng v1.AccessRule
-	if err := envClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "eng"}, &eng); err != nil {
+	if err := change(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for i := range 300 { // each model's branch about 11000 characters: ambit.wouldRefuse needs two attributes
-		eng.Spec.Groups = append(eng.Spec.Groups, fmt.Sprintf("team-with-a-long-group-name-%04d", i))
-	}
-	if err := envClient.Update(ctx, &eng); err != nil {
-		t.Fatal(err)
+	if verdict {
+		playAgentgateway(t, ns, "AgentgatewayPolicy", AccessLogPolicy)
 	}
 	relaxed := func() error {
-		for _, m := range models {
+		for _, m := range start {
 			e, err := modelExpr(ctx, ns, m)
 			if err != nil {
 				return err
 			}
-			if !strings.Contains(e, `"eng"`) {
+			if !strings.Contains(e, "team-with-a-long-group-name-") && !strings.Contains(e, `"eng"`) {
 				return fmt.Errorf("authorization of %s relaxed while audit mode is too large: %s", m, e)
 			}
 		}
 		return nil
 	}
 	stays(t, "the authorization stays enforcing", relaxed)
-	wait(t, done) // ended by the edit while it waited for the access log (no verdict is given), not by the timeout of 20 s
+	wait(t, done) // ended by the change, not by the timeout of 20 s
 	next := reconcileAsync(r)
-	for _, m := range models {
-		eventually(t, "the edited rule is enforced", func() error {
+	for _, m := range []string{"gemma", "other"} {
+		eventually(t, "the current rules are enforced", func() error {
 			if e, err := modelExpr(ctx, ns, m); err != nil || !strings.Contains(e, "team-with-a-long-group-name-0299") {
 				return fmt.Errorf("expression of %s %.200s: %v", m, e, err)
 			}
@@ -291,7 +298,7 @@ func TestRuleEditThatMakesAuditTooLargeEndsTheSwitchToAudit(t *testing.T) {
 	if err := relaxed(); err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range models {
+	for _, m := range []string{"gemma", "other"} {
 		playAgentgateway(t, ns, "AgentgatewayModel", m)
 	}
 	eventually(t, "the access log of enforce mode is written", func() error {
@@ -309,6 +316,45 @@ func TestRuleEditThatMakesAuditTooLargeEndsTheSwitchToAudit(t *testing.T) {
 	if d, _ := accessMode(ctx, ns); d["mode"] != "enforce" || d["pending"] != "" {
 		t.Errorf("published %v", d)
 	}
+}
+
+func gemmaLike(ns, name string) *v1.Model {
+	return &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+		Spec: v1.ModelSpec{Provider: "Openrouter", Model: "google/" + name, CredentialsRef: &v1.SecretRef{Name: "ambit-llm-k"}}}
+}
+
+// #446: a rule edit (a grant: many more groups) during the wait ends it (no verdict is given).
+func TestRuleEditThatMakesAuditTooLargeEndsTheSwitchToAudit(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-revoke-audit-too-large"
+	auditTooLargeDuringSwitch(t, ns, []string{"eng"}, []string{"gemma", "other"}, false, func(ctx context.Context) error {
+		var eng v1.AccessRule
+		if err := envClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "eng"}, &eng); err != nil {
+			return err
+		}
+		eng.Spec.Groups = append(eng.Spec.Groups, longGroups()...)
+		return envClient.Update(ctx, &eng)
+	})
+}
+
+// A new rule is a grant too: in audit mode it ends the wait as well (no verdict is given).
+func TestNewRuleThatMakesAuditTooLargeEndsTheSwitchToAudit(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-revoke-audit-new-rule"
+	auditTooLargeDuringSwitch(t, ns, []string{"eng"}, []string{"gemma", "other"}, false, func(ctx context.Context) error {
+		return envClient.Create(ctx, &v1.AccessRule{ObjectMeta: metav1.ObjectMeta{Name: "big", Namespace: ns},
+			Spec: v1.AccessRuleSpec{Groups: longGroups(), Models: []string{"gemma", "other"}}})
+	})
+}
+
+// A new Model adds a branch to the audit fields: agentgateway accepts the access log right after it, and the look
+// before the authorization step ends the pass.
+func TestNewModelThatMakesAuditTooLargeStopsTheRelaxing(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-revoke-audit-new-model"
+	auditTooLargeDuringSwitch(t, ns, append([]string{"eng"}, longGroups()...), []string{"gemma"}, true, func(ctx context.Context) error {
+		return envClient.Create(ctx, gemmaLike(ns, "other"))
+	})
 }
 
 // rulesUnreadable is the API server failing every read of the AccessRules after the first one (the read at the start of
@@ -361,5 +407,74 @@ func TestAuditAuthorizationWaitsForALastReadOfTheRules(t *testing.T) {
 	}
 	if e, err := modelExpr(ctx, ns, "gemma"); err != nil || !strings.Contains(e, `"eng"`) {
 		t.Errorf("authorization %s (%v), want the enforcing one", e, err)
+	}
+}
+
+// rejectAccessLog is agentgateway rejecting the access-log policy at its current generation.
+func rejectAccessLog(t *testing.T, ns string) {
+	t.Helper()
+	o, err := accessLogOf(t.Context(), ns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	c := func(typ, status, reason string) any {
+		return map[string]any{"type": typ, "status": status, "reason": reason, "message": "rejected", "observedGeneration": o.GetGeneration(), "lastTransitionTime": now}
+	}
+	_ = unstructured.SetNestedSlice(o.Object, []any{map[string]any{"controllerName": agentgatewayController,
+		"ancestorRef": map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "ambit"},
+		"conditions":  []any{c("Accepted", "False", "Invalid"), c("Attached", "False", "Pending")}}}, "status", "ancestors")
+	if err := envClient.Status().Update(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// #723: agentgateway rejects the access log of a switch to audit, and the controller restarts. The new process has
+// nothing to wait for (the policy it writes is unchanged), so only the look before the authorization step sees that
+// the access log is not active: the authorization is not relaxed, and the change stays stopped with the reason.
+func TestRestartAfterARejectedAccessLogDoesNotRelax(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-revoke-audit-rejected"
+	gateFixture(t, ns) // model gemma, rule eng
+	ctx := t.Context()
+	newReconciler := func(mode string) *Reconciler {
+		return &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, AccessMode: mode,
+			Activation: &Activation{Timeout: 20 * time.Second, Poll: 50 * time.Millisecond}}
+	}
+	done := reconcileAsync(newReconciler("enforce"))
+	eventually(t, "authorization written", func() error { _, err := modelExpr(ctx, ns, "gemma"); return err })
+	playAgentgateway(t, ns, "AgentgatewayModel", "gemma")
+	eventually(t, "access log written", func() error { _, err := accessLogOf(ctx, ns); return err })
+	playAgentgateway(t, ns, "AgentgatewayPolicy", AccessLogPolicy)
+	wait(t, done)
+
+	done = reconcileAsync(newReconciler("audit"))
+	eventually(t, "the access log of audit mode is written", func() error {
+		p, err := accessLogOf(ctx, ns)
+		if err == nil && attributes(p)["ambit.accessMode"] != `"audit"` {
+			return fmt.Errorf("access log %v", attributes(p))
+		}
+		return err
+	})
+	rejectAccessLog(t, ns)
+	wait(t, done) // stopped at the access log
+	enforcing := func() error {
+		if e, err := modelExpr(ctx, ns, "gemma"); err != nil || !strings.Contains(e, `"eng"`) {
+			return fmt.Errorf("authorization %s (%v), want the enforcing one", e, err)
+		}
+		return nil
+	}
+	if err := enforcing(); err != nil {
+		t.Fatal(err)
+	}
+
+	next := reconcileAsync(newReconciler("audit")) // a new process
+	stays(t, "the authorization is not relaxed", enforcing)
+	wait(t, next)
+	if p := pendingOf(t, ns); p["mode"] != "audit" || !strings.Contains(p["error"], "Invalid") {
+		t.Errorf("pending %v, want the stop with agentgateway's reason", p)
+	}
+	if c := ruleReady(t, ns, "eng"); c.Reason != "ModeSwitchStalled" || !strings.Contains(c.Message, "Invalid") {
+		t.Errorf("rule condition %+v", c)
 	}
 }

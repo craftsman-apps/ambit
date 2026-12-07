@@ -1,7 +1,7 @@
 {
-  "date": "2026-12-06T16:51:07.850232Z",
-  "commit": "ba309e103fdd1fe4c68d01815eabe449fcb8beca",
-  "catalogHash": "08df9435f5d6eaa593369e89c10f6dc8fb8e519a26e88f1b8917b6c3af2c61a2",
+  "date": "2026-12-07T17:15:36.971499Z",
+  "commit": "1de5972c729042c403abbf594f370fae33e01259",
+  "catalogHash": "e6dd125f6d9c658ed50d26bf7ae43d6295c846d34872c34fe24b4e3027ce4075",
   "presets": [
     {
       "preset": "github",
@@ -309,6 +309,7 @@
         "vibe_create",
         "vibe_delete",
         "vibe_duplicate",
+        "vibe_edit_code",
         "vibe_get",
         "vibe_list",
         "vibe_publication",
@@ -606,7 +607,7 @@
     },
     {
       "preset": "gmail",
-      "version": 2,
+      "version": 3,
       "pass": true,
       "tools": [
         "apply_sensitive_message_label",
@@ -643,7 +644,7 @@
     },
     {
       "preset": "google-calendar",
-      "version": 2,
+      "version": 3,
       "pass": true,
       "tools": [
         "create_event",
@@ -659,7 +660,7 @@
     },
     {
       "preset": "google-drive",
-      "version": 2,
+      "version": 3,
       "pass": true,
       "tools": [
         "add_comment_reply",
@@ -684,7 +685,7 @@
     },
     {
       "preset": "google-docs",
-      "version": 2,
+      "version": 3,
       "pass": true,
       "tools": [
         "read_doc",
@@ -693,7 +694,7 @@
     },
     {
       "preset": "google-sheets",
-      "version": 2,
+      "version": 3,
       "pass": true,
       "tools": [
         "append_values",

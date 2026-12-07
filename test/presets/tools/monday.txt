@@ -115,6 +115,7 @@ vibe_collaborators
 vibe_create
 vibe_delete
 vibe_duplicate
+vibe_edit_code
 vibe_get
 vibe_list
 vibe_publication

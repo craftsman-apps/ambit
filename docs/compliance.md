@@ -257,6 +257,8 @@ cosign verify ghcr.io/craftsman-apps/ambit-console:0.4.0 \
 
 The command fails for an image that was not signed by that workflow on a `v*` tag. Releases before 0.4.0 are not signed.
 
+From 0.7.1 the release page also has an SPDX SBOM file for every CLI archive and for each image platform, and the release workflow checks that they and the attestations exist. The commands to verify a download are in [Verify a download](install.md#verify-a-download).
+
 Image labels give the source repository, licence (Apache-2.0), version and commit. The workflow's actions are pinned to commit hashes, and Dependabot proposes updates for Go modules, npm, base images and actions.
 
 **Not yet shipped:** the Helm charts are published to the registry without an SBOM or signature. Third-party images that the chart installs (agentgateway, ToolHive, Dex, ClickHouse and others) come from their own projects, with their own release practices.

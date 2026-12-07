@@ -613,6 +613,9 @@ jobs:
         run: |
           tag=$(git describe --tags --abbrev=0 --match 'v*') || { echo "::error::no v* tag is reachable from HEAD"; exit 1; }
           echo "GORELEASER_CURRENT_TAG=$tag" >> "$GITHUB_ENV"
+      # The `sboms:` section of .goreleaser.yaml runs syft (the same pinned version as release.yml).
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with: { syft-version: v1.57.2 }
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with: { distribution: goreleaser, version: v2.18.3, args: check }
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
@@ -620,6 +623,7 @@ jobs:
       - name: Six archives, checksums, no Homebrew file from GoReleaser, a binary that runs
         run: |
           ls dist/ambit_{darwin,linux}_{amd64,arm64}.tar.gz dist/ambit_windows_{amd64,arm64}.zip dist/checksums.txt
+          for a in dist/ambit_*.tar.gz dist/ambit_*.zip; do jq -e '.spdxVersion' "$a.sbom.json" > /dev/null; grep -q " $(basename "$a").sbom.json$" dist/checksums.txt; done
           [ -z "$(find dist -name '*.rb')" ]
           tar -xzf dist/ambit_linux_amd64.tar.gz -C "$RUNNER_TEMP" ambit
           "$RUNNER_TEMP/ambit" version --kubeconfig /dev/null | grep -E '^ambit [0-9]+\.[0-9]+\.[0-9]+'

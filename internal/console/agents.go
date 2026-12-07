@@ -26,7 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Agents (docs/agents.md), EXPERIMENTAL in 0.6.x: a hosted assistant that calls MCP tools with its own key. An agent
+// Agents (docs/agents.md), EXPERIMENTAL in 0.7.x: a hosted assistant that calls MCP tools with its own key. An agent
 // is a small record (a ConfigMap only the console writes, no secrets) plus keys (key Secrets whose metadata carries
 // the agent's name, mode, owner at issue, declared platform, scope and source ranges, as the gateway reads them).
 // Person mode: acts for its owner, who creates it for themselves. Itself mode: a service account with an owner, a

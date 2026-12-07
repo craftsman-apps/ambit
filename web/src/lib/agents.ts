@@ -1,4 +1,4 @@
-// Agents (docs/agents.md, experimental in 0.6.x). Pure helpers, so they run without a browser.
+// Agents (docs/agents.md, experimental in 0.7.x). Pure helpers, so they run without a browser.
 
 export type AgentMode = "person" | "itself";
 export type AgentState = "pending" | "active" | "stopping" | "stopped" | "deleting";

@@ -380,7 +380,7 @@ a fraction of a second.
 **What it does.** One admin call replaces the key of **both** signing sets (`hydra.jwt.access-token` and `hydra.openid.id-token`) by a new key
 and ends **every OAuth connection of every platform**: each platform has to connect again, and each person sees the consent page again. This
 cannot be avoided in Hydra v26.2.0: a refreshed access token gets the key ID that its grant was first signed with, which no longer exists
-after a rotation. There is no scheduled rotation in 0.6.0 (a key lives until you replace it). Private keys are kept by Hydra in PostgreSQL,
+after a rotation. There is no scheduled rotation in 0.7.x (a key lives until you replace it). Private keys are kept by Hydra in PostgreSQL,
 encrypted with `oauth.hydra.systemSecret`; a hardware or cloud key service is not part of 0.6.0.
 
 **Steps**, with `$CONSOLE` the console's address and `$COOKIES` the cookie jar of an admin who is signed in (as in [Agents](agents.md)):

@@ -12,7 +12,7 @@ import (
 	"github.com/craftsman-apps/ambit/internal/refusal"
 )
 
-// Agent endpoints (docs/agents.md), EXPERIMENTAL in 0.6.x. Any signed-in person creates and manages person-mode agents
+// Agent endpoints (docs/agents.md), EXPERIMENTAL in 0.7.x. Any signed-in person creates and manages person-mode agents
 // for themselves; admins create and manage itself-mode agents and may delete anyone's. Every write runs under the key
 // writer Lease. A key of an agent is revoked with the ordinary key endpoints (DELETE /api/keys/{id}).
 

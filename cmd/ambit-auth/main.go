@@ -1,4 +1,4 @@
-// ambit-auth is Ambit's OAuth sign-in component (experimental in 0.6.x, docs/oauth.md). It runs the sign-in host, and two commands
+// ambit-auth is Ambit's OAuth sign-in component (experimental in 0.7.x, docs/oauth.md). It runs the sign-in host, and two commands
 // that run beside Ory Hydra:
 //
 //	ambit-auth check-database   an init container of Hydra's pods: the DSN, the server and the role (exit 1: not usable)

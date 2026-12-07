@@ -313,7 +313,7 @@ func TestGoogleSetupReusesTheClientAfterEnablingTheProduct(t *testing.T) {
 			continue
 		}
 		n++
-		if strings.Contains(p.Setup, "go to step 5") || !strings.Contains(p.Setup, "do steps 2 and 3") || !strings.Contains(p.Setup, "skip steps 4 and 5") {
+		if strings.Contains(p.Setup, "go to step 4") || !strings.Contains(p.Setup, "do steps 2 and 3") || !strings.Contains(p.Setup, "skip steps 4 and 5") {
 			t.Errorf("%s: a second Google preset must do steps 2 and 3, then reuse the client:\n%s", p.ID, p.Setup)
 		}
 	}

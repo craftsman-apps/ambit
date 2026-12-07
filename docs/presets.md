@@ -250,7 +250,7 @@ client for Ambit with the option selected, and enter its Client ID and Client se
 [Configure the Google Workspace MCP servers](https://developers.google.com/workspace/guides/configure-mcp-servers).
 
 **Google's MCP servers are generally available** (since 2026-11-24); no preview program is needed. The standard tier
-allows 5,000 requests a day per project per product; Google bills the Scaled tier from 2027-04-01.
+allows 5,000 requests a day per project per product; Google plans billing for a Scaled tier from 2027-04-01 (for which products, see Google's [quota and pricing guide](https://developers.google.com/workspace/guides/quota-pricing)).
 
 **They also need two APIs each** in the Google Cloud project of your OAuth client (APIs & Services, Library,
 then Enable): the product's own API and its MCP API. The MCP APIs are Gmail MCP API (`gmailmcp.googleapis.com`),

@@ -40,7 +40,11 @@ deploys nothing.
    `scoop install ambit/ambit` and `winget validate` of the manifests.
    Record here: "winget PR merged (link)". The release does not wait for Microsoft's review.
 
-4. After the release: `cosign verify` from `docs/compliance.md` (Supply chain) passes for the new image tag.
+4. The `supply-chain-check` job runs after the `cli` job and must be green before `cli-channels` can start. It fails when an
+   SBOM is missing (one per CLI archive, listed in `checksums.txt`, and one per image platform on the release), when a CLI
+   file has no build-provenance attestation, or when the image has no SBOM, no provenance or no valid cosign signature in
+   the registry. The `cli` job also stops before it marks the release as the latest when an archive has no SBOM.
+   By hand, for one archive and the image: the commands in `docs/install.md` (Verify a download).
 
 ## npm trusted publishing (#148)
 

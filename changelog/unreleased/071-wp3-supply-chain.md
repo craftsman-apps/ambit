@@ -1,0 +1,2 @@
+- Every release now has an SBOM (SPDX JSON) for each CLI archive and for each platform of the console image. The release workflow attests the CLI SBOMs like the archives and checks that all SBOMs and attestations exist before the release reaches Homebrew, npm, Scoop and winget.
+- The install docs have a "Verify a download" section with the `gh attestation verify` and `cosign verify` commands.

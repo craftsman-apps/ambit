@@ -268,6 +268,39 @@ The gateway then serves HTTPS on `gateway.tls.port` (default 8443), and plain HT
 
 Agents that run on the internet (Grok Bot, Copilot Studio, AWS AgentCore, Cloudflare Agents) cannot reach a gateway on your company network. `frontDoor.enabled: true` adds a second, public gateway that serves HTTPS only, one host name and one route (`/mcp`), with personal and service account API keys only. The console, Dex and the LLM host are never reachable on it. It is off by default. See [The public front door](front-door.md). For platforms that sign people in instead of sending a key, `oauth.enabled: true` adds Ory Hydra on a PostgreSQL database that you run (experimental, off by default): see [OAuth sign-in](oauth.md).
 
+## Verify a download
+
+From 0.7.1 every release carries its software bills of materials (SBOMs, SPDX JSON) and signed records of how it was built. You need the [GitHub CLI](https://cli.github.com/) and [cosign](https://docs.sigstore.dev/cosign/) 2.0 or newer.
+
+**A CLI archive.** Download the archive and `checksums.txt` from the [release page](https://github.com/craftsman-apps/ambit/releases). Check that this repository's release workflow built the archive, and that the SHA-256 matches:
+
+```sh
+gh attestation verify ambit_linux_amd64.tar.gz --repo craftsman-apps/ambit
+sha256sum --check --ignore-missing checksums.txt   # on macOS: shasum -a 256 --check --ignore-missing checksums.txt
+```
+
+**The console image.** The signature is bound to the release workflow. The command fails for an image that the workflow did not build on a `v*` tag:
+
+```sh
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.7.1 \
+  --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+**The SBOMs.** Each release page has:
+
+- `ambit_<system>_<processor>.tar.gz.sbom.json` (`.zip.sbom.json` on Windows): the SBOM of each CLI archive. `checksums.txt` lists these files, and `gh attestation verify` works on them like on an archive.
+- `ambit-console_<version>_linux_amd64.sbom.json` and `..._linux_arm64.sbom.json`: the SBOM of the console image for each platform.
+
+The image also carries its SBOM and its build provenance in the registry. The cosign signature covers both, because they are part of the image that it signs:
+
+```sh
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.7.1 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.7.1 --format '{{ json .Provenance }}'
+```
+
+Releases before 0.7.1 have no SBOM files on the release page; their images and CLI archives have the registry records and attestations described in [Compliance](compliance.md#supply-chain).
+
 ## Upgrade and uninstall
 
 Read [Upgrading](upgrading.md) before each upgrade. One command updates the CLI and the cluster and keeps your settings

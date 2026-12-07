@@ -29,6 +29,12 @@ archives:
 checksum:
   name_template: checksums.txt
 
+# One SPDX JSON SBOM per archive (ambit_linux_amd64.tar.gz.sbom.json), made by syft (the cli job installs a pinned
+# version). The checksums below list the SBOM files, and the cli job attests them like the archives.
+sboms:
+  - id: archive
+    artifacts: archive
+
 changelog:
   disable: true
 

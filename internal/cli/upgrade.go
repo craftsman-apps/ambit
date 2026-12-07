@@ -236,11 +236,18 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 		return err
 	}
 
-	// A downgrade is refused: an old CLI would install a chart whose checks it does not know (decision CLI-4).
-	if charts.Dir == "" && semverLess(charts.Version, app.ChartVersion) {
+	// A downgrade is refused: an old CLI would install a chart whose checks it does not know (decision CLI-4). The
+	// version that runs is the deployed revision, not a newer one that a stopped upgrade left pending.
+	have := app.ChartVersion
+	if strings.HasPrefix(app.Status, "pending-") {
+		if d, err := h.Deployed(app.Name); err == nil && d != nil {
+			have = d.ChartVersion
+		}
+	}
+	if charts.Dir == "" && semverLess(charts.Version, have) {
 		return &out.Error{What: "the installed Ambit is newer than this CLI",
-			Why:  fmt.Sprintf("ambit %s is installed; this CLI installs %s", app.ChartVersion, charts.Version),
-			Next: fmt.Sprintf("use an ambit CLI of version %s, or helm rollback %s <revision> -n %s", app.ChartVersion, app.Name, ns)}
+			Why:  fmt.Sprintf("ambit %s is installed; this CLI installs %s", have, charts.Version),
+			Next: fmt.Sprintf("use an ambit CLI of version %s, or helm rollback %s <revision> -n %s", have, app.Name, ns)}
 	}
 
 	// A pending release is refused, or with --recover-pending checked for its age (spec D2 6.3).

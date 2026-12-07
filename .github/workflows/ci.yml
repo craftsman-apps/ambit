@@ -76,6 +76,8 @@ jobs:
           .github/scripts/changed-files_test.sh
       - name: The agent guard hook refuses commands against the maintainer's own cluster, and does nothing without its marker
         run: test/agent-guard_test.sh
+      - name: The helm wrapper of the step scripts sets console.url and gateway.port on a cluster with its own host port
+        run: test/lib-helm_test.sh
       - name: The e2e matrix of a manual run can be limited to some parts
         run: .github/scripts/e2e-parts_test.sh
       - name: The Scoop and winget steps of the release skip, with exit 0, without their secrets

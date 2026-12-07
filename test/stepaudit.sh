@@ -26,9 +26,10 @@ cd "$(dirname "$0")/.."
 source test/lib.sh
 PREV=${AMBIT_PREVIOUS_VERSION:-0.1.0}
 LLM=${AMBIT_LLM_URL:-http://llm.localtest.me:$HOST_PORT}
-# A cluster with its own host port: pods reach *.localtest.me:<host port>, so the Service port follows it.
+# A cluster with its own host port: pods reach *.localtest.me:<host port>, so the Service port follows it. The helm
+# wrapper of lib.sh sets it for NEW; SSO goes through `command helm`, so it carries it.
 PORT=(); [[ "$HOST_PORT" != 8080 ]] && PORT=(--set "gateway.port=$HOST_PORT")
-NEW=(-f charts/ambit/values-kind.yaml --set evidence.enabled=true --set "console.url=$BASE" ${PORT[@]+"${PORT[@]}"})
+NEW=(-f charts/ambit/values-kind.yaml --set evidence.enabled=true --set "console.url=$BASE")
 watcher=""
 trap 'rc=$?; [[ -n "$watcher" ]] && pkill -P "$watcher" 2>/dev/null; on_exit $rc' EXIT
 

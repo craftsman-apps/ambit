@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,30 @@ func prefixKey(ip net.IP, v6bits int) string {
 		return v4.String()
 	}
 	return ip.Mask(net.CIDRMask(v6bits, 128)).String() + "/" + itoa(int64(v6bits))
+}
+
+// startKey is the key of the caller for BucketSignInStart: a public IPv4 address, or the /48 of a public IPv6 address. It is
+// "" (not counted) without the Gateway's header, and for an address that many callers can have in common (SharedAddr): the
+// same rule as the per-address limit of the console's CLI sign-in.
+func startKey(r *http.Request) string {
+	a, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get(ClientAddrHeader)))
+	if err != nil || SharedAddr(a) {
+		return ""
+	}
+	if a = a.Unmap(); a.Is6() {
+		p, _ := a.Prefix(RegistrationKeyBits)
+		return p.String()
+	}
+	return a.String()
+}
+
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// SharedAddr says whether an address is one that many callers can have in common: private (10/8, 172.16/12, 192.168/16,
+// fc00::/7), loopback, link-local, shared address space (100.64/10), unspecified or multicast.
+func SharedAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() || cgnat.Contains(a)
 }
 
 // Limiter counts events in fixed windows. The count is shared by every replica when it lives in Valkey.
@@ -157,6 +182,9 @@ const (
 	BucketDiscovery = "discovery"
 	BucketSignIn    = "signin"
 	BucketRegister  = "register"
+	// BucketSignInStart counts the first requests of sign-ins (/oauth2/auth without a verifier) per public caller address: each one
+	// writes a ticket into Valkey, so they are fewer than the sign-in pages.
+	BucketSignInStart = "signin-start"
 	// BucketRegisterAll counts the registrations that were accepted, all callers together (key "all"): the cap on how fast the clients can
 	// grow, whoever asks. Requests that fail the checks do not count (security review N2).
 	BucketRegisterAll = "register-all"
@@ -167,7 +195,9 @@ func DefaultRates() map[string]Rate {
 	return map[string]Rate{
 		BucketDiscovery: {Limit: 600, Window: time.Minute},
 		BucketSignIn:    {Limit: 300, Window: time.Minute},
-		BucketRegister:  {Limit: 10, Window: time.Hour},
+		// one first request per sign-in: 40 a minute is the number of sign-ins that the sign-in bucket's 300 pages allow
+		BucketSignInStart: {Limit: 40, Window: time.Minute},
+		BucketRegister:    {Limit: 10, Window: time.Hour},
 		// 200 an hour: the windows are fixed clock hours, so 2 of them overlap the 1 hour that a client that was never used stays: at most 400, below the cap of 500
 		// (security review S2-1: a lower number is a cheaper way to stop every new registration; a client that is never used goes after an hour instead)
 		BucketRegisterAll: {Limit: 200, Window: time.Hour},

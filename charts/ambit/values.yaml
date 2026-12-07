@@ -349,6 +349,11 @@ oauth:
     # The pages of one sign-in: /oauth2/auth (three times), /login, /callback, /consent (twice). 300 a minute is about 40 sign-ins
     # a minute from one address (measured, docs/oauth.md).
     signInPerMinute: 300
+    # The first request of a sign-in (/oauth2/auth without a verifier; ambit-auth only, not the Gateway): it writes a ticket into Valkey that
+    # lives 11 minutes, so it has a lower limit than the pages. Counted per public address (an IPv6 caller by its /48); private and shared
+    # addresses (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7, loopback) are not counted here, because many callers can share one.
+    # 40 a minute is the number of sign-ins that signInPerMinute allows.
+    signInStartsPerMinute: 40
     # /oauth2/token and /oauth2/revoke: a code exchange, and a refresh about every 15 minutes for each connection.
     tokenPerMinute: 600
     # The calls of hosted platforms to the MCP URL with an OAuth token (an Authorization: Bearer header with a JWT; an Ambit key is not one): a platform
@@ -504,6 +509,12 @@ limits:
     image: envoyproxy/ratelimit:63c7e9cc@sha256:f10186a0c94f339326015a955bf1ad5f694addef220b86d0f84e330fcc0f4939
   valkey:
     image: valkey/valkey:9.1.2@sha256:418652cfb58ef879d4978c33553735d7147016032d5aefaa14c828e611eb9dfd
+    # The memory the bundled Valkey may use (below its container limit of 128Mi, so that it is never stopped for memory) and what it does
+    # when it is full. volatile-ttl removes the keys that expire soonest: OAuth sign-in tickets (11 minutes) and minute rate-limit
+    # counters go before the day budget counters, and the gateways keep working. noeviction keeps every key and refuses new writes,
+    # which stops every request that needs a counter (docs/front-door.md, "Rate limits"). docs/oauth.md, "Each sign-in step is decided once".
+    maxMemory: 96mb
+    maxMemoryPolicy: volatile-ttl
     # Use an existing Valkey or Redis (e.g. Amazon ElastiCache) instead of installing one: set address
     # (host:port). Every gateway replica's budget counts go there, so budgets survive restarts.
     external:

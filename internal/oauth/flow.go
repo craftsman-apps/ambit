@@ -29,7 +29,7 @@ import (
 // is accepted. The tickets live in the store the replicas share (Valkey). A missing ticket (the step was decided, expired,
 // or was lost when Valkey restarted without persistence) is a refusal: a restart of Valkey ends the sign-ins that were
 // open, and never lets one be decided twice.
-const ticketTTL = 20 * time.Minute // longer than Hydra's own limit for a login or consent request (10 minutes)
+const ticketTTL = 11 * time.Minute // Hydra's own limit for a login or consent request is 10 minutes, as are the sign-in cookies
 
 // loginTicket names a login challenge by its bytes as Hydra decodes them (padded base64url; Go's decoder skips line breaks
 // and ignores unused low bits), so every spelling that Hydra reads as this request has this one ticket.
@@ -60,6 +60,15 @@ func (s *Server) decideOnce(ctx context.Context, ticket, kind, challenge string)
 	}
 	h := sha256.Sum256([]byte(challenge))
 	return s.Clients.Once(ctx, "challenge:"+kind+":"+hex.EncodeToString(h[:16]), ticketTTL)
+}
+
+// storeReason is the refusal reason when a ticket cannot be written: "store-full" when Valkey refuses writes because it reached
+// its memory limit (maxmemory with the policy noeviction answers "OOM ..."), "store-unavailable" for any other error.
+func storeReason(err error) string {
+	if strings.HasPrefix(err.Error(), "OOM ") {
+		return "store-full"
+	}
+	return "store-unavailable"
 }
 
 // sigParam carries ambit-auth's signature of the parameters of a request that returns to /oauth2/auth with a Hydra verifier.
@@ -228,6 +237,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	bind := random(18)
 	if err := s.Clients.Open(r.Context(), consentTicket(bind), ticketTTL); err != nil {
 		s.log().Error("sign-in: the consent ticket could not be written", "err", err)
+		s.refuse(refusal.Event{Area: refusal.OAuthSignIn, Reason: storeReason(err), Actor: who, Status: http.StatusServiceUnavailable})
 		plain(w, 503, "Sign-in is not available now. Try again in a minute.")
 		return
 	}

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
@@ -222,14 +223,20 @@ func TestTicketsNeedValkey(t *testing.T) {
 	}
 }
 
-type failingRegistry struct{ MemRegistry }
+// failingRegistry is a store whose ticket calls fail with err (default: a timeout).
+type failingRegistry struct {
+	MemRegistry
+	err error
+}
 
-func (*failingRegistry) Open(context.Context, string, time.Duration) error {
+func (f *failingRegistry) fail() error {
+	if f.err != nil {
+		return f.err
+	}
 	return context.DeadlineExceeded
 }
-func (*failingRegistry) Take(context.Context, string) (bool, error) {
-	return false, context.DeadlineExceeded
-}
+func (f *failingRegistry) Open(context.Context, string, time.Duration) error { return f.fail() }
+func (f *failingRegistry) Take(context.Context, string) (bool, error)        { return false, f.fail() }
 
 // ---- the request that comes back with a verifier is the request that started the sign-in (#420, RFC 9700)
 
@@ -364,4 +371,104 @@ func TestBadResourceLoginWithTheStoreDown(t *testing.T) {
 	if w := e.browser().do("GET", "/login?login_challenge=A", nil, nil); w.Code != 503 {
 		t.Fatalf("%d, want 503", w.Code)
 	}
+}
+
+// ---- the owner's decision on S1: a limit on first requests per public address, and a recorded reason when no ticket can be written
+
+func TestFirstRequestsAreLimitedPerPublicAddress(t *testing.T) {
+	e := newEnv(t)
+	got := e.records()
+	limit := DefaultRates()[BucketSignInStart].Limit
+	b := e.browser()
+	b.addr = "198.51.100.20"
+	for i := 0; i < limit; i++ {
+		if w := b.do("GET", validAuthPath(""), nil, nil); w.Code != 302 {
+			t.Fatalf("first request %d: %d", i+1, w.Code)
+		}
+	}
+	e.hydra.lastAuth = ""
+	if w := b.do("GET", validAuthPath(""), nil, nil); w.Code != 429 || e.hydra.lastAuth != "" {
+		t.Fatalf("one first request over the limit: %d, Hydra saw %q", w.Code, e.hydra.lastAuth)
+	}
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-limit", "ambit.refusal": "signin-start", "ambit.refusal.source": "198.51.100.20", "ambit.refusal.status": "429"})
+	// a continuation is not a first request: it is not counted here
+	if w := b.do("GET", e.continuation(validAuthPath("&login_verifier=v")), nil, nil); w.Code != 302 {
+		t.Fatalf("a continuation from the same address: %d", w.Code)
+	}
+	// another public address has its own count; an IPv6 caller counts by its /48
+	other := e.browser()
+	other.addr = "2001:db8:1:2::1"
+	for i := 0; i < limit; i++ {
+		other.do("GET", validAuthPath(""), nil, nil)
+	}
+	other.addr = "2001:db8:1:ffff::9"
+	if w := other.do("GET", validAuthPath(""), nil, nil); w.Code != 429 {
+		t.Fatalf("another /64 in the same /48: %d, want 429", w.Code)
+	}
+	wantRecord(t, got, map[string]string{"ambit.refusal": "signin-start", "ambit.refusal.source": "2001:db8:1::/48"})
+	// private and shared addresses are not counted by this limit (many callers can share one): the sign-in bucket still is
+	for _, a := range []string{"10.1.2.3", "100.64.0.9", "::ffff:192.168.1.1", "fd00::1"} {
+		p := e.browser()
+		p.addr = a
+		for i := 0; i <= limit; i++ {
+			if w := p.do("GET", validAuthPath(""), nil, nil); w.Code != 302 {
+				t.Fatalf("%s request %d: %d", a, i+1, w.Code)
+			}
+		}
+	}
+}
+
+func TestATicketThatCannotBeWrittenIsARecordedRefusal(t *testing.T) {
+	for _, c := range []struct {
+		err    error
+		reason string
+	}{
+		{errors.New("OOM command not allowed when used memory > 'maxmemory'."), "store-full"},
+		{context.DeadlineExceeded, "store-unavailable"},
+	} {
+		e := newEnv(t)
+		got := e.records()
+		e.srv.Clients = &failingRegistry{err: c.err}
+		if w := e.browser().do("GET", validAuthPath(""), nil, nil); w.Code != 503 {
+			t.Fatalf("%s: %d", c.reason, w.Code)
+		}
+		wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-authorize", "ambit.refusal": c.reason, "ambit.refusal.status": "503"})
+	}
+	// the consent ticket at the callback: the record names the person
+	e := newEnv(t)
+	got := e.records()
+	e.hydra.addLogin("A", goodRequestURL(""))
+	b := e.browser()
+	st := e.startLogin(t, b, "A")
+	reg := &onlyTake{}
+	_ = e.reg.Open(context.Background(), loginTicket("A"), ticketTTL)
+	reg.MemRegistry = e.reg
+	e.srv.Clients = reg
+	if r := e.callback(b, st, "alice"); r.code != 503 || e.hydra.accepted["A"] != nil {
+		t.Fatalf("callback: %d", r.code)
+	}
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-sign-in", "ambit.refusal": "store-full", "ambit.actor": "alice@acme.test", "ambit.refusal.status": "503"})
+}
+
+// onlyTake is a full store: what is there can be used up, nothing new can be written.
+type onlyTake struct{ *MemRegistry }
+
+func (*onlyTake) Open(context.Context, string, time.Duration) error {
+	return errors.New("OOM command not allowed when used memory > 'maxmemory'.")
+}
+
+// A ticket that a full Valkey removed (volatile-ttl) refuses its step, and the refusal is recorded.
+func TestARemovedTicketRefusesTheStepWithARecord(t *testing.T) {
+	e := newEnv(t)
+	got := e.records()
+	e.hydra.addLogin("A", goodRequestURL(""))
+	b := e.browser()
+	st := e.startLogin(t, b, "A")
+	if ok, _ := e.reg.Take(context.Background(), loginTicket("A")); !ok { // Valkey removed it to make room
+		t.Fatal("no ticket")
+	}
+	if r := e.callback(b, st, "alice"); r.code != 400 || e.hydra.accepted["A"] != nil {
+		t.Fatalf("callback: %d", r.code)
+	}
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-sign-in", "ambit.refusal": "challenge-used", "ambit.refusal.status": "400"})
 }

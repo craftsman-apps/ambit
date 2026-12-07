@@ -225,6 +225,14 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		r.URL.RawQuery = q.Encode() // what Hydra gets is what was checked
+	} else if key := startKey(r); key != "" { // a first request: it writes a ticket, so it has its own limit per public address
+		if ok, _ := s.Limits.Allow(r.Context(), BucketSignInStart, key); !ok {
+			mLimited.WithLabelValues(BucketSignInStart).Inc()
+			s.refuse(refusal.Event{Area: refusal.OAuthLimit, Reason: BucketSignInStart, Source: key, Status: http.StatusTooManyRequests})
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
 	}
 	if !q.Has("scope") {
 		q.Set("scope", strings.Join(Scopes, " "))
@@ -252,6 +260,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	if u, err := url.Parse(loc); loc != "" && err == nil && s.internalStep(u) && u.Path == "/login" && u.Query().Has("login_challenge") && len(u.Query()) == 1 {
 		if err := s.Clients.Open(r.Context(), loginTicket(u.Query().Get("login_challenge")), ticketTTL); err != nil {
 			s.log().Error("authorize: the login ticket could not be written", "err", err)
+			s.refuseAt(r, refusal.OAuthAuthorize, storeReason(err), http.StatusServiceUnavailable)
 			oauthError(w, 503, "temporarily_unavailable", "the authorization server is not available")
 			return
 		}

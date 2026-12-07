@@ -149,6 +149,18 @@ step is never decided again. With an external Valkey (`limits.valkey.external`),
 the append-only file with `appendfsync always`: a Valkey that loads an older snapshot after a restart, or a replica that
 takes over before it has seen the latest writes, can bring back a ticket that was used.
 
+A ticket lives 11 minutes: a step that waits longer is refused, and the person starts again from the platform. The first
+request of a sign-in writes a ticket, so it has its own limit, `oauth.rateLimit.signInStartsPerMinute` (40 a minute per
+public address; see [Limits](#limits)). When a ticket cannot be written, the step is refused with **503** and recorded
+(`store-full`: Valkey is full and refuses writes; `store-unavailable`: Valkey does not answer). The bundled Valkey may use
+`limits.valkey.maxMemory` (96mb, below its container limit of 128Mi) and, when that is full, removes the keys that expire
+soonest (`limits.valkey.maxMemoryPolicy: volatile-ttl`): the minute rate-limit counters and the tickets go first, the day
+budget counters last, and the gateways keep working. **During a flood that fills Valkey, the minute rate limits can restart
+early** (a caller's count for the current minute is removed, so the caller gets a full minute's limit again), and a sign-in
+that is under way can lose its ticket and be refused (`challenge-used`; the person starts again). With `noeviction`, Valkey
+keeps every key and refuses new writes instead: sign-ins are refused with `store-full`, and the front door refuses every
+request that needs a counter ([Rate limits](front-door.md#rate-limits)).
+
 ## Registering clients
 
 Platforms register themselves (`POST /register`, RFC 7591) when `oauth.registration.dynamic.enabled` is true. Only these
@@ -209,6 +221,7 @@ Two places count, with the same numbers:
 |---|---|---|---|
 | discovery | `/.well-known/*`, and `POST /mcp` without a credential | `oauth.rateLimit.discoveryPerMinute` | 600 per minute |
 | sign-in | `/oauth2/auth`, `/login`, `/callback`, `/consent`, `/error` | `oauth.rateLimit.signInPerMinute` | 300 per minute |
+| sign-in starts | `/oauth2/auth` without a login or consent verifier (the first request of a sign-in, which writes a ticket into Valkey) | `oauth.rateLimit.signInStartsPerMinute` | 40 per minute per public address (per **/48** for an IPv6 caller), counted in `ambit-auth` only; private and shared addresses (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7, loopback) are not counted, because many callers can share one |
 | token | `/oauth2/token`, `/oauth2/revoke` | `oauth.rateLimit.tokenPerMinute` | 600 per minute |
 | bearer | `POST`, `GET` and `DELETE` `/mcp` with a bearer token in the shape of a JWT and no `x-api-key` (the calls of a platform's people) | `oauth.rateLimit.bearerPerMinute` | 1,200 per minute per address (keys and every other call to the MCP URL keep 120, `frontDoor.rateLimit.perSourcePerMinute`; the count per token, 600, stays: [Rate limits](front-door.md#rate-limits)) |
 | registration | `/register` | `oauth.registration.dynamic.perSourcePerHour` | 10 per hour per address (per **/48** for an IPv6 caller, in `ambit-auth`) |

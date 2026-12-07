@@ -531,6 +531,39 @@ if not os.environ.get("NO_RESTART"):
           f3 and post({**f3, "action": "allow", "server": "time"}, {"Origin": ISS})[0] == 400 and len(console_state()["created"]) == n_agents, (page[0], f3))
     kind, det = sign_in(Browser(), CID, "alice")
     check("7 a new sign-in after the restart of Valkey works", kind == "code", (kind, det))
+    # 7c · a full Valkey (maxmemory-policy volatile-ttl) removes the keys that end soonest first: the minute counters and the 11-minute
+    #      tickets go before the day budget counters (the test keys copy their TTLs). A sign-in whose ticket was removed is refused and recorded.
+    vk = lambda *a, input=None: kube("exec", "-i", "deploy/ambit-valkey", "--", "valkey-cli", *a, input=input)
+    info = lambda key: int(re.search(rf"^{key}:(\d+)", vk("INFO", "all"), re.M).group(1))
+    check("7c the bundled Valkey evicts by volatile-ttl", vk("CONFIG", "GET", "maxmemory-policy").split() == ["maxmemory-policy", "volatile-ttl"], vk("CONFIG", "GET", "maxmemory-policy"))
+    old_max = vk("CONFIG", "GET", "maxmemory").split()[-1]
+    pad = "x" * 1000
+    vk(input="".join(f"SET e2e:evict:day:{i} {pad} EX 86400\n" for i in range(50)))
+    ev0 = info("evicted_keys")
+    try:
+        vk("CONFIG", "SET", "maxmemory", str(info("used_memory") + 3 * 1024 * 1024))
+        vk(input="".join(f"SET e2e:evict:{'min' if i % 2 else 'tkt'}:{i} {pad} EX {60 if i % 2 else 660}\n" for i in range(6000)))
+        day_left = int(vk("EVAL", "return #redis.call('KEYS', 'e2e:evict:day:*')", "0") or 0)
+        short_left = int(vk("EVAL", "return #redis.call('KEYS', 'e2e:evict:min:*') + #redis.call('KEYS', 'e2e:evict:tkt:*')", "0") or 0)
+        evicted = info("evicted_keys") - ev0
+    finally:
+        vk("CONFIG", "SET", "maxmemory", old_max)
+        vk("EVAL", "local n = 0 for _, k in ipairs(redis.call('KEYS', 'e2e:evict:*')) do n = n + redis.call('DEL', k) end return n", "0")
+    check("7c a full Valkey removes the minute counters and tickets, and keeps every day budget counter",
+          evicted > 1000 and short_left < 6000 and day_left == 50, {"evicted": evicted, "short keys left": short_left, "day keys left": day_left})
+    check("7c Valkey's memory limit is restored", vk("CONFIG", "GET", "maxmemory").split()[-1] == old_max and old_max != "0", old_max)
+    b7 = Browser()
+    st, h, _ = b7.req("GET", authorize_url(CID, pkce()[1], "state-evicted"))
+    lch = urllib.parse.parse_qs(urllib.parse.urlparse(h.get("Location", "")).query).get("login_challenge", [""])[0]
+    tkey = "ambit:oauth:ticket:login:" + hashlib.sha256(b"bytes:" + base64.urlsafe_b64decode(lch + "=" * (-len(lch) % 4))).hexdigest()[:32] if lch else ""
+    t0 = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1))
+    removed = bool(tkey) and vk("DEL", tkey) == "1"  # what an eviction does to it
+    st, h, body, url = b7.follow(urllib.parse.urljoin(base_url("/"), h.get("Location", "/")))
+    st, h, body, url = idp_pick(b7, body, url, "alice")
+    check("7c a sign-in whose ticket Valkey removed is refused at the return from the identity provider", removed and st == 400 and urllib.parse.urlparse(url).path != "/consent", (removed, st, url))
+    check("7c ... and the refusal is recorded (oauth-sign-in / challenge-used)", wait(lambda: any(
+        re.search(r'\barea"?[=:]"?oauth-sign-in\b', l) and re.search(r'\breason"?[=:]"?challenge-used\b', l)
+        for l in kube("logs", "-l", "app.kubernetes.io/name=ambit-auth", "--tail=-1", "--prefix=false", "--since-time=" + t0).splitlines() if "refused" in l), 30))
 console_post("/_refuse?msg=you+have+10+agents+already")
 kind, det = sign_in(Browser(), CID, "alice")
 check("7 consent: when the console refuses the agent, the platform gets access_denied and nothing is issued", kind == "error" and det.get("error") == "access_denied", (kind, det))

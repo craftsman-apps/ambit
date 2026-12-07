@@ -147,7 +147,7 @@ The layer, the Help and Account panels and the tooltips are always above the pag
 
 At the bottom of the rail:
 
-- **Help** opens a small panel with links to the documentation, the website, the GitHub page of Ambit, the page to report an issue and the release notes of the version you have installed. It also shows the installed version (for example `Ambit 0.7.0`). The links open in a new tab. The console sends nothing to these sites: the links are plain links, so a cluster without internet access works as before.
+- **Help** opens a small panel with links to the documentation, the website, the GitHub page of Ambit, the page to report an issue and the release notes of the version you have installed. It also shows the installed version (for example `Ambit 0.7.1`). The links open in a new tab. The console sends nothing to these sites: the links are plain links, so a cluster without internet access works as before.
 - **Account** shows your email address and role, the color mode (System, Light or Dark) and **Sign out**.
 
 Esc closes either panel.

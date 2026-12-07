@@ -1,1 +1,0 @@
-- Chart values, CRD field descriptions and console code comments no longer say that agents, the public front door and OAuth sign-in are "experimental in 0.6.x". They say "experimental in 0.7.x", as the docs do.

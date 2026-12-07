@@ -1,3 +1,0 @@
-- `go install github.com/craftsman-apps/ambit/cmd/ambit@vX.Y.Z` now builds a CLI that reports its version (`ambit 0.7.1`), so `ambit local up` works with it.
-- `ambit local up` on a local install whose charts are older than the CLI stops before it resets your settings, and says to run `ambit upgrade --local`.
-- The upgrade docs start with the two parts of Ambit (the CLI and the install), the first step for 0.6.x, and the three update commands.

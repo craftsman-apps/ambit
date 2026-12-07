@@ -1,1 +1,0 @@
-- `ambit local up` checks the chart version that is deployed, not a newer revision left pending by a stopped upgrade. The `ambit upgrade --local` command it suggests repeats your `--name`, `--chart-repo` and `--kubeconfig`.

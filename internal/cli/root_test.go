@@ -59,7 +59,8 @@ func (f *fakeHelm) Render(_ context.Context, name, _, _ string, _ map[string]any
 	}
 	return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + name + "}\n", f.renderErr
 }
-func (f *fakeHelm) Get(name string) (*helmx.Release, error) { return f.releases[name], f.err }
+func (f *fakeHelm) Get(name string) (*helmx.Release, error)      { return f.releases[name], f.err }
+func (f *fakeHelm) Deployed(name string) (*helmx.Release, error) { return f.releases[name], f.err }
 func (f *fakeHelm) Values(name string, all bool) (map[string]any, error) {
 	k := name + "/user"
 	if all {

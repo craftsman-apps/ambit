@@ -18,6 +18,7 @@ func (h *recordingHelm) Apply(_ context.Context, _, _, _ string, _ map[string]an
 	return helmx.Release{}, errors.New("stop here")
 }
 func (h *recordingHelm) Get(string) (*helmx.Release, error)          { return nil, nil }
+func (h *recordingHelm) Deployed(string) (*helmx.Release, error)     { return nil, nil }
 func (h *recordingHelm) Values(string, bool) (map[string]any, error) { return nil, nil }
 func (h *recordingHelm) List(bool) ([]helmx.Release, error)          { return nil, nil }
 func (h *recordingHelm) Uninstall(string) (helmx.Release, error)     { return helmx.Release{}, nil }
@@ -34,6 +35,29 @@ func TestLocalUpRecoversPendingReleases(t *testing.T) {
 	}
 	if len(h.opts) != 1 || !h.opts[0].RecoverPending {
 		t.Fatalf("Apply options = %+v, want RecoverPending", h.opts)
+	}
+}
+
+// pendingHelm holds a deployed revision 1 (chart 0.6.0) and a newer pending revision 2 (chart 0.7.0), or nothing deployed.
+type pendingHelm struct {
+	recordingHelm
+	deployed *helmx.Release
+}
+
+func (h *pendingHelm) Get(string) (*helmx.Release, error) {
+	return &helmx.Release{Revision: 2, Status: "pending-upgrade", ChartVersion: "0.7.0"}, nil
+}
+func (h *pendingHelm) Deployed(string) (*helmx.Release, error) { return h.deployed, nil }
+
+// #710: the version check reads the deployed revision, not a newer pending one.
+func TestInstalledVersionIsTheDeployedRevision(t *testing.T) {
+	o := &clusterOps{h: &pendingHelm{deployed: &helmx.Release{Revision: 1, Status: "deployed", ChartVersion: "0.6.0"}}}
+	if v, err := o.InstalledVersion(context.Background()); err != nil || v != "0.6.0" {
+		t.Fatalf("InstalledVersion = %q, %v; want 0.6.0", v, err)
+	}
+	o = &clusterOps{h: &pendingHelm{}} // nothing deployed: the last revision is the only one there is
+	if v, err := o.InstalledVersion(context.Background()); err != nil || v != "0.7.0" {
+		t.Fatalf("InstalledVersion without a deployed revision = %q, %v; want 0.7.0", v, err)
 	}
 }
 

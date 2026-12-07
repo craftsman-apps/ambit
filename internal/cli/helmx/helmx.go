@@ -45,6 +45,9 @@ type Client interface {
 	Apply(ctx context.Context, name, ref, version string, vals map[string]any, o ApplyOptions) (Release, error)
 	// Get returns nil, nil when the release does not exist.
 	Get(name string) (*Release, error)
+	// Deployed returns the newest revision in status deployed, not a newer pending or failed one; nil, nil when no
+	// revision is deployed.
+	Deployed(name string) (*Release, error)
 	// Values returns the values the user supplied (all=false, like `helm get values`) or every computed value.
 	Values(name string, all bool) (map[string]any, error)
 	// List returns the last revision of every release in the namespace, or in all namespaces (like `helm list
@@ -144,6 +147,21 @@ func (h *sdk) Get(name string) (*Release, error) {
 	r, ok := last.(*rel.Release)
 	if !ok {
 		return nil, fmt.Errorf("release %s: unexpected type %T", name, last)
+	}
+	return toRelease(r), nil
+}
+
+func (h *sdk) Deployed(name string) (*Release, error) {
+	d, err := h.cfg.Releases.Deployed(name)
+	if errors.Is(err, driver.ErrReleaseNotFound) || errors.Is(err, driver.ErrNoDeployedReleases) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	r, ok := d.(*rel.Release)
+	if !ok {
+		return nil, fmt.Errorf("release %s: unexpected type %T", name, d)
 	}
 	return toRelease(r), nil
 }

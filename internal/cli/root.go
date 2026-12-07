@@ -49,7 +49,7 @@ func moduleVersion(v string) string {
 }
 
 // ChartRepo is where the CLI pulls the charts of its own version from (spec 5).
-const ChartRepo = "oci://ghcr.io/craftsman-apps/charts"
+const ChartRepo = local.DefaultChartRepo
 
 type globals struct {
 	kubeconfig, context, namespace, output string

@@ -58,7 +58,8 @@ func (f *fakeHelm) Get(n string) (*helmx.Release, error) {
 	}
 	return f.rel[n], f.err
 }
-func (f *fakeHelm) List(bool) ([]helmx.Release, error) { return nil, errors.New("checks never list") }
+func (f *fakeHelm) Deployed(n string) (*helmx.Release, error) { return f.Get(n) }
+func (f *fakeHelm) List(bool) ([]helmx.Release, error)        { return nil, errors.New("checks never list") }
 func (f *fakeHelm) Uninstall(string) (helmx.Release, error) {
 	return helmx.Release{}, errors.New("checks never uninstall")
 }

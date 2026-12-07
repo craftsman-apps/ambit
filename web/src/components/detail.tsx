@@ -320,7 +320,7 @@ export function Menu({ children }: { children: ReactNode }) {
   return (
     <details className="relative">
       <summary aria-label="More actions" className="cursor-pointer list-none rounded-md border border-line bg-surface px-2.5 py-1.5 text-body font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">⋯</summary>
-      <div className="absolute right-0 z-10 mt-1 flex min-w-40 flex-col gap-1 rounded-md border border-line bg-surface p-1.5 shadow-md">{children}</div>
+      <div className="absolute right-0 z-(--z-raised) mt-1 flex min-w-40 flex-col gap-1 rounded-md border border-line bg-surface p-1.5 shadow-md">{children}</div>
     </details>
   );
 }

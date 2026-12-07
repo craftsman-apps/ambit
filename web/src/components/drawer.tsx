@@ -49,7 +49,7 @@ export function Drawer({ side, label, onClose, children, className, id }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return (
-    <div className="fixed inset-0 z-50">
+    <div className="fixed inset-0 z-(--z-drawer)">
       <div className="absolute inset-0 bg-scrim" onClick={onClose} aria-hidden="true" data-testid="drawer-scrim" />
       <div ref={box} id={id} role="dialog" aria-modal="true" aria-label={label}
         className={cn("absolute inset-y-0 flex bg-sunken shadow-xl", side === "left" ? "left-0 border-r border-line" : "right-0 border-l border-line", className)}>

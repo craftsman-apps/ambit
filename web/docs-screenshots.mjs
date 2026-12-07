@@ -4,7 +4,7 @@
 //   BASE=http://localhost:5173 node docs-screenshots.mjs      (writes into ../docs/assets/console)
 // Images: docs/assets/console/server-{add-form,request-warning}.png and quick-start-rule.png (docs/quick-start.md, request-an-app.md),
 //         docs/assets/console/server-request-{form,approve}.png (1280x960 form, 1280x800 approve; docs/guides/request-an-app.md),
-//         docs/assets/console/menu.png (1280x800), menu-rail.png (1024x768) and menu-phone.png (390x844) (docs/console.md),
+//         docs/assets/console/menu.png (1280x800), menu-rail.png and menu-expanded.png (1024x768, each also -dark) and menu-phone.png (390x844) (docs/console.md),
 //         docs/assets/console/overview.png (1280x1440) and overview-phone.png (390 wide, whole page) (docs/console.md),
 //         docs/assets/console/usage.png (1280x1700), usage-dark.png (1280x1700) and usage-phone.png (390 wide, whole page) (docs/console.md).
 import { chromium } from "@playwright/test";
@@ -123,7 +123,18 @@ const browser = await chromium.launch({ channel: process.env.CI ? undefined : "c
   const rail = await open(browser, { ...admin, viewport: { width: 1024, height: 768 } }, "/access-rules");
   await rail.page.getByRole("button", { name: /^Evidence/ }).click();
   await rail.page.screenshot({ path: root("docs/assets/console/menu-rail.png") });
+  await rail.page.emulateMedia({ colorScheme: "dark" });
+  await rail.page.screenshot({ path: root("docs/assets/console/menu-rail-dark.png") });
   await rail.ctx.close();
+  // Expanded in the middle layout (issue 707): the page list docked beside the page, light and dark.
+  const docked = await open(browser, { ...admin, viewport: { width: 1024, height: 768 } }, "/access-rules");
+  await docked.page.getByRole("button", { name: "Expand menu" }).click();
+  await docked.page.locator("#menu-pages").waitFor();
+  await docked.page.mouse.move(700, 500); // off the button, so its tooltip is not in the picture
+  await docked.page.screenshot({ path: root("docs/assets/console/menu-expanded.png") });
+  await docked.page.emulateMedia({ colorScheme: "dark" });
+  await docked.page.screenshot({ path: root("docs/assets/console/menu-expanded-dark.png") });
+  await docked.ctx.close();
   const phone = await open(browser, { ...admin, viewport: { width: 390, height: 844 } }, "/access-rules");
   await phone.page.getByRole("button", { name: "Menu", exact: true }).click();
   await phone.page.getByRole("dialog", { name: "Menu" }).waitFor();

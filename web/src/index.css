@@ -43,6 +43,19 @@
   --text-h1--line-height: 1.75rem;   /* 28px */
 }
 
+/* The one stacking scale of the console. Every z-index in src/ uses one of these names (z-(--z-menu)), so the order is
+   decided here and nowhere else. The menu is a sticky <nav> and so a stacking context of its own: the whole menu
+   (rail, page layer, panels, tooltips) sits at --z-menu against the page, and the numbers inside it only order its parts.
+   Dialogs and toasts go above --z-drawer: add them here when the console has them. */
+:root {
+  --z-raised: 10;     /* in the page: dropdowns of a field or a detail */
+  --z-handle: 20;     /* in the page: resize handle of the right column */
+  --z-menu: 30;       /* the menu (sticky nav); inside it also the page layer of the rail */
+  --z-rail-panel: 40; /* Help and Account panels, inside the menu */
+  --z-drawer: 50;     /* drawers with a scrim: phone menu, right column on a tablet */
+  --z-tooltip: 60;    /* rail tooltips, inside the menu */
+}
+
 /* Dark: the same tokens, redefined. data-theme is set by the System/Light/Dark switch. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {

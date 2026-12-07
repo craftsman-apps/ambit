@@ -11,7 +11,7 @@ The specs in `web/e2e/` come in two kinds. Pick the kind first: it decides where
 
 No test may load a page from the default address of a developer's own Ambit: `localhost`, `127.0.0.1` or
 `*.localtest.me` on port 8080 or 8443. A page load there is a request to a real cluster, even when every API call is
-mocked. `web/playwright.config.ts` and `web/docs-screenshots.mjs` refuse to start with such an address unless
+mocked. `web/playwright.config.ts`, `web/docs-screenshots.mjs` and `web/home-screenshots.mjs` (the homepage pictures, in `docs/assets/home`) refuse to start with such an address unless
 `AMBIT_E2E_CONTEXT` names the test cluster (`web/e2e/base-url.ts`). The error says what to set.
 
 ## Run mocked specs

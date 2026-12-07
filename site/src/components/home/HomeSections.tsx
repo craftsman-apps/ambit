@@ -4,6 +4,17 @@
 import type {CSSProperties, ReactNode} from 'react';
 import Link from '@docusaurus/Link';
 
+// A console picture: the whole window, taken in the light and in the dark mode (web/home-screenshots.mjs writes docs/assets/home).
+// The CSS shows the one of the page's mode. The pictures are of sample data.
+function Shot({name, w, h, alt}: {name: string; w: number; h: number; alt: string}): ReactNode {
+  return (
+    <div className="shot" style={{'--w': String(w), '--h': String(h)} as CSSProperties}>
+      <img className="lt" src={`/home/${name}-light.png`} width={w} height={h} alt={alt} loading="lazy" />
+      <img className="dk" src={`/home/${name}-dark.png`} width={w} height={h} alt={alt} loading="lazy" />
+    </div>
+  );
+}
+
 export default function HomeSections({version, released}: {version: string; released: string}): ReactNode {
   return (
     <>
@@ -196,6 +207,59 @@ export default function HomeSections({version, released}: {version: string; rele
         </div>
       </section>
 
+      {/* Update at each release: the content of this section is the news of one version (the 0.7.0 release notes). */}
+      <section className="pil" id="new">
+        <div className="wrap pil-grid">
+          <div>
+            <p className="mk">New in 0.7.0</p>
+            <h2>Every refusal explained. Tool changes you can read. A new console.</h2>
+            <p className="lede">The console is rebuilt, and the audit trail now says why a request was refused.</p>
+            <ul className="pts">
+              <li><i className="lamp"></i><span><b>Refused requests say who and why.</b> Audit says why a call was refused. Refused sign-ins and console requests have their own list, with the person when it is known.</span></li>
+              <li><i className="lamp"></i><span><b>Tool approval shows what changed.</b> The server page shows each field an approval covers and the change since the last approval. A tool whose definition is too large to show is not approved by the page.</span></li>
+              <li><i className="lamp"></i><span><b>Protection against stale edits.</b> Saving a rule, a budget or an agent over a change made by someone else is refused, and the console asks you to reload the page.</span></li>
+              <li><i className="lamp"></i><span><b>A redesigned console.</b> A left menu with four sections, an Overview of what needs you, a Usage page, and a page for each model, MCP server, key and agent. It works on tablets and phones.</span></li>
+              <li><i className="lamp"></i><span><b><code>ambit upgrade</code> and <code>ambit status</code>.</b> One command upgrades the command-line tool and the cluster (it asks first) and keeps your Helm values. One screen shows the versions, the workloads, the settings and the counts.</span></li>
+            </ul>
+            <Link to="/releases" className="more">Release notes</Link>
+          </div>
+          <div>
+            <div className="scr-tabs" role="tablist" aria-label="New console screens" data-tabs="n">
+              <button role="tab" aria-selected="true" aria-controls="n-a" id="n-ta">Menu</button>
+              <button role="tab" aria-selected="false" aria-controls="n-b" id="n-tb" tabIndex={-1}>Overview</button>
+              <button role="tab" aria-selected="false" aria-controls="n-c" id="n-tc" tabIndex={-1}>Usage</button>
+              <button role="tab" aria-selected="false" aria-controls="n-d" id="n-td" tabIndex={-1}>Audit</button>
+              <button role="tab" aria-selected="false" aria-controls="n-e" id="n-te" tabIndex={-1}>Tool approval</button>
+            </div>
+            <figure className="win" role="tabpanel" tabIndex={0} id="n-a" aria-labelledby="n-ta">
+              <div className="win-bar"><span className="url">console / Govern / Access rules</span><span className="tag">Sample data</span></div>
+              <Shot name="menu" w={1920} h={1140} alt="Ambit console: a narrow rail with four sections (Govern, Evidence, You, Settings) on the left, the pages of Govern next to it, and the list of access rules with the details of one rule on the right." />
+              <figcaption className="cap"><b>The left menu.</b> Four sections. A dot on a section means that something waits for you.</figcaption>
+            </figure>
+            <figure className="win" role="tabpanel" tabIndex={0} id="n-b" aria-labelledby="n-tb" hidden>
+              <div className="win-bar"><span className="url">console / Govern / Overview</span><span className="tag">Sample data</span></div>
+              <Shot name="overview" w={2000} h={1320} alt="Ambit console, Overview: a list of what needs you (a model that fails, a key that stops soon, a budget near its limit) and a chart of the calls of the last 7 days." />
+              <figcaption className="cap"><b>Overview.</b> It says what needs you, with a button for each problem, then the calls of 7 days.</figcaption>
+            </figure>
+            <figure className="win" role="tabpanel" tabIndex={0} id="n-c" aria-labelledby="n-tc" hidden>
+              <div className="win-bar"><span className="url">console / Evidence / Usage</span><span className="tag">Sample data</span></div>
+              <Shot name="usage" w={2000} h={1320} alt="Ambit console, Usage: a period bar and tiles for requests, tokens, estimated cost, refused calls, errors and average time, each with the change from the previous period." />
+              <figcaption className="cap"><b>Usage.</b> Each tile shows the change from the previous period and links to Audit with the same filters.</figcaption>
+            </figure>
+            <figure className="win" role="tabpanel" tabIndex={0} id="n-d" aria-labelledby="n-td" hidden>
+              <div className="win-bar"><span className="url">console / Evidence / Audit</span><span className="tag">Sample data</span></div>
+              <Shot name="audit-refused" w={2000} h={1320} alt="Ambit console, Audit page: the panel of a call that was refused with 403, with the line Why refused: No access rule lets this person use the model, server or tool." />
+              <figcaption className="cap"><b>Audit.</b> Each refused call has a reason. Refused sign-ins and console requests have their own list.</figcaption>
+            </figure>
+            <figure className="win" role="tabpanel" tabIndex={0} id="n-e" aria-labelledby="n-te" hidden>
+              <div className="win-bar"><span className="url">console / Govern / MCP servers / GitHub</span><span className="tag">Sample data</span></div>
+              <Shot name="tool-approval" w={2000} h={1320} alt="Ambit console, the page of an MCP server: a tool waits for approval, and its input schema shows the added lines in green, with the fields that did not change listed as unchanged." />
+              <figcaption className="cap"><b>Tool approval.</b> You approve what you read: every field the approval covers, and what changed since the last approval.</figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
       <section className="why">
         <div className="wrap">
           <p className="mk">The problem</p>
@@ -241,12 +305,12 @@ export default function HomeSections({version, released}: {version: string; rele
             </div>
             <figure className="win" role="tabpanel" tabIndex={0} id="p1-a" aria-labelledby="p1-ta">
               <div className="win-bar"><span className="url">console / You / Agents</span><span className="tag">Sample data</span></div>
-              <div className="shot" style={{'--x': '212', '--y': '60', '--w': '1068', '--h': '360'} as CSSProperties}><img src="/console/agents-list.png" width="1280" height="900" alt="Ambit console, Agents page: three agents with their owner, declared platform, kind, last use, tools and state." loading="lazy" /></div>
+              <Shot name="agents-list" w={2000} h={1320} alt="Ambit console, Agents page: three agents with their owner, declared platform, kind, last use, tools and state." />
               <figcaption className="cap"><b>Agents page.</b> "Declared platform" is what the owner said; Ambit does not check it.</figcaption>
             </figure>
             <figure className="win" role="tabpanel" tabIndex={0} id="p1-b" aria-labelledby="p1-tb" hidden>
               <div className="win-bar"><span className="url">console / Grok Bot for sales</span><span className="tag">Sample data</span></div>
-              <div className="shot" style={{'--x': '212', '--y': '400', '--w': '1068', '--h': '300'} as CSSProperties}><img src="/console/agents-consent.png" width="1280" height="1114" alt="Ambit console, the page of one agent: the tools it may use and a checkbox for each app sign-in of the owner that the agent may use." loading="lazy" /></div>
+              <Shot name="agents-consent" w={2000} h={1320} alt="Ambit console, the page of one agent: the tools it may use and a checkbox for each app sign-in of the owner that the agent may use." />
               <figcaption className="cap"><b>The agent's page.</b> The owner ticks which of their app sign-ins the agent may use.</figcaption>
             </figure>
           </div>
@@ -288,8 +352,8 @@ export default function HomeSections({version, released}: {version: string; rele
             </figure>
             <figure className="win" role="tabpanel" tabIndex={0} id="p2-b" aria-labelledby="p2-tb" hidden>
               <div className="win-bar"><span className="url">console / Evidence / Audit</span><span className="tag">Sample data</span></div>
-              <div className="shot" style={{'--x': '212', '--y': '780', '--w': '1068', '--h': '430'} as CSSProperties}><img src="/console/audit-list.png" width="1280" height="1302" alt="Ambit console, Audit page: a table of calls with time, what was called, server or model, and outcome, including one refused with 403 and several marked would be refused." loading="lazy" /></div>
-              <figcaption className="cap"><b>Audit.</b> Refused calls are recorded too. In audit-only mode, Ambit marks what it would have refused.</figcaption>
+              <Shot name="audit-refused" w={2000} h={1320} alt="Ambit console, Audit page: the panel of a call that was refused with 403, with the line Why refused: No access rule lets this person use the model, server or tool." />
+              <figcaption className="cap"><b>Audit.</b> Refused calls are recorded too, and the call panel says why each one was refused.</figcaption>
             </figure>
           </div>
         </div>
@@ -316,12 +380,12 @@ export default function HomeSections({version, released}: {version: string; rele
             </div>
             <figure className="win" role="tabpanel" tabIndex={0} id="p3-a" aria-labelledby="p3-ta">
               <div className="win-bar"><span className="url">console / Evidence / Audit</span><span className="tag">Sample data</span></div>
-              <div className="shot" style={{'--x': '212', '--y': '60', '--w': '1068', '--h': '560'} as CSSProperties}><img src="/console/audit-agent.png" width="1280" height="900" alt="Ambit console, Audit page filtered to one person: a tool call by the agent grok-bot-x7k2pq with its mode, declared platform, owner at issue and owner now." loading="lazy" /></div>
+              <Shot name="audit-agent" w={2000} h={1320} alt="Ambit console, Audit page filtered to one person: the panel of a tool call by the agent grok-bot-x7k2pq with its declared platform, the owner when the key was made and the owner now." />
               <figcaption className="cap"><b>Audit for one agent.</b> The record keeps the owner at the time the key was issued and the owner now.</figcaption>
             </figure>
             <figure className="win" role="tabpanel" tabIndex={0} id="p3-b" aria-labelledby="p3-tb" hidden>
               <div className="win-bar"><span className="url">console / Grok Bot for sales</span><span className="tag">Sample data</span></div>
-              <div className="shot" style={{'--x': '212', '--y': '600', '--w': '1068', '--h': '260'} as CSSProperties}><img src="/console/agents-stopped.png" width="1280" height="1048" alt="Ambit console, the page of an agent in state Stopped: the history shows the stop requested at 10:00:00 UTC and confirmed on every gateway 8 seconds later." loading="lazy" /></div>
+              <Shot name="agents-stopped" w={2000} h={1320} alt="Ambit console, the page of an agent in state Stopped: the history shows the stop requested at 10:00:00 UTC and confirmed on every gateway 8 seconds later." />
               <figcaption className="cap"><b>Stopped.</b> "Confirmed on every gateway 8 seconds after the request (measured)."</figcaption>
             </figure>
           </div>
@@ -346,19 +410,19 @@ export default function HomeSections({version, released}: {version: string; rele
           <div className="stop-screens">
             <figure className="win" role="tabpanel" tabIndex={0} id="s1" aria-labelledby="ts1">
               <div className="win-bar"><span className="url">console / You / Agents / Grok Bot for sales</span><span className="tag">Sample data</span></div>
-              <div className="shot" style={{'--x': '0', '--y': '0', '--w': '1280', '--h': '640'} as CSSProperties}><img src="/console/agents-stop-confirm.png" width="1280" height="1296" alt="Ambit console: a red box asks to confirm the stop of Grok Bot for sales and explains that its keys are deleted and cannot be brought back." loading="lazy" /></div>
+              <Shot name="agents-stop-confirm" w={2000} h={1320} alt="Ambit console: a red box asks to confirm the stop of Grok Bot for sales and explains that its keys are deleted and cannot be brought back." />
             </figure>
             <figure className="win" role="tabpanel" tabIndex={0} id="s2" aria-labelledby="ts2" hidden>
               <div className="win-bar"><span className="url">console / You / Agents / Grok Bot for sales</span><span className="tag">Sample data</span></div>
-              <div className="shot" style={{'--x': '0', '--y': '0', '--w': '1280', '--h': '640'} as CSSProperties}><img src="/console/agents-stopping.png" width="1280" height="1080" alt="Ambit console: the agent is in state Stopping; the keys are being deleted." loading="lazy" /></div>
+              <Shot name="agents-stopping" w={2000} h={1320} alt="Ambit console: the agent is in state Stopping; the keys are being deleted." />
             </figure>
             <figure className="win" role="tabpanel" tabIndex={0} id="s3" aria-labelledby="ts3" hidden>
               <div className="win-bar"><span className="url">console / You / Agents / Grok Bot for sales</span><span className="tag">Sample data</span></div>
-              <div className="shot" style={{'--x': '0', '--y': '0', '--w': '1280', '--h': '640'} as CSSProperties}><img src="/console/agents-stopped.png" width="1280" height="1048" alt="Ambit console: the agent is Stopped, confirmed on every gateway 8 seconds after the request." loading="lazy" /></div>
+              <Shot name="agents-stopped" w={2000} h={1320} alt="Ambit console: the agent is Stopped, confirmed on every gateway 8 seconds after the request." />
             </figure>
             <figure className="win" role="tabpanel" tabIndex={0} id="s4" aria-labelledby="ts4" hidden>
               <div className="win-bar"><span className="url">console / Evidence / Audit</span><span className="tag">Sample data</span></div>
-              <div className="shot" style={{'--x': '0', '--y': '0', '--w': '1280', '--h': '640'} as CSSProperties}><img src="/console/audit-agent.png" width="1280" height="900" alt="Ambit console, Audit page: calls of one person and their agent." loading="lazy" /></div>
+              <Shot name="audit-agent" w={2000} h={1320} alt="Ambit console, Audit page filtered to one person: the panel of a tool call by the agent grok-bot-x7k2pq with its declared platform, the owner when the key was made and the owner now." />
             </figure>
           </div>
         </div>

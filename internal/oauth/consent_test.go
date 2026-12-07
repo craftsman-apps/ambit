@@ -1025,7 +1025,7 @@ func TestEmptyOrMadeUpVerifierDoesNotTurnTheChecksOff(t *testing.T) {
 		}
 	}
 	// a real continuation carries the original parameters, and passes
-	if w := b.do("GET", validAuthPath("&login_verifier=v"), nil, nil); w.Code != 302 {
+	if w := b.do("GET", e.continuation(validAuthPath("&login_verifier=v")), nil, nil); w.Code != 302 {
 		t.Errorf("a continuation: %d", w.Code)
 	}
 }
@@ -1033,7 +1033,7 @@ func TestEmptyOrMadeUpVerifierDoesNotTurnTheChecksOff(t *testing.T) {
 func TestIssIsAddedToEveryResponseThatLeavesTheOwnPages(t *testing.T) {
 	e := newEnv(t)
 	b := e.browser()
-	q := validAuthPath("&login_verifier=v")
+	q := e.continuation(validAuthPath("&login_verifier=v"))
 	// a platform address on our own host name (not possible by registration, but never trusted): still gets iss
 	e.hydra.authLoc = pubURL + "/somewhere?code=abc&state=s"
 	if w := b.do("GET", q, nil, nil); !strings.Contains(loc(w), "iss=") {

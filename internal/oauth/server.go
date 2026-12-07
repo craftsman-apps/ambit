@@ -46,6 +46,10 @@ type Registry interface {
 	Reset(ctx context.Context, ids []string, since time.Time) error
 	// Once reports true the first time it is called for key within ttl (used to write "last used" once a day).
 	Once(ctx context.Context, key string, ttl time.Duration) (bool, error)
+	// Open writes a ticket for ttl; Take uses it up and reports whether it was there. A ticket that was never written, was
+	// used, expired or was lost (a restart of Valkey) is never taken: what it guards is refused, not allowed twice.
+	Open(ctx context.Context, key string, ttl time.Duration) error
+	Take(ctx context.Context, key string) (bool, error)
 }
 
 // Server is ambit-auth: the pages and endpoints of the sign-in host, and Hydra's token hook.
@@ -196,8 +200,9 @@ var challengeRE = regexp.MustCompile(`^[A-Za-z0-9_-]{43,128}$`)
 // authorize is the front of Hydra's /oauth2/auth. The first request of a sign-in (it has no Hydra verifier) must be
 // exactly what Ambit serves: the code flow, PKCE with S256, the query response mode, our one resource, our scopes,
 // and no parameter twice. The requests that come back from login and consent carry the same parameters and Hydra's
-// verifiers, and are checked the same way.
-// The response that leaves our host with a code or an error gets `iss` (RFC 9207).
+// verifiers: they are checked the same way, and must carry ambit-auth's signature of exactly those parameters (toHydra).
+// The response that leaves our host with a code or an error gets `iss` (RFC 9207). When Hydra answers with a new login
+// challenge, the challenge gets its ticket here (see ticketTTL).
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	// Every request is checked, also the ones that come back from login and consent: they carry the original parameters
@@ -208,6 +213,26 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 		s.refuseAt(r, refusal.OAuthAuthorize, reason, 400)
 		oauthError(w, 400, "invalid_request", msg)
 		return
+	}
+	if q.Has("login_verifier") || q.Has("consent_verifier") || q.Has(sigParam) {
+		sig := q.Get(sigParam)
+		q.Del(sigParam)
+		if sig == "" || !s.Sealer.Equal(sig, s.Sealer.Token("continue", q.Encode())) {
+			mFront.WithLabelValues("continuation").Inc()
+			s.log().Info("authorization request refused", "reason", "continuation")
+			s.refuseAt(r, refusal.OAuthAuthorize, "continuation", 400)
+			oauthError(w, 400, "invalid_request", "the request is not the one that started this sign-in")
+			return
+		}
+		r.URL.RawQuery = q.Encode() // what Hydra gets is what was checked
+	} else if key := startKey(r); key != "" { // a first request: it writes a ticket, so it has its own limit per public address
+		if ok, _ := s.Limits.Allow(r.Context(), BucketSignInStart, key); !ok {
+			mLimited.WithLabelValues(BucketSignInStart).Inc()
+			s.refuse(refusal.Event{Area: refusal.OAuthLimit, Reason: BucketSignInStart, Source: key, Status: http.StatusTooManyRequests})
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
 	}
 	if !q.Has("scope") {
 		q.Set("scope", strings.Join(Scopes, " "))
@@ -232,6 +257,14 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	loc := resp.Header.Get("Location")
+	if u, err := url.Parse(loc); loc != "" && err == nil && s.internalStep(u) && u.Path == "/login" && u.Query().Has("login_challenge") && len(u.Query()) == 1 {
+		if err := s.Clients.Open(r.Context(), loginTicket(u.Query().Get("login_challenge")), ticketTTL); err != nil {
+			s.log().Error("authorize: the login ticket could not be written", "err", err)
+			s.refuseAt(r, refusal.OAuthAuthorize, storeReason(err), http.StatusServiceUnavailable)
+			oauthError(w, 503, "temporarily_unavailable", "the authorization server is not available")
+			return
+		}
+	}
 	if u, err := url.Parse(loc); loc != "" && err == nil && !s.internalStep(u) {
 		// A response to the platform (it leaves our own pages): code or error, always with our one iss.
 		if u.Query().Has("code") || u.Query().Has("error") {

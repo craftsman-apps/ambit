@@ -151,7 +151,8 @@ func serve(ctx context.Context) error {
 			return err
 		}
 	}
-	for env, bucket := range map[string]string{"AMBIT_AUTH_DISCOVERY_PER_MINUTE": oauth.BucketDiscovery, "AMBIT_AUTH_SIGNIN_PER_MINUTE": oauth.BucketSignIn} {
+	for env, bucket := range map[string]string{"AMBIT_AUTH_DISCOVERY_PER_MINUTE": oauth.BucketDiscovery, "AMBIT_AUTH_SIGNIN_PER_MINUTE": oauth.BucketSignIn,
+		"AMBIT_AUTH_SIGNIN_STARTS_PER_MINUTE": oauth.BucketSignInStart} {
 		n, err := envInt(env, rates[bucket].Limit)
 		if err != nil || n < 1 {
 			return errors.New(env + " must be 1 or more")

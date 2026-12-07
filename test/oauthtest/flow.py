@@ -434,6 +434,61 @@ check("6 authorize: another redirect address than the registered one is not foll
 check("6 the public Gateway has no route to Hydra's own /oauth2/auth (only ours)", Browser().req("GET", authorize_url(CID, ch, "state-six"))[0] in (302, 400), "")
 
 # ======================================================================================================================
+# 6b · the request that comes back to /oauth2/auth after the sign-in and after consent must be the request that started the sign-in
+def until_verifier(b, url, method="GET", data=None):
+    """Follows redirects until one goes back to /oauth2/auth with a Hydra verifier; returns that address without requesting it."""
+    for _ in range(15):
+        st, h, body = b.req(method, url, data)
+        loc = h.get("Location")
+        if st not in (301, 302, 303, 307) or not loc:
+            return None
+        url, method, data = urllib.parse.urljoin(url, loc), "GET", None
+        if re.search(r"(^|&)(login|consent)_verifier=", urllib.parse.urlparse(url).query):
+            return url
+    return None
+def changed(u, **kw):
+    """u with parameters replaced (None removes one)."""
+    p = urllib.parse.urlparse(u)
+    old = urllib.parse.parse_qsl(p.query, keep_blank_values=True)
+    q = [(k, kw.get(k, v)) for k, v in old if not (k in kw and kw[k] is None)]
+    q += [(k, v) for k, v in kw.items() if v is not None and k not in dict(old)]
+    out = p._replace(query=urllib.parse.urlencode(q)).geturl()
+    assert out != u, kw
+    return out
+REDIRECT_B = REDIRECT + "/b"
+st, _, regb = api("POST", "/register", {"client_name": "Two addresses", "redirect_uris": [REDIRECT, REDIRECT_B], "application_type": "web"})
+CIDB = regb.get("client_id", "")
+check("6b a client with two redirect addresses registers", st == 201 and CIDB, (st, regb))
+vb, chb = pkce()
+bt = Browser()
+st, h, body, url = bt.follow(authorize_url(CIDB, chb, "state-6b"))
+f = dict(re.findall(r'name="([a-z_]+)" value="([^"]*)"', body))
+f = {k: v.replace("&amp;", "&") for k, v in f.items() if k in ("state", "nonce", "code_challenge", "redirect_uri")}
+f.update({"user": "alice", "action": "login"})
+cont = until_verifier(bt, f"{IDP_BASE}/authorize", "POST", f)
+check("6b after the sign-in the browser goes back to /oauth2/auth with a login verifier and Ambit's signature", cont and "ambit_sig=" in cont, cont)
+CHANGES = {"redirect_uri": dict(redirect_uri=REDIRECT_B), "code_challenge": dict(code_challenge=pkce()[1]), "scope": dict(scope="mcp"),
+           "state": dict(state="state-other"), "an added parameter": dict(prompt="none"), "no signature": dict(ambit_sig=None)}
+for name, kw in CHANGES.items():
+    s_ = bt.req("GET", changed(cont or base_url("/oauth2/auth"), **kw))[0]
+    check(f"6b after the sign-in, the request with {name} changed is refused", s_ == 400, s_)
+st, h, body, url = bt.follow(cont or base_url("/oauth2/auth"))
+check("6b the unchanged request goes on to the consent page", urllib.parse.urlparse(url).path == "/consent" and st == 200, (st, url))
+form = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', body))
+s_, h, _ = bt.req("POST", base_url("/consent"), urllib.parse.urlencode(list(form.items()) + [("action", "allow"), ("server", "time")]).encode(),
+                  {"Origin": ISS, "Content-Type": "application/x-www-form-urlencoded"})
+cont2 = urllib.parse.urljoin(base_url("/consent"), h.get("Location", ""))
+check("6b after consent the browser goes back with a consent verifier and Ambit's signature", s_ == 302 and "consent_verifier=" in cont2 and "ambit_sig=" in cont2, (s_, cont2))
+for name, kw in CHANGES.items():
+    s_ = bt.req("GET", changed(cont2, **kw))[0]
+    check(f"6b after consent, the request with {name} changed is refused", s_ == 400, s_)
+st, h, body, url = bt.follow(cont2)
+q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+check("6b the unchanged request gives the code to the first redirect address", url.startswith(REDIRECT + "?") and "code" in q and q.get("state") == ["state-6b"], url)
+st, tk = token(CIDB, grant_type="authorization_code", code=q.get("code", [""])[0], redirect_uri=REDIRECT, code_verifier=vb, resource=RES)
+check("6b the code works with the first PKCE verifier", st == 200 and tk.get("access_token"), (st, tk))
+
+# ======================================================================================================================
 # 7 · consent
 bc = Browser(); kind, det = sign_in(bc, CID, "alice", consent=False)
 st_, body_, url_, v_, state_ = det
@@ -459,6 +514,56 @@ n_agents = len(console_state()["created"])
 page = bc.req("GET", base_url("/consent?consent_challenge=" + form["challenge"]))
 f2 = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', page[2]))
 check("7 consent: a challenge that was decided cannot be decided again (no second agent)", not f2 or (post({**f2, "action": "allow", "server": "time"}, {"Origin": ISS})[0] == 400 and len(console_state()["created"]) == n_agents))
+# ... and that holds after a restart of Valkey (it keeps nothing on disk): a sign-in step that has no ticket is refused, not decided again
+if not os.environ.get("NO_RESTART"):
+    vpods = lambda: kube("get", "pod", "-l", "app.kubernetes.io/name=ambit-valkey", "-o", "jsonpath={.items[*].metadata.uid}")
+    before = vpods()
+    kube("rollout", "restart", "deploy/ambit-valkey"); kube("rollout", "status", "deploy/ambit-valkey", "--timeout=180s")
+    # the ratelimit service answers 400 until it reconnects to Valkey (docs/front-door.md), and the Gateway passes that on: restart it as check 19 does
+    kube("rollout", "restart", "deploy/ambit-ratelimit"); kube("rollout", "status", "deploy/ambit-ratelimit", "--timeout=180s")
+    steady = lambda: all(Browser().req("GET", base_url("/.well-known/oauth-authorization-server"))[0] == 200 or time.sleep(1) for _ in range(5))
+    check("7 Valkey restarted (a new pod), and ambit-auth answers again", before != "" and wait(lambda: vpods() not in ("", before) and " " not in vpods()
+          and kube("get", "deploy", "ambit-auth", "-o", "jsonpath={.status.readyReplicas}") == "2"
+          and steady(), 180), (before, vpods()))
+    page = bc.req("GET", base_url("/consent?consent_challenge=" + form["challenge"]))
+    f3 = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', page[2]))
+    check("7 consent: after a restart of Valkey the decided challenge still cannot be decided again (no second agent)",
+          f3 and post({**f3, "action": "allow", "server": "time"}, {"Origin": ISS})[0] == 400 and len(console_state()["created"]) == n_agents, (page[0], f3))
+    kind, det = sign_in(Browser(), CID, "alice")
+    check("7 a new sign-in after the restart of Valkey works", kind == "code", (kind, det))
+    # 7c · a full Valkey (maxmemory-policy volatile-ttl) removes the keys that end soonest first: the minute counters and the 11-minute
+    #      tickets go before the day budget counters (the test keys copy their TTLs). A sign-in whose ticket was removed is refused and recorded.
+    vk = lambda *a, input=None: kube("exec", "-i", "deploy/ambit-valkey", "--", "valkey-cli", *a, input=input)
+    info = lambda key: int(re.search(rf"^{key}:(\d+)", vk("INFO", "all"), re.M).group(1))
+    check("7c the bundled Valkey evicts by volatile-ttl", vk("CONFIG", "GET", "maxmemory-policy").split() == ["maxmemory-policy", "volatile-ttl"], vk("CONFIG", "GET", "maxmemory-policy"))
+    old_max = vk("CONFIG", "GET", "maxmemory").split()[-1]
+    pad = "x" * 1000
+    vk(input="".join(f"SET e2e:evict:day:{i} {pad} EX 86400\n" for i in range(50)))
+    ev0 = info("evicted_keys")
+    try:
+        vk("CONFIG", "SET", "maxmemory", str(info("used_memory") + 3 * 1024 * 1024))
+        vk(input="".join(f"SET e2e:evict:{'min' if i % 2 else 'tkt'}:{i} {pad} EX {60 if i % 2 else 660}\n" for i in range(6000)))
+        day_left = int(vk("EVAL", "return #redis.call('KEYS', 'e2e:evict:day:*')", "0") or 0)
+        short_left = int(vk("EVAL", "return #redis.call('KEYS', 'e2e:evict:min:*') + #redis.call('KEYS', 'e2e:evict:tkt:*')", "0") or 0)
+        evicted = info("evicted_keys") - ev0
+    finally:
+        vk("CONFIG", "SET", "maxmemory", old_max)
+        vk("EVAL", "local n = 0 for _, k in ipairs(redis.call('KEYS', 'e2e:evict:*')) do n = n + redis.call('DEL', k) end return n", "0")
+    check("7c a full Valkey removes the minute counters and tickets, and keeps every day budget counter",
+          evicted > 1000 and short_left < 6000 and day_left == 50, {"evicted": evicted, "short keys left": short_left, "day keys left": day_left})
+    check("7c Valkey's memory limit is restored", vk("CONFIG", "GET", "maxmemory").split()[-1] == old_max and old_max != "0", old_max)
+    b7 = Browser()
+    st, h, _ = b7.req("GET", authorize_url(CID, pkce()[1], "state-evicted"))
+    lch = urllib.parse.parse_qs(urllib.parse.urlparse(h.get("Location", "")).query).get("login_challenge", [""])[0]
+    tkey = "ambit:oauth:ticket:login:" + hashlib.sha256(b"bytes:" + base64.urlsafe_b64decode(lch + "=" * (-len(lch) % 4))).hexdigest()[:32] if lch else ""
+    t0 = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1))
+    removed = bool(tkey) and vk("DEL", tkey) == "1"  # what an eviction does to it
+    st, h, body, url = b7.follow(urllib.parse.urljoin(base_url("/"), h.get("Location", "/")))
+    st, h, body, url = idp_pick(b7, body, url, "alice")
+    check("7c a sign-in whose ticket Valkey removed is refused at the return from the identity provider", removed and st == 400 and urllib.parse.urlparse(url).path != "/consent", (removed, st, url))
+    check("7c ... and the refusal is recorded (oauth-sign-in / challenge-used)", wait(lambda: any(
+        re.search(r'\barea"?[=:]"?oauth-sign-in\b', l) and re.search(r'\breason"?[=:]"?challenge-used\b', l)
+        for l in kube("logs", "-l", "app.kubernetes.io/name=ambit-auth", "--tail=-1", "--prefix=false", "--since-time=" + t0).splitlines() if "refused" in l), 30))
 console_post("/_refuse?msg=you+have+10+agents+already")
 kind, det = sign_in(Browser(), CID, "alice")
 check("7 consent: when the console refuses the agent, the platform gets access_denied and nothing is issued", kind == "error" and det.get("error") == "access_denied", (kind, det))

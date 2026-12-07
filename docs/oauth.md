@@ -125,7 +125,9 @@ Consent creates a **person-mode agent** for the person (see [Agents](agents.md))
 **What a request must look like.** Only the code flow, PKCE with `S256`, the query response mode, and **exactly one**
 `resource` parameter equal to the MCP URL (`https://<host>/mcp`); anything else is `400` before Hydra sees it. No
 parameter may appear twice. Scopes are `mcp` and `offline_access` (a refresh token needs the second; if a client sends no
-scope it gets both). The `resource` is checked again at login and at consent, from the request Hydra stored.
+scope it gets both). The `resource` is checked again at login and at consent, from the request Hydra stored. After the
+sign-in and after consent the browser returns to `/oauth2/auth` with the first request and Hydra's verifier; ambit-auth
+signs that address, and a request with a changed parameter (another redirect address, PKCE challenge or scope) is `400`.
 
 **Two sign-ins in one browser** (two platform tabs) work: each has its own short-lived cookie (`__Host-ambit_tx_<handle>`,
 encrypted and authenticated, bound to its own name, deleted when used), and each consent form its own cookie. At most six
@@ -137,11 +139,30 @@ again). Different platforms do not disturb each other.
 page and its form ask for it. A consent link that is copied out of the browser (a message, a log) shows nothing about the
 person and creates no agent.
 
-**Each Hydra challenge is decided once.** Hydra v26.2.0 lets a rejected consent request be read and accepted again. Ambit
-marks a login or consent challenge as decided in Valkey, so a second decision (a replay, or two clicks at once) is refused
-and creates no agent. The marks are kept in Valkey: the bundled Valkey has no persistence, so after a restart of Valkey a
-challenge that was decided less than 20 minutes ago could be decided again, but only in the browser that holds the
-cookies of that sign-in.
+**Each sign-in step is decided once.** Hydra v26.2.0 keeps nothing of a login or consent request until it is used, and
+lets a rejected consent request be read and accepted again. Ambit writes a one-use ticket in Valkey when a step begins
+(when Hydra makes the login challenge, and when the login is accepted) and uses it up when it decides the step, so a
+second decision (a replay, two clicks at once, or another spelling of the same challenge) is refused and creates no
+agent. A step without a ticket is refused: the bundled Valkey has no persistence, so after a restart of Valkey a step that
+began before the restart and was not decided yet is refused (the person starts again from the platform), and a decided
+step is never decided again. With an external Valkey (`limits.valkey.external`), keep no snapshots (`save ""`), or use
+the append-only file with `appendfsync always`: a Valkey that loads an older snapshot after a restart, or a replica that
+takes over before it has seen the latest writes, can bring back a ticket that was used. Set its `maxmemory-policy` to
+`volatile-ttl` or `noeviction` (the chart cannot set it for an external Valkey; Amazon ElastiCache's default is
+`volatile-lru`, which can remove the day budget counters of people who are not sending at that moment).
+
+A ticket lives 11 minutes: a step that waits longer is refused, and the person starts again from the platform. The first
+request of a sign-in writes a ticket, so it has its own limit, `oauth.rateLimit.signInStartsPerMinute` (40 a minute per
+public address; see [Limits](#limits)). When a ticket cannot be written, the step is refused with **503** and recorded
+(`store-full`: Valkey is full and refuses writes; `store-unavailable`: Valkey does not answer). The bundled Valkey may use
+`limits.valkey.maxMemory` (96mb, below its container limit of 128Mi) and, when that is full, removes the keys that expire
+soonest (`limits.valkey.maxMemoryPolicy: volatile-ttl`): the minute rate-limit counters and the tickets go first, the day
+budget counters last, and the gateways keep working. **During a flood that fills Valkey, the minute rate limits can restart
+early** (a caller's count for the current minute is removed, so the caller gets a full minute's limit again), and a sign-in
+that is under way can lose its ticket and be refused (`challenge-used`; the person starts again). With `noeviction`, Valkey
+keeps every key and refuses new writes instead: sign-ins are refused with `store-full`, and the front door refuses every
+request that needs a counter ([Rate limits](front-door.md#rate-limits)). The chart accepts only these two policies, and a
+`maxMemory` below 128mb.
 
 ## Registering clients
 
@@ -203,6 +224,7 @@ Two places count, with the same numbers:
 |---|---|---|---|
 | discovery | `/.well-known/*`, and `POST /mcp` without a credential | `oauth.rateLimit.discoveryPerMinute` | 600 per minute |
 | sign-in | `/oauth2/auth`, `/login`, `/callback`, `/consent`, `/error` | `oauth.rateLimit.signInPerMinute` | 300 per minute |
+| sign-in starts | `/oauth2/auth` without a login or consent verifier (the first request of a sign-in, which writes a ticket into Valkey) | `oauth.rateLimit.signInStartsPerMinute` | 40 per minute per public address (per **/48** for an IPv6 caller), counted in `ambit-auth` only; private and shared addresses (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7, loopback) are not counted, because many callers can share one |
 | token | `/oauth2/token`, `/oauth2/revoke` | `oauth.rateLimit.tokenPerMinute` | 600 per minute |
 | bearer | `POST`, `GET` and `DELETE` `/mcp` with a bearer token in the shape of a JWT and no `x-api-key` (the calls of a platform's people) | `oauth.rateLimit.bearerPerMinute` | 1,200 per minute per address (keys and every other call to the MCP URL keep 120, `frontDoor.rateLimit.perSourcePerMinute`; the count per token, 600, stays: [Rate limits](front-door.md#rate-limits)) |
 | registration | `/register` | `oauth.registration.dynamic.perSourcePerHour` | 10 per hour per address (per **/48** for an IPv6 caller, in `ambit-auth`) |

@@ -577,6 +577,23 @@ grep -q 'requests_per_unit: 1200' <<<"$bearer_old" || { echo "FAIL chart: a rele
 MSG='oauth.rateLimit.bearerPerMinute must be a whole number' refuse "no bearer limit" --set oauth.rateLimit.bearerPerMinute=0
 MSG='oauth.rateLimit.bearerPerMinute must be a whole number' refuse "a bearer limit that the ratelimit service cannot hold" --set oauth.rateLimit.bearerPerMinute=4294967296
 MSG='oauth.rateLimit.bearerPerMinute must be a whole number' refuse "a fractional bearer limit" --set oauth.rateLimit.bearerPerMinute=1200.5
+starts_old=$(oat --set oauth.rateLimit.signInStartsPerMinute=null)
+grep -q 'AMBIT_AUTH_SIGNIN_STARTS_PER_MINUTE, value: "40"' <<<"$starts_old" || { echo "FAIL chart: a release from before signInStartsPerMinute (--reuse-values has no such value) must give ambit-auth 40"; exit 1; }
+grep -q 'AMBIT_AUTH_SIGNIN_STARTS_PER_MINUTE, value: "7"' <<<"$(oat --set oauth.rateLimit.signInStartsPerMinute=7)" || { echo "FAIL chart: oauth.rateLimit.signInStartsPerMinute must reach ambit-auth"; exit 1; }
+MSG='oauth.rateLimit.signInStartsPerMinute must be a whole number' refuse "no sign-in start limit" --set oauth.rateLimit.signInStartsPerMinute=0
+MSG='oauth.rateLimit.signInStartsPerMinute must be a whole number' refuse "a fractional sign-in start limit" --set oauth.rateLimit.signInStartsPerMinute=40.5
+vk_args() { grep -o 'args: \[--save, "", --appendonly, "no", --maxmemory, [^]]*\]' <<<"$1"; }
+[ "$(vk_args "$(oat)")" = 'args: [--save, "", --appendonly, "no", --maxmemory, "96mb", --maxmemory-policy, "volatile-ttl"]' ] || { echo "FAIL chart: the bundled Valkey must default to 96mb and volatile-ttl: $(vk_args "$(oat)")"; exit 1; }
+[ "$(vk_args "$(oat --set limits.valkey.maxMemory=127mb --set limits.valkey.maxMemoryPolicy=noeviction)")" = 'args: [--save, "", --appendonly, "no", --maxmemory, "127mb", --maxmemory-policy, "noeviction"]' ] || { echo "FAIL chart: limits.valkey.maxMemory 127mb and maxMemoryPolicy noeviction must reach Valkey"; exit 1; }
+MSG='limits.valkey.maxMemory must be a size' refuse "a Valkey memory size without a unit" --set limits.valkey.maxMemory=96
+MSG='limits.valkey.maxMemory must be a size' refuse "a Valkey memory size in Kubernetes units" --set limits.valkey.maxMemory=96Mi
+MSG='below the container' refuse "a Valkey memory size at the container limit" --set limits.valkey.maxMemory=128mb
+MSG='below the container' refuse "a Valkey memory size above the container limit" --set limits.valkey.maxMemory=200mb
+MSG='below the container' refuse "a Valkey memory size of 1gb" --set limits.valkey.maxMemory=1gb
+MSG='below the container' refuse "a Valkey memory size of 131072kb" --set limits.valkey.maxMemory=131072kb
+for pol in volatile-lru volatile-lfu volatile-random allkeys-lru allkeys-lfu allkeys-random lru; do
+  MSG='limits.valkey.maxMemoryPolicy must be volatile-ttl' refuse "the Valkey policy $pol" --set limits.valkey.maxMemoryPolicy=$pol
+done
 MSG='lower-case host name' refuse "a wildcard registration host" --set 'oauth.registration.dynamic.redirectHosts={*.example.com}'
 MSG='lower-case host name' refuse "a registration host with a scheme" --set 'oauth.registration.dynamic.redirectHosts={https://chatgpt.com}'
 MSG='optional path' refuse "a registration path with a dot segment" --set 'oauth.registration.dynamic.redirectHosts={chatgpt.com/a/../b}'

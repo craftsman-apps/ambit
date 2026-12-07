@@ -235,6 +235,11 @@ an MCP request that way). The first two limits are per minute (a fixed window th
   they are refused with 403. If the ratelimit service answers but **Valkey is down**, the service reports its error as HTTP
   400, and the front door refuses every request with 400 until Valkey is back (and for a few seconds after, while the service reconnects), whatever `failureMode` says. If Valkey is slow
   instead of failed, the check waits 2 seconds and then follows `failureMode`.
+- **A full Valkey.** The bundled Valkey may use `limits.valkey.maxMemory` (96mb) and then removes the keys that expire soonest
+  (`limits.valkey.maxMemoryPolicy: volatile-ttl`): the minute counters and the OAuth sign-in tickets go before the day budget
+  counters. **During a flood that fills Valkey, the minute rate limits can restart early**: a caller whose counter for the
+  current minute was removed gets a full minute's limit again. The day budgets keep their counts. With `noeviction`, Valkey
+  refuses new writes when it is full, and the front door refuses every request with 400, as when Valkey is down.
 - **A flood is still read by the limiter.** Every request, also one that is already over its limit, costs one call to the
   ratelimit service and one operation in Valkey. The limit makes a flood cheap for the gateway pods and for the MCP servers,
   not free for the ratelimit service. The edge limits above are the place to stop the volume itself.

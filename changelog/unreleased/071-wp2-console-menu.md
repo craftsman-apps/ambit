@@ -1,0 +1,3 @@
+- The console menu is drawn above the page content on every page. Before, on the Overview at about 1040 pixels wide, the page could cover the page list.
+- From 768 to 1279 pixels wide, the **Expand menu** button docks the page list beside the page, and **Collapse menu** returns to the rail. The console remembers the choice for this width and for the wide layout separately.
+- The submit button of a create form that still has something to fill in is now an outline with blue text, so its label passes the WCAG AA contrast (it was dimmed).

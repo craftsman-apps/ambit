@@ -245,6 +245,141 @@ test.describe("menu: collapse and resize (1280 px)", () => {
   });
 });
 
+test.describe("menu: expand in the middle layout (768 to 1279 px, issue 707)", () => {
+  const expand = (page: Page) => menu(page).getByRole("button", { name: "Expand menu" });
+  const collapse = (page: Page) => menu(page).getByRole("button", { name: "Collapse menu" });
+  const mainWidth = (page: Page) => page.locator("main").evaluate((m) => m.getBoundingClientRect().width);
+
+  test("the button is in the rail; Expand docks the page list beside the page, Collapse returns to the rail", async ({ page }) => {
+    await open(page, "/models", TABLET);
+    await expect(page.locator("#menu-pages")).toHaveCount(0);
+    await expect(expand(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(expand(page)).toHaveAttribute("aria-controls", "menu-pages");
+    const rail = await mainWidth(page);
+    await expand(page).click();
+    await expect(page.locator("#menu-pages")).toBeVisible();
+    await expect(pages(page)).toHaveText([/^Overview/, /^Models/, /^Access rules/, /^MCP servers/, /^Budgets/]);
+    await expect(collapse(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(menu(page).getByRole("separator")).toHaveCount(0);
+    expect(await mainWidth(page)).toBeLessThan(rail);
+    await collapse(page).click();
+    await expect(page.locator("#menu-pages")).toHaveCount(0);
+    expect(await mainWidth(page)).toBe(rail);
+    await section(page, "Evidence").click();
+    await expect(page.locator("#menu-layer")).toBeVisible();
+  });
+
+  test("it works from the keyboard, and the focus stays on the button", async ({ page }) => {
+    await open(page, "/models", TABLET);
+    await expand(page).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#menu-pages")).toBeVisible();
+    await expect(collapse(page)).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(page.locator("#menu-pages")).toHaveCount(0);
+    await expect(expand(page)).toBeFocused();
+  });
+
+  test("the state is kept after a reload, in both states", async ({ page }) => {
+    await open(page, "/models", TABLET);
+    await expand(page).click();
+    await page.reload();
+    await expect(page.locator("#menu-pages")).toBeVisible();
+    await expect(collapse(page)).toBeVisible();
+    await collapse(page).click();
+    await page.reload();
+    await expect(page.locator("#menu-pages")).toHaveCount(0);
+    await expect(expand(page)).toBeVisible();
+  });
+
+  test("at 768 px with the list docked, no page scrolls sideways", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("ambit-menu-tablet", JSON.stringify({ width: 208, collapsed: false })));
+    await page.setViewportSize({ width: 768, height: 800 });
+    await mock(page);
+    for (const path of ["/", "/models", "/access-rules?rule=eng", "/servers", "/servers/new", "/budgets", "/audit", "/usage", "/savings", "/connections", "/keys", "/agents",
+      "/settings/sign-in", "/settings/apps", "/settings/keys", "/settings/service-accounts", "/settings/offboarding", "/settings/evidence", "/settings/dependencies"]) {
+      await page.goto(path);
+      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      await expect(page.locator("#menu-pages")).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      const wide = await page.evaluate(() => [...document.body.querySelectorAll("*")].filter((e) => e.getBoundingClientRect().right > innerWidth + 1 && !(function clipped(n: Element | null): boolean { return !!n && n !== document.body && (getComputedStyle(n).overflowX !== "visible" || clipped(n.parentElement)); })(e.parentElement)).slice(0, 3).map((e) => `${e.tagName}.${String((e as HTMLElement).className).slice(0, 50)}`));
+      expect(await noSidewaysScroll(page), `${path} scrolls sideways; wider than the window: ${wide.join(" | ")}`).toBe(true);
+    }
+  });
+
+  test("a pinned layer is gone after a resize through a docked layout", async ({ page }) => {
+    await page.addInitScript(() => { if (!localStorage.getItem("ambit-menu-tablet")) localStorage.setItem("ambit-menu-tablet", JSON.stringify({ width: 208, collapsed: false })); });
+    await open(page, "/models", WIDE);
+    await collapse(page).click();
+    await section(page, "Evidence").click();
+    await expect(page.locator("#menu-layer")).toBeVisible();
+    await page.setViewportSize(TABLET); // docked here
+    await expect(page.locator("#menu-pages")).toBeVisible();
+    await expect(section(page, "Evidence")).toBeFocused(); // the layer had the focus: it moves to the button, not to <body>
+    await page.setViewportSize(WIDE);
+    await expect(page.locator("#menu-layer")).toHaveCount(0);
+    await expect(section(page, "Evidence")).toBeFocused();
+  });
+
+  test("an open layer closes when the list is docked", async ({ page }) => {
+    await open(page, "/models", TABLET);
+    await section(page, "Evidence").click();
+    await expect(page.locator("#menu-layer")).toBeVisible();
+    await expand(page).click();
+    await expect(page.locator("#menu-layer")).toHaveCount(0);
+    await expect(page.locator("#menu-pages")).toBeVisible();
+  });
+
+  test("the middle and the wide layout save their state apart", async ({ page }) => {
+    await open(page, "/models", TABLET);
+    await expand(page).click();
+    expect(await saved(page, "ambit-menu")).toBeNull();
+    expect(JSON.parse((await saved(page, "ambit-menu-tablet"))!).collapsed).toBe(false);
+    // Wide is open by default, whatever the middle layout says; collapsing there does not change the middle one.
+    await page.setViewportSize(WIDE);
+    await expect(collapse(page)).toBeVisible();
+    await collapse(page).click();
+    await expect(page.locator("#menu-pages")).toHaveCount(0);
+    await page.setViewportSize(TABLET);
+    await expect(page.locator("#menu-pages")).toBeVisible();
+    await collapse(page).click();
+    await page.setViewportSize(WIDE);
+    await expect(page.locator("#menu-pages")).toHaveCount(0);
+    expect(JSON.parse((await saved(page, "ambit-menu"))!).collapsed).toBe(true);
+  });
+
+  test("a stored width out of range is clamped, in both layouts", async ({ page }) => {
+    await page.addInitScript(() => { localStorage.setItem("ambit-menu", '{"width":5000,"collapsed":false}'); localStorage.setItem("ambit-menu-tablet", '{"width":5000,"collapsed":false}'); });
+    await open(page, "/models", WIDE);
+    await expect(menu(page).getByRole("separator", { name: "Resize menu" })).toHaveAttribute("aria-valuenow", "320");
+    expect((await page.locator("#menu-pages").boundingBox())!.width).toBe(320);
+    await page.setViewportSize(TABLET);
+    expect((await page.locator("#menu-pages").boundingBox())!.width).toBe(320);
+    expect(await noSidewaysScroll(page)).toBe(true);
+  });
+
+  test("the right column drawer covers the rail and the docked list", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("ambit-menu-tablet", JSON.stringify({ width: 208, collapsed: false })));
+    await open(page, "/access-rules", TABLET);
+    await page.getByRole("row", { name: /eng/ }).click();
+    await expect(page.getByRole("dialog", { name: "Rule details" })).toBeVisible();
+    for (const x of [30, 150]) expect(await page.evaluate((px) => document.elementFromPoint(px, 400)?.getAttribute("data-testid"), x)).toBe("drawer-scrim");
+  });
+
+  test("a damaged saved value is ignored: the rail", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("ambit-menu-tablet", '{"collapsed":"no"}'));
+    await open(page, "/models", TABLET);
+    await expect(expand(page)).toBeVisible();
+  });
+
+  test("the phone drawer has no expand button", async ({ page }) => {
+    await open(page, "/models", PHONE);
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "Menu" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^(Expand|Collapse) menu$/ })).toHaveCount(0);
+  });
+});
+
 test.describe("menu: layers (rail only)", () => {
   async function checkLayer(page: Page, size: { width: number; height: number }, collapse: boolean, how: "click" | "enter" | "tap") {
     await open(page, "/models", size);
@@ -280,9 +415,8 @@ test.describe("menu: layers (rail only)", () => {
     test("tablet width: the layer opens on tap", async ({ page }) => checkLayer(page, TABLET, false, "tap"));
   });
 
-  test("tablet width: no collapse button and no resize handle; a click outside closes the layer", async ({ page }) => {
+  test("tablet width: no resize handle; a click outside closes the layer", async ({ page }) => {
     await open(page, "/models", TABLET);
-    await expect(menu(page).getByRole("button", { name: /menu$/ })).toHaveCount(0);
     await expect(menu(page).getByRole("separator")).toHaveCount(0);
     await section(page, "Govern").click();
     await expect(page.locator("#menu-layer")).toBeVisible();

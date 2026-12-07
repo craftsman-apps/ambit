@@ -33,7 +33,7 @@ export function ModelsPage() {
           {admin && adding && <AddModel onDone={() => setAdding(false)} />}
           {admin && <UnfinishedModels />}
           {q.isError && <p className="text-bad">{q.error.message}</p>}
-          <div className="overflow-x-auto"><table className="w-full border-collapse">
+          <div className="relative overflow-x-auto"><table className="w-full border-collapse"> {/* relative: the sr-only header cell is absolute and must be clipped by this box */}
             <thead>
               <tr className="border-b border-line text-left font-mono text-label uppercase tracking-[.1em] text-muted">
                 <th className={th}>Model</th><th className={th}>Name clients send</th>

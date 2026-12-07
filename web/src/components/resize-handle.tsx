@@ -34,7 +34,7 @@ export function ResizeHandle({ label, value, min, max, grow, collapsible, onSize
     <div role="separator" aria-orientation="vertical" aria-label={label} aria-valuenow={value} aria-valuemin={collapsible ? 0 : min} aria-valuemax={max}
       aria-valuetext={valueText} tabIndex={0} data-testid="resize-handle"
       onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onKeyDown={key} onDoubleClick={onReset}
-      className={cn("group absolute inset-y-0 z-20 w-2 cursor-col-resize touch-none outline-none", className)}>
+      className={cn("group absolute inset-y-0 z-(--z-handle) w-2 cursor-col-resize touch-none outline-none", className)}>
       <span className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-transparent transition-colors group-hover:bg-accent group-focus-visible:w-0.5 group-focus-visible:bg-accent group-active:bg-accent" />
     </div>
   );

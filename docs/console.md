@@ -127,11 +127,21 @@ On a screen 1280 pixels wide or wider:
 - The edge is a control you can reach with the keyboard (it is named "Resize menu"): the arrow keys change the width by 16 pixels (64 with Shift), Home and End go to the smallest and the largest width.
 - **Collapse menu** (the button under the logo), or dragging the edge below the smallest width, hides the page list. Only the rail stays. **Expand menu** or dragging the rail open brings it back.
 
-Ambit remembers the width and the collapsed state in this browser (local storage). Another browser, or another computer, starts with the defaults.
+On a screen 768 to 1279 pixels wide, the menu starts as a rail, and the same button, **Expand menu**, docks the page list beside the page (the page becomes narrower; the list has the default width and no resize edge). **Collapse menu** returns to the rail with layers. The button says which state it is in (`aria-expanded`) and controls the page list (`aria-controls`); Enter or Space press it, and the focus stays on it.
 
-When the page list is hidden, choose a section button to see its pages in a **layer** over the page. Click it, tap it, or press Enter on it: it does not need the mouse to hover. Esc closes the layer and puts the focus back on the section button; choosing a page, clicking outside or moving the focus out of the layer also closes it. Hovering over a rail button shows its name in a tooltip; Esc hides the tooltip.
+Ambit remembers the state in this browser (local storage), **separately for the two widths**: collapsing the menu on a laptop does not change a wide monitor, and the other way round. It also remembers the width of the wide menu. Another browser, or another computer, starts with the defaults: open at 1280 pixels and wider, a rail from 768 to 1279 pixels.
+
+When the page list is hidden (the rail), choose a section button to see its pages in a **layer** over the page. Click it, tap it, or press Enter on it: it does not need the mouse to hover. Esc closes the layer and puts the focus back on the section button; choosing a page, clicking outside or moving the focus out of the layer also closes it. Hovering over a rail button shows its name in a tooltip; Esc hides the tooltip.
 
 ![The console at 1024 pixels wide: only the rail is shown, and the pages of Evidence (Audit, Usage, Savings) are open in a layer over the page.](assets/console/menu-rail.png)
+
+![The same screen in the dark color mode.](assets/console/menu-rail-dark.png)
+
+The layer, the Help and Account panels and the tooltips are always above the page content, on every page and every width.
+
+![The console at 1024 pixels wide with the menu expanded: the page list of Govern is docked beside the Access rules page.](assets/console/menu-expanded.png)
+
+![The same screen in the dark color mode.](assets/console/menu-expanded-dark.png)
 
 ## Help and account
 
@@ -149,7 +159,7 @@ Esc closes either panel.
 | Width | Menu | Right column of a list page |
 |---|---|---|
 | 1280 pixels and wider | Open; you can resize and collapse it | Beside the list; you can resize it |
-| 768 to 1279 pixels | A rail; the pages of a section open in a layer | A drawer over the list, with a close button |
+| 768 to 1279 pixels | A rail; the pages of a section open in a layer. **Expand menu** docks the list beside the page | A drawer over the list, with a close button |
 | Under 768 pixels | A **Menu** button in the top bar opens a drawer | Below the list |
 
 - **The right column** (on Access rules: the details of a rule; on MCP servers: the requests that wait for an approver) is resizable like the menu. Drag its left edge, or focus it ("Resize rule details") and use the arrow keys; double-click resets it. Its width is remembered for each kind of column, not for each page.

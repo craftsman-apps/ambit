@@ -82,7 +82,7 @@ export function GroupField({ value, onChange, known }: { value: string[]; onChan
             autoComplete="off" onChange={(e) => edit(e.target.value)} onKeyDown={onKeyDown} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} />
         </div>
         <ul id={listId} role="listbox" aria-label="Known groups" hidden={!showList}
-          className="absolute z-10 mt-1 max-h-60 w-full overflow-auto rounded-md border border-line bg-surface py-1 shadow-md">
+          className="absolute z-(--z-raised) mt-1 max-h-60 w-full overflow-auto rounded-md border border-line bg-surface py-1 shadow-md">
           {showList && rows.map((n, i) => (
             <li key={n} id={`${id}-opt-${i}`} role="option" aria-selected={i === active}
               className={`cursor-pointer px-2.5 py-1 font-mono text-body ${i === active ? "bg-selected" : ""}`}

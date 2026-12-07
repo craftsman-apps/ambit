@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { useConfig, useMe, type Me } from "@/api";
 import { Button } from "@/components/ui/button";
@@ -96,7 +96,7 @@ function Tip({ text, children }: { text: string; children: ReactNode }) {
       onFocus={(e) => e.target.matches(":focus-visible") && show()} onBlur={() => setAt(null)}>
       {children}
       {at && (
-        <span role="tooltip" style={{ left: at.x, top: at.y }} className="fixed z-60 -translate-y-1/2 pl-2">
+        <span role="tooltip" style={{ left: at.x, top: at.y }} className="fixed z-(--z-tooltip) -translate-y-1/2 pl-2">
           <span className="block whitespace-nowrap rounded-md bg-tip px-2.5 py-1 text-small font-medium text-tip-ink shadow-lg">{text}</span>
         </span>
       )}
@@ -166,7 +166,7 @@ function RailPanel({ label, icon: Icon, children, onOpen }: { label: string; ico
         </button>
       </Tip>
       {open && (
-        <div id={id} className="absolute bottom-0 left-[calc(100%+8px)] z-40 w-[min(260px,calc(100vw-88px))] rounded-lg border border-line bg-surface p-3 text-body shadow-xl"
+        <div id={id} className="absolute bottom-0 left-[calc(100%+8px)] z-(--z-rail-panel) w-[min(260px,calc(100vw-88px))] rounded-lg border border-line bg-surface p-3 text-body shadow-xl"
           onClick={(e) => (e.target as HTMLElement).closest("a") && setOpen(false)}>
           {children}
         </div>
@@ -230,7 +230,8 @@ type Saved = { width: number; collapsed: boolean };
 const isSaved = (v: unknown): v is Saved =>
   !!v && typeof v === "object" && isNumber((v as Saved).width) && typeof (v as Saved).collapsed === "boolean";
 
-// wide: the saved width and state. tablet: always the rail (page lists open as layers). drawer: both columns, in a dialog.
+// wide: the saved width and state. tablet: the rail (page lists open as layers) until the person expands it; the state is saved
+// apart from the wide one (#707) and the list has the default width. drawer: both columns, in a dialog.
 export type MenuMode = "wide" | "tablet" | "drawer";
 
 export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode; onNavigate?: () => void; onClose?: () => void }) {
@@ -239,19 +240,30 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
   const path = useRouterState({ select: (s) => s.location.pathname });
   const current = sectionOf(path);
   const [last, setLast] = useStored<SectionId>("ambit-menu-section", "govern", isSection);
-  const [saved, setSaved] = useStored<Saved>("ambit-menu", { width: DEFAULT, collapsed: false }, isSaved);
+  const [savedWide, setSavedWide] = useStored<Saved>("ambit-menu", { width: DEFAULT, collapsed: false }, isSaved);
+  const [savedTablet, setSavedTablet] = useStored<Saved>("ambit-menu-tablet", { width: DEFAULT, collapsed: true }, isSaved);
+  const [saved, setSaved] = mode === "tablet" ? [savedTablet, setSavedTablet] : [savedWide, setSavedWide];
   const [shown, setShown] = useState<SectionId>(current ?? last);
   const [layer, setLayer] = useState<{ sec: SectionId; pinned: boolean } | null>(null);
   const nav = useRef<HTMLElement>(null);
   const layerBox = useRef<HTMLDivElement>(null);
   const buttons = useRef<Partial<Record<SectionId, HTMLButtonElement | null>>>({});
 
-  const collapsed = mode === "tablet" || (mode === "wide" && saved.collapsed);
-  const width = mode === "drawer" ? 248 : saved.width;
+  const collapsed = mode !== "drawer" && saved.collapsed;
+  const width = mode === "drawer" ? 248 : clamp(saved.width, MIN, MAX); // a stored value out of range (an edited or damaged one) cannot hide the page
   const sections = SECTIONS.filter((s) => !s.admin || me?.role === "admin");
 
   // The section of the current page is the one shown, after every navigation (rule 1 of #493).
   useEffect(() => { setLayer(null); if (current) setShown(current); }, [path, current]);
+  // A layer does not outlive a change of layout or of the docked state. When the focus was in it, the layer's removal drops the
+  // focus to <body>: it goes to the section button first, as Esc does.
+  const focusInLayer = useRef(false);
+  useLayoutEffect(() => {
+    if (layer && focusInLayer.current) buttons.current[layer.sec]?.focus();
+    focusInLayer.current = false;
+    setLayer(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, collapsed]);
   useEffect(() => {
     if (layer?.pinned) layerBox.current?.querySelector<HTMLElement>("a")?.focus();
   }, [layer?.sec, layer?.pinned]);
@@ -279,15 +291,15 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
   const large = mode === "drawer";
 
   return (
-    <nav ref={nav} aria-label="Console" className={cn("relative flex h-full bg-sunken", mode === "drawer" ? "w-full" : "sticky top-0 h-dvh shrink-0 border-r border-line")}
+    <nav ref={nav} aria-label="Console" className={cn("relative flex h-full bg-sunken", mode === "drawer" ? "w-full" : "sticky top-0 z-(--z-menu) h-dvh shrink-0 border-r border-line")}
       onMouseLeave={() => setLayer((l) => (l && !l.pinned ? null : l))}
 >
       <div className="flex w-16 shrink-0 flex-col items-center border-r border-line pb-2.5">
         <div className="flex h-[52px] items-center"><Mark /></div>
-        {mode === "wide" && (
+        {mode !== "drawer" && (
           <Tip text={collapsed ? "Expand menu" : "Collapse menu"}>
             <button type="button" aria-label={collapsed ? "Expand menu" : "Collapse menu"} aria-expanded={!collapsed} aria-controls="menu-pages"
-              className={railButton} onClick={() => setSaved({ ...saved, collapsed: !collapsed })}>
+              className={railButton} onClick={() => { setLayer(null); setSaved({ ...saved, collapsed: !collapsed }); }}>
               {collapsed ? <PanelLeftOpenIcon className="size-[18px]" /> : <PanelLeftCloseIcon className="size-[18px]" />}
             </button>
           </Tip>
@@ -337,8 +349,9 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
       )}
 
       {collapsed && layer && (
-        <div id="menu-layer" ref={layerBox} className="absolute inset-y-0 left-16 z-30 w-[220px] overflow-y-auto border-r border-line bg-sunken pb-3 shadow-xl"
+        <div id="menu-layer" ref={layerBox} onFocus={() => { focusInLayer.current = true; }} className="absolute inset-y-0 left-16 z-(--z-menu) w-[220px] overflow-y-auto border-r border-line bg-sunken pb-3 shadow-xl"
           onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) focusInLayer.current = false;
             if (layer.pinned && !e.currentTarget.contains(e.relatedTarget as Node) && e.relatedTarget !== buttons.current[layer.sec]) setLayer(null);
           }}>
           <PageLinks section={section} badges={badges} onNavigate={done} large={false} />

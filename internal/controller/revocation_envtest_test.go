@@ -10,6 +10,7 @@ import (
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -216,9 +217,9 @@ func longGroups() []string {
 // fields too large (the access log has room for one attribute of ambit.wouldRefuse). With verdict, agentgateway then
 // accepts the access log, so only the look before the authorization step can stop the relaxing. The relaxed
 // authorization (every signed-in request allowed) must never be written: the waiting pass ends, and the next one
-// decides AuditTooLarge and keeps enforcing. Rule eng grants the models gemma and other with groups; start: the Models
-// that exist at the start.
-func auditTooLargeDuringSwitch(t *testing.T, ns string, groups, start []string, verdict bool, change func(ctx context.Context) error) {
+// decides AuditTooLarge and keeps enforcing (its expressions contain marker). Rule eng grants the models gemma and other
+// with groups; start: the Models that exist at the start.
+func auditTooLargeDuringSwitch(t *testing.T, ns string, groups, start []string, verdict bool, marker string, change func(ctx context.Context) error) {
 	t.Helper()
 	namespace(t, ns)
 	ctx := t.Context()
@@ -289,7 +290,7 @@ func auditTooLargeDuringSwitch(t *testing.T, ns string, groups, start []string, 
 	next := reconcileAsync(r)
 	for _, m := range []string{"gemma", "other"} {
 		eventually(t, "the current rules are enforced", func() error {
-			if e, err := modelExpr(ctx, ns, m); err != nil || !strings.Contains(e, "team-with-a-long-group-name-0299") {
+			if e, err := modelExpr(ctx, ns, m); err != nil || !strings.Contains(e, marker) {
 				return fmt.Errorf("expression of %s %.200s: %v", m, e, err)
 			}
 			return nil
@@ -327,7 +328,7 @@ func gemmaLike(ns, name string) *v1.Model {
 func TestRuleEditThatMakesAuditTooLargeEndsTheSwitchToAudit(t *testing.T) {
 	needEnv(t)
 	ns := "ambit-revoke-audit-too-large"
-	auditTooLargeDuringSwitch(t, ns, []string{"eng"}, []string{"gemma", "other"}, false, func(ctx context.Context) error {
+	auditTooLargeDuringSwitch(t, ns, []string{"eng"}, []string{"gemma", "other"}, false, "team-with-a-long-group-name-0299", func(ctx context.Context) error {
 		var eng v1.AccessRule
 		if err := envClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "eng"}, &eng); err != nil {
 			return err
@@ -341,7 +342,7 @@ func TestRuleEditThatMakesAuditTooLargeEndsTheSwitchToAudit(t *testing.T) {
 func TestNewRuleThatMakesAuditTooLargeEndsTheSwitchToAudit(t *testing.T) {
 	needEnv(t)
 	ns := "ambit-revoke-audit-new-rule"
-	auditTooLargeDuringSwitch(t, ns, []string{"eng"}, []string{"gemma", "other"}, false, func(ctx context.Context) error {
+	auditTooLargeDuringSwitch(t, ns, []string{"eng"}, []string{"gemma", "other"}, false, "team-with-a-long-group-name-0299", func(ctx context.Context) error {
 		return envClient.Create(ctx, &v1.AccessRule{ObjectMeta: metav1.ObjectMeta{Name: "big", Namespace: ns},
 			Spec: v1.AccessRuleSpec{Groups: longGroups(), Models: []string{"gemma", "other"}}})
 	})
@@ -352,9 +353,69 @@ func TestNewRuleThatMakesAuditTooLargeEndsTheSwitchToAudit(t *testing.T) {
 func TestNewModelThatMakesAuditTooLargeStopsTheRelaxing(t *testing.T) {
 	needEnv(t)
 	ns := "ambit-revoke-audit-new-model"
-	auditTooLargeDuringSwitch(t, ns, append([]string{"eng"}, longGroups()...), []string{"gemma"}, true, func(ctx context.Context) error {
+	auditTooLargeDuringSwitch(t, ns, append([]string{"eng"}, longGroups()...), []string{"gemma"}, true, "team-with-a-long-group-name-0299", func(ctx context.Context) error {
 		return envClient.Create(ctx, gemmaLike(ns, "other"))
 	})
+}
+
+// An edit of the access-log base adds an attribute: no room is left for ambit.wouldRefuse. agentgateway accepts the
+// access log right after it (envtest has no garbage collector: the policy stays), and the look before the
+// authorization step ends the pass.
+func TestAccessLogBaseEditThatMakesAuditTooLargeStopsTheRelaxing(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-revoke-audit-base"
+	auditTooLargeDuringSwitch(t, ns, []string{"eng"}, []string{"gemma", "other"}, true, `"eng"`, func(ctx context.Context) error {
+		var base corev1.ConfigMap
+		if err := envClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: AccessLogBase}, &base); err != nil {
+			return err
+		}
+		for k, v := range base.Data {
+			base.Data[k] = strings.Replace(v, "      add:\n", "      add:\n        - { name: one-more, expression: \"jwt.email\" }\n", 1)
+		}
+		return envClient.Update(ctx, &base)
+	})
+}
+
+// The key of a type-LLM router's classifier appears during the wait: the router is compiled from now on, and adds a
+// branch to the audit fields. agentgateway accepts the access log right after it, and the look before the
+// authorization step ends the pass before anything is relaxed.
+func TestClassifierKeyDuringTheAuditWaitStopsTheRelaxing(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-revoke-audit-classifier"
+	namespace(t, ns)
+	createBase(t, ns)
+	ctx := t.Context()
+	for _, o := range []client.Object{routerDeployment(ns), gemmaLike(ns, "gemma"),
+		&v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "local", Namespace: ns}, Spec: v1.ModelSpec{Provider: "OpenAI", Model: "qwen", BaseURL: "http://vllm:8000/v1", CredentialsRef: &v1.SecretRef{Name: "ambit-llm-local"}}},
+		&v1.ModelRouter{ObjectMeta: metav1.ObjectMeta{Name: "auto", Namespace: ns}, Spec: llmSpec("gemma", "local", "coding")},
+		&v1.AccessRule{ObjectMeta: metav1.ObjectMeta{Name: "eng", Namespace: ns}, Spec: v1.AccessRuleSpec{Groups: []string{"eng"}, Models: []string{"gemma", "auto"}}},
+	} {
+		if err := envClient.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, AccessMode: "audit",
+		Classifier: Classifier{Deployment: "ambit-router", Replicas: 2}, Activation: &Activation{Timeout: 20 * time.Second, Poll: 50 * time.Millisecond}}
+	done := reconcileAsync(r)
+	eventually(t, "the access log of audit mode is written", func() error {
+		p, err := accessLogOf(ctx, ns)
+		if err == nil && attributes(p)["ambit.accessMode"] != `"audit"` {
+			return fmt.Errorf("access log %v", attributes(p))
+		}
+		return err
+	})
+	if err := envClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ambit-llm-local", Namespace: ns},
+		Data: map[string][]byte{"Authorization": []byte("sk-local")}}); err != nil {
+		t.Fatal(err)
+	}
+	playAgentgateway(t, ns, "AgentgatewayPolicy", AccessLogPolicy)
+	stays(t, "nothing is relaxed", func() error {
+		if e, err := modelExpr(ctx, ns, "gemma"); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("authorization written (%s): %v", e, err)
+		}
+		return nil
+	})
+	wait(t, done) // ended to start again, not by the timeout of 20 s
 }
 
 // rulesUnreadable is the API server failing every read of the AccessRules after the first one (the read at the start of

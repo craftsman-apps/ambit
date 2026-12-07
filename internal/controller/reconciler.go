@@ -391,7 +391,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			return reconcile.Result{}, err
 		default:
 			res.Objects = RelaxForAudit(res, refused, func(a *Result) { CompileRouters(routers.Items, models.Items, a, r.Route, refused, ci) })
-			inputs = auditInputs(models.Items, routers.Items, budgets.Items, base)
+			inputs = auditInputs(models.Items, routers.Items, budgets.Items, base, ci)
 		}
 	}
 	// The reasons of refusals (#564). A change of the offboarded or stopped lists is written first, with the rules still in
@@ -471,14 +471,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 				case err != nil:
 					return nil, err
 				case changed:
-					return nil, fmt.Errorf("%w: a Model, ModelRouter or Budget, or the access-log base, changed", errRulesRevoked)
+					return nil, fmt.Errorf("%w: a Model, ModelRouter, Budget or classifier key, ambit-router, or the access-log base changed", errRulesRevoked)
 				}
 				switch waiting, err := r.accessLogActive(ctx, logWritten); {
 				case err != nil:
 					return nil, err
 				case waiting != "":
 					notRelaxed = true
-					return nil, &stalledError{msg: waiting}
+					return nil, &stalledError{msg: "audit-only mode does not relax the authorization before the access log is active: " + waiting}
 				}
 			}
 			applyFailed, w, err = r.applyAll(ctx, res.Objects, conds)

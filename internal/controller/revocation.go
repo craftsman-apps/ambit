@@ -142,9 +142,14 @@ func (r *Reconciler) sleepWatching(ctx context.Context, d time.Duration) error {
 }
 
 // auditInputs is what the audit fields and their room are made of besides the AccessRules (#446): "<Kind>/<name>" ->
-// the uid and generation of each Model, ModelRouter and Budget, and baseID of the access-log base ("": none).
-func auditInputs(models []v1.Model, routers []v1.ModelRouter, budgets []v1.Budget, base string) map[string]string {
-	in := map[string]string{"ConfigMap/" + AccessLogBase: base}
+// the uid and generation of each Model, ModelRouter and Budget, baseID of the access-log base ("": none), and the
+// classifier side (whether ambit-router is installed, and which classifier Models have a key: a router of type LLM
+// is compiled only then).
+func auditInputs(models []v1.Model, routers []v1.ModelRouter, budgets []v1.Budget, base string, ci ClassifierInput) map[string]string {
+	in := map[string]string{"ConfigMap/" + AccessLogBase: base, "ambit-router": fmt.Sprint(ci.Installed)}
+	for m, ok := range ci.HasKey {
+		in["Key/"+m] = fmt.Sprint(ok)
+	}
 	for _, m := range models {
 		in["Model/"+m.Name] = fmt.Sprint(m.UID, "/", m.Generation)
 	}
@@ -176,7 +181,16 @@ func (r *Reconciler) auditInputsChanged(ctx context.Context, was map[string]stri
 	case !apierrors.IsNotFound(err):
 		return false, err
 	}
-	return !maps.Equal(was, auditInputs(models.Items, routers.Items, budgets.Items, id)), nil
+	dep, err := r.routerDeployment(ctx)
+	if err != nil {
+		return false, err
+	}
+	keys, err := r.readKeys(ctx, routers.Items, models.Items)
+	if err != nil {
+		return false, err
+	}
+	ci := ClassifierInput{Installed: dep != nil, HasKey: hasKeys(keys)}
+	return !maps.Equal(was, auditInputs(models.Items, routers.Items, budgets.Items, id, ci)), nil
 }
 
 // accessLogActive returns "" when the access log that this pass wrote (written: the result of the step "access log")

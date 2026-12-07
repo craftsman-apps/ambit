@@ -15,6 +15,9 @@ const familyOf = (pkg) => read(`../node_modules/@fontsource/${pkg}/400.css`).mat
 test('every font the homepage imports is named in a font-family declaration', () => {
   assert.deepEqual(unnamedFonts(read('../src/css/home.css'), familyOf), []);
 });
+test('every font the docs pages import (custom.css) is named in a font-family declaration', () => {
+  assert.deepEqual(unnamedFonts(read('../src/css/custom.css'), familyOf), []);
+});
 test('a font used only through a variable is reported', () => {
   const css = "@import '@fontsource/x/400.css';\n.a{--sans:'X Sans',sans-serif;font:17px var(--sans)}";
   assert.deepEqual(unnamedFonts(css, () => 'X Sans'), ['X Sans']);

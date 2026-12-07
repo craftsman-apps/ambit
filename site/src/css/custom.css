@@ -1,10 +1,12 @@
-@import '@fontsource/ibm-plex-sans/400.css';
-@import '@fontsource/ibm-plex-sans/500.css';
-@import '@fontsource/ibm-plex-sans/600.css';
-@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/hanken-grotesk/400.css';
+@import '@fontsource/hanken-grotesk/500.css';
+@import '@fontsource/hanken-grotesk/600.css';
+@import '@fontsource/hanken-grotesk/700.css';
+@import '@fontsource/martian-mono/400.css';
+@import '@fontsource/martian-mono/500.css';
 :root {
-  --ifm-font-family-base: 'IBM Plex Sans', -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif;
-  --ifm-font-family-monospace: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --ifm-font-family-base: 'Hanken Grotesk', ui-sans-serif, system-ui, -apple-system, sans-serif;   /* same fonts as the homepage (home.css) */
+  --ifm-font-family-monospace: 'Martian Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   --ifm-color-primary: #2563EB; --ifm-color-primary-dark: #1D4ED8; --ifm-color-primary-darker: #1E40AF;
   --ifm-color-primary-darkest: #1E3A8A; --ifm-color-primary-light: #3B82F6; --ifm-color-primary-lighter: #60A5FA;
   --ifm-color-primary-lightest: #93C5FD;
@@ -16,6 +18,9 @@
   --ifm-code-font-size: 82%;           /* about 14 px */
   --ifm-h1-font-size: 1.8rem;
 }
+/* The CSS minifier drops an @font-face that no font-family declaration names (see home.css); name both here. */
+body { font-family: 'Hanken Grotesk', var(--ifm-font-family-base); }
+code, pre, kbd { font-family: 'Martian Mono', var(--ifm-font-family-monospace); }
 .menu { font-size: 15px; }             /* sidebar 15 px */
 .table-of-contents { font-size: 13.5px; }
 [data-theme='dark'] {

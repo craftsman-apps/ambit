@@ -283,7 +283,7 @@ sha256sum --check --ignore-missing checksums.txt   # on macOS: shasum -a 256 --c
 **The console image.** The signature is bound to the release workflow. The command fails for an image that the workflow did not build on a `v*` tag:
 
 ```sh
-cosign verify ghcr.io/craftsman-apps/ambit-console:0.7.1 \
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.7.0 \
   --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -296,8 +296,8 @@ cosign verify ghcr.io/craftsman-apps/ambit-console:0.7.1 \
 The image also carries its SBOM and its build provenance in the registry. The cosign signature covers both, because they are part of the image that it signs:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.7.1 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.7.1 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.7.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.7.0 --format '{{ json .Provenance }}'
 ```
 
 Releases before 0.7.1 have no SBOM files on the release page; their images and CLI archives have the registry records and attestations described in [Compliance](compliance.md#supply-chain).

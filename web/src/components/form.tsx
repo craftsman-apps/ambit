@@ -146,7 +146,7 @@ export function SubmitBar({ label, verb, pending, problems, formError, onCancel,
     <div className="space-y-2">
       {formError && <p role="alert" className="rounded-md border border-bad p-2 text-bad" data-testid="form-error">{formError}</p>}
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="submit" className="w-auto border border-transparent data-[incomplete]:border-dashed data-[incomplete]:border-accent-text data-[incomplete]:bg-surface data-[incomplete]:text-accent-text" disabled={pending} data-incomplete={todo || undefined} aria-describedby={todo ? id : undefined}>{label}</Button>
+        <Button type="submit" className="w-auto border border-transparent data-[incomplete]:border-dashed data-[incomplete]:border-accent-text data-[incomplete]:bg-surface data-[incomplete]:text-accent-text data-[incomplete]:hover:bg-hover data-[incomplete]:hover:opacity-100" disabled={pending} data-incomplete={todo || undefined} aria-describedby={todo ? id : undefined}>{label}</Button>
         {onCancel && <Button type="button" variant="outline" className="w-auto" disabled={cancelDisabled} onClick={onCancel}>Cancel</Button>}
       </div>
       {todo && <p id={id} className="text-small text-muted" data-testid="still-to-do">To {verb}, still to do: {listLabels(problems)}.</p>}

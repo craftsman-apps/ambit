@@ -8,6 +8,168 @@ For upgrade steps in detail, read [docs/upgrading.md](docs/upgrading.md).
 
 Each pull request adds a file in changelog/unreleased/ (see its README); the release assembles them here.
 
+## 0.7.1 (2026-12-08)
+
+Ambit 0.7.1 is a small release after 0.7.0. It makes the upgrade path clearer (`ambit local up` on an older local
+install now stops and points to `ambit upgrade --local`), fixes the console menu on middle-width screens, adds an SBOM
+to every release, removes the Developer Preview requirement from the Google presets, and makes the experimental OAuth
+sign-in and audit-only mode checks stricter. **Read the upgrade notes: `ambit local up` and the OAuth sign-in steps
+behave differently.** The agents, the public front door, OAuth sign-in and the injection guard are still experimental.
+
+### What is new
+
+**Upgrade path and `ambit local up` on an existing install**
+
+- `ambit local up` on a local install whose charts are older than the CLI stops before it resets your settings. It
+  prints the installed and CLI versions, and `next: ambit upgrade --local`, and exits with 1.
+- `ambit local up` checks the chart version that is deployed, not a newer revision left pending by a stopped upgrade.
+  The `ambit upgrade --local` command it suggests repeats your `--name`, `--chart-repo` and `--kubeconfig`.
+- A CLI built with `go install github.com/craftsman-apps/ambit/cmd/ambit@v0.7.1` now reports its version (`ambit 0.7.1`),
+  so `ambit local up` works with it. Before, it reported `ambit dev`.
+- The upgrade guide starts with the two parts of Ambit (the CLI and the install), says that a 0.6.x CLI must be
+  updated first, and lists the three update commands.
+
+**Console menu**
+
+- The menu is drawn above the page content on every page. Before, on the Overview at about 1040 pixels wide, the page
+  could cover the page list.
+- From 768 to 1279 pixels wide, **Expand menu** docks the page list beside the page, and **Collapse menu** returns to
+  the rail. The console remembers the choice for this width and for the wide layout separately.
+- The submit button of a create form that still has something to fill in is now an outline with blue text, so its
+  label passes the WCAG AA contrast.
+
+**Supply chain and SBOM**
+
+- Every release has an SBOM (SPDX JSON) for each CLI archive and for each platform of the console image. The release
+  workflow attests the CLI SBOMs like the archives, and checks that all SBOMs and attestations exist before the
+  release reaches Homebrew, npm, Scoop and winget.
+- The install guide has a "Verify a download" section with the `gh attestation verify` and `cosign verify` commands.
+
+**Wording**
+
+- Chart values, CRD field descriptions and console code comments no longer say that agents, the public front door
+  and OAuth sign-in are "experimental in 0.6.x". They say "experimental in 0.7.x", as the docs do.
+
+**Test scripts**
+
+- `test/stepaudit.sh` runs on a kind cluster that has its own host ports. Two end-to-end checks that failed by chance
+  (a log search under `pipefail`, and a metric read that counted as zero) are made reliable.
+
+**Google presets**
+
+- The Google presets (Gmail, Calendar, Drive, Docs, Sheets) no longer require the Google Workspace Developer Preview
+  Program, because Google's MCP servers are generally available. The `preview` label and the first setup step are
+  removed. The setup text still says to mark the OAuth client for AI agents.
+- All verified presets passed the live check again on 2026-12-08.
+
+**OAuth hardening (experimental)**
+
+- The request that returns to `/oauth2/auth` after the sign-in and after consent must be the first request unchanged.
+  A changed parameter (another redirect address, PKCE challenge or scope) gets 400.
+- Each sign-in step is decided once, also across a restart of Valkey, and a step must be finished within 11 minutes.
+- The first request of a sign-in has its own limit, `oauth.rateLimit.signInStartsPerMinute` (40 a minute per public
+  address; private and shared addresses are not counted).
+- When Valkey does not answer, the own counters of `ambit-auth` keep the hourly registration limit when they make room
+  for new callers.
+- The bundled Valkey has a memory limit, `limits.valkey.maxMemory` (96mb), and removes the keys that expire soonest
+  when it is full (`limits.valkey.maxMemoryPolicy`).
+
+**Rule-change window in audit-only mode**
+
+- When an AccessRule changes while a switch to audit-only mode waits for agentgateway, the controller starts the switch
+  again from the current rules. Before it relaxes the authorization, it also checks that nothing the switch depends on
+  changed (Model, ModelRouter, Budget, classifier key, access-log base) and that agentgateway accepted the access log.
+
+### Upgrade notes
+
+There are no new sections in [Upgrading](docs/upgrading.md) for 0.7.1. The notes of 0.7.0 still apply when you come from
+0.6.x. In short:
+
+- **There is no CRD field change in 0.7.1** (only descriptions). Upgrade `ambit-crds` first, then `ambit`, as always;
+  `ambit upgrade` does both in this order. If you use the `ambit validate` workflow, raise its image tag to `0.7.1`.
+- **`ambit local up` on an older local install stops with exit code 1.** Use `ambit upgrade --local`. A script that ran
+  `ambit local up` to refresh an install must change. With the same version, or with no install, it works as before.
+- **OAuth sign-in (experimental): a sign-in that is open while `ambit-auth` is upgraded, or while Valkey restarts, ends,
+  and the person starts again from the platform.** A sign-in step that waits more than 11 minutes is refused.
+  A request that returns to `/oauth2/auth` with a changed parameter gets 400. The first request of a sign-in is limited to
+  40 a minute per public address (`oauth.rateLimit.signInStartsPerMinute`); raise it if many sign-ins come from one address.
+- **The bundled Valkey has a memory limit** (`limits.valkey.maxMemory: 96mb`, policy `volatile-ttl`), so its pod may restart
+  during the upgrade. The chart refuses a `maxMemory` of 128mb or more and a policy other than `volatile-ttl` or
+  `noeviction`. During a flood that fills Valkey, the minute rate limits can restart early. With an external Valkey, the
+  chart cannot set the policy: set `maxmemory-policy` to `volatile-ttl` or `noeviction`, and keep no snapshots (or use the
+  append-only file with `appendfsync always`). See [OAuth sign-in](docs/oauth.md).
+- **A switch to audit-only mode stops at once, before any authorization is set to "allow", when agentgateway rejects the
+  access log.** The reason names `AgentgatewayPolicy/ambit-access-log`. Nothing to do; the controller tries again.
+- **Google presets:** nothing to do. The OAuth client must still be marked "Use this client for an AI-powered agent".
+- **A downgrade below 0.7.0 has not been tested.**
+
+### Verify the image signature
+
+With cosign 3 or newer:
+
+```sh
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.7.1 \
+  --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The release page also lists the SBOM of every CLI archive and of each image platform. The commands to check them are in
+[Verify a download](docs/install.md#verify-a-download).
+
+### Known limits and open issues
+
+- **Tool approval limits.** The earlier approvals of tools that a server no longer lists are kept up to 2000 approvals or 256 KiB of stored names
+  and fingerprints (fewer for long names). A server that lists and removes more tools than that can push the oldest
+  approvals out, and such a tool then comes back as new. A tool that a server renames is always new,
+  because its name is new. A tool whose definition is above 32 KiB waits until the server makes it shorter. A decimal
+  number with 16 or more digits in a tool's schema can be read as two neighbouring numbers, so that tool stays hidden.
+  An approval in the old form compares integers above 2^53 as floating-point numbers until it moves to the new form.
+- **A per-person server with no reader chosen is not pinned**: its tools pass without approval.
+- **The MCP guard does not see JSON-RPC errors, log and progress notifications, and sampling or elicitation requests
+  from an MCP server**; they reach the client unmasked, because agentgateway sends only successful results to the guard
+  ([agentgateway issue 4245](https://github.com/agentgateway/agentgateway/issues/4245), Ambit #333). This is why a
+  server on the front door needs the written acknowledgment.
+- **Audit is off by default, and delivery of records is best effort** (a record can be dropped). A connection refused
+  before any HTTP request (no PROXY protocol header, a wrong TLS name) is not recorded.
+- **No hosted platform has been tested with a live account**, neither with a key nor with OAuth.
+- OAuth: the person is identified by the email address, so an identity provider that gives an old address to a new
+  person gives that person the old person's grants (#405). When the **same** client signs in twice in one browser, the second sign-in makes the first fail (#404). Hydra's clean-up leaves two tables that grow by a few MB a day at 1,000 sign-ins a day (#435). To
+  roll back Hydra, restore the database backup (#437). Hydra's admin API trusts pod labels only (#402).
+- Front door: an MCP session that is already open keeps a server that was taken off the front door until the session
+  ends; its tool calls are still refused (#401). The stop of an agent with a key has not been measured on the public
+  gateway (#410).
+- The guard: a card number written as a JSON number with a decimal point or an exponent and above 2^53 can reach the
+  guard already rounded by the gateway (#385). Injection records of `resources/read` and `prompts/get` have no call ID
+  (#386), and the evidence export does not include injection records yet (#384).
+- A removed MCP app is not recorded when the controller was not running at the moment of the deletion (#376).
+- **Google presets: Google's MCP servers refuse tokens of an OAuth client that is not marked "Use this client for an
+  AI-powered agent"** (Google Auth Platform, Clients). Mark your client, and enable both the product's API and its MCP
+  API in the same Google Cloud project. See [MCP servers and apps](docs/presets.md).
+- winget and Scoop are not available until the maintainers set them up; the release then skips them with a notice. On
+  Windows, use `install.ps1` or npm.
+- The Databricks and PagerDuty presets were not verified again and are not offered in the console (#244).
+
+### All changes
+
+- `go install github.com/craftsman-apps/ambit/cmd/ambit@vX.Y.Z` now builds a CLI that reports its version (`ambit 0.7.1`), so `ambit local up` works with it.
+- `ambit local up` on a local install whose charts are older than the CLI stops before it resets your settings, and says to run `ambit upgrade --local`.
+- The upgrade docs start with the two parts of Ambit (the CLI and the install), the first step for 0.6.x, and the three update commands.
+- The console menu is drawn above the page content on every page. Before, on the Overview at about 1040 pixels wide, the page could cover the page list.
+- From 768 to 1279 pixels wide, the **Expand menu** button docks the page list beside the page, and **Collapse menu** returns to the rail. The console remembers the choice for this width and for the wide layout separately.
+- The submit button of a create form that still has something to fill in is now an outline with blue text, so its label passes the WCAG AA contrast (it was dimmed).
+- Every release now has an SBOM (SPDX JSON) for each CLI archive and for each platform of the console image. The release workflow attests the CLI SBOMs like the archives and checks that all SBOMs and attestations exist before the release reaches Homebrew, npm, Scoop and winget.
+- The install docs have a "Verify a download" section with the `gh attestation verify` and `cosign verify` commands.
+- Chart values, CRD field descriptions and console code comments no longer say that agents, the public front door and OAuth sign-in are "experimental in 0.6.x". They say "experimental in 0.7.x", as the docs do.
+- `ambit local up` checks the chart version that is deployed, not a newer revision left pending by a stopped upgrade. The `ambit upgrade --local` command it suggests repeats your `--name`, `--chart-repo` and `--kubeconfig`.
+- The Google presets (Gmail, Calendar, Drive, Docs, Sheets) no longer require the Google Workspace Developer Preview Program: Google's MCP servers are generally available. The `preview` label and the first setup step are removed. The setup text still says to mark the OAuth client for AI agents.
+- OAuth sign-in (experimental): the checks of the sign-in steps are stricter. The request that returns to `/oauth2/auth` after the sign-in and after consent must be the first request unchanged, and each sign-in step is decided once, also across a restart of Valkey. A restart of Valkey now ends the sign-ins that are open at that moment; the person starts again from the platform. Sign-ins that are open while `ambit-auth` is upgraded to this version must be started again too.
+- OAuth sign-in (experimental): when Valkey does not answer, `ambit-auth`'s own counters keep the hourly registration limit when they make room for new callers.
+- OAuth sign-in (experimental): a sign-in step must be finished within 11 minutes. The first request of a sign-in has its own limit, `oauth.rateLimit.signInStartsPerMinute` (40 a minute per public address; private and shared addresses are not counted). A step whose ticket cannot be written in Valkey is refused with 503 and recorded (`store-full`, `store-unavailable`).
+- Limits: the bundled Valkey now has a memory limit, `limits.valkey.maxMemory` (96mb, below its container limit), and removes the keys that expire soonest when it is full, `limits.valkey.maxMemoryPolicy` (`volatile-ttl`, or `noeviction`; the chart refuses other policies and a size of 128mb or more): the minute counters and sign-in tickets go before the day budget counters. During a flood that fills Valkey, the minute rate limits can restart early.
+- Audit-only mode: when an AccessRule changes while a change in audit-only mode waits for agentgateway, the controller
+  starts the change again from the current rules. Before it relaxes the authorization, it also checks that no Model,
+  ModelRouter, Budget, classifier key or access-log base changed since the change started, and that agentgateway accepted the access log.
+
 ## 0.7.0 (2026-12-07)
 
 Ambit 0.7.0 rebuilds the console (a new left menu, an Overview, a Usage page, a new Audit page, and a page for each

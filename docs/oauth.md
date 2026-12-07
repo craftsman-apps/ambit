@@ -381,7 +381,7 @@ a fraction of a second.
 and ends **every OAuth connection of every platform**: each platform has to connect again, and each person sees the consent page again. This
 cannot be avoided in Hydra v26.2.0: a refreshed access token gets the key ID that its grant was first signed with, which no longer exists
 after a rotation. There is no scheduled rotation in 0.7.x (a key lives until you replace it). Private keys are kept by Hydra in PostgreSQL,
-encrypted with `oauth.hydra.systemSecret`; a hardware or cloud key service is not part of 0.6.0.
+encrypted with `oauth.hydra.systemSecret`; a hardware or cloud key service is not part of 0.7.x.
 
 **Steps**, with `$CONSOLE` the console's address and `$COOKIES` the cookie jar of an admin who is signed in (as in [Agents](agents.md)):
 
@@ -682,7 +682,7 @@ second key that appears is noticed within that time). If two pods run when a dat
 create a key; both then report two keys, stay out of service, and the log says so: remove one key by hand. It never deletes a key; which key
 to keep is your decision (the pod's log says `key set ... holds 2 keys`).
 
-There is no scheduled key rotation in 0.6.0. After a rotation, refreshed tokens of existing connections carry the old key
+There is no scheduled key rotation in 0.7.x. After a rotation, refreshed tokens of existing connections carry the old key
 ID and are refused until the person connects again (a known defect of Hydra v26.2.0). A key
 rotation is therefore a reconnect of every OAuth connection: the emergency rotation of
 [If a signing key may be stolen](#if-a-signing-key-may-be-stolen) does it in one call, and the token hook refuses the refresh of every older grant.

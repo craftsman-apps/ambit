@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -384,9 +385,11 @@ func upgradeHint(o UpOptions, kubeconfig string) string {
 	return h
 }
 
-// shellArg quotes a value that holds a space or a quote, so the hint can be copied.
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// shellArg quotes a value that holds a character the shell reads (space, quote, &, ;, ...), so the hint can be copied.
 func shellArg(v string) string {
-	if strings.ContainsAny(v, " \t'\"") {
+	if !shellSafe.MatchString(v) {
 		return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
 	}
 	return v

@@ -339,13 +339,13 @@ func TestUpOlderInstallNextRepeatsTheFlagsThatMatter(t *testing.T) {
 	r := newRig(t, false)
 	r.opts.Name = "work"
 	r.opts.Charts.Repo = "oci://mirror.example.com/charts"
-	r.env.Kubeconfig = "/tmp/my kube/config"
+	r.env.Kubeconfig = "/tmp/my kube&x/config"
 	r.kind.exists = true
 	r.env.Store.Write(State{Name: "work", Status: "ready", ContainerID: cid})
 	r.ops.name, r.ops.installed, r.opts.Charts.Version = "work", "0.6.0", "0.7.0"
 	err := Up(context.Background(), r.p, r.env, r.opts)
 	var oe *out.Error
-	want := "ambit upgrade --local --name work --chart-repo oci://mirror.example.com/charts --kubeconfig '/tmp/my kube/config' (keeps your settings)"
+	want := "ambit upgrade --local --name work --chart-repo oci://mirror.example.com/charts --kubeconfig '/tmp/my kube&x/config' (keeps your settings)"
 	if !errors.As(err, &oe) || oe.Next != want {
 		t.Fatalf("err = %v, want next %q", err, want)
 	}

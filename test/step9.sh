@@ -108,13 +108,13 @@ injection() { kubectl -n "$NS" set env deploy/ambit-guard "AMBIT_INJECTION_GUARD
 # (a failed read must never count as 0, #672). Callers: found=$(metric found) || fail "...: $found".
 metric() {
   local pod raw i
-  pod=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-guard -o jsonpath='{.items[0].metadata.name}' 2>&1) || { echo "guard pod: $pod"; return 1; }
+  pod=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-guard -o jsonpath='{.items[0].metadata.name}' 2>/dev/null) && [[ -n "$pod" ]] || { echo "the guard pod is not found"; return 1; }
   for i in 1 2 3; do
     raw=$(kubectl get --raw "/api/v1/namespaces/$NS/pods/$pod:8081/proxy/metrics" 2>&1) && break
     [[ $i == 3 ]] && { echo "metrics of $pod: ${raw:0:300}"; return 1; }
     sleep 2
   done
-  grep -E "^ambit_guard_injection_total\{.*action=\"$1\"" <<<"$raw" | awk '{s+=$2} END{print s+0}'
+  { grep -E "^ambit_guard_injection_total\{.*action=\"$1\"" <<<"$raw" || true; } | awk '{s+=$2} END{print s+0}'
 }
 since=$(date -u +"%Y-%m-%d %H:%M:%S"); sleep 1
 injection '{"mode":"audit","builtins":true}'

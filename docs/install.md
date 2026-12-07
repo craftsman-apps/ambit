@@ -30,13 +30,13 @@ It shows the target cluster and asks first, then installs the dependency CRDs, t
 
 ## Install with Helm only
 
-Install the dependency CRDs, the Ambit CRDs, and then Ambit. This page installs 0.7.0. To install another release, replace `0.7.0` with it.
+Install the dependency CRDs, the Ambit CRDs, and then Ambit. This page installs 0.7.1. To install another release, replace `0.7.1` with it.
 
 ```sh
-R=https://github.com/craftsman-apps/ambit/releases/download/v0.7.0
+R=https://github.com/craftsman-apps/ambit/releases/download/v0.7.1
 curl -fsSLO $R/crds.yaml
 kubectl apply --server-side -f crds.yaml
-helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version 0.7.0 -n ambit-system --create-namespace --wait
+helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version 0.7.1 -n ambit-system --create-namespace --wait
 ```
 
 Write a values file, `values.yaml`. This one is the smallest useful production file: HTTPS addresses, the LLM and MCP gateways, and the audit log.
@@ -64,7 +64,7 @@ protection:
 The chart refuses to render with `llm.enabled` or `mcp.enabled` and no token issuer. Add the settings from [Tokens for the gateways](#tokens-for-the-gateways) to this file before you install.
 
 ```sh
-helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.7.0 -n ambit-system -f values.yaml --wait --timeout 10m
+helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.7.1 -n ambit-system -f values.yaml --wait --timeout 10m
 ```
 
 `console.host` must be the host of `console.url`. Point DNS for the three hosts at the gateway's Service (`kubectl -n ambit-system get service`; with `gateway.service.type: LoadBalancer` it has an external address).
@@ -225,7 +225,7 @@ jobs:
       - name: ambit validate
         run: |
           docker run --rm -v "$PWD:/repo:ro" --entrypoint /ambit \
-            ghcr.io/craftsman-apps/ambit-console:0.7.0 validate /repo/ambit
+            ghcr.io/craftsman-apps/ambit-console:0.7.1 validate /repo/ambit
 ```
 
 With the example above, the check fails on the merged rule (`set groups, users or allSignedIn: true`) and the merge queue does not merge it. The test `TestMergeResultOfTwoValidChangesIsRefused` in `internal/validate` runs this case with `git merge-file`.
@@ -283,7 +283,7 @@ sha256sum --check --ignore-missing checksums.txt   # on macOS: shasum -a 256 --c
 **The console image.** The signature is bound to the release workflow. The command fails for an image that the workflow did not build on a `v*` tag:
 
 ```sh
-cosign verify ghcr.io/craftsman-apps/ambit-console:0.7.0 \
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.7.1 \
   --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -296,8 +296,8 @@ cosign verify ghcr.io/craftsman-apps/ambit-console:0.7.0 \
 The image also carries its SBOM and its build provenance in the registry. The cosign signature covers both, because they are part of the image that it signs:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.7.0 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.7.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.7.1 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.7.1 --format '{{ json .Provenance }}'
 ```
 
 Releases before 0.7.1 have no SBOM files on the release page; their images and CLI archives have the registry records and attestations described in [Compliance](compliance.md#supply-chain).

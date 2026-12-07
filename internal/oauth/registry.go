@@ -66,19 +66,34 @@ func (v *ValkeyRegistry) Reset(ctx context.Context, ids []string, since time.Tim
 func (v *ValkeyRegistry) Once(ctx context.Context, key string, ttl time.Duration) (bool, error) {
 	return v.C.SetNX(ctx, v.Prefix+"once:"+key, "1", ttl).Result()
 }
+func (v *ValkeyRegistry) Open(ctx context.Context, key string, ttl time.Duration) error {
+	return v.C.Set(ctx, v.Prefix+"ticket:"+key, "1", ttl).Err()
+}
+func (v *ValkeyRegistry) Take(ctx context.Context, key string) (bool, error) {
+	n, err := v.C.Del(ctx, v.Prefix+"ticket:"+key).Result()
+	return n == 1, err
+}
 
 // MemRegistry is the same in memory (tests).
 type MemRegistry struct {
 	mu   sync.Mutex
-	ids  map[string]time.Time // the time of the registration
-	once map[string]time.Time
-	Now  func() time.Time
+	ids     map[string]time.Time // the time of the registration
+	once    map[string]time.Time
+	tickets map[string]time.Time
+	Now     func() time.Time
 }
 
 func (m *MemRegistry) init() {
 	if m.ids == nil {
-		m.ids, m.once = map[string]time.Time{}, map[string]time.Time{}
+		m.ids, m.once, m.tickets = map[string]time.Time{}, map[string]time.Time{}, map[string]time.Time{}
 	}
+}
+
+func (m *MemRegistry) now() time.Time {
+	if m.Now != nil {
+		return m.Now()
+	}
+	return time.Now()
 }
 func (m *MemRegistry) Add(_ context.Context, id string) (int, error) {
 	m.mu.Lock()
@@ -121,15 +136,27 @@ func (m *MemRegistry) Once(_ context.Context, key string, ttl time.Duration) (bo
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.init()
-	now := time.Now()
-	if m.Now != nil {
-		now = m.Now()
-	}
+	now := m.now()
 	if t, ok := m.once[key]; ok && now.Before(t) {
 		return false, nil
 	}
 	m.once[key] = now.Add(ttl)
 	return true, nil
+}
+func (m *MemRegistry) Open(_ context.Context, key string, ttl time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.init()
+	m.tickets[key] = m.now().Add(ttl)
+	return nil
+}
+func (m *MemRegistry) Take(_ context.Context, key string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.init()
+	t, ok := m.tickets[key]
+	delete(m.tickets, key)
+	return ok && m.now().Before(t), nil
 }
 
 // Janitor deletes the dynamic clients that nobody used for Config.UnusedClientDays, and the ones that never were used at all

@@ -94,8 +94,14 @@ func itoa(n int64) string {
 // what it sees itself, so a Valkey outage never removes a limit).
 type MemLimiter struct {
 	mu  sync.Mutex
-	m   map[string]int
+	m   map[string]memCount
 	Now func() time.Time
+}
+
+// memCount is one counter and the second at which its window ends (buckets have windows of different lengths).
+type memCount struct {
+	n   int
+	end int64
 }
 
 func (l *MemLimiter) Allow(_ context.Context, bucket, key string, limit int, window time.Duration) (bool, error) {
@@ -106,15 +112,17 @@ func (l *MemLimiter) Allow(_ context.Context, bucket, key string, limit int, win
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.m == nil {
-		l.m = map[string]int{}
+		l.m = map[string]memCount{}
 	}
-	slot := now().Unix() / int64(window/time.Second)
+	secs := int64(window / time.Second)
+	t := now().Unix()
+	slot := t / secs
 	k := bucket + ":" + key + ":" + itoa(slot)
 	if _, known := l.m[k]; !known && len(l.m) >= 50000 {
 		// A flood of distinct callers must not grow memory without bound, and must not erase the counters that are
 		// active: drop the windows that ended; if that frees nothing, a new caller is refused until a window ends.
-		for old := range l.m {
-			if !strings.HasSuffix(old, ":"+itoa(slot)) {
+		for old, c := range l.m {
+			if c.end <= t {
 				delete(l.m, old)
 			}
 		}
@@ -122,8 +130,11 @@ func (l *MemLimiter) Allow(_ context.Context, bucket, key string, limit int, win
 			return false, nil
 		}
 	}
-	l.m[k]++
-	return l.m[k] <= limit, nil
+	c := l.m[k]
+	c.n++
+	c.end = (slot + 1) * secs
+	l.m[k] = c
+	return c.n <= limit, nil
 }
 
 // Limits wraps a shared limiter with the process-local one for when the shared one fails. The bucket defaults are the

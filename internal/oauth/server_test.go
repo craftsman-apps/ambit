@@ -34,6 +34,9 @@ type fakeHydra struct {
 	seq      int
 	authLoc  string // what the fake /oauth2/auth answers with as Location
 	failRejt bool   // a reject call fails (Hydra answers 500)
+	lastAuth string // the query of the last request to /oauth2/auth
+	// onAdd is told the ticket of every login and consent request that a test adds: newEnv opens it, as the front and the callback do for a real sign-in
+	onAdd func(ticket string)
 }
 
 func newFakeHydra() *fakeHydra {
@@ -43,6 +46,9 @@ func newFakeHydra() *fakeHydra {
 
 func (f *fakeHydra) addLogin(ch, requestURL string) {
 	f.logins[ch] = &LoginRequest{Challenge: ch, RequestURL: requestURL, Client: Client{ID: "c1", Name: "ChatGPT"}}
+	if f.onAdd != nil {
+		f.onAdd(loginTicket(ch))
+	}
 }
 
 func (f *fakeHydra) addConsent(ch, subject, requestURL string, redirects ...string) {
@@ -51,6 +57,9 @@ func (f *fakeHydra) addConsent(ch, subject, requestURL string, redirects ...stri
 	}
 	f.consents[ch] = &ConsentRequest{Challenge: ch, Subject: subject, RequestURL: requestURL, RequestedScope: []string{"mcp", "offline_access"},
 		Client: Client{ID: "c1", Name: "ChatGPT", RedirectURIs: redirects}, Context: map[string]any{"groups": []any{"eng"}, "bind": "bind-of-" + ch}}
+	if f.onAdd != nil {
+		f.onAdd(consentTicket("bind-of-" + ch))
+	}
 }
 
 func (f *fakeHydra) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -69,6 +78,7 @@ func (f *fakeHydra) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	switch {
 	case p == "/oauth2/auth":
+		f.lastAuth = r.URL.RawQuery
 		if f.authLoc != "" {
 			w.Header().Set("Location", f.authLoc)
 			w.WriteHeader(302)
@@ -106,7 +116,22 @@ func (f *fakeHydra) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			f.rejected[ch], _ = body["error"].(string)
 		}
-		reply(200, map[string]string{"redirect_to": pubURL + "/oauth2/auth?verifier=" + ch})
+		// like Hydra: the request that started the sign-in, with the verifier of this step
+		kind, back := "login_verifier", pubURL+"/oauth2/auth"
+		if l := f.logins[ch]; l != nil && l.RequestURL != "" {
+			back = l.RequestURL
+		}
+		if c := f.consents[ch]; c != nil {
+			kind = "consent_verifier"
+			if c.RequestURL != "" {
+				back = c.RequestURL
+			}
+		}
+		u, _ := url.Parse(back)
+		q := u.Query()
+		q.Set(kind, ch)
+		u.RawQuery = q.Encode()
+		reply(200, map[string]string{"redirect_to": u.String()})
 	case p == "/admin/clients" && r.Method == "POST":
 		f.seq++
 		id := fmt.Sprintf("dcr-%d", f.seq)
@@ -266,6 +291,11 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	e.handler = e.srv.Public()
+	e.hydra.onAdd = func(ticket string) {
+		if err := e.srv.Clients.Open(context.Background(), ticket, ticketTTL); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return e
 }
 
@@ -330,10 +360,17 @@ func validAuthPath(extra string) string {
 	return strings.TrimPrefix(goodRequestURL("&state=state-0123&code_challenge="+strings.Repeat("a", 43)+"&code_challenge_method=S256&scope=mcp+offline_access"+extra), pubURL)
 }
 
+// continuation signs an authorization request that carries a verifier, as toHydra does for Hydra's answer to a decision.
+func (e *env) continuation(path string) string {
+	u, _ := url.Parse(path)
+	q := u.Query()
+	return u.Path + "?" + q.Encode() + "&" + sigParam + "=" + e.srv.Sealer.Token("continue", q.Encode())
+}
+
 // startLogin runs /login and returns the state that went to the identity provider.
 func (e *env) startLogin(t *testing.T, b *browser, ch string) string {
 	t.Helper()
-	w := b.do("GET", "/login?login_challenge="+ch, nil, nil)
+	w := b.do("GET", "/login?login_challenge="+url.QueryEscape(ch), nil, nil)
 	if w.Code != 302 || !strings.HasPrefix(loc(w), idpIss+"/auth") {
 		t.Fatalf("login %s: %d %s %q", ch, w.Code, w.Body.String(), loc(w))
 	}
@@ -531,13 +568,13 @@ func TestAuthorizeAddsIssOnlyToTheResponseThatLeaves(t *testing.T) {
 		"other no code": {"https://chatgpt.com/cb?state=s", "https://chatgpt.com/cb?state=s"},
 	} {
 		e.hydra.authLoc = tc.from
-		w := b.do("GET", validAuthPath("&login_verifier=v"), nil, nil)
+		w := b.do("GET", e.continuation(validAuthPath("&login_verifier=v")), nil, nil)
 		if loc(w) != tc.want {
 			t.Errorf("%s: Location %q, want %q", name, loc(w), tc.want)
 		}
 	}
 	e.hydra.authLoc = "https://chatgpt.com/cb?code=abc&iss=https%3A%2F%2Fhydra"
-	if w := b.do("GET", validAuthPath("&login_verifier=v"), nil, nil); w.Code != 502 {
+	if w := b.do("GET", e.continuation(validAuthPath("&login_verifier=v")), nil, nil); w.Code != 502 {
 		t.Errorf("Hydra sent its own iss: %d, want 502 (never two)", w.Code)
 	}
 }

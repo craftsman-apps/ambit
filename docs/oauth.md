@@ -145,7 +145,9 @@ lets a rejected consent request be read and accepted again. Ambit writes a one-u
 second decision (a replay, two clicks at once, or another spelling of the same challenge) is refused and creates no
 agent. A step without a ticket is refused: the bundled Valkey has no persistence, so after a restart of Valkey a step that
 began before the restart and was not decided yet is refused (the person starts again from the platform), and a decided
-step is never decided again.
+step is never decided again. With an external Valkey (`limits.valkey.external`), keep no snapshots (`save ""`), or use
+the append-only file with `appendfsync always`: a Valkey that loads an older snapshot after a restart, or a replica that
+takes over before it has seen the latest writes, can bring back a ticket that was used.
 
 ## Registering clients
 

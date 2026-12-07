@@ -264,6 +264,12 @@ func TestContinuationMustBeTheFirstRequest(t *testing.T) {
 			t.Errorf("%s changed after the sign-in: %d, Hydra saw %q", name, w.Code, e.hydra.lastAuth)
 		}
 	}
+	got := e.records()
+	q := u.Query()
+	q.Set("redirect_uri", "https://chatgpt.com/connector_platform_oauth_redirect/other")
+	b.do("GET", "/oauth2/auth?"+q.Encode(), nil, nil)
+	wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-authorize", "ambit.refusal": "continuation", "ambit.refusal.status": "400",
+		"ambit.refusal.source": "203.0.113.7", "ambit.actor": ""})
 	if w := b.do("GET", path, nil, nil); w.Code != 302 {
 		t.Fatalf("the unchanged continuation: %d %s", w.Code, w.Body.String())
 	}
@@ -280,7 +286,7 @@ func TestContinuationMustBeTheFirstRequest(t *testing.T) {
 	if w.Code != 302 || cu.Query().Get("consent_verifier") != "C1" || cu.Query().Get(sigParam) == "" {
 		t.Fatalf("consent continuation: %d %q", w.Code, loc(w))
 	}
-	q := cu.Query()
+	q = cu.Query()
 	q.Set("redirect_uri", "https://chatgpt.com/connector_platform_oauth_redirect/other")
 	if w := b.do("GET", "/oauth2/auth?"+q.Encode(), nil, nil); w.Code != 400 {
 		t.Fatalf("redirect_uri changed after consent: %d", w.Code)

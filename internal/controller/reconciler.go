@@ -89,6 +89,7 @@ type Reconciler struct {
 
 	passRules        []v1.AccessRule             // the AccessRules this pass compiled (single worker, no lock)
 	watchRevocations bool                        // this pass enforces: a removed or narrowed rule ends its waits (revocation.go)
+	passAudit        bool                        // this pass relaxes for audit mode: any change of the rules ends its waits (#446)
 	carried          map[string]bool             // "<kind>/<name>" of what an ended wait still waited for; the next pass waits for it too
 	stalled          *stalledStep                // the step a change stopped at (single worker, no lock)
 	gateRetry        time.Duration               // the last wait before trying a stopped change again
@@ -372,8 +373,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	var fields []any // audit mode: what each access-log record says the rules in force would have done
 	var tooLarge *metav1.Condition
 	enforced := res // the enforce compile, which audit-only mode replaces below: the refusal reasons read the rules from it
+	// Audit mode: the inputs of the audit fields besides the AccessRules, as this pass read them.
+	var inputs map[string]string
 	if mode == "audit" {
-		room, err := r.auditRoom(ctx)
+		room, base, err := r.auditRoom(ctx)
 		if err != nil {
 			// The base of the access log is unreadable: the pass stops, but offboarding does not wait for it.
 			r.applyOffboarding(ctx)
@@ -388,6 +391,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			return reconcile.Result{}, err
 		default:
 			res.Objects = RelaxForAudit(res, refused, func(a *Result) { CompileRouters(routers.Items, models.Items, a, r.Route, refused, ci) })
+			inputs = auditInputs(models.Items, routers.Items, budgets.Items, base, ci)
 		}
 	}
 	// The reasons of refusals (#564). A change of the offboarded or stopped lists is written first, with the rules still in
@@ -448,8 +452,35 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		return reconcile.Result{}, err
 	}
 	changing := r.Activation != nil && (published.Data["mode"] != mode || published.Data["rulesVersion"] != version || r.stalled != nil || len(r.carried) > 0 || r.attachPending(ctx, res.Objects))
+	var logWritten []gated // what the step "access log" wrote
+	notRelaxed := false    // audit mode: the authorization step stopped before it wrote anything (the access log is not active)
 	steps := []step{
 		{"authorization", func() (w []gated, err error) {
+			// Audit mode writes this after the access log: a rule changed since the last look of that wait (or
+			// with no settle time) may make the audit fields too large, so look once more before relaxing (#446).
+			if mode == "audit" {
+				switch changed, err := r.rulesRevoked(ctx); {
+				case err != nil: // unread: do not relax (the next pass looks again)
+					return nil, err
+				case changed:
+					return nil, errRulesRevoked
+				}
+			}
+			if mode == "audit" && changing { // after the waits of the access log
+				switch changed, err := r.auditInputsChanged(ctx, inputs); {
+				case err != nil:
+					return nil, err
+				case changed:
+					return nil, fmt.Errorf("%w: a Model, ModelRouter, Budget or classifier key, ambit-router, or the access-log base changed", errRulesRevoked)
+				}
+				switch waiting, err := r.accessLogActive(ctx, logWritten); {
+				case err != nil:
+					return nil, err
+				case waiting != "":
+					notRelaxed = true
+					return nil, &stalledError{msg: "audit-only mode does not relax the authorization before the access log is active: " + waiting}
+				}
+			}
 			applyFailed, w, err = r.applyAll(ctx, res.Objects, conds)
 			if err == nil && applyFailed && changing { // the new rules are not all written: not active
 				return w, &stalledError{msg: notApplied(conds)}
@@ -457,7 +488,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			return w, err
 		}},
 		// After authorization: its rules version names the rules now written.
-		{"access log", func() ([]gated, error) { return r.writeAccessLog(ctx, mode, version, fields) }},
+		{"access log", func() (w []gated, err error) {
+			w, err = r.writeAccessLog(ctx, mode, version, fields)
+			logWritten = w
+			return w, err
+		}},
 	}
 	if mode == "audit" { // the access log first: a request allowed in audit mode always finds its fields
 		steps[0], steps[1] = steps[1], steps[0]
@@ -579,14 +614,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	}
 	// Also in audit mode: the public MCP policy is not relaxed there (RelaxForAudit), so a removal for the front door
 	// must not wait either. The restarted pass keeps the order of its mode, and waits for what was carried.
-	r.passRules, r.watchRevocations = rules.Items, r.Activation != nil
-	defer func() { r.deletions, r.passRules, r.watchRevocations = nil, nil, false }()
+	// In audit mode any change of the rules ends the waits: it can make the audit fields too large (#446).
+	r.passRules, r.watchRevocations, r.passAudit = rules.Items, r.Activation != nil, mode == "audit"
+	defer func() { r.deletions, r.passRules, r.watchRevocations, r.passAudit = nil, nil, false, false }()
 	stall, ran, err := r.runSteps(ctx, steps, changing, pending{Mode: mode, RulesVersion: version})
 	if errors.Is(err, errRulesRevoked) {
 		// #430: a removal must not wait for the change in progress (about 5 s with the default settle time, up to 2 x
 		// activationTimeout when agentgateway stalls). The next pass compiles the rules as they are now and writes
 		// the authorization first; a grant that is part of it waits as any change does.
-		logger.Info("an access rule was removed or narrowed while a change waited for agentgateway; starting the change again")
+		logger.Info("starting the change again", "reason", err.Error())
 		return reconcile.Result{Requeue: true}, nil
 	}
 	if err != nil {
@@ -613,9 +649,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	if stalled == nil {
 		stalled = tooLarge // replaces every AccessRule's condition, like a stall
 	}
-	// Stopped before authorization (audit order): nothing that grants access moves before the access log is active.
-	// Offboarding and the deletions were applied on every poll of the gate, and the deletions run once more.
-	held := stall != nil && !ran["authorization"]
+	// Stopped before authorization (audit order), or stopped by it because the access log is not active: nothing that
+	// grants access moves before the access log is active. Offboarding and the deletions were applied on every poll of the gate, and the deletions run once more.
+	held := stall != nil && (!ran["authorization"] || notRelaxed)
 	if err := r.deletions(ctx); err != nil {
 		return reconcile.Result{}, err
 	}

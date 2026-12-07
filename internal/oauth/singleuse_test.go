@@ -2,7 +2,9 @@ package oauth
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"net/url"
 	"strings"
 	"testing"
@@ -292,5 +294,68 @@ func TestAFirstRequestWithASignatureIsRefused(t *testing.T) {
 	e := newEnv(t)
 	if w := e.browser().do("GET", validAuthPath("&"+sigParam+"=x"), nil, nil); w.Code != 400 || e.hydra.lastAuth != "" {
 		t.Fatalf("%d", w.Code)
+	}
+}
+
+// ---- review findings
+
+// During a rolling upgrade from 0.7.0 an old replica marks a step by its challenge text; a new replica must not decide it again,
+// and the mark it writes stops an old replica.
+func TestAStepDecidedByAnOldReplicaIsNotDecidedAgain(t *testing.T) {
+	e := newEnv(t)
+	e.hydra.addConsent("C1", "alice@acme.test", goodRequestURL(""))
+	h := sha256.Sum256([]byte("C1"))
+	if ok, _ := e.reg.Once(context.Background(), "challenge:consent:"+hex.EncodeToString(h[:16]), ticketTTL); !ok {
+		t.Fatal("the old mark")
+	}
+	b := e.browser()
+	f := consentForm(t, b, "C1")
+	f.Set("action", "allow")
+	if w := b.do("POST", "/consent", f, origin); w.Code != 400 || len(e.be.created) != 0 {
+		t.Fatalf("a consent an old replica decided: %d, agents %d", w.Code, len(e.be.created))
+	}
+	e.hydra.addLogin("A", goodRequestURL(""))
+	if r := e.callback(b, e.startLogin(t, b, "A"), "alice"); r.code != 302 {
+		t.Fatalf("login: %d", r.code)
+	}
+	h = sha256.Sum256([]byte("A"))
+	if ok, _ := e.reg.Once(context.Background(), "challenge:login:"+hex.EncodeToString(h[:16]), ticketTTL); ok {
+		t.Fatal("a new replica must write the mark that old replicas read")
+	}
+}
+
+func TestBadResourceConsentPageDecidesOnce(t *testing.T) {
+	e := newEnv(t)
+	e.hydra.addConsent("C1", "alice@acme.test", "https://auth.example.com/oauth2/auth?client_id=c1&resource=x")
+	b := e.browser()
+	e.bind(b, "C1")
+	if w := b.do("GET", "/consent?consent_challenge=C1", nil, nil); w.Code != 302 {
+		t.Fatalf("first: %d", w.Code)
+	}
+	e.hydra.used["C1"] = false
+	if w := b.do("GET", "/consent?consent_challenge=C1", nil, nil); w.Code != 400 {
+		t.Fatalf("second: %d, want 400", w.Code)
+	}
+}
+
+// Only Hydra's own redirect to the login page (login_challenge and nothing else) gets a ticket.
+func TestOnlyHydrasLoginRedirectGetsATicket(t *testing.T) {
+	e := newEnv(t)
+	e.hydra.onAdd = nil
+	e.hydra.addLogin("L1", goodRequestURL(""))
+	e.hydra.authLoc = pubURL + "/login?login_challenge=L1&error=access_denied&state=s"
+	b := e.browser()
+	b.do("GET", validAuthPath(""), nil, nil)
+	if r := e.callback(b, e.startLogin(t, b, "L1"), "alice"); r.code != 400 {
+		t.Fatalf("a redirect with other parameters opened a ticket: %d", r.code)
+	}
+}
+
+func TestBadResourceLoginWithTheStoreDown(t *testing.T) {
+	e := newEnv(t)
+	e.hydra.addLogin("A", "https://auth.example.com/oauth2/auth?client_id=c1&resource=x")
+	e.srv.Clients = &failingRegistry{}
+	if w := e.browser().do("GET", "/login?login_challenge=A", nil, nil); w.Code != 503 {
+		t.Fatalf("%d, want 503", w.Code)
 	}
 }

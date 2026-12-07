@@ -249,7 +249,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	loc := resp.Header.Get("Location")
-	if u, err := url.Parse(loc); loc != "" && err == nil && s.internalStep(u) && u.Path == "/login" && u.Query().Has("login_challenge") {
+	if u, err := url.Parse(loc); loc != "" && err == nil && s.internalStep(u) && u.Path == "/login" && u.Query().Has("login_challenge") && len(u.Query()) == 1 {
 		if err := s.Clients.Open(r.Context(), loginTicket(u.Query().Get("login_challenge")), ticketTTL); err != nil {
 			s.log().Error("authorize: the login ticket could not be written", "err", err)
 			oauthError(w, 503, "temporarily_unavailable", "the authorization server is not available")

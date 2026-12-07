@@ -143,9 +143,9 @@ person and creates no agent.
 lets a rejected consent request be read and accepted again. Ambit writes a one-use ticket in Valkey when a step begins
 (when Hydra makes the login challenge, and when the login is accepted) and uses it up when it decides the step, so a
 second decision (a replay, two clicks at once, or another spelling of the same challenge) is refused and creates no
-agent. A step without a ticket is refused: the bundled Valkey has no persistence, so a restart of Valkey ends the
-sign-ins that are open at that moment (the person starts again from the platform), and never lets a decided step be
-decided again.
+agent. A step without a ticket is refused: the bundled Valkey has no persistence, so after a restart of Valkey a step that
+began before the restart and was not decided yet is refused (the person starts again from the platform), and a decided
+step is never decided again.
 
 ## Registering clients
 

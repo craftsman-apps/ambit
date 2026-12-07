@@ -76,7 +76,7 @@ func (v *ValkeyRegistry) Take(ctx context.Context, key string) (bool, error) {
 
 // MemRegistry is the same in memory (tests).
 type MemRegistry struct {
-	mu   sync.Mutex
+	mu      sync.Mutex
 	ids     map[string]time.Time // the time of the registration
 	once    map[string]time.Time
 	tickets map[string]time.Time

@@ -449,8 +449,12 @@ def until_verifier(b, url, method="GET", data=None):
 def changed(u, **kw):
     """u with parameters replaced (None removes one)."""
     p = urllib.parse.urlparse(u)
-    q = [(k, kw.get(k, v)) for k, v in urllib.parse.parse_qsl(p.query, keep_blank_values=True) if not (k in kw and kw[k] is None)]
-    return p._replace(query=urllib.parse.urlencode(q)).geturl()
+    old = urllib.parse.parse_qsl(p.query, keep_blank_values=True)
+    q = [(k, kw.get(k, v)) for k, v in old if not (k in kw and kw[k] is None)]
+    q += [(k, v) for k, v in kw.items() if v is not None and k not in dict(old)]
+    out = p._replace(query=urllib.parse.urlencode(q)).geturl()
+    assert out != u, kw
+    return out
 REDIRECT_B = REDIRECT + "/b"
 st, _, regb = api("POST", "/register", {"client_name": "Two addresses", "redirect_uris": [REDIRECT, REDIRECT_B], "application_type": "web"})
 CIDB = regb.get("client_id", "")
@@ -512,13 +516,16 @@ f2 = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', page[2]))
 check("7 consent: a challenge that was decided cannot be decided again (no second agent)", not f2 or (post({**f2, "action": "allow", "server": "time"}, {"Origin": ISS})[0] == 400 and len(console_state()["created"]) == n_agents))
 # ... and that holds after a restart of Valkey (it keeps nothing on disk): a sign-in step that has no ticket is refused, not decided again
 if not os.environ.get("NO_RESTART"):
+    vpods = lambda: kube("get", "pod", "-l", "app.kubernetes.io/name=ambit-valkey", "-o", "jsonpath={.items[*].metadata.uid}")
+    before = vpods()
     kube("rollout", "restart", "deploy/ambit-valkey"); kube("rollout", "status", "deploy/ambit-valkey", "--timeout=180s")
-    check("7 Valkey restarted, and ambit-auth answers again", wait(lambda: kube("get", "deploy", "ambit-auth", "-o", "jsonpath={.status.readyReplicas}") == "2"
-          and Browser().req("GET", base_url("/.well-known/oauth-authorization-server"))[0] == 200, 120))
+    check("7 Valkey restarted (a new pod), and ambit-auth answers again", before != "" and wait(lambda: vpods() not in ("", before) and " " not in vpods()
+          and kube("get", "deploy", "ambit-auth", "-o", "jsonpath={.status.readyReplicas}") == "2"
+          and Browser().req("GET", base_url("/.well-known/oauth-authorization-server"))[0] == 200, 180), (before, vpods()))
     page = bc.req("GET", base_url("/consent?consent_challenge=" + form["challenge"]))
     f3 = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', page[2]))
     check("7 consent: after a restart of Valkey the decided challenge still cannot be decided again (no second agent)",
-          not f3 or (post({**f3, "action": "allow", "server": "time"}, {"Origin": ISS})[0] == 400 and len(console_state()["created"]) == n_agents), page[0])
+          f3 and post({**f3, "action": "allow", "server": "time"}, {"Origin": ISS})[0] == 400 and len(console_state()["created"]) == n_agents, (page[0], f3))
     kind, det = sign_in(Browser(), CID, "alice")
     check("7 a new sign-in after the restart of Valkey works", kind == "code", (kind, det))
 console_post("/_refuse?msg=you+have+10+agents+already")

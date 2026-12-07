@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -50,6 +51,17 @@ func consentTicket(bind string) string {
 	return "consent:" + hex.EncodeToString(h[:16])
 }
 
+// decideOnce uses up the ticket of a step: true once. During a rolling upgrade from 0.7.0, the old replicas mark a step by
+// the text of its challenge instead; this writes that mark too, and refuses a step that an old replica decided.
+// ponytail: the 0.7.0 mark is for that upgrade only; remove it in 0.8.0.
+func (s *Server) decideOnce(ctx context.Context, ticket, kind, challenge string) (bool, error) {
+	if ok, err := s.Clients.Take(ctx, ticket); err != nil || !ok {
+		return false, err
+	}
+	h := sha256.Sum256([]byte(challenge))
+	return s.Clients.Once(ctx, "challenge:"+kind+":"+hex.EncodeToString(h[:16]), ticketTTL)
+}
+
 // sigParam carries ambit-auth's signature of the parameters of a request that returns to /oauth2/auth with a Hydra verifier.
 const sigParam = "ambit_sig"
 
@@ -93,7 +105,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.resourceOK(lr.RequestURL) {
 		mSignins.WithLabelValues("bad_resource").Inc()
-		if first, err := s.Clients.Take(r.Context(), loginTicket(ch)); err != nil || !first {
+		if first, err := s.decideOnce(r.Context(), loginTicket(ch), "login", ch); err != nil {
+			plain(w, 503, "Sign-in is not available now. Try again in a minute.")
+			return
+		} else if !first {
 			s.refuseAt(r, refusal.OAuthSignIn, "bad-resource", http.StatusBadRequest)
 			plain(w, 400, "This sign-in link is not valid any more. Start again from the platform you are connecting.")
 			return
@@ -139,7 +154,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		plain(w, 400, "This sign-in has expired, or was started in another browser. Start again from the platform you are connecting.")
 		return
 	}
-	if first, err := s.Clients.Take(r.Context(), loginTicket(t.Login)); err != nil {
+	if first, err := s.decideOnce(r.Context(), loginTicket(t.Login), "login", t.Login); err != nil {
 		plain(w, 503, "Sign-in is not available now. Try again in a minute.")
 		return
 	} else if !first {
@@ -337,6 +352,15 @@ func (s *Server) consentPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.resourceOK(cr.RequestURL) {
 		mConsent.WithLabelValues("bad_resource").Inc()
+		bind, _ := cr.Context["bind"].(string) // not empty: bound() asked for it
+		if first, err := s.decideOnce(r.Context(), consentTicket(bind), "consent", ch); err != nil {
+			plain(w, 503, "Consent is not available now. Try again in a minute.")
+			return
+		} else if !first {
+			s.refuseConsent(cr, "bad-resource", http.StatusBadRequest)
+			plain(w, 400, "This consent link is not valid any more. Start again from the platform you are connecting.")
+			return
+		}
 		s.refuseConsent(cr, "bad-resource", s.rejectConsent(w, r, ch, "invalid_target", "the resource parameter must be given once and be this server's MCP URL"))
 		return
 	}
@@ -394,7 +418,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 	// The form's cookie ends with the decision: a form that is refused (a tool the person may not offer) can be sent again.
 	decide := func() bool { // exactly one decision per sign-in, even if two requests race or Hydra made two challenges for it
 		bind, _ := cr.Context["bind"].(string) // not empty: bound() asked for it
-		first, err := s.Clients.Take(r.Context(), consentTicket(bind))
+		first, err := s.decideOnce(r.Context(), consentTicket(bind), "consent", ch)
 		if err != nil {
 			plain(w, 503, "Consent is not available now. Try again in a minute.")
 			return false

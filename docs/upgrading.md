@@ -9,7 +9,7 @@ Ambit has two parts. The **CLI** is the `ambit` command on your computer. The **
 | You want to update | Run |
 |---|---|
 | everything (CLI, then the cluster) | `ambit upgrade`, or `ambit upgrade --local` for a cluster that `ambit local up` made |
-| the CLI only | the package manager: `brew upgrade craftsman-apps/tap/ambit`, `npm install -g @craftsman-apps/ambit@latest`, `scoop update ambit`, or `winget upgrade craftsman-apps.ambit` |
+| the CLI only | the package manager: `brew upgrade craftsman-apps/tap/ambit`, `npm install -g @craftsman-apps/ambit@latest`, `scoop update ambit`, or `winget upgrade CraftsmanApps.Ambit` |
 | the cluster only | `ambit upgrade --skip-cli` (add `--local` for a local install) |
 
 **From 0.6.x:** the one-step upgrade exists only in the 0.7.0 CLI and later. A 0.6.x CLI answers `unknown command "update"`, or `ambit upgrade needs -f values.yaml, or --reuse-values`. Update the CLI first with your package manager (the list above), then run `ambit upgrade --local` or `ambit upgrade`.

@@ -52,12 +52,12 @@ export function ServersPage() {
             </div>
           </div>}>
         <section className="min-w-0 space-y-6 p-5">
-          <div className="flex items-end justify-between gap-3">
+          <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <h1 className="text-h1 font-semibold tracking-tight">MCP servers</h1>
               <p className="text-muted">{words.servers}</p>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               {tablet && <Button variant="outline" className="w-auto whitespace-nowrap" onClick={() => setQueueOpen(true)}>Waiting for an approver {waiting.length}</Button>}
               {admin && <Button asChild className="w-auto whitespace-nowrap"><Link to="/servers/new">Add server</Link></Button>}
               <Button asChild variant={admin ? "outline" : "primary"} className="w-auto whitespace-nowrap"><Link to="/servers/new" search={{ how: "request" }}>Request a server</Link></Button>

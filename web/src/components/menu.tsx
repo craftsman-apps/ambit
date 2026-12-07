@@ -255,6 +255,7 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
 
   // The section of the current page is the one shown, after every navigation (rule 1 of #493).
   useEffect(() => { setLayer(null); if (current) setShown(current); }, [path, current]);
+  useEffect(() => { setLayer(null); }, [mode, collapsed]); // a layer does not outlive a change of layout or of the docked state
   useEffect(() => {
     if (layer?.pinned) layerBox.current?.querySelector<HTMLElement>("a")?.focus();
   }, [layer?.sec, layer?.pinned]);

@@ -292,6 +292,25 @@ test.describe("menu: expand in the middle layout (768 to 1279 px, issue 707)", (
     await expect(expand(page)).toBeVisible();
   });
 
+  test("at 768 px with the list docked, the MCP servers page does not scroll sideways", async ({ page }) => {
+    await open(page, "/servers", { width: 768, height: 800 });
+    await expand(page).click();
+    await expect(page.locator("#menu-pages")).toBeVisible();
+    expect(await noSidewaysScroll(page)).toBe(true);
+  });
+
+  test("a pinned layer is gone after a resize through a docked layout", async ({ page }) => {
+    await page.addInitScript(() => { if (!localStorage.getItem("ambit-menu-tablet")) localStorage.setItem("ambit-menu-tablet", JSON.stringify({ width: 208, collapsed: false })); });
+    await open(page, "/models", WIDE);
+    await collapse(page).click();
+    await section(page, "Evidence").click();
+    await expect(page.locator("#menu-layer")).toBeVisible();
+    await page.setViewportSize(TABLET); // docked here
+    await expect(page.locator("#menu-pages")).toBeVisible();
+    await page.setViewportSize(WIDE);
+    await expect(page.locator("#menu-layer")).toHaveCount(0);
+  });
+
   test("an open layer closes when the list is docked", async ({ page }) => {
     await open(page, "/models", TABLET);
     await section(page, "Evidence").click();

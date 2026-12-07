@@ -9,6 +9,18 @@ import { menu } from "./nav";
 //   AMBIT_URL=http://localhost:5197 npx playwright test e2e/menu-layers.spec.ts
 // Run only by file path, never by a bare word filter.
 
+// Against a console (make test-ui) a page address works only with a session, so the bootstrap admin signs in first (as in shell.spec.ts).
+const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
+test.beforeEach(async ({ page }) => {
+  if (!password) return;
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with bootstrap admin" }).click();
+  await page.getByLabel("Email Address").fill("admin@ambit.local");
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Login" }).click();
+  await expect(page.getByTestId("signed-in-as")).toBeVisible();
+});
+
 const MIDDLE = { width: 1040, height: 800 };
 const day = (back: number) => new Date(Date.now() - back * 864e5).toISOString().slice(0, 10);
 const call = (n: number) => ({ time: new Date(Date.now() - n * 6e4).toISOString(), email: `user0${n}@example.com`, method: "tools/call", server: "jira", tool: "create_issue", model: "", status: "403", error: "authorization failed", agent: "" });
@@ -52,7 +64,7 @@ for (const [path, section, h1] of [["/", "Govern", "Overview"], ["/usage", "Evid
       await page.setViewportSize(MIDDLE);
       await mock(page);
       await page.goto(path);
-      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 1, name: h1 })).toBeVisible();
     });
 
     test("the page list layer is above the page", async ({ page }) => {

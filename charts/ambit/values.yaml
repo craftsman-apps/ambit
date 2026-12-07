@@ -513,6 +513,7 @@ limits:
     # when it is full. volatile-ttl removes the keys that expire soonest: OAuth sign-in tickets (11 minutes) and minute rate-limit
     # counters go before the day budget counters, and the gateways keep working. noeviction keeps every key and refuses new writes,
     # which stops every request that needs a counter (docs/front-door.md, "Rate limits"). docs/oauth.md, "Each sign-in step is decided once".
+    # maxMemory must be below 128mb; maxMemoryPolicy must be volatile-ttl or noeviction (the chart refuses other values).
     maxMemory: 96mb
     maxMemoryPolicy: volatile-ttl
     # Use an existing Valkey or Redis (e.g. Amazon ElastiCache) instead of installing one: set address

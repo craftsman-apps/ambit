@@ -6,8 +6,13 @@
 # (ElastiCache) when budgets must survive restarts.
 {{- if not .Values.limits.valkey.external.address }}
 {{- $vk := dict "maxMemory" (.Values.limits.valkey.maxMemory | default "96mb") "maxMemoryPolicy" (.Values.limits.valkey.maxMemoryPolicy | default "volatile-ttl") }}
-{{- if not (regexMatch "^[1-9][0-9]*(kb|mb|gb)$" (toString $vk.maxMemory)) }}{{ fail "limits.valkey.maxMemory must be a size such as 96mb (kb, mb or gb), below the container's memory limit of 128Mi" }}{{ end }}
-{{- if not (has $vk.maxMemoryPolicy (list "volatile-ttl" "volatile-lru" "volatile-lfu" "volatile-random" "allkeys-lru" "allkeys-lfu" "allkeys-random" "noeviction")) }}{{ fail "limits.valkey.maxMemoryPolicy must be a Valkey maxmemory-policy, such as volatile-ttl (the default) or noeviction" }}{{ end }}
+{{- /* Valkey's kb, mb and gb are 1024-based. The size must stay below the container's memory limit (128Mi, below): over it, the
+     container is stopped for memory before Valkey removes keys, and the day budgets start again. At most 9 digits, so no overflow. */}}
+{{- if not (regexMatch "^[1-9][0-9]{0,8}(kb|mb|gb)$" (toString $vk.maxMemory)) }}{{ fail "limits.valkey.maxMemory must be a size such as 96mb (kb, mb or gb), below the container's memory limit of 128Mi" }}{{ end }}
+{{- $vkBytes := mul (regexFind "^[0-9]+" (toString $vk.maxMemory) | int64) (get (dict "kb" 1024 "mb" 1048576 "gb" 1073741824) (regexFind "[kmg]b$" (toString $vk.maxMemory))) }}
+{{- if ge (int64 $vkBytes) (int64 134217728) }}{{ fail "limits.valkey.maxMemory must be below the container's memory limit of 128Mi (128mb)" }}{{ end }}
+{{- /* Only policies that never remove a key without a lifetime (the client list) and remove the keys that end soonest first. */}}
+{{- if not (has $vk.maxMemoryPolicy (list "volatile-ttl" "noeviction")) }}{{ fail "limits.valkey.maxMemoryPolicy must be volatile-ttl (the default) or noeviction: other policies can remove the day budget counters or the client list" }}{{ end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

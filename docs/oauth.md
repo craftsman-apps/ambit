@@ -147,7 +147,9 @@ agent. A step without a ticket is refused: the bundled Valkey has no persistence
 began before the restart and was not decided yet is refused (the person starts again from the platform), and a decided
 step is never decided again. With an external Valkey (`limits.valkey.external`), keep no snapshots (`save ""`), or use
 the append-only file with `appendfsync always`: a Valkey that loads an older snapshot after a restart, or a replica that
-takes over before it has seen the latest writes, can bring back a ticket that was used.
+takes over before it has seen the latest writes, can bring back a ticket that was used. Set its `maxmemory-policy` to
+`volatile-ttl` or `noeviction` (the chart cannot set it for an external Valkey; Amazon ElastiCache's default is
+`volatile-lru`, which can remove the day budget counters of people who are not sending at that moment).
 
 A ticket lives 11 minutes: a step that waits longer is refused, and the person starts again from the platform. The first
 request of a sign-in writes a ticket, so it has its own limit, `oauth.rateLimit.signInStartsPerMinute` (40 a minute per
@@ -159,7 +161,8 @@ budget counters last, and the gateways keep working. **During a flood that fills
 early** (a caller's count for the current minute is removed, so the caller gets a full minute's limit again), and a sign-in
 that is under way can lose its ticket and be refused (`challenge-used`; the person starts again). With `noeviction`, Valkey
 keeps every key and refuses new writes instead: sign-ins are refused with `store-full`, and the front door refuses every
-request that needs a counter ([Rate limits](front-door.md#rate-limits)).
+request that needs a counter ([Rate limits](front-door.md#rate-limits)). The chart accepts only these two policies, and a
+`maxMemory` below 128mb.
 
 ## Registering clients
 

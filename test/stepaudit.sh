@@ -26,7 +26,9 @@ cd "$(dirname "$0")/.."
 source test/lib.sh
 PREV=${AMBIT_PREVIOUS_VERSION:-0.1.0}
 LLM=${AMBIT_LLM_URL:-http://llm.localtest.me:$HOST_PORT}
-NEW=(-f charts/ambit/values-kind.yaml --set evidence.enabled=true --set "console.url=$BASE")
+# A cluster with its own host port: pods reach *.localtest.me:<host port>, so the Service port follows it.
+PORT=(); [[ "$HOST_PORT" != 8080 ]] && PORT=(--set "gateway.port=$HOST_PORT")
+NEW=(-f charts/ambit/values-kind.yaml --set evidence.enabled=true --set "console.url=$BASE" ${PORT[@]+"${PORT[@]}"})
 watcher=""
 trap 'rc=$?; [[ -n "$watcher" ]] && pkill -P "$watcher" 2>/dev/null; on_exit $rc' EXIT
 
@@ -139,7 +141,8 @@ records_reach_clickhouse "0d this chart again"
 fi
 if want 1; then
 MCP=${MCP:-http://mcp.localtest.me:$HOST_PORT/mcp}
-SSO=(-f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml ${AMBIT_EXTRA_VALUES:+-f "$AMBIT_EXTRA_VALUES"} --set "console.url=$BASE")
+# command helm below skips the wrapper in lib.sh that renders values-sso.yaml, so it is rendered here (own host ports).
+SSO=(-f charts/ambit/values-kind.yaml -f "$(rendered test/keycloak/values-sso.yaml)" ${AMBIT_EXTRA_VALUES:+-f "$AMBIT_EXTRA_VALUES"} --set "console.url=$BASE" ${PORT[@]+"${PORT[@]}"})
 U=user01 V=user09   # user01: group eng, the rules refuse her; user09: group ml-research, allowed
 PY=(uv run --no-project python test/stepaudit.py)
 ch_json() { ch "$1 FORMAT JSONEachRow"; }
@@ -148,7 +151,7 @@ status_of() { command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: 
 published() { kubectl -n "$NS" get configmap ambit-access-mode -o "jsonpath={.data.$1}" 2>/dev/null; }
 ready_reason() { kubectl -n "$NS" get accessrule audit-ml-time -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'; }
 loop="" forwards=()
-trap 'rc=$?; [[ -n "$loop" ]] && kill "$loop" 2>/dev/null; for p in "${forwards[@]}"; do kill "$p" 2>/dev/null; done
+trap 'rc=$?; [[ -n "$loop" ]] && kill "$loop" 2>/dev/null; for p in ${forwards[@]+"${forwards[@]}"}; do kill "$p" 2>/dev/null; done
   kubectl -n "$NS" delete accessrule audit-too-long --ignore-not-found >/dev/null 2>&1; on_exit $rc' EXIT
 
 # 1 · enforce mode: user01 may not use mock-echo (test/llm/mock.yaml: ml-research only) or the time server; user09 may

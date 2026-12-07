@@ -277,7 +277,8 @@ sec ambit-oauth-db-bad --from-literal=dsn="$(dsn 17 hydra "$HP" hydra .$NS.svc '
 oaset --set oauth.database.dsnSecret.name=ambit-oauth-db-bad
 init_exit() { kubectl -n "$NS" get pod ambit-hydra-1 -o jsonpath='{.status.initContainerStatuses[?(@.name=="check-database")].lastState.terminated.exitCode}{.status.initContainerStatuses[?(@.name=="check-database")].state.terminated.exitCode}' 2>/dev/null; }
 wait_for 180 '[[ "$(init_exit)" == 1* ]]' || fail "5 the database check of the new pod did not fail: exit '$(init_exit)'"
-kubectl -n "$NS" logs ambit-hydra-1 -c check-database 2>&1 | grep -q 'sslmode=verify-full (it says require)' || fail "5 the pod's log does not name the fix: $(kubectl -n "$NS" logs ambit-hydra-1 -c check-database 2>&1 | tail -c 300)"
+log=$(kubectl -n "$NS" logs ambit-hydra-1 -c check-database 2>&1)  # read first: grep -q on a pipe can end kubectl with SIGPIPE (#456)
+grep -q 'sslmode=verify-full (it says require)' <<<"$log" || fail "5 the pod's log does not name the fix: $(tail -c 300 <<<"$log")"
 [[ "$(hydra_ready ambit-hydra-0)" == True ]] || fail "5 pod 0 must keep serving while pod 1 is refused"
 [[ $(auth "$PA" GET /.well-known/jwks.json) == 200 ]] || fail "5 the JWKS must still be served from pod 0"
 # A StatefulSet does not replace a pod that failed its start when the template is fixed: the operator deletes it (docs/oauth.md).
@@ -330,7 +331,8 @@ pass "7 on PostgreSQL 15 (empty database): migrated, one new key, JWKS served; b
 # --- 8 · a second key in a signing set takes the pods out of service; removing it brings them back
 [[ $(adm ambit-hydra-0 POST /admin/keys/hydra.jwt.access-token '{"alg":"RS256","use":"sig"}') == 201 ]] || fail "8 could not add a key: $(head -c 200 "$W/adm")"
 wait_for 90 '[[ "$(hydra_ready ambit-hydra-0)" != True && "$(hydra_ready ambit-hydra-1)" != True ]]' || fail "8 a set with two keys must make both pods NotReady"
-kubectl -n "$NS" logs ambit-hydra-0 -c hydra-keys --tail=5 | grep -q 'holds 2 keys' || fail "8 the log must say the set holds 2 keys"
+log=$(kubectl -n "$NS" logs ambit-hydra-0 -c hydra-keys --tail=5)
+grep -q 'holds 2 keys' <<<"$log" || fail "8 the log must say the set holds 2 keys"
 c=$(auth "$PA" GET /.well-known/jwks.json); [[ "$c" != 200 ]] || fail "8 the JWKS is still served with two signing keys"
 K2=$(kids ambit-hydra-0 hydra.jwt.access-token); EXTRA=$(tr ' ' '\n' <<<"$K2" | grep -vx "$KA")
 [[ $(adm ambit-hydra-0 DELETE "/admin/keys/hydra.jwt.access-token/$EXTRA") == 204 ]] || fail "8 could not remove the extra key"

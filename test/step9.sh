@@ -104,7 +104,18 @@ pass "1f a tool error returned as a result (isError true) came back masked"
 #      The chart renders the value into the guard's AMBIT_INJECTION_GUARD variable (test/chart.sh checks that); here the
 #      variable is set on the running guard. Modes: audit records and changes nothing, reject withholds, mask replaces.
 injection() { kubectl -n "$NS" set env deploy/ambit-guard "AMBIT_INJECTION_GUARD=$1" >/dev/null && kubectl -n "$NS" rollout status deploy/ambit-guard --timeout=180s >/dev/null && mcp_open "$(token user01)"; }
-metric() { kubectl get --raw "/api/v1/namespaces/$NS/pods/$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-guard -o jsonpath='{.items[0].metadata.name}'):8081/proxy/metrics" | grep -E "^ambit_guard_injection_total\{.*action=\"$1\"" | awk '{s+=$2} END{print s+0}'; }
+# metric ACTION: the sum of the counter. A failed read is retried 3 times; then it prints the kubectl error and returns 1
+# (a failed read must never count as 0, #672). Callers: found=$(metric found) || fail "...: $found".
+metric() {
+  local pod raw i
+  pod=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=ambit-guard -o jsonpath='{.items[0].metadata.name}' 2>&1) || { echo "guard pod: $pod"; return 1; }
+  for i in 1 2 3; do
+    raw=$(kubectl get --raw "/api/v1/namespaces/$NS/pods/$pod:8081/proxy/metrics" 2>&1) && break
+    [[ $i == 3 ]] && { echo "metrics of $pod: ${raw:0:300}"; return 1; }
+    sleep 2
+  done
+  grep -E "^ambit_guard_injection_total\{.*action=\"$1\"" <<<"$raw" | awk '{s+=$2} END{print s+0}'
+}
 since=$(date -u +"%Y-%m-%d %H:%M:%S"); sleep 1
 injection '{"mode":"audit","builtins":true}'
 out=$(raw_call crm_get_injected '{}')
@@ -121,8 +132,9 @@ guard_diag() {
 }
 wait_for 120 '[[ $(ch "$q" | cut -f1) -ge 2 ]]' || fail "1g no injection records within 120 s: $(ch "$q"); $(guard_diag)"
 [[ $(ch "$q") == $'2\t1\t1\t2\t0' ]] || fail "1g injection records (all, ignore-previous-instructions, chatml-marker, complete, holding text): $(ch "$q")"
-[[ $(metric found) -ge 2 ]] || fail "1g ambit_guard_injection_total{action=found} is $(metric found), want at least 2"
-pass "1g audit mode: result unchanged (email masked); 2 records (ignore-previous-instructions, chatml-marker) with the call, the person and no text; counter found $(metric found)"
+found=$(metric found) || fail "1g the metric cannot be read: $found"
+[[ $found -ge 2 ]] || fail "1g ambit_guard_injection_total{action=found} is $found, want at least 2"
+pass "1g audit mode: result unchanged (email masked); 2 records (ignore-previous-instructions, chatml-marker) with the call, the person and no text; counter found $found"
 # the Audit page's data: the call carries the finding
 sign_in keycloak user10 user10-test-pass
 day=$(date -u +%Y-%m-%d); next=$(date -u -v+1d +%Y-%m-%d 2>/dev/null || date -u -d tomorrow +%Y-%m-%d)

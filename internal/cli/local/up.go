@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -191,7 +192,7 @@ func Up(ctx context.Context, p *out.Printer, e *Env, o UpOptions) error {
 		return stepError("the cluster cannot be reached", again, err)
 	}
 	if own.Verdict == Owned {
-		if err := refuseOlderInstall(ctx, ops, o); err != nil {
+		if err := refuseOlderInstall(ctx, ops, o, e.Kubeconfig); err != nil {
 			return err
 		}
 	}
@@ -350,7 +351,7 @@ func Up(ctx context.Context, p *out.Printer, e *Env, o UpOptions) error {
 // refuseOlderInstall stops local up on an install whose chart is older than the CLI's: applying the quick-start values
 // would reset the user's settings, and `ambit upgrade --local` keeps them. A chart directory (a development build)
 // and an unknown version are not compared.
-func refuseOlderInstall(ctx context.Context, ops Ops, o UpOptions) error {
+func refuseOlderInstall(ctx context.Context, ops Ops, o UpOptions, kubeconfig string) error {
 	if o.Charts.Dir != "" || o.Charts.Version == "" || o.Charts.Version == "dev" {
 		return nil
 	}
@@ -365,7 +366,33 @@ func refuseOlderInstall(ctx context.Context, ops Ops, o UpOptions) error {
 	}
 	return &out.Error{What: "the local install is older than this CLI",
 		Why:  fmt.Sprintf("installed chart %s, CLI %s; ambit local up would reset your settings to the quick-start values", have, o.Charts.Version),
-		Next: "ambit upgrade --local" + nameFlag(o.Name) + " (keeps your settings)"}
+		Next: upgradeHint(o, kubeconfig) + " (keeps your settings)"}
+}
+
+// DefaultChartRepo is the chart repository of the CLI when --chart-repo is not given.
+const DefaultChartRepo = "oci://ghcr.io/craftsman-apps/charts"
+
+// upgradeHint is the `ambit upgrade --local` command that acts on the same setup as this `local up`: it repeats
+// --name, --chart-repo (a mirror) and --kubeconfig when they are not the defaults.
+func upgradeHint(o UpOptions, kubeconfig string) string {
+	h := "ambit upgrade --local" + nameFlag(o.Name)
+	if o.Charts.Repo != "" && o.Charts.Repo != DefaultChartRepo {
+		h += " --chart-repo " + shellArg(o.Charts.Repo)
+	}
+	if kubeconfig != "" {
+		h += " --kubeconfig " + shellArg(kubeconfig)
+	}
+	return h
+}
+
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// shellArg quotes a value that holds a character the shell reads (space, quote, &, ;, ...), so the hint can be copied.
+func shellArg(v string) string {
+	if !shellSafe.MatchString(v) {
+		return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+	}
+	return v
 }
 
 // stepError turns a raw error of a step into an *out.Error with a next step; an *out.Error passes through.

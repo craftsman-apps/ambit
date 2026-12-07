@@ -16,6 +16,7 @@ import (
 // fakeHelm is a helmx.Client with fixed releases. It records every call that would change the cluster.
 type fakeHelm struct {
 	releases map[string]*helmx.Release
+	deployed map[string]*helmx.Release // Deployed(name) when set; else releases
 	values   map[string]map[string]any // "name/user" or "name/all"
 	err      error
 	applied  []string
@@ -60,6 +61,12 @@ func (f *fakeHelm) Render(_ context.Context, name, _, _ string, _ map[string]any
 	return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + name + "}\n", f.renderErr
 }
 func (f *fakeHelm) Get(name string) (*helmx.Release, error) { return f.releases[name], f.err }
+func (f *fakeHelm) Deployed(name string) (*helmx.Release, error) {
+	if d, ok := f.deployed[name]; ok {
+		return d, f.err
+	}
+	return f.releases[name], f.err
+}
 func (f *fakeHelm) Values(name string, all bool) (map[string]any, error) {
 	k := name + "/user"
 	if all {

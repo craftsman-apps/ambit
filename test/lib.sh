@@ -55,8 +55,9 @@ helm() {
     args=("$@")
     args[2]=${AMBIT_CHART:-charts/ambit}
     # A cluster with its own port: console.url follows BASE (`ambit check` and the console build their addresses from it).
-    # https (step 3c) keeps the chart's own values.
-    local own=(); [[ "$BASE" == http://* && "$HOST_PORT" != 8080 ]] && own=(--set "console.url=$BASE")
+    # gateway.port follows the host port too: pods reach *.localtest.me:<host port> (CoreDNS sends it to the gateway
+    # Service), so Dex cannot reach Keycloak while the Service listens on 8080 only. https (step 3c) keeps the chart's own values.
+    local own=(); [[ "$BASE" == http://* && "$HOST_PORT" != 8080 ]] && own=(--set "console.url=$BASE" --set "gateway.port=$HOST_PORT")
     command helm "${args[@]}" ${AMBIT_EXTRA_VALUES:+-f "$AMBIT_EXTRA_VALUES"} ${own[@]+"${own[@]}"}
   else
     command helm "$@"

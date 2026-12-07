@@ -195,7 +195,11 @@ func (o *clusterOps) WaitReady(ctx context.Context, kind, name string, timeout t
 }
 
 func (o *clusterOps) InstalledVersion(ctx context.Context) (string, error) {
-	r, err := o.h.Get("ambit")
+	// The deployed revision is what runs. A newer pending one (a stopped upgrade) may carry another chart version.
+	r, err := o.h.Deployed("ambit")
+	if err == nil && r == nil {
+		r, err = o.h.Get("ambit") // nothing deployed (only a failed or pending first install)
+	}
 	if err != nil || r == nil {
 		return "", err
 	}

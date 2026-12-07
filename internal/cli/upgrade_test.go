@@ -142,6 +142,19 @@ func TestUpgradeRefusesDowngrade(t *testing.T) {
 	}
 }
 
+// A stopped upgrade left revision 8 (0.8.0) pending; revision 7 (0.4.0) is deployed. With a CLI of 0.5.0 that is an
+// upgrade, not a downgrade: the pending revision must not be read as the installed version.
+func TestUpgradeComparesWithTheDeployedRevisionNotAPendingOne(t *testing.T) {
+	r := newInstallRig(t)
+	r.helm.list = installed("0.8.0", "pending-upgrade", time.Now().Add(-20*time.Minute))
+	r.helm.deployed = map[string]*helmx.Release{"ambit": {Name: "ambit", Chart: "ambit", ChartVersion: "0.4.0", Status: "deployed", Revision: 7}}
+	r.tty, r.stdin = true, "y\ny\n"
+	code, s := r.run("upgrade", "-f", r.path("values.yaml"), "--recover-pending")
+	if strings.Contains(s, "newer than this CLI") || code != 0 {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+}
+
 // Not installed: "use ambit install"; installed by Argo CD: refused.
 func TestUpgradeNotInstalled(t *testing.T) {
 	r := newInstallRig(t)

@@ -304,6 +304,7 @@ func TestUpStopsOnAnOlderInstall(t *testing.T) {
 		r := newRig(t, false)
 		r.kind.exists = true
 		r.env.Store.Write(State{Name: "ambit", Status: "ready", ContainerID: cid})
+		r.env.Kubeconfig = "" // the hint repeats --kubeconfig when one was given
 		r.ops.installed, r.opts.Charts.Version = tc.installed, tc.cli
 		err := Up(context.Background(), r.p, r.env, r.opts)
 		var oe *out.Error
@@ -324,11 +325,29 @@ func TestUpOlderInstallNextKeepsName(t *testing.T) {
 	r.opts.Name = "work"
 	r.kind.exists = true
 	r.env.Store.Write(State{Name: "work", Status: "ready", ContainerID: cid})
+	r.env.Kubeconfig = ""
 	r.ops.name, r.ops.installed, r.opts.Charts.Version = "work", "0.6.0", "0.7.0"
 	err := Up(context.Background(), r.p, r.env, r.opts)
 	var oe *out.Error
 	if !errors.As(err, &oe) || oe.Next != "ambit upgrade --local --name work (keeps your settings)" {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// The next step repeats the flags that point `ambit upgrade --local` at the same setup as this `local up`.
+func TestUpOlderInstallNextRepeatsTheFlagsThatMatter(t *testing.T) {
+	r := newRig(t, false)
+	r.opts.Name = "work"
+	r.opts.Charts.Repo = "oci://mirror.example.com/charts"
+	r.env.Kubeconfig = "/tmp/my kube&x/config"
+	r.kind.exists = true
+	r.env.Store.Write(State{Name: "work", Status: "ready", ContainerID: cid})
+	r.ops.name, r.ops.installed, r.opts.Charts.Version = "work", "0.6.0", "0.7.0"
+	err := Up(context.Background(), r.p, r.env, r.opts)
+	var oe *out.Error
+	want := "ambit upgrade --local --name work --chart-repo oci://mirror.example.com/charts --kubeconfig '/tmp/my kube&x/config' (keeps your settings)"
+	if !errors.As(err, &oe) || oe.Next != want {
+		t.Fatalf("err = %v, want next %q", err, want)
 	}
 }
 

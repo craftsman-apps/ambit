@@ -292,6 +292,36 @@ func TestValuesOfAPendingReleaseAreThoseOfTheDeployedRevision(t *testing.T) {
 	}
 }
 
+// #710: a newer pending revision must not hide what is deployed.
+func TestDeployedIgnoresANewerPendingRevision(t *testing.T) {
+	c := pendingRelease(t, relcommon.StatusDeployed) // revision 1, deployed
+	if _, err := c.Apply(context.Background(), "interop", "testdata/interop", "", map[string]any{"greeting": "two"}, ApplyOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	s := c.(*sdk)
+	r1, _ := s.cfg.Releases.Get("interop", 1)
+	r1.(*rel.Release).Info.Status = relcommon.StatusDeployed
+	s.cfg.Releases.Update(r1)
+	r2, _ := s.cfg.Releases.Get("interop", 2)
+	r2.(*rel.Release).Info.Status = relcommon.StatusPendingUpgrade
+	s.cfg.Releases.Update(r2)
+	if g, err := c.Get("interop"); err != nil || g.Revision != 2 {
+		t.Fatalf("Get = %+v, %v; want the pending revision 2", g, err)
+	}
+	if d, err := c.Deployed("interop"); err != nil || d == nil || d.Revision != 1 {
+		t.Fatalf("Deployed = %+v, %v; want revision 1", d, err)
+	}
+}
+
+func TestDeployedIsNilWithoutADeployedRevision(t *testing.T) {
+	if d, err := pendingRelease(t, relcommon.StatusPendingInstall).Deployed("interop"); err != nil || d != nil {
+		t.Fatalf("Deployed = %+v, %v; want nil, nil", d, err)
+	}
+	if d, err := memClient(t).Deployed("none"); err != nil || d != nil {
+		t.Fatalf("Deployed of a missing release = %+v, %v; want nil, nil", d, err)
+	}
+}
+
 // Helm would let HELM_KUBEAPISERVER win over the kubeconfig: the CLI shows and checks one cluster, so Helm must use it.
 func TestNewIgnoresTheHelmClusterOverrides(t *testing.T) {
 	t.Setenv("HELM_KUBEAPISERVER", "https://staging.example.com")

@@ -434,6 +434,57 @@ check("6 authorize: another redirect address than the registered one is not foll
 check("6 the public Gateway has no route to Hydra's own /oauth2/auth (only ours)", Browser().req("GET", authorize_url(CID, ch, "state-six"))[0] in (302, 400), "")
 
 # ======================================================================================================================
+# 6b · the request that comes back to /oauth2/auth after the sign-in and after consent must be the request that started the sign-in
+def until_verifier(b, url, method="GET", data=None):
+    """Follows redirects until one goes back to /oauth2/auth with a Hydra verifier; returns that address without requesting it."""
+    for _ in range(15):
+        st, h, body = b.req(method, url, data)
+        loc = h.get("Location")
+        if st not in (301, 302, 303, 307) or not loc:
+            return None
+        url, method, data = urllib.parse.urljoin(url, loc), "GET", None
+        if re.search(r"(^|&)(login|consent)_verifier=", urllib.parse.urlparse(url).query):
+            return url
+    return None
+def changed(u, **kw):
+    """u with parameters replaced (None removes one)."""
+    p = urllib.parse.urlparse(u)
+    q = [(k, kw.get(k, v)) for k, v in urllib.parse.parse_qsl(p.query, keep_blank_values=True) if not (k in kw and kw[k] is None)]
+    return p._replace(query=urllib.parse.urlencode(q)).geturl()
+REDIRECT_B = REDIRECT + "/b"
+st, _, regb = api("POST", "/register", {"client_name": "Two addresses", "redirect_uris": [REDIRECT, REDIRECT_B], "application_type": "web"})
+CIDB = regb.get("client_id", "")
+check("6b a client with two redirect addresses registers", st == 201 and CIDB, (st, regb))
+vb, chb = pkce()
+bt = Browser()
+st, h, body, url = bt.follow(authorize_url(CIDB, chb, "state-6b"))
+f = dict(re.findall(r'name="([a-z_]+)" value="([^"]*)"', body))
+f = {k: v.replace("&amp;", "&") for k, v in f.items() if k in ("state", "nonce", "code_challenge", "redirect_uri")}
+f.update({"user": "alice", "action": "login"})
+cont = until_verifier(bt, f"{IDP_BASE}/authorize", "POST", f)
+check("6b after the sign-in the browser goes back to /oauth2/auth with a login verifier and Ambit's signature", cont and "ambit_sig=" in cont, cont)
+CHANGES = {"redirect_uri": dict(redirect_uri=REDIRECT_B), "code_challenge": dict(code_challenge=pkce()[1]), "scope": dict(scope="mcp"),
+           "state": dict(state="state-other"), "an added parameter": dict(prompt="none"), "no signature": dict(ambit_sig=None)}
+for name, kw in CHANGES.items():
+    s_ = bt.req("GET", changed(cont or base_url("/oauth2/auth"), **kw))[0]
+    check(f"6b after the sign-in, the request with {name} changed is refused", s_ == 400, s_)
+st, h, body, url = bt.follow(cont or base_url("/oauth2/auth"))
+check("6b the unchanged request goes on to the consent page", urllib.parse.urlparse(url).path == "/consent" and st == 200, (st, url))
+form = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', body))
+s_, h, _ = bt.req("POST", base_url("/consent"), urllib.parse.urlencode(list(form.items()) + [("action", "allow"), ("server", "time")]).encode(),
+                  {"Origin": ISS, "Content-Type": "application/x-www-form-urlencoded"})
+cont2 = urllib.parse.urljoin(base_url("/consent"), h.get("Location", ""))
+check("6b after consent the browser goes back with a consent verifier and Ambit's signature", s_ == 302 and "consent_verifier=" in cont2 and "ambit_sig=" in cont2, (s_, cont2))
+for name, kw in CHANGES.items():
+    s_ = bt.req("GET", changed(cont2, **kw))[0]
+    check(f"6b after consent, the request with {name} changed is refused", s_ == 400, s_)
+st, h, body, url = bt.follow(cont2)
+q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+check("6b the unchanged request gives the code to the first redirect address", url.startswith(REDIRECT + "?") and "code" in q and q.get("state") == ["state-6b"], url)
+st, tk = token(CIDB, grant_type="authorization_code", code=q.get("code", [""])[0], redirect_uri=REDIRECT, code_verifier=vb, resource=RES)
+check("6b the code works with the first PKCE verifier", st == 200 and tk.get("access_token"), (st, tk))
+
+# ======================================================================================================================
 # 7 · consent
 bc = Browser(); kind, det = sign_in(bc, CID, "alice", consent=False)
 st_, body_, url_, v_, state_ = det
@@ -459,6 +510,17 @@ n_agents = len(console_state()["created"])
 page = bc.req("GET", base_url("/consent?consent_challenge=" + form["challenge"]))
 f2 = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', page[2]))
 check("7 consent: a challenge that was decided cannot be decided again (no second agent)", not f2 or (post({**f2, "action": "allow", "server": "time"}, {"Origin": ISS})[0] == 400 and len(console_state()["created"]) == n_agents))
+# ... and that holds after a restart of Valkey (it keeps nothing on disk): a sign-in step that has no ticket is refused, not decided again
+if not os.environ.get("NO_RESTART"):
+    kube("rollout", "restart", "deploy/ambit-valkey"); kube("rollout", "status", "deploy/ambit-valkey", "--timeout=180s")
+    check("7 Valkey restarted, and ambit-auth answers again", wait(lambda: kube("get", "deploy", "ambit-auth", "-o", "jsonpath={.status.readyReplicas}") == "2"
+          and Browser().req("GET", base_url("/.well-known/oauth-authorization-server"))[0] == 200, 120))
+    page = bc.req("GET", base_url("/consent?consent_challenge=" + form["challenge"]))
+    f3 = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', page[2]))
+    check("7 consent: after a restart of Valkey the decided challenge still cannot be decided again (no second agent)",
+          not f3 or (post({**f3, "action": "allow", "server": "time"}, {"Origin": ISS})[0] == 400 and len(console_state()["created"]) == n_agents), page[0])
+    kind, det = sign_in(Browser(), CID, "alice")
+    check("7 a new sign-in after the restart of Valkey works", kind == "code", (kind, det))
 console_post("/_refuse?msg=you+have+10+agents+already")
 kind, det = sign_in(Browser(), CID, "alice")
 check("7 consent: when the console refuses the agent, the platform gets access_denied and nothing is issued", kind == "error" and det.get("error") == "access_denied", (kind, det))

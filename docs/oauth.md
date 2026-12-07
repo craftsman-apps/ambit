@@ -125,7 +125,9 @@ Consent creates a **person-mode agent** for the person (see [Agents](agents.md))
 **What a request must look like.** Only the code flow, PKCE with `S256`, the query response mode, and **exactly one**
 `resource` parameter equal to the MCP URL (`https://<host>/mcp`); anything else is `400` before Hydra sees it. No
 parameter may appear twice. Scopes are `mcp` and `offline_access` (a refresh token needs the second; if a client sends no
-scope it gets both). The `resource` is checked again at login and at consent, from the request Hydra stored.
+scope it gets both). The `resource` is checked again at login and at consent, from the request Hydra stored. After the
+sign-in and after consent the browser returns to `/oauth2/auth` with the first request and Hydra's verifier; ambit-auth
+signs that address, and a request with a changed parameter (another redirect address, PKCE challenge or scope) is `400`.
 
 **Two sign-ins in one browser** (two platform tabs) work: each has its own short-lived cookie (`__Host-ambit_tx_<handle>`,
 encrypted and authenticated, bound to its own name, deleted when used), and each consent form its own cookie. At most six
@@ -137,11 +139,13 @@ again). Different platforms do not disturb each other.
 page and its form ask for it. A consent link that is copied out of the browser (a message, a log) shows nothing about the
 person and creates no agent.
 
-**Each Hydra challenge is decided once.** Hydra v26.2.0 lets a rejected consent request be read and accepted again. Ambit
-marks a login or consent challenge as decided in Valkey, so a second decision (a replay, or two clicks at once) is refused
-and creates no agent. The marks are kept in Valkey: the bundled Valkey has no persistence, so after a restart of Valkey a
-challenge that was decided less than 20 minutes ago could be decided again, but only in the browser that holds the
-cookies of that sign-in.
+**Each sign-in step is decided once.** Hydra v26.2.0 keeps nothing of a login or consent request until it is used, and
+lets a rejected consent request be read and accepted again. Ambit writes a one-use ticket in Valkey when a step begins
+(when Hydra makes the login challenge, and when the login is accepted) and uses it up when it decides the step, so a
+second decision (a replay, two clicks at once, or another spelling of the same challenge) is refused and creates no
+agent. A step without a ticket is refused: the bundled Valkey has no persistence, so a restart of Valkey ends the
+sign-ins that are open at that moment (the person starts again from the platform), and never lets a decided step be
+decided again.
 
 ## Registering clients
 

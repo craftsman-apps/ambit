@@ -60,7 +60,7 @@ Go:
 go install github.com/craftsman-apps/ambit/cmd/ambit@v0.7.0
 ```
 
-Check the CLI: `ambit version` prints `ambit 0.7.0`. To update it later, run `ambit upgrade` (see [Update later](#update-later)). If no CLI release is published yet, the install scripts say so (`No Ambit CLI release is published yet`) and install nothing. Releases with a `-` in the tag, such as `v0.2.0-rc.1`, are published on GitHub only, not to Homebrew or npm.
+Check the CLI: `ambit version` prints `ambit 0.7.0` (a `go install` build reads its version from the tag you installed). To update it later, run `ambit upgrade` (see [Update later](#update-later)). If no CLI release is published yet, the install scripts say so (`No Ambit CLI release is published yet`) and install nothing. Releases with a `-` in the tag, such as `v0.2.0-rc.1`, are published on GitHub only, not to Homebrew or npm.
 
 The [release page](https://github.com/craftsman-apps/ambit/releases) also has an archive for each system. The binaries are not signed by Apple or Microsoft. A binary installed with the commands above runs without a warning. An archive that you download with a web browser can show a warning: on macOS, open System Settings, then Privacy & Security, and choose "Open Anyway" for `ambit`; on Windows, choose "More info" and then "Run anyway". To check that an archive was built by this project's release workflow: `gh attestation verify ambit_linux_amd64.tar.gz --repo craftsman-apps/ambit`.
 
@@ -250,9 +250,17 @@ It asks before it deletes the kind cluster, and it deletes only a cluster that `
 
 ## Update later
 
+Ambit has two parts: the CLI (the `ambit` command on your computer) and the install (the charts in the cluster). The console changes only when the install is upgraded; `brew upgrade` alone updates only the CLI.
+
 ```sh
-ambit upgrade --local
+ambit upgrade --local                # everything: the CLI, then the local cluster
+brew upgrade craftsman-apps/tap/ambit   # the CLI only (or npm, Scoop, winget)
+ambit upgrade --local --skip-cli     # the cluster only
 ```
+
+From 0.6.x, update the CLI first with your package manager: a 0.6.x CLI has no `ambit upgrade --local`. See [Upgrading](upgrading.md).
+
+If you run `ambit local up` on a local install whose charts are older than the CLI, it stops before it changes anything, prints the installed and CLI versions and `next: ambit upgrade --local`, and exits with 1. With the same version, or with no install, it works as before.
 
 `ambit update` is the same command. It looks for a newer release, updates the CLI with the package manager that installed it
 (or prints the command), asks first, then upgrades the local cluster and **keeps the settings you changed**. Use it, not

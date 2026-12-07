@@ -2,6 +2,18 @@
 
 For what each release changes, read the [release notes](https://ambitproject.dev/releases). Before an upgrade, `ambit status` shows the installed versions, the settings and the workloads (add `--local` for a cluster that `ambit local up` made); after it, run it again.
 
+## The CLI and the install are two parts
+
+Ambit has two parts. The **CLI** is the `ambit` command on your computer. The **install** is the charts in the cluster (console, controller, gateway). The console changes only when the install is upgraded: updating the CLI alone (for example with `brew upgrade`) does not change the console.
+
+| You want to update | Run |
+|---|---|
+| everything (CLI, then the cluster) | `ambit upgrade`, or `ambit upgrade --local` for a cluster that `ambit local up` made |
+| the CLI only | the package manager: `brew upgrade craftsman-apps/tap/ambit`, `npm install -g @craftsman-apps/ambit@latest`, `scoop update ambit`, or `winget upgrade craftsman-apps.ambit` |
+| the cluster only | `ambit upgrade --skip-cli` (add `--local` for a local install) |
+
+**From 0.6.x:** the one-step upgrade exists only in the 0.7.0 CLI and later. A 0.6.x CLI answers `unknown command "update"`, or `ambit upgrade needs -f values.yaml, or --reuse-values`. Update the CLI first with your package manager (the list above), then run `ambit upgrade --local` or `ambit upgrade`.
+
 ## Update in one step
 
 ```sh

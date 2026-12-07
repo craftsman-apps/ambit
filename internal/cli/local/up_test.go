@@ -77,6 +77,9 @@ type fakeOps struct {
 	secret   bool
 	applied  [][]byte
 	password string
+	// installed is the chart version of the release ambit ("" none); installedErr fails the lookup.
+	installed    string
+	installedErr error
 	// secretErr is returned by ApplySecret, e.g. a library error that dumps the request with the key in it.
 	secretErr error
 	// errs makes a method fail by its name; applyErr fails Apply for one manifest; onReady runs in WaitReady;
@@ -122,6 +125,9 @@ func (o *fakeOps) WaitReady(_ context.Context, kind, name string, _ time.Duratio
 		o.onReady()
 	}
 	return o.readyErr[name]
+}
+func (o *fakeOps) InstalledVersion(context.Context) (string, error) {
+	return o.installed, o.installedErr
 }
 func (o *fakeOps) AdminPassword(context.Context) (string, error) {
 	return o.password, o.errs["AdminPassword"]
@@ -290,6 +296,77 @@ func TestUpRepairsOwnedCluster(t *testing.T) {
 	}
 	if r.kind.created != nil || !strings.Contains(r.out.String(), "✓ Cluster ambit (exists; repairing)") {
 		t.Fatalf("repair created a cluster or said so wrongly:\n%s", r.out)
+	}
+}
+
+func TestUpStopsOnAnOlderInstall(t *testing.T) {
+	for _, tc := range []struct{ installed, cli string }{{"0.6.2", "0.7.1"}, {"0.7.0", "0.7.1"}, {"0.7.1-rc.1", "0.7.1"}} {
+		r := newRig(t, false)
+		r.kind.exists = true
+		r.env.Store.Write(State{Name: "ambit", Status: "ready", ContainerID: cid})
+		r.ops.installed, r.opts.Charts.Version = tc.installed, tc.cli
+		err := Up(context.Background(), r.p, r.env, r.opts)
+		var oe *out.Error
+		if !errors.As(err, &oe) {
+			t.Fatalf("%s -> %s: err = %v, want an *out.Error", tc.installed, tc.cli, err)
+		}
+		if !strings.Contains(oe.Why, tc.installed) || !strings.Contains(oe.Why, tc.cli) || oe.Next != "ambit upgrade --local (keeps your settings)" {
+			t.Errorf("%s -> %s: error = %+v", tc.installed, tc.cli, oe)
+		}
+		if len(r.ops.calls) != 0 || len(r.ops.applied) != 0 {
+			t.Errorf("%s -> %s: local up changed the cluster: %v", tc.installed, tc.cli, r.ops.calls)
+		}
+	}
+}
+
+func TestUpOlderInstallNextKeepsName(t *testing.T) {
+	r := newRig(t, false)
+	r.opts.Name = "work"
+	r.kind.exists = true
+	r.env.Store.Write(State{Name: "work", Status: "ready", ContainerID: cid})
+	r.ops.name, r.ops.installed, r.opts.Charts.Version = "work", "0.6.0", "0.7.0"
+	err := Up(context.Background(), r.p, r.env, r.opts)
+	var oe *out.Error
+	if !errors.As(err, &oe) || oe.Next != "ambit upgrade --local --name work (keeps your settings)" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestUpGoesOnWhenTheInstallIsNotOlder(t *testing.T) {
+	for name, installed := range map[string]string{"same version": "0.2.0", "newer chart": "0.9.0", "no release": ""} {
+		r := newRig(t, false)
+		r.kind.exists = true
+		r.env.Store.Write(State{Name: "ambit", Status: "ready", ContainerID: cid})
+		r.ops.installed = installed
+		if err := Up(context.Background(), r.p, r.env, r.opts); err != nil {
+			t.Errorf("%s: Up: %v\n%s", name, err, r.out)
+		}
+	}
+}
+
+func TestUpDoesNotCompareWithAChartDirOrAFreshCluster(t *testing.T) {
+	r := newRig(t, false) // a new cluster: nothing installed to compare
+	r.ops.installed = "0.1.0"
+	if err := Up(context.Background(), r.p, r.env, r.opts); err != nil {
+		t.Fatalf("fresh: %v", err)
+	}
+	r = newRig(t, false)
+	r.kind.exists = true
+	r.env.Store.Write(State{Name: "ambit", Status: "ready", ContainerID: cid})
+	r.ops.installed, r.opts.Charts.Dir, r.opts.Charts.Version = "0.1.0", "charts", "dev"
+	if err := Up(context.Background(), r.p, r.env, r.opts); err != nil {
+		t.Fatalf("chart dir: %v", err)
+	}
+}
+
+func TestUpReportsAnUnreadableInstalledVersion(t *testing.T) {
+	r := newRig(t, false)
+	r.kind.exists = true
+	r.env.Store.Write(State{Name: "ambit", Status: "ready", ContainerID: cid})
+	r.ops.installedErr = errors.New("helm: boom")
+	var oe *out.Error
+	if err := Up(context.Background(), r.p, r.env, r.opts); !errors.As(err, &oe) || oe.Next == "" {
+		t.Fatalf("err = %v, want an *out.Error with a next step", err)
 	}
 }
 

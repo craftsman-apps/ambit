@@ -75,6 +75,8 @@ type Ops interface {
 	Apply(ctx context.Context, manifest []byte) error
 	WaitReady(ctx context.Context, kind, name string, timeout time.Duration) error // kind: Model or AccessRule
 	AdminPassword(ctx context.Context) (string, error)
+	// InstalledVersion is the chart version of the release ambit; "" when it is not installed.
+	InstalledVersion(ctx context.Context) (string, error)
 }
 
 // clusterOps is the real Ops.
@@ -190,6 +192,14 @@ func (o *clusterOps) WaitReady(ctx context.Context, kind, name string, timeout t
 		case <-time.After(2 * time.Second):
 		}
 	}
+}
+
+func (o *clusterOps) InstalledVersion(ctx context.Context) (string, error) {
+	r, err := o.h.Get("ambit")
+	if err != nil || r == nil {
+		return "", err
+	}
+	return r.ChartVersion, nil
 }
 
 func (o *clusterOps) AdminPassword(ctx context.Context) (string, error) {

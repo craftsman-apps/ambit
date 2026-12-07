@@ -519,9 +519,12 @@ if not os.environ.get("NO_RESTART"):
     vpods = lambda: kube("get", "pod", "-l", "app.kubernetes.io/name=ambit-valkey", "-o", "jsonpath={.items[*].metadata.uid}")
     before = vpods()
     kube("rollout", "restart", "deploy/ambit-valkey"); kube("rollout", "status", "deploy/ambit-valkey", "--timeout=180s")
+    # the ratelimit service answers 400 until it reconnects to Valkey (docs/front-door.md), and the Gateway passes that on: restart it as check 19 does
+    kube("rollout", "restart", "deploy/ambit-ratelimit"); kube("rollout", "status", "deploy/ambit-ratelimit", "--timeout=180s")
+    steady = lambda: all(Browser().req("GET", base_url("/.well-known/oauth-authorization-server"))[0] == 200 or time.sleep(1) for _ in range(5))
     check("7 Valkey restarted (a new pod), and ambit-auth answers again", before != "" and wait(lambda: vpods() not in ("", before) and " " not in vpods()
           and kube("get", "deploy", "ambit-auth", "-o", "jsonpath={.status.readyReplicas}") == "2"
-          and Browser().req("GET", base_url("/.well-known/oauth-authorization-server"))[0] == 200, 180), (before, vpods()))
+          and steady(), 180), (before, vpods()))
     page = bc.req("GET", base_url("/consent?consent_challenge=" + form["challenge"]))
     f3 = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', page[2]))
     check("7 consent: after a restart of Valkey the decided challenge still cannot be decided again (no second agent)",

@@ -48,3 +48,12 @@ test('stale files in the output folder are removed', () => {
   assert.deepEqual(readdirSync(dir), ['v0.1.0.md']);
   assert.ok(!existsSync(join(dir, 'v9.9.9.md')));
 });
+
+test('the 0.7.0 release post goes above its changelog, after the front matter, and only there', () => {
+  const [p070, p060] = [releasePages(real).find((p) => p.version === '0.7.0'), releasePages(real).find((p) => p.version === '0.6.0')];
+  const body = p070.content.split('---\n\n').slice(1).join('---\n\n');
+  assert.ok(body.startsWith('## Ambit 0.7.0: what changes when you upgrade from 0.6.x'));
+  assert.ok(body.indexOf('\n\n---\n\n') < body.indexOf('### What is new\n', body.indexOf('\n\n---\n\n')));
+  assert.ok(!p060.content.includes('what changes when you upgrade from 0.6.x'));
+  assert.ok(!p070.content.includes('r28x-38p2-x8cj'));
+});

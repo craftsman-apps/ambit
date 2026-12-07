@@ -1,9 +1,16 @@
 // Generates one blog post per released version in site/generated-releases/ (gitignored) from the root CHANGELOG.md.
 // Runs before `npm run build` and `npm start`. "## Unreleased" is skipped; any other "## " heading needs "(YYYY-MM-DD)".
-import {mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 
 const rewriteLinks = (s) => s.replace(/\]\(docs\/([^)#\s]+)\.md(#[^)\s]*)?\)/g, (_, p, frag = '') => `](${p === 'index' ? '/docs' : `/docs/${p}`}${frag})`);
+
+// A release post in site/release-posts/<version>.md goes above that version's changelog, separated by a rule.
+const postsDir = new URL('../release-posts/', import.meta.url);
+const postOf = (version) => {
+  const f = new URL(`${version}.md`, postsDir);
+  return existsSync(f) ? `${rewriteLinks(readFileSync(f, 'utf8').trim())}\n\n---\n\n` : '';
+};
 
 export function releasePages(md) {
   const pages = [];
@@ -15,7 +22,7 @@ export function releasePages(md) {
     if (!m) throw new Error(`CHANGELOG.md: heading "## ${title}" must look like "## <version> (YYYY-MM-DD)"`);
     // Versions of one day keep the file order (newest first): the blog sorts by date only, so a second per position breaks the tie.
     const stamp = new Date(Date.parse(`${m[2]}T12:00:00Z`) - pages.length * 1000).toISOString();
-    pages.push({version: m[1], date: m[2], file: `v${m[1]}.md`, content: `---\ntitle: v${m[1]}\nslug: v${m[1]}\ndate: ${stamp}\n---\n\n${rewriteLinks(rest.join('\n').trim())}\n`});
+    pages.push({version: m[1], date: m[2], file: `v${m[1]}.md`, content: `---\ntitle: v${m[1]}\nslug: v${m[1]}\ndate: ${stamp}\n---\n\n${postOf(m[1])}${rewriteLinks(rest.join('\n').trim())}\n`});
   }
   return pages;
 }

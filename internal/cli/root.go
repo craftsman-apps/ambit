@@ -7,9 +7,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
+	"runtime/debug"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
+	utilversion "k8s.io/apimachinery/pkg/util/version"
 
 	"github.com/craftsman-apps/ambit/internal/cli/checks"
 	"github.com/craftsman-apps/ambit/internal/cli/helmx"
@@ -20,6 +24,29 @@ import (
 
 // version is the CLI version, set by GoReleaser: -ldflags "-X github.com/craftsman-apps/ambit/internal/cli.version=0.2.0".
 var version = "dev"
+
+var pseudoVersion = regexp.MustCompile(`-(\d+\.)?\d{14}-[0-9a-f]{12}$`)
+
+func init() {
+	if version != "dev" {
+		return
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		version = moduleVersion(bi.Main.Version)
+	}
+}
+
+// moduleVersion is the CLI version of a `go install ...@vX.Y.Z` build: the tag without its "v". "(devel)", an empty
+// string, a pseudo-version (a build of an untagged commit) and a version with a "+dirty" suffix stay "dev".
+func moduleVersion(v string) string {
+	if !strings.HasPrefix(v, "v") || strings.Contains(v, "+") {
+		return "dev"
+	}
+	if _, err := utilversion.ParseSemantic(v); err != nil || pseudoVersion.MatchString(v) {
+		return "dev"
+	}
+	return strings.TrimPrefix(v, "v")
+}
 
 // ChartRepo is where the CLI pulls the charts of its own version from (spec 5).
 const ChartRepo = "oci://ghcr.io/craftsman-apps/charts"

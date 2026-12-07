@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	utilversion "k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/yaml"
 
 	"github.com/craftsman-apps/ambit/internal/cli/assets"
@@ -189,6 +190,11 @@ func Up(ctx context.Context, p *out.Printer, e *Env, o UpOptions) error {
 	if err != nil {
 		return stepError("the cluster cannot be reached", again, err)
 	}
+	if own.Verdict == Owned {
+		if err := refuseOlderInstall(ctx, ops, o); err != nil {
+			return err
+		}
+	}
 	for _, a := range o.DevArchives {
 		if err := e.Kind.LoadArchive(o.Name, a); err != nil {
 			return stepError("the image archive "+a+" could not be loaded", again, err)
@@ -339,6 +345,27 @@ func Up(ctx context.Context, p *out.Printer, e *Env, o UpOptions) error {
 	}
 	summary(p, o, chosen, pw)
 	return nil
+}
+
+// refuseOlderInstall stops local up on an install whose chart is older than the CLI's: applying the quick-start values
+// would reset the user's settings, and `ambit upgrade --local` keeps them. A chart directory (a development build)
+// and an unknown version are not compared.
+func refuseOlderInstall(ctx context.Context, ops Ops, o UpOptions) error {
+	if o.Charts.Dir != "" || o.Charts.Version == "" || o.Charts.Version == "dev" {
+		return nil
+	}
+	have, err := ops.InstalledVersion(ctx)
+	if err != nil {
+		return stepError("the installed version cannot be read", fmt.Sprintf("run ambit local up%s again (it repairs); add --verbose for details", nameFlag(o.Name)), err)
+	}
+	hv, err1 := utilversion.ParseSemantic(have)
+	cv, err2 := utilversion.ParseSemantic(o.Charts.Version)
+	if have == "" || err1 != nil || err2 != nil || !hv.LessThan(cv) {
+		return nil
+	}
+	return &out.Error{What: "the local install is older than this CLI",
+		Why:  fmt.Sprintf("installed chart %s, CLI %s; ambit local up would reset your settings to the quick-start values", have, o.Charts.Version),
+		Next: "ambit upgrade --local" + nameFlag(o.Name) + " (keeps your settings)"}
 }
 
 // stepError turns a raw error of a step into an *out.Error with a next step; an *out.Error passes through.

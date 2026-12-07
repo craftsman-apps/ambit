@@ -21,7 +21,7 @@ behave differently.** The agents, the public front door, OAuth sign-in and the i
 **Upgrade path and `ambit local up` on an existing install**
 
 - `ambit local up` on a local install whose charts are older than the CLI stops before it resets your settings. It
-  prints the installed and CLI versions, and `next: ambit upgrade --local`, and exits with 1.
+  prints the installed and CLI versions, and `next: ambit upgrade --local`, and exits with 1. With `--chart-dir` it does not check.
 - `ambit local up` checks the chart version that is deployed, not a newer revision left pending by a stopped upgrade.
   The `ambit upgrade --local` command it suggests repeats your `--name`, `--chart-repo` and `--kubeconfig`.
 - A CLI built with `go install github.com/craftsman-apps/ambit/cmd/ambit@v0.7.1` now reports its version (`ambit 0.7.1`),
@@ -88,18 +88,22 @@ There are no new sections in [Upgrading](docs/upgrading.md) for 0.7.1. The notes
 - **There is no CRD field change in 0.7.1** (only descriptions). Upgrade `ambit-crds` first, then `ambit`, as always;
   `ambit upgrade` does both in this order. If you use the `ambit validate` workflow, raise its image tag to `0.7.1`.
 - **`ambit local up` on an older local install stops with exit code 1.** Use `ambit upgrade --local`. A script that ran
-  `ambit local up` to refresh an install must change. With the same version, or with no install, it works as before.
-- **OAuth sign-in (experimental): a sign-in that is open while `ambit-auth` is upgraded, or while Valkey restarts, ends,
-  and the person starts again from the platform.** A sign-in step that waits more than 11 minutes is refused.
+  `ambit local up` to refresh an install must change. With the same version, with no install, or with `--chart-dir`, it
+  works as before.
+- **OAuth sign-in (experimental): a sign-in that is open while `ambit-auth` is upgraded, or while the bundled Valkey
+  restarts, ends, and the person starts again from the platform.** A sign-in step that waits more than 11 minutes is refused.
   A request that returns to `/oauth2/auth` with a changed parameter gets 400. The first request of a sign-in is limited to
   40 a minute per public address (`oauth.rateLimit.signInStartsPerMinute`); raise it if many sign-ins come from one address.
-- **The bundled Valkey has a memory limit** (`limits.valkey.maxMemory: 96mb`, policy `volatile-ttl`), so its pod may restart
-  during the upgrade. The chart refuses a `maxMemory` of 128mb or more and a policy other than `volatile-ttl` or
+- **The bundled Valkey has a memory limit** (`limits.valkey.maxMemory: 96mb`, policy `volatile-ttl`), so its pod restarts
+  during the upgrade, and the budget counts of the current minute and day are lost once (Valkey has no persistence). This is
+  true for every install with `limits.enabled` and no external Valkey, not only for OAuth. The chart refuses a `maxMemory` of 128mb or more and a policy other than `volatile-ttl` or
   `noeviction`. During a flood that fills Valkey, the minute rate limits can restart early. With an external Valkey, the
   chart cannot set the policy: set `maxmemory-policy` to `volatile-ttl` or `noeviction`, and keep no snapshots (or use the
   append-only file with `appendfsync always`). See [OAuth sign-in](docs/oauth.md).
 - **A switch to audit-only mode stops at once, before any authorization is set to "allow", when agentgateway rejects the
-  access log.** The reason names `AgentgatewayPolicy/ambit-access-log`. Nothing to do; the controller tries again.
+  access log.** The reason names `AgentgatewayPolicy/ambit-access-log`. The controller tries again; if the rejection
+  stays, fix the cause that the message names, or return to the old rules (see
+  [Audit-only mode](docs/guides/audit-only.md#if-a-switch-does-not-complete)).
 - **Google presets:** nothing to do. The OAuth client must still be marked "Use this client for an AI-powered agent".
 - **A downgrade below 0.7.0 has not been tested.**
 

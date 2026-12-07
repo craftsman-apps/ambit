@@ -238,7 +238,7 @@ test.describe("accessibility and phone width", () => {
       for (const path of [null, "/servers"]) {
         if (path) { await page.goto(path); await expect(page.getByRole("heading", { name: /Waiting for an approver/ })).toBeVisible(); }
         await page.waitForLoadState("networkidle");
-        const result = await new AxeBuilder({ page }).include("main").exclude("[data-incomplete]") /* the dimmed submit button of every create form, issue 533 */.withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
+        const result = await new AxeBuilder({ page }).include("main").withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
         expect(result.passes.length).toBeGreaterThan(10);
         expect(result.violations.map((v) => `${path}: ${v.id} ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
       }

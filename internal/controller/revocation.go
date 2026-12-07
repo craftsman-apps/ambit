@@ -14,7 +14,7 @@ import (
 )
 
 // errRulesRevoked ends the wait of a change in progress: an AccessRule it compiled was deleted or narrowed meanwhile.
-var errRulesRevoked = errors.New("an access rule was removed or narrowed while a change waited for agentgateway")
+var errRulesRevoked = errors.New("an access rule was removed or narrowed (in audit mode: changed) while a change waited for agentgateway")
 
 // revocationCheck is how often a waiting change looks at the AccessRules (#430). Short: the removal of access must not
 // wait for the settle time (3 s) of each step of the change in progress.
@@ -90,14 +90,18 @@ func normArgs(in []v1.ArgumentRule) []v1.ArgumentRule {
 
 // rulesRevoked reports whether an AccessRule that the change in progress compiled has been deleted or narrowed since
 // (read from the API server). A grant (a new or wider rule) is not a revocation and keeps the order and the waits of
-// the change.
+// the change, except in audit mode: there any change of the rules ends the wait, because a grant can make the audit
+// fields too large (AuditTooLarge keeps enforcing), and the pass would still write the relaxed authorization (#446).
 func (r *Reconciler) rulesRevoked(ctx context.Context) (bool, error) {
 	if !r.watchRevocations {
 		return false, nil
 	}
 	var now v1.AccessRuleList
 	if err := r.Live.List(ctx, &now, client.InNamespace(r.Namespace)); err != nil {
-		return false, nil // a failed read is looked at again in 250 ms; it must not end the wait without its objects being carried
+		return false, err
+	}
+	if r.passAudit && len(now.Items) != len(r.passRules) {
+		return true, nil
 	}
 	cur := map[string]v1.AccessRuleSpec{}
 	for _, ar := range now.Items {
@@ -105,7 +109,7 @@ func (r *Reconciler) rulesRevoked(ctx context.Context) (bool, error) {
 	}
 	for _, prev := range r.passRules {
 		next, ok := cur[prev.Name]
-		if !ok || narrows(prev.Spec, next) {
+		if !ok || narrows(prev.Spec, next) || (r.passAudit && !reflect.DeepEqual(prev.Spec, next)) {
 			return true, nil
 		}
 	}
@@ -124,10 +128,8 @@ func (r *Reconciler) sleepWatching(ctx context.Context, d time.Duration) error {
 			return err
 		}
 		d -= step
-		if revoked, err := r.rulesRevoked(ctx); err != nil || revoked {
-			if err != nil {
-				return err
-			}
+		// A failed read is looked at again in 250 ms; it must not end the wait without its objects being carried.
+		if revoked, _ := r.rulesRevoked(ctx); revoked {
 			return errRulesRevoked
 		}
 	}

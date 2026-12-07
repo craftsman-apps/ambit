@@ -89,6 +89,7 @@ type Reconciler struct {
 
 	passRules        []v1.AccessRule             // the AccessRules this pass compiled (single worker, no lock)
 	watchRevocations bool                        // this pass enforces: a removed or narrowed rule ends its waits (revocation.go)
+	passAudit        bool                        // this pass relaxes for audit mode: any change of the rules ends its waits (#446)
 	carried          map[string]bool             // "<kind>/<name>" of what an ended wait still waited for; the next pass waits for it too
 	stalled          *stalledStep                // the step a change stopped at (single worker, no lock)
 	gateRetry        time.Duration               // the last wait before trying a stopped change again
@@ -450,6 +451,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	changing := r.Activation != nil && (published.Data["mode"] != mode || published.Data["rulesVersion"] != version || r.stalled != nil || len(r.carried) > 0 || r.attachPending(ctx, res.Objects))
 	steps := []step{
 		{"authorization", func() (w []gated, err error) {
+			// Audit mode writes this after the access log: a rule changed since the last look of that wait (or
+			// with no settle time) may make the audit fields too large, so look once more before relaxing (#446).
+			if mode == "audit" {
+				switch changed, err := r.rulesRevoked(ctx); {
+				case err != nil: // unread: do not relax (the next pass looks again)
+					return nil, err
+				case changed:
+					return nil, errRulesRevoked
+				}
+			}
 			applyFailed, w, err = r.applyAll(ctx, res.Objects, conds)
 			if err == nil && applyFailed && changing { // the new rules are not all written: not active
 				return w, &stalledError{msg: notApplied(conds)}
@@ -579,14 +590,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	}
 	// Also in audit mode: the public MCP policy is not relaxed there (RelaxForAudit), so a removal for the front door
 	// must not wait either. The restarted pass keeps the order of its mode, and waits for what was carried.
-	r.passRules, r.watchRevocations = rules.Items, r.Activation != nil
-	defer func() { r.deletions, r.passRules, r.watchRevocations = nil, nil, false }()
+	// In audit mode any change of the rules ends the waits: it can make the audit fields too large (#446).
+	r.passRules, r.watchRevocations, r.passAudit = rules.Items, r.Activation != nil, mode == "audit"
+	defer func() { r.deletions, r.passRules, r.watchRevocations, r.passAudit = nil, nil, false, false }()
 	stall, ran, err := r.runSteps(ctx, steps, changing, pending{Mode: mode, RulesVersion: version})
 	if errors.Is(err, errRulesRevoked) {
 		// #430: a removal must not wait for the change in progress (about 5 s with the default settle time, up to 2 x
 		// activationTimeout when agentgateway stalls). The next pass compiles the rules as they are now and writes
 		// the authorization first; a grant that is part of it waits as any change does.
-		logger.Info("an access rule was removed or narrowed while a change waited for agentgateway; starting the change again")
+		logger.Info("an access rule was removed or narrowed (in audit mode: changed) while a change waited for agentgateway; starting the change again")
 		return reconcile.Result{Requeue: true}, nil
 	}
 	if err != nil {

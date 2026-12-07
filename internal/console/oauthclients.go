@@ -9,7 +9,7 @@ import (
 	"github.com/craftsman-apps/ambit/internal/oauth"
 )
 
-// The OAuth clients of platforms (docs/oauth.md, "Platforms that are connected"), EXPERIMENTAL in 0.6.x. An admin lists them and deletes
+// The OAuth clients of platforms (docs/oauth.md, "Platforms that are connected"), EXPERIMENTAL in 0.7.x. An admin lists them and deletes
 // one to keep a platform out: its codes and tokens go with it, and a new sign-in of that client is refused. Only with OAuth turned on.
 
 type oauthClientView struct {

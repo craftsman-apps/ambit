@@ -300,8 +300,8 @@ func TestDocMissingFindsAnAbsentID(t *testing.T) {
 	}
 }
 
-// The Google presets share one OAuth client: a second one must still enable its own MCP API (step 3) and
-// add its scopes (step 4), then reuse the client instead of creating another.
+// The Google presets share one OAuth client: a second one must still enable its own MCP API (step 2) and
+// add its scopes (step 3), then reuse the client instead of creating another.
 func TestGoogleSetupReusesTheClientAfterEnablingTheProduct(t *testing.T) {
 	ps, err := All()
 	if err != nil {
@@ -313,8 +313,8 @@ func TestGoogleSetupReusesTheClientAfterEnablingTheProduct(t *testing.T) {
 			continue
 		}
 		n++
-		if strings.Contains(p.Setup, "go to step 5") || !strings.Contains(p.Setup, "do steps 3 and 4") || !strings.Contains(p.Setup, "skip steps 5 and 6") {
-			t.Errorf("%s: a second Google preset must do steps 3 and 4, then reuse the client:\n%s", p.ID, p.Setup)
+		if strings.Contains(p.Setup, "go to step 4") || !strings.Contains(p.Setup, "do steps 2 and 3") || !strings.Contains(p.Setup, "skip steps 4 and 5") {
+			t.Errorf("%s: a second Google preset must do steps 2 and 3, then reuse the client:\n%s", p.ID, p.Setup)
 		}
 	}
 	if n != 5 {

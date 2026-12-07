@@ -1,4 +1,4 @@
-// Package oauth holds the parts of Ambit's OAuth sign-in (experimental in 0.6.x, docs/oauth.md) that run beside Ory
+// Package oauth holds the parts of Ambit's OAuth sign-in (experimental in 0.7.x, docs/oauth.md) that run beside Ory
 // Hydra: the check of the customer's PostgreSQL database, and the check that Hydra's signing key sets each hold exactly
 // one key.
 package oauth

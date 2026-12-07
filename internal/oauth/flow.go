@@ -3,6 +3,7 @@ package oauth
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -21,12 +22,70 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// claim marks a Hydra login or consent challenge as decided, once. Hydra v26.2.0 lets a consent request that was rejected
-// be read and even accepted again until its verifier is used, so "single use" is kept here, in the store the replicas
-// share. false: it was decided before.
-func (s *Server) claim(ctx context.Context, kind, challenge string) (bool, error) {
+// Each step of a sign-in is decided once. Hydra v26.2.0 keeps nothing of a login or consent request until its verifier is
+// used (the challenge is the encrypted request itself), and lets a consent request that was rejected be read and accepted
+// again. So ambit-auth writes a ticket when a step begins and uses it up when it decides the step: a login's ticket when
+// Hydra makes the challenge (its answer to the first authorization request passes the front), a consent's when the login
+// is accepted. The tickets live in the store the replicas share (Valkey). A missing ticket (the step was decided, expired,
+// or was lost when Valkey restarted without persistence) is a refusal: a restart of Valkey ends the sign-ins that were
+// open, and never lets one be decided twice.
+const ticketTTL = 11 * time.Minute // Hydra's own limit for a login or consent request is 10 minutes, as are the sign-in cookies
+
+// loginTicket names a login challenge by its bytes as Hydra decodes them (padded base64url; Go's decoder skips line breaks
+// and ignores unused low bits), so every spelling that Hydra reads as this request has this one ticket.
+func loginTicket(challenge string) string {
+	b, err := base64.URLEncoding.DecodeString(challenge)
+	if err != nil {
+		b = []byte("text:" + challenge) // not a challenge Hydra reads: no step of it is ever accepted by Hydra
+	} else {
+		b = append([]byte("bytes:"), b...)
+	}
+	h := sha256.Sum256(b)
+	return "login:" + hex.EncodeToString(h[:16])
+}
+
+// consentTicket names a consent by the bind id that the callback put into the login context: Hydra carries it into every
+// consent challenge of that sign-in (it makes a new challenge string each time a login verifier is used).
+func consentTicket(bind string) string {
+	h := sha256.Sum256([]byte(bind))
+	return "consent:" + hex.EncodeToString(h[:16])
+}
+
+// decideOnce uses up the ticket of a step: true once. During a rolling upgrade from 0.7.0, the old replicas mark a step by
+// the text of its challenge instead; this writes that mark too, and refuses a step that an old replica decided.
+// ponytail: the 0.7.0 mark is for that upgrade only; remove it in 0.8.0.
+func (s *Server) decideOnce(ctx context.Context, ticket, kind, challenge string) (bool, error) {
+	if ok, err := s.Clients.Take(ctx, ticket); err != nil || !ok {
+		return false, err
+	}
 	h := sha256.Sum256([]byte(challenge))
-	return s.Clients.Once(ctx, "challenge:"+kind+":"+hex.EncodeToString(h[:16]), 20*time.Minute)
+	return s.Clients.Once(ctx, "challenge:"+kind+":"+hex.EncodeToString(h[:16]), ticketTTL)
+}
+
+// storeReason is the refusal reason when a ticket cannot be written: "store-full" when Valkey refuses writes because it reached
+// its memory limit (maxmemory with the policy noeviction answers "OOM ..."), "store-unavailable" for any other error.
+func storeReason(err error) string {
+	if strings.HasPrefix(err.Error(), "OOM ") {
+		return "store-full"
+	}
+	return "store-unavailable"
+}
+
+// sigParam carries ambit-auth's signature of the parameters of a request that returns to /oauth2/auth with a Hydra verifier.
+const sigParam = "ambit_sig"
+
+// toHydra sends the person back to the authorization endpoint with Hydra's answer to a decision: the first request of the
+// sign-in (Hydra keeps it) with the step's verifier. ambit-auth signs its parameters, and the front takes a request that
+// carries a verifier only with a matching signature: the client, the redirect address, the PKCE challenge, the scope and
+// every other parameter stay those of the first request (RFC 9700).
+func (s *Server) toHydra(w http.ResponseWriter, r *http.Request, to string) {
+	if u, err := url.Parse(to); err == nil && (u.Query().Has("login_verifier") || u.Query().Has("consent_verifier")) {
+		q := u.Query()
+		q.Del(sigParam)
+		u.RawQuery = q.Encode() + "&" + sigParam + "=" + s.Sealer.Token("continue", q.Encode())
+		to = u.String()
+	}
+	redirect(w, r, to)
 }
 
 func redirect(w http.ResponseWriter, r *http.Request, to string) {
@@ -55,7 +114,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.resourceOK(lr.RequestURL) {
 		mSignins.WithLabelValues("bad_resource").Inc()
-		if first, err := s.claim(r.Context(), "login", ch); err != nil || !first {
+		if first, err := s.decideOnce(r.Context(), loginTicket(ch), "login", ch); err != nil {
+			plain(w, 503, "Sign-in is not available now. Try again in a minute.")
+			return
+		} else if !first {
 			s.refuseAt(r, refusal.OAuthSignIn, "bad-resource", http.StatusBadRequest)
 			plain(w, 400, "This sign-in link is not valid any more. Start again from the platform you are connecting.")
 			return
@@ -79,7 +141,7 @@ func (s *Server) rejectLogin(w http.ResponseWriter, r *http.Request, ch, code, d
 		plain(w, 400, "This sign-in link is not valid any more. Start again from the platform you are connecting.")
 		return http.StatusBadRequest
 	}
-	redirect(w, r, to)
+	s.toHydra(w, r, to)
 	return http.StatusFound
 }
 
@@ -101,7 +163,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		plain(w, 400, "This sign-in has expired, or was started in another browser. Start again from the platform you are connecting.")
 		return
 	}
-	if first, err := s.claim(r.Context(), "login", t.Login); err != nil {
+	if first, err := s.decideOnce(r.Context(), loginTicket(t.Login), "login", t.Login); err != nil {
 		plain(w, 503, "Sign-in is not available now. Try again in a minute.")
 		return
 	} else if !first {
@@ -173,6 +235,12 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	// The consent step belongs to this browser: Hydra hands the context back with the consent request, and a cookie that
 	// is sealed for this id is asked for there. (Hydra's own challenge strings change from step to step.)
 	bind := random(18)
+	if err := s.Clients.Open(r.Context(), consentTicket(bind), ticketTTL); err != nil {
+		s.log().Error("sign-in: the consent ticket could not be written", "err", err)
+		s.refuse(refusal.Event{Area: refusal.OAuthSignIn, Reason: storeReason(err), Actor: who, Status: http.StatusServiceUnavailable})
+		plain(w, 503, "Sign-in is not available now. Try again in a minute.")
+		return
+	}
 	to, err := s.Hydra.AcceptLogin(r.Context(), t.Login, email, map[string]any{"groups": groups, "idp_iss": claims.Issuer, "idp_sub": claims.Subject, "bind": bind})
 	if err != nil {
 		mSignins.WithLabelValues("hydra").Inc()
@@ -183,7 +251,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		setCookie(w, bindName(bind), v, txMaxAge)
 	}
 	mSignins.WithLabelValues("ok").Inc()
-	redirect(w, r, to)
+	s.toHydra(w, r, to)
 }
 
 const bindPrefix = "__Host-ambit_bind_"
@@ -265,7 +333,7 @@ func (s *Server) rejectConsent(w http.ResponseWriter, r *http.Request, ch, code,
 		plain(w, 400, "This consent link is not valid any more. Start again from the platform you are connecting.")
 		return http.StatusBadRequest
 	}
-	redirect(w, r, to)
+	s.toHydra(w, r, to)
 	return http.StatusFound
 }
 
@@ -294,6 +362,15 @@ func (s *Server) consentPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.resourceOK(cr.RequestURL) {
 		mConsent.WithLabelValues("bad_resource").Inc()
+		bind, _ := cr.Context["bind"].(string) // not empty: bound() asked for it
+		if first, err := s.decideOnce(r.Context(), consentTicket(bind), "consent", ch); err != nil {
+			plain(w, 503, "Consent is not available now. Try again in a minute.")
+			return
+		} else if !first {
+			s.refuseConsent(cr, "bad-resource", http.StatusBadRequest)
+			plain(w, 400, "This consent link is not valid any more. Start again from the platform you are connecting.")
+			return
+		}
 		s.refuseConsent(cr, "bad-resource", s.rejectConsent(w, r, ch, "invalid_target", "the resource parameter must be given once and be this server's MCP URL"))
 		return
 	}
@@ -349,8 +426,9 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The form's cookie ends with the decision: a form that is refused (a tool the person may not offer) can be sent again.
-	decide := func() bool { // exactly one decision per challenge, even if two requests race
-		first, err := s.claim(r.Context(), "consent", ch)
+	decide := func() bool { // exactly one decision per sign-in, even if two requests race or Hydra made two challenges for it
+		bind, _ := cr.Context["bind"].(string) // not empty: bound() asked for it
+		first, err := s.decideOnce(r.Context(), consentTicket(bind), "consent", ch)
 		if err != nil {
 			plain(w, 503, "Consent is not available now. Try again in a minute.")
 			return false
@@ -463,7 +541,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 	s.touchClient(r, cr.Client.ID)
 	mConsent.WithLabelValues("allowed").Inc()
 	s.log().Info("connection allowed", "client_id", cr.Client.ID, "agent", agent, "grant", grant, "servers", len(scope))
-	redirect(w, r, to)
+	s.toHydra(w, r, to)
 }
 
 // touchClient writes "last used" into a dynamic client's metadata, at most once a day: the janitor deletes clients that

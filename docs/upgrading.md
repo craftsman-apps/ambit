@@ -181,8 +181,8 @@ Read this before you upgrade. These changes are small, and each one can break an
 ## To the release with agents (0.6.0)
 
 This release adds [agents](agents.md): records, keys with a scope and source ranges, and audit fields. **The agent API, the
-agent fields of a key and the audit columns of an agent are experimental in 0.6.x**: they may change in 0.7.0, with a note on
-this page, and never silently inside 0.6.x. What may be relied on in 0.6.0 is the `ambit_` key format, the seven audit
+agent fields of a key and the audit columns of an agent were experimental in 0.6.x and are still experimental in 0.7.x**: they may change in a later release, with a note on
+this page, and never silently inside 0.7.x. What may be relied on in 0.6.0 is the `ambit_` key format, the seven audit
 attributes (`ambit.agent`, `ambit.agent_mode`, `ambit.agent_owner_at_issue`, `ambit.platform_declared`, `ambit.grant_id`,
 `ambit.token_issuer`, `ambit.ingress`) and the eight columns appended to `calls.csv`; exports only ever append columns.
 
@@ -204,7 +204,7 @@ attributes (`ambit.agent`, `ambit.agent_mode`, `ambit.agent_owner_at_issue`, `am
 - **With the front door on**, the ratelimit service reads two ConfigMaps (the budgets' and the front door's), its network
   policy admits the public gateway pods, the controller starts with `--public-gateway=ambit-public`, and the audit
   records of both gateways carry `ambit.ingress` (`private` or `public`). Records written before the upgrade have none.
-- The front door is experimental: its values and objects may change in 0.7.0 with an upgrade note, never silently inside 0.6.x.
+- The front door was experimental in 0.6.x and is still experimental in 0.7.x: its values and objects may change in a later release with an upgrade note, never silently inside 0.7.x.
 - **New field `Server.spec.frontDoor`** (experimental, additive). Apply the new `ambit-crds` chart first, as always. A server
   without the field is unchanged. With `enabled: true` and without `acceptUnmaskedServerMessages: true`, the server is not
   served at all (`Ready` `False`, reason `FrontDoorNotAcknowledged`).
@@ -216,11 +216,11 @@ attributes (`ambit.agent`, `ambit.agent_mode`, `ambit.agent_owner_at_issue`, `am
 - **OAuth sign-in is new, experimental and off by default** (`oauth.enabled: false`). With it off, the chart renders no
   Hydra, no `ambit-auth` and no sign-in host. Turning it on needs the public front door and a PostgreSQL 15, 16 or 17
   database that you run, with verified TLS and backups; read [OAuth sign-in](oauth.md) first. Its values (`oauth.*`,
-  `frontDoor.authHost`, `alerts.oauth.*`), endpoints and token claims may change in 0.7.0, with a note on this page.
+  `frontDoor.authHost`, `alerts.oauth.*`), endpoints and token claims may change in a later release, with a note on this page.
   To roll back Hydra, restore the database backup; never run `hydra migrate sql down` (it deletes every sign-in record
   and token, issue #437).
 - **The injection guard is new and off by default** (`protection.injectionGuard.enabled: false`). Nothing changes
-  until you turn it on. Its values and the rule names are experimental in 0.6.x. See [Injection guard](concepts.md#injection-guard).
+  until you turn it on. Its values and the rule names are experimental in 0.7.x. See [Injection guard](concepts.md#injection-guard).
 - **The MCP guard masks more.** It now also masks the values of `_meta` in tool, `resources/read` and `prompts/get`
   results, and reads large numbers from the digits the server wrote. A result with a number of more than 15 digits, a
   decimal point or an exponent keeps all its numbers as written (`12.50` stays `12.50`) and needs about 5.4 times its

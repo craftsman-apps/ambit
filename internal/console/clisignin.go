@@ -288,17 +288,11 @@ func (s *CLISignIn) Start(want cliKeyRequest, machine, from, fwd string) (userCo
 	return showCode(r.code), secret, nil
 }
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
-
-// sharedAddr says whether the address is one that many callers can have in common: private (10/8, 172.16/12, 192.168/16, fc00::/7),
-// loopback, link-local, shared address space (100.64/10), unspecified or multicast. "" and text that is no address are not shared.
+// sharedAddr says whether the address is one that many callers can have in common (oauth.SharedAddr). "" and text that is no
+// address are not shared.
 func sharedAddr(s string) bool {
 	a, err := netip.ParseAddr(s)
-	if err != nil {
-		return false
-	}
-	a = a.Unmap()
-	return a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() || cgnat.Contains(a)
+	return err == nil && oauth.SharedAddr(a)
 }
 
 // byCode finds the request of a code, comparing every code so that the time does not tell which one is close.

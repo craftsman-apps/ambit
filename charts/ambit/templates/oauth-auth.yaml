@@ -1,6 +1,6 @@
 {{- $o := .Values.oauth | default dict }}
 {{- if $o.enabled }}
-{{- /* ambit-auth (experimental in 0.6.x, docs/oauth.md): the pages of the sign-in host, the registration of clients and
+{{- /* ambit-auth (experimental in 0.7.x, docs/oauth.md): the pages of the sign-in host, the registration of clients and
 Hydra's token hook. Stateless: a pending sign-in is in the person's browser, counters are in Valkey. No Secret is rendered. */ -}}
 {{- $fd := .Values.frontDoor }}
 {{- $si := $o.signIn | default dict }}
@@ -112,6 +112,8 @@ spec:
             # The second line of the limits (the Gateway counts the same buckets first): the same numbers.
             - { name: AMBIT_AUTH_DISCOVERY_PER_MINUTE, value: {{ (($o.rateLimit).discoveryPerMinute) | default 600 | quote }} }
             - { name: AMBIT_AUTH_SIGNIN_PER_MINUTE, value: {{ (($o.rateLimit).signInPerMinute) | default 300 | quote }} }
+            # ambit-auth only: the first requests of sign-ins per public address (each writes a ticket into Valkey)
+            - { name: AMBIT_AUTH_SIGNIN_STARTS_PER_MINUTE, value: {{ (($o.rateLimit).signInStartsPerMinute) | default 40 | quote }} }
             {{- if $dcr.enabled }}
             - { name: AMBIT_AUTH_REGISTRATION_HOSTS, value: {{ join "," $dcr.redirectHosts | quote }} }
             - { name: AMBIT_AUTH_MAX_CLIENTS, value: {{ $dcr.maxClients | quote }} }

@@ -362,12 +362,12 @@ type ServerSpec struct {
 	// +optional
 	ResultCompression *ResultCompression `json:"resultCompression,omitempty"`
 	// FrontDoor makes this server reachable through the public front door (frontDoor.enabled in the Helm values), by
-	// hosted agents on the internet that present an API key. Experimental in 0.6.x. Off unless set.
+	// hosted agents on the internet that present an API key. Experimental in 0.7.x. Off unless set.
 	// +optional
 	FrontDoor *ServerFrontDoor `json:"frontDoor,omitempty"`
 }
 
-// ServerFrontDoor says whether a Server is reachable through the public front door. Experimental in 0.6.x.
+// ServerFrontDoor says whether a Server is reachable through the public front door. Experimental in 0.7.x.
 type ServerFrontDoor struct {
 	// Enabled puts the server on the public front door. It takes effect only with acceptUnmaskedServerMessages: true;
 	// without it the server is not served at all (Ready is False, reason FrontDoorNotAcknowledged) until an admin

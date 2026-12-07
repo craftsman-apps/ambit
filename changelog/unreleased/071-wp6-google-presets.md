@@ -1,0 +1,1 @@
+- The Google presets (Gmail, Calendar, Drive, Docs, Sheets) no longer require the Google Workspace Developer Preview Program: Google's MCP servers are generally available. The `preview` label and the first setup step are removed. The setup text still says to mark the OAuth client for AI agents.

@@ -78,7 +78,7 @@ type ServerView struct {
 	// Its tools are usable, but a changed or new tool is not detected (issue 300).
 	ToolPinningOff bool `json:"toolPinningOff"`
 	// FrontDoor: the server is marked for the public front door, acknowledged, and has no per-person sign-in (the
-	// controller's OnFrontDoor; experimental in 0.6.x). It is served there only while the install's front door is on.
+	// controller's OnFrontDoor; experimental in 0.7.x). It is served there only while the install's front door is on.
 	FrontDoor bool `json:"frontDoor"`
 }
 

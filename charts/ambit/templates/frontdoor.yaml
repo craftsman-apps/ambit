@@ -1,6 +1,6 @@
 {{- $fd := .Values.frontDoor | default dict }}
 {{- if $fd.enabled }}
-{{- /* The public front door (experimental in 0.6.x, docs/front-door.md). Every refusal below names the value to set. */ -}}
+{{- /* The public front door (experimental in 0.7.x, docs/front-door.md). Every refusal below names the value to set. */ -}}
 {{- if not $fd.host }}{{ fail "frontDoor.enabled=true needs frontDoor.host (the public MCP host name, for example mcp.example.com)" }}{{ end }}
 {{- if not ($fd.tls | default dict).certificateSecret }}{{ fail "frontDoor.enabled=true needs frontDoor.tls.certificateSecret: the front door serves HTTPS only (a kubernetes.io/tls Secret whose certificate covers frontDoor.host)" }}{{ end }}
 {{- if not .Values.mcp.enabled }}{{ fail "frontDoor.enabled=true needs mcp.enabled=true: the front door serves MCP only" }}{{ end }}

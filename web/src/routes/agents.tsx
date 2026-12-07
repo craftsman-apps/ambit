@@ -14,7 +14,7 @@ import { day, field, type KeyList } from "@/routes/keys";
 import { lastUseByAgent, platformText, scopeSummary, stateText, type AgentSettings, type AgentView } from "@/lib/agents";
 import { agentsKey, AgentQuickLook, useAgentUse, useAgents } from "@/routes/agent-detail";
 
-// Agents (docs/agents.md). Experimental in 0.6.x: the agent API and these screens may change in 0.7.0.
+// Agents (docs/agents.md). Experimental in 0.7.x: the agent API and these screens may change in a later release.
 // A person makes agents for themselves; an admin also makes itself-mode agents (service accounts with an owner).
 // The console has each key's hash only: a new key is shown once, on the agent's page, and never again.
 // The list: a row click opens the quick look (?agent=<name>), the name opens the page (/agents/<name>, routes/agent-detail.tsx).
@@ -28,7 +28,7 @@ const th = "py-1.5 pr-3 font-normal";
 // Names the console never gives an itself-mode agent (internal/console/agents.go): the name made from "stops" gets a suffix.
 const reservedNames: ReadonlySet<string> = new Set(["stops", "stops-ack"]);
 export const Experimental = () => <span className="ml-2 rounded border border-line px-1 align-middle font-sans text-small font-normal text-muted"
-  title="The agent API and these screens may change in 0.7.0, with a note in Upgrading. They do not change inside 0.6.x without a note.">Experimental</span>;
+  title="The agent API and these screens may change in a later release, with a note in Upgrading. They do not change inside 0.7.x without a note.">Experimental</span>;
 
 function NewAgent({ admin, settings, onClose }: { admin: boolean; settings: AgentSettings; onClose: (created?: string) => void }) {
   const qc = useQueryClient();

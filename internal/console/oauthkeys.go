@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// The signing keys of OAuth sign-in (docs/oauth.md, "If a signing key may be stolen"), EXPERIMENTAL in 0.6.x. There is no scheduled rotation in 0.6.0: an
+// The signing keys of OAuth sign-in (docs/oauth.md, "If a signing key may be stolen"), EXPERIMENTAL in 0.7.x. There is no scheduled rotation in 0.7.x: an
 // admin rotates the keys in an emergency, and every connection of every platform has to be made again. Only with OAuth turned on.
 
 // RotateConfirm is the sentence an admin sends to rotate: the call is not made by a stray request.

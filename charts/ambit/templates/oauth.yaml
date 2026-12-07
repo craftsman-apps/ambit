@@ -1,6 +1,6 @@
 {{- $o := .Values.oauth | default dict }}
 {{- if $o.enabled }}
-{{- /* OAuth sign-in for hosted MCP clients (experimental in 0.6.x, docs/oauth.md): Ory Hydra on the customer's PostgreSQL.
+{{- /* OAuth sign-in for hosted MCP clients (experimental in 0.7.x, docs/oauth.md): Ory Hydra on the customer's PostgreSQL.
 This file is Hydra and its network. Every refusal below names the value to set. No Secret is rendered: the chart holds
 no password, no key and no DSN (a render must give the same result every time, so GitOps tools see no drift). */ -}}
 {{- $fd := .Values.frontDoor | default dict }}

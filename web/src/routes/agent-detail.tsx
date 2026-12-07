@@ -1,7 +1,7 @@
 // The agent page (/agents/<name>) and its quick look (?agent=<name> on the list). Sections 1 to 4 are the quick look; the
 // page adds the apps with the owner's sign-in, the keys, the tools used, the stop history and the danger zone.
 // Built on the detail kit (components/detail.tsx). Issue 482; last use and tools used are issue 407.
-// Experimental in 0.6.x (docs/agents.md): the agent API and these screens may change.
+// Experimental in 0.7.x (docs/agents.md): the agent API and these screens may change.
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useBlocker, useNavigate, useParams } from "@tanstack/react-router";

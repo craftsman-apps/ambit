@@ -94,7 +94,7 @@ var compressionHeader = []string{"time", "call_id", "email", "key_id", "server",
 var callsHeader = []string{"time", "email", "what", "target", "outcome", "status", "error", "input_tokens", "output_tokens", "mark",
 	"rules_version", "identity", "key_id", "subject", "route", "method", "server", "tool", "model", "router", "path", "access_mode",
 	"client_address", "prompt_guard", "call_id",
-	// Agents (experimental in 0.6.x), appended: the columns before them keep their place. agent_owner_at_issue is the
+	// Agents (experimental in 0.7.x), appended: the columns before them keep their place. agent_owner_at_issue is the
 	// owner when the key or token was issued; agent_owner_now is the agent's record today (empty: no record).
 	"agent", "agent_mode", "agent_owner_at_issue", "agent_owner_now", "platform_declared", "grant_id", "token_issuer", "ingress",
 	// 0.7.0, appended: true for a call made by a console test button.

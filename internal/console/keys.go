@@ -74,7 +74,7 @@ type KeyTest struct {
 }
 
 // KeyAgent is an agent key's metadata. The gateway reads these fields as apiKey.agent, apiKey.agentMode, and so on;
-// only the console writes them (key Secrets are fenced by admission). Experimental in 0.6.x.
+// only the console writes them (key Secrets are fenced by admission). Experimental in 0.7.x.
 type KeyAgent struct {
 	Name         string   // the agent's name, as in the record
 	Mode         string   // person or itself

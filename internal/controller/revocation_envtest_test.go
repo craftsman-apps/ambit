@@ -2,8 +2,10 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -263,17 +265,20 @@ func TestRuleEditThatMakesAuditTooLargeEndsTheSwitchToAudit(t *testing.T) {
 	if err := envClient.Update(ctx, &eng); err != nil {
 		t.Fatal(err)
 	}
-	playAgentgateway(t, ns, "AgentgatewayPolicy", AccessLogPolicy)
 	relaxed := func() error {
 		for _, m := range models {
-			if e, err := modelExpr(ctx, ns, m); err == nil && !strings.Contains(e, `"eng"`) {
+			e, err := modelExpr(ctx, ns, m)
+			if err != nil {
+				return err
+			}
+			if !strings.Contains(e, `"eng"`) {
 				return fmt.Errorf("authorization of %s relaxed while audit mode is too large: %s", m, e)
 			}
 		}
 		return nil
 	}
 	stays(t, "the authorization stays enforcing", relaxed)
-	wait(t, done) // ended by the edit, not by the timeout of 20 s
+	wait(t, done) // ended by the edit while it waited for the access log (no verdict is given), not by the timeout of 20 s
 	next := reconcileAsync(r)
 	for _, m := range models {
 		eventually(t, "the edited rule is enforced", func() error {
@@ -303,5 +308,58 @@ func TestRuleEditThatMakesAuditTooLargeEndsTheSwitchToAudit(t *testing.T) {
 	}
 	if d, _ := accessMode(ctx, ns); d["mode"] != "enforce" || d["pending"] != "" {
 		t.Errorf("published %v", d)
+	}
+}
+
+// rulesUnreadable is the API server failing every read of the AccessRules after the first one (the read at the start of
+// the pass).
+type rulesUnreadable struct {
+	client.Reader
+	reads atomic.Int32
+}
+
+func (f *rulesUnreadable) List(ctx context.Context, l client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := l.(*v1.AccessRuleList); ok && f.reads.Add(1) > 1 {
+		return errors.New("the API server did not answer")
+	}
+	return f.Reader.List(ctx, l, opts...)
+}
+
+// #446: the authorization of audit mode is written only after a last read of the AccessRules (an edit can come after
+// the last look of the access-log wait). When that read fails, nothing is relaxed: the pass ends with the error.
+func TestAuditAuthorizationWaitsForALastReadOfTheRules(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-revoke-audit-unread"
+	gateFixture(t, ns) // model gemma, rule eng
+	ctx := t.Context()
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, AccessMode: "enforce",
+		Activation: &Activation{Timeout: 20 * time.Second, Poll: 50 * time.Millisecond}}
+	done := reconcileAsync(r)
+	eventually(t, "authorization written", func() error { _, err := modelExpr(ctx, ns, "gemma"); return err })
+	playAgentgateway(t, ns, "AgentgatewayModel", "gemma")
+	eventually(t, "access log written", func() error { _, err := accessLogOf(ctx, ns); return err })
+	playAgentgateway(t, ns, "AgentgatewayPolicy", AccessLogPolicy)
+	wait(t, done)
+
+	r.AccessMode, r.Live = "audit", &rulesUnreadable{Reader: envClient}
+	done = reconcileAsync(r)
+	eventually(t, "the access log of audit mode is written", func() error {
+		p, err := accessLogOf(ctx, ns)
+		if err == nil && attributes(p)["ambit.accessMode"] != `"audit"` {
+			return fmt.Errorf("access log %v", attributes(p))
+		}
+		return err
+	})
+	playAgentgateway(t, ns, "AgentgatewayPolicy", AccessLogPolicy) // the wait ends; its failed reads are only retried
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "did not answer") {
+			t.Fatalf("pass ended with %v, want the failed read", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("reconcile did not finish")
+	}
+	if e, err := modelExpr(ctx, ns, "gemma"); err != nil || !strings.Contains(e, `"eng"`) {
+		t.Errorf("authorization %s (%v), want the enforcing one", e, err)
 	}
 }

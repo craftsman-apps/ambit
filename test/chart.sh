@@ -182,6 +182,21 @@ assert e['AMBIT_KEYS_ENABLED']['value']=='true' and e['AMBIT_KEYS_INACTIVITY_DAY
 assert e['AMBIT_KEYS_DEVICE_SIGNIN']['value']=='true', e
 assert e['AMBIT_POD_NAME']['valueFrom']['fieldRef']['fieldPath']=='metadata.name', e" "console: RollingUpdate maxSurge 0, key settings, pod name"
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set console.replicas=2 >/dev/null 2>&1 || { echo "FAIL chart: console.replicas>1 must be refused"; exit 1; }
+# Notifications: off renders nothing of them; on mounts the Secret as a file (the address is never an env value) and needs the Secret's name.
+check 'e={x["name"] for x in one("Deployment","ambit-console")["spec"]["template"]["spec"]["containers"][0]["env"]}
+assert not any(n.startswith("AMBIT_NOTIFY") for n in e), e' "notifications are off by default"
+! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set notifications.enabled=true >/dev/null 2>&1 || { echo "FAIL chart: notifications.enabled without a Secret must be refused"; exit 1; }
+! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set 'notifications.events={bogus}' >/dev/null 2>&1 || { echo "FAIL chart: an unknown notification event must be refused"; exit 1; }
+helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set notifications.enabled=true,notifications.webhook.existingSecret=hook,notifications.rateLimitPerHour=2 --set-json 'notifications.events=["capture_viewed"]' |
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+d=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='Deployment' and x['metadata']['name']=='ambit-console'][0]['spec']['template']['spec']
+c=d['containers'][0]; e={x['name']:x for x in c['env']}
+assert e['AMBIT_NOTIFY_ENABLED']['value']=='true' and e['AMBIT_NOTIFY_URL_FILE']['value']=='/etc/ambit/notifications/url', e
+assert e['AMBIT_NOTIFY_EVENTS']['value']=='capture_viewed' and e['AMBIT_NOTIFY_RATE_PER_HOUR']['value']=='2', e
+assert all('valueFrom' not in x and 'hook' not in str(x) for n,x in e.items() if n.startswith('AMBIT_NOTIFY')), e
+assert {'name':'notifications','mountPath':'/etc/ambit/notifications','readOnly':True} in c['volumeMounts'], c['volumeMounts']
+assert [v for v in d['volumes'] if v['name']=='notifications'][0]['secret']=={'secretName':'hook','items':[{'key':'url','path':'url'}]}, d['volumes']
+assert any(p['name']=='metrics' for p in c['ports']), c['ports']" || { echo "FAIL chart: notifications render"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --kube-version 1.29.0 >/dev/null 2>&1 || { echo "FAIL chart: Kubernetes < 1.30 must be refused"; exit 1; }
 helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --kube-version v1.30.4-eks-a737599 >/dev/null || { echo "FAIL chart: vendor-suffixed 1.30 must render"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set apiKeys.maxDays=60 >/dev/null 2>&1 || { echo "FAIL chart: maxDays must be 30, 90 or 365"; exit 1; }

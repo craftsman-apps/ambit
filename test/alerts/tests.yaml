@@ -146,6 +146,23 @@ tests:
             exp_annotations:
               summary: "The console could not send 3 MCP app request or approval records to the collector in 30 minutes"
               description: "The requests and decisions happened; the Audit page and otel_logs miss these records. The ServerRequest objects still hold them (kubectl -n ambit-system get serverrequests). Read why: kubectl -n ambit-system logs deploy/ambit-console | grep 'not delivered to the collector'; check the collector: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+  # The console could not deliver notification messages: three failed tries (one message) fire; a pod with fewer is quiet.
+  - interval: 1m
+    input_series:
+      - series: 'ambit_console_notify_total{namespace="ambit-system",pod="ambit-console-1",result="failed"}'
+        values: '0x5 3x30'
+      - series: 'ambit_console_notify_total{namespace="ambit-system",pod="ambit-console-2",result="failed"}'
+        values: '0x5 2x30'
+      - series: 'ambit_console_notify_total{namespace="ambit-system",pod="ambit-console-3",result="sent"}'
+        values: '0x5 9x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AmbitConsoleNotifyFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-console-1 }
+            exp_annotations:
+              summary: "The console could not deliver notification messages (3 failed tries in 30 minutes)"
+              description: "The channel in notifications.webhook gets no messages, so nobody sees what waits for an admin or what capture does. The events themselves are in the console and the Audit page. Read why: Settings → Dependencies (Notifications: last failure) or kubectl -n ambit-system logs deploy/ambit-console | grep 'notification not delivered'. Check the address in the Secret and that the receiver is reachable from the cluster."
   # ambit-auth could not send refusal records (issue #566); a pod with no failures is quiet.
   - interval: 1m
     input_series:

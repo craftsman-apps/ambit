@@ -62,6 +62,14 @@ spec:
             description: "limits.failureMode is FailOpen: requests pass uncounted until it is back."
             {{- end }}
         {{- end }}
+        {{- if (.Values.notifications | default dict).enabled }}
+        - alert: AmbitConsoleNotifyFailing
+          expr: sum by (namespace, pod) (increase(ambit_console_notify_total{namespace="{{ $ns }}", result="failed"}[30m])) >= 3
+          labels: { severity: warning }
+          annotations:
+            summary: "The console could not deliver notification messages ({{`{{ $value | printf \"%.0f\" }}`}} failed tries in 30 minutes)"
+            description: "The channel in notifications.webhook gets no messages, so nobody sees what waits for an admin or what capture does. The events themselves are in the console and the Audit page. Read why: Settings → Dependencies (Notifications: last failure) or kubectl -n {{ $ns }} logs deploy/ambit-console | grep 'notification not delivered'. Check the address in the Secret and that the receiver is reachable from the cluster."
+        {{- end }}
         {{- if .Values.evidence.enabled }}
         - alert: AmbitAuditLogsDropped
           expr: |
@@ -206,6 +214,20 @@ metadata:
 spec:
   selector: { matchLabels: { app.kubernetes.io/name: ambit-guard } }
   podMetricsEndpoints: [{ port: health }]
+{{- end }}
+{{- if and (.Values.notifications | default dict).enabled (not .Values.evidence.enabled) }}
+---
+# The console's /metrics (ambit_console_notify_total), on its metrics port.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ambit-console
+  {{- with .Values.alerts.labels }}
+  labels: {{ toJson . }}
+  {{- end }}
+spec:
+  selector: { matchLabels: { app.kubernetes.io/name: ambit-console } }
+  podMetricsEndpoints: [{ port: metrics }]
 {{- end }}
 {{- if .Values.evidence.enabled }}
 ---

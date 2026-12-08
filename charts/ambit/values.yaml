@@ -426,6 +426,31 @@ evidence:
     image: otel/opentelemetry-collector-contrib:0.161.0@sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1
     resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
 
+notifications:
+  # A short message to one channel when something waits for an admin or capture starts, stops or is read (docs/notifications.md).
+  # Off by default. Keep the channel outside the control of the console admins, and keep the number of admins small.
+  enabled: false
+  webhook:
+    # A Secret you create (kubectl or External Secrets) with the https:// address of the channel as the value of `key`.
+    # The address is read from a mounted file at start; it is never in these values, in a log or in the console.
+    # No console screen sets it, so an admin of the console cannot redirect the messages. A change needs a console restart.
+    existingSecret: ""
+    key: url
+  # Which events are sent. An empty list sends none. Names: server_request_waiting, server_tools_changed, capture_started,
+  # capture_stopped, capture_ended, capture_viewed, capture_downloaded, capture_bulk_limit_reached.
+  events:
+    - server_request_waiting
+    - server_tools_changed
+    - capture_started
+    - capture_stopped
+    - capture_ended
+    - capture_viewed
+    - capture_downloaded
+    - capture_bulk_limit_reached
+  # Messages per "Needs you" kind per hour (server_request_waiting, server_tools_changed). Further triggers of the kind in
+  # that hour are sent as one message at the end of the hour, with their count. It does not apply to capture events.
+  rateLimitPerHour: 1
+
 alerts:
   # Prometheus alert rules for every Ambit component (a PrometheusRule and a PodMonitor, for the Prometheus
   # Operator): restarts, memory kills, memory near the limit, unavailable workloads, the budget store

@@ -25,6 +25,7 @@ export default function HomeSections({version, released}: {version: string; rele
             <h1>The enterprise control proxy for AI agents</h1>
             <div>
               <p className="sub">Give each agent an owner, allowed tools, an audit trail, and a kill switch.</p>
+              <p className="def">Ambit is an open-source control proxy for AI agents, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (off by default) and a kill switch (experimental).</p>
               <div className="ctas">
                 <a className="btn go" href="#quick-start">Start on your laptop</a>
                 <Link to="/docs/install" className="btn">Install on your cluster</Link>

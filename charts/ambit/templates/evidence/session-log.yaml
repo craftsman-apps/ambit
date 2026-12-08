@@ -1,0 +1,22 @@
+{{- if and .Values.mcp.enabled (not .Values.evidence.enabled) }}
+# Without evidence there is no access-log policy of the controller (ambit-access-log exists only with evidence.enabled), so the
+# gateway's own log line would hold its plain MCP session ID (mcp.session.id). This small policy puts the hash in its place, the
+# same 16 hex characters as in the audit record (docs/audit.md). agentgateway uses only the first access-log policy of a Gateway:
+# with evidence.enabled this policy is not rendered and ambit-access-log does the same. The front door (Gateway ambit-public)
+# needs evidence.enabled, so it never needs this policy.
+# Known gap: when evidence.enabled is turned on, Helm removes this policy before the controller has written ambit-access-log, so
+# for a few seconds the gateway log has the plain ID again (the same kind of gap as in test/stepaudit.sh 0b).
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: ambit-session-log
+spec:
+  targetRefs:
+    - { group: gateway.networking.k8s.io, kind: Gateway, name: ambit }
+  frontend:
+    accessLog:
+      attributes:
+        remove: [mcp.session.id]
+        add:
+          - { name: ambit.session.mcp, expression: "sha256.encode(mcp.sessionId).substring(0, 16)" }
+{{- end }}

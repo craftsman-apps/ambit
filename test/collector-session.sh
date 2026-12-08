@@ -43,6 +43,8 @@ out, port = sys.argv[1], sys.argv[2]
 C, M, G = "ambit.session.client", "ambit.session.mcp", "mcp.session.id"
 UUID = "7f1c2b3a-1111-4222-8333-444455556666"
 LONG = "x" * 1_000_000
+hh = lambda s: hashlib.sha256(s.encode()).hexdigest()[:16]
+HASH_C, HASH_M = hh(UUID), hh("mcp-session-AbC-123")
 def v(x):
     if isinstance(x, bool): return {"boolValue": x}
     if isinstance(x, int): return {"intValue": str(x)}
@@ -63,7 +65,8 @@ cases = {
     "gateway":   {G: "mcp-session-AbC-123"},      # the gateway's own raw field (an older gateway policy still sends it)
     "array":     {C: ["a", "b"]},
     "long":      {C: LONG},
-    "hex16":     {C: "0123456789abcdef"},
+    "hex16":     {C: "0123456789abcdef"},          # already 16 hex characters: the gateway's own hash, kept (not hashed twice)
+    "hashed":    {C: HASH_C, M: HASH_M},            # what the gateway sends since 0.8.0: both stay the same
     "unicode":   {C: "séssion-ü-日本語-12345"},
 }
 body = {"resourceLogs": [{"resource": {"attributes": []}, "scopeLogs": [{"scope": {}, "logRecords": [
@@ -101,12 +104,13 @@ assert C not in got["array"], got["array"]
 assert C not in got["int16"], got["int16"]                                        # an integer that looks like 16 hex characters is deleted, not kept
 assert got["gateway"][G] == h("mcp-session-AbC-123"), got["gateway"]             # the gateway's own field is hashed too
 assert got["long"][C] == h(LONG), "a 1 MB value is hashed, not kept"
-assert got["hex16"][C] == h("0123456789abcdef") != "0123456789abcdef", got["hex16"]  # a raw value that looks like a hash is hashed
+assert got["hex16"][C] == "0123456789abcdef", got["hex16"]                       # 16 hex characters: kept as it is (a hash is never hashed twice)
+assert got["hashed"][C] == h(UUID) and got["hashed"][M] == h("mcp-session-AbC-123"), got["hashed"]  # the gateway's hash equals shasum of the ID, unchanged
 assert got["unicode"][C] == h("séssion-ü-日本語-12345"), got["unicode"]
 # No raw text anywhere in what the exporter received: attributes, body, resource.
 raw = open(out).read()
-for s in (UUID, "mcp-session-AbC-123", LONG[:100], "0123456789abcdef", "séssion", "日本語"):
+for s in (UUID, "mcp-session-AbC-123", LONG[:100], "séssion", "日本語"):
     assert s not in raw and json.dumps(s)[1:-1] not in raw, f"the raw value {s[:30]!r} reached the exporter"
 print("ok", len(got), "records,", sum(1 for r in got.values() for k in (C, M) if k in r), "session hashes")
 PY
-echo "PASS collector-session: the session IDs are hashed in place, an empty or non-text value is deleted, no record is dropped, no raw text reaches the exporter"
+echo "PASS collector-session: a raw session ID is hashed in place, a 16-hex hash from the gateway stays, an empty or non-text value is deleted, no record is dropped, no raw text reaches the exporter"

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/craftsman-apps/ambit/internal/console/notify"
 	"github.com/craftsman-apps/ambit/internal/xdscert"
 	appsv1 "k8s.io/api/apps/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -27,12 +28,13 @@ type Dependency struct {
 type Dependencies struct {
 	Client        client.Client
 	Namespace     string
-	Audit         *Audit   // nil: evidence off
-	Budgets       *Budgets // nil: limits off
-	RatelimitMode string   // FailOpen or FailClosed, from limits.failureMode
-	Protection    bool     // ambit-guard installed
-	ModelRouting  bool     // ambit-router installed (routers of type LLM)
-	XDSAddr       string   // agentgateway's control plane (xDS), host:port; empty skips the certificate check
+	Audit         *Audit           // nil: evidence off
+	Budgets       *Budgets         // nil: limits off
+	RatelimitMode string           // FailOpen or FailClosed, from limits.failureMode
+	Protection    bool             // ambit-guard installed
+	ModelRouting  bool             // ambit-router installed (routers of type LLM)
+	XDSAddr       string           // agentgateway's control plane (xDS), host:port; empty skips the certificate check
+	Notify        *notify.Notifier // nil: notifications off
 	Now           func() time.Time
 }
 
@@ -185,5 +187,9 @@ func (d *Dependencies) Report(ctx context.Context) []Dependency {
 func (d *Dependencies) register(mux *http.ServeMux, admin func(func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc) {
 	mux.HandleFunc("GET /api/dependencies", admin(func(w http.ResponseWriter, r *http.Request, _ Session) {
 		writeJSON(w, http.StatusOK, d.Report(r.Context()))
+	}))
+	// The delivery log of the notification sender: times, events, results and HTTP status; never the address or a body.
+	mux.HandleFunc("GET /api/notifications", admin(func(w http.ResponseWriter, _ *http.Request, _ Session) {
+		writeJSON(w, http.StatusOK, d.Notify.Summary())
 	}))
 }

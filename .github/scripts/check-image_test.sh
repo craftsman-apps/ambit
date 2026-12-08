@@ -4,7 +4,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 fails=0
-W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
+W=$(mktemp -d) || exit 1; trap 'rm -rf "$W"' EXIT
 mkdir "$W/bin"
 GOOD=sha256:$(printf 'a%.0s' {1..64}); MOVED=sha256:$(printf 'b%.0s' {1..64})
 REPO=ghcr.io/craftsman-apps/ambit-console
@@ -14,7 +14,7 @@ cat > "$W/bin/docker" <<'EOF2'
 #!/bin/sh
 echo "$4" >> "$W/refs"
 [ "$4" = "$REPO@$GOOD" ] || { echo "not found: $4" >&2; exit 1; }
-echo '{"linux/amd64":{},"linux/arm64":{}}'
+echo '{"linux/amd64":{"SPDX":{}},"linux/arm64":{"SPDX":{}}}'
 EOF2
 cat > "$W/bin/cosign" <<'EOF2'
 #!/bin/sh

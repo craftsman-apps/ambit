@@ -64,7 +64,7 @@ packages of 0.5.0, 0.6.0, 0.7.0 and 0.7.1.
 3. Optionally set each package to "Require two-factor authentication and disallow tokens" (package Settings,
    Publishing access).
 
-A new package (a new platform) cannot use trusted publishing for its first publish; it needs a token once, set by hand for that publish and revoked after it (do not add it to the workflow).
+A new package (a new platform) cannot use trusted publishing for its first publish; a maintainer publishes it once by hand (`npm publish --access public` with two-factor sign-in), then adds the trusted publisher.
 
 If the `cli` job fails, the release stays not-latest (the `cli` job uploads the CLI archives, attests them, and only then marks
 the release as the latest), and `install.sh` and `install.ps1` keep installing the previous release. Re-run the job.
@@ -82,7 +82,7 @@ Do these once, before the tag `v0.2.0` is pushed. `v0.1.0` had no CLI, so none o
 2. Open USER ACTIONs (a maintainer does them in GitHub and npm; the release workflow cannot run without them):
    - Create the repository `homebrew-tap` and the secret `HOMEBREW_TAP_TOKEN` that can push to it.
    - Create the Environment `release-channels` with the maintainer as required reviewer.
-   - Create the npm organization `craftsman-apps` and a granular token with read and write on `@craftsman-apps`; use it for the first publish of each package by hand, then revoke it. The release workflow uses trusted publishing only.
+   - Create the npm organization `craftsman-apps` and owner rights for a maintainer, who publishes any new package by hand once. The release workflow uses trusted publishing only, with no token.
    - Make `cli-unit`, `cli-local` and `cli-partial` required checks of `main`.
 3. At the first tag, confirm in the `cli` job log that `attest-build-provenance` attested every archive (its `subject-path` is a comma-separated list, which runs for the first time there): `gh attestation verify <archive> --repo craftsman-apps/ambit` passes for one archive of each system.
 

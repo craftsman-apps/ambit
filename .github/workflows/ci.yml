@@ -86,7 +86,9 @@ jobs:
         run: .github/scripts/check-image_test.sh
       - name: No workflow uses an npm token (npm publishes through trusted publishing, #148)
         # The brackets keep this line from matching itself.
-        run: "! grep -rnE '[N]PM_TOKEN|[N]ODE_AUTH_TOKEN' .github/workflows"
+        run: |
+          grep -rnE '[N]PM_TOKEN|[N]ODE_AUTH_TOKEN' .github/workflows && exit 1  # exit 1 of grep (no match) is the pass
+          [ $? = 1 ]
 
   build:
     needs: changes

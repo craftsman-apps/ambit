@@ -12,7 +12,7 @@ if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
 fi
 img="$repo@$digest"
 for k in SBOM Provenance; do
-  docker buildx imagetools inspect "$img" --format "{{ json .$k }}" | jq -e '."linux/amd64" and ."linux/arm64"' > /dev/null \
+  docker buildx imagetools inspect "$img" --format "{{ json .$k }}" | jq -e '(."linux/amd64" | length > 0) and (."linux/arm64" | length > 0)' > /dev/null \
     || { echo "::error::$img has no $k for both platforms"; exit 1; }
 done
 cosign verify "$img" \

@@ -4,6 +4,18 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 // failure and the last attempts, and never an address or a message body. Every /api call is answered here with made-up data,
 // so nothing reaches a cluster. Run only by file path: npx playwright test e2e/notifications.spec.ts
 
+// Against a console (make test-ui) a page address works only with a session, so the bootstrap admin signs in first (as in shell.spec.ts).
+const password = process.env.AMBIT_ADMIN_PASSWORD ?? "";
+test.beforeEach(async ({ page }) => {
+  if (!password) return;
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with bootstrap admin" }).click();
+  await page.getByLabel("Email Address").fill("admin@ambit.local");
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Login" }).click();
+  await expect(page.getByTestId("signed-in-as")).toBeVisible();
+});
+
 const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 6e4).toISOString();
 const dep = { name: "Gateway", purpose: "Routes every request", mode: "required", whenDown: "Nothing is served.", healthy: true, detail: "ready" };
 const log = [

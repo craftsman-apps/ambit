@@ -15,8 +15,8 @@ Status: alpha. The API is ambitproject.dev/v1alpha1 and can change between relea
 - [Connect your coding agents](https://ambitproject.dev/docs/guides/coding-tools): point Claude Code, Cursor, Codex and other tools at Ambit with a personal API key.
 - [Models per team](https://ambitproject.dev/docs/guides/models-per-team): access rules map identity provider groups to models; access is denied unless a rule allows it.
 - [Give an agent tools and apps](https://ambitproject.dev/docs/guides/mcp-apps): make an MCP server available and allow chosen tools to chosen groups.
-- [Set spending limits](https://ambitproject.dev/docs/guides/spending-limits): daily limits per group and per person, in requests or estimated dollars.
-- [Offboard someone who leaves](https://ambitproject.dev/docs/guides/someone-leaves): SCIM offboarding ends keys, sessions and app grants, and keeps a record.
+- [Set spending limits](https://ambitproject.dev/docs/guides/spending-limits): daily limits per group and per person, in requests or estimated dollars; budgets are off until `limits.enabled` is true.
+- [Offboard someone who leaves](https://ambitproject.dev/docs/guides/someone-leaves): SCIM offboarding ends keys and sessions, revokes app grants at the provider when it has a revocation address, and keeps a record.
 
 ## Reference
 

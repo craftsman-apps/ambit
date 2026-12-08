@@ -20,6 +20,20 @@ export function MiniBar({ parts, max, label, small, className }: { parts: { valu
   );
 }
 
+// Small columns over time: one column for each count, each scaled to `max` (the highest count, which the caption of the card states).
+// A zero is a thin line at the bottom, so an empty part is visible as empty. The exact counts are in the label for a screen reader.
+export function MiniColumns({ counts, max, label, tone = "model" }: { counts: number[]; max: number; label: string; tone?: Tone }) {
+  return (
+    <span role="img" aria-label={label} className="flex h-6 items-end gap-0.5" data-testid="spark">
+      {counts.map((n, i) => (
+        <span key={i} className="flex h-full min-w-0 flex-1 items-end">
+          {n > 0 ? <i className={cn("viz-mark block w-full rounded-t-[2px]", fill[tone])} style={{ height: `${Math.max(barPercent(n, max), 12)}%` }} /> : <i className="block h-px w-full bg-viz-track" />}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 // A caption (name left, exact number right) over a bar: the unit of the cards.
 export function Vz({ name, value, bar }: { name: string; value: ReactNode; bar: ReactNode }) {
   return (

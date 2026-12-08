@@ -25,8 +25,8 @@ test("a card shows the exact numbers, each with a bar and the words for it", asy
   await open(page);
   await expect(page.getByRole("heading", { level: 1, name: "Sessions" })).toBeVisible();
   await expect(cards(page)).toHaveCount(6);
-  const model = card(page, "release-bot", "Client session");
-  await expect(model).toContainText("Agent · Client session");
+  const model = card(page, "release-bot", "opencode session");
+  await expect(model).toContainText("Agent (acts as itself) · opencode session");
   await expect(model).toContainText("2026-12-07 09:14:02 → 09:49:41");
   await expect(model).toContainText("24 model · 0 tool");
   await expect(model).toContainText("1 refused");
@@ -42,7 +42,7 @@ test("a card shows the exact numbers, each with a bar and the words for it", asy
   await expect(tools).toContainText("Servers: github, jira, linear");
   await expect(card(page, "ops.019@corp.example")).toContainText("30-minute gap");
   await expect(card(page, "ops.019@corp.example")).toContainText("4 refused");
-  await expect(card(page, "dev.042@corp.example", "Client session")).toContainText("all OK"); // refused and failed also have words, never colour alone
+  await expect(card(page, "dev.042@corp.example", "Codex session")).toContainText("all OK"); // refused and failed also have words, never colour alone
   await expect(page.getByTestId("sessions-count")).toContainText("6 sessions on this page");
   await expect(page.getByTestId("sessions-scale")).toContainText("Bars are scaled to the largest session on this page: 52 calls");
   await expect(page.locator("[data-slot='content-lock']")).toHaveCount(0); // no lock until the API says captured
@@ -217,4 +217,60 @@ test("a name that looks like a key is shown as text and has no link, so it never
   await expect(page.getByRole("link", { name: /ambit_/ })).toHaveCount(0);
   expect(page.url()).not.toMatch(/ambit_/);
   expect(seen.filter((u) => /ambit_[0-9A-Za-z]{10}/.test(u))).toEqual([]);
+});
+
+test("a card shows the token split, the entrance, who the agent acts for, the program, the guard and the calls over time", async ({ page }) => {
+  await open(page);
+  const model = card(page, "release-bot", "opencode session");
+  await expect(model).toContainText(/Tokens\s*[\d,]+ in · [\d,]+ out/);
+  await expect(model.getByRole("img", { name: /^[\d,]+ input tokens, [\d,]+ output tokens, scale [\d,]+$/ })).toBeVisible();
+  await expect(model).toContainText("Declared platform: agentcore");
+  await expect(model).toContainText("Private entrance");
+  // 12 counts that add up to the 24 calls, in the label for a screen reader and as 12 columns
+  const spark = model.getByRole("img", { name: /^Calls over time, in 12 equal parts of the session, from the start: / });
+  const counts = ((await spark.getAttribute("aria-label")) ?? "").split("start: ")[1].split(".")[0].split(", ").map((n) => Number(n.replace(/,/g, "")));
+  expect(counts).toHaveLength(12);
+  expect(counts.reduce((a, b) => a + b, 0)).toBe(24);
+  await expect(spark.locator("> span")).toHaveCount(12);
+  await expect(model).toContainText(new RegExp(`most ${Math.max(...counts)} in one twelfth of the session`));
+  const triage = card(page, "triage-agent");
+  await expect(triage).toContainText("Agent for dev.017@corp.example · MCP session");
+  await expect(triage).toContainText("Public entrance");
+  await expect(triage).toContainText("Declared platform: claude-ai");
+  const tools = card(page, "release-bot", "MCP session");
+  for (const w of ["1 call masked", "1 call withheld", "1 call with an injection found", "1 call compressed"]) await expect(tools).toContainText(w);
+  await expect(model).not.toContainText("masked"); // no guard record, no badge
+  await expect(card(page, "dev.042@corp.example", "Codex session")).toContainText("Person · Codex session");
+});
+
+test("an older API without the card fields still gives readable cards", async ({ page }) => {
+  await open(page, { old: true });
+  await expect(cards(page)).toHaveCount(6);
+  const model = card(page, "release-bot", "Client session");
+  await expect(model).toContainText("Agent · Client session");
+  await expect(model).toContainText(/Tokens[\d,]+Outcome/); // one number, no split
+  await expect(model).not.toContainText(" in · ");
+  await expect(model).not.toContainText("entrance");
+  await expect(page.getByTestId("spark")).toHaveCount(0);
+});
+
+test("text of the program, platform and person fields is shown as text; an unknown program word is not shown", async ({ page }) => {
+  await open(page, { evil: true });
+  const c = card(page, "release-bot", "Client session");
+  await expect(c).toContainText("Declared platform: <img src=x onerror=window.__xss=1>");
+  await expect(c).toContainText("Agent for <b>x</b>@corp.example");
+  await expect(c).not.toContainText("script");
+  expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
+  await expect(page.locator("img[src='x']")).toHaveCount(0);
+});
+
+test("the cards with the new fields have no axe violations, light, dark and 390 px", async ({ page }) => {
+  await open(page);
+  await expect(cards(page)).toHaveCount(6);
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await page.setViewportSize(PHONE);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });

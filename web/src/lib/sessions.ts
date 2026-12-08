@@ -12,7 +12,13 @@ export type SessionRow = {
   steps: number; modelCalls: number; toolCalls: number; refused: number; failed: number; tokens: number; servers: string[]; models: string[];
   source: "client" | "mcp" | "" | string;
   captured?: boolean; // content capture (P5, P6): set by the API when a window covered the session. Absent today: no lock is drawn
+  // The card fields (0.8.0 P3, additive in the API): the token split, the entrance, who the agent is, the client program, what the guard did and
+  // the calls over the time of the session. An older console does not send them: readCard fills the empty values.
+  inputTokens?: number; outputTokens?: number; ingress?: "private" | "public" | string;
+  agent?: string; agentMode?: "itself" | "person" | "" | string; person?: string; platform?: string; clientProgram?: "claude-code" | "opencode" | "codex" | "" | string;
+  guard?: SessionGuard; calls?: number[];
 };
+export type SessionGuard = { masked: number; withheld: number; injection: number; compressed: number };
 export type SessionsAnswer = {
   period: { from: string; to: string }; by: string; outcome: string; limit: number; offset: number; hasMore: boolean; since: string; filling: boolean; sessions: SessionRow[];
 };
@@ -163,8 +169,34 @@ export function sinceStart(t: string, start: string): string {
 
 // How the session was joined: "client" is the session ID of the agent program; the API does not say which program. An MCP session is the
 // gateway's own. No ID: cut by a gap of 30 minutes.
-export const sourceWords = (s: string) => (s === "client" ? "Client session" : s === "mcp" ? "MCP session" : "30-minute gap");
+// The words of the session source. The client program is one of three fixed words that the gateway chose from the header that carried the ID;
+// any other value is not shown as a program (the API text is never trusted to be a name).
+const programWords: Record<string, string> = { "claude-code": "Claude Code", opencode: "opencode", codex: "Codex" };
+export const programName = (p?: string) => (p && Object.hasOwn(programWords, p) ? programWords[p] : "");
+export const sourceWords = (s: string, program?: string) => (s === "client" ? `${programName(program) || "Client"} session` : s === "mcp" ? "MCP session" : "30-minute gap");
 export const kindWords: Record<string, string> = { agent: "Agent", key: "Key", person: "Person", none: "Unknown caller" };
+// Who made the calls. An agent says whom it acts for: itself, or the person that it works for.
+export function whoWords(r: Pick<SessionRow, "actorKind" | "agentMode" | "person">): string {
+  if (r.actorKind !== "agent") return kindWords[r.actorKind] ?? r.actorKind;
+  if (r.agentMode === "itself") return "Agent (acts as itself)";
+  if (r.agentMode === "person") return r.person ? `Agent for ${r.person}` : "Agent for a person";
+  return "Agent";
+}
+// The card's fields with the empty value for what an older API does not send, so the page never reads a missing number.
+export const BUCKETS = 12;
+export function readCard(r: SessionRow) {
+  const input = Number(r.inputTokens ?? 0), output = Number(r.outputTokens ?? 0);
+  const split = r.inputTokens !== undefined || r.outputTokens !== undefined;
+  const g = r.guard ?? { masked: 0, withheld: 0, injection: 0, compressed: 0 };
+  const calls = Array.isArray(r.calls) && r.calls.length === BUCKETS ? r.calls.map((n) => Math.max(0, Number(n) || 0)) : null;
+  return { input, output, split, ingress: r.ingress === "public" || r.ingress === "private" ? r.ingress : "", guard: g, calls };
+}
+export const guardWords = (g: SessionGuard): string[] => [
+  g.masked > 0 && `${g.masked.toLocaleString("en-US")} ${g.masked === 1 ? "call" : "calls"} masked`,
+  g.withheld > 0 && `${g.withheld.toLocaleString("en-US")} ${g.withheld === 1 ? "call" : "calls"} withheld`,
+  g.injection > 0 && `${g.injection.toLocaleString("en-US")} ${g.injection === 1 ? "call" : "calls"} with an injection found`,
+  g.compressed > 0 && `${g.compressed.toLocaleString("en-US")} ${g.compressed === 1 ? "call" : "calls"} compressed`,
+].filter((x): x is string => !!x);
 // A group value of "" has no name: say what is missing, in words.
 const noValue: Record<string, string> = { "agent-run": "Unknown caller", person: "No person", agent: "No agent", key: "No key", provider: "No provider", server: "No server", tool: "No tool", "client-session": "No client session ID" };
 export const valueLabel = (group: string, value: string) => (value.trim() === "" || (group === "tool" && value.trim() === "·") ? noValue[group] ?? "No value" : value);

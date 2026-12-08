@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   barPercent, logPercent, stripWeight, strip, readList, listSearch, readReplay, decodeValue, sinceStart, length, took, matches, counts, outcomeWords, refusalWords,
-  guardBadges, valueLabel, sourceWords, replayParams, range,
+  guardBadges, valueLabel, sourceWords, replayParams, range, programName, whoWords, readCard, guardWords, BUCKETS,
 } from "../src/lib/sessions.ts";
 
 const step = (o = {}) => ({ time: "2026-12-07T09:14:02.000000000Z", kind: "llm", outcome: "ok", refusal: "", limit: "", status: "200", mcpErrorCode: 0, promptGuard: "", durationMs: 100, inputTokens: 0, outputTokens: 0,
@@ -117,4 +117,48 @@ test("a refused step has its reason in words; a failed one its error; the guard 
   assert.match(refusalWords(step({ outcome: "refused", limit: "group:dollars:day" })), /group's dollars limit per day/);
   assert.equal(refusalWords(step()), undefined);
   assert.deepEqual(guardBadges(step({ promptGuard: "mask", guard: { masking: { count: 2 }, withheld: { reason: "masking-failed" } } })), ["prompt guard: mask", "2 masked", "withheld: masking-failed"]);
+});
+
+// ---- The card fields (the list answer of 0.8.0 P3) ----
+
+test("sourceWords names the client program only from the fixed list; any other text is not shown", () => {
+  assert.equal(sourceWords("client", "claude-code"), "Claude Code session");
+  assert.equal(sourceWords("client", "codex"), "Codex session");
+  assert.equal(sourceWords("client", "opencode"), "opencode session");
+  assert.equal(sourceWords("client", ""), "Client session");
+  assert.equal(sourceWords("client"), "Client session");
+  assert.equal(sourceWords("client", "<img src=x onerror=alert(1)>"), "Client session");
+  assert.equal(sourceWords("client", "__proto__"), "Client session");
+  assert.equal(sourceWords("client", "toString"), "Client session");
+  assert.equal(sourceWords("mcp", "codex"), "MCP session"); // the program is told only for a client session
+  assert.equal(sourceWords("", "codex"), "30-minute gap");
+  assert.equal(programName("codex"), "Codex");
+  assert.equal(programName("constructor"), "");
+});
+
+test("whoWords: an agent says whom it acts for; others keep their kind", () => {
+  assert.equal(whoWords({ actorKind: "agent", agentMode: "itself", person: "" }), "Agent (acts as itself)");
+  assert.equal(whoWords({ actorKind: "agent", agentMode: "person", person: "dev.017@corp.example" }), "Agent for dev.017@corp.example");
+  assert.equal(whoWords({ actorKind: "agent", agentMode: "person", person: "" }), "Agent for a person");
+  assert.equal(whoWords({ actorKind: "agent", agentMode: "", person: "" }), "Agent");
+  assert.equal(whoWords({ actorKind: "agent" }), "Agent");
+  assert.equal(whoWords({ actorKind: "person", agentMode: "itself", person: "x" }), "Person");
+  assert.equal(whoWords({ actorKind: "key" }), "Key");
+  assert.equal(whoWords({ actorKind: "none" }), "Unknown caller");
+});
+
+test("readCard: an answer without the card fields gives empty values, never a missing number", () => {
+  const old = readCard({ tokens: 10 });
+  assert.deepEqual(old, { input: 0, output: 0, split: false, ingress: "", guard: { masked: 0, withheld: 0, injection: 0, compressed: 0 }, calls: null });
+  const full = readCard({ inputTokens: 1200, outputTokens: 34, ingress: "public", guard: { masked: 1, withheld: 0, injection: 2, compressed: 0 }, calls: [4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] });
+  assert.equal(full.split, true); assert.equal(full.input, 1200); assert.equal(full.ingress, "public"); assert.equal(full.calls.length, BUCKETS);
+  assert.equal(readCard({ ingress: "elsewhere" }).ingress, ""); // only the two entrances
+  assert.equal(readCard({ calls: [1, 2, 3] }).calls, null); // not 12 counts: no chart
+  assert.deepEqual(readCard({ calls: [1, -2, "x", ...Array(9).fill(0)] }).calls.slice(0, 3), [1, 0, 0]);
+});
+
+test("guardWords: one phrase for each kind that acted, with the count and the word 'call'", () => {
+  assert.deepEqual(guardWords({ masked: 0, withheld: 0, injection: 0, compressed: 0 }), []);
+  assert.deepEqual(guardWords({ masked: 1, withheld: 3, injection: 1, compressed: 1200 }),
+    ["1 call masked", "3 calls withheld", "1 call with an injection found", "1,200 calls compressed"]);
 });

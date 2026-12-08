@@ -4,11 +4,11 @@ import { useMe } from "@/api";
 import { Empty, ErrorWithRetry, Lines, Problems } from "@/components/detail";
 import { Shell } from "@/components/shell";
 import { Button } from "@/components/ui/button";
-import { Badge, LockBadge, MiniBar, Swatch, Vz } from "@/components/viz";
+import { Badge, LockBadge, MiniBar, MiniColumns, Swatch, Vz } from "@/components/viz";
 import { useSessions } from "@/lib/sessions-data";
 import { keyShaped } from "@/lib/usage";
 import {
-  GROUPS, OUTCOMES, PAGE, PERIODS, csvQuery, groupLabel, isWide, kindWords, length, listSearch, ms, num, opened, range, readList, replayParams, sourceWords, valueLabel,
+  GROUPS, OUTCOMES, PAGE, PERIODS, csvQuery, groupLabel, guardWords, isWide, length, listSearch, ms, num, opened, range, readCard, readList, replayParams, sourceWords, valueLabel, whoWords,
   type ListState, type SessionRow,
 } from "@/lib/sessions";
 
@@ -155,6 +155,9 @@ function Card({ r, max }: { r: SessionRow; max: { dur: number; steps: number; to
   const ok = Math.max(0, r.steps - r.refused - r.failed);
   // A name that looks like a key (a tool name can hold anything) is shown as text and never put in an address: no link is made for it.
   const openable = !keyShaped(r.value);
+  const card = readCard(r);
+  const peak = card.calls ? Math.max(...card.calls) : 0;
+  const guard = guardWords(card.guard);
   return (
     <li className="relative border-t border-line-soft first:border-t-0 hover:bg-hover" data-testid="session-card">
       <div className="grid gap-x-6 gap-y-1.5 p-3 min-[860px]:grid-cols-[minmax(280px,1fr)_minmax(0,2fr)]">
@@ -165,26 +168,38 @@ function Card({ r, max }: { r: SessionRow; max: { dur: number; steps: number; to
               onClick={() => { opened.address = r.address; }}>{valueLabel(r.group, r.value)}</Link>}
             {r.captured && <LockBadge />}
           </div>
-          <span className="text-small text-muted">{[r.group !== "agent-run" && groupLabel(r.group), kindWords[r.actorKind] ?? r.actorKind, sourceWords(r.source)].filter(Boolean).join(" · ")}</span>
+          <span className="text-small text-muted">{[r.group !== "agent-run" && groupLabel(r.group), whoWords(r), sourceWords(r.source, r.clientProgram)].filter(Boolean).join(" · ")}</span>
           <span className="font-mono text-small text-muted">{range(r.start, r.end)} · {length(dur)}</span>
+          {r.platform && <span className="text-small text-muted [overflow-wrap:anywhere]" data-testid="session-platform">Declared platform: {r.platform}</span>}
           {(r.models.length > 0 || r.servers.length > 0) && (
             <span className="text-small text-muted [overflow-wrap:anywhere]">{[r.models.length > 0 && `Models: ${r.models.join(", ")}`, r.servers.length > 0 && `Servers: ${r.servers.join(", ")}`].filter(Boolean).join(" · ")}</span>
           )}
         </div>
-        <div className="grid min-w-0 grid-cols-2 gap-x-5 gap-y-2 min-[860px]:col-start-2 min-[860px]:row-span-2 min-[860px]:row-start-1 lg:grid-cols-4">
+        <div className="grid min-w-0 grid-cols-2 gap-x-5 gap-y-2 min-[860px]:col-start-2 min-[860px]:row-start-1 lg:grid-cols-4">
           <Vz name="Duration" value={<b className="font-medium text-ink">{length(dur)}</b>} bar={<MiniBar parts={[{ value: dur, tone: "model" }]} max={max.dur} label={`${length(dur)}, scale ${length(max.dur)}`} />} />
           <Vz name="Calls" value={<><b className="font-medium text-ink">{num(r.modelCalls)}</b> model · <b className="font-medium text-ink">{num(r.toolCalls)}</b> tool</>}
             bar={<MiniBar parts={[{ value: r.modelCalls, tone: "model" }, { value: r.toolCalls, tone: "tool" }]} max={max.steps} label={`${num(r.modelCalls)} model calls, ${num(r.toolCalls)} tool calls, scale ${num(max.steps)}`} />} />
-          <Vz name="Tokens" value={r.tokens > 0 ? <b className="font-medium text-ink">{num(r.tokens)}</b> : "none, no model calls"}
-            bar={<MiniBar parts={[{ value: r.tokens, tone: "model" }]} max={max.tokens} label={r.tokens > 0 ? `${num(r.tokens)} tokens, scale ${num(max.tokens)}` : "No tokens"} />} />
+          {card.split && r.tokens > 0
+            ? <Vz name="Tokens" value={<><b className="font-medium text-ink">{num(card.input)}</b> in · <b className="font-medium text-ink">{num(card.output)}</b> out</>}
+                bar={<MiniBar parts={[{ value: card.input, tone: "model" }, { value: card.output, tone: "quiet" }]} max={max.tokens} label={`${num(card.input)} input tokens, ${num(card.output)} output tokens, scale ${num(max.tokens)}`} />} />
+            : <Vz name="Tokens" value={r.tokens > 0 ? <b className="font-medium text-ink">{num(r.tokens)}</b> : "none, no model calls"}
+                bar={<MiniBar parts={[{ value: r.tokens, tone: "model" }]} max={max.tokens} label={r.tokens > 0 ? `${num(r.tokens)} tokens, scale ${num(max.tokens)}` : "No tokens"} />} />}
           <Vz name="Outcome" value={<><b className="font-medium text-ink">{num(ok)}</b> OK · <b className="font-medium text-ink">{num(r.refused)}</b> refused · <b className="font-medium text-ink">{num(r.failed)}</b> failed</>}
             bar={<MiniBar parts={[{ value: ok, tone: "model" }, { value: r.refused, tone: "bad" }, { value: r.failed, tone: "warn" }]} max={r.steps} label={`${num(ok)} OK, ${num(r.refused)} refused, ${num(r.failed)} failed of ${num(r.steps)} calls`} />} />
+          {card.calls && (
+            <div className="col-span-2 lg:col-span-4">
+              <Vz name="Calls over time" value={<>most <b className="font-medium text-ink">{num(peak)}</b> in one twelfth of the session</>}
+                bar={<MiniColumns tone="quiet" counts={card.calls} max={peak} label={`Calls over time, in 12 equal parts of the session, from the start: ${card.calls.map(num).join(", ")}. The most in one part is ${num(peak)}.`} />} />
+            </div>
+          )}
         </div>
-        <div className="flex flex-wrap content-start gap-1.5 min-[860px]:col-start-1 min-[860px]:row-start-2">
+        <div className="flex flex-wrap content-start gap-1.5 min-[860px]:col-span-2 min-[860px]:row-start-2">
           {r.refused > 0 && <Badge tone="bad">{num(r.refused)} refused</Badge>}
           {r.failed > 0 && <Badge tone="warn">{num(r.failed)} failed</Badge>}
           {r.refused === 0 && r.failed === 0 && <Badge tone="ok">all OK</Badge>}
           <Badge>{num(r.steps)} {r.steps === 1 ? "call" : "calls"}</Badge>
+          {card.ingress && <Badge title="The entrance of the calls">{card.ingress === "public" ? "Public entrance" : "Private entrance"}</Badge>}
+          {guard.map((w) => <Badge key={w} title="The guard acted on these calls" >{w}</Badge>)}
         </div>
       </div>
     </li>

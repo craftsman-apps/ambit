@@ -1,18 +1,18 @@
 ---
-title: Audit every AI agent tool call
-description: Record each model call and MCP tool call of your people and AI agents, refusals included, with who made it. Audit is off by default; delivery is best effort.
+title: Audit AI agent tool calls
+description: Record the model calls and MCP tool calls of your people and AI agents, refusals included, with who made them. Audit is off by default; delivery is best effort.
 ---
 
-# Audit every AI agent tool call
+# Audit AI agent tool calls
 
-**The problem.** An AI agent calls Slack, GitHub or a database for a person, often through one shared account. Later someone asks which agent called which tool, for whom, and what was refused. Without a record, nobody can answer.
+**The problem.** An AI agent calls a chat tool, a code host or a database for a person, perhaps through one shared account. Later someone asks which agent called which tool, for whom, and what was refused. Without a record, nobody can answer.
 
-**What Ambit does.** Every call passes one gateway. With audit turned on (it is off by default), each request that reaches a gateway is recorded, refusals included, with who made it, what it asked for, the status and the reason for a refusal. Delivery of records is best effort: records can be dropped under load, so a missing record does not prove that nothing happened.
+**What Ambit does.** Every call passes one gateway. With audit turned on (it is off by default), each HTTP request that reaches a gateway is recorded, refusals included, with who made it when the credential was valid, what it asked for, the status and, when there is one, the reason for a refusal. Delivery of records is best effort: records can be dropped under load, so a missing record does not prove that nothing happened.
 
 ## What you do
 
 1. **Turn audit on.** Set `evidence.enabled: true` in the Helm values. Without it, no request is recorded durably, and the Audit page says that the audit store did not answer. See [Install on your cluster](../install.md).
-2. **Give each agent an owner and its own key.** A call with an agent's key is recorded with the agent, the platform its owner declared, and the owner when the key was issued. Agents are experimental. See [Agents](../agents.md).
+2. **Give each agent an owner and its own key.** With audit on, a call with an agent's key is recorded with the agent, the platform its owner declared, and the owner when the key was issued. Agents are experimental. See [Agents](../agents.md).
 3. **Search the calls.** In the console, open **Evidence → Audit** (admins only). Filter by person, agent, model, MCP server, tool, outcome or reason refused. Each refused call says why, for example "No access rule lets this person use the model, server or tool".
 4. **Export a period for an auditor.** **Settings → Evidence export → Audit log** makes a ZIP file with the calls as CSV and a `manifest.json` that holds the number of rows, a checksum of each file and the exact query, so someone else can repeat it.
 
@@ -26,7 +26,7 @@ description: Record each model call and MCP tool call of your people and AI agen
 
 ## If you are not ready to block anything
 
-[Turn Ambit on without blocking anyone](../guides/audit-only.md) installs Ambit in a mode that serves every call, records each one, and shows which requests your access rules would refuse. You write the rules from that list, then switch to enforcing.
+[Turn Ambit on without blocking anyone](../guides/audit-only.md) installs Ambit in audit-only mode: access rules are not enforced, so calls are not refused for lack of a rule, while sign-in, offboarding, budgets and the other checks still apply. With audit on, it shows which requests your access rules would refuse. You write the rules from that list, then switch to enforcing.
 
 ## Read more
 

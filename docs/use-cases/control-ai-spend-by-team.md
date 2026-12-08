@@ -7,7 +7,7 @@ description: Set a daily limit for each team and each person, in requests or est
 
 **The problem.** Teams share one provider API key. The cost shows up on next month's bill, and nobody can say which team or person caused it.
 
-**What Ambit does.** Provider keys stay inside Ambit. People sign in, or use a personal API key. A `Budget` limits what one identity-provider group, and each person in it, may use per day, in requests, in estimated dollars, or both. When a limit is used up, the gateway refuses new requests with HTTP 429 until midnight UTC. Budgets work only when `limits.enabled` is `true` in the Helm values; it is off until you set it.
+**What Ambit does.** Provider keys stay inside Ambit. People sign in, or use a personal API key. A `Budget` limits what one identity-provider group, and each person in it, may use per day of model requests, in requests, in estimated dollars, or both. When a daily limit is used up, the gateway refuses new requests with HTTP 429 until midnight UTC (a per-minute limit resets at the next minute). Budgets work only when `limits.enabled` is `true` in the Helm values; it is off until you set it. If the budget store is down, the default setting lets requests through uncounted.
 
 ## What you do
 
@@ -22,8 +22,8 @@ description: Set a daily limit for each team and each person, in requests or est
 
 - A limit can be passed. A request that started while the total was below the limit finishes and is charged, so requests sent at the same moment can go over it.
 - A request to embeddings is counted as a request but has no dollar charge, and an answer without token counts has none either.
-- The refusal says which limit it hit. The Audit call panel shows it too.
-- Budgets limit use. They do not choose the cheapest model. For that, see [Model routing](../routing.md); its savings are estimates.
+- With audit on, the Audit call panel says which limit a refused request hit.
+- Budgets limit use. They do not choose a model. [Model routing](../routing.md) picks a model by rules you set, and its savings are estimates.
 
 ## Read more
 

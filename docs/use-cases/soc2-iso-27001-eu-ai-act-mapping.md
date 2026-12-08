@@ -15,15 +15,15 @@ Ambit supports a control. It does not meet a control by itself. Your auditor jud
 
 | Area | Example controls | What Ambit provides | Your part |
 |---|---|---|---|
-| **SOC 2** | CC6.1 logical access, CC6.2 removing access, CC6.3 least privilege, CC7.2 monitoring | Access rules for groups, models and single tools, denied until a rule allows them; SCIM offboarding; an Audit page, once audit is on (it is off by default) | Your policies, your identity provider and your review of the records |
+| **SOC 2** | CC6.1 logical access, CC6.2 removing access, CC6.3 least privilege, CC7.2 monitoring | Access rules for groups, models and single tools, denied until a rule allows them in enforcing mode; SCIM offboarding; an Audit page, once audit is on (it is off by default, and delivery is best effort) | Your policies, your identity provider and your review of the records |
 | **ISO/IEC 27001:2022** | 5.15 access control, 5.16 identity management, 5.18 access rights, 8.15 logging | The same rules and records, with an access review export for a date | The access control policy and the periodic review |
-| **EU AI Act** | Article 12 record-keeping, Article 19 and Article 26(6) log keeping | A record of each call to a model or MCP server, with time, caller, model or tool, status and token counts, kept for `evidence.retention` | Deciding whether your system is high-risk, which events your system must record, and how long to keep them |
+| **EU AI Act** | Article 12 record-keeping, Article 19 and Article 26(6) log keeping | With audit on (it is off by default), a record of each request that reaches a gateway, with time, caller when the credential was valid, model or tool, status and token counts when available, kept for `evidence.retention` | Deciding whether your system is high-risk, which events your system must record, and how long to keep them |
 
 ## Evidence you can export today
 
-**Settings → Evidence export** (admins only) makes three ZIP files, each with CSV files and a `manifest.json` that holds the number of rows, a checksum of each file and the exact query:
+**Settings → Evidence export** (admins only, when `evidence.exports.enabled` is on, which is the default) makes three ZIP files, each with CSV files and a `manifest.json` that holds the number of rows, a checksum of each file and the exact query:
 
-- **Access review** for a date: who could use what at the end of that day.
+- **Access review** for a date: who could use what at the end of that day, from the access snapshots that Ambit kept.
 - **Offboarding** for a period: each offboarding, and the calls accepted afterwards.
 - **Audit log** for a period: every call the gateway recorded, refusals included.
 
@@ -39,4 +39,4 @@ The offboarding count and the audit log need audit turned on, and audit is off b
 
 - [Compliance and audits](../compliance.md): the full tables, with the evidence for each control.
 - [Do a quarterly access review](../guides/access-review.md)
-- [Audit every AI agent tool call](audit-every-tool-call.md)
+- [Audit AI agent tool calls](audit-ai-agent-tool-calls.md)

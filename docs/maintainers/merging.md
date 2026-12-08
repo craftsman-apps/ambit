@@ -147,8 +147,10 @@ hack/wait-pr.sh <number> --timeout 3h --interval 60
 ```
 
 It ends with one line that says why, and an exit code: 0 merged (with `--checks`: all checks green), 2 closed without a
-merge, 3 removed from the merge queue (the reason from the timeline is printed), 4 merge conflict, 5 a check failed
-(the check name and the run link are printed), 6 timeout, 1 wrong usage. Its test is `hack/wait-pr_test.sh`.
+merge, 3 removed from the merge queue (no auto-merge request and no queue entry on two polls in a row; the reason from
+the timeline is printed), 4 merge conflict, 5 a check failed (the check name and the run link are printed), 6 timeout,
+1 wrong usage or `gh` keeps failing (an empty or failed queue answer is retried; it never counts as "removed"). Its test
+is `hack/wait-pr_test.sh`.
 
 ## Which checks must pass
 

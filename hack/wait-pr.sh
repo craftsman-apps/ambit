@@ -8,7 +8,7 @@
 #
 # Exit codes (the first event that happens ends the wait):
 #   0 merged (with --checks: every check is green)   2 closed without a merge
-#   3 removed from the merge queue (or never queued) 4 merge conflict
+#   3 removed from the merge queue (or never queued; seen on two polls in a row) 4 merge conflict
 #   5 a check failed (the check name and run link are printed)
 #   6 timeout                                        1 wrong usage or gh keeps failing
 set -uo pipefail
@@ -44,14 +44,19 @@ removal_reason() {
 }
 
 fields=state,mergedAt,mergeable,mergeStateStatus,autoMergeRequest,statusCheckRollup,url
-# `gh pr view --json` has no merge queue field; GraphQL has.
+# `gh pr view --json` has no merge queue field; GraphQL has. A queued pull request has autoMergeRequest null and a
+# mergeQueueEntry (QUEUED, AWAITING_CHECKS, MERGEABLE, UNMERGEABLE or LOCKED); isInMergeQueue alone was false during
+# a queue run (#726). An empty or failed answer is an error (return 1), never "not queued".
 in_queue() {
-  gh api graphql -F owner='{owner}' -F repo='{repo}' -F number="$number" -f query='
+  local out
+  out=$(gh api graphql -F owner='{owner}' -F repo='{repo}' -F number="$number" -f query='
     query($owner: String!, $repo: String!, $number: Int!) {
-      repository(owner: $owner, name: $repo) { pullRequest(number: $number) { isInMergeQueue } } }' \
-    --jq '.data.repository.pullRequest.isInMergeQueue' 2>/dev/null
+      repository(owner: $owner, name: $repo) { pullRequest(number: $number) { isInMergeQueue mergeQueueEntry { position state } } } }' \
+    --jq '.data.repository.pullRequest | if . == null then empty else ((.mergeQueueEntry != null) or (.isInMergeQueue == true)) end' 2>/dev/null) || return 1
+  [ "$out" = true ] || [ "$out" = false ] || return 1
+  echo "$out"
 }
-start=$SECONDS; errors=0
+start=$SECONDS; errors=0; unqueued=0
 while :; do
   if ! pr=$(gh pr view "$number" --json "$fields" 2>&1) || ! queued=$(in_queue) || ! jq -e . >/dev/null 2>&1 <<<"$pr"; then
     errors=$((errors + 1))
@@ -86,9 +91,15 @@ while :; do
       if [ "$(jq -r '.mergeable' <<<"$pr")" = CONFLICTING ] || [ "$(jq -r '.mergeStateStatus' <<<"$pr")" = DIRTY ]; then
         echo "CONFLICT #$number: the branch conflicts with its base; update from main and resolve"; exit 4
       fi
-      if [ "$(jq -r '(.autoMergeRequest != null) or .isInMergeQueue' <<<"$pr")" != true ]; then
-        reason=$(removal_reason)
-        echo "REMOVED FROM QUEUE #$number: no auto-merge request and not in the queue (${reason:-reason not found in the timeline})"; exit 3
+      if [ "$(jq -r '(.autoMergeRequest != null) or .isInMergeQueue' <<<"$pr")" = true ]; then
+        unqueued=0
+      else
+        # Two polls in a row: the hand-over from the auto-merge request to the queue entry is not one atomic step.
+        unqueued=$((unqueued + 1))
+        if [ "$unqueued" -ge 2 ]; then
+          reason=$(removal_reason)
+          echo "REMOVED FROM QUEUE #$number: no auto-merge request and not in the queue (${reason:-reason not found in the timeline})"; exit 3
+        fi
       fi
     fi
   fi

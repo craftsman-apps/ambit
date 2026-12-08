@@ -15,7 +15,7 @@ description: ToolHive runs the MCP servers you add to Ambit as containers in you
 | 2 | An approver | Approves the request. Nobody can approve their own request. |
 | 3 | ToolHive | Runs the server as its own container in your cluster. Only Ambit can reach it. |
 | 4 | Ambit | Checks every call (who is calling, which tools they may use), keeps the definition of each tool when it first sees it, and hides a changed or new tool until an admin approves it again (when the guard is on). |
-| 5 | Ambit | Records each call once audit is on (it is off by default), with the person and the server. |
+| 5 | Ambit | When audit is on (it is off by default, and delivery of records is best effort), records the calls that reach a gateway, with the person and the server. |
 
 See [Ask for an MCP app and approve it](../guides/request-an-app.md) and [Concepts: Server](../concepts.md#server).
 

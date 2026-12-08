@@ -2,6 +2,27 @@
   "$schema": "https://json-schema.org/draft-07/schema#",
   "type": "object",
   "properties": {
+    "notifications": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "webhook": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingSecret": { "type": "string", "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", "maxLength": 253 },
+            "key": { "type": "string", "pattern": "^[-._a-zA-Z0-9]+$", "not": { "enum": [".", ".."] }, "maxLength": 253 }
+          }
+        },
+        "events": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["server_request_waiting", "server_tools_changed", "capture_started", "capture_stopped", "capture_ended", "capture_viewed", "capture_downloaded", "capture_bulk_limit_reached"] }
+        },
+        "rateLimitPerHour": { "type": "integer", "minimum": 1, "maximum": 60 }
+      }
+    },
     "llm": {
       "type": "object",
       "properties": {

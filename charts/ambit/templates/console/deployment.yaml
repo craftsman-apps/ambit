@@ -23,7 +23,7 @@ spec:
         - name: console
           image: "{{ .Values.console.image.repository }}:{{ .Values.console.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.console.image.pullPolicy }}
-          ports: [{ name: http, containerPort: 8080 }, { name: broker, containerPort: 8082 }, { name: tools, containerPort: 8083 }{{ if .Values.evidence.enabled }}, { name: metrics, containerPort: 8084 }{{ end }}{{ if (.Values.oauth | default dict).enabled }}, { name: oauth, containerPort: 8085 }{{ end }}]
+          ports: [{ name: http, containerPort: 8080 }, { name: broker, containerPort: 8082 }, { name: tools, containerPort: 8083 }{{ if or .Values.evidence.enabled (.Values.notifications | default dict).enabled }}, { name: metrics, containerPort: 8084 }{{ end }}{{ if (.Values.oauth | default dict).enabled }}, { name: oauth, containerPort: 8085 }{{ end }}]
           env:
             - { name: AMBIT_PUBLIC_URL, value: {{ .Values.console.url | quote }} }
             {{- if (.Values.oauth | default dict).enabled }}
@@ -111,6 +111,14 @@ spec:
             {{- if and .Values.llm.enabled .Values.routing.router.enabled }}
             - { name: AMBIT_MODEL_ROUTING, value: "true" }
             {{- end }}
+            {{- if (.Values.notifications | default dict).enabled }}
+            # Notifications (docs/notifications.md): the channel's address is a file from the Secret, never an env value.
+            - { name: AMBIT_NOTIFY_ENABLED, value: "true" }
+            - { name: AMBIT_NOTIFY_URL_FILE, value: /etc/ambit/notifications/url }
+            {{- /* No list at all (an upgrade that keeps old values) means every event; an empty list means none. */}}
+            - { name: AMBIT_NOTIFY_EVENTS, value: {{ if kindIs "slice" .Values.notifications.events }}{{ if .Values.notifications.events }}{{ join "," .Values.notifications.events | quote }}{{ else }}"-"{{ end }}{{ else }}""{{ end }} }
+            - { name: AMBIT_NOTIFY_RATE_PER_HOUR, value: {{ .Values.notifications.rateLimitPerHour | default 1 | quote }} }
+            {{- end }}
             {{- if .Values.evidence.enabled }}
             # MCP app requests and decisions go to otel_logs through the collector, like the gateway's records.
             - { name: AMBIT_OTLP_ENDPOINT, value: "ambit-otel-collector:4317" }
@@ -174,6 +182,9 @@ spec:
             {{- if .Values.console.caBundleSecret }}
             - { name: extra-ca, mountPath: /etc/ambit/ca, readOnly: true }
             {{- end }}
+            {{- if (.Values.notifications | default dict).enabled }}
+            - { name: notifications, mountPath: /etc/ambit/notifications, readOnly: true }
+            {{- end }}
             {{- if .Values.gitops.enabled }}
             - { name: github-app, mountPath: /etc/ambit/github, readOnly: true }
             {{- end }}
@@ -196,6 +207,11 @@ spec:
         {{- with .Values.console.caBundleSecret }}
         - name: extra-ca
           secret: { secretName: {{ . | quote }}, items: [{ key: ca.crt, path: ca.crt }] }
+        {{- end }}
+        {{- if (.Values.notifications | default dict).enabled }}
+        # Created by you (kubectl or External Secrets); the chart never holds the address.
+        - name: notifications
+          secret: { secretName: {{ required "notifications.webhook.existingSecret is required when notifications.enabled=true" (.Values.notifications.webhook | default dict).existingSecret | quote }}, items: [{ key: {{ (.Values.notifications.webhook | default dict).key | default "url" | quote }}, path: url }] }
         {{- end }}
         {{- if .Values.gitops.enabled }}
         # Created by you (kubectl or External Secrets); the chart never holds the key.

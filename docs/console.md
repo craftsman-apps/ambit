@@ -29,6 +29,8 @@ Lines are in this order: Fails now, Waits for you, Stops soon, Near limit. Sever
 
 The list shows at most 5 lines (3 on a phone). If more lines exist, **Show all 12 · 2 more lines: 1 Stops soon, 2 Near limit** opens them in place, and **Show fewer** closes them. If only one line would be hidden, it is shown. The number next to the title (`Needs you 12`) counts problems, not lines, and the dots and badges in the menu count the same problems. When nothing needs you, the list is one line: **Nothing needs you.** If a list could not be read, the strip does not say that: it says **Some checks could not be read: …** with the names, and **Retry** reads them again.
 
+The two kinds that wait for an admin (MCP server requests and MCP servers whose tools changed) can also be sent to a team channel: see [Notifications](notifications.md).
+
 Admins also see a note at the bottom when personal keys of other people stop within 7 days. It is a count only. It is not an action for you: each owner sees a notice on every page.
 
 ### The 7-day chart

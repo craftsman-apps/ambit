@@ -9,7 +9,7 @@ import "github.com/craftsman-apps/ambit/internal/console/notify"
 // Rules for a caller:
 //   - Call it once per event, after the event happened (and after the audit record was written), never inside a lock.
 //   - Fill only the fields of notify.CaptureEvent. They hold the admin who acted, the kind of scope, the name of the window and
-//     the console path of the window. There is no field for a captured person, for text of a session or for a key, on purpose.
+//     the name of the window (the sender builds the link from it). There is no field for a captured person, for text of a session or for a key, on purpose.
 //   - The call never waits for the network and never fails: a lost message is counted and shown on Settings → Dependencies.
 //
 // Events and when to call:

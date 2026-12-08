@@ -2,6 +2,7 @@ package notify
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -49,11 +50,7 @@ func (n *Notifier) build(ev Event, count int, now time.Time, c CaptureEvent) Mes
 		m.Scope = c.ScopeKind
 	}
 	m.Window = clean(c.Window, 63, "")
-	path := "/"
-	if strings.HasPrefix(c.Path, "/") && !strings.HasPrefix(c.Path, "//") {
-		path = "/" + strings.TrimLeft(clean(c.Path, 200, "/"), "/")
-	}
-	m.Link = n.cfg.PublicURL + path
+	m.Link = n.cfg.PublicURL + CaptureWindowPath + url.PathEscape(m.Window)
 	who := "An admin"
 	if m.Actor != "" {
 		who = m.Actor

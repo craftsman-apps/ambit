@@ -73,13 +73,15 @@ type Message struct {
 	Window string    `json:"window,omitempty"` // capture events: the name of the window
 }
 
+// CaptureWindowPath is the console page of a capture window, before the window name. P6 registers this address.
+const CaptureWindowPath = "/settings/capture/"
+
 // CaptureEvent is what a capture feature (P5, P6) hands to Capture. It cannot hold a captured person, text of a session or a key.
 type CaptureEvent struct {
 	Event     Event
 	Actor     string // the admin who acted (their email); empty for an automatic end
 	ScopeKind string // people, groups, agents, servers or models
 	Window    string // the name of the window
-	Path      string // the console page of the window, starting with "/"; empty: the console's front page
 	Items     int    // how many content items were viewed or downloaded; 0 when it does not apply
 }
 

@@ -134,7 +134,7 @@ func TestEveryKindMakesItsMessage(t *testing.T) {
 	n, _ := start(t, r, nil)
 	n.Trigger(ServerRequestWaiting)
 	n.Trigger(ServerToolsChanged)
-	n.Capture(CaptureEvent{Event: CaptureEnded, ScopeKind: "people", Window: "cw-4411-a7k2", Path: "/capture/cw-4411-a7k2"})
+	n.Capture(CaptureEvent{Event: CaptureEnded, ScopeKind: "people", Window: "cw-4411-a7k2"})
 	waitFor(t, "three messages", func() bool { return len(r.got()) == 3 })
 	seen := map[Event]Message{}
 	for _, m := range r.got() {
@@ -146,7 +146,7 @@ func TestEveryKindMakesItsMessage(t *testing.T) {
 	if m, ok := seen[ServerToolsChanged]; !ok || !strings.Contains(m.Text, "tools") {
 		t.Errorf("changed tools message %+v", m)
 	}
-	if m, ok := seen[CaptureEnded]; !ok || m.Window != "cw-4411-a7k2" || m.Scope != "people" || m.Link != "https://console.example.com/capture/cw-4411-a7k2" {
+	if m, ok := seen[CaptureEnded]; !ok || m.Window != "cw-4411-a7k2" || m.Scope != "people" || m.Link != "https://console.example.com/settings/capture/cw-4411-a7k2" {
 		t.Errorf("ended message %+v", m)
 	}
 }
@@ -171,10 +171,13 @@ func TestCaptureEventsNameAdminScopeAndWindowOnly(t *testing.T) {
 	n, _ := start(t, r, nil)
 	// a fake event source, as P5 (expiry) and P6 (screens) will be
 	for _, ev := range []Event{CaptureStarted, CaptureStopped, CaptureViewed, CaptureDownloaded, CaptureBulkLimit} {
-		n.Capture(CaptureEvent{Event: ev, Actor: "sec.lead-1@corp.example", ScopeKind: "people", Window: "cw-4411-a7k2", Path: "/capture/cw-4411-a7k2", Items: 2})
+		n.Capture(CaptureEvent{Event: ev, Actor: "sec.lead-1@corp.example", ScopeKind: "people", Window: "cw-4411-a7k2", Items: 2})
 	}
 	waitFor(t, "five messages", func() bool { return len(r.got()) == 5 })
 	for _, m := range r.got() {
+		if m.Link != "https://console.example.com/settings/capture/cw-4411-a7k2" {
+			t.Errorf("%s: link %q", m.Event, m.Link)
+		}
 		if m.Actor != "sec.lead-1@corp.example" || m.Scope != "people" || m.Window != "cw-4411-a7k2" || m.Count != 1 {
 			t.Errorf("%s: %+v", m.Event, m)
 		}
@@ -189,7 +192,7 @@ func TestCaptureEventsNameAdminScopeAndWindowOnly(t *testing.T) {
 func TestCaptureTextIsClean(t *testing.T) {
 	r := newReceiver(t, nil)
 	n, _ := start(t, r, nil)
-	n.Capture(CaptureEvent{Event: CaptureViewed, Actor: "x@corp.example> <!channel> `rm`", ScopeKind: "bogus kind", Window: "cw 1\n<!here>", Path: "//evil.example/x"})
+	n.Capture(CaptureEvent{Event: CaptureViewed, Actor: "x@corp.example> <!channel> `rm`", ScopeKind: "bogus kind", Window: "cw 1\n<!here>"})
 	waitFor(t, "one message", func() bool { return len(r.got()) == 1 })
 	m := r.got()[0]
 	for _, bad := range []string{"<", ">", "!channel", "!here", "\n", "`", "evil.example"} {
@@ -197,7 +200,7 @@ func TestCaptureTextIsClean(t *testing.T) {
 			t.Errorf("message keeps %q: %+v", bad, m)
 		}
 	}
-	if m.Link != "https://console.example.com/" {
+	if !strings.HasPrefix(m.Link, "https://console.example.com"+CaptureWindowPath) || strings.ContainsAny(strings.TrimPrefix(m.Link, "https://console.example.com"+CaptureWindowPath), "/?#") {
 		t.Errorf("link %q", m.Link)
 	}
 }
@@ -211,7 +214,7 @@ func TestNoFieldCanAddressACapturedPerson(t *testing.T) {
 		}
 		return
 	}
-	if got, want := fields(CaptureEvent{}), []string{"Event", "Actor", "ScopeKind", "Window", "Path", "Items"}; !reflect.DeepEqual(got, want) {
+	if got, want := fields(CaptureEvent{}), []string{"Event", "Actor", "ScopeKind", "Window", "Items"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("CaptureEvent fields %v; adding one is a public API change and must not name a captured person, content or a key", got)
 	}
 	if got, want := fields(Message{}), []string{"Text", "Event", "Time", "Count", "Link", "Actor", "Scope", "Window"}; !reflect.DeepEqual(got, want) {

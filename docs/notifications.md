@@ -81,7 +81,7 @@ Examples:
 ```
 
 ```json
-{"text":"sec.lead@corp.example started capture window cw-4411-a7k2 (scope: people).","event":"capture_started","time":"2026-12-08T09:30:00Z","count":1,"link":"https://console.example.com/sessions/capture/cw-4411-a7k2","actor":"sec.lead@corp.example","scope":"people","window":"cw-4411-a7k2"}
+{"text":"sec.lead@corp.example started capture window cw-4411-a7k2 (scope: people).","event":"capture_started","time":"2026-12-08T09:30:00Z","count":1,"link":"https://console.example.com/settings/capture/cw-4411-a7k2","actor":"sec.lead@corp.example","scope":"people","window":"cw-4411-a7k2"}
 ```
 
 A message never holds the text of a session, a key, the name of a server or the name of the person who is captured.

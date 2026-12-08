@@ -76,10 +76,14 @@ cd "$ROOT"
 grep -q '^  merge_group:' .github/workflows/ci.yml && ok "ci.yml runs on merge_group" || bad "ci.yml has no merge_group trigger"
 grep -q 'github.event.merge_group.base_ref' .github/workflows/ci.yml && grep -q 'github.event.merge_group.head_sha' .github/workflows/ci.yml &&
   ok "the head of a merge group and its branch are read" || bad "merge_group head_sha/base_ref not used"
-! grep -q 'merge_group.base_sha' .github/workflows/ci.yml && ok "the event's base_sha is not used (it can be the entry ahead)" || bad "merge_group.base_sha is used"
+# The change detection must not use it (it can be the entry ahead). Only the preset version check does, on purpose: it wants
+# the entry ahead (#414); preset-base.sh chooses the base and cmd/presetcheck/ciwiring_test.go tests the step.
+[ "$(grep -c 'merge_group.base_sha' .github/workflows/ci.yml)" = 1 ] && grep -q 'MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}' .github/workflows/ci.yml &&
+  ok "the event's base_sha is used only by the preset version check" || bad "merge_group.base_sha is used elsewhere than MERGE_GROUP_BASE_SHA of the preset check"
 # allowed: the fallbacks, the draft check (empty for a merge group, so quickstart and e2e run), and the event_name guard
 stray=$(grep -n 'github.event.pull_request\|github.base_ref\|github.head_ref' .github/workflows/ci.yml |
   grep -v 'pull_request.base.sha' | grep -v 'pull_request.head.sha || github.event.merge_group.head_sha' |
+  grep -v 'BASE_REF: ${{ github.base_ref }}' |  # the preset check: preset-base.sh reads it for a pull request only
   grep -v '!github.event.pull_request.draft' | grep -v "github.event.pull_request.draft && 'true'" || true)
 guarded=$(grep -n -B1 'github.base_ref' .github/workflows/ci.yml | grep -c "github.event_name == 'pull_request'" || true)
 if [ -z "$(printf '%s\n' "$stray" | grep -v 'github.base_ref' || true)" ] && { ! grep -q 'github.base_ref' <<<"$stray" || [ "$guarded" -ge 1 ]; }; then

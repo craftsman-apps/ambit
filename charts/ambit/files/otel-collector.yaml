@@ -32,20 +32,22 @@ processors:
   # Refuses new logs (the gateway sees the export fail) before the container's memory limit is reached.
   memory_limiter: { check_interval: 1s, limit_percentage: 75, spike_limit_percentage: 20 }
   batch: { timeout: 2s }
-  # The session IDs are client-chosen text (or a gateway token that can hold an upstream session): only a hash of each reaches
-  # ClickHouse. The hash replaces the raw value in the same attribute (the first 16 hex characters of SHA-256, no salt: a salt
-  # needs a Secret and would change every hash at an upgrade). Fail closed: the second statement of each pair deletes the
+  # The session IDs are client-chosen text: only a hash of each reaches
+  # ClickHouse. The gateway makes the hash itself (access-log policy): the first 16 hex characters of SHA-256, no salt (a salt
+  # needs a Secret and would change every hash at an upgrade). The first statement of each pair hashes a text that is not 16
+  # lowercase hex characters yet, which is a raw value from an older gateway policy (during an upgrade): a hash is never hashed
+  # twice, so the hash stays the one that `shasum` gives. Fail closed: the second statement of each pair deletes the
   # attribute when it is not a text of 16 lowercase hex characters, so an empty value or a value that is not text never stays.
-  # (A hash step that fails on a text cannot be told from a 16-hex ID; SHA-256 of a text cannot fail.) error_mode ignore: a
-  # failing statement never drops the record. mcp.session.id is the gateway's own raw field, which the access-log policy
-  # removes; it is hashed here too, for the time an older gateway policy is still in force.
+  # (A raw ID that is itself 16 lowercase hex characters stays as it is.) error_mode ignore: a failing statement never drops the
+  # record. mcp.session.id is the gateway's own raw field, which the access-log policy removes; it is hashed here too, for the
+  # time an older gateway policy is still in force.
   transform/session:
     error_mode: ignore
     log_statements:
       - context: log
         statements:
           {{- range $k := list "ambit.session.client" "ambit.session.mcp" "mcp.session.id" }}
-          - 'set(log.attributes["{{ $k }}"], Substring(SHA256(log.attributes["{{ $k }}"]), 0, 16)) where IsString(log.attributes["{{ $k }}"]) and log.attributes["{{ $k }}"] != ""'
+          - 'set(log.attributes["{{ $k }}"], Substring(SHA256(log.attributes["{{ $k }}"]), 0, 16)) where IsString(log.attributes["{{ $k }}"]) and log.attributes["{{ $k }}"] != "" and not IsMatch(log.attributes["{{ $k }}"], "^[0-9a-f]{16}$")'
           - 'delete_key(log.attributes, "{{ $k }}") where log.attributes["{{ $k }}"] != nil and (not IsString(log.attributes["{{ $k }}"]) or not IsMatch(log.attributes["{{ $k }}"], "^[0-9a-f]{16}$"))'
           {{- end }}
 service:

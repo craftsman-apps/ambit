@@ -274,8 +274,8 @@ func TestChartBaseHasTheSessionFieldsAndLeavesRoom(t *testing.T) {
 		got[m[1]] = strings.Trim(m[2], `"'`)
 	}
 	for name, expr := range map[string]string{
-		"ambit.session.client": "request.agent.session",
-		"ambit.session.mcp":    "mcp.sessionId",
+		"ambit.session.client": "sha256.encode(request.agent.session).substring(0, 16)", // the gateway hashes: the raw ID is not in its log
+		"ambit.session.mcp":    "sha256.encode(mcp.sessionId).substring(0, 16)",
 		"ambit.request_bytes":  `request.headers["content-length"]`,
 	} {
 		if got[name] != expr {

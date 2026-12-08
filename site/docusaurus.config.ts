@@ -42,7 +42,9 @@ const config: Config = {
         feedOptions: {type: ['rss', 'atom'], title: 'Ambit releases', description: 'Ambit release notes'},
       },
       theme: {customCss: './src/css/custom.css'},
-      sitemap: {changefreq: 'weekly'},
+      // The search page and the paged and archive lists of releases are not pages to find in a search engine.
+      // No lastmod: Vercel builds from a shallow clone, so git dates would be wrong, and a wrong lastmod is ignored by Google.
+      sitemap: {changefreq: 'weekly', ignorePatterns: ['/search', '/releases/page/**', '/releases/archive']},
     } satisfies Preset.Options,
   ]],
   themes: [[
@@ -51,7 +53,11 @@ const config: Config = {
   ]],
   themeConfig: {
     image: 'img/ambit-social.png',
-    metadata: [{name: 'description', content: 'The enterprise control proxy for AI agents. Give each agent an owner, allowed tools, an audit trail, and a kill switch.'}],
+    metadata: [
+      {name: 'description', content: 'Open-source MCP and LLM gateway for Kubernetes. Each agent gets an owner, allowed tools, an audit trail (off by default) and a kill switch (experimental).'},
+      {property: 'og:type', content: 'website'},
+      {property: 'og:site_name', content: 'Ambit (ambitproject.dev)'},
+    ],
     colorMode: {defaultMode: 'dark', respectPrefersColorScheme: true, disableSwitch: false},   // owner: dark first, with a switch
     navbar: {
       logo: {alt: 'Ambit', src: 'brand/ambit-logo.svg', srcDark: 'brand/ambit-logo-dark.svg'},

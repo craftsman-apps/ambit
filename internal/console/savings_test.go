@@ -246,7 +246,7 @@ func TestEnsureSummaries(t *testing.T) {
 	if err := EnsureSummaries(context.Background(), b, 365, 400); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.stmts) != 12 { // three tables and views, three TTL statements, then the usage table, its view and its TTL
+	if len(a.stmts) != 16 { // three tables and views, three TTL statements, then the usage table, its view and its TTL, then the steps table, its state table, its view and its TTL
 		t.Fatalf("%d statements", len(a.stmts))
 	}
 	for _, q := range a.stmts[:6] {
@@ -265,6 +265,12 @@ func TestEnsureSummaries(t *testing.T) {
 	if !strings.Contains(a.stmts[9], callsTable) || !strings.Contains(a.stmts[9], "TTL day + INTERVAL 365 DAY") || !strings.Contains(b.stmts[9], "TTL day + INTERVAL 400 DAY") ||
 		!strings.Contains(a.stmts[11], "MODIFY TTL day + INTERVAL 365 DAY") {
 		t.Errorf("usage table TTL: %q / %q", a.stmts[9], a.stmts[11])
+	}
+	// ambit_steps_v1 follows the raw retention too (steps_store.go): the statements 12 to 15 are its table, state table, view and TTL.
+	if !strings.Contains(a.stmts[12], stepsTable) || !strings.Contains(a.stmts[12], "TTL toDateTime(ts) + INTERVAL 365 DAY") || !strings.Contains(b.stmts[12], "INTERVAL 400 DAY") ||
+		!strings.Contains(a.stmts[13], stepsState) || !strings.Contains(a.stmts[14], "CREATE MATERIALIZED VIEW IF NOT EXISTS "+stepsView) || !strings.Contains(a.stmts[14], "Timestamp >= toDateTime64(") ||
+		!strings.Contains(a.stmts[15], "MODIFY TTL toDateTime(ts) + INTERVAL 365 DAY") {
+		t.Errorf("steps statements: %.80q / %.80q / %.80q / %.80q", a.stmts[12], a.stmts[13], a.stmts[14], a.stmts[15])
 	}
 	for _, q := range a.stmts {
 		if strings.Contains(q, "{days}") {

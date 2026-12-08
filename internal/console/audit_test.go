@@ -256,7 +256,7 @@ func TestCompressionSQL(t *testing.T) {
 		}
 	}
 	calls := []Call{{Tool: "list_runs"}, {Method: "tools/list"}}
-	if err := (&Audit{}).addCompression(context.Background(), "user01@example.com", time.Time{}, calls); err != nil || calls[0].Compression != nil {
+	if err := (&Audit{}).addCompression(context.Background(), "user01@example.com", time.Time{}, time.Time{}, calls); err != nil || calls[0].Compression != nil {
 		t.Fatal(calls, err) // no call IDs (records from before 0.5.0), no query (DB is nil)
 	}
 }
@@ -273,7 +273,7 @@ func TestInjectionSQL(t *testing.T) {
 		t.Error("injectionSQL reads text of a result: records hold rule names only")
 	}
 	calls := []Call{{Tool: "get_page"}, {Method: "tools/list"}}
-	if err := (&Audit{}).addInjection(context.Background(), "user01@example.com", time.Time{}, calls); err != nil || calls[0].Injection != nil {
+	if err := (&Audit{}).addInjection(context.Background(), "user01@example.com", time.Time{}, time.Time{}, calls); err != nil || calls[0].Injection != nil {
 		t.Fatal(calls, err) // no call IDs, no query (DB is nil)
 	}
 }
@@ -287,7 +287,7 @@ func TestMaskingSQL(t *testing.T) {
 		}
 	}
 	calls := []Call{{Tool: "get_page"}, {Method: "tools/list"}}
-	if err := (&Audit{}).addMasking(context.Background(), "user01@example.com", time.Time{}, calls); err != nil || calls[0].Masking != nil {
+	if err := (&Audit{}).addMasking(context.Background(), "user01@example.com", time.Time{}, time.Time{}, calls); err != nil || calls[0].Masking != nil {
 		t.Fatal(calls, err) // no call IDs, no query (DB is nil)
 	}
 }

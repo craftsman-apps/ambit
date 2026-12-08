@@ -45,16 +45,26 @@ const (
 // callDurationSQL reads the gateway's duration ("123ms") as whole milliseconds; 0 when it is absent.
 const callDurationSQL = `toUInt64OrZero(extract(LogAttributes['duration'], '^[0-9]+'))`
 
+// callRowsSQL selects the records that are a call, as Usage and Sessions count them: a gateway record (not a guard's), and a
+// model request or a tool call (not a protocol message).
+const callRowsSQL = `LogAttributes['ambit.kind'] = '' AND LogAttributes['mcp.method.name'] IN ('', 'tools/call')`
+
+// callKindSQL is the kind of a call row (also the kind of a step, steps_store.go); it needs c_method and c_call_model.
+const callKindSQL = `multiIf(c_method = 'tools/call', 'mcp',
+               LogAttributes['url.path'] = '/v1/models', 'other',
+               LogAttributes['protocol'] = 'llm' OR c_call_model != '' OR endsWith(LogAttributes['route'], 'llm'), 'llm',
+               'other')`
+
+// callOutcomeSQL is the outcome of a call row, from the same definitions as the Audit outcome filter (also used for steps).
+const callOutcomeSQL = `multiIf(` + refusedSQL + `, 'refused', ` + failedSQL + `, 'failed', ` + allowedSQL + `, 'ok', c_outcome = 'would-refuse', 'would-refuse', 'other')`
+
 // callsSelect is the SELECT of the view; where narrows the records (the view has none; the query-cost check adds a time range).
 func callsSelect(where string) string {
 	return auditsql.With(`{classify},
      ` + callDurationSQL + ` AS c_dur,
      ` + callModelSQL + ` AS c_call_model
 SELECT toDate(Timestamp, 'UTC') AS day,
-       multiIf(c_method = 'tools/call', 'mcp',
-               LogAttributes['url.path'] = '/v1/models', 'other',
-               LogAttributes['protocol'] = 'llm' OR c_call_model != '' OR endsWith(LogAttributes['route'], 'llm'), 'llm',
-               'other') AS kind,
+       ` + callKindSQL + ` AS kind,
        LogAttributes['jwt.email'] AS email,
        LogAttributes['jwt.sub'] AS subject,
        LogAttributes['jwt.groups'] AS groups,
@@ -68,7 +78,7 @@ SELECT toDate(Timestamp, 'UTC') AS day,
        LogAttributes['mcp.target'] AS server,
        LogAttributes['gen_ai.tool.name'] AS tool,
        -- The classes of the Audit outcome filter (audit.go), from the same definitions.
-       multiIf(` + refusedSQL + `, 'refused', ` + failedSQL + `, 'failed', ` + allowedSQL + `, 'ok', c_outcome = 'would-refuse', 'would-refuse', 'other') AS outcome,
+       ` + callOutcomeSQL + ` AS outcome,
        count() AS calls,
        countIf(c_outcome = 'would-refuse') AS would_refuse,
        sum(toInt64OrZero(LogAttributes['gen_ai.usage.input_tokens'])) AS input_tokens,
@@ -83,7 +93,7 @@ SELECT toDate(Timestamp, 'UTC') AS day,
        countIf(c_dur <= 2000) AS lat_le_2000,
        countIf(c_dur <= 10000) AS lat_le_10000
 FROM otel_logs
-WHERE LogAttributes['ambit.kind'] = '' AND LogAttributes['mcp.method.name'] IN ('', 'tools/call')` + where + `
+WHERE ` + callRowsSQL + where + `
 GROUP BY day, kind, email, subject, groups, identity, key_id, agent, ingress, platform_declared, model, router, server, tool, outcome`)
 }
 

@@ -10,7 +10,8 @@
 #   3 the summary views on this ClickHouse (the pinned image): equal to the Usage query, all-groups row, router rows,
 #     guard records do not change the Audit answer; the usage summary table equals Audit for many filters (go test,
 #     scratch database, own test user)
-#   4 only with SAVINGS_BENCH=1: the 30-day query-cost check (go test, numbers from system.query_log)
+#   3 also the steps table and the Sessions API on this ClickHouse (go test ^TestSteps, scratch database)
+#   4 only with SAVINGS_BENCH=1: the 30-day query-cost check and the Sessions list and replay cost (go test, numbers from system.query_log)
 # Run as one locked unit (CLAUDE.md): lockf /tmp/ambit-kind.lock sh -c 'make image install && test/stepsavings.sh'
 set -euo pipefail
 NS=${1:-ambit-system}
@@ -238,12 +239,19 @@ grep -q -- "--- PASS: TestUsageViewIsReplacedWhenItsRulesChange" <<<"$out" || fa
 scratch agent_use
 out=$(gotest agent_use '^TestAgentUseOnClickHouse$' 2>&1) || { echo "$out" | tail -30; fail "3 agent use on ClickHouse"; }
 grep -q -- "--- PASS: TestAgentUseOnClickHouse" <<<"$out" || fail "3 agent use test did not run: $(tail -5 <<<"$out")"
+# 080 P2: the steps table and the Sessions API (the list, the replay, the session rules, the backfill) on this ClickHouse.
+scratch steps_test
+out=$(gotest steps_test '^TestSteps' 2>&1) || { echo "$out" | tail -30; fail "3 steps table and Sessions API on ClickHouse"; }
+grep -q -- "--- PASS: TestStepsSessionRules" <<<"$out" || fail "3 steps tests did not run: $(tail -5 <<<"$out")"
 pass "3 summary views: equal to the Usage query, one all-groups row, router rows, guard records leave Audit unchanged; compression records annotate their own Audit row (ClickHouse $(ch 'SELECT version()'))"
 
 # 4 · query cost (slow; a few GB of disk): SAVINGS_BENCH=1
 if [[ "${SAVINGS_BENCH:-}" == 1 ]]; then
-  scratch savings_bench; scratch savings_bench_card
+  scratch savings_bench; scratch savings_bench_card; scratch steps_bench
   gotest savings_bench '^(TestQueryCost|TestSummaryCardinality)$' AMBIT_SAVINGS_BENCH=1 2>&1 | grep -E '^(--- |ok|FAIL|PASS)|seeded|rows|groups:' || true
+  # the Sessions list and replay (design 2.5 limits) and the copy of the backfill; each seeds its own database (steps_bench)
+  gotest steps_bench '^TestSessionsQueryCost$' AMBIT_SAVINGS_BENCH=1 2>&1 | grep -E '^(--- |ok|FAIL|PASS)|RESULT|QUERYLOG|seeded|rows' || true
+  gotest steps_bench '^TestStepsBackfillCost$' AMBIT_SAVINGS_BENCH=1 AMBIT_STEPS_BENCH_SEEDED=1 2>&1 | grep -E '^(--- |ok|FAIL|PASS)|RESULT' || true
   ch "SYSTEM FLUSH LOGS" >/dev/null
   echo "query_log (log_comment, runs, read_rows, read_bytes, query_duration_ms, memory_usage):"
   ch "SELECT log_comment, count(), any(read_rows), any(read_bytes), round(avg(query_duration_ms)), max(memory_usage) FROM system.query_log WHERE type = 'QueryFinish' AND log_comment LIKE 'savings-%' GROUP BY log_comment ORDER BY log_comment"
@@ -257,5 +265,6 @@ if [[ "${SAVINGS_BENCH:-}" == 1 ]]; then
   ch "SELECT table, count() AS parts, sum(rows) AS rows, formatReadableSize(sum(data_compressed_bytes)) AS compressed, formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed FROM system.parts WHERE database IN ('savings_bench', 'savings_bench_card') AND active GROUP BY table ORDER BY table"
   ch "DROP DATABASE IF EXISTS savings_bench SYNC" >/dev/null || true
   ch "DROP DATABASE IF EXISTS savings_bench_card SYNC" >/dev/null || true
+  ch "DROP DATABASE IF EXISTS steps_bench SYNC" >/dev/null || true
 fi
 done_step savings

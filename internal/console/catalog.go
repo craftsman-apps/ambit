@@ -354,6 +354,7 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 	}
 	if c.Audit != nil {
 		c.Audit.register(mux, admin)
+		c.Audit.registerSteps(mux, admin)
 		mux.HandleFunc("GET /api/audit/would-refuse", admin(c.wouldRefuse))
 	}
 	if c.Evidence != nil {

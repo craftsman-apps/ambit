@@ -94,6 +94,37 @@ All measurements, in milliseconds; the median of 3 runs, with the lowest and hig
 
 The pull request had a gate at 100 KB: added p50 under 2 ms and added p99 under 10 ms. It passed (the added time was below the noise bounds of 1.5 ms and 2.4 ms). Prompts that match a pattern were not measured: in `reject` mode they end before the model, and in `mask` mode the guard also rewrites the prompt.
 
+## Sessions list and replay
+
+The Sessions API ([Audit](audit.md#sessions-experimental)) reads the table `ambit_steps_v1`. This section is the cost of its list and of the replay of one session on a ClickHouse as small as the chart's, measured on 2026-12-08 with the test `TestSessionsQueryCost` (`internal/console/steps_bench_test.go`). The numbers are reference numbers on one machine, not a guarantee.
+
+What was measured:
+
+- **Data**: 7 days of 1,000,000 calls each (7,002,000 steps through the real materialized view, the last 24 hours hold about 1,000,000 of them), 1,500 actors in bursts of about 200 steps, 5 servers, 30 tools, 8 models of 4 providers, about half of the steps with a client session ID, 3 % refused and 2 % failed. Two more agents: `heavy-agent` has one session of 2,000 steps (the replay), and `cron-agent` runs every hour for 30 days, 1,000 calls in each run and **no session ID**: 720 runs, 720,000 steps and 720 cuts in one actor, the hardest case for the cut of the sessions. The table took 233 MiB on disk (about 30 bytes a step).
+- **ClickHouse**: the pinned image (26.3.36.6) with the chart's `clickhouse-low-memory.xml`, in a container limited to 1,536 MiB, as the chart's pod (the server stops a query at about 1.2 GiB, which includes its caches and its code). The parts were merged (`OPTIMIZE ... FINAL`) before the run.
+- **Method**: the HTTP API of the console, `limit=200`, 3 runs per case (the first one is cold), the median. Memory is the `memory_usage` of the query in `system.query_log`. The 30-day list is measured for the groupings that allow it (not for `provider`, `server` and `tool`, at most 7 days).
+
+| Grouping (`by`) | 24 hours: median | 24 hours: memory | 7 days: median | 7 days: memory | 30 days: median | 30 days: memory |
+|---|---|---|---|---|---|---|
+| `agent-run` | 0.17 s | 41 MiB | 1.3 s | 105 MiB | 1.5 s | 123 MiB |
+| `person` | 0.16 s | 40 MiB | 1.4 s | 117 MiB | 1.6 s | 115 MiB |
+| `agent` | 0.17 s | 39 MiB | 1.4 s | 110 MiB | 1.9 s | 167 MiB |
+| `key` | 0.16 s | 40 MiB | 1.4 s | 105 MiB | 1.9 s | 156 MiB |
+| `client-session` | 0.14 s | 39 MiB | 1.3 s | 99 MiB | 1.6 s | 149 MiB |
+| `provider` | 0.35 s | 94 MiB | 2.2 s | 161 MiB | | |
+| `server` | 0.36 s | 72 MiB | 2.0 s | 149 MiB | | |
+| `tool` | 0.64 s | 75 MiB | 5.1 s | 386 MiB | | |
+
+The replay of the session of 2,000 steps (all its steps and the guard records, 1 MB of JSON) took 35 ms (median of 3; 5 MiB of memory); the replay of a session of 1,000 steps that is 6 days old, 78 ms. The replay reads only the minutes of the session: its steps from the start for at most 30 days, and the guard records from one minute before its first step to five minutes after its last.
+
+The limits are the estimates of the design and the test fails above them: the list of 24 hours for `agent-run` 1.5 s (the design said 0.3 to 1.5 s), for the other groupings 2 s (0.5 to 2 s) and, for `server`, `tool` and `provider`, 150 MiB of memory; the list of 7 days 8 s (2 to 8 s); the replay 0.3 s. The design has no number for 30 days: the test allows 20 s, and every list uses less than 600 MiB (the chart's ClickHouse stops at about 1.2 GiB). Every case is under its limit; the slowest is the list of 7 days by `tool` (5.1 s). No rollup table is needed at 1,000,000 calls a day.
+
+How the sessions are cut (`sessionsSQL` in `steps_api.go`): the first version used window functions and held 560 MiB for 7 days; the chart's ClickHouse stopped it. The second counted the cuts of each actor in an array that every step carries: 80 MiB for 7 days, but 620 MiB for 30 days of `cron-agent` (the array is copied to each step; memory grows with the steps times the cuts). The lists by actor now find the cut of a step with an ASOF join against one row for each cut (120 MiB for the same 30 days, 1.7 s). That join was slower for the lists by `server`, `tool` and `provider` (33,000 partitions with a few cuts each: 19 s and 1.3 GiB against 5 s and 385 MiB), so they keep the array; they are at most 7 days. If you change the list query, run the test again.
+
+**The one-time copy** (`BackfillSteps`, the first start after the upgrade) took 16 s for the 7,722,000 records of the seed, 2 s for 1,000,000 calls, so about 1 minute for the 30 days at 1,000,000 calls a day (`TestStepsBackfillCost`; the limit of the test is 30 minutes). It runs in the background, two threads, one day at a time. The 30 days stay.
+
+Repeat it (a few GB of disk, about 10 minutes for the seed): with a ClickHouse as above and `AMBIT_SAVINGS_BENCH=1`, run `go test ./internal/console -run TestSessionsQueryCost -v` (it seeds the database `steps_bench`) and then, on the seeded database, `AMBIT_STEPS_BENCH_SEEDED=1 go test ./internal/console -run TestStepsBackfillCost -v`; `test/stepsavings.sh` runs it in the cluster's ClickHouse pod with `SAVINGS_BENCH=1`. `AMBIT_STEPS_BENCH_PER_DAY` sets the calls a day.
+
 ## What was measured
 
 A request through Ambit takes the time of the direct request plus the time the gateway adds: the check of the token or personal key, the access rule, the budget check, the audit record, and for MCP the guard (masking and, if it is on, compression). To see only that added time, the model and the MCP server are small test servers with no real model or app behind them, and each case through the gateway is compared with a separate measurement of direct requests to the same test server.

@@ -7,7 +7,7 @@ import type { Page, Route } from "@playwright/test";
 type Step = Record<string, any>;
 export type MockState = {
   me?: object; listStatus?: number; replayStatus?: number; listDelayMs?: number; empty?: boolean; filling?: boolean;
-  captured?: boolean; long?: boolean; hostile?: boolean; odd?: boolean; // extra sessions: 2,000 steps; a tool name that holds HTML; a name with + @ / and Unicode
+  captured?: boolean; keyName?: boolean; wouldRefuse?: boolean; many?: boolean; long?: boolean; hostile?: boolean; odd?: boolean; // extra sessions: 2,000 steps; a tool name that holds HTML; a name with + @ / and Unicode
   steps?: Step[];
 };
 
@@ -62,7 +62,11 @@ const hostile = (): Step[] => [mk({ time: iso(Date.UTC(2026, 11, 7, 5, 0, 0)), k
 export const ODD = "dév+bot@corp.example/ä-日本語";
 const odd = (): Step[] => [mk({ time: iso(Date.UTC(2026, 11, 7, 4, 0, 0)), actor: ODD, actorKind: "person", email: ODD, keyId: "", agent: "", identity: "jwt", durationMs: 700, inputTokens: 100, outputTokens: 10 })];
 
-export const world = (s: MockState = {}): Step[] => s.steps ?? [...releaseBot(), ...opsPerson(), ...triage(), ...codex(), ...(s.long ? long() : []), ...(s.hostile ? hostile() : []), ...(s.odd ? odd() : [])];
+// A tool whose name holds a key, a session with an audit-only "would refuse" step, and a session of 101 calls (one more than a page of steps).
+const keyName = (): Step[] => [mk({ time: iso(Date.UTC(2026, 11, 7, 3, 0, 0)), kind: "mcp", actor: "key-tool-agent", agent: "key-tool-agent", server: "wiki", tool: "ambit_abcdefghijklmnopqrstuvwxyz", clientSession: "bbbbbbbbbbbbbbbb", sessionSource: "client", provider: "", model: "", callId: "c-k" })];
+const would = (): Step[] => [mk({ time: iso(Date.UTC(2026, 11, 7, 2, 0, 0)), actor: "audit-only-agent", agent: "audit-only-agent", clientSession: "cccccccccccccccc", sessionSource: "client", outcome: "would-refuse" })];
+const many = (): Step[] => Array.from({ length: 101 }, (_, i) => mk({ time: iso(Date.UTC(2026, 11, 7, 1, 0, 0) + i * 1000), actor: "many-agent", agent: "many-agent", clientSession: "dddddddddddddddd", sessionSource: "client" }));
+export const world = (s: MockState = {}): Step[] => s.steps ?? [...(s.keyName ? keyName() : []), ...(s.wouldRefuse ? would() : []), ...(s.many ? many() : []),...releaseBot(), ...opsPerson(), ...triage(), ...codex(), ...(s.long ? long() : []), ...(s.hostile ? hostile() : []), ...(s.odd ? odd() : [])];
 
 const valueOf = (by: string, s: Step) => ({ "agent-run": s.actor, person: s.email, agent: s.agent, key: s.keyId, provider: s.provider, server: s.server, tool: s.kind === "mcp" ? `${s.server} · ${s.tool}` : " · ", "client-session": s.clientSession }[by] ?? "");
 const t = (s: Step) => Date.parse(s.time);

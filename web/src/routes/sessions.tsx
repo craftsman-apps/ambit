@@ -153,14 +153,16 @@ function List({ res, st, set }: { res: ReturnType<typeof useSessions>; st: ListS
 function Card({ r, max }: { r: SessionRow; max: { dur: number; steps: number; tokens: number } }) {
   const dur = ms(r.end) - ms(r.start);
   const ok = Math.max(0, r.steps - r.refused - r.failed);
+  // A name that looks like a key (a tool name can hold anything) is shown as text and never put in an address: no link is made for it.
+  const openable = !keyShaped(r.value);
   return (
     <li className="relative border-t border-line-soft first:border-t-0 hover:bg-hover" data-testid="session-card">
       <div className="grid gap-x-6 gap-y-1.5 p-3 min-[860px]:grid-cols-[minmax(280px,1fr)_minmax(0,2fr)]">
         <div className="grid min-w-0 content-start gap-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Link to="/sessions/$group/$value/$start" params={replayParams(r.address)} data-session={r.address} data-testid="session-link"
+            {!openable ? <span className="font-medium [overflow-wrap:anywhere]" data-testid="session-nolink">{valueLabel(r.group, r.value)} <span className="font-normal text-muted">(not linked: the name looks like a key)</span></span> : <Link to="/sessions/$group/$value/$start" params={replayParams(r.address)} data-session={r.address} data-testid="session-link"
               className="font-medium [overflow-wrap:anywhere] after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-accent-text"
-              onClick={() => { opened.address = r.address; }}>{valueLabel(r.group, r.value)}</Link>
+              onClick={() => { opened.address = r.address; }}>{valueLabel(r.group, r.value)}</Link>}
             {r.captured && <LockBadge />}
           </div>
           <span className="text-small text-muted">{[r.group !== "agent-run" && groupLabel(r.group), kindWords[r.actorKind] ?? r.actorKind, sourceWords(r.source)].filter(Boolean).join(" · ")}</span>

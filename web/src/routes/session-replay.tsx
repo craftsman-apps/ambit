@@ -26,7 +26,8 @@ export function SessionReplayPage() {
   const me = useMe().data;
   const admin = me?.role === "admin";
   const p = useParams({ strict: false }) as { group?: string; value?: string; start?: string };
-  const all = readAll((useSearch({ strict: false }) as { all?: string }).all);
+  const rawAll = (useSearch({ strict: false }) as { all?: string }).all;
+  const all = readAll(rawAll);
   const navigate = useNavigate();
   const parsed = readReplay(p.group ?? "", p.value ?? "", p.start ?? "");
   const replay = "replay" in parsed ? parsed.replay : undefined;
@@ -41,6 +42,11 @@ export function SessionReplayPage() {
     navigate({ to: "/sessions", search: {} as never, replace: true });
   }, [keyInAddress]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Only all=0 and all=1 mean something. Any other value (a pasted key above all) is removed from the address at once.
+  const badAll = rawAll !== undefined && rawAll !== "0" && rawAll !== "1";
+  useEffect(() => {
+    if (badAll) navigate({ search: { all: undefined } as never, replace: true });
+  }, [badAll]); // eslint-disable-line react-hooks/exhaustive-deps
   const res = useSession(replay, all, admin);
   const listSearch = (() => { try { return JSON.parse(opened.list || "{}"); } catch { return {}; } })();
   // Esc leaves the replay as Back does, and the card that was opened gets the focus on the list.
@@ -65,7 +71,7 @@ export function SessionReplayPage() {
     body = <div className="space-y-2" data-testid="replay-not-found"><TitleHeading>{name}</TitleHeading><p role="alert">No session starts at this time. The calls may be older than the retention of the audit records, or the link may be wrong.</p>{toList}</div>;
   else if (res.isError) body = <div className="space-y-2"><TitleHeading>{name}</TitleHeading><ErrorWithRetry error={res.error} what="Sessions" onRetry={() => res.refetch()} />{toList}</div>;
   else if (!res.data) body = <DetailSkeleton />;
-  else body = <Replay key={replay!.seg + replay!.start} a={res.data} all={all} busy={res.isPlaceholderData} setAll={(v) => navigate({ search: { all: v ? undefined : "0" } as never, replace: true })} />;
+  else body = <Replay key={replay!.seg + replay!.start} a={res.data} seg={replay!.seg} all={all} busy={res.isPlaceholderData} setAll={(v) => navigate({ search: { all: v ? undefined : "0" } as never, replace: true })} />;
 
   return (
     <Shell crumb={crumb}>
@@ -76,19 +82,21 @@ export function SessionReplayPage() {
 
 type Answer = NonNullable<ReturnType<typeof useSession>["data"]>;
 
-function Replay({ a, all, busy, setAll }: { a: Answer; all: boolean; busy: boolean; setAll: (v: boolean) => void }) {
+function Replay({ a, seg, all, busy, setAll }: { a: Answer; seg: string; all: boolean; busy: boolean; setAll: (v: boolean) => void }) {
   const own = a.steps.filter((s) => s.inSession !== false); // the session itself; the rest is the same actor's other calls (the switch)
   const others = a.steps.length - own.length;
   const head = own[0] ?? a.steps[0];
   const [filter, setFilter] = useState<StepFilter>("all");
   const [shown, setShown] = useState(STEP_PAGE);
-  useEffect(() => setShown(STEP_PAGE), [filter, a]);
+  const grew = useRef(0); // the step that gets the focus after "Show more": the button may go away when the last steps are drawn
+  useEffect(() => { setShown(STEP_PAGE); grew.current = 0; }, [filter, a]);
+  useEffect(() => { if (grew.current > 0) { (document.querySelectorAll("[data-testid=step]")[grew.current] as HTMLElement | undefined)?.focus(); grew.current = 0; } }, [shown]);
   const [note, setNote] = useState("");
   const [link, setLink] = useState("");
 
   const dur = ms(a.end) - ms(a.start);
   const m = own.filter(isModel).length, t = own.filter((s) => s.kind === "mcp").length;
-  const refused = own.filter(isRefused).length, failed = own.filter(isFailed).length, ok = own.length - refused - failed;
+  const refused = own.filter(isRefused).length, failed = own.filter(isFailed).length, would = own.filter((s) => s.outcome === "would-refuse").length, ok = own.length - refused - failed - would;
   const tin = own.reduce((n, s) => n + s.inputTokens, 0), tout = own.reduce((n, s) => n + s.outputTokens, 0);
   const cs = own.find((s) => s.clientSession)?.clientSession;
   const c = counts(a.steps);
@@ -99,7 +107,8 @@ function Replay({ a, all, busy, setAll }: { a: Answer; all: boolean; busy: boole
 
   // The link is this page's own address: the group, the value, the start time and the switch. It never holds a key value (a key ID may be there).
   const copy = async () => {
-    const url = `${window.location.origin}${window.location.pathname}${window.location.search}`;
+    // Built from the state, never from the address bar: only the group, the name, the start time and the switch are in it.
+    const url = `${window.location.origin}/sessions/${a.group}/${seg}/${a.start}${all ? "" : "?all=0"}`;
     setLink(url);
     try { await navigator.clipboard.writeText(url); setNote("Link copied."); setLink(""); } catch { setNote("The browser did not copy the link. Select it below and copy it."); }
   };
@@ -115,8 +124,8 @@ function Replay({ a, all, busy, setAll }: { a: Answer; all: boolean; busy: boole
         <Row k="Time (UTC)"><span className="font-mono">{range(a.start, a.end)}</span> ({length(dur)})</Row>
         <Row k="Steps"><span data-testid="replay-steps">{num(own.length)}: {num(m)} model calls, {num(t)} tool calls</span>
           <MiniBar className="mt-1 max-w-md" parts={[{ value: m, tone: "model" }, { value: t, tone: "tool" }]} max={own.length} label={`${num(m)} model calls, ${num(t)} tool calls of ${num(own.length)} steps`} /></Row>
-        <Row k="Outcome"><span><span className={refused ? "font-medium text-bad" : ""}>{num(refused)} refused</span>, <span className={failed ? "text-warn" : ""}>{num(failed)} failed</span>, {num(ok)} OK</span>
-          <MiniBar className="mt-1 max-w-md" parts={[{ value: ok, tone: "model" }, { value: refused, tone: "bad" }, { value: failed, tone: "warn" }]} max={own.length} label={`${num(ok)} OK, ${num(refused)} refused, ${num(failed)} failed of ${num(own.length)} steps`} /></Row>
+        <Row k="Outcome"><span><span className={refused ? "font-medium text-bad" : ""}>{num(refused)} refused</span>, <span className={failed ? "text-warn" : ""}>{num(failed)} failed</span>{would > 0 && <>, <span className="text-warn">{num(would)} would be refused (audit-only mode)</span></>}, {num(ok)} OK</span>
+          <MiniBar className="mt-1 max-w-md" parts={[{ value: ok, tone: "model" }, { value: would, tone: "quiet" }, { value: refused, tone: "bad" }, { value: failed, tone: "warn" }]} max={own.length} label={`${num(ok)} OK, ${would > 0 ? `${num(would)} would be refused, ` : ""}${num(refused)} refused, ${num(failed)} failed of ${num(own.length)} steps`} /></Row>
         <Row k="Tokens">{tin + tout > 0 ? <><span data-testid="replay-tokens">{num(tin)} in · {num(tout)} out</span>
           <MiniBar className="mt-1 max-w-md" parts={[{ value: tin, tone: "model" }, { value: tout, tone: "tool" }]} max={tin + tout} label={`${num(tin)} input and ${num(tout)} output tokens`} /></> : "None: no model calls"}</Row>
         <Row k="Who">{[head?.agent && `Agent ${head.agent}`, head?.email && head.email].filter(Boolean).join(" · ") || "Unknown caller"}</Row>
@@ -170,7 +179,7 @@ function Replay({ a, all, busy, setAll }: { a: Answer; all: boolean; busy: boole
       <p className="mt-1 text-small text-muted">Mini bars in a step: time taken on the same log scale as above (longest {took(maxMs)}); tokens up to {num(maxTok)}, input in blue and output in teal.</p>
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
         <span className="text-small text-muted" data-testid="replay-shown">{num(Math.min(shown, list.length))} of {num(list.length)} steps</span>
-        {list.length > shown && <Button type="button" variant="outline" className="w-auto" onClick={() => setShown(shown + STEP_PAGE)}>Show {num(Math.min(STEP_PAGE, list.length - shown))} more</Button>}
+        {list.length > shown && <Button type="button" variant="outline" className="w-auto" onClick={() => { grew.current = shown; setShown(shown + STEP_PAGE); }}>Show {num(Math.min(STEP_PAGE, list.length - shown))} more</Button>}
       </div>
     </div>
   );
@@ -187,7 +196,7 @@ function StepItem({ s, start, maxMs, maxTok }: { s: Step; start: string; maxMs: 
   const withheld = s.guard?.withheld ? withheldWords(s.guard.withheld.reason) : undefined;
   const tok = s.inputTokens + s.outputTokens;
   return (
-    <li className={`relative pb-3 before:absolute before:-left-[18px] before:top-3.5 before:size-3 before:rounded-full before:border-2 before:bg-surface before:content-[''] ${dot[tone]}`} data-testid="step" data-kind={s.kind} data-outcome={s.outcome}>
+    <li className={`relative pb-3 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent before:absolute before:-left-[18px] before:top-3.5 before:size-3 before:rounded-full before:border-2 before:bg-surface before:content-[''] ${dot[tone]}`} data-testid="step" data-kind={s.kind} data-outcome={s.outcome} tabIndex={-1}>
       <div className="grid gap-1 rounded-md border border-line bg-surface px-2.5 py-2">
         <div className="flex items-baseline justify-between gap-2">
           <span className="font-medium [overflow-wrap:anywhere]" data-testid="step-what"><span className="mr-1.5 font-mono text-label font-normal uppercase text-muted">{stepKind(s)}</span>{stepWhat(s)}</span>

@@ -221,3 +221,39 @@ test("phone: no sideways scroll, controls at least 44 px, light and dark pass ax
   await page.setViewportSize({ width: 1280, height: 1000 });
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
+
+test("the switch value in the address is only 0 or 1: a key there is removed at once and never copied", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const seen = await open(page, `${TOOLS}?all=ambit_abcdefghijklmnopqrstuvwxyz`);
+  await expect(page).not.toHaveURL(/ambit_/);
+  await expect(steps(page).first()).toBeVisible();
+  await page.getByRole("button", { name: "Copy link", exact: true }).click();
+  const link = await page.evaluate(() => navigator.clipboard.readText());
+  expect(link).not.toMatch(/ambit_/);
+  expect(seen.filter((u) => u.includes("ambit_"))).toEqual([]);
+  await page.goBack(); // the address that held the key is not in the history: replace, not push
+  expect(page.url()).not.toMatch(/ambit_/);
+});
+
+test("an audit-only 'would be refused' step is not counted as OK", async ({ page }) => {
+  await open(page, `/sessions/agent-run/${b64("audit-only-agent")}/2026-12-07T02:00:00.000123456Z`, { wouldRefuse: true });
+  await expect(page.getByTestId("replay-facts")).toContainText("1 would be refused (audit-only mode), 0 OK");
+  await expect(page.getByTestId("step-outcome")).toHaveText("Would be refused (audit-only mode)");
+});
+
+test("Show more: the focus moves to the first new step, also when the button goes away", async ({ page }) => {
+  await open(page, `/sessions/agent-run/${b64("many-agent")}/2026-12-07T01:00:00.000123456Z?all=0`, { many: true });
+  await expect(steps(page)).toHaveCount(100);
+  const more = page.getByRole("button", { name: "Show 1 more" });
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(steps(page)).toHaveCount(101);
+  await expect(more).toHaveCount(0);
+  await expect(steps(page).nth(100)).toBeFocused();
+});
+
+test("a bar with a tiny part keeps every part visible", async ({ page }) => {
+  await open(page, `/sessions/agent-run/${b64("batch-agent")}/2026-12-06T12:00:00.000123456Z?all=0`, { long: true });
+  const widths = await page.getByTestId("replay-facts").getByRole("img", { name: /of 2,000 steps$/ }).first().locator("i").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().width));
+  expect(widths.every((w) => w >= 2.9)).toBe(true);
+});

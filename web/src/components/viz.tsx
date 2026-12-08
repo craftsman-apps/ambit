@@ -15,7 +15,7 @@ export const toneWord: Record<Tone, string> = { model: "model calls", tool: "too
 export function MiniBar({ parts, max, label, small, className }: { parts: { value: number; tone: Tone }[]; max: number; label: string; small?: boolean; className?: string }) {
   return (
     <span role="img" aria-label={label} className={cn("flex h-2 overflow-hidden rounded-full bg-viz-track", small && "inline-flex w-[72px] align-middle", className)}>
-      {parts.filter((p) => p.value > 0).map((p, i) => <i key={i} className={cn("viz-mark block h-full min-w-[3px]", fill[p.tone])} style={{ flex: `0 0 ${barPercent(p.value, max)}%` }} />)}
+      {parts.filter((p) => p.value > 0).map((p, i) => <i key={i} className={cn("viz-mark block h-full min-w-[3px]", fill[p.tone])} style={{ flex: `0 1 ${barPercent(p.value, max)}%` }} />)}
     </span>
   );
 }

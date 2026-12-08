@@ -209,3 +209,12 @@ test("menu: Sessions is under Evidence, for admins only", async ({ page }) => {
   await expect(viewer.getByRole("navigation", { name: "Console" }).getByRole("link", { name: "Sessions" })).toHaveCount(0);
   await expect(viewer.getByRole("navigation", { name: "Console" }).getByRole("button", { name: /^Evidence/ })).toHaveCount(0);
 });
+
+test("a name that looks like a key is shown as text and has no link, so it never reaches an address", async ({ page }) => {
+  const seen = await open(page, { keyName: true });
+  await page.getByLabel("Group by").selectOption("tool");
+  await expect(page.getByTestId("session-nolink")).toContainText("(not linked: the name looks like a key)");
+  await expect(page.getByRole("link", { name: /ambit_/ })).toHaveCount(0);
+  expect(page.url()).not.toMatch(/ambit_/);
+  expect(seen.filter((u) => /ambit_[0-9A-Za-z]{10}/.test(u))).toEqual([]);
+});

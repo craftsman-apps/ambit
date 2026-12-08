@@ -86,8 +86,9 @@ func newClient(timeout time.Duration, lookup func(context.Context, string) ([]ne
 		TLSHandshakeTimeout:   timeout,
 		ResponseHeaderTimeout: timeout,
 		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          1,
-		IdleConnTimeout:       time.Minute,
+		// One connection for each message: a few messages an hour gain nothing from keeping it, and Go logs the bytes of an answer
+		// that comes on an idle connection, which could carry the address of the channel.
+		DisableKeepAlives: true,
 	}
 	return &http.Client{
 		Timeout:   timeout,

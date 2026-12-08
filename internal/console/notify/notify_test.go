@@ -271,6 +271,74 @@ func TestQuietHourSendsNothingExtraAndNextTriggerIsAtOnce(t *testing.T) {
 	}
 }
 
+// A trigger that arrives after the hour but before the timer ran must not be mixed into the summary of the old hour.
+func TestTriggerAfterTheHourKeepsTheSummaryApart(t *testing.T) {
+	r := newReceiver(t, nil)
+	n, clock := start(t, r, nil)
+	for range 4 {
+		n.Trigger(ServerRequestWaiting)
+	}
+	waitFor(t, "the first message", func() bool { return len(r.got()) == 1 })
+	clock.add(time.Hour)
+	n.Trigger(ServerRequestWaiting) // the hour is over; no tick yet
+	waitFor(t, "the summary", func() bool { return len(r.got()) == 2 })
+	if s := r.got()[1]; s.Count != 3 {
+		t.Fatalf("the summary holds the 3 triggers of the old hour only: %+v", s)
+	}
+	clock.add(time.Hour)
+	n.tick()
+	waitFor(t, "the summary of the new hour", func() bool { return len(r.got()) == 3 })
+	if s := r.got()[2]; s.Count != 1 {
+		t.Fatalf("%+v", s)
+	}
+}
+
+// A slow delivery must not hold back the end of an hour: the timer has its own goroutine.
+func TestSlowDeliveryDoesNotDelayTheSummaryTimer(t *testing.T) {
+	release := make(chan struct{})
+	var first atomic.Bool
+	r := newReceiver(t, func(w http.ResponseWriter, _ *http.Request) {
+		if first.CompareAndSwap(false, true) {
+			<-release
+		}
+	})
+	defer close(release)
+	n, clock := start(t, r, nil)
+	n.Trigger(ServerRequestWaiting)
+	waitFor(t, "the first delivery to be in progress", func() bool { return r.hits.Load() == 1 })
+	n.Trigger(ServerRequestWaiting)
+	n.Trigger(ServerRequestWaiting)
+	clock.add(time.Hour)
+	waitFor(t, "the summary to be queued while the worker is busy", func() bool {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		return len(n.queue) == 1 && n.queue[0].Count == 2
+	})
+}
+
+// A summary whose hour is over is sent when the console stops, not lost.
+func TestCloseSendsASummaryThatIsDue(t *testing.T) {
+	r := newReceiver(t, nil)
+	n, clock := start(t, r, nil)
+	for range 3 {
+		n.Trigger(ServerRequestWaiting)
+	}
+	waitFor(t, "the first message", func() bool { return len(r.got()) == 1 })
+	clock.add(time.Hour)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	n.Close(ctx)
+	if got := r.got(); len(got) != 2 || got[1].Count != 2 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestConnectionsAreNotKeptOpen(t *testing.T) {
+	if tr := newClient(time.Second, nil, nil).Transport.(*http.Transport); !tr.DisableKeepAlives {
+		t.Fatal("an idle connection would let Go log bytes that an answer sends later")
+	}
+}
+
 func TestKindsAreCountedApart(t *testing.T) {
 	r := newReceiver(t, nil)
 	n, _ := start(t, r, nil)
@@ -445,6 +513,26 @@ func TestNameThatChangesItsAnswerIsCaughtWhenDialling(t *testing.T) {
 	answer.Store("127.0.0.1") // the name now answers with an allowed address: the next message goes through
 	n.Capture(CaptureEvent{Event: CaptureStarted, Actor: "a@corp.example", ScopeKind: "people", Window: "cw-1"})
 	waitFor(t, "a delivery", func() bool { return len(r.got()) == 1 })
+}
+
+func TestNameThatTurnsToAMetadataAddressIsRefusedOnTheNextConnection(t *testing.T) {
+	r := newReceiver(t, nil)
+	var answer atomic.Value
+	answer.Store("127.0.0.1")
+	n, _ := start(t, r, func(c *Config) {
+		c.URL = strings.Replace(r.url(), "127.0.0.1", "example.com", 1)
+		c.Lookup = func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr(answer.Load().(string))}, nil
+		}
+	})
+	n.Capture(CaptureEvent{Event: CaptureStarted, Actor: "a@corp.example", ScopeKind: "people", Window: "cw-1"})
+	waitFor(t, "a delivery", func() bool { return len(r.got()) == 1 })
+	answer.Store("fe80::1") // the same name now answers with a link-local address
+	n.Capture(CaptureEvent{Event: CaptureStopped, Actor: "a@corp.example", ScopeKind: "people", Window: "cw-1"})
+	waitFor(t, "three refused tries", func() bool { return n.Summary().LastFailure != nil && len(n.Summary().Log) == 4 })
+	if r.hits.Load() != 1 || n.Summary().LastFailure.Reason != "address not allowed" {
+		t.Fatalf("hits %d, %+v", r.hits.Load(), n.Summary().LastFailure)
+	}
 }
 
 // The URL carries the secret. It must not reach a log line, the delivery log, the summary or a metric.

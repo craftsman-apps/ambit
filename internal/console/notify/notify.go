@@ -233,10 +233,11 @@ func (n *Notifier) Start() {
 	}
 	n.started = true
 	go n.run()
+	go n.tickLoop()
 }
 
 // Close stops taking messages and sends what is queued, one try each, until ctx ends; then it cancels the try in progress.
-// Merged "Needs you" messages that are not due yet are not sent. It returns when the goroutine has ended.
+// Merged "Needs you" messages whose hour is not over are not sent. It returns when the goroutine has ended.
 func (n *Notifier) Close(ctx context.Context) {
 	if n == nil {
 		return
@@ -246,6 +247,9 @@ func (n *Notifier) Close(ctx context.Context) {
 		n.mu.Unlock()
 		return
 	}
+	n.mu.Unlock()
+	n.tick() // a summary whose hour is over is not lost
+	n.mu.Lock()
 	n.closing = true
 	started := n.started
 	n.mu.Unlock()
@@ -278,20 +282,33 @@ func (n *Notifier) Trigger(ev Event) {
 		s = &kindState{}
 		n.kinds[ev] = s
 	}
-	switch expired := !s.start.IsZero() && !now.Before(s.start.Add(needsYouHour)); {
-	case s.start.IsZero() || expired: // a new hour; what waited in the old one goes with this trigger
-		c := 1
-		if expired {
-			c += s.pending
-		}
+	n.roll(ev, s, now)
+	switch {
+	case s.start.IsZero(): // a new hour: this trigger is sent at once
 		*s = kindState{start: now, sent: 1}
-		n.enqueue(n.build(ev, c, now, CaptureEvent{}))
+		n.enqueue(n.build(ev, 1, now, CaptureEvent{}))
 	case s.sent < n.cfg.RatePerHour:
 		s.sent++
 		n.enqueue(n.build(ev, 1, now, CaptureEvent{}))
 	default:
 		s.pending++
 	}
+}
+
+// roll ends the hour of s when it is over; the caller holds n.mu. What waited goes out as one message with its count, and that
+// message is the first message of the next hour (so the limit per hour holds). With nothing waiting, the kind is quiet again
+// and its next trigger is sent at once.
+func (n *Notifier) roll(ev Event, s *kindState, now time.Time) {
+	if s.start.IsZero() || now.Before(s.start.Add(needsYouHour)) {
+		return
+	}
+	c := s.pending
+	if c == 0 {
+		*s = kindState{}
+		return
+	}
+	*s = kindState{start: now, sent: 1}
+	n.enqueue(n.build(ev, c, now, CaptureEvent{}))
 }
 
 // Capture sends one message for a capture event, at once: never merged, never limited.
@@ -307,7 +324,7 @@ func (n *Notifier) Capture(e CaptureEvent) {
 	n.enqueue(n.build(e.Event, 1, n.cfg.Now(), e))
 }
 
-// tick sends the merged message of every kind whose hour is over.
+// tick sends the merged message of every kind whose hour is over. Its own goroutine calls it, so a slow delivery never delays it.
 func (n *Notifier) tick() {
 	now := n.cfg.Now()
 	n.mu.Lock()
@@ -316,11 +333,7 @@ func (n *Notifier) tick() {
 		return
 	}
 	for ev, s := range n.kinds {
-		if s.pending > 0 && !now.Before(s.start.Add(needsYouHour)) {
-			c := s.pending
-			*s = kindState{start: now, sent: 1}
-			n.enqueue(n.build(ev, c, now, CaptureEvent{}))
-		}
+		n.roll(ev, s, now)
 	}
 }
 
@@ -381,10 +394,21 @@ func (n *Notifier) pop() (Message, bool) {
 	return m, true
 }
 
+func (n *Notifier) tickLoop() {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+			n.tick()
+		case <-n.stop:
+			return
+		}
+	}
+}
+
 func (n *Notifier) run() {
 	defer close(n.done)
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
 	for {
 		for {
 			m, ok := n.pop()
@@ -395,8 +419,6 @@ func (n *Notifier) run() {
 		}
 		select {
 		case <-n.wake:
-		case <-tick.C:
-			n.tick()
 		case <-n.stop:
 			for { // the console is stopping: one try for each message that is left
 				m, ok := n.pop()

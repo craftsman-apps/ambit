@@ -60,6 +60,9 @@ kind create cluster --name ambit-w1 --kubeconfig /tmp/w1/kubeconfig
 export KUBECONFIG=/tmp/w1/kubeconfig && kubectl config current-context && kubectl get pods -A
 ```
 
+A prefix works before the script, before `bash <script>`, after `env`, and before `sh -c '...'`:
+`KUBECONFIG=/tmp/w1/kubeconfig bash test/chart.sh`.
+
 `export` in one Bash call does not carry to the next call, so set `KUBECONFIG=...` in each command (or start the agent
 session with it set). The host ports 8080 and 8443 stay yours; a worker's own cluster uses other ports (for example
 `curl http://localhost:18080/`).

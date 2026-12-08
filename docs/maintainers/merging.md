@@ -147,8 +147,10 @@ hack/wait-pr.sh <number> --timeout 3h --interval 60
 ```
 
 It ends with one line that says why, and an exit code: 0 merged (with `--checks`: all checks green), 2 closed without a
-merge, 3 removed from the merge queue (the reason from the timeline is printed), 4 merge conflict, 5 a check failed
-(the check name and the run link are printed), 6 timeout, 1 wrong usage. Its test is `hack/wait-pr_test.sh`.
+merge, 3 removed from the merge queue (no auto-merge request and no queue entry on two polls in a row; the reason from
+the timeline is printed), 4 merge conflict, 5 a check failed (the check name and the run link are printed), 6 timeout,
+1 wrong usage or `gh` keeps failing (an empty or failed queue answer is retried; it never counts as "removed"). Its test
+is `hack/wait-pr_test.sh`.
 
 ## Which checks must pass
 
@@ -172,8 +174,10 @@ change run the same jobs, also when `main` moved in between, and for a second en
 The gate also reads every leg of `cli-unit` and `e2e` from the list of jobs of the run, because GitHub has reported a
 matrix as passed when one leg was cancelled before it got a runner.
 
-A known gap: the check "preset versions bumped" runs on the pull request only. Two pull requests that change the same
-preset in the same way can pass it each and still change it twice without a second bump. The queue does not catch that.
+The check "preset versions bumped" runs on the pull request (against `origin/<base branch>`) and in the queue. In the
+queue its base is `github.event.merge_group.base_sha`, the commit the entry is built on: `main` for the first entry,
+the entry ahead for later ones. So two entries that change the same preset in the same way fail on the second one.
+`.github/scripts/preset-base.sh` chooses the base; `cmd/presetcheck/ciwiring_test.go` checks it and the step in `ci.yml`.
 
 ## Count the failures per step
 

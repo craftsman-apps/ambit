@@ -44,3 +44,19 @@ func TestBaseWithoutCatalogIsEmpty(t *testing.T) {
 		t.Fatal("a missing base branch must fail, not pass")
 	}
 }
+
+// Two queue entries bump the same preset to the same version with different changes (#414). Checked on its own against
+// main, each passes; the second entry checked against the entry ahead (the queue's base) fails.
+func TestConflictingDoubleBumpFailsOnTopOfTheEntryAhead(t *testing.T) {
+	main := presets.Preset{ID: "gh", Version: 1, Scopes: []string{"repo"}}
+	first := main
+	first.Version, first.Scopes = 2, []string{"repo", "read:org"}
+	second := main
+	second.Version, second.Scopes = 2, []string{"repo", "gist"}
+	if p := lockProblems([]presets.Preset{main}, []presets.Preset{second}); len(p) != 0 {
+		t.Fatalf("against main the second entry alone is fine: %v", p)
+	}
+	if p := lockProblems([]presets.Preset{first}, []presets.Preset{second}); len(p) != 1 || !strings.Contains(p[0], "raise version above 2") {
+		t.Fatalf("a second bump to the same version must fail on top of the first: %v", p)
+	}
+}

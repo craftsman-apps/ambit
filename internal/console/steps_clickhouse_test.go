@@ -413,7 +413,7 @@ func TestStepsReplayAndAll(t *testing.T) {
 	rec2 := httptest.NewRecorder()
 	mux.ServeHTTP(rec2, httptest.NewRequest("GET", "/api/sessions?"+stepsDay+"&format=csv", nil))
 	lines = strings.Split(strings.TrimRight(rec2.Body.String(), "\r\n"), "\r\n")
-	if rec2.Code != 200 || len(lines) < 3 || lines[1] != `"group","value","start","end","steps","model_calls","tool_calls","refused","failed","tokens","servers","models","source"` {
+	if rec2.Code != 200 || len(lines) < 3 || lines[1] != `"group","value","start","end","steps","model_calls","tool_calls","refused","failed","tokens","servers","models","source","input_tokens","output_tokens","ingress"` {
 		t.Errorf("list csv: %d %q", rec2.Code, rec2.Body)
 	}
 	for _, p := range []string{s1.Address + "?all=2", s1.Address + "?format=xml", "/api/sessions/nobody/_/2026-12-01T10:00:00Z", "/api/sessions/person/!!!/2026-12-01T10:00:00Z"} {
@@ -871,5 +871,121 @@ func TestStepsPromptGuardIsOneWord(t *testing.T) {
 	}
 	if r := getJSON[SessionAnswer](t, mux, list.Sessions[0].Address, 200); len(r.Steps) != 1 || r.Steps[0].PromptGuard != "mask" {
 		t.Errorf("promptGuard: %+v", r.Steps)
+	}
+}
+
+// What a card shows that the list query does not give (sessionsPage): the token split, the entrance, who the agent is, the client
+// program, the guard's records of the calls and the calls over the time of the session (12 counts). The guard counts use the replay's
+// rule: a record names the email of its call, else it is not counted; a record delivered twice counts once.
+func TestStepsCardFields(t *testing.T) {
+	a := stepsDB(t)
+	mux := stepsMux(a)
+	me := "dana@example.com"
+	agent := func(extra rec) rec { // a new map each time: with() writes into its first argument
+		return with(rec{"ambit.agent": "grok-bot", "ambit.agent_mode": "person", "ambit.platform_declared": "grok", "ambit.session.client": "k1", "ambit.session.program": "codex",
+			"ambit.ingress": "public"}, extra)
+	}
+	llmStep(t, a, stepsT0, me, "mock/echo", agent(rec{"gen_ai.usage.input_tokens": "1200", "gen_ai.usage.output_tokens": "34"}))
+	for i, off := range []int{1, 2, 3, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110} { // 14 tool calls: 3 in the first twelfth of the 110 seconds
+		mcpStep(t, a, stepsT0.Add(time.Duration(off)*time.Second), me, "github", "list", agent(rec{"ambit.call_id": fmt.Sprintf("c_%d", i)}))
+	}
+	g := func(off int, who string, m rec) {
+		insertLog(t, a, stepsT0.Add(time.Duration(off)*time.Second+3*time.Second), with(rec{"jwt.email": who}, m))
+	}
+	g(1, me, rec{"ambit.kind": "masking", "ambit.call_id": "c_0", "ambit.masking.count": "3"})
+	g(1, me, rec{"ambit.kind": "masking", "ambit.call_id": "c_0", "ambit.masking.count": "3"}) // delivered twice: one call
+	g(1, me, rec{"ambit.kind": "injection", "ambit.call_id": "c_0", "ambit.injection.rule": "r1", "ambit.injection.mode": "audit", "ambit.injection.action": "found"})
+	g(1, me, rec{"ambit.kind": "injection", "ambit.call_id": "c_0", "ambit.injection.rule": "r2", "ambit.injection.mode": "audit", "ambit.injection.action": "found"}) // two rules: still one call
+	g(2, me, rec{"ambit.kind": "compression", "ambit.call_id": "c_1", "ambit.compress.part": "0", "ambit.compress.mode": "lossless", "ambit.compress.type": "json",
+		"ambit.compress.bytes_in": "9000", "ambit.compress.bytes_out": "4000", "ambit.compress.omitted": "0"})
+	g(3, me, rec{"ambit.kind": "withheld", "ambit.call_id": "c_2", "ambit.withheld.reason": "masking-failed"})
+	g(10, "someone@example.com", rec{"ambit.kind": "masking", "ambit.call_id": "c_3", "ambit.masking.count": "1"}) // another person's email: never tied to this call
+	g(20, "", rec{"ambit.kind": "masking", "ambit.call_id": "c_4", "ambit.masking.count": "1"})                    // no email (caller: false): not counted
+	// the same actor 20 minutes later, no client session: its own session, with no guard record
+	mcpStep(t, a, stepsT0.Add(3*time.Hour), me, "github", "list", rec{"ambit.agent": "grok-bot", "ambit.agent_mode": "person"})
+	// an agent that acts as itself: its service account's email is not a person
+	mcpStep(t, a, stepsT0.Add(time.Minute), "nightly@svc.ambit.internal", "wiki", "search", rec{"ambit.agent": "nightly", "ambit.agent_mode": "itself", "ambit.call_id": "c_n"})
+	// a person with no agent, on the private path (no entrance logged): no agent, no program
+	mcpStep(t, a, stepsT0.Add(2*time.Minute), "plain@example.com", "wiki", "search", nil)
+
+	list := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&by=agent&limit=200", 200)
+	by := map[string]SessionRow{}
+	for _, r := range list.Sessions {
+		if r.Value == "grok-bot" && r.Steps > 1 {
+			by["grok"] = r
+		}
+		by[r.Value+"/"+r.Start[11:19]] = r
+	}
+	grok := by["grok"]
+	if grok.Steps != 15 || grok.InputTokens != 1200 || grok.OutputTokens != 34 || grok.Tokens != 1234 || grok.Ingress != "public" {
+		t.Fatalf("the session of the agent: %+v", grok)
+	}
+	if grok.Agent != "grok-bot" || grok.AgentMode != "person" || grok.Person != me || grok.Platform != "grok" || grok.ClientProgram != "codex" {
+		t.Errorf("who: agent %q mode %q person %q platform %q program %q", grok.Agent, grok.AgentMode, grok.Person, grok.Platform, grok.ClientProgram)
+	}
+	if want := (SessionGuard{Masked: 1, Withheld: 1, Injection: 1, Compressed: 1}); grok.Guard != want {
+		t.Errorf("guard: %+v, want %+v (a record of another email, one with no email and a record delivered twice are not counted again)", grok.Guard, want)
+	}
+	if want := []uint64{4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}; !slices.Equal(grok.Calls, want) { // 15 calls in 110 seconds: the first one, 1 s, 2 s and 3 s in the first twelfth
+		t.Errorf("calls over time: %v, want %v", grok.Calls, want)
+	}
+	// the other session of the actor has none of it: no client session, no program, no guard record, one call in one bucket
+	late := by["grok-bot/13:00:00"]
+	if late.Steps != 1 || late.ClientProgram != "" || late.Platform != "" || late.Guard != (SessionGuard{}) || late.Ingress != "private" || !slices.Equal(late.Calls, []uint64{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}) {
+		t.Errorf("the later session: %+v", late)
+	}
+	if n := by["nightly/10:01:00"]; n.Agent != "nightly" || n.AgentMode != "itself" || n.Person != "" {
+		t.Errorf("an agent that acts as itself: %+v", n)
+	}
+	for _, r := range list.Sessions {
+		if len(r.Calls) != sessionBuckets || r.Ingress == "" {
+			t.Errorf("every card has 12 counts and an entrance: %+v", r)
+		}
+	}
+	// grouped by person: the same fields; the person with no agent has none
+	pl := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&by=person&limit=200", 200)
+	for _, r := range pl.Sessions {
+		if r.Value == "plain@example.com" && (r.Agent != "" || r.Person != "plain@example.com" || r.ClientProgram != "") {
+			t.Errorf("a person with no agent: %+v", r)
+		}
+	}
+	// the CSV has the cheap columns, never the others
+	rec2 := httptest.NewRecorder()
+	mux.ServeHTTP(rec2, httptest.NewRequest("GET", "/api/sessions?"+stepsDay+"&by=agent&format=csv", nil))
+	if body := rec2.Body.String(); !strings.Contains(body, `"15","1","14","0","0","1234","github","mock/echo","client","1200","34","public"`) || strings.Contains(body, "dana@") || strings.Contains(body, "codex") {
+		t.Errorf("list csv: %s", body)
+	}
+}
+
+// A table that an earlier console made has none of the 0.8.0 columns (agent mode, platform, client program): the console adds them,
+// its old rows keep them empty and the new rows fill them.
+func TestStepsTableOfAnOlderConsoleGetsTheNewColumns(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	for _, q := range []string{"DROP TABLE " + stepsView + " SYNC", "ALTER TABLE " + stepsTable + " DROP COLUMN agent_mode, DROP COLUMN platform, DROP COLUMN client_program",
+		"INSERT INTO " + stepsTable + " (ts, actor, kind, outcome) VALUES ('2026-12-01 09:00:00', 'old', 'mcp', 'ok')"} {
+		if _, err := a.DB.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if err := ensureStepsAt(ctx, a.DB, 365, stepsEpoch); err != nil {
+		t.Fatal(err)
+	}
+	mcpStep(t, a, stepsT0, "x@x.com", "github", "new", rec{"ambit.platform_declared": "grok", "ambit.agent_mode": "itself", "ambit.session.program": "opencode"})
+	rows, err := a.DB.QueryContext(ctx, "SELECT actor, agent_mode, platform, client_program FROM "+stepsTable+" ORDER BY ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var actor, mode, platform, program string
+		if err := rows.Scan(&actor, &mode, &platform, &program); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, actor+"|"+mode+"|"+platform+"|"+program)
+	}
+	if want := []string{"old|||", "x@x.com|itself|grok|opencode"}; !slices.Equal(got, want) {
+		t.Errorf("rows: %q, want %q", got, want)
 	}
 }

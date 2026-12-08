@@ -156,6 +156,9 @@ func TestSessionsQueryCost(t *testing.T) {
 	var order []string // the requests in the order they were made; each one runs one list or replay query
 	get := func(path, comment string) (time.Duration, int) {
 		order = append(order, comment)
+		if strings.HasPrefix(path, "/api/sessions?") { // a JSON list also runs the query of the card fields (sessionsPage) for the sessions of its page
+			order = append(order, comment+"-page")
+		}
 		r := httptest.NewRequest("GET", path, nil)
 		rec := httptest.NewRecorder()
 		t0 := time.Now()
@@ -197,7 +200,7 @@ func TestSessionsQueryCost(t *testing.T) {
 		}
 	}
 	// the replay of the session of 2,000 steps, by its address from the list
-	order = append(order, "steps-heavy-list")
+	order = append(order, "steps-heavy-list", "steps-heavy-list-page")
 	list := getJSON[SessionsAnswer](t, mux, "/api/sessions?period=24h&q=heavy-agent&limit=5", 200)
 	if len(list.Sessions) != 1 || list.Sessions[0].Steps != 2000 {
 		t.Fatalf("the heavy session: %+v", list.Sessions)
@@ -212,7 +215,7 @@ func TestSessionsQueryCost(t *testing.T) {
 	}
 	results = append(results, result{"replay of 2,000 steps", ds, benchReplay})
 	// the replay of a session of the cron agent that is 6 days old (its steps and guard records are read between its first and last step)
-	order = append(order, "steps-old-list")
+	order = append(order, "steps-old-list", "steps-old-list-page")
 	t6 := time.Now().UTC().Add(-6 * 24 * time.Hour).Truncate(time.Hour) // the runs start on the hour
 	old6 := getJSON[SessionsAnswer](t, mux, "/api/sessions?from="+t6.Format(time.RFC3339)+"&to="+t6.Add(2*time.Hour).Format(time.RFC3339)+"&q=cron-agent&limit=5", 200)
 	if len(old6.Sessions) == 0 || old6.Sessions[0].Steps < 500 {
@@ -240,7 +243,7 @@ func TestSessionsQueryCost(t *testing.T) {
 		return
 	}
 	qr, err := a.DB.QueryContext(ctx, `SELECT read_rows, read_bytes, memory_usage FROM system.query_log
-WHERE type = 'QueryFinish' AND log_comment IN ('ambit-sessions-list', 'ambit-sessions-replay') AND query LIKE '%`+stepsTable+`%' AND event_time >= toDateTime(`+strconv.FormatInt(benchStart.Unix(), 10)+`)
+WHERE type = 'QueryFinish' AND log_comment IN ('ambit-sessions-list', 'ambit-sessions-page', 'ambit-sessions-replay') AND query LIKE '%`+stepsTable+`%' AND event_time >= toDateTime(`+strconv.FormatInt(benchStart.Unix(), 10)+`)
   AND query NOT LIKE '%WHERE ts = %' ORDER BY event_time_microseconds`)
 	if err != nil {
 		t.Logf("system.query_log: %v", err)
@@ -260,7 +263,7 @@ WHERE type = 'QueryFinish' AND log_comment IN ('ambit-sessions-list', 'ambit-ses
 		if mem > benchMemoryMax {
 			t.Errorf("%s: %d bytes of memory, over %d", c, mem, benchMemoryMax)
 		}
-		if mem > benchMemoryOther && (strings.HasPrefix(c, "steps-24h-server-") || strings.HasPrefix(c, "steps-24h-tool-") || strings.HasPrefix(c, "steps-24h-provider-")) {
+		if mem > benchMemoryOther && !strings.HasSuffix(c, "-page") && (strings.HasPrefix(c, "steps-24h-server-") || strings.HasPrefix(c, "steps-24h-tool-") || strings.HasPrefix(c, "steps-24h-provider-")) {
 			t.Errorf("%s: %d bytes of memory, over the %d of design 2.5", c, mem, benchMemoryOther)
 		}
 	}

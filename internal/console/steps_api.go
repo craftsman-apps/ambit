@@ -39,23 +39,26 @@ const (
 // inside the value are one session, so two actors that send the same client session ID are two sessions.
 type sessionGroup struct {
 	expr       string
+	valid      string // a condition (with a leading AND): the calls that have the attribute the list is grouped by
 	actorGroup bool
 	wide       bool // not in the sort order of the table: the period is at most sessionsWideDays and the sort may use the disk
 }
 
+// A call without the attribute (no key ID, no agent, no server) is in no group: the empty value would join the calls of all
+// the actors that lack it into one session. client-session keeps them: its sessions are cut by actor.
 var sessionGroups = map[string]sessionGroup{
 	"agent-run":      {expr: "actor", actorGroup: true},
-	"person":         {expr: "email", actorGroup: true},
-	"agent":          {expr: "agent", actorGroup: true},
-	"key":            {expr: "key_id", actorGroup: true},
+	"person":         {expr: "email", valid: " AND email != ''", actorGroup: true},
+	"agent":          {expr: "agent", valid: " AND agent != ''", actorGroup: true},
+	"key":            {expr: "key_id", valid: " AND key_id != ''", actorGroup: true},
 	"client-session": {expr: "client_session"},
-	"provider":       {expr: "provider", wide: true},
-	"server":         {expr: "server", wide: true},
-	"tool":           {expr: "concat(server, ' · ', tool)", wide: true},
+	"provider":       {expr: "provider", valid: " AND provider != ''", wide: true},
+	"server":         {expr: "server", valid: " AND server != ''", wide: true},
+	"tool":           {expr: "concat(server, ' · ', tool)", valid: " AND server != '' AND tool != ''", wide: true},
 }
 
 // The columns of the search text (email, agent, key_id, tool) are carried only when there is a search: the fewer columns, the less memory.
-// sessionsSQL cuts the steps of the period into sessions and sums each one. {grp}, {pact}, {cols}, {having} and {hits} are fixed
+// sessionsSQL cuts the steps of the period into sessions and sums each one. {grp}, {pact}, {cols}, {valid}, {having} and {hits} are fixed
 // text of this file; everything else is a parameter. Filters on the outcome and on the search text are in HAVING: they never change
 // where a session starts or ends.
 //
@@ -69,7 +72,7 @@ const sessionsSQL = `WITH cuts AS (
   SELECT grp, ingress, pact, arrayFilter((x, d) -> d > {gap:UInt32} * 1000000000, st, arrayDifference(st)) AS cuts
   FROM (SELECT {grp} AS grp, ingress, {pact} AS pact, arraySort(groupArray(toUnixTimestamp64Nano(ts))) AS st
         FROM ` + stepsTable + `
-        WHERE ts >= {from:DateTime64(9)} AND ts < {to:DateTime64(9)} AND client_session = ''
+        WHERE ts >= {from:DateTime64(9, 'UTC')} AND ts < {to:DateTime64(9, 'UTC')} AND client_session = ''{valid}
         GROUP BY grp, ingress, pact))
 SELECT grp, argMin(actor_kind, ts) AS kind_of, min(actor) AS actor_min, min(ts) AS started, max(ts) AS ended, count() AS steps,
        countIf(kind = 'llm') AS model_calls, countIf(kind = 'mcp') AS tool_calls,
@@ -82,7 +85,7 @@ FROM (
   FROM (SELECT ts, actor, actor_kind, ingress, client_session, session_source, kind, model, server, outcome, input_tokens, output_tokens{cols},
                {grp} AS grp, {pact} AS pact
         FROM ` + stepsTable + `
-        WHERE ts >= {from:DateTime64(9)} AND ts < {to:DateTime64(9)}) AS s
+        WHERE ts >= {from:DateTime64(9, 'UTC')} AND ts < {to:DateTime64(9, 'UTC')}{valid}) AS s
   LEFT JOIN cuts AS c ON s.grp = c.grp AND s.ingress = c.ingress AND s.pact = c.pact
 )
 GROUP BY grp, ingress, pact, client_session, sid
@@ -407,7 +410,7 @@ func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, t
 	if len(conds) > 0 {
 		having = "HAVING " + strings.Join(conds, " AND ")
 	}
-	query := strings.NewReplacer("{grp}", g.expr, "{pact}", pact, "{having}", having, "{hits}", hits, "{cols}", cols).Replace(sessionsSQL)
+	query := strings.NewReplacer("{grp}", g.expr, "{pact}", pact, "{having}", having, "{hits}", hits, "{cols}", cols, "{valid}", g.valid).Replace(sessionsSQL)
 	params := clickhouse.Parameters{"gap": strconv.Itoa(sessionGapSeconds), "from": chStamp(from), "to": chStamp(to), "limit": strconv.Itoa(limit + 1), "offset": strconv.Itoa(offset)}
 	if search != "" {
 		params["q"] = chText(search)
@@ -566,7 +569,7 @@ func (a *Audit) session(ctx context.Context, group string, g sessionGroup, value
 	}
 	cols := stepColumns + `, ` + g.expr + ` AS g`
 	// The step the session starts with names its actor, ingress and client session (the first by actor if two share the instant).
-	first, err := run(`SELECT `+cols+` FROM `+stepsTable+` WHERE ts = {start:DateTime64(9)} AND `+g.expr+` = {value:String} ORDER BY actor, client_session, call_id LIMIT 1`,
+	first, err := run(`SELECT `+cols+` FROM `+stepsTable+` WHERE ts = {start:DateTime64(9, 'UTC')} AND `+g.expr+` = {value:String}`+g.valid+` ORDER BY actor, client_session, call_id LIMIT 1`,
 		clickhouse.Parameters{"start": chStamp(start), "value": chText(value)})
 	if err != nil || len(first) == 0 {
 		return nil, false, err
@@ -578,7 +581,7 @@ func (a *Audit) session(ctx context.Context, group string, g sessionGroup, value
 		where += ` AND actor = {actor:String}`
 		params["actor"] = chText(head.Actor)
 	}
-	steps, err := run(`SELECT `+cols+` FROM `+stepsTable+` WHERE ts >= {start:DateTime64(9)} AND `+g.expr+` = {value:String}`+where+` ORDER BY ts, call_id LIMIT {cap:UInt32}`, params)
+	steps, err := run(`SELECT `+cols+` FROM `+stepsTable+` WHERE ts >= {start:DateTime64(9, 'UTC')} AND `+g.expr+` = {value:String}`+where+` ORDER BY ts, call_id LIMIT {cap:UInt32}`, params)
 	if err != nil {
 		return nil, false, err
 	}
@@ -603,7 +606,7 @@ func (a *Audit) session(ctx context.Context, group string, g sessionGroup, value
 			actorCond, p = ` actor = {actor:String}`, clickhouse.Parameters{"actor": chText(head.Actor)}
 		}
 		p["from"], p["to"], p["cap"] = chStamp(firstTs.Truncate(time.Minute)), chStamp(lastTs.Truncate(time.Minute).Add(time.Minute)), strconv.Itoa(sessionStepsCap+1)
-		steps, err = run(`SELECT `+cols+` FROM `+stepsTable+` WHERE ts >= {from:DateTime64(9)} AND ts < {to:DateTime64(9)} AND`+actorCond+` ORDER BY ts, call_id LIMIT {cap:UInt32}`, p)
+		steps, err = run(`SELECT `+cols+` FROM `+stepsTable+` WHERE ts >= {from:DateTime64(9, 'UTC')} AND ts < {to:DateTime64(9, 'UTC')} AND`+actorCond+` ORDER BY ts, call_id LIMIT {cap:UInt32}`, p)
 		if err != nil {
 			return nil, false, err
 		}

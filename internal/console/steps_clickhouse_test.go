@@ -234,13 +234,13 @@ func TestStepsEveryGrouping(t *testing.T) {
 	mcpStep(t, a, stepsT0.Add(4*time.Minute), "ana@example.com", "time", "get_time", rec{"ambit.agent": "grok-bot"})
 	want := map[string]map[string]int{ // by -> value -> steps
 		"agent-run":      {"ana@example.com": 1, "grok-bot": 2, "bob@example.com": 1, "svc": 1},
-		"person":         {"ana@example.com": 3, "bob@example.com": 1, "": 1},
-		"agent":          {"grok-bot": 2, "": 3},
-		"key":            {"aaaaaaaaaaaa": 1, "": 4},
+		"person":         {"ana@example.com": 3, "bob@example.com": 1}, // the call of "svc" has no email: in no person's list
+		"agent":          {"grok-bot": 2},
+		"key":            {"aaaaaaaaaaaa": 1},
 		"client-session": {"c1": 1, "c2": 1, "": 3},
-		"provider":       {"mock": 1, "": 4},
-		"server":         {"github": 1, "crm": 1, "time": 1, "": 2},
-		"tool":           {"github · create_issue": 1, "crm · get_row": 1, "time · get_time": 1, " · ": 2},
+		"provider":       {"mock": 1},
+		"server":         {"github": 1, "crm": 1, "time": 1},
+		"tool":           {"github · create_issue": 1, "crm · get_row": 1, "time · get_time": 1},
 	}
 	// agent-run: the agent, else the key, else the person: step 2 has an agent too, so it is grok-bot's
 	for by, values := range want {
@@ -253,8 +253,15 @@ func TestStepsEveryGrouping(t *testing.T) {
 				t.Errorf("by %s: a row says group %q", by, s.Group)
 			}
 		}
-		if total != 5 {
-			t.Errorf("by %s: %d steps in all sessions, want 5 (no step dropped or counted twice)", by, total)
+		wantTotal := 0
+		for _, n := range values {
+			wantTotal += n
+		}
+		if total != wantTotal {
+			t.Errorf("by %s: %d steps in all sessions, want %d (no step dropped or counted twice; a call without the attribute is in no group)", by, total, wantTotal)
+		}
+		if _, ok := got[""]; ok && by != "client-session" {
+			t.Errorf("by %s: the empty value is a group: %v", by, got)
 		}
 		for v, n := range values {
 			if got[v] != n {
@@ -564,7 +571,9 @@ func TestStepsBackfill(t *testing.T) {
 	ctx := context.Background()
 	old := stepsGrace
 	stepsGrace = 1500 * time.Millisecond
-	t.Cleanup(func() { stepsGrace = old })
+	oldLead := stepsLead
+	stepsLead = 0
+	t.Cleanup(func() { stepsGrace, stepsLead = old, oldLead })
 	if err := ensureSteps(ctx, a.DB, 365); err != nil {
 		t.Fatal(err)
 	}
@@ -640,7 +649,7 @@ func TestStepsBackfill(t *testing.T) {
 	}
 	cs := cut.Format(stepsTimeLayout)
 	day := func(at time.Time) time.Time { return at.Truncate(24 * time.Hour) }
-	if err := stepsStatePut(ctx, a.DB, stateDay, day(cut.AddDate(0, 0, -29)).Format("2006-01-02")+"|"+cs); err != nil { // the oldest day is finished
+	if err := stepsStatePut(ctx, a.DB, stateDay, day(cut.AddDate(0, 0, -29)).Format("2006-01-02")+"|"+cs+"|30"); err != nil { // the oldest day is finished
 		t.Fatal(err)
 	}
 	if _, err := a.DB.ExecContext(ctx, "DELETE FROM otel_logs WHERE LogAttributes['gen_ai.tool.name'] = 'a29d'"); err != nil {
@@ -683,4 +692,98 @@ func equalCounts(a, b map[string]int) bool {
 		}
 	}
 	return true
+}
+
+// The cutover is a little after the time of the server: a record of the seconds between reading the time and creating the view
+// is then in the backfill's range, not in neither.
+func TestStepsCutoverLead(t *testing.T) {
+	a := clickhouseTestDB(t, "steps_test")
+	ctx := context.Background()
+	var now time.Time
+	if err := a.DB.QueryRowContext(ctx, "SELECT now64(9, 'UTC')").Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	c, err := time.ParseInLocation(stepsTimeLayout, stepsNow(ctx, a.DB), time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := c.Sub(now.UTC()); d < stepsLead-5*time.Second || d > stepsLead+5*time.Second {
+		t.Errorf("the cutover is %v after the server's time, want about %v", d, stepsLead)
+	}
+}
+
+// A checkpoint of a copy of fewer days (the retention was raised before the restart) is not used: the older days are copied too.
+func TestStepsCheckpointOfAnotherSpan(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	old, oldLead := stepsGrace, stepsLead
+	stepsGrace, stepsLead = 0, 0
+	t.Cleanup(func() { stepsGrace, stepsLead = old, oldLead })
+	if _, err := a.DB.ExecContext(ctx, "DROP VIEW "+stepsView); err != nil { // stepsDB made the view of the epoch: a new one has a cutover of now
+		t.Fatal(err)
+	}
+	cs := stepsNow(ctx, a.DB)
+	if err := ensureStepsAt(ctx, a.DB, 365, cs); err != nil {
+		t.Fatal(err)
+	}
+	cut, _, err := stepsCutover(ctx, a.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cutDay := cut.Truncate(24 * time.Hour)
+	mcpStep(t, a, cutDay.AddDate(0, 0, -20).Add(12*time.Hour), "old@x.com", "github", "t20d", rec{"ambit.call_id": "c20"})
+	mcpStep(t, a, cutDay.AddDate(0, 0, -1).Add(12*time.Hour), "old@x.com", "github", "t1d", rec{"ambit.call_id": "c1"})
+	if err := stepsStatePut(ctx, a.DB, stateDay, cutDay.AddDate(0, 0, -2).Format("2006-01-02")+"|"+cs+"|3"); err != nil { // a copy of 3 days had reached the day before yesterday
+		t.Fatal(err)
+	}
+	if err := a.BackfillSteps(ctx, 365); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE tool = 't20d'").Scan(&n); err != nil || n != 1 {
+		t.Errorf("the call of 20 days ago: %d copies (%v), want 1", n, err)
+	}
+}
+
+// ClickHouse goes on with an INSERT SELECT after its client has gone. A day is not replaced while such a copy still runs.
+func TestStepsBackfillWaitsForARunningCopy(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.DB.ExecContext(ctx, "INSERT INTO "+stepsTable+" (ts, actor) SELECT now64(9, 'UTC'), 'x' FROM numbers(30) WHERE sleepEachRow(0.1) = 0 SETTINGS max_threads = 1, function_sleep_max_microseconds_per_block = 100000000")
+		done <- err
+	}()
+	time.Sleep(time.Second)
+	day := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := a.backfillDay(ctx, day, day.AddDate(0, 0, 1), false); err == nil || !strings.Contains(err.Error(), "still running") {
+		t.Errorf("a copy runs: backfillDay gave %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.backfillDay(ctx, day, day.AddDate(0, 0, 1), false); err != nil {
+		t.Errorf("after the copy: %v", err)
+	}
+}
+
+// A call without the key (or agent, or email) is in no group of that kind: the empty value would join the calls of every actor
+// that lacks it into one session.
+func TestStepsNoGroupForAMissingAttribute(t *testing.T) {
+	a := stepsDB(t)
+	mux := stepsMux(a)
+	mcpStep(t, a, stepsT0, "ana@example.com", "github", "t1", nil)
+	mcpStep(t, a, stepsT0.Add(10*time.Minute), "bob@example.com", "github", "t2", nil) // another person, 10 minutes later: not ana's session
+	mcpStep(t, a, stepsT0.Add(time.Hour), "cy@example.com", "github", "t3", rec{"ambit.key_id": "kkkkkkkkkkkk"})
+	ans := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&by=key&limit=200", 200)
+	if len(ans.Sessions) != 1 || ans.Sessions[0].Value != "kkkkkkkkkkkk" {
+		t.Errorf("by key: %+v", ans.Sessions)
+	}
+	if c := codeOf(mux, SessionAddress("key", "", stepsT0)); c != 404 {
+		t.Errorf("replay of the empty key: %d, want 404", c)
+	}
+	// by client-session the calls without an ID stay, cut by actor: ana and bob are two sessions
+	if ans := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&by=client-session&limit=200", 200); len(ans.Sessions) != 3 {
+		t.Errorf("by client-session: %d sessions, want 3 (one for each actor)", len(ans.Sessions))
+	}
 }

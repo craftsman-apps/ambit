@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,6 +46,9 @@ const (
 // stepsGrace is how long the backfill waits after the cutover before it reads the cutover day, so records that arrive a little
 // late (the collector sends in batches) are copied. It is a variable for the tests.
 var stepsGrace = 2 * time.Minute
+
+// stepsLead is how far after the time of the server the view's cutover is (a variable for the tests).
+var stepsLead = time.Minute
 
 var (
 	mStepsDays = promauto.NewCounterVec(prometheus.CounterOpts{Name: "ambit_steps_backfill_days_total",
@@ -101,7 +105,7 @@ func stepsTimeSQL(t string) string { return "toDateTime64('" + t + "', 9, 'UTC')
 func stepsDDL(days int, cutover string) []string {
 	return []string{
 		`CREATE TABLE IF NOT EXISTS ` + stepsTable + ` (
-  ts DateTime64(9),
+  ts DateTime64(9, 'UTC'),
   actor String, actor_kind LowCardinality(String),
   email String, key_id String, agent LowCardinality(String), identity LowCardinality(String),
   groups String, ingress LowCardinality(String),
@@ -130,16 +134,18 @@ type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// stepsNow is the time of the ClickHouse server, as the view's cutover. A database object without QueryRowContext (the fake
+// stepsNow is the time of the ClickHouse server plus one minute, as the view's cutover. The lead covers the seconds between
+// reading the time and creating the view: a record of that time would be too new for the backfill and too early for the view.
+// The backfill waits for the cutover (and stepsGrace) before it reads anything, so it takes those records. A database object without QueryRowContext (the fake
 // of a unit test) gives the console's clock.
 func stepsNow(ctx context.Context, db execer) string {
 	if q, ok := db.(queryer); ok {
 		var s string
-		if q.QueryRowContext(ctx, `SELECT toString(now64(9, 'UTC'))`).Scan(&s) == nil {
+		if q.QueryRowContext(ctx, `SELECT toString(now64(9, 'UTC') + INTERVAL `+fmt.Sprint(int(stepsLead.Seconds()))+` SECOND)`).Scan(&s) == nil {
 			return s
 		}
 	}
-	return time.Now().UTC().Format(stepsTimeLayout)
+	return time.Now().UTC().Add(stepsLead).Format(stepsTimeLayout)
 }
 
 // ensureSteps creates ambit_steps_v1, its view and its state table, and sets the retention. Safe to run again: the view keeps
@@ -190,7 +196,7 @@ func stepsStatePut(ctx context.Context, db execer, key, value string) error {
 
 const (
 	stateFrom = "backfill_from" // the first time the backfill covers
-	stateDay  = "backfill_day"  // "<last finished day>|<cutover>": the checkpoint
+	stateDay  = "backfill_day"  // "<last finished day>|<cutover>|<days covered>": the checkpoint
 	stateDone = "backfill_done" // the cutover, when the whole backfill is finished
 )
 
@@ -221,7 +227,7 @@ func (a *Audit) StepsHistory(ctx context.Context) (since time.Time, filling, ok 
 //     inserted while it runs.
 //   - A finished day is written to the state table (the checkpoint). A run after a crash goes on after it. A day that is not
 //     finished is replaced, not added to: its rows are deleted first.
-//   - It waits stepsGrace after the cutover before it reads the cutover day.
+//   - It waits for the cutover and stepsGrace after it before it reads the first day (late records of any day).
 func (a *Audit) BackfillSteps(ctx context.Context, retentionDays int) error {
 	cut, cs, err := stepsCutover(ctx, a.DB)
 	if err != nil {
@@ -242,32 +248,32 @@ func (a *Audit) BackfillSteps(ctx context.Context, retentionDays int) error {
 	next := first
 	if v, err := stepsStateGet(ctx, a.DB, stateDay); err != nil {
 		return err
-	} else if day, c, ok := strings.Cut(v, "|"); ok && c == cs {
-		if t, err := time.Parse("2006-01-02", day); err == nil && !t.Before(first) {
+	} else if parts := strings.Split(v, "|"); len(parts) == 3 && parts[1] == cs && parts[2] == strconv.Itoa(n) { // a checkpoint of another span (the retention changed) starts again
+		if t, err := time.Parse("2006-01-02", parts[0]); err == nil && !t.Before(first) {
 			next = t.AddDate(0, 0, 1)
 		}
 	}
 	mStepsPending.Set(float64(max(0, int(cutDay.Sub(next).Hours()/24)+1)))
+	// Records of the last minutes before the cutover may still be on their way from the collector (it sends in batches), on any
+	// day the first copy reads: it starts when the grace has passed.
+	if wait := time.Until(cut.Add(stepsGrace)); wait > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
 	for day := next; !day.After(cutDay); day = day.AddDate(0, 0, 1) {
 		end := day.AddDate(0, 0, 1)
 		if cut.Before(end) {
 			end = cut
-		}
-		if day.Equal(cutDay) { // records of the cutover day may still be on their way from the collector
-			if wait := time.Until(cut.Add(stepsGrace)); wait > 0 {
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-time.After(wait):
-				}
-			}
 		}
 		rows, err := a.backfillDay(ctx, day, end, day.Equal(cutDay))
 		if err != nil {
 			mStepsDays.WithLabelValues("failed").Inc()
 			return fmt.Errorf("backfill of %s: %w", day.Format("2006-01-02"), err)
 		}
-		if err := stepsStatePut(ctx, a.DB, stateDay, day.Format("2006-01-02")+"|"+cs); err != nil {
+		if err := stepsStatePut(ctx, a.DB, stateDay, day.Format("2006-01-02")+"|"+cs+"|"+strconv.Itoa(n)); err != nil {
 			return err
 		}
 		mStepsDays.WithLabelValues("done").Inc()
@@ -284,6 +290,12 @@ func (a *Audit) BackfillSteps(ctx context.Context, retentionDays int) error {
 // at or after the cutover, so only the rows before it are deleted.
 func (a *Audit) backfillDay(ctx context.Context, day, end time.Time, cutoverDay bool) (int64, error) {
 	lo, hi := stepsTimeSQL(day.Format(stepsTimeLayout)), stepsTimeSQL(end.Format(stepsTimeLayout))
+	// ClickHouse goes on with an INSERT SELECT after its client has gone (the console restarted): wait until the copy of the
+	// run before has ended, or its last blocks would be added to the replacement.
+	var running uint64
+	if err := a.DB.QueryRowContext(ctx, `SELECT count() FROM system.processes WHERE is_initial_query AND startsWith(query, 'INSERT INTO `+stepsTable+` ')`).Scan(&running); err == nil && running > 0 {
+		return 0, fmt.Errorf("a copy of an earlier run is still running in ClickHouse; trying again later")
+	}
 	if cutoverDay {
 		if _, err := a.DB.ExecContext(ctx, `ALTER TABLE `+stepsTable+` DELETE WHERE ts >= `+lo+` AND ts < `+hi+` SETTINGS mutations_sync = 2`); err != nil {
 			return 0, err

@@ -232,6 +232,9 @@ func TestStepsBackfillCost(t *testing.T) {
 	if err := a.DB.QueryRowContext(ctx, "SELECT min(Timestamp), max(Timestamp), count() FROM otel_logs WHERE LogAttributes['ambit.kind'] = ''").Scan(&first, &last, &total); err != nil {
 		t.Fatal(err)
 	}
+	if err := ensureStepsAt(ctx, a.DB, 365, stepsEpoch); err != nil { // the table (and the view, which takes no record twice: the copy writes through the table)
+		t.Fatal(err)
+	}
 	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsTable); err != nil {
 		t.Fatal(err)
 	}

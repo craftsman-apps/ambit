@@ -57,8 +57,8 @@ func TestSessionsPeriod(t *testing.T) {
 }
 
 // A String parameter of the HTTP interface cannot hold a raw newline or tab.
-func TestChTextEscapesControlCharacters(t *testing.T) {
-	if got := chText("a\\b\nc\td\x00"); got != `a\\b\nc\td\0` {
+func TestChStringEscapesControlCharacters(t *testing.T) {
+	if got := chString("a\\b\nc\td\x00"); got != `a\\b\nc\td\0` {
 		t.Errorf("%q", got)
 	}
 }

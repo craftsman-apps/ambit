@@ -234,13 +234,13 @@ func TestStepsEveryGrouping(t *testing.T) {
 	mcpStep(t, a, stepsT0.Add(4*time.Minute), "ana@example.com", "time", "get_time", rec{"ambit.agent": "grok-bot"})
 	want := map[string]map[string]int{ // by -> value -> steps
 		"agent-run":      {"ana@example.com": 1, "grok-bot": 2, "bob@example.com": 1, "svc": 1},
-		"person":         {"ana@example.com": 3, "bob@example.com": 1}, // the call of "svc" has no email: in no person's list
-		"agent":          {"grok-bot": 2},
-		"key":            {"aaaaaaaaaaaa": 1},
+		"person":         {"ana@example.com": 3, "bob@example.com": 1, "": 1},
+		"agent":          {"grok-bot": 2, "": 3},
+		"key":            {"aaaaaaaaaaaa": 1, "": 4},
 		"client-session": {"c1": 1, "c2": 1, "": 3},
-		"provider":       {"mock": 1},
-		"server":         {"github": 1, "crm": 1, "time": 1},
-		"tool":           {"github · create_issue": 1, "crm · get_row": 1, "time · get_time": 1},
+		"provider":       {"mock": 1, "": 4},
+		"server":         {"github": 1, "crm": 1, "time": 1, "": 2},
+		"tool":           {"github · create_issue": 1, "crm · get_row": 1, "time · get_time": 1, " · ": 2},
 	}
 	// agent-run: the agent, else the key, else the person: step 2 has an agent too, so it is grok-bot's
 	for by, values := range want {
@@ -253,15 +253,8 @@ func TestStepsEveryGrouping(t *testing.T) {
 				t.Errorf("by %s: a row says group %q", by, s.Group)
 			}
 		}
-		wantTotal := 0
-		for _, n := range values {
-			wantTotal += n
-		}
-		if total != wantTotal {
-			t.Errorf("by %s: %d steps in all sessions, want %d (no step dropped or counted twice; a call without the attribute is in no group)", by, total, wantTotal)
-		}
-		if _, ok := got[""]; ok && by != "client-session" {
-			t.Errorf("by %s: the empty value is a group: %v", by, got)
+		if total != 5 {
+			t.Errorf("by %s: %d steps in all sessions, want 5 (no step dropped or counted twice)", by, total)
 		}
 		for v, n := range values {
 			if got[v] != n {
@@ -369,6 +362,7 @@ func TestStepsReplayAndAll(t *testing.T) {
 	g(3*time.Second, rec{"ambit.kind": "compression", "ambit.call_id": "c_1", "ambit.compress.part": "0", "ambit.compress.mode": "lossless", "ambit.compress.type": "json",
 		"ambit.compress.bytes_in": "9000", "ambit.compress.bytes_out": "4000", "ambit.compress.omitted": "0"})
 	g(13*time.Second, rec{"ambit.kind": "withheld", "ambit.call_id": "c_3", "ambit.withheld.reason": "masking-failed"})
+	g(time.Hour, rec{"ambit.kind": "masking", "ambit.call_id": "c_2", "ambit.masking.count": "9"}) // an hour after its call: not read (the reads end 5 minutes after the last step)
 	list := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&limit=200", 200)
 	var s1 SessionRow
 	for _, s := range list.Sessions {
@@ -635,6 +629,17 @@ func TestStepsBackfill(t *testing.T) {
 	if got := steps(); !equalCounts(got, want) {
 		t.Errorf("after a second run: %v", got)
 	}
+	// the first day of the copy is written to the state table once, not on every run
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsState+" DELETE WHERE key = '"+stateDone+"' SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.BackfillSteps(ctx, 365); err != nil {
+		t.Fatal(err)
+	}
+	var froms int
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsState+" WHERE key = '"+stateFrom+"'").Scan(&froms); err != nil || froms != 1 {
+		t.Errorf("%d state rows of the first day (%v), want 1", froms, err)
+	}
 	// ... and even a run without the "done" mark replaces the days instead of adding to them
 	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
 		t.Fatal(err)
@@ -769,23 +774,102 @@ func TestStepsBackfillWaitsForARunningCopy(t *testing.T) {
 	}
 }
 
-// A call without the key (or agent, or email) is in no group of that kind: the empty value would join the calls of every actor
-// that lacks it into one session.
-func TestStepsNoGroupForAMissingAttribute(t *testing.T) {
+// A call without the key (or agent, or email, or any identity) is in the group with the empty value, cut by actor: the empty value
+// alone would join the calls of every actor that lacks it into one session.
+func TestStepsEmptyGroupValueIsCutByActor(t *testing.T) {
 	a := stepsDB(t)
 	mux := stepsMux(a)
 	mcpStep(t, a, stepsT0, "ana@example.com", "github", "t1", nil)
 	mcpStep(t, a, stepsT0.Add(10*time.Minute), "bob@example.com", "github", "t2", nil) // another person, 10 minutes later: not ana's session
+	mcpStep(t, a, stepsT0.Add(11*time.Minute), "ana@example.com", "github", "t4", nil)
 	mcpStep(t, a, stepsT0.Add(time.Hour), "cy@example.com", "github", "t3", rec{"ambit.key_id": "kkkkkkkkkkkk"})
+	insertLog(t, a, stepsT0.Add(2*time.Hour), gwMCP("github", "t5", "tools/call", "", "401", rec{"ambit.identity": "invalid key"})) // no identity at all
 	ans := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&by=key&limit=200", 200)
-	if len(ans.Sessions) != 1 || ans.Sessions[0].Value != "kkkkkkkkkkkk" {
-		t.Errorf("by key: %+v", ans.Sessions)
+	var empty []SessionRow
+	for _, s := range ans.Sessions {
+		if s.Value == "" {
+			empty = append(empty, s)
+		}
 	}
-	if c := codeOf(mux, SessionAddress("key", "", stepsT0)); c != 404 {
-		t.Errorf("replay of the empty key: %d, want 404", c)
+	if len(ans.Sessions) != 4 || len(empty) != 3 { // ana (2 steps), bob, the unknown caller, and the key
+		t.Fatalf("by key: %+v", ans.Sessions)
 	}
-	// by client-session the calls without an ID stay, cut by actor: ana and bob are two sessions
-	if ans := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&by=client-session&limit=200", 200); len(ans.Sessions) != 3 {
-		t.Errorf("by client-session: %d sessions, want 3 (one for each actor)", len(ans.Sessions))
+	for _, s := range empty {
+		r := getJSON[SessionAnswer](t, mux, s.Address, 200)
+		if len(r.Steps) != int(s.Steps) {
+			t.Errorf("session of %s from %s: the list says %d steps, the replay %d", s.Value, s.Start, s.Steps, len(r.Steps))
+		}
+		for _, st := range r.Steps {
+			if st.Actor != r.Steps[0].Actor {
+				t.Errorf("the replay of the empty key has steps of two actors: %+v", r.Steps)
+			}
+		}
+	}
+	// the default list has the call of the caller with no identity too
+	def := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&limit=200", 200)
+	var none int
+	for _, s := range def.Sessions {
+		if s.Value == "" {
+			none += int(s.Steps)
+		}
+	}
+	if none != 1 {
+		t.Errorf("by agent-run: %d steps with no actor, want 1: %+v", none, def.Sessions)
+	}
+}
+
+// The view is replaced when the rules of its SELECT change (a console of an earlier release), and keeps its cutover.
+func TestStepsViewIsReplacedWhenItsRulesChange(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	cut, cs, err := stepsCutover(ctx, a.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// an older console: another SELECT (here: one that takes nothing) and another revision
+	for _, q := range []string{"ALTER TABLE " + stepsView + " MODIFY QUERY " + stepsSelect(" AND 1 = 0"), "ALTER TABLE " + stepsView + " MODIFY COMMENT '" + stepsCutoverTag + cs + stepsRevTag + "0123456789abcdef'"} {
+		if _, err := a.DB.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mcpStep(t, a, stepsT0, "x@x.com", "github", "before", nil)
+	if err := ensureStepsAt(ctx, a.DB, 365, stepsNow(ctx, a.DB)); err != nil { // the cutover argument is not used: the view exists
+		t.Fatal(err)
+	}
+	mcpStep(t, a, stepsT0.Add(time.Second), "x@x.com", "github", "after", nil)
+	var n int
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&n); err != nil || n != 1 {
+		t.Errorf("rows: %d (%v), want 1: the call before the replacement was not stored, the one after is", n, err)
+	}
+	cut2, _, rev, err := stepsCutoverRev(ctx, a.DB)
+	if err != nil || rev != stepsViewRevision() || !cut2.Equal(cut) {
+		t.Errorf("after: cutover %v (was %v), revision %q (%v)", cut2, cut, rev, err)
+	}
+}
+
+// Times that DateTime64(9) cannot hold, or that are after tomorrow, are refused with 400.
+func TestStepsRefusesTimesOutOfRange(t *testing.T) {
+	mux := stepsMux(&Audit{})
+	for _, q := range []string{"from=1900-01-01&to=1900-01-02", "from=2026-12-01&to=2300-01-01", "from=0001-01-01T00:00:00Z&to=2026-12-01"} {
+		if c := codeOf(mux, "/api/sessions?"+q); c != 400 {
+			t.Errorf("%s: %d, want 400", q, c)
+		}
+	}
+	if c := codeOf(mux, "/api/sessions/agent-run/_/0001-01-01T00:00:00.000000000Z"); c != 400 {
+		t.Errorf("a start in the year 1: %d, want 400", c)
+	}
+}
+
+// promptGuard is one word, as in GET /api/audit: the strongest action of any guard.
+func TestStepsPromptGuardIsOneWord(t *testing.T) {
+	a := stepsDB(t)
+	mux := stepsMux(a)
+	llmStep(t, a, stepsT0, "pg@x.com", "mock/echo", rec{"ambit.promptGuard": `["request:regex:allow","request:pii:mask"]`})
+	list := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay, 200)
+	if len(list.Sessions) != 1 {
+		t.Fatalf("%+v", list.Sessions)
+	}
+	if r := getJSON[SessionAnswer](t, mux, list.Sessions[0].Address, 200); len(r.Steps) != 1 || r.Steps[0].PromptGuard != "mask" {
+		t.Errorf("promptGuard: %+v", r.Steps)
 	}
 }

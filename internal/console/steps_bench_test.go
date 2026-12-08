@@ -35,6 +35,8 @@ const (
 	benchList24hOther = 2 * time.Second         // "0.5 to 2 s", for the groupings that are not in the sort order
 	benchList7dOther  = 8 * time.Second         // not in the design's table: the same limit as the actor grouping
 	benchReplay       = 300 * time.Millisecond  // "under 0.3 s"
+	benchList30d      = 20 * time.Second        // not in the design: the longest period the API allows, for the groupings that are in the sort order or not
+	benchMemoryMax    = 600 << 20               // any list: the chart's ClickHouse stops a query at about 1.2 GiB, of which its caches and code are half
 	benchMemoryOther  = 150 << 20               // "up to about 150 MB of memory" (24 h, not in the sort order); read from system.query_log when the test user may
 )
 
@@ -98,6 +100,30 @@ FROM numbers(2000)`, heavy.Unix())); err != nil {
 	t.Logf("seeded %d records (and 2,000 of the heavy session) in %v", 7*perDay, time.Since(start).Round(time.Second))
 }
 
+// seedStepsCron adds the actor that is hardest for the list: "cron-agent" runs every hour for 30 days, each run 1,000 calls in 1,000
+// seconds, with no session ID, so it has 720 cuts and 720,000 steps. Skipped when the database has it.
+func seedStepsCron(t *testing.T, a *Audit) {
+	t.Helper()
+	ctx := context.Background()
+	var n uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM otel_logs WHERE LogAttributes['ambit.agent'] = 'cron-agent'").Scan(&n); err != nil || n > 0 {
+		return
+	}
+	first := time.Now().UTC().Add(-30 * 24 * time.Hour).Truncate(time.Hour).Unix()
+	for off := 0; off < 720_000; off += 60_000 {
+		if _, err := a.DB.ExecContext(ctx, fmt.Sprintf(`INSERT INTO otel_logs (Timestamp, LogAttributes)
+WITH number + %d AS i
+SELECT toDateTime64(%d, 9, 'UTC') + toIntervalSecond(intDiv(i, 1000) * 3600 + i %% 1000),
+  map('jwt.email', 'cron@example.com', 'ambit.agent', 'cron-agent', 'ambit.identity', 'key', 'ambit.accessMode', 'enforce',
+  'http.status', '200', 'route', 'ambit/mcp', 'protocol', 'mcp', 'mcp.method.name', 'tools/call', 'mcp.target', 'github', 'gen_ai.tool.name', concat('tool_', toString(i %% 30)),
+  'ambit.call_id', concat('c_cron', toString(i)))
+FROM numbers(60000)`, off, first)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("seeded 720,000 steps of cron-agent (720 runs, no session ID)")
+}
+
 func TestSessionsQueryCost(t *testing.T) {
 	if os.Getenv("AMBIT_SAVINGS_BENCH") != "1" {
 		t.Skip("AMBIT_SAVINGS_BENCH is not 1")
@@ -109,9 +135,11 @@ func TestSessionsQueryCost(t *testing.T) {
 	if os.Getenv("AMBIT_STEPS_BENCH_SEEDED") == "1" {
 		a = OpenAudit(ClickHouse{Addr: os.Getenv("AMBIT_TEST_CLICKHOUSE_ADDR"), User: os.Getenv("AMBIT_TEST_CLICKHOUSE_USER"), Password: os.Getenv("AMBIT_TEST_CLICKHOUSE_PASSWORD"), Database: "steps_bench"})
 		t.Cleanup(func() { a.DB.Close() })
+		seedStepsCron(t, a)
 	} else {
 		a = clickhouseTestDB(t, "steps_bench")
 		seedStepsBench(t, a)
+		seedStepsCron(t, a)
 		if os.Getenv("AMBIT_STEPS_BENCH_SEED_ONLY") == "1" {
 			return
 		}
@@ -143,14 +171,19 @@ func TestSessionsQueryCost(t *testing.T) {
 		limit time.Duration
 	}
 	var results []result
-	for _, period := range []string{"24h", "7d"} {
+	for _, period := range []string{"24h", "7d", "30d"} {
 		for _, by := range []string{"agent-run", "person", "agent", "key", "client-session", "provider", "server", "tool"} {
+			if period == "30d" && slices.Contains([]string{"provider", "server", "tool"}, by) {
+				continue // at most 7 days
+			}
 			limit := benchList24hOther
 			switch {
 			case by == "agent-run" && period == "24h":
 				limit = benchList24hActor
 			case period == "7d":
 				limit = benchList7dActor // = benchList7dOther
+			case period == "30d":
+				limit = benchList30d
 			}
 			var ds []time.Duration
 			for i := 0; i < 3; i++ { // the first run is cold
@@ -178,6 +211,22 @@ func TestSessionsQueryCost(t *testing.T) {
 		}
 	}
 	results = append(results, result{"replay of 2,000 steps", ds, benchReplay})
+	// the replay of a session of the cron agent that is 6 days old (its steps and guard records are read between its first and last step)
+	order = append(order, "steps-old-list")
+	t6 := time.Now().UTC().Add(-6 * 24 * time.Hour).Truncate(time.Hour) // the runs start on the hour
+	old6 := getJSON[SessionsAnswer](t, mux, "/api/sessions?from="+t6.Format(time.RFC3339)+"&to="+t6.Add(2*time.Hour).Format(time.RFC3339)+"&q=cron-agent&limit=5", 200)
+	if len(old6.Sessions) == 0 || old6.Sessions[0].Steps < 500 {
+		t.Fatalf("the old session: %+v", old6.Sessions)
+	}
+	ds = nil
+	for i := 0; i < 3; i++ {
+		d, n := get(old6.Sessions[0].Address, fmt.Sprintf("steps-old-replay-%d", i))
+		ds = append(ds, d)
+		if i == 0 {
+			t.Logf("replay of a session 6 days old (%d steps): %v (cold), %d bytes", old6.Sessions[0].Steps, d.Round(time.Millisecond), n)
+		}
+	}
+	results = append(results, result{"replay of a session 6 days old", ds, benchReplay})
 	for _, r := range results {
 		m := medianOf(r.d)
 		t.Logf("RESULT %-34s median %7v  runs %v  limit %v", r.name, m.Round(time.Millisecond), r.d, r.limit)
@@ -208,6 +257,9 @@ WHERE type = 'QueryFinish' AND log_comment IN ('ambit-sessions-list', 'ambit-ses
 		c := order[i2]
 		i2++
 		t.Logf("QUERYLOG %-36s read_rows %9d read_bytes %11d memory %11d", c, rr, rb, mem)
+		if mem > benchMemoryMax {
+			t.Errorf("%s: %d bytes of memory, over %d", c, mem, benchMemoryMax)
+		}
 		if mem > benchMemoryOther && (strings.HasPrefix(c, "steps-24h-server-") || strings.HasPrefix(c, "steps-24h-tool-") || strings.HasPrefix(c, "steps-24h-provider-")) {
 			t.Errorf("%s: %d bytes of memory, over the %d of design 2.5", c, mem, benchMemoryOther)
 		}

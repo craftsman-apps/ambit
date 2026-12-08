@@ -39,40 +39,45 @@ const (
 // inside the value are one session, so two actors that send the same client session ID are two sessions.
 type sessionGroup struct {
 	expr       string
-	valid      string // a condition (with a leading AND): the calls that have the attribute the list is grouped by
 	actorGroup bool
 	wide       bool // not in the sort order of the table: the period is at most sessionsWideDays and the sort may use the disk
 }
 
-// A call without the attribute (no key ID, no agent, no server) is in no group: the empty value would join the calls of all
-// the actors that lack it into one session. client-session keeps them: its sessions are cut by actor.
+// A call without the attribute (no key ID, no agent, no server) is in the group with the empty value. That group is cut by actor,
+// like client-session: the empty value alone would join the calls of all the actors that lack it into one session.
 var sessionGroups = map[string]sessionGroup{
-	"agent-run":      {expr: "actor", valid: " AND actor != ''", actorGroup: true},
-	"person":         {expr: "email", valid: " AND email != ''", actorGroup: true},
-	"agent":          {expr: "agent", valid: " AND agent != ''", actorGroup: true},
-	"key":            {expr: "key_id", valid: " AND key_id != ''", actorGroup: true},
+	"agent-run":      {expr: "actor", actorGroup: true},
+	"person":         {expr: "email", actorGroup: true},
+	"agent":          {expr: "agent", actorGroup: true},
+	"key":            {expr: "key_id", actorGroup: true},
 	"client-session": {expr: "client_session"},
-	"provider":       {expr: "provider", valid: " AND provider != ''", wide: true},
-	"server":         {expr: "server", valid: " AND server != ''", wide: true},
-	"tool":           {expr: "concat(server, ' · ', tool)", valid: " AND server != '' AND tool != ''", wide: true},
+	"provider":       {expr: "provider", wide: true},
+	"server":         {expr: "server", wide: true},
+	"tool":           {expr: "concat(server, ' · ', tool)", wide: true},
 }
 
 // The columns of the search text (email, agent, key_id, tool) are carried only when there is a search: the fewer columns, the less memory.
-// sessionsSQL cuts the steps of the period into sessions and sums each one. {grp}, {pact}, {cols}, {valid}, {having} and {hits} are fixed
-// text of this file; everything else is a parameter. Filters on the outcome and on the search text are in HAVING: they never change
-// where a session starts or ends.
+// sessionsSQL cuts the steps of the period into sessions and sums each one. {grp}, {pact}, {cols}, {cuts}, {sid}, {join}, {having} and
+// {hits} are fixed text of this file; everything else is a parameter. Filters on the outcome and on the search text are in HAVING:
+// they never change where a session starts or ends.
 //
 // A step with a client session ID is in the session of that ID. A step without one is cut by the gap from the step before it among
-// the steps without an ID of the same group, entrance and actor (a partition): "cuts" holds, for each partition, the times at which a
-// new session starts (the step is more than {gap} seconds after the one before it); the session number of a step is the number of
-// cuts at or before it. So a model call that has an ID and a tool call that has none, of one agent, do not cut each other into
-// single-step sessions. Cutting with arrays and a join, not with window functions, keeps the memory flat: the window version held
-// 560 MiB for 7 days (a 1,536 MiB ClickHouse stops at about 1.2 GiB, caches and code included), this one 80 MiB (docs/performance.md).
+// the steps without an ID of the same group, entrance and actor (a partition): "cuts" has the times at which a session of the
+// partition starts (its first step, and each step more than {gap} seconds after the one before it); the session of a step is the
+// last cut at or before it. So a model call that has an ID and a tool call that has none, of one agent, do not cut each other into
+// single-step sessions. Window functions were measured first: 560 MiB for 7 days, over the memory of the chart's ClickHouse
+// (docs/performance.md). Two ways to find the last cut, by what was measured:
+//   - sessionsCutsASOF, for a grouping by actor (agent-run, person, agent, key, client-session; up to 30 days): an ASOF join with
+//     the cuts, one row each. Nothing is copied to the steps, so the memory does not grow with the number of cuts of an actor (an
+//     agent that runs every hour has 720 in 30 days: 120 MiB, against 620 MiB with arrays). With the 33,000 partitions of a 7-day list by tool it was
+//     slower and used more (19 s and 1.3 GiB, against 5 s and 385 MiB).
+//   - sessionsCutsArrays, for server, tool and provider (up to 7 days, many partitions with a few cuts each): the cuts of a
+//     partition are an array that each step counts in.
 const sessionsSQL = `WITH cuts AS (
-  SELECT grp, ingress, pact, arrayFilter((x, d) -> d > {gap:UInt32} * 1000000000, st, arrayDifference(st)) AS cuts
+  SELECT grp, ingress, pact, {cuts}
   FROM (SELECT {grp} AS grp, ingress, {pact} AS pact, arraySort(groupArray(toUnixTimestamp64Nano(ts))) AS st
         FROM ` + stepsTable + `
-        WHERE ts >= {from:DateTime64(9, 'UTC')} AND ts < {to:DateTime64(9, 'UTC')} AND client_session = ''{valid}
+        WHERE ts >= {from:DateTime64(9, 'UTC')} AND ts < {to:DateTime64(9, 'UTC')} AND client_session = ''
         GROUP BY grp, ingress, pact))
 SELECT grp, argMin(actor_kind, ts) AS kind_of, min(actor) AS actor_min, min(ts) AS started, max(ts) AS ended, count() AS steps,
        countIf(kind = 'llm') AS model_calls, countIf(kind = 'mcp') AS tool_calls,
@@ -81,17 +86,28 @@ SELECT grp, argMin(actor_kind, ts) AS kind_of, min(actor) AS actor_min, min(ts) 
        groupUniqArrayIf(3)(server, server != '') AS servers, groupUniqArrayIf(3)(model, model != '') AS models,
        argMin(session_source, ts) AS source{hits}
 FROM (
-  SELECT s.*, if(s.client_session != '', 0, arrayCount(x -> x <= toUnixTimestamp64Nano(s.ts), c.cuts)) AS sid
-  FROM (SELECT ts, actor, actor_kind, ingress, client_session, session_source, kind, model, server, outcome, input_tokens, output_tokens{cols},
+  SELECT s.*, if(s.client_session != '', 0, {sid}) AS sid
+  FROM (SELECT ts, toUnixTimestamp64Nano(ts) AS tns, actor, actor_kind, ingress, client_session, session_source, kind, model, server, outcome, input_tokens, output_tokens{cols},
                {grp} AS grp, {pact} AS pact
         FROM ` + stepsTable + `
-        WHERE ts >= {from:DateTime64(9, 'UTC')} AND ts < {to:DateTime64(9, 'UTC')}{valid}) AS s
-  LEFT JOIN cuts AS c ON s.grp = c.grp AND s.ingress = c.ingress AND s.pact = c.pact
+        WHERE ts >= {from:DateTime64(9, 'UTC')} AND ts < {to:DateTime64(9, 'UTC')}) AS s
+  {join} cuts AS c ON s.grp = c.grp AND s.ingress = c.ingress AND s.pact = c.pact{asof}
 )
 GROUP BY grp, ingress, pact, client_session, sid
 {having}
 ORDER BY ended DESC, started DESC, grp ASC, actor_min ASC
 LIMIT {limit:UInt32} OFFSET {offset:UInt32}`
+
+// The two ways to find the cut of a step (see sessionsSQL): the cuts column or rows of the CTE, the expression of the session, the join.
+const (
+	sessionsCutsASOF   = `arrayJoin(arrayFilter((x, d, i) -> i = 1 OR d > {gap:UInt32} * 1000000000, st, arrayDifference(st), arrayEnumerate(st))) AS cut`
+	sessionsSidASOF    = `c.cut`
+	sessionsJoinASOF   = `ASOF LEFT JOIN`
+	sessionsOnASOF     = ` AND s.tns >= c.cut`
+	sessionsCutsArrays = `arrayFilter((x, d) -> d > {gap:UInt32} * 1000000000, st, arrayDifference(st)) AS cuts`
+	sessionsSidArrays  = `arrayCount(x -> x <= s.tns, c.cuts)`
+	sessionsJoinArrays = `LEFT JOIN`
+)
 
 // sessionsHits counts the steps that contain the search text (a case-insensitive text match, never a pattern).
 const sessionsHits = `,
@@ -259,14 +275,15 @@ func sessionsPeriod(q map[string][]string, now time.Time) (from, to time.Time, e
 	if !from.Before(to) {
 		return from, to, errors.New("from must be before to")
 	}
+	if !timeInRange(from, now) || !timeInRange(to, now) {
+		return from, to, errors.New("from and to are between 1970 and tomorrow")
+	}
 	return from, to, nil
 }
 
-// chText writes a String parameter value for the HTTP interface: the text format escapes the backslash and the control
-// characters (a raw newline ends the value, "only 11 of 26 bytes was parsed"). chString (audit.go) does the backslash only, which is
-// enough for the fields of the Audit page, where control characters are refused; a value of a session may be any text of a step.
-func chText(v string) string {
-	return strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\r", `\r`, "\t", `\t`, "\b", `\b`, "\f", `\f`, "\x00", `\0`).Replace(v)
+// timeInRange is true for a time ClickHouse's DateTime64(9) holds and the table can have: from 1970 to a day after now.
+func timeInRange(t, now time.Time) bool {
+	return !t.Before(time.Unix(0, 0)) && !t.After(now.Add(24*time.Hour))
 }
 
 func chStamp(t time.Time) string { return t.UTC().Format(stepsCHTime) }
@@ -390,9 +407,9 @@ func (a *Audit) sessionsList(w http.ResponseWriter, r *http.Request, _ Session) 
 
 // sessions runs sessionsSQL. It asks for one row more than limit to tell if another page exists.
 func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, to time.Time, outcome, search string, limit, offset int) ([]SessionRow, bool, error) {
-	pact := "''"
-	if !g.actorGroup {
-		pact = "actor"
+	pact := "actor"
+	if g.actorGroup { // a group value that is empty is cut by actor
+		pact = "if(" + g.expr + " = '', actor, '')"
 	}
 	having, hits, cols := "", "", ""
 	var conds []string
@@ -410,10 +427,14 @@ func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, t
 	if len(conds) > 0 {
 		having = "HAVING " + strings.Join(conds, " AND ")
 	}
-	query := strings.NewReplacer("{grp}", g.expr, "{pact}", pact, "{having}", having, "{hits}", hits, "{cols}", cols, "{valid}", g.valid).Replace(sessionsSQL)
+	cuts, sid, join, asof := sessionsCutsASOF, sessionsSidASOF, sessionsJoinASOF, sessionsOnASOF
+	if g.wide {
+		cuts, sid, join, asof = sessionsCutsArrays, sessionsSidArrays, sessionsJoinArrays, ""
+	}
+	query := strings.NewReplacer("{cuts}", cuts, "{sid}", sid, "{join}", join, "{asof}", asof, "{grp}", g.expr, "{pact}", pact, "{having}", having, "{hits}", hits, "{cols}", cols).Replace(sessionsSQL)
 	params := clickhouse.Parameters{"gap": strconv.Itoa(sessionGapSeconds), "from": chStamp(from), "to": chStamp(to), "limit": strconv.Itoa(limit + 1), "offset": strconv.Itoa(offset)}
 	if search != "" {
-		params["q"] = chText(search)
+		params["q"] = chString(search)
 	}
 	// The window functions sort the period; the sort and the grouping may use the disk after 64 MiB, and two threads read the period (each thread holds its own blocks) (design 2.5 asks for it for
 	// server, tool and provider, which are not in the sort order of the table; the others are in the same bounds).
@@ -496,6 +517,10 @@ func (a *Audit) sessionReplay(w http.ResponseWriter, r *http.Request, _ Session)
 		writeErr(w, http.StatusBadRequest, "the start of the address is a time like 2026-12-01T10:00:00.000000000Z")
 		return
 	}
+	if !timeInRange(start, time.Now()) {
+		writeErr(w, http.StatusBadRequest, "the start of the address is between 1970 and tomorrow")
+		return
+	}
 	all := q.Get("all") == "1"
 	if v := q.Get("all"); v != "" && v != "1" && v != "0" {
 		writeErr(w, http.StatusBadRequest, "all is 1 or 0")
@@ -569,19 +594,20 @@ func (a *Audit) session(ctx context.Context, group string, g sessionGroup, value
 	}
 	cols := stepColumns + `, ` + g.expr + ` AS g`
 	// The step the session starts with names its actor, ingress and client session (the first by actor if two share the instant).
-	first, err := run(`SELECT `+cols+` FROM `+stepsTable+` WHERE ts = {start:DateTime64(9, 'UTC')} AND `+g.expr+` = {value:String}`+g.valid+` ORDER BY actor, client_session, call_id LIMIT 1`,
-		clickhouse.Parameters{"start": chStamp(start), "value": chText(value)})
+	first, err := run(`SELECT `+cols+` FROM `+stepsTable+` WHERE ts = {start:DateTime64(9, 'UTC')} AND `+g.expr+` = {value:String} ORDER BY actor, client_session, call_id LIMIT 1`,
+		clickhouse.Parameters{"start": chStamp(start), "value": chString(value)})
 	if err != nil || len(first) == 0 {
 		return nil, false, err
 	}
 	head := first[0]
 	where := ` AND ingress = {ingress:String} AND client_session = {cs:String}`
-	params := clickhouse.Parameters{"start": chStamp(start), "value": chText(value), "ingress": chText(head.Ingress), "cs": chText(head.ClientSession), "cap": strconv.Itoa(sessionStepsCap + 1)}
-	if !g.actorGroup {
+	params := clickhouse.Parameters{"start": chStamp(start), "end": chStamp(start.AddDate(0, 0, sessionsMaxDays)), "value": chString(value), "ingress": chString(head.Ingress), "cs": chString(head.ClientSession), "cap": strconv.Itoa(sessionStepsCap + 1)}
+	byActor := !g.actorGroup || value == "" // a group value that is empty is cut by actor (see sessionsSQL)
+	if byActor {
 		where += ` AND actor = {actor:String}`
-		params["actor"] = chText(head.Actor)
+		params["actor"] = chString(head.Actor)
 	}
-	steps, err := run(`SELECT `+cols+` FROM `+stepsTable+` WHERE ts >= {start:DateTime64(9, 'UTC')} AND `+g.expr+` = {value:String}`+where+` ORDER BY ts, call_id LIMIT {cap:UInt32}`, params)
+	steps, err := run(`SELECT `+cols+` FROM `+stepsTable+` WHERE ts >= {start:DateTime64(9, 'UTC')} AND ts < {end:DateTime64(9, 'UTC')} AND `+g.expr+` = {value:String}`+where+` ORDER BY ts, call_id LIMIT {cap:UInt32}`, params)
 	if err != nil {
 		return nil, false, err
 	}
@@ -601,9 +627,9 @@ func (a *Audit) session(ctx context.Context, group string, g sessionGroup, value
 	ans := &SessionAnswer{Group: group, Value: value, Start: firstTs.Format(sessionTime), End: lastTs.Format(sessionTime), All: all, Truncated: truncated}
 	if all {
 		// every call of the same actor in the whole minutes from the first to the last step
-		actorCond, p := ` `+g.expr+` = {value:String}`, clickhouse.Parameters{"value": chText(value)}
-		if !g.actorGroup {
-			actorCond, p = ` actor = {actor:String}`, clickhouse.Parameters{"actor": chText(head.Actor)}
+		actorCond, p := ` `+g.expr+` = {value:String}`, clickhouse.Parameters{"value": chString(value)}
+		if byActor {
+			actorCond, p = ` actor = {actor:String}`, clickhouse.Parameters{"actor": chString(head.Actor)}
 		}
 		p["from"], p["to"], p["cap"] = chStamp(firstTs.Truncate(time.Minute)), chStamp(lastTs.Truncate(time.Minute).Add(time.Minute)), strconv.Itoa(sessionStepsCap+1)
 		steps, err = run(`SELECT `+cols+` FROM `+stepsTable+` WHERE ts >= {from:DateTime64(9, 'UTC')} AND ts < {to:DateTime64(9, 'UTC')} AND`+actorCond+` ORDER BY ts, call_id LIMIT {cap:UInt32}`, p)
@@ -615,34 +641,47 @@ func (a *Audit) session(ctx context.Context, group string, g sessionGroup, value
 		}
 		for i := range steps {
 			s := &steps[i]
-			in := s.g == value && s.Ingress == head.Ingress && s.ClientSession == head.ClientSession && !s.ts.Before(firstTs) && !s.ts.After(lastTs) && (g.actorGroup || s.Actor == head.Actor)
+			in := s.g == value && s.Ingress == head.Ingress && s.ClientSession == head.ClientSession && !s.ts.Before(firstTs) && !s.ts.After(lastTs) && (!byActor || s.Actor == head.Actor)
 			s.InSession = &in
 		}
 	}
-	if err := a.addStepGuards(ctx, steps, firstTs); err != nil {
+	// the guard's records come seconds after their call: read the minutes of the steps, not everything since the start (design 2.5)
+	lo, hi := steps[0].ts, steps[0].ts
+	for _, s := range steps {
+		if s.ts.Before(lo) {
+			lo = s.ts
+		}
+		if s.ts.After(hi) {
+			hi = s.ts
+		}
+	}
+	if err := a.addStepGuards(ctx, steps, lo.Add(-time.Minute), hi.Add(guardRecordLag)); err != nil {
 		return nil, false, err
 	}
 	ans.Steps = steps
 	return ans, true, nil
 }
 
+// guardRecordLag is how long after a call its guard's records are read for (they are written a few seconds after it).
+const guardRecordLag = 5 * time.Minute
+
 // addStepGuards reads the guard's records of the steps, joined by the call ID (the same reading and the same rule as the Audit
 // page: a record without the caller's email is never tied to a person). A step without a call ID (a model call) has none.
-func (a *Audit) addStepGuards(ctx context.Context, steps []SessionStep, from time.Time) error {
+func (a *Audit) addStepGuards(ctx context.Context, steps []SessionStep, from, to time.Time) error {
 	calls := make([]Call, len(steps))
 	for i := range steps {
 		calls[i] = Call{CallID: steps[i].CallID, Email: steps[i].Email}
 	}
-	if err := a.addCompression(ctx, "", from, calls); err != nil {
+	if err := a.addCompression(ctx, "", from, to, calls); err != nil {
 		return err
 	}
-	if err := a.addInjection(ctx, "", from, calls); err != nil {
+	if err := a.addInjection(ctx, "", from, to, calls); err != nil {
 		return err
 	}
-	if err := a.addMasking(ctx, "", from, calls); err != nil {
+	if err := a.addMasking(ctx, "", from, to, calls); err != nil {
 		return err
 	}
-	if err := a.addWithheld(ctx, "", from, calls); err != nil {
+	if err := a.addWithheld(ctx, "", from, to, calls); err != nil {
 		return err
 	}
 	for i, c := range calls {

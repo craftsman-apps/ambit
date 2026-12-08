@@ -45,6 +45,10 @@ const (
 // callDurationSQL reads the gateway's duration ("123ms") as whole milliseconds; 0 when it is absent.
 const callDurationSQL = `toUInt64OrZero(extract(LogAttributes['duration'], '^[0-9]+'))`
 
+// callRowsSQL selects the records that are a call, as Usage and Sessions count them: a gateway record (not a guard's), and a
+// model request or a tool call (not a protocol message).
+const callRowsSQL = `LogAttributes['ambit.kind'] = '' AND LogAttributes['mcp.method.name'] IN ('', 'tools/call')`
+
 // callKindSQL is the kind of a call row (also the kind of a step, steps_store.go); it needs c_method and c_call_model.
 const callKindSQL = `multiIf(c_method = 'tools/call', 'mcp',
                LogAttributes['url.path'] = '/v1/models', 'other',
@@ -89,7 +93,7 @@ SELECT toDate(Timestamp, 'UTC') AS day,
        countIf(c_dur <= 2000) AS lat_le_2000,
        countIf(c_dur <= 10000) AS lat_le_10000
 FROM otel_logs
-WHERE LogAttributes['ambit.kind'] = '' AND LogAttributes['mcp.method.name'] IN ('', 'tools/call')` + where + `
+WHERE ` + callRowsSQL + where + `
 GROUP BY day, kind, email, subject, groups, identity, key_id, agent, ingress, platform_declared, model, router, server, tool, outcome`)
 }
 

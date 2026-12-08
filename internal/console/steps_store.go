@@ -2,7 +2,9 @@ package console
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -38,6 +40,7 @@ const (
 	stepsState = "ambit_steps_state_v1"
 	// stepsCutoverTag starts the comment of the view; the rest is the cutover, UTC, as ClickHouse prints it.
 	stepsCutoverTag = "cutover="
+	stepsRevTag     = ";rev="
 	stepsTimeLayout = "2006-01-02 15:04:05.999999999"
 	// stepsBackfillDays is how far back the backfill copies (the retention, when it is shorter).
 	stepsBackfillDays = 30
@@ -86,14 +89,32 @@ SELECT Timestamp AS ts,
        ` + callOutcomeSQL + ` AS outcome,
        LogAttributes['ambit.refusal'] AS refusal, LogAttributes['ambit.limit'] AS limit_hit,
        c_status AS status, toInt32OrZero(LogAttributes['mcp.error.code']) AS mcp_error_code,
-       LogAttributes['ambit.promptGuard'] AS prompt_guard,
+       ` + promptGuardSQL + ` AS prompt_guard,
        toUInt32(least(c_dur, 4294967295)) AS duration_ms,
        toUInt32OrZero(LogAttributes['gen_ai.usage.input_tokens']) AS input_tokens,
        toUInt32OrZero(LogAttributes['gen_ai.usage.output_tokens']) AS output_tokens,
        toUInt32OrZero(LogAttributes['ambit.request_bytes']) AS request_bytes,
        LogAttributes['ambit.call_id'] AS call_id, LogAttributes['span.id'] AS span_id
 FROM otel_logs
-WHERE LogAttributes['ambit.kind'] = '' AND LogAttributes['mcp.method.name'] IN ('', 'tools/call')` + where)
+WHERE ` + callRowsSQL + where)
+}
+
+// stepsViewSelect is the SELECT of the view: the calls from the cutover on.
+func stepsViewSelect(cutover string) string {
+	return stepsSelect(" AND Timestamp >= " + stepsTimeSQL(cutover))
+}
+
+// stepsViewRevision is a short hash of the view's SELECT, kept in its comment after the cutover (like callsViewRevision for the
+// Usage view, #565): the view stores the class of a call when its record arrives, so a change of the shared rules (refused,
+// failed, kind, the guard's words) must reach the view of an installed console too.
+func stepsViewRevision() string {
+	h := sha256.Sum256([]byte(stepsViewSelect("{cutover}")))
+	return hex.EncodeToString(h[:8])
+}
+
+// stepsViewComment is the comment of the view: "cutover=<time>;rev=<hash>".
+func stepsViewComment(cutover string) string {
+	return stepsCutoverTag + cutover + stepsRevTag + stepsViewRevision()
 }
 
 // stepsCutoverSQL is a ClickHouse time literal of one cutover or bound.
@@ -122,7 +143,7 @@ ORDER BY (actor, ts)
 TTL toDateTime(ts) + INTERVAL ` + fmt.Sprint(days) + ` DAY`,
 		`CREATE TABLE IF NOT EXISTS ` + stepsState + ` (key String, value String, at DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY (key, at)`,
 		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + stepsView + ` TO ` + stepsTable + ` AS
-` + stepsSelect(" AND Timestamp >= "+stepsTimeSQL(cutover)) + ` COMMENT '` + stepsCutoverTag + cutover + `'`,
+` + stepsViewSelect(cutover) + ` COMMENT '` + stepsViewComment(cutover) + `'`,
 	}
 }
 
@@ -174,24 +195,56 @@ func ensureStepsAt(ctx context.Context, db execer, days int, cutover string) err
 			return fmt.Errorf("%s: %w", strings.SplitN(q, "\n", 2)[0], err)
 		}
 	}
+	return ensureStepsView(ctx, db)
+}
+
+// ensureStepsView replaces the SELECT of the view when the revision in its comment is not the console's, keeping the cutover.
+// Rows in the table keep the class they were stored with; new rows follow the new rules. ALTER ... MODIFY QUERY is one step, so
+// no record is missed. A database object without QueryRowContext (the fake of a unit test) is not checked.
+func ensureStepsView(ctx context.Context, db execer) error {
+	q, ok := db.(queryer)
+	if !ok {
+		return nil
+	}
+	_, cs, rev, err := stepsCutoverRev(ctx, q)
+	if err != nil {
+		return err
+	}
+	want := stepsViewRevision()
+	if rev == want {
+		return nil
+	}
+	slog.Info("replacing the SELECT of the steps view", "view", stepsView, "from", rev, "to", want)
+	for _, s := range []string{"ALTER TABLE " + stepsView + " MODIFY QUERY " + stepsViewSelect(cs), "ALTER TABLE " + stepsView + " MODIFY COMMENT '" + stepsViewComment(cs) + "'"} {
+		if _, err := db.ExecContext(ctx, s); err != nil {
+			return fmt.Errorf("%s: %w", strings.SplitN(s, "\n", 2)[0], err)
+		}
+	}
 	return nil
 }
 
 // stepsCutover reads the cutover from the comment of the view: the time its records start.
 func stepsCutover(ctx context.Context, db queryer) (time.Time, string, error) {
+	t, cs, _, err := stepsCutoverRev(ctx, db)
+	return t, cs, err
+}
+
+// stepsCutoverRev also gives the revision of the view's SELECT ("" for a comment without one).
+func stepsCutoverRev(ctx context.Context, db queryer) (time.Time, string, string, error) {
 	var c string
 	if err := db.QueryRowContext(ctx, `SELECT comment FROM system.tables WHERE database = currentDatabase() AND name = '`+stepsView+`'`).Scan(&c); err != nil {
-		return time.Time{}, "", fmt.Errorf("read the cutover of %s: %w", stepsView, err)
+		return time.Time{}, "", "", fmt.Errorf("read the cutover of %s: %w", stepsView, err)
 	}
-	s, ok := strings.CutPrefix(c, stepsCutoverTag)
+	rest, ok := strings.CutPrefix(c, stepsCutoverTag)
 	if !ok {
-		return time.Time{}, "", fmt.Errorf("the comment of %s has no cutover: %q", stepsView, c)
+		return time.Time{}, "", "", fmt.Errorf("the comment of %s has no cutover: %q", stepsView, c)
 	}
+	s, rev, _ := strings.Cut(rest, stepsRevTag)
 	t, err := time.ParseInLocation(stepsTimeLayout, s, time.UTC)
 	if err != nil {
-		return time.Time{}, "", fmt.Errorf("the cutover of %s: %w", stepsView, err)
+		return time.Time{}, "", "", fmt.Errorf("the cutover of %s: %w", stepsView, err)
 	}
-	return t, s, nil
+	return t, s, rev, nil
 }
 
 // state reads the latest value of a key of the state table; "" when it has none.
@@ -254,8 +307,14 @@ func (a *Audit) BackfillSteps(ctx context.Context, retentionDays int) error {
 	n := min(stepsBackfillDays, retentionDays)
 	cutDay := cut.Truncate(24 * time.Hour)
 	first := cutDay.AddDate(0, 0, -n) // n whole days back from the cutover need the UTC day n days before it too
-	if err := stepsStatePut(ctx, a.DB, stateFrom, first.Format(stepsTimeLayout)+"|"+cs); err != nil {
+	// written once, not on every retry (the state table has no TTL)
+	wantFrom := first.Format(stepsTimeLayout) + "|" + cs
+	if have, err := stepsStateGet(ctx, a.DB, stateFrom); err != nil {
 		return err
+	} else if have != wantFrom {
+		if err := stepsStatePut(ctx, a.DB, stateFrom, wantFrom); err != nil {
+			return err
+		}
 	}
 	next := first
 	if v, err := stepsStateGet(ctx, a.DB, stateDay); err != nil {

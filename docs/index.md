@@ -1,6 +1,7 @@
 ---
-title: Ambit documentation
-description: The enterprise control proxy for AI agents. Give each agent an owner, allowed tools, an audit trail, and a kill switch.
+title: "Ambit documentation: open-source MCP gateway and LLM gateway"
+sidebar_label: Ambit documentation
+description: Open-source MCP and LLM gateway for Kubernetes. Each agent gets an owner, allowed tools, an audit trail (off by default) and a kill switch (experimental).
 slug: /
 ---
 
@@ -8,9 +9,11 @@ slug: /
 
 **The enterprise control proxy for AI agents.** Give each agent an owner, allowed tools, an audit trail, and a kill switch.
 
-Ambit is built on agentgateway: a self-hosted control proxy that helps a company monitor, limit and audit the AI agents that call its tools. Each agent has an owner, a list of the tools it may use, and its own keys. With audit turned on (it is off by default), every call is recorded with the agent and its owner, and an admin can export evidence of a stop. An admin, or the owner of a person's agent, can stop the agent. Agents on hosted platforms that can call an HTTPS MCP address with an API key in the `x-api-key` or `Authorization: Bearer` header (the guides cover Grok Bot and Copilot Studio as examples) can connect through an optional public front door. Agents and the front door are experimental in 0.7.x, and the request shapes are tested on a test cluster, not yet with a live platform account.
+Ambit is an open-source control proxy for AI agents, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (off by default) and a kill switch (experimental).
 
 Ambit is a self-hosted gateway, built on agentgateway, ToolHive and other open-source projects, that controls a company's use of AI. It decides who may use which AI models and which work apps (through MCP), sets spending limits, keeps an audit record, and removes access when someone leaves the company.
+
+Ambit is built on agentgateway: a self-hosted control proxy that helps a company monitor, limit and audit the AI agents that call its tools. Each agent has an owner, a list of the tools it may use, and its own keys. With audit turned on (it is off by default, and delivery of records is best effort), every call is recorded with the agent and its owner, and an admin can export evidence of a stop. An admin, or the owner of a person's agent, can stop the agent (experimental). Agents on hosted platforms that can call an HTTPS MCP address with an API key in the `x-api-key` or `Authorization: Bearer` header (the guides cover Grok Bot and Copilot Studio as examples) can connect through an optional public front door. Agents and the front door are experimental in 0.7.x, and the request shapes are tested on a test cluster, not yet with a live platform account.
 
 [agentgateway](https://agentgateway.dev) handles the traffic and [ToolHive](https://github.com/stacklok/toolhive) runs the MCP servers. Ambit adds identity-provider access rules, a console, per-person app sign-in, budgets, audit and offboarding, in one Helm chart.
 
@@ -59,8 +62,10 @@ without the caller (issue #87); records written before the upgrade to 0.4.0 stay
 
 ## Next steps
 
+- [What is an MCP gateway?](mcp-gateway.md): the idea, how it differs from an API gateway and an LLM gateway, and 10 questions to ask any MCP gateway. The [FAQ](/faq) has short answers.
 - [Quick start](quick-start.md): install Ambit on a laptop with kind, add a free model and make a first call.
 - [Concepts](concepts.md): the Ambit objects and how a request is checked.
 - [Install on your cluster](install.md): single sign-on, TLS, your own ClickHouse and Valkey, Argo CD and a production checklist.
 - Guides: [connect your coding agents](guides/coding-tools.md), [models per team](guides/models-per-team.md), [MCP servers with per-person sign-in](guides/mcp-apps.md), [asking for an MCP app and approving it](guides/request-an-app.md), [Claude Desktop with Ambit's models](guides/claude-desktop.md), [Claude Desktop with MCP tools](guides/claude-desktop-mcp.md), [spending limits](guides/spending-limits.md), [offboarding](guides/someone-leaves.md), [a quarterly access review](guides/access-review.md), [turning Ambit on without blocking anyone](guides/audit-only.md), [running agents in a sandbox such as OpenShell](guides/sandbox-openshell.md), and [connecting an OAuth MCP client](guides/oauth-mcp-client.md) (experimental).
+- Use cases: [audit AI agent tool calls](use-cases/audit-ai-agent-tool-calls.md), [offboard people and their AI agents (experimental for agents)](use-cases/offboard-people-and-ai-agents.md), [control AI spend by team](use-cases/control-ai-spend-by-team.md), and [map Ambit to SOC 2, ISO 27001 and EU AI Act controls](use-cases/soc2-iso-27001-eu-ai-act-mapping.md) (a mapping, not a certificate).
 - Reference: [Models and providers](providers.md), [Personal API keys](api-keys.md), [The public front door](front-door.md) (experimental), [Agents](agents.md) (experimental), [OAuth sign-in for hosted MCP clients](oauth.md) (experimental), [MCP servers and apps](presets.md), [Budgets](budgets.md), [Model routing](routing.md), [Savings](savings.md), [Offboarding](offboarding.md), [Alerts](alerts.md), [Compliance and audits](compliance.md) and [Upgrading](upgrading.md).

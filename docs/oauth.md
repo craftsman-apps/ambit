@@ -1,3 +1,9 @@
+---
+title: OAuth sign-in for hosted MCP clients (experimental)
+sidebar_label: OAuth sign-in for hosted MCP clients
+description: How a hosted AI platform that cannot send a fixed key signs a person in with OAuth, using Ory Hydra and your PostgreSQL. Experimental; no live account tested.
+---
+
 # OAuth sign-in for hosted MCP clients
 
 > **Experimental in 0.7.x.** The values (`oauth.*`, `frontDoor.authHost`), the public endpoints on the sign-in host, the

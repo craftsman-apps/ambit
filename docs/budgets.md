@@ -1,3 +1,9 @@
+---
+title: "Budgets: daily request and dollar limits per group and person"
+sidebar_label: "Budgets: requests and dollars per day, requests per minute"
+description: A Budget limits what a group and each person in it may use per day, in requests or estimated dollars, and per minute if you want. A refusal is HTTP 429.
+---
+
 # Budgets: requests and dollars per day, requests per minute
 
 A `Budget` limits what one identity-provider group uses per day (UTC), for the whole group and for each

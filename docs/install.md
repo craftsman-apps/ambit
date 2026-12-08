@@ -1,5 +1,6 @@
 ---
-title: Install on your cluster
+title: "Install Ambit on Kubernetes with Helm: sign-in, TLS and checks"
+sidebar_label: Install on your cluster
 description: Install Ambit on a Kubernetes cluster with Helm, connect your identity provider, set up TLS, and check the production settings.
 ---
 

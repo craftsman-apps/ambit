@@ -4,7 +4,7 @@ import {existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync} from 
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {releasePages, writeReleases} from './releases-pages.mjs';
+import {describeRelease, releasePages, writeReleases} from './releases-pages.mjs';
 
 const real = readFileSync(new URL('../../CHANGELOG.md', import.meta.url), 'utf8');
 
@@ -15,7 +15,10 @@ test('every dated version in CHANGELOG.md gives one file with the right slug, ti
   assert.equal(pages.length, heads.length);
   heads.forEach(([, v, d], i) => {
     assert.equal(pages[i].file, `v${v}.md`);
-    assert.ok(pages[i].content.startsWith(`---\ntitle: v${v}\nslug: v${v}\ndate: ${d}T`));
+    assert.ok(pages[i].content.startsWith(`---\ntitle: Ambit ${v} release notes\ndescription: "`));
+    assert.ok(pages[i].content.includes(`\nslug: v${v}\ndate: ${d}T`));
+    const desc = JSON.parse(pages[i].content.match(/^description: (.+)$/m)[1]);
+    assert.ok(desc.length >= 20 && desc.length <= 160, `v${v}: description is ${desc.length} characters`);
     assert.ok(!/authors|tags/.test(pages[i].content.split('---')[1]));
   });
 });
@@ -56,4 +59,23 @@ test('the 0.7.0 release post goes above its changelog, after the front matter, a
   assert.ok(body.indexOf('\n\n---\n\n') < body.indexOf('### What is new\n', body.indexOf('\n\n---\n\n')));
   assert.ok(!p060.content.includes('what changes when you upgrade from 0.6.x'));
   assert.ok(!p070.content.includes('r28x-38p2-x8cj'));
+});
+
+test('the description is the first sentences of the "Ambit <version>" paragraph, without marks, up to 155 characters', () => {
+  const text = '## Ambit 1.0.0: what changes\n\nAmbit 1.0.0 is a **small** release after 0.9.0. It has `ambit upgrade` and [a guide](docs/upgrading.md). A third sentence that is long enough to pass the limit of one hundred and fifty-five characters in total.\n\nMore.';
+  assert.equal(describeRelease(text, '1.0.0', '2026-01-02'), 'Ambit 1.0.0 is a small release after 0.9.0. It has ambit upgrade and a guide.');
+});
+
+test('an underscore in a name stays', () => {
+  assert.equal(describeRelease('Ambit 1.0.0 renames `client_id` to app_id.', '1.0.0', '2026-01-02'), 'Ambit 1.0.0 renames client_id to app_id.');
+});
+
+test('a section without an "Ambit <version>" paragraph gets the fixed description', () => {
+  assert.equal(describeRelease('- First.\n- Second.\n', '0.1.0', '2026-10-12'), 'Release notes of Ambit 0.1.0 (2026-10-12): what is new, what changed and what to do when you upgrade.');
+  assert.ok(describeRelease('Upgrade: nothing to do.\n\n### What is new\n', '0.2.2', '2026-10-17').startsWith('Release notes of Ambit 0.2.2'));
+});
+
+test('the front matter of a page with a quote or a colon in its description is valid JSON-quoted YAML', () => {
+  const [p] = releasePages('## 1.0.0 (2026-01-02)\n\nAmbit 1.0.0 says "yes": a test.\n');
+  assert.ok(p.content.includes('description: "Ambit 1.0.0 says \\"yes\\": a test."\n'));
 });

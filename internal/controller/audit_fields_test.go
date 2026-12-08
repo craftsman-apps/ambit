@@ -3,6 +3,8 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -248,5 +250,42 @@ func TestWouldRefuseOneBranchTooLarge(t *testing.T) {
 	}
 	if strings.Contains(msg, "attributes") {
 		t.Errorf("message %q counts attributes; the branch does not fit one field", msg)
+	}
+}
+
+// The session fields (call record: which calls belong together) are in the chart's static access-log part, so the controller
+// counts them in the 64 attributes like any other base attribute. This reads the chart's template itself: the three are there with
+// these expressions, and, with every conditional attribute on, the base still leaves room for the audit fields (at least 8 chunks
+// of ambit.wouldRefuse, about 128 KB of rules; the limit is 64).
+func TestChartBaseHasTheSessionFieldsAndLeavesRoom(t *testing.T) {
+	b, err := os.ReadFile("../../charts/ambit/templates/evidence/collector.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, spec, ok := strings.Cut(string(b), "spec.yaml: |")
+	if !ok {
+		t.Fatal("no spec.yaml in the chart's collector template")
+	}
+	line := regexp.MustCompile(`(?m)^\s*- \{ name: (\S+), expression: (.*) \}\s*$`)
+	got := map[string]string{}
+	base := 0
+	for _, m := range line.FindAllStringSubmatch(spec, -1) {
+		base++
+		got[m[1]] = strings.Trim(m[2], `"'`)
+	}
+	for name, expr := range map[string]string{
+		"ambit.session.client": "request.agent.session",
+		"ambit.session.mcp":    "mcp.sessionId",
+		"ambit.request_bytes":  `request.headers["content-length"]`,
+	} {
+		if got[name] != expr {
+			t.Errorf("%s = %q, want %q", name, got[name], expr)
+		}
+	}
+	// The controller's auditRoom: the limit, less the base's attributes and the fixed fields (its ambit.accessMode and
+	// ambit.rulesVersion are not counted there).
+	room := maxLogFields - base - fixedLogFields
+	if room < 8 {
+		t.Errorf("the chart's base has %d attributes: only %d are left for ambit.wouldRefuse (8 wanted)", base, room)
 	}
 }

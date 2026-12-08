@@ -6,6 +6,9 @@ const sidebars: SidebarsConfig = {
     {type: 'category', label: 'Guides', collapsed: false, items: [
       'guides/models-per-team', 'guides/console', 'guides/mcp-apps', 'guides/request-an-app', 'guides/claude-desktop', 'guides/claude-desktop-mcp', 'guides/spending-limits', 'guides/someone-leaves', 'guides/access-review', 'guides/audit-only', 'guides/sandbox-openshell',
     ]},
+    {type: 'category', label: 'Use cases', collapsed: true, items: [
+      'use-cases/audit-ai-agent-tool-calls', 'use-cases/offboard-people-and-ai-agents', 'use-cases/control-ai-spend-by-team', 'use-cases/soc2-iso-27001-eu-ai-act-mapping',
+    ]},
     {type: 'category', label: 'Hosted agents (experimental)', collapsed: true, items: [
       'guides/agents/grok-bot', 'guides/agents/copilot-studio', 'guides/agents/agentcore', 'guides/agents/cloudflare', 'guides/oauth-mcp-client',
     ]},

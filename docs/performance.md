@@ -119,6 +119,22 @@ The replay of the session of 2,000 steps (all its steps and the guard records, 1
 
 The limits are the estimates of the design and the test fails above them: the list of 24 hours for `agent-run` 1.5 s (the design said 0.3 to 1.5 s), for the other groupings 2 s (0.5 to 2 s) and, for `server`, `tool` and `provider`, 150 MiB of memory; the list of 7 days 8 s (2 to 8 s); the replay 0.3 s. The design has no number for 30 days: the test allows 20 s, and every list uses less than 600 MiB (the chart's ClickHouse stops at about 1.2 GiB). Every case is under its limit; the slowest is the list of 7 days by `tool` (5.1 s). No rollup table is needed at 1,000,000 calls a day.
 
+**The card fields (0.8.0, package P3).** The JSON list answer has more fields for each session (the token split, the entrance, who the agent is, the program, the guard counts and 12 counts of calls over time). The list query only gains the three keys that find a session again; the rest comes from **one more query for the sessions of the returned page** (`sessionsPage`: at most `limit` sessions, never for the CSV). It reads the steps of those sessions again (by the same key and the time of each session) and the guard's records of the minutes around them. Measured on 2026-12-09 in the ClickHouse pod of a kind cluster (the chart's pod, 1,536 MiB; Docker Desktop with 6 GB, slower than the machine above), with the same seed and the same test, once with the code of P2 and once with the new code, `limit=200`, median of 3 runs of the whole request (list query and page query):
+
+| Case | P2 | With the card fields |
+|---|---|---|
+| list 24 hours, `agent-run` | 0.32 s | 0.34 s |
+| list 24 hours, `tool` | 1.3 s | 1.2 s |
+| list 7 days, `agent-run` | 3.0 s | 2.8 s |
+| list 7 days, `person` | 2.0 s | 2.6 s |
+| list 7 days, `tool` | 11.0 s | 10.9 s |
+| list 30 days, `agent-run` | 4.0 s | 3.0 s |
+| replay of 2,000 steps | 51 ms | 46 ms |
+
+The differences are the noise of the machine (the runs of one case differ by as much). The extra query itself, from `system.query_log` over all 146 list requests of the run: median 44 ms, slowest 203 ms, at most 20 MiB of memory, about 430,000 rows read (the list queries read 7 to 14 million rows). The memory of the list queries did not change measurably (the 7-day list by `tool` used 539 to 616 MiB with the code of P2 and 549 to 635 MiB with the new code; the runs of one code differ by as much).
+
+**On this machine the 7-day list by `tool` is over its limits with the code of P2 too** (11 s against 8 s, and 539 to 616 MiB against 600 MiB), and `provider` and `server` took 5 to 6 s; the numbers in the table above were measured on a faster machine (5.1 s and 386 MiB). The cause is the machine, not the card fields; it is filed as [issue 747](https://github.com/craftsman-apps/ambit/issues/747).
+
 How the sessions are cut (`sessionsSQL` in `steps_api.go`): the first version used window functions and held 560 MiB for 7 days; the chart's ClickHouse stopped it. The second counted the cuts of each actor in an array that every step carries: 80 MiB for 7 days, but 620 MiB for 30 days of `cron-agent` (the array is copied to each step; memory grows with the steps times the cuts). The lists by actor now find the cut of a step with an ASOF join against one row for each cut (120 MiB for the same 30 days, 1.7 s). That join was slower for the lists by `server`, `tool` and `provider` (33,000 partitions with a few cuts each: 19 s and 1.3 GiB against 5 s and 385 MiB), so they keep the array; they are at most 7 days. If you change the list query, run the test again.
 
 **The one-time copy** (`BackfillSteps`, the first start after the upgrade) took 16 s for the 7,722,000 records of the seed, 2 s for 1,000,000 calls, so about 1 minute for the 30 days at 1,000,000 calls a day (`TestStepsBackfillCost`; the limit of the test is 30 minutes). It runs in the background, two threads, one day at a time. The 30 days stay.

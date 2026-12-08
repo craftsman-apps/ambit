@@ -69,6 +69,7 @@ const config: Config = {
       style: 'light',
       links: [
         {title: 'Product', items: [
+          {label: 'What is an MCP gateway?', to: '/docs/mcp-gateway'},
           {label: 'Quick start', to: '/docs/quick-start'},
           {label: 'Install on your cluster', to: '/docs/install'},
           {label: 'Agents', to: '/docs/agents'},
@@ -78,6 +79,7 @@ const config: Config = {
           {label: 'Security policy', href: 'https://github.com/craftsman-apps/ambit/security/policy'},
           {label: 'Compliance mapping', to: '/docs/compliance'},
           {label: 'Performance', to: '/docs/performance'},
+          {label: 'FAQ', to: '/faq'},
           {label: 'Status', href: 'https://github.com/craftsman-apps/ambit#status-alpha'},
         ]},
         {title: 'Project', items: [

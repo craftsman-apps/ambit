@@ -59,6 +59,7 @@ without the caller (issue #87); records written before the upgrade to 0.4.0 stay
 
 ## Next steps
 
+- [What is an MCP gateway?](mcp-gateway.md): the idea, how it differs from an API gateway and an LLM gateway, and 10 questions to ask any MCP gateway. The [FAQ](/faq) has short answers.
 - [Quick start](quick-start.md): install Ambit on a laptop with kind, add a free model and make a first call.
 - [Concepts](concepts.md): the Ambit objects and how a request is checked.
 - [Install on your cluster](install.md): single sign-on, TLS, your own ClickHouse and Valkey, Argo CD and a production checklist.

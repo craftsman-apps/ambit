@@ -1,8 +1,10 @@
 // The homepage sections. Text and layout follow the approved design (Signal path, logo blue, hero A, Why Ambit).
 // The version and its date come from CHANGELOG.md (docusaurus.config.ts customFields); nothing here names a version by hand.
-// Update at each release: the experimental features named in the Security section and the FAQ ("0.7.x").
+// Update at each release: the experimental features named in the Security section. The FAQ answers are in src/data/faq.ts (also "0.7.x").
 import type {CSSProperties, ReactNode} from 'react';
 import Link from '@docusaurus/Link';
+import {HOME_IDS, ITEMS} from '../../data/faq';
+import Answer from '../Answer';
 
 // A console picture: the whole window, taken in the light and in the dark mode (web/home-screenshots.mjs writes docs/assets/home).
 // The CSS shows the one of the page's mode. The pictures are of sample data.
@@ -545,17 +547,13 @@ export default function HomeSections({version, released}: {version: string; rele
           <div className="side">
             <p className="mk">08 Questions</p>
             <h2 style={{'marginTop': '14px'} as CSSProperties}>Questions people ask</h2>
-            <p>Short answers. The <Link to="/docs">docs</Link> have the detail.</p>
+            <p>Short answers. The <Link to="/faq">FAQ</Link> has more, and the <Link to="/docs">docs</Link> have the detail.</p>
           </div>
           <div className="qa">
-            <details><summary>Is Ambit free?</summary><div className="a"><p>Yes. Ambit is open source under Apache-2.0, including every feature. There is no paid edition. You run it on your own infrastructure, so you pay for that infrastructure.</p></div></details>
-            <details><summary>Does it need Kubernetes?</summary><div className="a"><p>Yes. Ambit runs only in a Kubernetes cluster and installs with Helm. To try it on a laptop, <code>ambit local up</code> creates a small kind cluster in Docker; you do not need kubectl or Helm for that.</p></div></details>
-            <details><summary>How is it different from agentgateway?</summary><div className="a"><p>Ambit is built on agentgateway. agentgateway moves the traffic and checks tokens. Ambit adds what a company needs around it: access rules from your identity provider, a console, agents with owners and scopes, per-person app sign-in, budgets, the audit log, and offboarding, in one Helm chart.</p></div></details>
-            <details><summary>How is it different from LiteLLM?</summary><div className="a"><p>LiteLLM is an older and wider AI gateway, with a very large list of models and a paid tier for features such as SSO and audit logs. Ambit is narrower: it is built for Kubernetes, denies by default, keeps every feature under one open licence, and focuses on MCP tools, agents and evidence for auditors.</p><p>The two can work together: Ambit can use a LiteLLM server as an OpenAI-compatible model backend.</p></div></details>
-            <details><summary>Which agents and platforms work?</summary><div className="a"><p>Coding tools such as Claude Code, Cursor and Codex, and SDKs, call models and MCP servers through Ambit with a personal key or a company token. <code>ambit connect</code> writes their settings (for Cursor it prints the steps).</p><p>For hosted platforms, the docs have setups for Grok Bot, Copilot Studio, AWS AgentCore, Cloudflare Agents and a shared Claude.ai team key. These are tested with the requests the platforms send, not yet with live accounts.</p></div></details>
-            <details><summary>What is experimental?</summary><div className="a"><p>In 0.7.x: agents, the public front door for hosted platforms, OAuth sign-in and the injection guard. They may change in a later release, with a note in the upgrade guide. They do not change without a note inside 0.7.x. The rest of Ambit is alpha: the API is <code>v1alpha1</code>.</p></div></details>
-            <details><summary>Does Ambit slow down calls?</summary><div className="a"><p>A little. On a test cluster it added about 1.3 ms at the median to a model call with a personal key, and 1.5 to 4.0 ms to an MCP tool call through the guard. <Link to="/docs/performance">The method</Link> shows how to measure it on your cluster.</p></div></details>
-            <details><summary>Does Ambit store our prompts?</summary><div className="a"><p>No. Ambit records metadata and token counts: who called what, when, and the result. It does not store the text of prompts or answers. If you need the content, record it elsewhere.</p></div></details>
+            {HOME_IDS.map((id) => {
+              const item = ITEMS.find((i) => i.id === id)!;
+              return <details key={id}><summary>{item.q}</summary><div className="a">{item.a.map((p, n) => <p key={n}><Answer text={p} /></p>)}</div></details>;
+            })}
           </div>
         </div>
       </section>

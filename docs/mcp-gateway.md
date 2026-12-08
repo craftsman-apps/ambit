@@ -1,0 +1,71 @@
+---
+title: "What is an MCP gateway? A plain explanation and 10 questions to ask"
+description: An MCP gateway (also called an MCP proxy) sits between AI agents and MCP servers. What it does, how it differs from an API gateway and an LLM gateway, and a checklist.
+---
+
+# What is an MCP gateway?
+
+An **MCP gateway** is a proxy that sits between AI agents and the MCP servers they call. It checks who is calling, decides which tools that caller may use, and keeps a record of each call. Some documents call the same thing an **MCP proxy**. This page explains what it does, how it differs from two similar things, and gives you 10 questions to ask about any MCP gateway, ours included.
+
+MCP is the Model Context Protocol, an open protocol with which an AI agent calls tools on a server: read a ticket, send a message, create a file. See [modelcontextprotocol.io](https://modelcontextprotocol.io). Without a gateway, each agent connects to each server on its own, often with one shared account, and nobody can say which agent did what, for whom.
+
+## How it differs from an API gateway and an LLM gateway
+
+- **An API gateway** sits in front of the HTTP APIs of your own applications. It usually decides by address and method. An MCP tool call is a message inside one request, so to allow one tool and refuse another, the gateway has to read the message. A plain API gateway does not do that.
+- **An LLM gateway** sits between your applications and model providers such as OpenAI or Anthropic. It gives people one address, keeps the provider keys, counts use and applies budgets. It handles calls to models, not calls to tools.
+- **An MCP gateway** handles calls to tools. Many products do both jobs, with one set of identities and one record. Ambit is both: an MCP gateway and an LLM gateway.
+
+## The six jobs of a gateway for AI agents
+
+1. **Identify.** Every call carries a key or a token. The gateway turns it into a person or an agent, with an owner.
+2. **Allow.** Rules say which models, MCP servers and tools each person, group or agent may use. In Ambit, models and tools are denied until a rule allows them, and a new agent has an empty scope, which means no tool.
+3. **Guard.** The gateway can check the results that tools return. In Ambit this is off until you turn it on; it can mask personal data, refuse patterns you choose, and hide a tool whose definition changed until an admin approves it again.
+4. **Audit.** Every call is recorded, refusals included. In Ambit, audit is off by default, and delivery of records is best effort: records can be dropped under load.
+5. **Budget.** Limits per group and per person, in requests or in estimated dollars, so that cost does not appear first on next month's bill.
+6. **Stop.** A way to stop one agent now, and to see when the stop took effect. In Ambit this is experimental: on a test cluster the stop was confirmed on every gateway after 8.3 seconds, and the documentation shows slower cases ([Stopping an agent](agents.md#stopping-an-agent)).
+
+## 10 questions to ask any MCP gateway
+
+1. **Who is calling?** Can every call be tied to a person, or to an agent with a named owner, instead of one shared service account?
+2. **What is the default?** Is a new agent, server or tool refused until a rule allows it, or allowed until you add a rule?
+3. **How fine is the rule?** Can you allow single tools of a server, or only the whole server?
+4. **What happens when a tool changes?** Is a changed or new tool hidden until someone approves it again?
+5. **Whose account does the tool use?** Does each person connect their own account to an app, or does the agent borrow a shared one?
+6. **What is recorded, and is recording on?** Is a refused call recorded, with the reason? Does the record say who made the call? Is recording on by default? Can records be lost?
+7. **Can you limit cost?** Is there a daily limit per team and per person, and what happens at the limit?
+8. **How do you stop one agent?** And how do you know the stop took effect on every gateway, and how many calls were accepted after you asked?
+9. **What happens when a person leaves?** Are their keys, sessions and app sign-ins ended, and can you show it?
+10. **Who runs it, and how mature is it?** Does it run in your cluster or only as a hosted service? What does it add to each call, how was that measured, and what has not yet been tested with live accounts?
+
+Write the answers in a table for each product you look at, and note the date. Documentation changes, so a table of answers ages quickly.
+
+## Where Ambit fits
+
+Ambit answers the 10 questions like this. Each answer has its condition, and each links to the page that shows it.
+
+| Question | Ambit |
+|---|---|
+| 1 | A key for each person and each agent. An agent has an owner. See [Agents](agents.md) (experimental). |
+| 2 | Models and tools are denied until an access rule allows them. See [Concepts](concepts.md#how-a-request-is-checked). |
+| 3 | An admin chooses which tools of each server a group may call. See [Give an agent tools and apps](guides/mcp-apps.md). |
+| 4 | When the guard is on, Ambit keeps each tool's definition when it first sees it; a changed or new tool is hidden until an admin approves it again. |
+| 5 | People connect their own app accounts. See [MCP servers and apps](presets.md). |
+| 6 | Every call that reaches a gateway, refusals included, once audit is on (it is off by default). Delivery is best effort. See [Audit](audit.md). |
+| 7 | Daily budgets per group and per person, in requests or estimated dollars. See [Set spending limits](guides/spending-limits.md). |
+| 8 | Stop agent (experimental): Stopped shows only after every gateway confirmed; the calls accepted after the request are counted. See [Agents](agents.md#stopping-an-agent). |
+| 9 | SCIM offboarding ends sessions, keys and app grants, and the export lists the calls accepted afterwards. See [Offboard someone who leaves](guides/someone-leaves.md). |
+| 10 | Open source (Apache-2.0), self-hosted on Kubernetes only, alpha. About 1.3 ms added at the median to a model call on a test cluster; the method is in [Performance](performance.md). Hosted platforms are not yet tested with live accounts. |
+
+## Where Ambit does not fit
+
+- You need a hosted service. Ambit runs only in your Kubernetes cluster.
+- You do not run Kubernetes. Ambit is installed with Helm and has no other install method.
+- You need a stable API today. Ambit is alpha, and its API (`v1alpha1`) can change between releases.
+- You need one proxy for a single team or one provider. A plain proxy is simpler.
+- You need a SOC 2 report or an ISO certificate from the vendor. Ambit has neither; [Compliance and audits](compliance.md) is a mapping of its features to controls, not a certificate.
+
+## Next steps
+
+- [Quick start](quick-start.md): run Ambit on your laptop with one command.
+- [Concepts](concepts.md): the Ambit objects and how a request is checked.
+- [Questions people ask](/faq): short answers, with links.

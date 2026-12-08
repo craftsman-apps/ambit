@@ -16,6 +16,7 @@ import (
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/console"
+	"github.com/craftsman-apps/ambit/internal/console/notify"
 	"github.com/craftsman-apps/ambit/internal/controller"
 	"github.com/craftsman-apps/ambit/internal/oauth"
 	"github.com/craftsman-apps/ambit/internal/presets"
@@ -398,7 +399,25 @@ func run(ctx context.Context) error {
 			return fmt.Errorf("AMBIT_OTLP_ENDPOINT: %w", err)
 		}
 		defer appAudit.Close() // sends what is queued, within 5 seconds
-		// ambit_console_audit_send_failures_total, for the AmbitConsoleAuditSendFailed alert.
+	}
+	// Notifications (docs/notifications.md): off unless the chart sets notifications.enabled. The address comes from a Secret
+	// file; no console screen sets it. Nothing starts when it is off.
+	notifier, err := notify.FromEnv(os.Getenv, publicURL)
+	if err != nil {
+		return err
+	}
+	if notifier != nil {
+		notifier.Start()
+		defer func() { // after the server has stopped: one try for each message that is still queued, within 4 seconds
+			shut, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			notifier.Close(shut)
+		}()
+		go (&console.NeedsYouWatcher{Client: objects, Namespace: ns, Notify: notifier}).Run(ctx, 30*time.Second)
+		slog.Info("notifications on: a message goes to the channel set in notifications.webhook")
+	}
+	if appAudit != nil || notifier != nil {
+		// ambit_console_audit_send_failures_total (AmbitConsoleAuditSendFailed) and ambit_console_notify_total (AmbitConsoleNotifyFailing).
 		msrv := &http.Server{Addr: ":8084", Handler: promhttp.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() {
 			if err := msrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
@@ -436,7 +455,7 @@ func run(ctx context.Context) error {
 	go prices.Run(ctx)
 	deps := &console.Dependencies{Client: objects, Namespace: ns, Audit: audit, Budgets: budgets,
 		RatelimitMode: os.Getenv("AMBIT_RATELIMIT_FAILURE_MODE"), Protection: os.Getenv("AMBIT_PROTECTION") == "true", ModelRouting: os.Getenv("AMBIT_MODEL_ROUTING") == "true",
-		XDSAddr: os.Getenv("AMBIT_XDS_ADDR")}
+		XDSAddr: os.Getenv("AMBIT_XDS_ADDR"), Notify: notifier}
 	loginOpts := console.LoginOptions{Bootstrap: bootstrapAdmin, SSO: sso}
 	if bootstrapAdmin {
 		loginOpts.Namespace = ns

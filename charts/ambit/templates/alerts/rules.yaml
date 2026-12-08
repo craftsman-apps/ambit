@@ -62,6 +62,19 @@ spec:
             description: "limits.failureMode is FailOpen: requests pass uncounted until it is back."
             {{- end }}
         {{- end }}
+        {{- if (.Values.notifications | default dict).enabled }}
+        - alert: AmbitConsoleNotifyFailing
+          # A failed try or a dropped message in the last hour, and no message sent in that hour. A webhook that was removed
+          # answers 403, 404 or 410; those answers are one try each (they are not tried again), so the alert counts messages, not tries.
+          expr: |
+            (sum by (namespace, pod) (increase(ambit_console_notify_total{namespace="{{ $ns }}", result=~"failed|dropped"}[1h])) > 0)
+              unless
+            (sum by (namespace, pod) (increase(ambit_console_notify_total{namespace="{{ $ns }}", result="sent"}[1h])) > 0)
+          labels: { severity: warning }
+          annotations:
+            summary: "The console could not deliver notification messages in the last hour (failed tries and lost messages: {{`{{ $value | printf \"%.0f\" }}`}}, messages sent: 0)"
+            description: "The channel in notifications.webhook gets no messages, so nobody sees what waits for an admin or what capture does. The events themselves are in the console and the Audit page. Read why: Settings → Dependencies (Notifications: last failure) or kubectl -n {{ $ns }} logs deploy/ambit-console | grep 'notification not delivered'. An answer of 403, 404 or 410 usually means the webhook was removed: check the address in the Secret and that the receiver is reachable from the cluster."
+        {{- end }}
         {{- if .Values.evidence.enabled }}
         - alert: AmbitAuditLogsDropped
           expr: |
@@ -206,6 +219,20 @@ metadata:
 spec:
   selector: { matchLabels: { app.kubernetes.io/name: ambit-guard } }
   podMetricsEndpoints: [{ port: health }]
+{{- end }}
+{{- if and (.Values.notifications | default dict).enabled (not .Values.evidence.enabled) }}
+---
+# The console's /metrics (ambit_console_notify_total), on its metrics port.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ambit-console
+  {{- with .Values.alerts.labels }}
+  labels: {{ toJson . }}
+  {{- end }}
+spec:
+  selector: { matchLabels: { app.kubernetes.io/name: ambit-console } }
+  podMetricsEndpoints: [{ port: metrics }]
 {{- end }}
 {{- if .Values.evidence.enabled }}
 ---

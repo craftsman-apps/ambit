@@ -201,3 +201,33 @@ frontend:
 		t.Errorf("no public Gateway: %d policies", len(ps))
 	}
 }
+
+// The session fields of the call record come from the chart's base and reach the policy of both Gateways unchanged: the controller
+// adds its own attributes after them and drops none.
+func TestSessionFieldsReachBothPolicies(t *testing.T) {
+	base := baseConfigMap(`targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: ambit }]
+frontend:
+  accessLog:
+    attributes:
+      add:
+        - { name: ambit.session.client, expression: "request.agent.session" }
+        - { name: ambit.session.mcp, expression: "mcp.sessionId" }
+        - { name: ambit.request_bytes, expression: 'request.headers["content-length"]' }
+    otlp:
+      protocol: GRPC
+      backendRef: { name: ambit-otel-collector, port: 4317 }
+`)
+	ps, err := accessLogPolicies(base, "audit", "abc", nil, nil, "ambit-public")
+	if err != nil || len(ps) != 2 {
+		t.Fatalf("policies %d (%v)", len(ps), err)
+	}
+	for _, p := range ps {
+		a := attributes(p)
+		for name, expr := range map[string]string{"ambit.session.client": "request.agent.session", "ambit.session.mcp": "mcp.sessionId",
+			"ambit.request_bytes": `request.headers["content-length"]`} {
+			if a[name] != expr {
+				t.Errorf("%s: %s = %q, want %q", p.GetName(), name, a[name], expr)
+			}
+		}
+	}
+}

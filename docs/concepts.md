@@ -1,5 +1,6 @@
 ---
-title: Concepts
+title: "Concepts: Ambit objects and how a request is checked"
+sidebar_label: Concepts
 description: The Ambit objects, and the order in which Ambit checks a request to a model and a request to an MCP server.
 ---
 

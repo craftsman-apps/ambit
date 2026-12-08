@@ -1,3 +1,9 @@
+---
+title: "Model providers: add a model from OpenAI, Bedrock and more"
+sidebar_label: Model providers
+description: How to add a Model for OpenAI, Anthropic, Gemini, Azure, Bedrock, Vertex AI or your own OpenAI-compatible server, and where the credentials live.
+---
+
 # Model providers
 
 A `Model` names one model a client may request, the provider that serves it, and where the gateway finds the

@@ -91,20 +91,22 @@ Upgrade `ambit-crds` first, then `ambit`, as always; `ambit upgrade` does both i
 
 **Older audit records and gateway logs can hold MCP session IDs as plain text.** Ambit 0.7.1 and earlier wrote the gateway's MCP session ID to the gateway's pod log, and, with `evidence.enabled: true`, stored it in `mcp.session.id` of the ClickHouse table `otel_logs`. 0.8.0 writes only a hash. The older records keep the plain value until the retention ends (`evidence.retention`, one year by default). Ambit changes none of your old data by itself; you run the steps below.
 
-1. **Give each Gateway a new session key.** The old session IDs then stop working, and the gateway pods start again (a new pod has a new pod log). Every MCP client starts a new session once; Claude Code and other clients do this on their own. A tool call that is running at that moment can fail, so do it at a quiet time. Replace `<namespace>` with the namespace of Ambit (`ambit-system` in the quick start):
+1. **Give each Gateway a new session key.** The old session IDs then stop working, and the gateway pods start again (a new pod has a new pod log). Every MCP client starts a new session once; Claude Code and other clients do this on their own. A tool call that is running at that moment can fail, so do it at a quiet time. Replace `<namespace>` with the namespace of Ambit (`ambit-system` in the quick start). Run every `kubectl` command of these steps against the cluster of your Ambit install (`kubectl config current-context` shows which cluster kubectl uses; add `--context <name>` if it is another one). The `kubectl wait --for=create` command needs kubectl 1.31 or newer.
 
    ```sh
    kubectl -n <namespace> delete secret ambit-session-key
+   kubectl -n <namespace> wait --for=create secret/ambit-session-key --timeout=60s
+   kubectl -n <namespace> rollout restart deployment ambit
    kubectl -n <namespace> rollout status deployment ambit
    ```
 
-   The gateway controller makes a new key at once and replaces the gateway pod with it; the second command waits for that. With the public front door (`frontDoor.enabled`), delete `ambit-public-session-key` too and wait for `deployment ambit-public`. Check: `kubectl -n <namespace> get secret ambit-session-key` shows a Secret that is only seconds old, and a client that sends an old session ID gets the answer `404 session not found`.
-2. **Remove the plain values from ClickHouse** (only with `evidence.enabled: true`). Run this after the upgrade is finished. The statement runs in the background and rewrites the affected data, so run it at a quiet time and keep free disk space for it. It deletes `mcp.session.id` from the records, and it replaces any other plain value of `ambit.session.client` or `ambit.session.mcp` by its 16-character hash. Records that hold hashes already, and every other field, stay as they are. Save the statement as `cleanup.sql`. The database `otel` is the default; an external ClickHouse can use another name.
+   The gateway controller makes a new key at once when you delete the Secret (the second command waits for it). The gateway pods read the key when they start, so the restart in the third command makes them use the new one; the fourth command waits for it. With the public front door (`frontDoor.enabled`), do the same for the Secret `ambit-public-session-key` and `deployment ambit-public`. Check: a client that sends an old session ID gets the answer `404 session not found`, and `kubectl -n <namespace> get pods` shows new gateway pods.
+2. **Remove the plain values from ClickHouse** (only with `evidence.enabled: true`). Run this after the upgrade is finished. The statement runs in the background and rewrites the affected data, so run it at a quiet time and keep free disk space for it. It deletes `mcp.session.id` from the records, and it replaces any other plain value of `ambit.session.client` or `ambit.session.mcp` by its 16-character hash. Records that hold hashes already, and every other field, stay as they are (a plain value that has exactly 16 lowercase hex characters looks like a hash, so it stays too). Save the statement as `cleanup.sql`. The database `otel` is the default; an external ClickHouse can use another name.
 
    ```sql
    ALTER TABLE otel.otel_logs
      UPDATE LogAttributes = mapApply(
-         (k, v) -> (k, if(k IN ('ambit.session.client', 'ambit.session.mcp') AND NOT match(v, '^[0-9a-f]{16}$'),
+         (k, v) -> (k, if(k IN ('ambit.session.client', 'ambit.session.mcp') AND v != '' AND NOT match(v, '^[0-9a-f]{16}$'),
                           substring(lower(hex(SHA256(v))), 1, 16), v)),
          mapFilter((k, v) -> k != 'mcp.session.id', LogAttributes))
      WHERE mapContains(LogAttributes, 'mcp.session.id')
@@ -115,6 +117,8 @@ Upgrade `ambit-crds` first, then `ambit`, as always; `ambit upgrade` does both i
    ```sh
    kubectl -n <namespace> exec -i ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" --multiquery' < cleanup.sql
    ```
+
+   With an external ClickHouse (`evidence.clickhouse.external`) there is no `ambit-clickhouse-0` pod: run `cleanup.sql` with your own client, with an account that may run `ALTER TABLE ... UPDATE` on the table.
 
    See the progress with `SELECT mutation_id, is_done, latest_fail_reason FROM system.mutations WHERE table = 'otel_logs' AND NOT is_done;` (no row left means it is finished). It is safe to run the statement again. It changes stored records: if you keep audit records for legal reasons, decide before you run it. Your own copies of the table (backups, exports to other systems) are not changed by it.
 3. **Remove old gateway log lines in your log platform.** If a platform collects the pod logs of the gateway, its copies of the older lines keep the plain session IDs until its own retention ends. Ambit cannot change them.

@@ -129,24 +129,25 @@ for _ in 1 2; do [[ $(call time_get_current_time '{"timezone":"UTC"}') == ok* ]]
 mcp_open "$A2"; MS2=$SID
 [[ $(call time_get_current_time '{"timezone":"UTC"}') == ok* ]] || fail "1d tool call in the second MCP session"
 [[ "$MS1" != "$MS2" ]] || fail "1d the two MCP sessions have one ID"
-command curl -s -o /dev/null -H "Authorization: Bearer $TOK" -H "Mcp-Session-Id: $SID" -H "$HDR: $S4" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"UTC"}}}' "$MCP"
+[[ $(command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOK" -H "Mcp-Session-Id: $SID" -H "$HDR: $S4" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"UTC"}}}' "$MCP") == 200 ]] || fail "1d the tool call with an agent header and an MCP session was not answered 200"
 # look WHERE: "<records>\t<client session>\t<mcp session>\t<request bytes>" of the records that match, from this step's start.
 look() { ch "SELECT count(), any(LogAttributes['ambit.session.client']), any(LogAttributes['ambit.session.mcp']), any(LogAttributes['ambit.request_bytes']) FROM otel.otel_logs WHERE Timestamp >= '$since1d' AND $1"; }
 tab=$'\t'
+wait_n() { local got=""; for _ in $(seq 1 45); do got=$(ch "SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since1d' AND $1"); [[ "$got" == "$2" ]] && return 0; sleep 2; done; fail "1d $3: $got records, want $2"; }
 wait_look() { local want=$2 got=""; for _ in $(seq 1 45); do got=$(look "$1"); [[ "$got" == "$want" ]] && return 0; sleep 2; done; fail "1d $3: got '$got', want '$want'"; }
 # Records of the model calls (one each), found by their body length.
 wait_look "LogAttributes['ambit.request_bytes'] = '$(len 310)'" "1$tab$(h16 "$S1")$tab$tab$(len 310)" "a client session header becomes the 16-hex hash"
 wait_look "LogAttributes['ambit.request_bytes'] = '$(len 311)'" "1$tab$tab$tab$(len 311)" "a call with no session header has no client session (not the hash of an empty text)"
+wait_n "LogAttributes['ambit.request_bytes'] = '$(len 311)' AND NOT mapContains(LogAttributes, 'ambit.session.client')" 1 "a call with no session header has no client session (not the hash of an empty text): the attribute must be missing, not empty"
 wait_look "LogAttributes['ambit.request_bytes'] = '$(len 312)'" "1$tab$tab$tab$(len 312)" "an ID shorter than 8 characters is ignored by the gateway"
+wait_n "LogAttributes['ambit.request_bytes'] = '$(len 312)' AND NOT mapContains(LogAttributes, 'ambit.session.client')" 1 "an ID shorter than 8 characters is ignored by the gateway: the attribute must be missing, not empty"
 wait_look "LogAttributes['ambit.request_bytes'] = '$(len 313)'" "1$tab$tab$tab$(len 313)" "an ID with characters other than letters, digits, - and _ is ignored by the gateway"
+wait_n "LogAttributes['ambit.request_bytes'] = '$(len 313)' AND NOT mapContains(LogAttributes, 'ambit.session.client')" 1 "an ID with characters other than letters, digits, - and _ is ignored by the gateway: the attribute must be missing, not empty"
 wait_look "LogAttributes['ambit.request_bytes'] = '$(len 315)'" "1$tab$(h16 "$SLONG")$tab$tab$(len 315)" "a header of 8005 characters is hashed like any other"
-got=$(look "LogAttributes['ambit.request_bytes'] = '$(len 314)'")
-[[ "$got" == "1$tab$(h16 "$S2a")$tab$tab$(len 314)" || "$got" == "1$tab$(h16 "$S2b")$tab$tab$(len 314)" ]] || fail "1d a header sent twice must give the hash of one of the two values: $got"
-twice=first; [[ "$got" == *"$(h16 "$S2b")"* ]] && twice=second
+wait_look "LogAttributes['ambit.request_bytes'] = '$(len 314)'" "1$tab$(h16 "$S2a")$tab$tab$(len 314)" "a header sent twice gives the hash of its first value"
 wait_look "LogAttributes['ambit.session.client'] = '$(h16 "$S3")'" "1$tab$(h16 "$S3")$tab$tab" "a chunked request has an empty ambit.request_bytes, not 0"
 # MCP: the same hash in one session, another in the next; the call with both IDs stores both.
-wait_n() { local got=""; for _ in $(seq 1 45); do got=$(ch "SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since1d' AND $1"); [[ "$got" == "$2" ]] && return 0; sleep 2; done; fail "1d $3: $got records, want $2"; }
 tool="LogAttributes['gen_ai.tool.name'] = 'get_current_time'"
 wait_n "LogAttributes['ambit.session.mcp'] = '$(h16 "$MS1")' AND $tool" 2 "two calls in one MCP session must have the same ambit.session.mcp"
 [[ "$(h16 "$MS1")" != "$(h16 "$MS2")" ]] || fail "1d two MCP sessions have one hash"
@@ -160,7 +161,7 @@ done
 # No record is lost: the 4 tool calls and the 6 model calls with a Content-Length are each recorded once (the chunked call was found above).
 [[ $(ch "SELECT countIf(LogAttributes['gen_ai.tool.name'] = 'get_current_time') FROM otel.otel_logs WHERE Timestamp >= '$since1d'") -ge 4 ]] || fail "1d records of the tool calls are missing"
 [[ $(ch "SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since1d' AND LogAttributes['ambit.request_bytes'] IN ('$(len 310)','$(len 311)','$(len 312)','$(len 313)','$(len 314)','$(len 315)')") == 6 ]] || fail "1d a model call of this step has no record, or more than one"
-pass "1d session fields: 16-hex hashes of the client session and of the MCP session (same in one session, different in two, both when both are sent), none for a call without an ID, a short ID or one with other characters; a header sent twice gave the $twice value's hash; a chunked request has no ambit.request_bytes; no raw text in any record"
+pass "1d session fields: 16-hex hashes of the client session and of the MCP session (same in one session, different in two, both when both are sent), none for a call without an ID, a short ID or one with other characters; a header sent twice gave the hash of its first value; a chunked request has no ambit.request_bytes; no raw text in any record"
 
 # 2 · the period filter works; only admins may search
 [[ $(api GET "/api/audit?email=user01@example.com&from=2026-03-01&to=2026-04-01") == 200 && $(field 'len(d["calls"])') == 0 ]] || fail "2 March should be empty"

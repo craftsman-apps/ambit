@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 W=$(mktemp -d); cid=""; pid=""
-trap 'rc=$?; [[ -n "$pid" ]] && kill "$pid" 2>/dev/null; [[ -n "$cid" ]] && docker rm -f "$cid" >/dev/null 2>&1; rm -rf "$W"; exit $rc' EXIT
+trap 'rc=$?; [[ -n "$pid" ]] && { kill "$pid" 2>/dev/null || true; }; [[ -n "$cid" ]] && { docker rm -f "$cid" >/dev/null 2>&1 || true; }; rm -rf "$W"; exit $rc' EXIT
 fail() { echo "FAIL collector-session: $*"; exit 1; }
 PORT=$(uv run --no-project python -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
 
@@ -37,10 +37,10 @@ else
   cid=$(docker run -d --user "$(id -u):$(id -g)" -p "127.0.0.1:$PORT:4318" -v "$W:/w" "$IMAGE" --config=/w/config.yaml)
 fi
 
-uv run --no-project python - "$W/out.jsonl" "$PORT" "$W/collector.log" <<'PY' || { echo "FAIL collector-session (collector log: $(tail -c 600 "$W/collector.log" 2>/dev/null))"; exit 1; }
+uv run --no-project python - "$W/out.jsonl" "$PORT" "$W/collector.log" <<'PY' || { echo "FAIL collector-session (collector log: $( { [[ -n "$cid" ]] && docker logs "$cid" 2>&1 || cat "$W/collector.log" 2>/dev/null; } | tail -c 600))"; exit 1; }
 import hashlib, json, sys, time, urllib.request
 out, port = sys.argv[1], sys.argv[2]
-C, M = "ambit.session.client", "ambit.session.mcp"
+C, M, G = "ambit.session.client", "ambit.session.mcp", "mcp.session.id"
 UUID = "7f1c2b3a-1111-4222-8333-444455556666"
 LONG = "x" * 1_000_000
 def v(x):
@@ -59,6 +59,8 @@ cases = {
     "none":      {"ambit.agent": "keep"},
     "empty":     {C: "", M: ""},
     "int":       {C: 12345, M: True},
+    "int16":     {C: 1234567890123456},          # an integer of 16 digits looks like 16 hex characters as text
+    "gateway":   {G: "mcp-session-AbC-123"},      # the gateway's own raw field (an older gateway policy still sends it)
     "array":     {C: ["a", "b"]},
     "long":      {C: LONG},
     "hex16":     {C: "0123456789abcdef"},
@@ -67,24 +69,27 @@ cases = {
 body = {"resourceLogs": [{"resource": {"attributes": []}, "scopeLogs": [{"scope": {}, "logRecords": [
     {"timeUnixNano": "1", "body": {"stringValue": n}, "attributes": [{"key": k, "value": v(x)} for k, x in a.items()]} for n, a in cases.items()]}]}]}
 req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/logs", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
-for _ in range(60):
-    try: assert urllib.request.urlopen(req, timeout=10).status == 200; break
+empty = urllib.request.Request(f"http://127.0.0.1:{port}/v1/logs", data=b'{"resourceLogs":[]}', headers={"Content-Type": "application/json"})
+for _ in range(60):  # ready when an empty batch is accepted; the records are then sent once
+    try: assert urllib.request.urlopen(empty, timeout=10).status == 200; break
     except Exception: time.sleep(0.5)
-else: raise SystemExit("the collector did not accept the records")
-got = {}
+else: raise SystemExit("the collector did not become ready")
+assert urllib.request.urlopen(req, timeout=30).status == 200
+got, n = {}, 0
 for _ in range(60):
-    got = {}
+    got, n = {}, 0
     for line in open(out):
         for rl in json.loads(line)["resourceLogs"]:
             for sl in rl["scopeLogs"]:
                 for r in sl["logRecords"]:
+                    n += 1
                     got[r["body"]["stringValue"]] = {a["key"]: list(a["value"].values())[0] for a in r.get("attributes", [])}
-    if len(got) == len(cases): break
+    if n >= len(cases): break
     time.sleep(0.5)
 h = lambda s: hashlib.sha256(s.encode()).hexdigest()[:16]
 def is16(s): return isinstance(s, str) and len(s) == 16 and all(c in "0123456789abcdef" for c in s)
 # Audit is not harmed: every record arrives (the processor drops none), with its other attributes.
-assert set(got) == set(cases), f"records before {sorted(cases)} / after {sorted(got)}"
+assert n == len(cases) and set(got) == set(cases), f"records before {len(cases)} {sorted(cases)} / after {n} {sorted(got)}"
 assert got["client"][C] == h(UUID) and is16(got["client"][C]), got["client"]
 assert got["client"]["ambit.request_bytes"] == "42" and got["client"]["ambit.agent"] == "keep", got["client"]
 assert got["mcp"][M] == h("mcp-session-AbC-123") and C not in got["mcp"], got["mcp"]
@@ -93,6 +98,8 @@ assert C not in got["none"] and M not in got["none"] and "ambit.request_bytes" n
 assert C not in got["empty"] and M not in got["empty"], got["empty"]              # an empty value is deleted, not hashed
 assert C not in got["int"] and M not in got["int"], got["int"]                    # not a string: deleted
 assert C not in got["array"], got["array"]
+assert C not in got["int16"], got["int16"]                                        # an integer that looks like 16 hex characters is deleted, not kept
+assert got["gateway"][G] == h("mcp-session-AbC-123"), got["gateway"]             # the gateway's own field is hashed too
 assert got["long"][C] == h(LONG), "a 1 MB value is hashed, not kept"
 assert got["hex16"][C] == h("0123456789abcdef") != "0123456789abcdef", got["hex16"]  # a raw value that looks like a hash is hashed
 assert got["unicode"][C] == h("séssion-ü-日本語-12345"), got["unicode"]

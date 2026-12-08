@@ -35,16 +35,18 @@ processors:
   # The session IDs are client-chosen text (or a gateway token that can hold an upstream session): only a hash of each reaches
   # ClickHouse. The hash replaces the raw value in the same attribute (the first 16 hex characters of SHA-256, no salt: a salt
   # needs a Secret and would change every hash at an upgrade). Fail closed: the second statement of each pair deletes the
-  # attribute when it is not a 16-character lowercase hex string, so an empty value, a value that is not text, or a hash that
-  # could not be computed never leaves the raw text. error_mode ignore: a failing statement never drops the record.
+  # attribute when it is not a text of 16 lowercase hex characters, so an empty value or a value that is not text never stays.
+  # (A hash step that fails on a text cannot be told from a 16-hex ID; SHA-256 of a text cannot fail.) error_mode ignore: a
+  # failing statement never drops the record. mcp.session.id is the gateway's own raw field, which the access-log policy
+  # removes; it is hashed here too, for the time an older gateway policy is still in force.
   transform/session:
     error_mode: ignore
     log_statements:
       - context: log
         statements:
-          {{- range $k := list "ambit.session.client" "ambit.session.mcp" }}
+          {{- range $k := list "ambit.session.client" "ambit.session.mcp" "mcp.session.id" }}
           - 'set(log.attributes["{{ $k }}"], Substring(SHA256(log.attributes["{{ $k }}"]), 0, 16)) where IsString(log.attributes["{{ $k }}"]) and log.attributes["{{ $k }}"] != ""'
-          - 'delete_key(log.attributes, "{{ $k }}") where log.attributes["{{ $k }}"] != nil and not IsMatch(log.attributes["{{ $k }}"], "^[0-9a-f]{16}$")'
+          - 'delete_key(log.attributes, "{{ $k }}") where log.attributes["{{ $k }}"] != nil and (not IsString(log.attributes["{{ $k }}"]) or not IsMatch(log.attributes["{{ $k }}"], "^[0-9a-f]{16}$"))'
           {{- end }}
 service:
   extensions: [health_check]

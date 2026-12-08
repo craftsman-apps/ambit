@@ -282,8 +282,9 @@ func TestChartBaseHasTheSessionFieldsAndLeavesRoom(t *testing.T) {
 			t.Errorf("%s = %q, want %q", name, got[name], expr)
 		}
 	}
-	// The base's own attributes, the controller's ambit.accessMode and ambit.rulesVersion, and the fixed fields.
-	room := maxLogFields - base - 2 - fixedLogFields
+	// The controller's auditRoom: the limit, less the base's attributes and the fixed fields (its ambit.accessMode and
+	// ambit.rulesVersion are not counted there).
+	room := maxLogFields - base - fixedLogFields
 	if room < 8 {
 		t.Errorf("the chart's base has %d attributes: only %d are left for ambit.wouldRefuse (8 wanted)", base, room)
 	}

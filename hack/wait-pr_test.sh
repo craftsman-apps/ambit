@@ -9,18 +9,25 @@ cat >"$bin/gh" <<'GH'
 #!/usr/bin/env bash
 if [ "$1" = api ] && [ "$2" = graphql ]; then
   n=$(cat "$COUNT" 2>/dev/null || echo 0)   # polls so far: gh pr view runs first in each poll
+  # The answer GitHub gives, through the script's own --jq filter. The query must ask for mergeQueueEntry.
+  case " $* " in *mergeQueueEntry*) ;; *) exit 1 ;; esac
+  filter=; prev=; for a in "$@"; do [ "$prev" = --jq ] && filter=$a; prev=$a; done
+  in_queue='{"data":{"repository":{"pullRequest":{"isInMergeQueue":false,"mergeQueueEntry":{"position":1,"state":"AWAITING_CHECKS"}}}}}'
+  not_queued='{"data":{"repository":{"pullRequest":{"isInMergeQueue":false,"mergeQueueEntry":null}}}}'
   case $CASE in
-    error) exit 1 ;;
-    removed|conflict|norequest) echo false ;;
-    # a queue run: auto-merge request gone, queue entry present; the PR merges at the 4th poll
+    error|mergedqerr) exit 1 ;;
+    removed|conflict|norequest) answer=$not_queued ;;
     # the first answer is empty or an error, the next ones are fine
-    emptyonce) [ "$n" = 1 ] && exit 0; echo true ;;
-    erroronce) [ "$n" = 1 ] && exit 1; echo true ;;
+    emptyonce) [ "$n" = 1 ] && exit 0; answer=$in_queue ;;
+    erroronce) [ "$n" = 1 ] && exit 1; answer=$in_queue ;;
     emptyalways) exit 0 ;;
     # the PR is not queued for one poll only (hand-over from auto-merge to the queue entry)
-    blip) [ "$n" = 1 ] && echo false || echo true ;;
-    *) echo true ;; # queued, stale and the rest
+    blip) [ "$n" = 1 ] && answer=$not_queued || answer=$in_queue ;;
+    # not queued, an error, not queued: not two answers in a row
+    gap) case $n in 1|3) answer=$not_queued ;; 2) exit 1 ;; *) answer=$in_queue ;; esac ;;
+    *) answer=$in_queue ;; # queued, stale and the rest
   esac
+  jq -r "$filter" <<<"$answer"
   exit 0
 fi
 if [ "$1" = api ]; then
@@ -32,14 +39,14 @@ if [ "$1" = api ]; then
   exit 0
 fi
 n=$(( $(cat "$COUNT" 2>/dev/null || echo 0) + 1 )); echo $n >"$COUNT"
-case $CASE in queued|stale|emptyonce|erroronce|blip)
+case $CASE in queued|stale|emptyonce|erroronce|blip|gap)
   if [ "$n" -ge 4 ]; then echo '{"state":"MERGED","mergedAt":"2026-12-08T00:00:00Z","statusCheckRollup":[]}'; exit 0; fi
   echo '{"state":"OPEN","mergedAt":null,"autoMergeRequest":null,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[]}'; exit 0 ;;
 esac
 q='"autoMergeRequest":null,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"'
 run='{"name":"e2e (f)","workflowName":"ci","status":"COMPLETED","conclusion":"%s","detailsUrl":"https://github.com/o/r/actions/runs/1"}'
 case $CASE in
-  merged) echo '{"state":"MERGED","mergedAt":"2026-11-26T00:00:00Z","statusCheckRollup":[]}' ;;
+  merged|mergedqerr) echo '{"state":"MERGED","mergedAt":"2026-11-26T00:00:00Z","statusCheckRollup":[]}' ;;
   closed) echo '{"state":"CLOSED","mergedAt":null,"statusCheckRollup":[]}' ;;
   removed|norequest|emptyalways) echo '{"state":"OPEN","mergedAt":null,"autoMergeRequest":null,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[]}' ;;
   conflict) echo '{"state":"OPEN","mergedAt":null,"autoMergeRequest":{},"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","statusCheckRollup":[]}' ;;
@@ -86,5 +93,7 @@ check 0 "MERGED #7" stale --timeout 30s          # an old removed_from_merge_que
 check 0 "MERGED #7" emptyonce --timeout 30s      # an empty answer is an error to retry, not "removed"
 check 0 "MERGED #7" erroronce --timeout 30s
 check 0 "MERGED #7" blip --timeout 30s           # one poll without a queue entry is not a removal
-check 1 "gh failed 5 times" emptyalways --timeout 30s
+check 0 "MERGED #7" gap --timeout 30s            # a failed answer between two "not queued" answers breaks the streak
+check 1 "merge queue answer failed 5 times" emptyalways --timeout 30s
+check 0 "MERGED #7" mergedqerr --timeout 5s       # a failed queue answer does not hide a merged pull request
 [ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }

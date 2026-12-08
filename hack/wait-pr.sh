@@ -56,17 +56,16 @@ in_queue() {
   [ "$out" = true ] || [ "$out" = false ] || return 1
   echo "$out"
 }
-start=$SECONDS; errors=0; unqueued=0
+start=$SECONDS; errors=0; qerrors=0; unqueued=0
 while :; do
-  if ! pr=$(gh pr view "$number" --json "$fields" 2>&1) || ! queued=$(in_queue) || ! jq -e . >/dev/null 2>&1 <<<"$pr"; then
-    errors=$((errors + 1))
+  if ! pr=$(gh pr view "$number" --json "$fields" 2>&1) || ! jq -e . >/dev/null 2>&1 <<<"$pr"; then
+    errors=$((errors + 1)); unqueued=0
     [ "$errors" -lt 5 ] || { echo "ERROR #$number: gh failed 5 times in a row: $pr"; exit 1; }
   else
     errors=0
     # The rollup keeps the jobs of old runs (a run cancelled by a newer push, or by "ready for review"): of each
     # workflow only the newest run counts (the run id is in the job link).
-    pr=$(jq --argjson q "${queued:-false}" '. + {isInMergeQueue: $q}
-      | def run: ((.detailsUrl // "") | capture("/runs/(?<id>[0-9]+)").id | tonumber? ) // 0;
+    pr=$(jq 'def run: ((.detailsUrl // "") | capture("/runs/(?<id>[0-9]+)").id | tonumber? ) // 0;
         .statusCheckRollup |= ((map({w: (.workflowName // ""), r: run}) | group_by(.w)
           | map({key: .[0].w, value: (map(.r) | max)}) | from_entries) as $newest
           | map(select(run == $newest[.workflowName // ""])))' <<<"$pr")
@@ -91,7 +90,14 @@ while :; do
       if [ "$(jq -r '.mergeable' <<<"$pr")" = CONFLICTING ] || [ "$(jq -r '.mergeStateStatus' <<<"$pr")" = DIRTY ]; then
         echo "CONFLICT #$number: the branch conflicts with its base; update from main and resolve"; exit 4
       fi
-      if [ "$(jq -r '(.autoMergeRequest != null) or .isInMergeQueue' <<<"$pr")" = true ]; then
+      # The queue is asked only when there is no auto-merge request. A failed answer is an error and ends the "not
+      # queued" streak; it does not hide the pull request's own state above.
+      if [ "$(jq -r '.autoMergeRequest != null' <<<"$pr")" = true ]; then
+        unqueued=0
+      elif ! queued=$(in_queue); then
+        qerrors=$((qerrors + 1)); unqueued=0
+        [ "$qerrors" -lt 5 ] || { echo "ERROR #$number: the merge queue answer failed 5 times in a row"; exit 1; }
+      elif qerrors=0; [ "$queued" = true ]; then
         unqueued=0
       else
         # Two polls in a row: the hand-over from the auto-merge request to the queue entry is not one atomic step.

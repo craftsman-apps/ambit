@@ -1,5 +1,6 @@
 ---
-title: Install locally by hand
+title: "Install Ambit locally by hand: kind, kubectl and Helm"
+sidebar_label: Install locally by hand
 description: "Install Ambit locally by hand with kind, kubectl and Helm: the steps that ambit local up runs, one object at a time."
 ---
 

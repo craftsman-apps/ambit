@@ -1,5 +1,6 @@
 ---
-title: CLI reference
+title: "ambit CLI reference: commands, flags and exit codes"
+sidebar_label: CLI reference
 description: Every command, flag and exit code of the ambit CLI, the checks of ambit check, and the permissions they need.
 ---
 

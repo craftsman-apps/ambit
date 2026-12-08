@@ -1,9 +1,10 @@
 ---
-title: Give an agent tools and apps
+title: How to control which MCP tools an AI agent can use
+sidebar_label: Give an agent tools and apps
 description: Make an MCP server available, allow chosen tools to chosen groups, and see how work apps that need a personal sign-in are added.
 ---
 
-# Give an agent tools and apps
+# How to control which MCP tools an AI agent can use
 
 **What you get:** agents reach tools only through the Ambit gateway. A person sees and can call only the tools that an access rule gives their group. Every call is recorded.
 

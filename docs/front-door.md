@@ -1,3 +1,9 @@
+---
+title: How to connect hosted agents to your MCP gateway (experimental)
+sidebar_label: The public front door
+description: An optional public MCP address for hosted agents such as Copilot Studio and Grok Bot, with a personal API key. Experimental; not yet tested with live accounts.
+---
+
 # The public front door
 
 > **Experimental in 0.7.x.** The front door, its Helm values (`frontDoor.*`), its routes and its audit field may change in a later release, with an upgrade note. They never change silently inside 0.7.x.

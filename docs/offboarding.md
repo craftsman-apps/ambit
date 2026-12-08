@@ -1,3 +1,9 @@
+---
+title: "Offboarding: how Ambit revokes app grants at each SaaS provider"
+sidebar_label: "Offboarding: which SaaS providers truly revoke"
+description: When your identity provider deactivates someone over SCIM, Ambit revokes their stored app grants at each provider and records the answer.
+---
+
 # Offboarding: which SaaS providers truly revoke
 
 When the identity provider deactivates someone (SCIM), Ambit revokes each of their stored app grants at the

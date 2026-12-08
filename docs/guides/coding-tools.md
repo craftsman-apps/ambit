@@ -1,7 +1,6 @@
 ---
 title: Connect your coding agents
-sidebar_label: Connect your coding agents
-description: Point Claude Code, Cursor, Codex, opencode, Hermes Agent, Kilo Code, pi and any agent that speaks the OpenAI or Anthropic API at Ambit with a personal API key, so every call is checked, counted and recorded under that person.
+description: Point Claude Code, Cursor, Codex, opencode and other agents that use the OpenAI or Anthropic API at Ambit with a personal key. Calls are checked and counted.
 ---
 
 # Connect your coding agents

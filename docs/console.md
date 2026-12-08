@@ -1,3 +1,9 @@
+---
+title: "The console: manage models, rules, keys, agents and audit"
+sidebar_label: The console
+description: How the Ambit console is laid out, what its Overview says needs you, and how to change the layout. It works on laptop, tablet and phone, in light and dark mode.
+---
+
 # The console
 
 The console is the web page where you manage Ambit: models, access rules, MCP servers, budgets, keys and agents, and where you read the audit log. This page explains how it is laid out and how to change the layout. It works on a laptop, a tablet and a phone, in a light and a dark color mode, and every control can be reached with the keyboard.

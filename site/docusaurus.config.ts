@@ -35,6 +35,7 @@ const config: Config = {
         path: './generated-releases',   // made from CHANGELOG.md by scripts/releases-pages.mjs
         routeBasePath: 'releases',
         blogTitle: 'Releases',
+        blogDescription: 'Release notes of Ambit, the open-source MCP gateway and LLM gateway for Kubernetes: what is new in each version and what to do when you upgrade.',
         blogSidebarTitle: 'Releases',
         blogSidebarCount: 'ALL',
         showReadingTime: false,

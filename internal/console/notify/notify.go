@@ -103,18 +103,19 @@ type Summary struct {
 	Log         []Attempt `json:"log"`     // the last 200 attempts, newest first
 }
 
-// Config is the setting of one notifier. Lookup, RootCAs, Wait, Timeout, QueueSize and Now are for tests.
+// Config is the setting of one notifier. Lookup, RootCAs, AllowLoopback, Wait, Timeout, QueueSize and Now are for tests.
 type Config struct {
-	URL         string
-	PublicURL   string // the console's address, for links
-	Events      map[Event]bool
-	RatePerHour int // messages per "Needs you" kind per hour (at least 1)
-	QueueSize   int
-	Timeout     time.Duration
-	Wait        func(try int) time.Duration // the wait after try 1, 2, ...; default 1 s, 3 s
-	Now         func() time.Time
-	Lookup      func(context.Context, string) ([]netip.Addr, error)
-	RootCAs     *x509.CertPool
+	URL           string
+	PublicURL     string // the console's address, for links
+	Events        map[Event]bool
+	RatePerHour   int // messages per "Needs you" kind per hour (at least 1)
+	QueueSize     int
+	Timeout       time.Duration
+	Wait          func(try int) time.Duration // the wait after try 1, 2, ...; default 1 s, 3 s
+	Now           func() time.Time
+	Lookup        func(context.Context, string) ([]netip.Addr, error)
+	RootCAs       *x509.CertPool
+	AllowLoopback bool // tests only: a receiver on 127.0.0.1. FromEnv never sets it.
 }
 
 var notifyTotal = promauto.NewCounterVec(prometheus.CounterOpts{Name: "ambit_console_notify_total",
@@ -155,7 +156,7 @@ type Notifier struct {
 
 // New checks cfg and builds a notifier. It starts nothing: call Start.
 func New(cfg Config) (*Notifier, error) {
-	u, err := ParseURL(cfg.URL)
+	u, err := parseURL(cfg.URL, cfg.AllowLoopback)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +183,7 @@ func New(cfg Config) (*Notifier, error) {
 			cfg.Events[e] = true
 		}
 	}
-	n := &Notifier{cfg: cfg, client: newClient(cfg.Timeout, cfg.Lookup, cfg.RootCAs), kinds: map[Event]*kindState{},
+	n := &Notifier{cfg: cfg, client: newClient(cfg.Timeout, cfg.Lookup, cfg.RootCAs, cfg.AllowLoopback), kinds: map[Event]*kindState{},
 		wake: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
 	n.runCtx, n.abort = context.WithCancel(context.Background())
 	return n, nil
@@ -249,9 +250,7 @@ func (n *Notifier) Close(ctx context.Context) {
 		n.mu.Unlock()
 		return
 	}
-	n.mu.Unlock()
-	n.tick() // a summary whose hour is over is not lost
-	n.mu.Lock()
+	n.tickLocked(n.cfg.Now()) // a summary whose hour is over is not lost
 	n.closing = true
 	started := n.started
 	n.mu.Unlock()
@@ -331,6 +330,10 @@ func (n *Notifier) tick() {
 	now := n.cfg.Now()
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.tickLocked(now)
+}
+
+func (n *Notifier) tickLocked(now time.Time) {
 	if n.closing {
 		return
 	}

@@ -10,12 +10,17 @@ import (
 var scopeKinds = map[string]bool{"people": true, "groups": true, "agents": true, "servers": true, "models": true}
 
 // clean keeps only the characters that an email address, a window name or a path may hold, so that nothing in a message
-// can mention a whole channel (<!channel>), add a link or break the line. The rest becomes "?".
+// can mention a whole channel (<!channel>, @channel), add a link or break the line. The rest becomes "?". An "@" stays only
+// between two letters or digits (an email address); at the start, or after a sign, it would start a mention.
 func clean(s string, max int, extra string) string {
+	alnum := func(r rune) bool { return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' }
+	rs := []rune(s)
 	var b strings.Builder
-	for _, r := range s {
+	for i, r := range rs {
 		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune("-_.@+"+extra, r):
+		case alnum(r), strings.ContainsRune("-_.+"+extra, r):
+			b.WriteRune(r)
+		case r == '@' && i > 0 && i+1 < len(rs) && alnum(rs[i-1]) && alnum(rs[i+1]):
 			b.WriteRune(r)
 		default:
 			b.WriteByte('?')
@@ -40,7 +45,7 @@ func (n *Notifier) build(ev Event, count int, now time.Time, c CaptureEvent) Mes
 	case ServerToolsChanged:
 		m.Text = "The tools of an MCP server changed. The gateway hides them until an admin approves them again."
 		if count > 1 {
-			m.Text = fmt.Sprintf("The tools of %d MCP servers changed. The gateway hides them until an admin approves them again.", count)
+			m.Text = fmt.Sprintf("The tools of MCP servers changed %d times. The gateway hides changed tools until an admin approves them again.", count)
 		}
 		return m
 	}

@@ -17,9 +17,11 @@ import (
 
 var errAddressNotAllowed = errors.New("address not allowed")
 
-// ParseURL checks the webhook address. It must be https with a host, carry no user name, and not be a link-local address.
+// ParseURL checks the webhook address. It must be https with a host, carry no user name, and not be a link-local, loopback or metadata address.
 // An error never repeats the address: the address is a secret (it often holds the token of the channel).
-func ParseURL(raw string) (string, error) {
+func ParseURL(raw string) (string, error) { return parseURL(raw, false) }
+
+func parseURL(raw string, allowLoopback bool) (string, error) {
 	raw = strings.TrimSpace(raw) // a Secret value often ends with a newline
 	u, err := url.Parse(raw)
 	switch {
@@ -28,8 +30,8 @@ func ParseURL(raw string) (string, error) {
 	case u.User != nil:
 		return "", errors.New("the webhook address must not contain a user name or password")
 	}
-	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && blockedAddress(ip) {
-		return "", errors.New("the webhook address points to a link-local or metadata address, which is not allowed")
+	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && blocked(ip, allowLoopback) {
+		return "", errors.New("the webhook address points to a link-local, loopback or metadata address, which is not allowed")
 	}
 	return raw, nil
 }
@@ -37,16 +39,26 @@ func ParseURL(raw string) (string, error) {
 // metadataIPv6 is the address of the instance metadata service of AWS on IPv6 (a unique-local address, not link-local).
 var metadataIPv6 = netip.MustParseAddr("fd00:ec2::254")
 
-// blockedAddress is true for the addresses a webhook may never use: link-local (169.254.0.0/16, fe80::/10, which include the
-// cloud metadata services), unspecified, multicast. Private and loopback addresses stay allowed: an in-cluster receiver is normal.
-func blockedAddress(a netip.Addr) bool {
+// alibabaMetadata is the instance metadata service of Alibaba Cloud (a shared-address-space address, not link-local).
+var alibabaMetadata = netip.MustParseAddr("100.100.100.200")
+
+// blockedAddress is true for the addresses a webhook may never use: link-local (169.254.0.0/16, fe80::/10, which include most
+// cloud metadata services), the metadata addresses outside that range, loopback (the console's own pod), unspecified and
+// multicast. Private addresses stay allowed: an in-cluster receiver is normal.
+func blockedAddress(a netip.Addr) bool { return blocked(a, false) }
+
+// blocked is blockedAddress; allowLoopback is for tests, which run their receiver on 127.0.0.1.
+func blocked(a netip.Addr, allowLoopback bool) bool {
 	a = a.Unmap()
-	return a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() || a == metadataIPv6
+	if a.IsLoopback() {
+		return !allowLoopback
+	}
+	return a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() || a == metadataIPv6 || a == alibabaMetadata
 }
 
 // newClient builds the HTTP client of the sender: no proxy, no redirects, a check of the address at every connection, and
 // the timeout for the whole request. lookup and roots are for tests (nil: the system resolver and the system CAs).
-func newClient(timeout time.Duration, lookup func(context.Context, string) ([]netip.Addr, error), roots *x509.CertPool) *http.Client {
+func newClient(timeout time.Duration, lookup func(context.Context, string) ([]netip.Addr, error), roots *x509.CertPool, allowLoopback bool) *http.Client {
 	if lookup == nil {
 		lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
 			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
@@ -56,7 +68,7 @@ func newClient(timeout time.Duration, lookup func(context.Context, string) ([]ne
 	// the next time (DNS rebinding) is caught here, not only at the start.
 	d := &net.Dialer{Timeout: timeout, Control: func(_, address string, _ syscall.RawConn) error {
 		ap, err := netip.ParseAddrPort(address)
-		if err != nil || blockedAddress(ap.Addr()) {
+		if err != nil || blocked(ap.Addr(), allowLoopback) {
 			return errAddressNotAllowed
 		}
 		return nil

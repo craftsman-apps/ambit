@@ -88,7 +88,7 @@ func (c *fakeClock) add(d time.Duration) {
 func start(t *testing.T, r *receiver, edit func(*Config)) (*Notifier, *fakeClock) {
 	t.Helper()
 	clock := &fakeClock{t: time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)}
-	cfg := Config{URL: r.url(), PublicURL: "https://console.example.com", RatePerHour: 1, Now: clock.now, RootCAs: r.pool(),
+	cfg := Config{URL: r.url(), PublicURL: "https://console.example.com", RatePerHour: 1, Now: clock.now, RootCAs: r.pool(), AllowLoopback: true,
 		Wait: func(int) time.Duration { return time.Millisecond }}
 	if edit != nil {
 		edit(&cfg)
@@ -337,7 +337,7 @@ func TestCloseSendsASummaryThatIsDue(t *testing.T) {
 }
 
 func TestConnectionsAreNotKeptOpen(t *testing.T) {
-	if tr := newClient(time.Second, nil, nil).Transport.(*http.Transport); !tr.DisableKeepAlives {
+	if tr := newClient(time.Second, nil, nil, false).Transport.(*http.Transport); !tr.DisableKeepAlives {
 		t.Fatal("an idle connection would let Go log bytes that an answer sends later")
 	}
 }
@@ -482,12 +482,12 @@ func TestPlainHTTPAndOtherURLsAreRefusedAtStart(t *testing.T) {
 }
 
 func TestLinkLocalAddressesAreRefusedAtDialTime(t *testing.T) {
-	for _, bad := range []string{"169.254.169.254", "169.254.0.1", "fe80::1", "::ffff:169.254.169.254", "fd00:ec2::254", "0.0.0.0"} {
+	for _, bad := range []string{"169.254.169.254", "169.254.0.1", "fe80::1", "::ffff:169.254.169.254", "fd00:ec2::254", "0.0.0.0", "127.0.0.1", "127.1.2.3", "::1", "::ffff:127.0.0.1", "100.100.100.200"} {
 		if !blockedAddress(netip.MustParseAddr(bad)) {
 			t.Errorf("%s is allowed", bad)
 		}
 	}
-	for _, ok := range []string{"10.1.2.3", "127.0.0.1", "93.184.216.34", "2606:4700::1111"} {
+	for _, ok := range []string{"10.1.2.3", "100.64.0.1", "93.184.216.34", "2606:4700::1111"} {
 		if blockedAddress(netip.MustParseAddr(ok)) {
 			t.Errorf("%s is refused", ok)
 		}
@@ -538,6 +538,67 @@ func TestNameThatTurnsToAMetadataAddressIsRefusedOnTheNextConnection(t *testing.
 	}
 }
 
+// Loopback is the console's own pod: no receiver lives there, so a name that points to it is refused when dialling, and an
+// address that is loopback is refused at start. (The other tests run their receiver on 127.0.0.1 with AllowLoopback.)
+func TestLoopbackIsRefusedAtStartAndWhenDialling(t *testing.T) {
+	for _, u := range []string{"https://127.0.0.1/hook", "https://[::1]:8443/hook", "https://100.100.100.200/hook"} {
+		if _, err := New(Config{URL: u}); err == nil {
+			t.Errorf("%s was accepted", u)
+		}
+	}
+	r := newReceiver(t, nil)
+	n, _ := start(t, r, func(c *Config) {
+		c.AllowLoopback = false
+		c.URL = strings.Replace(r.url(), "127.0.0.1", "example.com", 1)
+		c.Lookup = func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		}
+	})
+	n.Capture(CaptureEvent{Event: CaptureStarted, Actor: "a@corp.example", ScopeKind: "people", Window: "cw-1"})
+	waitFor(t, "refused tries", func() bool { return len(n.Summary().Log) == 3 })
+	if r.hits.Load() != 0 || n.Summary().Log[0].Reason != "address not allowed" {
+		t.Fatalf("hits %d, %+v", r.hits.Load(), n.Summary().Log[0])
+	}
+}
+
+// An "@" at the start of a name, or after a sign, would start a mention of the whole channel in Mattermost or Rocket.Chat.
+func TestCleanKeepsAnEmailAddressButNotAMention(t *testing.T) {
+	for in, want := range map[string]string{
+		"sec.lead-1@corp.example": "sec.lead-1@corp.example",
+		"x+@channel@corp.example": "x+?channel@corp.example",
+		"@all":                    "?all",
+		"@here@corp.example":      "?here@corp.example",
+		"a@":                      "a?",
+		"a@@b":                    "a??b",
+	} {
+		if got := clean(in, 254, ""); got != want {
+			t.Errorf("clean(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestChangedToolsTextCountsChangesNotServers(t *testing.T) {
+	n, _ := New(Config{URL: "https://hooks.example.com/x", PublicURL: "https://console.example.com"})
+	if m := n.build(ServerToolsChanged, 3, time.Now(), CaptureEvent{}); !strings.Contains(m.Text, "changed 3 times") || strings.Contains(m.Text, "3 MCP servers") {
+		t.Fatalf("%q", m.Text)
+	}
+}
+
+// Close is called once today; two calls at the same time must still be safe.
+func TestCloseIsSafeWhenCalledTwiceAtOnce(t *testing.T) {
+	for range 200 {
+		r := newReceiver(t, nil)
+		n, _ := start(t, r, nil)
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Add(1)
+			go func() { defer wg.Done(); n.Close(context.Background()) }()
+		}
+		wg.Wait()
+		r.srv.Close()
+	}
+}
+
 // The URL carries the secret. It must not reach a log line, the delivery log, the summary or a metric.
 func TestTheURLNeverAppearsInLogsMetricsOrTheSummary(t *testing.T) {
 	var logs bytes.Buffer
@@ -571,7 +632,7 @@ func TestTheURLNeverAppearsInLogsMetricsOrTheSummary(t *testing.T) {
 // New2 starts a notifier on a URL that has no receiver.
 func New2(t *testing.T, url string) *Notifier {
 	t.Helper()
-	n, err := New(Config{URL: url, PublicURL: "https://c.example.com", RatePerHour: 1, Wait: func(int) time.Duration { return time.Millisecond }})
+	n, err := New(Config{URL: url, PublicURL: "https://c.example.com", RatePerHour: 1, AllowLoopback: true, Wait: func(int) time.Duration { return time.Millisecond }})
 	if err != nil {
 		t.Fatal(err)
 	}

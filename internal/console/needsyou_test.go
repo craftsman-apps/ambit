@@ -53,7 +53,7 @@ func (w *webhook) notifier(t *testing.T) *notify.Notifier {
 	t.Helper()
 	pool := x509.NewCertPool()
 	pool.AddCert(w.srv.Certificate())
-	n, err := notify.New(notify.Config{URL: w.srv.URL + w.path, PublicURL: "https://console.example.com", RootCAs: pool, RatePerHour: 1,
+	n, err := notify.New(notify.Config{URL: w.srv.URL + w.path, PublicURL: "https://console.example.com", RootCAs: pool, AllowLoopback: true, RatePerHour: 1,
 		Wait: func(int) time.Duration { return time.Millisecond }})
 	if err != nil {
 		t.Fatal(err)

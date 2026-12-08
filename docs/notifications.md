@@ -43,7 +43,7 @@ The console reads the address from a mounted file when it starts. A new address 
 | Event | When |
 |---|---|
 | `server_request_waiting` | A request for an MCP server has no decision yet. |
-| `server_tools_changed` | The tools of an MCP server changed after an admin approved them. The gateway hides them until they are approved again. |
+| `server_tools_changed` | The tools of an MCP server changed after an admin approved them. The gateway hides them until they are approved again. In a merged message, `count` is the number of changes, and one server can count more than once. |
 | `capture_started` | An admin started a capture window. |
 | `capture_stopped` | An admin stopped a capture window before its end. |
 | `capture_ended` | A capture window ended by itself (its end time, its size limit, or the admin who started it left). |
@@ -95,9 +95,10 @@ window names are replaced with `?`, so a name cannot add a link or mention a who
   network error are tried again. Any other answer (a `404`, a `401`, a redirect) is not.
 - Redirects are not followed.
 - Only `https://` addresses are accepted. Ambit refuses to start with another kind of address.
-- Ambit connects only to addresses that are not link-local (169.254.0.0/16 and fe80::/10, which hold the cloud metadata
-  services). The check is made on the address that the connection really uses, so a name that changes its answer is caught.
-  Private addresses are allowed, so a receiver inside the cluster works. A proxy is never used.
+- Ambit does not connect to link-local addresses (169.254.0.0/16 and fe80::/10, which hold the cloud metadata services), to
+  the metadata address 100.100.100.200, or to loopback addresses (127.0.0.0/8 and ::1, the console's own pod). The check is
+  made on the address that the connection really uses, so a name that changes its answer is caught. Other private addresses are
+  allowed, so a receiver inside the cluster works. A proxy is never used.
 - A failed delivery never slows or fails a console request. Messages wait in a queue of 100; when it is full, the oldest is
   dropped and counted.
 - When the console stops, it tries each message that is still queued once, for up to 4 seconds. A merged "Needs you"
@@ -112,8 +113,9 @@ queue was full, and the last 200 attempts (time, event, result, HTTP status). It
 queue.
 
 The metric `ambit_console_notify_total{result}` counts tries: `sent`, `failed` (each try that did not deliver) and `dropped`
-(messages lost because the queue was full). The alert `AmbitConsoleNotifyFailing` fires when 3 or more tries failed in 30
-minutes ([Alerts](alerts.md)). Both need `notifications.enabled`; the alert also needs `alerts.enabled`.
+(messages lost because the queue was full). The alert `AmbitConsoleNotifyFailing` fires when a try failed or a message was lost in the last
+hour and no message was sent in that hour ([Alerts](alerts.md)). A webhook that was removed usually answers 403, 404 or 410, which is
+not tried again, so the alert counts messages and not tries. Both need `notifications.enabled`; the alert also needs `alerts.enabled`.
 
 The address is a secret: it is never written to a log, a metric, the delivery log or an error message. A failed try is
 named with a fixed word (`timeout`, `connection failed`, `certificate not trusted`, `name not found`, `address not allowed`,
@@ -135,8 +137,9 @@ If nothing arrives, read "Last failure" on the same page, and `kubectl -n ambit-
 One admin can start a capture window alone. The channel message is how other people learn about it at once, so it helps
 only if the admin who acts does not control the channel and other people read it. Advice:
 
-- Make the channel one that the console admins cannot change, and put the Secret in a namespace or a secret store that they
-  cannot write to.
+- Make the channel one that the console admins cannot change. Do not give console admins Kubernetes write access to Secrets
+  in the Ambit namespace (the Secret must be in that namespace, because the console mounts it), or fill the Secret from a
+  secret store such as External Secrets, so that a change in the cluster is undone.
 - Keep the number of console admins small.
 - Have a few people (security, works council, a manager) read the channel, and ask them to react to a start that they do not expect.
 - The channel is a signal, not a record. The Audit page and the evidence export hold the record.

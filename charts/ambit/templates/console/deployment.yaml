@@ -115,7 +115,8 @@ spec:
             # Notifications (docs/notifications.md): the channel's address is a file from the Secret, never an env value.
             - { name: AMBIT_NOTIFY_ENABLED, value: "true" }
             - { name: AMBIT_NOTIFY_URL_FILE, value: /etc/ambit/notifications/url }
-            - { name: AMBIT_NOTIFY_EVENTS, value: {{ ternary "-" (join "," .Values.notifications.events) (empty .Values.notifications.events) | quote }} }
+            {{- /* No list at all (an upgrade that keeps old values) means every event; an empty list means none. */}}
+            - { name: AMBIT_NOTIFY_EVENTS, value: {{ if kindIs "slice" .Values.notifications.events }}{{ if .Values.notifications.events }}{{ join "," .Values.notifications.events | quote }}{{ else }}"-"{{ end }}{{ else }}""{{ end }} }
             - { name: AMBIT_NOTIFY_RATE_PER_HOUR, value: {{ .Values.notifications.rateLimitPerHour | default 1 | quote }} }
             {{- end }}
             {{- if .Values.evidence.enabled }}
@@ -210,7 +211,7 @@ spec:
         {{- if (.Values.notifications | default dict).enabled }}
         # Created by you (kubectl or External Secrets); the chart never holds the address.
         - name: notifications
-          secret: { secretName: {{ required "notifications.webhook.existingSecret is required when notifications.enabled=true" .Values.notifications.webhook.existingSecret | quote }}, items: [{ key: {{ required "notifications.webhook.key is required" .Values.notifications.webhook.key | quote }}, path: url }] }
+          secret: { secretName: {{ required "notifications.webhook.existingSecret is required when notifications.enabled=true" (.Values.notifications.webhook | default dict).existingSecret | quote }}, items: [{ key: {{ (.Values.notifications.webhook | default dict).key | default "url" | quote }}, path: url }] }
         {{- end }}
         {{- if .Values.gitops.enabled }}
         # Created by you (kubectl or External Secrets); the chart never holds the key.

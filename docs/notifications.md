@@ -57,7 +57,7 @@ console starts are not announced again. The capture events are sent by the captu
 
 **Merging.** For a "Needs you" kind, the first trigger in an hour is sent at once, with `count` 1. Further triggers of the
 same kind in the next hour are sent as one message at the end of that hour, with their number in `count` ("3 MCP server
-requests came in and wait for approval."). Capture events are never merged and have no limit: each one is one message.
+requests came in and wait for approval."). The summary counts as the first message of the next hour, so a kind never sends more than `notifications.rateLimitPerHour` messages in an hour. With a rate of 1, a kind that triggers all the time gives one message an hour. Capture events are never merged and have no limit: each one is one message.
 
 ## The format
 

@@ -11,8 +11,8 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "existingSecret": { "type": "string", "maxLength": 253 },
-            "key": { "type": "string", "pattern": "^[-._a-zA-Z0-9]+$", "maxLength": 253 }
+            "existingSecret": { "type": "string", "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", "maxLength": 253 },
+            "key": { "type": "string", "pattern": "^[-._a-zA-Z0-9]+$", "not": { "enum": [".", ".."] }, "maxLength": 253 }
           }
         },
         "events": {

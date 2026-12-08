@@ -1,6 +1,6 @@
 ---
 title: Run agents in a sandbox such as OpenShell
-description: Run a coding agent inside an OpenShell sandbox whose only model endpoint is the Ambit gateway, so the agent cannot call a provider directly and every call is recorded under the person.
+description: Run a coding agent in an OpenShell sandbox whose only model endpoint is the Ambit gateway, so it cannot call a provider directly. Calls are recorded when audit is on.
 ---
 
 # Run agents in a sandbox such as OpenShell

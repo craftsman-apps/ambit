@@ -51,7 +51,7 @@ deploys nothing.
 ## npm trusted publishing (#148)
 
 The npm step publishes through trusted publishing (GitHub OIDC). No npm token is stored: the workflow has no fallback,
-and the secret `NPM_TOKEN` is deleted. Trusted publishing is in place since 0.4.0, and `npm view
+and the secret `NPM_TOKEN` must not exist in `release-channels`. Trusted publishing is in place since 0.4.0, and `npm view
 @craftsman-apps/<package>@<version> _npmUser` showed `GitHub Actions <npm-oidc-no-reply@github.com>` for all seven
 packages of 0.5.0, 0.6.0, 0.7.0 and 0.7.1.
 

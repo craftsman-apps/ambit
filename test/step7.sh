@@ -94,6 +94,74 @@ second=$(field "(lambda i: $one)(1)")
 [[ $(api GET "/api/audit?outcome=bogus") == 400 && $(api GET "/api/audit?key=ambit_$(printf 'A%.0s' $(seq 43))") == 400 ]] || fail "1c a bad outcome or a key value was accepted"
 pass "1c audit search without an email: all calls in pages with the total, server and tool filters, an unknown model gives no calls, a key value is refused"
 
+# 1d · session fields of the call record: ambit.session.client (the agent's own session header), ambit.session.mcp (the MCP
+#      session) and ambit.request_bytes (Content-Length). The collector stores only the first 16 hex characters of SHA-256 of each
+#      session ID; no attribute, key or body of any record holds the raw text. Each model call has its own body length, so the
+#      record of each case is found by its ambit.request_bytes.
+h16() { printf %s "$1" | shasum -a 256 | cut -c1-16; }
+since1d=$(date -u +"%Y-%m-%d %H:%M:%S"); sleep 1
+M2=$(token user09); A2=$(token user01)
+body() { printf '{"model":"mock/echo","max_tokens":8,"messages":[{"role":"user","content":"ping%s"}]}' "$(printf 'p%.0s' $(seq 1 "$1"))"; }
+# model_call PAD [HEADER...]: one mock/echo call of user09 with extra request headers; the body is chunked when CHUNKED is set.
+model_call() {
+  local pad=$1 hdr=() h; shift
+  for h in "$@"; do hdr+=(-H "$h"); done
+  if [[ -n "${CHUNKED:-}" ]]; then
+    body "$pad" | command curl -s -o "$W/llm" -w '%{http_code}' -H "Authorization: Bearer $M2" -H 'Content-Type: application/json' -H 'Transfer-Encoding: chunked' ${hdr[@]+"${hdr[@]}"} -d @- "$LLM"
+  else
+    command curl -s -o "$W/llm" -w '%{http_code}' -H "Authorization: Bearer $M2" -H 'Content-Type: application/json' ${hdr[@]+"${hdr[@]}"} -d "$(body "$pad")" "$LLM"
+  fi
+}
+len() { body "$1" | wc -c | tr -d ' '; }
+S1=$(uuidgen | tr A-Z a-z); S2a="first-$(uuidgen | tr A-Z a-z)"; S2b="second-$(uuidgen | tr A-Z a-z)"; S3=$(uuidgen | tr A-Z a-z)
+SLONG="long-$(printf 'a%.0s' $(seq 1 8000))"; HDR=x-claude-code-session-id
+# pad = 310 + case number: one body length per case
+for c in "310 $HDR: $S1" "311" "312 $HDR: abc" "313 $HDR: not a valid id 123" "314 $HDR: $S2a|$HDR: $S2b" "315 $HDR: $SLONG"; do
+  pad=${c%% *}; rest=${c#"$pad"}; rest=${rest# }; hs=()
+  if [[ -n "$rest" ]]; then IFS='|' read -ra hs <<<"$rest"; fi
+  [[ $(model_call "$pad" ${hs[@]+"${hs[@]}"}) == 200 ]] || fail "1d the model call with $pad padding was not answered 200: $(head -c 200 "$W/llm")"
+done
+CHUNKED=1 model_call 316 "$HDR: $S3" | grep -qx 200 || fail "1d the chunked model call was not answered 200: $(head -c 200 "$W/llm")"
+# The MCP session: two calls in one session, one in a second, and a call that carries both an agent header and its MCP session.
+S4=$(uuidgen | tr A-Z a-z)
+mcp_open "$A2"; MS1=$SID
+for _ in 1 2; do [[ $(call time_get_current_time '{"timezone":"UTC"}') == ok* ]] || fail "1d tool call in the first MCP session"; done
+mcp_open "$A2"; MS2=$SID
+[[ $(call time_get_current_time '{"timezone":"UTC"}') == ok* ]] || fail "1d tool call in the second MCP session"
+[[ "$MS1" != "$MS2" ]] || fail "1d the two MCP sessions have one ID"
+command curl -s -o /dev/null -H "Authorization: Bearer $TOK" -H "Mcp-Session-Id: $SID" -H "$HDR: $S4" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"time_get_current_time","arguments":{"timezone":"UTC"}}}' "$MCP"
+# look WHERE: "<records>\t<client session>\t<mcp session>\t<request bytes>" of the records that match, from this step's start.
+look() { ch "SELECT count(), any(LogAttributes['ambit.session.client']), any(LogAttributes['ambit.session.mcp']), any(LogAttributes['ambit.request_bytes']) FROM otel.otel_logs WHERE Timestamp >= '$since1d' AND $1"; }
+tab=$'\t'
+wait_look() { local want=$2 got=""; for _ in $(seq 1 45); do got=$(look "$1"); [[ "$got" == "$want" ]] && return 0; sleep 2; done; fail "1d $3: got '$got', want '$want'"; }
+# Records of the model calls (one each), found by their body length.
+wait_look "LogAttributes['ambit.request_bytes'] = '$(len 310)'" "1$tab$(h16 "$S1")$tab$tab$(len 310)" "a client session header becomes the 16-hex hash"
+wait_look "LogAttributes['ambit.request_bytes'] = '$(len 311)'" "1$tab$tab$tab$(len 311)" "a call with no session header has no client session (not the hash of an empty text)"
+wait_look "LogAttributes['ambit.request_bytes'] = '$(len 312)'" "1$tab$tab$tab$(len 312)" "an ID shorter than 8 characters is ignored by the gateway"
+wait_look "LogAttributes['ambit.request_bytes'] = '$(len 313)'" "1$tab$tab$tab$(len 313)" "an ID with characters other than letters, digits, - and _ is ignored by the gateway"
+wait_look "LogAttributes['ambit.request_bytes'] = '$(len 315)'" "1$tab$(h16 "$SLONG")$tab$tab$(len 315)" "a header of 8005 characters is hashed like any other"
+got=$(look "LogAttributes['ambit.request_bytes'] = '$(len 314)'")
+[[ "$got" == "1$tab$(h16 "$S2a")$tab$tab$(len 314)" || "$got" == "1$tab$(h16 "$S2b")$tab$tab$(len 314)" ]] || fail "1d a header sent twice must give the hash of one of the two values: $got"
+twice=first; [[ "$got" == *"$(h16 "$S2b")"* ]] && twice=second
+wait_look "LogAttributes['ambit.session.client'] = '$(h16 "$S3")'" "1$tab$(h16 "$S3")$tab$tab" "a chunked request has an empty ambit.request_bytes, not 0"
+# MCP: the same hash in one session, another in the next; the call with both IDs stores both.
+wait_n() { local got=""; for _ in $(seq 1 45); do got=$(ch "SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since1d' AND $1"); [[ "$got" == "$2" ]] && return 0; sleep 2; done; fail "1d $3: $got records, want $2"; }
+tool="LogAttributes['gen_ai.tool.name'] = 'get_current_time'"
+wait_n "LogAttributes['ambit.session.mcp'] = '$(h16 "$MS1")' AND $tool" 2 "two calls in one MCP session must have the same ambit.session.mcp"
+[[ "$(h16 "$MS1")" != "$(h16 "$MS2")" ]] || fail "1d two MCP sessions have one hash"
+wait_n "LogAttributes['ambit.session.mcp'] = '$(h16 "$MS2")' AND $tool AND LogAttributes['ambit.session.client'] = ''" 1 "the second MCP session must have its own hash and, with no agent header, no client session"
+wait_n "LogAttributes['ambit.session.client'] = '$(h16 "$S4")' AND LogAttributes['ambit.session.mcp'] = '$(h16 "$MS2")' AND $tool" 1 "a call with an agent header and an MCP session must store both hashes"
+# No raw session text anywhere in a record of this step: not in the body, a key or a value of any attribute map.
+for raw in "$S1" "$S2a" "$S2b" "$S3" "$S4" "$SLONG" "$MS1" "$MS2" "not a valid id 123"; do
+  n=$(ch "SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since1d' AND position(concat(toString(Body), toString(ResourceAttributes), toString(ScopeAttributes), toString(LogAttributes), ServiceName, SeverityText, TraceId, SpanId), '$raw') > 0")
+  [[ "$n" == 0 ]] || fail "1d the raw session text '${raw:0:40}' is in $n record(s)"
+done
+# No record is lost: the 4 tool calls and the 6 model calls with a Content-Length are each recorded once (the chunked call was found above).
+[[ $(ch "SELECT countIf(LogAttributes['gen_ai.tool.name'] = 'get_current_time') FROM otel.otel_logs WHERE Timestamp >= '$since1d'") -ge 4 ]] || fail "1d records of the tool calls are missing"
+[[ $(ch "SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since1d' AND LogAttributes['ambit.request_bytes'] IN ('$(len 310)','$(len 311)','$(len 312)','$(len 313)','$(len 314)','$(len 315)')") == 6 ]] || fail "1d a model call of this step has no record, or more than one"
+pass "1d session fields: 16-hex hashes of the client session and of the MCP session (same in one session, different in two, both when both are sent), none for a call without an ID, a short ID or one with other characters; a header sent twice gave the $twice value's hash; a chunked request has no ambit.request_bytes; no raw text in any record"
+
 # 2 · the period filter works; only admins may search
 [[ $(api GET "/api/audit?email=user01@example.com&from=2026-03-01&to=2026-04-01") == 200 && $(field 'len(d["calls"])') == 0 ]] || fail "2 March should be empty"
 sign_in keycloak user01 user01-test-pass

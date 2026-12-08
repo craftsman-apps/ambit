@@ -1,0 +1,1 @@
+- The documentation has four new use-case pages: audit every AI agent tool call, offboard people and their AI agents, control AI spend by team, and a short guide to the mapping of Ambit to SOC 2, ISO 27001 and EU AI Act controls (a mapping, not a certificate or a report).

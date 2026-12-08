@@ -70,6 +70,16 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release with the stricter local up, the Valkey memory limit and OAuth sign-in steps (0.7.1)
+
+Read this before you upgrade from 0.7.0. There is no CRD field change in 0.7.1. Three behaviours change.
+
+- **`ambit local up` no longer touches an older local install.** When the cluster has an install whose charts are older than the CLI, `ambit local up` stops before it applies anything, prints the installed and the CLI version and `next: ambit upgrade --local`, and exits with 1. Before, it applied its quick-start values again, which reset the settings that you had changed. **What to do:** run `ambit upgrade --local` to bring a local install to a newer version. A script that ran `ambit local up` for this must change. With the same version, with no install, or with `--chart-dir`, `ambit local up` works as before.
+- **The bundled Valkey has a memory limit, so it restarts once during the upgrade.** The Valkey that the chart installs for budgets (`limits.enabled`) and for OAuth sign-in now has `limits.valkey.maxMemory` (default `96mb`) and removes the keys that expire soonest when it is full (`limits.valkey.maxMemoryPolicy: volatile-ttl`). Valkey keeps nothing on disk, so the restart loses the budget counts of the current minute and the current day, once. **What to do:** nothing, or upgrade at a time when a reset of today's budget counts does not matter. This applies to installs with `limits.enabled` on and no `limits.valkey.external`. With an external Valkey the chart changes nothing: set its `maxmemory-policy` to `volatile-ttl` or `noeviction`.
+- **OAuth sign-in (experimental) has stricter steps.** This applies only when `oauth.enabled` is on. Each sign-in step is decided once, also across a restart of Valkey, and a step must be finished within 11 minutes. The request that returns to `/oauth2/auth` after the sign-in must be the first request unchanged (a changed parameter gets 400). The first request of a sign-in has its own limit, `oauth.rateLimit.signInStartsPerMinute` (40 a minute for each public address). **What to do:** people who are in the middle of a sign-in during the upgrade, or during a restart of the bundled Valkey, must start again from the platform. With an external Valkey (`limits.valkey.external`), keep no snapshots, or use the append-only file with `appendfsync always` (see [OAuth sign-in](oauth.md)). Raise the sign-in limit if many sign-ins come from one address.
+
+Upgrade `ambit-crds` first, then `ambit`, as always; `ambit upgrade` does both in this order. If you use the `ambit validate` workflow, raise its image tag to `0.7.1`.
+
 ## To the release with the exact tool fingerprint (0.7.0)
 
 Nothing to do when you upgrade for almost every server. **A few tools need approval again**, on the Servers page, once. The tool pin (its fingerprint) is now made from the numbers and the annotations as a client reads them:

@@ -45,6 +45,7 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.7.0", "To the release with the approval screen (0.7.0)"},
 	{"0.7.0", "To the release with the model and MCP server pages (0.7.0)"},
 	{"0.7.0", "To the release with sign-in, network and API changes (0.7.0)"},
+	{"0.7.1", "To the release with the stricter local up, the Valkey memory limit and OAuth sign-in steps (0.7.1)"},
 }
 
 type upgradeFlags struct {

@@ -275,6 +275,14 @@ func TestUpgradeLinksFrom060To070NameTheNineSections(t *testing.T) {
 	}
 }
 
+func TestUpgradeLinksFrom070To071NameTheSection(t *testing.T) {
+	got := upgradeLinks("0.7.0", "0.7.1")
+	want := "#to-the-release-with-the-stricter-local-up-the-valkey-memory-limit-and-oauth-sign-in-steps-071"
+	if len(got) != 2 || !strings.HasSuffix(got[1], want) {
+		t.Fatalf("links = %q", got)
+	}
+}
+
 func TestUpgradeLinksNameEachVersionOnce(t *testing.T) {
 	got := upgradeLinks("0.4.0", "0.5.0")
 	if len(got) != 2 || !strings.HasSuffix(got[1], "service accounts (0.5.0): https://ambitproject.dev/docs/upgrading#to-the-release-with-service-accounts-050") {

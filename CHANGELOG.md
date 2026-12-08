@@ -82,8 +82,8 @@ behave differently.** The agents, the public front door, OAuth sign-in and the i
 
 ### Upgrade notes
 
-There are no new sections in [Upgrading](docs/upgrading.md) for 0.7.1. The notes of 0.7.0 still apply when you come from
-0.6.x. In short:
+Read the section marked 0.7.1 in [Upgrading](docs/upgrading.md#to-the-release-with-the-stricter-local-up-the-valkey-memory-limit-and-oauth-sign-in-steps-071). `ambit upgrade` lists it for you. The notes of
+0.7.0 still apply when you come from 0.6.x. In short:
 
 - **There is no CRD field change in 0.7.1** (only descriptions). Upgrade `ambit-crds` first, then `ambit`, as always;
   `ambit upgrade` does both in this order. If you use the `ambit validate` workflow, raise its image tag to `0.7.1`.

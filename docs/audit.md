@@ -66,6 +66,29 @@ The code names the **first** reason that applies, in this order:
 
 A refused call counts as **Refused by policy** in Audit, [Usage](usage.md), the Overview and the [evidence export](compliance.md#evidence-exports) by the same rule: a status of 401 or 403, a 429 with a Budget limit, or a refusal reason together with a failed answer (an error, or a status of 400 and up). A tool call refused in an MCP answer (HTTP 200 with a JSON-RPC error) is a refusal when it has a reason and the error. A call that has a reason but was served (HTTP 200, no error) is not a refusal: for a short time after a rules change the access log still has the old rules, and a call the new rules allow can carry a reason from them. Other kinds of records (those with `ambit.kind` set) may use the same attribute names for their own meaning; the calls on this page are the records with no `ambit.kind`, so always filter on `ambit.kind` in your own SQL.
 
+## Session fields in the record
+
+Each call record has three fields that group calls together and tell how big a request was. They are in `LogAttributes` of the ClickHouse table `otel_logs` (with `evidence.enabled: true`). Later pages use them to show the calls of one session.
+
+| Field | What it holds |
+|---|---|
+| `ambit.session.client` | The **client session**: the session ID that the agent program sends in its own header, for example Claude Code's `x-claude-code-session-id`, any `x-<name>-session-id`, or opencode's `x-session-id`. Codex's `session-id`, `session_id`, `thread-id` and `conversation_id` count only when the User-Agent is Codex. Stored as a hash (see below) |
+| `ambit.session.mcp` | The ID of the MCP session of a tool call (the `Mcp-Session-Id` header). Stored as a hash. The private and the public gateway give different IDs, so one agent run can have two |
+| `ambit.request_bytes` | The `Content-Length` of the request, in bytes. Ambit never reads the body to measure it. A request sent in chunks has no length: the field is then missing, never `0` |
+
+**What a client session means.** It is text that the client chose. It groups calls and proves nothing: any client can send any value, so never use it to decide who may do what.
+
+**The values are hashed.** The collector replaces each session ID by the first 16 characters of its SHA-256 hash (lowercase hex, no salt) before the record is stored, so these fields never hold the raw text. An ID that a client also puts in the request path or query string stays in the `url` fields of the record, which this change does not touch. The hash is the same for the same ID, on every install, so you can find the calls of a session you know: `echo -n '<the ID>' | shasum -a 256 | cut -c1-16`. A random ID such as a UUID cannot be read back from its hash; a short or guessable ID can be found by trying values, because the hash has no salt. **The hash is made in the collector, not in the gateway**: the gateway's own log (its pod log) is outside this and can still show the raw ID. The gateway's own `mcp.session.id` field is no longer stored (`ambit.session.mcp` takes its place); records written before the upgrade may still hold it until the retention ends.
+
+**When there is no session.**
+- A call with no session header has no `ambit.session.client` (the field is missing, not the hash of an empty text).
+- The gateway uses a session header only when its value has 8 or more characters and only letters, digits, `-` and `_`. A shorter value, or a value with a space or another character, is ignored: the gateway then tries its other header names, and if none fits, the record has no client session.
+- If the header is sent twice, the gateway uses the first value. A very long value (8000 characters tested) is hashed like any other.
+- A value that is empty, or not text, is deleted by the collector, and the record is still stored.
+- A call with both an agent header and an MCP session has both fields.
+
+The three fields are in the access-log policy, so they use three of its 64 attributes (see [Turn Ambit on without blocking anyone](guides/audit-only.md#3-write-the-rules)).
+
 ## The call panel
 
 Each call is one line in the table: the time, what it was, the server or model, the outcome and the tokens, with short badges (service account, agent, public, injection, shortened). Click a row, or focus it with Tab and press Enter, to open the **call panel** on the right (on a tablet it is a drawer; on a phone it is under the table). **Esc** closes it, and **Up** and **Down** move to the call before or after. The panel holds every fact of the call:

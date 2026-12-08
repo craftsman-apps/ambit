@@ -70,6 +70,16 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release with session fields in the audit record (0.8.0)
+
+Read this before you upgrade from 0.7.x with `evidence.enabled`. There is no CRD field change for this.
+
+- **Each call record gets two session labels and a request size** (`ambit.session.client`, `ambit.session.mcp`, `ambit.request_bytes`). The collector stores each session ID only as a hash. See [Session fields in the record](audit.md#session-fields-in-the-record).
+- **For a short time during the upgrade, a few audit records can hold the raw session IDs.** The gateway starts to send the new fields when the controller writes the new access-log policy. The hash is made by the new collector pod. Until that pod is ready (about a minute), the old collector can store a record with the raw client or MCP session ID. After that, only the hashed values are stored. The records written in that time keep the raw text until the retention time ends (`evidence.retention`, one year by default). Audit records written before the upgrade still hold the raw MCP session ID (in `mcp.session.id`); only records written after the upgrade hold the hashed value. A cleanup note will follow.
+- **Audit-only mode has three attributes less for the rules.** The three new fields use three of the 64 attributes of the access-log policy. A cluster that used nearly all of them gets the condition `AuditTooLarge` on its AccessRules after the upgrade and enforces the rules, which is the safe side. See [Turn Ambit on without blocking anyone](guides/audit-only.md).
+
+Upgrade `ambit-crds` first, then `ambit`, as always; `ambit upgrade` does both in this order.
+
 ## To the release with the stricter local up, the Valkey memory limit and OAuth sign-in steps (0.7.1)
 
 Read this before you upgrade from 0.7.0. There is no CRD field change in 0.7.1. Three behaviours change.

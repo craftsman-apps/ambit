@@ -1,0 +1,2 @@
+- The documentation has a new page, "What is an MCP gateway?": a plain explanation, how an MCP gateway differs from an API gateway and an LLM gateway, the six jobs of a gateway for AI agents, and 10 questions to ask any MCP gateway.
+- The website has a new FAQ page at `/faq` with about 20 questions in five groups. The home page FAQ and the FAQ page use the same list of answers, and the FAQ page has `FAQPage` structured data made from that list.

@@ -1,3 +1,9 @@
+---
+title: "Savings: an estimate of tokens and dollars saved"
+sidebar_label: Savings
+description: The Savings page shows an estimate of what tool result compression and model routing saved in the last 30 days, for each group, server and router.
+---
+
 # Savings
 
 The **Savings** page (Evidence → Savings, admins only) shows what Ambit saved in the last 30 days, for each group, server and router. It has two sources:

@@ -1,3 +1,9 @@
+---
+title: "Service accounts: identities for CI jobs and background agents"
+sidebar_label: Service accounts
+description: A service account is an identity for a program, such as a CI job or a background agent. It calls models and tools as itself and works on after a person leaves.
+---
+
 # Service accounts
 
 A service account is an identity for a program, not for a person: a CI job, a nightly evaluation, a background

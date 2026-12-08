@@ -1,5 +1,6 @@
 ---
-title: Quick start
+title: "Quick start: run Ambit on your laptop with one command"
+sidebar_label: Quick start
 description: Install the ambit CLI and start a local Ambit with one command, ambit local up, with a model, an access rule and a first call.
 ---
 

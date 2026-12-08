@@ -18,11 +18,11 @@ MCP is the Model Context Protocol, an open protocol with which an AI agent calls
 ## The six jobs of a gateway for AI agents
 
 1. **Identify.** Every call carries a key or a token. The gateway turns it into a person or an agent, with an owner.
-2. **Allow.** Rules say which models, MCP servers and tools each person, group or agent may use. In Ambit, models and tools are denied until a rule allows them, and a new agent has an empty scope, which means no tool.
+2. **Allow.** Rules say which models, MCP servers and tools each person, group or agent may use. In Ambit, in the default enforcing mode, models and tools are denied until a rule allows them, and a new agent has an empty scope, which means no tool (audit-only mode serves every call and shows what the rules would refuse).
 3. **Guard.** The gateway can check the results that tools return. In Ambit this is off until you turn it on; it can mask personal data, refuse patterns you choose, and hide a tool whose definition changed until an admin approves it again.
-4. **Audit.** Every call is recorded, refusals included. In Ambit, audit is off by default, and delivery of records is best effort: records can be dropped under load.
+4. **Audit.** The gateway records each call it handles, refusals included, with who made it when the credential is valid. In Ambit, audit is off by default, and delivery of records is best effort: records can be dropped under load.
 5. **Budget.** Limits per group and per person, in requests or in estimated dollars, so that cost does not appear first on next month's bill.
-6. **Stop.** A way to stop one agent now, and to see when the stop took effect. In Ambit this is experimental: on a test cluster the stop was confirmed on every gateway after 8.3 seconds, and the documentation shows slower cases ([Stopping an agent](agents.md#stopping-an-agent)).
+6. **Stop.** A way to stop one agent, and to see when the stop took effect. In Ambit this is experimental: on a test cluster the stop was confirmed on every gateway after 8.3 seconds, and the documentation shows slower cases ([Stopping an agent](agents.md#stopping-an-agent)).
 
 ## 10 questions to ask any MCP gateway
 
@@ -46,15 +46,15 @@ Ambit answers the 10 questions like this. Each answer has its condition, and eac
 | Question | Ambit |
 |---|---|
 | 1 | A key for each person and each agent. An agent has an owner. See [Agents](agents.md) (experimental). |
-| 2 | Models and tools are denied until an access rule allows them. See [Concepts](concepts.md#how-a-request-is-checked). |
+| 2 | In the default enforcing mode, models and tools are denied until an access rule allows them. See [Concepts](concepts.md#how-a-request-is-checked). |
 | 3 | An admin chooses which tools of each server a group may call. See [Give an agent tools and apps](guides/mcp-apps.md). |
-| 4 | When the guard is on, Ambit keeps each tool's definition when it first sees it; a changed or new tool is hidden until an admin approves it again. |
+| 4 | When the guard is on, Ambit keeps each tool's definition when it first sees it; a changed or new tool is hidden until an admin approves it again. For a server with per-person sign-in, an admin first picks a tool reader ([The tool reader](presets.md#the-tool-reader)). |
 | 5 | People connect their own app accounts. See [MCP servers and apps](presets.md). |
 | 6 | Every call that reaches a gateway, refusals included, once audit is on (it is off by default). Delivery is best effort. See [Audit](audit.md). |
-| 7 | Daily budgets per group and per person, in requests or estimated dollars. See [Set spending limits](guides/spending-limits.md). |
-| 8 | Stop agent (experimental): Stopped shows only after every gateway confirmed; the calls accepted after the request are counted. See [Agents](agents.md#stopping-an-agent). |
-| 9 | SCIM offboarding ends sessions, keys and app grants, and the export lists the calls accepted afterwards. See [Offboard someone who leaves](guides/someone-leaves.md). |
-| 10 | Open source (Apache-2.0), self-hosted on Kubernetes only, alpha. About 1.3 ms added at the median to a model call on a test cluster; the method is in [Performance](performance.md). Hosted platforms are not yet tested with live accounts. |
+| 7 | When budgets are on (`limits.enabled`), daily budgets per group and per person for model requests, in requests or estimated dollars; a request already in progress can take a dollar limit over its cap. See [Set spending limits](guides/spending-limits.md). |
+| 8 | Stop agent (experimental): Stopped shows only after every gateway confirmed, and a call already on its way can still be accepted until then; the calls accepted after the request are counted when audit is on. See [Agents](agents.md#stopping-an-agent). |
+| 9 | SCIM offboarding ends sessions and keys, revokes app grants where the provider has a revocation address, and the export lists the calls accepted afterwards (from the audit records, so audit must be on). See [Offboard someone who leaves](guides/someone-leaves.md). |
+| 10 | Open source (Apache-2.0), self-hosted on Kubernetes only, alpha. About 1.3 ms added at the median to a model call with a personal key, at 10 requests per second on a test cluster; the method is in [Performance](performance.md). Hosted platforms are not yet tested with live accounts. |
 
 ## Where Ambit does not fit
 

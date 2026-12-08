@@ -10,7 +10,7 @@ description: An agent has an owner, its own key and a scope of MCP tools. How to
 > a later release, with a note in [Upgrading](upgrading.md). They do not change inside 0.7.x without a note. What other tools may
 > rely on in 0.7.0 is listed in [What is stable](#what-is-stable).
 
-**How to stop an agent:** the owner or an admin chooses **Stop agent** on the agent's page. This is experimental: Ambit deletes the agent's keys at once and shows **Stopped** only after every gateway has confirmed it, which took 8.3 seconds in our test on a test cluster; the slower cases are in [Stopping an agent](#stopping-an-agent).
+**How to stop an agent:** the owner or an admin chooses **Stop agent** on the agent's page. This is experimental: Ambit starts to delete the agent's keys at once and shows **Stopped** only after every gateway has confirmed it, which took 8.3 seconds in our test on a test cluster, and a call already on its way can still be accepted until then; the slower cases are in [Stopping an agent](#stopping-an-agent).
 
 An **agent** is a program or a hosted assistant that calls MCP tools with a key of its own: Grok Bot, a Copilot Studio
 agent, an AWS AgentCore gateway, a Cloudflare worker, a script. A key that belongs to an agent has three more properties

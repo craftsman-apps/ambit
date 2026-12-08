@@ -1,5 +1,5 @@
 ---
-title: "App presets: ready entries for GitHub, Slack and other work apps"
+title: "App presets: ready entries for GitHub, Slack and other apps"
 sidebar_label: App presets
 description: A preset is a ready entry for a work app whose vendor runs its own MCP server with per-person sign-in. How an admin adds an app, and what a preset holds.
 ---

@@ -1,7 +1,7 @@
 ---
 title: "Usage: requests, tokens and cost by day, model and person"
 sidebar_label: Usage
-description: "The Usage page and its API: requests, tokens, estimated cost, refused calls and errors by day, model, person, group, key, agent, server and tool."
+description: "The Usage page and its API: requests, tokens, estimated cost and refusals by day, model, person, group, key, agent, server and tool. Needs audit on (off by default)."
 ---
 
 # Usage

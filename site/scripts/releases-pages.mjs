@@ -15,7 +15,7 @@ const postOf = (version) => {
 // The description of a release page, for search results: the first sentences of the paragraph that starts with
 // "Ambit <version>" (the release post when there is one, else the changelog section), up to 155 characters. A section
 // without such a paragraph gets a fixed sentence. Markdown marks are removed.
-const stripMarks = (s) => s.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[`*_]/g, '').replace(/\s+/g, ' ').trim();
+const stripMarks = (s) => s.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[`*]/g, '').replace(/\s+/g, ' ').trim();
 export function describeRelease(text, version, date) {
   const block = text.split(/\n\s*\n/).map((b) => b.trim()).find((b) => b.startsWith(`Ambit ${version} `));
   let out = '';

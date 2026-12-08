@@ -1,6 +1,6 @@
 ---
 title: Claude Desktop with Ambit's MCP tools
-description: Use Ambit's MCP tools from Claude Desktop with the mcp-remote bridge and a personal Ambit key sent as a header. An interim way until Ambit offers OAuth.
+description: Use Ambit's MCP tools from Claude Desktop with the mcp-remote bridge and a personal Ambit key sent as a header. Not yet tested in Claude Desktop itself.
 ---
 
 # Claude Desktop with Ambit's MCP tools

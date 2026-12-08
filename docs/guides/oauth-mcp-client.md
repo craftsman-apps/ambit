@@ -1,7 +1,7 @@
 ---
 title: How to connect an OAuth MCP client to Ambit (experimental)
 sidebar_label: Connect an OAuth MCP client to Ambit
-description: "The requests an MCP client or hosted platform sends to connect to Ambit with OAuth: discovery, sign-in, token and revocation. Experimental; standards only."
+description: "The requests an MCP client sends to connect to Ambit with OAuth: discovery, sign-in, token and revocation. Experimental; no live platform account tested."
 ---
 
 # Connect an OAuth MCP client to Ambit

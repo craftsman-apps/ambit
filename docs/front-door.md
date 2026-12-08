@@ -1,5 +1,5 @@
 ---
-title: How to connect hosted agents to your MCP gateway (experimental)
+title: How to connect hosted agents to Ambit (experimental)
 sidebar_label: The public front door
 description: An optional public MCP address for hosted agents such as Copilot Studio and Grok Bot, with a personal API key. Experimental; not yet tested with live accounts.
 ---

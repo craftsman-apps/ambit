@@ -66,6 +66,10 @@ test('the description is the first sentences of the "Ambit <version>" paragraph,
   assert.equal(describeRelease(text, '1.0.0', '2026-01-02'), 'Ambit 1.0.0 is a small release after 0.9.0. It has ambit upgrade and a guide.');
 });
 
+test('an underscore in a name stays', () => {
+  assert.equal(describeRelease('Ambit 1.0.0 renames `client_id` to app_id.', '1.0.0', '2026-01-02'), 'Ambit 1.0.0 renames client_id to app_id.');
+});
+
 test('a section without an "Ambit <version>" paragraph gets the fixed description', () => {
   assert.equal(describeRelease('- First.\n- Second.\n', '0.1.0', '2026-10-12'), 'Release notes of Ambit 0.1.0 (2026-10-12): what is new, what changed and what to do when you upgrade.');
   assert.ok(describeRelease('Upgrade: nothing to do.\n\n### What is new\n', '0.2.2', '2026-10-17').startsWith('Release notes of Ambit 0.2.2'));

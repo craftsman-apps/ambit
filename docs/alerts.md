@@ -1,5 +1,5 @@
 ---
-title: "Alerts: Prometheus alerts for Ambit, with a first step for each"
+title: "Alerts: Prometheus alerts for Ambit, with a first step"
 sidebar_label: Alerts
 description: The alerts that the Ambit chart installs for the Prometheus Operator, when each one fires and the first step to take. Turn them on with alerts.enabled.
 ---

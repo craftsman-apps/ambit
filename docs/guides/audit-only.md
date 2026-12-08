@@ -1,6 +1,6 @@
 ---
 title: Turn Ambit on without blocking anyone
-description: Install with access.mode audit so every signed-in person can work, see which requests your access rules would refuse, write the rules from that list, and then switch to enforcing.
+description: Install with access.mode audit so signed-in people can work, see which requests your rules would refuse, write the rules from that list, then enforce.
 ---
 
 # Turn Ambit on without blocking anyone

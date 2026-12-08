@@ -1,3 +1,9 @@
+---
+title: "Model routing: pick the right model for each request"
+sidebar_label: "Model routing: one model name, the right Model per request"
+description: A ModelRouter is a model name, such as auto, that sends each request to one of your Models by ordered routes. It only picks a Model the person may use.
+---
+
 # Model routing: one model name, the right Model per request
 
 A `ModelRouter` is a model name clients can ask for, such as `auto`. For each request the gateway picks one of

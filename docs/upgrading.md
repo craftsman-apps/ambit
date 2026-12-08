@@ -1,3 +1,9 @@
+---
+title: "Upgrading: update the ambit CLI and the Ambit install"
+sidebar_label: Upgrading
+description: How to upgrade the ambit CLI and the Ambit charts in your cluster with ambit upgrade, what each part changes, and where the notes of each release are.
+---
+
 # Upgrading
 
 For what each release changes, read the [release notes](https://ambitproject.dev/releases). Before an upgrade, `ambit status` shows the installed versions, the settings and the workloads (add `--local` for a cluster that `ambit local up` made); after it, run it again.

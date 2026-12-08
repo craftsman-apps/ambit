@@ -1,3 +1,9 @@
+---
+title: "Personal API keys: use Ambit from coding tools and SDKs"
+sidebar_label: Personal API keys
+description: A personal API key lets one person use Ambit from Claude Code, Cursor, an SDK or an MCP client, with the same access rules, budgets and offboarding.
+---
+
 # Personal API keys
 
 A personal API key lets one person use Ambit from a tool that cannot refresh a sign-in token: Claude Code,

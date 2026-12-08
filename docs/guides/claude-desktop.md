@@ -1,6 +1,6 @@
 ---
 title: Claude Desktop with Ambit's models
-description: Send the model calls of Claude Desktop through Ambit (third-party inference, gateway mode), with a personal key for each person, settings for macOS, Windows and Linux, and what is open about sign-in with an identity provider.
+description: Send Claude Desktop's model calls through Ambit (third-party inference, gateway mode) with a personal key. Tested with curl, not yet in Claude Desktop itself.
 ---
 
 # Claude Desktop with Ambit's models

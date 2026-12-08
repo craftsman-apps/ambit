@@ -35,6 +35,7 @@ const config: Config = {
         path: './generated-releases',   // made from CHANGELOG.md by scripts/releases-pages.mjs
         routeBasePath: 'releases',
         blogTitle: 'Releases',
+        blogDescription: 'Release notes of Ambit, the open-source MCP gateway and LLM gateway for Kubernetes: what is new in each version and what to do when you upgrade.',
         blogSidebarTitle: 'Releases',
         blogSidebarCount: 'ALL',
         showReadingTime: false,
@@ -42,7 +43,9 @@ const config: Config = {
         feedOptions: {type: ['rss', 'atom'], title: 'Ambit releases', description: 'Ambit release notes'},
       },
       theme: {customCss: './src/css/custom.css'},
-      sitemap: {changefreq: 'weekly'},
+      // The search page and the paged and archive lists of releases are not pages to find in a search engine.
+      // No lastmod: Vercel builds from a shallow clone, so git dates would be wrong, and a wrong lastmod is ignored by Google.
+      sitemap: {changefreq: 'weekly', ignorePatterns: ['/search', '/releases/page/**', '/releases/archive']},
     } satisfies Preset.Options,
   ]],
   themes: [[
@@ -51,7 +54,11 @@ const config: Config = {
   ]],
   themeConfig: {
     image: 'img/ambit-social.png',
-    metadata: [{name: 'description', content: 'The enterprise control proxy for AI agents. Give each agent an owner, allowed tools, an audit trail, and a kill switch.'}],
+    metadata: [
+      {name: 'description', content: 'Open-source MCP and LLM gateway for Kubernetes. Each agent gets an owner, allowed tools, an audit trail (off by default) and a kill switch (experimental).'},
+      {property: 'og:type', content: 'website'},
+      {property: 'og:site_name', content: 'Ambit (ambitproject.dev)'},
+    ],
     colorMode: {defaultMode: 'dark', respectPrefersColorScheme: true, disableSwitch: false},   // owner: dark first, with a switch
     navbar: {
       logo: {alt: 'Ambit', src: 'brand/ambit-logo.svg', srcDark: 'brand/ambit-logo-dark.svg'},
@@ -69,6 +76,7 @@ const config: Config = {
       style: 'light',
       links: [
         {title: 'Product', items: [
+          {label: 'What is an MCP gateway?', to: '/docs/mcp-gateway'},
           {label: 'Quick start', to: '/docs/quick-start'},
           {label: 'Install on your cluster', to: '/docs/install'},
           {label: 'Agents', to: '/docs/agents'},
@@ -78,6 +86,7 @@ const config: Config = {
           {label: 'Security policy', href: 'https://github.com/craftsman-apps/ambit/security/policy'},
           {label: 'Compliance mapping', to: '/docs/compliance'},
           {label: 'Performance', to: '/docs/performance'},
+          {label: 'FAQ', to: '/faq'},
           {label: 'Status', href: 'https://github.com/craftsman-apps/ambit#status-alpha'},
         ]},
         {title: 'Project', items: [

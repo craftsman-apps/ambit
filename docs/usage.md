@@ -1,3 +1,9 @@
+---
+title: "Usage: requests, tokens and cost by day, model and person"
+sidebar_label: Usage
+description: "The Usage page and its API: requests, tokens, estimated cost and refusals by day, model, person, group, key and agent. Needs audit on (off by default)."
+---
+
 # Usage
 
 The **Usage** page (**Evidence → Usage**, admins only) shows how the gateway was used: requests, tokens, estimated cost, refused calls and errors, by day, model, person, group, key, agent, entrance, MCP server and tool. It reads the audit trail in ClickHouse (`evidence.enabled: true`). Without it, the API says that the audit store did not answer.

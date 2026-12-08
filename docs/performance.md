@@ -1,6 +1,7 @@
 ---
-title: Performance
-description: "How much time the Ambit gateway adds to a model call and to an MCP tool call, measured on one reference machine, and how to repeat the measurement."
+title: "Performance: time the gateway adds to model and tool calls"
+sidebar_label: Performance
+description: How much time the Ambit gateway adds to a model call and to an MCP tool call, measured on one reference machine, and how to repeat the measurement.
 ---
 
 # Performance

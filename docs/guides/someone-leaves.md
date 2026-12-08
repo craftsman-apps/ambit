@@ -1,9 +1,10 @@
 ---
-title: Offboard someone who leaves
+title: How to revoke a leaver's AI agent keys
+sidebar_label: Offboard someone who leaves
 description: Connect your identity provider over SCIM, deactivate a person, and see their keys, sessions and app grants end, with a record as proof.
 ---
 
-# Offboard someone who leaves
+# How to revoke a leaver's AI agent keys
 
 **What you get:** when your identity provider deactivates a person, Ambit stops their access within seconds. It deletes their personal API keys, ends their console sessions, blocks tokens that are still valid and revokes their connected apps at the vendor. It keeps a record of what it did.
 

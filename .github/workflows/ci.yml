@@ -82,6 +82,11 @@ jobs:
         run: .github/scripts/e2e-parts_test.sh
       - name: The Scoop and winget steps of the release skip, with exit 0, without their secrets
         run: .github/scripts/release-skip_test.sh
+      - name: The release check looks at the image by digest, and fails without one
+        run: .github/scripts/check-image_test.sh
+      - name: No workflow uses an npm token (npm publishes through trusted publishing, #148)
+        # The brackets keep this line from matching itself.
+        run: "! grep -rnE '[N]PM_TOKEN|[N]ODE_AUTH_TOKEN' .github/workflows"
 
   build:
     needs: changes

@@ -300,6 +300,8 @@ docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.7.1 --fo
 docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.7.1 --format '{{ json .Provenance }}'
 ```
 
+The SBOM is not a separate cosign attestation. It is one of the records inside the signed image index, and the index lists it by digest, so any change to it changes the digest that the signature covers. A separate attestation would add no protection. It would also be large: the SPDX document of one platform is 1.8 MB (136 KB compressed), and the Sigstore transparency log (Rekor) stores an attestation body only up to 100 KiB, so the log would hold a hash of the SBOM but not the SBOM. The release check of every release reads the SBOM, the provenance and the signature by the image digest, not by the tag.
+
 Releases before 0.7.1 have no SBOM files on the release page; their images and CLI archives have the registry records and attestations described in [Compliance](compliance.md#supply-chain).
 
 ## Upgrade and uninstall

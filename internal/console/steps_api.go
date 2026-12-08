@@ -47,7 +47,7 @@ type sessionGroup struct {
 // A call without the attribute (no key ID, no agent, no server) is in no group: the empty value would join the calls of all
 // the actors that lack it into one session. client-session keeps them: its sessions are cut by actor.
 var sessionGroups = map[string]sessionGroup{
-	"agent-run":      {expr: "actor", actorGroup: true},
+	"agent-run":      {expr: "actor", valid: " AND actor != ''", actorGroup: true},
 	"person":         {expr: "email", valid: " AND email != ''", actorGroup: true},
 	"agent":          {expr: "agent", valid: " AND agent != ''", actorGroup: true},
 	"key":            {expr: "key_id", valid: " AND key_id != ''", actorGroup: true},

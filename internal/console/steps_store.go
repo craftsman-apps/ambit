@@ -148,6 +148,18 @@ func stepsNow(ctx context.Context, db execer) string {
 	return time.Now().UTC().Add(stepsLead).Format(stepsTimeLayout)
 }
 
+// stepsClock is the time of the ClickHouse server (the cutover is in its clock, not in the console's); the console's clock when
+// the server does not answer.
+func stepsClock(ctx context.Context, db any) time.Time {
+	if q, ok := db.(queryer); ok {
+		var t time.Time
+		if q.QueryRowContext(ctx, `SELECT now64(9, 'UTC')`).Scan(&t) == nil {
+			return t.UTC()
+		}
+	}
+	return time.Now().UTC()
+}
+
 // ensureSteps creates ambit_steps_v1, its view and its state table, and sets the retention. Safe to run again: the view keeps
 // the cutover of its first creation.
 func ensureSteps(ctx context.Context, db execer, days int) error {
@@ -241,7 +253,7 @@ func (a *Audit) BackfillSteps(ctx context.Context, retentionDays int) error {
 	}
 	n := min(stepsBackfillDays, retentionDays)
 	cutDay := cut.Truncate(24 * time.Hour)
-	first := cutDay.AddDate(0, 0, -(n - 1))
+	first := cutDay.AddDate(0, 0, -n) // n whole days back from the cutover need the UTC day n days before it too
 	if err := stepsStatePut(ctx, a.DB, stateFrom, first.Format(stepsTimeLayout)+"|"+cs); err != nil {
 		return err
 	}
@@ -256,7 +268,7 @@ func (a *Audit) BackfillSteps(ctx context.Context, retentionDays int) error {
 	mStepsPending.Set(float64(max(0, int(cutDay.Sub(next).Hours()/24)+1)))
 	// Records of the last minutes before the cutover may still be on their way from the collector (it sends in batches), on any
 	// day the first copy reads: it starts when the grace has passed.
-	if wait := time.Until(cut.Add(stepsGrace)); wait > 0 {
+	if wait := cut.Add(stepsGrace).Sub(stepsClock(ctx, a.DB)); wait > 0 {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -293,7 +305,9 @@ func (a *Audit) backfillDay(ctx context.Context, day, end time.Time, cutoverDay 
 	// ClickHouse goes on with an INSERT SELECT after its client has gone (the console restarted): wait until the copy of the
 	// run before has ended, or its last blocks would be added to the replacement.
 	var running uint64
-	if err := a.DB.QueryRowContext(ctx, `SELECT count() FROM system.processes WHERE is_initial_query AND startsWith(query, 'INSERT INTO `+stepsTable+` ')`).Scan(&running); err == nil && running > 0 {
+	if err := a.DB.QueryRowContext(ctx, `SELECT count() FROM system.processes WHERE is_initial_query AND startsWith(query, 'INSERT INTO `+stepsTable+` ')`).Scan(&running); err != nil {
+		return 0, fmt.Errorf("check for a running copy: %w", err)
+	} else if running > 0 {
 		return 0, fmt.Errorf("a copy of an earlier run is still running in ClickHouse; trying again later")
 	}
 	if cutoverDay {

@@ -589,6 +589,7 @@ func TestStepsBackfill(t *testing.T) {
 	seed("a26h", cutDay.Add(-12*time.Hour)) // yesterday at noon
 	seed("a50h", cutDay.AddDate(0, 0, -2).Add(12*time.Hour))
 	seed("a29d", cutDay.AddDate(0, 0, -29).Add(12*time.Hour))
+	seed("a30d", cutDay.AddDate(0, 0, -30).Add(12*time.Hour))                                               // 30 days back from the cutover need the UTC day 30 days before it: copied
 	seed("a40d", cutDay.AddDate(0, 0, -40).Add(12*time.Hour))                                               // more than 30 days: not copied
 	insertLog(t, a, cut.Add(-3*time.Hour), gwMCP("github", "tools", "tools/list", "old@x.com", "200", nil)) // a protocol message: never a step
 	seed("late", cut.Add(-time.Second))                                                                     // before the cutover, but inserted after the view exists: copied by the backfill, not by the view
@@ -616,10 +617,11 @@ func TestStepsBackfill(t *testing.T) {
 	go func() { done <- a.BackfillSteps(ctx, 365) }()
 	time.Sleep(300 * time.Millisecond)
 	seed("live2", time.Now().UTC().Add(time.Millisecond))
+	seed("a1hlate", cutDay.Add(-time.Hour)) // a record of an earlier day that arrives while the copy waits for the grace: copied too
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{"a10s": 1, "a26h": 1, "a50h": 1, "a29d": 1, "late": 1, "live1": 1, "live2": 1}
+	want := map[string]int{"a10s": 1, "a26h": 1, "a50h": 1, "a29d": 1, "a30d": 1, "a1hlate": 1, "late": 1, "live1": 1, "live2": 1}
 	if got := steps(); !equalCounts(got, want) {
 		t.Errorf("after the backfill: %v, want %v", got, want)
 	}
@@ -658,7 +660,7 @@ func TestStepsBackfill(t *testing.T) {
 	if err := a.BackfillSteps(ctx, 365); err != nil {
 		t.Fatal(err)
 	}
-	want2 := map[string]int{"a10s": 1, "a26h": 1, "a50h": 1, "a29d": 1, "late": 1, "live1": 1, "live2": 1} // a29d was not read again: it stays
+	want2 := map[string]int{"a10s": 1, "a26h": 1, "a50h": 1, "a29d": 1, "a30d": 1, "a1hlate": 1, "late": 1, "live1": 1, "live2": 1} // a29d was not read again: it stays
 	if got := steps(); !equalCounts(got, want2) {
 		t.Errorf("after the resume: %v, want %v", got, want2)
 	}
@@ -675,7 +677,7 @@ func TestStepsBackfill(t *testing.T) {
 	if err := a.BackfillSteps(ctx, 3); err != nil {
 		t.Fatal(err)
 	}
-	if got := steps(); !equalCounts(got, map[string]int{"a10s": 1, "a26h": 1, "a50h": 1, "late": 1, "live1": 1, "live2": 1}) {
+	if got := steps(); !equalCounts(got, map[string]int{"a10s": 1, "a26h": 1, "a50h": 1, "a1hlate": 1, "late": 1, "live1": 1, "live2": 1}) {
 		t.Errorf("with a retention of 3 days: %v", got)
 	}
 }
@@ -707,8 +709,8 @@ func TestStepsCutoverLead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := c.Sub(now.UTC()); d < stepsLead-5*time.Second || d > stepsLead+5*time.Second {
-		t.Errorf("the cutover is %v after the server's time, want about %v", d, stepsLead)
+	if d := c.Sub(now.UTC()); d < time.Minute-5*time.Second || d > time.Minute+5*time.Second {
+		t.Errorf("the cutover is %v after the server's time, want about one minute", d)
 	}
 }
 

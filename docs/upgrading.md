@@ -129,7 +129,7 @@ With `evidence.enabled`, the console creates two more ClickHouse tables and a ma
 
 - **The table holds personal data** (each call's email and key ID), with the retention of the raw records, `evidence.retention`. See [Audit](audit.md#where-sessions-are-stored) and [Offboarding](offboarding.md#stored-usage-data-of-the-person).
 - **A one-time copy runs after the first start**: the last 30 days (or the retention, if it is shorter) are copied from `otel_logs` into the new table, one day at a time, in the background. The console logs each day and reports `ambit_steps_backfill_*` metrics. The Sessions API answers `filling: true` until it is done. The measured time is in [Performance](performance.md#sessions-list-and-replay).
-- With an external ClickHouse the console user needs the rights of Usage (`CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT`, `SELECT`). If the creation fails, the console retries.
+- With an external ClickHouse the console user needs the rights of Usage (`CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT`, `SELECT`) and `SELECT` on `system.processes`. If the creation fails, the console retries.
 - `GET /api/sessions` and `GET /api/sessions/{group}/{value}/{start}` are new and experimental.
 
 ## To the release with the stricter local up, the Valkey memory limit and OAuth sign-in steps (0.7.1)

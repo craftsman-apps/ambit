@@ -54,29 +54,36 @@ var sessionGroups = map[string]sessionGroup{
 	"tool":           {expr: "concat(server, ' · ', tool)", wide: true},
 }
 
-// sessionsSQL cuts the steps of the period into sessions and sums each one. {grp}, {pact}, {having} and {hits} are fixed text
-// of this file; everything else is a parameter. Filters on the outcome and on the search text are in HAVING: they never change
+// The columns of the search text (email, agent, key_id, tool) are carried only when there is a search: the fewer columns, the less memory.
+// sessionsSQL cuts the steps of the period into sessions and sums each one. {grp}, {pact}, {cols}, {having} and {hits} are fixed
+// text of this file; everything else is a parameter. Filters on the outcome and on the search text are in HAVING: they never change
 // where a session starts or ends.
 //
-// A step with a client session ID is in the session of that ID (is_new is 0 for it); a step without one is cut by the gap from
-// the step before it among the steps without an ID (the ID-less steps are a window of their own, idless). So a model call that
-// has an ID and a tool call that has none, of one agent, do not cut each other into single-step sessions.
-const sessionsSQL = `SELECT grp, argMin(actor_kind, ts) AS kind_of, min(actor) AS actor_min, min(ts) AS started, max(ts) AS ended, count() AS steps,
+// A step with a client session ID is in the session of that ID. A step without one is cut by the gap from the step before it among
+// the steps without an ID of the same group, entrance and actor (a partition): "cuts" holds, for each partition, the times at which a
+// new session starts (the step is more than {gap} seconds after the one before it); the session number of a step is the number of
+// cuts at or before it. So a model call that has an ID and a tool call that has none, of one agent, do not cut each other into
+// single-step sessions. Cutting with arrays and a join, not with window functions, keeps the memory flat: the window version held
+// 560 MiB for 7 days (a 1,536 MiB ClickHouse stops at about 1.2 GiB, caches and code included), this one 80 MiB (docs/performance.md).
+const sessionsSQL = `WITH cuts AS (
+  SELECT grp, ingress, pact, arrayFilter((x, d) -> d > {gap:UInt32} * 1000000000, st, arrayDifference(st)) AS cuts
+  FROM (SELECT {grp} AS grp, ingress, {pact} AS pact, arraySort(groupArray(toUnixTimestamp64Nano(ts))) AS st
+        FROM ` + stepsTable + `
+        WHERE ts >= {from:DateTime64(9)} AND ts < {to:DateTime64(9)} AND client_session = ''
+        GROUP BY grp, ingress, pact))
+SELECT grp, argMin(actor_kind, ts) AS kind_of, min(actor) AS actor_min, min(ts) AS started, max(ts) AS ended, count() AS steps,
        countIf(kind = 'llm') AS model_calls, countIf(kind = 'mcp') AS tool_calls,
        countIf(outcome = 'refused') AS refused, countIf(outcome = 'failed') AS failed,
        sum(toUInt64(input_tokens) + output_tokens) AS tokens,
        groupUniqArrayIf(3)(server, server != '') AS servers, groupUniqArrayIf(3)(model, model != '') AS models,
        argMin(session_source, ts) AS source{hits}
 FROM (
-  SELECT *, sum(is_new) OVER (PARTITION BY grp, ingress, pact, idless ORDER BY ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS sid
-  FROM (
-    SELECT *, if(idless AND toUnixTimestamp64Nano(ts) - toUnixTimestamp64Nano(lagInFrame(ts, 1, ts) OVER w) > {gap:UInt32} * 1000000000, 1, 0) AS is_new
-    FROM (SELECT ts, actor, actor_kind, email, agent, key_id, ingress, client_session, session_source, kind, model, server, tool, outcome, input_tokens, output_tokens,
-                 {grp} AS grp, {pact} AS pact, client_session = '' AS idless
-          FROM ` + stepsTable + `
-          WHERE ts >= {from:DateTime64(9)} AND ts < {to:DateTime64(9)})
-    WINDOW w AS (PARTITION BY grp, ingress, pact, idless ORDER BY ts ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
-  )
+  SELECT s.*, if(s.client_session != '', 0, arrayCount(x -> x <= toUnixTimestamp64Nano(s.ts), c.cuts)) AS sid
+  FROM (SELECT ts, actor, actor_kind, ingress, client_session, session_source, kind, model, server, outcome, input_tokens, output_tokens{cols},
+               {grp} AS grp, {pact} AS pact
+        FROM ` + stepsTable + `
+        WHERE ts >= {from:DateTime64(9)} AND ts < {to:DateTime64(9)}) AS s
+  LEFT JOIN cuts AS c ON s.grp = c.grp AND s.ingress = c.ingress AND s.pact = c.pact
 )
 GROUP BY grp, ingress, pact, client_session, sid
 {having}
@@ -384,7 +391,7 @@ func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, t
 	if !g.actorGroup {
 		pact = "actor"
 	}
-	having, hits := "", ""
+	having, hits, cols := "", "", ""
 	var conds []string
 	switch outcome {
 	case "refused":
@@ -394,21 +401,21 @@ func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, t
 	}
 	if search != "" {
 		hits = sessionsHits
+		cols = ", email, agent, key_id, tool"
 		conds = append(conds, "hits > 0")
 	}
 	if len(conds) > 0 {
 		having = "HAVING " + strings.Join(conds, " AND ")
 	}
-	query := strings.NewReplacer("{grp}", g.expr, "{pact}", pact, "{having}", having, "{hits}", hits).Replace(sessionsSQL)
+	query := strings.NewReplacer("{grp}", g.expr, "{pact}", pact, "{having}", having, "{hits}", hits, "{cols}", cols).Replace(sessionsSQL)
 	params := clickhouse.Parameters{"gap": strconv.Itoa(sessionGapSeconds), "from": chStamp(from), "to": chStamp(to), "limit": strconv.Itoa(limit + 1), "offset": strconv.Itoa(offset)}
 	if search != "" {
 		params["q"] = chText(search)
 	}
-	settings := clickhouse.Settings{"max_execution_time": 60}
-	if g.wide { // not in the sort order of the table: a full sort of the period, which may use the disk
-		settings["max_bytes_before_external_sort"] = 128 << 20
-		settings["max_bytes_before_external_group_by"] = 128 << 20
-	}
+	// The window functions sort the period; the sort and the grouping may use the disk after 64 MiB, and two threads read the period (each thread holds its own blocks) (design 2.5 asks for it for
+	// server, tool and provider, which are not in the sort order of the table; the others are in the same bounds).
+	settings := clickhouse.Settings{"max_execution_time": 60, "log_comment": "ambit-sessions-list",
+		"max_bytes_before_external_sort": 64 << 20, "max_bytes_before_external_group_by": 64 << 20, "max_threads": 2}
 	rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(params), clickhouse.WithSettings(settings)), query)
 	if err != nil {
 		return nil, false, err
@@ -550,7 +557,7 @@ func (a *Audit) sessionReplay(w http.ResponseWriter, r *http.Request, _ Session)
 // in the minutes from its first to its last step. found is false when no step of the group starts at that time.
 func (a *Audit) session(ctx context.Context, group string, g sessionGroup, value string, start time.Time, all bool) (*SessionAnswer, bool, error) {
 	run := func(query string, params clickhouse.Parameters) ([]SessionStep, error) {
-		rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(params), clickhouse.WithSettings(clickhouse.Settings{"max_execution_time": 60})), query)
+		rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(params), clickhouse.WithSettings(clickhouse.Settings{"max_execution_time": 60, "log_comment": "ambit-sessions-replay"})), query)
 		if err != nil {
 			return nil, err
 		}

@@ -1,6 +1,7 @@
 ---
-title: Ambit documentation
-description: The enterprise control proxy for AI agents. Give each agent an owner, allowed tools, an audit trail, and a kill switch.
+title: "Ambit documentation: open-source MCP gateway and LLM gateway"
+sidebar_label: Ambit documentation
+description: Open-source MCP and LLM gateway for Kubernetes. Each agent gets an owner, allowed tools, an audit trail (off by default) and a kill switch (experimental).
 slug: /
 ---
 
@@ -8,9 +9,11 @@ slug: /
 
 **The enterprise control proxy for AI agents.** Give each agent an owner, allowed tools, an audit trail, and a kill switch.
 
-Ambit is built on agentgateway: a self-hosted control proxy that helps a company monitor, limit and audit the AI agents that call its tools. Each agent has an owner, a list of the tools it may use, and its own keys. With audit turned on (it is off by default), every call is recorded with the agent and its owner, and an admin can export evidence of a stop. An admin, or the owner of a person's agent, can stop the agent. Agents on hosted platforms that can call an HTTPS MCP address with an API key in the `x-api-key` or `Authorization: Bearer` header (the guides cover Grok Bot and Copilot Studio as examples) can connect through an optional public front door. Agents and the front door are experimental in 0.7.x, and the request shapes are tested on a test cluster, not yet with a live platform account.
+Ambit is an open-source control proxy for AI agents, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (off by default) and a kill switch (experimental).
 
 Ambit is a self-hosted gateway, built on agentgateway, ToolHive and other open-source projects, that controls a company's use of AI. It decides who may use which AI models and which work apps (through MCP), sets spending limits, keeps an audit record, and removes access when someone leaves the company.
+
+Ambit is built on agentgateway: a self-hosted control proxy that helps a company monitor, limit and audit the AI agents that call its tools. Each agent has an owner, a list of the tools it may use, and its own keys. With audit turned on (it is off by default), every call is recorded with the agent and its owner, and an admin can export evidence of a stop. An admin, or the owner of a person's agent, can stop the agent. Agents on hosted platforms that can call an HTTPS MCP address with an API key in the `x-api-key` or `Authorization: Bearer` header (the guides cover Grok Bot and Copilot Studio as examples) can connect through an optional public front door. Agents and the front door are experimental in 0.7.x, and the request shapes are tested on a test cluster, not yet with a live platform account.
 
 [agentgateway](https://agentgateway.dev) handles the traffic and [ToolHive](https://github.com/stacklok/toolhive) runs the MCP servers. Ambit adds identity-provider access rules, a console, per-person app sign-in, budgets, audit and offboarding, in one Helm chart.
 

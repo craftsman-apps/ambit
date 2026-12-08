@@ -1,0 +1,35 @@
+# Ambit (ambitproject.dev)
+
+> Ambit is an open-source control proxy for AI agents, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (off by default) and a kill switch (experimental).
+
+Status: alpha. The API is ambitproject.dev/v1alpha1 and can change between releases. Licence: Apache-2.0. Ambit runs only in your own Kubernetes cluster; there is no hosted service. It is built on agentgateway and ToolHive. It has no SOC 2 report or ISO certificate; the compliance page is a mapping of features to controls, not a certificate.
+
+## Start
+
+- [Quick start](https://ambitproject.dev/docs/quick-start): install the ambit CLI and run `ambit local up` for a local test cluster with a model, an access rule and a first call.
+- [Install on your cluster](https://ambitproject.dev/docs/install): Helm install, identity provider sign-in, TLS and the production checklist.
+- [Concepts](https://ambitproject.dev/docs/concepts): the Ambit objects, and the order in which a request is checked.
+
+## Guides
+
+- [Connect your coding agents](https://ambitproject.dev/docs/guides/coding-tools): point Claude Code, Cursor, Codex and other tools at Ambit with a personal API key.
+- [Models per team](https://ambitproject.dev/docs/guides/models-per-team): access rules map identity provider groups to models; access is denied unless a rule allows it.
+- [Give an agent tools and apps](https://ambitproject.dev/docs/guides/mcp-apps): make an MCP server available and allow chosen tools to chosen groups.
+- [Set spending limits](https://ambitproject.dev/docs/guides/spending-limits): daily limits per group and per person, in requests or estimated dollars.
+- [Offboard someone who leaves](https://ambitproject.dev/docs/guides/someone-leaves): SCIM offboarding ends keys, sessions and app grants, and keeps a record.
+
+## Reference
+
+- [Agents](https://ambitproject.dev/docs/agents): an owner, its own key and a scope for each agent, and a stop with confirmation (experimental).
+- [The public front door](https://ambitproject.dev/docs/front-door): an optional public MCP address for hosted platforms (experimental; tested with the requests the platforms send, not yet with live accounts).
+- [Audit](https://ambitproject.dev/docs/audit): the audit log of model and tool calls, refusals included; it is off by default.
+- [Compliance and audits](https://ambitproject.dev/docs/compliance): a mapping to SOC 2, ISO/IEC 27001 and EU AI Act controls, with your part for each. Not a certificate or a report.
+- [Performance](https://ambitproject.dev/docs/performance): time added by the gateway, measured on a test cluster, with the method to repeat it.
+- [Command line](https://ambitproject.dev/docs/cli): every ambit command.
+- [Upgrading](https://ambitproject.dev/docs/upgrading): what to do for each release.
+
+## Optional
+
+- [Release notes](https://ambitproject.dev/releases)
+- [Source code and issues](https://github.com/craftsman-apps/ambit)
+- [Security policy](https://github.com/craftsman-apps/ambit/security/policy)

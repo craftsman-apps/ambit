@@ -1,0 +1,3 @@
+- The website home page, the README and the documentation home page now say what Ambit is in one sentence that uses the words "MCP gateway" and "LLM gateway", and the home page has a new title and description. The headline does not change. Each claim in the sentence keeps its condition: the audit trail is off by default and the kill switch is experimental.
+- The website has structured data for search engines (name, version, licence, source code), a `llms.txt` file with the main documentation links, and a `robots.txt` that keeps the search page out of search results. The search page and the paged release lists are no longer in the sitemap.
+- The README has a documentation badge and an alpha badge, and links to the FAQ and to the comparison with LiteLLM and agentgateway.

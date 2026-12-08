@@ -32,4 +32,3 @@ description: Record the model calls and MCP tool calls of your people and AI age
 
 - [Audit](../audit.md): every filter, the reason codes and the call panel.
 - [Compliance and audits](../compliance.md): which evidence maps to which control. It is a mapping, not a certificate.
-- [What is an MCP gateway?](../mcp-gateway.md)

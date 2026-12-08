@@ -100,6 +100,47 @@ On a phone (390 pixels) the tiles are two in a row, the tables scroll inside the
 
 ![The Usage page on a phone: tiles two in a row, the chart, and the cards one under the other.](assets/console/usage-phone.png)
 
+## The Sessions page
+
+![The Sessions page at 1280 pixels wide: the period, grouping, outcome and search controls, a colour key, and one card for each session with its time, a bar for its length, calls, tokens and outcome, and words such as "1 refused" and "1 failed".](assets/console/sessions.png)
+
+**Evidence → Sessions** (admins only) answers "what did this agent or person do in this time?". It groups the calls of the audit trail into **sessions** and shows one card for each, newest first. It needs `evidence.enabled`; without it the page says that the audit store did not answer. It shows **metadata only**: who, when, which model or tool, the outcome, the time taken and the size. It never shows the text of a prompt, an answer or a tool result. All times are UTC. How a session is cut, and the API behind the page, are in [Audit](audit.md#sessions-experimental).
+
+**Choose what to see.** All four choices are in the address, so a link, a reload or the Back button keeps them.
+
+| Choice | Values |
+|---|---|
+| **Period** | Last 24 hours (default), last 7 days, last 30 days. Grouped by provider, server or tool, at most 7 days |
+| **Group by** | Agent run (default: the agent, else the key, else the person), Person, Agent, Key, Provider, Server, Tool, Client session |
+| **Outcome** | All, Refused (sessions with at least one refused call), Failed |
+| **Search** | A person, agent, key ID, server, tool or model name. It is a text, not a pattern, and never a key: a key is refused and removed from the address |
+
+**A card** has the name of the group (an agent, a person), the kind of session (**Client session**: the agent program sent its own session ID; **MCP session**: the gateway's own session of an MCP connection; **30-minute gap**: no ID, so 30 minutes without calls ended the session), the start and end, the models and servers used, and four small bars: the length, the model and tool calls, the tokens and the outcome. **Every bar has its exact number written beside it**, and the bars are scaled to the largest session on the page (the line above the list says the three maxima). A refused call and a failed call also have words (`2 refused`, `1 failed`, `all OK`), so colour is never the only sign. A card opens the replay. Press Tab to reach a card, and Enter to open it; Esc or Back on the replay returns to the card.
+
+If the sessions table is still being filled with older calls, the page says so. If the table does not exist yet, or the audit store does not answer, the page says that, with a Retry button. A person who is not an admin sees "Only admins can see Sessions" and no data. **Export CSV** downloads the sessions of the same choices (at most 10,000).
+
+### The replay
+
+![The replay of one session: the header with the time, steps, outcome and tokens, the switch "Show all calls of this agent in this time", the strip of steps and the timeline with a refused and a failed step.](assets/console/session-replay.png)
+
+A card opens **the replay**: the steps of one session as a timeline. The header gives the actor, the time (with the length), the number of steps and how many were model calls and tool calls, the outcome, the tokens (input and output) and who made the calls (the agent, the person, the key ID and the entrance). Below it:
+
+- **The strip.** One coloured segment for each step, in order. A segment is wider when the step took longer (a log scale, so 3 ms and 3 s both stay visible). Refused steps have a `✕` and failed steps a `!` under them. A session of more than 120 steps shows a segment for each run of steps.
+- **The filters** All, Model, Tools, Refused and Guard, with the number of steps in each.
+- **The timeline.** Each step has the time from the start of the session (`+03:12`), the kind (Model or Tool), what it was (the model, or `server · tool`), the outcome (`OK`, `Refused · 403`, `Failed · MCP error -32603`), the time taken and the tokens (each with a small bar), the size of the request, and the guard's marks: `prompt guard: mask`, `2 masked`, `withheld: masking-failed`, `injection rejected`, `compressed`. A refused step says **why** in words ("No access rule lets this person use the model, server or tool") with the reason code beside it. Only 100 steps are drawn at a time; **Show 100 more** draws the next ones, so a session of thousands of steps stays quick.
+
+**Show all calls of this agent in this time.** This switch is **on by default**. Many agent programs (Codex and opencode, measured for 0.8.0) send their session ID only on model calls. The tool calls of the same run then carry only an MCP session ID, so the model calls and the tool calls of one run are **two sessions**. With the switch on, the replay adds every call of the same actor in the same minutes, in time order, and marks the calls of another session with `other session`. Switch it off to see only the calls of this one session. The header always counts the session itself, and a line says how many calls of other sessions are shown.
+
+**Copy link.** The link is the address of the page: `/sessions/<group>/<name>/<start>`, plus `?all=0` when the switch is off. The name is base64url text, so a name with `+`, `@`, `/` or any letter works. **A link never holds a key**: a key ID may be in it, a key never. An address that holds a key is not used and is replaced by the list. The link opens only for admins, and a session older than the retention of the audit records says "No session starts at this time".
+
+Names that come from the gateway (an agent, a server, a tool) are always shown as text, never as HTML.
+
+![The Sessions page in the dark color mode.](assets/console/sessions-dark.png)
+
+![The replay in the dark color mode.](assets/console/session-replay-dark.png)
+
+![The replay on a phone, 390 pixels wide: the header, the switch, the strip and the first steps.](assets/console/session-replay-phone.png)
+
 ## The menu
 
 ![The console at 1280 pixels wide: a narrow rail with four sections on the left, the pages of Govern next to it, and the list of access rules with the rule details on the right.](assets/console/menu.png)

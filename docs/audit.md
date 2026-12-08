@@ -97,6 +97,8 @@ The three fields are in the access-log policy, so they use three of its 64 attri
 
 ## Sessions (experimental)
 
+The console shows sessions on the **Sessions** page (**Evidence → Sessions**) and the steps of one session as a replay: see [The Sessions page](console.md#the-sessions-page). The page uses the two endpoints below.
+
 A **session** is the calls of one actor on one entrance that belong together. The two Sessions endpoints are **experimental in 0.8.x**: a later release may change them, with a note in the release notes, as for the [agent API](agents.md#public-api-experimental). They need `evidence.enabled: true` and are for admins only, like `GET /api/audit`.
 
 In plain words: the audit log is a list of single calls; a session is a group of calls that one agent made in one run. Ambit cuts the list into sessions for you, so you can read what an agent did from the first call to the last.

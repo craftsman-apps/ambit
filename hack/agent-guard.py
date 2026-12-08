@@ -158,18 +158,19 @@ def split_command(command):
     return segs, heredocs
 
 
-def check_segment(seg, full, depth, known):
+def check_segment(seg, full, depth, known, inherit=None):
+    """`inherit` is (env, clean, unset) of a shell that runs this segment: `KUBECONFIG=f bash -c 'kubectl ...'`."""
     try:
         words = shlex.split(seg, comments=False, posix=True)
     except ValueError:
         words = seg.split()
     words = [expand(w, known) for w in words]
-    env = {}
-    clean = False  # `env -i`: the command does not inherit the environment
-    unset = set()  # `env -u NAME`
+    env, clean, unset = ({}, False, set()) if inherit is None else (dict(inherit[0]), inherit[1], set(inherit[2]))
+    # clean: `env -i`, the command does not inherit the environment. unset: `env -u NAME`.
     while words and ASSIGN.match(words[0]):
         k, _, v = words.pop(0).partition("=")
         env[k] = v
+        unset.discard(k)
     while words and re.match(r"^\d*[<>]", words[0]):  # a leading redirection: `>/dev/null kubectl ...`
         redirect = words.pop(0)
         if re.fullmatch(r"\d*(?:>>?|<)", redirect) and words:
@@ -221,7 +222,9 @@ def check_segment(seg, full, depth, known):
             if script is None:  # `bash test/step5.sh`, `source file`: the name is checked as a command
                 at = seg.find(words[0])
                 script = re.sub(r"""["']""", ";", seg[at + len(words[0]):] if at >= 0 else seg)
-            check_command(script, full, depth + 1, known)
+            # A script that names KUBECONFIG (`unset KUBECONFIG`, `export KUBECONFIG=...`) decides on its own.
+            inh = {k: v for k, v in env.items() if k != "KUBECONFIG"} if "KUBECONFIG" in script else env
+            check_command(script, full, depth + 1, known, (inh, clean, unset))
         return
     if cmd not in TEXT_ONLY and re.search(r"kind-ambit(?![\w-])", (text + " " + env_text).lower()):
         raise Refuse("it uses the context kind-ambit, the maintainer's own cluster")
@@ -286,14 +289,14 @@ def need_own_kubeconfig(cmd, args, env, full, clean=False, unset=()):
                  "to the maintainer's cluster. Set KUBECONFIG=<your own file> (or pass --kubeconfig)")
 
 
-def check_command(command, full=None, depth=0, known=None):
+def check_command(command, full=None, depth=0, known=None, inherit=None):
     full = command if full is None else full
     known = {} if known is None else known
     segs, heredocs = split_command(command)
     for seg in segs:
         seg = seg.strip()
         if seg:
-            check_segment(seg, full, depth, known)
+            check_segment(seg, full, depth, known, inherit)
     for line, body in heredocs:  # a heredoc is text, unless a shell reads it: `bash <<EOF`, `cat <<EOF | bash`
         if depth < 4 and SHELL_WORD.search(line):
             check_command(body, full, depth + 1, known)

@@ -94,6 +94,8 @@ refuse 'FOO=1 KUBECONFIG=~/.kube/config bash test/x.sh'
 refuse 'KUBECONFIG=/tmp/own env -i bash test/x.sh'
 refuse 'KUBECONFIG=/tmp/own env -u KUBECONFIG bash test/x.sh'
 refuse 'KUBECONFIG=/tmp/own bash test/x.sh && bash test/y.sh'
+refuse "KUBECONFIG=/tmp/own sh -c 'unset KUBECONFIG; kubectl get pods'"
+refuse "KUBECONFIG=/tmp/own sh -c 'export KUBECONFIG=~/.kube/config; kubectl get pods'"
 # Refused: a heredoc or -c script that a shell runs, a command after a quoted separator, `env -i` / `env -u`, numeric addresses,
 # addresses and names built from variables of the same command.
 refuse $'bash <<EOF\nkubectl get pods\nEOF'

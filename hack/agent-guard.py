@@ -222,7 +222,9 @@ def check_segment(seg, full, depth, known, inherit=None):
             if script is None:  # `bash test/step5.sh`, `source file`: the name is checked as a command
                 at = seg.find(words[0])
                 script = re.sub(r"""["']""", ";", seg[at + len(words[0]):] if at >= 0 else seg)
-            check_command(script, full, depth + 1, known, (env, clean, unset))
+            # A script that names KUBECONFIG (`unset KUBECONFIG`, `export KUBECONFIG=...`) decides on its own.
+            inh = {k: v for k, v in env.items() if k != "KUBECONFIG"} if "KUBECONFIG" in script else env
+            check_command(script, full, depth + 1, known, (inh, clean, unset))
         return
     if cmd not in TEXT_ONLY and re.search(r"kind-ambit(?![\w-])", (text + " " + env_text).lower()):
         raise Refuse("it uses the context kind-ambit, the maintainer's own cluster")

@@ -95,6 +95,76 @@ Each call record has three fields that group calls together and tell how big a r
 
 The three fields are in the access-log policy, so they use three of its 64 attributes (see [Turn Ambit on without blocking anyone](guides/audit-only.md#3-write-the-rules)).
 
+## Sessions (experimental)
+
+A **session** is the calls of one actor on one entrance that belong together. The two Sessions endpoints are **experimental in 0.8.x**: a later release may change them, with a note in the release notes, as for the [agent API](agents.md#public-api-experimental). They need `evidence.enabled: true` and are for admins only, like `GET /api/audit`.
+
+In plain words: the audit log is a list of single calls; a session is a group of calls that one agent made in one run. Ambit cuts the list into sessions for you, so you can read what an agent did from the first call to the last.
+
+**What is one session.**
+
+- The calls of one **actor** are one session when they carry the same **client session** (the session ID the agent program sends, see [Session fields in the record](#session-fields-in-the-record); the MCP session ID is used when there is no client session). The calls can be hours apart. The actor is the agent, else the key, else the person, unless you choose another grouping with `by`.
+- Calls with **no** session ID are cut by a **gap**: a call that comes **more than 1,800 seconds (30 minutes)** after the one before starts a new session. Exactly 1,800 seconds is still the same session. The gap is fixed; there is no setting for it.
+- The same client session ID from two different actors is **two sessions**. An ID joins calls of the same actor only, because a client can send any text.
+- Two entrances (`private` and `public`) are never one session.
+- A call with an ID and a call without one of the same agent are cut separately: the model calls of an agent run usually carry the agent's session ID, and its tool calls usually carry only an MCP session ID (or none), so they are often **two sessions**. Use `all=1` (below) to see them together.
+- The ID is text that the client chose. It groups calls and proves nothing, and the page never uses it to decide who may do what.
+
+The list counts the same calls as [Usage](usage.md): protocol messages (`initialize`, `tools/list`) are not steps, and the refused and failed counts equal the Audit counts for the same period.
+
+### `GET /api/sessions`
+
+Answers `200` with JSON, `400` for a wrong parameter, `503` while the table does not exist yet (the console creates it after the collector has created `otel_logs`) and `502` when the audit store does not answer.
+
+| Parameter | Value |
+|---|---|
+| `period` | `24h` (default), `7d` or `30d`, back from now. Do not combine with `from` and `to` |
+| `from`, `to` | `2026-12-03` or RFC 3339; the end is not included. At most 30 days; with `by=provider`, `server` or `tool` at most 7 days |
+| `by` | How the list is grouped: `agent-run` (default: the agent, else the key, else the person), `person` (email), `agent`, `key` (key ID), `client-session`, `provider` (the part of the model name before `/`), `server`, `tool` (shown as `server · tool`). The value `""` (no agent, no key, no email, no server...) is a group of its own. With `provider`, `server` and `tool` the sessions are those of one actor, counted over the calls with that value, so a session that used two servers is in two rows |
+| `outcome` | `any` (default), `refused` or `failed`: only sessions with at least one such call. The sessions are cut first, so this never changes where a session starts or ends |
+| `q` | A search text, at most 200 characters without control characters: only sessions with a call whose email, agent, key ID, server, tool or model contains it (not case-sensitive; a text, never a pattern). A key (`ambit_` and more) gives `400` |
+| `limit`, `offset` | 1 to 200 (default 50; a larger value is cut to 200), and the sessions to skip |
+| `format` | `json` (default) or `csv` |
+
+The answer has `period`, `by`, `outcome`, `limit`, `offset`, `hasMore` (another page exists; there is no total), `since` (the first time the table covers) and `filling` (`true` while the [one-time copy](#where-sessions-are-stored) of older calls still runs), and `sessions`, newest end first (equal ends: by value). Each session has:
+
+| Field | Meaning |
+|---|---|
+| `group`, `value` | The grouping and the group value |
+| `address` | The path of the replay (below). Use it as given |
+| `actorKind` | `agent`, `key`, `person` or `none` |
+| `start`, `end` | Times of the first and last call, UTC, with nanoseconds |
+| `steps`, `modelCalls`, `toolCalls`, `refused`, `failed`, `tokens` | Counts; `tokens` is input plus output |
+| `servers`, `models` | Up to 3 names each |
+| `source` | `client` (the agent's session ID), `mcp` (the MCP session) or empty (cut by the gap) |
+
+`format=csv` gives the table as CSV with a first line that names the period and the filters. Columns: `group`, `value`, `start`, `end`, `steps`, `model_calls`, `tool_calls`, `refused`, `failed`, `tokens`, `servers`, `models`, `source` (names joined with `; `). A CSV has at most 10,000 rows (`limit` up to 10,000, default 10,000); a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, as in the [evidence exports](compliance.md#evidence-exports).
+
+### `GET /api/sessions/{group}/{value}/{start}`
+
+The calls of one session in time order. `group` is the `by` name, `value` is the group value as **base64url text without padding** (the empty value is `_`), and `start` is the session's start time with 9 digits, for example `2026-12-08T09:14:02.123456789Z`. Take the whole path from the `address` of the list: the value is never a key, so a key ID may be in it but never a key. `404` when no session starts there.
+
+| Parameter | Value |
+|---|---|
+| `all` | `1`: also every call of the same actor in the whole minutes from the session's first to its last call, including the calls of other sessions. Each step then has `inSession` (`true` or `false`). Another actor's calls are never added. It is the way to see the model calls and the tool calls of one agent run together |
+| `format` | `json` (default) or `csv` |
+
+The answer has `group`, `value`, `start`, `end`, `all`, `truncated` (`true` when the session has more than 5,000 calls; the first 5,000 are shown) and `steps`. Each step has `time`, `kind` (`llm`, `mcp` or `other`: a model-list call), `actor`, `actorKind`, `email`, `keyId`, `agent`, `identity`, `ingress`, `clientSession` (the hash), `sessionSource`, `provider`, `model`, `router`, `server`, `tool`, `outcome` (`ok`, `refused`, `failed`, `would-refuse` or `other`: the classes of the [Audit filter](#api)), `refusal`, `limit`, `status`, `mcpErrorCode`, `promptGuard`, `durationMs`, `inputTokens`, `outputTokens`, `requestBytes`, `callId`, `spanId` and, with `all=1`, `inSession`. A step with a `callId` has `guard` when the guard wrote records for the call: `masking`, `withheld`, `injection` and `compression`, in the same shapes as in `GET /api/audit` (counts and names only, never content). A model call has no `callId` and no `guard`, and is still a step. The CSV has one row per step; its columns are `time`, `kind`, `actor`, `actor_kind`, `email`, `key_id`, `agent`, `identity`, `ingress`, `client_session`, `session_source`, `provider`, `model`, `router`, `server`, `tool`, `outcome`, `refusal`, `limit`, `status`, `mcp_error_code`, `prompt_guard`, `duration_ms`, `input_tokens`, `output_tokens`, `request_bytes`, `call_id`, `in_session`, `masking_places`, `withheld_reason`, `injection`, `compression_bytes_in`, `compression_bytes_out`, with the same formula guard and at most 5,000 rows.
+
+```sh
+# Sessions of the last 7 days that had a refused call; then the first one, with the other calls of the same agent in that time:
+curl -s -b "$COOKIES" "$CONSOLE/api/sessions?period=7d&outcome=refused&limit=20"
+curl -s -b "$COOKIES" "$CONSOLE$ADDRESS?all=1"
+```
+
+### Where sessions are stored
+
+The console keeps one row for each call in the ClickHouse table `ambit_steps_v1`, filled by a materialized view from `otel_logs`, with the same retention as the raw records (`evidence.retention`). **The table holds personal data** (the email and the key ID of each call; see [Offboarding](offboarding.md#stored-usage-data-of-the-person)). The columns are `ts`, `actor`, `actor_kind`, `email`, `key_id`, `agent`, `identity`, `groups`, `ingress`, `client_session`, `session_source`, `kind`, `provider`, `model`, `router`, `server`, `tool`, `outcome`, `refusal`, `limit_hit`, `status`, `mcp_error_code`, `prompt_guard`, `duration_ms`, `input_tokens`, `output_tokens`, `request_bytes`, `call_id` and `span_id`; it holds no prompt, no tool content and no error text.
+
+**Older calls.** A materialized view fills a table only with new records, so after the upgrade the console copies the last 30 days (or `evidence.retention`, when it is shorter) from `otel_logs` into the table, **once**, in the background, one UTC day at a time, oldest first. It writes a log line for each day (`steps backfill: day copied`) and the metrics `ambit_steps_backfill_days_total{result="done|failed"}`, `ambit_steps_backfill_rows_total` and `ambit_steps_backfill_pending_days` on the console's metrics port. The answer says `filling: true` until it is done. Calls from before the upgrade have no session ID, so the gap rule cuts them. The view takes the records at or after its creation time (the *cutover*, kept in the view's comment), and the copy takes only the records before it, so no call is counted twice, even when records arrive while the copy runs. The copy waits 2 minutes after the cutover before it reads the cutover day, so records that arrive a little late are copied; **a record that reaches ClickHouse more than about 2 minutes after its own time, during the upgrade, is in neither and is not counted.** The table `ambit_steps_state_v1` holds the progress (it holds no personal data): after a restart the copy goes on after the last finished day, and a day that was not finished is replaced, never added to.
+
+The queries read this narrow table, not the `Map` column of `otel_logs`. [Performance](performance.md#sessions-list-and-replay) has the measured times at one million calls a day.
+
 ## The call panel
 
 Each call is one line in the table: the time, what it was, the server or model, the outcome and the tokens, with short badges (service account, agent, public, injection, shortened). Click a row, or focus it with Tab and press Enter, to open the **call panel** on the right (on a tablet it is a drawer; on a phone it is under the table). **Esc** closes it, and **Up** and **Down** move to the call before or after. The panel holds every fact of the call:

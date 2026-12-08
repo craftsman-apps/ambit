@@ -123,6 +123,15 @@ Upgrade `ambit-crds` first, then `ambit`, as always; `ambit upgrade` does both i
    See the progress with `SELECT mutation_id, is_done, latest_fail_reason FROM system.mutations WHERE table = 'otel_logs' AND NOT is_done;` (no row left means it is finished). It is safe to run the statement again. It changes stored records: if you keep audit records for legal reasons, decide before you run it. Your own copies of the table (backups, exports to other systems) are not changed by it.
 3. **Remove old gateway log lines in your log platform.** If a platform collects the pod logs of the gateway, its copies of the older lines keep the plain session IDs until its own retention ends. Ambit cannot change them.
 
+## To the release with the Sessions API (0.8.0)
+
+With `evidence.enabled`, the console creates two more ClickHouse tables and a materialized view when it starts: `ambit_steps_v1` (one row for each call), `ambit_steps_v1_mv` and `ambit_steps_state_v1`. No action is needed. Things to know:
+
+- **The table holds personal data** (each call's email and key ID), with the retention of the raw records, `evidence.retention`. See [Audit](audit.md#where-sessions-are-stored) and [Offboarding](offboarding.md#stored-usage-data-of-the-person).
+- **A one-time copy runs after the first start**: the last 30 days (or the retention, if it is shorter) are copied from `otel_logs` into the new table, one day at a time, in the background. The console logs each day and reports `ambit_steps_backfill_*` metrics. The Sessions API answers `filling: true` until it is done. The measured time is in [Performance](performance.md#sessions-list-and-replay).
+- With an external ClickHouse the console user needs the rights of Usage (`CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT`, `SELECT`). If the creation fails, the console retries.
+- `GET /api/sessions` and `GET /api/sessions/{group}/{value}/{start}` are new and experimental.
+
 ## To the release with the stricter local up, the Valkey memory limit and OAuth sign-in steps (0.7.1)
 
 Read this before you upgrade from 0.7.0. There is no CRD field change in 0.7.1. Three behaviours change.

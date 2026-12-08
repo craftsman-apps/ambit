@@ -94,6 +94,37 @@ All measurements, in milliseconds; the median of 3 runs, with the lowest and hig
 
 The pull request had a gate at 100 KB: added p50 under 2 ms and added p99 under 10 ms. It passed (the added time was below the noise bounds of 1.5 ms and 2.4 ms). Prompts that match a pattern were not measured: in `reject` mode they end before the model, and in `mask` mode the guard also rewrites the prompt.
 
+## Sessions list and replay
+
+The Sessions API ([Audit](audit.md#sessions-experimental)) reads the table `ambit_steps_v1`. This section is the cost of its list and of the replay of one session on a ClickHouse as small as the chart's, measured on 2026-12-08 with the test `TestSessionsQueryCost` (`internal/console/steps_bench_test.go`). The numbers are reference numbers on one machine, not a guarantee.
+
+What was measured:
+
+- **Data**: 7 days of 1,000,000 calls each (7,002,000 steps through the real materialized view, the last 24 hours hold about 1,000,000 of them), 1,500 actors in bursts of about 200 steps, 5 servers, 30 tools, 8 models of 4 providers, about half of the steps with a client session ID, 3 % refused and 2 % failed. The table took 234 MiB on disk (about 34 bytes a step). One more agent has one session of 2,000 steps.
+- **ClickHouse**: the pinned image (26.3.36.6) with the chart's `clickhouse-low-memory.xml`, in a container limited to 1,536 MiB, as the chart's pod (the server stops a query at about 1.2 GiB, which includes its caches and its code). The parts were merged (`OPTIMIZE ... FINAL`) before the run.
+- **Method**: the HTTP API of the console, `limit=200`, 3 runs per case (the first one is cold), the median. Memory is the `memory_usage` of the query in `system.query_log`.
+
+| Grouping (`by`) | 24 hours: median | 24 hours: memory | 7 days: median | 7 days: memory |
+|---|---|---|---|---|
+| `agent-run` | 0.16 s | 49 MiB | 1.4 s | 76 MiB |
+| `person` | 0.19 s | 43 MiB | 1.3 s | 75 MiB |
+| `agent` | 0.15 s | 38 MiB | 1.1 s | 111 MiB |
+| `key` | 0.15 s | 39 MiB | 1.1 s | 113 MiB |
+| `client-session` | 0.14 s | 40 MiB | 1.2 s | 94 MiB |
+| `provider` | 0.41 s | 80 MiB | 2.1 s | 147 MiB |
+| `server` | 0.41 s | 80 MiB | 2.2 s | 136 MiB |
+| `tool` | 0.68 s | 86 MiB | 4.6 s | 394 MiB |
+
+The replay of the session of 2,000 steps (all its steps and the guard records, 1 MB of JSON) took 49 ms (median of 3; 5 MiB of memory).
+
+The limits are the estimates of the design and the test fails above them: the list of 24 hours for `agent-run` 1.5 s (the design said 0.3 to 1.5 s), for the other groupings 2 s (0.5 to 2 s) and, for `server`, `tool` and `provider`, 150 MiB of memory; the list of 7 days 8 s (2 to 8 s); the replay 0.3 s. Every case is under its limit, the slowest is the list of 7 days by `tool` (4.6 s). No rollup table is needed at 1,000,000 calls a day.
+
+The list was first written with window functions (the session number as a running sum over the sorted steps). It held 560 MiB for 7 days and was stopped by the memory limit of the chart's ClickHouse. It now cuts the steps without an ID with an array of cut times per actor and a join, which is the same result (the tests of the session rules pass unchanged) in 80 MiB. If you change the list query, run the test again.
+
+**The one-time copy** (`BackfillSteps`, the first start after the upgrade) took 13 s for the 7,002,000 records of the seed, 2 s for 1,000,000 calls, so about 1 minute for the 30 days at 1,000,000 calls a day (`TestStepsBackfillCost`; the limit of the test is 30 minutes). It runs in the background, two threads, one day at a time. The 30 days stay.
+
+Repeat it (a few GB of disk, about 10 minutes for the seed): with a ClickHouse as above and `AMBIT_SAVINGS_BENCH=1`, `go test ./internal/console -run 'TestSessionsQueryCost|TestStepsBackfillCost' -v`; `test/stepsavings.sh` runs it in the cluster's ClickHouse pod with `SAVINGS_BENCH=1`. `AMBIT_STEPS_BENCH_PER_DAY` sets the calls a day.
+
 ## What was measured
 
 A request through Ambit takes the time of the direct request plus the time the gateway adds: the check of the token or personal key, the access rule, the budget check, the audit record, and for MCP the guard (masking and, if it is on, compression). To see only that added time, the model and the MCP server are small test servers with no real model or app behind them, and each case through the gateway is compared with a separate measurement of direct requests to the same test server.

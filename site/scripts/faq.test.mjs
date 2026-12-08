@@ -42,7 +42,8 @@ test('no answer says "compliant" or "certified"', () => {
 test('a claim keeps its condition: the kill switch is experimental, audit is off by default', () => {
   for (const i of ITEMS) {
     const a = i.a.join('\n');
-    if (/kill switch|Stop agent/.test(a)) assert.ok(/experimental/i.test(a), `${i.id}: the stop needs "experimental"`);
+    // A comparison answer names the kill switch of another product ("not found"), not a claim about Ambit's.
+    if (!i.id.startsWith('vs-') && /kill switch|Stop agent/.test(a)) assert.ok(/experimental/i.test(a), `${i.id}: the stop needs "experimental"`);
     if (/audit trail|every call|every request|each call/i.test(a)) assert.ok(/off by default|only when audit is on/i.test(a), `${i.id}: the audit needs "off by default"`);
   }
 });

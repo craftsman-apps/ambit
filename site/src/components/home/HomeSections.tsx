@@ -193,7 +193,7 @@ export default function HomeSections({version, released}: {version: string; rele
               <li><b>Support</b><p><span className="who">Ambit</span>No paid support, no SOC 2 report or ISO certificate. Your own audit covers it, as it runs in your cluster. <Link to="/docs/compliance">compliance</Link></p><p><span className="who">LiteLLM</span>Enterprise support with response targets; SOC 2 Type II (the vendor's claim). <a href="https://docs.litellm.ai/docs/enterprise">enterprise</a></p><p><span className="who">agentgateway</span>Paid support from Solo.io and other partners. <a href="https://agentgateway.dev/enterprise/">enterprise</a></p></li>
             </ol>
           </details>
-          <p className="cmp-foot">"Not found" and "not in the docs" mean the documentation we read does not show it, not that it cannot be built. Counts of contributors and stars change every day. If you see a mistake, <a href="https://github.com/craftsman-apps/ambit/issues" style={{'color': 'var(--sig-ink)'} as CSSProperties}>open an issue</a>.</p>
+          <p className="cmp-foot">"Not found" and "not in the docs" mean the documentation we read does not show it, not that it cannot be built. Counts of contributors and stars change every day. If you see a mistake, <a href="https://github.com/craftsman-apps/ambit/issues" style={{'color': 'var(--sig-ink)'} as CSSProperties}>open an issue</a>. Read more: <Link to="/docs/compare/litellm">Ambit vs LiteLLM</Link>, <Link to="/docs/compare/agentgateway">Ambit vs agentgateway</Link> and <Link to="/docs/compare/toolhive">Ambit and ToolHive</Link>.</p>
         </div>
       </section>
 

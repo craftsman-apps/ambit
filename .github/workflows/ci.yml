@@ -144,9 +144,14 @@ jobs:
           for t in $tests; do grep -q -- "--- PASS: $t " /tmp/clickhouse-tests.log || { echo "::error::$t did not run or did not pass"; exit 1; }; done
       - name: Result compression saves tokens (offline tokenizer)
         run: go test -count=1 -tags tokencheck -run TestTokenRatios ./internal/guard
+      # In the queue the base is the commit the entry is built on (main, or the entry ahead), see preset-base.sh.
       - name: Preset versions bumped
-        if: github.event_name == 'pull_request'
-        run: go run ./cmd/presetcheck lockcheck --base "origin/${{ github.base_ref }}"
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: go run ./cmd/presetcheck lockcheck --base "$(.github/scripts/preset-base.sh)"
       - name: Generated CRDs and deepcopy code are up to date
         run: make generate && git diff --exit-code -- api charts/ambit-crds internal/validate/crds
       - name: Helm lint and deterministic render

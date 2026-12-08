@@ -8,7 +8,7 @@ import { Mark } from "@/components/wordmark";
 import {
   ActivityIcon, ArchiveIcon, BlocksIcon, BookOpenIcon, BotIcon, BugIcon, ChartColumnIcon, CircleAlertIcon, CircleHelpIcon,
   CircleUserRoundIcon, ExternalLinkIcon, FileSearchIcon, FingerprintIcon, GithubIcon, GlobeIcon, KeyRoundIcon, KeySquareIcon, LandmarkIcon,
-  LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PiggyBankIcon, PlugIcon, ScrollTextIcon, ServerIcon, SettingsIcon,
+  LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PiggyBankIcon, PlugIcon, RouteIcon, ScrollTextIcon, ServerIcon, SettingsIcon,
   ShieldCheckIcon, SparklesIcon, TagIcon, UserCogIcon, UserMinusIcon, WalletIcon, XIcon,
 } from "@/components/icons";
 import { useAttention, type SectionId } from "@/lib/attention";
@@ -32,6 +32,7 @@ export const SECTIONS: Section[] = [
   ] },
   { id: "evidence", label: "Evidence", icon: FileSearchIcon, admin: true, pages: [
     { to: "/audit", label: "Audit", icon: ScrollTextIcon },
+    { to: "/sessions", label: "Sessions", icon: RouteIcon },
     { to: "/usage", label: "Usage", icon: ChartColumnIcon },
     { to: "/savings", label: "Savings", icon: PiggyBankIcon },
   ] },

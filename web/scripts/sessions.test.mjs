@@ -1,0 +1,120 @@
+// The pure rules of the Sessions and Replay pages (0.8.0, P3): number-to-bar scales, the address, the words of a step.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  barPercent, logPercent, stripWeight, strip, readList, listSearch, readReplay, decodeValue, sinceStart, length, took, matches, counts, outcomeWords, refusalWords,
+  guardBadges, valueLabel, sourceWords, replayParams, range,
+} from "../src/lib/sessions.ts";
+
+const step = (o = {}) => ({ time: "2026-12-07T09:14:02.000000000Z", kind: "llm", outcome: "ok", refusal: "", limit: "", status: "200", mcpErrorCode: 0, promptGuard: "", durationMs: 100, inputTokens: 0, outputTokens: 0,
+  server: "", tool: "", model: "m", requestBytes: 0, callId: "", ...o });
+
+test("barPercent: zero, one, the maximum, all equal, and a maximum that is zero", () => {
+  assert.equal(barPercent(0, 52), 0);
+  assert.equal(barPercent(1, 52), (1 / 52) * 100); // never zero: the CSS gives it a minimum width
+  assert.ok(barPercent(1, 52) > 0);
+  assert.equal(barPercent(52, 52), 100);
+  assert.equal(barPercent(7, 7), 100); // all sessions equal: every bar is full
+  assert.equal(barPercent(60, 52), 100); // never wider than the bar
+  assert.equal(barPercent(5, 0), 0);
+  assert.equal(barPercent(-3, 10), 0);
+  assert.equal(barPercent(NaN, 10), 0);
+});
+test("logPercent: a 3 ms step and a 3 s step both stay visible; zero stays empty", () => {
+  assert.equal(logPercent(0, 3000), 0);
+  assert.equal(logPercent(3000, 3000), 100);
+  assert.ok(logPercent(3, 3000) > 10 && logPercent(3, 3000) < 30);
+  assert.ok(logPercent(300, 3000) > logPercent(30, 3000));
+});
+test("stripWeight: 1 for the shortest step, 4 for the longest, 2.5 when all are equal", () => {
+  assert.equal(stripWeight(3, 3, 3400), 1);
+  assert.ok(Math.abs(stripWeight(3400, 3, 3400) - 4) < 1e-9);
+  assert.equal(stripWeight(50, 50, 50), 2.5);
+  assert.equal(stripWeight(0, 3, 3400), 1);
+});
+test("strip: one segment for each step up to the maximum, runs of steps above it; refused outranks failed", () => {
+  const few = [step(), step({ kind: "mcp", outcome: "refused" }), step({ outcome: "failed" })];
+  assert.deepEqual(strip(few).map((s) => s.tone), ["model", "bad", "warn"]);
+  const many = Array.from({ length: 1000 }, (_, i) => step({ outcome: i === 5 ? "failed" : i === 6 ? "refused" : "ok" }));
+  const segs = strip(many, 100);
+  assert.ok(segs.length <= 100);
+  assert.equal(segs[0].tone, "bad"); // steps 0 to 9 hold a refused and a failed step
+  assert.equal(segs.reduce((n, s) => n + (s.to - s.from + 1), 0), 1000);
+  assert.deepEqual(strip([]), []);
+});
+
+test("readList: the defaults, a good address, and every bad part dropped with a note", () => {
+  assert.deepEqual(readList({}), { state: { period: "24h", by: "agent-run", outcome: "any", q: "", page: 1 }, notes: [] });
+  const ok = readList({ period: "7d", by: "person", outcome: "refused", q: "release-bot", page: "3" });
+  assert.deepEqual(ok.state, { period: "7d", by: "person", outcome: "refused", q: "release-bot", page: 3 });
+  assert.deepEqual(listSearch(ok.state), { period: "7d", by: "person", outcome: "refused", q: "release-bot", page: "3" });
+  const bad = readList({ period: "1y", by: "nope", outcome: "x", page: "0" });
+  assert.equal(bad.notes.length, 4);
+  assert.equal(bad.state.period, "24h");
+  assert.deepEqual(listSearch(readList({}).state), { period: undefined, by: undefined, outcome: undefined, q: undefined, page: undefined });
+});
+test("readList: a key in the search text is never kept; provider, server and tool cover 7 days at most", () => {
+  const k = readList({ q: "ambit_abcdefghijklmnop" });
+  assert.equal(k.state.q, "");
+  assert.match(k.notes[0], /key value/);
+  const w = readList({ by: "server", period: "30d" });
+  assert.equal(w.state.period, "7d");
+  assert.equal(w.notes.length, 1);
+  assert.equal(readList({ q: "x".repeat(201) }).state.q, "");
+});
+
+test("readReplay: a value with + @ / and Unicode is one safe segment; the empty value is _; a key is refused", () => {
+  const value = "dév+bot@corp.example/ä-日本語";
+  const seg = Buffer.from(value, "utf8").toString("base64url");
+  const r = readReplay("person", seg, "2026-12-07T09:14:02.000123456Z");
+  assert.equal(r.replay.value, value);
+  assert.equal(decodeValue("_"), "");
+  assert.equal(readReplay("agent-run", "_", "2026-12-07T09:14:02Z").replay.value, "");
+  const key = Buffer.from("ambit_abcdefghijklmnopqrstuvwx", "utf8").toString("base64url");
+  assert.match(readReplay("key", key, "2026-12-07T09:14:02.000000000Z").problem, /key value/);
+  assert.ok(readReplay("key", Buffer.from("abcdefghij23").toString("base64url"), "2026-12-07T09:14:02.000000000Z").replay); // a key ID is allowed
+  assert.ok(readReplay("nope", seg, "2026-12-07T09:14:02Z").problem);
+  assert.ok(readReplay("person", seg, "yesterday").problem);
+  assert.ok(readReplay("person", "a b!", "2026-12-07T09:14:02Z").problem);
+  assert.equal(decodeValue("/////"), undefined);
+});
+test("replayParams splits the address the API gave", () => {
+  assert.deepEqual(replayParams("/api/sessions/agent-run/cmVsZWFzZS1ib3Q/2026-12-07T09:14:02.000000000Z"), { group: "agent-run", value: "cmVsZWFzZS1ib3Q", start: "2026-12-07T09:14:02.000000000Z" });
+});
+
+test("times and lengths in plain words", () => {
+  assert.equal(sinceStart("2026-12-07T09:14:05.000000000Z", "2026-12-07T09:14:02.000000000Z"), "+00:03");
+  assert.equal(sinceStart("2026-12-07T09:13:42.000000000Z", "2026-12-07T09:14:02.000000000Z"), "-00:20");
+  assert.equal(sinceStart("2026-12-07T10:15:02.000000000Z", "2026-12-07T09:14:02.000000000Z"), "+01:01:00");
+  assert.equal(length(37 * 60_000 + 35_000), "37 min 35 s");
+  assert.equal(length(11 * 60_000), "11 min");
+  assert.equal(length(2 * 3600_000 + 5 * 60_000), "2 h 5 min");
+  assert.equal(length(0), "0 s");
+  assert.equal(took(410), "410 ms");
+  assert.equal(took(2400), "2.4 s");
+  assert.equal(took(37_000), "37 s");
+  assert.equal(range("2026-12-07T09:14:02.000000000Z", "2026-12-08T01:00:00.000000000Z"), "2026-12-07 09:14:02 → 2026-12-08 01:00:00");
+  assert.equal(sourceWords("client"), "Client session");
+  assert.equal(sourceWords("mcp"), "MCP session");
+  assert.equal(sourceWords(""), "30-minute gap");
+  assert.equal(valueLabel("agent", ""), "No agent");
+  assert.equal(valueLabel("tool", " · "), "No tool");
+  assert.equal(valueLabel("agent-run", "release-bot"), "release-bot");
+});
+
+test("the filters of the replay hide the right steps", () => {
+  const steps = [step(), step({ kind: "mcp" }), step({ kind: "mcp", outcome: "refused", refusal: "no-rule" }), step({ guard: { masking: { count: 2 } } }), step({ promptGuard: "mask" }), step({ promptGuard: "allow" })];
+  assert.deepEqual(counts(steps), { all: 6, model: 4, tools: 2, refused: 1, guard: 2 });
+  assert.equal(steps.filter((s) => matches("guard", s)).length, 2);
+  assert.equal(steps.filter((s) => matches("refused", s)).length, 1);
+  assert.equal(steps.filter((s) => matches("all", s)).length, 6);
+});
+test("a refused step has its reason in words; a failed one its error; the guard has badges", () => {
+  assert.equal(outcomeWords(step({ outcome: "refused", status: "403" })), "Refused · 403");
+  assert.equal(outcomeWords(step({ outcome: "failed", mcpErrorCode: -32603 })), "Failed · MCP error -32603");
+  assert.equal(outcomeWords(step()), "OK");
+  assert.match(refusalWords(step({ outcome: "refused", refusal: "no-rule" })), /No access rule/);
+  assert.match(refusalWords(step({ outcome: "refused", limit: "group:dollars:day" })), /group's dollars limit per day/);
+  assert.equal(refusalWords(step()), undefined);
+  assert.deepEqual(guardBadges(step({ promptGuard: "mask", guard: { masking: { count: 2 }, withheld: { reason: "masking-failed" } } })), ["prompt guard: mask", "2 masked", "withheld: masking-failed"]);
+});

@@ -291,6 +291,10 @@ spec:
     - name: target
       expression: >-
         request.operation == "DELETE" ? oldObject : object
+    - name: podSpec
+      expression: object.spec.template.spec
+    - name: claimTemplates
+      expression: object.spec.?volumeClaimTemplates.orValue([])
   validations:
     - expression: >-
         !variables.proxy ||
@@ -299,9 +303,9 @@ spec:
       message: "the service account of an MCP server proxy may create or change only the StatefulSet named like its server and the Services mcp-<server> and mcp-<server>-headless"
     - expression: >-
         !variables.proxy || request.kind.kind != "StatefulSet" || request.operation == "DELETE" ||
-        (object.spec.template.spec.?serviceAccountName.orValue("") == variables.server + "-sa" &&
-        size(object.spec.?volumeClaimTemplates.orValue([])) == 0 &&
-        !object.spec.template.spec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) || has(v.ephemeral)))
+        (variables.podSpec.?serviceAccountName.orValue("") == variables.server + "-sa" &&
+        size(variables.claimTemplates) == 0 &&
+        !variables.podSpec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) || has(v.ephemeral)))
       message: "the StatefulSet of an MCP server has to run as <server>-sa and may not have a PersistentVolumeClaim"
     - expression: >-
         !variables.proxy || request.kind.kind != "Service" ||

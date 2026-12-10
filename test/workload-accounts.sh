@@ -117,7 +117,7 @@ check_installed() {
     kubectl get validatingadmissionpolicybinding "$p" >/dev/null || fail "$1: binding $p is missing"
     # the type-checking status is written a moment after the policy appears
     wait_for 120 '[[ -n $(kubectl get validatingadmissionpolicy "$p" -o jsonpath="{.status.observedGeneration}") ]]' || fail "$1: policy $p has no status after 120 s"
-    [[ -z $(kubectl get validatingadmissionpolicy "$p" -o jsonpath='{.status.typeChecking.expressionWarnings}') ]] || fail "$1: policy $p has type-checking warnings"
+    [[ -z $(kubectl get validatingadmissionpolicy "$p" -o jsonpath='{.status.typeChecking.expressionWarnings}') ]] || fail "$1: policy $p has type-checking warnings: $(kubectl get validatingadmissionpolicy "$p" -o jsonpath='{.status.typeChecking.expressionWarnings}')"
   done
   kubectl -n "$NS" get deploy,sts -o name | while read -r o; do
     kubectl -n "$NS" rollout status "$o" --timeout=300s >/dev/null || fail "$1: $o is not ready"

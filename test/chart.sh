@@ -944,9 +944,11 @@ assert var('ambit-mcpserver-proxy-accounts','operator')=='\"system:serviceaccoun
 assert var('ambit-mcpserver-proxy-accounts','proxy')=='variables.ambitSA && size(variables.parts) == 4 && variables.parts[3].endsWith(\"-proxy-runner\") && request.userInfo.username != variables.operator'
 assert var('ambit-mcpserver-proxy-accounts','server')=='variables.parts[3].substring(0, size(variables.parts[3]) - 13)' and len('-proxy-runner')==13
 assert var('ambit-mcpserver-proxy-accounts','target')=='request.operation == \"DELETE\" ? oldObject : object'
+assert var('ambit-mcpserver-proxy-accounts','podSpec')=='object.spec.template.spec'
+assert var('ambit-mcpserver-proxy-accounts','claimTemplates')=='object.spec.?volumeClaimTemplates.orValue([])'
 assert [v['expression'] for v in x['validations']]==[
  '!variables.proxy || variables.target.metadata.name in (request.kind.kind == \"Service\" ? [\"mcp-\" + variables.server, \"mcp-\" + variables.server + \"-headless\"] : [variables.server])',
- '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || (object.spec.template.spec.?serviceAccountName.orValue(\"\") == variables.server + \"-sa\" && size(object.spec.?volumeClaimTemplates.orValue([])) == 0 && !object.spec.template.spec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) || has(v.ephemeral)))',
+ '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || (variables.podSpec.?serviceAccountName.orValue(\"\") == variables.server + \"-sa\" && size(variables.claimTemplates) == 0 && !variables.podSpec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) || has(v.ephemeral)))',
  '!variables.proxy || request.kind.kind != \"Service\" || ((request.operation == \"CREATE\" || oldObject.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)) && (request.operation == \"DELETE\" || object.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)))'], x['validations']
 assert bnd['ambit-mcpserver-proxy-accounts']['matchResources']==bnd['ambit-component-accounts']['matchResources']
 ns=one('Namespace','ambit-system-grants')

@@ -47,7 +47,10 @@ spec:
           # Not ready until the pipelines run; until then the gateway's records would be lost (helm --wait waits for this).
           readinessProbe: { httpGet: { path: /, port: health }, periodSeconds: 2 }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
-          resources: {{ toJson .Values.evidence.collector.resources }}
+          {{- /* With the export on, the default memory limit (256Mi) becomes 384Mi: the export queue lives in the same memory (docs/audit.md). A limit the user set is kept. */}}
+          {{- $res := deepCopy .Values.evidence.collector.resources }}
+          {{- if and (include "ambit.export.enabled" .) (eq (toString (($res.limits).memory)) "256Mi") }}{{ $_ := set $res.limits "memory" "384Mi" }}{{ end }}
+          resources: {{ toJson $res }}
           volumeMounts:
             - { name: config, mountPath: /etc/otel }
             {{- if include "ambit.clickhouse.ca" . }}

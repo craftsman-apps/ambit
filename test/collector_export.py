@@ -98,7 +98,7 @@ def render(*sets):
     return cm, dep, docs
 EXPORT = ["evidence.export.otlp.enabled=true", "evidence.export.otlp.protocol=http", "evidence.export.otlp.headers[0].name=Authorization",
           "evidence.export.otlp.headers[0].secret=siem-token", "evidence.export.otlp.headers[0].key=header"]
-def start_sender(name, rport, extra=(), ca=True, memory="256m", export=True):
+def start_sender(name, rport, extra=(), ca=True, memory=None, export=True):
     sets = (EXPORT + [f"evidence.export.otlp.endpoint=https://{HOST}:{rport}"] if export else []) + list(extra)
     if ca and export: sets.append("evidence.export.otlp.tls.caSecret=siem-ca")
     cm, dep, _ = render(*sets)
@@ -106,6 +106,7 @@ def start_sender(name, rport, extra=(), ca=True, memory="256m", export=True):
     c["exporters"]["file/ch"] = {"path": "/w/ch.jsonl", "flush_interval": "200ms"}; del c["exporters"]["clickhouse"]
     c["receivers"]["otlp"]["protocols"] = {"http": {"endpoint": "0.0.0.0:4318"}}
     pl = c["service"]["pipelines"]; pl["logs"]["exporters"] = ["file/ch" if e == "clickhouse" else e for e in pl["logs"]["exporters"]]
+    memory = memory or dep["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"].replace("Mi", "m")  # the limit the chart sets
     d = W / name; d.mkdir(); os.chmod(d, 0o777)
     (d / "config.yaml").write_text(yaml.safe_dump(c)); (d / "ch.jsonl").write_text(""); os.chmod(d / "ch.jsonl", 0o666)
     p_in, p_m = port(), port()
@@ -262,8 +263,8 @@ check(0 < dropped < acc, f"the export queue must drop and count when full, and n
 check(q <= cap, f"queue {q} of {cap}")
 check(acc == sent, f"the collector refused {sent - acc} records while the export was saturated")
 check(inspect("ambit-export-4", "{{.RestartCount}} {{.State.OOMKilled}}") == "0 false", "the collector restarted or was killed")
-check(peak < 256, f"peak memory {peak:.0f} MiB")
-print(f"ok saturation: {acc} of {sent} accepted, all {ch_count(s4)} in the ClickHouse copy, {dropped:.0f} export records dropped and counted, queue {q:.0f} of {cap:.0f} bytes, peak memory {peak:.0f} MiB of 256 (without the export: {peak0:.0f} MiB), no restart")
+check(peak < 384, f"peak memory {peak:.0f} MiB")
+print(f"ok saturation: {acc} of {sent} accepted, all {ch_count(s4)} in the ClickHouse copy, {dropped:.0f} export records dropped and counted, queue {q:.0f} of {cap:.0f} bytes, peak memory {peak:.0f} MiB of 384 (without the export: {peak0:.0f} MiB), no restart")
 rs.stop(); subprocess.run(["docker", "rm", "-f", "ambit-export-4"], capture_output=True); containers.remove("ambit-export-4")
 
 # ---- 5. gRPC smoke test: a collector as the receiver

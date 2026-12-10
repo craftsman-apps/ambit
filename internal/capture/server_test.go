@@ -79,7 +79,7 @@ func newRig(t *testing.T, ws ...v1.CaptureWindow) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { conn.Close(); g.Stop(); cancel(); srv.Wait() })
+	t.Cleanup(func() { conn.Close(); g.Stop(); srv.Close(); cancel() })
 	return &rig{srv, sink, collectortrace.NewTraceServiceClient(conn), keys, cancel}
 }
 
@@ -172,5 +172,22 @@ func TestServerAccepts64MiBAndRefusesMore(t *testing.T) {
 	}
 	if _, err := r.client.Export(context.Background(), export(spans...)); status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("a 120 MiB export: %v", err)
+	}
+}
+
+// Close takes what was accepted to the end: no export is lost at a shutdown.
+func TestServerCloseWritesWhatWasAccepted(t *testing.T) {
+	r := newRig(t, mwindow("w1", v1.CaptureScope{People: []string{"user01@acme.com"}}))
+	for i := 1; i <= 20; i++ {
+		if _, err := r.client.Export(context.Background(), export(span(byte(i), t0.Add(time.Second), inScope...))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.srv.Close()
+	if got := len(r.sink.got()); got != 20 {
+		t.Fatalf("rows after Close = %d, want 20", got)
+	}
+	if _, err := r.client.Export(context.Background(), export(span(1, t0.Add(time.Second), inScope...))); status.Code(err) != codes.Unavailable {
+		t.Fatalf("an export after Close: %v", err)
 	}
 }

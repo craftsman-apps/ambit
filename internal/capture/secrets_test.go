@@ -56,3 +56,23 @@ func TestBothFailsClosed(t *testing.T) {
 		t.Fatal("no masker did not fail the mask")
 	}
 }
+
+func TestSecretsFindATokenAfterAnEscapedLineBreak(t *testing.T) {
+	in := `{"content":"curl -H 'Authorization: Bearer\n3f9a1c7e5b2d4f68a0c1e9b7d3a5f2c4' and \"aws_secret_access_key\": \"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\""}`
+	got, n, _ := Secrets{}.Mask(context.Background(), in)
+	if n != 2 || strings.Contains(got, "3f9a1c7e5b2d") || strings.Contains(got, "wJalrXUtnFEMI") {
+		t.Fatalf("Mask = %q, %d", got, n)
+	}
+}
+
+// A key must not reach the personal-data masker (Presidio may log what it is sent).
+func TestBothMasksSecretsBeforePersonalData(t *testing.T) {
+	var seen string
+	b := Both{Personal: masker(func(s string) (string, int, error) { seen = s; return s, 0, nil })}
+	if _, _, err := b.Mask(context.Background(), "key AKIAIOSFODNN7EXAMPLE for user01@acme.com"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(seen, "AKIA") || !strings.Contains(seen, "<CLOUD_ACCESS_KEY>") {
+		t.Fatalf("the personal masker was sent %q", seen)
+	}
+}

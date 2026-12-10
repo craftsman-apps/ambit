@@ -49,6 +49,7 @@ func TestReceiverServesTLSAndTheNameMatters(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	srv.Start(ctx)
+	defer srv.Close()
 	lis, _ := net.Listen("tcp", "127.0.0.1:0")
 	g := srv.GRPC(creds)
 	go g.Serve(lis)

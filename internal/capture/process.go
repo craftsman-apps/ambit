@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -65,8 +66,9 @@ func (p *Processor) init() {
 // Result is what one call became.
 type Result struct {
 	Rows   []Row
-	Failed int  // texts that were not stored because masking failed
-	Erased bool // the subject was erased: nothing is stored
+	Failed int // texts that were not stored because masking failed
+	// Dropped says why nothing was stored for the call at all (Erased, NoSalt); empty when rows were made.
+	Dropped string
 }
 
 // Process makes the rows of call c for each window it belongs to. It never returns unmasked text, and a text that cannot be masked
@@ -75,9 +77,14 @@ func (p *Processor) Process(ctx context.Context, c Call, windows []*v1.CaptureWi
 	p.init()
 	now := p.Now()
 	var res Result
-	subject := SubjectHash(p.Keys.Salt(), c.Subject())
+	salt := p.Keys.Salt()
+	if len(salt) < 16 { // without the install salt the hash of an email can be guessed, and erasure markers would not match
+		res.Dropped = NoSalt
+		return res
+	}
+	subject := SubjectHash(salt, c.Subject())
 	if p.Keys.Erased(subject) {
-		res.Erased = true
+		res.Dropped = Erased
 		return res
 	}
 	masked := p.maskFields(ctx, c, &res) // once per call, whatever the number of windows
@@ -121,6 +128,9 @@ func (p *Processor) maskFields(ctx context.Context, c Call, res *Result) []text 
 			parts = splitMessages(f.Text)
 		}
 		for i, s := range parts {
+			if f.Cut() && i == len(parts)-1 {
+				s = string(trimPartial([]byte(s))) // the gateway cut here: a secret may be cut in two, and half of it matches no pattern
+			}
 			m, n, err := p.Masker.Mask(ctx, s)
 			if err != nil {
 				t.failed, t.items = true, nil
@@ -128,6 +138,9 @@ func (p *Processor) maskFields(ctx context.Context, c Call, res *Result) []text 
 				break
 			}
 			body, cut := cutBytes([]byte(m), p.MaxItem)
+			if cut {
+				body = trimPartial(body)
+			}
 			it := item{body: body, cut: cut || (f.Cut() && i == len(parts)-1), places: n}
 			if f.Part == PartPrompt {
 				sum := sha256.Sum256([]byte(m))
@@ -152,6 +165,20 @@ func splitMessages(s string) []string {
 		out[i] = string(m)
 	}
 	return out
+}
+
+// trimPartial removes the unfinished word at the end of a cut text (letters, digits and the characters of tokens, at most 4,096 of
+// them): a key cut in the middle is not found by any pattern, so it must not stay.
+func trimPartial(b []byte) []byte {
+	n := 0
+	for n < len(b) && n < 4096 {
+		c := b[len(b)-1-n]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("._~+/=-", c) >= 0) {
+			break
+		}
+		n++
+	}
+	return b[:len(b)-n]
 }
 
 // cutBytes cuts at max bytes without splitting a UTF-8 character.
@@ -186,7 +213,7 @@ func (p *Processor) rows(base Row, pub *ecdh.PublicKey, t text, expires time.Tim
 			}
 		}
 		compressed := p.zstd.EncodeAll(it.body, nil)
-		sealed, err := Seal(pub, Where{Window: base.Window, SubjectHash: base.SubjectHash, Step: base.StepID, Part: t.part, Message: it.hash}, compressed)
+		sealed, err := Seal(pub, Where{Window: base.Window, SubjectHash: base.SubjectHash, Step: base.StepID, Part: t.part, Message: it.hash, Seq: uint16(i)}, compressed)
 		if err != nil {
 			r.Part, r.Note, r.MsgHash, r.PlainBytes = t.part, NoteNoKey, "", 0
 			out = append(out, r)
@@ -194,9 +221,6 @@ func (p *Processor) rows(base Row, pub *ecdh.PublicKey, t text, expires time.Tim
 		}
 		r.Sealed = sealed
 		out = append(out, r)
-		if it.hash != "" {
-			p.remember(base.Window, base.SubjectHash, it.hash, expires)
-		}
 	}
 	return out
 }
@@ -232,11 +256,13 @@ func (p *Processor) remember(window, subject, msg string, expires time.Time) {
 	p.seen[seenKey{window, subject, msg}] = expires
 }
 
-// Invalidate forgets the messages that are known to be stored. The server calls it when a write failed, so that no reference points to
-// a message that never arrived.
-func (p *Processor) Invalidate() {
+// Commit records the prompt messages of rows that ClickHouse has taken, so that a later prompt can point to them. A message is known only after
+// its row is stored: a failed write leaves nothing for a reference to point to, and a queue that was dropped never made one.
+func (p *Processor) Commit(rows []Row) {
 	p.init()
-	p.mu.Lock()
-	p.seen = map[seenKey]time.Time{}
-	p.mu.Unlock()
+	for _, r := range rows {
+		if r.Note == "" && r.MsgHash != "" && len(r.Sealed) > 0 {
+			p.remember(r.Window, r.SubjectHash, r.MsgHash, r.ExpiresAt)
+		}
+	}
 }

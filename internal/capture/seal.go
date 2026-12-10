@@ -35,6 +35,8 @@ type Where struct {
 	Part        string // prompt-message, answer, tool-calls, arguments, result
 	// Message is the hash of a prompt message (empty for the other parts), so two messages of one step do not swap.
 	Message string
+	// Seq is the place of a prompt message in its prompt: a changed value (a row moved in the replay) does not open.
+	Seq uint16
 }
 
 // aad is each field with its length, so ("ab","c") and ("a","bc") differ.
@@ -44,7 +46,7 @@ func (w Where) aad() []byte {
 		b = binary.BigEndian.AppendUint32(b, uint32(len(f)))
 		b = append(b, f...)
 	}
-	return b
+	return binary.BigEndian.AppendUint16(b, w.Seq)
 }
 
 // Seal encrypts plain to pub. It never reads the private key.

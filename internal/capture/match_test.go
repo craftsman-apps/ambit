@@ -38,16 +38,17 @@ func TestMatchesScopeKinds(t *testing.T) {
 	}{
 		"person":                  {v1.CaptureScope{People: []string{"User01@Acme.com"}}, mcall(nil), true},
 		"person, agent of person": {v1.CaptureScope{People: []string{"user01@acme.com"}}, mcall(func(c *Call) { c.Agent = "other-agent" }), true},
-		"other person":            {v1.CaptureScope{People: []string{"user02@acme.com"}}, mcall(nil), false},
-		"no email":                {v1.CaptureScope{People: []string{"user01@acme.com"}}, mcall(func(c *Call) { c.Email = "" }), false},
-		"group":                   {v1.CaptureScope{Groups: []string{"eng"}}, mcall(nil), true},
-		"other group":             {v1.CaptureScope{Groups: []string{"ops"}}, mcall(nil), false},
-		"agent":                   {v1.CaptureScope{Agents: []string{"coder"}}, mcall(nil), true},
-		"other agent":             {v1.CaptureScope{Agents: []string{"reviewer"}}, mcall(nil), false},
-		"server":                  {v1.CaptureScope{Servers: []string{"github"}}, mcall(func(c *Call) { c.Server = "github" }), true},
-		"server, a model call":    {v1.CaptureScope{Servers: []string{"github"}}, mcall(nil), false},
-		"model, served":           {v1.CaptureScope{Models: []string{"gpt-fallback"}}, mcall(func(c *Call) { c.Model = "openai/gpt-5-mini" }), true},
-		"model, client named":     {v1.CaptureScope{Models: []string{"gpt-main"}}, mcall(func(c *Call) { c.Model = "openai/gpt-5-mini" }), false},
+		"mixed-case address (the gateway tests the exact text)": {v1.CaptureScope{People: []string{"user01@acme.com"}}, mcall(func(c *Call) { c.Email = "User01@acme.com" }), false},
+		"other person":         {v1.CaptureScope{People: []string{"user02@acme.com"}}, mcall(nil), false},
+		"no email":             {v1.CaptureScope{People: []string{"user01@acme.com"}}, mcall(func(c *Call) { c.Email = "" }), false},
+		"group":                {v1.CaptureScope{Groups: []string{"eng"}}, mcall(nil), true},
+		"other group":          {v1.CaptureScope{Groups: []string{"ops"}}, mcall(nil), false},
+		"agent":                {v1.CaptureScope{Agents: []string{"coder"}}, mcall(nil), true},
+		"other agent":          {v1.CaptureScope{Agents: []string{"reviewer"}}, mcall(nil), false},
+		"server":               {v1.CaptureScope{Servers: []string{"github"}}, mcall(func(c *Call) { c.Server = "github" }), true},
+		"server, a model call": {v1.CaptureScope{Servers: []string{"github"}}, mcall(nil), false},
+		"model, served":        {v1.CaptureScope{Models: []string{"gpt-fallback"}}, mcall(func(c *Call) { c.Model = "openai/gpt-5-mini" }), true},
+		"model, client named":  {v1.CaptureScope{Models: []string{"gpt-main"}}, mcall(func(c *Call) { c.Model = "openai/gpt-5-mini" }), false},
 	} {
 		w := mwindow("w1", c.scope)
 		if got := Matches(&w, c.call, wire); got != c.want {

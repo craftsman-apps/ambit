@@ -64,8 +64,8 @@ spec:
 ---
 # What the console makes for capture: the window's keys (the Secrets ambit-capture-keys-<window>: private keys, read by the console only), the
 # public keys that ambit-capture reads (the ConfigMap ambit-capture-pubkeys), its certificate (the Secrets ambit-capture-tls and
-# ambit-capture-ca-key, the ConfigMap ambit-capture-ca) and its ClickHouse password (the Secret ambit-capture-clickhouse). Every Secret whose
-# name starts with ambit-capture- is fenced, and so are the two ConfigMaps; a generateName with the prefix is fenced too.
+# ambit-capture-ca-key, the ConfigMap ambit-capture-ca) and its ClickHouse password (the Secret ambit-capture-clickhouse). The Secrets are fenced by those names and by the
+# prefix ambit-capture-keys-, and so are the two ConfigMaps; a generateName with the prefix is fenced too.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -88,7 +88,7 @@ spec:
           (has(request.name) ? request.name : (has(oldObject.metadata.name) ? oldObject.metadata.name : ""))
     - name: fenced
       expression: >-
-        (request.resource.resource == "secrets" && variables.name.startsWith("ambit-capture-")) ||
+        (request.resource.resource == "secrets" && (variables.name.startsWith("ambit-capture-keys-") || variables.name in ["ambit-capture-tls", "ambit-capture-ca-key", "ambit-capture-clickhouse"])) ||
         (request.resource.resource == "configmaps" && variables.name in ["ambit-capture-pubkeys", "ambit-capture-ca"])
     - name: console
       expression: >-

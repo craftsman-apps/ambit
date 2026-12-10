@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -45,7 +46,10 @@ func (c *ClickHouse) Insert(ctx context.Context, rows []Row) error {
 	if c.TLS != nil {
 		scheme = "https"
 	}
-	q := url.Values{"query": {"INSERT INTO " + CaptureTable + " (" + strings.Join(CaptureColumns, ", ") + ") FORMAT RowBinary"}, "database": {c.Database}}
+	// async_insert=0 and wait_end_of_query=1: the answer comes after the rows are written, and an error that comes late is an error status
+	// (an asynchronous insert could answer 200 before the rows are kept, and the receiver would count them as stored).
+	q := url.Values{"query": {"INSERT INTO " + CaptureTable + " (" + strings.Join(CaptureColumns, ", ") + ") FORMAT RowBinary"}, "database": {c.Database},
+		"async_insert": {"0"}, "wait_end_of_query": {"1"}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, scheme+"://"+c.Addr+"/?"+q.Encode(), bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -57,8 +61,9 @@ func (c *ClickHouse) Insert(ctx context.Context, rows []Row) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("ClickHouse answered %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		// Only the error code and name are kept: the text of an error can quote the row that it could not read.
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("ClickHouse answered %d (%s)", resp.StatusCode, errorCode(string(msg)))
 	}
 	return nil
 }
@@ -101,4 +106,14 @@ func EncodeRows(rows []Row) ([]byte, error) {
 		b = binary.LittleEndian.AppendUint32(b, uint32(r.ExpiresAt.Unix()))
 	}
 	return b, nil
+}
+
+var chError = regexp.MustCompile(`Code: (\d+)\..*?\(([A-Z][A-Z_0-9]+)\)`)
+
+// errorCode is "code 497 ACCESS_DENIED" from a ClickHouse error text, or "no code" when the text has none.
+func errorCode(body string) string {
+	if m := chError.FindStringSubmatch(strings.ReplaceAll(body, "\n", " ")); m != nil {
+		return "code " + m[1] + " " + m[2]
+	}
+	return "no code"
 }

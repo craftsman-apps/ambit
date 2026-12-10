@@ -3,6 +3,7 @@ package capture
 import (
 	"encoding/hex"
 	"encoding/json"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -65,7 +66,7 @@ func FromSpan(s *tracev1.Span) Call {
 		at[kv.GetKey()] = kv.GetValue()
 	}
 	str := func(k string) string { return anyString(at[k]) }
-	c := Call{SpanID: hex.EncodeToString(s.GetSpanId()), CallID: str(AttrCallID), Email: str(AttrEmail), Agent: str(AttrAgent),
+	c := Call{SpanID: hex.EncodeToString(s.GetSpanId()), CallID: validID(str(AttrCallID)), Email: str(AttrEmail), Agent: str(AttrAgent),
 		Server: str(AttrServer), Model: str(AttrModel), Window: str(WindowAttr), Groups: anyStrings(at[AttrGroups])}
 	if n := s.GetStartTimeUnixNano(); n != 0 {
 		c.Start = time.Unix(0, int64(n)).UTC()
@@ -97,7 +98,17 @@ func anyString(v *commonv1.AnyValue) string {
 	return ""
 }
 
-// anyStrings reads a list of strings written as an array, as a JSON array text, or as a comma-separated text.
+var idChars = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
+// validID keeps the call ID the gateway made (letters, digits and . _ : -). The ID goes into rows without content, so it is never free text.
+func validID(s string) string {
+	if idChars.MatchString(s) {
+		return s
+	}
+	return ""
+}
+
+// anyStrings reads a list of strings written as an array or as a JSON array text. Any other text is one value: a group name may hold a comma.
 func anyStrings(v *commonv1.AnyValue) []string {
 	if v == nil {
 		return nil
@@ -119,11 +130,5 @@ func anyStrings(v *commonv1.AnyValue) []string {
 	if strings.HasPrefix(s, "[") && json.Unmarshal([]byte(s), &list) == nil {
 		return list
 	}
-	var out []string
-	for _, p := range strings.Split(s, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
+	return []string{s}
 }

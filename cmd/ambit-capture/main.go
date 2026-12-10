@@ -127,7 +127,7 @@ func run() error {
 	}()
 	slog.Info("ambit-capture ready", "namespace", ns, "listen", lis.Addr().String())
 	err = g.Serve(lis)
-	srv.Wait()
+	srv.Close()
 	return err
 }
 

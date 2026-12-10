@@ -51,10 +51,11 @@ func TestEncodeRowsRefusesABadHash(t *testing.T) {
 }
 
 func TestClickHouseInsertIsOneInsertStatement(t *testing.T) {
-	var query, user, pass string
+	var query, user, pass, async, wait string
 	var n int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query = r.URL.Query().Get("query")
+		async, wait = r.URL.Query().Get("async_insert"), r.URL.Query().Get("wait_end_of_query")
 		user, pass, _ = r.BasicAuth()
 		body, _ := io.ReadAll(r.Body)
 		n = len(body)
@@ -65,19 +66,19 @@ func TestClickHouseInsertIsOneInsertStatement(t *testing.T) {
 	if err := ch.Insert(context.Background(), []Row{row}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(query, "INSERT INTO ambit_capture_v1 (") || !strings.HasSuffix(query, "FORMAT RowBinary") || user != ReceiverUser || pass != "pw" || n == 0 {
+	if !strings.HasPrefix(query, "INSERT INTO ambit_capture_v1 (") || !strings.HasSuffix(query, "FORMAT RowBinary") || user != ReceiverUser || pass != "pw" || n == 0 || async != "0" || wait != "1" {
 		t.Fatalf("query %q user %q body %d", query, user, n)
 	}
 }
 
 func TestClickHouseInsertReportsAnError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "Code: 497. Not enough privileges", http.StatusForbidden)
+		http.Error(w, "Code: 497. DB::Exception: user: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON x (ACCESS_DENIED) row 'jane@acme.com'", http.StatusForbidden)
 	}))
 	defer srv.Close()
 	ch := &ClickHouse{Addr: strings.TrimPrefix(srv.URL, "http://"), User: "x", Database: "otel"}
 	err := ch.Insert(context.Background(), []Row{{SubjectHash: "0102030405060708090a0b0c0d0e0f10"}})
-	if err == nil || !strings.Contains(err.Error(), "403") {
+	if err == nil || !strings.Contains(err.Error(), "403") || !strings.Contains(err.Error(), "code 497 ACCESS_DENIED") || strings.Contains(err.Error(), "jane@") {
 		t.Fatalf("err = %v", err)
 	}
 }

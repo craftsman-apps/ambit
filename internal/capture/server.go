@@ -11,7 +11,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	collectortrace "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 )
 
 // MaxMessage is the largest OTLP message the receiver accepts. The gateway cuts each text itself (first layer); a message over this
@@ -35,7 +37,9 @@ type Server struct {
 	Metrics *Metrics
 	Now     func() time.Time
 
-	inflight atomic.Int64
+	inflight atomic.Int64 // bytes of text that wait to be processed
+	pending  atomic.Int64 // bytes of sealed rows that wait to be written
+	closed   atomic.Bool
 	work     chan work
 	rows     chan []Row
 	mu       sync.Mutex
@@ -78,7 +82,8 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 
 // GRPC returns the gRPC server of the receiver (TLS when creds is not nil).
 func (s *Server) GRPC(creds credentials.TransportCredentials) *grpc.Server {
-	opts := []grpc.ServerOption{grpc.MaxRecvMsgSize(MaxMessage)}
+	// A few streams at a time: each export can be 64 MiB, and the text of all of them is held in memory.
+	opts := []grpc.ServerOption{grpc.MaxRecvMsgSize(MaxMessage), grpc.MaxConcurrentStreams(8)}
 	if creds != nil {
 		opts = append(opts, grpc.Creds(creds))
 	}
@@ -87,7 +92,7 @@ func (s *Server) GRPC(creds credentials.TransportCredentials) *grpc.Server {
 	return g
 }
 
-// Start runs the workers and the writer until ctx ends.
+// Start runs the workers and the writer. Stop them with Close, after the gRPC server has stopped taking exports.
 func (s *Server) Start(ctx context.Context) {
 	if s.Workers == 0 {
 		s.Workers = 4
@@ -106,26 +111,33 @@ func (s *Server) Start(ctx context.Context) {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			for {
-				select {
-				case w := <-s.work:
-					s.process(ctx, w)
-				case <-ctx.Done():
-					return
-				}
+			for w := range s.work { // until Close
+				s.process(ctx, w)
 			}
 		}()
 	}
 	go func() { s.write(ctx); close(s.done) }()
 }
 
-// Wait returns after the workers and the writer have stopped.
-func (s *Server) Wait() { s.wg.Wait(); <-s.done }
+// Close finishes the work that was accepted and writes it (the writer has 30 seconds per write), then returns. Call it after
+// grpc.Server.GracefulStop: nothing may be sent to the receiver after it.
+func (s *Server) Close() {
+	if !s.closed.CompareAndSwap(false, true) {
+		return
+	}
+	close(s.work)
+	s.wg.Wait()
+	close(s.rows)
+	<-s.done
+}
 
 // Export reads the spans, checks each one against the windows, and queues the calls to process. It never fails an export because of
 // content: a span that fails a check is dropped and counted.
 func (s *Server) Export(_ context.Context, req *collectortrace.ExportTraceServiceRequest) (*collectortrace.ExportTraceServiceResponse, error) {
 	var rejected int64
+	if s.closed.Load() {
+		return nil, status.Error(codes.Unavailable, "ambit-capture is stopping")
+	}
 	for _, rs := range req.GetResourceSpans() {
 		for _, ss := range rs.GetScopeSpans() {
 			for _, span := range ss.GetSpans() {
@@ -193,8 +205,8 @@ func (s *Server) process(ctx context.Context, w work) {
 		return
 	}
 	res := s.Processor.Process(ctx, w.call, ws)
-	if res.Erased {
-		s.Metrics.Dropped.WithLabelValues(Erased).Inc()
+	if res.Dropped != "" {
+		s.Metrics.Dropped.WithLabelValues(res.Dropped).Inc()
 		return
 	}
 	for i := 0; i < res.Failed; i++ {
@@ -208,10 +220,19 @@ func (s *Server) process(ctx context.Context, w work) {
 	if len(res.Rows) == 0 {
 		return
 	}
+	var size int64
+	for _, r := range res.Rows {
+		size += int64(len(r.Sealed)) + 256 // the sealed text and the other columns
+	}
+	if s.pending.Add(size) > s.Budget {
+		s.pending.Add(-size)
+		s.Metrics.Dropped.WithLabelValues("overloaded").Inc()
+		return
+	}
 	select {
 	case s.rows <- res.Rows:
 	default:
-		s.Processor.Invalidate()
+		s.pending.Add(-size)
 		s.Metrics.Dropped.WithLabelValues("overloaded").Inc()
 	}
 }
@@ -240,16 +261,21 @@ func (s *Server) write(ctx context.Context) {
 		if len(batch) == 0 {
 			return
 		}
+		var size int64
+		for _, r := range batch {
+			size += int64(len(r.Sealed)) + 256
+		}
+		defer func() { s.pending.Add(-size) }()
 		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		err := s.Sink.Insert(wctx, batch)
 		cancel()
 		if err != nil {
 			slog.Error("capture: write failed; the rows are lost", "rows", len(batch), "err", err)
 			s.Metrics.WriteErrors.WithLabelValues().Inc()
-			s.Processor.Invalidate()
 			batch = batch[:0]
 			return
 		}
+		s.Processor.Commit(batch) // only now can a later prompt point to these messages
 		calls := map[string]map[string]bool{}
 		for _, r := range batch {
 			s.Metrics.Rows.WithLabelValues().Inc()
@@ -269,23 +295,17 @@ func (s *Server) write(ctx context.Context) {
 	}
 	for {
 		select {
-		case rows := <-s.rows:
+		case rows, ok := <-s.rows:
+			if !ok { // Close: everything accepted is in batch
+				flush()
+				return
+			}
 			batch = append(batch, rows...)
 			if len(batch) >= 2000 {
 				flush()
 			}
 		case <-tick.C:
 			flush()
-		case <-ctx.Done():
-			for {
-				select {
-				case rows := <-s.rows:
-					batch = append(batch, rows...)
-				default:
-					flush()
-					return
-				}
-			}
 		}
 	}
 }

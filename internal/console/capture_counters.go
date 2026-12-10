@@ -120,6 +120,11 @@ func (c *CaptureCounters) lost(ctx context.Context, w v1.CaptureWindow) (int64, 
 	if limit := now.Add(-c.Grace); to.After(limit) {
 		to = limit
 	}
+	// Rows expire (retention after the call) while the audit records stay: a call older than the retention has no row by design, so it
+	// is not counted. An hour of margin keeps a row that is about to expire out of the count too.
+	if earliest := now.Add(-w.Spec.Retention.Duration + time.Hour); from.Before(earliest) {
+		from = earliest
+	}
 	if !to.After(from) {
 		return 0, nil
 	}

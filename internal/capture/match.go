@@ -16,7 +16,8 @@ func Matches(w *v1.CaptureWindow, c Call, wire map[string]string) bool {
 	s := w.Spec.Scope
 	switch {
 	case len(s.People) > 0:
-		return c.Email != "" && slices.ContainsFunc(s.People, func(p string) bool { return strings.EqualFold(p, c.Email) })
+		// The gateway tests (email) in [the listed addresses in lower case]: the same exact test.
+		return c.Email != "" && slices.ContainsFunc(s.People, func(p string) bool { return strings.ToLower(p) == c.Email })
 	case len(s.Groups) > 0:
 		return slices.ContainsFunc(c.Groups, func(g string) bool { return slices.Contains(s.Groups, g) })
 	case len(s.Agents) > 0:
@@ -35,6 +36,7 @@ const (
 	UnknownWindow = "unknown window"
 	OutsideWindow = "outside the scope or the time of the window"
 	Erased        = "erased"
+	NoSalt        = "no install salt"
 )
 
 // Windows is what the receiver knows about the windows: only those that exist as Active with startedBy set.

@@ -36,7 +36,7 @@ func (m masker) Mask(_ context.Context, s string) (string, int, error) { return 
 
 func newProc(t *testing.T, windows ...string) (*Processor, fakeKeys) {
 	t.Helper()
-	keys := fakeKeys{priv: map[string]*ecdh.PrivateKey{}, salt: []byte("install-salt")}
+	keys := fakeKeys{priv: map[string]*ecdh.PrivateKey{}, salt: []byte("install-salt-0123456789")}
 	for _, w := range windows {
 		keys.priv[w] = keyPair(t)
 	}
@@ -53,7 +53,7 @@ func win(name string, retention time.Duration) *v1.CaptureWindow {
 
 func open(t *testing.T, keys fakeKeys, r Row) string {
 	t.Helper()
-	plain, err := Open(keys.priv[r.Window], Where{Window: r.Window, SubjectHash: r.SubjectHash, Step: r.StepID, Part: r.Part, Message: r.MsgHash}, r.Sealed)
+	plain, err := Open(keys.priv[r.Window], Where{Window: r.Window, SubjectHash: r.SubjectHash, Step: r.StepID, Part: r.Part, Message: r.MsgHash, Seq: r.Seq}, r.Sealed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +114,7 @@ func TestProcessNewMessagesOnly(t *testing.T) {
 		c := mcall(func(c *Call) { c.SpanID = fmt.Sprintf("00000000000000%02x", call+1) })
 		c.Fields = []Field{{Part: PartPrompt, Text: prompt}}
 		res := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)})
+		p.Commit(res.Rows) // as the writer does after ClickHouse took the rows
 		if len(res.Rows) != 40 {
 			t.Fatalf("call %d: rows = %d", call, len(res.Rows))
 		}
@@ -144,7 +145,7 @@ func TestProcessReferenceNeverOutlivesItsMessage(t *testing.T) {
 	c := mcall(nil)
 	c.Fields = []Field{{Part: PartPrompt, Text: `[{"role":"user","content":"same"}]`}}
 	short := win("w1", time.Hour)
-	p.Process(context.Background(), c, []*v1.CaptureWindow{short})
+	p.Commit(p.Process(context.Background(), c, []*v1.CaptureWindow{short}).Rows)
 	// The same message in the same window, asked to be kept 30 days: the reference ends with the message.
 	long := win("w1", 30*24*time.Hour)
 	res := p.Process(context.Background(), c, []*v1.CaptureWindow{long})
@@ -168,14 +169,24 @@ func TestProcessReferenceNeverOutlivesItsMessage(t *testing.T) {
 	}
 }
 
-func TestProcessInvalidateForgetsMessages(t *testing.T) {
+// A message is known only after its row was written: a failed write leaves nothing for a reference to point to.
+func TestProcessReferencesOnlyWrittenMessages(t *testing.T) {
 	p, _ := newProc(t, "w1")
 	c := mcall(nil)
 	c.Fields = []Field{{Part: PartPrompt, Text: `[{"role":"user","content":"x"}]`}}
-	p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)})
-	p.Invalidate()
-	if r := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)}).Rows[0]; r.Note != "" {
+	first := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)}) // not committed: the write failed
+	if r := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)}).Rows[0]; r.Note != "" || len(r.Sealed) == 0 {
+		t.Fatalf("a reference to a message that was never written: %+v", r)
+	}
+	p.Commit(first.Rows)
+	if r := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)}).Rows[0]; r.Note != NoteReference {
 		t.Fatalf("row = %+v", r)
+	}
+	// A row without content (no key, masking failed) is never a source for references.
+	p2, _ := newProc(t, "w1")
+	p2.Commit([]Row{{Window: "w1", SubjectHash: "aa", MsgHash: "bb", Note: NoteMaskingFailed, ExpiresAt: t0.Add(time.Hour)}})
+	if len(p2.seen) != 0 {
+		t.Fatal("a row without content became a source")
 	}
 }
 
@@ -194,7 +205,8 @@ func TestProcessCutsAtMaxItemBytes(t *testing.T) {
 		call.Fields = []Field{{Part: PartAnswer, Text: c.text}}
 		r := p.Process(context.Background(), call, []*v1.CaptureWindow{win("w1", time.Hour)}).Rows[0]
 		got := open(t, keys, r)
-		if r.Cut != c.wantCut || (c.wantLen > 0 && len(got) != c.wantLen) || len(got) > 256*1024 || !validUTF8(got) {
+		// At a cut the unfinished word is removed too (up to 4,096 bytes), so the text may be a little shorter than the limit.
+		if r.Cut != c.wantCut || (c.wantLen > 0 && (len(got) > c.wantLen || (c.wantCut && len(got) < c.wantLen-4096) || (!c.wantCut && len(got) != c.wantLen))) || len(got) > 256*1024 || !validUTF8(got) {
 			t.Errorf("%s: cut %v, stored %d bytes", name, r.Cut, len(got))
 		}
 	}
@@ -249,7 +261,43 @@ func TestProcessStoresNothingOfAnErasedSubject(t *testing.T) {
 	p.Keys = keys
 	c := mcall(nil)
 	c.Fields = []Field{{Part: PartAnswer, Text: `"x"`}}
-	if res := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)}); !res.Erased || len(res.Rows) != 0 {
+	if res := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)}); res.Dropped != Erased || len(res.Rows) != 0 {
 		t.Fatalf("res = %+v", res)
+	}
+}
+
+func TestProcessNeedsTheInstallSalt(t *testing.T) {
+	p, keys := newProc(t, "w1")
+	for _, salt := range [][]byte{nil, []byte("short")} {
+		keys.salt = salt
+		p.Keys = keys
+		c := mcall(nil)
+		c.Fields = []Field{{Part: PartAnswer, Text: `"x"`}}
+		if res := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)}); res.Dropped != NoSalt || len(res.Rows) != 0 {
+			t.Fatalf("salt %q: res = %+v", salt, res)
+		}
+	}
+}
+
+// The gateway cut the text in the middle of a key: the half that is left matches no pattern, so the unfinished word is removed.
+func TestProcessRemovesTheUnfinishedWordAtACut(t *testing.T) {
+	p, keys := newProc(t, "w1")
+	c := mcall(nil)
+	c.Fields = []Field{{Part: PartAnswer, Text: `"token is ambit_9fK2pQ7xLm3Vb8T`, Size: 1 << 20}}
+	r := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)}).Rows[0]
+	if got := open(t, keys, r); strings.Contains(got, "ambit_") || got != `"token is ` || !r.Cut {
+		t.Fatalf("stored %q", got)
+	}
+}
+
+func TestProcessSealsTheSequenceNumber(t *testing.T) {
+	p, keys := newProc(t, "w1")
+	c := mcall(nil)
+	c.Fields = []Field{{Part: PartPrompt, Text: `[{"role":"user","content":"a"},{"role":"user","content":"b"}]`}}
+	rows := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)}).Rows
+	moved := rows[1]
+	moved.Seq = 0
+	if _, err := Open(keys.priv["w1"], Where{Window: moved.Window, SubjectHash: moved.SubjectHash, Step: moved.StepID, Part: moved.Part, Message: moved.MsgHash, Seq: moved.Seq}, moved.Sealed); err == nil {
+		t.Fatal("a row with a changed place in the prompt still opens")
 	}
 }

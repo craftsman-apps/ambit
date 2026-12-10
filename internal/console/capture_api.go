@@ -1,11 +1,11 @@
 package console
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -636,7 +636,15 @@ func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Sessi
 		h := w.Header()
 		h.Set("Content-Type", "application/gzip")
 		h.Set("Content-Disposition", `attachment; filename="`+res.FileName+`"`)
-		http.ServeContent(w, r, res.FileName, time.Time{}, bytes.NewReader(res.File))
+		// The file is built while it is sent (one step in memory). ServeContent needs a reader that can say its size; the length it announces
+		// is the one of the record, so a file that came out different ends the connection before it is whole.
+		r.Header.Del("Range")
+		body := newSendReader(res.Send, res.Size)
+		http.ServeContent(w, r, res.FileName, time.Time{}, body)
+		body.Close()
+		if err := body.Err(); err != nil && !errors.Is(err, io.ErrClosedPipe) { // a closed pipe is a client that went away
+			slog.Error("capture: a download did not end as its record says", "window", res.Window.Name, "err", err)
+		}
 		return
 	}
 	step := AccessStep{Step: req.Step, Parts: []AccessPart{}}

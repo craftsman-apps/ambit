@@ -11,11 +11,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
+	goruntime "runtime"
+	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -155,6 +159,23 @@ func (m *memAccess) Rows(_ context.Context, window string, steps []string) ([]Ca
 		return nil, errors.New("clickhouse is down")
 	}
 	return m.pick(window, steps), nil
+}
+
+func (m *memAccess) StepIDs(_ context.Context, window string, steps []string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.down {
+		return nil, errors.New("clickhouse is down")
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range m.pick(window, steps) {
+		if !seen[r.StepID] {
+			seen[r.StepID] = true
+			out = append(out, r.StepID)
+		}
+	}
+	return out, nil
 }
 
 func (m *memAccess) References(_ context.Context, window string, want []CaptureRef) ([]CaptureRow, error) {
@@ -1319,4 +1340,145 @@ func TestAStartThatFailsAfterItsRecordIsRecordedAsNotStarted(t *testing.T) {
 	if all, _ := f.win.Windows(t.Context()); len(all) != 0 {
 		t.Fatalf("a window is left: %v", all)
 	}
+}
+
+// discardWriter is a response that keeps nothing: the memory of the test is then the memory of the download.
+type discardWriter struct {
+	h    http.Header
+	code int
+	n    int64
+}
+
+func (d *discardWriter) Header() http.Header         { return d.h }
+func (d *discardWriter) WriteHeader(code int)        { d.code = code }
+func (d *discardWriter) Write(p []byte) (int, error) { d.n += int64(len(p)); return len(p), nil }
+
+// A download holds one step in memory, not the file: the heap grows by less than 32 MB whatever the size of the file
+// (AMBIT_TEST_CAPTURE_MB, default 20, is the megabytes of text; 64 is the largest file).
+func TestADownloadHoldsOneStepInMemory(t *testing.T) {
+	mb := 20
+	if v, err := strconv.Atoi(os.Getenv("AMBIT_TEST_CAPTURE_MB")); err == nil && v > 0 {
+		mb = v
+	}
+	f := newCapFix(t)
+	f.cc.HourItems = 1000
+	w := f.start()
+	words := strings.Fields("the model answered with a short summary of the quarterly numbers and listed three open questions for the team about budget hiring and the release plan")
+	rng := rand.New(rand.NewSource(1))
+	steps := mb * 3 // 330 KB each
+	for i := 0; i < steps; i++ {
+		var b strings.Builder
+		for b.Len() < 330<<10 {
+			b.WriteString(words[rng.Intn(len(words))])
+			if rng.Intn(7) == 0 {
+				b.WriteString(strings.Repeat(string(rune('a'+rng.Intn(26))), 1+rng.Intn(6)))
+			}
+			b.WriteByte(' ')
+		}
+		f.seal(w, spanID(i), "result", 0, "", b.String())
+	}
+	ck, _ := f.admin()
+	r := httptest.NewRequest("GET", "/api/capture/windows/"+w+"/download?case=x", nil)
+	r.AddCookie(ck)
+	dw := &discardWriter{h: http.Header{}}
+	old := debug.SetGCPercent(5) // little garbage between two collections: the peak is then what the download needs
+	defer debug.SetGCPercent(old)
+	goruntime.GC()
+	var base goruntime.MemStats
+	goruntime.ReadMemStats(&base)
+	var peak atomic.Uint64
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		var m goruntime.MemStats
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			goruntime.ReadMemStats(&m)
+			if m.HeapInuse > peak.Load() {
+				peak.Store(m.HeapInuse)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	f.srv.ServeHTTP(dw, r)
+	close(stop)
+	<-done
+	grown := int64(peak.Load()) - int64(base.HeapInuse)
+	t.Logf("%d MB of text, %d steps: status %d, file %d MB, heap grew %d MB", mb, steps, dw.code, dw.n>>20, grown>>20)
+	if dw.code != 200 || dw.n == 0 {
+		t.Fatalf("status %d, %d bytes", dw.code, dw.n)
+	}
+	if grown > 32<<20 {
+		t.Fatalf("the heap grew by %d MB for a file of %d MB of text", grown>>20, mb)
+	}
+}
+
+// The file is built twice: for the record, then for the client. Rows that changed in between make the second file different: the length
+// that was announced (the one of the record) is then not reached, so the client never holds a whole file that the record does not describe.
+func TestAFileThatChangesAfterItsRecordIsNotWhole(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 3)
+	f.store.onInsert = func(a CaptureAccess) {
+		if a.Action == "download" {
+			f.store.rows = f.store.rows[:len(f.store.rows)-1] // a row passed its retention (the store is locked by the insert)
+		}
+	}
+	ck, _ := f.admin()
+	r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil)
+	rec := f.store.records_("download")
+	if len(rec) != 1 {
+		t.Fatalf("%d records", len(rec))
+	}
+	if n, _ := strconv.Atoi(r.Header().Get("Content-Length")); n == 0 || r.Body.Len() >= n {
+		t.Fatalf("announced %s, sent %d: the client holds a whole file that the record does not describe", r.Header().Get("Content-Length"), r.Body.Len())
+	}
+}
+
+// A client that goes away ends the build: the request returns, and nothing waits for a reader that is gone.
+func TestAClientThatLeavesEndsTheBuild(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	rng := rand.New(rand.NewSource(2))
+	for i := 0; i < 4; i++ {
+		b := make([]byte, 300<<10) // letters that do not compress well: the file is larger than the pipe's first write
+		for j := range b {
+			b[j] = byte('a' + rng.Intn(26))
+		}
+		f.seal(w, spanID(i), "result", 0, "", string(b))
+	}
+	ck, _ := f.admin()
+	r := httptest.NewRequest("GET", "/api/capture/windows/"+w+"/download?case=x", nil)
+	r.AddCookie(ck)
+	gone := &goneWriter{h: http.Header{}}
+	done := make(chan struct{})
+	go func() { f.srv.ServeHTTP(gone, r); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the request did not return after the client left")
+	}
+	if gone.writes < 2 {
+		t.Fatalf("%d writes: the test did not reach the broken connection", gone.writes)
+	}
+}
+
+// goneWriter takes one write and then fails, like a closed connection.
+type goneWriter struct {
+	h      http.Header
+	writes int
+}
+
+func (g *goneWriter) Header() http.Header { return g.h }
+func (g *goneWriter) WriteHeader(int)     {}
+func (g *goneWriter) Write(p []byte) (int, error) {
+	g.writes++
+	if g.writes > 1 {
+		return 0, errors.New("broken pipe")
+	}
+	return len(p), nil
 }

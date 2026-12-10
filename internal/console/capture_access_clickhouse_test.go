@@ -67,6 +67,12 @@ func TestCaptureAccessStoreOnClickHouse(t *testing.T) {
 	if rows, _ := st.Rows(ctx, "cw-1", nil); len(rows) != 2 {
 		t.Fatalf("the expired row was read: %d rows", len(rows))
 	}
+	if ids, err := st.StepIDs(ctx, "cw-1", nil); err != nil || len(ids) != 2 || ids[0] != "aaaa000000000001" || ids[1] != "aaaa000000000002" {
+		t.Fatalf("the steps, not expired: %v %v", ids, err)
+	}
+	if ids, _ := st.StepIDs(ctx, "cw-1", []string{"a' OR 1=1 --"}); len(ids) != 0 {
+		t.Fatalf("a step ID is a value: %v", ids)
+	}
 	refs, err := st.References(ctx, "cw-1", []CaptureRef{{subj, msg}, {subj, "not hex"}})
 	if err != nil || len(refs) != 1 || refs[0].StepID != "aaaa000000000001" {
 		t.Fatalf("%+v %v", refs, err)

@@ -243,6 +243,10 @@ grep -q -- "--- PASS: TestAgentUseOnClickHouse" <<<"$out" || fail "3 agent use t
 scratch steps_test
 out=$(gotest steps_test '^TestSteps' 2>&1) || { echo "$out" | tail -30; fail "3 steps table and Sessions API on ClickHouse"; }
 grep -q -- "--- PASS: TestStepsSessionRules" <<<"$out" || fail "3 steps tests did not run: $(tail -5 <<<"$out")"
+# 080 W6: evidence.retention reaches every table, also for stored rows (#745, #765).
+scratch retention_test
+out=$(gotest retention_test '^TestRetention' 2>&1) || { echo "$out" | tail -30; fail "3 retention of stored rows on ClickHouse"; }
+grep -q -- "--- PASS: TestRetentionShorterRemovesOldRows" <<<"$out" || fail "3 retention tests did not run: $(tail -5 <<<"$out")"
 pass "3 summary views: equal to the Usage query, one all-groups row, router rows, guard records leave Audit unchanged; compression records annotate their own Audit row (ClickHouse $(ch 'SELECT version()'))"
 
 # 4 · query cost (slow; a few GB of disk): SAVINGS_BENCH=1

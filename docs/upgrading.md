@@ -76,6 +76,11 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release with a tighter namespace policy (0.8.0)
+
+- **Service accounts can no longer create or change service-account token Secrets** in the release namespace, the grants namespace and the namespaces in `agentgateway.rbac.gatewayNamespaces` (admission policy `ambit-sa-token-secrets`). If one of your own tools makes or changes such a Secret there, it is refused now (two Kubernetes cleanup controllers in kube-system may still change one). People with their own Kubernetes access are not affected.
+- **The agentgateway controller writes only in the release namespace.** The chart sets `agentgateway.rbac.gatewayNamespaces` to `[ambit-system]`. Change it if Ambit is installed in another namespace; the chart refuses a list that lacks the release namespace. With `helm upgrade --reuse-values` the new default is not applied: add `--set 'agentgateway.rbac.gatewayNamespaces={<release namespace>}'`. With `ambit upgrade -n <namespace>`, put `agentgateway: { rbac: { gatewayNamespaces: [<release namespace>] } }` in the values file (`-f`). Gateways of your own in other namespaces then stop working; add their namespaces to the list.
+
 ## To the release with session fields in the audit record (0.8.0)
 
 Read this before you upgrade from 0.7.x or older. There is no CRD field change for this. After the upgrade, do the steps in [After the upgrade: older session IDs](#after-the-upgrade-older-session-ids).
@@ -122,6 +127,16 @@ Upgrade `ambit-crds` first, then `ambit`, as always; `ambit upgrade` does both i
 
    See the progress with `SELECT mutation_id, is_done, latest_fail_reason FROM system.mutations WHERE table = 'otel_logs' AND NOT is_done;` (no row left means it is finished). It is safe to run the statement again. It changes stored records: if you keep audit records for legal reasons, decide before you run it. Your own copies of the table (backups, exports to other systems) are not changed by it.
 3. **Remove old gateway log lines in your log platform.** If a platform collects the pod logs of the gateway, its copies of the older lines keep the plain session IDs until its own retention ends. Ambit cannot change them.
+
+## To the release where `evidence.retention` reaches every table (0.8.0)
+
+Nothing to do for most installs. **The first start of the new console can remove stored rows, and this cannot be undone.** Before, a changed `evidence.retention` applied only to new rows, and only to some tables: the TTL of `otel_logs` was never changed after the collector created it, and the old rows of `ambit_calls_daily_v3` stayed on disk. Now, in the background after the summary tables are ready, the console sets the retention of `otel_logs` too, and removes the rows that are older than the retention (by more than one day) from `otel_logs`, `ambit_calls_daily_v3`, `ambit_steps_v1` and the three Savings summary tables. A delete finishes in minutes, longer on a large table; follow it in the `retention:` log lines, the metric `ambit_retention_purge_total` and `system.mutations`.
+
+- If you shortened `evidence.retention` earlier and nothing seemed to change, expect the old rows to go after this upgrade (they were already past your retention). To keep them, export them first (**Settings → Evidence export**) before you upgrade.
+- **If you changed the TTL of `otel_logs` by hand** (for example a longer one for a legal hold, or move rules to another volume on an external ClickHouse), the console replaces it with `evidence.retention` at the first start (`MODIFY TTL` replaces all TTL rules), and removes the rows older than that. Set `evidence.retention` to the value you want to keep before you upgrade.
+- `evidence.retention` of `0s` or less (or `0`, an empty value or `null` in the Helm values) keeps everything in `otel_logs`, Usage and Sessions. The Savings tables still follow `evidence.summaryRetention`.
+
+With an external ClickHouse the user needs `ALTER MODIFY TTL` and `ALTER DELETE` (which also covers `DROP PARTITION`); without them the console logs a warning and the old rows stay. See [Install](install.md#your-own-clickhouse-and-valkey).
 
 ## To the release with the Sessions API (0.8.0)
 

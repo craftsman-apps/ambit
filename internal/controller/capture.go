@@ -11,7 +11,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
@@ -38,6 +40,9 @@ var (
 	captureSkipped = promauto.With(metrics.Registry).NewGauge(prometheus.GaugeOpts{Name: "ambit_capture_windows_not_applied",
 		Help: "Active capture windows that are not in the gateway's tracing filter (too many, too long, or a scope that cannot be written). Their calls are not captured."})
 )
+
+var captureTLSReady = promauto.With(metrics.Registry).NewGauge(prometheus.GaugeOpts{Name: "ambit_capture_tls_policy_ready",
+	Help: "1 when the AgentgatewayPolicy that gives the hop to ambit-capture its TLS check exists and agentgateway accepted it, or no window needs it; 0 when a window is in force and the tracing block is NOT written because it is not (nothing is captured)."})
 
 var captureErrors = promauto.With(metrics.Registry).NewCounter(prometheus.CounterOpts{Name: "ambit_capture_policy_errors_total",
 	Help: "Times the capture windows could not be read when the access-log policy was written. The policy is then written without the tracing block (nothing is captured), and the next pass tries again."})
@@ -106,6 +111,7 @@ func (r *Reconciler) captureBlockFor(ctx context.Context, add []any) (*captureBl
 	if len(active) == 0 {
 		captureInForce.Set(0)
 		captureSkipped.Set(0)
+		captureTLSReady.Set(1)
 		return nil, nil
 	}
 	id, err := capture.IdentityFromAccessLog(add)
@@ -129,6 +135,17 @@ func (r *Reconciler) captureBlockFor(ctx context.Context, add []any) (*captureBl
 	if len(rendered.Included) == 0 {
 		return nil, nil
 	}
+	// Fail closed: the content is unmasked on this hop. Without the TLS policy the gateway would send it in clear text.
+	why, err := r.captureTLSProblem(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if why != "" {
+		captureTLSReady.Set(0)
+		log.FromContext(ctx).Info("capture windows are in force but no tracing block is written, so nothing is captured: "+why, "policy", capture.TLSPolicy)
+		return nil, nil
+	}
+	captureTLSReady.Set(1)
 	return &captureBlock{
 		tracing: capture.Tracing(rendered, id, r.Capture.Service, r.Capture.Port, r.Capture.MaxItemBytes),
 		mark:    map[string]any{"name": capture.MarkAttr, "expression": rendered.Window},
@@ -167,4 +184,45 @@ func (r *Reconciler) withCaptureRequeue(res reconcile.Result) reconcile.Result {
 		res.RequeueAfter = d
 	}
 	return res
+}
+
+// captureTLSProblem says why the hop to ambit-capture is not protected ("" when it is): the chart's AgentgatewayPolicy on the Service must
+// exist, name the CA and the TLS host name, and be accepted by agentgateway at its current generation. A policy that was deleted or
+// edited makes the controller remove the block on its next pass (the policies are watched). An error is a failed read, not an answer.
+func (r *Reconciler) captureTLSProblem(ctx context.Context) (string, error) {
+	p := &unstructured.Unstructured{}
+	p.SetGroupVersionKind(schema.GroupVersionKind{Group: "agentgateway.dev", Version: "v1alpha1", Kind: "AgentgatewayPolicy"})
+	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: capture.TLSPolicy}, p); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "the policy " + capture.TLSPolicy + " is missing", nil
+		}
+		return "", fmt.Errorf("read the TLS policy of ambit-capture: %w", err)
+	}
+	refs, _, _ := unstructured.NestedSlice(p.Object, "spec", "targetRefs")
+	onService := false
+	for _, ref := range refs {
+		if m, _ := ref.(map[string]any); m["kind"] == "Service" && m["name"] == r.Capture.Service {
+			onService = true
+		}
+	}
+	sni, _, _ := unstructured.NestedString(p.Object, "spec", "backend", "tls", "sni")
+	cas, _, _ := unstructured.NestedSlice(p.Object, "spec", "backend", "tls", "caCertificateRefs")
+	switch {
+	case !onService:
+		return "the policy " + capture.TLSPolicy + " does not target the Service " + r.Capture.Service, nil
+	case sni == "" || len(cas) == 0:
+		return "the policy " + capture.TLSPolicy + " has no CA or no sni (the certificate would be checked against the pod address)", nil
+	}
+	entries, _, _ := unstructured.NestedSlice(p.Object, "status", "ancestors")
+	for _, e := range entries {
+		em, _ := e.(map[string]any)
+		if em["controllerName"] != agentgatewayController {
+			continue
+		}
+		conds, _ := em["conditions"].([]any)
+		if c := findCond(conds, "Accepted"); c != nil && c["status"] == "True" && c["reason"] == "Valid" && observed(c) >= p.GetGeneration() {
+			return "", nil
+		}
+	}
+	return "agentgateway has not accepted the policy " + capture.TLSPolicy + " at its current generation", nil
 }

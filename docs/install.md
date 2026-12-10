@@ -395,6 +395,18 @@ Ambit limits what can run in its namespaces: the release namespace (`ambit-syste
 - Argo CD and Flux that run in another namespace and apply Ambit's chart or your own objects are not affected. The Argo CD files that `ambit init --gitops argocd` writes set the Pod Security level on the release namespace (`managedNamespaceMetadata` of the `ambit-crds` Application); change it there if you want another level. Argo CD renders the chart without access to the cluster, so it also sets `baseline` on the grants namespace again at each sync.
 - The chart sets the Pod Security level only on the grants namespace, and only when it has none. The other namespaces in `agentgateway.rbac.gatewayNamespaces` are yours: set `pod-security.kubernetes.io/enforce` on them in the same way (the policy `ambit-workload-host-settings` already covers workloads of Ambit's accounts there).
 
+### Network of MCP servers
+
+With `mcp.enabled`, ToolHive runs two kinds of pods for an image `Server`: a **proxy pod** (`app.kubernetes.io/name: mcpserver`; the Gateway calls it on port 8080) and the **server pod** that runs the image (`app: <name>`). Network policies limit both. Your cluster needs a network plugin that enforces NetworkPolicy.
+
+| Pod | Admits | Policy |
+|---|---|---|
+| proxy pod of a server | the Gateway, `ambit-controller` and `ambit-console` on port 8080; the public Gateway on port 8080, for a server on the [front door](front-door.md) only | `ambit-mcp-servers` and `ambit-mcp-servers-front-door` (chart) |
+| server pod of an image | the proxy pods of the same server, on its `mcpPort` (`streamable-http` and `sse` only) | `ambit-mcp-server-<name>` (`ambit-controller` makes one for each image `Server` and removes it with the `Server`) |
+| any server pod, before its policy exists | no pod | `ambit-mcp-servers-backends` (chart) |
+
+A proxy pod therefore reaches the server pod of its own server and no other proxy pod or server pod. A `stdio` server has no network path: ToolHive attaches to its process through the Kubernetes API. Network policies add up, so do not add a policy that admits all proxy pods to the server pods. An `MCPServer` of your own in the release namespace needs a policy of your own for its server pods (the one of `Server` objects covers only the servers that Ambit starts). The policies limit incoming connections only; connections from a server to the internet are not limited.
+
 ## Upgrade and uninstall
 
 Read [Upgrading](upgrading.md) before each upgrade. One command updates the CLI and the cluster and keeps your settings

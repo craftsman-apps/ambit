@@ -673,3 +673,22 @@ func TestAuditModeNeverRelaxesThePublicPolicy(t *testing.T) {
 		t.Errorf("public policy relaxed: %q (was %q)", e, before)
 	}
 }
+
+// A Server's network policy cannot take the name of a chart policy, however the Server is named, and a Server that
+// points at a remote url (no pods of ours) gets none.
+func TestServerNetworkPolicyNames(t *testing.T) {
+	chart := map[string]bool{"ambit-mcp-servers": true, "ambit-mcp-servers-backends": true, "ambit-mcp-servers-front-door": true}
+	for _, name := range []string{"servers", "servers-backends", "servers-front-door", "crm"} {
+		got := serverNetworkPolicy(server(name, "sse")).GetName()
+		if chart[got] || got != "ambit-mcp-server-"+name {
+			t.Errorf("Server %q: policy named %q", name, got)
+		}
+	}
+	remote := server("remote", "")
+	remote.Spec.Image, remote.Spec.URL = "", "https://mcp.example.com/mcp"
+	for _, o := range compileServers([]v1.Server{remote}, nil) {
+		if o.GetKind() == "NetworkPolicy" {
+			t.Errorf("a remote Server has the policy %s", o.GetName())
+		}
+	}
+}

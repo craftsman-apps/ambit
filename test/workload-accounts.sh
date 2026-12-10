@@ -40,7 +40,7 @@ CTX=$(kubectl config current-context)
 if [[ -n ${WA_ARCHIVES:-} ]]; then for a in $WA_ARCHIVES; do kind load image-archive "$a" --name "$CL" >/dev/null; done
 else kind load docker-image "$IMG" --name "$CL" >/dev/null; fi
 # Local runs: images that the machine has already are loaded, so the nodes pull less (the nodes pull the rest).
-for i in "ghcr.io/craftsman-apps/ambit-console:$PREV" "$MCP_IMG"; do
+for i in "ghcr.io/craftsman-apps/ambit-console:$PREV" "$MCP_IMG" ambit-tokenhash:dev; do
   ! docker image inspect "$i" >/dev/null 2>&1 || kind load docker-image "$i" --name "$CL" >/dev/null 2>&1 || true
 done
 A=("$AMBIT" --kubeconfig "$KUBECONFIG" --context "$CTX")
@@ -318,6 +318,65 @@ YAML
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------
+# The network of MCP servers (issue 823): the proxy pod of a server reaches the pods of its own server and no other proxy
+# or server pod. mcp_network before (the servers are made, with the release that is installed) and mcp_network after (the
+# controller of this release has made their network policies): the servers are Ready, the own path is open, the others are not.
+# A probe pod takes the labels of a proxy pod (a test may: it is an administrator) and asks for the status of an HTTP address:
+# 000 is a connection that timed out. The test image server (test/tokenhash, loaded by make image) listens on 8080.
+CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
+probe_code() { # probe_code POD LABELS URL
+  local n=$1 labels=$2 url=$3
+  kubectl -n "$NS" delete pod "$n" --ignore-not-found --wait=true >/dev/null
+  kubectl -n "$NS" run "$n" --restart=Never --image="$CURL_IMAGE" --labels="$labels" --command -- \
+    curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" >/dev/null
+  wait_for 240 '[[ $(kubectl -n "$NS" get pod "$n" -o jsonpath="{.status.phase}") =~ ^(Succeeded|Failed)$ ]]' || { kubectl -n "$NS" describe pod "$n" >&2 || true; fail "probe pod $n did not finish"; }
+  kubectl -n "$NS" logs "$n" | head -c 3
+  kubectl -n "$NS" delete pod "$n" --wait=false >/dev/null
+}
+mcp_network() {
+  local t=$2
+  if [[ $1 == before ]]; then
+    local node=$CL-control-plane dg
+    dg=$(docker exec "$node" ctr -n k8s.io images ls "name~=ambit-tokenhash:dev" | awk 'NR==2{print $3}')  # REF TYPE DIGEST ...
+    [[ "$dg" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "$t: the node has no digest for ambit-tokenhash:dev (run make image): '$dg'"
+    docker exec "$node" ctr -n k8s.io images tag --force docker.io/library/ambit-tokenhash:dev "docker.io/library/ambit-tokenhash@$dg" >/dev/null
+    kubectl -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: $G/v1alpha1
+kind: Server
+metadata: { name: wa-net-http }
+spec: { displayName: Net http, image: docker.io/library/ambit-tokenhash@$dg, transport: streamable-http, mcpPort: 8080 }
+---
+apiVersion: $G/v1alpha1
+kind: Server
+metadata: { name: wa-net-stdio }
+spec: { displayName: Net stdio, image: $MCP_IMG, transport: stdio }
+YAML
+    kubectl -n "$NS" wait "servers.$G" wa-net-http wa-net-stdio --for=condition=Ready --timeout=420s >/dev/null || { kubectl -n "$NS" get "servers.$G" -o yaml >&2 || true; fail "$t: the servers did not become Ready"; }
+    pass "$t: an http server (streamable-http) and a stdio server run"
+    return
+  fi
+  # after: the servers still run, and the controller made one policy for each
+  kubectl -n "$NS" wait "servers.$G" wa-net-http wa-net-stdio --for=condition=Ready --timeout=420s >/dev/null || fail "$t: a server is not Ready"
+  wait_for 180 'kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-http ambit-mcp-server-wa-net-stdio' || fail "$t: the controller made no network policy for the servers"
+  [[ $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-http -o jsonpath='{.spec.ingress[0].ports[0].port}') == 8080 ]] || fail "$t: the policy of the http server does not admit its port"
+  [[ -z $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-stdio -o jsonpath='{.spec.ingress}') ]] || fail "$t: the policy of the stdio server admits a connection"
+  local ip; ip=$(kubectl -n "$NS" get pod -l app=wa-net-http,toolhive=true -o jsonpath='{.items[0].status.podIP}')
+  local pip; pip=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-http -o jsonpath='{.items[0].status.podIP}')
+  [[ -n $ip && -n $pip ]] || fail "$t: the pods of wa-net-http have no address ($ip, $pip)"
+  local own="app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-http,toolhive=true"
+  local other="app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-stdio,toolhive=true"
+  local c
+  c=$(probe_code wa-probe-own "$own" "http://$ip:8080/"); [[ $c != 000 ]] || fail "$t: the proxy of wa-net-http does not reach its own server pod"
+  c=$(probe_code wa-probe-other "$other" "http://$ip:8080/"); [[ $c == 000 ]] || fail "$t: the proxy of another server reached the server pod of wa-net-http (status $c)"
+  c=$(probe_code wa-probe-peer "$other" "http://$pip:8080/"); [[ $c == 000 ]] || fail "$t: the proxy of another server reached the proxy pod of wa-net-http (status $c)"
+  c=$(probe_code wa-probe-plain "" "http://$ip:8080/"); [[ $c == 000 ]] || fail "$t: a pod without labels reached the server pod of wa-net-http (status $c)"
+  pass "$t: the proxy of wa-net-http reaches its own server pod; the proxy of another server and a pod without labels reach neither its server pod nor its proxy pod"
+  kubectl -n "$NS" delete "servers.$G" wa-net-http wa-net-stdio >/dev/null
+  wait_for 180 '[[ -z $(kubectl -n "$NS" get networkpolicy -o name | grep ambit-mcp-server-wa-net) ]]' || fail "$t: the policies of the deleted servers are still there"
+  pass "$t: the policies were removed with their servers"
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------
 # 1 · Ambit $PREV with plain Helm (as docs/install.md says), then ambit upgrade
 R=https://github.com/craftsman-apps/ambit/releases/download/v$PREV
 curl -fsSL "$R/crds.yaml" -o "$W/crds.yaml" && curl -fsSL "$R/quickstart.yaml" -o "$W/quickstart-prev.yaml" || fail "1 download v$PREV"
@@ -328,11 +387,13 @@ helm install ambit "oci://ghcr.io/craftsman-apps/charts/ambit" --version "$PREV"
 [[ -z $(kubectl get ns "$NS" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}') ]] || fail "1 the old release has a Pod Security label already"
 ! kubectl get validatingadmissionpolicy ambit-component-accounts >/dev/null 2>&1 || fail "1 the old release has the new policies already"
 pass "1 Ambit $PREV installed with Helm: no Pod Security label, no workload account policies"
+mcp_network before "1 under $PREV"
 rc=0; "${A[@]}" upgrade --reuse-values -f "$W/own.yaml" -f "$W/image.yaml" --chart-dir charts --yes > "$W/upgrade.log" 2>&1 || rc=$?
 cat "$W/upgrade.log"
 [[ $rc == 0 || $rc == 3 ]] || fail "1 ambit upgrade from $PREV exited $rc"
 grep -q "✓ Namespace $NS: Pod Security level baseline" "$W/upgrade.log" || fail "1 ambit upgrade did not report the Pod Security level"
 check_installed "1 after ambit upgrade from $PREV"
+mcp_network after "1 after ambit upgrade from $PREV"
 works "1 after ambit upgrade from $PREV"
 refusals "1 after ambit upgrade from $PREV"
 
@@ -346,6 +407,8 @@ cat "$W/install.log"
 [[ $rc == 0 || $rc == 3 ]] || fail "2 ambit install exited $rc"
 grep -q "✓ Namespace $NS: Pod Security level baseline" "$W/install.log" || fail "2 ambit install did not report the Pod Security level"
 check_installed "2 after a fresh ambit install"
+mcp_network before "2 after a fresh ambit install"
+mcp_network after "2 after a fresh ambit install"
 works "2 after a fresh ambit install"
 refusals "2 after a fresh ambit install"
 echo "PASS: workload-accounts"

@@ -39,7 +39,7 @@ spec:
 # MCP servers run third-party code: only the gateway may call their proxies, so every call passes
 # token and tool checks. ambit-controller also calls them, only to read their tool lists. ambit-console calls
 # an image server with a bound connection (and only that), to read its tools with the reader's own token.
-# ToolHive's proxy pods may reach the server pods behind them (http transports).
+# A proxy pod admits no other proxy pod: a proxy reaches only the server pods behind it (the next policy).
 # ponytail: ingress only; add egress limits per Server when a customer needs servers without internet.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -47,7 +47,7 @@ metadata:
   name: ambit-mcp-servers
 spec:
   podSelector:
-    matchLabels: { toolhive: "true" }
+    matchLabels: { app.kubernetes.io/name: mcpserver, toolhive: "true" }
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -55,7 +55,21 @@ spec:
         - podSelector: { matchLabels: { app.kubernetes.io/name: ambit-controller } }
         - podSelector: { matchLabels: { app.kubernetes.io/name: ambit-console } }
       ports: [{ port: 8080 }]
-    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: mcpserver, toolhive: "true" } } }]
+---
+# The pods that ToolHive's proxy starts for an image server (labels app and toolhive; no app.kubernetes.io/name: the
+# admission policy ambit-mcpserver-proxy-accounts does not let a proxy set it) admit nothing here. The network policy
+# of each Server, which ambit-controller creates (ambit-mcp-server-<name>), admits that server's own proxy pods. Network
+# policies add up, so this one must stay without a rule for proxy pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ambit-mcp-servers-backends
+spec:
+  podSelector:
+    matchLabels: { toolhive: "true" }
+    matchExpressions: [{ key: app.kubernetes.io/name, operator: DoesNotExist }]
+  policyTypes: [Ingress]
+  ingress: []
 {{- if (.Values.frontDoor | default dict).enabled }}
 ---
 # The public Gateway reaches only the servers an admin put on the front door (Server spec.frontDoor): ambit-controller

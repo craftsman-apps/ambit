@@ -8,7 +8,7 @@ import { Mark } from "@/components/wordmark";
 import {
   ActivityIcon, ArchiveIcon, BlocksIcon, BookOpenIcon, BotIcon, BugIcon, ChartColumnIcon, CircleAlertIcon, CircleHelpIcon,
   CircleUserRoundIcon, ExternalLinkIcon, FileSearchIcon, FingerprintIcon, GithubIcon, GlobeIcon, KeyRoundIcon, KeySquareIcon, LandmarkIcon,
-  LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PiggyBankIcon, PlugIcon, ScrollTextIcon, ServerIcon, SettingsIcon,
+  LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PiggyBankIcon, PlugIcon, RouteIcon, ScrollTextIcon, ServerIcon, SettingsIcon,
   ShieldCheckIcon, SparklesIcon, TagIcon, UserCogIcon, UserMinusIcon, WalletIcon, XIcon,
 } from "@/components/icons";
 import { useAttention, type SectionId } from "@/lib/attention";
@@ -32,6 +32,7 @@ export const SECTIONS: Section[] = [
   ] },
   { id: "evidence", label: "Evidence", icon: FileSearchIcon, admin: true, pages: [
     { to: "/audit", label: "Audit", icon: ScrollTextIcon },
+    { to: "/sessions", label: "Sessions", icon: RouteIcon },
     { to: "/usage", label: "Usage", icon: ChartColumnIcon },
     { to: "/savings", label: "Savings", icon: PiggyBankIcon },
   ] },
@@ -87,7 +88,8 @@ function Tip({ text, children }: { text: string; children: ReactNode }) {
   };
   useEffect(() => {
     if (!at) return;
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setAt(null);
+    // preventDefault says "this Esc was used": a page that leaves on Esc (the Session replay) leaves it alone.
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); setAt(null); } };
     document.addEventListener("keydown", esc);
     return () => document.removeEventListener("keydown", esc);
   }, [at]);
@@ -276,6 +278,7 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
     // Esc closes a layer wherever the focus is (WCAG 1.4.13); focus goes back to the button only when it was in the menu.
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      e.preventDefault(); // this Esc closed the layer: a page that leaves on Esc (the Session replay) leaves it alone
       if (nav.current?.contains(document.activeElement)) buttons.current[layer.sec]?.focus();
       setLayer(null);
     };

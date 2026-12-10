@@ -164,6 +164,16 @@ Dates (`YYYY-MM-DD`) are whole UTC days, both included; RFC 3339 times are exact
 
 Measured: an audit export of 5,000,000 records over 365 days took 3 minutes and 8 seconds and made a 94 MiB ZIP; the console's memory grew by 20 MiB (ClickHouse 26.3 with the chart's 1536 MiB limit).
 
+## Records that leave the cluster
+
+By default the audit records stay in your cluster (ClickHouse). With `evidence.export.otlp.enabled` a copy of each record is sent to the receiver you name (see [Send records to your monitoring](audit.md#send-records-to-your-monitoring)). From that moment the copy is outside Ambit's control, and the rest is your duty:
+
+- **Own the receiver.** Ambit sends only the fields of the list in that page: no prompt, answer, tool argument or tool result. The fields still name people (email, groups, the address of the caller), keys by their ID, and the tools and servers they used. They are personal data: tell the people concerned, record the receiver as a processor or recipient where your rules need it, and apply your own retention and access rules there.
+- **Deletion and retention do not reach the copy.** Ambit's retention (`evidence.retention`) and the deletion of a person's rows in ClickHouse ([Offboarding](offboarding.md)) do not change what the receiver already holds. Delete there too.
+- **Protect the connection.** Keep `tls.insecure: false`. Use a receiver whose certificate the collector can check (`tls.caSecret` for a private CA). Keep the header Secret small in scope and rotate it; a changed Secret needs a restart of the collector.
+- **Delivery is best effort.** A slow or dead receiver never stops or slows the audit path, so when its queue is full the collector drops export records and counts them. ClickHouse has the full record; the receiver may miss some. Alert on the metric named on that page.
+- **A new field is a change to this list.** Ambit adds a field to the export only with a note in the changelog. Read it before you upgrade.
+
 ## SOC 2
 
 SOC 2 reports use the AICPA Trust Services Criteria (the 2017 criteria, with the points of focus revised in 2022). The table covers the criteria where Ambit has something to show. The short labels next to the IDs are descriptions in this page's own words, not AICPA titles. "Your part" is what Ambit cannot do for you.

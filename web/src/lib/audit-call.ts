@@ -112,7 +112,7 @@ export const refusalText: Record<string, string> = {
 };
 // Which Budget limit refused a 429 (ambit.limit is "<group|user>:<requests|dollars>:<minute|day>", several joined by a comma when
 // more than one limit has the number the gateway reported).
-export const limitText = (c: Call) => !c.limit ? undefined : c.limit.split(",").map((l) => {
+export const limitText = (c: Pick<Call, "limit" | "limitGroup">) => !c.limit ? undefined : c.limit.split(",").map((l) => {
   const [scope, unit, window] = l.split(":");
   return `${scope === "group" ? "The group's" : "The person's"} ${unit} limit per ${window}`;
 }).join(" or ") + (c.limitGroup ? ` (group ${c.limitGroup})` : "");

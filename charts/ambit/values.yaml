@@ -391,7 +391,7 @@ evidence:
   # in the console (Audit, Usage). Every call is kept, denied ones included, for `retention`. The Usage summary table
   # (ambit_calls_daily_v3) also keeps each person's email and key ID for `retention` (docs/usage.md).
   enabled: false
-  retention: 8760h  # one year
+  retention: 8760h  # one year; 0 keeps everything (the same in the collector and the console)
   # How long the daily summaries behind the Savings page are kept (counts only: no email, no content; group names are
   # the only identifying text). Rounded up to whole days, at least 24h. A change applies at the next console start.
   summaryRetention: 26280h  # three years
@@ -425,6 +425,26 @@ evidence:
       passwordSecret: ""
       # Optional Secret with key "ca.crt" (PEM) for a ClickHouse behind a private CA.
       caSecret: ""
+  # Send a copy of the audit records to your own monitoring (a SIEM or any OTLP receiver). Off by default. Metadata only: the exported
+  # copy keeps only the fields listed in docs/audit.md ("Send records to your monitoring"); ClickHouse still gets every record.
+  export:
+    otlp:
+      enabled: false
+      # grpc: host:port (for example siem.example.com:4317). http: the base address, for example https://siem.example.com:4318
+      # (the collector adds /v1/logs).
+      endpoint: ""
+      protocol: grpc  # grpc or http
+      # Headers for the receiver, for example a token. Each value is read from a Secret that already exists in the release
+      # namespace; it is never in these values or in a ConfigMap. Example: [{ name: Authorization, secret: siem-token, key: header }]
+      headers: []
+      tls:
+        insecure: false  # true sends without TLS (the receiver's address must not be reachable from outside your network)
+        caSecret: ""     # optional Secret with key "ca.crt" (PEM) for a receiver behind a private CA
+      timeout: 10s
+      retry: { initialInterval: 5s, maxInterval: 30s, maxElapsedTime: 120s }
+      # The export has its own queue in the collector's memory. When it is full, new batches for the export are dropped and
+      # counted; the ClickHouse path is not touched. The collector's memory limit (evidence.collector.resources) is shared.
+      queueBytes: 8388608  # 8 MiB
   collector:
     image: otel/opentelemetry-collector-contrib:0.161.0@sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1
     resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
@@ -600,6 +620,10 @@ toolhive-operator:
 
 # Passed to the agentgateway subchart. Set agentgateway.image.registry for a private registry.
 agentgateway:
+  rbac:
+    # The namespaces where the agentgateway controller may write (Gateways, certificates). Empty means every namespace.
+    # Must be the namespace Ambit is installed in; the chart refuses to render if it is set and lacks that namespace.
+    gatewayNamespaces: [ambit-system]
   # AgentgatewayModel is on by default since v1.6.0; kept explicit because Ambit cannot work without it.
   # Ambit needs it: per-model authorization only works on AgentgatewayModel, because route-level
   # authorization runs before the gateway reads the requested model.

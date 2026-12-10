@@ -164,6 +164,9 @@ func TestMaskingMoreSecretForms(t *testing.T) {
 		"postgres://admin:s3cr3tpassw0rd@db.internal:5432/app":                     "s3cr3tpassw0rd",
 		"password = hunter2hunter2":                                                "hunter2hunter2",
 		"api_key: abcd1234efgh5678":                                                "abcd1234efgh5678",
+		"DB_PASSWORD=hunter2hunter2":                                               "hunter2hunter2", // review N3: a prefixed name
+		"OPENAI_API_KEY: abcd1234efgh5678":                                         "abcd1234efgh5678",
+		"SMTP_PASSWORD: hunter2hunter2":                                            "hunter2hunter2",
 	} {
 		for _, lead := range []string{"", "x\n"} {
 			b, _ := json.Marshal(map[string]string{"content": lead + in})
@@ -187,6 +190,9 @@ func TestMaskingMasksNamedFields(t *testing.T) {
 		`[{"type":"text","text":"{\"password\":\"hunter2\",\"user\":\"bob\"}"}]`,
 		`{"config":{"nested":[{"api_key":"abcd"}]}}`,
 		`{"Authorization":"Basic dXNlcjpwYXNzd29yZDEyMzQ1Ng=="}`,
+		`{"db_password":"hunter2"}`, // review N3: a prefixed name
+		`{"github_token":"abcd"}`,
+		`{"smtp.password":"hunter2"}`,
 	} {
 		got, n, err := capture.MaskText(context.Background(), realMasker, in)
 		if err != nil || n == 0 || strings.Contains(got, "wJalr") || strings.Contains(got, "hunter2") || strings.Contains(got, "abcd") || strings.Contains(got, "dXNlcjpw") {
@@ -203,6 +209,11 @@ func TestMaskingDuplicateKeys(t *testing.T) {
 	got, _, err := capture.MaskText(context.Background(), realMasker, `{"note":"AKIAIOSFODNN7EXAMPLE","note":"fine"}`)
 	if err != nil || strings.Contains(got, "AKIAIOSFODNN7") {
 		t.Fatalf("%s %v", got, err)
+	}
+	// Review N1: the same in a JSON document inside a string. The inner level found nothing else, and the earlier value stayed.
+	inner, _ := json.Marshal(map[string]string{"content": `{"a":"AKIAIOSFODNN7EXAMPLE","a":"x"}`})
+	if got, _, err := capture.MaskText(context.Background(), realMasker, string(inner)); err != nil || strings.Contains(got, "AKIAIOSFODNN7") || !json.Valid([]byte(got)) {
+		t.Errorf("inner document: %s %v", got, err)
 	}
 	same := `{"a":{"b":1},"c":[{"b":2},{"b":3}],"d":"x"}` // the same key in different objects is not a duplicate
 	if got, n, _ := capture.MaskText(context.Background(), realMasker, same); n != 0 || got != same {

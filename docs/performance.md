@@ -119,6 +119,37 @@ The replay of the session of 2,000 steps (all its steps and the guard records, 1
 
 The limits are the estimates of the design and the test fails above them: the list of 24 hours for `agent-run` 1.5 s (the design said 0.3 to 1.5 s), for the other groupings 2 s (0.5 to 2 s) and, for `server`, `tool` and `provider`, 150 MiB of memory; the list of 7 days 8 s (2 to 8 s); the replay 0.3 s. The design has no number for 30 days: the test allows 20 s, and every list uses less than 600 MiB (the chart's ClickHouse stops at about 1.2 GiB). Every case is under its limit; the slowest is the list of 7 days by `tool` (5.1 s). No rollup table is needed at 1,000,000 calls a day.
 
+**The card fields (0.8.0, package P3).** The JSON list answer has more fields for each session (the token split, the entrance, who the agent is, the program, the guard counts and 12 counts of calls over time). The list query only gains the three keys that find a session again; the rest comes from **one more query for the sessions of the returned page** (`sessionsPage`: at most `limit` sessions, never for the CSV). It reads the steps of those sessions again (by the same key and the time of each session) and the guard's records of the minutes around them. Measured on 2026-12-09 in the ClickHouse pod of a kind cluster (the chart's pod, 1,536 MiB; Docker Desktop with 6 GB, slower than the machine above), with the same seed and the same test, once with the code of P2 and once with the new code, `limit=200`, median of 3 runs of the whole request (list query and page query):
+
+| Case | P2 | With the card fields |
+|---|---|---|
+| list 24 hours, `agent-run` | 0.32 s | 0.34 s |
+| list 24 hours, `tool` | 1.3 s | 1.2 s |
+| list 7 days, `agent-run` | 3.0 s | 2.8 s |
+| list 7 days, `person` | 2.0 s | 2.6 s |
+| list 7 days, `tool` | 11.0 s | 10.9 s |
+| list 30 days, `agent-run` | 4.0 s | 3.0 s |
+| replay of 2,000 steps | 51 ms | 46 ms |
+
+The differences are the noise of the machine (the runs of one case differ by as much). The extra query itself, from `system.query_log` over all 146 list requests of the run: median 44 ms, slowest 203 ms, at most 20 MiB of memory, about 430,000 rows read (the list queries read 7 to 14 million rows). The memory of the list queries did not change measurably (the 7-day list by `tool` used 539 to 616 MiB with the code of P2 and 549 to 635 MiB with the new code; the runs of one code differ by as much).
+
+**A session of days and the guard's records (review of PR 746).** The first seed had sessions of about 45 minutes and no guard records, which is the cheap case for the card fields: the page query reads the guard's records of the whole time of the page, and one session of days stretches that time. The test now also seeds the guard's records (one for about every ninth tool call, 50,000 a day, written the way the guard writes them) and `long-agent`, a session of 6 days that ends in the last hour (one tool call every 3 minutes, 2,880 calls, 320 of them with a guard record). It is on the first page of the lists of 7 and 30 days; a list of 24 hours cuts a session at the period, so it reads 24 hours for it. Measured on 2026-12-10 on the same machine, but in a Docker container of the chart's ClickHouse image and settings (1,536 MiB, 2 CPUs) and not in the kind pod, with 8,075,200 records in `otel_logs` and 7,724,880 steps, `limit=200`, 3 runs of the page query alone:
+
+| Page query of the list | Time (median) | Rows read | Memory |
+|---|---|---|---|
+| 24 hours, `agent-run` | 0.44 s | 1.8 million | 34 MiB |
+| 24 hours, `person` | 0.34 s | 2.3 million | 22 MiB |
+| 7 days, `agent-run` (the session of 6 days is on the page) | 1.7 s | 10.1 million | 43 MiB |
+| 7 days, `person`, `agent`, `key` | 2.2 to 2.3 s | 12.6 million | 34 to 43 MiB |
+| 7 days, `client-session` | 1.9 s | 10.1 million | 42 MiB |
+| 7 days, `server`, `provider`, `tool` | 1.8 to 2.3 s | 8.2 to 8.9 million | 42 to 46 MiB |
+
+So with a session of days on the page the extra query is **not small**: it reads about as many rows as the list query itself (the 6 days of the session: about 6 million records of the guard's table, and the steps of the other sessions of the page) and takes 1.7 to 2.3 s here, against 44 ms for the first seed. It stays at 22 to 46 MiB of memory. The first version of the query read one range from the first to the last session of the page; it now reads each session for its own time (and, for `agent-run`, its own actor, which the sort order of the table finds), and the guard's records of ranges that overlap once. That cut the rows read by up to a third (12.6 to 8.2 million for `tool`) and did not change the time much: the 6 days of the one session are most of the read. It cannot be cheaper without a table or an index for the guard's records of a call; the cost is the same as the replay of that session has. The time grows with the period: a list of 30 days with a session of 30 days reads about 5 times as much (not measured: the seed has 7 days). The query is stopped after 10 seconds, and the list is then answered without the card fields (`cardFieldsMissing`, see [Audit](audit.md#sessions-experimental)), so a slow card query costs at most 10 seconds and never the list.
+
+The whole request (list query and page query, median of 3 runs, same seed, same container) is under its limit in every case except the 7-day list by `tool` (12.6 s against 8 s; see below): 24 hours 0.5 to 1.6 s (`agent-run` 0.59 s, limit 1.5 s; `tool` 1.56 s, limit 2 s), 7 days 4.1 to 7.2 s (limit 8 s), 30 days 5.2 to 6.6 s (limit 20 s), the replay of 2,000 steps 54 ms and of a session 6 days old 73 ms (limit 300 ms). No list used more than 850 MiB.
+
+**On this machine the 7-day list by `tool` is over its limits with the code of P2 too** (11 s against 8 s, and 539 to 616 MiB against 600 MiB; in the container of 2026-12-10 it took 12.6 s, and in one run its list query was stopped at 1.2 GiB), and `provider` and `server` took 5 to 6 s; the numbers in the table above were measured on a faster machine (5.1 s and 386 MiB). The cause is the machine, not the card fields; it is filed as [issue 747](https://github.com/craftsman-apps/ambit/issues/747).
+
 How the sessions are cut (`sessionsSQL` in `steps_api.go`): the first version used window functions and held 560 MiB for 7 days; the chart's ClickHouse stopped it. The second counted the cuts of each actor in an array that every step carries: 80 MiB for 7 days, but 620 MiB for 30 days of `cron-agent` (the array is copied to each step; memory grows with the steps times the cuts). The lists by actor now find the cut of a step with an ASOF join against one row for each cut (120 MiB for the same 30 days, 1.7 s). That join was slower for the lists by `server`, `tool` and `provider` (33,000 partitions with a few cuts each: 19 s and 1.3 GiB against 5 s and 385 MiB), so they keep the array; they are at most 7 days. If you change the list query, run the test again.
 
 **The one-time copy** (`BackfillSteps`, the first start after the upgrade) took 16 s for the 7,722,000 records of the seed, 2 s for 1,000,000 calls, so about 1 minute for the 30 days at 1,000,000 calls a day (`TestStepsBackfillCost`; the limit of the test is 30 minutes). It runs in the background, two threads, one day at a time. The 30 days stay.

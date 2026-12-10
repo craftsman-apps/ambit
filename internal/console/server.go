@@ -90,7 +90,8 @@ func NewServer(a *Auth, spa fs.FS, opts LoginOptions, catalog *Catalog) http.Han
 			http.Error(w, "Method not allowed.", http.StatusMethodNotAllowed)
 			return
 		}
-		if strings.Contains(r.URL.Path, ".") { // favicon.svg and other public build files
+		// favicon.svg and other public build files. Not a session's address: it ends with a start time that has a dot.
+		if strings.Contains(r.URL.Path, ".") && !strings.HasPrefix(r.URL.Path, "/sessions/") {
 			static.ServeHTTP(w, r)
 			return
 		}

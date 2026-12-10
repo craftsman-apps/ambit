@@ -430,10 +430,14 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		callDays, err := console.RetentionDays(cmp.Or(os.Getenv("AMBIT_EVIDENCE_RETENTION"), "8760h")) // the usage summary follows the raw records
+		// The usage summary and the sessions table follow the raw records. A retention of zero or less keeps everything (as the
+		// collector does for otel_logs); a retention over console.MaxRetentionDays is cut to it.
+		callDays, keepAll, err := console.EvidenceRetention(cmp.Or(os.Getenv("AMBIT_EVIDENCE_RETENTION"), "8760h"))
 		if err != nil {
 			return err
 		}
+		audit.LogsRetentionOff = keepAll
+		days = min(days, console.MaxRetentionDays)
 		go audit.RunSummaries(ctx, days, callDays, 15*time.Second) // retries until the collector has created otel_logs
 		if captureSettings.Enabled {
 			if !external {

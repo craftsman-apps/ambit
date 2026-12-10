@@ -33,10 +33,10 @@ var secretRules = []struct {
 	{regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}`), "<TOKEN>"},
 	// The texts are JSON: a line break between the word and the token is the two characters \n, not a white space.
 	{regexp.MustCompile(`(?i)\bbearer(?:\s|\\[nrt])+[A-Za-z0-9._~+/\-]{16,}=*`), "<TOKEN>"},
-	// A Basic authorization header, a password in a URL, and an assignment of a named password or key.
+	// A Basic authorization header, a password in a URL, and an assignment of a named password or key (also with a prefix: DB_PASSWORD=).
 	{regexp.MustCompile(`(?i)\bbasic(?:\s|\\[nrt])+[A-Za-z0-9+/]{16,}={0,2}`), "<TOKEN>"},
 	{regexp.MustCompile(`://[^\s/:@"'\\]+:[^\s/@"'\\]+@`), "://<CREDENTIALS>@"},
-	{regexp.MustCompile(`(?i)\b(?:password|passwd|pwd|client_?secret|api_?key|secret_?key|access_?token|auth_?token)\b["']?[ \t]*[:=][ \t]*["']?[^\s"',;&\\]{8,}`), "<SECRET>"},
+	{regexp.MustCompile(`(?i)(?:password|passwd|pwd|client_?secret|api_?key|secret_?key|access_?token|auth_?token)\b["']?[ \t]*[:=][ \t]*["']?[^\s"',;&\\]{8,}`), "<SECRET>"},
 	// Ambit's keys, and the keys of common providers and code hosts.
 	{regexp.MustCompile(`\bambit_[A-Za-z0-9_\-]{16,}`), "<AMBIT_KEY>"},
 	{regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{40,}`), "<API_KEY>"},

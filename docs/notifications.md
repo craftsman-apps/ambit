@@ -137,7 +137,11 @@ If nothing arrives, read "Last failure" on the same page, and `kubectl -n ambit-
 One admin can start a capture window alone. The channel message is how other people learn about it at once, so it helps
 only if the admin who acts does not control the channel and other people read it. Advice:
 
-- Make the channel one that the console admins cannot change. Do not give console admins Kubernetes write access to Secrets
+- Make the channel one that the console admins cannot change. The chart installs a ValidatingAdmissionPolicy
+  (`ambit-notify-secret-writer`) when `notifications.enabled` is `true`. It refuses create, update and delete of the Secret
+  named in `notifications.webhook.existingSecret` by the console's service account (`ambit-console`), so the console cannot
+  change the address even if its code is wrong. It covers that one Secret and that one account. Helm, the operator and
+  people with their own Kubernetes access are not affected, so do not give console admins Kubernetes write access to Secrets
   in the Ambit namespace (the Secret must be in that namespace, because the console mounts it), or fill the Secret from a
   secret store such as External Secrets, so that a change in the cluster is undone.
 - Keep the number of console admins small.

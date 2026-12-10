@@ -6,15 +6,29 @@ kube-system controllers are never refused by these policies. Reads are never ref
 */ -}}
 {{- $ns := .Release.Namespace }}
 {{- $agwRbac := (.Values.agentgateway | default dict).rbac | default dict }}
-{{- $grantsNs := .Values.connections.grantsNamespace | default (printf "%s-grants" $ns) }}
-{{- $ambitNs := uniq (concat (list $ns $grantsNs) ($agwRbac.gatewayNamespaces | default list)) }}
+{{- $grantsNs := .Values.connections.grantsNamespace | default (printf "%s-grants" $ns) | toString }}
+{{- $ambitNs := uniq (concat (list $ns $grantsNs) (($agwRbac.gatewayNamespaces | default list) | toStrings)) }}
 {{- $prefixes := list }}
 {{- range $ambitNs }}{{ $prefixes = append $prefixes (printf "system:serviceaccount:%s:" .) }}{{ end }}
 {{- $inAmbitNs := printf "%s.exists(p, request.userInfo.username.startsWith(p))" ($prefixes | toJson) }}
 {{- $nsSelector := printf "{ matchExpressions: [{ key: kubernetes.io/metadata.name, operator: In, values: %s }] }" ($ambitNs | toJson) }}
 # The accounts of Ambit's own components, one per ServiceAccount the chart and its two subcharts render (test/chart.sh checks
-# that this list and the rendered accounts agree). A workload that runs as one of them can do what the component can.
-{{- $components := list "ambit-console" "ambit-controller" "ambit-dex" "ambit-router" "ambit-guard" "ambit-hydra" "ambit-auth" (printf "%s-agentgateway" .Release.Name) "toolhive-operator" }}
+# that this list and the rendered accounts agree), plus the accounts of the gateways that Ambit declares (the front door adds one) (the agentgateway
+# controller creates their Deployments, named like the Gateway, with a service account of the same name). A workload that runs as
+# one of them can do what the component can. Names that the subcharts let the installer change are added as well.
+{{- $agwValues := .Values.agentgateway | default dict }}
+{{- $thValues := (index .Values "toolhive-operator") | default dict }}
+{{- $agwNames := list (printf "%s-agentgateway" .Release.Name) }}
+{{- with ($agwValues.serviceAccount | default dict).name }}{{ $agwNames = append $agwNames . }}{{ end }}
+{{- with $agwValues.fullnameOverride }}{{ $agwNames = append $agwNames . }}{{ end }}
+{{- $thNames := list "toolhive-operator" }}
+{{- with ((($thValues.operator | default dict).serviceAccount | default dict).name) }}{{ $thNames = append $thNames . }}{{ end }}
+{{- with $thValues.fullnameOverride }}{{ $thNames = append $thNames . }}{{ end }}
+{{- $gatewayAccounts := list "ambit" }}
+{{- if (.Values.frontDoor | default dict).enabled }}{{ $gatewayAccounts = append $gatewayAccounts "ambit-public" }}{{ end }}
+{{- $components := uniq (without (concat (list "ambit-console" "ambit-controller" "ambit-dex" "ambit-router" "ambit-guard" "ambit-hydra" "ambit-auth") $agwNames $thNames $gatewayAccounts) "default") }}
+{{- $gatewayCreators := list }}
+{{- range $agwNames }}{{ $gatewayCreators = append $gatewayCreators (printf "system:serviceaccount:%s:%s" $ns .) }}{{ end }}
 ---
 # 1. An MCPServer (ToolHive) that names its own service account, pod template or host volumes. Ambit's controller writes
 # MCPServer objects and sets none of these (internal/controller/compile_mcp.go, mcpServer). A change that leaves them as they are
@@ -56,7 +70,7 @@ spec:
 {{- if and .Values.llm.enabled .Values.routing.router.enabled }}
 ---
 # 2. ambit-router: the Ambit controller scales it (docs/routing.md) and changes nothing else. Everything of the Deployment
-# except spec.replicas has to stay as it was when the controller writes it.
+# except spec.replicas (and the labels and annotations) has to stay as it was when the controller writes it.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -79,7 +93,9 @@ spec:
         object.spec.?minReadySeconds == oldObject.spec.?minReadySeconds &&
         object.spec.?revisionHistoryLimit == oldObject.spec.?revisionHistoryLimit &&
         object.spec.?progressDeadlineSeconds == oldObject.spec.?progressDeadlineSeconds &&
-        object.spec.?paused == oldObject.spec.?paused)
+        object.spec.?paused == oldObject.spec.?paused &&
+        object.metadata.?finalizers == oldObject.metadata.?finalizers &&
+        object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences)
       message: "the Ambit controller may change only spec.replicas of ambit-router"
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -94,8 +110,9 @@ spec:
 {{- end }}
 ---
 # 3. A workload (or Pod) that runs as the account of an Ambit component. Only people, the installer's tools and the kube-system
-# controllers (ReplicaSets and Pods of a Deployment) make these. Changing a workload that already runs as one stays possible
-# as long as the account does not change: the Ambit controller scales ambit-router (policy 2 limits what it changes).
+# controllers (ReplicaSets and Pods of a Deployment) make these; the agentgateway controller makes the gateway Deployments. A
+# workload that already runs as one stays as it is: it may be changed only when its pod spec stays the same (the Ambit
+# controller scales ambit-router; policy 2 limits what it changes).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -115,27 +132,35 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods]
+        resources: [pods, pods/ephemeralcontainers, replicationcontrollers]
   variables:
     - name: ambitSA
       expression: {{ $inAmbitNs | quote }}
     - name: components
       expression: {{ $components | toJson | quote }}
-    - name: account
+    - name: gatewayAccounts
+      expression: {{ $gatewayAccounts | toJson | quote }}
+    - name: gatewayCreators
+      expression: {{ $gatewayCreators | toJson | quote }}
+    - name: spec
       expression: >-
-        (request.kind.kind == "Pod" ? object.spec :
+        request.kind.kind == "Pod" ? object.spec :
         request.kind.kind == "CronJob" ? object.spec.jobTemplate.spec.template.spec :
-        object.spec.template.spec).?serviceAccountName.orValue("")
-    - name: oldAccount
+        object.spec.template.spec
+    - name: oldSpec
       expression: >-
-        request.operation != "UPDATE" ? "" :
-        (request.kind.kind == "Pod" ? oldObject.spec :
+        request.operation != "UPDATE" ? variables.spec :
+        request.kind.kind == "Pod" ? oldObject.spec :
         request.kind.kind == "CronJob" ? oldObject.spec.jobTemplate.spec.template.spec :
-        oldObject.spec.template.spec).?serviceAccountName.orValue("")
+        oldObject.spec.template.spec
+    - name: account
+      expression: variables.spec.?serviceAccountName.orValue("")
   validations:
     - expression: >-
         !variables.ambitSA || !(variables.account in variables.components) ||
-        (request.operation == "UPDATE" && variables.account == variables.oldAccount)
+        (variables.account in variables.gatewayAccounts && request.userInfo.username in variables.gatewayCreators) ||
+        (request.operation == "UPDATE" && variables.account == variables.oldSpec.?serviceAccountName.orValue("") &&
+        variables.spec == variables.oldSpec)
       message: "a service account of Ambit's namespaces may not create or change a workload that runs as the account of an Ambit component"
 ---
 apiVersion: admissionregistration.k8s.io/v1

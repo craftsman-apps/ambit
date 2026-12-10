@@ -403,6 +403,9 @@ evidence:
     maxDays: 366      # the longest period of one export
   clickhouse:
     image: clickhouse/clickhouse-server:26.3.36.6@sha256:5b10577fc3382ee6b26c4916a1d915d90543ade66e85fc29e3a78c4ce08daeb3
+    # One call takes about 256 bytes on disk for `retention` (measured: docs/performance.md). 10Gi fits one year only up to about
+    # 75,000 calls a day with 1.5x headroom (1,000,000 calls a day needs about 130Gi). Sizing table: docs/install.md, "ClickHouse disk size";
+    # `ambit check` (H9) warns when the volume will fill before the retention ends.
     storage: 10Gi
     resources: { requests: { cpu: 100m, memory: 512Mi }, limits: { memory: 1536Mi } }
     # Use an existing ClickHouse (e.g. ClickHouse Cloud) instead of installing one: set host. The collector

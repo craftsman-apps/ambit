@@ -196,6 +196,32 @@ test.describe("the marks of 'waiting' and 'needs attention' differ without color
 });
 
 test.describe("menu: collapse and resize (1280 px)", () => {
+  test("the menu width can be changed without dragging, with visible buttons, and it is remembered (WCAG 2.5.7)", async ({ page }) => {
+    await open(page, "/models");
+    const handle = menu(page).getByRole("separator", { name: "Resize menu" });
+    const group = menu(page).getByRole("group", { name: "Width of menu" });
+    await expect(group).toBeVisible();
+    await expect(handle).toHaveAttribute("aria-valuenow", "208");
+    await group.getByRole("button", { name: "Make menu wider" }).click();
+    await expect(handle).toHaveAttribute("aria-valuenow", "240");
+    await group.getByRole("button", { name: "Make menu narrower" }).focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await expect(handle).toHaveAttribute("aria-valuenow", "176");
+    expect(JSON.parse((await saved(page, "ambit-menu"))!)).toEqual({ width: 176, collapsed: false });
+    await page.keyboard.press("Enter");
+    await expect(handle).toHaveAttribute("aria-valuenow", "160");
+    await expect(group.getByRole("button", { name: "Make menu narrower" })).toHaveAttribute("aria-disabled", "true");
+    await page.keyboard.press("Enter"); // at the minimum: nothing happens, the menu does not collapse
+    await expect(handle).toHaveAttribute("aria-valuenow", "160");
+    await group.getByRole("button", { name: "Reset width of menu" }).click();
+    await expect(handle).toHaveAttribute("aria-valuenow", "208");
+    await group.getByRole("button", { name: "Make menu wider" }).click();
+    await page.reload();
+    await expect(menu(page).getByRole("separator", { name: "Resize menu" })).toHaveAttribute("aria-valuenow", "240");
+    expect((await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id)).toEqual([]);
+  });
+
   test("the collapse button turns the page list into a rail and the choice is remembered", async ({ page }) => {
     await open(page, "/models");
     const button = menu(page).getByRole("button", { name: "Collapse menu" });

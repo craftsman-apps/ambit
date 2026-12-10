@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { Link, useRouterState } from "@tanstack/react-router";
 import { useConfig, useMe, type Me } from "@/api";
 import { Button } from "@/components/ui/button";
-import { ResizeHandle } from "@/components/resize-handle";
+import { ResizeHandle, WidthButtons } from "@/components/resize-handle";
 import { ThemeSwitch } from "@/components/theme-switch";
 import { Mark } from "@/components/wordmark";
 import {
@@ -351,6 +351,11 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
             </button>
           )}
           <div className="min-h-0 flex-1 overflow-y-auto pb-3"><PageLinks section={section} badges={badges} onNavigate={done} large={large} /></div>
+          {mode === "wide" && (
+            <div className="px-2 pt-2">
+              <WidthButtons label="Menu" value={width} min={MIN} max={MAX} onSize={resize} onReset={() => setSaved({ width: DEFAULT, collapsed: false })} />
+            </div>
+          )}
         </div>
       )}
 

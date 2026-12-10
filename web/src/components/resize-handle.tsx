@@ -1,7 +1,7 @@
 import { useRef, type KeyboardEvent, type PointerEvent } from "react";
 import { cn } from "@/lib/utils";
 
-// A drag handle between two panels (issue #472). It is a focusable separator: the arrow keys move it by 16 px
+// A drag handle between two panels (issue #472). Every handle needs a WidthButtons next to it: dragging alone fails WCAG 2.5.7. It is a focusable separator: the arrow keys move it by 16 px
 // (64 px with Shift), Home and End jump to the limits, a double click resets it. The parent owns the width.
 //   grow   1 when dragging to the right makes the panel wider (the panel is left of the handle), -1 when dragging
 //          to the left does (the panel is right of the handle).
@@ -51,7 +51,7 @@ export function WidthButtons({ label, value, min, max, onSize, onReset }: {
     <div role="group" aria-label={`Width of ${label.toLowerCase()}`} className="mb-3 flex flex-wrap items-center justify-end gap-1 text-small text-muted" data-testid="width-buttons">
       <button type="button" className={btn} aria-disabled={value <= min} aria-label={`Make ${label.toLowerCase()} narrower`} onClick={() => value > min && onSize(value - STEP)}>Narrower</button>
       <button type="button" className={btn} aria-disabled={value >= max} aria-label={`Make ${label.toLowerCase()} wider`} onClick={() => value < max && onSize(value + STEP)}>Wider</button>
-      <button type="button" className={btn} onClick={onReset}>Reset</button>
+      <button type="button" className={btn} aria-label={`Reset width of ${label.toLowerCase()}`} onClick={onReset}>Reset</button>
     </div>
   );
 }

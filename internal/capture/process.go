@@ -21,6 +21,8 @@ type Keys interface {
 	PublicKey(window, subjectHash string) (key *ecdh.PublicKey, ok bool)
 	// Salt makes the subject hash. The table then holds no email.
 	Salt() []byte
+	// Erased says that the person with this subject hash was erased: nothing of them is stored again (an in-flight call, a restart).
+	Erased(subjectHash string) bool
 }
 
 // SubjectHash is the first 16 bytes of SHA-256(salt, subject), hex-encoded.
@@ -63,7 +65,8 @@ func (p *Processor) init() {
 // Result is what one call became.
 type Result struct {
 	Rows   []Row
-	Failed int // texts that were not stored because masking failed
+	Failed int  // texts that were not stored because masking failed
+	Erased bool // the subject was erased: nothing is stored
 }
 
 // Process makes the rows of call c for each window it belongs to. It never returns unmasked text, and a text that cannot be masked
@@ -72,9 +75,12 @@ func (p *Processor) Process(ctx context.Context, c Call, windows []*v1.CaptureWi
 	p.init()
 	now := p.Now()
 	var res Result
+	subject := SubjectHash(p.Keys.Salt(), c.Subject())
+	if p.Keys.Erased(subject) {
+		res.Erased = true
+		return res
+	}
 	masked := p.maskFields(ctx, c, &res) // once per call, whatever the number of windows
-	salt := p.Keys.Salt()
-	subject := SubjectHash(salt, c.Subject())
 	for _, w := range windows {
 		expires := now.Add(w.Spec.Retention.Duration)
 		base := Row{TS: c.Start, Window: w.Name, SubjectHash: subject, StepID: c.SpanID, CallID: c.CallID, ExpiresAt: expires}

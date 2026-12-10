@@ -15,8 +15,9 @@ import (
 )
 
 type fakeKeys struct {
-	priv map[string]*ecdh.PrivateKey // by window
-	salt []byte
+	priv   map[string]*ecdh.PrivateKey // by window
+	salt   []byte
+	erased map[string]bool
 }
 
 func (k fakeKeys) PublicKey(window, _ string) (*ecdh.PublicKey, bool) {
@@ -26,7 +27,8 @@ func (k fakeKeys) PublicKey(window, _ string) (*ecdh.PublicKey, bool) {
 	}
 	return p.PublicKey(), true
 }
-func (k fakeKeys) Salt() []byte { return k.salt }
+func (k fakeKeys) Salt() []byte         { return k.salt }
+func (k fakeKeys) Erased(h string) bool { return k.erased[h] }
 
 type masker func(string) (string, int, error)
 
@@ -238,5 +240,16 @@ func TestProcessOneSealedCopyPerWindowEachWithItsOwnKey(t *testing.T) {
 		if _, err := Open(keys.priv[other.Window], Where{Window: r.Window, SubjectHash: r.SubjectHash, Step: r.StepID, Part: r.Part}, r.Sealed); err == nil {
 			t.Fatal("a window's key opened another window's text")
 		}
+	}
+}
+
+func TestProcessStoresNothingOfAnErasedSubject(t *testing.T) {
+	p, keys := newProc(t, "w1")
+	keys.erased = map[string]bool{SubjectHash(keys.salt, "user01@acme.com"): true}
+	p.Keys = keys
+	c := mcall(nil)
+	c.Fields = []Field{{Part: PartAnswer, Text: `"x"`}}
+	if res := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)}); !res.Erased || len(res.Rows) != 0 {
+		t.Fatalf("res = %+v", res)
 	}
 }

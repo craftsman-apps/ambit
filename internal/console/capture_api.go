@@ -25,7 +25,7 @@ import (
 //	POST /api/capture/windows                                start a window (a fresh sign-in is needed)
 //	GET  /api/capture/windows/{name}                         one window
 //	POST /api/capture/windows/{name}/stop                    stop it at once
-//	GET  /api/capture/reach?<kind>=a,b                       the people and calls of the last 7 days that a scope would capture
+//	POST /api/capture/reach {"<kind>": ["a","b"]}            the people and calls of the last 7 days that a scope would capture
 //	GET  /api/capture/windows/{name}/steps/{step}/content    the text of one step (case reference; a fresh sign-in or the grant)
 //	GET  /api/capture/windows/{name}/download                one session (?session=group/value/start) or the whole window as .jsonl.gz
 //	POST /api/capture/password                               the bootstrap admin types its password again
@@ -301,20 +301,15 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 		byHash, _ := cc.erasedByHash(r.Context())
 		writeJSON(w, http.StatusOK, cc.view(&cw, stats, byHash))
 	}))
-	mux.HandleFunc("GET /api/capture/reach", admin(func(w http.ResponseWriter, r *http.Request, s Session) {
+	// Reach is a POST with a JSON body so that the emails of people are not in a URL or an access log.
+	mux.HandleFunc("POST /api/capture/reach", post(func(w http.ResponseWriter, r *http.Request, s Session) {
 		noStore(w)
 		var scope v1.CaptureScope
-		q := r.URL.Query()
-		split := func(k string) []string {
-			var out []string
-			for _, v := range strings.Split(q.Get(k), ",") {
-				if v = strings.TrimSpace(v); v != "" {
-					out = append(out, v)
-				}
-			}
-			return out
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&scope); err != nil {
+			writeErr(w, http.StatusBadRequest, `send {"people": [...]} (or groups, agents, servers, models)`)
+			return
 		}
-		scope.People, scope.Groups, scope.Agents, scope.Servers, scope.Models = split("people"), split("groups"), split("agents"), split("servers"), split("models")
+		scope.People = lowerAll(scope.People)
 		if n, err := scopeSize(scope); err != nil || n > 20 {
 			writeErr(w, http.StatusBadRequest, "Give one kind of scope with 1 to 20 values.")
 			return

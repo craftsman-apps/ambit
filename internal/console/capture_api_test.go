@@ -360,7 +360,7 @@ func TestCaptureRoutesAreForAdminsOnly(t *testing.T) {
 	routes := []struct{ method, path string }{
 		{"GET", "/api/capture"}, {"GET", "/api/capture/windows"}, {"GET", "/api/capture/windows/" + w}, {"POST", "/api/capture/windows"},
 		{"POST", "/api/capture/windows/" + w + "/stop"}, {"GET", contentPath(w, spanID(0))}, {"GET", "/api/capture/windows/" + w + "/download?case=x"},
-		{"GET", "/api/capture/reach?people=" + capSubject}, {"POST", "/api/capture/password"},
+		{"POST", "/api/capture/reach"}, {"POST", "/api/capture/password"},
 	}
 	for _, role := range []string{RoleViewer, RoleApprover} {
 		for _, rt := range routes {
@@ -518,7 +518,7 @@ func TestReachFigureComesFromTheScope(t *testing.T) {
 	f := newCapFix(t)
 	f.steps.people, f.steps.calls = 1, 412
 	ck, _ := f.admin()
-	r := f.req("GET", "/api/capture/reach?people="+capSubject, ck, nil)
+	r := f.req("POST", "/api/capture/reach", ck, map[string]any{"people": []string{capSubject}})
 	var got struct {
 		People, Calls int64
 		Available     bool
@@ -528,12 +528,12 @@ func TestReachFigureComesFromTheScope(t *testing.T) {
 		t.Fatalf("%d %s %+v", r.Code, r.Body, f.steps.reachArg)
 	}
 	f.steps.people, f.steps.calls = 37, 9120
-	r = f.req("GET", "/api/capture/reach?servers=github", ck, nil)
+	r = f.req("POST", "/api/capture/reach", ck, map[string]any{"servers": []string{"github"}})
 	_ = json.Unmarshal(r.Body.Bytes(), &got)
 	if got.People != 37 || got.Calls != 9120 || len(f.steps.reachArg.Servers) != 1 || len(f.steps.reachArg.People) != 0 {
 		t.Fatalf("%s %+v", r.Body, f.steps.reachArg)
 	}
-	if r := f.req("GET", "/api/capture/reach?people=a@b.co&servers=github", ck, nil); r.Code != http.StatusBadRequest {
+	if r := f.req("POST", "/api/capture/reach", ck, map[string]any{"people": []string{"a@b.co"}, "servers": []string{"github"}}); r.Code != http.StatusBadRequest {
 		t.Fatalf("mixed: %d", r.Code)
 	}
 }

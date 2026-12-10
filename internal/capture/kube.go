@@ -89,9 +89,8 @@ type keySnapshot struct {
 	erased map[string]bool
 }
 
-// Run refreshes the keys until ctx ends. Call it once before the receiver takes spans.
+// Run refreshes the keys until ctx ends. Call Load once before the receiver takes spans.
 func (c *ConfigMapKeys) Run(ctx context.Context, every time.Duration) {
-	c.refresh(ctx)
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -103,6 +102,10 @@ func (c *ConfigMapKeys) Run(ctx context.Context, every time.Duration) {
 		}
 	}
 }
+
+// Load reads the keys once. The receiver calls it before it takes spans and before it says it is ready: a span that arrives with no salt
+// is dropped.
+func (c *ConfigMapKeys) Load(ctx context.Context) { c.refresh(ctx) }
 
 func (c *ConfigMapKeys) refresh(ctx context.Context) {
 	cm, err := c.Client.CoreV1().ConfigMaps(c.Namespace).Get(ctx, PubKeysConfigMap, metav1.GetOptions{})

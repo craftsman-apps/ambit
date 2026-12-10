@@ -28,7 +28,7 @@ spec:
     metadata:
       labels: { app.kubernetes.io/name: ambit-clickhouse }
       annotations:
-        checksum/config: {{ printf "%s%s%s" (.Files.Get "files/clickhouse-low-memory.xml") (.Files.Get "files/clickhouse-users.xml") (ternary (.Files.Get "files/clickhouse-capture-user.xml") "" (default dict .Values.capture).enabled) | sha256sum }}
+        checksum/config: {{ printf "%s%s%s" (.Files.Get "files/clickhouse-low-memory.xml") (.Files.Get "files/clickhouse-users.xml") (ternary (.Files.Get "files/clickhouse-capture-user.xml") "" (default false (default dict .Values.capture).enabled)) | sha256sum }}
     spec:
       securityContext: { runAsNonRoot: true, runAsUser: 101, runAsGroup: 101, fsGroup: 101, seccompProfile: { type: RuntimeDefault } }
       containers:

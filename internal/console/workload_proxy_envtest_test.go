@@ -268,6 +268,12 @@ func TestAdmissionLimitsMCPServerProxyAccounts(t *testing.T) {
 		t.Errorf("an account that is not a proxy account is not limited by this policy: %v", err)
 	}
 
+	// A Service from before ToolHive made owner references has none: the proxy of that server may still apply it.
+	must(admin.Create(ctx, svc(admNS, "mcp-legacy")))
+	if err := ssa(proxyCl("system:serviceaccount:"+admNS+":legacy-proxy-runner"), typed(svc(admNS, "mcp-legacy"), "v1", "Service")); err != nil {
+		t.Errorf("the proxy applies a Service that has no owner: %v", err)
+	}
+
 	// Not limited: a person, and a proxy account outside Ambit's namespaces.
 	if _, err := person.AppsV1().StatefulSets(admNS).Create(ctx, sts(admNS, "mine", "default", pvc), metav1.CreateOptions{}); err != nil {
 		t.Errorf("a person creates a StatefulSet: %v", err)

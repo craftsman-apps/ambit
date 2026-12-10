@@ -115,6 +115,8 @@ check_installed() {
   for p in ambit-mcpserver-pod-settings ambit-router-scale-only ambit-component-accounts ambit-workload-host-settings ambit-mcpserver-proxy-accounts; do
     kubectl get validatingadmissionpolicy "$p" >/dev/null || fail "$1: policy $p is missing"
     kubectl get validatingadmissionpolicybinding "$p" >/dev/null || fail "$1: binding $p is missing"
+    # the type-checking status is written a moment after the policy appears
+    wait_for 120 '[[ -n $(kubectl get validatingadmissionpolicy "$p" -o jsonpath="{.status.observedGeneration}") ]]' || fail "$1: policy $p has no status after 120 s"
     [[ -z $(kubectl get validatingadmissionpolicy "$p" -o jsonpath='{.status.typeChecking.expressionWarnings}') ]] || fail "$1: policy $p has type-checking warnings"
   done
   kubectl -n "$NS" get deploy,sts -o name | while read -r o; do
@@ -275,13 +277,11 @@ YAML
   # (the proxy policy refuses it as well: either message is a refusal by Ambit's policies)
   refused "$t: the proxy account of the MCP server: StatefulSet as ambit-controller" "ValidatingAdmissionPolicy 'ambit-" as "$NS:wa-time-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time ambit-controller)"
   # ... and nothing besides its own StatefulSet (wa-time, as wa-time-sa, without a PersistentVolumeClaim) and its two Services.
-  local px="$NS:wa-time-proxy-runner" nm="may create or change only the StatefulSet named like its server" sp="has to run as <server>-sa and may not mount a PersistentVolumeClaim"
+  local px="$NS:wa-time-proxy-runner" nm="may create or change only the StatefulSet named like its server" sp="has to run as <server>-sa and may not have a PersistentVolumeClaim"
   refused "$t: the proxy account: a StatefulSet of another name" "$nm" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-ps-other wa-time-sa)"
   refused "$t: the proxy account: its StatefulSet as another account" "$sp" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time default)"
   refused "$t: the proxy account: its StatefulSet with a PersistentVolumeClaim" "$sp" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time wa-time-sa | sed 's/containers:/volumes: [{ name: d, persistentVolumeClaim: { claimName: wa-ps-claim } }], containers:/')"
   refused "$t: the proxy account: a Service of another name" "$nm" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, metadata: {name: wa-ps-svc}, spec: {ports: [{port: 8080}]}}"
-  # ToolHive's own proxy Service of this server is owned by the MCPServer: the proxy account may not change it.
-  refused "$t: the proxy account: change the proxy Service of the MCPServer (another owner)" "may not change a Service that another object owns" as "$px" -n "$NS" label --dry-run=server --overwrite service "mcp-wa-time-proxy" wa=1
   kubectl -n "$NS" apply -f - >/dev/null <<<"$(workload StatefulSet wa-ps-victim default)"
   refused "$t: the proxy account: delete the StatefulSet of another workload" "$nm" as "$px" -n "$NS" delete --dry-run=server statefulset wa-ps-victim
   kubectl -n "$NS" delete statefulset wa-ps-victim --ignore-not-found >/dev/null

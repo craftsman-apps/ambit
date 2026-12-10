@@ -71,6 +71,11 @@ func TestKubeWindowsReturnsActiveAndJustEndedWindows(t *testing.T) {
 	if err := c.Create(context.Background(), w5); err != nil {
 		t.Fatal(err)
 	}
+	w6 := mk("w6", v1.CaptureActive, "admin@acme.com") // Active, but its end passed 10 minutes ago (the console is down)
+	w6.Spec.End = metav1.NewTime(t0.Add(-10 * time.Minute))
+	if err := c.Create(context.Background(), w6); err != nil {
+		t.Fatal(err)
+	}
 	k := KubeWindows{Client: client.Reader(c), Namespace: "ambit-system", Now: func() time.Time { return t0.Add(time.Minute) }}
 	got, wire := k.Active()
 	names := map[string]bool{}

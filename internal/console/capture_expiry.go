@@ -112,19 +112,36 @@ func (e *CaptureExpiry) Once(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// annRowsBefore keeps the number of rows the window held before their deletion: a restart after the deletion must still prove the original number.
+const annRowsBefore = "ambitproject.dev/capture-rows-before"
+
 func (e *CaptureExpiry) expire(ctx context.Context, w *v1.CaptureWindow, now time.Time) error {
-	// 1. The keys: after this nothing of the window can be read, whatever happens to the rows.
+	// 1. The keys: after this nothing of the window can be read, whatever happens to the rows. The time is kept in the status at once, so a
+	// restart does not date the destruction later.
 	if err := e.Keys.Destroy(ctx, w.Name); err != nil {
 		return err
 	}
-	if _, err := e.prove(ctx, CaptureProof{Time: now, Action: ProofKeysDestroyed, Window: w.Name, Actor: "ambit-console"}, nil); err != nil {
+	at := now
+	if w.Status.KeysDestroyedAt != nil {
+		at = w.Status.KeysDestroyedAt.Time
+	} else if err := e.Windows.setKeysDestroyed(ctx, w.Name, now); err != nil {
+		return err
+	}
+	if _, err := e.prove(ctx, CaptureProof{Time: at, Action: ProofKeysDestroyed, Window: w.Name, Actor: "ambit-console"}, nil); err != nil {
 		return err
 	}
 	// 2. The rows (they carry a TTL too, but the TTL is lazy; the proof says they are gone).
 	if _, err := e.prove(ctx, CaptureProof{Time: now, Action: ProofRowsDeleted, Window: w.Name, Actor: "ambit-console"}, func(p *CaptureProof) error {
 		var err error
-		if p.RowsBefore, err = e.Store.CountRows(ctx, w.Name); err != nil {
-			return err
+		if n, perr := strconv.ParseUint(w.Annotations[annRowsBefore], 10, 64); perr == nil {
+			p.RowsBefore = n
+		} else {
+			if p.RowsBefore, err = e.Store.CountRows(ctx, w.Name); err != nil {
+				return err
+			}
+			if err := e.Windows.annotate(ctx, w.Name, annRowsBefore, strconv.FormatUint(p.RowsBefore, 10)); err != nil {
+				return err // without it a restart after the deletion could not prove the number
+			}
 		}
 		if err := e.Store.DeleteRows(ctx, w.Name); err != nil {
 			return err
@@ -201,9 +218,43 @@ func (c *CaptureWindows) markDeleted(ctx context.Context, name string, at time.T
 		if w.Status.State == v1.CaptureActive {
 			return fmt.Errorf("window %s is Active again; its keys were destroyed anyway", name) // cannot happen: Spec is immutable, End passed
 		}
-		t := metav1.NewTime(at)
-		w.Status.State, w.Status.KeysDestroyedAt = v1.CaptureDeleted, &t
+		if w.Status.KeysDestroyedAt == nil {
+			t := metav1.NewTime(at)
+			w.Status.KeysDestroyedAt = &t
+		}
+		w.Status.State = v1.CaptureDeleted
 		return c.Client.Status().Update(ctx, &w)
+	})
+}
+
+// setKeysDestroyed keeps the time of the key destruction in the status (only the first time).
+func (c *CaptureWindows) setKeysDestroyed(ctx context.Context, name string, at time.Time) error {
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		var w v1.CaptureWindow
+		if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, &w); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if w.Status.KeysDestroyedAt != nil {
+			return nil
+		}
+		t := metav1.NewTime(at)
+		w.Status.KeysDestroyedAt = &t
+		return c.Client.Status().Update(ctx, &w)
+	})
+}
+
+// annotate sets one annotation of a window (the console is the only writer of windows).
+func (c *CaptureWindows) annotate(ctx context.Context, name, key, value string) error {
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		var w v1.CaptureWindow
+		if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, &w); err != nil {
+			return err
+		}
+		if w.Annotations == nil {
+			w.Annotations = map[string]string{}
+		}
+		w.Annotations[key] = value
+		return c.Client.Update(ctx, &w)
 	})
 }
 

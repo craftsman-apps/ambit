@@ -456,14 +456,14 @@ func run(ctx context.Context) error {
 	}
 	// Expiry and erasure of capture: they need the capture tables, so they run with evidence. A proof record also goes to otel_logs.
 	var captureErase *console.CaptureErase
-	if captureSettings.Enabled && audit != nil {
+	if audit != nil { // also with capture turned off: keys and rows of windows that exist must still expire
 		store := console.ClickHouseCaptureStore{DB: audit.DB}
 		var emit func(*logspb.LogRecord)
 		if appAudit != nil {
 			emit = appAudit.SendRecord
 		}
 		go (&console.CaptureExpiry{Windows: captureWindows, Keys: captureKeys, Store: store, Emit: emit, Margin: 10 * time.Minute}).Run(ctx)
-		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, Emit: emit, Settle: 15 * time.Second}
+		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, Emit: emit, Settle: 45 * time.Second}
 	}
 	// Notifications (docs/notifications.md): off unless the chart sets notifications.enabled. The address comes from a Secret
 	// file; no console screen sets it. Nothing starts when it is off.

@@ -35,8 +35,8 @@ type CaptureErase struct {
 	Keys  *CaptureKeys
 	Store CaptureEraseStore
 	Emit  func(*logspb.LogRecord)
-	// Settle is how long to wait after the marker: ambit-capture reads the marker every few seconds and checks it again before each write,
-	// so after this wait no row of the person is written any more, and the deletion below is the last.
+	// Settle is how long to wait after the marker: ambit-capture reads the marker every 5 seconds (the last one is kept when a read fails), checks
+	// it again before each write, and an insert may take up to 30 seconds, so after this wait no row of the person is written any more.
 	Settle time.Duration
 	Now    func() time.Time
 }
@@ -63,9 +63,13 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 	if reason == "" || len([]rune(reason)) > 200 {
 		return nil, inputErr("Give a reason or a case number, at most 200 characters.")
 	}
+	if strings.Contains(strings.ToLower(reason), email) {
+		return nil, inputErr("Do not write the person's email address in the reason: it would stay in the record of the erasure. Use a case number.")
+	}
 	hash, err := e.Keys.SubjectHash(ctx, email)
-	if err != nil {
-		return nil, fmt.Errorf("capture has no install salt yet, so nothing was captured and there is nothing to erase there: %w", err)
+	noCapture := errors.Is(err, ErrCaptureNoSalt) // nothing was ever captured: only the Sessions rows and the statements are left to do
+	if err != nil && !noCapture {
+		return nil, err
 	}
 	now := time.Now
 	if e.Now != nil {
@@ -75,20 +79,21 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 	if err := e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofEraseStarted, Actor: admin, SubjectHash: hash, Reason: reason}); err != nil {
 		return nil, err
 	}
-	if err := e.Keys.MarkErased(ctx, hash); err != nil {
-		return nil, fmt.Errorf("mark the person as erased: %w", err)
-	}
-	select {
-	case <-time.After(e.Settle):
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	before, after, err := e.Store.EraseSubject(ctx, hash)
-	if err != nil {
-		return nil, err
-	}
-	if after != 0 {
-		return nil, fmt.Errorf("%d rows of the person are still in the capture table after the deletion; ask again", after)
+	// From here on the erasure goes on when the browser leaves: a half-finished erasure would leave the marker and the rows.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+	defer cancel()
+	var before, after uint64
+	if !noCapture {
+		if err := e.Keys.MarkErased(ctx, hash); err != nil {
+			return nil, fmt.Errorf("mark the person as erased: %w", err)
+		}
+		time.Sleep(e.Settle)
+		if before, after, err = e.Store.EraseSubject(ctx, hash); err != nil {
+			return nil, err
+		}
+		if after != 0 {
+			return nil, fmt.Errorf("%d rows of the person are still in the capture table after the deletion; ask again", after)
+		}
 	}
 	steps, err := e.Store.EraseSteps(ctx, email)
 	if err != nil {

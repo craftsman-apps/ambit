@@ -142,11 +142,19 @@ func TestExpiryResumesAfterACrash(t *testing.T) {
 	if stateOf(t, k, "cw-a").State == v1.CaptureDeleted || len(st.proofs) != 1 {
 		t.Fatalf("%+v", st.proofs)
 	}
+	e.Windows.at(cwNow.Add(time.Minute)) // the restart is a minute later
 	if err := e.Once(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if len(st.proofs) != 2 || len(*copies) != 2 || stateOf(t, k, "cw-a").State != v1.CaptureDeleted {
 		t.Fatalf("proofs %d copies %d", len(st.proofs), len(*copies))
+	}
+	// The rows were deleted by the first run: the proof still says how many there were, and the keys were destroyed at the first run's time.
+	if st.proofs[1].RowsBefore != 4 || st.proofs[1].RowsAfter != 0 {
+		t.Fatalf("rows-deleted after a restart: %+v", st.proofs[1])
+	}
+	if got := stateOf(t, k, "cw-a").KeysDestroyedAt; got == nil || !got.Time.Equal(cwNow) || !st.proofs[0].Time.Equal(cwNow) {
+		t.Fatalf("keys destroyed at %v, proof at %v; want %v", got, st.proofs[0].Time, cwNow)
 	}
 }
 

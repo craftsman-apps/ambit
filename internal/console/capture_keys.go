@@ -5,8 +5,10 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/craftsman-apps/ambit/internal/capture"
 	corev1 "k8s.io/api/core/v1"
@@ -31,6 +33,7 @@ const CaptureKeysSecretPrefix = "ambit-capture-keys-"
 type CaptureKeys struct {
 	Kube      kubernetes.Interface
 	Namespace string
+	mu        sync.Mutex // one change of the keys at a time: Start, the expiry and an erasure run in different goroutines
 }
 
 func keysSecretName(window string) string { return CaptureKeysSecretPrefix + window }
@@ -38,6 +41,8 @@ func keysSecretName(window string) string { return CaptureKeysSecretPrefix + win
 // Provision makes the key pair of a window and publishes its public key, and makes the install salt when there is none. Safe to repeat:
 // an existing pair is kept (content sealed to it must stay readable), and a public key that is missing is published again.
 func (k *CaptureKeys) Provision(ctx context.Context, window string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	priv, err := k.ensurePrivate(ctx, window)
 	if err != nil {
 		return err
@@ -92,6 +97,8 @@ func (k *CaptureKeys) PrivateKey(ctx context.Context, window string) (*ecdh.Priv
 
 // Destroy removes the public key first (nothing is sealed to the window after it), then the private key. Safe to repeat.
 func (k *CaptureKeys) Destroy(ctx context.Context, window string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	err := k.editPubKeys(ctx, func(d map[string]string) bool {
 		_, ok := d["window."+window]
 		delete(d, "window."+window)
@@ -106,21 +113,29 @@ func (k *CaptureKeys) Destroy(ctx context.Context, window string) error {
 	return nil
 }
 
+// ErrCaptureNoSalt: capture has never made a key, so no person was ever stored (the install salt is made with the first key).
+var ErrCaptureNoSalt = errors.New("capture has no install salt yet: nothing was ever captured")
+
 // SubjectHash is the hash the receiver stores for a person (their lower-case email), with the install salt.
 func (k *CaptureKeys) SubjectHash(ctx context.Context, email string) (string, error) {
 	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", ErrCaptureNoSalt
+	}
 	if err != nil {
 		return "", err
 	}
 	salt, err := base64.StdEncoding.DecodeString(cm.Data["salt"])
 	if err != nil || len(salt) < 16 {
-		return "", fmt.Errorf("the install salt of capture is missing")
+		return "", ErrCaptureNoSalt
 	}
 	return capture.SubjectHash(salt, strings.ToLower(strings.TrimSpace(email))), nil
 }
 
 // MarkErased tells the receiver that the person with this subject hash was erased: it stores nothing of them again. Safe to repeat.
 func (k *CaptureKeys) MarkErased(ctx context.Context, subjectHash string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	return k.editPubKeys(ctx, func(d map[string]string) bool {
 		if _, ok := d["erased."+subjectHash]; ok {
 			return false
@@ -133,7 +148,8 @@ func (k *CaptureKeys) MarkErased(ctx context.Context, subjectHash string) error 
 // editPubKeys changes the ConfigMap with edit (which returns false when it changed nothing), and makes the ConfigMap when it is missing.
 func (k *CaptureKeys) editPubKeys(ctx context.Context, edit func(map[string]string) bool) error {
 	cms := k.Kube.CoreV1().ConfigMaps(k.Namespace)
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+	// A conflict, or another creator that was faster (AlreadyExists), is repeated with a fresh read.
+	return retry.OnError(retry.DefaultBackoff, func(err error) bool { return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) }, func() error {
 		cm, err := cms.Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			d := map[string]string{}

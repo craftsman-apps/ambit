@@ -53,7 +53,8 @@ func (k KubeWindows) Active() ([]v1.CaptureWindow, map[string]string) {
 		if w.Spec.StartedBy == "" {
 			continue
 		}
-		if w.Status.State == v1.CaptureActive || (w.Status.State == v1.CaptureEnded && now.Before(w.Spec.End.Add(LateCalls))) {
+		// Also an Active window stops taking spans LateCalls after its end: the console may be down and not have ended it.
+		if (w.Status.State == v1.CaptureActive || w.Status.State == v1.CaptureEnded) && now.Before(w.Spec.End.Add(LateCalls)) {
 			active = append(active, w)
 		}
 	}

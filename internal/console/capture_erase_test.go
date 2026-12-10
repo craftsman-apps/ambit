@@ -10,6 +10,7 @@ import (
 
 	"github.com/craftsman-apps/ambit/internal/capture"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // eraseStore adds what an erasure needs to memStore: rows by subject hash and Sessions rows by email.
@@ -156,5 +157,32 @@ func TestEraseAPI(t *testing.T) {
 	}
 	if r := do(t, srv, "POST", "/api/capture/erase", as(auth, RoleAdmin), map[string]string{"email": "a'b@c.co", "reason": "x"}); r.Code != http.StatusBadRequest {
 		t.Errorf("bad email: %d", r.Code)
+	}
+}
+
+// The reason is kept in the record of the erasure: the person's email must not be in it.
+func TestEraseRefusesAReasonThatNamesThePerson(t *testing.T) {
+	e, st, _, _ := eraseFixture(t)
+	_, err := e.Erase(context.Background(), "admin@corp.example", "dev.042@corp.example", "request of Dev.042@corp.example")
+	var in *CaptureInputError
+	if !errors.As(err, &in) || len(st.order) != 0 {
+		t.Fatalf("%v %v", err, st.order)
+	}
+}
+
+// Capture was never used (no salt): the Sessions rows are still deleted, and no marker is written.
+func TestEraseWithoutCaptureStillErasesTheSessions(t *testing.T) {
+	keys, kube := newKeys() // no Provision: no ConfigMap
+	st := &eraseStore{memStore: &memStore{rows: map[string]uint64{}}, bySubject: map[string]uint64{}, steps: map[string]uint64{"dev.042@corp.example": 3}}
+	e := &CaptureErase{Keys: keys, Store: st}
+	res, err := e.Erase(context.Background(), "admin@corp.example", "dev.042@corp.example", "Case 4411")
+	if err != nil || res.SessionRows != 3 || res.CaptureRows != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if strings.Join(st.order, ",") != "proof:erase-started,steps,proof:erased" {
+		t.Fatalf("%v", st.order)
+	}
+	if _, err := kube.CoreV1().ConfigMaps(testNS).Get(context.Background(), capture.PubKeysConfigMap, metav1.GetOptions{}); err == nil {
+		t.Fatal("a marker was written for a person that capture never saw")
 	}
 }

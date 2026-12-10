@@ -391,6 +391,7 @@ Helm refuses `audit` when `evidence.enabled` is `false`. Only a change of this v
 - `protection.enabled` is `true` if you use MCP servers, for tool pinning and masking of personal data.
 - Turn on `alerts.enabled` if you run the Prometheus Operator. See [Alerts](alerts.md).
 - Turn on `notifications.enabled` to get a message in a team channel when something waits for an admin. Keep the channel outside the control of the console admins. See [Notifications](notifications.md).
+- Ambit refuses service-account token Secrets (`kubernetes.io/service-account-token`) that a service account creates or changes in its namespaces (two Kubernetes cleanup controllers in kube-system may still change one; the release namespace, the grants namespace and the namespaces in `agentgateway.rbac.gatewayNamespaces`), with the admission policy `ambit-sa-token-secrets`. A person with their own Kubernetes access can still create one. The agentgateway controller writes only in the release namespace (`agentgateway.rbac.gatewayNamespaces`).
 - The console runs as one replica (`console.replicas` must be 1). It is briefly unavailable during an upgrade. LLM and MCP requests keep working.
 - Provider credentials are in Secrets. `Model` objects hold only the Secret name, so they are safe in Git.
 - `access.mode` is `enforce`. `ambit check --production` (P11) warns while audit-only mode is on, with the number of days, and with `--deep` it fails when the audit records do not reach the store.

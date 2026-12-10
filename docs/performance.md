@@ -156,6 +156,36 @@ How the sessions are cut (`sessionsSQL` in `steps_api.go`): the first version us
 
 Repeat it (a few GB of disk, about 10 minutes for the seed): with a ClickHouse as above and `AMBIT_SAVINGS_BENCH=1`, run `go test ./internal/console -run TestSessionsQueryCost -v` (it seeds the database `steps_bench`) and then, on the seeded database, `AMBIT_STEPS_BENCH_SEEDED=1 go test ./internal/console -run TestStepsBackfillCost -v`; `test/stepsavings.sh` runs it in the cluster's ClickHouse pod with `SAVINGS_BENCH=1`. `AMBIT_STEPS_BENCH_PER_DAY` sets the calls a day.
 
+## Storage per call
+
+How much ClickHouse disk one call record needs, measured on 2026-12-10 with the test `TestStorageMeasure` (`internal/console/storage_measure_test.go`). The sizing table in [Install](install.md#clickhouse-disk-size) uses these numbers.
+
+- **Data**: 1,000,000 call records of one day, loaded into `otel_logs` through the real insert path, so the views filled `ambit_calls_daily_v3` and `ambit_steps_v1` at the same time. Each record has about 45 attributes (the access-log attributes of the chart's policy and agentgateway's own fields); 1,500 actors, 5 servers, 30 tools, 8 models of 4 providers; 55 % model calls and 45 % tool calls, 3 % refused, 2 % failed. The resource columns of `otel_logs` stay empty in the seed; in a real install they hold the same few values in every record and cost almost nothing.
+- **ClickHouse**: the pinned image 26.3.36.6, in a container limited to 1,536 MiB with the chart's `clickhouse-low-memory.xml`. `otel_logs` has the collector's own schema (`PARTITION BY toDate(Timestamp)`, ZSTD(1) on every column), created by the pinned OpenTelemetry Collector 0.161.0 from the chart's exporter settings.
+- **Method**: after the load every table was merged to one part (`OPTIMIZE TABLE ... FINAL`); the bytes are the sums of `bytes_on_disk` (compressed) and `data_uncompressed_bytes` of the active parts in `system.parts`.
+- **Limit of the numbers**: the seed is synthetic. A real install has less repetitive values (longer paths, more different user agents, request IDs), so measure your own table with the query below after a week of use.
+
+| Table | Rows for 1,000,000 calls | On disk | Per call on disk | Per call, uncompressed |
+|---|---|---|---|---|
+| `otel_logs` (the audit records) | 1,000,000 | 198,906,578 B (190 MiB) | 198.9 B | 778.0 B |
+| `ambit_steps_v1` (Sessions) | 1,000,000 | 53,792,795 B (51 MiB) | 53.8 B | 181.7 B |
+| `ambit_calls_daily_v3` (Usage summary) | 134,201 | 3,377,106 B (3.2 MiB) | 3.4 B | 20.8 B |
+| **Together** | | **256,076,479 B (244 MiB)** | **256.1 B** | 980.5 B |
+
+The summary table holds one row for each different combination of day, person, key, model, server, tool and outcome, so its size per call falls when the same people repeat the same calls and grows when they do not. The three older Savings summary tables are small and are not in the sum.
+
+| Table | Per 1,000 captured calls | Status |
+|---|---|---|
+| `ambit_capture_v1` (content capture) | 2.5 to 8 MB on disk | **Estimate** from the design, not measured: the capture feature is not merged yet. It is added only for the calls inside a capture window, and replaces nothing above. This row is replaced by a measurement when the feature is merged. |
+
+To measure your own install, run in the ClickHouse pod (the password stays in the pod):
+
+```sh
+kubectl -n ambit-system exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query "SELECT table, sum(rows), sum(bytes_on_disk) FROM system.parts WHERE active AND database = '"'"'otel'"'"' GROUP BY table"'
+```
+
+Repeat the measurement: start the pinned ClickHouse, create the database `storage_measure` (the test drops the tables in it and creates its own), let the collector create `otel_logs` in `otel`, save `SHOW CREATE TABLE otel.otel_logs FORMAT TSVRaw` to a file, and run `AMBIT_STORAGE_MEASURE=1 AMBIT_TEST_CLICKHOUSE_ADDR=<host:8123> AMBIT_TEST_CLICKHOUSE_USER=... AMBIT_TEST_CLICKHOUSE_PASSWORD=... AMBIT_TEST_OTEL_LOGS_DDL=<that file> go test ./internal/console -run TestStorageMeasure -v` (about 1 minute; `AMBIT_STORAGE_CALLS` sets the number of calls). The test prints one line for each table.
+
 ## What was measured
 
 A request through Ambit takes the time of the direct request plus the time the gateway adds: the check of the token or personal key, the access rule, the budget check, the audit record, and for MCP the guard (masking and, if it is on, compression). To see only that added time, the model and the MCP server are small test servers with no real model or app behind them, and each case through the gateway is compared with a separate measurement of direct requests to the same test server.

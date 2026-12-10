@@ -355,6 +355,30 @@ Limits: one model, one task, synthetic data, 3 runs per cell, and results that f
 
 Bytes saved for a server are `bytes_in` minus `bytes_out`. These are bytes, not tokens. The [Savings page](savings.md) turns the compression records into estimated tokens and dollars for each group. The guard also writes one log line for each compressed text with the sizes (never the content).
 
+## Sessions and Capture
+
+Ambit's audit trail records who called what, when, and the outcome. It never keeps the content of a call (the prompt, the answer, the tool arguments, the tool result). **Capture** is an opt-in way to keep the content of some calls for a short time. It is off by default (`capture.enabled: false`); with it off, nothing is stored and the gateway sends nothing extra.
+
+An admin starts a **capture window** in the console: a scope, a start and an end, a retention, and a reason. The window is a `CaptureWindow` object. Only the console writes it (an admission policy refuses everyone else), and it cannot be changed: a different scope or time is a new window.
+
+| Scope (exactly one, 1 to 20 values) | What it captures |
+|---|---|
+| `people` | The person's calls **and the calls of the person's agents** (an agent's key carries its owner's email). |
+| `groups` | The same for members of the group. |
+| `agents` | Only that agent's calls. |
+| `servers` | The tool calls of **every caller** on that MCP server. |
+| `models` | Calls **served** by that model. After a fallback, the model that answered counts, not the name the client sent. To capture everything sent to a model, list the model and its fallback targets. |
+
+The window is `[start, end)` on the **start time of each call**. A call that starts inside the window is captured even if it ends after `end`. The gateway checks scope and time for every call itself, so a window ends at `end` even when the console or the controller is slow. A window lasts at most `capture.maxWindow`; at most `capture.maxActiveWindows` windows are active together, and the console refuses a start that would not fit in the gateway's filter (16,384 characters).
+
+**What happens to the content.** While a window is active, `ambit-controller` adds a tracing block to the access-log policy of each Gateway. The gateway copies the content of a call in scope (each text cut at `capture.maxItemBytes`, 256 Ki by default, and marked as cut) to `ambit-capture` over TLS. `ambit-capture` masks every text again, with the same patterns as the guard plus patterns for secrets (cloud access keys, private keys, bearer tokens, Ambit keys), seals it, and writes it to ClickHouse. `ambit-capture` holds public keys only: it can write but never read back. Masking is pattern-based. Names, addresses, code and business secrets stay readable unless a pattern or Presidio finds them.
+
+**Side effect on providers.** While any window is active, the gateway sends its own `traceparent` header to **every** model provider and MCP server on that Gateway, for every caller, whether or not the call is captured. A provider cannot tell which calls are captured, only that tracing is on. The tracing block is written only while a window is active, so this ends with the last window.
+
+**Turning capture off.** When `capture.enabled` goes back to `false`, the controller removes the tracing block at once, the console stops the windows that are active ("capture disabled"), and the keys and rows already stored expire by their retention.
+
+**Limits.** Only the text of a call is captured: not images, not embeddings, not the raw model request. A tool result over 2 MiB fails at the gateway with or without capture. A cluster admin can read Secrets and change policies; Ambit cannot protect against that. Capture may need a legal basis and notice to employees in your country, and Ambit never tells the captured person.
+
 ## Setup path
 
 Requests are not the only flow. Admins change objects in the console (or by pull request, in GitOps mode). The controller `ambit-controller` turns the objects into gateway configuration. Your identity provider reports people who leave to the console by SCIM, and Ambit then stops their keys, sessions and app sign-ins.

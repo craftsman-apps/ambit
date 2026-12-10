@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/fields"
 	"os"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -43,6 +44,11 @@ func main() {
 	activationTimeout := flag.Duration("activation-timeout", 2*time.Minute, "how long a mode switch or rules change waits for agentgateway to apply one step")
 	activationSettle := flag.Duration("activation-settle", 3*time.Second, "wait after agentgateway accepted a step, for the change to reach every gateway pod")
 	publicGateway := flag.String("public-gateway", "", "the public Gateway (frontDoor.enabled): it gets its own access-log policy, and offboarded people are refused on its route; empty: none")
+	captureEnabled := flag.Bool("capture-enabled", false, "capture.enabled: while a capture window is in force, the access-log policies export its calls to ambit-capture")
+	captureService := flag.String("capture-service", "ambit-capture", "the Service of ambit-capture (the tracing block's backendRef)")
+	capturePort := flag.Int64("capture-port", 4317, "OTLP gRPC port of ambit-capture")
+	captureMaxActive := flag.Int("capture-max-active-windows", 10, "capture.maxActiveWindows: the most windows in the gateway's filter")
+	captureMaxItem := flag.String("capture-max-item-bytes", "256Ki", "capture.maxItemBytes (a Kubernetes quantity): each content field is cut here in the gateway")
 	flag.Parse()
 	controller.RequireEmail = *requireEmail
 	controller.UsersRequireVerifiedEmail = *usersVerified
@@ -102,6 +108,11 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	itemBytes, err := resource.ParseQuantity(*captureMaxItem)
+	if err != nil || itemBytes.Value() < 1024 || itemBytes.Value() > 8<<20 {
+		log.Error(err, "--capture-max-item-bytes must be a quantity from 1Ki to 8Mi", "value", *captureMaxItem)
+		os.Exit(1)
+	}
 	listTools := controller.ListTools
 	if *consoleTools != "" {
 		listTools = controller.WithConsoleTools(controller.ListTools, controller.ConsoleTools{URL: *consoleTools})
@@ -109,7 +120,8 @@ func main() {
 	if err := (&controller.Reconciler{Client: mgr.GetClient(), Live: mgr.GetAPIReader(), ListTools: listTools, Namespace: ns, Route: controller.RouteRef{Name: *route},
 		RateLimit: controller.RateLimit{Service: *rlService, Port: *rlPort, FailureMode: *rlFailure}, ToolsRefresh: *toolsRefresh, ArgumentLimits: *argLimits,
 		Classifier: controller.Classifier{Deployment: *routerDep, Replicas: int32(*routerReplicas)}, AccessMode: *accessMode,
-		Activation: activation, Snapshots: snapshots, AppRemovals: appRemovals, PublicGateway: *publicGateway}).SetupWithManager(mgr); err != nil {
+		Activation: activation, Snapshots: snapshots, AppRemovals: appRemovals, PublicGateway: *publicGateway,
+		Capture: controller.CaptureConfig{Enabled: *captureEnabled, Service: *captureService, Port: *capturePort, MaxActive: *captureMaxActive, MaxItemBytes: int(itemBytes.Value())}}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "set up controller")
 		os.Exit(1)
 	}

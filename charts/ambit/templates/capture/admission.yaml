@@ -1,0 +1,98 @@
+{{- $c := .Values.capture | default dict }}
+{{- if $c.enabled }}
+{{- if not .Values.evidence.enabled }}{{ fail "capture.enabled needs evidence.enabled=true: the audit trail records every window, view and deletion, and the gateway's access-log policy that carries the capture settings exists only with it" }}{{ end }}
+{{- if not (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) }}{{ fail "Ambit needs Kubernetes 1.30 or later (ValidatingAdmissionPolicy)" }}{{ end }}
+{{- $ns := .Release.Namespace }}
+{{- $console := printf "system:serviceaccount:%s:ambit-console" $ns }}
+# Capture windows and their keys are written only by the console: a window is a short, time-bound act of an admin, and the console
+# is where the admin check, the fresh sign-in and the audit record happen. The controller and ambit-capture only read. The
+# pattern is keys/admission.yaml. A cluster admin can still change the policy itself (docs/concepts.md says so).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-capture-writer
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [ambitproject.dev]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [capturewindows, capturewindows/status]
+  variables:
+    - name: console
+      expression: >-
+        request.userInfo.username == {{ $console | quote }} &&
+        has(request.userInfo.extra) &&
+        "authentication.kubernetes.io/pod-name" in request.userInfo.extra
+    - name: cleanup
+      expression: >-
+        request.operation == "DELETE" &&
+        request.userInfo.username in ["system:serviceaccount:kube-system:namespace-controller", "system:serviceaccount:kube-system:generic-garbage-collector"]
+  validations:
+    - expression: "variables.console || variables.cleanup"
+      message: "only the Ambit console may write capture windows"
+    # The same limits the console applies, once more where nobody can talk around them.
+    - expression: >-
+        request.operation != "CREATE" || (
+        timestamp(object.spec.end) - timestamp(object.spec.start) <= duration({{ $c.maxWindow | quote }}) &&
+        duration(object.spec.retention) <= duration({{ $c.maxRetention | quote }}))
+      message: "a capture window may not be longer than capture.maxWindow, and its retention may not be longer than capture.maxRetention"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-capture-writer
+spec:
+  policyName: ambit-capture-writer
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }
+---
+# The window's keys (the Secrets ambit-capture-keys-<window>: private keys, read by the console only) and the public keys that ambit-capture
+# reads (the ConfigMap ambit-capture-pubkeys). Fenced by name; a generateName with the prefix is fenced too.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-capture-keys-writer
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [secrets, configmaps]
+  matchConditions:
+    - name: capture-key-objects
+      expression: >-
+        (request.resource.resource == "secrets" &&
+          (request.name.startsWith("ambit-capture-keys-") ||
+          (request.operation == "CREATE" && has(object.metadata.generateName) && object.metadata.generateName.startsWith("ambit-capture-keys-")))) ||
+        (request.resource.resource == "configmaps" &&
+          (request.name == "ambit-capture-pubkeys" ||
+          (request.operation == "CREATE" && has(object.metadata.generateName) && "ambit-capture-pubkeys".startsWith(object.metadata.generateName) && object.metadata.generateName != "")))
+  variables:
+    - name: console
+      expression: >-
+        request.userInfo.username == {{ $console | quote }} &&
+        has(request.userInfo.extra) &&
+        "authentication.kubernetes.io/pod-name" in request.userInfo.extra
+    - name: cleanup
+      expression: >-
+        request.operation == "DELETE" &&
+        request.userInfo.username in ["system:serviceaccount:kube-system:namespace-controller", "system:serviceaccount:kube-system:generic-garbage-collector"]
+  validations:
+    - expression: "variables.console || variables.cleanup"
+      message: "only the Ambit console may write capture keys"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-capture-keys-writer
+spec:
+  policyName: ambit-capture-keys-writer
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }
+{{- end }}

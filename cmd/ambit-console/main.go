@@ -61,6 +61,28 @@ func keySettingsFromEnv() (console.KeySettings, error) {
 	return k, nil
 }
 
+// captureSettingsFromEnv reads the capture.* values; values the console cannot work with stop the start.
+func captureSettingsFromEnv() (console.CaptureSettings, error) {
+	c := console.CaptureSettings{Enabled: os.Getenv("AMBIT_CAPTURE_ENABLED") == "true", MaxActive: envInt("AMBIT_CAPTURE_MAX_ACTIVE", 10)}
+	for _, d := range []struct {
+		env string
+		to  *time.Duration
+	}{{"AMBIT_CAPTURE_RETENTION", &c.Retention}, {"AMBIT_CAPTURE_MAX_RETENTION", &c.MaxRetention}, {"AMBIT_CAPTURE_MAX_WINDOW", &c.MaxWindow}} {
+		v, err := time.ParseDuration(env(d.env, map[string]string{"AMBIT_CAPTURE_RETENTION": "168h", "AMBIT_CAPTURE_MAX_RETENTION": "720h", "AMBIT_CAPTURE_MAX_WINDOW": "168h"}[d.env]))
+		if err != nil || v < time.Hour {
+			return c, fmt.Errorf("%s must be a duration of at least 1h", d.env)
+		}
+		*d.to = v
+	}
+	if c.Enabled && c.Retention > c.MaxRetention {
+		return c, errors.New("capture.retention is longer than capture.maxRetention")
+	}
+	if c.MaxActive < 1 || c.MaxActive > 10 {
+		return c, fmt.Errorf("AMBIT_CAPTURE_MAX_ACTIVE is %d; it must be 1 to 10", c.MaxActive)
+	}
+	return c, nil
+}
+
 // serviceSettingsFromEnv reads the serviceAccounts.* values; values the service cannot work with stop the start.
 func serviceSettingsFromEnv() (console.ServiceSettings, error) {
 	s := console.ServiceSettings{Enabled: os.Getenv("AMBIT_SA_ENABLED") != "false",
@@ -232,6 +254,14 @@ func run(ctx context.Context) error {
 		}
 	}
 	go console.RunLeader(ctx, kube, ns, podName, keySvc.StartTerm, keySvc.EndTerm)
+	captureSettings, err := captureSettingsFromEnv()
+	if err != nil {
+		return err
+	}
+	// Capture windows: the console is their only writer. It ends them at their end time, stops them when capture is turned off or the
+	// admin who started one is offboarded. (The screens and the start call are the next package.)
+	captureWindows := &console.CaptureWindows{Client: objects, Namespace: ns, Settings: captureSettings}
+	go captureWindows.Run(ctx)
 	go func() { // stops: S2, S3 and the confirmation (S6) of every stopping agent, the orphan clock, pruning of stop entries
 		t := time.NewTicker(2 * time.Second)
 		defer t.Stop()

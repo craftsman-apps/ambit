@@ -422,12 +422,12 @@ ig() { helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yam
 igv=$(ig --set protection.injectionGuard.enabled=true --set protection.injectionGuard.mode=mask --set 'protection.injectionGuard.disabledBuiltins[0]=role-prefix' \
   --set 'protection.injectionGuard.patterns[0]=(?i)secret handshake' --set protection.injectionGuard.webhook.service=inj-hook --set protection.injectionGuard.webhook.namespace=guards \
   --set protection.injectionGuard.webhook.port=9000 --set protection.injectionGuard.webhook.timeout=500ms --set protection.injectionGuard.webhook.failureMode=FailOpen)
-IGV="$igv" uv run --no-project --with pyyaml python -c "import os,json,yaml
-docs=[d for d in yaml.safe_load_all(os.environ['IGV']) if d]
+uv run --no-project --with pyyaml python -c "import sys,json,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 d=[x for x in docs if x['kind']=='Deployment' and x['metadata']['name']=='ambit-guard'][0]
 v=[e['value'] for e in d['spec']['template']['spec']['containers'][0]['env'] if e['name']=='AMBIT_INJECTION_GUARD'][0]
 assert json.loads(v)=={'mode':'mask','builtins':True,'disabledBuiltins':['role-prefix'],'patterns':['(?i)secret handshake'],
-  'webhook':{'url':'http://inj-hook.guards.svc:9000/request','timeout':'500ms','failureMode':'FailOpen'}}, v" || { echo "FAIL chart: the guard's AMBIT_INJECTION_GUARD value"; exit 1; }
+  'webhook':{'url':'http://inj-hook.guards.svc:9000/request','timeout':'500ms','failureMode':'FailOpen'}}, v" <<<"$igv" || { echo "FAIL chart: the guard's AMBIT_INJECTION_GUARD value"; exit 1; }
 igd=$(ig --set protection.injectionGuard.enabled=true)
 grep -q 'AMBIT_INJECTION_GUARD' <<<"$igd" && grep -q 'mode.*audit' <<<"$igd" && grep -q 'builtins.*true' <<<"$igd" || { echo "FAIL chart: injectionGuard.enabled=true must give audit mode with the built-in rules"; exit 1; }
 longp=$(printf 'a%.0s' $(seq 1 1025))

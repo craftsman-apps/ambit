@@ -19,7 +19,7 @@ exporters:
     {{- end }}
     password: ${env:CLICKHOUSE_PASSWORD}
     logs_table_name: otel_logs
-    ttl: {{ .Values.evidence.retention }}
+    ttl: {{ include "ambit.evidence.retention" . }}
     create_schema: true
     # While ClickHouse refuses writes, failed batches wait here for a retry. Capped in bytes: unbounded,
     # this queue grew until the collector was killed at its memory limit (24-hour soak, 2026-10-01).

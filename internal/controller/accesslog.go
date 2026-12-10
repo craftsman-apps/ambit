@@ -146,8 +146,18 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 	if err != nil {
 		return nil, err
 	}
+	// While a capture window is in force, every Gateway's policy also exports the window's calls to ambit-capture.
+	var cb *captureBlock
+	if add, _, _ := unstructured.NestedSlice(policies[0].Object, "spec", "frontend", "accessLog", "attributes", "add"); r.Capture.Enabled {
+		if cb, err = r.captureBlockFor(ctx, add); err != nil {
+			return nil, err
+		}
+	}
 	var written []gated
 	for _, p := range policies {
+		if err := applyCapture(p, cb); err != nil {
+			return nil, err
+		}
 		current := &unstructured.Unstructured{}
 		current.SetGroupVersionKind(AgentgatewayPolicyGVK)
 		if err := r.Get(ctx, client.ObjectKeyFromObject(p), current); err != nil && !apierrors.IsNotFound(err) {

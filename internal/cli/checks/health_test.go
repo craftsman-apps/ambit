@@ -44,7 +44,7 @@ func TestH2CRDs(t *testing.T) {
 	b := "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: gateways.gateway.networking.k8s.io}\n"
 	gw := crd("gateways.gateway.networking.k8s.io", "gateway.networking.k8s.io", true, nil, "v1")
 	am := ambitCRDs()
-	want(t, one(t, "H2", fx{bundle: b, ctrlObjs: append([]runtime.Object{gw}, am...)}), Pass, "1 third-party and 7 Ambit CRDs")
+	want(t, one(t, "H2", fx{bundle: b, ctrlObjs: append([]runtime.Object{gw}, am...)}), Pass, "1 third-party and 8 Ambit CRDs")
 	want(t, one(t, "H2", fx{bundle: b, ctrlObjs: am}), Fail, "gateways.gateway.networking.k8s.io")
 	want(t, one(t, "H2", fx{bundle: b, ctrlObjs: []runtime.Object{gw}}), Fail, "the ambitproject.dev CRDs")
 	// Final review, Task 12 #4: some Ambit CRDs are not all of them. A half-applied ambit-crds release is a fail.

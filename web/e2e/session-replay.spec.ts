@@ -165,11 +165,29 @@ test("a key value in the address is refused: nothing is sent, the address is rep
 });
 test("a bad address says what is wrong and links back; an unknown session says so in words", async ({ page }) => {
   const seen = await open(page, "/sessions/nope/_/2026-12-07T04:00:00.000000000Z");
-  await expect(page.getByTestId("replay-bad-address")).toContainText("does not name a kind of session");
+  await expect(page.getByRole("alert")).toContainText("does not name a kind of session");
   await expect(page.getByRole("link", { name: "Back to Sessions" })).toBeVisible();
   await page.goto(`/sessions/agent-run/${b64("release-bot")}/2026-12-07T04:00:00.000000000Z`);
-  await expect(page.getByTestId("replay-not-found")).toContainText("No session starts at this time");
+  await expect(page.getByRole("alert")).toContainText("No session starts at this time");
   expect(seen.some((u) => u.includes("nope"))).toBe(false);
+});
+test("a session that is not found says so in its own words, keeps the name as the heading and links back with the list's choices (issue 766)", async ({ page }) => {
+  await open(page, "/sessions?outcome=refused&period=7d", { replayStatus: 404 });
+  await page.getByTestId("session-link").first().click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("release-bot");
+  await expect(page.getByRole("alert")).toHaveText(/^No session starts at this time\. The calls may be older than the retention of the audit records, or the link may be wrong\.$/);
+  await expect(page.getByRole("alert")).not.toContainText("There is no");
+  const back = page.getByRole("main").getByRole("link", { name: "Back to Sessions" });
+  await expect(back).toHaveAttribute("href", /\/sessions\?(?=.*outcome=refused)(?=.*period=7d)/);
+  await back.click();
+  await expect(page).toHaveURL(/\/sessions\?(?=.*outcome=refused)(?=.*period=7d)/);
+});
+test("a replay that fails for another reason has Retry and the same link back; loading is the kit's skeleton (issue 766)", async ({ page }) => {
+  await open(page, "/sessions?outcome=refused", { replayStatus: 502, listDelayMs: 0 });
+  await page.getByTestId("session-link").first().click();
+  await expect(page.getByRole("alert")).toContainText("The audit store did not answer");
+  await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+  await expect(page.getByRole("main").getByRole("link", { name: "Back to Sessions" })).toHaveAttribute("href", /outcome=refused/);
 });
 test("403 is told in words; an error has Retry; loading shows grey lines", async ({ page }) => {
   await open(page, TOOLS, { replayStatus: 403 });

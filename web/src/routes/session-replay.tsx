@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { ApiError, useMe } from "@/api";
-import { Crumbs, DetailSkeleton, ErrorWithRetry, Facts, TitleHeading } from "@/components/detail";
+import { Crumbs, DetailGate, Facts, TitleHeading, type DetailState } from "@/components/detail";
 import { Shell } from "@/components/shell";
 import { Button } from "@/components/ui/button";
 import { Badge, LockBadge, MiniBar, Strip, Swatch } from "@/components/viz";
@@ -22,7 +22,6 @@ import {
 
 const STEP_PAGE = 100; // steps drawn at a time: a session of 5,000 steps is never drawn at once
 const identityWords: Record<string, string> = { key: "Personal or agent key", "service account": "Service account key", jwt: "Sign-in token", "invalid key": "Invalid key" };
-const back = "text-accent-text underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-text";
 
 export function SessionReplayPage() {
   const opened = useOpened();
@@ -66,16 +65,21 @@ export function SessionReplayPage() {
 
   const name = replay ? valueLabel(replay.group, replay.value) : "Session";
   const crumb = <Crumbs items={[{ label: "Evidence" }, { label: "Sessions", to: "/sessions", search: listSearch }, { label: name }]} />;
-  const toList = <Link to="/sessions" search={listSearch} className={back}>Back to Sessions</Link>;
 
+  // The kit's gate draws the states of the page (issue 766): the skeleton, the error with Retry, "not found" with the link back to the list with
+  // its choices. A bad address is told as "not found" with the problem as its words. The page is for admins: a refused read is told apart.
   let body;
-  if (me && !admin) body = <p role="alert" data-testid="replay-forbidden">{forbiddenText("Sessions")}</p>;
-  else if ("problem" in parsed) body = <div className="space-y-2" data-testid="replay-bad-address"><TitleHeading>Session</TitleHeading><p role="alert">{parsed.problem}</p>{toList}</div>;
-  else if (res.isError && res.error instanceof ApiError && res.error.status === 404)
-    body = <div className="space-y-2" data-testid="replay-not-found"><TitleHeading>{name}</TitleHeading><p role="alert">No session starts at this time. The calls may be older than the retention of the audit records, or the link may be wrong.</p>{toList}</div>;
-  else if (res.isError) body = <div className="space-y-2"><TitleHeading>{name}</TitleHeading><ErrorWithRetry error={res.error} what="Sessions" onRetry={() => res.refetch()} />{toList}</div>;
-  else if (!res.data) body = <DetailSkeleton />;
-  else body = <Replay key={replay!.seg + replay!.start} a={res.data} seg={replay!.seg} all={all} busy={res.isPlaceholderData} setAll={(v) => navigate({ search: { all: v ? undefined : "0" } as never, replace: true })} />;
+  if ((me && !admin) || (res.error instanceof ApiError && res.error.status === 403)) body = <p role="alert" data-testid="replay-forbidden">{forbiddenText("Sessions")}</p>;
+  else {
+    const bad = "problem" in parsed ? parsed.problem : undefined;
+    const state: DetailState = bad || (res.isError && res.error instanceof ApiError && res.error.status === 404) ? "notFound" : res.isError ? "error" : !res.data ? "loading" : "ok";
+    body = (
+      <DetailGate state={state} kind="session" name={bad ? "Session" : name} error={res.error} onRetry={() => res.refetch()} listHref="/sessions" listSearch={listSearch}
+        notFound={bad ?? "No session starts at this time. The calls may be older than the retention of the audit records, or the link may be wrong."}>
+        {res.data && replay && <Replay key={replay.seg + replay.start} a={res.data} seg={replay.seg} all={all} busy={res.isPlaceholderData} setAll={(v) => navigate({ search: { all: v ? undefined : "0" } as never, replace: true })} />}
+      </DetailGate>
+    );
+  }
 
   return (
     <Shell crumb={crumb}>

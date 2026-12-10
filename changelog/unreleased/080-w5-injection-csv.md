@@ -1,0 +1,1 @@
+- The audit export (`ambit evidence` and the Evidence page) has a new file, `injection.csv`: one row for each finding of the injection guard (time, call ID, caller, key ID, server, tool, mode, action, rule name). It never holds the matched text or the result. See [Evidence exports](docs/compliance.md#evidence-exports).

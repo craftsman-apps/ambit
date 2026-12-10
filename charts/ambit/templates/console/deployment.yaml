@@ -205,7 +205,8 @@ spec:
             capabilities: { drop: [ALL] }
           resources:
             requests: { cpu: 20m, memory: 32Mi }
-            limits: { memory: 128Mi }
+            # A download of content (capture.enabled) holds up to 64 MB of text and its copies: see docs/performance.md.
+            limits: { memory: {{ if $capture.enabled }}384Mi{{ else }}128Mi{{ end }} }
       volumes:
         {{- if and .Values.evidence.enabled (include "ambit.clickhouse.ca" .) }}
         - { name: clickhouse-ca, secret: { secretName: {{ include "ambit.clickhouse.ca" . | quote }}, items: [{ key: ca.crt, path: ca.crt }] } }

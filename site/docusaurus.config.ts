@@ -81,6 +81,8 @@ const config: Config = {
           {label: 'Install on your cluster', to: '/docs/install'},
           {label: 'Agents', to: '/docs/agents'},
           {label: 'Public front door', to: '/docs/front-door'},
+          {label: 'Ambit vs LiteLLM', to: '/docs/compare/litellm'},
+          {label: 'Ambit vs agentgateway', to: '/docs/compare/agentgateway'},
         ]},
         {title: 'Trust', items: [
           {label: 'Security policy', href: 'https://github.com/craftsman-apps/ambit/security/policy'},

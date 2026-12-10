@@ -129,14 +129,14 @@ func TestRetentionLongerKeepsRows(t *testing.T) {
 	}
 }
 
-// A run that is stopped (a restart) leaves nothing half done: the next run finishes the work.
 // #774: a delete that started with a shorter retention and is not done must not outlive a longer retention. The delete is held
-// unfinished with SYSTEM STOP MERGES (the user needs that grant; without it the test is skipped).
+// unfinished with SYSTEM STOP MERGES (the user needs that grant). This test runs only where a ClickHouse is given
+// (AMBIT_TEST_CLICKHOUSE_ADDR); there it fails, and does not skip, when it cannot show the case, so that a run in CI cannot pass without it.
 func TestRetentionLongerCancelsALaterDelete(t *testing.T) {
 	a := retentionSeed(t)
 	ctx := context.Background()
 	if _, err := a.DB.ExecContext(ctx, "SYSTEM STOP MERGES "+callsTable); err != nil {
-		t.Skipf("cannot stop merges (the ClickHouse user needs SYSTEM STOP MERGES): %v", err)
+		t.Fatalf("cannot stop merges (the ClickHouse user needs SYSTEM STOP MERGES): %v", err)
 	}
 	defer func() { _, _ = a.DB.ExecContext(ctx, "SYSTEM START MERGES "+callsTable) }()
 	unfinished := func(like string) (n uint64) {
@@ -157,7 +157,7 @@ func TestRetentionLongerCancelsALaterDelete(t *testing.T) {
 		}
 	}
 	if unfinished("toUnixTimestamp") != 1 || unfinished("1970-01-02") != 1 {
-		t.Skip("ClickHouse did not hold the mutations back; the test cannot show the case")
+		t.Fatal("ClickHouse did not hold the mutations back; the test cannot show the case")
 	}
 	var logs bytes.Buffer
 	prev := slog.Default()
@@ -188,8 +188,12 @@ func TestRetentionLongerCancelsALaterDelete(t *testing.T) {
 	if _, fresh := retentionRows(t, a, callsTable); fresh == 0 {
 		t.Error("the delete that was cancelled removed the rows of the 10-day call")
 	}
+	if !t.Failed() {
+		t.Log("ok: the unfinished delete with a later cut-off was cancelled, the delete of another kind stayed, the rows of the 10-day call are kept")
+	}
 }
 
+// A run that is stopped (a restart) leaves nothing half done: the next run finishes the work.
 func TestRetentionRestartFinishes(t *testing.T) {
 	a := retentionSeed(t)
 	stopped, stop := context.WithCancel(context.Background())

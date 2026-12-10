@@ -138,7 +138,7 @@ noemail=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.
 grep -q -- '--require-email=false' <<<"$noemail" || { echo "FAIL chart: controller flag"; exit 1; }
 check_qs "pols={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicy'}
 # No Lease-holder check in admission: the API server's parameter cache can go stale and lock out every key write.
-assert set(pols)=={'ambit-keys-writer','ambit-key-lease','ambit-agent-ack-writer','ambit-access-mode-writer','ambit-capture-writer','ambit-capture-keys-writer'}, list(pols)
+assert set(pols)=={'ambit-keys-writer','ambit-key-lease','ambit-agent-ack-writer','ambit-access-mode-writer','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer'}, list(pols)
 assert all('paramKind' not in p for p in pols.values()), pols
 w=pols['ambit-keys-writer']
 assert w['failurePolicy']=='Fail', w
@@ -152,9 +152,10 @@ assert [v['expression'] for v in w['validations']]==['variables.console || varia
 assert w['validations'][0]['message']=='only the Ambit console may write personal API key objects', w
 sel=['ambitproject.dev/key','ambitproject.dev/key-owner-record','ambitproject.dev/key-event','ambitproject.dev/agent','ambitproject.dev/agent-stops','ambitproject.dev/oauth-rotation']
 bs={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding'}
-assert set(bs)=={'ambit-keys-writer-%d'%i for i in range(6)}|{'ambit-key-lease','ambit-agent-ack-writer','ambit-keys-writer-stops-name','ambit-access-mode-writer','ambit-capture-writer','ambit-capture-keys-writer'}, list(bs)
+assert set(bs)=={'ambit-keys-writer-%d'%i for i in range(6)}|{'ambit-key-lease','ambit-agent-ack-writer','ambit-keys-writer-stops-name','ambit-access-mode-writer','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer'}, list(bs)
 assert all('paramRef' not in b for b in bs.values()), bs
 bs.pop('ambit-key-lease'); bs.pop('ambit-agent-ack-writer'); bs.pop('ambit-keys-writer-stops-name'); bs.pop('ambit-access-mode-writer'); bs.pop('ambit-capture-writer'); bs.pop('ambit-capture-keys-writer')
+bs.pop('ambit-sa-token-secrets')
 for n,b in bs.items():
   i=int(n[-1])
   assert b['policyName']=='ambit-keys-writer' and b['validationActions']==['Deny'], b
@@ -197,6 +198,29 @@ assert all('valueFrom' not in x and 'hook' not in str(x) for n,x in e.items() if
 assert {'name':'notifications','mountPath':'/etc/ambit/notifications','readOnly':True} in c['volumeMounts'], c['volumeMounts']
 assert [v for v in d['volumes'] if v['name']=='notifications'][0]['secret']=={'secretName':'hook','items':[{'key':'url','path':'url'}]}, d['volumes']
 assert any(p['name']=='metrics' for p in c['ports']), c['ports']" || { echo "FAIL chart: notifications render"; exit 1; }
+# No service account may create a service-account token Secret in the release or the grants namespace; always rendered.
+check_qs "p=one('ValidatingAdmissionPolicy','ambit-sa-token-secrets')['spec']
+b=one('ValidatingAdmissionPolicyBinding','ambit-sa-token-secrets')['spec']
+r=p['matchConstraints']['resourceRules']; assert len(r)==1 and set(r[0]['operations'])=={'CREATE','UPDATE'} and r[0]['resources']==['secrets'], r
+assert p['failurePolicy']=='Fail' and 'paramKind' not in p, p
+e=p['validations'][0]['expression']
+assert e=='object.type != \"kubernetes.io/service-account-token\" || !request.userInfo.username.startsWith(\"system:serviceaccount:\") || (request.operation == \"UPDATE\" && request.userInfo.username in [\"system:serviceaccount:kube-system:generic-garbage-collector\", \"system:serviceaccount:kube-system:legacy-service-account-token-cleaner\"])', e
+assert b['policyName']=='ambit-sa-token-secrets' and b['validationActions']==['Deny'], b
+assert b['matchResources']['namespaceSelector']['matchExpressions']==[{'key':'kubernetes.io/metadata.name','operator':'In','values':['ambit-system','ambit-system-grants']}], b" "admission: service accounts may not create token Secrets in the release and grants namespaces"
+check_qs "b=one('ValidatingAdmissionPolicyBinding','ambit-sa-token-secrets')['spec']
+assert b['matchResources']['namespaceSelector']['matchExpressions'][0]['values']==['ambit-system','ambit-system-grants'], b" "token Secrets: default namespaces"
+helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set 'agentgateway.rbac.gatewayNamespaces={ambit-system,gw2}' --set connections.grantsNamespace=123 |
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+b=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name']=='ambit-sa-token-secrets'][0]['spec']
+assert b['matchResources']['namespaceSelector']['matchExpressions'][0]['values']==['ambit-system','123','gw2'], b" || { echo "FAIL chart: token Secrets policy must cover the grants and extra gateway namespaces as strings"; exit 1; }
+# The agentgateway controller writes in the release namespace only (no cluster-wide write binding), and the chart refuses a list without it.
+check_qs "w=[(x['kind'],x['metadata'].get('namespace')) for x in docs if x['kind'] in ('RoleBinding','ClusterRoleBinding') and x['metadata']['name']=='agentgateway-write-role-ambit-system']
+assert w==[('RoleBinding','ambit-system')], w" "agentgateway writes only in the release namespace"
+! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set 'agentgateway.rbac.gatewayNamespaces={other}' >/dev/null 2>&1 || { echo "FAIL chart: agentgateway.rbac.gatewayNamespaces without the release namespace must be refused"; exit 1; }
+# The console Role never gets deletecollection, or a wildcard, on Secrets or ConfigMaps (admission policies that match by name do not see deletecollection).
+check_qs "for role in [x for x in docs if x['kind']=='Role' and x['metadata']['name']=='ambit-console']:
+  for r in role['rules']:
+    if set(r.get('resources',[]))&{'secrets','configmaps','*'} and (set(r['verbs'])&{'deletecollection','*'} or '*' in r.get('resources',[])): raise AssertionError(r)" "console Role: no deletecollection or wildcard on Secrets or ConfigMaps"
 # The notifications Secret is fenced against the console's service account, and only when notifications are on.
 helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set notifications.enabled=true,notifications.webhook.existingSecret=hook |
   uv run --no-project --with pyyaml python -c "import sys,yaml
@@ -493,6 +517,18 @@ with_fd "$pp" check_fd 'p=one("AgentgatewayPolicy","ambit-public-proxy-protocol"
 assert p["frontend"]["proxyProtocol"]=={"mode":"Strict","version":"All"}, p
 e=one("AgentgatewayPolicy","ambit-public-source-limit")["spec"]["traffic"]["extAuth"]["http"]
 assert "string(source.address)" in e["body"], e' "clientAddress proxyProtocol: the Gateway requires the PROXY protocol"
+# evidence.retention: the console and the collector read one rule. null, "" and 0 keep everything (the console removes no raw record
+# and no Usage or Sessions row, the collector sets no TTL); any other value reaches both as written.
+RW=$(mktemp)
+for pair in "null:0" '"":0' "0:0" "720h:720h" "8760h:8760h"; do
+  v=${pair%:*}; want=${pair##*:}
+  printf 'evidence: { enabled: true, retention: %s }\n' "$v" > "$RW"
+  r=$(fdt -f "$RW")
+  [[ $(grep -c "name: AMBIT_EVIDENCE_RETENTION, value: \"$want\"" <<<"$r") -ge 1 && $(grep -c "name: AMBIT_EVIDENCE_RETENTION" <<<"$r") == $(grep -c "name: AMBIT_EVIDENCE_RETENTION, value: \"$want\"" <<<"$r") ]] \
+    || { echo "FAIL chart: evidence.retention $v must give the console \"$want\""; exit 1; }
+  grep -q "^        ttl: $want\$" <<<"$r" || { echo "FAIL chart: evidence.retention $v must give the collector ttl $want"; exit 1; }
+done
+rm -f "$RW"
 # Refusals: each message names the value.
 refuse() { local why=$1; shift; ! ${RT:-fdt} "$@" >/dev/null 2>"$W2" || { echo "FAIL chart: $why must be refused"; exit 1; }; grep -q "$MSG" "$W2" || { echo "FAIL chart: $why: wrong message: $(head -c 300 "$W2")"; exit 1; }; }
 W2=$(mktemp)

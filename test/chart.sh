@@ -138,8 +138,8 @@ noemail=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.
 grep -q -- '--require-email=false' <<<"$noemail" || { echo "FAIL chart: controller flag"; exit 1; }
 check_qs "pols={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicy'}
 # No Lease-holder check in admission: the API server's parameter cache can go stale and lock out every key write.
-assert set(pols)=={'ambit-keys-writer','ambit-key-lease','ambit-agent-ack-writer','ambit-access-mode-writer','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer','ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts'}, list(pols)
-assert all('paramKind' not in p for p in pols.values()), pols
+assert set(pols)=={'ambit-keys-writer','ambit-key-lease','ambit-agent-ack-writer','ambit-access-mode-writer','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer','ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets'}, list(pols)
+assert all(('paramKind' in p)==(n=='ambit-mcpserver-secrets') for n,p in pols.items()), pols
 w=pols['ambit-keys-writer']
 assert w['failurePolicy']=='Fail', w
 rs=w['matchConstraints']['resourceRules'][0]
@@ -152,10 +152,10 @@ assert [v['expression'] for v in w['validations']]==['variables.console || varia
 assert w['validations'][0]['message']=='only the Ambit console may write personal API key objects', w
 sel=['ambitproject.dev/key','ambitproject.dev/key-owner-record','ambitproject.dev/key-event','ambitproject.dev/agent','ambitproject.dev/agent-stops','ambitproject.dev/oauth-rotation']
 bs={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding'}
-assert set(bs)=={'ambit-keys-writer-%d'%i for i in range(6)}|{'ambit-key-lease','ambit-agent-ack-writer','ambit-keys-writer-stops-name','ambit-access-mode-writer','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer','ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts'}, list(bs)
-assert all('paramRef' not in b for b in bs.values()), bs
+assert set(bs)=={'ambit-keys-writer-%d'%i for i in range(6)}|{'ambit-key-lease','ambit-agent-ack-writer','ambit-keys-writer-stops-name','ambit-access-mode-writer','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer','ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets'}, list(bs)
+assert all(('paramRef' in b)==(n=='ambit-mcpserver-secrets') for n,b in bs.items()), bs
 bs.pop('ambit-key-lease'); bs.pop('ambit-agent-ack-writer'); bs.pop('ambit-keys-writer-stops-name'); bs.pop('ambit-access-mode-writer'); bs.pop('ambit-capture-writer'); bs.pop('ambit-capture-keys-writer')
-bs.pop('ambit-sa-token-secrets'); bs.pop('ambit-mcpserver-pod-settings'); bs.pop('ambit-router-scale-only'); bs.pop('ambit-component-accounts'); bs.pop('ambit-workload-host-settings'); bs.pop('ambit-mcpserver-proxy-accounts')
+bs.pop('ambit-sa-token-secrets'); bs.pop('ambit-mcpserver-pod-settings'); bs.pop('ambit-router-scale-only'); bs.pop('ambit-component-accounts'); bs.pop('ambit-workload-host-settings'); bs.pop('ambit-mcpserver-proxy-accounts'); bs.pop('ambit-mcpserver-secrets')
 for n,b in bs.items():
   i=int(n[-1])
   assert b['policyName']=='ambit-keys-writer' and b['validationActions']==['Deny'], b
@@ -882,22 +882,22 @@ MSG='refreshTokenIdleDays' refuse "no refresh life" --set oauth.refreshTokenIdle
 MSG='oauth.hydra.replicas' refuse "no Hydra pod" --set oauth.hydra.replicas=0
 MSG='agents.stopRetentionMinutes' refuse "a stop entry that does not outlive the access tokens" --set oauth.accessTokenMinutes=30 --set agents.stopRetentionMinutes=30
 MSG='agents.tokenIssuer' refuse "another agent token issuer than the sign-in host" --set agents.tokenIssuer=https://other.example.com
-# Workload accounts (docs/install.md, "Pod Security and service accounts"): five admission policies, each with its exact
-# expressions; the router policy only with the router; the grants namespace carries the Pod Security level.
+# Workload accounts (docs/install.md, "Pod Security and service accounts"): six admission policies, each with its exact
+# expressions; the router policy only with the router, the Secrets policy only with mcp.enabled; the grants namespace carries the Pod Security level.
 # The render comes as WA_RENDER=... before the call; it is copied and unset so that it is not in the environment of uv (a value over
 # 128 KB makes exec fail on Linux).
 wa() { local r=${WA_RENDER:-$qs}; unset WA_RENDER; uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
-pols={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicy' and x['metadata']['name'] in ('ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts')}
-bnd={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name'] in ('ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts')}
+pols={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicy' and x['metadata']['name'] in ('ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets')}
+bnd={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name'] in ('ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets')}
 def var(p,n): return [v['expression'] for v in pols[p]['variables'] if v['name']==n][0]
 $1" <<<"$r" || { echo "FAIL chart: $2"; exit 1; }; }
-wa "assert set(pols)=={'ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts'}, list(pols)
+wa "assert set(pols)=={'ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets'}, list(pols)
 assert set(bnd)==set(pols), list(bnd)
 for n,p in pols.items():
-  assert p['failurePolicy']=='Fail' and 'paramKind' not in p, n
-  assert bnd[n]['policyName']==n and bnd[n]['validationActions']==['Deny'] and 'paramRef' not in bnd[n], bnd[n]
+  assert p['failurePolicy']=='Fail' and ('paramKind' in p)==(n=='ambit-mcpserver-secrets'), n
+  assert bnd[n]['policyName']==n and bnd[n]['validationActions']==['Deny'] and ('paramRef' in bnd[n])==(n=='ambit-mcpserver-secrets'), bnd[n]
 sel='{ matchExpressions: [{ key: kubernetes.io/metadata.name, operator: In, values: [\"ambit-system\", \"ambit-system-grants\"] }] }'
 sa=json.dumps(['system:serviceaccount:ambit-system:','system:serviceaccount:ambit-system-grants:'],separators=(',',':'))+'.exists(p, request.userInfo.username.startsWith(p))'
 m=pols['ambit-mcpserver-pod-settings']
@@ -937,7 +937,8 @@ assert bnd['ambit-workload-host-settings']['matchResources']==bnd['ambit-compone
 x=pols['ambit-mcpserver-proxy-accounts']
 assert x['matchConstraints']['resourceRules']==[
  {'apiGroups':['apps'],'apiVersions':['v1'],'operations':['CREATE','UPDATE','DELETE'],'resources':['statefulsets']},
- {'apiGroups':[''],'apiVersions':['v1'],'operations':['CREATE','UPDATE','DELETE'],'resources':['services']}], x['matchConstraints']
+ {'apiGroups':[''],'apiVersions':['v1'],'operations':['CREATE','UPDATE','DELETE'],'resources':['services']},
+ {'apiGroups':[''],'apiVersions':['v1'],'operations':['CONNECT'],'resources':['pods/attach']}], x['matchConstraints']
 assert var('ambit-mcpserver-proxy-accounts','ambitSA')==sa
 assert var('ambit-mcpserver-proxy-accounts','parts')=='request.userInfo.username.split(\":\")'
 assert var('ambit-mcpserver-proxy-accounts','operator')=='\"system:serviceaccount:ambit-system:toolhive-operator\"'
@@ -946,18 +947,33 @@ assert var('ambit-mcpserver-proxy-accounts','server')=='variables.parts[3].subst
 assert var('ambit-mcpserver-proxy-accounts','target')=='request.operation == \"DELETE\" ? oldObject : object'
 assert var('ambit-mcpserver-proxy-accounts','podSpec')=='object.spec.template.spec'
 assert var('ambit-mcpserver-proxy-accounts','claimTemplates')=='object.spec.?volumeClaimTemplates.orValue([])'
+assert var('ambit-mcpserver-proxy-accounts','podMetas')=='(request.operation == \"DELETE\" ? [] : [object.spec.template.metadata]) + (request.operation == \"CREATE\" ? [] : [oldObject.spec.template.metadata])'
 assert [v['expression'] for v in x['validations']]==[
- '!variables.proxy || variables.target.metadata.name in (request.kind.kind == \"Service\" ? [\"mcp-\" + variables.server, \"mcp-\" + variables.server + \"-headless\"] : [variables.server])',
+ '!variables.proxy || request.subResource == \"attach\" || variables.target.metadata.name in (request.kind.kind == \"Service\" ? [\"mcp-\" + variables.server, \"mcp-\" + variables.server + \"-headless\"] : [variables.server])',
+ '!variables.proxy || request.subResource == \"attach\" || (!variables.server.endsWith(\"-proxy\") && !variables.server.endsWith(\"-headless\"))',
+ '!variables.proxy || request.subResource != \"attach\" || (request.name.startsWith(variables.server + \"-\") && request.name.substring(size(variables.server) + 1).matches(\"^[0-9]+$\"))',
  '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || (variables.podSpec.?serviceAccountName.orValue(\"\") == variables.server + \"-sa\" && size(variables.claimTemplates) == 0 && !variables.podSpec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) || has(v.ephemeral)))',
+ '!variables.proxy || request.kind.kind != \"StatefulSet\" || variables.podMetas.all(m, m.?labels.orValue({}).all(k, k == \"app\" || k == \"toolhive\" || k.startsWith(\"toolhive-\")) && m.?labels.orValue({})[?\"app\"].orValue(\"\") == variables.server && m.?annotations.orValue({}).all(k, k in [\"kubectl.kubernetes.io/restartedAt\", \"toolhive.stacklok.dev/mcpserver-generation\"]))',
+ '!variables.proxy || request.kind.kind != \"Service\" || request.operation == \"DELETE\" || (object.spec.?selector.orValue({}) == {\"app\": variables.server} && !has(object.spec.externalIPs) && object.spec.?type.orValue(\"ClusterIP\") in [\"ClusterIP\", \"NodePort\"])',
  '!variables.proxy || request.kind.kind != \"Service\" || ((request.operation == \"CREATE\" || oldObject.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)) && (request.operation == \"DELETE\" || object.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)))'], x['validations']
 assert bnd['ambit-mcpserver-proxy-accounts']['matchResources']==bnd['ambit-component-accounts']['matchResources']
+q=pols['ambit-mcpserver-secrets']
+assert q['paramKind']=={'apiVersion':'toolhive.stacklok.dev/v1beta1','kind':'MCPServer'}, q['paramKind']
+assert q['matchConstraints']['resourceRules']==[{'apiGroups':['apps'],'apiVersions':['v1'],'operations':['CREATE','UPDATE'],'resources':['statefulsets']}], q['matchConstraints']
+for n in ('ambitSA','parts','operator','proxy','server'):
+  assert var('ambit-mcpserver-secrets',n)==var('ambit-mcpserver-proxy-accounts',n), n
+assert var('ambit-mcpserver-secrets','podSpec')=='object.spec.template.spec'
+assert var('ambit-mcpserver-secrets','containers')=='variables.podSpec.containers + variables.podSpec.?initContainers.orValue([])'
+assert [v['expression'] for v in q['validations']]==['!variables.proxy || params.metadata.name != variables.server || ( variables.podSpec.?volumes.orValue([]).all(v, has(v.emptyDir) || has(v.configMap) || has(v.downwardAPI) || (has(v.projected) && v.projected.?sources.orValue([]).all(s, has(s.configMap) || has(s.downwardAPI) || has(s.serviceAccountToken) || has(s.clusterTrustBundle)))) && variables.containers.all(c, c.?envFrom.orValue([]).all(e, !has(e.secretRef)) && c.?env.orValue([]).all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) || params.spec.?secrets.orValue([]).exists(s, s.name == e.valueFrom.secretKeyRef.name && s.key == e.valueFrom.secretKeyRef.key))))'], q['validations']
+assert bnd['ambit-mcpserver-secrets']['paramRef']=={'selector':{},'parameterNotFoundAction':'Allow'}, bnd['ambit-mcpserver-secrets']
+assert bnd['ambit-mcpserver-secrets']['matchResources']==bnd['ambit-component-accounts']['matchResources']
 ns=one('Namespace','ambit-system-grants')
-assert ns['metadata']['labels']['pod-security.kubernetes.io/enforce']=='baseline', ns" "workload accounts: the five policies, their expressions and bindings, and the grants namespace level"
-# The router policy only where the router exists; the other four always.
+assert ns['metadata']['labels']['pod-security.kubernetes.io/enforce']=='baseline', ns" "workload accounts: the six policies, their expressions and bindings, and the grants namespace level"
+# The router policy only where the router exists; the other five with MCP (the Secrets policy only with it).
 for flag in "--set llm.enabled=false" "--set routing.router.enabled=false"; do
-  WA_RENDER=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml $flag) wa "assert set(pols)=={'ambit-mcpserver-pod-settings','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts'} and set(bnd)==set(pols), (list(pols),list(bnd))" "workload accounts: no router policy with $flag"
+  WA_RENDER=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml $flag) wa "assert set(pols)=={'ambit-mcpserver-pod-settings','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets'} and set(bnd)==set(pols), (list(pols),list(bnd))" "workload accounts: no router policy with $flag"
 done
-# The default render (no values file): the four policies that always apply, and not the router policy (llm.enabled is false).
+# The default render (no values file): the four policies that always apply, and neither the router policy (llm.enabled is false) nor the Secrets policy (mcp.enabled is false).
 WA_RENDER=$(helm template ambit charts/ambit -n ambit-system) wa "assert set(pols)=={'ambit-mcpserver-pod-settings','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts'}, list(pols)" "workload accounts: the default render has four policies"
 # Another release name, more gateway namespaces and a grants namespace that looks like a number.
 WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set 'agentgateway.rbac.gatewayNamespaces={ambit-system,gw2}' --set 'toolhive-operator.operator.rbac.allowedNamespaces={ambit-system,th2}' --set routing.router.replicas=3 --set connections.grantsNamespace=123 --set agentgateway.serviceAccount.name=agw-sa --set toolhive-operator.operator.serviceAccount.name=th-sa) wa "

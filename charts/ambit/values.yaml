@@ -391,7 +391,7 @@ evidence:
   # in the console (Audit, Usage). Every call is kept, denied ones included, for `retention`. The Usage summary table
   # (ambit_calls_daily_v3) also keeps each person's email and key ID for `retention` (docs/usage.md).
   enabled: false
-  retention: 8760h  # one year
+  retention: 8760h  # one year; 0 keeps everything (the same in the collector and the console)
   # How long the daily summaries behind the Savings page are kept (counts only: no email, no content; group names are
   # the only identifying text). Rounded up to whole days, at least 24h. A change applies at the next console start.
   summaryRetention: 26280h  # three years
@@ -600,6 +600,10 @@ toolhive-operator:
 
 # Passed to the agentgateway subchart. Set agentgateway.image.registry for a private registry.
 agentgateway:
+  rbac:
+    # The namespaces where the agentgateway controller may write (Gateways, certificates). Empty means every namespace.
+    # Must be the namespace Ambit is installed in; the chart refuses to render if it is set and lacks that namespace.
+    gatewayNamespaces: [ambit-system]
   # AgentgatewayModel is on by default since v1.6.0; kept explicit because Ambit cannot work without it.
   # Ambit needs it: per-model authorization only works on AgentgatewayModel, because route-level
   # authorization runs before the gateway reads the requested model.

@@ -28,6 +28,8 @@ import (
 // server-side query parameter, never as SQL text.
 type Audit struct {
 	DB *sql.DB
+	// LogsRetentionOff is set when evidence.retention is zero or negative: the collector gives otel_logs no TTL then, and EnforceRetention leaves it alone.
+	LogsRetentionOff bool
 	// Prices returns each model's price by the name clients send (from Model objects); nil means none.
 	Prices func(ctx context.Context) map[string]v1.ModelPrice
 	// Routers returns the ModelRouters as they are now (for the routing baseline of the Savings page); nil means none.

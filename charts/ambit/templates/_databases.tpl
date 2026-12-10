@@ -1,3 +1,8 @@
+{{/* evidence.retention as the collector and the console read it: null, "" and 0 keep everything (the value 0); anything else as written. */}}
+{{- define "ambit.evidence.retention" -}}
+{{- $r := ternary "" (toString .Values.evidence.retention) (kindIs "invalid" .Values.evidence.retention) -}}
+{{- if or (eq $r "") (eq $r "0") }}0{{ else }}{{ $r }}{{ end -}}
+{{- end -}}
 {{/* Where ClickHouse and Valkey are: the chart's own, or external ones (evidence.clickhouse.external,
 limits.valkey.external). */}}
 {{- define "ambit.clickhouse.external" -}}{{ if .Values.evidence.clickhouse.external.host }}true{{ end }}{{- end -}}

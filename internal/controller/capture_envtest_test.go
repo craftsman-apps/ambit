@@ -403,6 +403,27 @@ func TestCaptureTracingBlockNeedsTheTLSPolicy(t *testing.T) {
 	if !hasBlock() {
 		t.Fatal("no block after the edited policy was accepted")
 	}
+	// A policy that skips the check, or that covers one port only, is not the chart's policy.
+	for _, tc := range []struct {
+		path []string
+		set  any
+	}{{[]string{"spec", "backend", "tls", "insecureSkipVerify"}, "Hostname"}} {
+		cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
+		_ = unstructured.SetNestedField(cur.Object, tc.set, tc.path...)
+		if err := envClient.Update(ctx, cur); err != nil {
+			t.Fatal(err)
+		}
+		acceptCaptureTLS(t, ns)
+		if hasBlock() {
+			t.Fatalf("a block with %v set", tc.path)
+		}
+		cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
+		unstructured.RemoveNestedField(cur.Object, tc.path...)
+		if err := envClient.Update(ctx, cur); err != nil {
+			t.Fatal(err)
+		}
+		acceptCaptureTLS(t, ns)
+	}
 	// A policy without sni would check the certificate against the pod address.
 	cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
 	unstructured.RemoveNestedField(cur.Object, "spec", "backend", "tls", "sni")

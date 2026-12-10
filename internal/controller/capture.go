@@ -42,8 +42,11 @@ var (
 		Help: "Active capture windows that are not in the gateway's tracing filter (too many, too long, or a scope that cannot be written). Their calls are not captured."})
 )
 
+// captureTLSReady starts at 1 (init below): 0 means a window is in force and the block was held back, never "not computed yet".
 var captureTLSReady = promauto.With(metrics.Registry).NewGauge(prometheus.GaugeOpts{Name: "ambit_capture_tls_policy_ready",
 	Help: "1 when the AgentgatewayPolicy that gives the hop to ambit-capture its TLS check exists and agentgateway accepted it, or no window needs it; 0 when a window is in force and the tracing block is NOT written because it is not (nothing is captured)."})
+
+func init() { captureTLSReady.Set(1) }
 
 var captureErrors = promauto.With(metrics.Registry).NewCounter(prometheus.CounterOpts{Name: "ambit_capture_policy_errors_total",
 	Help: "Times the capture windows could not be read when the access-log policy was written. The policy is then written without the tracing block (nothing is captured), and the next pass tries again."})
@@ -87,7 +90,16 @@ func (r *Reconciler) captureSync(ctx context.Context) {
 	}
 	add, _, _ := unstructured.NestedSlice(p.Object, "spec", "frontend", "accessLog", "attributes", "add")
 	cb, err := r.captureBlockFor(ctx, add)
-	if err != nil || cb.fingerprint() == r.accessLog.captureFP {
+	if err != nil {
+		// The windows or the TLS policy cannot be read: a block that may no longer be allowed does not stay (the next pass writes it
+		// again when it is).
+		log.FromContext(ctx).Error(err, "capture: the tracing block is removed until the windows and the TLS policy can be read")
+		if r.dropCaptureBlock(ctx) {
+			r.accessLog.captureFP = ""
+		}
+		return
+	}
+	if cb.fingerprint() == r.accessLog.captureFP {
 		return
 	}
 	if r.accessLog.captureFP == captureFPUnknown && !r.accessLog.listsKnown {
@@ -127,7 +139,7 @@ func (r *Reconciler) dropCaptureBlock(ctx context.Context) bool {
 		if reflect.DeepEqual(orig.Object, cur.Object) {
 			continue
 		}
-		if err := r.Patch(ctx, cur, client.MergeFrom(orig)); err != nil {
+		if err := r.Patch(ctx, cur, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{})); err != nil {
 			log.FromContext(ctx).Error(err, "the capture tracing block could not be removed from the access-log policy; the next pass tries again", "policy", name)
 			clean = false
 		}
@@ -249,13 +261,17 @@ func (r *Reconciler) captureTLSProblem(ctx context.Context) (string, error) {
 	refs, _, _ := unstructured.NestedSlice(p.Object, "spec", "targetRefs")
 	onService := false
 	for _, ref := range refs {
-		if m, _ := ref.(map[string]any); m["kind"] == "Service" && m["name"] == r.Capture.Service {
+		// A sectionName would limit the policy to one port of the Service.
+		if m, _ := ref.(map[string]any); m["kind"] == "Service" && m["name"] == r.Capture.Service && m["sectionName"] == nil {
 			onService = true
 		}
 	}
 	sni, _, _ := unstructured.NestedString(p.Object, "spec", "backend", "tls", "sni")
 	cas, _, _ := unstructured.NestedSlice(p.Object, "spec", "backend", "tls", "caCertificateRefs")
+	_, skipsVerify, _ := unstructured.NestedFieldNoCopy(p.Object, "spec", "backend", "tls", "insecureSkipVerify")
 	switch {
+	case skipsVerify:
+		return "the policy " + capture.TLSPolicy + " sets insecureSkipVerify, so the certificate would not be checked", nil
 	case !onService:
 		return "the policy " + capture.TLSPolicy + " does not target the Service " + r.Capture.Service, nil
 	case sni == "" || len(cas) == 0:
@@ -268,6 +284,9 @@ func (r *Reconciler) captureTLSProblem(ctx context.Context) (string, error) {
 			continue
 		}
 		conds, _ := em["conditions"].([]any)
+		if att := findCond(conds, "Attached"); att != nil && att["status"] == "False" { // accepted, but it applies to nothing
+			continue
+		}
 		if c := findCond(conds, "Accepted"); c != nil && c["status"] == "True" && c["reason"] == "Valid" && observed(c) >= p.GetGeneration() {
 			return "", nil
 		}

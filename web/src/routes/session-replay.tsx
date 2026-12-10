@@ -71,7 +71,7 @@ export function SessionReplayPage() {
   const status = res.error instanceof ApiError ? res.error.status : 0;
   const state: DetailState = (me && !admin) || (res.isError && status === 403) ? "forbidden" : bad || (res.isError && status === 404) ? "notFound" : res.isError ? "error" : !res.data ? "loading" : "ok";
   const body = (
-    <DetailGate state={state} kind="session" name={bad ? "Session" : name} error={res.error} onRetry={() => res.refetch()} listHref="/sessions" listSearch={listSearch}
+    <DetailGate state={state} kind="session" name={name} error={res.error} onRetry={() => res.refetch()} listHref="/sessions" listSearch={listSearch}
       notFound={bad ?? "No session starts at this time. The calls may be older than the retention of the audit records, or the link may be wrong."}>
       {res.data && replay && <Replay key={replay.seg + replay.start} a={res.data} seg={replay.seg} all={all} busy={res.isPlaceholderData} setAll={(v) => navigate({ search: { all: v ? undefined : "0" } as never, replace: true })} />}
     </DetailGate>

@@ -133,13 +133,13 @@ test("error: the audit store did not answer, with Retry; not ready (503) in plai
 });
 test("403 says not allowed in plain words and shows no data", async ({ page }) => {
   await open(page, { listStatus: 403 });
-  await expect(page.getByRole("alert")).toHaveText(/Only admins can see Sessions\./);
+  await expect(page.getByRole("alert")).toHaveText(/Only admins can see the sessions\./);
   await expect(cards(page)).toHaveCount(0);
   await expect(page.getByText("release-bot")).toHaveCount(0);
 });
 test("a person who is not an admin sees no data and sends no request for it", async ({ page }) => {
   const seen = await open(page, { me: { email: "u@example.com", name: "u", role: "viewer", groups: [], bootstrap: false } });
-  await expect(page.getByTestId("sessions-forbidden")).toHaveText("Only admins can see Sessions.");
+  await expect(page.getByTestId("sessions-forbidden")).toHaveText("Only admins can see the sessions.");
   expect(seen.filter((u) => u.startsWith("/api/sessions"))).toEqual([]);
 });
 test("filling: names the copy that is still running", async ({ page }) => {

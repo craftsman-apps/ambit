@@ -73,7 +73,7 @@ spec:
             - { name: AMBIT_EVIDENCE_EXPORTS, value: "true" }
             - { name: AMBIT_EVIDENCE_MAX_ROWS, value: {{ $exports.maxRows | default 5000000 | int64 | quote }} }
             - { name: AMBIT_EVIDENCE_MAX_DAYS, value: {{ $exports.maxDays | default 366 | int | quote }} }
-            - { name: AMBIT_EVIDENCE_RETENTION, value: {{ .Values.evidence.retention | default "8760h" | quote }} }
+            - { name: AMBIT_EVIDENCE_RETENTION, value: {{ include "ambit.evidence.retention" . | quote }} }
             - { name: AMBIT_VERSION, value: {{ .Chart.AppVersion | quote }} }
             {{- end }}
             - { name: AMBIT_KEYS_ENABLED, value: {{ .Values.apiKeys.enabled | quote }} }
@@ -125,7 +125,7 @@ spec:
             - { name: AMBIT_CLICKHOUSE_ADDR, value: {{ include "ambit.clickhouse.http" . | quote }} }
             {{- if eq (toString $exports.enabled) "false" }}
             # The Usage summary table keeps each person's email and key ID for the raw records' retention (the exports block sets it too).
-            - { name: AMBIT_EVIDENCE_RETENTION, value: {{ .Values.evidence.retention | default "8760h" | quote }} }
+            - { name: AMBIT_EVIDENCE_RETENTION, value: {{ include "ambit.evidence.retention" . | quote }} }
             {{- end }}
             - { name: AMBIT_SUMMARY_RETENTION, value: {{ .Values.evidence.summaryRetention | default "26280h" | quote }} }
             {{- with (.Values.console.savings | default dict).referenceInputPricePerMillion }}

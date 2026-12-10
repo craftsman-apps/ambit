@@ -492,6 +492,18 @@ fd=$pp check_fd 'p=one("AgentgatewayPolicy","ambit-public-proxy-protocol")["spec
 assert p["frontend"]["proxyProtocol"]=={"mode":"Strict","version":"All"}, p
 e=one("AgentgatewayPolicy","ambit-public-source-limit")["spec"]["traffic"]["extAuth"]["http"]
 assert "string(source.address)" in e["body"], e' "clientAddress proxyProtocol: the Gateway requires the PROXY protocol"
+# evidence.retention: the console and the collector read one rule. null, "" and 0 keep everything (the console removes no raw record
+# and no Usage or Sessions row, the collector sets no TTL); any other value reaches both as written.
+RW=$(mktemp)
+for pair in "null:0" '"":0' "0:0" "720h:720h" "8760h:8760h"; do
+  v=${pair%:*}; want=${pair##*:}
+  printf 'evidence: { enabled: true, retention: %s }\n' "$v" > "$RW"
+  r=$(fdt -f "$RW")
+  [[ $(grep -c "name: AMBIT_EVIDENCE_RETENTION, value: \"$want\"" <<<"$r") -ge 1 && $(grep -c "name: AMBIT_EVIDENCE_RETENTION" <<<"$r") == $(grep -c "name: AMBIT_EVIDENCE_RETENTION, value: \"$want\"" <<<"$r") ]] \
+    || { echo "FAIL chart: evidence.retention $v must give the console \"$want\""; exit 1; }
+  grep -q "^        ttl: $want\$" <<<"$r" || { echo "FAIL chart: evidence.retention $v must give the collector ttl $want"; exit 1; }
+done
+rm -f "$RW"
 # Refusals: each message names the value.
 refuse() { local why=$1; shift; ! ${RT:-fdt} "$@" >/dev/null 2>"$W2" || { echo "FAIL chart: $why must be refused"; exit 1; }; grep -q "$MSG" "$W2" || { echo "FAIL chart: $why: wrong message: $(head -c 300 "$W2")"; exit 1; }; }
 W2=$(mktemp)

@@ -503,3 +503,74 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		t.Errorf("a proxy account outside Ambit's namespaces creates a Service: %v", err)
 	}
 }
+
+// While the MCPServer CRD is missing, the Secrets policy (it takes the MCPServer as its parameter) refuses StatefulSet writes in
+// Ambit's namespaces only. Other namespaces are not affected: the API server resolves the parameter kind before it looks at the
+// binding's namespace selector, so the policy carries the selector in its own match constraints as well.
+func TestAdmissionSecretsPolicyWithoutMCPServerCRD(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("KUBEBUILDER_ASSETS not set (run make test-go)")
+	}
+	rendered, err := exec.Command("helm", "template", "ambit", "../../charts/ambit", "-n", admNS, "-f", "../../deploy/quickstart.yaml",
+		"--show-only", "templates/workload-accounts.yaml").CombinedOutput()
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, rendered)
+	}
+	env := &envtest.Environment{}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer env.Stop()
+	ctx := context.Background()
+	admin, err := client.New(cfg, client.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const otherNS = "someone-elses"
+	for _, ns := range []string{admNS, otherNS} {
+		must(admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{"kubernetes.io/metadata.name": ns}}}))
+	}
+	must(admin.Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "writers"}, Rules: []rbacv1.PolicyRule{
+		{APIGroups: []string{"apps"}, Resources: []string{"statefulsets"}, Verbs: []string{"*"}}}}))
+	must(admin.Create(ctx, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "writers"}, RoleRef: rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "writers"},
+		Subjects: []rbacv1.Subject{{APIGroup: "rbac.authorization.k8s.io", Kind: "Group", Name: "system:authenticated"}}}))
+	// The policies as rendered, and no MCPServer CRD.
+	for _, doc := range strings.Split(string(rendered), "\n---") {
+		var u unstructured.Unstructured
+		must(yaml.Unmarshal([]byte(doc), &u.Object))
+		if len(u.Object) == 0 {
+			continue
+		}
+		must(admin.Create(ctx, &u))
+	}
+	person := admClient(t, cfg, "someone", "")
+	sts := func(ns string) *appsv1.StatefulSet {
+		l := map[string]string{"app": "db"}
+		return &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: ns}, Spec: appsv1.StatefulSetSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: l}, ServiceName: "db",
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: l}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "db", Image: "example.com/db:1"}}}}}}
+	}
+	dry := metav1.CreateOptions{DryRun: []string{"All"}}
+	// In Ambit's namespace the write is refused with the policy's configuration error, once the policy is in force.
+	var last error
+	for end := time.Now().Add(60 * time.Second); ; time.Sleep(250 * time.Millisecond) {
+		_, last = person.AppsV1().StatefulSets(admNS).Create(ctx, sts(admNS), dry)
+		if last != nil && strings.Contains(last.Error(), "ambit-mcpserver-secrets") {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("a StatefulSet in Ambit's namespace is not refused without the CRD after 60 s (last: %v)", last)
+		}
+	}
+	// In another namespace it is not.
+	if _, err := person.AppsV1().StatefulSets(otherNS).Create(ctx, sts(otherNS), dry); err != nil {
+		t.Errorf("a StatefulSet in an unrelated namespace must pass while the MCPServer CRD is missing: %v", err)
+	}
+}

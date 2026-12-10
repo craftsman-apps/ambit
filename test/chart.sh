@@ -965,6 +965,7 @@ assert bnd['ambit-mcpserver-proxy-accounts']['matchResources']==bnd['ambit-compo
 q=pols['ambit-mcpserver-secrets']
 assert q['paramKind']=={'apiVersion':'toolhive.stacklok.dev/v1beta1','kind':'MCPServer'}, q['paramKind']
 assert q['matchConstraints']['resourceRules']==[{'apiGroups':['apps'],'apiVersions':['v1'],'operations':['CREATE','UPDATE'],'resources':['statefulsets']}], q['matchConstraints']
+assert q['matchConstraints']['namespaceSelector']==bnd['ambit-mcpserver-secrets']['matchResources']['namespaceSelector']==bnd['ambit-component-accounts']['matchResources']['namespaceSelector'], q['matchConstraints']
 for n in ('ambitSA','parts','operator','proxy','server'):
   assert var('ambit-mcpserver-secrets',n)==var('ambit-mcpserver-proxy-accounts',n), n
 assert var('ambit-mcpserver-secrets','podSpec')=='object.spec.template.spec'

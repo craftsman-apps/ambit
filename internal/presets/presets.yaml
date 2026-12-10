@@ -406,7 +406,7 @@
   docs: https://docs.pagerduty.com/developer/mcp-tooling-remote-server
   live: { tool: browse_users, arguments: { request: { action: list } } }
 - id: gmail
-  version: 3
+  version: 4
   verified: true
   verifiedOn: "2026-10-08"
   displayName: Gmail
@@ -422,7 +422,7 @@
   setup: |
     1. In the Google Cloud console (https://console.cloud.google.com), select or create a project. One project and one OAuth client can serve all five Google Workspace presets (Gmail, Calendar, Drive, Docs, Sheets). If you already made that client for another Google preset, select the same project, do steps 2 and 3 for this product, then skip steps 4 and 5 and enter the same Client ID and Client secret in Ambit. A client made earlier must be marked for AI agents: in Google Auth Platform, then Clients, open your OAuth client, select "Use this client for an AI-powered agent", then Save. Google's console says that the change can take from 5 minutes to a few hours, and that it may not be possible to undo it. If you cannot select it, or the client also serves other apps, create a new client for Ambit (steps 4 and 5) instead.
     2. Open APIs & Services, then Library, and enable Gmail API and "Gmail MCP API" (gmailmcp.googleapis.com).
-    3. Open Google Auth Platform (or APIs & Services, then OAuth consent screen). Under Audience, select Internal (your Workspace organization only). Add the scopes gmail.readonly under Data Access.
+    3. Open Google Auth Platform (or APIs & Services, then OAuth consent screen). Under Audience, select Internal if the project belongs to your Workspace organization and everyone who connects is a member of it (Google refuses other accounts). If you have no Workspace organization, or someone outside it must connect, select External, keep it in Testing and add every account that will connect under Test users (up to 100). While it stays in Testing, Google ends a test user's consent after 7 days, so that person must connect again each week, and Google shows an unverified-app warning. Add the scopes gmail.readonly under Data Access.
     4. Open Clients, click "Create client", and select the application type "Web application".
     5. Under "Authorized redirect URIs", add {callbackURL}. Select "Use this client for an AI-powered agent" (Google's MCP servers refuse the tokens of a client without it; Google warns that it may not be possible to undo this choice). Click "Create".
     6. Copy the Client ID and the Client secret.
@@ -432,7 +432,7 @@
   docs: https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server
   live: { tool: list_labels }
 - id: google-calendar
-  version: 3
+  version: 4
   verified: true
   verifiedOn: "2026-10-08"
   displayName: Google Calendar
@@ -448,7 +448,7 @@
   setup: |
     1. In the Google Cloud console (https://console.cloud.google.com), select or create a project. One project and one OAuth client can serve all five Google Workspace presets (Gmail, Calendar, Drive, Docs, Sheets). If you already made that client for another Google preset, select the same project, do steps 2 and 3 for this product, then skip steps 4 and 5 and enter the same Client ID and Client secret in Ambit. A client made earlier must be marked for AI agents: in Google Auth Platform, then Clients, open your OAuth client, select "Use this client for an AI-powered agent", then Save. Google's console says that the change can take from 5 minutes to a few hours, and that it may not be possible to undo it. If you cannot select it, or the client also serves other apps, create a new client for Ambit (steps 4 and 5) instead.
     2. Open APIs & Services, then Library, and enable Google Calendar API and "Google Calendar MCP API" (calendarmcp.googleapis.com).
-    3. Open Google Auth Platform (or APIs & Services, then OAuth consent screen). Under Audience, select Internal (your Workspace organization only). Add the scopes calendar.calendarlist.readonly, calendar.events.readonly and calendar.events.freebusy under Data Access.
+    3. Open Google Auth Platform (or APIs & Services, then OAuth consent screen). Under Audience, select Internal if the project belongs to your Workspace organization and everyone who connects is a member of it (Google refuses other accounts). If you have no Workspace organization, or someone outside it must connect, select External, keep it in Testing and add every account that will connect under Test users (up to 100). While it stays in Testing, Google ends a test user's consent after 7 days, so that person must connect again each week, and Google shows an unverified-app warning. Add the scopes calendar.calendarlist.readonly, calendar.events.readonly and calendar.events.freebusy under Data Access.
     4. Open Clients, click "Create client", and select the application type "Web application".
     5. Under "Authorized redirect URIs", add {callbackURL}. Select "Use this client for an AI-powered agent" (Google's MCP servers refuse the tokens of a client without it; Google warns that it may not be possible to undo this choice). Click "Create".
     6. Copy the Client ID and the Client secret.
@@ -458,7 +458,7 @@
   docs: https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server
   live: { tool: list_calendars }
 - id: google-drive
-  version: 3
+  version: 4
   verified: true
   verifiedOn: "2026-10-08"
   displayName: Google Drive
@@ -474,7 +474,7 @@
   setup: |
     1. In the Google Cloud console (https://console.cloud.google.com), select or create a project. One project and one OAuth client can serve all five Google Workspace presets (Gmail, Calendar, Drive, Docs, Sheets). If you already made that client for another Google preset, select the same project, do steps 2 and 3 for this product, then skip steps 4 and 5 and enter the same Client ID and Client secret in Ambit. A client made earlier must be marked for AI agents: in Google Auth Platform, then Clients, open your OAuth client, select "Use this client for an AI-powered agent", then Save. Google's console says that the change can take from 5 minutes to a few hours, and that it may not be possible to undo it. If you cannot select it, or the client also serves other apps, create a new client for Ambit (steps 4 and 5) instead.
     2. Open APIs & Services, then Library, and enable Google Drive API and "Google Drive MCP API" (drivemcp.googleapis.com).
-    3. Open Google Auth Platform (or APIs & Services, then OAuth consent screen). Under Audience, select Internal (your Workspace organization only). Add the scopes drive.readonly under Data Access.
+    3. Open Google Auth Platform (or APIs & Services, then OAuth consent screen). Under Audience, select Internal if the project belongs to your Workspace organization and everyone who connects is a member of it (Google refuses other accounts). If you have no Workspace organization, or someone outside it must connect, select External, keep it in Testing and add every account that will connect under Test users (up to 100). While it stays in Testing, Google ends a test user's consent after 7 days, so that person must connect again each week, and Google shows an unverified-app warning. Add the scopes drive.readonly under Data Access.
     4. Open Clients, click "Create client", and select the application type "Web application".
     5. Under "Authorized redirect URIs", add {callbackURL}. Select "Use this client for an AI-powered agent" (Google's MCP servers refuse the tokens of a client without it; Google warns that it may not be possible to undo this choice). Click "Create".
     6. Copy the Client ID and the Client secret.
@@ -484,7 +484,7 @@
   docs: https://developers.google.com/workspace/drive/api/guides/configure-mcp-server
   live: { tool: list_recent_files }
 - id: google-docs
-  version: 3
+  version: 4
   verified: true
   verifiedOn: "2026-10-08"
   displayName: Google Docs
@@ -500,7 +500,7 @@
   setup: |
     1. In the Google Cloud console (https://console.cloud.google.com), select or create a project. One project and one OAuth client can serve all five Google Workspace presets (Gmail, Calendar, Drive, Docs, Sheets). If you already made that client for another Google preset, select the same project, do steps 2 and 3 for this product, then skip steps 4 and 5 and enter the same Client ID and Client secret in Ambit. A client made earlier must be marked for AI agents: in Google Auth Platform, then Clients, open your OAuth client, select "Use this client for an AI-powered agent", then Save. Google's console says that the change can take from 5 minutes to a few hours, and that it may not be possible to undo it. If you cannot select it, or the client also serves other apps, create a new client for Ambit (steps 4 and 5) instead.
     2. Open APIs & Services, then Library, and enable Google Docs API and "Google Docs MCP API" (docsmcp.googleapis.com).
-    3. Open Google Auth Platform (or APIs & Services, then OAuth consent screen). Under Audience, select Internal (your Workspace organization only). Add the scopes documents.readonly and drive.readonly under Data Access.
+    3. Open Google Auth Platform (or APIs & Services, then OAuth consent screen). Under Audience, select Internal if the project belongs to your Workspace organization and everyone who connects is a member of it (Google refuses other accounts). If you have no Workspace organization, or someone outside it must connect, select External, keep it in Testing and add every account that will connect under Test users (up to 100). While it stays in Testing, Google ends a test user's consent after 7 days, so that person must connect again each week, and Google shows an unverified-app warning. Add the scopes documents.readonly and drive.readonly under Data Access.
     4. Open Clients, click "Create client", and select the application type "Web application".
     5. Under "Authorized redirect URIs", add {callbackURL}. Select "Use this client for an AI-powered agent" (Google's MCP servers refuse the tokens of a client without it; Google warns that it may not be possible to undo this choice). Click "Create".
     6. Copy the Client ID and the Client secret.
@@ -511,7 +511,7 @@
   # The live check reads a test document in the maintainer's Workspace (presetcheck only).
   live: { tool: read_doc, arguments: { documentId: "1FbGsuTo5o1BCSS-mG3QL5n5LZyH4zB6PuAnQR1qGQRI" } }
 - id: google-sheets
-  version: 3
+  version: 4
   verified: true
   verifiedOn: "2026-10-08"
   displayName: Google Sheets
@@ -527,7 +527,7 @@
   setup: |
     1. In the Google Cloud console (https://console.cloud.google.com), select or create a project. One project and one OAuth client can serve all five Google Workspace presets (Gmail, Calendar, Drive, Docs, Sheets). If you already made that client for another Google preset, select the same project, do steps 2 and 3 for this product, then skip steps 4 and 5 and enter the same Client ID and Client secret in Ambit. A client made earlier must be marked for AI agents: in Google Auth Platform, then Clients, open your OAuth client, select "Use this client for an AI-powered agent", then Save. Google's console says that the change can take from 5 minutes to a few hours, and that it may not be possible to undo it. If you cannot select it, or the client also serves other apps, create a new client for Ambit (steps 4 and 5) instead.
     2. Open APIs & Services, then Library, and enable Google Sheets API and "Google Sheets MCP API" (sheetsmcp.googleapis.com).
-    3. Open Google Auth Platform (or APIs & Services, then OAuth consent screen). Under Audience, select Internal (your Workspace organization only). Add the scopes spreadsheets.readonly and drive.readonly under Data Access.
+    3. Open Google Auth Platform (or APIs & Services, then OAuth consent screen). Under Audience, select Internal if the project belongs to your Workspace organization and everyone who connects is a member of it (Google refuses other accounts). If you have no Workspace organization, or someone outside it must connect, select External, keep it in Testing and add every account that will connect under Test users (up to 100). While it stays in Testing, Google ends a test user's consent after 7 days, so that person must connect again each week, and Google shows an unverified-app warning. Add the scopes spreadsheets.readonly and drive.readonly under Data Access.
     4. Open Clients, click "Create client", and select the application type "Web application".
     5. Under "Authorized redirect URIs", add {callbackURL}. Select "Use this client for an AI-powered agent" (Google's MCP servers refuse the tokens of a client without it; Google warns that it may not be possible to undo this choice). Click "Create".
     6. Copy the Client ID and the Client secret.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +30,10 @@ type AuthConfig struct {
 	SessionTTL     time.Duration
 	Sessions       *SessionStore                        // optional; a new one is created when nil
 	OnSignIn       func(ctx context.Context, s Session) // called after a verified sign-in; errors are its own to log
+	// TokenMayLackAuthTime is true when the identity provider is this install's own Dex. Dex v2.45 sends no auth_time and ignores max_age, so a
+	// token without auth_time is accepted for a step-up there (the console measured the time itself, see stepUp); with another provider it is
+	// refused. The chart does not offer it as a setting, and a token that has an auth_time is always checked against it.
+	TokenMayLackAuthTime bool
 }
 
 type Auth struct {
@@ -39,6 +44,9 @@ type Auth struct {
 	ttl      time.Duration
 	secure   bool
 	onSignIn func(ctx context.Context, s Session)
+	// authTimeOptional is AuthConfig.TokenMayLackAuthTime. now is the clock (nil: time.Now); tests replace it.
+	authTimeOptional bool
+	now              func() time.Time
 	// onRefused records a refused sign-in (set by the console server; nil in tests of the sign-in alone).
 	onRefused func(*http.Request, refusal.Event)
 	// offboarded says whether the person is on the offboarding list (set by the console server). An error means the list cannot be read.
@@ -49,6 +57,17 @@ type Auth struct {
 type loginTx struct {
 	State, Nonce, Verifier string
 	Exp                    int64
+	// StepUp marks a fresh sign-in asked by a signed-in admin (capture_stepup.go); At is its start (unix seconds) and Return where to go after.
+	StepUp bool
+	At     int64
+	Return string
+}
+
+func (a *Auth) clock() time.Time {
+	if a.now != nil {
+		return a.now()
+	}
+	return time.Now()
 }
 
 func NewAuth(ctx context.Context, c AuthConfig) (*Auth, error) {
@@ -71,7 +90,7 @@ func NewAuth(ctx context.Context, c AuthConfig) (*Auth, error) {
 		codec:    Codec{Key: c.SessionKey},
 		ttl:      c.SessionTTL,
 		secure:   strings.HasPrefix(c.PublicURL, "https://"),
-		onSignIn: c.OnSignIn,
+		onSignIn: c.OnSignIn, authTimeOptional: c.TokenMayLackAuthTime,
 	}, nil
 }
 
@@ -127,10 +146,16 @@ func (a *Auth) cookie(name, value string, maxAge int, path string) *http.Cookie 
 
 // Login starts the authorization code flow with PKCE. ?connector=local skips Dex's chooser.
 func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
-	tx := loginTx{State: randomString(), Nonce: randomString(), Verifier: oauth2.GenerateVerifier(),
-		Exp: time.Now().Add(10 * time.Minute).Unix()}
-	http.SetCookie(w, a.cookie(txCookie, a.codec.Encode(tx), 600, "/auth"))
+	now := a.clock()
+	tx := loginTx{State: randomString(), Nonce: randomString(), Verifier: oauth2.GenerateVerifier(), Exp: now.Add(10 * time.Minute).Unix()}
 	opts := []oauth2.AuthCodeOption{oidc.Nonce(tx.Nonce), oauth2.S256ChallengeOption(tx.Verifier)}
+	if r.URL.Query().Get("stepup") == "1" { // a fresh sign-in of the admin who is signed in (capture_stepup.go); without a session it is an ordinary sign-in
+		if _, ok := a.Current(r); ok {
+			tx.StepUp, tx.At, tx.Exp, tx.Return = true, now.Unix(), now.Add(StepUpWindow).Unix(), safeReturn(r.URL.Query().Get("return"))
+			opts = append(opts, oauth2.SetAuthURLParam("max_age", strconv.Itoa(int(StepUpWindow/time.Second))), oauth2.SetAuthURLParam("prompt", "login"))
+		}
+	}
+	http.SetCookie(w, a.cookie(txCookie, a.codec.Encode(tx), int(time.Until(time.Unix(tx.Exp, 0)).Seconds())+1, "/auth"))
 	if c := r.URL.Query().Get("connector"); c != "" {
 		opts = append(opts, oauth2.SetAuthURLParam("connector_id", c))
 	}
@@ -151,7 +176,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var tx loginTx
-	if err := a.codec.Decode(ck.Value, &tx); err != nil || time.Now().Unix() > tx.Exp {
+	if err := a.codec.Decode(ck.Value, &tx); err != nil || a.clock().Unix() > tx.Exp {
 		fail("sign-in-expired", "sign-in expired", err)
 		return
 	}
@@ -180,6 +205,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var cl struct {
+		AuthTime      int64    `json:"auth_time"` // 0 when the token has none (Dex sends none)
 		Email         string   `json:"email"`
 		EmailVerified any      `json:"email_verified"` // only the boolean true counts: a missing or other value is not verified
 		Name          string   `json:"name"`
@@ -231,9 +257,16 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if tx.StepUp {
+		a.finishStepUp(w, r, tx, idt.Subject, cl.Email, cl.AuthTime)
+		return
+	}
+	now := a.clock()
 	s := Session{ID: randomString(), Sub: idt.Subject, Email: cl.Email, Name: cl.Name, Groups: cl.Groups, Bootstrap: boot,
-		Role: roleFor(cl.Federated.ConnectorID, cl.Email, cl.Groups), Exp: time.Now().Add(a.ttl).Unix(), SignedIn: time.Now().Unix()}
+		Role: roleFor(cl.Federated.ConnectorID, cl.Email, cl.Groups), Exp: now.Add(a.ttl).Unix(), SignedIn: now.Unix()}
 	a.Sessions.Add(s.ID, s.Email, s.Exp)
+	// The sign-in just made is a fresh sign-in, unless the identity provider says the person authenticated earlier (a silent sign-in).
+	a.Sessions.SetFresh(s.ID, signInTime(now, cl.AuthTime))
 	http.SetCookie(w, a.cookie(SessionCookie, a.codec.Encode(s), int(a.ttl.Seconds()), "/"))
 	slog.Info("signed in", "email", s.Email, "role", s.Role, "connector", cl.Federated.ConnectorID)
 	if a.onSignIn != nil { // the hook is called in line; it must not block (the console's hook starts a goroutine)

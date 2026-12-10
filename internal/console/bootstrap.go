@@ -156,3 +156,20 @@ func randomPassword(n int) string {
 	}
 	return string(b)
 }
+
+// DexPasswordCheck checks a password against the stored hash of the bootstrap admin in Dex, at the moment of the call (the fresh password
+// step of capture, owner decision c). The password is not kept and not logged; a wrong one and an unknown account give the same answer.
+func DexPasswordCheck(dex api.DexClient) func(ctx context.Context, password string) (bool, error) {
+	return func(ctx context.Context, password string) (bool, error) {
+		resp, err := dex.ListPasswords(ctx, &api.ListPasswordReq{})
+		if err != nil {
+			return false, fmt.Errorf("dex ListPasswords: %w", err)
+		}
+		for _, p := range resp.Passwords {
+			if strings.EqualFold(p.Email, BootstrapEmail) {
+				return bcrypt.CompareHashAndPassword(p.Hash, []byte(password)) == nil, nil
+			}
+		}
+		return false, nil
+	}
+}

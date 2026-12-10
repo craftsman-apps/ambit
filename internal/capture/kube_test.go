@@ -33,10 +33,11 @@ func TestConfigMapKeys(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go c.Run(ctx, time.Hour)
-	for i := 0; i < 100 && string(c.Salt()) == ""; i++ {
-		time.Sleep(10 * time.Millisecond)
+	c.Load(ctx) // synchronous: after it the receiver may take spans
+	if string(c.Salt()) == "" {
+		t.Fatal("no salt right after Load")
 	}
+	go c.Run(ctx, time.Hour)
 	if got, ok := c.PublicKey("cw-1", "any"); !ok || string(got.Bytes()) != string(k.PublicKey().Bytes()) {
 		t.Fatal("the window's key is not read")
 	}

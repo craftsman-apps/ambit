@@ -240,7 +240,7 @@ type logState struct {
 	// listsUnread: restored, so the lists the policy carries are not known: the first sync writes it whatever the lists are
 	// (a person reinstated, or an agent started again, while the controller was down).
 	listsUnread bool
-	// captureFP is the fingerprint of the capture block it was written with ("": none).
+	// captureFP is the fingerprint of the capture block it was written with ("": none; captureFPUnknown: restored after a restart).
 	captureFP string
 }
 

@@ -196,6 +196,37 @@ func many(n int, scope func(i int) v1.CaptureScope) []v1.CaptureWindow {
 	return ws
 }
 
+// Review F5: two overlapping windows of different kinds (a server and a person). Every kind of call gets the name of the oldest window
+// that matches it, and the filter is true for any of them. cel-go replaces an absent mcp or llm with an empty map; whether agentgateway
+// does the same is checked on a real gateway (test/stepcapture.sh).
+func TestOverlapOfDifferentKinds(t *testing.T) {
+	older := window("cw-server", v1.CaptureScope{Servers: []string{"github"}}, t0, t0.Add(time.Hour))
+	older.CreationTimestamp = metav1.NewTime(t0)
+	newer := window("cw-person", v1.CaptureScope{People: []string{"dev.042@corp.example"}}, t0, t0.Add(time.Hour))
+	newer.CreationTimestamp = metav1.NewTime(t0.Add(time.Minute))
+	r := Render([]v1.CaptureWindow{newer, older}, testID, nil, 10)
+	if len(r.Included) != 2 {
+		t.Fatalf("skipped %v", r.Skipped)
+	}
+	tool := map[string]any{"tool": map[string]any{"target": "github", "name": "create_issue"}}
+	for name, tc := range map[string]struct {
+		c    call
+		want string
+	}{
+		"person's model call (no mcp)":        {call{jwt: jwtCall("dev.042@corp.example").jwt, llm: map[string]any{"requestModel": "openai/gpt-4.1"}, start: t0.Add(time.Hour / 2)}, "cw-person"},
+		"other person's tool call (no llm)":   {call{jwt: jwtCall("dev.043@corp.example").jwt, mcp: tool, start: t0.Add(time.Hour / 2)}, "cw-server"},
+		"the person's tool call: oldest wins": {call{jwt: jwtCall("dev.042@corp.example").jwt, mcp: tool, start: t0.Add(time.Hour / 2)}, "cw-server"},
+		"other person's model call":           {call{jwt: jwtCall("dev.043@corp.example").jwt, llm: map[string]any{"requestModel": "openai/gpt-4.1"}, start: t0.Add(time.Hour / 2)}, ""},
+	} {
+		if got := tc.c.eval(t, r.Window); got != tc.want {
+			t.Errorf("%s: window %q, want %q", name, got, tc.want)
+		}
+		if got := tc.c.eval(t, r.Filter); got != (tc.want != "") {
+			t.Errorf("%s: filter %v", name, got)
+		}
+	}
+}
+
 func TestFilterLength(t *testing.T) {
 	one := func(i int) v1.CaptureScope {
 		return v1.CaptureScope{People: []string{fmt.Sprintf("dev.%03d@corp.example", i)}}

@@ -4,6 +4,10 @@ import "fmt"
 
 // The two tables of capture. The console creates them (it has CREATE TABLE) when capture is on; the receiver's own ClickHouse user
 // has INSERT on them and nothing else, so ambit-capture can never read back what it wrote.
+// TLSPolicy is the AgentgatewayPolicy of the chart that gives the hop from the gateway to ambit-capture its CA and TLS host name. The controller
+// writes the tracing block only while it exists and is accepted.
+const TLSPolicy = "ambit-capture-tls"
+
 const (
 	CaptureTable = "ambit_capture_v1"
 	AuditTable   = "ambit_capture_audit_v1"

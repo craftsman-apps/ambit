@@ -292,3 +292,19 @@ func TestCaptureExternalClickHouseNeedsItsOwnUser(t *testing.T) {
 		}
 	}
 }
+
+// Review requirement 4: the chart makes no ConfigMap of public keys, Secret of private keys or ConfigMap of window keys. The console makes
+// them when a window starts; a Helm-made copy would be replaced or removed by every upgrade (or would hold keys in the release).
+func TestCaptureChartMakesNoKeys(t *testing.T) {
+	for _, docs := range [][]doc{captureOn(t), render(t)} {
+		for _, d := range docs {
+			name, _ := get(t, d, "metadata", "name").(string)
+			if d["kind"] != "ConfigMap" && d["kind"] != "Secret" {
+				continue
+			}
+			if name == "ambit-capture-pubkeys" || strings.HasPrefix(name, "ambit-capture-keys-") {
+				t.Errorf("the chart makes %s/%s", d["kind"], name)
+			}
+		}
+	}
+}

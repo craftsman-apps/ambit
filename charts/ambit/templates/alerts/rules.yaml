@@ -69,6 +69,21 @@ spec:
           annotations:
             summary: "Capture window {{`{{ $labels.window }}`}} holds {{`{{ $value | humanizePercentage }}`}} of capture.maxBytesPerWindow"
             description: "The console stops the window at 100 %. Stop it yourself, or raise capture.maxBytesPerWindow in the chart values and start a new window."
+        - alert: AmbitCaptureNotCapturing
+          # A window is Active but the gateway has no tracing block for it, so nothing is captured. The controller says why in its log.
+          expr: max by (namespace) (ambit_capture_tls_policy_ready{namespace="{{ $ns }}"}) == 0
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "Capture windows are active but the gateway sends no content to ambit-capture"
+            description: "The controller writes the tracing block only while the TLS policy ambit-capture-tls is accepted by agentgateway. Read why: kubectl -n {{ $ns }} logs deploy/ambit-controller | grep 'no tracing block'"
+        - alert: AmbitCaptureWindowsNotApplied
+          expr: max by (namespace) (ambit_capture_windows_not_applied{namespace="{{ $ns }}"}) > 0
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{`{{ $value | printf \"%.0f\" }}`}} active capture windows are not applied by the controller"
+            description: "Calls in those windows are not captured. Read why: kubectl -n {{ $ns }} logs deploy/ambit-controller | grep capture"
         - alert: AmbitCaptureCallsLost
           # The audit record of a call in scope carries the mark, and its span never reached the capture table. agentgateway counts no
           # failed or dropped spans, so the console counts them (docs/concepts.md, Sessions and Capture).

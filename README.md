@@ -15,7 +15,7 @@
   <a href="https://ambitproject.dev/docs/install">Install on your cluster</a> ·
   <a href="https://ambitproject.dev/faq">FAQ</a> ·
   <a href="https://ambitproject.dev/docs/mcp-gateway">What is an MCP gateway?</a> ·
-  <a href="https://ambitproject.dev/#why-ambit">How Ambit compares with LiteLLM and agentgateway</a> ·
+  How Ambit compares with <a href="https://ambitproject.dev/docs/compare/litellm">LiteLLM</a> and <a href="https://ambitproject.dev/docs/compare/agentgateway">agentgateway</a> ·
   <a href="SECURITY.md">Security</a>
 </p>
 

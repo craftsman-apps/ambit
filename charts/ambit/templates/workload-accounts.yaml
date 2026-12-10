@@ -1,13 +1,15 @@
 {{- /*
-Which service accounts Ambit's workloads may run as. Three admission policies. "A service account of Ambit's namespaces" is a
-service account that lives in the release namespace, the grants namespace or a namespace of agentgateway.rbac.gatewayNamespaces:
+Which service accounts Ambit's workloads may run as. Four admission policies (one only with the LLM router). "A service account of Ambit's namespaces" is a
+service account that lives in the release namespace, the grants namespace, a namespace of agentgateway.rbac.gatewayNamespaces or one of
+the ToolHive operator's allowedNamespaces:
 Ambit's own components and any other account there. People, the installer, Argo CD or Flux (other namespaces) and the
 kube-system controllers are never refused by these policies. Reads are never refused.
 */ -}}
 {{- $ns := .Release.Namespace }}
 {{- $agwRbac := (.Values.agentgateway | default dict).rbac | default dict }}
 {{- $grantsNs := .Values.connections.grantsNamespace | default (printf "%s-grants" $ns) | toString }}
-{{- $ambitNs := uniq (concat (list $ns $grantsNs) (($agwRbac.gatewayNamespaces | default list) | toStrings)) }}
+{{- $thRbac := (((index .Values "toolhive-operator") | default dict).operator | default dict).rbac | default dict }}
+{{- $ambitNs := uniq (concat (list $ns $grantsNs) (($agwRbac.gatewayNamespaces | default list) | toStrings) (($thRbac.allowedNamespaces | default list) | toStrings)) }}
 {{- $prefixes := list }}
 {{- range $ambitNs }}{{ $prefixes = append $prefixes (printf "system:serviceaccount:%s:" .) }}{{ end }}
 {{- $inAmbitNs := printf "%s.exists(p, request.userInfo.username.startsWith(p))" ($prefixes | toJson) }}
@@ -99,7 +101,10 @@ spec:
         object.spec.?progressDeadlineSeconds == oldObject.spec.?progressDeadlineSeconds &&
         object.spec.?paused == oldObject.spec.?paused &&
         object.metadata.?finalizers == oldObject.metadata.?finalizers &&
-        object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences)
+        object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
+        object.metadata.?labels == oldObject.metadata.?labels &&
+        object.metadata.?annotations == oldObject.metadata.?annotations &&
+        object.spec.?replicas.orValue(0) <= {{ int .Values.routing.router.replicas }})
       message: "the Ambit controller may change only spec.replicas of ambit-router"
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -115,8 +120,8 @@ spec:
 ---
 # 3. A workload (or Pod) that runs as the account of an Ambit component. Only people, the installer's tools and the kube-system
 # controllers (ReplicaSets and Pods of a Deployment) make these; the agentgateway controller makes the gateway Deployments. A
-# workload that already runs as one stays as it is: it may be changed only when its pod spec stays the same (the Ambit
-# controller scales ambit-router; policy 2 limits what it changes).
+# workload that already runs as one stays as it is: it may be changed only when its pod template (spec, labels and annotations)
+# and its account stay the same (the Ambit controller scales ambit-router; policy 2 limits what it changes).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -159,12 +164,22 @@ spec:
         oldObject.spec.template.spec
     - name: account
       expression: variables.spec.?serviceAccountName.orValue("")
+    - name: oldAccount
+      expression: >-
+        request.operation != "UPDATE" ? "" : variables.oldSpec.?serviceAccountName.orValue("")
+    - name: sameTemplate
+      expression: >-
+        request.operation == "UPDATE" && (
+        request.kind.kind == "Pod" ? object.spec == oldObject.spec :
+        request.kind.kind == "CronJob" ? object.spec.jobTemplate == oldObject.spec.jobTemplate :
+        object.spec.template == oldObject.spec.template)
   validations:
     - expression: >-
-        !variables.ambitSA || !(variables.account in variables.components) ||
-        (variables.account in variables.gatewayAccounts && request.userInfo.username in variables.gatewayCreators) ||
-        (request.operation == "UPDATE" && variables.account == variables.oldSpec.?serviceAccountName.orValue("") &&
-        variables.spec == variables.oldSpec)
+        !variables.ambitSA ||
+        (!(variables.account in variables.components) && !(variables.oldAccount in variables.components)) ||
+        (variables.account in variables.gatewayAccounts && (variables.oldAccount == "" || variables.oldAccount in variables.gatewayAccounts) &&
+        request.userInfo.username in variables.gatewayCreators) ||
+        (variables.account == variables.oldAccount && variables.sameTemplate)
       message: "a service account of Ambit's namespaces may not create or change a workload that runs as the account of an Ambit component"
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -173,6 +188,64 @@ metadata:
   name: ambit-component-accounts
 spec:
   policyName: ambit-component-accounts
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: {{ $nsSelector }}
+---
+# 4. Host settings. A workload (or Pod) that a service account of Ambit's namespaces creates or changes may not have a privileged
+# container, a host namespace, a host path, a host port or an added capability outside the list of Pod Security level baseline.
+# The same limits as the namespace label, but they also hold where the label is not set (Helm only, older Argo CD files, other
+# gateway namespaces). People and the kube-system controllers are not limited by it; the pods that a controller makes from a
+# checked workload carry the checked pod spec.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-workload-host-settings
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, statefulsets, daemonsets, replicasets]
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [jobs, cronjobs]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers, replicationcontrollers]
+  variables:
+    - name: ambitSA
+      expression: {{ $inAmbitNs | quote }}
+    - name: spec
+      expression: >-
+        request.kind.kind == "Pod" ? object.spec :
+        request.kind.kind == "CronJob" ? object.spec.jobTemplate.spec.template.spec :
+        object.spec.template.spec
+    - name: containers
+      expression: >-
+        variables.spec.containers + variables.spec.?initContainers.orValue([]) + variables.spec.?ephemeralContainers.orValue([])
+  validations:
+    - expression: >-
+        !variables.ambitSA || (
+        !variables.spec.?hostNetwork.orValue(false) && !variables.spec.?hostPID.orValue(false) && !variables.spec.?hostIPC.orValue(false) &&
+        !variables.spec.?securityContext.?windowsOptions.?hostProcess.orValue(false) &&
+        variables.spec.?volumes.orValue([]).all(v, !has(v.hostPath)) &&
+        variables.containers.all(c, !c.?securityContext.?privileged.orValue(false) &&
+        !c.?securityContext.?windowsOptions.?hostProcess.orValue(false) &&
+        c.?ports.orValue([]).all(p, p.?hostPort.orValue(0) == 0) &&
+        c.?securityContext.?capabilities.?add.orValue([]).all(a, a in ["AUDIT_WRITE","CHOWN","DAC_OVERRIDE","FOWNER","FSETID","KILL","MKNOD","NET_BIND_SERVICE","SETFCAP","SETGID","SETPCAP","SETUID","SYS_CHROOT"])))
+      message: "a service account of Ambit's namespaces may not start a pod with a privileged container, a host namespace, a host path, a host port or an added capability"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-workload-host-settings
+spec:
+  policyName: ambit-workload-host-settings
   validationActions: [Deny]
   matchResources:
     namespaceSelector: {{ $nsSelector }}

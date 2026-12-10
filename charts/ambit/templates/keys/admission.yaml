@@ -172,3 +172,35 @@ spec:
         operations: [CREATE, UPDATE, DELETE]
         resources: [configmaps]
         resourceNames: [ambit-agent-stops, ambit-oauth-rotation] # the time of the last signing-key rotation: only the console writes it
+{{- if (.Values.notifications | default dict).enabled }}
+---
+# The notifications address (docs/notifications.md): the console mounts the Secret named in notifications.webhook.existingSecret,
+# but its service account may not write it, so a console admin cannot change where the messages go. Helm, the operator and other
+# writers are not affected. Reads are not affected either: the console reads the file mounted from the Secret.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-notify-secret-writer
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [secrets]
+        resourceNames: [{{ required "notifications.webhook.existingSecret is required when notifications.enabled=true" (.Values.notifications.webhook | default dict).existingSecret | quote }}]
+  validations:
+    - expression: 'request.userInfo.username != {{ $console | quote }}'
+      message: "the Ambit console may not write the notifications Secret"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-notify-secret-writer
+spec:
+  policyName: ambit-notify-secret-writer
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }
+{{- end }}

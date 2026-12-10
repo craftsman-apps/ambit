@@ -197,6 +197,19 @@ assert all('valueFrom' not in x and 'hook' not in str(x) for n,x in e.items() if
 assert {'name':'notifications','mountPath':'/etc/ambit/notifications','readOnly':True} in c['volumeMounts'], c['volumeMounts']
 assert [v for v in d['volumes'] if v['name']=='notifications'][0]['secret']=={'secretName':'hook','items':[{'key':'url','path':'url'}]}, d['volumes']
 assert any(p['name']=='metrics' for p in c['ports']), c['ports']" || { echo "FAIL chart: notifications render"; exit 1; }
+# The notifications Secret is fenced against the console's service account, and only when notifications are on.
+helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set notifications.enabled=true,notifications.webhook.existingSecret=hook |
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[x for x in yaml.safe_load_all(sys.stdin) if x]
+p=[x for x in docs if x['kind']=='ValidatingAdmissionPolicy' and x['metadata']['name']=='ambit-notify-secret-writer'][0]['spec']
+b=[x for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name']=='ambit-notify-secret-writer'][0]['spec']
+r=p['matchConstraints']['resourceRules']; assert len(r)==1, r
+assert r[0]['resources']==['secrets'] and r[0]['resourceNames']==['hook'] and r[0]['operations']==['CREATE','UPDATE','DELETE'], r
+assert p['failurePolicy']=='Fail' and 'paramKind' not in p, p
+assert 'system:serviceaccount:ambit-system:ambit-console' in p['validations'][0]['expression'] and '!=' in p['validations'][0]['expression'], p
+assert b['policyName']=='ambit-notify-secret-writer' and b['validationActions']==['Deny'], b
+assert b['matchResources']['namespaceSelector']=={'matchLabels':{'kubernetes.io/metadata.name':'ambit-system'}}, b" || { echo "FAIL chart: notifications Secret policy"; exit 1; }
+off=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml); ! grep -q ambit-notify-secret-writer <<<"$off" || { echo "FAIL chart: no notifications Secret policy without notifications"; exit 1; }
 # An upgrade that keeps old values has no event list: that means every event, not none. A Secret name Kubernetes cannot hold is refused.
 noev=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set notifications.enabled=true,notifications.webhook.existingSecret=hook --set-json 'notifications.events=null')
 grep -q 'AMBIT_NOTIFY_EVENTS, value: "" }' <<<"$noev" || { echo "FAIL chart: no notifications.events list must mean every event"; exit 1; }

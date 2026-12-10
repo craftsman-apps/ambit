@@ -78,13 +78,59 @@ on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
 ## To the release with session fields in the audit record (0.8.0)
 
-Read this before you upgrade from 0.7.x with `evidence.enabled`. There is no CRD field change for this.
+Read this before you upgrade from 0.7.x or older. There is no CRD field change for this. After the upgrade, do the steps in [After the upgrade: older session IDs](#after-the-upgrade-older-session-ids).
 
-- **Each call record gets two session labels and a request size** (`ambit.session.client`, `ambit.session.mcp`, `ambit.request_bytes`). The collector stores each session ID only as a hash. See [Session fields in the record](audit.md#session-fields-in-the-record).
-- **For a short time during the upgrade, a few audit records can hold the raw session IDs.** The gateway starts to send the new fields when the controller writes the new access-log policy. The hash is made by the new collector pod. Until that pod is ready (about a minute), the old collector can store a record with the raw client or MCP session ID. After that, only the hashed values are stored. The records written in that time keep the raw text until the retention time ends (`evidence.retention`, one year by default). Audit records written before the upgrade still hold the raw MCP session ID (in `mcp.session.id`); only records written after the upgrade hold the hashed value. A cleanup note will follow.
+- **Each call record gets two session labels and a request size** (`ambit.session.client`, `ambit.session.mcp`, `ambit.request_bytes`). Each session ID is stored only as a hash. See [Session fields in the record](audit.md#session-fields-in-the-record).
+- **The gateway no longer writes the plain MCP session ID to its log.** Ambit 0.7.1 and older wrote it in every gateway log line (the pod log), with `evidence.enabled` on or off. Now the gateway writes only the first 16 hex characters of its SHA-256 hash, and the field `mcp.session.id` is gone. With `evidence.enabled: false` the chart adds a small policy, `ambit-session-log`, for this. Nothing to do for it.
+- **During the upgrade, no plain value of the new fields is stored.** The gateway makes the hash, so even the old collector pod gets only hashes. Until the controller writes the new access-log policy (seconds, up to about a minute), the old policy still writes `mcp.session.id`. Audit records written before the upgrade (and in that time) still hold the plain MCP session ID in `mcp.session.id`; only records written after the upgrade hold the hashed value.
 - **Audit-only mode has three attributes less for the rules.** The three new fields use three of the 64 attributes of the access-log policy. A cluster that used nearly all of them gets the condition `AuditTooLarge` on its AccessRules after the upgrade and enforces the rules, which is the safe side. See [Turn Ambit on without blocking anyone](guides/audit-only.md).
 
 Upgrade `ambit-crds` first, then `ambit`, as always; `ambit upgrade` does both in this order.
+
+### After the upgrade: older session IDs
+
+**Older audit records and gateway logs can hold MCP session IDs as plain text.** Ambit 0.7.1 and earlier wrote the gateway's MCP session ID to the gateway's pod log, and, with `evidence.enabled: true`, stored it in `mcp.session.id` of the ClickHouse table `otel_logs`. 0.8.0 writes only a hash. The older records keep the plain value until the retention ends (`evidence.retention`, one year by default). Ambit changes none of your old data by itself; you run the steps below.
+
+1. **Give each Gateway a new session key.** The old session IDs then stop working, and the gateway pods start again (a new pod has a new pod log). Every MCP client starts a new session once; Claude Code and other clients do this on their own. A tool call that is running at that moment can fail, so do it at a quiet time. Replace `<namespace>` with the namespace of Ambit (`ambit-system` in the quick start). Run every `kubectl` command of these steps against the cluster of your Ambit install (`kubectl config current-context` shows which cluster kubectl uses; add `--context <name>` if it is another one). The `kubectl wait --for=create` command needs kubectl 1.31 or newer.
+
+   ```sh
+   kubectl -n <namespace> delete secret ambit-session-key
+   kubectl -n <namespace> wait --for=create secret/ambit-session-key --timeout=60s
+   kubectl -n <namespace> rollout restart deployment ambit
+   kubectl -n <namespace> rollout status deployment ambit
+   ```
+
+   The gateway controller makes a new key at once when you delete the Secret (the second command waits for it). The gateway pods read the key when they start, so the restart in the third command makes them use the new one; the fourth command waits for it. With the public front door (`frontDoor.enabled`), do the same for the Secret `ambit-public-session-key` and `deployment ambit-public`. Check: a client that sends an old session ID gets the answer `404 session not found`, and `kubectl -n <namespace> get pods` shows new gateway pods.
+2. **Remove the plain values from ClickHouse** (only with `evidence.enabled: true`). Run this after the upgrade is finished. The statement runs in the background and rewrites the affected data, so run it at a quiet time and keep free disk space for it. It deletes `mcp.session.id` from the records, and it replaces any other plain value of `ambit.session.client` or `ambit.session.mcp` by its 16-character hash. Records that hold hashes already, and every other field, stay as they are (a plain value that has exactly 16 lowercase hex characters looks like a hash, so it stays too). Save the statement as `cleanup.sql`. The database `otel` is the default; an external ClickHouse can use another name.
+
+   ```sql
+   ALTER TABLE otel.otel_logs
+     UPDATE LogAttributes = mapApply(
+         (k, v) -> (k, if(k IN ('ambit.session.client', 'ambit.session.mcp') AND v != '' AND NOT match(v, '^[0-9a-f]{16}$'),
+                          substring(lower(hex(SHA256(v))), 1, 16), v)),
+         mapFilter((k, v) -> k != 'mcp.session.id', LogAttributes))
+     WHERE mapContains(LogAttributes, 'mcp.session.id')
+        OR NOT match(LogAttributes['ambit.session.client'], '^([0-9a-f]{16})?$')
+        OR NOT match(LogAttributes['ambit.session.mcp'], '^([0-9a-f]{16})?$');
+   ```
+
+   ```sh
+   kubectl -n <namespace> exec -i ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" --multiquery' < cleanup.sql
+   ```
+
+   With an external ClickHouse (`evidence.clickhouse.external`) there is no `ambit-clickhouse-0` pod: run `cleanup.sql` with your own client, with an account that may run `ALTER TABLE ... UPDATE` on the table.
+
+   See the progress with `SELECT mutation_id, is_done, latest_fail_reason FROM system.mutations WHERE table = 'otel_logs' AND NOT is_done;` (no row left means it is finished). It is safe to run the statement again. It changes stored records: if you keep audit records for legal reasons, decide before you run it. Your own copies of the table (backups, exports to other systems) are not changed by it.
+3. **Remove old gateway log lines in your log platform.** If a platform collects the pod logs of the gateway, its copies of the older lines keep the plain session IDs until its own retention ends. Ambit cannot change them.
+
+## To the release with the Sessions API (0.8.0)
+
+With `evidence.enabled`, the console creates two more ClickHouse tables and a materialized view when it starts: `ambit_steps_v1` (one row for each call), `ambit_steps_v1_mv` and `ambit_steps_state_v1`. No action is needed. Things to know:
+
+- **The table holds personal data** (each call's email and key ID), with the retention of the raw records, `evidence.retention`. See [Audit](audit.md#where-sessions-are-stored) and [Offboarding](offboarding.md#stored-usage-data-of-the-person).
+- **A one-time copy runs after the first start**: the last 30 days (or the retention, if it is shorter) are copied from `otel_logs` into the new table, one day at a time, in the background. The console logs each day and reports `ambit_steps_backfill_*` metrics. The Sessions API answers `filling: true` until it is done. The measured time is in [Performance](performance.md#sessions-list-and-replay).
+- With an external ClickHouse the console user needs the rights of Usage (`CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT`, `SELECT`) and `SELECT` on `system.processes`. If the creation fails, the console retries.
+- `GET /api/sessions` and `GET /api/sessions/{group}/{value}/{start}` are new and experimental.
 
 ## To the release with the stricter local up, the Valkey memory limit and OAuth sign-in steps (0.7.1)
 

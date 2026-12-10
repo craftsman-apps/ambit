@@ -87,19 +87,21 @@ that an admin can move it to a new owner (`PUT /api/agents/{name}/owner`); then 
 
 ## Stored usage data of the person
 
-Offboarding stops a person's access. It does not delete what Ambit already stored about their calls. With `evidence.enabled`, the person's emails and token subjects are in two places in ClickHouse, and both age out with `evidence.retention` (default one year):
+Offboarding stops a person's access. It does not delete what Ambit already stored about their calls. With `evidence.enabled`, the person's emails and token subjects are in three places in ClickHouse, and all age out with `evidence.retention` (default one year):
 
 - the raw records, `otel.otel_logs` (email, subject and key ID in `LogAttributes`);
-- the [Usage](usage.md) summary table, `otel.ambit_calls_daily_v3` (columns `email`, `subject` and `key_id`). The three summary tables behind [Savings](savings.md) hold no email.
+- the [Usage](usage.md) summary table, `otel.ambit_calls_daily_v3` (columns `email`, `subject` and `key_id`). The three summary tables behind [Savings](savings.md) hold no email;
+- the [Sessions](audit.md#sessions-experimental) table, `otel.ambit_steps_v1`, with one row for each call (columns `email`, `key_id`, and `actor`, which is the agent, else the key ID, else the email, else the token subject). Its state table `ambit_steps_state_v1` holds no personal data.
 
-Ambit does not delete these rows when a person leaves, because the Audit and Usage pages exist to show what that person did. If your data rules require deletion earlier, run both statements (an admin of the ClickHouse; replace the email and the subject):
+Ambit does not delete these rows when a person leaves, because the Audit and Usage pages exist to show what that person did. If your data rules require deletion earlier, run these statements (an admin of the ClickHouse; replace the email and the subject):
 
 ```sql
 ALTER TABLE otel.otel_logs DELETE WHERE LogAttributes['jwt.email'] = 'person@example.com';
 ALTER TABLE otel.ambit_calls_daily_v3 DELETE WHERE email = 'person@example.com';
+ALTER TABLE otel.ambit_steps_v1 DELETE WHERE email = 'person@example.com' OR actor = 'subject-of-the-person';
 ```
 
-A refusal that the gateway logged with the token's subject and no email has no email in either place; delete it by `LogAttributes['jwt.sub']` and `subject`. The deletion removes these calls from the totals of the Usage and Audit pages.
+A refusal that the gateway logged with the token's subject and no email has no email in any of the three places; delete it by `LogAttributes['jwt.sub']`, `subject` and `actor`. The deletion removes these calls from the totals of the Usage and Audit pages and from the Sessions list.
 
 ## Prove it to an auditor: the offboarding export
 

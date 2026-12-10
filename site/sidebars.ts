@@ -14,7 +14,7 @@ const sidebars: SidebarsConfig = {
     ]},
     {type: 'category', label: 'Compare', collapsed: true, items: ['compare/litellm', 'compare/agentgateway', 'compare/toolhive']},
     {type: 'category', label: 'Reference', collapsed: false, items: [
-      'cli', 'install-by-hand', 'providers', 'api-keys', 'agents', 'front-door', 'oauth', 'service-accounts', 'presets', 'budgets', 'routing', 'usage', 'savings', 'offboarding', 'alerts', 'compliance', 'audit', 'performance', 'upgrading',
+      'cli', 'install-by-hand', 'providers', 'api-keys', 'agents', 'front-door', 'oauth', 'service-accounts', 'presets', 'budgets', 'routing', 'usage', 'savings', 'offboarding', 'notifications', 'alerts', 'compliance', 'audit', 'performance', 'upgrading',
     ]},
   ],
 };

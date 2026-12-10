@@ -1,0 +1,875 @@
+package console
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+)
+
+// The steps table and the Sessions API on a real ClickHouse (see savings_clickhouse_test.go for how to run these; they use the
+// scratch database "steps_test"). TestStepsAdminOnly needs no ClickHouse for the refusals.
+
+var stepsEpoch = "1970-01-01 00:00:00" // a view with this cutover takes every record, so a test can seed records of any time
+
+func stepsDB(t *testing.T) *Audit {
+	t.Helper()
+	a := clickhouseTestDB(t, "steps_test")
+	if err := ensureStepsAt(context.Background(), a.DB, 365, stepsEpoch); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func stepsMux(a *Audit) *http.ServeMux {
+	mux := http.NewServeMux()
+	a.registerSteps(mux, func(h func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			h(w, r, Session{Email: "admin@example.com", Role: RoleAdmin})
+		}
+	})
+	return mux
+}
+
+func getJSON[T any](t *testing.T, mux http.Handler, path string, want int) T {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+	if rec.Code != want {
+		t.Fatalf("GET %s: %d %s, want %d", path, rec.Code, rec.Body, want)
+	}
+	var v T
+	_ = json.Unmarshal(rec.Body.Bytes(), &v)
+	return v
+}
+
+func qperiod(from, to string) string {
+	return "from=" + url.QueryEscape(from) + "&to=" + url.QueryEscape(to)
+}
+
+const stepsDay = "from=2026-12-01&to=2026-12-02"
+
+var stepsT0 = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+// mcpStep and llmStep write one gateway record of a call; extra adds attributes (the session ones, an agent, a key).
+func mcpStep(t *testing.T, a *Audit, at time.Time, email, server, tool string, extra rec) {
+	t.Helper()
+	insertLog(t, a, at, gwMCP(server, tool, "tools/call", email, "200", extra))
+}
+
+func llmStep(t *testing.T, a *Audit, at time.Time, email, model string, extra rec) {
+	t.Helper()
+	insertLog(t, a, at, gwLLM(model, email, "200", extra))
+}
+
+func codeOf(mux http.Handler, path string) int {
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+	return rec.Code
+}
+
+func sessionCount(ans SessionsAnswer, value string) (n, steps int) {
+	for _, s := range ans.Sessions {
+		if s.Value == value {
+			n++
+			steps += int(s.Steps)
+		}
+	}
+	return
+}
+
+// The view fills the table, with the same calls and the same outcome classes as Usage and Audit: a protocol message is not a
+// step, and the counts of refused and failed calls equal the Audit counts for the same period and filter (the way Usage does it).
+func TestStepsMatchAudit(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	from, to := usageSeed(t, a)
+	count := func(where string) (n, refused, failed uint64) {
+		q := "SELECT count(), countIf(outcome = 'refused'), countIf(outcome = 'failed') FROM " + stepsTable + " WHERE " + where
+		if err := a.DB.QueryRowContext(ctx, q).Scan(&n, &refused, &failed); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if n, refused, failed := count("1"); n != 15 || refused != 5 || failed != 1 { // the 15 calls that Usage counts: not tools/list, not the guard record
+		t.Errorf("steps: %d calls, %d refused, %d failed; want 15, 5, 1", n, refused, failed)
+	}
+	var protocol uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE tool = 'get_current_time' AND kind = 'mcp' AND outcome = 'ok'").Scan(&protocol); err != nil || protocol != 0 {
+		t.Errorf("a tools/list message is a step: %d %v", protocol, err)
+	}
+	for _, f := range []struct {
+		where string
+		cf    CallFilter
+	}{
+		{"1", CallFilter{}}, {"email = 'bob@example.com'", CallFilter{}}, {"server = 'github'", CallFilter{Server: "github"}}, {"server = 'time'", CallFilter{Server: "time"}},
+		{"tool = 'create_issue'", CallFilter{Tool: "create_issue"}}, {"key_id = 'aaaaaaaaaaaa'", CallFilter{Key: "aaaaaaaaaaaa"}}, {"agent = 'grok-bot'", CallFilter{Agent: "grok-bot"}},
+		{"ingress = 'public'", CallFilter{Ingress: "public"}}, {"identity = 'key'", CallFilter{Identity: "key"}}, {"model = 'gpt-4o'", CallFilter{Model: "gpt-4o"}},
+	} {
+		n, refused, failed := count(f.where)
+		email := ""
+		if strings.HasPrefix(f.where, "email = ") {
+			email = "bob@example.com"
+		}
+		cf := f.cf
+		cf.CallsOnly = true
+		for outcome, got := range map[string]uint64{"": n, "refused": refused, "failed": failed} {
+			c := cf
+			c.Outcome = outcome
+			want, err := a.CountCalls(ctx, email, from, to, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != want {
+				t.Errorf("filter %s, outcome %q: steps %d, Audit %d", f.where, outcome, got, want)
+			}
+		}
+	}
+	// The second part of Usage's rule: the model of a call the gateway refused itself, and a guard record is not a step.
+	var secret, guard uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT countIf(model = 'secret-model'), countIf(kind = 'other' AND server = 'github' AND tool = '') FROM "+stepsTable).Scan(&secret, &guard); err != nil || secret != 1 || guard != 0 {
+		t.Errorf("secret-model %d, guard record %d: %v", secret, guard, err)
+	}
+}
+
+// Sessions: the client session wins over the gap; the gap is 1,800 seconds (more than that starts a session); calls of another
+// actor do not cut a session; the same client ID from two actors is two sessions; a call with an ID and a call without one of
+// one agent do not cut each other into single steps.
+func TestStepsSessionRules(t *testing.T) {
+	a := stepsDB(t)
+	mux := stepsMux(a)
+	m := func(email string, at time.Time, id string) {
+		mcpStep(t, a, at, email, "github", "list", rec{"ambit.session.client": id})
+	}
+	// the client session wins: 2 hours apart, one ID: one session. 1 minute apart, two IDs: two sessions.
+	m("long@x.com", stepsT0, "s1")
+	m("long@x.com", stepsT0.Add(2*time.Hour), "s1")
+	m("two@x.com", stepsT0, "p")
+	m("two@x.com", stepsT0.Add(time.Minute), "q")
+	// the boundary: exactly 1,800 s is one session, 1,801 s and 1,800 s + 1 ns are two
+	m("g1800@x.com", stepsT0, "")
+	m("g1800@x.com", stepsT0.Add(1800*time.Second), "")
+	m("g1801@x.com", stepsT0, "")
+	m("g1801@x.com", stepsT0.Add(1801*time.Second), "")
+	m("g1800ns@x.com", stepsT0, "")
+	m("g1800ns@x.com", stepsT0.Add(1800*time.Second+1), "")
+	// two actors interleaved, no IDs: each is one session
+	for i := 0; i < 3; i++ {
+		m("ia@x.com", stepsT0.Add(time.Duration(10*i)*time.Minute), "")
+		m("ib@x.com", stepsT0.Add(time.Duration(10*i+5)*time.Minute), "")
+	}
+	// the same client ID from two actors: two sessions, never one
+	for _, who := range []string{"d1@x.com", "d2@x.com"} {
+		m(who, stepsT0, "same")
+		m(who, stepsT0.Add(5*time.Minute), "same")
+	}
+	// model calls with an ID and tool calls without, interleaved: two sessions of 3 steps
+	for i := 0; i < 3; i++ {
+		llmStep(t, a, stepsT0.Add(time.Duration(2*i)*time.Minute), "mix@x.com", "mock/echo", rec{"ambit.session.client": "mx"})
+		m("mix@x.com", stepsT0.Add(time.Duration(2*i+1)*time.Minute), "")
+	}
+	ans := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&limit=200", 200)
+	for value, want := range map[string][2]int{"long@x.com": {1, 2}, "two@x.com": {2, 2}, "g1800@x.com": {1, 2}, "g1801@x.com": {2, 2}, "g1800ns@x.com": {2, 2},
+		"ia@x.com": {1, 3}, "ib@x.com": {1, 3}, "d1@x.com": {1, 2}, "d2@x.com": {1, 2}, "mix@x.com": {2, 6}} {
+		if n, steps := sessionCount(ans, value); n != want[0] || steps != want[1] {
+			t.Errorf("%s: %d sessions with %d steps, want %d with %d", value, n, steps, want[0], want[1])
+		}
+	}
+	if len(ans.Sessions) != 14 {
+		t.Errorf("%d sessions, want 14", len(ans.Sessions))
+	}
+	// by client session: the value "same" has two sessions (one for each actor), never one
+	cs := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&by=client-session&limit=200", 200)
+	if n, steps := sessionCount(cs, "same"); n != 2 || steps != 4 {
+		t.Errorf("client ID 'same' from two actors: %d sessions with %d steps, want 2 with 4", n, steps)
+	}
+	// the session with 2 hours between two calls has its two steps and its time range
+	for _, s := range ans.Sessions {
+		if s.Value == "long@x.com" && (s.Start != "2026-12-01T10:00:00.000000000Z" || s.End != "2026-12-01T12:00:00.000000000Z" || s.Source != "client") {
+			t.Errorf("long session: %+v", s)
+		}
+	}
+	// the replay of the gap session ends at the gap
+	for _, s := range ans.Sessions {
+		if s.Value == "g1801@x.com" {
+			r := getJSON[SessionAnswer](t, mux, s.Address, 200)
+			if len(r.Steps) != 1 {
+				t.Errorf("the replay of a session cut by the gap has %d steps, want 1", len(r.Steps))
+			}
+		}
+		if s.Value == "g1800ns@x.com" && s.Start == "2026-12-01T10:00:00.000000000Z" {
+			if r := getJSON[SessionAnswer](t, mux, s.Address, 200); len(r.Steps) != 1 {
+				t.Errorf("1,800 s and 1 ns: the replay has %d steps, want 1", len(r.Steps))
+			}
+		}
+		if s.Value == "g1800@x.com" {
+			if r := getJSON[SessionAnswer](t, mux, s.Address, 200); len(r.Steps) != 2 {
+				t.Errorf("1,800 s: the replay has %d steps, want 2", len(r.Steps))
+			}
+		}
+	}
+}
+
+// Every grouping: one test for each value of by, a small set; the value ” is its own group and no step is dropped.
+func TestStepsEveryGrouping(t *testing.T) {
+	a := stepsDB(t)
+	mux := stepsMux(a)
+	llmStep(t, a, stepsT0, "ana@example.com", "mock/echo", rec{"ambit.session.client": "c1"})
+	mcpStep(t, a, stepsT0.Add(time.Minute), "ana@example.com", "github", "create_issue", rec{"ambit.agent": "grok-bot", "ambit.key_id": "aaaaaaaaaaaa", "ambit.session.mcp": "c2", "ambit.ingress": "public"})
+	mcpStep(t, a, stepsT0.Add(2*time.Minute), "bob@example.com", "crm", "get_row", nil)
+	insertLog(t, a, stepsT0.Add(3*time.Minute), rec{"gen_ai.request.model": "gpt-4o", "jwt.sub": "svc", "http.status": "200", "route": "ambit/llm", "protocol": "llm"})
+	mcpStep(t, a, stepsT0.Add(4*time.Minute), "ana@example.com", "time", "get_time", rec{"ambit.agent": "grok-bot"})
+	want := map[string]map[string]int{ // by -> value -> steps
+		"agent-run":      {"ana@example.com": 1, "grok-bot": 2, "bob@example.com": 1, "svc": 1},
+		"person":         {"ana@example.com": 3, "bob@example.com": 1, "": 1},
+		"agent":          {"grok-bot": 2, "": 3},
+		"key":            {"aaaaaaaaaaaa": 1, "": 4},
+		"client-session": {"c1": 1, "c2": 1, "": 3},
+		"provider":       {"mock": 1, "": 4},
+		"server":         {"github": 1, "crm": 1, "time": 1, "": 2},
+		"tool":           {"github · create_issue": 1, "crm · get_row": 1, "time · get_time": 1, " · ": 2},
+	}
+	// agent-run: the agent, else the key, else the person: step 2 has an agent too, so it is grok-bot's
+	for by, values := range want {
+		ans := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&by="+by+"&limit=200", 200)
+		got, total := map[string]int{}, 0
+		for _, s := range ans.Sessions {
+			got[s.Value] += int(s.Steps)
+			total += int(s.Steps)
+			if s.Group != by {
+				t.Errorf("by %s: a row says group %q", by, s.Group)
+			}
+		}
+		if total != 5 {
+			t.Errorf("by %s: %d steps in all sessions, want 5 (no step dropped or counted twice)", by, total)
+		}
+		for v, n := range values {
+			if got[v] != n {
+				t.Errorf("by %s: value %q has %d steps, want %d (all: %v)", by, v, got[v], n, got)
+			}
+		}
+		for _, s := range ans.Sessions { // every row can be opened
+			if r := getJSON[SessionAnswer](t, mux, s.Address, 200); len(r.Steps) != int(s.Steps) {
+				t.Errorf("by %s, value %q: the list says %d steps, the replay has %d", by, s.Value, s.Steps, len(r.Steps))
+			}
+		}
+	}
+	// kinds, models and servers of a row
+	ans := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&by=person&limit=200", 200)
+	var models, tools uint64
+	for _, s := range ans.Sessions { // ana has a session on each entrance
+		if s.Value == "ana@example.com" {
+			models += s.ModelCalls
+			tools += s.ToolCalls
+		}
+	}
+	if models != 1 || tools != 2 {
+		t.Errorf("ana: %d model calls, %d tool calls", models, tools)
+	}
+	// outcome and q only narrow the list
+	mcpStep(t, a, stepsT0.Add(10*time.Hour), "bob@example.com", "crm", "get_row", rec{"ambit.refusal": "no-rule", "http.status": "403", "error": "denied"})
+	ans = getJSON[SessionsAnswer](t, mux, "/api/sessions?from=2026-12-01&to=2026-12-02&by=person&outcome=refused", 200)
+	if len(ans.Sessions) != 1 || ans.Sessions[0].Value != "bob@example.com" || ans.Sessions[0].Refused != 1 {
+		t.Errorf("outcome=refused: %+v", ans.Sessions)
+	}
+	ans = getJSON[SessionsAnswer](t, mux, "/api/sessions?from=2026-12-01&to=2026-12-02&by=person&q=GROK", 200)
+	if len(ans.Sessions) != 2 || ans.Sessions[0].Value != "ana@example.com" || ans.Sessions[1].Value != "ana@example.com" { // her two sessions with the agent (one on each entrance)
+		t.Errorf("q=GROK: %+v", ans.Sessions)
+	}
+}
+
+// Period and paging: from and to (to is not included), limit, offset, a stable order for sessions with the same end, and a limit
+// that is too large is cut.
+func TestStepsPeriodAndPaging(t *testing.T) {
+	a := stepsDB(t)
+	mux := stepsMux(a)
+	for _, who := range []string{"p3", "p1", "p5", "p2", "p4"} { // the same instant: the order is by value
+		mcpStep(t, a, stepsT0, who+"@x.com", "github", "list", nil)
+	}
+	mcpStep(t, a, stepsT0.Add(-time.Hour), "early@x.com", "github", "list", nil)
+	mcpStep(t, a, stepsT0.Add(time.Hour), "late@x.com", "github", "list", nil)
+	p := qperiod("2026-12-01T10:00:00Z", "2026-12-01T11:00:00Z") // from is included, to is not
+	var all []string
+	for off := 0; off < 5; off += 2 {
+		ans := getJSON[SessionsAnswer](t, mux, fmt.Sprintf("/api/sessions?%s&limit=2&offset=%d", p, off), 200)
+		for _, s := range ans.Sessions {
+			all = append(all, s.Value)
+		}
+		if wantMore := off+2 < 5; ans.HasMore != wantMore || ans.Limit != 2 || ans.Offset != off {
+			t.Errorf("offset %d: hasMore %v limit %d offset %d", off, ans.HasMore, ans.Limit, ans.Offset)
+		}
+	}
+	if want := []string{"p1@x.com", "p2@x.com", "p3@x.com", "p4@x.com", "p5@x.com"}; !slices.Equal(all, want) {
+		t.Errorf("pages: %v, want %v", all, want)
+	}
+	if ans := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+p+"&limit=100000", 200); ans.Limit != 200 {
+		t.Errorf("limit=100000 gives limit %d, want 200", ans.Limit)
+	}
+	if ans := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+qperiod("2026-12-01T09:00:00Z", "2026-12-01T10:00:00Z"), 200); len(ans.Sessions) != 1 || ans.Sessions[0].Value != "early@x.com" {
+		t.Errorf("an hour before: %+v", ans.Sessions) // the step at exactly 10:00:00 is outside to
+	}
+	// the default period is 24 hours back from now
+	mcpStep(t, a, time.Now().Add(-time.Hour), "recent@x.com", "github", "list", nil)
+	if ans := getJSON[SessionsAnswer](t, mux, "/api/sessions", 200); len(ans.Sessions) != 1 || ans.Sessions[0].Value != "recent@x.com" || ans.Outcome != "any" || ans.By != "agent-run" {
+		t.Errorf("default: %+v", ans)
+	}
+	// the limits of the period
+	for path, want := range map[string]int{"/api/sessions?period=30d": 200, "/api/sessions?period=30d&by=server": 400, "/api/sessions?period=7d&by=tool": 200, "/api/sessions?period=7d&by=provider": 200,
+		"/api/sessions?from=2026-11-01&to=2026-11-20&by=person": 200, "/api/sessions?from=2026-10-01&to=2026-12-01": 400, "/api/sessions?period=1y": 400, "/api/sessions?period=7d&from=2026-12-01": 400,
+		"/api/sessions?by=nobody": 400, "/api/sessions?outcome=maybe": 400, "/api/sessions?limit=0": 400, "/api/sessions?offset=-1": 400, "/api/sessions?format=xml": 400,
+		"/api/sessions?from=2026-12-02&to=2026-12-01": 400, "/api/sessions?from=yesterday": 400} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != want {
+			t.Errorf("%s: %d %s, want %d", path, rec.Code, rec.Body, want)
+		}
+	}
+	// the wide groupings set the disk sort (the setting must be accepted by the server)
+	if ans := getJSON[SessionsAnswer](t, mux, "/api/sessions?period=7d&by=server", 200); ans.By != "server" {
+		t.Errorf("by server: %+v", ans)
+	}
+}
+
+// Replay: steps in time order, the guard records join by call ID, a call without them has none, a step with no call ID (a model
+// call) still appears. With all=1 the replay has the other sessions' calls of the same actor in the same minutes, never another actor's.
+func TestStepsReplayAndAll(t *testing.T) {
+	a := stepsDB(t)
+	mux := stepsMux(a)
+	me := "r@x.com"
+	llmStep(t, a, stepsT0, me, "mock/echo", rec{"ambit.session.client": "k1", "gen_ai.usage.input_tokens": "100", "gen_ai.usage.output_tokens": "7"})
+	mcpStep(t, a, stepsT0.Add(time.Second), me, "github", "create_issue", rec{"ambit.session.client": "k1", "ambit.call_id": "c_1"})
+	mcpStep(t, a, stepsT0.Add(2*time.Second), me, "github", "list", rec{"ambit.session.client": "k1", "ambit.call_id": "c_2"})
+	mcpStep(t, a, stepsT0.Add(10*time.Second), me, "crm", "get_row", rec{"ambit.session.client": "k2", "ambit.call_id": "c_3"})
+	llmStep(t, a, stepsT0.Add(20*time.Second), me, "mock/echo", rec{"ambit.session.client": "k2"})
+	mcpStep(t, a, stepsT0.Add(2*time.Minute), me, "crm", "get_row", rec{"ambit.session.client": "k3", "ambit.call_id": "c_4"})        // another minute
+	mcpStep(t, a, stepsT0.Add(5*time.Second), "o@x.com", "github", "list", rec{"ambit.session.client": "k1", "ambit.call_id": "c_5"}) // another actor, the same minute and ID
+	g := func(at time.Duration, m rec) { insertLog(t, a, stepsT0.Add(at), with(rec{"jwt.email": me}, m)) }
+	g(3*time.Second, rec{"ambit.kind": "masking", "ambit.call_id": "c_1", "ambit.masking.count": "3"})
+	g(3*time.Second, rec{"ambit.kind": "injection", "ambit.call_id": "c_1", "ambit.injection.rule": "r1", "ambit.injection.mode": "audit", "ambit.injection.action": "found"})
+	g(3*time.Second, rec{"ambit.kind": "compression", "ambit.call_id": "c_1", "ambit.compress.part": "0", "ambit.compress.mode": "lossless", "ambit.compress.type": "json",
+		"ambit.compress.bytes_in": "9000", "ambit.compress.bytes_out": "4000", "ambit.compress.omitted": "0"})
+	g(13*time.Second, rec{"ambit.kind": "withheld", "ambit.call_id": "c_3", "ambit.withheld.reason": "masking-failed"})
+	g(time.Hour, rec{"ambit.kind": "masking", "ambit.call_id": "c_2", "ambit.masking.count": "9"}) // an hour after its call: not read (the reads end 5 minutes after the last step)
+	list := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&limit=200", 200)
+	var s1 SessionRow
+	for _, s := range list.Sessions {
+		if s.Value == me && s.Start == "2026-12-01T10:00:00.000000000Z" {
+			s1 = s
+		}
+	}
+	if s1.Steps != 3 || s1.ModelCalls != 1 || s1.ToolCalls != 2 || s1.Tokens != 107 {
+		t.Fatalf("session 1: %+v", s1)
+	}
+	r := getJSON[SessionAnswer](t, mux, s1.Address, 200)
+	if len(r.Steps) != 3 || r.Steps[0].Kind != "llm" || r.Steps[0].CallID != "" || r.Steps[0].Guard != nil {
+		t.Fatalf("replay: %+v", r)
+	}
+	if r.Steps[1].CallID != "c_1" || r.Steps[1].Guard == nil || r.Steps[1].Guard.Masking.Count != 3 || r.Steps[1].Guard.Injection.Rules[0] != "r1" ||
+		r.Steps[1].Guard.Compression.BytesIn != 9000 || r.Steps[1].Guard.Withheld != nil {
+		t.Errorf("guard records of c_1: %+v", r.Steps[1].Guard)
+	}
+	if r.Steps[2].Guard != nil || r.Steps[0].Time >= r.Steps[1].Time || r.Steps[1].Time >= r.Steps[2].Time || r.End != "2026-12-01T10:00:02.000000000Z" || r.All || r.Steps[0].InSession != nil {
+		t.Errorf("c_2 has guard records, or the order is wrong: %+v", r)
+	}
+	all := getJSON[SessionAnswer](t, mux, s1.Address+"?all=1", 200)
+	var seen []string
+	var in []bool
+	for _, s := range all.Steps {
+		seen = append(seen, s.Time[17:19]+" "+s.Actor+" "+s.CallID)
+		in = append(in, s.InSession != nil && *s.InSession)
+	}
+	if want := []string{"00 r@x.com ", "01 r@x.com c_1", "02 r@x.com c_2", "10 r@x.com c_3", "20 r@x.com "}; !slices.Equal(seen, want) || !slices.Equal(in, []bool{true, true, true, false, false}) || !all.All {
+		t.Errorf("all=1: %v %v", seen, in)
+	}
+	if all.Steps[3].Guard == nil || all.Steps[3].Guard.Withheld == nil || all.Steps[3].Guard.Withheld.Reason != "masking-failed" {
+		t.Errorf("the withheld record of another session's call: %+v", all.Steps[3].Guard)
+	}
+	// the replay of the other actor has its own step only, with all=1 too
+	o := getJSON[SessionAnswer](t, mux, SessionAddress("agent-run", "o@x.com", stepsT0.Add(5*time.Second))+"?all=1", 200)
+	if len(o.Steps) != 1 || o.Steps[0].CallID != "c_5" {
+		t.Errorf("the other actor: %+v", o.Steps)
+	}
+	// CSV of the replay and of the list
+	rec1 := httptest.NewRecorder()
+	mux.ServeHTTP(rec1, httptest.NewRequest("GET", s1.Address+"?all=1&format=csv", nil))
+	lines := strings.Split(strings.TrimRight(rec1.Body.String(), "\r\n"), "\r\n")
+	if rec1.Code != 200 || !strings.HasPrefix(rec1.Header().Get("Content-Type"), "text/csv") || len(lines) != 2+5 || !strings.HasPrefix(lines[1], `"time","kind","actor"`) ||
+		!strings.Contains(lines[3], `"c_1","true","3","","found: r1","9000","4000"`) {
+		t.Errorf("replay csv: %d %q", rec1.Code, rec1.Body)
+	}
+	rec2 := httptest.NewRecorder()
+	mux.ServeHTTP(rec2, httptest.NewRequest("GET", "/api/sessions?"+stepsDay+"&format=csv", nil))
+	lines = strings.Split(strings.TrimRight(rec2.Body.String(), "\r\n"), "\r\n")
+	if rec2.Code != 200 || len(lines) < 3 || lines[1] != `"group","value","start","end","steps","model_calls","tool_calls","refused","failed","tokens","servers","models","source"` {
+		t.Errorf("list csv: %d %q", rec2.Code, rec2.Body)
+	}
+	for _, p := range []string{s1.Address + "?all=2", s1.Address + "?format=xml", "/api/sessions/nobody/_/2026-12-01T10:00:00Z", "/api/sessions/person/!!!/2026-12-01T10:00:00Z"} {
+		if c := codeOf(mux, p); c != 400 {
+			t.Errorf("%s: %d, want 400", p, c)
+		}
+	}
+	if c := codeOf(mux, SessionAddress("agent-run", me, stepsT0.Add(time.Hour))); c != 404 {
+		t.Errorf("no session starts there: %d", c)
+	}
+}
+
+// Input: q, the group value and the start time hold ' " \ % and a newline; the answer is empty or correct, never an SQL error,
+// and no second statement runs. A person value with + @ / and Unicode round-trips through the address; the CSV guards formulas.
+func TestStepsInjectionAndAddress(t *testing.T) {
+	a := stepsDB(t)
+	mux := stepsMux(a)
+	odd := "o'br\"ien\\%\n+x/y@例え.jp"
+	mcpStep(t, a, stepsT0, odd, "github", "=HYPERLINK(1)", nil)
+	mcpStep(t, a, stepsT0.Add(time.Minute), "plain@x.com", "github", "list", nil)
+	mcpStep(t, a, stepsT0.Add(2*time.Hour), "f@x.com", "=cmd", "x", nil)
+	// a text match: ' " \ % are found in the odd person only (a % or _ is not a pattern); a newline in q is refused with a message
+	for q, want := range map[string]int{`'br"ien\%`: 1, "'": 1, `"`: 1, `\`: 1, "%": 1, "_": 0, `\' OR 1=1 --`: 0, `'; DROP TABLE ` + stepsTable + `; --`: 0, "o'br\"ien\\%\n+x": -1, "a\nb": -1} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/sessions?"+stepsDay+"&by=person&q="+url.QueryEscape(q), nil))
+		var ans SessionsAnswer
+		_ = json.Unmarshal(rec.Body.Bytes(), &ans)
+		if want < 0 {
+			if rec.Code != 400 || !strings.Contains(rec.Body.String(), "control characters") {
+				t.Errorf("q=%q: %d %s, want 400", q, rec.Code, rec.Body)
+			}
+		} else if rec.Code != 200 || len(ans.Sessions) != want {
+			t.Errorf("q=%q: %d, %d sessions, want %d: %s", q, rec.Code, len(ans.Sessions), want, rec.Body)
+		}
+	}
+	var n int
+	if err := a.DB.QueryRowContext(context.Background(), "SELECT count() FROM "+stepsTable).Scan(&n); err != nil || n != 3 {
+		t.Fatalf("the table after the attempts: %d %v", n, err)
+	}
+	ans := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&by=person&limit=200", 200)
+	if len(ans.Sessions) != 3 {
+		t.Fatalf("sessions: %+v", ans.Sessions)
+	}
+	for _, s := range ans.Sessions { // the value comes back through its address; the path segment is base64url text only
+		if r := getJSON[SessionAnswer](t, mux, s.Address, 200); r.Value != s.Value || len(r.Steps) != 1 || r.Steps[0].Email != s.Value {
+			t.Errorf("the address of %q does not give the session back: %+v", s.Value, r)
+		}
+		if _, err := base64.RawURLEncoding.DecodeString(strings.Split(s.Address, "/")[4]); err != nil {
+			t.Errorf("segment of %q: %v", s.Value, err)
+		}
+	}
+	// a group value and a start time with the same characters: no match, never an error
+	for _, v := range []string{odd, odd + `'; DROP TABLE ` + stepsTable + `; --`, "'", "\n", `\`, "%"} {
+		want := 404
+		if v == odd {
+			want = 200
+		}
+		seg := base64.RawURLEncoding.EncodeToString([]byte(v))
+		if c := codeOf(mux, "/api/sessions/person/"+seg+"/2026-12-01T10:00:00.000000000Z"); c != want {
+			t.Errorf("value %q: %d, want %d", v, c, want)
+		}
+	}
+	oddSeg := base64.RawURLEncoding.EncodeToString([]byte(odd))
+	for _, start := range []string{"2026-12-01T10:00:00Z'", "x'; DROP TABLE x; --", "a\nb", "%27", "2026-12-01T10:00:00Z\n", `\`, "..%2f.."} {
+		if c := codeOf(mux, "/api/sessions/person/"+oddSeg+"/"+url.PathEscape(start)); c != 400 {
+			t.Errorf("start %q: %d, want 400", start, c)
+		}
+	}
+	if err := a.DB.QueryRowContext(context.Background(), "SELECT count() FROM "+stepsTable).Scan(&n); err != nil || n != 3 {
+		t.Fatalf("the table after the attempts: %d %v", n, err)
+	}
+	// the CSV guards a formula: in a replay (tool) and in the list (value)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", SessionAddress("person", odd, stepsT0)+"?format=csv", nil))
+	if !strings.Contains(rec.Body.String(), `"'=HYPERLINK(1)"`) {
+		t.Errorf("replay csv: %s", rec.Body)
+	}
+	lst := httptest.NewRecorder()
+	mux.ServeHTTP(lst, httptest.NewRequest("GET", "/api/sessions?"+stepsDay+"&by=tool&format=csv", nil))
+	if !strings.Contains(lst.Body.String(), `"'=cmd · x"`) {
+		t.Errorf("list csv: %s", lst.Body)
+	}
+}
+
+// Admin only: a viewer and an approver get 403, an admin gets 200. The refusals need no ClickHouse.
+func TestStepsAdminOnly(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: NewSessionStore()}
+	var audit *Audit
+	var a *Audit
+	if os.Getenv("AMBIT_TEST_CLICKHOUSE_ADDR") != "" {
+		a = stepsDB(t)
+		mcpStep(t, a, stepsT0, "x@x.com", "github", "list", nil)
+		audit = a
+	} else {
+		audit = &Audit{} // the refusals come before any read
+	}
+	h := NewServer(auth, testSPA, LoginOptions{}, &Catalog{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), Namespace: testNS, Audit: audit})
+	addr := SessionAddress("agent-run", "x@x.com", stepsT0)
+	for _, role := range []string{RoleViewer, RoleApprover} {
+		for _, p := range []string{"/api/sessions?" + stepsDay, addr, "/api/sessions?" + stepsDay + "&format=csv"} {
+			if r := do(t, h, "GET", p, user(auth, "u@example.com", role), nil); r.Code != http.StatusForbidden {
+				t.Errorf("%s %s: %d, want 403", role, p, r.Code)
+			}
+		}
+	}
+	if r := do(t, h, "GET", "/api/sessions?"+stepsDay, nil, nil); r.Code != http.StatusUnauthorized {
+		t.Errorf("no sign-in: %d", r.Code)
+	}
+	if a == nil {
+		return
+	}
+	admin := user(auth, "admin@example.com", RoleAdmin)
+	for _, p := range []string{"/api/sessions?" + stepsDay, addr} {
+		if r := do(t, h, "GET", p, admin, nil); r.Code != 200 {
+			t.Errorf("admin %s: %d %s", p, r.Code, r.Body)
+		}
+	}
+}
+
+// The table keeps the retention of the raw records (whole days, rounded up), and a changed retention applies at the next start.
+func TestStepsRetention(t *testing.T) {
+	a := clickhouseTestDB(t, "steps_test")
+	ctx := context.Background()
+	for _, days := range []int{400, 90} {
+		if err := ensureSteps(ctx, a.DB, days); err != nil {
+			t.Fatal(err)
+		}
+		var ddl string
+		if err := a.DB.QueryRowContext(ctx, "SELECT create_table_query FROM system.tables WHERE database = currentDatabase() AND name = '"+stepsTable+"'").Scan(&ddl); err != nil || !strings.Contains(ddl, fmt.Sprintf("toIntervalDay(%d)", days)) {
+			t.Errorf("TTL for %d days: %v\n%s", days, err, ddl)
+		}
+	}
+	if d, err := RetentionDays("8760h"); err != nil || d != 365 {
+		t.Errorf("evidence.retention 8760h is %d days (%v)", d, err)
+	}
+}
+
+// The backfill: seeded old rows appear; a second run does not add them again; rows that arrive while it runs are counted once; a
+// crash after a batch resumes at the checkpoint; the last 30 days (or the retention) are copied and no more.
+func TestStepsBackfill(t *testing.T) {
+	a := clickhouseTestDB(t, "steps_test")
+	ctx := context.Background()
+	old := stepsGrace
+	stepsGrace = 1500 * time.Millisecond
+	oldLead := stepsLead
+	stepsLead = 0
+	t.Cleanup(func() { stepsGrace, stepsLead = old, oldLead })
+	if err := ensureSteps(ctx, a.DB, 365); err != nil {
+		t.Fatal(err)
+	}
+	cut, _, err := stepsCutover(ctx, a.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := func(name string, at time.Time) {
+		mcpStep(t, a, at, "old@x.com", "github", name, rec{"ambit.call_id": "c_" + name})
+	}
+	cutDay := cut.Truncate(24 * time.Hour)
+	seed("a10s", cut.Add(-10*time.Second))
+	seed("a26h", cutDay.Add(-12*time.Hour)) // yesterday at noon
+	seed("a50h", cutDay.AddDate(0, 0, -2).Add(12*time.Hour))
+	seed("a29d", cutDay.AddDate(0, 0, -29).Add(12*time.Hour))
+	seed("a30d", cutDay.AddDate(0, 0, -30).Add(12*time.Hour))                                               // 30 days back from the cutover need the UTC day 30 days before it: copied
+	seed("a40d", cutDay.AddDate(0, 0, -40).Add(12*time.Hour))                                               // more than 30 days: not copied
+	insertLog(t, a, cut.Add(-3*time.Hour), gwMCP("github", "tools", "tools/list", "old@x.com", "200", nil)) // a protocol message: never a step
+	seed("late", cut.Add(-time.Second))                                                                     // before the cutover, but inserted after the view exists: copied by the backfill, not by the view
+	seed("live1", cut.Add(time.Second))                                                                     // at or after the cutover: the view takes it
+	steps := func() map[string]int {
+		rows, err := a.DB.QueryContext(ctx, "SELECT tool, count() FROM "+stepsTable+" GROUP BY tool")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		out := map[string]int{}
+		for rows.Next() {
+			var k string
+			var n int
+			_ = rows.Scan(&k, &n)
+			out[k] = n
+		}
+		return out
+	}
+	if got := steps(); len(got) != 1 || got["live1"] != 1 { // only the live row is in the table before the backfill
+		t.Fatalf("before the backfill: %v", got)
+	}
+	// rows that arrive while the backfill waits for the cutover day: the live view takes them, the backfill does not copy them
+	done := make(chan error, 1)
+	go func() { done <- a.BackfillSteps(ctx, 365) }()
+	time.Sleep(300 * time.Millisecond)
+	seed("live2", time.Now().UTC().Add(time.Millisecond))
+	seed("a1hlate", cutDay.Add(-time.Hour)) // a record of an earlier day that arrives while the copy waits for the grace: copied too
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"a10s": 1, "a26h": 1, "a50h": 1, "a29d": 1, "a30d": 1, "a1hlate": 1, "late": 1, "live1": 1, "live2": 1}
+	if got := steps(); !equalCounts(got, want) {
+		t.Errorf("after the backfill: %v, want %v", got, want)
+	}
+	if since, filling, ok, err := a.StepsHistory(ctx); err != nil || !ok || filling || since.After(cut.AddDate(0, 0, -29)) {
+		t.Errorf("history: %v %v %v %v", since, filling, ok, err)
+	}
+	// a second run copies nothing
+	if err := a.BackfillSteps(ctx, 365); err != nil {
+		t.Fatal(err)
+	}
+	if got := steps(); !equalCounts(got, want) {
+		t.Errorf("after a second run: %v", got)
+	}
+	// the first day of the copy is written to the state table once, not on every run
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsState+" DELETE WHERE key = '"+stateDone+"' SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.BackfillSteps(ctx, 365); err != nil {
+		t.Fatal(err)
+	}
+	var froms int
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsState+" WHERE key = '"+stateFrom+"'").Scan(&froms); err != nil || froms != 1 {
+		t.Errorf("%d state rows of the first day (%v), want 1", froms, err)
+	}
+	// ... and even a run without the "done" mark replaces the days instead of adding to them
+	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.BackfillSteps(ctx, 365); err != nil {
+		t.Fatal(err)
+	}
+	if got := steps(); !equalCounts(got, want) {
+		t.Errorf("after a re-run without the checkpoint: %v, want %v", got, want)
+	}
+	// a crash after a batch: the day was copied, its checkpoint was not written: the day is replaced. A day with a checkpoint is not read again.
+	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
+		t.Fatal(err)
+	}
+	cs := cut.Format(stepsTimeLayout)
+	day := func(at time.Time) time.Time { return at.Truncate(24 * time.Hour) }
+	if err := stepsStatePut(ctx, a.DB, stateDay, day(cut.AddDate(0, 0, -29)).Format("2006-01-02")+"|"+cs+"|30"); err != nil { // the oldest day is finished
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "DELETE FROM otel_logs WHERE LogAttributes['gen_ai.tool.name'] = 'a29d'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.BackfillSteps(ctx, 365); err != nil {
+		t.Fatal(err)
+	}
+	want2 := map[string]int{"a10s": 1, "a26h": 1, "a50h": 1, "a29d": 1, "a30d": 1, "a1hlate": 1, "late": 1, "live1": 1, "live2": 1} // a29d was not read again: it stays
+	if got := steps(); !equalCounts(got, want2) {
+		t.Errorf("after the resume: %v, want %v", got, want2)
+	}
+	// the retention is shorter than 30 days: only its days are copied
+	if err := ensureSteps(ctx, a.DB, 365); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState+"; "); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "ALTER TABLE "+stepsTable+" DELETE WHERE ts < "+stepsTimeSQL(cut.Format(stepsTimeLayout))+" SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.BackfillSteps(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	if got := steps(); !equalCounts(got, map[string]int{"a10s": 1, "a26h": 1, "a50h": 1, "a1hlate": 1, "late": 1, "live1": 1, "live2": 1}) {
+		t.Errorf("with a retention of 3 days: %v", got)
+	}
+}
+
+func equalCounts(a, b map[string]int) bool {
+	for k, v := range b {
+		if a[k] != v {
+			return false
+		}
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// The cutover is a little after the time of the server: a record of the seconds between reading the time and creating the view
+// is then in the backfill's range, not in neither.
+func TestStepsCutoverLead(t *testing.T) {
+	a := clickhouseTestDB(t, "steps_test")
+	ctx := context.Background()
+	var now time.Time
+	if err := a.DB.QueryRowContext(ctx, "SELECT now64(9, 'UTC')").Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	c, err := time.ParseInLocation(stepsTimeLayout, stepsNow(ctx, a.DB), time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := c.Sub(now.UTC()); d < time.Minute-5*time.Second || d > time.Minute+5*time.Second {
+		t.Errorf("the cutover is %v after the server's time, want about one minute", d)
+	}
+}
+
+// A checkpoint of a copy of fewer days (the retention was raised before the restart) is not used: the older days are copied too.
+func TestStepsCheckpointOfAnotherSpan(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	old, oldLead := stepsGrace, stepsLead
+	stepsGrace, stepsLead = 0, 0
+	t.Cleanup(func() { stepsGrace, stepsLead = old, oldLead })
+	if _, err := a.DB.ExecContext(ctx, "DROP VIEW "+stepsView); err != nil { // stepsDB made the view of the epoch: a new one has a cutover of now
+		t.Fatal(err)
+	}
+	cs := stepsNow(ctx, a.DB)
+	if err := ensureStepsAt(ctx, a.DB, 365, cs); err != nil {
+		t.Fatal(err)
+	}
+	cut, _, err := stepsCutover(ctx, a.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cutDay := cut.Truncate(24 * time.Hour)
+	mcpStep(t, a, cutDay.AddDate(0, 0, -20).Add(12*time.Hour), "old@x.com", "github", "t20d", rec{"ambit.call_id": "c20"})
+	mcpStep(t, a, cutDay.AddDate(0, 0, -1).Add(12*time.Hour), "old@x.com", "github", "t1d", rec{"ambit.call_id": "c1"})
+	if err := stepsStatePut(ctx, a.DB, stateDay, cutDay.AddDate(0, 0, -2).Format("2006-01-02")+"|"+cs+"|3"); err != nil { // a copy of 3 days had reached the day before yesterday
+		t.Fatal(err)
+	}
+	if err := a.BackfillSteps(ctx, 365); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable+" WHERE tool = 't20d'").Scan(&n); err != nil || n != 1 {
+		t.Errorf("the call of 20 days ago: %d copies (%v), want 1", n, err)
+	}
+}
+
+// ClickHouse goes on with an INSERT SELECT after its client has gone. A day is not replaced while such a copy still runs.
+func TestStepsBackfillWaitsForARunningCopy(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.DB.ExecContext(ctx, "INSERT INTO "+stepsTable+" (ts, actor) SELECT now64(9, 'UTC'), 'x' FROM numbers(30) WHERE sleepEachRow(0.1) = 0 SETTINGS max_threads = 1, function_sleep_max_microseconds_per_block = 100000000")
+		done <- err
+	}()
+	time.Sleep(time.Second)
+	day := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := a.backfillDay(ctx, day, day.AddDate(0, 0, 1), false); err == nil || !strings.Contains(err.Error(), "still running") {
+		t.Errorf("a copy runs: backfillDay gave %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.backfillDay(ctx, day, day.AddDate(0, 0, 1), false); err != nil {
+		t.Errorf("after the copy: %v", err)
+	}
+}
+
+// A call without the key (or agent, or email, or any identity) is in the group with the empty value, cut by actor: the empty value
+// alone would join the calls of every actor that lacks it into one session.
+func TestStepsEmptyGroupValueIsCutByActor(t *testing.T) {
+	a := stepsDB(t)
+	mux := stepsMux(a)
+	mcpStep(t, a, stepsT0, "ana@example.com", "github", "t1", nil)
+	mcpStep(t, a, stepsT0.Add(10*time.Minute), "bob@example.com", "github", "t2", nil) // another person, 10 minutes later: not ana's session
+	mcpStep(t, a, stepsT0.Add(11*time.Minute), "ana@example.com", "github", "t4", nil)
+	mcpStep(t, a, stepsT0.Add(time.Hour), "cy@example.com", "github", "t3", rec{"ambit.key_id": "kkkkkkkkkkkk"})
+	insertLog(t, a, stepsT0.Add(2*time.Hour), gwMCP("github", "t5", "tools/call", "", "401", rec{"ambit.identity": "invalid key"})) // no identity at all
+	ans := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&by=key&limit=200", 200)
+	var empty []SessionRow
+	for _, s := range ans.Sessions {
+		if s.Value == "" {
+			empty = append(empty, s)
+		}
+	}
+	if len(ans.Sessions) != 4 || len(empty) != 3 { // ana (2 steps), bob, the unknown caller, and the key
+		t.Fatalf("by key: %+v", ans.Sessions)
+	}
+	for _, s := range empty {
+		r := getJSON[SessionAnswer](t, mux, s.Address, 200)
+		if len(r.Steps) != int(s.Steps) {
+			t.Errorf("session of %s from %s: the list says %d steps, the replay %d", s.Value, s.Start, s.Steps, len(r.Steps))
+		}
+		for _, st := range r.Steps {
+			if st.Actor != r.Steps[0].Actor {
+				t.Errorf("the replay of the empty key has steps of two actors: %+v", r.Steps)
+			}
+		}
+	}
+	// the default list has the call of the caller with no identity too
+	def := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&limit=200", 200)
+	var none int
+	for _, s := range def.Sessions {
+		if s.Value == "" {
+			none += int(s.Steps)
+		}
+	}
+	if none != 1 {
+		t.Errorf("by agent-run: %d steps with no actor, want 1: %+v", none, def.Sessions)
+	}
+}
+
+// The view is replaced when the rules of its SELECT change (a console of an earlier release), and keeps its cutover.
+func TestStepsViewIsReplacedWhenItsRulesChange(t *testing.T) {
+	a := stepsDB(t)
+	ctx := context.Background()
+	cut, cs, err := stepsCutover(ctx, a.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// an older console: another SELECT (here: one that takes nothing) and another revision
+	for _, q := range []string{"ALTER TABLE " + stepsView + " MODIFY QUERY " + stepsSelect(" AND 1 = 0"), "ALTER TABLE " + stepsView + " MODIFY COMMENT '" + stepsCutoverTag + cs + stepsRevTag + "0123456789abcdef'"} {
+		if _, err := a.DB.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mcpStep(t, a, stepsT0, "x@x.com", "github", "before", nil)
+	if err := ensureStepsAt(ctx, a.DB, 365, stepsNow(ctx, a.DB)); err != nil { // the cutover argument is not used: the view exists
+		t.Fatal(err)
+	}
+	mcpStep(t, a, stepsT0.Add(time.Second), "x@x.com", "github", "after", nil)
+	var n int
+	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&n); err != nil || n != 1 {
+		t.Errorf("rows: %d (%v), want 1: the call before the replacement was not stored, the one after is", n, err)
+	}
+	cut2, _, rev, err := stepsCutoverRev(ctx, a.DB)
+	if err != nil || rev != stepsViewRevision() || !cut2.Equal(cut) {
+		t.Errorf("after: cutover %v (was %v), revision %q (%v)", cut2, cut, rev, err)
+	}
+}
+
+// Times that DateTime64(9) cannot hold, or that are after tomorrow, are refused with 400.
+func TestStepsRefusesTimesOutOfRange(t *testing.T) {
+	mux := stepsMux(&Audit{})
+	for _, q := range []string{"from=1900-01-01&to=1900-01-02", "from=2026-12-01&to=2300-01-01", "from=0001-01-01T00:00:00Z&to=2026-12-01"} {
+		if c := codeOf(mux, "/api/sessions?"+q); c != 400 {
+			t.Errorf("%s: %d, want 400", q, c)
+		}
+	}
+	if c := codeOf(mux, "/api/sessions/agent-run/_/0001-01-01T00:00:00.000000000Z"); c != 400 {
+		t.Errorf("a start in the year 1: %d, want 400", c)
+	}
+}
+
+// promptGuard is one word, as in GET /api/audit: the strongest action of any guard.
+func TestStepsPromptGuardIsOneWord(t *testing.T) {
+	a := stepsDB(t)
+	mux := stepsMux(a)
+	llmStep(t, a, stepsT0, "pg@x.com", "mock/echo", rec{"ambit.promptGuard": `["request:regex:allow","request:pii:mask"]`})
+	list := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay, 200)
+	if len(list.Sessions) != 1 {
+		t.Fatalf("%+v", list.Sessions)
+	}
+	if r := getJSON[SessionAnswer](t, mux, list.Sessions[0].Address, 200); len(r.Steps) != 1 || r.Steps[0].PromptGuard != "mask" {
+		t.Errorf("promptGuard: %+v", r.Steps)
+	}
+}

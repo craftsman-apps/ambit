@@ -182,6 +182,25 @@ assert e['AMBIT_KEYS_ENABLED']['value']=='true' and e['AMBIT_KEYS_INACTIVITY_DAY
 assert e['AMBIT_KEYS_DEVICE_SIGNIN']['value']=='true', e
 assert e['AMBIT_POD_NAME']['valueFrom']['fieldRef']['fieldPath']=='metadata.name', e" "console: RollingUpdate maxSurge 0, key settings, pod name"
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set console.replicas=2 >/dev/null 2>&1 || { echo "FAIL chart: console.replicas>1 must be refused"; exit 1; }
+# Notifications: off renders nothing of them; on mounts the Secret as a file (the address is never an env value) and needs the Secret's name.
+check 'e={x["name"] for x in one("Deployment","ambit-console")["spec"]["template"]["spec"]["containers"][0]["env"]}
+assert not any(n.startswith("AMBIT_NOTIFY") for n in e), e' "notifications are off by default"
+! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set notifications.enabled=true >/dev/null 2>&1 || { echo "FAIL chart: notifications.enabled without a Secret must be refused"; exit 1; }
+! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set 'notifications.events={bogus}' >/dev/null 2>&1 || { echo "FAIL chart: an unknown notification event must be refused"; exit 1; }
+helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set notifications.enabled=true,notifications.webhook.existingSecret=hook,notifications.rateLimitPerHour=2 --set-json 'notifications.events=["capture_viewed"]' |
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+d=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='Deployment' and x['metadata']['name']=='ambit-console'][0]['spec']['template']['spec']
+c=d['containers'][0]; e={x['name']:x for x in c['env']}
+assert e['AMBIT_NOTIFY_ENABLED']['value']=='true' and e['AMBIT_NOTIFY_URL_FILE']['value']=='/etc/ambit/notifications/url', e
+assert e['AMBIT_NOTIFY_EVENTS']['value']=='capture_viewed' and e['AMBIT_NOTIFY_RATE_PER_HOUR']['value']=='2', e
+assert all('valueFrom' not in x and 'hook' not in str(x) for n,x in e.items() if n.startswith('AMBIT_NOTIFY')), e
+assert {'name':'notifications','mountPath':'/etc/ambit/notifications','readOnly':True} in c['volumeMounts'], c['volumeMounts']
+assert [v for v in d['volumes'] if v['name']=='notifications'][0]['secret']=={'secretName':'hook','items':[{'key':'url','path':'url'}]}, d['volumes']
+assert any(p['name']=='metrics' for p in c['ports']), c['ports']" || { echo "FAIL chart: notifications render"; exit 1; }
+# An upgrade that keeps old values has no event list: that means every event, not none. A Secret name Kubernetes cannot hold is refused.
+noev=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set notifications.enabled=true,notifications.webhook.existingSecret=hook --set-json 'notifications.events=null')
+grep -q 'AMBIT_NOTIFY_EVENTS, value: "" }' <<<"$noev" || { echo "FAIL chart: no notifications.events list must mean every event"; exit 1; }
+! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set notifications.enabled=true,notifications.webhook.existingSecret=Bad_Name >/dev/null 2>&1 || { echo "FAIL chart: a Secret name that Kubernetes cannot hold must be refused"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --kube-version 1.29.0 >/dev/null 2>&1 || { echo "FAIL chart: Kubernetes < 1.30 must be refused"; exit 1; }
 helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --kube-version v1.30.4-eks-a737599 >/dev/null || { echo "FAIL chart: vendor-suffixed 1.30 must render"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set apiKeys.maxDays=60 >/dev/null 2>&1 || { echo "FAIL chart: maxDays must be 30, 90 or 365"; exit 1; }
@@ -227,6 +246,8 @@ s=yaml.safe_load(one("ConfigMap","ambit-access-log-base")["data"]["spec.yaml"])
 assert s["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"Gateway","name":"ambit"}], s
 assert [x["name"] for x in s["frontend"]["accessLog"]["attributes"]["add"]]==["jwt.email","jwt.groups","jwt.sub","ambit.key_id","ambit.console_test","ambit.identity","ambit.key_prefix","ambit.agent","ambit.agent_mode","ambit.agent_owner_at_issue","ambit.platform_declared","ambit.grant_id","ambit.token_issuer","ambit.router","ambit.session.client","ambit.session.mcp","ambit.request_bytes","ambit.route","ambit.routeReason","ambit.classifier.input_tokens","ambit.classifier.output_tokens"], s
 assert s["frontend"]["accessLog"]["attributes"]["remove"]==["mcp.error.message","mcp.session.id"], s
+ex={x["name"]:x["expression"] for x in s["frontend"]["accessLog"]["attributes"]["add"]}
+assert ex["ambit.session.client"]=="sha256.encode(request.agent.session).substring(0, 16)" and ex["ambit.session.mcp"]=="sha256.encode(mcp.sessionId).substring(0, 16)", ex  # hashed in the gateway: the raw ID is not in its pod log
 assert s["frontend"]["accessLog"]["otlp"]=={"protocol":"GRPC","backendRef":{"name":"ambit-otel-collector","port":4317}}, s' "access-log base ConfigMap, no chart AgentgatewayPolicy ambit-access-log"
 # The collector hashes the session IDs (and the gateway's raw mcp.session.id) before ClickHouse (the raw value is replaced in place, never copied); runtime test: test/collector-session.sh.
 check_qs 'c=yaml.safe_load(one("ConfigMap","ambit-otel-collector")["data"]["config.yaml"])
@@ -237,9 +258,18 @@ for k in ("ambit.session.client","ambit.session.mcp","mcp.session.id"):
     sets=[x for x in st if x.startswith("set(") and f"\"{k}\"" in x]; dels=[x for x in st if x.startswith("delete_key(") and f"\"{k}\"" in x]
     assert len(sets)==1 and sets[0].startswith(f"set(log.attributes[\"{k}\"], Substring(SHA256(log.attributes[\"{k}\"]), 0, 16))"), sets
     assert "IsString(" in sets[0] and "!= \"\"" in sets[0], sets  # an empty value is not hashed
+    assert f"not IsMatch(log.attributes[\"{k}\"], \"^[0-9a-f]{{16}}$\")" in sets[0], sets  # the gateway'"'"'s hash is not hashed again
     assert len(dels)==1 and "^[0-9a-f]{16}$" in dels[0] and "not IsString(" in dels[0], dels  # fail closed: anything but a 16-hex text is deleted' "the collector hashes the session IDs in place and fails closed"
 noev=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set evidence.enabled=false)
 ! grep -q 'name: ambit-access-log-base' <<<"$noev" || { echo "FAIL chart: no access-log base without evidence"; exit 1; }
+# Without evidence the gateway's pod log must still not hold the raw MCP session ID: a small policy replaces it by the hash. With
+# evidence, ambit-access-log (the controller's) does it, and agentgateway uses only one access-log policy per Gateway.
+sl() { helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml "$@"; }
+out=$(sl --set evidence.enabled=false) check 'p=one("AgentgatewayPolicy","ambit-session-log")["spec"]
+assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"Gateway","name":"ambit"}], p
+a=p["frontend"]["accessLog"]["attributes"]
+assert a["remove"]==["mcp.session.id"] and a["add"]==[{"name":"ambit.session.mcp","expression":"sha256.encode(mcp.sessionId).substring(0, 16)"}] and "otlp" not in p["frontend"]["accessLog"], p' "no evidence: the policy ambit-session-log hashes the MCP session ID in the gateway log"
+! grep -q 'name: ambit-session-log' <<<"$(sl --set evidence.enabled=true)" || { echo "FAIL chart: ambit-session-log with evidence.enabled (a second access-log policy)"; exit 1; }
 check_qs 'r=one("Role","ambit-controller")["rules"]
 def can(g,res,verbs): return any(g in x["apiGroups"] and res in x["resources"] and set(verbs)<=set(x["verbs"]) and not x.get("resourceNames") for x in r)
 assert can("","events",["get","list","watch"]), r

@@ -357,6 +357,7 @@ Helm refuses `audit` when `evidence.enabled` is `false`. Only a change of this v
 - Budget counters survive a restart only with an external Valkey that has persistence. The Valkey in the chart has none.
 - `protection.enabled` is `true` if you use MCP servers, for tool pinning and masking of personal data.
 - Turn on `alerts.enabled` if you run the Prometheus Operator. See [Alerts](alerts.md).
+- Turn on `notifications.enabled` to get a message in a team channel when something waits for an admin. Keep the channel outside the control of the console admins. See [Notifications](notifications.md).
 - The console runs as one replica (`console.replicas` must be 1). It is briefly unavailable during an upgrade. LLM and MCP requests keep working.
 - Provider credentials are in Secrets. `Model` objects hold only the Secret name, so they are safe in Git.
 - `access.mode` is `enforce`. `ambit check --production` (P11) warns while audit-only mode is on, with the number of days, and with `--deep` it fails when the audit records do not reach the store.

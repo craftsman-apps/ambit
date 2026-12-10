@@ -95,7 +95,7 @@ data:
         attributes:
           # The text of an MCP server's JSON-RPC error can hold personal data the guard never sees (issue 335):
           # never stored or logged. mcp.error.code stays. mcp.session.id (the gateway's own, raw MCP session ID) is replaced by
-          # ambit.session.mcp below, which the collector hashes: no raw session ID reaches ClickHouse.
+          # ambit.session.mcp below, which is already a hash: the raw ID is neither in this record nor in the gateway's pod log.
           remove: [mcp.error.message, mcp.session.id]
           add:
             {{- $v := include "ambit.identity.validKey" . }}{{ $p := include "ambit.identity.presented" . }}
@@ -129,13 +129,15 @@ data:
             {{- end }}
             # The model name the client asked for (a ModelRouter such as "auto"); gen_ai.request.model is the one that answered.
             - { name: ambit.router, expression: "metadata.ambit_requested_model" }
-            # What groups calls into sessions. Both are text the client or the gateway chose: they prove nothing, and the collector
-            # replaces each by a hash before ClickHouse (files/otel-collector.yaml). ambit.session.client is the agent's own session
+            # What groups calls into sessions. Both are text the client or the gateway chose: they prove nothing. The gateway makes
+            # the hash itself (the first 16 hex characters of SHA-256), so the raw text is in neither this record nor the pod log
+            # (a gateway line has every field of this list). The collector hashes again only a value that is not 16 hex characters
+            # yet (files/otel-collector.yaml). ambit.session.client is the agent's own session
             # header (for example Claude Code's x-claude-code-session-id; agentgateway ignores an ID that is too short or has
             # other characters); ambit.session.mcp is the MCP session of the call. A call with none leaves the
             # attribute out. ambit.request_bytes is the Content-Length header: left out for a chunked request, and the body is never read.
-            - { name: ambit.session.client, expression: "request.agent.session" }
-            - { name: ambit.session.mcp, expression: "mcp.sessionId" }
+            - { name: ambit.session.client, expression: "sha256.encode(request.agent.session).substring(0, 16)" }
+            - { name: ambit.session.mcp, expression: "sha256.encode(mcp.sessionId).substring(0, 16)" }
             - { name: ambit.request_bytes, expression: 'request.headers["content-length"]' }
             # A classifier's label and its reason (set by ambit-router, PR 2); empty for type Rules. These four fields are read only for a
             # request that was routed to a backend, which is after the Gateway's own header removal: a request refused before

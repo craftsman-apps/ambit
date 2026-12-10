@@ -314,8 +314,12 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 			writeErr(w, http.StatusBadRequest, "Give one kind of scope with 1 to 20 values.")
 			return
 		}
+		erased := cc.erasedNotes(r.Context(), scope)
+		if erased == nil {
+			erased = []ErasedNote{}
+		}
 		if cc.Steps == nil {
-			writeJSON(w, http.StatusOK, map[string]any{"available": false, "days": 7})
+			writeJSON(w, http.StatusOK, map[string]any{"available": false, "days": 7, "erased": erased})
 			return
 		}
 		_, wire, err := cc.Windows.identityAndModels(r.Context())
@@ -325,10 +329,10 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 		people, calls, err := cc.Steps.Reach(r.Context(), scope, wire)
 		if err != nil {
 			slog.Warn("capture: reach", "err", err)
-			writeJSON(w, http.StatusOK, map[string]any{"available": false, "days": 7})
+			writeJSON(w, http.StatusOK, map[string]any{"available": false, "days": 7, "erased": erased})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"available": true, "days": 7, "people": people, "calls": calls})
+		writeJSON(w, http.StatusOK, map[string]any{"available": true, "days": 7, "people": people, "calls": calls, "erased": erased})
 	}))
 
 	mux.HandleFunc("POST /api/capture/windows", post(func(w http.ResponseWriter, r *http.Request, s Session) {
@@ -505,28 +509,37 @@ func humanUntil(d time.Duration) string {
 	return fmt.Sprintf("%d days", int(d.Hours()/24))
 }
 
-// erasedInScope refuses a people scope that names a person who was erased: nothing of them is stored again.
-func (cc *CaptureConsole) erasedInScope(ctx context.Context, scope v1.CaptureScope) string {
+// erasedNotes lists the people of a people scope who were erased from capture: nothing of them is stored again.
+func (cc *CaptureConsole) erasedNotes(ctx context.Context, scope v1.CaptureScope) []ErasedNote {
 	if len(scope.People) == 0 || cc.Keys == nil {
-		return ""
+		return nil
 	}
 	byHash, _ := cc.erasedByHash(ctx)
+	var out []ErasedNote
 	for _, p := range scope.People {
 		h, err := cc.Keys.SubjectHash(ctx, p)
 		if err != nil {
 			continue
 		}
 		if e, ok := byHash[h]; ok {
-			when := "an earlier date"
-			if !e.At.IsZero() {
-				when = e.At.UTC().Format("2006-01-02")
-			}
-			by := e.Actor
-			if by == "" {
-				by = "an admin (the record has expired)"
-			}
-			return fmt.Sprintf("%s was erased from capture on %s by %s. Erased people are never captured again.", p, when, by)
+			out = append(out, ErasedNote{Value: p, At: rfc(e.At), By: e.Actor})
 		}
+	}
+	return out
+}
+
+// erasedInScope refuses a people scope that names a person who was erased.
+func (cc *CaptureConsole) erasedInScope(ctx context.Context, scope v1.CaptureScope) string {
+	for _, e := range cc.erasedNotes(ctx, scope) {
+		when := "an earlier date"
+		if e.At != "" {
+			when = e.At[:10]
+		}
+		by := e.By
+		if by == "" {
+			by = "an admin (the record has expired)"
+		}
+		return fmt.Sprintf("%s was erased from capture on %s by %s. Erased people are never captured again.", e.Value, when, by)
 	}
 	return ""
 }

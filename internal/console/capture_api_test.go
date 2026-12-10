@@ -550,6 +550,11 @@ func TestStartRefusesAnErasedPerson(t *testing.T) {
 	if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "erased from capture on 2026-12-01 by sec.lead@corp.example") {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
+	// the reach answer says it before the start does
+	rr := f.req("POST", "/api/capture/reach", ck, map[string]any{"people": []string{capSubject}})
+	if !strings.Contains(rr.Body.String(), `"erased":[{"value":"dev.042@corp.example","at":"2026-12-01T09:00:00Z","by":"sec.lead@corp.example"}]`) {
+		t.Fatalf("%s", rr.Body)
+	}
 	// the window page says it too
 	ws := f.req("GET", "/api/capture/windows", ck, nil)
 	if !strings.Contains(ws.Body.String(), `"erased":[{"value":"dev.042@corp.example","at":"2026-12-01T09:00:00Z","by":"sec.lead@corp.example"}]`) {

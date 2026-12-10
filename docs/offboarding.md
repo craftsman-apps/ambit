@@ -103,6 +103,19 @@ ALTER TABLE otel.ambit_steps_v1 DELETE WHERE email = 'person@example.com' OR act
 
 A refusal that the gateway logged with the token's subject and no email has no email in any of the three places; delete it by `LogAttributes['jwt.sub']`, `subject` and `actor`. The deletion removes these calls from the totals of the Usage and Audit pages and from the Sessions list.
 
+### Erasing a person from capture
+
+Content kept by a [capture window](concepts.md#sessions-and-capture) is also stored data of the person. It expires by itself (`capture.retention`), and an admin can erase one person earlier with `POST /api/capture/erase` (send JSON `{"email": "person@example.com", "reason": "Case 4411"}`; admins only). The console then, in this order:
+
+1. writes the record `erase-started` to the capture audit table. If it cannot, nothing else happens;
+2. marks the person as erased for `ambit-capture`, which stores nothing of them again (a call that was in flight, or a restart, cannot bring them back: the receiver checks the mark again just before each write);
+3. waits 15 seconds for the receiver to read the mark, then deletes the person's rows in `ambit_capture_v1` in every window, and their rows in the Sessions table `ambit_steps_v1`;
+4. writes the proof record `erased` (rows before and after, the hash of the person, the reason; **not** the email) and a copy of it and of `erase-started` to `otel_logs`.
+
+The answer lists what was deleted and the two statements for `otel_logs` and `ambit_calls_daily_v3` shown above, with the person's email in them: the console does not run them, because it has no right to delete from those tables. Run them as an admin of the ClickHouse. If the call fails in the middle, ask again: every step is safe to repeat.
+
+Each capture window has one key pair (not one for each person), so erasing a person deletes their rows and does not destroy a key; the window's key is destroyed when the whole window expires. **Backups.** A backup of your ClickHouse that was made before the erasure still holds the person's sealed rows until the backup expires. The sealed rows can be opened only with the window's private key, which is in a Kubernetes Secret and is destroyed when the window expires; so restoring an old backup after that does not give anyone the content. Until then, treat such backups as holding the content. The Sessions table is filled once from `otel_logs` when it is created; that happens before any capture exists, so it cannot bring erased rows back.
+
 ## Prove it to an auditor: the offboarding export
 
 **Settings → Evidence export → Offboarding** exports the offboarding records of a period as one ZIP file (admins only; see [Evidence exports](compliance.md#evidence-exports)). `offboarding.csv` has one row per record, with three columns from the audit store:

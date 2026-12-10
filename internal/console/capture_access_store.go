@@ -109,6 +109,25 @@ func (s ClickHouseCaptureStore) Rows(ctx context.Context, window string, steps [
 	return scanCaptureRows(rows)
 }
 
+func (s ClickHouseCaptureStore) StepIDs(ctx context.Context, window string, steps []string) ([]string, error) {
+	where, args := stepFilter(steps)
+	rows, err := s.DB.QueryContext(ctx, "SELECT step_id FROM "+capture.CaptureTable+" WHERE `window` = ?"+captureLive+where+" GROUP BY step_id ORDER BY min(ts), step_id",
+		append([]any{window}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 func (s ClickHouseCaptureStore) References(ctx context.Context, window string, want []CaptureRef) ([]CaptureRow, error) {
 	seen := map[CaptureRef]bool{}
 	var pairs []string

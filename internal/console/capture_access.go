@@ -1,7 +1,6 @@
 package console
 
 import (
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/ecdh"
@@ -9,7 +8,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"sort"
@@ -97,6 +98,9 @@ type CaptureAccessStore interface {
 	Count(ctx context.Context, window string, steps []string) (CaptureCount, error)
 	// Rows reads the rows of the selection (not expired), oldest first.
 	Rows(ctx context.Context, window string, steps []string) ([]CaptureRow, error)
+	// StepIDs lists the steps of the selection that have rows (not expired), oldest first. It reads no text: a download reads the rows
+	// of one step at a time, in this order.
+	StepIDs(ctx context.Context, window string, steps []string) ([]string, error)
 	// References reads the stored message that each reference points to (same window, subject and message hash).
 	References(ctx context.Context, window string, want []CaptureRef) ([]CaptureRow, error)
 	// WindowStats returns the views, downloads and deletion proof of every window.
@@ -337,11 +341,14 @@ type AccessStep struct {
 
 // AccessResult is what a successful view or download holds.
 type AccessResult struct {
-	Window   *v1.CaptureWindow
-	Steps    []AccessStep
-	Items    int
-	Bytes    uint64
-	File     []byte // a download: the gzip file, exactly as it is sent
+	Window *v1.CaptureWindow
+	Steps  []AccessStep
+	Items  int
+	Bytes  uint64
+	// A download: the file is not held in memory. Send builds it again, one step at a time, and writes it to w; the bytes are the ones the
+	// record names (Size and SHA256), and Send returns an error when they are not.
+	Send     func(w io.Writer) error
+	Size     int64
 	FileName string
 	SHA256   string
 	Earlier  []CaptureViewRef // a view: who looked at the step before
@@ -439,31 +446,18 @@ func (cc *CaptureConsole) Access(ctx context.Context, req AccessRequest) (*Acces
 		cc.limits.release(admin, id)
 		return nil, e
 	}
+	if req.Download {
+		return cc.download(ctx, downloadJob{req: req, w: &w, priv: priv, sessionSteps: sessionSteps, count: count, admin: admin, caseRef: caseRef, now: now, id: id})
+	}
 	rows, err := cc.Store.Rows(ctx, w.Name, steps)
 	if err != nil {
 		return fail(&AccessError{Status: http.StatusBadGateway, Code: "unavailable", Msg: "The capture store did not answer. Nothing was shown."})
 	}
-	built, err := cc.open(ctx, priv, &w, rows)
+	out, err := cc.open(ctx, priv, &w, rows)
 	if err != nil {
 		return fail(&AccessError{Status: http.StatusBadGateway, Code: "unavailable", Msg: "The stored content could not be opened. Nothing was shown."})
 	}
-	// Steps without stored content stay in a session file, with a reason; the order is the session's.
-	out := built
-	if req.Download && len(sessionSteps) > 0 {
-		out = nil
-		byStep := map[string]AccessStep{}
-		for _, b := range built {
-			byStep[b.Step] = b
-		}
-		for _, s := range sessionSteps {
-			b, ok := byStep[s.SpanID]
-			if !ok || s.SpanID == "" {
-				b = AccessStep{Step: s.SpanID, Parts: []AccessPart{}, Reason: "no content is stored for this step: it is outside the window or its scope, the gateway or the masking kept it out, or it is past its retention"}
-			}
-			out = append(out, b)
-		}
-	}
-	cc.addStepDetails(ctx, &w, out, sessionSteps)
+	cc.addStepDetails(ctx, &w, out, nil)
 	itemCount, byteCount := 0, uint64(0)
 	for _, s := range out {
 		if len(s.Parts) > 0 {
@@ -477,47 +471,236 @@ func (cc *CaptureConsole) Access(ctx context.Context, req AccessRequest) (*Acces
 	if itemCount > count.Items {
 		return fail(accErr(http.StatusConflict, "changed", "The window received new content while it was read. Nothing was shown. Try again."))
 	}
-	if req.Download && (len(out) > cc.fileSteps() || byteCount > cc.fileBytes()) {
-		return fail(accErr(http.StatusRequestEntityTooLarge, "too-large", "The selection grew while it was read and is now over the limit of a file. Download one session at a time instead."))
-	}
 	rec := CaptureAccess{Time: now.UTC(), Actor: admin, Roles: roles(req.Admin), Action: "view", Window: w.Name, Case: caseRef, Address: req.Address, AuthTime: req.FreshAt,
 		Items: uint32(itemCount), Bytes: byteCount, Subjects: uint32(count.Subjects)}
 	for _, s := range out {
 		rec.Steps = append(rec.Steps, s.Step)
 	}
-	rec.SubjectHash, rec.Subject = oneSubject(rows, out)
-	result := &AccessResult{Window: &w, Steps: out, Items: itemCount, Bytes: byteCount}
-	if !req.Download {
-		if res, err := cc.Store.StepViews(ctx, w.Name, req.Step, 5); err == nil { // the earlier views; a failed read only leaves the line out
-			result.Earlier = res
-		}
-	} else {
-		rec.Action, rec.Session, rec.Downloads = "download", req.Session, 1
-		fileID := randomHex(8)
-		name := captureFileName(w.Name, req.Session)
-		file, sum, err := buildCaptureFile(&w, out, admin, now, caseRef, fileID, count.LastExpiry, req.Session)
-		if err != nil {
-			return fail(&AccessError{Status: http.StatusInternalServerError, Code: "unavailable", Msg: "The file could not be built. Nothing was sent."})
-		}
-		rec.FileSHA256 = sum
-		d, _ := json.Marshal(map[string]any{"file": name, "file_id": fileID, "scope": scopeJSON(w.Spec.Scope), "bytes_sent": len(file)})
-		rec.Detail = string(d)
-		result.File, result.FileName, result.SHA256 = file, name, sum
+	subjects := map[string]bool{}
+	for _, r := range rows {
+		subjects[r.SubjectHash] = true
 	}
-	// The record first: when it cannot be written, nothing leaves.
+	rec.SubjectHash, rec.Subject = oneSubject(subjects, firstActor(out))
+	result := &AccessResult{Window: &w, Steps: out, Items: itemCount, Bytes: byteCount}
+	if res, err := cc.Store.StepViews(ctx, w.Name, req.Step, 5); err == nil { // the earlier views; a failed read only leaves the line out
+		result.Earlier = res
+	}
+	if e := cc.record(ctx, rec, &w, admin, itemCount); e != nil {
+		return fail(e)
+	}
+	result.Left = cc.limits.left(admin, cc.hourItems(), now)
+	return result, nil
+}
+
+// record writes the record of a view or a download, and only then lets its copy and its event go. An error means nothing may be shown.
+func (cc *CaptureConsole) record(ctx context.Context, rec CaptureAccess, w *v1.CaptureWindow, admin string, items int) *AccessError {
 	if err := cc.Store.InsertAccess(ctx, rec); err != nil {
-		return fail(&AccessError{Status: http.StatusServiceUnavailable, Code: "record-failed", Msg: "The record of this " + rec.Action + " could not be written, so nothing was shown. Try again when the audit store answers."})
+		return &AccessError{Status: http.StatusServiceUnavailable, Code: "record-failed", Msg: "The record of this " + rec.Action + " could not be written, so nothing was shown. Try again when the audit store answers."}
 	}
 	if cc.Emit != nil {
 		cc.Emit(AccessLogRecord(rec))
 	}
 	ev := notify.CaptureViewed
-	if req.Download {
+	if rec.Action == "download" {
 		ev = notify.CaptureDownloaded
 	}
-	cc.notify(notify.CaptureEvent{Event: ev, Actor: admin, ScopeKind: scopeKind(w.Spec.Scope), Window: w.Name, Items: itemCount})
-	result.Left = cc.limits.left(admin, cc.hourItems(), now)
-	return result, nil
+	cc.notify(notify.CaptureEvent{Event: ev, Actor: admin, ScopeKind: scopeKind(w.Spec.Scope), Window: w.Name, Items: items})
+	return nil
+}
+
+// downloadJob is what a download carries on from the checks of Access.
+type downloadJob struct {
+	req          AccessRequest
+	w            *v1.CaptureWindow
+	priv         *ecdh.PrivateKey
+	sessionSteps []SessionStep
+	count        CaptureCount
+	admin        string
+	caseRef      string
+	now          time.Time
+	id           uint64
+}
+
+// download builds the file twice, one step at a time, so that the console holds one step and not the file (design 3.7). The first pass
+// writes into a hash only: it gives the size, the SHA-256 and the counts for the record. The record is written. The second pass is the
+// one that is sent. Both read the same rows, so the bytes are the same (the gzip header holds no time); when they are not (a step arrived,
+// or a row passed its retention in between), the second pass fails, and the length announced with the file makes the connection fail
+// before the client has a file that the record does not describe.
+func (cc *CaptureConsole) download(ctx context.Context, j downloadJob) (*AccessResult, *AccessError) {
+	w := j.w
+	fail := func(e *AccessError) (*AccessResult, *AccessError) {
+		cc.limits.release(j.admin, j.id)
+		return nil, e
+	}
+	var ids []string // the steps of the file in file order; "" is a step of a session that has no step ID
+	if len(j.sessionSteps) > 0 {
+		for _, s := range j.sessionSteps {
+			ids = append(ids, s.SpanID)
+		}
+	} else {
+		var err error
+		if ids, err = cc.Store.StepIDs(ctx, w.Name, nil); err != nil {
+			return fail(&AccessError{Status: http.StatusBadGateway, Code: "unavailable", Msg: "The capture store did not answer. Nothing was shown."})
+		}
+	}
+	if len(ids) > cc.fileSteps() {
+		return fail(accErr(http.StatusRequestEntityTooLarge, "too-large", "The selection grew while it was read and is now over the limit of a file. Download one session at a time instead."))
+	}
+	spec := captureFileSpec{w: w, priv: j.priv, ids: ids, session: j.req.Session, admin: j.admin, now: j.now, caseRef: j.caseRef, fileID: randomHex(8),
+		lastExpiry: j.count.LastExpiry, meta: cc.stepMeta(ctx, w, ids, j.sessionSteps), placeholders: len(j.sessionSteps) > 0, maxItems: j.count.Items}
+	name := captureFileName(w.Name, j.req.Session)
+	sw := &sumWriter{w: io.Discard, h: sha256.New()}
+	tally, aerr := cc.writeCaptureFile(ctx, spec, sw)
+	if aerr != nil {
+		return fail(aerr)
+	}
+	sum, size := hex.EncodeToString(sw.h.Sum(nil)), sw.n
+	rec := CaptureAccess{Time: j.now.UTC(), Actor: j.admin, Roles: roles(j.req.Admin), Action: "download", Window: w.Name, Case: j.caseRef, Address: j.req.Address, AuthTime: j.req.FreshAt,
+		Items: uint32(tally.items), Bytes: tally.bytes, Subjects: uint32(j.count.Subjects), Session: j.req.Session, Downloads: 1, Steps: tally.steps, FileSHA256: sum}
+	rec.SubjectHash, rec.Subject = oneSubject(tally.subjects, tally.firstActor)
+	d, _ := json.Marshal(map[string]any{"file": name, "file_id": spec.fileID, "scope": scopeJSON(w.Spec.Scope), "bytes_sent": size})
+	rec.Detail = string(d)
+	// The record first: when it cannot be written, nothing leaves.
+	if e := cc.record(ctx, rec, w, j.admin, tally.items); e != nil {
+		return fail(e)
+	}
+	send := func(dst io.Writer) error {
+		out := &sumWriter{w: dst, h: sha256.New()}
+		if _, e := cc.writeCaptureFile(ctx, spec, out); e != nil {
+			return e
+		}
+		if out.n != size || hex.EncodeToString(out.h.Sum(nil)) != sum {
+			return errors.New("the file changed between the record and the sending")
+		}
+		return nil
+	}
+	return &AccessResult{Window: w, Items: tally.items, Bytes: tally.bytes, Send: send, Size: size, FileName: name, SHA256: sum, Left: cc.limits.left(j.admin, cc.hourItems(), j.now)}, nil
+}
+
+// sumWriter writes on and counts and hashes what passes.
+type sumWriter struct {
+	w io.Writer
+	h interface {
+		io.Writer
+		Sum([]byte) []byte
+	}
+	n int64
+}
+
+func (s *sumWriter) Write(p []byte) (int, error) {
+	n, err := s.w.Write(p)
+	s.h.Write(p[:n])
+	s.n += int64(n)
+	return n, err
+}
+
+// captureFileSpec is everything that makes the bytes of one file; two passes with the same spec give the same file.
+type captureFileSpec struct {
+	w            *v1.CaptureWindow
+	priv         *ecdh.PrivateKey
+	ids          []string
+	session      string
+	admin        string
+	now          time.Time
+	caseRef      string
+	fileID       string
+	lastExpiry   time.Time
+	meta         map[string]SessionStep
+	placeholders bool // a session: a step without stored content stays in the file with a reason
+	maxItems     int  // what the count said: more items than this means the window changed
+}
+
+// fileTally is what one pass counted, for the record.
+type fileTally struct {
+	items      int
+	bytes      uint64
+	steps      []string
+	subjects   map[string]bool
+	firstActor string
+}
+
+// writeCaptureFile writes the file: JSON lines in gzip. Line 1 is the header; each later line is one step. Each step is read, opened,
+// written and dropped, so the memory is one step (up to its parts; one text is at most 8 MiB), not the file. The text is exactly what is
+// stored (masked); there is no way to ask for anything else. The gzip header holds no time and no name, so the same input gives the
+// same bytes.
+func (cc *CaptureConsole) writeCaptureFile(ctx context.Context, f captureFileSpec, out io.Writer) (*fileTally, *AccessError) {
+	unavailable := func(msg string) (*fileTally, *AccessError) {
+		return nil, &AccessError{Status: http.StatusBadGateway, Code: "unavailable", Msg: msg}
+	}
+	zw, _ := gzip.NewWriterLevel(out, gzip.BestCompression)
+	enc := json.NewEncoder(zw)
+	enc.SetEscapeHTML(false)
+	until := f.lastExpiry
+	if until.IsZero() {
+		until = f.w.Spec.End.Time.Add(f.w.Spec.Retention.Duration)
+	}
+	header := map[string]any{
+		"type": "header", "window": f.w.Name, "scope": scopeJSON(f.w.Spec.Scope), "downloaded_by": f.admin, "downloaded_at": f.now.UTC().Format(time.RFC3339),
+		"case": f.caseRef, "file_id": f.fileID, "steps": len(f.ids), "retention_ends": until.UTC().Format("2006-01-02"),
+		"note": "masked as stored; you must delete this copy when the retention ends: " + until.UTC().Format("2006-01-02"),
+	}
+	if f.session != "" {
+		header["session"] = f.session
+	}
+	if err := enc.Encode(header); err != nil {
+		return unavailable("The file could not be written. Nothing was sent.")
+	}
+	t := &fileTally{subjects: map[string]bool{}}
+	for _, id := range f.ids {
+		var st AccessStep
+		found := false
+		if id != "" {
+			rows, err := cc.Store.Rows(ctx, f.w.Name, []string{id})
+			if err != nil {
+				return unavailable("The capture store did not answer. Nothing was shown.")
+			}
+			steps, err := cc.open(ctx, f.priv, f.w, rows)
+			if err != nil {
+				return unavailable("The stored content could not be opened. Nothing was shown.")
+			}
+			if len(steps) > 0 {
+				st, found = steps[0], true
+			}
+			for _, r := range rows {
+				t.subjects[r.SubjectHash] = true
+			}
+		}
+		if !found {
+			if !f.placeholders {
+				return nil, accErr(http.StatusConflict, "changed", "The window changed while the file was built. Nothing was sent. Try again.")
+			}
+			st = AccessStep{Step: id, Parts: []AccessPart{}, Reason: "no content is stored for this step: it is outside the window or its scope, the gateway or the masking kept it out, or it is past its retention"}
+		}
+		applyStepDetails(f.meta, &st)
+		if len(st.Parts) > 0 {
+			t.items++
+		}
+		for _, p := range st.Parts {
+			t.bytes += uint64(p.Bytes)
+		}
+		if t.items > f.maxItems {
+			return nil, accErr(http.StatusConflict, "changed", "The window received new content while it was read. Nothing was shown. Try again.")
+		}
+		if t.bytes > cc.fileBytes() {
+			return nil, accErr(http.StatusRequestEntityTooLarge, "too-large", "The selection grew while it was read and is now over the limit of a file. Download one session at a time instead.")
+		}
+		if t.firstActor == "" {
+			t.firstActor = st.Actor
+		}
+		t.steps = append(t.steps, st.Step)
+		line := map[string]any{"type": "step", "step": st.Step, "ts": st.Time, "kind": st.Kind, "actor": st.Actor, "server": st.Server, "tool": st.Tool, "model": st.Model,
+			"outcome": st.Outcome, "call_id": st.CallID, "parts": st.Parts}
+		if len(st.Parts) == 0 {
+			line["reason"] = st.Reason
+		}
+		if err := enc.Encode(line); err != nil {
+			return unavailable("The file could not be written. Nothing was sent.")
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return unavailable("The file could not be written. Nothing was sent.")
+	}
+	return t, nil
 }
 
 // notify sends a capture event; a console without notifications has no notifier.
@@ -535,21 +718,14 @@ func roles(s Session) string {
 }
 
 // oneSubject names the person of the selection when it holds one: the hash from the rows, the email from the step's details.
-func oneSubject(rows []CaptureRow, steps []AccessStep) (hash, subject string) {
-	seen := map[string]bool{}
-	for _, r := range rows {
-		seen[r.SubjectHash] = true
-		hash = r.SubjectHash
-	}
-	if len(seen) != 1 {
+func oneSubject(subjects map[string]bool, actor string) (hash, subject string) {
+	if len(subjects) != 1 {
 		return "", ""
 	}
-	for _, s := range steps {
-		if s.Actor != "" {
-			return hash, s.Actor
-		}
+	for h := range subjects {
+		hash = h
 	}
-	return hash, ""
+	return hash, actor
 }
 
 // open decrypts the rows into steps. Rows that point to an earlier message get the text of that message.
@@ -646,31 +822,49 @@ func (cc *CaptureConsole) openText(priv *ecdh.PrivateKey, window string, r Captu
 	return strings.ToValidUTF8(string(text), "�"), nil
 }
 
-// addStepDetails fills what the Sessions table knows about each step (time, kind, actor, tool, outcome). A step that the table does not
-// know keeps what the capture row says.
-func (cc *CaptureConsole) addStepDetails(ctx context.Context, w *v1.CaptureWindow, steps []AccessStep, known []SessionStep) {
+// stepMeta reads what the Sessions table knows about the steps (time, kind, actor, tool, outcome), by step ID. A step that the table does
+// not know keeps what the capture row says.
+func (cc *CaptureConsole) stepMeta(ctx context.Context, w *v1.CaptureWindow, ids []string, known []SessionStep) map[string]SessionStep {
 	meta := map[string]SessionStep{}
 	for _, s := range known {
 		meta[s.SpanID] = s
 	}
-	if len(known) == 0 && cc.Steps != nil && len(steps) > 0 {
-		ids := make([]string, 0, len(steps))
-		for _, s := range steps {
-			ids = append(ids, s.Step)
-		}
+	if len(known) == 0 && cc.Steps != nil && len(ids) > 0 {
 		if got, err := cc.Steps.StepsBySpan(ctx, ids, w.Spec.Start.Time.Add(-time.Minute), w.Spec.End.Time.Add(time.Hour)); err == nil {
 			meta = got
 		}
 	}
-	for i := range steps {
-		if m, ok := meta[steps[i].Step]; ok {
-			s := &steps[i]
-			s.Time, s.Kind, s.Actor, s.Server, s.Tool, s.Model, s.Outcome = m.Time, m.Kind, cmpOrStr(m.Email, m.Actor), m.Server, m.Tool, m.Model, m.Outcome
-			if m.CallID != "" {
-				s.CallID = m.CallID
-			}
+	return meta
+}
+
+func applyStepDetails(meta map[string]SessionStep, s *AccessStep) {
+	if m, ok := meta[s.Step]; ok {
+		s.Time, s.Kind, s.Actor, s.Server, s.Tool, s.Model, s.Outcome = m.Time, m.Kind, cmpOrStr(m.Email, m.Actor), m.Server, m.Tool, m.Model, m.Outcome
+		if m.CallID != "" {
+			s.CallID = m.CallID
 		}
 	}
+}
+
+// addStepDetails fills the details of the steps of a view.
+func (cc *CaptureConsole) addStepDetails(ctx context.Context, w *v1.CaptureWindow, steps []AccessStep, known []SessionStep) {
+	ids := make([]string, 0, len(steps))
+	for _, s := range steps {
+		ids = append(ids, s.Step)
+	}
+	meta := cc.stepMeta(ctx, w, ids, known)
+	for i := range steps {
+		applyStepDetails(meta, &steps[i])
+	}
+}
+
+func firstActor(steps []AccessStep) string {
+	for _, s := range steps {
+		if s.Actor != "" {
+			return s.Actor
+		}
+	}
+	return ""
 }
 
 func cmpOrStr(a, b string) string {
@@ -709,46 +903,6 @@ func captureFileName(window, session string) string {
 	return "ambit-capture-" + window + "-" + part + ".jsonl.gz"
 }
 
-// buildCaptureFile makes the download: JSON lines, gzip. Line 1 is the header; each later line is one step. The text is exactly what is
-// stored (masked); there is no way to ask for anything else. The gzip header holds no time and no name, so the same input gives the
-// same bytes and the SHA-256 of the record is the SHA-256 of the file.
-func buildCaptureFile(w *v1.CaptureWindow, steps []AccessStep, admin string, now time.Time, caseRef, fileID string, lastExpiry time.Time, session string) ([]byte, string, error) {
-	until := lastExpiry
-	if until.IsZero() {
-		until = w.Spec.End.Time.Add(w.Spec.Retention.Duration)
-	}
-	var out bytes.Buffer
-	zw, _ := gzip.NewWriterLevel(&out, gzip.BestCompression) // the lines go straight into gzip: no second copy of the text
-	enc := json.NewEncoder(zw)
-	enc.SetEscapeHTML(false)
-	header := map[string]any{
-		"type": "header", "window": w.Name, "scope": scopeJSON(w.Spec.Scope), "downloaded_by": admin, "downloaded_at": now.UTC().Format(time.RFC3339),
-		"case": caseRef, "file_id": fileID, "steps": len(steps), "retention_ends": until.UTC().Format("2006-01-02"),
-		"note": "masked as stored; you must delete this copy when the retention ends: " + until.UTC().Format("2006-01-02"),
-	}
-	if session != "" {
-		header["session"] = session
-	}
-	if err := enc.Encode(header); err != nil {
-		return nil, "", err
-	}
-	for _, s := range steps {
-		line := map[string]any{"type": "step", "step": s.Step, "ts": s.Time, "kind": s.Kind, "actor": s.Actor, "server": s.Server, "tool": s.Tool, "model": s.Model,
-			"outcome": s.Outcome, "call_id": s.CallID, "parts": s.Parts}
-		if len(s.Parts) == 0 {
-			line["reason"] = s.Reason
-		}
-		if err := enc.Encode(line); err != nil {
-			return nil, "", err
-		}
-	}
-	if err := zw.Close(); err != nil {
-		return nil, "", err
-	}
-	sum := sha256.Sum256(out.Bytes())
-	return out.Bytes(), hex.EncodeToString(sum[:]), nil
-}
-
 // scopeKind is people, groups, agents, servers or models.
 func scopeKind(s v1.CaptureScope) string {
 	kind, _ := scopeKindValues(s)
@@ -780,4 +934,49 @@ func scopeJSON(s v1.CaptureScope) map[string]any {
 // no text, no subject, no case reference and no free text of the admin (a stop reason): the audit table has them.
 func AccessLogRecord(a CaptureAccess) *logspb.LogRecord {
 	return ProofRecord(CaptureProof{Time: a.Time, Action: a.Action, Window: a.Window, Actor: a.Actor})
+}
+
+// sendReader lets http.ServeContent send a file that is built while it is read: Read runs the build through a pipe, and Seek answers
+// the size (ServeContent asks for it once, before it reads). Only reading from the start is possible.
+type sendReader struct {
+	pr   *io.PipeReader
+	size int64
+	err  error
+	done chan struct{}
+}
+
+func newSendReader(send func(io.Writer) error, size int64) *sendReader {
+	pr, pw := io.Pipe()
+	r := &sendReader{pr: pr, size: size, done: make(chan struct{})}
+	go func() {
+		defer close(r.done)
+		r.err = send(pw)
+		pw.CloseWithError(r.err) // nil closes with io.EOF
+	}()
+	return r
+}
+
+func (r *sendReader) Read(p []byte) (int, error) { return r.pr.Read(p) }
+
+func (r *sendReader) Seek(offset int64, whence int) (int64, error) {
+	switch {
+	case whence == io.SeekEnd && offset == 0:
+		return r.size, nil
+	case whence == io.SeekStart && offset == 0:
+		return 0, nil
+	}
+	return 0, errors.New("the file is sent from its start only")
+}
+
+// Close stops the build (the client went away) and waits for it.
+func (r *sendReader) Close() error {
+	r.pr.Close()
+	<-r.done
+	return nil
+}
+
+// Err is what the build ended with; call it after Close.
+func (r *sendReader) Err() error {
+	<-r.done
+	return r.err
 }

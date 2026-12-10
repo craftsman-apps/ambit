@@ -209,3 +209,30 @@ func insertLogs(t *testing.T, a *Audit, rows []logRow) {
 		t.Fatal(err)
 	}
 }
+
+// A page of sessions with long names is read in several detail queries: no query takes more keys than the limit, none is empty, and no key is lost.
+func TestDetailChunk(t *testing.T) {
+	long := strings.Repeat("x", 700)
+	var keys []sessionKey
+	for i := range 200 {
+		keys = append(keys, sessionKey{grp: fmt.Sprintf("crm · %s%03d", long, i), ingress: "private", pact: "ana@example.com"})
+	}
+	n, parts := 0, 0
+	for rest := keys; len(rest) > 0; parts++ {
+		c := detailChunk(rest)
+		if c < 1 || c > sessionsDetailChunk {
+			t.Fatalf("chunk of %d keys", c)
+		}
+		n, rest = n+c, rest[c:]
+	}
+	if n != 200 || parts < 4 {
+		t.Fatalf("%d keys in %d queries; long names must be split", n, parts)
+	}
+	short := make([]sessionKey, sessionsMaxLimit+5)
+	if c := detailChunk(short); c < 1 || c > sessionsDetailChunk {
+		t.Fatalf("short keys: chunk of %d", c)
+	}
+	if detailChunk(nil) != 0 {
+		t.Fatal("no keys, no chunk")
+	}
+}

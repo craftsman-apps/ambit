@@ -473,7 +473,8 @@ func (a *Audit) sessionsList(w http.ResponseWriter, r *http.Request, _ Session) 
 // the table; the others are in the same bounds.
 func sessionsSettings(comment string) clickhouse.Settings {
 	return clickhouse.Settings{"max_execution_time": 60, "log_comment": comment,
-		"max_bytes_before_external_sort": 64 << 20, "max_bytes_before_external_group_by": 64 << 20, "max_threads": 2}
+		"max_bytes_before_external_sort": 64 << 20, "max_bytes_before_external_group_by": 64 << 20, "max_threads": 2,
+		"join_default_strictness": "ALL"} // the joins match every row of the other side: a profile with ANY would drop sessions
 }
 
 // sessions runs sessionsSQL (or, for provider, server and tool, sessionsWide). It asks for one row more than limit to tell if another page exists.
@@ -630,7 +631,24 @@ GROUP BY pg.i, pg.grp, pg.ingress, pg.pact, pg.cs
 ORDER BY pg.i`
 
 // sessionsDetailChunk is the number of sessions of one detail query: a page of the JSON list at most; the CSV (10,000 sessions) is read in pages.
-const sessionsDetailChunk = sessionsMaxLimit
+// sessionsDetailBytes is the size of the keys of one detail query, estimated with the text of each key: ClickHouse reads a parameter of the
+// HTTP request up to 128 KiB, and a value is written with escapes, so the limit is a quarter of that (long tool names would pass it with 200 sessions).
+const (
+	sessionsDetailChunk = sessionsMaxLimit
+	sessionsDetailBytes = 32 << 10
+)
+
+// detailChunk is the number of the first keys that one detail query takes: at most sessionsDetailChunk, and at least one.
+func detailChunk(keys []sessionKey) int {
+	size := 0
+	for i, k := range keys {
+		size += len(k.grp) + len(k.ingress) + len(k.pact) + len(k.cs) + 64
+		if i >= sessionsDetailChunk || (i > 0 && size > sessionsDetailBytes) {
+			return i
+		}
+	}
+	return len(keys)
+}
 
 // sessionsWide is the list for provider, server and tool: two queries, so that the sums (the servers, the models, the tokens) are not kept for every
 // session of the period but are made only for the sessions of the page. The first finds the sessions (sessionsWideSQL), the second sums them
@@ -690,7 +708,7 @@ func (a *Audit) sessionsWide(ctx context.Context, by string, g sessionGroup, fro
 	}
 	out := make([]SessionRow, 0, len(keys))
 	for len(keys) > 0 { // a session that the second query does not find (its steps are gone, for example by the retention between the two queries) is left out
-		n := min(len(keys), sessionsDetailChunk)
+		n := detailChunk(keys)
 		rows, err := a.sessionsDetail(ctx, by, g, keys[:n])
 		if err != nil {
 			return nil, false, err

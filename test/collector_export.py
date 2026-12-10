@@ -272,7 +272,7 @@ RC = {"receivers": {"otlp": {"protocols": {"grpc": {"endpoint": "0.0.0.0:4317"}}
       "service": {"telemetry": {"metrics": {"level": "none"}}, "pipelines": {"logs": {"receivers": ["otlp"], "exporters": ["file"]}}}}
 (W / "recv").mkdir(); os.chmod(W / "recv", 0o777); (W / "recv/config.yaml").write_text(yaml.safe_dump(RC)); (W / "recv/recv.jsonl").write_text(""); os.chmod(W / "recv/recv.jsonl", 0o666)
 gp = port(); img = render()[1]["spec"]["template"]["spec"]["containers"][0]["image"]
-sh("docker", "run", "-d", "--name", "ambit-export-recv", "--user", f"{os.getuid()}:{os.getgid()}", "-p", f"127.0.0.1:{gp}:4317", "-v", f"{W/'recv'}:/w", img, "--config=/w/config.yaml"); containers.append("ambit-export-recv")
+sh("docker", "run", "-d", "--name", "ambit-export-recv", "--user", f"{os.getuid()}:{os.getgid()}", "-p", f"{gp}:4317", "-v", f"{W/'recv'}:/w", img, "--config=/w/config.yaml"); containers.append("ambit-export-recv")
 cm, dep, _ = render("evidence.export.otlp.enabled=true", f"evidence.export.otlp.endpoint={HOST}:{gp}", "evidence.export.otlp.tls.insecure=true")
 c = yaml.safe_load(cm["data"]["config.yaml"]); check("otlp/export" in c["exporters"] and "logs/export" in c["service"]["pipelines"], "grpc export in the render")
 s5 = None

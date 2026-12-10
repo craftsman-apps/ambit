@@ -13,6 +13,12 @@ const PHONE = { width: 390, height: 844 };
 const MODEL = `/sessions/agent-run/${b64("release-bot")}/2026-12-07T09:14:02.000123456Z`;
 const TOOLS = `/sessions/agent-run/${b64("release-bot")}/2026-12-07T09:14:05.007123456Z`;
 const TRIAGE = `/sessions/agent-run/${b64("triage-agent")}/2026-12-07T07:30:40.000123456Z`;
+// A page opened by an address that is not localhost or https (the test cluster is http://console.localtest.me:8080) has no navigator.clipboard,
+// and the permission grant does not give it one: the tests use a clipboard of their own that keeps the last text.
+const fakeClipboard = (page: Page) => page.addInitScript(() => {
+  let text = "";
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => { text = t; }, readText: async () => text } });
+});
 async function open(page: Page, path: string, s: MockState = {}, size = { width: 1280, height: 1000 }) {
   await page.setViewportSize(size);
   const seen = await mockSessions(page, s);
@@ -123,7 +129,7 @@ test("the switch is on by default, is on every replay and its state is in the ad
 });
 
 test("Copy link: the copied link opens the same replay in a new page; it holds the group, the value and the start, never a key", async ({ page, context }) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await fakeClipboard(page);
   await open(page, `${TOOLS}?all=0`);
   await page.getByRole("button", { name: "Copy link", exact: true }).click();
   await expect(page.getByTestId("replay-note")).toHaveText("Link copied.");
@@ -222,8 +228,8 @@ test("phone: no sideways scroll, controls at least 44 px, light and dark pass ax
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
 
-test("the switch value in the address is only 0 or 1: a key there is removed at once and never copied", async ({ page, context }) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+test("the switch value in the address is only 0 or 1: a key there is removed at once and never copied", async ({ page }) => {
+  await fakeClipboard(page);
   const seen = await open(page, `${TOOLS}?all=ambit_abcdefghijklmnopqrstuvwxyz`);
   await expect(page).not.toHaveURL(/ambit_/);
   await expect(steps(page).first()).toBeVisible();

@@ -129,7 +129,7 @@ Answers `200` with JSON, `400` for a wrong parameter, `503` while the table does
 | `limit`, `offset` | 1 to 200 (default 50; a larger value is cut to 200), and the sessions to skip |
 | `format` | `json` (default) or `csv` |
 
-The answer has `period`, `by`, `outcome`, `limit`, `offset`, `hasMore` (another page exists; there is no total), `since` (the first time the table covers) and `filling` (`true` while the [one-time copy](#where-sessions-are-stored) of older calls still runs), and `sessions`, newest end first (equal ends: by value). Each session has:
+The answer has `period`, `by`, `outcome`, `limit`, `offset`, `hasMore` (another page exists; there is no total), `since` (the first time the table covers) `filling` (`true` while the [one-time copy](#where-sessions-are-stored) of older calls still runs), `cardFieldsMissing` (only present, and `true`, when the console could not read the card fields of the page, see below) and `sessions`, newest end first (equal ends: by value). Each session has:
 
 | Field | Meaning |
 |---|---|
@@ -144,9 +144,11 @@ The answer has `period`, `by`, `outcome`, `limit`, `offset`, `hasMore` (another 
 | `ingress` | `private` or `public`: the entrance of the calls (a call that logged no entrance is `private`) |
 | `agent`, `agentMode`, `person` | The first agent of the session (empty when no call has one), whom it acts for (`itself` or `person`; empty when unknown, and for calls from before the upgrade) and the email of the first call that has one (empty when the agent acts as itself: the email of its service account is not a person) |
 | `platform` | The platform that the agent's owner declared (Ambit does not check it), from the first call that has one |
-| `clientProgram` | `claude-code`, `opencode` or `codex` when the client session ID told it (see `ambit.session.program`), else empty. The page shows it as "Claude Code session", "Codex session" or "opencode session", else "Client session" |
+| `clientProgram` | `claude-code`, `opencode` or `codex` when the client session ID told it (see `ambit.session.program`), else empty (the API passes no other value, whatever the table holds). The page shows it as "Claude Code session", "Codex session" or "opencode session", else "Client session" |
 | `guard` | `masked`, `withheld`, `injection` and `compressed`: the number of calls of the session that have a record of that kind from the guard (masking, a withheld result, an injection finding of any action, compression). The same records and the same rule as in the replay: a record counts only when it names the same email as its call. A record delivered twice counts once |
 | `calls` | 12 counts: the calls of the session in 12 equal parts of its time, from the first to the last call. They add up to `steps` |
+
+The fields from `agent` to `calls` come from one more query, for the sessions of the page only. If that query fails (a time-out, for example), the list is still answered: the sessions and all their other fields are there, `cardFieldsMissing` is `true`, and `agent`, `agentMode`, `person`, `platform`, `clientProgram` are empty and `guard` and `calls` are absent (an absent count is not a zero). The page says so once.
 
 `format=csv` gives the table as CSV with a first line that names the period and the filters. Columns: `group`, `value`, `start`, `end`, `steps`, `model_calls`, `tool_calls`, `refused`, `failed`, `tokens`, `servers`, `models`, `source` (names joined with `; `), `input_tokens`, `output_tokens` and `ingress`. The CSV has none of the other fields (agent, person, platform, program, guard, calls): they cost one more query, which the JSON list runs only for the sessions of its page. A CSV has at most 10,000 rows (`limit` up to 10,000, default 10,000); a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, as in the [evidence exports](compliance.md#evidence-exports).
 

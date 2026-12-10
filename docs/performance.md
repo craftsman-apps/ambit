@@ -165,14 +165,14 @@ All three are under the limits (8 s and 600 MiB) with room, so the longest perio
 
 The same three lists for 7 days with a search, with the filters on one step, and as CSV (all sessions, up to 10,000), measured the same way (median of 3, whole request; `limit=200` except the CSV; a search `q=user1` with `outcome=refused`; the filters `server=github` and `reason=no-rule`):
 
-| Case | `provider` | `server` | `tool` | Memory (the highest query) |
+| Case | `provider` | `server` | `tool` | Memory of the list query, first run (MiB) |
 |---|---|---|---|---|
-| search and outcome | 2.40 s | 2.20 s | 2.74 s | 90 / 83 / 112 MiB |
-| filters on one step | 1.71 s | 1.38 s | 1.95 s | 83 / 82 / 99 MiB |
-| CSV, three detail queries at a time | 4.35 s | 4.00 s | 4.44 s | 82 / 84 / 129 MiB |
-| CSV, one detail query at a time (first measurement) | 7.95 s | 7.34 s | 8.81 s | 82 / 84 / 131 MiB |
+| search and outcome | 2.40 s | 2.20 s | 2.74 s | 86 / 80 / 107 |
+| filters on one step | 1.71 s | 1.38 s | 1.95 s | 79 / 78 / 95 |
+| CSV, three detail queries at a time | 4.35 s | 4.00 s | 4.44 s | 78 / 80 / 124 |
+| CSV, one detail query at a time (first measurement) | 7.95 s | 7.34 s | 8.81 s | 79 / 80 / 125 |
 
-The CSV of a list takes 1 query for the sessions and 50 or more for the sums (200 sessions each, or fewer when their names are long): one after the other they took 5 s, with `tool` over the limit of 8 s, so the list runs three at a time (`sessionsDetailParallel`), each of about 30 MiB. In the second measurement 2 of the 360 requests were stopped by ClickHouse because the whole server was at its memory limit of 1.2 GiB (one was a list by `key`, which this change does not touch, one was the search by `server`); the medians are of the other runs.
+The CSV of a list takes 1 query for the sessions and 50 or more for the sums (200 sessions each, or fewer when their names are long): one after the other they took 5 s, with `tool` over the limit of 8 s, so the list runs three at a time (`sessionsDetailParallel`), each of about 20 to 37 MiB (the detail queries of the CSV). In the second measurement 2 requests were stopped by ClickHouse because the whole server was at its memory limit of 1.2 GiB (one was a list by `key`, which this change does not touch, one was the search by `server`); the medians are of the other runs.
 
 How the sessions are cut (`sessionsSQL` in `steps_api.go`): the first version used window functions and held 560 MiB for 7 days; the chart's ClickHouse stopped it. The second counted the cuts of each actor in an array that every step carries: 80 MiB for 7 days, but 620 MiB for 30 days of `cron-agent` (the array is copied to each step; memory grows with the steps times the cuts). The lists by actor now find the cut of a step with an ASOF join against one row for each cut (120 MiB for the same 30 days, 1.7 s). That join was slower for the lists by `server`, `tool` and `provider` (33,000 partitions with a few cuts each: 19 s and 1.3 GiB against 5 s and 385 MiB), so they kept the array until 0.8.0, when they changed to the two queries above (the cuts of a partition are found in an array of its times, which is not copied to the steps); they are at most 7 days. If you change the list query, run the test again.
 

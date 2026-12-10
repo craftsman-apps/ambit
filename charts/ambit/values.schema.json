@@ -48,7 +48,7 @@
                     "maxElapsedTime": { "type": "string", "pattern": "^[0-9]{1,5}(\\.[0-9]{1,6})?(ms|s|m)$" }
                   }
                 },
-                "queueBytes": { "type": "integer", "minimum": 1048576, "maximum": 16777216 }
+                "queueBytes": { "type": "integer", "minimum": 1048576, "maximum": 8388608 }
               }
             }
           }

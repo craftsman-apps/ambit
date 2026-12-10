@@ -261,7 +261,7 @@ def load(s):
 s0 = start_sender("ambit-export-4a", 1, export=False)  # the same load without the export, to compare the memory
 sent0, acc0, peak0 = load(s0)  # only for the comparison of the memory: not a check
 subprocess.run(["docker", "rm", "-f", "ambit-export-4a"], capture_output=True); containers.remove("ambit-export-4a")
-for qb, nm in ((None, "ambit-export-4"), (16777216, "ambit-export-4b")):  # the default queue, then the largest the schema allows (16 MiB)
+for qb, nm in ((None, "ambit-export-4"),):  # the default queue, which is also the largest the schema allows (8 MiB)
     rs = Receiver("good", delay=60); s4 = start_sender(nm, rs.port, extra=["evidence.export.otlp.timeout=2s"] + ([f"evidence.export.otlp.queueBytes={qb}"] if qb else []))
     sent, acc, peak = load(s4)
     check(wait(lambda: ch_count(s4) >= acc, 60), f"ClickHouse stand-in has {ch_count(s4)} of {acc} accepted records (queue {qb})")

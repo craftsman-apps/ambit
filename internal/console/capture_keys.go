@@ -18,13 +18,13 @@ import (
 	"k8s.io/client-go/util/retry"
 )
 
-// CaptureKeysSecretPrefix starts the name of the Secret that holds the private key of a window. Only the console can read it
-// (ambit-capture has no right on Secrets); the admission policy ambit-capture-keys-writer lets only the console write it.
+// CaptureKeysSecretPrefix starts the name of the Secret that holds the private key of a window. The console reads it (ambit-capture has no right on
+// Secrets; so can anyone who may read Secrets in the namespace, and the controller while model routing is on); the admission policy ambit-capture-keys-writer lets only the console write it.
 const CaptureKeysSecretPrefix = "ambit-capture-keys-"
 
 // CaptureKeys makes and destroys the keys of capture windows (keys design A: one X25519 key pair per window).
 //
-//	Secret ambit-capture-keys-<window>   private: the 32 bytes of the private key. Read by the console only.
+//	Secret ambit-capture-keys-<window>   private: the 32 bytes of the private key. Read by the console (and see CaptureKeysSecretPrefix).
 //	ConfigMap ambit-capture-pubkeys      salt, window.<name> (public key), erased.<subject hash>. Read by ambit-capture.
 //
 // A person's content in a window is told apart by the subject hash in the associated data of each sealed text, so erasing a person

@@ -60,9 +60,9 @@ func maskJSON(ctx context.Context, m Masker, s string, depth int) (out string, f
 			if inner, n, innerOK, err := maskJSON(ctx, m, t, depth+1); err != nil {
 				return "", 0, false, err
 			} else if innerOK {
-				if n > 0 {
+				if n > 0 || inner != t { // inner != t: a duplicate key was dropped, the earlier value was never looked at
 					ws.Set[i](inner)
-					found += n
+					found += max(n, 1)
 				}
 				done[i] = true
 				continue
@@ -129,8 +129,8 @@ func maskAll(ctx context.Context, m Masker, texts []string) ([]string, int, erro
 	return out, total, nil
 }
 
-// secretFields are object keys whose string value is a secret whatever it looks like.
-var secretFields = regexp.MustCompile(`(?i)^(?:password|passwd|pwd|passphrase|secret|client_?secret|api_?key|x-api-key|secret_?key|secret_?access_?key|aws_?secret_?access_?key|access_?key|access_?token|auth_?token|refresh_?token|id_?token|token|private_?key|authorization)$`)
+// secretFields are object keys whose string value is a secret whatever it looks like, also with a prefix (db_password, github_token).
+var secretFields = regexp.MustCompile(`(?i)(?:^|[_.\-])(?:password|passwd|pwd|passphrase|secret|client_?secret|api_?key|x-api-key|secret_?key|secret_?access_?key|aws_?secret_?access_?key|access_?key|access_?token|auth_?token|refresh_?token|id_?token|token|private_?key|authorization)$`)
 
 // maskNamedFields replaces the string value of a field with such a name (for example "password") and says how many it replaced. The
 // patterns of Secrets see a value without its field name when the text is decoded, so the name is looked at here.

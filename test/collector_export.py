@@ -175,8 +175,8 @@ print("ok the allow-list is the same in the chart and in docs/audit.md:", len(al
 CALL = {"ambit.session.client": "7f1c2b3a-1111-4222-8333-444455556666", "ambit.session.mcp": "mcp-session-AbC-123", "ambit.request_bytes": "42", "jwt.email": "ana@example.com",
         "mcp.target": "crm", "gen_ai.tool.name": "get_customer", "route": "mcp/crm", "ambit.call_id": "c_1", "http.response.status_code": "200", "ambit.identity": "key"}
 FAKE = {"llm.prompt": "PROMPT-TEXT-1", "llm.completion": "ANSWER-TEXT-2", "mcp.tool.arguments": "ARGS-TEXT-3", "mcp.tool.result": "RESULT-TEXT-4",
-        "x.secret": "SECRET-TEXT-5", "ambit.captured": "yes", "error": "ERROR-TEXT-6", "url.path": "/PATH-TEXT-7"}
-BAD = ["EMPTY-RES-13", "EMPTY-SCOPE-14", "EMPTY-SCOPE-15", "NESTED-SECRET-12", "PROMPT-TEXT-1", "ANSWER-TEXT-2", "ARGS-TEXT-3", "RESULT-TEXT-4", "SECRET-TEXT-5", "ERROR-TEXT-6", "PATH-TEXT-7", "RES-SECRET-8", "SCOPE-SECRET-9", "BODY-SECRET-10", "ambit.captured"]
+        "x.secret": "SECRET-TEXT-5", "ambit.capture": "yes", "ambit.capture.window": "cw-1", "error": "ERROR-TEXT-6", "url.path": "/PATH-TEXT-7"}
+BAD = ["EMPTY-RES-13", "EMPTY-SCOPE-14", "EMPTY-SCOPE-15", "NESTED-SECRET-12", "PROMPT-TEXT-1", "ANSWER-TEXT-2", "ARGS-TEXT-3", "RESULT-TEXT-4", "SECRET-TEXT-5", "ERROR-TEXT-6", "PATH-TEXT-7", "RES-SECRET-8", "SCOPE-SECRET-9", "BODY-SECRET-10", "ambit.capture", "ambit.capture.window"]
 
 # ---- 1. allow-list at every level, sessions, header, TLS with the CA; ClickHouse keeps everything
 r1 = Receiver("good"); s1 = start_sender("ambit-export-1", r1.port)
@@ -204,7 +204,7 @@ check(r.get("body", {}).get("stringValue", "") == "", f"the body arrived: {r.get
 rr = [attrs(x[2]) for x in r1.records() if attrs(x[2]).get("ambit.kind") == "refusal"][0]
 check(rr == {"ambit.kind": "refusal", "ambit.refusal.area": "key-create", "ambit.actor": "root@example.com"}, f"refusal record {rr}")
 lines = open(s1.ch).read()
-for t in ["PROMPT-TEXT-1", "ANSWER-TEXT-2", "ARGS-TEXT-3", "RESULT-TEXT-4", "SECRET-TEXT-5", "RES-SECRET-8", "SCOPE-SECRET-9", "BODY-SECRET-10", "COMMENT-TEXT-11", "NESTED-SECRET-12", "ambit.captured"]:
+for t in ["PROMPT-TEXT-1", "ANSWER-TEXT-2", "ARGS-TEXT-3", "RESULT-TEXT-4", "SECRET-TEXT-5", "RES-SECRET-8", "SCOPE-SECRET-9", "BODY-SECRET-10", "COMMENT-TEXT-11", "NESTED-SECRET-12", "ambit.capture", "ambit.capture.window"]:
     check(t in lines, f"{t!r} is not in the ClickHouse copy")
 check(all(hd.get("Authorization") == TOKEN for hd in r1.headers), f"the header: {[hd.get('Authorization') for hd in r1.headers]}")
 lg = logs(s1); check(TOKEN not in lg.stdout + lg.stderr, "the header value is in the collector log")

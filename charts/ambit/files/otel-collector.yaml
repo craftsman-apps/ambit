@@ -109,8 +109,8 @@ processors:
           - 'delete_key(log.attributes, "{{ $k }}") where IsMap(log.attributes["{{ $k }}"])'
           {{- end }}
           - set(log.body, "")
-  # The export copy is refused before the main pipeline refuses anything: this limiter starts at 50% of the container's memory
-  # (the main one at 55%), so a full export queue never makes the main memory_limiter refuse the gateway's records.
+  # Starts to refuse the export copy at 50% of the container's memory as heap (the main limiter: 55%), to lower the risk that a full
+  # export queue makes the main memory_limiter refuse the gateway's records. It does not guarantee it: both sample once a second.
   memory_limiter/export: { check_interval: 1s, limit_percentage: 60, spike_limit_percentage: 10 }
   # Smaller batches for the export, so that its queue holds many of them and drops only a few when full (the first batch processor
   # makes batches of up to 8,192 records, a few MiB each).

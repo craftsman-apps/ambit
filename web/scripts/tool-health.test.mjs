@@ -63,6 +63,9 @@ test("Add a rule opens the form with the server and the one tool, or the model",
   assert.deepEqual(ruleSearch({ target: "tool", server: "linear", tool: "create_issue", model: "" }, known), { server: "linear", tool: "create_issue" });
   assert.deepEqual(ruleSearch({ target: "model", server: "", tool: "", model: "openai/gpt-4.1" }, known), { model: "gpt-4-1" }); // the Model's own name, as the rule form lists it
   assert.deepEqual(ruleSearch({ target: "model", server: "", tool: "", model: "gpt-4-1" }, known), { model: "gpt-4-1" });
+  // A Model's own name wins over another Model's provider id, whatever their order
+  const twin = { models: [{ name: "b", model: "x" }, { name: "x", model: "y" }] };
+  assert.deepEqual(ruleSearch({ target: "model", server: "", tool: "", model: "x" }, twin), { model: "x" });
 });
 
 test("buttons: only admins; Add a rule for a listed tool or a known model; Request this app for a server that Ambit does not have", () => {

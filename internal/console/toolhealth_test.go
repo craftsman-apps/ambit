@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -44,7 +45,7 @@ func TestCardPeriodIsWholeUTCDays(t *testing.T) {
 	if err != nil || to.Sub(from) != 30*24*time.Hour {
 		t.Errorf("30d: %v %v %v", from, to, err)
 	}
-	for _, bad := range []string{"period=90d", "from=2026-09-01&to=2026-12-01", "period=7d&from=2026-12-01", "from=nonsense"} {
+	for _, bad := range []string{"period=90d", "from=2026-09-01&to=2026-12-01", "period=7d&from=2026-12-01", "from=nonsense", "from=2026-12-10T00:00:00Z&to=2026-12-11T10:00:00Z"} {
 		if _, _, err := cardFrom(t, bad); err == nil {
 			t.Errorf("%q is accepted", bad)
 		}
@@ -144,6 +145,18 @@ func TestSessionStepFilter(t *testing.T) {
 	}
 	if got := (sessionFilter{Reason: "none"}).cond("refused"); got != "outcome = 'refused' AND reason = ''" {
 		t.Errorf("none: %s", got)
+	}
+	if got := (sessionFilter{Reason: "none"}).cond("any"); got != "outcome = 'refused' AND reason = ''" {
+		t.Errorf("none with no outcome is about refusals: %s", got)
+	}
+	// A server, tool or model that is called "none" is a value like any other; only reason=none is a test.
+	p := clickhouse.Parameters{}
+	(sessionFilter{Server: "none", Tool: "none", Model: "none", Reason: "none"}).params(p)
+	if len(p) != 3 || p["fserver"] == "" || p["ftool"] == "" || p["fmodel"] == "" || p["freason"] != "" {
+		t.Errorf("params %v", p)
+	}
+	if got := sessionsAddress(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC), "refused", sessionFilter{Tool: "ambit_abcdefghijklmnop"}); got != "" {
+		t.Errorf("a key-shaped name is in an address: %s", got)
 	}
 	if got := (sessionFilter{}).cond("refused"); got != "" {
 		t.Errorf("no filter keeps the plain outcome test: %q", got)

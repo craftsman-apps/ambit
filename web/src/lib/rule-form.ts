@@ -44,6 +44,6 @@ export function prefill(search: { model?: string; server?: string; tool?: string
   const one = known && search.tool ? toolsOf?.(search.server!)?.includes(search.tool) : undefined;
   return {
     models: search.model && models.includes(search.model) ? [search.model] : [],
-    servers: !known ? [] : !search.tool ? [{ name: search.server } as ServerAccess] : one ? [{ name: search.server, tools: [search.tool] } as ServerAccess] : [],
+    servers: !known ? [] : search.tool === undefined ? [{ name: search.server } as ServerAccess] : one ? [{ name: search.server, tools: [search.tool] } as ServerAccess] : [],
   };
 }

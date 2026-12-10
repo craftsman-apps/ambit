@@ -70,6 +70,8 @@ func (f sessionFilter) cond(outcome string) string {
 	var c []string
 	if outcome == "refused" || outcome == "failed" {
 		c = append(c, "outcome = '"+outcome+"'")
+	} else if f.Reason == reasonNone {
+		c = append(c, "outcome = 'refused'") // "no reason" is about a refusal: a call that worked has no reason either
 	}
 	if f.Server != "" {
 		c = append(c, "server = {fserver:String}")
@@ -103,10 +105,13 @@ func (f sessionFilter) columns() []string {
 }
 
 func (f sessionFilter) params(p clickhouse.Parameters) {
-	for k, v := range map[string]string{"fserver": f.Server, "ftool": f.Tool, "fmodel": f.Model, "freason": f.Reason} {
-		if v != "" && v != reasonNone {
+	for k, v := range map[string]string{"fserver": f.Server, "ftool": f.Tool, "fmodel": f.Model} {
+		if v != "" {
 			p[k] = chString(v)
 		}
+	}
+	if f.Reason != "" && f.Reason != reasonNone { // none is a test (reason = ''), not a value
+		p["freason"] = chString(f.Reason)
 	}
 }
 
@@ -123,6 +128,9 @@ func (f sessionFilter) text() string {
 
 // sessionsAddress is the address of the Sessions page for whole UTC days [from, to) and a step filter (empty values are left out).
 func sessionsAddress(from, to time.Time, outcome string, f sessionFilter) string {
+	if slices.ContainsFunc([]string{f.Server, f.Tool, f.Model}, keyShaped.MatchString) {
+		return "" // a name that looks like a key is never put in an address (the list would refuse it); the row has no link
+	}
 	v := url.Values{"from": {csvDate(from)}, "to": {csvDate(to)}}
 	for k, x := range map[string]string{"outcome": outcome, "server": f.Server, "tool": f.Tool, "model": f.Model, "reason": f.Reason} {
 		if x != "" {
@@ -145,6 +153,9 @@ func cardPeriod(r *http.Request, now time.Time) (from, to time.Time, err error) 
 	}
 	if int(to.Sub(from).Hours()/24) > cardMaxDays {
 		return from, to, usageErr("a period is at most %d days", cardMaxDays)
+	}
+	if to.After(usageDay(now).AddDate(0, 0, 1)) { // the Sessions list, which a row opens, takes no later end
+		return from, to, usageErr("to is at most the end of today")
 	}
 	return from, to, nil
 }
@@ -383,7 +394,9 @@ func (a *Audit) mostRefusedRows(ctx context.Context, from, to time.Time) (map[re
 			return nil, err
 		}
 		if r := out[k]; r != nil {
-			r.Sessions = n
+			// The two queries read at different moments: a session always holds at least one refusal of its row, so more sessions than
+			// refusals can only come from a record that arrived between the reads.
+			r.Sessions = min(n, r.Refused)
 		}
 	}
 	return out, srows.Err()

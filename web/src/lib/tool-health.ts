@@ -74,7 +74,7 @@ export function rowSearch(address: string): Record<string, string> | null {
 }
 
 // A call's model is the name the client asked for or the provider's model id; an access rule lists the Model by its own name. Both are matched.
-const modelOf = (models: Known["models"], called: string) => models?.find((m) => m.name === called || m.model === called);
+const modelOf = (models: Known["models"], called: string) => models?.find((m) => m.name === called) ?? models?.find((m) => m.model === called);
 
 // What "Add a rule" opens: the new-rule form with the server and the one tool, or the Model (by its own name).
 export function ruleSearch(r: Pick<MostRefusedRow, "target" | "server" | "tool" | "model">, known: Known): { server?: string; tool?: string; model?: string } {

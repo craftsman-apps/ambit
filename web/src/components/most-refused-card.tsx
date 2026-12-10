@@ -33,7 +33,7 @@ export function MostRefusedCard({ st }: { st: ListState }) {
               </ul>
             )}
             <p className="mt-1 text-small text-muted">
-              Whole UTC days: Last 24 hours is yesterday and today. People are counted by email (or by the token’s subject when a call has no email). A refused call that names no model, server or tool is not listed.
+              Whole UTC days: Last 24 hours is yesterday and today. People are counted by email (or by the token’s subject when a call has no email, no agent and no key). A refused call that names no model, server or tool is not listed.
               {res.data.rows.length > 0 && <> Bars are scaled to the row with the most: {num(Math.max(...res.data.rows.map((r) => r.refused)))} refusals, {num(Math.max(...res.data.rows.map((r) => r.people)))} people, {num(Math.max(...res.data.rows.map((r) => r.sessions)))} sessions. Choose a name to open its sessions.</>}
             </p>
           </>

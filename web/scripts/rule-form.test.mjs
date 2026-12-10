@@ -46,6 +46,7 @@ test("prefill with a server and a tool chooses exactly that tool, never all the 
   // a tool the server does not list, a server that is gone, or the tools not loaded yet: nothing is chosen (not "all tools")
   assert.deepEqual(prefill({ server: "linear", tool: "delete_all" }, [], ["linear"], toolsOf), { models: [], servers: [] });
   assert.deepEqual(prefill({ server: "gone", tool: "create_issue" }, [], ["linear"], toolsOf), { models: [], servers: [] });
+  assert.deepEqual(prefill({ server: "linear", tool: "" }, [], ["linear"], toolsOf), { models: [], servers: [] }); // an empty tool is not "all tools"
   assert.deepEqual(prefill({ server: "linear", tool: "create_issue" }, [], ["linear"]), { models: [], servers: [] });
   assert.deepEqual(prefill({ tool: "create_issue" }, [], ["linear"], toolsOf), { models: [], servers: [] }); // a tool with no server
   assert.deepEqual(prefill({ server: "linear" }, [], ["linear"], toolsOf), { models: [], servers: [{ name: "linear" }] }); // the old link still means all tools

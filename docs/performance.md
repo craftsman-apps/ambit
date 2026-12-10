@@ -163,6 +163,17 @@ The whole request (list query and page query, median of 3 runs, same seed, same 
 
 All three are under the limits (8 s and 600 MiB) with room, so the longest period of these groupings stays 7 days: the API and the console are not changed. The first measurement of the new code the same day (before the test matched its memory lines to the requests by time) gave 3.34 s, 2.97 s and 3.61 s. The lists by the other groupings were not changed. The machine has a spread of up to 3 s between the runs of one case (for example the 7-day list by `agent-run` took 8.69, 5.52 and 8.33 s in one run, 5.6 s in another and 4.95 s before this change), so a case near the limit of 8 s can pass in one run and fail in the next. The query for the sums uses the primary key of the table; it reads little only when the merges of the seed have ended (right after the seed there are many small parts), so the test waits for the merges before it measures.
 
+The same three lists for 7 days with a search, with the filters on one step, and as CSV (all sessions, up to 10,000), measured the same way (median of 3, whole request; `limit=200` except the CSV; a search `q=user1` with `outcome=refused`; the filters `server=github` and `reason=no-rule`):
+
+| Case | `provider` | `server` | `tool` | Memory (the highest query) |
+|---|---|---|---|---|
+| search and outcome | 2.40 s | 2.20 s | 2.74 s | 90 / 83 / 112 MiB |
+| filters on one step | 1.71 s | 1.38 s | 1.95 s | 83 / 82 / 99 MiB |
+| CSV, three detail queries at a time | 4.35 s | 4.00 s | 4.44 s | 82 / 84 / 129 MiB |
+| CSV, one detail query at a time (first measurement) | 7.95 s | 7.34 s | 8.81 s | 82 / 84 / 131 MiB |
+
+The CSV of a list takes 1 query for the sessions and 50 or more for the sums (200 sessions each, or fewer when their names are long): one after the other they took 5 s, with `tool` over the limit of 8 s, so the list runs three at a time (`sessionsDetailParallel`), each of about 30 MiB. In the second measurement 2 of the 360 requests were stopped by ClickHouse because the whole server was at its memory limit of 1.2 GiB (one was a list by `key`, which this change does not touch, one was the search by `server`); the medians are of the other runs.
+
 How the sessions are cut (`sessionsSQL` in `steps_api.go`): the first version used window functions and held 560 MiB for 7 days; the chart's ClickHouse stopped it. The second counted the cuts of each actor in an array that every step carries: 80 MiB for 7 days, but 620 MiB for 30 days of `cron-agent` (the array is copied to each step; memory grows with the steps times the cuts). The lists by actor now find the cut of a step with an ASOF join against one row for each cut (120 MiB for the same 30 days, 1.7 s). That join was slower for the lists by `server`, `tool` and `provider` (33,000 partitions with a few cuts each: 19 s and 1.3 GiB against 5 s and 385 MiB), so they kept the array until 0.8.0, when they changed to the two queries above (the cuts of a partition are found in an array of its times, which is not copied to the steps); they are at most 7 days. If you change the list query, run the test again.
 
 **The one-time copy** (`BackfillSteps`, the first start after the upgrade) took 16 s for the 7,722,000 records of the seed, 2 s for 1,000,000 calls, so about 1 minute for the 30 days at 1,000,000 calls a day (`TestStepsBackfillCost`; the limit of the test is 30 minutes). It runs in the background, two threads, one day at a time. The 30 days stay.

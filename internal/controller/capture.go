@@ -153,10 +153,18 @@ func applyCapture(p *unstructured.Unstructured, cb *captureBlock) error {
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	r.captureNext = time.Time{}
 	res, err := r.reconcileAll(ctx, req)
-	if !r.captureNext.IsZero() {
-		if d := max(r.captureNext.Sub(r.now()), 0) + 50*time.Millisecond; res.RequeueAfter == 0 || d < res.RequeueAfter {
-			res.RequeueAfter = d
-		}
+	return r.withCaptureRequeue(res), err
+}
+
+// withCaptureRequeue adds the wait for the next capture start or end to a result. A result that asks for an immediate pass (Requeue,
+// the restart of #430: "a removal must not wait") is left alone: controller-runtime ignores Requeue when RequeueAfter is set, and the
+// immediate pass finds the next capture time again.
+func (r *Reconciler) withCaptureRequeue(res reconcile.Result) reconcile.Result {
+	if res.Requeue || r.captureNext.IsZero() {
+		return res
 	}
-	return res, err
+	if d := max(r.captureNext.Sub(r.now()), 0) + 50*time.Millisecond; res.RequeueAfter == 0 || d < res.RequeueAfter {
+		res.RequeueAfter = d
+	}
+	return res
 }

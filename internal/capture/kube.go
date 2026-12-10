@@ -23,11 +23,17 @@ import (
 // ambit-capture reads it and can read nothing else of the keys: it has no right on Secrets.
 const PubKeysConfigMap = "ambit-capture-pubkeys"
 
+// LateCalls is how long after its end a window still takes the spans of calls that started before the end: the gateway exports a span
+// when the call ends, and a model call can run for minutes. It is shorter than the console's wait before it destroys the keys.
+const LateCalls = 5 * time.Minute
+
 // KubeWindows reads the windows and the Models from the cache of the API server. It returns the windows that are Active and started by an
-// admin: a window that is not there, or is Stopped, Ended or Deleted, stores nothing.
+// admin, and the windows that Ended less than LateCalls ago. A window that is not there, or is Stopped or Deleted, stores nothing, and
+// Matches still checks that the call started in [start, end).
 type KubeWindows struct {
 	Client    client.Reader // a cached reader
 	Namespace string
+	Now       func() time.Time // nil: time.Now
 }
 
 func (k KubeWindows) Active() ([]v1.CaptureWindow, map[string]string) {
@@ -38,9 +44,16 @@ func (k KubeWindows) Active() ([]v1.CaptureWindow, map[string]string) {
 		slog.Error("capture: cannot list the windows; nothing is stored until it works", "err", err)
 		return nil, nil
 	}
+	now := time.Now()
+	if k.Now != nil {
+		now = k.Now()
+	}
 	var active []v1.CaptureWindow
 	for _, w := range list.Items {
-		if w.Status.State == v1.CaptureActive && w.Spec.StartedBy != "" {
+		if w.Spec.StartedBy == "" {
+			continue
+		}
+		if w.Status.State == v1.CaptureActive || (w.Status.State == v1.CaptureEnded && now.Before(w.Spec.End.Add(LateCalls))) {
 			active = append(active, w)
 		}
 	}

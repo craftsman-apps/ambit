@@ -50,7 +50,9 @@ func TestConfigMapKeys(t *testing.T) {
 	}
 }
 
-func TestKubeWindowsReturnsOnlyActiveStartedWindows(t *testing.T) {
+// A window that ended still takes the calls that started before its end and are still running, for a short time (the span arrives when the
+// call ends). A window that was stopped, never started by an admin, or ended long ago takes nothing.
+func TestKubeWindowsReturnsActiveAndJustEndedWindows(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = v1.AddToScheme(scheme)
 	mk := func(name, state, by string) *v1.CaptureWindow {
@@ -63,8 +65,19 @@ func TestKubeWindowsReturnsOnlyActiveStartedWindows(t *testing.T) {
 	c := ctrlfake.NewClientBuilder().WithScheme(scheme).WithObjects(mk("w1", v1.CaptureActive, "admin@acme.com"), mk("w2", v1.CaptureStopped, "admin@acme.com"),
 		mk("w3", v1.CaptureActive, ""), mk("w4", v1.CaptureEnded, "admin@acme.com"), other,
 		&v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "gpt-main", Namespace: "ambit-system"}, Spec: v1.ModelSpec{Model: "openai/gpt-5"}}).Build()
-	got, wire := KubeWindows{Client: client.Reader(c), Namespace: "ambit-system"}.Active()
-	if len(got) != 1 || got[0].Name != "w1" || wire["gpt-main"] != "openai/gpt-5" {
-		t.Fatalf("windows %v, wire %v", got, wire)
+	// w4 ended 40 seconds before "now"; w5 ended 10 minutes before.
+	w5 := mk("w5", v1.CaptureEnded, "admin@acme.com")
+	w5.Spec.End = metav1.NewTime(t0.Add(-10 * time.Minute))
+	if err := c.Create(context.Background(), w5); err != nil {
+		t.Fatal(err)
+	}
+	k := KubeWindows{Client: client.Reader(c), Namespace: "ambit-system", Now: func() time.Time { return t0.Add(time.Minute) }}
+	got, wire := k.Active()
+	names := map[string]bool{}
+	for _, w := range got {
+		names[w.Name] = true
+	}
+	if len(got) != 2 || !names["w1"] || !names["w4"] || wire["gpt-main"] != "openai/gpt-5" {
+		t.Fatalf("windows %v, wire %v", names, wire)
 	}
 }

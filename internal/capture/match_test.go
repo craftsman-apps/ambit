@@ -79,7 +79,9 @@ func TestMatchingReasons(t *testing.T) {
 	unstarted := mwindow("w3", v1.CaptureScope{People: []string{"user01@acme.com"}})
 	unstarted.Spec.StartedBy = ""
 	group := mwindow("w4", v1.CaptureScope{Groups: []string{"eng"}})
-	ws := fakeWindows{ws: []v1.CaptureWindow{person, stopped, unstarted, group}}
+	ended := mwindow("w5", v1.CaptureScope{People: []string{"user03@acme.com"}}) // another person, so that it does not overlap w1
+	ended.Status.State = v1.CaptureEnded
+	ws := fakeWindows{ws: []v1.CaptureWindow{person, stopped, unstarted, group, ended}}
 	for name, c := range map[string]struct {
 		call   Call
 		want   int
@@ -91,6 +93,14 @@ func TestMatchingReasons(t *testing.T) {
 		"all-zero span ID":     {mcall(func(c *Call) { c.SpanID = "0000000000000000" }), 0, NoSpanID},
 		"unknown window":       {mcall(func(c *Call) { c.Window = "w9" }), 0, UnknownWindow},
 		"window is stopped":    {mcall(func(c *Call) { c.Window = "w2" }), 0, UnknownWindow},
+		// The span of a call that started inside the window arrives after the end, when the call ends: the window is Ended by then.
+		"window just ended: the call started inside": {mcall(func(c *Call) { c.Window = "w5"; c.Email = "user03@acme.com"; c.Groups = nil }), 1, ""},
+		"window just ended: the call started after": {mcall(func(c *Call) {
+			c.Window = "w5"
+			c.Email = "user03@acme.com"
+			c.Groups = nil
+			c.Start = t0.Add(time.Minute)
+		}), 0, OutsideWindow},
 		"window never started": {mcall(func(c *Call) { c.Window = "w3" }), 0, UnknownWindow},
 		"other person":         {mcall(func(c *Call) { c.Email = "user02@acme.com"; c.Groups = nil }), 0, OutsideWindow},
 		"outside the time":     {mcall(func(c *Call) { c.Start = t0.Add(time.Minute) }), 0, OutsideWindow},

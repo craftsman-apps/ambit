@@ -46,7 +46,8 @@ func r2Permissions(ctx context.Context, e *Env) Result {
 	for _, a := range []authv1.ResourceAttributes{
 		{Verb: "create", Group: "apiextensions.k8s.io", Resource: "customresourcedefinitions"},
 		{Verb: "create", Resource: "namespaces"},
-		{Verb: "patch", Resource: "namespaces"}, // the Pod Security label of the release namespace
+		{Verb: "get", Resource: "namespaces", Name: e.Namespace},   // the Pod Security label of the release namespace is read
+		{Verb: "patch", Resource: "namespaces", Name: e.Namespace}, // and set (a rule that names the namespace is enough)
 		{Verb: "create", Group: "rbac.authorization.k8s.io", Resource: "clusterroles"},
 		{Verb: "create", Group: "rbac.authorization.k8s.io", Resource: "clusterrolebindings"},
 		{Verb: "create", Group: "admissionregistration.k8s.io", Resource: "validatingadmissionpolicies"},

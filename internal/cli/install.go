@@ -248,7 +248,7 @@ func (a *app) applyAndCheck(ctx context.Context, p *out.Printer, c *kube.Clients
 				}
 				return err
 			}); err != nil {
-				return &out.Error{What: "the namespace was not labelled", Why: err.Error(), Next: fmt.Sprintf("kubectl label namespace %s %s=%s, then run %s again", ns, kube.PodSecurityLabel, kube.PodSecurityLevel, again)}
+				return &out.Error{What: "the namespace was not labelled", Why: err.Error(), Next: fmt.Sprintf("get the right to patch namespace %s, then run helm uninstall ambit-crds -n %s and %s again (or label the namespace yourself: kubectl label namespace %s %s=%s)", ns, ns, again, ns, kube.PodSecurityLabel, kube.PodSecurityLevel)}
 			}
 		}
 	}

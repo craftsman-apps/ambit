@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -89,11 +90,6 @@ func TestRetentionShorterRemovesOldRows(t *testing.T) {
 			t.Fatalf("%s is seeded with %d old and %d new rows", table, old, fresh)
 		}
 	}
-	// A partition that holds records on both sides of the cutoff: only the older one goes (it is not a call, so only otel_logs has it).
-	cut := time.Now().UTC().AddDate(0, 0, -30)
-	insertLog(t, a, cut.Add(-2*time.Minute), map[string]string{"test": "just-before"})
-	insertLog(t, a, cut.Add(2*time.Minute), map[string]string{"test": "just-after"})
-
 	for run := 1; run <= 2; run++ { // the second run changes nothing and fails nothing
 		a.EnforceRetention(ctx, 30, 30)
 		retentionSettled(t, a)
@@ -101,10 +97,6 @@ func TestRetentionShorterRemovesOldRows(t *testing.T) {
 			if old, fresh := retentionRows(t, a, table); old != 0 || fresh == 0 {
 				t.Errorf("run %d: %s has %d rows older than 35 days (want 0) and %d newer than 20 days (want some)", run, table, old, fresh)
 			}
-		}
-		var before, after uint64
-		if err := a.DB.QueryRowContext(ctx, "SELECT countIf(LogAttributes['test'] = 'just-before'), countIf(LogAttributes['test'] = 'just-after') FROM otel_logs").Scan(&before, &after); err != nil || before != 0 || after != 1 {
-			t.Errorf("run %d: the record just before the cutoff: %d (want 0), just after: %d (want 1) (%v)", run, before, after, err)
 		}
 		if ddl := retentionTTLDays(t, a, logsTable); !strings.Contains(ddl, "toIntervalDay(30)") {
 			t.Errorf("run %d: the TTL of otel_logs is not 30 days:\n%s", run, ddl)
@@ -184,15 +176,164 @@ func TestRetentionWithoutGrantWarns(t *testing.T) {
 	}
 }
 
-// evidence.retention of zero or less: the collector gives otel_logs no TTL and it keeps everything; the console must not add one.
-func TestRetentionOffLeavesRawRecords(t *testing.T) {
+// evidence.retention of zero or less keeps everything, as the collector does: no table loses a row and otel_logs gets no TTL
+// (M1 of the review). The values are the ones the console start passes.
+func TestRetentionOffKeepsEverything(t *testing.T) {
+	for _, in := range []string{"0s", "0", "-1h"} {
+		a := retentionSeed(t)
+		days, off, err := EvidenceRetention(in)
+		if err != nil || !off {
+			t.Fatalf("%q: days %d off %v err %v", in, days, off, err)
+		}
+		a.LogsRetentionOff = off
+		type pair struct{ old, fresh uint64 }
+		before := map[string]pair{}
+		for table := range retentionTables {
+			o, f := retentionRows(t, a, table)
+			before[table] = pair{o, f}
+		}
+		ttl := retentionTTLDays(t, a, logsTable)
+		a.EnforceRetention(context.Background(), days, days)
+		retentionSettled(t, a)
+		for table := range retentionTables {
+			if o, f := retentionRows(t, a, table); (pair{o, f}) != before[table] {
+				t.Errorf("%q: %s changed from %v to %d old and %d new rows", in, table, before[table], o, f)
+			}
+		}
+		if retentionTTLDays(t, a, logsTable) != ttl {
+			t.Errorf("%q: the TTL of otel_logs changed", in)
+		}
+	}
+}
+
+// A retention of 525600h (60 years) or 876000h (100 years) is out of the range of a DateTime: the console cuts it to MaxRetentionDays,
+// and the purge removes nothing, whichever value reaches it (H1 of the review).
+func TestRetentionVeryLongKeepsEverything(t *testing.T) {
+	for _, in := range []string{"525600h", "876000h"} {
+		a := retentionSeed(t)
+		days, off, err := EvidenceRetention(in)
+		if err != nil || off || days != MaxRetentionDays {
+			t.Fatalf("%q: days %d off %v err %v", in, days, off, err)
+		}
+		type pair struct{ old, fresh uint64 }
+		before := map[string]pair{}
+		for table := range retentionTables {
+			o, f := retentionRows(t, a, table)
+			before[table] = pair{o, f}
+		}
+		raw, _ := RetentionDays(in) // the uncut value (21900 or 36500 days) must be as safe
+		for _, d := range []int{days, raw} {
+			a.EnforceRetention(context.Background(), d, d)
+			retentionSettled(t, a)
+			for table := range retentionTables {
+				if o, f := retentionRows(t, a, table); (pair{o, f}) != before[table] {
+					t.Errorf("%q with %d days: %s changed from %v to %d old and %d new rows", in, d, table, before[table], o, f)
+				}
+			}
+		}
+	}
+}
+
+// The cut-off is computed in integers: out-of-range retentions give no cut-off.
+func TestRetentionCut(t *testing.T) {
+	now := int64(1_796_000_000) // December 2026
+	for _, tc := range []struct {
+		days int
+		ok   bool
+		want int64
+	}{{30, true, now - 31*86400}, {1, true, now - 2*86400}, {MaxRetentionDays, true, now - (MaxRetentionDays+1)*86400},
+		{0, false, 0}, {-5, false, 0}, {21900, false, 0}, {36500, false, 0}, {MaxRetentionDays + 1, false, 0}} {
+		if got, ok := retentionCut(now, tc.days); ok != tc.ok || (ok && got != tc.want) {
+			t.Errorf("%d days: %d %v, want %d %v", tc.days, got, ok, tc.want, tc.ok)
+		}
+	}
+	if _, ok := retentionCut(1_000_000, 30); ok { // a clock before 1970 + 31 days
+		t.Error("a cut-off before 1970 was accepted")
+	}
+	for in, want := range map[string]struct {
+		days int
+		off  bool
+	}{"8760h": {365, false}, "36h": {2, false}, "525600h": {MaxRetentionDays, false}, "876000h": {MaxRetentionDays, false},
+		"0s": {MaxRetentionDays, true}, "0": {MaxRetentionDays, true}, "-1h": {MaxRetentionDays, true}} {
+		if days, off, err := EvidenceRetention(in); err != nil || days != want.days || off != want.off {
+			t.Errorf("%q: %d %v %v, want %d %v", in, days, off, err, want.days, want.off)
+		}
+	}
+	if _, _, err := EvidenceRetention("one year"); err == nil {
+		t.Error("a malformed retention was accepted")
+	}
+}
+
+// The boundary, for every table (M2 of the review): with the clock fixed, a row before the cut-off is removed and every row from
+// the cut-off on is kept, to the second. The cut-off is the retention and one day (the last day is left to the TTL). A daily row
+// is old when its whole UTC day is before it.
+func TestRetentionBoundaryIsExactInEveryTable(t *testing.T) {
 	a := retentionSeed(t)
-	a.LogsRetentionOff = true
-	before, _ := retentionRows(t, a, logsTable)
-	ttl := retentionTTLDays(t, a, logsTable)
-	a.EnforceRetention(context.Background(), 30, 1)
-	retentionSettled(t, a)
-	if after, _ := retentionRows(t, a, logsTable); after != before || retentionTTLDays(t, a, logsTable) != ttl {
-		t.Errorf("otel_logs changed: %d old rows before, %d after", before, after)
+	ctx := context.Background()
+	const days = 30
+	// The fixed clock is two days ahead, at noon UTC, so the rows near the cut-off are newer than the real TTL of 30 days and no merge removes them.
+	now := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 2).Add(12 * time.Hour)
+	cut := time.Unix(now.Unix()-(days+1)*86400, 0).UTC() // noon of day X
+	x := cut.Truncate(24 * time.Hour)
+	all := []string{logsTable, stepsTable, callsTable, llmTable, compressTable, classifierTable}
+	exact := []string{logsTable, stepsTable}
+	cases := []struct {
+		name    string
+		at      time.Time
+		removed []string // the tables that lose the row
+	}{
+		{"day-before-last-second", x.Add(-time.Second), all},
+		{"cut-minus-1s", cut.Add(-time.Second), exact},
+		{"cut-exact", cut, nil},
+		{"cut-plus-1s", cut.Add(time.Second), nil},
+		{"next-day-start", x.AddDate(0, 0, 1), nil},
+		{"day-before-start", x.AddDate(0, 0, -1), all},
+	}
+	key := func(table, name string) (col, val string) {
+		switch table {
+		case logsTable:
+			return "LogAttributes['jwt.email']", name + "@example.com"
+		case stepsTable, callsTable:
+			return "email", name + "@example.com"
+		}
+		return "grp", "g-" + name
+	}
+	for _, c := range cases {
+		r := llm(c.name+"@example.com", `["g-`+c.name+`"]`, "gemma", "auto", 500, 50)
+		r["ambit.classifier.input_tokens"], r["ambit.classifier.output_tokens"] = "300", "2"
+		insertLog(t, a, c.at, r)
+		insertLog(t, a, c.at, guardRecord("crm", "json", `["g-`+c.name+`"]`, 4800, 900))
+	}
+	count := func(table, name string) uint64 {
+		col, val := key(table, name)
+		var n uint64
+		if err := a.DB.QueryRowContext(ctx, fmt.Sprintf("SELECT count() FROM %s WHERE %s = '%s'", table, col, val)).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := map[string]map[string]uint64{}
+	for _, c := range cases {
+		before[c.name] = map[string]uint64{}
+		for _, table := range all {
+			if before[c.name][table] = count(table, c.name); before[c.name][table] == 0 {
+				t.Fatalf("%s: %s has no seeded row", c.name, table)
+			}
+		}
+	}
+	for run := 1; run <= 2; run++ {
+		a.enforceRetentionAt(ctx, now.Unix(), days, days)
+		retentionSettled(t, a)
+		for _, c := range cases {
+			for _, table := range all {
+				want := before[c.name][table]
+				if slices.Contains(c.removed, table) {
+					want = 0
+				}
+				if got := count(table, c.name); got != want {
+					t.Errorf("run %d: %s, row at %s: %s has %d rows, want %d", run, c.name, c.at.Format(time.RFC3339), table, got, want)
+				}
+			}
+		}
 	}
 }

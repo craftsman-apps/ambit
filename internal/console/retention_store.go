@@ -31,8 +31,28 @@ import (
 
 const logsTable = "otel_logs"
 
-// utcDay is the time of a summary row: its day is a UTC date, the table expires it from UTC midnight of that day.
-const utcDay = "toDateTime(day, 'UTC')"
+// MaxRetentionDays is the longest retention the console applies (about 54 years). A longer one is cut to it: a DateTime ends in
+// 2106, so "now minus N days" and "time plus N days" would overflow for a value such as 876000h.
+const MaxRetentionDays = 20000
+
+// EvidenceRetention converts evidence.retention into whole days for the tables that follow it. A value of zero or less means
+// "keep everything", as it does for the collector (it sets no TTL on otel_logs): off is true and the days are MaxRetentionDays,
+// so no table removes a row. A value over MaxRetentionDays is cut to it.
+func EvidenceRetention(s string) (days int, off bool, err error) {
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, false, fmt.Errorf("evidence.retention %q: %w", s, err)
+	}
+	if d <= 0 {
+		return MaxRetentionDays, true, nil
+	}
+	days, err = RetentionDays(s)
+	return min(days, MaxRetentionDays), false, err
+}
+
+// utcDay is the time of a summary row: its day is a UTC date, and the row sums calls up to the end of that day, so it is old
+// only when the whole day is past.
+const utcDay = "toDateTime(day + 1, 'UTC')"
 
 var mRetention = promauto.NewCounterVec(prometheus.CounterOpts{Name: "ambit_retention_purge_total",
 	Help: "Statements that remove rows older than evidence.retention: a dropped partition, a delete mutation, or a failure."}, []string{"table", "action"})
@@ -46,10 +66,31 @@ type retentionTarget struct {
 	days      int
 }
 
+// retentionCut is the time (unix seconds) before which a row is removed: the retention and one more day before now. The last day
+// is left to the TTL, so a normal start rewrites nothing; only rows that an old TTL kept (#745) are removed. ok is false for a
+// retention that is not a whole number of days between 1 and MaxRetentionDays, or when the result is not after 1970: nothing is
+// removed then. It is computed here, in integers, and never by the database (a date out of range is undefined there).
+func retentionCut(now int64, days int) (cut int64, ok bool) {
+	if days < 1 || days > MaxRetentionDays {
+		return 0, false
+	}
+	cut = now - int64(days+1)*86400
+	return cut, cut > 0
+}
+
 // EnforceRetention sets the TTL of otel_logs and removes the rows older than the retention from every table that holds audit
 // or personal data. days is evidence.summaryRetention (the three Savings tables), callDays is evidence.retention.
 // It never returns an error: each failure is a warning and the next table is tried.
 func (a *Audit) EnforceRetention(ctx context.Context, days, callDays int) {
+	var now int64 // the server's clock: the TTL uses it too
+	if err := a.DB.QueryRowContext(ctx, "SELECT toUnixTimestamp(now())").Scan(&now); err != nil {
+		slog.Warn("retention: cannot read the server time; nothing is removed", "err", err)
+		return
+	}
+	a.enforceRetentionAt(ctx, now, days, callDays)
+}
+
+func (a *Audit) enforceRetentionAt(ctx context.Context, now int64, days, callDays int) {
 	if a.LogsRetentionOff { // evidence.retention of 0 or less: the collector gave otel_logs no TTL, so it keeps everything
 		slog.Info("retention: evidence.retention is not a positive duration; otel_logs is left as it is")
 	}
@@ -58,7 +99,7 @@ func (a *Audit) EnforceRetention(ctx context.Context, days, callDays int) {
 	if err := a.DB.QueryRowContext(ctx, `SELECT count() FROM system.columns WHERE database = currentDatabase() AND table = '`+logsTable+`' AND name = 'TimestampTime'`).Scan(&n); err == nil && n > 0 {
 		logAt = "TimestampTime"
 	}
-	if !a.LogsRetentionOff {
+	if !a.LogsRetentionOff && callDays >= 1 && callDays <= MaxRetentionDays {
 		if _, err := a.DB.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s MODIFY TTL %s + INTERVAL %d DAY SETTINGS materialize_ttl_after_modify = 0", logsTable, logAt, callDays)); err != nil {
 			slog.Warn("retention: cannot set the TTL of otel_logs; the raw records keep the retention they were created with (the ClickHouse user needs ALTER MODIFY TTL)", "retentionDays", callDays, "err", err)
 		}
@@ -74,22 +115,23 @@ func (a *Audit) EnforceRetention(ctx context.Context, days, callDays int) {
 		targets = append([]retentionTarget{{logsTable, logAt, callDays}}, targets...)
 	}
 	for _, t := range targets {
-		if err := purgeOld(ctx, a.DB, t); err != nil {
+		cut, ok := retentionCut(now, t.days)
+		if !ok {
+			slog.Info("retention: the retention is out of range for removing rows; nothing is removed", "table", t.table, "retentionDays", t.days)
+			continue
+		}
+		if err := purgeOld(ctx, a.DB, t, cut); err != nil {
 			mRetention.WithLabelValues(t.table, "failed").Inc()
-			slog.Warn("retention: cannot remove old rows; they stay until ClickHouse merges the table (the ClickHouse user needs ALTER DELETE and DROP PARTITION)", "table", t.table, "retentionDays", t.days, "err", err)
+			slog.Warn("retention: cannot remove old rows; they stay until ClickHouse merges the table (the ClickHouse user needs ALTER DELETE, which also covers DROP PARTITION)", "table", t.table, "retentionDays", t.days, "err", err)
 		}
 	}
 }
 
-// purgeOld removes the rows of one table that are older than its retention.
-func purgeOld(ctx context.Context, db *sql.DB, t retentionTarget) error {
+// purgeOld removes the rows of one table whose time is before cut (unix seconds).
+func purgeOld(ctx context.Context, db *sql.DB, t retentionTarget, cut int64) error {
 	var key string
 	if err := db.QueryRowContext(ctx, `SELECT partition_key FROM system.tables WHERE database = currentDatabase() AND name = '`+t.table+`'`).Scan(&key); err != nil {
 		return fmt.Errorf("read the partition key: %w", err)
-	}
-	var cut int64 // unix seconds on the server's clock: a row is old when its time is before it
-	if err := db.QueryRowContext(ctx, fmt.Sprintf("SELECT toUnixTimestamp(now() - INTERVAL %d DAY)", t.days)).Scan(&cut); err != nil {
-		return fmt.Errorf("read the server time: %w", err)
 	}
 	at := fmt.Sprintf("toUnixTimestamp(toDateTime(%s))", t.at)
 	if !dayPartitionKey.MatchString(key) {
@@ -170,8 +212,13 @@ func deleteOld(ctx context.Context, db *sql.DB, table, partition, old string) er
 		return nil
 	}
 	var running uint64
-	if err := db.QueryRowContext(ctx, `SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = '`+table+`' AND NOT is_done`).Scan(&running); err == nil && running > 0 {
-		slog.Info("retention: a mutation of the table is still running; the next start looks again", "table", table)
+	var failure string
+	if err := db.QueryRowContext(ctx, `SELECT count(), anyIf(latest_fail_reason, latest_fail_reason != '') FROM system.mutations WHERE database = currentDatabase() AND table = '`+table+`' AND NOT is_done`).Scan(&running, &failure); err == nil && running > 0 {
+		if failure != "" { // a mutation that fails and is retried for ever blocks the retention of the table until someone kills it
+			slog.Warn("retention: a mutation of the table has failed and is not done; old rows stay until it is killed (KILL MUTATION) or fixed", "table", table, "reason", failure)
+		} else {
+			slog.Info("retention: a mutation of the table is still running; the next start looks again", "table", table)
+		}
 		return nil
 	}
 	in := ""

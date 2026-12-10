@@ -60,7 +60,7 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 	email = strings.ToLower(strings.TrimSpace(email))
 	reason = strings.TrimSpace(reason)
 	if !emailForStatements.MatchString(email) {
-		return nil, inputErr("Give the person's email address (3 to 200 characters, no quote, backslash or space).")
+		return nil, inputErr("Give the person's email address (one @, at most 100 characters on each side, no quote, backslash or space).")
 	}
 	if reason == "" || len([]rune(reason)) > 200 {
 		return nil, inputErr("Give a reason or a case number, at most 200 characters.")

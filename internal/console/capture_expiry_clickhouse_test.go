@@ -125,8 +125,8 @@ func TestCaptureEraseOnClickHouse(t *testing.T) {
 	if err := s.InsertProof(ctx, CaptureProof{Time: ts, Actor: "ambit-console", Action: ProofKeysDestroyed, Window: "cw-1"}); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.ErasedPeople(ctx); err != nil || len(got) != 1 || got[0].SubjectHash != alice || got[0].Actor != "second@corp.example" || !got[0].At.Equal(ts.Add(time.Hour)) {
-		t.Fatalf("erased people: %+v %v", got, err)
+	if got, err := s.EraseRecords(ctx); err != nil || len(got) != 1 || got[alice].Actor != "second@corp.example" || !got[alice].At.Equal(ts.Add(time.Hour)) {
+		t.Fatalf("erase records: %+v %v", got, err)
 	}
 
 	if _, err := a.DB.ExecContext(ctx, stepsDDL(30, "2026-12-01 00:00:00")[0]); err != nil {

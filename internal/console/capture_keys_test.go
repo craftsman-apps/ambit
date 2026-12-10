@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"testing"
+	"time"
 
 	"github.com/craftsman-apps/ambit/internal/capture"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -172,4 +173,43 @@ func canceled() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	return ctx
+}
+
+type fakeEraseRecords map[string]ErasedPerson
+
+func (f fakeEraseRecords) EraseRecords(context.Context) (map[string]ErasedPerson, error) {
+	return f, nil
+}
+
+// The list for the start form comes from the permanent marks; the audit record gives the date and the admin while it exists. A person
+// whose erase-started was written but whose mark was not is not listed, and the zero hash of an erasure without capture is not a mark.
+func TestErasedPeopleStartsFromTheMarks(t *testing.T) {
+	k, _ := newKeys()
+	ctx := context.Background()
+	if got, err := ErasedPeople(ctx, k, fakeEraseRecords{}); err != nil || len(got) != 0 { // no ConfigMap yet
+		t.Fatalf("%v %v", got, err)
+	}
+	if err := k.Provision(ctx, "cw-1"); err != nil {
+		t.Fatal(err)
+	}
+	alice, bob := "aaaa0000aaaa0000aaaa0000aaaa0000", "bbbb0000bbbb0000bbbb0000bbbb0000"
+	for _, h := range []string{alice, bob} {
+		if err := k.MarkErased(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	records := fakeEraseRecords{
+		alice:                              {SubjectHash: alice, Actor: "admin@corp.example", At: at},
+		"cccc0000cccc0000cccc0000cccc0000": {SubjectHash: "cccc0000cccc0000cccc0000cccc0000", Actor: "admin@corp.example", At: at}, // started, never marked
+		"00000000000000000000000000000000": {SubjectHash: "00000000000000000000000000000000", Actor: "admin@corp.example", At: at}, // no capture
+	}
+	got, err := ErasedPeople(ctx, k, records)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// Bob's record has expired: still listed, without a date and an admin; the zero time sorts first.
+	if got[0].SubjectHash != bob || !got[0].At.IsZero() || got[0].Actor != "" || got[1].SubjectHash != alice || got[1].Actor != "admin@corp.example" || !got[1].At.Equal(at) {
+		t.Fatalf("%+v", got)
+	}
 }

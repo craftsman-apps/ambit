@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -273,30 +274,60 @@ func (s ClickHouseCaptureStore) HasProof(ctx context.Context, window, action str
 	return n > 0, err
 }
 
-// ErasedPerson is one person who was erased from capture, as the record erase-started says.
+// ErasedPerson is one person who was erased from capture: the hash of the erased mark, and the admin and time of the erase-started record.
 type ErasedPerson struct {
 	SubjectHash string // hex, as in the ConfigMap key erased.<hash>
 	Actor       string // the admin who erased
 	At          time.Time
 }
 
-// ErasedPeople lists the people who were erased (the newest record of each), for the start form and the window page.
-func (s ClickHouseCaptureStore) ErasedPeople(ctx context.Context) ([]ErasedPerson, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT hex(subject_hash), argMax(actor, time), max(time) FROM "+capture.AuditTable+" WHERE action = ? GROUP BY subject_hash ORDER BY max(time)", ProofEraseStarted)
+// EraseRecords returns the newest erase-started record of each person, by hex subject hash. The audit rows expire with
+// evidence.retention; the erased mark in the ConfigMap does not, so ErasedPeople starts from the marks.
+func (s ClickHouseCaptureStore) EraseRecords(ctx context.Context) (map[string]ErasedPerson, error) {
+	rows, err := s.DB.QueryContext(ctx, "SELECT hex(subject_hash), argMax(actor, time), max(time) FROM "+capture.AuditTable+" WHERE action = ? GROUP BY subject_hash", ProofEraseStarted)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []ErasedPerson
+	out := map[string]ErasedPerson{}
 	for rows.Next() {
 		var p ErasedPerson
 		if err := rows.Scan(&p.SubjectHash, &p.Actor, &p.At); err != nil {
 			return nil, err
 		}
 		p.SubjectHash = strings.ToLower(p.SubjectHash)
-		out = append(out, p)
+		out[p.SubjectHash] = p
 	}
 	return out, rows.Err()
+}
+
+// eraseRecords is what ErasedPeople needs of the audit table.
+type eraseRecords interface {
+	EraseRecords(ctx context.Context) (map[string]ErasedPerson, error)
+}
+
+// ErasedPeople lists the people with a permanent erased mark, for the start form and the window page, oldest first. The date and the admin
+// come from the erase-started record while it still exists; when the record has expired, At is zero and Actor is empty (show
+// "erased, record expired"). A person whose erase-started was written but whose mark was not is not listed.
+func ErasedPeople(ctx context.Context, keys *CaptureKeys, records eraseRecords) ([]ErasedPerson, error) {
+	marks, err := keys.ErasedMarks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	recs, err := records.EraseRecords(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ErasedPerson, 0, len(marks))
+	for _, h := range marks {
+		p, ok := recs[h]
+		if !ok {
+			p = ErasedPerson{SubjectHash: h}
+		}
+		out = append(out, p)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	return out, nil
 }
 
 func (s ClickHouseCaptureStore) InsertProof(ctx context.Context, p CaptureProof) error {

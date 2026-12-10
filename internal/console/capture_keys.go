@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 
@@ -143,6 +144,25 @@ func (k *CaptureKeys) MarkErased(ctx context.Context, subjectHash string) error 
 		d["erased."+subjectHash] = "1"
 		return true
 	})
+}
+
+// ErasedMarks returns the subject hashes (hex) that have an erased mark in the ConfigMap, sorted. The marks are permanent.
+func (k *CaptureKeys) ErasedMarks(ctx context.Context) ([]string, error) {
+	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for key := range cm.Data {
+		if h, ok := strings.CutPrefix(key, "erased."); ok && h != "" {
+			out = append(out, h)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // editPubKeys changes the ConfigMap with edit (which returns false when it changed nothing), and makes the ConfigMap when it is missing.

@@ -154,12 +154,15 @@ type SessionRow struct {
 	ClientProgram string        `json:"clientProgram"`   // claude-code, opencode or codex when the session header says so, else ""
 	Guard         *SessionGuard `json:"guard,omitempty"` // nil (no "guard") when the page's extra query failed: the answer says cardFieldsMissing
 	Calls         []uint64      `json:"calls,omitempty"` // the calls in sessionBuckets equal parts of the session's time, counts only
-	key           sessionKey    // what finds the steps of the session again
+	// Captured is true when content of a call of the session is stored and not yet expired (a capture window covered it): the card shows a
+	// lock. The list is for admins only. It is a fact of the session, not a link: the replay says which window and which steps.
+	Captured bool       `json:"captured"`
+	key      sessionKey // what finds the steps of the session again
 }
 
 // clearCardFields empties what the page's query fills (sessionsPage), for an answer without it.
 func (r *SessionRow) clearCardFields() {
-	r.Agent, r.AgentMode, r.Person, r.Platform, r.ClientProgram, r.Guard, r.Calls = "", "", "", "", "", nil, nil
+	r.Agent, r.AgentMode, r.Person, r.Platform, r.ClientProgram, r.Guard, r.Calls, r.Captured = "", "", "", "", "", nil, nil, false
 }
 
 // SessionGuard counts the calls of a session that have a record of the guard (the same records and the same rule as the replay:
@@ -201,35 +204,39 @@ type SessionsAnswer struct {
 
 // SessionStep is one call of a session. InSession is set only with all=1.
 type SessionStep struct {
-	Time          string     `json:"time"`
-	Kind          string     `json:"kind"`
-	Actor         string     `json:"actor"`
-	ActorKind     string     `json:"actorKind"`
-	Email         string     `json:"email"`
-	KeyID         string     `json:"keyId"`
-	Agent         string     `json:"agent"`
-	Identity      string     `json:"identity"`
-	Ingress       string     `json:"ingress"`
-	ClientSession string     `json:"clientSession"`
-	SessionSource string     `json:"sessionSource"`
-	Provider      string     `json:"provider"`
-	Model         string     `json:"model"`
-	Router        string     `json:"router"`
-	Server        string     `json:"server"`
-	Tool          string     `json:"tool"`
-	Outcome       string     `json:"outcome"`
-	Refusal       string     `json:"refusal"`
-	Limit         string     `json:"limit"`
-	Status        string     `json:"status"`
-	McpErrorCode  int32      `json:"mcpErrorCode"`
-	PromptGuard   string     `json:"promptGuard"`
-	DurationMs    uint32     `json:"durationMs"`
-	InputTokens   uint32     `json:"inputTokens"`
-	OutputTokens  uint32     `json:"outputTokens"`
-	RequestBytes  uint32     `json:"requestBytes"`
-	CallID        string     `json:"callId"`
-	SpanID        string     `json:"spanId"`
-	InSession     *bool      `json:"inSession,omitempty"`
+	Time          string `json:"time"`
+	Kind          string `json:"kind"`
+	Actor         string `json:"actor"`
+	ActorKind     string `json:"actorKind"`
+	Email         string `json:"email"`
+	KeyID         string `json:"keyId"`
+	Agent         string `json:"agent"`
+	Identity      string `json:"identity"`
+	Ingress       string `json:"ingress"`
+	ClientSession string `json:"clientSession"`
+	SessionSource string `json:"sessionSource"`
+	Provider      string `json:"provider"`
+	Model         string `json:"model"`
+	Router        string `json:"router"`
+	Server        string `json:"server"`
+	Tool          string `json:"tool"`
+	Outcome       string `json:"outcome"`
+	Refusal       string `json:"refusal"`
+	Limit         string `json:"limit"`
+	Status        string `json:"status"`
+	McpErrorCode  int32  `json:"mcpErrorCode"`
+	PromptGuard   string `json:"promptGuard"`
+	DurationMs    uint32 `json:"durationMs"`
+	InputTokens   uint32 `json:"inputTokens"`
+	OutputTokens  uint32 `json:"outputTokens"`
+	RequestBytes  uint32 `json:"requestBytes"`
+	CallID        string `json:"callId"`
+	SpanID        string `json:"spanId"`
+	InSession     *bool  `json:"inSession,omitempty"`
+	// Captured is true when content of the step is stored (not expired); CaptureWindow names the window. Both are set for admins only
+	// (the replay is admin-only) and never hold content.
+	Captured      bool       `json:"captured"`
+	CaptureWindow string     `json:"captureWindow,omitempty"`
 	Guard         *StepGuard `json:"guard,omitempty"`
 	ts            time.Time  // the time with its nanoseconds, for the gap and the minutes
 	g             string     // the value of the group expression
@@ -596,8 +603,10 @@ const sessionsPageSQL = `WITH pg AS (
 SELECT pg.i AS i, {buckets}, sum(g.m), sum(g.w), sum(g.inj), sum(g.c),
        argMinIf(s.agent, s.tns, s.agent != '') AS agent, argMinIf(s.agent_mode, s.tns, s.agent_mode != '') AS mode,
        argMinIf(s.email, s.tns, s.email != '') AS person, argMinIf(s.platform, s.tns, s.platform != '') AS platform,
-       argMinIf(s.client_program, s.tns, s.client_program != '') AS program
-FROM (SELECT toUnixTimestamp64Nano(ts) AS tns, {grp} AS grp, ingress, {pact} AS pact, client_session, call_id, email, agent, agent_mode, platform, client_program
+       argMinIf(s.client_program, s.tns, s.client_program != '') AS program,
+       countIf(s.cap) AS captured
+FROM (SELECT toUnixTimestamp64Nano(ts) AS tns, {grp} AS grp, ingress, {pact} AS pact, client_session, call_id, email, agent, agent_mode, platform, client_program,
+             {cap} AS cap
       FROM ` + stepsTable + `
       WHERE {swhere}) AS s
 INNER JOIN pg ON s.grp = pg.grp AND s.ingress = pg.ingress AND s.pact = pg.pact AND s.client_session = pg.cs
@@ -642,7 +651,7 @@ func (a *Audit) sessionsPage(ctx context.Context, g sessionGroup, rows []Session
 		buckets[i] = fmt.Sprintf("countIf(intDiv((s.tns - pg.s_ns) * %d, pg.e_ns - pg.s_ns + 1) = %d)", sessionBuckets, i)
 	}
 	query := strings.NewReplacer("{buckets}", strings.Join(buckets, ", "), "{grp}", g.expr, "{pact}", pact,
-		"{swhere}", strings.Join(sconds, " OR "), "{gwhere}", strings.Join(gconds, " OR ")).Replace(sessionsPageSQL)
+		"{swhere}", strings.Join(sconds, " OR "), "{gwhere}", strings.Join(gconds, " OR "), "{cap}", a.capturedSQL(ctx, rows)).Replace(sessionsPageSQL)
 	params := clickhouse.Parameters{"page": "[" + strings.Join(tuples, ",") + "]"}
 	settings := clickhouse.Settings{"max_execution_time": sessionsPageSeconds, "log_comment": "ambit-sessions-page", "max_bytes_before_external_group_by": 64 << 20, "max_threads": 2}
 	res, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(params), clickhouse.WithSettings(settings)), query)
@@ -653,13 +662,13 @@ func (a *Audit) sessionsPage(ctx context.Context, g sessionGroup, rows []Session
 	for res.Next() {
 		var i uint32
 		var n [sessionBuckets]uint64
-		var m, w, inj, c uint64
+		var m, w, inj, c, capN uint64
 		var agent, mode, person, platform, program string
 		dst := []any{&i}
 		for k := range n {
 			dst = append(dst, &n[k])
 		}
-		dst = append(dst, &m, &w, &inj, &c, &agent, &mode, &person, &platform, &program)
+		dst = append(dst, &m, &w, &inj, &c, &agent, &mode, &person, &platform, &program, &capN)
 		if err := res.Scan(dst...); err != nil {
 			return err
 		}
@@ -670,6 +679,7 @@ func (a *Audit) sessionsPage(ctx context.Context, g sessionGroup, rows []Session
 		copy(r.Calls, n[:])
 		r.Guard = &SessionGuard{Masked: m, Withheld: w, Injection: inj, Compressed: c}
 		r.Agent, r.AgentMode, r.Platform, r.ClientProgram = agent, mode, platform, programWord(program)
+		r.Captured = capN > 0
 		if mode != "itself" { // an agent that acts as itself has the email of its service account: that is not a person
 			r.Person = person
 		}
@@ -788,6 +798,7 @@ func (a *Audit) sessionReplay(w http.ResponseWriter, r *http.Request, _ Session)
 		return
 	}
 	if !csv {
+		a.markCaptured(r.Context(), ans.Steps)
 		writeJSON(w, http.StatusOK, ans)
 		return
 	}

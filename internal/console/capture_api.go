@@ -1,0 +1,636 @@
+package console
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/console/notify"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// The API of capture in the console. Every route is for admins only (approvers and viewers get 403 on all of them, so they see no lock,
+// no count and no text). See capture_access.go for what a view and a download do, and capture_stepup.go for the fresh sign-in.
+//
+//	GET  /api/capture                                        the status line, the limits, the windows, what this admin has proved
+//	GET  /api/capture/windows                                the windows
+//	POST /api/capture/windows                                start a window (a fresh sign-in is needed)
+//	GET  /api/capture/windows/{name}                         one window
+//	POST /api/capture/windows/{name}/stop                    stop it at once
+//	GET  /api/capture/reach?<kind>=a,b                       the people and calls of the last 7 days that a scope would capture
+//	GET  /api/capture/windows/{name}/steps/{step}/content    the text of one step (case reference; a fresh sign-in or the grant)
+//	GET  /api/capture/windows/{name}/download                one session (?session=group/value/start) or the whole window as .jsonl.gz
+//	POST /api/capture/password                               the bootstrap admin types its password again
+//	POST /api/capture/erase                                  erase one person (a fresh sign-in is needed)
+
+// WindowView is a window as the API shows it.
+type WindowView struct {
+	Name           string          `json:"name"`
+	State          string          `json:"state"`
+	StateWhy       string          `json:"stateWhy"` // a plain sentence: why the window is in this state
+	Scope          v1.CaptureScope `json:"scope"`
+	ScopeKind      string          `json:"scopeKind"`
+	Start          string          `json:"start"`
+	End            string          `json:"end"`
+	RetentionHours float64         `json:"retentionHours"`
+	Reason         string          `json:"reason"`
+	StartedBy      string          `json:"startedBy"`
+	StartedAt      string          `json:"startedAt"`
+	StoppedBy      string          `json:"stoppedBy,omitempty"`
+	StoppedAt      string          `json:"stoppedAt,omitempty"`
+	Calls          int64           `json:"calls"`
+	Bytes          int64           `json:"bytes"`
+	People         int64           `json:"people"`
+	Views          uint64          `json:"views"`
+	Downloads      uint64          `json:"downloads"`
+	// ContentUntil is when the last content of the window is deleted (retention after the last call that could be stored).
+	ContentUntil    string `json:"contentUntil"`
+	KeysDestroyedAt string `json:"keysDestroyedAt,omitempty"`
+	// RowsAfterDeletion is the number of rows the proof record counted after the deletion (0); absent before the deletion.
+	RowsAfterDeletion *uint64 `json:"rowsAfterDeletion,omitempty"`
+	CanStop           bool    `json:"canStop"`
+	// Erased names the people of a people scope who were erased from capture: nothing of them is stored.
+	Erased []ErasedNote `json:"erased,omitempty"`
+}
+
+// ErasedNote says that a person of a window's scope was erased.
+type ErasedNote struct {
+	Value string `json:"value"`
+	At    string `json:"at,omitempty"` // empty when the record of the erasure has expired
+	By    string `json:"by,omitempty"`
+}
+
+// CaptureOverview is the answer of GET /api/capture.
+type CaptureOverview struct {
+	Enabled  bool           `json:"enabled"`
+	Settings CaptureLimits  `json:"settings"`
+	Status   string         `json:"status"` // the status line
+	Active   int            `json:"active"`
+	Access   CaptureProof2  `json:"access"`
+	Windows  []WindowView   `json:"windows"`
+	Erased   []ErasedAnswer `json:"erased"`
+}
+
+// CaptureLimits are the limits the start form shows.
+type CaptureLimits struct {
+	RetentionHours    float64 `json:"retentionHours"`
+	MaxRetentionHours float64 `json:"maxRetentionHours"`
+	MaxWindowHours    float64 `json:"maxWindowHours"`
+	MaxActiveWindows  int     `json:"maxActiveWindows"`
+	MaxItemKB         int     `json:"maxItemKB"`
+	HourItems         int     `json:"hourItems"`
+	GrantMinutes      int     `json:"grantMinutes"`
+	FreshSeconds      int     `json:"freshSeconds"`
+	FileSteps         int     `json:"fileSteps"`
+	FileMB            int     `json:"fileMB"`
+}
+
+// CaptureProof2 is what this admin's session has proved.
+type CaptureProof2 struct {
+	// Bootstrap is true for the local admin: it types its password again instead of signing in again.
+	Bootstrap  bool   `json:"bootstrap"`
+	Fresh      bool   `json:"fresh"`
+	FreshCode  string `json:"freshCode,omitempty"` // fresh-sign-in or password-step, when not fresh
+	FreshUntil string `json:"freshUntil,omitempty"`
+	GrantUntil string `json:"grantUntil,omitempty"`
+	ItemsLeft  int    `json:"itemsLeft"`
+}
+
+// ErasedAnswer is one erased person, without a name: the hash is what Ambit keeps.
+type ErasedAnswer struct {
+	At string `json:"at,omitempty"`
+	By string `json:"by,omitempty"`
+}
+
+func rfc(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// view builds the API form of a window.
+func (cc *CaptureConsole) view(w *v1.CaptureWindow, stats map[string]CaptureWindowStats, erased map[string]ErasedPerson) WindowView {
+	st := stats[w.Name]
+	v := WindowView{Name: w.Name, State: w.Status.State, Scope: w.Spec.Scope, ScopeKind: scopeKind(w.Spec.Scope), Start: rfc(w.Spec.Start.Time), End: rfc(w.Spec.End.Time),
+		RetentionHours: w.Spec.Retention.Hours(), Reason: w.Spec.Reason, StartedBy: w.Spec.StartedBy, StartedAt: rfc(w.CreationTimestamp.Time),
+		Calls: w.Status.Captured.Calls, Bytes: w.Status.Captured.Bytes, People: w.Status.Captured.People, Views: st.Views, Downloads: st.Downloads,
+		ContentUntil: rfc(expiresAt(w, 0)), CanStop: w.Status.State == v1.CaptureActive}
+	if w.Status.Stopped.At != nil {
+		v.StoppedAt = rfc(w.Status.Stopped.At.Time)
+	}
+	v.StoppedBy = w.Status.Stopped.By
+	if w.Status.KeysDestroyedAt != nil {
+		v.KeysDestroyedAt = rfc(w.Status.KeysDestroyedAt.Time)
+	}
+	if st.RowsDeleted {
+		after := st.RowsAfter
+		v.RowsAfterDeletion = &after
+	}
+	switch w.Status.State {
+	case v1.CaptureActive:
+		v.StateWhy = "Capturing until " + rfc(w.Spec.End.Time) + "."
+	case v1.CaptureEnded:
+		v.StateWhy = "Ended at its end time, " + rfc(w.Spec.End.Time) + "."
+	case v1.CaptureStopped:
+		by := w.Status.Stopped.By
+		if by == "ambit-console" || by == "" {
+			by = "Ambit"
+		}
+		v.StateWhy = "Stopped by " + by
+		if v.StoppedAt != "" {
+			v.StateWhy += " at " + v.StoppedAt
+		}
+		if why := w.Status.Stopped.Why; why != "" {
+			v.StateWhy += ": " + why
+		}
+		v.StateWhy += "."
+	case v1.CaptureDeleted:
+		v.StateWhy = "Deleted: the key is destroyed and the rows are gone."
+	}
+	if k, vals := scopeKindValues(w.Spec.Scope); k == "people" && cc.Keys != nil {
+		for _, p := range vals {
+			if h, err := cc.Keys.SubjectHash(context.Background(), p); err == nil {
+				if e, ok := erased[h]; ok {
+					v.Erased = append(v.Erased, ErasedNote{Value: p, At: rfc(e.At), By: e.Actor})
+				}
+			}
+		}
+	}
+	return v
+}
+
+func (cc *CaptureConsole) erasedByHash(ctx context.Context) (map[string]ErasedPerson, []ErasedPerson) {
+	if cc.Erased == nil {
+		return nil, nil
+	}
+	list, err := cc.Erased(ctx)
+	if err != nil {
+		slog.Warn("capture: the list of erased people could not be read", "err", err)
+		return nil, nil
+	}
+	m := make(map[string]ErasedPerson, len(list))
+	for _, e := range list {
+		m[e.SubjectHash] = e
+	}
+	return m, list
+}
+
+func (cc *CaptureConsole) views(ctx context.Context) ([]WindowView, []ErasedPerson, error) {
+	ws, err := cc.Windows.Windows(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	stats, err := cc.Store.WindowStats(ctx)
+	if err != nil {
+		slog.Warn("capture: views and downloads of the windows could not be read", "err", err)
+		stats = nil // the list still works; the counts show 0 and the window's own status says the rest
+	}
+	byHash, list := cc.erasedByHash(ctx)
+	out := make([]WindowView, 0, len(ws))
+	for i := range ws {
+		out = append(out, cc.view(&ws[i], stats, byHash))
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].StartedAt > out[j].StartedAt })
+	return out, list, nil
+}
+
+// sameOrigin refuses a request that a page of another site made (a link or a form of another site cannot read the answer, but it could use up
+// the hourly limit or fill the records). A request without the header (a command-line client) is not a browser's.
+func sameOrigin(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "", "same-origin", "none":
+		return true
+	}
+	return false
+}
+
+// needFresh answers 403 and returns false unless the session signed in freshly (the same rule for a start, an erasure and the first content).
+func (c *Catalog) needFresh(w http.ResponseWriter, s Session, auth *Auth) (time.Time, bool) {
+	at, ferr := auth.Fresh(s)
+	if ferr != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": ferr.Msg, "code": ferr.Code, "stepUp": "/auth/login?stepup=1"})
+		return time.Time{}, false
+	}
+	return at, true
+}
+
+func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read func(func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc,
+	allow func(string, func(http.ResponseWriter, *http.Request, Session), ...string) http.HandlerFunc) {
+	cc := c.Capture
+	if cc == nil {
+		return
+	}
+	admin := func(h func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc {
+		return read(func(w http.ResponseWriter, r *http.Request, s Session) {
+			if s.Role != RoleAdmin {
+				writeErr(w, http.StatusForbidden, "only admins can use content capture")
+				return
+			}
+			h(w, r, s)
+		})
+	}
+	post := func(h func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc {
+		return allow("only admins can use content capture", h, RoleAdmin)
+	}
+	noStore := func(w http.ResponseWriter) { w.Header().Set("Cache-Control", "no-store") }
+
+	mux.HandleFunc("GET /api/capture", admin(func(w http.ResponseWriter, r *http.Request, s Session) {
+		noStore(w)
+		views, erased, err := cc.views(r.Context())
+		if err != nil {
+			serverErr(w, err)
+			return
+		}
+		set := cc.Windows.Settings
+		o := CaptureOverview{Enabled: set.Enabled, Windows: views, Erased: []ErasedAnswer{}, Settings: CaptureLimits{
+			RetentionHours: set.Retention.Hours(), MaxRetentionHours: set.MaxRetention.Hours(), MaxWindowHours: set.MaxWindow.Hours(), MaxActiveWindows: set.MaxActive,
+			MaxItemKB: 256, HourItems: cc.hourItems(), GrantMinutes: int(GrantDuration.Minutes()), FreshSeconds: int(StepUpWindow.Seconds()), FileSteps: cc.fileSteps(), FileMB: int(cc.fileBytes() >> 20)}}
+		for _, e := range erased {
+			o.Erased = append(o.Erased, ErasedAnswer{At: rfc(e.At), By: e.Actor})
+		}
+		var next time.Time
+		for _, v := range views {
+			if v.State == v1.CaptureActive {
+				o.Active++
+				if e, err := time.Parse(time.RFC3339, v.End); err == nil && (next.IsZero() || e.Before(next)) {
+					next = e
+				}
+			}
+		}
+		switch {
+		case !o.Enabled:
+			o.Status = "Capture is turned off. No prompt, answer or tool content is stored."
+		case o.Active == 0:
+			o.Status = "Off. No prompt, answer or tool content is stored."
+		default:
+			o.Status = fmt.Sprintf("%d %s on: the first ends in %s.", o.Active, map[bool]string{true: "window", false: "windows"}[o.Active == 1], humanUntil(next.Sub(cc.now())))
+		}
+		o.Access = cc.access(auth, s)
+		writeJSON(w, http.StatusOK, o)
+	}))
+	mux.HandleFunc("GET /api/capture/windows", admin(func(w http.ResponseWriter, r *http.Request, s Session) {
+		noStore(w)
+		views, _, err := cc.views(r.Context())
+		if err != nil {
+			serverErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"windows": views})
+	}))
+	mux.HandleFunc("GET /api/capture/windows/{name}", admin(func(w http.ResponseWriter, r *http.Request, s Session) {
+		noStore(w)
+		var cw v1.CaptureWindow
+		if err := cc.Windows.Client.Get(r.Context(), client.ObjectKey{Namespace: cc.Windows.Namespace, Name: r.PathValue("name")}, &cw); err != nil {
+			if client.IgnoreNotFound(err) == nil {
+				writeErr(w, http.StatusNotFound, "There is no capture window with this name.")
+				return
+			}
+			serverErr(w, err)
+			return
+		}
+		stats, _ := cc.Store.WindowStats(r.Context())
+		byHash, _ := cc.erasedByHash(r.Context())
+		writeJSON(w, http.StatusOK, cc.view(&cw, stats, byHash))
+	}))
+	mux.HandleFunc("GET /api/capture/reach", admin(func(w http.ResponseWriter, r *http.Request, s Session) {
+		noStore(w)
+		var scope v1.CaptureScope
+		q := r.URL.Query()
+		split := func(k string) []string {
+			var out []string
+			for _, v := range strings.Split(q.Get(k), ",") {
+				if v = strings.TrimSpace(v); v != "" {
+					out = append(out, v)
+				}
+			}
+			return out
+		}
+		scope.People, scope.Groups, scope.Agents, scope.Servers, scope.Models = split("people"), split("groups"), split("agents"), split("servers"), split("models")
+		if n, err := scopeSize(scope); err != nil || n > 20 {
+			writeErr(w, http.StatusBadRequest, "Give one kind of scope with 1 to 20 values.")
+			return
+		}
+		if cc.Steps == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"available": false, "days": 7})
+			return
+		}
+		_, wire, err := cc.Windows.identityAndModels(r.Context())
+		if err != nil {
+			wire = nil
+		}
+		people, calls, err := cc.Steps.Reach(r.Context(), scope, wire)
+		if err != nil {
+			slog.Warn("capture: reach", "err", err)
+			writeJSON(w, http.StatusOK, map[string]any{"available": false, "days": 7})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"available": true, "days": 7, "people": people, "calls": calls})
+	}))
+
+	mux.HandleFunc("POST /api/capture/windows", post(func(w http.ResponseWriter, r *http.Request, s Session) {
+		noStore(w)
+		if !cc.Windows.Settings.Enabled {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "Capture is turned off. An administrator of the cluster can turn it on with capture.enabled in the Helm values.", "code": "disabled"})
+			return
+		}
+		freshAt, ok := c.needFresh(w, s, auth)
+		if !ok {
+			return
+		}
+		var in struct {
+			Scope          v1.CaptureScope `json:"scope"`
+			Start          string          `json:"start"`
+			End            string          `json:"end"`
+			RetentionHours float64         `json:"retentionHours"`
+			Reason         string          `json:"reason"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
+			writeErr(w, http.StatusBadRequest, `send {"scope": {"people": [...]}, "end": "<time>", "reason": "<case>"}`)
+			return
+		}
+		req := StartRequest{Scope: in.Scope, Reason: in.Reason, Admin: s.Email}
+		req.Scope.People = lowerAll(in.Scope.People)
+		var err error
+		if in.Start != "" {
+			if req.Start, err = time.Parse(time.RFC3339, in.Start); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "The start is a time like 2026-12-08T09:00:00Z, or empty for now.", "code": "input"})
+				return
+			}
+		}
+		if req.End, err = time.Parse(time.RFC3339, in.End); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "The end is a time like 2026-12-09T09:00:00Z.", "code": "input"})
+			return
+		}
+		if in.RetentionHours < 0 || in.RetentionHours > 24*365 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "The retention is a number of hours.", "code": "input"})
+			return
+		}
+		req.Retention = time.Duration(in.RetentionHours * float64(time.Hour))
+		if msg := cc.erasedInScope(r.Context(), req.Scope); msg != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg, "code": "input"})
+			return
+		}
+		info := &startInfo{admin: s, address: callerAddress(r), freshAt: freshAt}
+		cw, err := cc.Windows.Start(context.WithValue(r.Context(), startInfoKey{}, info), req)
+		var bad *CaptureInputError
+		switch {
+		case errors.As(err, &bad):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": bad.Msg, "code": "input"})
+			return
+		case err != nil:
+			if info.recorded { // the record says a window started: a second record says it did not
+				cc.recordStopFailed(context.WithoutCancel(r.Context()), info, "")
+			}
+			slog.Error("capture: start", "err", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "The window could not be started: " + err.Error(), "code": "start-failed"})
+			return
+		}
+		cc.notify(notify.CaptureEvent{Event: notify.CaptureStarted, Actor: strings.ToLower(s.Email), ScopeKind: scopeKind(cw.Spec.Scope), Window: cw.Name})
+		writeJSON(w, http.StatusCreated, cc.view(cw, nil, nil))
+	}))
+	mux.HandleFunc("POST /api/capture/windows/{name}/stop", post(func(w http.ResponseWriter, r *http.Request, s Session) {
+		noStore(w)
+		name := r.PathValue("name")
+		var in struct {
+			Reason string `json:"reason"`
+		}
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in) // the reason is optional
+		reason := strings.TrimSpace(in.Reason)
+		if len([]rune(reason)) > 200 || strings.ContainsAny(reason, "\x00\r\n") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "The reason is at most 200 characters on one line.", "code": "input"})
+			return
+		}
+		var cw v1.CaptureWindow
+		if err := cc.Windows.Client.Get(r.Context(), client.ObjectKey{Namespace: cc.Windows.Namespace, Name: name}, &cw); err != nil {
+			if client.IgnoreNotFound(err) == nil {
+				writeErr(w, http.StatusNotFound, "There is no capture window with this name.")
+				return
+			}
+			serverErr(w, err)
+			return
+		}
+		admin := strings.ToLower(s.Email)
+		recorded := true
+		if cw.Status.State == v1.CaptureActive {
+			// Stopping is always safe: a record that cannot be written does not keep the window running.
+			rec := CaptureAccess{Time: cc.now().UTC(), Actor: admin, Roles: roles(s), Action: "stop", Window: name, Reason: reason, Address: callerAddress(r)}
+			if err := cc.Store.InsertAccess(r.Context(), rec); err != nil {
+				recorded = false
+				slog.Error("capture: the record of a stop could not be written; the window is stopped anyway", "window", name, "err", err)
+			} else if cc.Emit != nil {
+				cc.Emit(AccessLogRecord(rec))
+			}
+		}
+		switch err := cc.Windows.Stop(r.Context(), name, admin, reason); {
+		case errors.Is(err, ErrNotActive): // a second stop: nothing changes, nothing is recorded again
+		case err != nil:
+			serverErr(w, err)
+			return
+		default:
+			cc.notify(notify.CaptureEvent{Event: notify.CaptureStopped, Actor: admin, ScopeKind: scopeKind(cw.Spec.Scope), Window: name})
+		}
+		if err := cc.Windows.Client.Get(r.Context(), client.ObjectKey{Namespace: cc.Windows.Namespace, Name: name}, &cw); err != nil {
+			serverErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"window": cc.view(&cw, nil, nil), "recorded": recorded})
+	}))
+
+	mux.HandleFunc("GET /api/capture/windows/{name}/steps/{step}/content", admin(func(w http.ResponseWriter, r *http.Request, s Session) {
+		c.captureContent(w, r, s, auth, false)
+	}))
+	mux.HandleFunc("GET /api/capture/windows/{name}/download", admin(func(w http.ResponseWriter, r *http.Request, s Session) {
+		c.captureContent(w, r, s, auth, true)
+	}))
+
+	mux.HandleFunc("POST /api/capture/password", post(func(w http.ResponseWriter, r *http.Request, s Session) {
+		noStore(w)
+		if !s.Bootstrap || cc.Password == nil {
+			writeErr(w, http.StatusBadRequest, "Only the local admin types a password again. Other admins sign in again.")
+			return
+		}
+		var in struct {
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); err != nil {
+			writeErr(w, http.StatusBadRequest, `send {"password": "..."}`)
+			return
+		}
+		ok, retry, err := cc.Password.Verify(r.Context(), in.Password)
+		in.Password = ""
+		switch {
+		case err != nil:
+			slog.Error("capture: the password step could not check the password") // no password, and no error text that could quote it
+			writeErr(w, http.StatusBadGateway, "The password could not be checked. Try again.")
+		case retry > 0:
+			w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many wrong passwords. Try again in " + humanUntil(retry) + ".", "code": "too-many"})
+		case !ok:
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "The password is not right.", "code": "wrong-password"})
+		default:
+			auth.Sessions.SetPassword(s.ID, auth.clock())
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "freshUntil": rfc(auth.clock().Add(StepUpWindow))})
+		}
+	}))
+}
+
+// access says what the admin's session has proved.
+func (cc *CaptureConsole) access(auth *Auth, s Session) CaptureProof2 {
+	a := CaptureProof2{Bootstrap: s.Bootstrap, ItemsLeft: cc.limits.left(strings.ToLower(s.Email), cc.hourItems(), cc.now())}
+	if at, ferr := auth.Fresh(s); ferr != nil {
+		a.FreshCode = ferr.Code
+	} else {
+		a.Fresh, a.FreshUntil = true, rfc(at.Add(StepUpWindow))
+	}
+	if p, ok := auth.Sessions.Proof(s.ID); ok && p.Grant.After(auth.clock()) {
+		a.GrantUntil = rfc(p.Grant)
+	}
+	return a
+}
+
+func humanUntil(d time.Duration) string {
+	d = d.Round(time.Minute)
+	switch {
+	case d < time.Minute:
+		return "less than a minute"
+	case d < time.Hour:
+		return fmt.Sprintf("%d min", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%d h %d min", int(d.Hours()), int(d.Minutes())%60)
+	}
+	return fmt.Sprintf("%d days", int(d.Hours()/24))
+}
+
+// erasedInScope refuses a people scope that names a person who was erased: nothing of them is stored again.
+func (cc *CaptureConsole) erasedInScope(ctx context.Context, scope v1.CaptureScope) string {
+	if len(scope.People) == 0 || cc.Keys == nil {
+		return ""
+	}
+	byHash, _ := cc.erasedByHash(ctx)
+	for _, p := range scope.People {
+		h, err := cc.Keys.SubjectHash(ctx, p)
+		if err != nil {
+			continue
+		}
+		if e, ok := byHash[h]; ok {
+			when := "an earlier date"
+			if !e.At.IsZero() {
+				when = e.At.UTC().Format("2006-01-02")
+			}
+			by := e.Actor
+			if by == "" {
+				by = "an admin (the record has expired)"
+			}
+			return fmt.Sprintf("%s was erased from capture on %s by %s. Erased people are never captured again.", p, when, by)
+		}
+	}
+	return ""
+}
+
+// startInfo carries what the record of a start needs from the request to Windows.Record.
+type startInfo struct {
+	admin    Session
+	address  string
+	freshAt  time.Time
+	recorded bool
+}
+
+type startInfoKey struct{}
+
+// RecordStart is CaptureWindows.Record: the audit record of a start, written before the window is created.
+func (cc *CaptureConsole) RecordStart(ctx context.Context, w *v1.CaptureWindow) error {
+	info, _ := ctx.Value(startInfoKey{}).(*startInfo)
+	if info == nil {
+		return errors.New("a start needs the admin's request")
+	}
+	kind, values := scopeKindValues(w.Spec.Scope)
+	detail, _ := json.Marshal(map[string]any{"scope": scopeJSON(w.Spec.Scope), "start": rfc(w.Spec.Start.Time), "end": rfc(w.Spec.End.Time), "retention_hours": w.Spec.Retention.Hours()})
+	rec := CaptureAccess{Time: cc.now().UTC(), Actor: strings.ToLower(info.admin.Email), Roles: roles(info.admin), Action: "start", Window: w.Name, Case: w.Spec.Reason,
+		Subject: kind + ": " + strings.Join(values, ", "), Address: info.address, AuthTime: info.freshAt, Detail: string(detail)}
+	if err := cc.Store.InsertAccess(ctx, rec); err != nil {
+		return fmt.Errorf("the record of the start could not be written, so no window was started: %w", err)
+	}
+	info.recorded = true
+	if cc.Emit != nil {
+		cc.Emit(AccessLogRecord(rec))
+	}
+	return nil
+}
+
+// recordStopFailed says in the audit table that a window whose start was recorded did not start.
+func (cc *CaptureConsole) recordStopFailed(ctx context.Context, info *startInfo, window string) {
+	rec := CaptureAccess{Time: cc.now().UTC(), Actor: "ambit-console", Roles: "system", Action: "stop", Window: window, Reason: "the start did not finish", Address: info.address}
+	if err := cc.Store.InsertAccess(ctx, rec); err != nil {
+		slog.Error("capture: the record that a start failed could not be written", "err", err)
+	}
+}
+
+// captureContent is a view (one step) or a download (one session or the whole window).
+func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Session, auth *Auth, download bool) {
+	cc := c.Capture
+	w.Header().Set("Cache-Control", "no-store")
+	// The answer is text of other people and a file: nothing on it may run or be framed, whatever the browser makes of it.
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; sandbox")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if !sameOrigin(r) {
+		writeErr(w, http.StatusForbidden, "Content is opened from the Ambit console only.")
+		return
+	}
+	// The first view or download needs a fresh sign-in; it gives a grant of 15 minutes, bound to this session.
+	now := auth.clock()
+	proof, _ := auth.Sessions.Proof(s.ID)
+	freshAt := proof.Fresh
+	if s.Bootstrap {
+		freshAt = proof.Password
+	}
+	if !proof.Grant.After(now) {
+		var ok bool
+		if freshAt, ok = c.needFresh(w, s, auth); !ok {
+			return
+		}
+		auth.Sessions.SetGrant(s.ID, now.Add(GrantDuration))
+	}
+	q := r.URL.Query()
+	req := AccessRequest{Download: download, Window: r.PathValue("name"), Step: r.PathValue("step"), Session: q.Get("session"), Case: q.Get("case"), Admin: s,
+		Address: callerAddress(r), FreshAt: freshAt}
+	res, aerr := cc.Access(r.Context(), req)
+	if aerr != nil {
+		if aerr.Status == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", "60")
+		}
+		writeJSON(w, aerr.Status, map[string]string{"error": aerr.Msg, "code": aerr.Code})
+		return
+	}
+	if download {
+		h := w.Header()
+		h.Set("Content-Type", "application/gzip")
+		h.Set("Content-Disposition", `attachment; filename="`+res.FileName+`"`)
+		h.Set("Content-Length", strconv.Itoa(len(res.File)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(res.File)
+		return
+	}
+	step := AccessStep{Step: req.Step, Parts: []AccessPart{}}
+	if len(res.Steps) > 0 {
+		step = res.Steps[0]
+	}
+	grant := time.Time{}
+	if p, ok := auth.Sessions.Proof(s.ID); ok {
+		grant = p.Grant
+	}
+	earlier := res.Earlier
+	if earlier == nil {
+		earlier = []CaptureViewRef{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"window": res.Window.Name, "step": step, "viewedBy": strings.ToLower(s.Email), "viewedAt": rfc(now), "case": strings.TrimSpace(req.Case),
+		"recorded": true, "earlier": earlier, "itemsLeft": res.Left, "grantUntil": rfc(grant)})
+}

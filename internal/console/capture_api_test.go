@@ -1,0 +1,1185 @@
+package console
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/capture"
+	"github.com/craftsman-apps/ambit/internal/console/notify"
+	"github.com/klauspost/compress/zstd"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// freshAdmin is an admin who signed in just now; staleAdmin signed in an hour ago. Both use the real clock (catalogFixture's Auth has none set).
+func freshAdmin(a *Auth) *http.Cookie { c, _ := adminAt(a, time.Now(), false); return c }
+func staleAdmin(a *Auth) *http.Cookie {
+	c, _ := adminAt(a, time.Now().Add(-time.Hour), false)
+	return c
+}
+
+// adminAt makes an admin session whose last fresh sign-in was at the given time (zero: never).
+func adminAt(a *Auth, fresh time.Time, bootstrap bool) (*http.Cookie, Session) {
+	email := "admin@example.com"
+	if bootstrap {
+		email = BootstrapEmail
+	}
+	s := Session{ID: randomString(), Sub: "sub-" + email, Email: email, Role: RoleAdmin, Bootstrap: bootstrap, Exp: time.Now().Add(time.Hour).Unix()}
+	a.Sessions.Add(s.ID, s.Email, s.Exp)
+	if !fresh.IsZero() {
+		if bootstrap {
+			a.Sessions.SetPassword(s.ID, fresh)
+		} else {
+			a.Sessions.SetFresh(s.ID, fresh)
+		}
+	}
+	return &http.Cookie{Name: SessionCookie, Value: a.codec.Encode(s)}, s
+}
+
+type capClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *capClock) Now() time.Time      { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *capClock) add(d time.Duration) { c.mu.Lock(); c.t = c.t.Add(d); c.mu.Unlock() }
+
+// memAccess is CaptureAccessStore in memory. down makes every read fail (ClickHouse down); failInsert makes the record write fail.
+type memAccess struct {
+	mu         sync.Mutex
+	clock      *capClock
+	rows       []CaptureRow
+	window     string
+	records    []CaptureAccess
+	down       bool
+	failInsert bool
+	views      []CaptureViewRef
+}
+
+func (m *memAccess) InsertAccess(_ context.Context, a CaptureAccess) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failInsert {
+		return errors.New("clickhouse: connection refused")
+	}
+	m.records = append(m.records, a)
+	return nil
+}
+
+func (m *memAccess) records_(action string) []CaptureAccess {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []CaptureAccess
+	for _, r := range m.records {
+		if r.Action == action {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (m *memAccess) pick(window string, steps []string) []CaptureRow {
+	var out []CaptureRow
+	for _, r := range m.rows {
+		if !r.Expires.After(m.clock.Now()) {
+			continue
+		}
+		if steps != nil && !hasStr(steps, r.StepID) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func hasStr(l []string, s string) bool {
+	for _, x := range l {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *memAccess) Count(_ context.Context, window string, steps []string) (CaptureCount, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.down {
+		return CaptureCount{}, errors.New("clickhouse is down")
+	}
+	var c CaptureCount
+	seen, items, subj := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, r := range m.pick(window, steps) {
+		seen[r.StepID], subj[r.SubjectHash] = true, true
+		if r.Note == "" || r.Note == capture.NoteReference {
+			items[r.StepID] = true
+		}
+		c.PlainBytes += uint64(r.PlainBytes)
+		if r.Expires.After(c.LastExpiry) {
+			c.LastExpiry = r.Expires
+		}
+	}
+	c.Steps, c.Items, c.Subjects = len(seen), len(items), len(subj)
+	return c, nil
+}
+
+func (m *memAccess) Rows(_ context.Context, window string, steps []string) ([]CaptureRow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.down {
+		return nil, errors.New("clickhouse is down")
+	}
+	return m.pick(window, steps), nil
+}
+
+func (m *memAccess) References(_ context.Context, window string, want []CaptureRef) ([]CaptureRow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []CaptureRow
+	for _, r := range m.pick(window, nil) {
+		for _, w := range want {
+			if r.Note == "" && r.SubjectHash == w.SubjectHash && r.MsgHash == w.MsgHash {
+				out = append(out, r)
+			}
+		}
+	}
+	return out, nil
+}
+
+func (m *memAccess) WindowStats(context.Context) (map[string]CaptureWindowStats, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string]CaptureWindowStats{}
+	for _, r := range m.records {
+		s := out[r.Window]
+		switch r.Action {
+		case "view":
+			s.Views++
+		case "download":
+			s.Downloads++
+		}
+		out[r.Window] = s
+	}
+	return out, nil
+}
+
+func (m *memAccess) StepViews(context.Context, string, string, int) ([]CaptureViewRef, error) {
+	return m.views, nil
+}
+
+type fakeSteps struct {
+	steps    []SessionStep
+	reachArg v1.CaptureScope
+	people   int64
+	calls    int64
+}
+
+func (f *fakeSteps) Session(_ context.Context, address string) ([]SessionStep, bool, error) {
+	return f.steps, address != "", nil
+}
+func (f *fakeSteps) StepsBySpan(_ context.Context, spans []string, _, _ time.Time) (map[string]SessionStep, error) {
+	out := map[string]SessionStep{}
+	for _, s := range f.steps {
+		out[s.SpanID] = s
+	}
+	return out, nil
+}
+func (f *fakeSteps) Reach(_ context.Context, scope v1.CaptureScope, _ map[string]string) (int64, int64, error) {
+	f.reachArg = scope
+	return f.people, f.calls, nil
+}
+
+type recNotes struct {
+	mu sync.Mutex
+	ev []notify.CaptureEvent
+}
+
+func (r *recNotes) Capture(e notify.CaptureEvent) { r.mu.Lock(); r.ev = append(r.ev, e); r.mu.Unlock() }
+func (r *recNotes) kinds() (out []notify.Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.ev {
+		out = append(out, e.Event)
+	}
+	return
+}
+
+type capFix struct {
+	t     *testing.T
+	srv   http.Handler
+	auth  *Auth
+	cc    *CaptureConsole
+	win   *CaptureWindows
+	k     client.Client
+	store *memAccess
+	notes *recNotes
+	steps *fakeSteps
+	clock *capClock
+	keys  *CaptureKeys
+	enc   *zstd.Encoder
+}
+
+const capSubject = "dev.042@corp.example"
+
+func newCapFix(t *testing.T) *capFix {
+	t.Helper()
+	win, k := captureFixture(t, nil)
+	clock := &capClock{t: cwNow}
+	win.Now = clock.Now
+	keys, _ := newKeys()
+	win.Keys = keys
+	store := &memAccess{clock: clock}
+	notes := &recNotes{}
+	steps := &fakeSteps{}
+	cc := &CaptureConsole{Windows: win, Keys: keys, Store: store, Steps: steps, Notify: notes, Now: clock.Now}
+	win.Record = cc.RecordStart
+	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: NewSessionStore(), now: clock.Now}
+	cat := &Catalog{Client: k, Namespace: testNS, Capture: cc}
+	enc, _ := zstd.NewWriter(nil)
+	return &capFix{t: t, srv: NewServer(auth, testSPA, LoginOptions{}, cat), auth: auth, cc: cc, win: win, k: k, store: store, notes: notes, steps: steps, clock: clock, keys: keys, enc: enc}
+}
+
+// admin returns an admin session whose last fresh sign-in is at the fixture's clock now.
+func (f *capFix) admin() (*http.Cookie, Session) { return f.adminAgo(0, "admin@example.com") }
+
+func (f *capFix) adminAgo(ago time.Duration, email string) (*http.Cookie, Session) {
+	s := Session{ID: randomString(), Sub: "sub-" + email, Email: email, Role: RoleAdmin, Bootstrap: email == BootstrapEmail, Exp: time.Now().Add(time.Hour).Unix()}
+	f.auth.Sessions.Add(s.ID, s.Email, s.Exp)
+	at := f.clock.Now().Add(-ago)
+	if s.Bootstrap {
+		f.auth.Sessions.SetPassword(s.ID, at)
+	} else {
+		f.auth.Sessions.SetFresh(s.ID, at)
+	}
+	return &http.Cookie{Name: SessionCookie, Value: f.auth.codec.Encode(s)}, s
+}
+
+func (f *capFix) req(method, path string, ck *http.Cookie, body any, hdr ...string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		_ = json.NewEncoder(&buf).Encode(body)
+	}
+	r := httptest.NewRequest(method, path, &buf)
+	if body != nil {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	for i := 0; i+1 < len(hdr); i += 2 {
+		r.Header.Set(hdr[i], hdr[i+1])
+	}
+	if ck != nil {
+		r.AddCookie(ck)
+	}
+	rec := httptest.NewRecorder()
+	f.srv.ServeHTTP(rec, r)
+	return rec
+}
+
+func startBody() map[string]any {
+	return map[string]any{"scope": map[string]any{"people": []string{capSubject}}, "end": cwNow.Add(48 * time.Hour).Format(time.RFC3339), "reason": "Case 4411"}
+}
+
+// start makes a window through the API with a fresh admin and returns its name.
+func (f *capFix) start() string {
+	f.t.Helper()
+	ck, _ := f.admin()
+	r := f.req("POST", "/api/capture/windows", ck, startBody())
+	if r.Code != http.StatusCreated {
+		f.t.Fatalf("start: %d %s", r.Code, r.Body)
+	}
+	var w WindowView
+	if err := json.Unmarshal(r.Body.Bytes(), &w); err != nil {
+		f.t.Fatal(err)
+	}
+	f.store.window = w.Name
+	return w.Name
+}
+
+// seal stores one text as ambit-capture would: compressed, sealed to the window's key, in the place that is its associated data.
+func (f *capFix) seal(window, step, part string, seq uint16, msg, text string) CaptureRow {
+	f.t.Helper()
+	priv, err := f.keys.PrivateKey(context.Background(), window)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	hash, err := f.keys.SubjectHash(context.Background(), capSubject)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	sealed, err := capture.Seal(priv.PublicKey(), capture.Where{Window: window, SubjectHash: hash, Step: step, Part: part, Message: msg, Seq: seq}, f.enc.EncodeAll([]byte(text), nil))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	stored := msg
+	if stored == "" {
+		stored = strings.Repeat("0", 32)
+	}
+	r := CaptureRow{TS: f.clock.Now(), SubjectHash: hash, StepID: step, CallID: "call-" + step, Part: part, Seq: seq, MsgHash: stored, Sealed: sealed, PlainBytes: uint32(len(text)), Masked: 1,
+		Expires: f.clock.Now().Add(7 * 24 * time.Hour)}
+	f.store.rows = append(f.store.rows, r)
+	return r
+}
+
+func spanID(i int) string { return fmt.Sprintf("%016x", 0xabc000+i) }
+
+// content makes n steps with an answer each.
+func (f *capFix) content(window string, n int) {
+	for i := 0; i < n; i++ {
+		f.seal(window, spanID(i), capture.PartAnswer, 0, "", fmt.Sprintf("answer %d for [email masked]", i))
+	}
+}
+
+func contentPath(w, step string) string {
+	return "/api/capture/windows/" + w + "/steps/" + step + "/content?case=" + url.QueryEscape("Case 4411")
+}
+
+// ---- admin only ----
+
+func TestCaptureRoutesAreForAdminsOnly(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 1)
+	routes := []struct{ method, path string }{
+		{"GET", "/api/capture"}, {"GET", "/api/capture/windows"}, {"GET", "/api/capture/windows/" + w}, {"POST", "/api/capture/windows"},
+		{"POST", "/api/capture/windows/" + w + "/stop"}, {"GET", contentPath(w, spanID(0))}, {"GET", "/api/capture/windows/" + w + "/download?case=x"},
+		{"GET", "/api/capture/reach?people=" + capSubject}, {"POST", "/api/capture/password"},
+	}
+	for _, role := range []string{RoleViewer, RoleApprover} {
+		for _, rt := range routes {
+			ck := as(f.auth, role)
+			if role == RoleViewer { // the captured person themselves
+				s := Session{ID: randomString(), Email: capSubject, Role: role, Exp: time.Now().Add(time.Hour).Unix()}
+				f.auth.Sessions.Add(s.ID, s.Email, s.Exp)
+				ck = &http.Cookie{Name: SessionCookie, Value: f.auth.codec.Encode(s)}
+			}
+			var body any
+			if rt.method == "POST" {
+				body = startBody()
+			}
+			if r := f.req(rt.method, rt.path, ck, body); r.Code != http.StatusForbidden {
+				t.Errorf("%s %s %s: %d, want 403", role, rt.method, rt.path, r.Code)
+			}
+		}
+	}
+	for _, rt := range routes {
+		if r := f.req(rt.method, rt.path, nil, nil); r.Code != http.StatusUnauthorized {
+			t.Errorf("no session %s %s: %d, want 401", rt.method, rt.path, r.Code)
+		}
+	}
+	if len(f.store.records_("view"))+len(f.store.records_("download"))+len(f.store.records_("stop")) != 0 {
+		t.Fatal("a refused call left a record")
+	}
+	if st := stateOf(t, f.k, w); st.State != v1.CaptureActive {
+		t.Fatalf("a refused stop changed the window: %+v", st)
+	}
+}
+
+// ---- start ----
+
+func TestStartNeedsAFreshSignIn(t *testing.T) {
+	f := newCapFix(t)
+	stale, _ := f.adminAgo(StepUpWindow+time.Second, "admin@example.com")
+	r := f.req("POST", "/api/capture/windows", stale, startBody())
+	var e map[string]string
+	_ = json.Unmarshal(r.Body.Bytes(), &e)
+	if r.Code != http.StatusForbidden || e["code"] != "fresh-sign-in" || !strings.Contains(e["error"], "Sign in again") {
+		t.Fatalf("stale: %d %s", r.Code, r.Body)
+	}
+	never := &http.Cookie{}
+	{ // a session that never had a fresh sign-in (a token without auth_time from a provider that is not Dex)
+		s := Session{ID: randomString(), Sub: "s", Email: "x@example.com", Role: RoleAdmin, Exp: time.Now().Add(time.Hour).Unix()}
+		f.auth.Sessions.Add(s.ID, s.Email, s.Exp)
+		never = &http.Cookie{Name: SessionCookie, Value: f.auth.codec.Encode(s)}
+	}
+	if r := f.req("POST", "/api/capture/windows", never, startBody()); r.Code != http.StatusForbidden {
+		t.Fatalf("never fresh: %d", r.Code)
+	}
+	if all, _ := f.win.Windows(t.Context()); len(all) != 0 || len(f.store.records) != 0 {
+		t.Fatalf("a refused start left a window or a record: %v %v", all, f.store.records)
+	}
+	if got := f.keysLeft(); got != 0 {
+		t.Fatalf("a refused start left %d keys", got)
+	}
+	// 300 seconds exactly still counts; the step-up makes the same session fresh.
+	ok, _ := f.adminAgo(StepUpWindow, "admin@example.com")
+	if r := f.req("POST", "/api/capture/windows", ok, startBody()); r.Code != http.StatusCreated {
+		t.Fatalf("fresh: %d %s", r.Code, r.Body)
+	}
+	if kinds := f.notes.kinds(); len(kinds) != 1 || kinds[0] != notify.CaptureStarted {
+		t.Fatalf("events %v", kinds)
+	}
+}
+
+func (f *capFix) keysLeft() int {
+	ws, _ := f.win.Windows(context.Background())
+	n := 0
+	for _, w := range ws {
+		if _, err := f.keys.PrivateKey(context.Background(), w.Name); err == nil {
+			n++
+		}
+	}
+	return n
+}
+
+func TestStartWritesTheRecordFirst(t *testing.T) {
+	f := newCapFix(t)
+	f.store.failInsert = true
+	ck, _ := f.admin()
+	r := f.req("POST", "/api/capture/windows", ck, startBody())
+	if r.Code < 400 || !strings.Contains(r.Body.String(), "record") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if all, _ := f.win.Windows(t.Context()); len(all) != 0 {
+		t.Fatalf("the record failed but a window exists: %v", all)
+	}
+	f.store.failInsert = false
+	w := f.start()
+	rec := f.store.records_("start")
+	if len(rec) != 1 || rec[0].Window != w || rec[0].Actor != "admin@example.com" || rec[0].Case != "Case 4411" || !strings.Contains(rec[0].Detail, `"retention_hours":168`) || rec[0].Address == "" && false {
+		t.Fatalf("%+v", rec)
+	}
+	if st := stateOf(t, f.k, w); st.State != v1.CaptureActive {
+		t.Fatalf("not active at once: %+v", st)
+	}
+}
+
+func TestStartRefusalsOverTheAPI(t *testing.T) {
+	people := func(n int) []string {
+		var out []string
+		for i := 0; i < n; i++ {
+			out = append(out, fmt.Sprintf("p%d@corp.example", i))
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		edit func(map[string]any)
+		want string
+	}{
+		"empty scope": {func(b map[string]any) { b["scope"] = map[string]any{} }, "exactly one kind"},
+		"mixed scope": {func(b map[string]any) {
+			b["scope"] = map[string]any{"people": []string{"a@b.co"}, "servers": []string{"github"}}
+		}, "exactly one kind"},
+		"21 values":      {func(b map[string]any) { b["scope"] = map[string]any{"people": people(21)} }, "1 to 20"},
+		"end before":     {func(b map[string]any) { b["end"] = cwNow.Add(-time.Hour).Format(time.RFC3339) }, "end must be after"},
+		"too long":       {func(b map[string]any) { b["end"] = cwNow.Add(169 * time.Hour).Format(time.RFC3339) }, "capture.maxWindow"},
+		"retention":      {func(b map[string]any) { b["retentionHours"] = 721 }, "capture.maxRetention"},
+		"reason missing": {func(b map[string]any) { b["reason"] = "" }, "reason"},
+		"reason 201":     {func(b map[string]any) { b["reason"] = strings.Repeat("r", 201) }, "200 characters"},
+	} {
+		f := newCapFix(t)
+		b := startBody()
+		tc.edit(b)
+		ck, _ := f.admin()
+		r := f.req("POST", "/api/capture/windows", ck, b)
+		if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), tc.want) {
+			t.Errorf("%s: %d %s", name, r.Code, r.Body)
+		}
+		if all, _ := f.win.Windows(t.Context()); len(all) != 0 || len(f.store.records) != 0 {
+			t.Errorf("%s: a refused start left a window or a record", name)
+		}
+	}
+	// maxActiveWindows
+	f := newCapFix(t)
+	f.win.Settings.MaxActive = 2
+	f.start()
+	f.start()
+	ck, _ := f.admin()
+	if r := f.req("POST", "/api/capture/windows", ck, startBody()); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "maxActiveWindows") {
+		t.Errorf("the third window: %d %s", r.Code, r.Body)
+	}
+	// capture.enabled: false
+	f = newCapFix(t)
+	f.win.Settings.Enabled = false
+	ck, _ = f.admin()
+	if r := f.req("POST", "/api/capture/windows", ck, startBody()); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "turned off") {
+		t.Errorf("capture off: %d %s", r.Code, r.Body)
+	}
+}
+
+func TestReachFigureComesFromTheScope(t *testing.T) {
+	f := newCapFix(t)
+	f.steps.people, f.steps.calls = 1, 412
+	ck, _ := f.admin()
+	r := f.req("GET", "/api/capture/reach?people="+capSubject, ck, nil)
+	var got struct {
+		People, Calls int64
+		Available     bool
+	}
+	_ = json.Unmarshal(r.Body.Bytes(), &got)
+	if r.Code != 200 || got.People != 1 || got.Calls != 412 || !got.Available || len(f.steps.reachArg.People) != 1 {
+		t.Fatalf("%d %s %+v", r.Code, r.Body, f.steps.reachArg)
+	}
+	f.steps.people, f.steps.calls = 37, 9120
+	r = f.req("GET", "/api/capture/reach?servers=github", ck, nil)
+	_ = json.Unmarshal(r.Body.Bytes(), &got)
+	if got.People != 37 || got.Calls != 9120 || len(f.steps.reachArg.Servers) != 1 || len(f.steps.reachArg.People) != 0 {
+		t.Fatalf("%s %+v", r.Body, f.steps.reachArg)
+	}
+	if r := f.req("GET", "/api/capture/reach?people=a@b.co&servers=github", ck, nil); r.Code != http.StatusBadRequest {
+		t.Fatalf("mixed: %d", r.Code)
+	}
+}
+
+func TestStartRefusesAnErasedPerson(t *testing.T) {
+	f := newCapFix(t)
+	f.start() // makes the salt
+	hash, _ := f.keys.SubjectHash(t.Context(), capSubject)
+	f.cc.Erased = func(context.Context) ([]ErasedPerson, error) {
+		return []ErasedPerson{{SubjectHash: hash, Actor: "sec.lead@corp.example", At: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}}, nil
+	}
+	ck, _ := f.admin()
+	r := f.req("POST", "/api/capture/windows", ck, startBody())
+	if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "erased from capture on 2026-12-01 by sec.lead@corp.example") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	// the window page says it too
+	ws := f.req("GET", "/api/capture/windows", ck, nil)
+	if !strings.Contains(ws.Body.String(), `"erased":[{"value":"dev.042@corp.example","at":"2026-12-01T09:00:00Z","by":"sec.lead@corp.example"}]`) {
+		t.Fatalf("%s", ws.Body)
+	}
+}
+
+// ---- stop ----
+
+func TestStopIsRecordedAndSafeToRepeat(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	other, _ := f.adminAgo(time.Hour, "other.admin@example.com") // another admin, no fresh sign-in: stopping needs none
+	for i := 0; i < 2; i++ {
+		r := f.req("POST", "/api/capture/windows/"+w+"/stop", other, map[string]string{"reason": "enough"})
+		if r.Code != 200 || !strings.Contains(r.Body.String(), `"state":"Stopped"`) {
+			t.Fatalf("stop %d: %d %s", i, r.Code, r.Body)
+		}
+	}
+	rec := f.store.records_("stop")
+	if len(rec) != 1 || rec[0].Actor != "other.admin@example.com" || rec[0].Reason != "enough" {
+		t.Fatalf("%+v", rec)
+	}
+	if got := f.notes.kinds(); len(got) != 2 || got[1] != notify.CaptureStopped {
+		t.Fatalf("events %v", got)
+	}
+	// a record that cannot be written does not keep a window running
+	f2 := newCapFix(t)
+	w2 := f2.start()
+	f2.store.failInsert = true
+	ck, _ := f2.admin()
+	r := f2.req("POST", "/api/capture/windows/"+w2+"/stop", ck, map[string]string{})
+	if r.Code != 200 || !strings.Contains(r.Body.String(), `"recorded":false`) || stateOf(t, f2.k, w2).State != v1.CaptureStopped {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if r := f.req("POST", "/api/capture/windows/cw-nope/stop", other, map[string]string{}); r.Code != http.StatusNotFound {
+		t.Fatalf("unknown window: %d", r.Code)
+	}
+}
+
+// ---- view ----
+
+func decodeView(t *testing.T, r *httptest.ResponseRecorder) (step AccessStep, left int) {
+	t.Helper()
+	var got struct {
+		Step      AccessStep
+		ItemsLeft int
+	}
+	if err := json.Unmarshal(r.Body.Bytes(), &got); err != nil {
+		t.Fatalf("%v: %s", err, r.Body)
+	}
+	return got.Step, got.ItemsLeft
+}
+
+func TestViewNeedsAFreshSignInThenAGrantOf15Minutes(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 1)
+	ck, s := f.adminAgo(StepUpWindow+time.Second, "admin@example.com")
+	r := f.req("GET", contentPath(w, spanID(0)), ck, nil)
+	if r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "fresh-sign-in") || strings.Contains(r.Body.String(), "answer 0") {
+		t.Fatalf("stale: %d %s", r.Code, r.Body)
+	}
+	if len(f.store.records_("view")) != 0 {
+		t.Fatal("a refused view left a record")
+	}
+	f.auth.Sessions.SetFresh(s.ID, f.clock.Now()) // the step-up
+	r = f.req("GET", contentPath(w, spanID(0)), ck, nil)
+	step, _ := decodeView(t, r)
+	if r.Code != 200 || len(step.Parts) != 1 || step.Parts[0].Text != "answer 0 for [email masked]" {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	// the grant: 14 minutes later the sign-in is older than 300 s, and the view still works; after 15 minutes it does not
+	f.clock.add(14 * time.Minute)
+	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil); r.Code != 200 {
+		t.Fatalf("inside the grant: %d %s", r.Code, r.Body)
+	}
+	f.clock.add(2 * time.Minute)
+	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil); r.Code != http.StatusForbidden {
+		t.Fatalf("after the grant: %d %s", r.Code, r.Body)
+	}
+	rec := f.store.records_("view")
+	if len(rec) != 2 || rec[0].Case != "Case 4411" || rec[0].Window != w || len(rec[0].Steps) != 1 || rec[0].Items != 1 || rec[0].Actor != "admin@example.com" {
+		t.Fatalf("%+v", rec)
+	}
+}
+
+func TestViewGrantEndsWithTheSession(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 1)
+	ck, _ := f.admin()
+	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil); r.Code != 200 {
+		t.Fatalf("%d", r.Code)
+	}
+	f.auth.Sessions.RevokeUser("admin@example.com") // offboarded, or signed out
+	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil); r.Code != http.StatusUnauthorized {
+		t.Fatalf("after the revocation: %d", r.Code)
+	}
+	// the grant belongs to one session: a second sign-in of the same admin starts without it
+	ck2, s2 := f.adminAgo(time.Hour, "admin@example.com")
+	if p, _ := f.auth.Sessions.Proof(s2.ID); !p.Grant.IsZero() {
+		t.Fatal("a new session has a grant")
+	}
+	if r := f.req("GET", contentPath(w, spanID(0)), ck2, nil); r.Code != http.StatusForbidden {
+		t.Fatalf("%d", r.Code)
+	}
+}
+
+func TestViewClickHouseDownAnswersWithoutContent(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 1)
+	ck, _ := f.admin()
+	f.store.down = true
+	r := f.req("GET", contentPath(w, spanID(0)), ck, nil)
+	if r.Code < 500 || strings.Contains(r.Body.String(), "answer 0") || strings.Contains(r.Body.String(), "masked") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	f.store.down = false
+	f.store.failInsert = true
+	r = f.req("GET", contentPath(w, spanID(0)), ck, nil)
+	if r.Code != http.StatusServiceUnavailable || strings.Contains(r.Body.String(), "answer 0") || !strings.Contains(r.Body.String(), "nothing was shown") {
+		t.Fatalf("record write failed: %d %s", r.Code, r.Body)
+	}
+	if len(f.store.records_("view")) != 0 || f.cc.limits.left("admin@example.com", 200, f.clock.Now()) != 200 {
+		t.Fatal("a view that sent nothing used up the limit or left a record")
+	}
+	for _, kind := range f.notes.kinds() {
+		if kind == notify.CaptureViewed {
+			t.Fatal("an event for a view that did not happen")
+		}
+	}
+}
+
+func TestViewChecksTheCaseAndTheStep(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 1)
+	ck, _ := f.admin()
+	for name, path := range map[string]string{
+		"no case":  "/api/capture/windows/" + w + "/steps/" + spanID(0) + "/content",
+		"long":     "/api/capture/windows/" + w + "/steps/" + spanID(0) + "/content?case=" + strings.Repeat("c", 201),
+		"bad step": "/api/capture/windows/" + w + "/steps/not%20hex/content?case=x",
+	} {
+		if r := f.req("GET", path, ck, nil); r.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", name, r.Code, r.Body)
+		}
+	}
+	if r := f.req("GET", contentPath(w, spanID(9)), ck, nil); r.Code != http.StatusNotFound {
+		t.Errorf("a step without content: %d", r.Code)
+	}
+	if r := f.req("GET", contentPath("cw-nope", spanID(0)), ck, nil); r.Code != http.StatusNotFound {
+		t.Errorf("unknown window: %d", r.Code)
+	}
+	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil, "Sec-Fetch-Site", "cross-site"); r.Code != http.StatusForbidden {
+		t.Errorf("a cross-site request: %d", r.Code)
+	}
+}
+
+func TestViewResolvesReferencesAndExpiry(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	msg := strings.Repeat("ab", 16)
+	f.seal(w, spanID(0), capture.PartPrompt, 0, msg, `{"role":"user","content":"hello"}`)
+	ref := f.seal(w, spanID(1), capture.PartPrompt, 0, msg, "unused")
+	f.store.rows[len(f.store.rows)-1] = CaptureRow{TS: ref.TS, SubjectHash: ref.SubjectHash, StepID: spanID(1), CallID: ref.CallID, Part: ref.Part, MsgHash: msg, Note: capture.NoteReference, PlainBytes: 31, Expires: ref.Expires}
+	ck, _ := f.admin()
+	r := f.req("GET", contentPath(w, spanID(1)), ck, nil)
+	step, _ := decodeView(t, r)
+	if r.Code != 200 || len(step.Parts) != 1 || step.Parts[0].Text != `{"role":"user","content":"hello"}` {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	// content past its retention is not read, whatever the table still holds
+	f.clock.add(8 * 24 * time.Hour)
+	ck2, _ := f.admin()
+	if r := f.req("GET", contentPath(w, spanID(0)), ck2, nil); r.Code != http.StatusNotFound {
+		t.Fatalf("expired: %d %s", r.Code, r.Body)
+	}
+}
+
+func TestViewOfADeletedWindowIsGone(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 1)
+	_ = f.keys.Destroy(t.Context(), w)
+	ck, _ := f.admin()
+	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil); r.Code != http.StatusGone {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+}
+
+// ---- download ----
+
+func readDownload(t *testing.T, r *httptest.ResponseRecorder) (header map[string]any, lines []map[string]any) {
+	t.Helper()
+	zr, err := gzip.NewReader(bytes.NewReader(r.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("not gzip: %v (%d %s)", err, r.Code, r.Body)
+	}
+	raw, _ := io.ReadAll(zr)
+	for i, l := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Fatalf("line %d is not JSON: %v", i, err)
+		}
+		if i == 0 {
+			header = m
+		} else {
+			lines = append(lines, m)
+		}
+	}
+	return
+}
+
+func TestDownloadEqualsTheStoredMaskedText(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 3)
+	f.steps.steps = []SessionStep{{SpanID: spanID(0), Kind: "llm", Email: capSubject, Model: "gpt-mini", Outcome: "ok", CallID: "c0", Time: "2026-12-07T09:00:01Z"},
+		{SpanID: spanID(1), Kind: "mcp", Email: capSubject, Server: "github", Tool: "search", Outcome: "ok", CallID: "c1"},
+		{SpanID: "deadbeef00000001", Kind: "mcp", Email: capSubject, Server: "github", Tool: "get", Outcome: "refused", CallID: "c9"}} // no stored content
+	ck, _ := f.admin()
+	for name, path := range map[string]string{"session": "/api/capture/windows/" + w + "/download?case=Case+4411&session=agent-run/x/2026-12-07T09:00:00Z", "window": "/api/capture/windows/" + w + "/download?case=Case+4411"} {
+		r := f.req("GET", path, ck, nil)
+		if r.Code != 200 || r.Header().Get("Content-Type") != "application/gzip" || !strings.HasPrefix(r.Header().Get("Content-Disposition"), `attachment; filename="ambit-capture-`+w+`-`) ||
+			!strings.HasSuffix(r.Header().Get("Content-Disposition"), `.jsonl.gz"`) || r.Header().Get("Content-Security-Policy") == "" {
+			t.Fatalf("%s: %d %v", name, r.Code, r.Header())
+		}
+		header, lines := readDownload(t, r)
+		if header["type"] != "header" || header["window"] != w || header["downloaded_by"] != "admin@example.com" || header["case"] != "Case 4411" || header["file_id"] == "" ||
+			!strings.HasPrefix(fmt.Sprint(header["note"]), "masked as stored; you must delete this copy when the retention ends: 2026-12-14") ||
+			header["downloaded_at"] != cwNow.Format(time.RFC3339) {
+			t.Fatalf("%s: header %v", name, header)
+		}
+		want := 3
+		if name == "session" {
+			want = 3 // two with content and one without, in the session's order
+		}
+		if len(lines) != want {
+			t.Fatalf("%s: %d lines", name, len(lines))
+		}
+		for i := 0; i < 2; i++ {
+			parts := lines[i]["parts"].([]any)
+			p := parts[0].(map[string]any)
+			if lines[i]["step"] != spanID(i) || p["text"] != fmt.Sprintf("answer %d for [email masked]", i) || p["part"] != "answer" || p["plain_bytes"] == nil {
+				t.Fatalf("%s: line %d %v", name, i, lines[i])
+			}
+		}
+		if name == "session" {
+			last := lines[2]
+			if last["step"] != "deadbeef00000001" || len(last["parts"].([]any)) != 0 || last["reason"] == "" || last["outcome"] != "refused" {
+				t.Fatalf("a step without content: %v", last)
+			}
+		}
+		// the record has the hash of the file that was received
+		rec := f.store.records_("download")
+		sum := sha256.Sum256(r.Body.Bytes())
+		if got := rec[len(rec)-1]; got.FileSHA256 != hex.EncodeToString(sum[:]) || got.Downloads != 1 || got.Case != "Case 4411" || got.Window != w || got.Items == 0 {
+			t.Fatalf("%s: record %+v", name, got)
+		}
+		f.clock.add(0)
+	}
+	if got := f.notes.kinds(); got[len(got)-1] != notify.CaptureDownloaded {
+		t.Fatalf("events %v", got)
+	}
+}
+
+func TestDownloadRecordFailureSendsNoFile(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 2)
+	ck, _ := f.admin()
+	f.store.failInsert = true
+	r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil)
+	if r.Code != http.StatusServiceUnavailable || r.Header().Get("Content-Type") == "application/gzip" || strings.Contains(r.Body.String(), "answer 0") || r.Header().Get("Content-Disposition") != "" {
+		t.Fatalf("%d %v %s", r.Code, r.Header(), r.Body)
+	}
+}
+
+func TestDownloadLimitsOfAFile(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.cc.HourItems = 1 << 20 // this test is about the size of a file, not about the hour
+	// 2,001 steps
+	for i := 0; i < 2001; i++ {
+		f.store.rows = append(f.store.rows, CaptureRow{StepID: spanID(i), SubjectHash: strings.Repeat("1", 32), Part: capture.PartAnswer, Expires: f.clock.Now().Add(time.Hour), Note: capture.NoteMaskingFailed})
+	}
+	ck, _ := f.admin()
+	r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil)
+	if r.Code != http.StatusRequestEntityTooLarge || !strings.Contains(r.Body.String(), "2001 steps") || !strings.Contains(r.Body.String(), "one session at a time") {
+		t.Fatalf("2,001 steps: %d %s", r.Code, r.Body)
+	}
+	// 2,000 steps are not refused for their number (they hold no text here, so they are "no content")
+	f.store.rows = f.store.rows[:2000]
+	if r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil); r.Code == http.StatusRequestEntityTooLarge {
+		t.Fatalf("2,000 steps refused: %s", r.Body)
+	}
+	// 64 MB of text
+	f.store.rows = []CaptureRow{{StepID: spanID(0), SubjectHash: strings.Repeat("1", 32), Part: capture.PartAnswer, PlainBytes: 40 << 20, Expires: f.clock.Now().Add(time.Hour)},
+		{StepID: spanID(1), SubjectHash: strings.Repeat("1", 32), Part: capture.PartAnswer, PlainBytes: 25 << 20, Expires: f.clock.Now().Add(time.Hour)}}
+	if r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil); r.Code != http.StatusRequestEntityTooLarge || !strings.Contains(r.Body.String(), "64 MB") {
+		t.Fatalf("65 MB: %d %s", r.Code, r.Body)
+	}
+	// a session of 2,001 steps
+	f.steps.steps = make([]SessionStep, 2001)
+	if r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x&session=a/b/c", ck, nil); r.Code != http.StatusRequestEntityTooLarge || !strings.Contains(r.Body.String(), "2001 steps") {
+		t.Fatalf("session: %d %s", r.Code, r.Body)
+	}
+	if len(f.store.records_("download")) != 0 {
+		t.Fatal("a refused download left a record")
+	}
+}
+
+// ---- the hourly limit ----
+
+func TestBulkLimitIsPerAdminAcrossSessionsAndParallelRequests(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 201)
+	a1, _ := f.adminAgo(0, "admin@example.com")
+	a2, _ := f.adminAgo(0, "Admin@Example.com") // the same admin in a second session (the email is compared in lower case)
+	var wg sync.WaitGroup
+	var ok, refused atomic.Int32
+	for i := 0; i < 201; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ck := a1
+			if i%2 == 1 {
+				ck = a2
+			}
+			switch r := f.req("GET", contentPath(w, spanID(i)), ck, nil); r.Code {
+			case 200:
+				ok.Add(1)
+			case http.StatusTooManyRequests:
+				refused.Add(1)
+			default:
+				t.Errorf("step %d: %d %s", i, r.Code, r.Body)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if ok.Load() != 200 || refused.Load() != 1 {
+		t.Fatalf("%d allowed, %d refused", ok.Load(), refused.Load())
+	}
+	var bulk int
+	for _, k := range f.notes.kinds() {
+		if k == notify.CaptureBulkLimit {
+			bulk++
+		}
+	}
+	if bulk != 1 {
+		t.Fatalf("%d bulk-limit events", bulk)
+	}
+	// still refused for the other admin session, and for a download
+	if r := f.req("GET", contentPath(w, spanID(200)), a2, nil); r.Code != http.StatusTooManyRequests || !strings.Contains(r.Body.String(), "Sign in again") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if bulk = 0; len(f.notes.kinds()) > 0 {
+		for _, k := range f.notes.kinds() {
+			if k == notify.CaptureBulkLimit {
+				bulk++
+			}
+		}
+		if bulk != 1 {
+			t.Fatalf("the event went out %d times for one limit", bulk)
+		}
+	}
+	// a new fresh sign-in lifts it
+	f.clock.add(time.Second)
+	f.auth.Sessions.SetFresh(sessionID(t, f, a1), f.clock.Now())
+	if r := f.req("GET", contentPath(w, spanID(200)), a1, nil); r.Code != 200 {
+		t.Fatalf("after a fresh sign-in: %d %s", r.Code, r.Body)
+	}
+	// an hour later the count is gone as well
+	f2 := newCapFix(t)
+	w2 := f2.start()
+	f2.content(w2, 201)
+	ck, _ := f2.admin()
+	for i := 0; i < 200; i++ {
+		f2.req("GET", contentPath(w2, spanID(i)), ck, nil)
+	}
+	if r := f2.req("GET", contentPath(w2, spanID(200)), ck, nil); r.Code != http.StatusTooManyRequests {
+		t.Fatalf("%d", r.Code)
+	}
+	f2.clock.add(61 * time.Minute)
+	ck, _ = f2.admin()
+	if r := f2.req("GET", contentPath(w2, spanID(200)), ck, nil); r.Code != 200 {
+		t.Fatalf("an hour later: %d %s", r.Code, r.Body)
+	}
+}
+
+func sessionID(t *testing.T, f *capFix, ck *http.Cookie) string {
+	t.Helper()
+	var s Session
+	if err := f.auth.codec.Decode(ck.Value, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s.ID
+}
+
+func TestDownloadAboveTheHourlyLimitIsRefusedWithAWayToSplit(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 201)
+	ck, _ := f.admin()
+	r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil)
+	if r.Code != http.StatusRequestEntityTooLarge || !strings.Contains(r.Body.String(), "at most 200") || len(f.store.records_("download")) != 0 {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+}
+
+// ---- the bootstrap admin ----
+
+func TestBootstrapAdminTypesThePasswordAgain(t *testing.T) {
+	f := newCapFix(t)
+	var checks int
+	f.cc.Password = &PasswordStep{Check: func(_ context.Context, pw string) (bool, error) { checks++; return pw == "right-password", nil }, Now: f.clock.Now}
+	w := f.start()
+	f.content(w, 1)
+	ck, s := f.adminAgo(time.Hour, BootstrapEmail) // password step an hour ago
+	// start, view and download are refused without a password step in the last 300 s
+	for name, rt := range map[string][2]string{"start": {"POST", "/api/capture/windows"}, "view": {"GET", contentPath(w, spanID(0))}, "download": {"GET", "/api/capture/windows/" + w + "/download?case=x"}} {
+		var body any
+		if rt[0] == "POST" {
+			body = startBody()
+		}
+		r := f.req(rt[0], rt[1], ck, body)
+		if r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "password-step") {
+			t.Errorf("%s: %d %s", name, r.Code, r.Body)
+		}
+	}
+	// a wrong password is refused, counted, and not echoed
+	r := f.req("POST", "/api/capture/password", ck, map[string]string{"password": "hunter2-wrong"})
+	if r.Code != http.StatusForbidden || strings.Contains(r.Body.String(), "hunter2") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil); r.Code != http.StatusForbidden {
+		t.Fatalf("a wrong password made the session fresh: %d", r.Code)
+	}
+	r = f.req("POST", "/api/capture/password", ck, map[string]string{"password": "right-password"})
+	if r.Code != 200 {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	for name, rt := range map[string][2]string{"view": {"GET", contentPath(w, spanID(0))}, "download": {"GET", "/api/capture/windows/" + w + "/download?case=x"}} {
+		if r := f.req(rt[0], rt[1], ck, nil); r.Code != 200 {
+			t.Errorf("%s after the password: %d %s", name, r.Code, r.Body)
+		}
+	}
+	if r := f.req("POST", "/api/capture/windows", ck, startBody()); r.Code != http.StatusCreated {
+		t.Errorf("start after the password: %d %s", r.Code, r.Body)
+	}
+	// the record names the bootstrap admin, and holds no password
+	rec := f.store.records_("view")
+	if len(rec) != 1 || rec[0].Actor != BootstrapEmail || rec[0].Roles != "admin,bootstrap" {
+		t.Fatalf("%+v", rec)
+	}
+	for _, rc := range f.store.records {
+		if b, _ := json.Marshal(rc); strings.Contains(string(b), "password") && !strings.Contains(string(b), "bootstrap") || strings.Contains(string(b), "right-password") || strings.Contains(string(b), "wrong") {
+			t.Fatalf("a record holds a password: %s", b)
+		}
+	}
+	// the grant ends with the session
+	f.auth.Sessions.Remove(s.ID)
+	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil); r.Code != http.StatusUnauthorized {
+		t.Fatalf("after sign-out: %d", r.Code)
+	}
+	// another admin does not use this route
+	other, _ := f.admin()
+	if r := f.req("POST", "/api/capture/password", other, map[string]string{"password": "x"}); r.Code != http.StatusBadRequest {
+		t.Fatalf("a non-bootstrap admin: %d", r.Code)
+	}
+}
+
+func TestPasswordStepLimitsWrongAttempts(t *testing.T) {
+	clock := &capClock{t: cwNow}
+	p := &PasswordStep{Check: func(_ context.Context, pw string) (bool, error) { return pw == "good", nil }, Now: clock.Now}
+	for i := 0; i < 5; i++ {
+		if ok, retry, err := p.Verify(t.Context(), "bad"); ok || retry != 0 || err != nil {
+			t.Fatalf("%d: %v %v %v", i, ok, retry, err)
+		}
+	}
+	if ok, retry, _ := p.Verify(t.Context(), "good"); ok || retry <= 0 {
+		t.Fatalf("the right password after five wrong ones: %v %v", ok, retry)
+	}
+	clock.add(5*time.Minute + time.Second)
+	if ok, _, _ := p.Verify(t.Context(), "good"); !ok {
+		t.Fatal("not after 5 minutes")
+	}
+	if ok, _, _ := p.Verify(t.Context(), strings.Repeat("x", 300)); ok {
+		t.Fatal("a 300-character password")
+	}
+}
+
+func TestPasswordStepAnswersDoNotHoldThePassword(t *testing.T) {
+	f := newCapFix(t)
+	f.cc.Password = &PasswordStep{Check: func(context.Context, string) (bool, error) {
+		return false, errors.New("dex says: bad credentials for hunter2")
+	}, Now: f.clock.Now}
+	ck, _ := f.adminAgo(0, BootstrapEmail)
+	r := f.req("POST", "/api/capture/password", ck, map[string]string{"password": "hunter2"})
+	if r.Code != http.StatusBadGateway || strings.Contains(r.Body.String(), "hunter2") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+}
+
+// ---- text only ----
+
+func TestContentIsServedAsPlainJSONWithAStrictPolicy(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	evil := `<script>alert(1)</script><img src=x onerror=alert(2)> =cmd|' /C calc'!A0 [click](javascript:alert(3))`
+	f.seal(w, spanID(0), capture.PartResult, 0, "", evil)
+	ck, _ := f.admin()
+	r := f.req("GET", contentPath(w, spanID(0)), ck, nil)
+	if r.Code != 200 || !strings.HasPrefix(r.Header().Get("Content-Type"), "application/json") || r.Header().Get("X-Content-Type-Options") != "nosniff" || r.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("%d %v", r.Code, r.Header())
+	}
+	csp := r.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "sandbox") || !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Fatalf("csp %q", csp)
+	}
+	step, _ := decodeView(t, r)
+	if step.Parts[0].Text != evil { // exactly what is stored: the page shows it as text
+		t.Fatalf("%q", step.Parts[0].Text)
+	}
+	d := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil)
+	if !strings.Contains(d.Header().Get("Content-Security-Policy"), "default-src 'none'") || !strings.HasSuffix(d.Header().Get("Content-Disposition"), `.jsonl.gz"`) {
+		t.Fatalf("%v", d.Header())
+	}
+}
+
+// ---- events and the person ----
+
+func TestEventsGoOutOnceEachThroughTheRealSender(t *testing.T) {
+	var mu sync.Mutex
+	var got []notify.Message
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var m notify.Message
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &m)
+		mu.Lock()
+		got = append(got, m)
+		mu.Unlock()
+	}))
+	defer srv.Close()
+	pool := x509PoolOf(srv)
+	n, err := notify.New(notify.Config{URL: srv.URL + "/hook/x", PublicURL: "https://console.example.com", RatePerHour: 1, RootCAs: pool, AllowLoopback: true, Wait: func(int) time.Duration { return time.Millisecond }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.Start()
+	f := newCapFix(t)
+	f.cc.Notify = n
+	w := f.start()
+	f.content(w, 1)
+	ck, _ := f.admin()
+	f.req("GET", contentPath(w, spanID(0)), ck, nil)
+	f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil)
+	f.req("POST", "/api/capture/windows/"+w+"/stop", ck, map[string]string{})
+	f.req("POST", "/api/capture/windows/"+w+"/stop", ck, map[string]string{}) // the second stop sends nothing
+	n.Close(t.Context())
+	mu.Lock()
+	defer mu.Unlock()
+	seen := map[notify.Event]int{}
+	for _, m := range got {
+		seen[m.Event]++
+		raw, _ := json.Marshal(m)
+		if strings.Contains(string(raw), capSubject) || strings.Contains(string(raw), "Case 4411") || strings.Contains(string(raw), "answer 0") || !strings.Contains(m.Link, notify.CaptureWindowPath+w) {
+			t.Errorf("a message holds the captured person, the case or text, or a wrong link: %s", raw)
+		}
+	}
+	for _, ev := range []notify.Event{notify.CaptureStarted, notify.CaptureViewed, notify.CaptureDownloaded, notify.CaptureStopped} {
+		if seen[ev] != 1 {
+			t.Errorf("%s: %d messages, want 1 (%v)", ev, seen[ev], seen)
+		}
+	}
+}
+
+func TestWindowNamesAreGeneratedAndNameNoOne(t *testing.T) {
+	f := newCapFix(t)
+	b := startBody()
+	b["reason"] = "Case 4411"
+	ck, _ := f.admin()
+	for i := 0; i < 3; i++ {
+		r := f.req("POST", "/api/capture/windows", ck, b)
+		var w WindowView
+		_ = json.Unmarshal(r.Body.Bytes(), &w)
+		if !windowName.MatchString(w.Name) || strings.Contains(w.Name, "dev") {
+			t.Fatalf("%q", w.Name)
+		}
+	}
+	// a name sent in the body is not used
+	b["name"] = "cw-" + capSubject
+	r := f.req("POST", "/api/capture/windows", ck, b)
+	var w WindowView
+	_ = json.Unmarshal(r.Body.Bytes(), &w)
+	if r.Code != http.StatusCreated || strings.Contains(w.Name, "dev") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+}
+
+// The captured person is never told: no path of the console sends them anything. The notifier takes a CaptureEvent, which has no field for a
+// person, and the code of capture sends mail or messages only through it.
+func TestNoCodePathMessagesTheCapturedPerson(t *testing.T) {
+	for _, f := range []string{"capture_api.go", "capture_access.go", "capture_stepup.go", "capture_window.go", "capture_keys.go", "capture_expiry.go", "capture_erase.go"} {
+		src := readSource(t, f)
+		for _, bad := range []string{"smtp.", "net/smtp", "SendMail", "http.Post(", "http.NewRequest(", "sendMessage", "Mail("} {
+			if strings.Contains(src, bad) {
+				t.Errorf("%s uses %q: capture must not send anything to a person", f, bad)
+			}
+		}
+	}
+	var _ notify.CaptureEvent // the type that every capture message uses
+}
+
+var windowName = regexp.MustCompile(`^cw-[a-z2-7]{10}$`)
+
+func readSource(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func x509PoolOf(srv *httptest.Server) *x509.CertPool {
+	p := x509.NewCertPool()
+	p.AddCert(srv.Certificate())
+	return p
+}

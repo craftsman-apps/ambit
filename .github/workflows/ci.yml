@@ -215,7 +215,7 @@ jobs:
       # (release.yml builds the released one from the Dockerfile).
       - name: Build the Ambit image for the e2e and cli jobs
         run: |
-          for c in ambit-console ambit-controller ambit ambit-guard ambit-router ambit-auth; do
+          for c in ambit-console ambit-controller ambit ambit-guard ambit-capture ambit-router ambit-auth; do
             go build -ldflags="-s -w" -o "bin/$c" "./cmd/$c"
           done
           docker build --target prebuilt -t ambit-console:dev .

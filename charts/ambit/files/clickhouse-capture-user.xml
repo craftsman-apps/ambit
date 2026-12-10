@@ -1,0 +1,16 @@
+<!-- ambit-capture's user: it may insert into the two capture tables and do nothing else. It cannot read them, so the receiver can
+     never read back what it stored. The password is in the environment of the pod (Secret ambit-capture-clickhouse, made by the console). -->
+<clickhouse>
+    <users>
+        <ambit_capture>
+            <password from_env="AMBIT_CAPTURE_CLICKHOUSE_PASSWORD"/>
+            <networks><ip>::/0</ip></networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <access_management>0</access_management>
+            <grants>
+                <query>GRANT INSERT ON otel.ambit_capture_v1</query>
+            </grants>
+        </ambit_capture>
+    </users>
+</clickhouse>

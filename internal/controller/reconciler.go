@@ -507,7 +507,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		// The lists are written again at once only when the rules in force are these (else the steps of the change write the policy,
 		// with the version of the new rules).
 		same := published.Data["mode"] == mode && published.Data["rulesVersion"] == version
-		r.accessLog = &logState{mode: published.Data["mode"], rulesVersion: published.Data["rulesVersion"], listsKnown: same, listsUnread: same}
+		r.accessLog = &logState{mode: published.Data["mode"], rulesVersion: published.Data["rulesVersion"], listsKnown: same, listsUnread: same, captureFP: captureFPUnknown}
 		if published.Data["mode"] == "audit" { // the current rules' fields: the published ones are not kept
 			r.accessLog.fields = fields
 		}

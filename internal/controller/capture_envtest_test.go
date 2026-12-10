@@ -8,6 +8,7 @@ import (
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/capture"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -31,11 +32,48 @@ frontend:
       backendRef: { name: ambit-otel-collector, port: 4317 }
 `
 
+// createCaptureBase makes the chart's access-log base and the TLS policy of ambit-capture, accepted by agentgateway.
 func createCaptureBase(t *testing.T, ns string) {
 	t.Helper()
 	base := baseConfigMap(captureBase)
 	base.Namespace, base.UID = ns, ""
 	if err := envClient.Create(t.Context(), base); err != nil {
+		t.Fatal(err)
+	}
+	createCaptureTLS(t, ns, capture.ReceiverHost("ambit-capture", ns), true)
+}
+
+// createCaptureTLS makes the policy of the chart (CA and sni on the Service ambit-capture); accepted says whether agentgateway accepted it.
+func createCaptureTLS(t *testing.T, ns, sni string, accepted bool) *unstructured.Unstructured {
+	t.Helper()
+	spec := map[string]any{"targetRefs": []any{map[string]any{"group": "", "kind": "Service", "name": "ambit-capture"}},
+		"backend": map[string]any{"tls": map[string]any{"caCertificateRefs": []any{map[string]any{"kind": "ConfigMap", "name": capture.CAConfigMap, "key": "ca.crt"}}}}}
+	if sni != "" {
+		spec["backend"].(map[string]any)["tls"].(map[string]any)["sni"] = sni
+	}
+	p := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "agentgateway.dev/v1alpha1", "kind": "AgentgatewayPolicy",
+		"metadata": map[string]any{"name": capture.TLSPolicy, "namespace": ns}, "spec": spec}}
+	if err := envClient.Create(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	if accepted {
+		acceptCaptureTLS(t, ns)
+	}
+	return p
+}
+
+// acceptCaptureTLS writes agentgateway's verdict on the policy's current generation.
+func acceptCaptureTLS(t *testing.T, ns string) {
+	t.Helper()
+	o, err := genGet(t.Context(), ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := map[string]any{"type": "Accepted", "status": "True", "reason": "Valid", "message": "ok", "observedGeneration": o.GetGeneration(),
+		"lastTransitionTime": time.Now().UTC().Format(time.RFC3339)}
+	_ = unstructured.SetNestedSlice(o.Object, []any{map[string]any{"controllerName": agentgatewayController,
+		"ancestorRef": map[string]any{"group": "", "kind": "Service", "name": "ambit-capture"}, "conditions": []any{c}}}, "status", "ancestors")
+	if err := envClient.Status().Update(t.Context(), o); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -310,5 +348,177 @@ func TestCaptureRequeueKeepsTheImmediateRestart(t *testing.T) {
 	r.captureNext = time.Time{}
 	if got := r.withCaptureRequeue(reconcile.Result{}); got != (reconcile.Result{}) {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// Review F1: the content is unmasked on the hop to ambit-capture. The tracing block is written only while the TLS policy exists, names the
+// CA and the host name, and agentgateway accepted its current generation; otherwise no block is written (so nothing leaves the gateway) and
+// the gauge says why capture is not working. Deleting or editing the policy removes the block again.
+func TestCaptureTracingBlockNeedsTheTLSPolicy(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-capture-tls"
+	namespace(t, ns)
+	ctx := t.Context()
+	base := baseConfigMap(captureBase)
+	base.Namespace, base.UID = ns, ""
+	if err := envClient.Create(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Date(2026, 12, 7, 9, 30, 0, 0, time.UTC)
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, Now: func() time.Time { return clock },
+		PublicGateway: "ambit-public", Capture: CaptureConfig{Enabled: true, Service: "ambit-capture", Port: 4317, MaxActive: 10, MaxItemBytes: 262144}}
+	startWindow(t, ns, "cw-tls-a1", v1.CaptureScope{People: []string{"dev.042@corp.example"}}, clock.Add(-30*time.Minute), clock.Add(time.Hour))
+	hasBlock := func() bool {
+		t.Helper()
+		reconcileCapture(t, r)
+		a, b := len(tracingOf(ctx, t, ns, AccessLogPolicy)) != 0, len(tracingOf(ctx, t, ns, PublicAccessLogPolicy)) != 0
+		if a != b {
+			t.Fatalf("the two policies differ: %v %v", a, b)
+		}
+		return a
+	}
+	gauge := func() float64 { return testutil.ToFloat64(captureTLSReady) }
+
+	if hasBlock() || gauge() != 0 {
+		t.Fatal("a block was written with no TLS policy")
+	}
+	p := createCaptureTLS(t, ns, capture.ReceiverHost("ambit-capture", ns), false)
+	if hasBlock() || gauge() != 0 {
+		t.Fatal("a block was written for a policy agentgateway has not accepted")
+	}
+	acceptCaptureTLS(t, ns)
+	if !hasBlock() || gauge() != 1 {
+		t.Fatal("no block with an accepted policy")
+	}
+	// An edit raises the generation: the old verdict does not count for the new text.
+	cur, _ := genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	_ = unstructured.SetNestedField(cur.Object, "other.example", "spec", "backend", "tls", "sni")
+	if err := envClient.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	if hasBlock() {
+		t.Fatal("the block stayed after the policy was edited and not accepted again")
+	}
+	acceptCaptureTLS(t, ns)
+	if hasBlock() {
+		t.Fatal("a block with another host name as sni, although agentgateway accepted the policy")
+	}
+	cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	_ = unstructured.SetNestedField(cur.Object, capture.ReceiverHost("ambit-capture", ns), "spec", "backend", "tls", "sni")
+	if err := envClient.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	if hasBlock() {
+		t.Fatal("the block came back before agentgateway accepted the repaired policy")
+	}
+	acceptCaptureTLS(t, ns)
+	if !hasBlock() {
+		t.Fatal("no block after the repaired policy was accepted")
+	}
+	// A policy that skips the check, or that covers one port only, is not the chart's policy.
+	for _, tc := range []struct {
+		path []string
+		set  any
+	}{{[]string{"spec", "backend", "tls", "insecureSkipVerify"}, "Hostname"}} {
+		cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
+		_ = unstructured.SetNestedField(cur.Object, tc.set, tc.path...)
+		if err := envClient.Update(ctx, cur); err != nil {
+			t.Fatal(err)
+		}
+		acceptCaptureTLS(t, ns)
+		if hasBlock() {
+			t.Fatalf("a block with %v set", tc.path)
+		}
+		cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
+		unstructured.RemoveNestedField(cur.Object, tc.path...)
+		if err := envClient.Update(ctx, cur); err != nil {
+			t.Fatal(err)
+		}
+		acceptCaptureTLS(t, ns)
+	}
+	// Another CA than the one the console made for ambit-capture.
+	cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	good, _, _ := unstructured.NestedSlice(cur.Object, "spec", "backend", "tls", "caCertificateRefs")
+	_ = unstructured.SetNestedSlice(cur.Object, []any{map[string]any{"kind": "ConfigMap", "name": "some-other-ca", "key": "ca.crt"}}, "spec", "backend", "tls", "caCertificateRefs")
+	if err := envClient.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	acceptCaptureTLS(t, ns)
+	if hasBlock() {
+		t.Fatal("a block with another CA")
+	}
+	cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	_ = unstructured.SetNestedSlice(cur.Object, good, "spec", "backend", "tls", "caCertificateRefs")
+	if err := envClient.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	acceptCaptureTLS(t, ns)
+	// A policy without sni would check the certificate against the pod address.
+	cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	unstructured.RemoveNestedField(cur.Object, "spec", "backend", "tls", "sni")
+	if err := envClient.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	acceptCaptureTLS(t, ns)
+	if hasBlock() {
+		t.Fatal("a block with a policy that has no sni")
+	}
+	// Repaired, then deleted: the block is removed.
+	cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	_ = unstructured.SetNestedField(cur.Object, capture.ReceiverHost("ambit-capture", ns), "spec", "backend", "tls", "sni")
+	if err := envClient.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	acceptCaptureTLS(t, ns)
+	if !hasBlock() {
+		t.Fatal("no block with a repaired policy")
+	}
+	if err := envClient.Delete(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if hasBlock() || gauge() != 0 {
+		t.Fatal("the block stayed after the policy was deleted")
+	}
+}
+
+// Review F3: a controller that restarted (or restarts with capture.enabled false) does not know what the policies were written with. The
+// urgent path removes a block written before the restart at once, also while another change waits at the gate (the rules in force are
+// then not the ones the controller would write, so only the block and the mark go).
+func TestCaptureRestartRemovesTheOldBlock(t *testing.T) {
+	needEnv(t)
+	for name, known := range map[string]bool{"same rules": true, "other rules wait at the gate": false} {
+		t.Run(name, func(t *testing.T) {
+			ns := "ambit-capture-restart-" + strings.ReplaceAll(name, " ", "-")
+			namespace(t, ns)
+			ctx := t.Context()
+			createCaptureBase(t, ns)
+			clock := time.Date(2026, 12, 7, 9, 30, 0, 0, time.UTC)
+			cfg := CaptureConfig{Enabled: true, Service: "ambit-capture", Port: 4317, MaxActive: 10, MaxItemBytes: 262144}
+			r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, PublicGateway: "ambit-public",
+				Now: func() time.Time { return clock }, Capture: cfg}
+			startWindow(t, ns, "cw-1", v1.CaptureScope{Groups: []string{"contractors"}}, clock.Add(-time.Hour), clock.Add(time.Hour))
+			reconcileCapture(t, r)
+			if len(tracingOf(ctx, t, ns, AccessLogPolicy)) == 0 {
+				t.Fatal("no block before the restart")
+			}
+			restarted := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, PublicGateway: "ambit-public",
+				Now: func() time.Time { return clock }, Capture: CaptureConfig{Enabled: false}}
+			restarted.accessLog = &logState{mode: "enforce", rulesVersion: "old", listsKnown: known, captureFP: captureFPUnknown}
+			if err := restarted.urgent(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, pol := range []string{AccessLogPolicy, PublicAccessLogPolicy} {
+				if tr := tracingOf(ctx, t, ns, pol); len(tr) != 0 {
+					t.Errorf("%s: the block stayed after the restart: %v", pol, tr)
+				}
+				p, _ := genGet(ctx, ns, "AgentgatewayPolicy", pol)
+				if _, ok := attributes(p)[capture.MarkAttr]; ok {
+					t.Errorf("%s: the mark stayed after the restart", pol)
+				}
+				if _, ok := attributes(p)["ambit.accessMode"]; !ok {
+					t.Errorf("%s: the rest of the policy was lost", pol)
+				}
+			}
+		})
 	}
 }

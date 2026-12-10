@@ -289,3 +289,26 @@ func TestCaptureStopDoesNotWaitForTheRules(t *testing.T) {
 		t.Fatalf("block with capture off: %v", tr)
 	}
 }
+
+// F4 of the security review: the capture wait must not replace an immediate restart. controller-runtime ignores Requeue when RequeueAfter
+// is set, so the restart of #430 ("a removal must not wait") would wait for the next capture event.
+func TestCaptureRequeueKeepsTheImmediateRestart(t *testing.T) {
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	r := &Reconciler{Now: func() time.Time { return now }}
+	r.captureNext = now.Add(time.Hour)
+	if got := r.withCaptureRequeue(reconcile.Result{Requeue: true}); !got.Requeue || got.RequeueAfter != 0 {
+		t.Fatalf("an immediate restart was changed: %+v", got)
+	}
+	got := r.withCaptureRequeue(reconcile.Result{})
+	if got.Requeue || got.RequeueAfter != time.Hour+50*time.Millisecond {
+		t.Fatalf("the wait for the next capture event is missing: %+v", got)
+	}
+	// A shorter wait that the pass asked for stays.
+	if got := r.withCaptureRequeue(reconcile.Result{RequeueAfter: time.Minute}); got.RequeueAfter != time.Minute {
+		t.Fatalf("%+v", got)
+	}
+	r.captureNext = time.Time{}
+	if got := r.withCaptureRequeue(reconcile.Result{}); got != (reconcile.Result{}) {
+		t.Fatalf("%+v", got)
+	}
+}

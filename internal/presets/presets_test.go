@@ -341,3 +341,40 @@ func TestWriteScopesAreStatedInSetup(t *testing.T) {
 		t.Fatalf("presets not found: %v", want)
 	}
 }
+
+// The five Google presets and the five rows of docs/presets.md say the same about the consent screen (#721): Internal
+// for one Workspace organization, External with test users otherwise, with the limits of test users.
+func TestGooglePresetsAgreeOnTheConsentScreen(t *testing.T) {
+	ps, err := All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := os.ReadFile("../../docs/presets.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, p := range ps {
+		if p.Category != "Google Workspace" {
+			continue
+		}
+		n++
+		for _, want := range []string{"select Internal if the project belongs to your Workspace organization", "select External and add each of them under Test users (up to 100)", "Google ends a test user's consent after 7 days"} {
+			if !strings.Contains(p.Setup, want) {
+				t.Errorf("%s: setup lacks %q", p.ID, want)
+			}
+		}
+		row := ""
+		for _, l := range strings.Split(string(doc), "\n") {
+			if strings.HasPrefix(l, "| "+p.ID+" |") {
+				row = l
+			}
+		}
+		if !strings.Contains(row, "External consent screen with test users") {
+			t.Errorf("docs/presets.md row of %s: %q", p.ID, row)
+		}
+	}
+	if n != 5 {
+		t.Errorf("%d Google presets, want 5", n)
+	}
+}

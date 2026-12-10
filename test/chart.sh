@@ -884,13 +884,15 @@ MSG='agents.stopRetentionMinutes' refuse "a stop entry that does not outlive the
 MSG='agents.tokenIssuer' refuse "another agent token issuer than the sign-in host" --set agents.tokenIssuer=https://other.example.com
 # Workload accounts (docs/install.md, "Pod Security and service accounts"): three admission policies, each with its exact
 # expressions; the router policy only with the router; the grants namespace carries the Pod Security level.
-wa() { uv run --no-project --with pyyaml python -c "import sys,yaml,json
+# The render comes as WA_RENDER=... before the call; it is copied and unset so that it is not in the environment of uv (a value over
+# 128 KB makes exec fail on Linux).
+wa() { local r=${WA_RENDER:-$qs}; unset WA_RENDER; uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
 pols={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicy' and x['metadata']['name'] in ('ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts')}
 bnd={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name'] in ('ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts')}
 def var(p,n): return [v['expression'] for v in pols[p]['variables'] if v['name']==n][0]
-$1" <<<"${WA_RENDER:-$qs}" || { echo "FAIL chart: $2"; exit 1; }; }
+$1" <<<"$r" || { echo "FAIL chart: $2"; exit 1; }; }
 wa "assert set(pols)=={'ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts'}, list(pols)
 assert set(bnd)==set(pols), list(bnd)
 for n,p in pols.items():

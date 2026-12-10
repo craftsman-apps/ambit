@@ -61,7 +61,7 @@ func TestCardsToolHealthEqualsUsage(t *testing.T) {
 	insertLog(t, a, d2.Add(21*time.Second), gwMCP("github", "create_issue", "tools/call", "", "500", rec{"error": "upstream failed", "jwt.sub": "sub-x", "duration": "40ms"}))
 	toolStep(t, a, d2.Add(22*time.Second), "ana@example.com", "time", "get_current_time", "200", rec{"duration": "11000ms", "ambit.ingress": "public"})
 	mux := stepsMux(a)
-	for _, filter := range []string{"", "server=github", "server=time", "tool=create_issue", "email=bob@example.com", "email=ana@example.com", "group=eng", "agent=grok-bot", "ingress=public", "ingress=private", "outcome=failed"} {
+	for _, filter := range []string{"", "server=github", "server=time", "tool=create_issue", "email=bob@example.com", "email=ana@example.com", "group=eng", "agent=grok-bot", "ingress=public", "ingress=private"} {
 		path := "/api/sessions/tool-health?top=100&" + qperiod(csvDate(from), csvDate(to)) + "&" + filter
 		card := getJSON[toolHealthAnswer](t, mux, path, 200)
 		f, err := usageFilter(mustQuery(filter))

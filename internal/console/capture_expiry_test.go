@@ -193,3 +193,14 @@ func pubKeysFor(t *testing.T, e *CaptureExpiry, window string) (string, bool) {
 	v, ok := cm.Data["window."+window]
 	return v, ok
 }
+
+// A window that held nothing expires at its end plus the retention, and is proved with zero rows.
+func TestExpiryOfAnEmptyWindow(t *testing.T) {
+	e, st, k, _ := expiryFixture(t, endedWindow("cw-a", cwNow.Add(-72*time.Hour), time.Hour))
+	if err := e.Once(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.proofs) != 2 || st.proofs[1].RowsBefore != 0 || st.proofs[1].RowsAfter != 0 || stateOf(t, k, "cw-a").State != v1.CaptureDeleted {
+		t.Fatalf("%+v", st.proofs)
+	}
+}

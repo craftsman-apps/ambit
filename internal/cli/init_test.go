@@ -289,7 +289,7 @@ func TestInitGitopsArgoCDFiles(t *testing.T) {
 		repo := "https://github.com/acme/platform-config.git"
 		for file, want := range map[string]struct{ wave, check string }{
 			"argocd/ambit-dependency-crds.yaml": {"-2", "path=platform/ambit/crds ServerSideApply=true"},
-			"argocd/ambit-crds.yaml":            {"-1", "chart=ambit-crds 0.5.0"},
+			"argocd/ambit-crds.yaml":            {"-1", "chart=ambit-crds 0.5.0 pod-security.kubernetes.io/enforce=baseline"},
 			"argocd/ambit.yaml":                 {"0", "chart=ambit 0.5.0 $values/platform/ambit/values.yaml ref=values"},
 			"argocd/ambit-objects.yaml":         {"1", "path=platform/ambit"},
 		} {

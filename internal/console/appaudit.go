@@ -14,6 +14,7 @@ import (
 	"github.com/craftsman-apps/ambit/internal/otlplog"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -73,6 +74,9 @@ func NewAppRecorder(endpoint string) (*AppRecorder, error) {
 }
 
 func (r *AppRecorder) send(ev AppEvent) { r.exp.Send(apprecord.Record(ev)) }
+
+// SendRecord queues a record that another part of the console built (the proof records of capture).
+func (r *AppRecorder) SendRecord(rec *logspb.LogRecord) { r.exp.Send(rec) }
 
 // Flush sends what is queued (tests); Close sends it and stops, within otlplog.Timeout.
 func (r *AppRecorder) Flush() { r.exp.Flush() }

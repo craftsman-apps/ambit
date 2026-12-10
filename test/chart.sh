@@ -201,12 +201,18 @@ assert any(p['name']=='metrics' for p in c['ports']), c['ports']" || { echo "FAI
 # No service account may create a service-account token Secret in the release or the grants namespace; always rendered.
 check_qs "p=one('ValidatingAdmissionPolicy','ambit-sa-token-secrets')['spec']
 b=one('ValidatingAdmissionPolicyBinding','ambit-sa-token-secrets')['spec']
-r=p['matchConstraints']['resourceRules']; assert len(r)==1 and r[0]['operations']==['CREATE'] and r[0]['resources']==['secrets'], r
+r=p['matchConstraints']['resourceRules']; assert len(r)==1 and set(r[0]['operations'])=={'CREATE','UPDATE'} and r[0]['resources']==['secrets'], r
 assert p['failurePolicy']=='Fail' and 'paramKind' not in p, p
 e=p['validations'][0]['expression']
 assert 'kubernetes.io/service-account-token' in e and 'system:serviceaccount:' in e, e
 assert b['policyName']=='ambit-sa-token-secrets' and b['validationActions']==['Deny'], b
 assert b['matchResources']['namespaceSelector']['matchExpressions']==[{'key':'kubernetes.io/metadata.name','operator':'In','values':['ambit-system','ambit-system-grants']}], b" "admission: service accounts may not create token Secrets in the release and grants namespaces"
+check_qs "b=one('ValidatingAdmissionPolicyBinding','ambit-sa-token-secrets')['spec']
+assert b['matchResources']['namespaceSelector']['matchExpressions'][0]['values']==['ambit-system','ambit-system-grants'], b" "token Secrets: default namespaces"
+helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set 'agentgateway.rbac.gatewayNamespaces={ambit-system,gw2}' --set connections.grantsNamespace=123 |
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+b=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name']=='ambit-sa-token-secrets'][0]['spec']
+assert b['matchResources']['namespaceSelector']['matchExpressions'][0]['values']==['ambit-system','123','gw2'], b" || { echo "FAIL chart: token Secrets policy must cover the grants and extra gateway namespaces as strings"; exit 1; }
 # The agentgateway controller writes in the release namespace only (no cluster-wide write binding), and the chart refuses a list without it.
 check_qs "w=[(x['kind'],x['metadata'].get('namespace')) for x in docs if x['kind'] in ('RoleBinding','ClusterRoleBinding') and x['metadata']['name']=='agentgateway-write-role-ambit-system']
 assert w==[('RoleBinding','ambit-system')], w" "agentgateway writes only in the release namespace"

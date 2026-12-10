@@ -12,8 +12,9 @@
 {{- if not (has (int ($sa.maxDays | default 90)) (list 30 90 365)) }}{{ fail "serviceAccounts.maxDays must be 30, 90 or 365" }}{{ end }}
 {{- if or (lt (int ($sa.exposureDays | default 0)) 0) (gt (int ($sa.exposureDays | default 0)) 30) }}{{ fail "serviceAccounts.exposureDays must be 0-30" }}{{ end }}
 {{- $ns := .Release.Namespace }}
-{{- $agw := ((.Values.agentgateway | default dict).rbac | default dict).gatewayNamespaces }}
-{{- if and $agw (not (has .Release.Namespace $agw)) }}{{ fail (printf "agentgateway.rbac.gatewayNamespaces must include the release namespace %q, or the gateways cannot run here" .Release.Namespace) }}{{ end }}
+{{- $agwRbac := (.Values.agentgateway | default dict).rbac | default dict }}
+{{- $agw := $agwRbac.gatewayNamespaces }}
+{{- if and $agw (ne (toString $agwRbac.create) "false") (not (has .Release.Namespace $agw)) }}{{ fail (printf "agentgateway.rbac.gatewayNamespaces must include the release namespace %q, or the gateways cannot run here" .Release.Namespace) }}{{ end }}
 {{- $console := printf "system:serviceaccount:%s:ambit-console" $ns }}
 {{- $labels := list "ambitproject.dev/key" "ambitproject.dev/key-owner-record" "ambitproject.dev/key-event" "ambitproject.dev/agent" "ambitproject.dev/agent-stops" "ambitproject.dev/oauth-rotation" }}
 # Personal API keys: key Secrets, owner records (Secrets) and key events (ConfigMaps) carry a label that starts with
@@ -208,9 +209,11 @@ spec:
 {{- end }}
 ---
 # Long-lived service-account tokens: no service account may create a token Secret in Ambit's namespaces (the release
-# namespace and the grants namespace). People (installers, cluster admins) still can. The type of a Secret cannot change
-# after it is created, so CREATE is enough.
+# namespace, the grants namespace and the namespaces of agentgateway.rbac.gatewayNamespaces), or change one that exists
+# (the account a token Secret names can be changed after it is created). People (installers, cluster admins) still can, and
+# so can the service accounts of kube-system on UPDATE (the token controller fills in the token).
 {{- $grantsNs := .Values.connections.grantsNamespace | default (printf "%s-grants" .Release.Namespace) }}
+{{- $tokenNs := uniq (concat (list $ns $grantsNs) (($agw | default list))) }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -221,13 +224,14 @@ spec:
     resourceRules:
       - apiGroups: [""]
         apiVersions: [v1]
-        operations: [CREATE]
+        operations: [CREATE, UPDATE]
         resources: [secrets]
   validations:
     - expression: >-
         object.type != "kubernetes.io/service-account-token" ||
-        !request.userInfo.username.startsWith("system:serviceaccount:")
-      message: "service accounts may not create service-account token Secrets in the Ambit namespaces"
+        !request.userInfo.username.startsWith("system:serviceaccount:") ||
+        (request.operation == "UPDATE" && request.userInfo.username.startsWith("system:serviceaccount:kube-system:"))
+      message: "service accounts may not create or change service-account token Secrets in the Ambit namespaces"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -238,4 +242,4 @@ spec:
   validationActions: [Deny]
   matchResources:
     namespaceSelector:
-      matchExpressions: [{ key: kubernetes.io/metadata.name, operator: In, values: [{{ $ns }}{{ if ne $grantsNs $ns }}, {{ $grantsNs }}{{ end }}] }]
+      matchExpressions: [{ key: kubernetes.io/metadata.name, operator: In, values: [{{ range $i, $n := $tokenNs }}{{ if $i }}, {{ end }}{{ $n | quote }}{{ end }}] }]

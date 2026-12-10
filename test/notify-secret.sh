@@ -11,6 +11,7 @@ fail() { echo "FAIL notify-secret: $1"; exit 1; }
 ctx=$(kubectl config current-context)
 case "$ctx" in kind-ambit|"") fail "context '$ctx': run on a cluster of your own, never the shared kind-ambit" ;; esac
 # The policy has the chart's name: never replace an installed one.
+! kubectl -n $ns get role ambit-console >/dev/null 2>&1 || fail "Ambit is installed here (role ambit-console exists); use a cluster without Ambit"
 ! kubectl get validatingadmissionpolicy ambit-notify-secret-writer >/dev/null 2>&1 || fail "ambit-notify-secret-writer exists; use a cluster without Ambit"
 kubectl get ns $ns >/dev/null 2>&1 || kubectl create ns $ns
 cleanup() { kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy ambit-notify-secret-writer --ignore-not-found >/dev/null 2>&1 || true

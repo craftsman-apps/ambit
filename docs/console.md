@@ -163,10 +163,10 @@ The page list always shows the section of the page you are on. To look at anothe
 
 A small dot on a section button means something needs you:
 
-- an **amber** dot: something waits for you (for example a server request that waits for an approver), a key stops soon or a budget is near its limit;
-- a **red** dot: something is not working (an access rule that is not applied, a model or server that is degraded, a part of Ambit that does not answer).
+- a small **round amber** dot: something waits for you (for example a server request that waits for an approver), a key stops soon or a budget is near its limit;
+- a larger **red diamond**: something is not working (an access rule that is not applied, a model or server that is degraded, a part of Ambit that does not answer).
 
-The dot is never the only sign. The page shows a badge (**1 new**, **1 soon** for a key, **1 near** for a budget, or a red sign with a number), and a screen reader hears the words: "MCP servers, 1 request waiting for an approver", "Govern, 1 thing needs you". The badges and the **Needs you** list on the Overview are the same list, so their counts are equal.
+The mark is never the only sign: its shape differs (a round dot or a diamond). The page also shows a badge (**1 new**, **1 soon** for a key, **1 near** for a budget, or a red sign with a number), and a screen reader hears the words: "MCP servers, 1 request waiting for an approver", "Govern, 1 thing needs you". The badges and the **Needs you** list on the Overview are the same list, so their counts are equal.
 
 ## Make the menu narrower, or hide the page list
 
@@ -174,6 +174,7 @@ On a screen 1280 pixels wide or wider:
 
 - **Drag** the right edge of the page list to change its width (160 to 320 pixels). **Double-click** the edge to set the default width (208 pixels).
 - The edge is a control you can reach with the keyboard (it is named "Resize menu"): the arrow keys change the width by 16 pixels (64 with Shift), Home and End go to the smallest and the largest width.
+- Without dragging: the page list has the buttons **Narrower**, **Wider** and **Reset** under its pages (32 pixels per press; **Reset** sets 208 pixels). They work with the keyboard and a single click or tap.
 - **Collapse menu** (the button under the logo), or dragging the edge below the smallest width, hides the page list. Only the rail stays. **Expand menu** or dragging the rail open brings it back.
 
 On a screen 768 to 1279 pixels wide, the menu starts as a rail, and the same button, **Expand menu**, docks the page list beside the page (the page becomes narrower; the list has the default width and no resize edge). **Collapse menu** returns to the rail with layers. The button says which state it is in (`aria-expanded`) and controls the page list (`aria-controls`); Enter or Space press it, and the focus stays on it.
@@ -211,7 +212,7 @@ Esc closes either panel.
 | 768 to 1279 pixels | A rail; the pages of a section open in a layer. **Expand menu** docks the list beside the page | A drawer over the list, with a close button |
 | Under 768 pixels | A **Menu** button in the top bar opens a drawer | Below the list |
 
-- **The right column** (on Access rules: the details of a rule; on MCP servers: the requests that wait for an approver) is resizable like the menu. Drag its left edge, or focus it ("Resize rule details") and use the arrow keys; double-click resets it. Its width is remembered for each kind of column, not for each page.
+- **The right column** (on Access rules: the details of a rule; on MCP servers: the requests that wait for an approver) is resizable like the menu. Drag its left edge, or focus it ("Resize rule details") and use the arrow keys; double-click resets it. The buttons **Narrower**, **Wider** and **Reset** at the top of the column do the same without dragging. Its width is remembered for each kind of column, not for each page.
 - **The drawer** of the menu (phone) and of the right column (tablet) closes with the close button, Esc, a tap on the dimmed page, or by choosing a page. The focus moves into the drawer and stays in it while it is open, and goes back to the button, or to the row, that opened it.
 - **Tables** that are wider than the screen scroll inside their own frame; the page itself never scrolls sideways, also not at 400 % zoom.
 - Buttons and menu rows are at least 44 pixels high on a phone.

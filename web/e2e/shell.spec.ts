@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
 import { menu } from "./nav";
 
 // The console shell (issue #493): sections rail and page list, collapse and resize, layers on a tablet, the drawer on
@@ -157,7 +158,70 @@ test("one rule for needs attention: a model or server that is not ready counts, 
   await expect(menu(page).getByRole("link", { name: /^Access rules$/ })).toBeVisible(); // its rule is ready: no badge
 });
 
+// Issue 506 item 5: the two marks differ by shape and text, not by color only.
+test.describe("the marks of 'waiting' and 'needs attention' differ without color", () => {
+  const down = { name: "ambit-gateway", purpose: "x", mode: "x", whenDown: "x", healthy: false, detail: "no answer" };
+  for (const [scheme, forced] of [["light", "none"], ["dark", "none"], ["light", "active"]] as const) {
+    test(`rail dots: a round dot and a diamond; page badges: text and an alert icon (${scheme}, forced colors ${forced})`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: scheme, forcedColors: forced });
+      await page.setViewportSize(WIDE);
+      await mock(page);
+      await page.route("**/api/dependencies", (r) => r.fulfill({ json: [down] }));
+      await page.goto("/");
+      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      const waiting = section(page, "Govern").locator('[data-mark="waiting"]'); // one server request waits
+      const attention = section(page, "Settings").locator('[data-mark="attention"]'); // a part of Ambit is down
+      await expect(waiting).toBeVisible();
+      await expect(attention).toBeVisible();
+      const shape = (l: ReturnType<Page["locator"]>) => l.evaluate((e) => { const c = getComputedStyle(e), r = e.getBoundingClientRect(); return { radius: c.borderTopLeftRadius, rotated: c.rotate !== "none", w: Math.round(r.width) }; });
+      const a = await shape(attention), w = await shape(waiting);
+      expect(a.rotated).toBe(true); // a diamond
+      expect(w.rotated).toBe(false); // a round dot
+      expect(parseFloat(w.radius)).toBeGreaterThanOrEqual(4);
+      expect(parseFloat(a.radius)).toBeLessThan(4);
+      // In forced colors the fill is the system text color, so the shape stays visible.
+      if (forced === "active") expect(await attention.evaluate((e) => getComputedStyle(e).backgroundColor)).not.toBe("rgba(0, 0, 0, 0)");
+      // The page list: "waiting" is text, "needs attention" has an icon and the count.
+      await section(page, "Settings").click();
+      const dependencies = menu(page).getByRole("link", { name: /^Dependencies/ });
+      await expect(dependencies.locator("svg").last()).toBeVisible();
+      await expect(dependencies).toContainText("1 not answering"); // for screen readers
+      await section(page, "Govern").click();
+      await expect(menu(page).getByRole("link", { name: /^MCP servers/ })).toContainText("1 new");
+      // The accessible names stay.
+      await expect(section(page, "Settings")).toContainText("1 thing needs you");
+      if (forced === "none") expect((await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id)).toEqual([]); // axe does not check colors in forced-colors mode
+    });
+  }
+});
+
 test.describe("menu: collapse and resize (1280 px)", () => {
+  test("the menu width can be changed without dragging, with visible buttons, and it is remembered (WCAG 2.5.7)", async ({ page }) => {
+    await open(page, "/models");
+    const handle = menu(page).getByRole("separator", { name: "Resize menu" });
+    const group = menu(page).getByRole("group", { name: "Width of menu" });
+    await expect(group).toBeVisible();
+    await expect(handle).toHaveAttribute("aria-valuenow", "208");
+    await group.getByRole("button", { name: "Make menu wider" }).click();
+    await expect(handle).toHaveAttribute("aria-valuenow", "240");
+    await group.getByRole("button", { name: "Make menu narrower" }).focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await expect(handle).toHaveAttribute("aria-valuenow", "176");
+    expect(JSON.parse((await saved(page, "ambit-menu"))!)).toEqual({ width: 176, collapsed: false });
+    await page.keyboard.press("Enter");
+    await expect(handle).toHaveAttribute("aria-valuenow", "160");
+    await expect(group.getByRole("button", { name: "Make menu narrower" })).toHaveAttribute("aria-disabled", "true");
+    await page.keyboard.press("Enter"); // at the minimum: nothing happens, the menu does not collapse
+    await expect(handle).toHaveAttribute("aria-valuenow", "160");
+    await group.getByRole("button", { name: "Reset width of menu" }).click();
+    await expect(handle).toHaveAttribute("aria-valuenow", "208");
+    await group.getByRole("button", { name: "Make menu wider" }).click();
+    await page.reload();
+    await expect(menu(page).getByRole("separator", { name: "Resize menu" })).toHaveAttribute("aria-valuenow", "240");
+    expect((await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id)).toEqual([]);
+  });
+
   test("the collapse button turns the page list into a rail and the choice is remembered", async ({ page }) => {
     await open(page, "/models");
     const button = menu(page).getByRole("button", { name: "Collapse menu" });
@@ -348,14 +412,34 @@ test.describe("menu: expand in the middle layout (768 to 1279 px, issue 707)", (
     expect(JSON.parse((await saved(page, "ambit-menu"))!).collapsed).toBe(true);
   });
 
-  test("a stored width out of range is clamped, in both layouts", async ({ page }) => {
+  test("a stored width out of range is clamped in the wide layout; the middle layout ignores a stored width", async ({ page }) => {
     await page.addInitScript(() => { localStorage.setItem("ambit-menu", '{"width":5000,"collapsed":false}'); localStorage.setItem("ambit-menu-tablet", '{"width":5000,"collapsed":false}'); });
     await open(page, "/models", WIDE);
     await expect(menu(page).getByRole("separator", { name: "Resize menu" })).toHaveAttribute("aria-valuenow", "320");
     expect((await page.locator("#menu-pages").boundingBox())!.width).toBe(320);
     await page.setViewportSize(TABLET);
-    expect((await page.locator("#menu-pages").boundingBox())!.width).toBe(320);
+    await expect(page.locator("#menu-pages")).toHaveCSS("width", "208px"); // no resize handle here: the default width (#712)
     expect(await noSidewaysScroll(page)).toBe(true);
+  });
+
+  test("an old middle-layout record with a width is read, and no width is written back", async ({ page }) => {
+    await page.addInitScript(() => { if (!localStorage.getItem("ambit-menu-tablet")) localStorage.setItem("ambit-menu-tablet", JSON.stringify({ width: 300, collapsed: false })); });
+    await open(page, "/models", TABLET);
+    await expect(page.locator("#menu-pages")).toBeVisible(); // keeps its collapsed flag (expanded)
+    expect((await page.locator("#menu-pages").boundingBox())!.width).toBe(208);
+    await collapse(page).click();
+    expect(JSON.parse((await saved(page, "ambit-menu-tablet"))!)).toEqual({ collapsed: true });
+    await page.reload();
+    await expect(page.locator("#menu-pages")).toHaveCount(0); // and collapsed is read back
+    await expand(page).click();
+    expect(JSON.parse((await saved(page, "ambit-menu-tablet"))!)).toEqual({ collapsed: false });
+  });
+
+  test("an old middle-layout record that is collapsed, with a width, stays collapsed", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("ambit-menu-tablet", JSON.stringify({ width: 300, collapsed: true })));
+    await open(page, "/models", TABLET);
+    await expect(expand(page)).toBeVisible();
+    await expect(page.locator("#menu-pages")).toHaveCount(0);
   });
 
   test("the right column drawer covers the rail and the docked list", async ({ page }) => {
@@ -698,6 +782,38 @@ test.describe("right column of a list page", () => {
     // Another kind of column has its own width.
     await page.goto("/servers");
     await expect(page.getByRole("separator", { name: "Resize waiting for an approver" })).toHaveAttribute("aria-valuenow", "300");
+  });
+
+  test("1280 px: the width can be changed without dragging, with visible buttons, and it is remembered (WCAG 2.5.7)", async ({ page }) => {
+    await open(page, "/access-rules");
+    const handle = page.getByRole("separator", { name: "Resize rule details" });
+    const group = aside(page, "Rule details").getByRole("group", { name: "Width of rule details" });
+    await expect(group).toBeVisible();
+    await expect(handle).toHaveAttribute("aria-valuenow", "300");
+    await group.getByRole("button", { name: "Make rule details wider" }).click();
+    await expect(handle).toHaveAttribute("aria-valuenow", "332");
+    const wider = await group.getByRole("button", { name: "Make rule details wider" }).boundingBox();
+    await page.mouse.click(wider!.x + wider!.width / 2, wider!.y + wider!.height / 2); // the same spot again: still "Wider", the buttons did not move under the pointer
+    await expect(handle).toHaveAttribute("aria-valuenow", "364");
+    await group.getByRole("button", { name: "Make rule details narrower" }).click();
+    await expect(handle).toHaveAttribute("aria-valuenow", "332");
+    await group.getByRole("button", { name: "Make rule details narrower" }).click();
+    await group.getByRole("button", { name: "Make rule details narrower" }).click();
+    await expect(handle).toHaveAttribute("aria-valuenow", "268");
+    expect(await saved(page, "ambit-side-rules")).toBe("268");
+    // The keyboard reaches the buttons and presses them; the minimum holds and the button is then disabled.
+    await group.getByRole("button", { name: "Make rule details narrower" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(handle).toHaveAttribute("aria-valuenow", "240");
+    await expect(group.getByRole("button", { name: "Make rule details narrower" })).toHaveAttribute("aria-disabled", "true");
+    await expect(group.getByRole("button", { name: "Make rule details narrower" })).toBeFocused(); // not blurred at the limit
+    await group.getByRole("button", { name: "Reset" }).click();
+    await expect(handle).toHaveAttribute("aria-valuenow", "300");
+    await group.getByRole("button", { name: "Make rule details wider" }).click();
+    await page.reload();
+    await expect(page.getByRole("separator", { name: "Resize rule details" })).toHaveAttribute("aria-valuenow", "332");
+    const axe = await new AxeBuilder({ page }).analyze();
+    expect(axe.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
   });
 
   test("768 to 1279 px: a drawer over the list; a row opens it; Esc, the close button and Enter work; focus returns to the row", async ({ page }) => {

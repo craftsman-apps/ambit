@@ -438,6 +438,23 @@ test.describe("keyboard", () => {
     await page.keyboard.press("Escape");
     await expect(row(page, "github")).toBeFocused();
   });
+
+  // Issue 506 item 3: the MCP servers rows used to have a click handler only. With the detail kit, Tab reaches a row and Enter opens it.
+  test("MCP servers: Tab reaches a row and Enter opens its quick look", async ({ page }) => {
+    await setup(page);
+    await page.goto("/servers");
+    await expect(row(page, "time")).toBeVisible();
+    await page.getByRole("main").focus();
+    let reached = false;
+    for (let i = 0; i < 40 && !reached; i++) {
+      await page.keyboard.press("Tab");
+      reached = await page.evaluate(() => document.activeElement?.hasAttribute("data-row") ?? false);
+    }
+    expect(reached, "Tab never reached a server row").toBe(true);
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/servers\?server=/);
+    await expect(panel(page).getByRole("heading", { level: 2 })).toBeFocused();
+  });
 });
 
 test.describe("access rules rows", () => {

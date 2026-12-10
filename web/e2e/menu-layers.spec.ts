@@ -58,6 +58,18 @@ const menuOnTop = (page: Page, selector: string) => page.evaluate((sel) => {
   return { ok: misses.length === 0, why: misses.join("; ") };
 }, selector);
 
+// A page can draw its own layers (a dropdown, a handle, a sticky header; issue #712). The pages here have little of that, so
+// this puts one over the whole main area, at the level of the highest page layer (--z-raised) and the page's own stacking
+// context: where the menu has no level of its own, this probe is on top of the page list, and the check fails.
+const coverPage = (page: Page) => page.evaluate(() => {
+  const main = document.querySelector("main");
+  if (!main) throw new Error("no main element");
+  const probe = document.createElement("div");
+  probe.setAttribute("data-testid", "page-cover");
+  probe.style.cssText = "position:fixed;inset:0;z-index:" + getComputedStyle(document.documentElement).getPropertyValue("--z-raised").trim() + ";background:rgba(255,0,0,.05)";
+  main.appendChild(probe);
+});
+
 for (const [path, section, h1] of [["/", "Govern", "Overview"], ["/usage", "Evidence", "Usage"], ["/audit", "Evidence", "Audit"]] as const) {
   test.describe(`${h1} at ${MIDDLE.width} px`, () => {
     test.beforeEach(async ({ page }) => {
@@ -70,6 +82,7 @@ for (const [path, section, h1] of [["/", "Govern", "Overview"], ["/usage", "Evid
     test("the page list layer is above the page", async ({ page }) => {
       await menu(page).getByRole("button", { name: new RegExp(`^${section}`) }).click();
       await expect(page.locator("#menu-layer")).toBeVisible();
+      await coverPage(page);
       expect(await menuOnTop(page, "#menu-layer")).toEqual({ ok: true, why: "" });
     });
 
@@ -78,6 +91,7 @@ for (const [path, section, h1] of [["/", "Govern", "Overview"], ["/usage", "Evid
         await menu(page).getByRole("button", { name, exact: true }).click();
         const panel = page.locator(`#${await menu(page).getByRole("button", { name, exact: true }).getAttribute("aria-controls")}`);
         await expect(panel).toBeVisible();
+        await coverPage(page);
         expect(await menuOnTop(page, `#${await panel.getAttribute("id")}`)).toEqual({ ok: true, why: "" });
         await page.keyboard.press("Escape");
       }
@@ -86,6 +100,7 @@ for (const [path, section, h1] of [["/", "Govern", "Overview"], ["/usage", "Evid
     test("a rail tooltip is above the page", async ({ page }) => {
       await menu(page).getByRole("button", { name: new RegExp(`^${section}`) }).hover();
       await expect(page.getByRole("tooltip")).toBeVisible();
+      await coverPage(page);
       expect(await menuOnTop(page, '[role="tooltip"]')).toEqual({ ok: true, why: "" });
     });
   });

@@ -88,6 +88,10 @@ curl -s -b "$COOKIES" "$CONSOLE/api/usage/breakdown?by=tool&period=30d&top=5"
 
 `GET /api/usage` (requests, tokens and cost per group and day, LLM only) is **deprecated since 0.7.0** and is removed in the release after. Use `GET /api/usage/summary` and `GET /api/usage/breakdown?by=group`. Until then the answer is unchanged, and it carries the headers `Deprecation: true` and `Link: </api/usage/summary>; rel="successor-version"`.
 
+## Disk size
+
+The summary table is small (about 3 bytes for each call). All the audit data together takes about 256 bytes for each call, and the default ClickHouse volume of 10 Gi fits one year only up to about 75,000 calls a day (with the recommended 1.5 times headroom). See the [sizing table](install.md#clickhouse-disk-size) and [`ambit check`](cli.md#ambit-check) (H9).
+
 ## Cost of the queries
 
 The pull request that added the table records the measured rows, bytes and time of the new queries, against the same answer from `otel_logs`, for a seeded 30-day data set (`TestQueryCost`, `AMBIT_SAVINGS_BENCH=1`).

@@ -204,7 +204,7 @@ b=one('ValidatingAdmissionPolicyBinding','ambit-sa-token-secrets')['spec']
 r=p['matchConstraints']['resourceRules']; assert len(r)==1 and set(r[0]['operations'])=={'CREATE','UPDATE'} and r[0]['resources']==['secrets'], r
 assert p['failurePolicy']=='Fail' and 'paramKind' not in p, p
 e=p['validations'][0]['expression']
-assert 'kubernetes.io/service-account-token' in e and 'system:serviceaccount:' in e, e
+assert e=='object.type != \"kubernetes.io/service-account-token\" || !request.userInfo.username.startsWith(\"system:serviceaccount:\") || (request.operation == \"UPDATE\" && request.userInfo.username in [\"system:serviceaccount:kube-system:generic-garbage-collector\", \"system:serviceaccount:kube-system:legacy-service-account-token-cleaner\"])', e
 assert b['policyName']=='ambit-sa-token-secrets' and b['validationActions']==['Deny'], b
 assert b['matchResources']['namespaceSelector']['matchExpressions']==[{'key':'kubernetes.io/metadata.name','operator':'In','values':['ambit-system','ambit-system-grants']}], b" "admission: service accounts may not create token Secrets in the release and grants namespaces"
 check_qs "b=one('ValidatingAdmissionPolicyBinding','ambit-sa-token-secrets')['spec']

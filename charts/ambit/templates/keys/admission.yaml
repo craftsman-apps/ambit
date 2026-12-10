@@ -208,10 +208,10 @@ spec:
     namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }
 {{- end }}
 ---
-# Long-lived service-account tokens: no service account may create a token Secret in Ambit's namespaces (the release
-# namespace, the grants namespace and the namespaces of agentgateway.rbac.gatewayNamespaces), or change one that exists
-# (the account a token Secret names can be changed after it is created). People (installers, cluster admins) still can, and
-# so can the service accounts of kube-system on UPDATE (the token controller fills in the token).
+# Service accounts may not create token Secrets (kubernetes.io/service-account-token) in Ambit's namespaces (the release
+# namespace, the grants namespace and the namespaces of agentgateway.rbac.gatewayNamespaces), and may not change one that
+# exists. People (installers, cluster admins) still can. On UPDATE two kube-system controllers may still change one (they
+# change only metadata); the token controller fills in tokens as the controller manager, not as a service account.
 {{- $grantsNs := .Values.connections.grantsNamespace | default (printf "%s-grants" .Release.Namespace) }}
 {{- $tokenNs := uniq (concat (list $ns $grantsNs) (($agw | default list))) }}
 apiVersion: admissionregistration.k8s.io/v1
@@ -230,7 +230,7 @@ spec:
     - expression: >-
         object.type != "kubernetes.io/service-account-token" ||
         !request.userInfo.username.startsWith("system:serviceaccount:") ||
-        (request.operation == "UPDATE" && request.userInfo.username.startsWith("system:serviceaccount:kube-system:"))
+        (request.operation == "UPDATE" && request.userInfo.username in ["system:serviceaccount:kube-system:generic-garbage-collector", "system:serviceaccount:kube-system:legacy-service-account-token-cleaner"])
       message: "service accounts may not create or change service-account token Secrets in the Ambit namespaces"
 ---
 apiVersion: admissionregistration.k8s.io/v1

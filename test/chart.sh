@@ -940,12 +940,14 @@ assert x['matchConstraints']['resourceRules']==[
  {'apiGroups':[''],'apiVersions':['v1'],'operations':['CREATE','UPDATE','DELETE'],'resources':['services']}], x['matchConstraints']
 assert var('ambit-mcpserver-proxy-accounts','ambitSA')==sa
 assert var('ambit-mcpserver-proxy-accounts','parts')=='request.userInfo.username.split(\":\")'
-assert var('ambit-mcpserver-proxy-accounts','proxy')=='variables.ambitSA && size(variables.parts) == 4 && variables.parts[3].endsWith(\"-proxy-runner\")'
+assert var('ambit-mcpserver-proxy-accounts','operator')=='\"system:serviceaccount:ambit-system:toolhive-operator\"'
+assert var('ambit-mcpserver-proxy-accounts','proxy')=='variables.ambitSA && size(variables.parts) == 4 && variables.parts[3].endsWith(\"-proxy-runner\") && request.userInfo.username != variables.operator'
 assert var('ambit-mcpserver-proxy-accounts','server')=='variables.parts[3].substring(0, size(variables.parts[3]) - 13)' and len('-proxy-runner')==13
 assert var('ambit-mcpserver-proxy-accounts','target')=='request.operation == \"DELETE\" ? oldObject : object'
 assert [v['expression'] for v in x['validations']]==[
  '!variables.proxy || variables.target.metadata.name in (request.kind.kind == \"Service\" ? [\"mcp-\" + variables.server, \"mcp-\" + variables.server + \"-headless\"] : [variables.server])',
- '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || (object.spec.template.spec.?serviceAccountName.orValue(\"\") == variables.server + \"-sa\" && !object.spec.template.spec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim)))'], x['validations']
+ '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || (object.spec.template.spec.?serviceAccountName.orValue(\"\") == variables.server + \"-sa\" && size(object.spec.?volumeClaimTemplates.orValue([])) == 0 && !object.spec.template.spec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) || has(v.ephemeral)))',
+ '!variables.proxy || request.kind.kind != \"Service\" || ((request.operation == \"CREATE\" || oldObject.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)) && (request.operation == \"DELETE\" || object.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)))'], x['validations']
 assert bnd['ambit-mcpserver-proxy-accounts']['matchResources']==bnd['ambit-component-accounts']['matchResources']
 ns=one('Namespace','ambit-system-grants')
 assert ns['metadata']['labels']['pod-security.kubernetes.io/enforce']=='baseline', ns" "workload accounts: the five policies, their expressions and bindings, and the grants namespace level"
@@ -959,6 +961,9 @@ WA_RENDER=$(helm template ambit charts/ambit -n ambit-system) wa "assert set(pol
 WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set 'agentgateway.rbac.gatewayNamespaces={ambit-system,gw2}' --set 'toolhive-operator.operator.rbac.allowedNamespaces={ambit-system,th2}' --set routing.router.replicas=3 --set connections.grantsNamespace=123 --set agentgateway.serviceAccount.name=agw-sa --set toolhive-operator.operator.serviceAccount.name=th-sa) wa "
 sel=bnd['ambit-component-accounts']['matchResources']['namespaceSelector']['matchExpressions'][0]['values']
 assert sel==['ambit-system','123','gw2','th2'], sel
+assert bnd['ambit-mcpserver-proxy-accounts']['matchResources']['namespaceSelector']['matchExpressions'][0]['values']==sel
+assert var('ambit-mcpserver-proxy-accounts','ambitSA')==var('ambit-component-accounts','ambitSA')
+assert var('ambit-mcpserver-proxy-accounts','operator')=='\"system:serviceaccount:ambit-system:th-sa\"', var('ambit-mcpserver-proxy-accounts','operator')
 assert json.loads(var('ambit-component-accounts','ambitSA').split('.exists')[0])==['system:serviceaccount:ambit-system:','system:serviceaccount:123:','system:serviceaccount:gw2:','system:serviceaccount:th2:']
 assert pols['ambit-router-scale-only']['validations'][0]['expression'].endswith('object.spec.?replicas.orValue(0) <= 3)')
 comp=json.loads(var('ambit-component-accounts','components'))

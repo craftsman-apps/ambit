@@ -252,8 +252,11 @@ spec:
 ---
 # 5. The account of an MCP server proxy (ToolHive: <server>-proxy-runner) creates the StatefulSet of its own MCP server and the
 # two Services in front of it, and nothing else. It may create, change or delete only the StatefulSet named <server>, which has to
-# run as <server>-sa and mount no PersistentVolumeClaim, and only the Services mcp-<server> and mcp-<server>-headless
-# (ToolHive v0.51.4 names; the operator makes the proxy's own Service).
+# run as <server>-sa and have no PersistentVolumeClaim (a volume, a volume claim template or a generic ephemeral volume), and only
+# the Services mcp-<server> and mcp-<server>-headless (ToolHive v0.51.4 names; the operator makes the proxy's own Service,
+# mcp-<server>-proxy). ToolHive makes each of these two Services with the StatefulSet as its owner; a Service that another
+# object owns (the proxy Service of a server whose name ends in -proxy) is not touched. The operator's own account is never
+# taken for a proxy account, also when its name ends in -proxy-runner.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -276,9 +279,12 @@ spec:
     - name: parts
       expression: >-
         request.userInfo.username.split(":")
+    - name: operator
+      expression: {{ printf "system:serviceaccount:%s:%s" $ns $thAccount | toJson | quote }}
     - name: proxy
       expression: >-
-        variables.ambitSA && size(variables.parts) == 4 && variables.parts[3].endsWith("-proxy-runner")
+        variables.ambitSA && size(variables.parts) == 4 && variables.parts[3].endsWith("-proxy-runner") &&
+        request.userInfo.username != variables.operator
     - name: server
       expression: >-
         variables.parts[3].substring(0, size(variables.parts[3]) - 13)
@@ -294,8 +300,16 @@ spec:
     - expression: >-
         !variables.proxy || request.kind.kind != "StatefulSet" || request.operation == "DELETE" ||
         (object.spec.template.spec.?serviceAccountName.orValue("") == variables.server + "-sa" &&
-        !object.spec.template.spec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim)))
-      message: "the StatefulSet of an MCP server has to run as <server>-sa and may not mount a PersistentVolumeClaim"
+        size(object.spec.?volumeClaimTemplates.orValue([])) == 0 &&
+        !object.spec.template.spec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) || has(v.ephemeral)))
+      message: "the StatefulSet of an MCP server has to run as <server>-sa and may not have a PersistentVolumeClaim"
+    - expression: >-
+        !variables.proxy || request.kind.kind != "Service" ||
+        ((request.operation == "CREATE" ||
+        oldObject.metadata.?ownerReferences.orValue([]).all(o, o.kind == "StatefulSet" && o.name == variables.server)) &&
+        (request.operation == "DELETE" ||
+        object.metadata.?ownerReferences.orValue([]).all(o, o.kind == "StatefulSet" && o.name == variables.server)))
+      message: "the account of an MCP server proxy may not change a Service that another object owns"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

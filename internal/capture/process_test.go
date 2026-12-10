@@ -1,0 +1,242 @@
+package capture
+
+import (
+	"context"
+	"crypto/ecdh"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/klauspost/compress/zstd"
+)
+
+type fakeKeys struct {
+	priv map[string]*ecdh.PrivateKey // by window
+	salt []byte
+}
+
+func (k fakeKeys) PublicKey(window, _ string) (*ecdh.PublicKey, bool) {
+	p, ok := k.priv[window]
+	if !ok {
+		return nil, false
+	}
+	return p.PublicKey(), true
+}
+func (k fakeKeys) Salt() []byte { return k.salt }
+
+type masker func(string) (string, int, error)
+
+func (m masker) Mask(_ context.Context, s string) (string, int, error) { return m(s) }
+
+func newProc(t *testing.T, windows ...string) (*Processor, fakeKeys) {
+	t.Helper()
+	keys := fakeKeys{priv: map[string]*ecdh.PrivateKey{}, salt: []byte("install-salt")}
+	for _, w := range windows {
+		keys.priv[w] = keyPair(t)
+	}
+	return &Processor{Masker: Both{Personal: masker(func(s string) (string, int, error) {
+		return strings.ReplaceAll(s, "user01@acme.com", "<EMAIL>"), strings.Count(s, "user01@acme.com"), nil
+	})}, Keys: keys, Now: func() time.Time { return t0 }, MaxItem: 256 * 1024}, keys
+}
+
+func win(name string, retention time.Duration) *v1.CaptureWindow {
+	w := mwindow(name, v1.CaptureScope{People: []string{"user01@acme.com"}})
+	w.Spec.Retention.Duration = retention
+	return &w
+}
+
+func open(t *testing.T, keys fakeKeys, r Row) string {
+	t.Helper()
+	plain, err := Open(keys.priv[r.Window], Where{Window: r.Window, SubjectHash: r.SubjectHash, Step: r.StepID, Part: r.Part, Message: r.MsgHash}, r.Sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, _ := zstd.NewReader(nil)
+	out, err := dec.DecodeAll(plain, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func TestProcessMasksSealsAndStoresNothingInPlain(t *testing.T) {
+	p, keys := newProc(t, "w1")
+	c := mcall(nil)
+	c.Fields = []Field{{Part: PartAnswer, Text: `"Mail user01@acme.com the key AKIAIOSFODNN7EXAMPLE"`}}
+	res := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)})
+	if len(res.Rows) != 1 {
+		t.Fatalf("rows = %d", len(res.Rows))
+	}
+	r := res.Rows[0]
+	if strings.Contains(string(r.Sealed), "AKIA") || strings.Contains(r.SubjectHash, "user01") {
+		t.Fatal("plain text or the email is in the row")
+	}
+	if got := open(t, keys, r); got != `"Mail <EMAIL> the key <CLOUD_ACCESS_KEY>"` || r.Masked != 2 {
+		t.Fatalf("stored %q, masked %d", got, r.Masked)
+	}
+	if !r.ExpiresAt.Equal(t0.Add(time.Hour)) || r.Part != PartAnswer || r.StepID != c.SpanID {
+		t.Fatalf("row = %+v", r)
+	}
+}
+
+func TestProcessMaskingFailureStoresNothing(t *testing.T) {
+	p, _ := newProc(t, "w1")
+	p.Masker = masker(func(string) (string, int, error) { return "", 0, errors.New("presidio timeout") })
+	c := mcall(nil)
+	c.Fields = []Field{{Part: PartAnswer, Text: `"secret plan"`}, {Part: PartPrompt, Text: `[{"role":"user","content":"hi"}]`}}
+	res := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)})
+	if res.Failed != 2 || len(res.Rows) != 2 {
+		t.Fatalf("failed %d rows %d", res.Failed, len(res.Rows))
+	}
+	for _, r := range res.Rows {
+		if r.Note != NoteMaskingFailed || len(r.Sealed) != 0 || r.PlainBytes != 0 {
+			t.Fatalf("row = %+v", r)
+		}
+	}
+}
+
+func TestProcessNewMessagesOnly(t *testing.T) {
+	p, keys := newProc(t, "w1")
+	var msgs []string
+	for i := 0; i < 40; i++ {
+		msgs = append(msgs, fmt.Sprintf(`{"role":"user","content":"message number %d"}`, i))
+	}
+	prompt := "[" + strings.Join(msgs, ",") + "]"
+	var stored, refs int
+	var first []Row
+	for call := 0; call < 5; call++ {
+		c := mcall(func(c *Call) { c.SpanID = fmt.Sprintf("00000000000000%02x", call+1) })
+		c.Fields = []Field{{Part: PartPrompt, Text: prompt}}
+		res := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)})
+		if len(res.Rows) != 40 {
+			t.Fatalf("call %d: rows = %d", call, len(res.Rows))
+		}
+		for _, r := range res.Rows {
+			if r.Note == NoteReference {
+				refs++
+				if len(r.Sealed) != 0 || r.MsgHash == "" {
+					t.Fatalf("reference = %+v", r)
+				}
+			} else {
+				stored++
+			}
+		}
+		if call == 0 {
+			first = res.Rows
+		}
+	}
+	if stored != 40 || refs != 160 {
+		t.Fatalf("stored %d, references %d; want 40 and 160", stored, refs)
+	}
+	if got := open(t, keys, first[7]); got != msgs[7] {
+		t.Fatalf("message 7 = %q", got)
+	}
+}
+
+func TestProcessReferenceNeverOutlivesItsMessage(t *testing.T) {
+	p, _ := newProc(t, "w1", "w2")
+	c := mcall(nil)
+	c.Fields = []Field{{Part: PartPrompt, Text: `[{"role":"user","content":"same"}]`}}
+	short := win("w1", time.Hour)
+	p.Process(context.Background(), c, []*v1.CaptureWindow{short})
+	// The same message in the same window, asked to be kept 30 days: the reference ends with the message.
+	long := win("w1", 30*24*time.Hour)
+	res := p.Process(context.Background(), c, []*v1.CaptureWindow{long})
+	if r := res.Rows[0]; r.Note != NoteReference || !r.ExpiresAt.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("row = %+v", r)
+	}
+	// After the message expired, the next prompt stores it again.
+	p.Now = func() time.Time { return t0.Add(2 * time.Hour) }
+	if r := p.Process(context.Background(), c, []*v1.CaptureWindow{short}).Rows[0]; r.Note != "" || len(r.Sealed) == 0 {
+		t.Fatalf("row = %+v", r)
+	}
+	// Another window and another subject do not share messages.
+	p.Now = func() time.Time { return t0 }
+	if r := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w2", time.Hour)}).Rows[0]; r.Note != "" {
+		t.Fatalf("other window: %+v", r)
+	}
+	other := mcall(func(c *Call) { c.Email = "user02@acme.com" })
+	other.Fields = c.Fields
+	if r := p.Process(context.Background(), other, []*v1.CaptureWindow{short}).Rows[0]; r.Note != "" {
+		t.Fatalf("other subject: %+v", r)
+	}
+}
+
+func TestProcessInvalidateForgetsMessages(t *testing.T) {
+	p, _ := newProc(t, "w1")
+	c := mcall(nil)
+	c.Fields = []Field{{Part: PartPrompt, Text: `[{"role":"user","content":"x"}]`}}
+	p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)})
+	p.Invalidate()
+	if r := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)}).Rows[0]; r.Note != "" {
+		t.Fatalf("row = %+v", r)
+	}
+}
+
+func TestProcessCutsAtMaxItemBytes(t *testing.T) {
+	p, keys := newProc(t, "w1")
+	for name, c := range map[string]struct {
+		text    string
+		wantCut bool
+		wantLen int
+	}{
+		"exact":          {`"` + strings.Repeat("a", 256*1024-2) + `"`, false, 256 * 1024},
+		"one byte over":  {`"` + strings.Repeat("a", 256*1024-1) + `"`, true, 256 * 1024},
+		"multibyte edge": {`"` + strings.Repeat("가", 100000) + `"`, true, 0}, // 3 bytes each: the cut must not split a character
+	} {
+		call := mcall(nil)
+		call.Fields = []Field{{Part: PartAnswer, Text: c.text}}
+		r := p.Process(context.Background(), call, []*v1.CaptureWindow{win("w1", time.Hour)}).Rows[0]
+		got := open(t, keys, r)
+		if r.Cut != c.wantCut || (c.wantLen > 0 && len(got) != c.wantLen) || len(got) > 256*1024 || !validUTF8(got) {
+			t.Errorf("%s: cut %v, stored %d bytes", name, r.Cut, len(got))
+		}
+	}
+}
+
+func validUTF8(s string) bool {
+	return json.Valid([]byte(`"` + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `"`, `\"`) + `"`))
+}
+
+func TestProcessMarksWhatTheGatewayCut(t *testing.T) {
+	p, _ := newProc(t, "w1")
+	c := mcall(nil)
+	c.Fields = []Field{{Part: PartResult, Text: `"abc`, Size: 10485835}}
+	if r := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)}).Rows[0]; !r.Cut {
+		t.Fatalf("row = %+v", r)
+	}
+}
+
+func TestProcessNoKeyStoresNoContent(t *testing.T) {
+	p, _ := newProc(t, "w1")
+	c := mcall(nil)
+	c.Fields = []Field{{Part: PartAnswer, Text: `"x"`}}
+	res := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour), win("w9", time.Hour)})
+	if len(res.Rows) != 2 || res.Rows[0].Note != "" || res.Rows[1].Note != NoteNoKey || len(res.Rows[1].Sealed) != 0 {
+		t.Fatalf("rows = %+v", res.Rows)
+	}
+}
+
+func TestProcessOneSealedCopyPerWindowEachWithItsOwnKey(t *testing.T) {
+	p, keys := newProc(t, "w1", "w2")
+	c := mcall(nil)
+	c.Fields = []Field{{Part: PartAnswer, Text: `"for both"`}}
+	res := p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour), win("w2", time.Hour)})
+	if len(res.Rows) != 2 || res.Rows[0].Window == res.Rows[1].Window {
+		t.Fatalf("rows = %+v", res.Rows)
+	}
+	for _, r := range res.Rows {
+		if open(t, keys, r) != `"for both"` {
+			t.Fatal("cannot open")
+		}
+		other := r
+		other.Window = map[string]string{"w1": "w2", "w2": "w1"}[r.Window]
+		if _, err := Open(keys.priv[other.Window], Where{Window: r.Window, SubjectHash: r.SubjectHash, Step: r.StepID, Part: r.Part}, r.Sealed); err == nil {
+			t.Fatal("a window's key opened another window's text")
+		}
+	}
+}

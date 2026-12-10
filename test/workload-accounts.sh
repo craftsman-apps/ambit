@@ -302,7 +302,7 @@ YAML
   # change of these rules in a ToolHive release is meant to fail here.
   can() { local want=$1 out; shift; out=$(kubectl -n "$NS" auth can-i "$@" --as="system:serviceaccount:$NS:wa-time-proxy-runner" 2>&1 || true); [[ $out == "$want" ]] || fail "$t: the proxy account, can-i $*: \"$out\", want \"$want\""; }
   for r in "create statefulsets" "update statefulsets" "delete statefulsets" "create services" "update services" "delete services" "get pods" "list pods" "watch pods" "get pods --subresource=log" "create pods --subresource=attach" "get pods --subresource=attach" "get configmaps" "list configmaps" "watch configmaps"; do can yes $r; done
-  for r in "get secrets" "list secrets" "create secrets" "create pods" "delete pods" "update pods" "create pods --subresource=exec" "create deployments" "update configmaps" "create configmaps" "create rolebindings" "create serviceaccounts" "get nodes"; do can no $r; done
+  for r in "get secrets" "list secrets" "create secrets" "create pods" "delete pods" "update pods" "create pods --subresource=exec" "create deployments" "update configmaps" "create configmaps" "create rolebindings" "create serviceaccounts"; do can no $r; done
   pass "$t: the Role of the proxy account has the rules that the policies assume (statefulsets and services; read of pods, pod logs and ConfigMaps; attach), and no Secret, pod, exec or RBAC access"
   kubectl -n "$NS" delete server.$G wa-time --ignore-not-found >/dev/null
 

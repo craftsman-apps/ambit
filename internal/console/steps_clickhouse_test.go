@@ -581,7 +581,7 @@ func TestStepsBackfill(t *testing.T) {
 	if err := ensureSteps(ctx, a.DB, 365); err != nil {
 		t.Fatal(err)
 	}
-	cut, _, err := stepsCutover(ctx, a.DB)
+	cut, cs, err := stepsCutover(ctx, a.DB) // cs is the text of the comment: ClickHouse writes all 9 digits of the second, cut.Format drops trailing zeros
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -664,7 +664,6 @@ func TestStepsBackfill(t *testing.T) {
 	if _, err := a.DB.ExecContext(ctx, "TRUNCATE TABLE "+stepsState); err != nil {
 		t.Fatal(err)
 	}
-	cs := cut.Format(stepsTimeLayout)
 	day := func(at time.Time) time.Time { return at.Truncate(24 * time.Hour) }
 	if err := stepsStatePut(ctx, a.DB, stateDay, day(cut.AddDate(0, 0, -29)).Format("2006-01-02")+"|"+cs+"|30"); err != nil { // the oldest day is finished
 		t.Fatal(err)

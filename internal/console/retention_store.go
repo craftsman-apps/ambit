@@ -211,9 +211,14 @@ func deleteOld(ctx context.Context, db *sql.DB, table, partition, old string) er
 	if n == 0 {
 		return nil
 	}
+	// A mutation of another partition does not stop this one; a mutation of the whole table (no PARTITION in its command) does.
+	mine := ""
+	if partition != "" {
+		mine = " AND (position(command, 'IN PARTITION') = 0 OR position(command, 'PARTITION ID ''" + partition + "''') > 0)"
+	}
 	var running uint64
 	var failure string
-	if err := db.QueryRowContext(ctx, `SELECT count(), anyIf(latest_fail_reason, latest_fail_reason != '') FROM system.mutations WHERE database = currentDatabase() AND table = '`+table+`' AND NOT is_done`).Scan(&running, &failure); err == nil && running > 0 {
+	if err := db.QueryRowContext(ctx, `SELECT count(), anyIf(latest_fail_reason, latest_fail_reason != '') FROM system.mutations WHERE database = currentDatabase() AND table = '`+table+`' AND NOT is_done`+mine).Scan(&running, &failure); err == nil && running > 0 {
 		if failure != "" { // a mutation that fails and is retried for ever blocks the retention of the table until someone kills it
 			slog.Warn("retention: a mutation of the table has failed and is not done; old rows stay until it is killed (KILL MUTATION) or fixed", "table", table, "reason", failure)
 		} else {

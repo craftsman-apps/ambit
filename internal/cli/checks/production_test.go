@@ -322,6 +322,6 @@ func TestP13PodSecurity(t *testing.T) {
 	}
 	want(t, one(t, "P13", fx{kubeObjs: nsObj(nil)}), Warn, "no Pod Security level")
 	want(t, one(t, "P13", fx{kubeObjs: nsObj(map[string]string{kube.PodSecurityLabel: "privileged"})}), Warn, "level is privileged")
-	want(t, one(t, "P13", fx{kubeObjs: nsObj(map[string]string{kube.PodSecurityLabel: "strict"})}), Warn, "not one that Kubernetes knows")
+	want(t, one(t, "P13", fx{kubeObjs: nsObj(map[string]string{kube.PodSecurityLabel: "strict"})}), Warn, "treats it as restricted")
 	want(t, one(t, "P13", fx{kubeDenied: true}), Unknown, "cannot get namespaces")
 }

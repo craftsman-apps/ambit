@@ -579,7 +579,10 @@ func p13PodSecurity(ctx context.Context, e *Env) Result {
 		return res(Warn, src, "the namespace has no Pod Security level: pods with host settings are not refused by the API server").next(fix)
 	}
 	if risk := kube.PodSecurityRisk(level); risk != "" {
-		return res(Warn, src, "%s", risk).next("use baseline or restricted (" + fix + " --overwrite) unless pods of your own need " + level)
+		if level == "privileged" {
+			return res(Warn, src, "%s", risk).next("use baseline or restricted (" + fix + " --overwrite) unless pods of your own need privileged")
+		}
+		return res(Warn, src, "%s", risk).next("correct the label: " + fix + " --overwrite")
 	}
 	return res(Pass, src, "the Pod Security level is %s", level)
 }

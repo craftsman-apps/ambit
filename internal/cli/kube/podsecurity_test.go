@@ -62,6 +62,12 @@ func TestPodSecurityLevelMatchesTheChart(t *testing.T) {
 }
 
 // Only privileged (and a value that is not a level) is a risk; baseline and restricted are not.
+func TestPodSecurityRiskSaysWhatAnUnknownValueDoes(t *testing.T) {
+	if got := PodSecurityRisk("strict"); !strings.Contains(got, "treats it as restricted") {
+		t.Fatalf("%q: an unknown value is evaluated as restricted by the API server", got)
+	}
+}
+
 func TestPodSecurityRisk(t *testing.T) {
 	for level, risky := range map[string]bool{"baseline": false, "restricted": false, "privileged": true, "": true, "strict": true} {
 		if got := PodSecurityRisk(level) != ""; got != risky {

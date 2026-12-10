@@ -33,7 +33,8 @@ type PodSecurityResult struct {
 }
 
 // PodSecurityRisk returns the sentence to show when a namespace's Pod Security level lets privileged pods or host settings
-// through ("privileged", or a value that is not a level), and "" for baseline and restricted.
+// through ("privileged"), or that is a mistake (a value that is not a level; the API server then applies restricted), and ""
+// for baseline and restricted.
 func PodSecurityRisk(level string) string {
 	switch level {
 	case "baseline", "restricted":
@@ -41,7 +42,7 @@ func PodSecurityRisk(level string) string {
 	case "privileged":
 		return "the level is privileged: pods with host settings (privileged containers, hostPath, host networking) are admitted there"
 	}
-	return fmt.Sprintf("the level %q is not one that Kubernetes knows: it does not limit pods", level)
+	return fmt.Sprintf("the level %q is not one that Kubernetes knows: the API server treats it as restricted", level)
 }
 
 // EnsurePodSecurity sets PodSecurityLabel on the namespace when the namespace has none: a level that a person chose stays

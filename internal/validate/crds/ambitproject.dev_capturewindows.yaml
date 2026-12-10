@@ -1,0 +1,211 @@
+# Generated; see hack/keep_crds.py. Do not edit by hand.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+    helm.sh/resource-policy: keep
+  name: capturewindows.ambitproject.dev
+spec:
+  group: ambitproject.dev
+  names:
+    kind: CaptureWindow
+    listKind: CaptureWindowList
+    plural: capturewindows
+    singular: capturewindow
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.state
+      name: State
+      type: string
+    - jsonPath: .spec.start
+      name: Start
+      type: string
+    - jsonPath: .spec.end
+      name: End
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: 'CaptureWindow keeps the content of some calls for a short time. Only the Ambit console writes it; the CRD is always
+
+          installed and does nothing unless capture.enabled is true.'
+        properties:
+          apiVersion:
+            description: 'APIVersion defines the versioned schema of this representation of an object.
+
+              Servers should convert recognized schemas to the latest internal value, and
+
+              may reject unrecognized values.
+
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources'
+            type: string
+          kind:
+            description: 'Kind is a string value representing the REST resource this object represents.
+
+              Servers may infer this from the endpoint the client submits requests to.
+
+              Cannot be updated.
+
+              In CamelCase.
+
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds'
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: 'CaptureWindowSpec is a time-limited window in which the content of some calls is kept (masked and sealed). Only the
+
+              Ambit console writes it. It cannot be changed: a changed scope or time is a new window.'
+            properties:
+              end:
+                description: 'End of the window (at most capture.maxWindow after start). The gateway checks it for every call, so capture stops
+
+                  at this time even when the console or the controller is slow.'
+                format: date-time
+                type: string
+              reason:
+                description: Reason is the case or the cause. It is part of the audit record.
+                maxLength: 200
+                minLength: 1
+                type: string
+              retention:
+                description: Retention is how long the content of each call is kept after the call (at most capture.maxRetention).
+                type: string
+                x-kubernetes-validations:
+                - message: retention must be above 0
+                  rule: duration(self) > duration('0s')
+              scope:
+                description: 'Scope says whose calls are captured: exactly one list.'
+                properties:
+                  agents:
+                    description: Agents are agent IDs.
+                    items:
+                      pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$
+                      type: string
+                    maxItems: 20
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  groups:
+                    description: Groups are group names as the identity provider sends them.
+                    items:
+                      pattern: ^[^"\\|()\x00-\x1f\x7f]{1,200}$
+                      type: string
+                    maxItems: 20
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  models:
+                    description: Models are Model names (object names); the controller maps each to the name clients send.
+                    items:
+                      pattern: ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$
+                      type: string
+                    maxItems: 20
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  people:
+                    description: People are email addresses.
+                    items:
+                      pattern: ^[^"\\|()\x00-\x1f\x7f\s]{1,200}$
+                      type: string
+                    maxItems: 20
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  servers:
+                    description: Servers are Server names.
+                    items:
+                      pattern: ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$
+                      type: string
+                    maxItems: 20
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
+                x-kubernetes-validations:
+                - message: give exactly one of people, groups, agents, servers or models
+                  rule: '(has(self.people) ? 1 : 0) + (has(self.groups) ? 1 : 0) + (has(self.agents) ? 1 : 0) + (has(self.servers) ? 1 : 0) + (has(self.models) ? 1 : 0) == 1'
+              start:
+                description: 'Start of the window. The window is [start, end) on the start time of each call: a call that starts inside the
+
+                  window is captured even when it ends after end.'
+                format: date-time
+                type: string
+              startedBy:
+                description: 'StartedBy is the admin who started the window, set by the console from the sign-in. A window without it captures
+
+                  nothing.'
+                maxLength: 320
+                type: string
+            required:
+            - end
+            - reason
+            - retention
+            - scope
+            - start
+            type: object
+            x-kubernetes-validations:
+            - message: a capture window cannot be changed; start a new one
+              rule: self == oldSelf
+            - message: end must be after start
+              rule: timestamp(self.end) > timestamp(self.start)
+          status:
+            description: CaptureWindowStatus is written only by the console.
+            properties:
+              captured:
+                description: CaptureCounts are the counters of a window (written by the console from the capture store).
+                properties:
+                  bytes:
+                    format: int64
+                    type: integer
+                  calls:
+                    format: int64
+                    type: integer
+                  downloads:
+                    format: int64
+                    type: integer
+                  people:
+                    format: int64
+                    type: integer
+                  views:
+                    format: int64
+                    type: integer
+                type: object
+              keysDestroyedAt:
+                description: KeysDestroyedAt is the time the window's keys were destroyed.
+                format: date-time
+                type: string
+              state:
+                description: State is Active, Ended, Stopped or Deleted.
+                enum:
+                - Active
+                - Ended
+                - Stopped
+                - Deleted
+                type: string
+              stopped:
+                description: CaptureStop says who or what stopped a window.
+                properties:
+                  at:
+                    description: At is the time of the stop.
+                    format: date-time
+                    type: string
+                  by:
+                    description: By is the admin's email, or "ambit-console" for an automatic stop.
+                    type: string
+                  why:
+                    description: Why is the reason, for example "capture disabled", "byte limit reached" or "admin offboarded".
+                    maxLength: 200
+                    type: string
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

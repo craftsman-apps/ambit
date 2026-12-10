@@ -36,6 +36,14 @@ spec:
             - { name: AMBIT_OAUTH_ISSUER, value: {{ include "ambit.agents.tokenIssuer" . | quote }} }
             - { name: AMBIT_OAUTH_RESOURCE, value: {{ printf "https://%s/mcp" .Values.frontDoor.host | quote }} }
             {{- end }}
+            {{- $capture := .Values.capture | default dict }}
+            {{- if $capture.enabled }}
+            - { name: AMBIT_CAPTURE_ENABLED, value: "true" }
+            - { name: AMBIT_CAPTURE_RETENTION, value: {{ $capture.retention | quote }} }
+            - { name: AMBIT_CAPTURE_MAX_RETENTION, value: {{ $capture.maxRetention | quote }} }
+            - { name: AMBIT_CAPTURE_MAX_WINDOW, value: {{ $capture.maxWindow | quote }} }
+            - { name: AMBIT_CAPTURE_MAX_ACTIVE, value: {{ $capture.maxActiveWindows | quote }} }
+            {{- end }}
             - { name: AMBIT_DEX_GRPC, value: "ambit-dex:5557" }
             # Dex inside the cluster: console.url may not resolve from a pod (on kind it is 127.0.0.1).
             - { name: AMBIT_DEX_URL, value: "http://ambit-dex:5556/dex" }

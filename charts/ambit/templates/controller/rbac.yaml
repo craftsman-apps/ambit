@@ -13,6 +13,12 @@ rules:
   - apiGroups: [ambitproject.dev]
     resources: [models, servers, accessrules, budgets, modelrouters, connections]
     verbs: [get, list, watch]
+{{- if (.Values.capture | default dict).enabled }}
+  # Capture windows: the controller only reads them (the console writes them and their status) and writes the tracing block.
+  - apiGroups: [ambitproject.dev]
+    resources: [capturewindows]
+    verbs: [get, list, watch]
+{{- end }}
   - apiGroups: [ambitproject.dev]
     resources: [models/status, servers/status, accessrules/status, budgets/status, modelrouters/status]
     verbs: [get, update, patch]

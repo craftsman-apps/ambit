@@ -474,6 +474,27 @@ notifications:
   # that hour are sent as one message at the end of the hour, with their count. It does not apply to capture events.
   rateLimitPerHour: 1
 
+capture:
+  # Content capture (docs/concepts.md, "Sessions and Capture"): an admin starts a time-limited capture window for a person,
+  # a group, an agent, a server or a model, and the content of the matching calls (prompts, answers, tool arguments and results)
+  # is kept, masked and sealed, for a short time. Off by default. Needs evidence.enabled. The CaptureWindow CRD is installed
+  # with ambit-crds in every case and does nothing while this is false. Turning it off stops the windows that are Active
+  # ("capture disabled"), removes the gateway's tracing block at once, and lets the keys and rows already stored expire by their retention.
+  enabled: false
+  # Retention of each call's content after the call: the default of a window, and the highest a window may ask for. Durations here
+  # are whole hours (168h); one text is cut by maxItemBytes (1Ki to 8Mi); maxBytesPerWindow is 1Mi to 1Ti.
+  retention: 168h
+  maxRetention: 720h
+  # The longest window (end minus start).
+  maxWindow: 168h
+  # The most windows in the gateway's filter at once (the filter is one CEL expression of at most 16,384 characters, so a
+  # start that would not fit is refused even below this number).
+  maxActiveWindows: 10
+  # A window stops itself at this much stored content (compressed), and an alert fires at 80 %.
+  maxBytesPerWindow: 2Gi
+  # One text (a prompt, an answer, a tool result) is cut here in the gateway, and marked "cut".
+  maxItemBytes: 256Ki
+
 alerts:
   # Prometheus alert rules for every Ambit component (a PrometheusRule and a PodMonitor, for the Prometheus
   # Operator): restarts, memory kills, memory near the limit, unavailable workloads, the budget store

@@ -243,6 +243,10 @@ grep -q -- "--- PASS: TestAgentUseOnClickHouse" <<<"$out" || fail "3 agent use t
 scratch steps_test
 out=$(gotest steps_test '^TestSteps' 2>&1) || { echo "$out" | tail -30; fail "3 steps table and Sessions API on ClickHouse"; }
 grep -q -- "--- PASS: TestStepsSessionRules" <<<"$out" || fail "3 steps tests did not run: $(tail -5 <<<"$out")"
+# 080 P4: the Tool health and Most refused cards (counts equal Usage; a Most refused row opens a list with the same number of sessions).
+scratch tool_health
+out=$(gotest tool_health '^TestCards' 2>&1) || { echo "$out" | tail -30; fail "3 Tool health and Most refused cards on ClickHouse"; }
+grep -q -- "--- PASS: TestCardsToolHealthEqualsUsage" <<<"$out" || fail "3 card tests did not run: $(tail -5 <<<"$out")"
 # 080 W6: evidence.retention reaches every table, also for stored rows (#745, #765).
 scratch retention_test
 out=$(gotest retention_test '^TestRetention' 2>&1) || { echo "$out" | tail -30; fail "3 retention of stored rows on ClickHouse"; }

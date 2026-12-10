@@ -80,6 +80,14 @@ func captureSettingsFromEnv() (console.CaptureSettings, error) {
 	if c.MaxActive < 1 || c.MaxActive > 10 {
 		return c, fmt.Errorf("AMBIT_CAPTURE_MAX_ACTIVE is %d; it must be 1 to 10", c.MaxActive)
 	}
+	c.MaxBytes = 2 << 30
+	if v := os.Getenv("AMBIT_CAPTURE_MAX_BYTES_PER_WINDOW"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 1<<20 {
+			return c, fmt.Errorf("AMBIT_CAPTURE_MAX_BYTES_PER_WINDOW is %q; it must be a number of bytes, at least 1 MiB", v)
+		}
+		c.MaxBytes = n
+	}
 	return c, nil
 }
 
@@ -422,6 +430,17 @@ func run(ctx context.Context) error {
 			return err
 		}
 		go audit.RunSummaries(ctx, days, callDays, 15*time.Second) // retries until the collector has created otel_logs
+		if captureSettings.Enabled {
+			if !external {
+				if err := console.EnsureCaptureClickHousePassword(ctx, kube, ns); err != nil {
+					return err
+				}
+			}
+			go audit.RunCapture(ctx, captureWindows, captureSettings.MaxBytes, callDays, 15*time.Second)
+		}
+	}
+	if captureSettings.Enabled { // the certificate of ambit-capture: made here, and made again 30 days before it ends
+		go console.RunCaptureTLS(ctx, kube, ns, time.Now)
 	}
 	var appAudit *console.AppRecorder
 	if ep := os.Getenv("AMBIT_OTLP_ENDPOINT"); ep != "" {
@@ -446,7 +465,8 @@ func run(ctx context.Context) error {
 		go (&console.NeedsYouWatcher{Client: objects, Namespace: ns, Notify: notifier}).Run(ctx, 30*time.Second)
 		slog.Info("notifications on: a message goes to the channel set in notifications.webhook")
 	}
-	if appAudit != nil || notifier != nil {
+	if appAudit != nil || notifier != nil || captureSettings.Enabled {
+		// ambit_capture_window_fill_ratio and ambit_capture_lost_calls (AmbitCaptureWindowNearLimit, AmbitCaptureCallsLost),
 		// ambit_console_audit_send_failures_total (AmbitConsoleAuditSendFailed) and ambit_console_notify_total (AmbitConsoleNotifyFailing).
 		msrv := &http.Server{Addr: ":8084", Handler: promhttp.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() {

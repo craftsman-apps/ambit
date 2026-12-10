@@ -28,6 +28,8 @@ type CaptureSettings struct {
 	Enabled                            bool
 	Retention, MaxRetention, MaxWindow time.Duration
 	MaxActive                          int
+	// MaxBytes is capture.maxBytesPerWindow: a window stops when it holds this much (sealed content, in bytes).
+	MaxBytes int64
 }
 
 // CaptureWindows starts, stops and ends capture windows. The console is the only writer of a CaptureWindow and of its status

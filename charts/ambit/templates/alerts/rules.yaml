@@ -62,6 +62,40 @@ spec:
             description: "limits.failureMode is FailOpen: requests pass uncounted until it is back."
             {{- end }}
         {{- end }}
+        {{- if (.Values.capture | default dict).enabled }}
+        - alert: AmbitCaptureWindowNearLimit
+          expr: max by (namespace, window) (ambit_capture_window_fill_ratio{namespace="{{ $ns }}"}) >= 0.8
+          labels: { severity: warning }
+          annotations:
+            summary: "Capture window {{`{{ $labels.window }}`}} holds {{`{{ $value | humanizePercentage }}`}} of capture.maxBytesPerWindow"
+            description: "The console stops the window at 100 %. Stop it yourself, or raise capture.maxBytesPerWindow in the chart values and start a new window."
+        - alert: AmbitCaptureCallsLost
+          # The audit record of a call in scope carries the mark, and its span never reached the capture table. agentgateway counts no
+          # failed or dropped spans, so the console counts them (docs/concepts.md, Sessions and Capture).
+          expr: delta(ambit_capture_lost_calls{namespace="{{ $ns }}"}[15m]) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "Capture window {{`{{ $labels.window }}`}} lost the content of {{`{{ $value | printf \"%.0f\" }}`}} more calls in 15 minutes"
+            description: "The calls happened and are in the audit trail; their content was not stored. Read why: kubectl -n {{ $ns }} logs deploy/ambit-capture, and the ambit_capture_spans_dropped_total reasons."
+        - alert: AmbitCaptureWriteFailing
+          expr: sum by (namespace, pod) (increase(ambit_capture_write_errors_total{namespace="{{ $ns }}"}[10m])) > 0
+          labels: { severity: critical }
+          annotations:
+            summary: "ambit-capture could not write to ClickHouse in the last 10 minutes; the content of those calls is lost"
+            description: "Calls are not slowed and the audit trail is not affected. Check ClickHouse and the user ambit_capture: kubectl -n {{ $ns }} logs deploy/ambit-capture"
+        - alert: AmbitCaptureOverloaded
+          expr: sum by (namespace, pod) (increase(ambit_capture_spans_dropped_total{namespace="{{ $ns }}", reason="overloaded"}[10m])) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "ambit-capture dropped {{`{{ $value | printf \"%.0f\" }}`}} spans in 10 minutes because it could not keep up"
+            description: "Raise capture.memoryLimitMiB, or narrow the windows. Masking with Presidio that answers slowly is the usual cause."
+        - alert: AmbitCaptureMaskingFailed
+          expr: sum by (namespace, pod) (increase(ambit_capture_texts_not_stored_total{namespace="{{ $ns }}", reason="masking failed"}[10m])) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "ambit-capture did not store {{`{{ $value | printf \"%.0f\" }}`}} texts in 10 minutes because masking failed"
+            description: "A text that cannot be masked is never stored (the step says \"content not stored: masking failed\"). Check Presidio (protection.presidio) if it is set."
+        {{- end }}
         {{- if (.Values.notifications | default dict).enabled }}
         - alert: AmbitConsoleNotifyFailing
           # A failed try or a dropped message in the last hour, and no message sent in that hour. A webhook that was removed
@@ -284,5 +318,18 @@ metadata:
 spec:
   selector: { matchLabels: { app.kubernetes.io/name: ambit-otel-collector } }
   podMetricsEndpoints: [{ port: metrics }]
+{{- if (.Values.capture | default dict).enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ambit-capture
+  {{- with .Values.alerts.labels }}
+  labels: {{ toJson . }}
+  {{- end }}
+spec:
+  selector: { matchLabels: { app.kubernetes.io/name: ambit-capture } }
+  podMetricsEndpoints: [{ port: metrics }]
+{{- end }}
 {{- end }}
 {{- end }}

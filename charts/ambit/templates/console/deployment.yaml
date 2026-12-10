@@ -43,6 +43,7 @@ spec:
             - { name: AMBIT_CAPTURE_MAX_RETENTION, value: {{ $capture.maxRetention | quote }} }
             - { name: AMBIT_CAPTURE_MAX_WINDOW, value: {{ $capture.maxWindow | quote }} }
             - { name: AMBIT_CAPTURE_MAX_ACTIVE, value: {{ $capture.maxActiveWindows | quote }} }
+            - { name: AMBIT_CAPTURE_MAX_BYTES_PER_WINDOW, value: {{ include "ambit.capture.bytes" ($capture.maxBytesPerWindow | default "2Gi") | quote }} }
             {{- end }}
             - { name: AMBIT_DEX_GRPC, value: "ambit-dex:5557" }
             # Dex inside the cluster: console.url may not resolve from a pod (on kind it is 127.0.0.1).

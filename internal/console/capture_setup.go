@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"slices"
 	"time"
@@ -257,4 +258,41 @@ func EnsureCaptureTables(ctx context.Context, db execer, auditDays int) error {
 		}
 	}
 	return nil
+}
+
+// RunCaptureTLS makes the certificate of ambit-capture, retries every 15 seconds until it works, and checks it once a day (a certificate
+// is made again 30 days before it ends). ambit-capture does not start until the Secret exists.
+func RunCaptureTLS(ctx context.Context, kube kubernetes.Interface, ns string, now func() time.Time) {
+	wait := 15 * time.Second
+	for {
+		if err := EnsureCaptureTLS(ctx, kube, ns, now()); err != nil {
+			slog.Warn("capture: the certificate of ambit-capture is not ready", "err", err)
+			wait = 15 * time.Second
+		} else {
+			wait = 24 * time.Hour
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// RunCapture creates the capture tables (retrying until ClickHouse answers) and then counts what the windows hold until ctx ends.
+func (a *Audit) RunCapture(ctx context.Context, windows *CaptureWindows, maxBytes int64, auditDays int, retry time.Duration) {
+	for ctx.Err() == nil {
+		err := EnsureCaptureTables(ctx, a.DB, auditDays)
+		if err == nil {
+			break
+		}
+		slog.Warn("capture: the tables are not created yet", "err", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(retry):
+		}
+	}
+	slog.Info("capture tables ready")
+	(&CaptureCounters{DB: a.DB, Windows: windows, MaxBytes: maxBytes, Grace: 2 * time.Minute}).Run(ctx)
 }

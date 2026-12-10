@@ -188,10 +188,13 @@ func TestSessionsQueryCost(t *testing.T) {
 	benchStart := time.Now().Add(-2 * time.Second)
 	mux := stepsMux(a)
 	var order []string // the requests in the order they were made; each one runs one list or replay query
-	get := func(path, comment string) (time.Duration, int) {
+	get := func(path, comment string, detail bool) (time.Duration, int) {
 		order = append(order, comment)
-		if strings.HasPrefix(path, "/api/sessions?") { // a JSON list also runs the query of the card fields (sessionsPage) for the sessions of its page
-			order = append(order, comment+"-page")
+		if strings.HasPrefix(path, "/api/sessions?") {
+			if detail { // provider, server and tool sum their sessions in a second query
+				order = append(order, comment+"-detail")
+			}
+			order = append(order, comment+"-page") // a JSON list also runs the query of the card fields (sessionsPage) for the sessions of its page
 		}
 		r := httptest.NewRequest("GET", path, nil)
 		rec := httptest.NewRecorder()
@@ -228,7 +231,7 @@ func TestSessionsQueryCost(t *testing.T) {
 			}
 			var ds []time.Duration
 			for i := 0; i < 3; i++ { // the first run is cold
-				d, n := get("/api/sessions?period="+period+"&by="+by+"&limit=200", fmt.Sprintf("steps-%s-%s-%d", period, by, i))
+				d, n := get("/api/sessions?period="+period+"&by="+by+"&limit=200", fmt.Sprintf("steps-%s-%s-%d", period, by, i), sessionGroups[by].wide)
 				ds = append(ds, d)
 				if i == 0 {
 					t.Logf("list %s by %s: %v (cold), %d bytes", period, by, d.Round(time.Millisecond), n)
@@ -257,7 +260,7 @@ func TestSessionsQueryCost(t *testing.T) {
 	}
 	var ds []time.Duration
 	for i := 0; i < 3; i++ {
-		d, n := get(list.Sessions[0].Address, fmt.Sprintf("steps-replay-%d", i))
+		d, n := get(list.Sessions[0].Address, fmt.Sprintf("steps-replay-%d", i), false)
 		ds = append(ds, d)
 		if i == 0 {
 			t.Logf("replay of 2,000 steps: %v (cold), %d bytes", d.Round(time.Millisecond), n)
@@ -273,13 +276,34 @@ func TestSessionsQueryCost(t *testing.T) {
 	}
 	ds = nil
 	for i := 0; i < 3; i++ {
-		d, n := get(old6.Sessions[0].Address, fmt.Sprintf("steps-old-replay-%d", i))
+		d, n := get(old6.Sessions[0].Address, fmt.Sprintf("steps-old-replay-%d", i), false)
 		ds = append(ds, d)
 		if i == 0 {
 			t.Logf("replay of a session 6 days old (%d steps): %v (cold), %d bytes", old6.Sessions[0].Steps, d.Round(time.Millisecond), n)
 		}
 	}
 	results = append(results, result{"replay of a session 6 days old", ds, benchReplay})
+	// provider, server and tool: the two queries of the list give what the query of the release before gave (steps_wide_clickhouse_test.go), on this seed
+	// (a limit of 200 sessions, 7 days). The reference query is the one that was over its limits, so when ClickHouse stops it the check is skipped.
+	cmpTo := time.Now().UTC()
+	for _, by := range []string{"provider", "server", "tool"} {
+		g := sessionGroups[by]
+		got, gotMore, err := a.sessions(ctx, by, g, cmpTo.Add(-7*24*time.Hour), cmpTo, "", "", 200, 0)
+		if err != nil {
+			t.Errorf("list 7 days by %s: %v", by, err)
+			continue
+		}
+		want, wantMore, err := refWideSessions(a, by, g, cmpTo.Add(-7*24*time.Hour), cmpTo, "", "", 200, 0)
+		if err != nil {
+			t.Logf("the reference list 7 days by %s did not run (%v): not compared", by, err)
+			continue
+		}
+		if d := sameSessions(got, want); d != "" || gotMore != wantMore {
+			t.Errorf("list 7 days by %s: more %v (want %v); %s", by, gotMore, wantMore, d)
+		} else {
+			t.Logf("list 7 days by %s: the same %d sessions as the reference query", by, len(got))
+		}
+	}
 	for _, r := range results {
 		m := medianOf(r.d)
 		t.Logf("RESULT %-34s median %7v  runs %v  limit %v", r.name, m.Round(time.Millisecond), r.d, r.limit)
@@ -293,7 +317,7 @@ func TestSessionsQueryCost(t *testing.T) {
 		return
 	}
 	qr, err := a.DB.QueryContext(ctx, `SELECT read_rows, read_bytes, memory_usage FROM system.query_log
-WHERE type = 'QueryFinish' AND log_comment IN ('ambit-sessions-list', 'ambit-sessions-page', 'ambit-sessions-replay') AND query LIKE '%`+stepsTable+`%' AND event_time >= toDateTime(`+strconv.FormatInt(benchStart.Unix(), 10)+`)
+WHERE type = 'QueryFinish' AND log_comment IN ('ambit-sessions-list', 'ambit-sessions-detail', 'ambit-sessions-page', 'ambit-sessions-replay') AND query LIKE '%`+stepsTable+`%' AND event_time >= toDateTime(`+strconv.FormatInt(benchStart.Unix(), 10)+`)
   AND query NOT LIKE '%WHERE ts = %' ORDER BY event_time_microseconds`)
 	if err != nil {
 		t.Logf("system.query_log: %v", err)

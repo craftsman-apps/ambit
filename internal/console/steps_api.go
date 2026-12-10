@@ -1,12 +1,14 @@
 package console
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -82,9 +84,9 @@ const sessionsSQL = `WITH cuts AS (
 SELECT grp, argMin(actor_kind, ts) AS kind_of, min(actor) AS actor_min, min(ts) AS started, max(ts) AS ended, count() AS steps,
        countIf(kind = 'llm') AS model_calls, countIf(kind = 'mcp') AS tool_calls,
        countIf(outcome = 'refused') AS refused, countIf(outcome = 'failed') AS failed,
-       sum(toUInt64(input_tokens) + output_tokens) AS tokens,
+       sum(input_tokens) AS tokens_in, sum(output_tokens) AS tokens_out,
        groupUniqArrayIf(3)(server, server != '') AS servers, groupUniqArrayIf(3)(model, model != '') AS models,
-       argMin(session_source, ts) AS source{hits}
+       argMin(session_source, ts) AS source, ingress AS ing, pact AS pa, client_session AS cs{hits}
 FROM (
   SELECT s.*, if(s.client_session != '', 0, {sid}) AS sid
   FROM (SELECT ts, toUnixTimestamp64Nano(ts) AS tns, actor, actor_kind, ingress, client_session, session_source, kind, model, server, outcome, input_tokens, output_tokens{cols},
@@ -126,10 +128,44 @@ type SessionRow struct {
 	ToolCalls  uint64   `json:"toolCalls"`
 	Refused    uint64   `json:"refused"`
 	Failed     uint64   `json:"failed"`
-	Tokens     uint64   `json:"tokens"`
+	Tokens     uint64   `json:"tokens"` // InputTokens + OutputTokens
 	Servers    []string `json:"servers"`
 	Models     []string `json:"models"`
 	Source     string   `json:"source"`
+
+	InputTokens  uint64 `json:"inputTokens"`
+	OutputTokens uint64 `json:"outputTokens"`
+	Ingress      string `json:"ingress"` // private or public (a call that logs no entrance is private)
+	// The next fields come from one more query for the sessions of the page (sessionsPage): the JSON list has them, the CSV does not.
+	Agent         string        `json:"agent"`           // the first agent of the session ("" when no call has one)
+	AgentMode     string        `json:"agentMode"`       // itself or person: whom the agent acts for ("" when unknown)
+	Person        string        `json:"person"`          // the email of the first call that has one; "" when the agent acts as itself
+	Platform      string        `json:"platform"`        // the declared platform of the agent (what its owner said)
+	ClientProgram string        `json:"clientProgram"`   // claude-code, opencode or codex when the session header says so, else ""
+	Guard         *SessionGuard `json:"guard,omitempty"` // nil (no "guard") when the page's extra query failed: the answer says cardFieldsMissing
+	Calls         []uint64      `json:"calls,omitempty"` // the calls in sessionBuckets equal parts of the session's time, counts only
+	key           sessionKey    // what finds the steps of the session again
+}
+
+// clearCardFields empties what the page's query fills (sessionsPage), for an answer without it.
+func (r *SessionRow) clearCardFields() {
+	r.Agent, r.AgentMode, r.Person, r.Platform, r.ClientProgram, r.Guard, r.Calls = "", "", "", "", "", nil, nil
+}
+
+// SessionGuard counts the calls of a session that have a record of the guard (the same records and the same rule as the replay:
+// a record without the caller's email is never tied to a person, so it is not counted).
+type SessionGuard struct {
+	Masked     uint64 `json:"masked"`     // calls with a masking record
+	Withheld   uint64 `json:"withheld"`   // calls whose result was withheld
+	Injection  uint64 `json:"injection"`  // calls with an injection record (found, masked or rejected)
+	Compressed uint64 `json:"compressed"` // calls whose result was compressed
+}
+
+// sessionKey is what the steps of a session have in common (see sessionsSQL): the group value, the entrance, the actor of the cut,
+// the client session and the first and last time. Not in the JSON: the client session is a hash that stays in the store.
+type sessionKey struct {
+	grp, ingress, pact, cs string
+	from, to               int64 // nanoseconds
 }
 
 type sessionPeriod struct {
@@ -139,15 +175,18 @@ type sessionPeriod struct {
 
 // SessionsAnswer is the answer of GET /api/sessions.
 type SessionsAnswer struct {
-	Period   sessionPeriod `json:"period"`
-	By       string        `json:"by"`
-	Outcome  string        `json:"outcome"`
-	Limit    int           `json:"limit"`
-	Offset   int           `json:"offset"`
-	HasMore  bool          `json:"hasMore"`
-	Since    string        `json:"since"`
-	Filling  bool          `json:"filling"`
-	Sessions []SessionRow  `json:"sessions"`
+	Period  sessionPeriod `json:"period"`
+	By      string        `json:"by"`
+	Outcome string        `json:"outcome"`
+	Limit   int           `json:"limit"`
+	Offset  int           `json:"offset"`
+	HasMore bool          `json:"hasMore"`
+	Since   string        `json:"since"`
+	Filling bool          `json:"filling"`
+	// CardFieldsMissing is set when the query for the card fields of the page failed: the sessions are there, the fields that query
+	// fills (agent, person, platform, program, guard, calls) are empty, and the page says so. Absent when all is well.
+	CardFieldsMissing bool         `json:"cardFieldsMissing,omitempty"`
+	Sessions          []SessionRow `json:"sessions"`
 }
 
 // SessionStep is one call of a session. InSession is set only with all=1.
@@ -388,8 +427,18 @@ func (a *Audit) sessionsList(w http.ResponseWriter, r *http.Request, _ Session) 
 		writeErr(w, http.StatusBadGateway, "the audit store did not answer")
 		return
 	}
+	missing := false
+	if !csv { // the card's fields cost one more query, for the sessions of the page only; the CSV has the columns of the list query
+		if err := a.sessionsPage(r.Context(), grp, rows); err != nil { // the list is still useful: answer it without these fields
+			slog.Error("sessions: card fields", "err", err)
+			missing = true
+			for i := range rows {
+				rows[i].clearCardFields()
+			}
+		}
+	}
 	ans := SessionsAnswer{Period: sessionPeriod{From: from.Format(sessionTime), To: to.Format(sessionTime)}, By: by, Outcome: outcome, Limit: limit, Offset: offset,
-		HasMore: more, Since: since.Format(sessionTime), Filling: filling, Sessions: rows}
+		HasMore: more, Since: since.Format(sessionTime), Filling: filling, CardFieldsMissing: missing, Sessions: rows}
 	if !csv {
 		writeJSON(w, http.StatusOK, ans)
 		return
@@ -399,10 +448,10 @@ func (a *Audit) sessionsList(w http.ResponseWriter, r *http.Request, _ Session) 
 	table := make([][]any, 0, len(rows))
 	for _, s := range rows {
 		table = append(table, []any{s.Group, s.Value, s.Start, s.End, s.Steps, s.ModelCalls, s.ToolCalls, s.Refused, s.Failed, s.Tokens,
-			strings.Join(s.Servers, "; "), strings.Join(s.Models, "; "), s.Source})
+			strings.Join(s.Servers, "; "), strings.Join(s.Models, "; "), s.Source, s.InputTokens, s.OutputTokens, s.Ingress})
 	}
 	writeUsageCSV(w, "sessions-"+by+"-"+from.Format("2006-01-02"), note,
-		[]any{"group", "value", "start", "end", "steps", "model_calls", "tool_calls", "refused", "failed", "tokens", "servers", "models", "source"}, table)
+		[]any{"group", "value", "start", "end", "steps", "model_calls", "tool_calls", "refused", "failed", "tokens", "servers", "models", "source", "input_tokens", "output_tokens", "ingress"}, table)
 }
 
 // sessions runs sessionsSQL. It asks for one row more than limit to tell if another page exists.
@@ -451,7 +500,8 @@ func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, t
 		var start, end time.Time
 		var actor string
 		var hitsN uint64
-		dst := []any{&s.Value, &s.ActorKind, &actor, &start, &end, &s.Steps, &s.ModelCalls, &s.ToolCalls, &s.Refused, &s.Failed, &s.Tokens, &s.Servers, &s.Models, &s.Source}
+		dst := []any{&s.Value, &s.ActorKind, &actor, &start, &end, &s.Steps, &s.ModelCalls, &s.ToolCalls, &s.Refused, &s.Failed, &s.InputTokens, &s.OutputTokens, &s.Servers, &s.Models, &s.Source,
+			&s.key.ingress, &s.key.pact, &s.key.cs}
 		if search != "" {
 			dst = append(dst, &hitsN)
 		}
@@ -460,6 +510,10 @@ func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, t
 		}
 		s.Group, s.Start, s.End = by, start.UTC().Format(sessionTime), end.UTC().Format(sessionTime)
 		s.Address = SessionAddress(by, s.Value, start)
+		s.Tokens = s.InputTokens + s.OutputTokens
+		s.Ingress = cmp.Or(s.key.ingress, "private")
+		s.key.grp, s.key.from, s.key.to = s.Value, start.UnixNano(), end.UnixNano()
+		s.Guard, s.Calls = &SessionGuard{}, make([]uint64, sessionBuckets)
 		out = append(out, s)
 	}
 	if err := rows.Err(); err != nil {
@@ -470,6 +524,158 @@ func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, t
 		out = out[:limit]
 	}
 	return out, more, nil
+}
+
+// sessionsPageSeconds is the longest the query of the card fields may run. The fields are extra: when the query takes longer (a session
+// of weeks makes it read the guard's records of all those weeks), it is stopped and the list is answered without them (cardFieldsMissing).
+const sessionsPageSeconds = 10
+
+// sessionBuckets is the number of parts the calls of a session are counted in, for the small chart of a card.
+const sessionBuckets = 12
+
+// sessionsPageSQL reads what the card of a session shows and the list query does not give: for the sessions of one page only (the
+// {page} parameter: one tuple of index, group value, entrance, actor of the cut, client session, first and last time in nanoseconds
+// for each session), the calls in sessionBuckets equal parts of the session's time, the guard's records of its calls, and who it is
+// (the first agent, mode, platform, program and person). The steps of a session are found again by the same key that cut it (the
+// group value, the entrance, the actor of the cut and the client session) between its first and last time: two sessions of one key
+// never overlap in time. Each session is read only for its own time ({swhere}: its time, and its actor when the cut has one, so the
+// sort order (actor, ts) of the table finds it; not one range from the first to the last session of the page, which one session of
+// days would stretch over everything between). The guard's records are rows of otel_logs that follow their call by seconds: they
+// are read for the same times, from one minute before a session to guardRecordLag after it ({gwhere}, ranges that overlap are one), and each call has them only when the record names the
+// same email as the call (like the replay, addStepGuards). One row of g for each call, so a record delivered twice counts once.
+const sessionsPageSQL = `WITH pg AS (
+  SELECT t.1 AS i, t.2 AS grp, t.3 AS ingress, t.4 AS pact, t.5 AS cs, t.6 AS s_ns, t.7 AS e_ns
+  FROM (SELECT arrayJoin({page:Array(Tuple(UInt32, String, String, String, String, Int64, Int64))}) AS t)
+), g AS (
+  SELECT LogAttributes['ambit.call_id'] AS id, LogAttributes['jwt.email'] AS who,
+         max(LogAttributes['ambit.kind'] = 'masking') AS m, max(LogAttributes['ambit.kind'] = 'withheld') AS w,
+         max(LogAttributes['ambit.kind'] = 'injection') AS inj, max(LogAttributes['ambit.kind'] = 'compression') AS c
+  FROM otel_logs
+  WHERE LogAttributes['ambit.kind'] IN ('masking', 'withheld', 'injection', 'compression')
+    AND ({gwhere})
+    AND LogAttributes['jwt.email'] != '' AND LogAttributes['ambit.call_id'] != ''
+  GROUP BY id, who
+)
+SELECT pg.i AS i, {buckets}, sum(g.m), sum(g.w), sum(g.inj), sum(g.c),
+       argMinIf(s.agent, s.tns, s.agent != '') AS agent, argMinIf(s.agent_mode, s.tns, s.agent_mode != '') AS mode,
+       argMinIf(s.email, s.tns, s.email != '') AS person, argMinIf(s.platform, s.tns, s.platform != '') AS platform,
+       argMinIf(s.client_program, s.tns, s.client_program != '') AS program
+FROM (SELECT toUnixTimestamp64Nano(ts) AS tns, {grp} AS grp, ingress, {pact} AS pact, client_session, call_id, email, agent, agent_mode, platform, client_program
+      FROM ` + stepsTable + `
+      WHERE {swhere}) AS s
+INNER JOIN pg ON s.grp = pg.grp AND s.ingress = pg.ingress AND s.pact = pg.pact AND s.client_session = pg.cs
+LEFT JOIN g ON s.call_id = g.id AND s.email = g.who
+WHERE s.tns >= pg.s_ns AND s.tns <= pg.e_ns
+GROUP BY pg.i`
+
+// sessionsPage fills the card fields of the rows (see sessionsPageSQL). A session that the query does not find (its steps are
+// gone, for example by the retention between the two queries) keeps zeros.
+func (a *Audit) sessionsPage(ctx context.Context, g sessionGroup, rows []SessionRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	pact := "actor"
+	if g.actorGroup {
+		pact = "if(" + g.expr + " = '', actor, '')"
+	}
+	tuples := make([]string, len(rows))
+	var sconds []string // the steps: one condition for each session that has an actor of its cut; the others are ranges of time that merge
+	var open, guard []span
+	for i, r := range rows {
+		tuples[i] = fmt.Sprintf("(%d,%s,%s,%s,%s,%d,%d)", i, chQuote(r.key.grp), chQuote(r.key.ingress), chQuote(r.key.pact), chQuote(r.key.cs), r.key.from, r.key.to)
+		switch { // the actor of the session, when the group or the cut says it: the sort order (actor, ts) then finds the session's steps
+		case g.expr == "actor":
+			sconds = append(sconds, "(actor = "+chQuote(r.key.grp)+" AND "+span{r.key.from, r.key.to}.sql("ts", "<=")+")")
+		case r.key.pact != "":
+			sconds = append(sconds, "(actor = "+chQuote(r.key.pact)+" AND "+span{r.key.from, r.key.to}.sql("ts", "<=")+")")
+		default:
+			open = append(open, span{r.key.from, r.key.to})
+		}
+		guard = append(guard, span{r.key.from - int64(time.Minute), r.key.to + int64(guardRecordLag)})
+	}
+	for _, sp := range mergeSpans(open) {
+		sconds = append(sconds, "("+sp.sql("ts", "<=")+")")
+	}
+	var gconds []string
+	for _, sp := range mergeSpans(guard) {
+		gconds = append(gconds, "("+sp.sql("Timestamp", "<")+")")
+	}
+	buckets := make([]string, sessionBuckets)
+	for i := range buckets {
+		buckets[i] = fmt.Sprintf("countIf(intDiv((s.tns - pg.s_ns) * %d, pg.e_ns - pg.s_ns + 1) = %d)", sessionBuckets, i)
+	}
+	query := strings.NewReplacer("{buckets}", strings.Join(buckets, ", "), "{grp}", g.expr, "{pact}", pact,
+		"{swhere}", strings.Join(sconds, " OR "), "{gwhere}", strings.Join(gconds, " OR ")).Replace(sessionsPageSQL)
+	params := clickhouse.Parameters{"page": "[" + strings.Join(tuples, ",") + "]"}
+	settings := clickhouse.Settings{"max_execution_time": sessionsPageSeconds, "log_comment": "ambit-sessions-page", "max_bytes_before_external_group_by": 64 << 20, "max_threads": 2}
+	res, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(params), clickhouse.WithSettings(settings)), query)
+	if err != nil {
+		return err
+	}
+	defer res.Close()
+	for res.Next() {
+		var i uint32
+		var n [sessionBuckets]uint64
+		var m, w, inj, c uint64
+		var agent, mode, person, platform, program string
+		dst := []any{&i}
+		for k := range n {
+			dst = append(dst, &n[k])
+		}
+		dst = append(dst, &m, &w, &inj, &c, &agent, &mode, &person, &platform, &program)
+		if err := res.Scan(dst...); err != nil {
+			return err
+		}
+		if int(i) >= len(rows) {
+			continue
+		}
+		r := &rows[i]
+		copy(r.Calls, n[:])
+		r.Guard = &SessionGuard{Masked: m, Withheld: w, Injection: inj, Compressed: c}
+		r.Agent, r.AgentMode, r.Platform, r.ClientProgram = agent, mode, platform, programWord(program)
+		if mode != "itself" { // an agent that acts as itself has the email of its service account: that is not a person
+			r.Person = person
+		}
+	}
+	return res.Err()
+}
+
+// span is a time range in nanoseconds since the epoch: from (included) to (included for the steps, excluded for the guard's records).
+type span struct{ from, to int64 }
+
+// sql is the condition on a column of time for the range. Both numbers are integers that this code made: nothing of the data is in it.
+func (r span) sql(col, upper string) string {
+	return fmt.Sprintf("%[1]s >= fromUnixTimestamp64Nano(%[2]d, 'UTC') AND %[1]s %[4]s fromUnixTimestamp64Nano(%[3]d, 'UTC')", col, r.from, r.to, upper)
+}
+
+// mergeSpans joins the ranges that overlap or touch, in time order.
+func mergeSpans(in []span) []span {
+	s := slices.Clone(in)
+	slices.SortFunc(s, func(a, b span) int { return cmp.Compare(a.from, b.from) })
+	var out []span
+	for _, r := range s {
+		if n := len(out); n > 0 && r.from <= out[n-1].to {
+			out[n-1].to = max(out[n-1].to, r.to)
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// programWord is the client program of a session when it is one of the words the gateway writes (ambit.session.program in the
+// chart's access log); any other value of the column is not passed on, so the API keeps the promise of docs/audit.md whatever the table holds.
+func programWord(v string) string {
+	switch v {
+	case "claude-code", "opencode", "codex":
+		return v
+	}
+	return ""
+}
+
+// chQuote writes one String inside a tuple of a parameter: quoted, with the characters that the text format reads as escapes written as escapes.
+func chQuote(v string) string {
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`, "\n", `\n`, "\r", `\r`, "\t", `\t`, "\b", `\b`, "\f", `\f`, "\x00", `\0`).Replace(v) + "'"
 }
 
 const stepColumns = `ts, actor, actor_kind, email, key_id, agent, identity, ingress, client_session, session_source, kind, provider, model, router, server, tool,

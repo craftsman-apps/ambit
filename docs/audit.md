@@ -74,12 +74,13 @@ A refused call counts as **Refused by policy** in Audit, [Usage](usage.md), the 
 
 ## Session fields in the record
 
-Each call record has three fields that group calls together and tell how big a request was. They are in `LogAttributes` of the ClickHouse table `otel_logs` (with `evidence.enabled: true`). Later pages use them to show the calls of one session.
+Each call record has four fields that group calls together and tell how big a request was and which program sent the session ID. They are in `LogAttributes` of the ClickHouse table `otel_logs` (with `evidence.enabled: true`). Later pages use them to show the calls of one session.
 
 | Field | What it holds |
 |---|---|
 | `ambit.session.client` | The **client session**: the session ID that the agent program sends in its own header, for example Claude Code's `x-claude-code-session-id`, any `x-<name>-session-id`, or opencode's `x-session-id`. Codex's `session-id`, `session_id`, `thread-id` and `conversation_id` count only when the User-Agent is Codex. Stored as a hash (see below) |
 | `ambit.session.mcp` | The ID of the MCP session of a tool call (the `Mcp-Session-Id` header). Stored as a hash. The private and the public gateway give different IDs, so one agent run can have two |
+| `ambit.session.program` | The **client program** that the client session ID came from: `claude-code`, `opencode` or `codex`, or empty. It is one of these three words, chosen by Ambit from the header whose value is the session ID that the gateway used (`x-claude-code-session-id`; `x-opencode-session-id` or `x-session-id`; Codex's `session-id`, `session_id`, `thread-id` or `conversation_id`, which count only with Codex's User-Agent). It is never the text of a header and never the User-Agent. A client can send any of these headers, so like the session ID it proves nothing. It is empty when there is no client session, or when the ID came from another header such as `x-<name>-session-id` |
 | `ambit.request_bytes` | The `Content-Length` of the request, in bytes. Ambit never reads the body to measure it. A request sent in chunks has no length: the field is then missing, never `0` |
 
 **What a client session means.** It is text that the client chose. It groups calls and proves nothing: any client can send any value, so never use it to decide who may do what.
@@ -93,9 +94,11 @@ Each call record has three fields that group calls together and tell how big a r
 - A value that is empty, or not text, is deleted by the collector, and the record is still stored.
 - A call with both an agent header and an MCP session has both fields.
 
-The three fields are in the access-log policy, so they use three of its 64 attributes (see [Turn Ambit on without blocking anyone](guides/audit-only.md#3-write-the-rules)).
+The four fields are in the access-log policy, so they use four of its 64 attributes (see [Turn Ambit on without blocking anyone](guides/audit-only.md#3-write-the-rules)).
 
 ## Sessions (experimental)
+
+The console shows sessions on the **Sessions** page (**Evidence → Sessions**) and the steps of one session as a replay: see [The Sessions page](console.md#the-sessions-page). The page uses the two endpoints below.
 
 A **session** is the calls of one actor on one entrance that belong together. The two Sessions endpoints are **experimental in 0.8.x**: a later release may change them, with a note in the release notes, as for the [agent API](agents.md#public-api-experimental). They need `evidence.enabled: true` and are for admins only, like `GET /api/audit`.
 
@@ -126,7 +129,7 @@ Answers `200` with JSON, `400` for a wrong parameter, `503` while the table does
 | `limit`, `offset` | 1 to 200 (default 50; a larger value is cut to 200), and the sessions to skip |
 | `format` | `json` (default) or `csv` |
 
-The answer has `period`, `by`, `outcome`, `limit`, `offset`, `hasMore` (another page exists; there is no total), `since` (the first time the table covers) and `filling` (`true` while the [one-time copy](#where-sessions-are-stored) of older calls still runs), and `sessions`, newest end first (equal ends: by value). Each session has:
+The answer has `period`, `by`, `outcome`, `limit`, `offset`, `hasMore` (another page exists; there is no total), `since` (the first time the table covers) `filling` (`true` while the [one-time copy](#where-sessions-are-stored) of older calls still runs), `cardFieldsMissing` (only present, and `true`, when the console could not read the card fields of the page, see below) and `sessions`, newest end first (equal ends: by value). Each session has:
 
 | Field | Meaning |
 |---|---|
@@ -137,8 +140,17 @@ The answer has `period`, `by`, `outcome`, `limit`, `offset`, `hasMore` (another 
 | `steps`, `modelCalls`, `toolCalls`, `refused`, `failed`, `tokens` | Counts; `tokens` is input plus output |
 | `servers`, `models` | Up to 3 names each |
 | `source` | `client` (the agent's session ID), `mcp` (the MCP session) or empty (cut by the gap) |
+| `inputTokens`, `outputTokens` | The two parts of `tokens` |
+| `ingress` | `private` or `public`: the entrance of the calls (a call that logged no entrance is `private`) |
+| `agent`, `agentMode`, `person` | The first agent of the session (empty when no call has one), whom it acts for (`itself` or `person`; empty when unknown, and for calls from before the upgrade) and the email of the first call that has one (empty when the agent acts as itself: the email of its service account is not a person) |
+| `platform` | The platform that the agent's owner declared (Ambit does not check it), from the first call that has one |
+| `clientProgram` | `claude-code`, `opencode` or `codex` when the client session ID told it (see `ambit.session.program`), else empty (the API passes no other value, whatever the table holds). The page shows it as "Claude Code session", "Codex session" or "opencode session", else "Client session" |
+| `guard` | `masked`, `withheld`, `injection` and `compressed`: the number of calls of the session that have a record of that kind from the guard (masking, a withheld result, an injection finding of any action, compression). The same records and the same rule as in the replay: a record counts only when it names the same email as its call. A record delivered twice counts once |
+| `calls` | 12 counts: the calls of the session in 12 equal parts of its time, from the first to the last call. They add up to `steps` |
 
-`format=csv` gives the table as CSV with a first line that names the period and the filters. Columns: `group`, `value`, `start`, `end`, `steps`, `model_calls`, `tool_calls`, `refused`, `failed`, `tokens`, `servers`, `models`, `source` (names joined with `; `). A CSV has at most 10,000 rows (`limit` up to 10,000, default 10,000); a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, as in the [evidence exports](compliance.md#evidence-exports).
+The fields from `agent` to `calls` come from one more query, for the sessions of the page only. If that query fails (a time-out, for example), the list is still answered: the sessions and all their other fields are there, `cardFieldsMissing` is `true`, and `agent`, `agentMode`, `person`, `platform`, `clientProgram` are empty and `guard` and `calls` are absent (an absent count is not a zero). The page says so once.
+
+`format=csv` gives the table as CSV with a first line that names the period and the filters. Columns: `group`, `value`, `start`, `end`, `steps`, `model_calls`, `tool_calls`, `refused`, `failed`, `tokens`, `servers`, `models`, `source` (names joined with `; `), `input_tokens`, `output_tokens` and `ingress`. The CSV has none of the other fields (agent, person, platform, program, guard, calls): they cost one more query, which the JSON list runs only for the sessions of its page. A CSV has at most 10,000 rows (`limit` up to 10,000, default 10,000); a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, as in the [evidence exports](compliance.md#evidence-exports).
 
 ### `GET /api/sessions/{group}/{value}/{start}`
 
@@ -159,9 +171,9 @@ curl -s -b "$COOKIES" "$CONSOLE$ADDRESS?all=1"
 
 ### Where sessions are stored
 
-The console keeps one row for each call in the ClickHouse table `ambit_steps_v1`, filled by a materialized view from `otel_logs`, with the retention of the raw records (`evidence.retention`, rounded up to whole days, like the Usage summary). **The table holds personal data** (the email and the key ID of each call; see [Offboarding](offboarding.md#stored-usage-data-of-the-person)). The columns are `ts`, `actor`, `actor_kind`, `email`, `key_id`, `agent`, `identity`, `groups`, `ingress`, `client_session`, `session_source`, `kind`, `provider`, `model`, `router`, `server`, `tool`, `outcome`, `refusal`, `limit_hit`, `status`, `mcp_error_code`, `prompt_guard`, `duration_ms`, `input_tokens`, `output_tokens`, `request_bytes`, `call_id` and `span_id`; it holds no prompt, no tool content and no error text.
+The console keeps one row for each call in the ClickHouse table `ambit_steps_v1`, filled by a materialized view from `otel_logs`, with the retention of the raw records (`evidence.retention`, rounded up to whole days, like the Usage summary). **The table holds personal data** (the email and the key ID of each call; see [Offboarding](offboarding.md#stored-usage-data-of-the-person)). The columns are `ts`, `actor`, `actor_kind`, `email`, `key_id`, `agent`, `identity`, `groups`, `ingress`, `client_session`, `session_source`, `kind`, `provider`, `model`, `router`, `server`, `tool`, `outcome`, `refusal`, `limit_hit`, `status`, `mcp_error_code`, `prompt_guard`, `duration_ms`, `input_tokens`, `output_tokens`, `request_bytes`, `call_id`, `span_id`, `agent_mode`, `platform` and `client_program`; it holds no prompt, no tool content and no error text.
 
-**Older calls.** A materialized view fills a table only with new records, so after the upgrade the console copies the last 30 days (or `evidence.retention`, when it is shorter) from `otel_logs` into the table, **once**, in the background, one UTC day at a time, oldest first. It writes a log line for each day (`steps backfill: day copied`) and the metrics `ambit_steps_backfill_days_total{result="done|failed"}`, `ambit_steps_backfill_rows_total` and `ambit_steps_backfill_pending_days` on the console's metrics port. The answer says `filling: true` until it is done. Calls from before the upgrade have no session ID, so the gap rule cuts them. The view takes the records at or after the *cutover* (one minute after the view is created, kept in the view's comment), and the copy takes only the records before it, so no call is counted twice, even when records arrive while the copy runs. The copy starts 2 minutes after the cutover, so records that arrive a little late (on any of the days) are copied; **a record that reaches ClickHouse more than 2 minutes after the cutover, with a time before it, is in neither and is not counted.** If the retention is raised while the copy runs and the console restarts, the copy starts again from its first day. The table is partitioned by UTC day, whatever the time zone of the ClickHouse server. The table `ambit_steps_state_v1` holds the progress (it holds no personal data): after a restart the copy goes on after the last finished day, and a day that was not finished is replaced, never added to.
+**Older calls.** A materialized view fills a table only with new records, so after the upgrade the console copies the last 30 days (or `evidence.retention`, when it is shorter) from `otel_logs` into the table, **once**, in the background, one UTC day at a time, oldest first. It writes a log line for each day (`steps backfill: day copied`) and the metrics `ambit_steps_backfill_days_total{result="done|failed"}`, `ambit_steps_backfill_rows_total` and `ambit_steps_backfill_pending_days` on the console's metrics port. The answer says `filling: true` until it is done. Calls from before the upgrade have no session ID, so the gap rule cuts them. The three columns `agent_mode`, `platform` and `client_program` are new in 0.8.0: the console adds them to a table that an earlier console made, and the calls that table already holds keep them empty (a card then shows no platform, no program and no word about whom an agent acts for). A table that the console creates for the first time has them from the one-time copy on, for every call that has the field in its record. The view takes the records at or after the *cutover* (one minute after the view is created, kept in the view's comment), and the copy takes only the records before it, so no call is counted twice, even when records arrive while the copy runs. The copy starts 2 minutes after the cutover, so records that arrive a little late (on any of the days) are copied; **a record that reaches ClickHouse more than 2 minutes after the cutover, with a time before it, is in neither and is not counted.** If the retention is raised while the copy runs and the console restarts, the copy starts again from its first day. The table is partitioned by UTC day, whatever the time zone of the ClickHouse server. The table `ambit_steps_state_v1` holds the progress (it holds no personal data): after a restart the copy goes on after the last finished day, and a day that was not finished is replaced, never added to.
 
 The queries read this narrow table, not the `Map` column of `otel_logs`. [Performance](performance.md#sessions-list-and-replay) has the measured times at one million calls a day.
 

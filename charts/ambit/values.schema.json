@@ -2,6 +2,59 @@
   "$schema": "https://json-schema.org/draft-07/schema#",
   "type": "object",
   "properties": {
+    "evidence": {
+      "type": "object",
+      "properties": {
+        "export": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "otlp": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "endpoint": { "type": "string", "pattern": "^[^\\s\"'\\\\{}]*$", "maxLength": 512 },
+                "protocol": { "enum": ["grpc", "http"] },
+                "headers": {
+                  "type": "array",
+                  "maxItems": 8,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "secret", "key"],
+                    "properties": {
+                      "name": { "type": "string", "pattern": "^[A-Za-z0-9-]+$", "maxLength": 128 },
+                      "secret": { "type": "string", "minLength": 1, "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", "maxLength": 253 },
+                      "key": { "type": "string", "pattern": "^[-._a-zA-Z0-9]+$", "not": { "enum": [".", ".."] }, "maxLength": 253 }
+                    }
+                  }
+                },
+                "tls": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "insecure": { "type": "boolean" },
+                    "caSecret": { "type": "string", "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", "maxLength": 253 }
+                  }
+                },
+                "timeout": { "type": "string", "pattern": "^[0-9]{1,5}(\\.[0-9]{1,6})?(ms|s|m)$" },
+                "retry": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "initialInterval": { "type": "string", "pattern": "^[0-9]{1,5}(\\.[0-9]{1,6})?(ms|s|m)$" },
+                    "maxInterval": { "type": "string", "pattern": "^[0-9]{1,5}(\\.[0-9]{1,6})?(ms|s|m)$" },
+                    "maxElapsedTime": { "type": "string", "pattern": "^[0-9]{1,5}(\\.[0-9]{1,6})?(ms|s|m)$" }
+                  }
+                },
+                "queueBytes": { "type": "integer", "minimum": 1048576, "maximum": 8388608 }
+              }
+            }
+          }
+        }
+      }
+    },
     "notifications": {
       "type": "object",
       "additionalProperties": false,

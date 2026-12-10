@@ -141,6 +141,10 @@ Personal API keys work with both choices. They are on by default (`apiKeys.enabl
 
 Create a `Model` for each model, with its credentials in a Secret. For Amazon Bedrock and Google Vertex AI you can leave the credentials out and use the gateway's own cloud identity (IRSA or EKS Pod Identity for AWS, workload identity for Google). Set the role on the gateway's ServiceAccount with `gateway.serviceAccount.annotations`. See [Models and providers](providers.md).
 
+## Send audit records to your monitoring
+
+With `evidence.enabled: true`, the collector can also send a copy of the audit records, metadata only, to a SIEM or any OTLP receiver. It is off by default. Create a Secret for the header (for example a token) and, for a receiver behind a private CA, a Secret with `ca.crt`, then set `evidence.export.otlp` (`endpoint`, `protocol`, `headers`, `tls`). See [Send records to your monitoring](audit.md#send-records-to-your-monitoring) for the values, the fields that are sent and what is never sent.
+
 ## Your own ClickHouse and Valkey
 
 The chart installs ClickHouse (the audit log) and Valkey (budget counters) in your cluster. Use your own instead for a larger or managed setup.

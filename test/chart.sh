@@ -256,6 +256,56 @@ assert d["readinessProbe"]["httpGet"]["port"]=="health" and {"name":"health","co
 c=yaml.safe_load(one("ConfigMap","ambit-otel-collector")["data"]["config.yaml"])
 assert c["extensions"]["health_check"]["endpoint"]=="0.0.0.0:13133", c.get("extensions")
 assert "health_check" in c["service"]["extensions"], c["service"]' "collector is ready only when its pipelines run"
+# OTLP export of the audit records (evidence.export.otlp, docs/audit.md): off by default, and then the render has no second exporter,
+# no export pipeline, no connector and no header variable.
+ex() { helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set evidence.enabled=true "$@"; }
+exq() { uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
+c=yaml.safe_load(one('ConfigMap','ambit-otel-collector')['data']['config.yaml'])
+dep=one('Deployment','ambit-otel-collector')['spec']['template']['spec']
+$1" <<<"$2" || { echo "FAIL chart: $3"; exit 1; }; }
+exq 'p=c["service"]["pipelines"]
+assert list(p)==["logs"] and p["logs"]["exporters"]==["clickhouse"], p
+assert list(c["exporters"])==["clickhouse"] and "connectors" not in c and "transform/export" not in c["processors"], c
+assert not any(e["name"].startswith("AMBIT_EXPORT") for e in dep["containers"][0]["env"]) and all(v["name"]!="export-ca" for v in dep["volumes"])' "$(ex)" "the default render has no second exporter"
+ON=(--set evidence.export.otlp.enabled=true --set evidence.export.otlp.endpoint=siem.example.com:4317 --set evidence.export.otlp.headers[0].name=Authorization --set evidence.export.otlp.headers[0].secret=siem-token --set evidence.export.otlp.headers[0].key=header --set evidence.export.otlp.tls.caSecret=siem-ca)
+on=$(ex "${ON[@]}")
+exq 'p=c["service"]["pipelines"]
+assert p["logs"]["exporters"]==["clickhouse","forward/export"] and p["logs"]["processors"]==["memory_limiter","transform/session","batch"], p["logs"]
+assert p["logs/export"]=={"receivers":["forward/export"],"processors":["memory_limiter/export","transform/export","batch/export"],"exporters":["otlp/export"]}, p["logs/export"]
+e=c["exporters"]["otlp/export"]
+assert e["tls"]=={"insecure":False,"ca_file":"/etc/ambit/export-ca/ca.crt"} and e["sending_queue"]["queue_size"]==8388608 and e["sending_queue"]["block_on_overflow"] is False, e
+assert e["headers"]=={"Authorization":"${env:AMBIT_EXPORT_HEADER_0}"}, e
+env=[x for x in dep["containers"][0]["env"] if x["name"]=="AMBIT_EXPORT_HEADER_0"][0]
+assert env["valueFrom"]["secretKeyRef"]=={"name":"siem-token","key":"header"}, env
+assert {"name":"export-ca","secret":{"secretName":"siem-ca","items":[{"key":"ca.crt","path":"ca.crt"}]}} in dep["volumes"]
+st=c["processors"]["transform/export"]; assert st["error_mode"]=="propagate", st
+g=st["log_statements"]; assert [x["context"] for x in g]==["resource","scope","log"], g
+assert g[0]["statements"][0].startswith("keep_keys(resource.attributes") and g[1]["statements"]==["keep_keys(scope.attributes, [])"], g
+s=g[2]["statements"]; assert s[0].startswith("keep_keys(log.attributes") and s[-1]=="set(log.body, \"\")" and any("IsMap(log.attributes" in x for x in s), s
+ml=c["processors"]["memory_limiter"]; me=c["processors"]["memory_limiter/export"]
+assert me["limit_percentage"]-me["spike_limit_percentage"] < ml["limit_percentage"]-ml["spike_limit_percentage"], (ml, me)  # the export is refused first
+import json,re
+l=yaml.safe_load(open("charts/ambit/files/otel-export-fields.yaml"))
+assert json.loads(re.match(r"keep_keys\(log.attributes, (.*)\)$",s[0]).group(1))==l["attributes"]  # the list in the chart is the one in the render
+assert not any(k.startswith("ambit.capture") for k in l["attributes"]+l["resource"])  # the capture mark and capture fields are never exported
+assert not any(re.search("prompt|completion|arguments|result",k) for k in l["attributes"] if k!="ambit.promptGuard")' "$on" "the export render: own pipeline from a forward connector, the allow-list before the exporter, header from a Secret, CA from a Secret"
+exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="384Mi", dep["containers"][0]["resources"]' "$on" "the export raises the default collector memory limit to 384Mi"
+exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="512Mi"' "$(ex "${ON[@]}" --set evidence.collector.resources.limits.memory=512Mi)" "a memory limit set by the user is kept"
+exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="256Mi"' "$(ex)" "without the export the collector limit stays 256Mi"
+# the protocol picks the exporter
+exq 'assert "otlphttp/export" in c["exporters"] and c["service"]["pipelines"]["logs/export"]["exporters"]==["otlphttp/export"], c' "$(ex "${ON[@]}" --set evidence.export.otlp.protocol=http)" "protocol http uses the otlphttp exporter"
+# a header value never is a value of the chart: the render holds the Secret's name only (the test passes a token as a value that must not exist)
+! ex "${ON[@]}" --set evidence.export.otlp.headers[0].value=tok-12345 >/dev/null 2>&1 || { echo "FAIL chart: a header value in the values must be refused"; exit 1; }
+! ex "${ON[@]}" --set evidence.export.otlp.protocol=udp >/dev/null 2>&1 || { echo "FAIL chart: protocol must be grpc or http"; exit 1; }
+! ex "${ON[@]}" --set 'evidence.export.otlp.endpoint=siem.example.com:4317@x' >/dev/null 2>&1 || { echo "FAIL chart: an endpoint with @ must be refused"; exit 1; }
+! ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set 'evidence.export.otlp.endpoint=HTTP://siem.example.com:4318' >/dev/null 2>&1 || { echo "FAIL chart: HTTP:// (upper case) needs tls.insecure"; exit 1; }
+! ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set 'evidence.export.otlp.endpoint=http://siem.example.com:4318' >/dev/null 2>&1 || { echo "FAIL chart: http:// needs tls.insecure"; exit 1; }
+ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set 'evidence.export.otlp.endpoint=http://siem.example.com:4318' --set evidence.export.otlp.tls.insecure=true >/dev/null || { echo "FAIL chart: http:// with tls.insecure=true must render"; exit 1; }
+! ex "${ON[@]}" --set 'evidence.export.otlp.endpoint=https://siem.example.com:4317' >/dev/null 2>&1 || { echo "FAIL chart: grpc endpoint is host:port"; exit 1; }
+! ex --set evidence.export.otlp.enabled=true >/dev/null 2>&1 || { echo "FAIL chart: the export needs an endpoint"; exit 1; }
+! helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set evidence.enabled=false "${ON[@]}" >/dev/null 2>&1 || { echo "FAIL chart: the export needs evidence.enabled"; exit 1; }
 # Audit-only mode (#81): one value, refused unless enforce or audit, and audit only with the audit store.
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set access.mode=Audit >/dev/null 2>&1 || { echo "FAIL chart: access.mode must be enforce or audit"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set access.mode=audit --set evidence.enabled=false >/dev/null 2>&1 || { echo "FAIL chart: access.mode=audit needs evidence.enabled=true"; exit 1; }

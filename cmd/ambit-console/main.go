@@ -502,7 +502,7 @@ func run(ctx context.Context) error {
 			captureConsole.Notify = notifier
 		}
 		if bootstrapAdmin {
-			captureConsole.Password = &console.PasswordStep{Check: console.DexPasswordCheck(api.NewDexClient(conn))}
+			captureConsole.Password = &console.PasswordStep{Check: console.BootstrapPasswordCheck(kube, ns)}
 		}
 		captureWindows.Record = captureConsole.RecordStart // the start is on record before the window exists
 	}

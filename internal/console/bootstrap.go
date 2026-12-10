@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"fmt"
 	"math/big"
 	"strings"
@@ -157,19 +158,19 @@ func randomPassword(n int) string {
 	return string(b)
 }
 
-// DexPasswordCheck checks a password against the stored hash of the bootstrap admin in Dex, at the moment of the call (the fresh password
-// step of capture, owner decision c). The password is not kept and not logged; a wrong one and an unknown account give the same answer.
-func DexPasswordCheck(dex api.DexClient) func(ctx context.Context, password string) (bool, error) {
+// BootstrapPasswordCheck checks a typed password against the one the console made for the bootstrap admin (the Secret ambit-initial-admin;
+// Dex's list of passwords does not return the hash), at the moment of the call. It is the fresh password step of capture (owner decision c).
+// The password is not kept and not logged; a wrong password and a missing Secret give the same answer (false).
+func BootstrapPasswordCheck(kube kubernetes.Interface, ns string) func(ctx context.Context, password string) (bool, error) {
 	return func(ctx context.Context, password string) (bool, error) {
-		resp, err := dex.ListPasswords(ctx, &api.ListPasswordReq{})
+		sec, err := kube.CoreV1().Secrets(ns).Get(ctx, AdminSecret, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
 		if err != nil {
-			return false, fmt.Errorf("dex ListPasswords: %w", err)
+			return false, fmt.Errorf("read %s: %w", AdminSecret, err)
 		}
-		for _, p := range resp.Passwords {
-			if strings.EqualFold(p.Email, BootstrapEmail) {
-				return bcrypt.CompareHashAndPassword(p.Hash, []byte(password)) == nil, nil
-			}
-		}
-		return false, nil
+		want := sec.Data["password"]
+		return len(want) > 0 && subtle.ConstantTimeCompare(want, []byte(password)) == 1, nil
 	}
 }

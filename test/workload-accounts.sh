@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Which service accounts Ambit's workloads may run as, and the Pod Security level of Ambit's namespaces (issue 780).
 # On a new kind cluster of its own, twice: (1) Ambit 0.7.1 installed with Helm, then `ambit upgrade`; (2) `ambit install` on
-# a clean cluster. After each: the labels and the three admission policies are there, each refusal is shown (and the people
+# a clean cluster. After each: the labels and the admission policies are there, each refusal is shown (and the people
 # and tools that must not be refused are not), an MCP server starts, the LLM router scales, and every component restarts.
 # No request goes to any gateway: the test uses the Kubernetes API only, and a port that nothing listens on in the URLs.
 #   lockf /tmp/ambit-kind.lock env WA_LOCAL=yes WA_IMAGE=ambit-console:dev test/workload-accounts.sh
@@ -112,7 +112,7 @@ check_installed() {
   [[ $want == baseline ]] || fail "$1: the release namespace has Pod Security level '$want', not baseline"
   want=$(kubectl get ns "$GRANTS" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')
   [[ $want == baseline ]] || fail "$1: the grants namespace has Pod Security level '$want', not baseline"
-  for p in ambit-mcpserver-pod-settings ambit-router-scale-only ambit-component-accounts ambit-workload-host-settings; do
+  for p in ambit-mcpserver-pod-settings ambit-router-scale-only ambit-component-accounts ambit-workload-host-settings ambit-mcpserver-proxy-accounts; do
     kubectl get validatingadmissionpolicy "$p" >/dev/null || fail "$1: policy $p is missing"
     kubectl get validatingadmissionpolicybinding "$p" >/dev/null || fail "$1: binding $p is missing"
     [[ -z $(kubectl get validatingadmissionpolicy "$p" -o jsonpath='{.status.typeChecking.expressionWarnings}') ]] || fail "$1: policy $p has type-checking warnings"
@@ -120,7 +120,7 @@ check_installed() {
   kubectl -n "$NS" get deploy,sts -o name | while read -r o; do
     kubectl -n "$NS" rollout status "$o" --timeout=300s >/dev/null || fail "$1: $o is not ready"
   done
-  pass "$1: both namespaces have Pod Security level baseline; the four policies exist; every Deployment and StatefulSet is ready"
+  pass "$1: both namespaces have Pod Security level baseline; the five policies exist; every Deployment and StatefulSet is ready"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -272,7 +272,17 @@ YAML
   [[ -n $sas ]] && ! grep -qE '=(ambit-|toolhive-operator)' <<<"$sas" || fail "$t: the MCP server's pods run as $sas"
   pass "$t: an MCP server started (ToolHive made its workloads under the policies and the Pod Security level): $(tr '\n' ' ' <<<"$sas")"
   # The account that ToolHive made for this server's proxy may not make a workload that runs as another component's account.
-  refused "$t: the proxy account of the MCP server: StatefulSet as ambit-controller" "may not create or change a workload that runs as the account of an Ambit component" as "$NS:wa-time-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-ps-sts ambit-controller)"
+  refused "$t: the proxy account of the MCP server: StatefulSet as ambit-controller" "may not create or change a workload that runs as the account of an Ambit component" as "$NS:wa-time-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time ambit-controller)"
+  # ... and nothing besides its own StatefulSet (wa-time, as wa-time-sa, without a PersistentVolumeClaim) and its two Services.
+  local px="$NS:wa-time-proxy-runner" nm="may create or change only the StatefulSet named like its server" sp="has to run as <server>-sa and may not mount a PersistentVolumeClaim"
+  refused "$t: the proxy account: a StatefulSet of another name" "$nm" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-ps-other wa-time-sa)"
+  refused "$t: the proxy account: its StatefulSet as another account" "$sp" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time default)"
+  refused "$t: the proxy account: its StatefulSet with a PersistentVolumeClaim" "$sp" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time wa-time-sa | sed 's/containers:/volumes: [{ name: d, persistentVolumeClaim: { claimName: wa-ps-claim } }], containers:/')"
+  refused "$t: the proxy account: a Service of another name" "$nm" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, metadata: {name: wa-ps-svc}, spec: {ports: [{port: 8080}]}}"
+  kubectl -n "$NS" apply -f - >/dev/null <<<"$(workload StatefulSet wa-ps-victim default)"
+  refused "$t: the proxy account: delete the StatefulSet of another workload" "$nm" as "$px" -n "$NS" delete --dry-run=server statefulset wa-ps-victim
+  kubectl -n "$NS" delete statefulset wa-ps-victim --ignore-not-found >/dev/null
+  pass "$t: the proxy account of the MCP server can make nothing but its own StatefulSet and Services (another name, another account, a PersistentVolumeClaim, delete: refused)"
   kubectl -n "$NS" delete server.$G wa-time --ignore-not-found >/dev/null
 
   # The LLM router: a ModelRouter of type LLM makes the controller scale ambit-router up; without one it goes back to 0.

@@ -29,6 +29,7 @@ check "the agent guard hook, its settings and its test" "" .claude/settings.json
 check "the failure report script and its test" "" .github/scripts/e2e-failures.sh .github/scripts/e2e-failures_test.sh
 check "quickstart script" "build quickstart" test/quickstart.sh
 check "cli-local script" "build cli_kind" test/cli-local.sh
+check "workload-accounts script" "build cli_kind" test/workload-accounts.sh
 check "alert rules" "build" test/alerts/tests.yaml
 check "ci.yml" "$ALL" .github/workflows/ci.yml
 check "this script" "$ALL" .github/scripts/changes.sh

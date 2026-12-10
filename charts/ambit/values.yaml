@@ -471,6 +471,14 @@ capture:
   maxBytesPerWindow: 2Gi
   # One text (a prompt, an answer, a tool result) is cut here in the gateway, and marked "cut".
   maxItemBytes: 256Ki
+  # Memory limit of ambit-capture, in MiB. It holds the unmasked text of the calls it works on (at most 256 MiB at a time) and masks it.
+  memoryLimitMiB: 1024
+  # Only with an external ClickHouse (evidence.clickhouse.external.host): the user of ambit-capture. Create it yourself with
+  # GRANT INSERT ON <database>.ambit_capture_v1 and nothing else, and put its password in a Secret with key "password".
+  # The bundled ClickHouse gets this user from the chart.
+  clickhouse:
+    user: ambit_capture
+    passwordSecret: ""
 
 alerts:
   # Prometheus alert rules for every Ambit component (a PrometheusRule and a PodMonitor, for the Prometheus

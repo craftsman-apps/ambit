@@ -9,6 +9,10 @@ metadata:
 data:
   ambit-low-memory.xml: {{ .Files.Get "files/clickhouse-low-memory.xml" | quote }}
   ambit-users.xml: {{ .Files.Get "files/clickhouse-users.xml" | quote }}
+  {{- if (.Values.capture | default dict).enabled }}
+  # The user of ambit-capture: INSERT on the two capture tables and nothing else (it can never read back what it wrote).
+  ambit-capture-user.xml: {{ .Files.Get "files/clickhouse-capture-user.xml" | quote }}
+  {{- end }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -24,7 +28,7 @@ spec:
     metadata:
       labels: { app.kubernetes.io/name: ambit-clickhouse }
       annotations:
-        checksum/config: {{ printf "%s%s" (.Files.Get "files/clickhouse-low-memory.xml") (.Files.Get "files/clickhouse-users.xml") | sha256sum }}
+        checksum/config: {{ printf "%s%s%s" (.Files.Get "files/clickhouse-low-memory.xml") (.Files.Get "files/clickhouse-users.xml") (ternary (.Files.Get "files/clickhouse-capture-user.xml") "" (default dict .Values.capture).enabled) | sha256sum }}
     spec:
       securityContext: { runAsNonRoot: true, runAsUser: 101, runAsGroup: 101, fsGroup: 101, seccompProfile: { type: RuntimeDefault } }
       containers:
@@ -36,6 +40,11 @@ spec:
             - { name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT, value: "0" }
             - name: CLICKHOUSE_PASSWORD
               valueFrom: { secretKeyRef: { name: ambit-clickhouse, key: password } }
+            {{- if (.Values.capture | default dict).enabled }}
+            # Made by the console at its first start, like ambit-clickhouse; this pod starts once it exists.
+            - name: AMBIT_CAPTURE_CLICKHOUSE_PASSWORD
+              valueFrom: { secretKeyRef: { name: ambit-capture-clickhouse, key: password } }
+            {{- end }}
           ports: [{ name: native, containerPort: 9000 }, { name: http, containerPort: 8123 }]
           readinessProbe: { httpGet: { path: /ping, port: http } }
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
@@ -44,6 +53,9 @@ spec:
             - { name: data, mountPath: /var/lib/clickhouse }
             - { name: config, mountPath: /etc/clickhouse-server/config.d/ambit-low-memory.xml, subPath: ambit-low-memory.xml }
             - { name: config, mountPath: /etc/clickhouse-server/users.d/ambit-users.xml, subPath: ambit-users.xml }
+            {{- if (.Values.capture | default dict).enabled }}
+            - { name: config, mountPath: /etc/clickhouse-server/users.d/ambit-capture-user.xml, subPath: ambit-capture-user.xml }
+            {{- end }}
       volumes:
         - name: config
           configMap: { name: ambit-clickhouse-config }
@@ -74,5 +86,8 @@ spec:
     - from:
         - podSelector: { matchLabels: { app.kubernetes.io/name: ambit-otel-collector } }
         - podSelector: { matchLabels: { app.kubernetes.io/name: ambit-console } }
+        {{- if (.Values.capture | default dict).enabled }}
+        - podSelector: { matchLabels: { app.kubernetes.io/name: ambit-capture } }
+        {{- end }}
       ports: [{ port: 9000 }, { port: 8123 }]
 {{- end }}

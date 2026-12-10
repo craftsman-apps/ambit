@@ -26,6 +26,9 @@ import (
 	"github.com/craftsman-apps/ambit/internal/capture"
 	"github.com/craftsman-apps/ambit/internal/console/notify"
 	"github.com/klauspost/compress/zstd"
+	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clienttesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -72,6 +75,7 @@ type memAccess struct {
 	down       bool
 	failInsert bool
 	views      []CaptureViewRef
+	onInsert   func(CaptureAccess) // called while the record is written (a test ends the session here)
 }
 
 func (m *memAccess) InsertAccess(_ context.Context, a CaptureAccess) error {
@@ -81,6 +85,9 @@ func (m *memAccess) InsertAccess(_ context.Context, a CaptureAccess) error {
 		return errors.New("clickhouse: connection refused")
 	}
 	m.records = append(m.records, a)
+	if m.onInsert != nil {
+		m.onInsert(a)
+	}
 	return nil
 }
 
@@ -1187,4 +1194,129 @@ func x509PoolOf(srv *httptest.Server) *x509.CertPool {
 	p := x509.NewCertPool()
 	p.AddCert(srv.Certificate())
 	return p
+}
+
+// ---- the second look of the Codex review ----
+
+// A request that was refused opens no grant: the grant comes from the first read that was answered.
+func TestARefusedRequestOpensNoGrant(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 1)
+	ck, _ := f.adminAgo(250*time.Second, "admin@example.com") // fresh for 50 seconds more
+	noCase := "/api/capture/windows/" + w + "/steps/" + spanID(0) + "/content"
+	if r := f.req("GET", noCase, ck, nil); r.Code != http.StatusBadRequest {
+		t.Fatalf("no case: %d", r.Code)
+	}
+	f.clock.add(2 * time.Minute) // the sign-in is now 370 seconds old
+	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil); r.Code != http.StatusForbidden {
+		t.Fatalf("a refused request gave a grant: %d %s", r.Code, r.Body)
+	}
+	if len(f.store.records_("view")) != 0 {
+		t.Fatal("a view left a record")
+	}
+}
+
+// A session that ends while the record is written gets nothing: not the text of a view, not the file of a download.
+func TestSessionEndsWhileTheRecordIsWritten(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 2)
+	ck, _ := f.admin()
+	f.store.onInsert = func(CaptureAccess) { f.auth.Sessions.RevokeUser("admin@example.com") }
+	for name, path := range map[string]string{"view": contentPath(w, spanID(0)), "download": "/api/capture/windows/" + w + "/download?case=x"} {
+		ck, _ := f.adminAgo(0, "admin@example.com")
+		r := f.req("GET", path, ck, nil)
+		if r.Code != http.StatusUnauthorized || strings.Contains(r.Body.String(), "answer") || r.Body.Len() > 300 {
+			t.Fatalf("%s: %d %s", name, r.Code, r.Body)
+		}
+	}
+	_ = ck
+}
+
+// The count and the rows are two reads: a step that arrives between them is not sent under a reservation that did not count it.
+type racyStore struct {
+	*memAccess
+	between func()
+}
+
+func (r racyStore) Count(ctx context.Context, window string, steps []string) (CaptureCount, error) {
+	c, err := r.memAccess.Count(ctx, window, steps)
+	if r.between != nil {
+		r.between()
+	}
+	return c, err
+}
+
+func TestAStepThatArrivesBetweenTheCountAndTheRowsIsNotSent(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 1)
+	ck, _ := f.admin()
+	f.cc.Store = racyStore{memAccess: f.store, between: func() {
+		f.store.mu.Lock()
+		f.store.mu.Unlock()
+		f.seal(w, spanID(5), capture.PartAnswer, 0, "", "answer 5 arrived late")
+	}}
+	r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil)
+	if r.Code != http.StatusConflict || strings.Contains(r.Body.String(), "arrived late") || len(f.store.records_("download")) != 0 {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if f.cc.limits.left("admin@example.com", 200, f.clock.Now()) != 200 {
+		t.Fatal("a download that sent nothing used up the limit")
+	}
+}
+
+// The receiver may store an item of up to 8 MiB (capture.maxItemBytes): the console opens it.
+func TestAnItemOfFiveMiBOpens(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.seal(w, spanID(0), capture.PartResult, 0, "", strings.Repeat("a", 5<<20))
+	ck, _ := f.admin()
+	r := f.req("GET", contentPath(w, spanID(0)), ck, nil)
+	if r.Code != 200 || r.Body.Len() < 5<<20 {
+		t.Fatalf("%d, %d bytes", r.Code, r.Body.Len())
+	}
+}
+
+// The copy in otel_logs holds no free text of the admin: a stop reason may name the person.
+func TestTheLogCopyOfAStopHoldsNoReason(t *testing.T) {
+	f := newCapFix(t)
+	var got []*logspb.LogRecord
+	f.cc.Emit = func(r *logspb.LogRecord) { got = append(got, r) }
+	w := f.start()
+	ck, _ := f.admin()
+	f.req("POST", "/api/capture/windows/"+w+"/stop", ck, map[string]string{"reason": "Case 4411 about " + capSubject})
+	if len(got) < 2 {
+		t.Fatalf("%d records", len(got))
+	}
+	for _, r := range got {
+		if strings.Contains(r.String(), capSubject) || strings.Contains(r.String(), "Case 4411") {
+			t.Fatalf("free text in the log copy: %s", r)
+		}
+	}
+	if rec := f.store.records_("stop"); len(rec) != 1 || !strings.Contains(rec[0].Reason, "Case 4411") {
+		t.Fatalf("the audit table keeps the reason: %+v", rec)
+	}
+}
+
+// A start that was recorded and then failed (no key) leaves a second record that names the same window.
+func TestAStartThatFailsAfterItsRecordIsRecordedAsNotStarted(t *testing.T) {
+	f := newCapFix(t)
+	keys, kube := newKeys()
+	kube.PrependReactor("create", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("the API server is down")
+	})
+	f.win.Keys = keys
+	ck, _ := f.admin()
+	if r := f.req("POST", "/api/capture/windows", ck, startBody()); r.Code < 400 {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	starts, stops := f.store.records_("start"), f.store.records_("stop")
+	if len(starts) != 1 || len(stops) != 1 || starts[0].Window == "" || stops[0].Window != starts[0].Window {
+		t.Fatalf("start %+v, stop %+v", starts, stops)
+	}
+	if all, _ := f.win.Windows(t.Context()); len(all) != 0 {
+		t.Fatalf("a window is left: %v", all)
+	}
 }

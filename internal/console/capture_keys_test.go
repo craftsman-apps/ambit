@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"testing"
-	"time"
 
 	"github.com/craftsman-apps/ambit/internal/capture"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -44,7 +43,7 @@ func TestProvisionMakesAKeyPairThatSealsAndOpens(t *testing.T) {
 	}
 	// The ConfigMap is the receiver's whole view: parse it the way the receiver does and seal.
 	reader := &capture.ConfigMapKeys{Client: kube, Namespace: testNS}
-	reader.Run(canceled(), time.Hour)
+	reader.Load(canceled())
 	pub, ok := reader.PublicKey("cw-abc", "")
 	if !ok {
 		t.Fatal("the receiver finds no key")
@@ -159,7 +158,7 @@ func TestEraseMarksThePersonForTheReceiver(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := &capture.ConfigMapKeys{Client: kube, Namespace: testNS}
-	reader.Run(canceled(), time.Hour)
+	reader.Load(canceled())
 	if !reader.Erased(hash) || reader.Erased("00000000000000000000000000000000") {
 		t.Fatalf("erased: %v", pubKeysMap(t, kube))
 	}

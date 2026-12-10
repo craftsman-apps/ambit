@@ -68,7 +68,7 @@ func TestEraseDeletesThePersonAndWritesTheProof(t *testing.T) {
 		t.Fatalf("order: %v", st.order)
 	}
 	reader := &capture.ConfigMapKeys{Client: keys.Kube, Namespace: testNS}
-	reader.Run(canceled(), 3600e9)
+	reader.Load(canceled())
 	if !reader.Erased(hash) || reader.Erased(other) {
 		t.Fatal("the marker is wrong")
 	}
@@ -105,7 +105,7 @@ func TestEraseDoesNothingWhenTheFirstRecordFails(t *testing.T) {
 		t.Fatalf("something was deleted: %v", st.order)
 	}
 	reader := &capture.ConfigMapKeys{Client: keys.Kube, Namespace: testNS}
-	reader.Run(canceled(), 3600e9)
+	reader.Load(canceled())
 	if reader.Erased(hash) {
 		t.Fatal("the marker is set")
 	}
@@ -157,6 +157,11 @@ func TestEraseAPI(t *testing.T) {
 	}
 	if r := do(t, srv, "POST", "/api/capture/erase", as(auth, RoleAdmin), map[string]string{"email": "a'b@c.co", "reason": "x"}); r.Code != http.StatusBadRequest {
 		t.Errorf("bad email: %d", r.Code)
+	}
+	for _, bad := range []string{"unknown", "a@b@c.co", "@c.co", "a@"} {
+		if r := do(t, srv, "POST", "/api/capture/erase", as(auth, RoleAdmin), map[string]string{"email": bad, "reason": "x"}); r.Code != http.StatusBadRequest {
+			t.Errorf("%q: %d", bad, r.Code)
+		}
 	}
 }
 

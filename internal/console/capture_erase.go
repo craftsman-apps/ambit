@@ -18,7 +18,9 @@ import (
 const ProofEraseStarted = "erase-started"
 
 // emailForStatements: what may be written into a SQL statement between single quotes.
-var emailForStatements = regexp.MustCompile(`^[^'"\\\x00-\x1f\x7f\s]{3,200}$`)
+//
+// It needs one @: the shared subject of calls without an identity ("unknown") is not a person and must not be erased and marked.
+var emailForStatements = regexp.MustCompile(`^[^'"\\\x00-\x1f\x7f\s@]{1,100}@[^'"\\\x00-\x1f\x7f\s@]{1,100}$`)
 
 // CaptureEraseStore is what an erasure uses of ClickHouse, besides the proof records.
 type CaptureEraseStore interface {
@@ -107,7 +109,7 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 		"ALTER TABLE otel.ambit_calls_daily_v3 DELETE WHERE email = '" + email + "';",
 	}, Note: "Run the statements as an admin of the ClickHouse: they remove the person from the audit records and the usage summary, which Ambit does not delete from by itself " +
 		"(docs/offboarding.md). A call that has no email, only the token's subject, is found by LogAttributes['jwt.sub'] and subject. Calls that were in a window stay in the " +
-		"customer's own ClickHouse backups until the backups expire. The Sessions backfill runs once, when the table is made, so it cannot bring erased rows back."}, nil
+		"customer's own ClickHouse backups until the backups expire. The Sessions backfill runs once, when the table is made, so it cannot bring erased rows back (unless the Sessions table is dropped and made again: then run the otel_logs statement first)."}, nil
 }
 
 func (e *CaptureErase) record(ctx context.Context, p CaptureProof) error {

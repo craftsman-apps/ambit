@@ -6,7 +6,7 @@ import type { Page, Route } from "@playwright/test";
 
 type Step = Record<string, any>;
 export type MockState = {
-  me?: object; listStatus?: number; replayStatus?: number; listDelayMs?: number; empty?: boolean; filling?: boolean;
+  me?: object; listStatus?: number; replayStatus?: number; listDelayMs?: number; replayDelayMs?: number; empty?: boolean; filling?: boolean;
   captured?: boolean; old?: boolean; noCard?: boolean; unnamed?: boolean; evil?: boolean; keyName?: boolean; wouldRefuse?: boolean; many?: boolean; long?: boolean; hostile?: boolean; odd?: boolean; // extra sessions: 2,000 steps; a tool name that holds HTML; a name with + @ / and Unicode
   steps?: Step[];
   // The cards (P4): an error answer or an empty one for each; names that hold HTML; a request for each endpoint is counted in `seen`.
@@ -211,6 +211,7 @@ export async function mockSessions(page: Page, s: MockState = {}): Promise<strin
     const u = new URL(route.request().url());
     seen.push(u.pathname + u.search);
     if (u.pathname === "/api/sessions" && s.listDelayMs) await new Promise((r) => setTimeout(r, s.listDelayMs));
+    if (s.replayDelayMs && /^\/api\/sessions\/(?!tool-health|most-refused)/.test(u.pathname)) await new Promise((r) => setTimeout(r, s.replayDelayMs));
     const a = answer(s, steps, u);
     if (!a) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(u.pathname.startsWith("/api/") ? [] : {}) });
     if (a.csv !== undefined) return route.fulfill({ status: a.status, contentType: "text/csv; charset=utf-8", headers: { "Content-Disposition": 'attachment; filename="sessions.csv"' }, body: a.csv });

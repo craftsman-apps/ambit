@@ -134,3 +134,177 @@ func TestCaptureRefusals(t *testing.T) {
 		}
 	}
 }
+
+func captureOn(t *testing.T, extra ...string) []doc {
+	t.Helper()
+	return render(t, append([]string{"--set", "capture.enabled=true", "--set", "evidence.enabled=true"}, extra...)...)
+}
+
+// The receiver: its pod is read-only and can read no Secret, its port takes the Gateway pods only, and the gateway checks its certificate
+// against the chart's CA and the Service's host name (without sni the check uses the pod's IP address and the export fails).
+func TestCaptureReceiverRender(t *testing.T) {
+	docs := captureOn(t)
+	d := find(t, docs, "Deployment", "ambit-capture")
+	pod := get(t, d, "spec", "template", "spec").(map[string]any)
+	c := pod["containers"].([]any)[0].(map[string]any)
+	if cmd := c["command"].([]any); len(cmd) != 1 || cmd[0] != "/ambit-capture" {
+		t.Errorf("command = %v", cmd)
+	}
+	sc := c["securityContext"].(map[string]any)
+	if sc["readOnlyRootFilesystem"] != true || sc["allowPrivilegeEscalation"] != false || pod["securityContext"].(map[string]any)["runAsNonRoot"] != true {
+		t.Errorf("the receiver pod is not locked down: %v", sc)
+	}
+	for _, v := range pod["volumes"].([]any) {
+		if _, ok := v.(map[string]any)["emptyDir"]; ok {
+			t.Error("the receiver has a writable volume: unmasked text must never reach a disk")
+		}
+	}
+	for _, m := range c["volumeMounts"].([]any) {
+		if m.(map[string]any)["readOnly"] != true {
+			t.Errorf("mount %v is writable", m)
+		}
+	}
+	env := map[string]any{}
+	for _, e := range c["env"].([]any) {
+		env[e.(map[string]any)["name"].(string)] = e
+	}
+	for _, name := range []string{"AMBIT_CAPTURE_TLS_CERT", "AMBIT_CAPTURE_TLS_KEY", "AMBIT_CLICKHOUSE_ADDR", "AMBIT_CLICKHOUSE_PASSWORD", "AMBIT_CAPTURE_MAX_ITEM_BYTES", "AMBIT_CAPTURE_MAX_BYTES_PER_WINDOW"} {
+		if env[name] == nil {
+			t.Errorf("the receiver has no %s", name)
+		}
+	}
+	if u := env["AMBIT_CLICKHOUSE_USER"].(map[string]any)["value"]; u != "ambit_capture" {
+		t.Errorf("the receiver connects as %v: it must not use the console's ClickHouse user", u)
+	}
+	if got := env["AMBIT_CAPTURE_MAX_ITEM_BYTES"].(map[string]any)["value"]; got != "262144" {
+		t.Errorf("max item bytes = %v", got)
+	}
+
+	svc := find(t, docs, "Service", "ambit-capture")
+	if p := get(t, svc, "spec", "ports").([]any)[0].(map[string]any)["port"]; p != float64(4317) {
+		t.Errorf("service port = %v", p)
+	}
+
+	role := find(t, docs, "Role", "ambit-capture")
+	for _, r := range get(t, role, "rules").([]any) {
+		for _, res := range r.(map[string]any)["resources"].([]any) {
+			if res == "secrets" {
+				t.Error("the receiver may read Secrets: the private keys are in Secrets")
+			}
+		}
+		for _, v := range r.(map[string]any)["verbs"].([]any) {
+			if v != "get" && v != "list" && v != "watch" {
+				t.Errorf("the receiver may %v", v)
+			}
+		}
+	}
+
+	pol := find(t, docs, "AgentgatewayPolicy", "ambit-capture-tls")
+	ref := get(t, pol, "spec", "targetRefs").([]any)[0].(map[string]any)
+	if ref["kind"] != "Service" || ref["name"] != "ambit-capture" {
+		t.Errorf("the TLS policy targets %v", ref)
+	}
+	tlsSpec := get(t, pol, "spec", "backend", "tls").(map[string]any)
+	if tlsSpec["sni"] != "ambit-capture.ambit-system.svc.cluster.local" {
+		t.Errorf("sni = %v", tlsSpec["sni"])
+	}
+	if ca := tlsSpec["caCertificateRefs"].([]any); len(ca) != 1 || ca[0].(map[string]any)["name"] != "ambit-capture-ca" {
+		t.Errorf("caCertificateRefs = %v", ca)
+	}
+}
+
+func TestCaptureNetworkPolicyAdmitsOnlyGatewayPods(t *testing.T) {
+	for name, tc := range map[string]struct {
+		extra []string
+		want  []any
+	}{"one Gateway": {nil, []any{"ambit"}}, "front door": {[]string{"--set", "frontDoor.enabled=true", "--set", "frontDoor.host=mcp.example.com", "--set", "frontDoor.tls.certificateSecret=tls", "--set", "limits.enabled=true", "--set", "apiKeys.enabled=true", "--set", "mcp.enabled=true", "--set", "protection.enabled=true"}, []any{"ambit", "ambit-public"}}} {
+		np := find(t, captureOn(t, tc.extra...), "NetworkPolicy", "ambit-capture")
+		var grpcRules int
+		for _, r := range get(t, np, "spec", "ingress").([]any) {
+			rule := r.(map[string]any)
+			for _, p := range rule["ports"].([]any) {
+				if p.(map[string]any)["port"] != float64(4317) {
+					continue
+				}
+				grpcRules++
+				from := rule["from"].([]any)
+				if len(from) != 1 {
+					t.Fatalf("%s: 4317 has %d sources", name, len(from))
+				}
+				sel := from[0].(map[string]any)["podSelector"].(map[string]any)
+				if _, ok := sel["matchLabels"]; ok || len(sel["matchExpressions"].([]any)) != 1 {
+					t.Fatalf("%s: selector %v", name, sel)
+				}
+				e := sel["matchExpressions"].([]any)[0].(map[string]any)
+				if e["key"] != "gateway.networking.k8s.io/gateway-name" || e["operator"] != "In" || len(e["values"].([]any)) != len(tc.want) {
+					t.Errorf("%s: selector %v, want the Gateways %v", name, e, tc.want)
+				}
+				for i, v := range tc.want {
+					if e["values"].([]any)[i] != v {
+						t.Errorf("%s: values %v", name, e["values"])
+					}
+				}
+			}
+		}
+		if grpcRules != 1 {
+			t.Errorf("%s: %d rules admit 4317", name, grpcRules)
+		}
+	}
+}
+
+// The bundled ClickHouse gets one more user, with the INSERT right on the content table only.
+func TestCaptureReceiverUserCanOnlyInsert(t *testing.T) {
+	cm := find(t, captureOn(t), "ConfigMap", "ambit-clickhouse-config")
+	xml, _ := get(t, cm, "data").(map[string]any)["ambit-capture-user.xml"].(string)
+	if !strings.Contains(xml, "<ambit_capture>") || !strings.Contains(xml, `from_env="AMBIT_CAPTURE_CLICKHOUSE_PASSWORD"`) {
+		t.Fatalf("no receiver user in:\n%s", xml)
+	}
+	var grants []string
+	for _, l := range strings.Split(xml, "\n") {
+		if strings.Contains(l, "<query>") {
+			grants = append(grants, strings.TrimSpace(l))
+		}
+	}
+	if len(grants) != 1 || grants[0] != "<query>GRANT INSERT ON otel.ambit_capture_v1</query>" {
+		t.Errorf("grants = %v", grants)
+	}
+	if strings.Contains(xml, "SELECT") && !strings.Contains(xml, "cannot read") {
+		t.Error("the receiver user may select")
+	}
+	off := find(t, render(t, "--set", "evidence.enabled=true"), "ConfigMap", "ambit-clickhouse-config")
+	if _, ok := get(t, off, "data").(map[string]any)["ambit-capture-user.xml"]; ok {
+		t.Error("the receiver user is configured with capture off")
+	}
+}
+
+func TestCaptureExternalClickHouseNeedsItsOwnUser(t *testing.T) {
+	base := []string{"template", "ambit", "../../charts/ambit", "-n", "ambit-system", "-f", "../../deploy/quickstart.yaml", "--set", "capture.enabled=true", "--set", "evidence.enabled=true",
+		"--set", "evidence.clickhouse.external.host=ch.example.com", "--set", "evidence.clickhouse.external.passwordSecret=chpw"}
+	out, err := exec.Command("helm", base...).CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "capture.clickhouse.passwordSecret") {
+		t.Fatalf("helm said %v %q", err, out)
+	}
+	d := find(t, render(t, append(base[7:], "--set", "capture.clickhouse.passwordSecret=capw")...), "Deployment", "ambit-capture")
+	for _, e := range get(t, d, "spec", "template", "spec").(map[string]any)["containers"].([]any)[0].(map[string]any)["env"].([]any) {
+		m := e.(map[string]any)
+		if m["name"] == "AMBIT_CLICKHOUSE_PASSWORD" && get(t, m, "valueFrom", "secretKeyRef", "name") != "capw" {
+			t.Errorf("password from %v", m)
+		}
+	}
+}
+
+// Review requirement 4: the chart makes no ConfigMap of public keys, Secret of private keys or ConfigMap of window keys. The console makes
+// them when a window starts; a Helm-made copy would be replaced or removed by every upgrade (or would hold keys in the release).
+func TestCaptureChartMakesNoKeys(t *testing.T) {
+	for _, docs := range [][]doc{captureOn(t), render(t)} {
+		for _, d := range docs {
+			name, _ := get(t, d, "metadata", "name").(string)
+			if d["kind"] != "ConfigMap" && d["kind"] != "Secret" {
+				continue
+			}
+			if name == "ambit-capture-pubkeys" || strings.HasPrefix(name, "ambit-capture-keys-") {
+				t.Errorf("the chart makes %s/%s", d["kind"], name)
+			}
+		}
+	}
+}

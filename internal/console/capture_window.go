@@ -28,6 +28,8 @@ type CaptureSettings struct {
 	Enabled                            bool
 	Retention, MaxRetention, MaxWindow time.Duration
 	MaxActive                          int
+	// MaxBytes is capture.maxBytesPerWindow: a window stops when it holds this much (sealed content, in bytes).
+	MaxBytes int64
 }
 
 // CaptureWindows starts, stops and ends capture windows. The console is the only writer of a CaptureWindow and of its status
@@ -327,17 +329,29 @@ func (c *CaptureWindows) offboarded(ctx context.Context) []string {
 	return emails
 }
 
+// captureRetry is the wait after the failed-th failure in a row (0 is the first): 5 s, doubling, up to 5 minutes.
+func captureRetry(failed int) time.Duration { return min(5*time.Second<<min(failed, 6), 5*time.Minute) }
+
 // Run sweeps until ctx ends: at the next end, when a window starts or stops, and at least every 30 seconds.
+//
+// A sweep that fails (for example the CaptureWindow CRD is missing because ambit-crds was not upgraded first) is tried again after 5
+// seconds, then after twice as long each time, up to 5 minutes; the first success starts over.
 func (c *CaptureWindows) Run(ctx context.Context) {
+	failed := 0
 	for {
 		wait := 30 * time.Second
 		next, err := c.Sweep(ctx)
 		switch {
 		case err != nil:
-			slog.Error("capture sweep", "err", err)
-			wait = 5 * time.Second
+			wait = captureRetry(failed)
+			if failed++; failed == 1 || wait == 5*time.Minute {
+				slog.Error("capture sweep", "err", err, "retry in", wait)
+			}
 		case !next.IsZero():
+			failed = 0
 			wait = min(max(next.Sub(c.now()), 100*time.Millisecond), wait)
+		default:
+			failed = 0
 		}
 		select {
 		case <-ctx.Done():
@@ -346,4 +360,19 @@ func (c *CaptureWindows) Run(ctx context.Context) {
 		case <-time.After(wait):
 		}
 	}
+}
+
+// SetCounts writes what a window holds into its status (calls, bytes, people). The views and downloads that 5c counts stay as they are.
+func (c *CaptureWindows) SetCounts(ctx context.Context, name string, calls, bytes, people int64) error {
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		var w v1.CaptureWindow
+		if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, &w); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if w.Status.Captured.Calls == calls && w.Status.Captured.Bytes == bytes && w.Status.Captured.People == people {
+			return nil
+		}
+		w.Status.Captured.Calls, w.Status.Captured.Bytes, w.Status.Captured.People = calls, bytes, people
+		return c.Client.Status().Update(ctx, &w)
+	})
 }

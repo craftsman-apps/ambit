@@ -12,7 +12,16 @@
         "maxWindow": { "type": "string", "pattern": "^[1-9][0-9]*h$" },
         "maxActiveWindows": { "type": "integer", "minimum": 1, "maximum": 10 },
         "maxBytesPerWindow": { "type": "string", "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti)?$" },
-        "maxItemBytes": { "type": "string", "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti)?$" }
+        "maxItemBytes": { "type": "string", "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti)?$" },
+        "memoryLimitMiB": { "type": "integer", "minimum": 256, "maximum": 65536 },
+        "clickhouse": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "user": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$" },
+            "passwordSecret": { "type": "string" }
+          }
+        }
       }
     },
     "evidence": {

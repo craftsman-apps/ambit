@@ -271,3 +271,16 @@ func TestUnfinishedStartIsStopped(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 }
+
+// Review F10: a sweep that keeps failing (the CaptureWindow CRD is missing) does not log every 5 seconds forever.
+func TestCaptureSweepBacksOff(t *testing.T) {
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second, 160 * time.Second, 300 * time.Second, 300 * time.Second}
+	for i, w := range want {
+		if got := captureRetry(i); got != w {
+			t.Errorf("after %d failures: %v, want %v", i, got, w)
+		}
+	}
+	if got := captureRetry(1 << 30); got != 5*time.Minute {
+		t.Errorf("many failures: %v", got)
+	}
+}

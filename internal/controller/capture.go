@@ -5,13 +5,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
@@ -39,8 +42,17 @@ var (
 		Help: "Active capture windows that are not in the gateway's tracing filter (too many, too long, or a scope that cannot be written). Their calls are not captured."})
 )
 
+// captureTLSReady starts at 1 (init below): 0 means a window is in force and the block was held back, never "not computed yet".
+var captureTLSReady = promauto.With(metrics.Registry).NewGauge(prometheus.GaugeOpts{Name: "ambit_capture_tls_policy_ready",
+	Help: "1 when the AgentgatewayPolicy that gives the hop to ambit-capture its TLS check exists and agentgateway accepted it, or no window needs it; 0 when a window is in force and the tracing block is NOT written because it is not (nothing is captured)."})
+
+func init() { captureTLSReady.Set(1) }
+
 var captureErrors = promauto.With(metrics.Registry).NewCounter(prometheus.CounterOpts{Name: "ambit_capture_policy_errors_total",
 	Help: "Times the capture windows could not be read when the access-log policy was written. The policy is then written without the tracing block (nothing is captured), and the next pass tries again."})
+
+// captureFPUnknown is the fingerprint of a restored state: no block is known to be the one in force, so no fingerprint equals it.
+const captureFPUnknown = "?"
 
 // captureBlock is what the access-log policies get while a window is in force.
 type captureBlock struct {
@@ -60,8 +72,12 @@ func (b *captureBlock) fingerprint() string {
 // captureSync rewrites the access-log policies when the windows in force are not the ones they were written with. It runs in urgent():
 // a stop of a window, the end of one, or capture turned off must never wait behind an unrelated change that agentgateway
 // has not accepted yet (the step "access log" comes after the authorization step of such a change).
+//
+// It runs also with capture off: a controller that restarted does not know what the policies were written with (captureFPUnknown), so
+// its first sync writes them again, and a tracing block written before the restart (or before capture.enabled went false) is removed
+// at once, not at the next pass of the steps.
 func (r *Reconciler) captureSync(ctx context.Context) {
-	if !r.Capture.Enabled || r.accessLog == nil {
+	if r.accessLog == nil {
 		return
 	}
 	var base corev1.ConfigMap
@@ -74,12 +90,61 @@ func (r *Reconciler) captureSync(ctx context.Context) {
 	}
 	add, _, _ := unstructured.NestedSlice(p.Object, "spec", "frontend", "accessLog", "attributes", "add")
 	cb, err := r.captureBlockFor(ctx, add)
-	if err != nil || cb.fingerprint() == r.accessLog.captureFP {
+	if err != nil {
+		// The windows or the TLS policy cannot be read: a block that may no longer be allowed does not stay (the next pass writes it
+		// again when it is).
+		log.FromContext(ctx).Error(err, "capture: the tracing block is removed until the windows and the TLS policy can be read")
+		if r.dropCaptureBlock(ctx) {
+			r.accessLog.captureFP = ""
+		}
+		return
+	}
+	if cb.fingerprint() == r.accessLog.captureFP {
+		return
+	}
+	if r.accessLog.captureFP == captureFPUnknown && !r.accessLog.listsKnown {
+		// Restored while other rules wait at the gate: writing the whole policy now would pair the rules in force with the fields of the
+		// new ones. Only what must not stay is removed; the steps of that change write the rest.
+		if cb == nil && r.dropCaptureBlock(ctx) {
+			r.accessLog.captureFP = ""
+		}
 		return
 	}
 	if _, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields); err != nil {
 		log.FromContext(ctx).Error(err, "the capture windows changed and the access-log policy could not be written; the next pass tries again")
 	}
+}
+
+// dropCaptureBlock removes the tracing block and the mark from the live access-log policies and says whether none is left.
+func (r *Reconciler) dropCaptureBlock(ctx context.Context) bool {
+	names := []string{AccessLogPolicy}
+	if r.PublicGateway != "" {
+		names = append(names, PublicAccessLogPolicy)
+	}
+	clean := true
+	for _, name := range names {
+		cur := &unstructured.Unstructured{}
+		cur.SetGroupVersionKind(AgentgatewayPolicyGVK)
+		if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name}, cur); err != nil {
+			clean = clean && apierrors.IsNotFound(err)
+			continue
+		}
+		orig := cur.DeepCopy()
+		unstructured.RemoveNestedField(cur.Object, "spec", "frontend", "tracing")
+		add, _, _ := unstructured.NestedSlice(cur.Object, "spec", "frontend", "accessLog", "attributes", "add")
+		kept := slices.DeleteFunc(slices.Clone(add), func(a any) bool { m, _ := a.(map[string]any); return m["name"] == capture.MarkAttr })
+		if len(kept) != len(add) {
+			_ = unstructured.SetNestedSlice(cur.Object, kept, "spec", "frontend", "accessLog", "attributes", "add")
+		}
+		if reflect.DeepEqual(orig.Object, cur.Object) {
+			continue
+		}
+		if err := r.Patch(ctx, cur, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{})); err != nil {
+			log.FromContext(ctx).Error(err, "the capture tracing block could not be removed from the access-log policy; the next pass tries again", "policy", name)
+			clean = false
+		}
+	}
+	return clean
 }
 
 // captureBlockFor reads the windows and returns the tracing block for the policies (nil: none in force, or capture off). The next
@@ -106,6 +171,7 @@ func (r *Reconciler) captureBlockFor(ctx context.Context, add []any) (*captureBl
 	if len(active) == 0 {
 		captureInForce.Set(0)
 		captureSkipped.Set(0)
+		captureTLSReady.Set(1)
 		return nil, nil
 	}
 	id, err := capture.IdentityFromAccessLog(add)
@@ -129,6 +195,17 @@ func (r *Reconciler) captureBlockFor(ctx context.Context, add []any) (*captureBl
 	if len(rendered.Included) == 0 {
 		return nil, nil
 	}
+	// Fail closed: the content is unmasked on this hop. Without the TLS policy the gateway would send it in clear text.
+	why, err := r.captureTLSProblem(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if why != "" {
+		captureTLSReady.Set(0)
+		log.FromContext(ctx).Info("capture windows are in force but no tracing block is written, so nothing is captured: "+why, "policy", capture.TLSPolicy)
+		return nil, nil
+	}
+	captureTLSReady.Set(1)
 	return &captureBlock{
 		tracing: capture.Tracing(rendered, id, r.Capture.Service, r.Capture.Port, r.Capture.MaxItemBytes),
 		mark:    map[string]any{"name": capture.MarkAttr, "expression": rendered.Window},
@@ -167,4 +244,63 @@ func (r *Reconciler) withCaptureRequeue(res reconcile.Result) reconcile.Result {
 		res.RequeueAfter = d
 	}
 	return res
+}
+
+// captureTLSProblem says why the hop to ambit-capture is not protected ("" when it is): the chart's AgentgatewayPolicy on the Service must
+// exist, name the CA and the TLS host name, and be accepted by agentgateway at its current generation. A policy that was deleted or
+// edited makes the controller remove the block on its next pass (the policies are watched). An error is a failed read, not an answer.
+func (r *Reconciler) captureTLSProblem(ctx context.Context) (string, error) {
+	p := &unstructured.Unstructured{}
+	p.SetGroupVersionKind(schema.GroupVersionKind{Group: "agentgateway.dev", Version: "v1alpha1", Kind: "AgentgatewayPolicy"})
+	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: capture.TLSPolicy}, p); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "the policy " + capture.TLSPolicy + " is missing", nil
+		}
+		return "", fmt.Errorf("read the TLS policy of ambit-capture: %w", err)
+	}
+	refs, _, _ := unstructured.NestedSlice(p.Object, "spec", "targetRefs")
+	onService := false
+	for _, ref := range refs {
+		// A sectionName would limit the policy to one port of the Service.
+		if m, _ := ref.(map[string]any); m["kind"] == "Service" && m["name"] == r.Capture.Service && m["sectionName"] == nil {
+			onService = true
+		}
+	}
+	sni, _, _ := unstructured.NestedString(p.Object, "spec", "backend", "tls", "sni")
+	cas, _, _ := unstructured.NestedSlice(p.Object, "spec", "backend", "tls", "caCertificateRefs")
+	_, skipsVerify, _ := unstructured.NestedFieldNoCopy(p.Object, "spec", "backend", "tls", "insecureSkipVerify")
+	switch {
+	case skipsVerify:
+		return "the policy " + capture.TLSPolicy + " sets insecureSkipVerify, so the certificate would not be checked", nil
+	case !onService:
+		return "the policy " + capture.TLSPolicy + " does not target the Service " + r.Capture.Service, nil
+	case sni != capture.ReceiverHost(r.Capture.Service, r.Namespace):
+		return "the policy " + capture.TLSPolicy + " does not name the host name of ambit-capture as sni (the certificate would not be checked against it)", nil
+	case !onlyCA(cas):
+		return "the policy " + capture.TLSPolicy + " does not name the CA of ambit-capture (the ConfigMap " + capture.CAConfigMap + ") alone", nil
+	}
+	entries, _, _ := unstructured.NestedSlice(p.Object, "status", "ancestors")
+	for _, e := range entries {
+		em, _ := e.(map[string]any)
+		if em["controllerName"] != agentgatewayController {
+			continue
+		}
+		conds, _ := em["conditions"].([]any)
+		if att := findCond(conds, "Attached"); att != nil && att["status"] == "False" { // accepted, but it applies to nothing
+			continue
+		}
+		if c := findCond(conds, "Accepted"); c != nil && c["status"] == "True" && c["reason"] == "Valid" && observed(c) >= p.GetGeneration() {
+			return "", nil
+		}
+	}
+	return "agentgateway has not accepted the policy " + capture.TLSPolicy + " at its current generation", nil
+}
+
+// onlyCA says whether the references are exactly the CA of ambit-capture.
+func onlyCA(refs []any) bool {
+	if len(refs) != 1 {
+		return false
+	}
+	m, _ := refs[0].(map[string]any)
+	return (m["kind"] == "ConfigMap" || m["kind"] == nil) && m["name"] == capture.CAConfigMap // kind defaults to ConfigMap
 }

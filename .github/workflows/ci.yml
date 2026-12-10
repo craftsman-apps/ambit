@@ -173,6 +173,8 @@ jobs:
         run: test/chart.sh
       - name: Collector hashes the session IDs (the chart's collector config, in its pinned image)
         run: test/collector-session.sh
+      - name: OTLP export of the audit records (allow-list, TLS, dead and slow receiver; the chart's collector config, in its pinned image)
+        run: test/collector-export.sh
 
   # The image and chart archives that quickstart, e2e, cli-local and cli-partial download. Its own job so they start
   # without waiting for the tests in `build`. It repeats build's setup: the same Go cache, front end build and

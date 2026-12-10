@@ -1,0 +1,103 @@
+# The fields that evidence.export.otlp sends, and the only ones. Everything else is removed from the exported copy (never from
+# ClickHouse). Adding a name here changes what leaves the cluster: add it to docs/audit.md ("Send records to your monitoring") and
+# to the changelog in the same change; test/collector-export.sh fails when the two lists differ.
+# Never add a name that can hold text a person or a model wrote (a prompt, an answer, a tool argument or result, a comment, an
+# error text, a URL path or query). error, url.path, ambit.routeReason, ambit.app.comment and ambit.key_prefix are left out on purpose.
+# The record body is never sent (it is emptied): only the access-snapshot record has one, and it is the AccessRules.
+resource:
+  - service.name
+  - service.namespace
+# The scope attributes are never sent.
+attributes:
+  # Every record
+  - ambit.kind
+  - ambit.call_id
+  - jwt.email
+  - jwt.groups
+  - jwt.sub
+  - ambit.key_id
+  - mcp.target
+  - gen_ai.tool.name
+  # The gateway's record of a call
+  - route
+  - protocol
+  - duration
+  - client.address
+  - http.status
+  - http.response.status_code
+  - mcp.method.name
+  - mcp.error.code
+  - gen_ai.request.model
+  - agw.ai.original_model
+  - gen_ai.usage.input_tokens
+  - gen_ai.usage.output_tokens
+  - gen_ai.usage.cache_read.input_tokens
+  - ambit.identity
+  - ambit.console_test
+  - ambit.ingress
+  - ambit.agent
+  - ambit.agent_mode
+  - ambit.agent_owner_at_issue
+  - ambit.platform_declared
+  - ambit.grant_id
+  - ambit.token_issuer
+  - ambit.router
+  - ambit.route
+  - ambit.classifier.input_tokens
+  - ambit.classifier.output_tokens
+  - ambit.promptGuard
+  - ambit.accessMode
+  - ambit.rulesVersion
+  - ambit.wouldRefuse
+  - ambit.wouldRefuseTool
+  - ambit.refusal
+  - ambit.limit
+  - ambit.limit_group
+  # The session fields
+  - ambit.session.client
+  - ambit.session.mcp
+  - ambit.request_bytes
+  # The guard's records (compression, masking, injection, withheld)
+  - ambit.compress.type
+  - ambit.compress.mode
+  - ambit.compress.part
+  - ambit.compress.bytes_in
+  - ambit.compress.bytes_out
+  - ambit.compress.omitted
+  - ambit.masking.method
+  - ambit.masking.count
+  - ambit.injection.rule
+  - ambit.injection.mode
+  - ambit.injection.action
+  - ambit.withheld.method
+  - ambit.withheld.reason
+  # The refusal records (console, sign-in)
+  - ambit.refusal.area
+  - ambit.refusal.route
+  - ambit.refusal.status
+  - ambit.refusal.client
+  - ambit.refusal.source
+  - ambit.refusal.suppressed
+  - ambit.actor
+  - ambit.actor.role
+  # The access snapshot and the app approval records
+  - ambit.rulesHash
+  - ambit.snapshot.accessMode
+  - ambit.app.action
+  - ambit.app.request
+  - ambit.app.requested_by
+  - ambit.app.image
+  - ambit.app.url
+  - ambit.app.pull_request
+  - ambit.app.tools
+  - ambit.app.dropped_approvals
+  - ambit.app.refused_reason
+  # The console test records
+  - ambit.test.action
+  - ambit.test.created
+  - ambit.test.key_deleted
+  - ambit.test.key_id
+  - ambit.test.object
+  - ambit.test.outcome
+  - ambit.test.reason
+  - ambit.test.tool

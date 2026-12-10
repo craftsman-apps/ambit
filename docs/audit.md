@@ -95,6 +95,155 @@ Each call record has three fields that group calls together and tell how big a r
 
 The three fields are in the access-log policy, so they use three of its 64 attributes (see [Turn Ambit on without blocking anyone](guides/audit-only.md#3-write-the-rules)).
 
+## Send records to your monitoring
+
+With `evidence.enabled: true` you can send a copy of the audit records to your own monitoring: a SIEM, or any receiver that speaks OpenTelemetry (OTLP). It is **off by default**. Ambit sends **metadata only**. The copy keeps only the fields in the lists below. Every other field is removed from the copy, so a prompt, an answer, a tool argument or a tool result never leaves the cluster this way, even if a later version adds such a field to a record. ClickHouse and the Audit page still get every record: the filter changes only the copy.
+
+```yaml
+evidence:
+  enabled: true
+  export:
+    otlp:
+      enabled: true
+      endpoint: siem.example.com:4317      # grpc: host:port. http: https://siem.example.com:4318
+      protocol: grpc                       # grpc (default) or http
+      headers:                             # each value is read from a Secret that already exists
+        - { name: Authorization, secret: siem-token, key: header }
+      tls:
+        insecure: false                    # the default. true sends without TLS
+        caSecret: siem-ca                  # optional: a Secret with key ca.crt (PEM) for a receiver behind a private CA
+      timeout: 10s
+      retry: { initialInterval: 5s, maxInterval: 30s, maxElapsedTime: 120s }
+      queueBytes: 8388608                  # the size of the export queue in the collector's memory (8 MiB)
+```
+
+| Value | What it does |
+|---|---|
+| `enabled` | `false` by default. Needs `evidence.enabled: true` and an `endpoint`; Helm refuses the install without them |
+| `endpoint` | With `grpc`: `host:port`. With `http`: the base address, for example `https://siem.example.com:4318` (the collector adds `/v1/logs`) |
+| `protocol` | `grpc` or `http` (OTLP over HTTP, protobuf) |
+| `headers` | A list of `name`, `secret`, `key`: the header `name` gets the value of `key` in the Secret `secret` (same namespace as the release). The value is never in the values, in a ConfigMap or in a log. The collector reads it when it starts: after you change the Secret, restart the collector (`kubectl rollout restart deployment/ambit-otel-collector`) |
+| `tls.insecure` | `false`: the collector checks the receiver's certificate and sends nothing when it is not valid. `true` sends in clear text: use it only inside a network you control |
+| `tls.caSecret` | A Secret with key `ca.crt` for a receiver whose certificate comes from a private CA. Without it, the CAs of the collector image are used |
+| `timeout`, `retry` | How long one send may take, and how a failed send is tried again. After `maxElapsedTime` the batch is dropped |
+| `queueBytes` | The size of the export queue. See [When the receiver is slow or down](#when-the-receiver-is-slow-or-down) |
+
+A receiver that is a collector, as an example (`otlp` receiver with a `debug` or a file exporter): set `endpoint: otel-receiver.monitoring.svc:4317`, `tls.insecure: true` inside your own network, or give it a certificate and set `tls.caSecret`.
+
+### The fields that are sent
+
+These are all the fields. **The list is a contract:** a field is added only with a note in the changelog and in this table. The record body is never sent, and neither are the attributes of the scope. Which fields a record has depends on its kind (`ambit.kind`): the gateway's record of a call, the guard's records, the refusal records of the console and the sign-in service, the access snapshot and the app approval records. See [Where the evidence is](compliance.md#where-the-evidence-is) for each kind.
+
+| Field | What it holds |
+|---|---|
+| `ambit.kind` | The kind of record. Missing for the gateway's record of a call |
+| `ambit.call_id` | The call ID; the guard's records of the same call carry it too |
+| `jwt.email` | The person the call was made as |
+| `jwt.groups` | The groups of that person |
+| `jwt.sub` | The subject of a sign-in token (empty for a key) |
+| `ambit.key_id` | The key ID (12 characters), never the key |
+| `mcp.target` | The MCP server |
+| `gen_ai.tool.name` | The tool |
+| `route` | The gateway route |
+| `protocol` | `llm` or `mcp` |
+| `duration` | How long the call took |
+| `client.address` | The address of the caller as the gateway saw it |
+| `http.status` | The HTTP status |
+| `http.response.status_code` | The HTTP status |
+| `mcp.method.name` | The MCP method (`tools/call` and so on) |
+| `mcp.error.code` | The JSON-RPC error code. Never the error text |
+| `gen_ai.request.model` | The model that answered |
+| `agw.ai.original_model` | The model the client asked for |
+| `gen_ai.usage.input_tokens` | Input tokens |
+| `gen_ai.usage.output_tokens` | Output tokens |
+| `gen_ai.usage.cache_read.input_tokens` | Input tokens read from the provider's cache |
+| `ambit.identity` | `key`, `service account`, `invalid key` or `jwt` |
+| `ambit.console_test` | `1` for a call with a console test key |
+| `ambit.ingress` | `private` or `public` (the front door) |
+| `ambit.agent` | The agent |
+| `ambit.agent_mode` | The agent mode |
+| `ambit.agent_owner_at_issue` | The agent's owner when its key was made |
+| `ambit.platform_declared` | The platform the agent declared |
+| `ambit.grant_id` | The OAuth grant |
+| `ambit.token_issuer` | Who issued the sign-in token |
+| `ambit.router` | The router the client asked for |
+| `ambit.route` | The label a router chose |
+| `ambit.classifier.input_tokens` | Tokens the router's classifier read |
+| `ambit.classifier.output_tokens` | Tokens the router's classifier wrote |
+| `ambit.promptGuard` | What the prompt guard did, as `phase:guard:action`, never the matched text |
+| `ambit.accessMode` | `enforce` or `audit` |
+| `ambit.rulesVersion` | The version of the AccessRules that judged the call |
+| `ambit.wouldRefuse` | In audit-only mode: the rules would have refused the call |
+| `ambit.wouldRefuseTool` | In audit-only mode: the rules would have refused the tool |
+| `ambit.refusal` | The reason code of a refused call |
+| `ambit.limit` | The Budget limit a 429 hit |
+| `ambit.limit_group` | The group of that limit |
+| `ambit.session.client` | The client session, 16 hex characters of a SHA-256 hash |
+| `ambit.session.mcp` | The MCP session, 16 hex characters of a SHA-256 hash |
+| `ambit.request_bytes` | The `Content-Length` of the request |
+| `ambit.compress.type` | Compression record: the type of the text |
+| `ambit.compress.mode` | The mode |
+| `ambit.compress.part` | The index of the text in the result |
+| `ambit.compress.bytes_in` | Bytes before |
+| `ambit.compress.bytes_out` | Bytes after |
+| `ambit.compress.omitted` | The number of cuts |
+| `ambit.masking.method` | Masking record: the MCP method |
+| `ambit.masking.count` | How many places were masked |
+| `ambit.injection.rule` | Injection record: the rule name |
+| `ambit.injection.mode` | The mode |
+| `ambit.injection.action` | `found`, `masked` or `rejected` |
+| `ambit.withheld.method` | Withheld record: the MCP method |
+| `ambit.withheld.reason` | Why the result was withheld |
+| `ambit.refusal.area` | Refusal record: where the refusal happened |
+| `ambit.refusal.route` | The console route |
+| `ambit.refusal.status` | The HTTP status the caller got |
+| `ambit.refusal.client` | The OAuth client ID |
+| `ambit.refusal.source` | The caller's address |
+| `ambit.refusal.suppressed` | How many records of the same kind were left out |
+| `ambit.actor` | The person who acted (email) |
+| `ambit.actor.role` | Their console role |
+| `ambit.rulesHash` | Access snapshot: SHA-256 of the AccessRules |
+| `ambit.snapshot.accessMode` | `enforce` or `audit` |
+| `ambit.app.action` | App approval record: what happened |
+| `ambit.app.request` | The `ServerRequest` name |
+| `ambit.app.requested_by` | Who asked |
+| `ambit.app.image` | The image of the requested server |
+| `ambit.app.url` | The address of the requested server |
+| `ambit.app.pull_request` | The pull request of a GitOps approval |
+| `ambit.app.tools` | The tools approved (a JSON array) |
+| `ambit.app.dropped_approvals` | How many old approvals were dropped |
+| `ambit.app.refused_reason` | The reason code of a refused attempt |
+| `ambit.test.action` | Console test record: the action |
+| `ambit.test.created` | Whether a test key was made |
+| `ambit.test.key_deleted` | Whether it was deleted |
+| `ambit.test.key_id` | The test key ID |
+| `ambit.test.object` | The tested object |
+| `ambit.test.outcome` | The outcome |
+| `ambit.test.reason` | The reason code |
+| `ambit.test.tool` | The tested tool |
+
+The resource attributes that are sent (every other resource attribute is removed):
+
+| Field | What it holds |
+|---|---|
+| `service.name` | The sender (`ambit-guard` and so on, or the gateway) |
+| `service.namespace` | Its namespace |
+
+### What is never sent
+
+- Prompts, answers, tool arguments and tool results. They are not in the audit records at all.
+- Any field that is not in the table above, at any level: the record, the resource, the scope and the body. This includes fields that hold text a person or the gateway wrote: the error text (`error`), the URL path (`url.path`), the reason text of a router (`ambit.routeReason`), the comment of an app request (`ambit.app.comment`) and the first characters of an invalid key (`ambit.key_prefix`).
+- The mark that a call was inside a capture window. It is for admins in the console and is not exported.
+- Raw session IDs: the session fields are hashes (see [Session fields in the record](#session-fields-in-the-record)).
+
+A receiver therefore gets who (email, groups, key ID), what (server, tool, model, route), the outcome (status, reason, error code), sizes, and the session hashes. The email and the address of a caller are personal data: see [Compliance](compliance.md#records-that-leave-the-cluster).
+
+### When the receiver is slow or down
+
+A slow or dead receiver never blocks or drops the path to ClickHouse. The export has its own pipeline and its own queue of `queueBytes` (8 MiB by default). The queue holds batches while the receiver is slow or a send is tried again. When it is full, the collector drops new batches **of the export only** and counts them: `otelcol_exporter_enqueue_failed_log_records_total` with `exporter="otlp/export"` (or `otlphttp/export`), and `otelcol_exporter_send_failed_log_records_total` for batches that failed after the retries. The export is therefore best effort, like the rest of the audit path: a missing record at your receiver does not prove that nothing happened, and ClickHouse has the full record.
+
+The collector has one memory limit of 256 MiB (`evidence.collector.resources`), shared by both paths. The export queue lives in that memory. In the test, a burst of 60 MiB of records, with a receiver that never answers, took the collector to between 190 and 240 MiB at its peak in several runs; the same burst without the export took it to between 170 and 205 MiB. So the burst itself is the main cost, and the export adds up to `queueBytes` and some working memory on top. Above 75% of the limit (192 MiB) the `memory_limiter` refuses new records for both paths: the gateway then sees a failed send and the alert `AmbitAuditLogsDropped` fires (see [Alerts](alerts.md)). The default limit is not changed, because the export is off by default. **When you turn the export on, set `evidence.collector.resources.limits.memory` to `384Mi`**, and raise it by the same amount if you raise `queueBytes`. The test `test/collector-export.sh` runs a receiver that is down for 60 seconds, and a receiver that never answers with more records than the queue holds: ClickHouse got every accepted record, the collector did not restart and stayed below its limit.
+
 ## Sessions (experimental)
 
 A **session** is the calls of one actor on one entrance that belong together. The two Sessions endpoints are **experimental in 0.8.x**: a later release may change them, with a note in the release notes, as for the [agent API](agents.md#public-api-experimental). They need `evidence.enabled: true` and are for admins only, like `GET /api/audit`.

@@ -1,3 +1,7 @@
+{{- if include "ambit.export.enabled" . }}{{ with .Values.evidence.export.otlp }}
+{{- if not $.Values.evidence.enabled }}{{ fail "evidence.export.otlp.enabled needs evidence.enabled=true (the export is a copy of the audit records)" }}{{ end }}
+{{- if not .endpoint }}{{ fail "evidence.export.otlp.enabled needs evidence.export.otlp.endpoint" }}{{ end }}
+{{- end }}{{ end }}
 {{- if .Values.evidence.enabled }}
 {{- $config := tpl (.Files.Get "files/otel-collector.yaml") . }}
 apiVersion: v1
@@ -30,6 +34,15 @@ spec:
           env:
             - name: CLICKHOUSE_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ include "ambit.clickhouse.passwordSecret" . }}, key: password } }
+            {{- if include "ambit.export.enabled" . }}
+            {{- with .Values.evidence.export.otlp }}
+            # Header values come from Secrets that already exist; the config file holds only the variable name.
+            {{- range $i, $h := .headers }}
+            - name: AMBIT_EXPORT_HEADER_{{ $i }}
+              valueFrom: { secretKeyRef: { name: {{ $h.secret | quote }}, key: {{ $h.key | quote }} } }
+            {{- end }}
+            {{- end }}
+            {{- end }}
           ports: [{ name: otlp, containerPort: 4317 }, { name: metrics, containerPort: 8888 }, { name: health, containerPort: 13133 }]
           # Not ready until the pipelines run; until then the gateway's records would be lost (helm --wait waits for this).
           readinessProbe: { httpGet: { path: /, port: health }, periodSeconds: 2 }
@@ -40,10 +53,16 @@ spec:
             {{- if include "ambit.clickhouse.ca" . }}
             - { name: clickhouse-ca, mountPath: /etc/ambit/clickhouse-ca, readOnly: true }
             {{- end }}
+            {{- if and (include "ambit.export.enabled" .) .Values.evidence.export.otlp.tls.caSecret }}
+            - { name: export-ca, mountPath: /etc/ambit/export-ca, readOnly: true }
+            {{- end }}
       volumes:
         - { name: config, configMap: { name: ambit-otel-collector } }
         {{- with include "ambit.clickhouse.ca" . }}
         - { name: clickhouse-ca, secret: { secretName: {{ . }}, items: [{ key: ca.crt, path: ca.crt }] } }
+        {{- end }}
+        {{- if and (include "ambit.export.enabled" .) .Values.evidence.export.otlp.tls.caSecret }}
+        - { name: export-ca, secret: { secretName: {{ .Values.evidence.export.otlp.tls.caSecret | quote }}, items: [{ key: ca.crt, path: ca.crt }] } }
         {{- end }}
 ---
 # The OTLP port takes records from Ambit's own senders only: the gateways' access logs, and the guard, the controller, the console

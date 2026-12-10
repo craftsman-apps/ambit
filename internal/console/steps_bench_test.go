@@ -361,3 +361,51 @@ func TestStepsBackfillCost(t *testing.T) {
 		t.Errorf("30 days of 1 million calls take %v, over %v: lower stepsBackfillDays (for example to 7)", (30 * perMillion).Round(time.Second), benchBackfill30d)
 	}
 }
+
+// TestMostRefusedQueryCost measures the Most refused card (package P4) on the database that TestSessionsQueryCost seeded
+// (AMBIT_STEPS_BENCH_SEEDED=1): its two queries for 7 and 30 days, three runs each (the first is cold), with the memory and the rows
+// read of each query from system.query_log. The card runs on every load of the Sessions page, next to the list. It cuts all the
+// sessions of its period like the list by agent run does, so it is compared with that list's limits. The seed has 7 days of calls, and
+// 30 days of cron-agent, so the 30-day figures are not for a 30-day volume.
+func TestMostRefusedQueryCost(t *testing.T) {
+	if os.Getenv("AMBIT_SAVINGS_BENCH") != "1" || os.Getenv("AMBIT_STEPS_BENCH_SEEDED") != "1" {
+		t.Skip("AMBIT_SAVINGS_BENCH and AMBIT_STEPS_BENCH_SEEDED are not 1")
+	}
+	ctx := context.Background()
+	a := OpenAudit(ClickHouse{Addr: os.Getenv("AMBIT_TEST_CLICKHOUSE_ADDR"), User: os.Getenv("AMBIT_TEST_CLICKHOUSE_USER"), Password: os.Getenv("AMBIT_TEST_CLICKHOUSE_PASSWORD"), Database: "steps_bench"})
+	t.Cleanup(func() { a.DB.Close() })
+	seedStepsCron(t, a)
+	mux := stepsMux(a)
+	start := time.Now().Add(-2 * time.Second)
+	for _, period := range []string{"7d", "30d"} {
+		var ds []time.Duration
+		for i := 0; i < 3; i++ {
+			r := httptest.NewRequest("GET", "/api/sessions/most-refused?period="+period, nil)
+			rec := httptest.NewRecorder()
+			t0 := time.Now()
+			mux.ServeHTTP(rec, r)
+			d := time.Since(t0)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s: %d %s", period, rec.Code, rec.Body)
+			}
+			ds = append(ds, d)
+		}
+		t.Logf("RESULT most refused %s: median %v, runs %v", period, medianOf(ds).Round(time.Millisecond), ds)
+	}
+	if _, err := a.DB.ExecContext(ctx, "SYSTEM FLUSH LOGS"); err != nil {
+		t.Logf("system.query_log is not readable by this user: %v", err)
+		return
+	}
+	qr, err := a.DB.QueryContext(ctx, `SELECT read_rows, read_bytes, memory_usage, query_duration_ms FROM system.query_log
+WHERE type = 'QueryFinish' AND log_comment = 'ambit-most-refused' AND event_time >= toDateTime(`+strconv.FormatInt(start.Unix(), 10)+`) ORDER BY event_time_microseconds`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer qr.Close()
+	for qr.Next() {
+		var rr, rb, mem uint64
+		var ms uint32
+		_ = qr.Scan(&rr, &rb, &mem, &ms)
+		t.Logf("QUERYLOG read_rows %9d read_bytes %11d memory %11d %5d ms", rr, rb, mem, ms)
+	}
+}

@@ -1,0 +1,98 @@
+// The Tool health and Most refused cards of the Sessions page (0.8.0, P4): the answers of GET /api/sessions/tool-health and
+// GET /api/sessions/most-refused (docs/usage.md#tool-health-and-most-refused-sessions-page) and the pure rules of the two cards.
+// Relative imports end in .ts because `node --test` cannot resolve the @/ alias.
+import { refusalText } from "./audit-call.ts";
+import { keyShaped } from "./usage.ts";
+import { num, STEP_FILTERS } from "./sessions.ts";
+
+// ---- The answers of the API ----
+
+export type ToolHealthRow = {
+  server: string; tool: string; calls: number; failed: number; refused: number; over2s: number; over10s: number; peopleAffected: number;
+  failedShare: number; refusedShare: number; over2sShare: number; over10sShare: number; address: string;
+};
+export type ToolHealthAnswer = {
+  from: string; to: string; days: number; countedSince: string; filters: string; top: number;
+  totals: { tools: number; calls: number; failed: number }; tools: ToolHealthRow[];
+};
+export type MostRefusedRow = {
+  target: "tool" | "model" | string; server: string; tool: string; model: string; reason: string; refused: number; people: number; sessions: number; address: string;
+};
+export type MostRefusedAnswer = { from: string; to: string; days: number; since: string; filling: boolean; top: number; refused: number; rows: MostRefusedRow[] };
+
+// ---- Words ----
+
+// The days a card counted: both cards count whole UTC days ("to" is not included).
+export function daysWords(from: string, to: string): string {
+  const a = from.slice(0, 10), last = new Date(Date.parse(to.slice(0, 10)) - 86_400_000).toISOString().slice(0, 10);
+  return a === last ? `${a} (UTC day)` : `${a} to ${last} (UTC days)`;
+}
+
+// Fewer calls than this and a percentage says more than the numbers know: 1 failed call of 1 is not "100 %". The card writes "1 of 1".
+export const SMALL = 20;
+export const isSmall = (calls: number) => calls < SMALL;
+// "12.0 %", "under 0.1 %" for a share above zero that rounds to nothing, "0 %".
+export function percent(count: number, calls: number): string {
+  if (!(count > 0) || !(calls > 0)) return "0 %";
+  const p = (count / calls) * 100;
+  return p < 0.05 ? "under 0.1 %" : `${(Math.round(p * 10) / 10).toFixed(1)} %`;
+}
+// "87 of 725 (12.0 %)" and, for a tool with few calls, only "1 of 1".
+export const shareWords = (count: number, calls: number) => (isSmall(calls) ? `${num(count)} of ${num(calls)}` : `${num(count)} of ${num(calls)} (${percent(count, calls)})`);
+
+// The words of a refusal reason: the same as Audit for the gateway's codes, and words for the two reasons that come from other records.
+export function reasonWords(code: string): string {
+  if (code === "") return "No reason was recorded";
+  if (code === "budget-limit") return "A Budget limit was reached";
+  if (code === "prompt-guard") return "The prompt guard refused the request";
+  return Object.hasOwn(refusalText, code) ? refusalText[code] : code;
+}
+
+// ---- Bars ----
+
+// The largest share among the tools with enough calls; the bars of the four shares are scaled to it (a tool with 1 call and 1 failure would
+// otherwise make every other bar a line). A bar never goes past the full track. 0.01 when no tool has enough calls: the bars then read as "not on this scale".
+export function shareScale(rows: ToolHealthRow[]): number {
+  const m = Math.max(0, ...rows.filter((r) => !isSmall(r.calls)).flatMap((r) => [r.failedShare, r.refusedShare, r.over2sShare, r.over10sShare]));
+  return m > 0 ? m : 0.01;
+}
+export const maxCalls = (rows: { calls: number }[]) => Math.max(0, ...rows.map((r) => r.calls));
+
+// ---- Rows that open the Sessions list ----
+
+// A row's address ("/sessions?...") as the search of the Sessions page. null when it does not hold what the page accepts: a value that looks like a
+// key is never put in an address, so such a row is shown as text.
+const ALLOWED = new Set(["from", "to", "outcome", "reason", ...STEP_FILTERS]);
+export function rowSearch(address: string): Record<string, string> | null {
+  if (!address.startsWith("/sessions?")) return null;
+  const out: Record<string, string> = {};
+  for (const [k, v] of new URLSearchParams(address.slice("/sessions?".length))) {
+    if (!ALLOWED.has(k) || keyShaped(v)) return null;
+    out[k] = v;
+  }
+  return out;
+}
+
+// A call's model is the name the client asked for or the provider's model id; an access rule lists the Model by its own name. Both are matched.
+const modelOf = (models: Known["models"], called: string) => models?.find((m) => m.name === called) ?? models?.find((m) => m.model === called);
+
+// What "Add a rule" opens: the new-rule form with the server and the one tool, or the Model (by its own name).
+export function ruleSearch(r: Pick<MostRefusedRow, "target" | "server" | "tool" | "model">, known: Known): { server?: string; tool?: string; model?: string } {
+  return r.target === "model" ? { model: modelOf(known.models, r.model)?.name } : { server: r.server, tool: r.tool };
+}
+
+// Which buttons a Most refused row has. Both are for admins (the page is admin only; a viewer never sees them). A tool of a server that Ambit has can
+// get a rule when the server lists the tool; a server that Ambit does not have can be requested; a model that Ambit has can get a rule. Names are
+// read as they are: nothing is guessed. `servers` and `models` are undefined until they are loaded: no button yet.
+export type Known = { servers?: { name: string; tools: { name: string }[] }[]; models?: { name: string; model?: string }[] };
+// An access rule does not change a Budget stop or a prompt-guard refusal, so those rows get no "Add a rule".
+const NO_RULE_FIX = new Set(["budget-limit", "prompt-guard"]);
+export function actions(role: string | undefined, r: Pick<MostRefusedRow, "target" | "server" | "tool" | "model"> & { reason?: string }, known: Known): { rule: boolean; request: boolean } {
+  const none = { rule: false, request: false };
+  if (role !== "admin") return none;
+  const fixable = !NO_RULE_FIX.has(r.reason ?? "");
+  if (r.target === "model") return { rule: fixable && !!modelOf(known.models, r.model), request: false };
+  if (!known.servers) return none;
+  const s = known.servers.find((x) => x.name === r.server);
+  return s ? { rule: fixable && s.tools.some((t) => t.name === r.tool), request: false } : { rule: false, request: true };
+}

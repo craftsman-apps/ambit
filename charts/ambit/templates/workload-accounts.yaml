@@ -258,9 +258,10 @@ spec:
 # (ToolHive v0.51.4 names; the operator makes the proxy's own Service, mcp-<server>-proxy), which select app=<server>, are of type
 # ClusterIP (or NodePort, which ToolHive uses for a host port) and have no externalIPs. ToolHive makes each of these two Services
 # with the StatefulSet as its owner; a Service that another object owns is not touched. The operator's own account is never taken
-# for a proxy account, also when its name ends in -proxy-runner. A server whose name ends in -proxy or -headless has no proxy
-# account here: the names of its Services would collide with those of another server. The Secrets that the StatefulSet uses are
-# limited by policy 6. The old object of an update or delete is checked as well as the new one.
+# for a proxy account, also when its name ends in -proxy-runner. The proxy of a server whose name ends in -proxy or -headless may
+# not make Services: their names would collide with those of another server. The Secrets that the StatefulSet uses are limited by
+# policy 6. The pod labels of the old StatefulSet are checked as well as those of the new one, so that a proxy cannot change or
+# delete a workload that has other labels.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -309,10 +310,12 @@ spec:
       expression: object.spec.?type.orValue("ClusterIP")
     - name: svcExternalIPs
       expression: has(object.spec.externalIPs)
+    - name: newMetas
+      expression: >-
+        request.operation == "DELETE" ? [] : [object.spec.template.metadata]
     - name: podMetas
       expression: >-
-        (request.operation == "DELETE" ? [] : [object.spec.template.metadata]) +
-        (request.operation == "CREATE" ? [] : [oldObject.spec.template.metadata])
+        variables.newMetas + (request.operation == "CREATE" ? [] : [oldObject.spec.template.metadata])
   validations:
     - expression: >-
         !variables.proxy || request.kind.kind == "PodAttachOptions" ||
@@ -320,9 +323,9 @@ spec:
         ["mcp-" + variables.server, "mcp-" + variables.server + "-headless"] : [variables.server])
       message: "the account of an MCP server proxy may create or change only the StatefulSet named like its server and the Services mcp-<server> and mcp-<server>-headless"
     - expression: >-
-        !variables.proxy || request.kind.kind == "PodAttachOptions" ||
+        !variables.proxy || request.kind.kind != "Service" ||
         (!variables.server.endsWith("-proxy") && !variables.server.endsWith("-headless"))
-      message: "the account of an MCP server proxy does not exist for a server whose name ends in -proxy or -headless"
+      message: "the account of an MCP server proxy may not make Services for a server whose name ends in -proxy or -headless"
     - expression: >-
         !variables.proxy || request.kind.kind != "PodAttachOptions" ||
         (request.name.startsWith(variables.server + "-") &&
@@ -337,8 +340,8 @@ spec:
     - expression: >-
         !variables.proxy || request.kind.kind != "StatefulSet" ||
         variables.podMetas.all(m, m.?labels.orValue({}).all(k, k == "app" || k == "toolhive" || k.startsWith("toolhive-")) &&
-        m.?labels.orValue({})[?"app"].orValue("") == variables.server &&
-        m.?annotations.orValue({}).all(k, k in ["kubectl.kubernetes.io/restartedAt", "toolhive.stacklok.dev/mcpserver-generation"]))
+        m.?labels.orValue({})[?"app"].orValue("") == variables.server) &&
+        variables.newMetas.all(m, m.?annotations.orValue({}).all(k, k in ["kubectl.kubernetes.io/restartedAt", "toolhive.stacklok.dev/mcpserver-generation"]))
       message: "the pods of an MCP server may carry only the label app=<server>, ToolHive's toolhive labels and ToolHive's two annotations"
     - expression: >-
         !variables.proxy || request.kind.kind != "Service" || request.operation == "DELETE" ||
@@ -369,8 +372,8 @@ spec:
 # no other kind of volume than emptyDir, configMap, downwardAPI and projected (without a Secret source). Policy 5 limits what else
 # the proxy account may create. A proxy account whose MCPServer does not exist is not limited by this policy (the binding allows
 # a missing parameter; a missing parameter has to be allowed, or no StatefulSet could start before its MCPServer). The policy is
-# rendered only with mcp.enabled: it needs the MCPServer CRD, and without it the API server would refuse every StatefulSet in the
-# namespaces above.
+# rendered only with mcp.enabled: it needs the MCPServer CRD, and without it the API server refuses every StatefulSet write in the
+# cluster (it looks up the parameter kind before it looks at the namespace).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -409,12 +412,13 @@ spec:
   validations:
     - expression: >-
         !variables.proxy || params.metadata.name != variables.server || (
+        size(variables.podSpec.?imagePullSecrets.orValue([])) == 0 &&
         variables.podSpec.?volumes.orValue([]).all(v, has(v.emptyDir) || has(v.configMap) || has(v.downwardAPI) ||
         (has(v.projected) && v.projected.?sources.orValue([]).all(s, has(s.configMap) || has(s.downwardAPI) || has(s.serviceAccountToken) || has(s.clusterTrustBundle)))) &&
         variables.containers.all(c, c.?envFrom.orValue([]).all(e, !has(e.secretRef)) &&
         c.?env.orValue([]).all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) ||
-        params.spec.?secrets.orValue([]).exists(s, s.name == e.valueFrom.secretKeyRef.name && s.key == e.valueFrom.secretKeyRef.key))))
-      message: "the StatefulSet of an MCP server may take only the Secret keys that its MCPServer names in spec.secrets, and has only emptyDir, configMap, downwardAPI and projected volumes (without a Secret source)"
+        params.?spec.?secrets.orValue([]).exists(s, s.name == e.valueFrom.secretKeyRef.name && s.key == e.valueFrom.secretKeyRef.key))))
+      message: "the StatefulSet of an MCP server may take only the Secret keys that its MCPServer names in spec.secrets, has no imagePullSecrets, and has only emptyDir, configMap, downwardAPI and projected volumes (without a Secret source)"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

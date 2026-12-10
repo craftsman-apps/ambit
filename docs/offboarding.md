@@ -89,6 +89,8 @@ that an admin can move it to a new owner (`PUT /api/agents/{name}/owner`); then 
 
 Offboarding stops a person's access. It does not delete what Ambit already stored about their calls. With `evidence.enabled`, the person's emails and token subjects are in three places in ClickHouse, and all age out with `evidence.retention` (default one year):
 
+The console applies `evidence.retention` to these tables at each start, also to rows that are stored already: when you shorten it, the rows older than the new value are removed in the background soon after the console starts (see [Install](install.md#your-own-clickhouse-and-valkey) for the ClickHouse rights it needs). The Savings summary tables hold no email and follow `evidence.summaryRetention`.
+
 - the raw records, `otel.otel_logs` (email, subject and key ID in `LogAttributes`);
 - the [Usage](usage.md) summary table, `otel.ambit_calls_daily_v3` (columns `email`, `subject` and `key_id`). The three summary tables behind [Savings](savings.md) hold no email;
 - the [Sessions](audit.md#sessions-experimental) table, `otel.ambit_steps_v1`, with one row for each call (columns `email`, `key_id`, and `actor`, which is the agent, else the key ID, else the email, else the token subject). Its state table `ambit_steps_state_v1` holds no personal data.

@@ -391,6 +391,9 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if d, err := time.ParseDuration(cmp.Or(os.Getenv("AMBIT_EVIDENCE_RETENTION"), "8760h")); err == nil && d <= 0 {
+			audit.LogsRetentionOff = true
+		}
 		go audit.RunSummaries(ctx, days, callDays, 15*time.Second) // retries until the collector has created otel_logs
 	}
 	var appAudit *console.AppRecorder

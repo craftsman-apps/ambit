@@ -183,3 +183,16 @@ func TestRetentionWithoutGrantWarns(t *testing.T) {
 		}
 	}
 }
+
+// evidence.retention of zero or less: the collector gives otel_logs no TTL and it keeps everything; the console must not add one.
+func TestRetentionOffLeavesRawRecords(t *testing.T) {
+	a := retentionSeed(t)
+	a.LogsRetentionOff = true
+	before, _ := retentionRows(t, a, logsTable)
+	ttl := retentionTTLDays(t, a, logsTable)
+	a.EnforceRetention(context.Background(), 30, 1)
+	retentionSettled(t, a)
+	if after, _ := retentionRows(t, a, logsTable); after != before || retentionTTLDays(t, a, logsTable) != ttl {
+		t.Errorf("otel_logs changed: %d old rows before, %d after", before, after)
+	}
+}

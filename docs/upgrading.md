@@ -125,9 +125,9 @@ Upgrade `ambit-crds` first, then `ambit`, as always; `ambit upgrade` does both i
 
 ## To the release where `evidence.retention` reaches every table (0.8.0)
 
-Nothing to do. **The first start of the new console can remove stored rows.** Before, a changed `evidence.retention` was applied only to new rows, and only to some tables: the TTL of `otel_logs` was never changed after the collector created it, and the old rows of `ambit_calls_daily_v3` and `ambit_steps_v1` stayed on disk. Now, at each start and in the background, the console sets the retention of `otel_logs` too, and removes the rows that are older than the retention from `otel_logs`, `ambit_calls_daily_v3`, `ambit_steps_v1` and the three Savings summary tables. If you shortened `evidence.retention` earlier and nothing seemed to change, expect the old rows to go after this upgrade (they were already past your retention). If you want to keep them, export them first (**Settings → Evidence export**) or raise `evidence.retention` before you upgrade.
+Nothing to do. **The first start of the new console can remove stored rows.** Before, a changed `evidence.retention` was applied only to new rows, and only to some tables: the TTL of `otel_logs` was never changed after the collector created it, and the old rows of `ambit_calls_daily_v3` and `ambit_steps_v1` stayed on disk. Now, at each start and in the background, the console sets the retention of `otel_logs` too, and removes the rows that are older than the retention from `otel_logs`, `ambit_calls_daily_v3`, `ambit_steps_v1` and the three Savings summary tables. If you shortened `evidence.retention` earlier and nothing seemed to change, expect the old rows to go after this upgrade (they were already past your retention). If you want to keep them, export them first (**Settings → Evidence export**) before you upgrade.
 
-With an external ClickHouse the user needs `ALTER MODIFY TTL`, `ALTER DELETE` and `ALTER DROP PARTITION`; without them the console logs a warning and the old rows stay. See [Install](install.md#your-own-clickhouse-and-valkey).
+With an external ClickHouse the user needs `ALTER MODIFY TTL` and `ALTER DELETE`; without them the console logs a warning and the old rows stay. See [Install](install.md#your-own-clickhouse-and-valkey).
 
 ## To the release with the Sessions API (0.8.0)
 

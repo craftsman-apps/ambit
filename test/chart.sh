@@ -378,6 +378,9 @@ assert r==[{'from':[{'podSelector':{'matchLabels':{'gateway.networking.k8s.io/ga
 fd=$(fdt) || { echo "FAIL chart: the front door values must render"; exit 1; }
 ! fdt --set frontDoor.service.externalTrafficPolicy=local >/dev/null 2>&1 || { echo "FAIL chart: a bad frontDoor.service.externalTrafficPolicy must fail the render"; exit 1; }
 [ "$fd" = "$(fdt --set frontDoor.service.externalTrafficPolicy=Local)" ] || { echo "FAIL chart: the default front door render must equal an explicit Local"; exit 1; }
+# with_fd runs a command with fd set for it only. A prefix assignment (fd=$x cmd) would put the render in the environment of uv, and one
+# environment string may not pass 128 KiB (E2BIG: "Argument list too long"); the front door render is about that size.
+with_fd() { local fd=$1; shift; "$@"; }
 check_fd() { uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
@@ -469,11 +472,11 @@ check_fd 'n=one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"][0]["f
 assert n==["ambit","ambit-public"], n' "front door: the public gateway may send its access log to the collector"
 # The load balancer defaults of the real thing (type LoadBalancer): the client address is kept and the source ranges are passed on.
 lb=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml -f test/frontdoor/values.yaml --set frontDoor.service.type=LoadBalancer --set 'frontDoor.service.loadBalancerSourceRanges={203.0.113.0/24}' --set 'frontDoor.service.annotations.service\.beta\.kubernetes\.io/aws-load-balancer-type=nlb')
-fd=$lb check_fd 'a=one("AgentgatewayParameters","ambit-public")["spec"]["service"]
+with_fd "$lb" check_fd 'a=one("AgentgatewayParameters","ambit-public")["spec"]["service"]
 assert a["spec"]["type"]=="LoadBalancer" and a["spec"]["externalTrafficPolicy"]=="Local" and a["spec"]["loadBalancerSourceRanges"]==["203.0.113.0/24"], a
 assert a["metadata"]["annotations"]=={"service.beta.kubernetes.io/aws-load-balancer-type":"nlb"}, a' "LoadBalancer: externalTrafficPolicy Local, source ranges and annotations reach the Service"
 pp=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml -f test/frontdoor/values.yaml --set frontDoor.clientAddress=proxyProtocol)
-fd=$pp check_fd 'p=one("AgentgatewayPolicy","ambit-public-proxy-protocol")["spec"]
+with_fd "$pp" check_fd 'p=one("AgentgatewayPolicy","ambit-public-proxy-protocol")["spec"]
 assert p["frontend"]["proxyProtocol"]=={"mode":"Strict","version":"All"}, p
 e=one("AgentgatewayPolicy","ambit-public-source-limit")["spec"]["traffic"]["extAuth"]["http"]
 assert "string(source.address)" in e["body"], e' "clientAddress proxyProtocol: the Gateway requires the PROXY protocol"

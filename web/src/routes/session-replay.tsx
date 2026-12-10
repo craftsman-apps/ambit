@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { ApiError, useMe } from "@/api";
 import { Crumbs, DetailSkeleton, ErrorWithRetry, Facts, TitleHeading } from "@/components/detail";
+import { CaptureNotice, ContentPanel, DownloadContent } from "@/components/capture-content";
 import { Shell } from "@/components/shell";
 import { Button } from "@/components/ui/button";
 import { Badge, LockBadge, MiniBar, Strip, Swatch } from "@/components/viz";
@@ -109,6 +110,7 @@ function Replay({ a, seg, all, busy, setAll }: { a: Answer; seg: string; all: bo
   const maxMs = Math.max(0, ...a.steps.map((s) => s.durationMs)), maxTok = Math.max(0, ...a.steps.map((s) => s.inputTokens + s.outputTokens));
   const segs = strip(a.steps);
   const title = valueLabel(a.group, a.value);
+  const windows = [...new Set(a.steps.filter((s) => s.captured && s.captureWindow).map((s) => s.captureWindow as string))];
 
   // The link is this page's own address: the group, the value, the start time and the switch. It never holds a key value (a key ID may be there).
   const copy = async () => {
@@ -139,10 +141,11 @@ function Replay({ a, seg, all, busy, setAll }: { a: Answer; seg: string; all: bo
         ]} />
       </div>
 
-      {/* P6: the lock notice of the capture window (scope, who started it, delete date) renders here. */}
+      {windows.length > 0 && <CaptureNotice windows={windows} />}
 
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2" data-testid="replay-actions">
-        {/* P6: the "Download content" button renders here, before Copy link. */}
+        {windows.map((w) => <DownloadContent key={w} window={w} session={`${a.group}/${seg}/${a.start}`} label="Download content"
+          steps={`${num(own.filter((s) => s.captureWindow === w).length)} of ${num(own.length)} steps have content`} />)}
         <Button type="button" variant="outline" className="w-auto" onClick={copy}>Copy link</Button>
         <label className="flex items-center gap-2 max-md:min-h-11">
           <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} className="size-4 accent-[var(--color-accent)]" data-testid="replay-all" />
@@ -218,7 +221,7 @@ function StepItem({ s, start, maxMs, maxTok }: { s: Step; start: string; maxMs: 
         </div>
         {why && <p className="text-small text-bad" data-testid="step-why">{why}{s.refusal && <> <Badge tone="bad">{s.refusal}</Badge></>}</p>}
         {!why && withheld && <p className="text-small text-warn">{withheld}</p>}
-        {/* P6: the captured content of this step opens here, in place (text only, never HTML). */}
+        {s.captured && s.captureWindow && s.spanId && <ContentPanel window={s.captureWindow} step={s.spanId} />}
       </div>
     </li>
   );

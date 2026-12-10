@@ -33,6 +33,7 @@ export type Step = {
   outcome: "ok" | "refused" | "failed" | "would-refuse" | "other" | string; refusal: string; limit: string; status: string; mcpErrorCode: number; promptGuard: string;
   durationMs: number; inputTokens: number; outputTokens: number; requestBytes: number; callId: string; spanId: string; inSession?: boolean; guard?: StepGuard;
   captured?: boolean; // content was stored for this call (P5, P6, P7)
+  captureWindow?: string; // the window that holds the content (only when captured)
 };
 export type SessionAnswer = { group: string; value: string; start: string; end: string; all: boolean; truncated: boolean; steps: Step[] };
 

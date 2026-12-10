@@ -260,7 +260,7 @@ if [[ "${SAVINGS_BENCH:-}" == 1 ]]; then
   scratch savings_bench; scratch savings_bench_card; scratch steps_bench
   gotest savings_bench '^(TestQueryCost|TestSummaryCardinality)$' AMBIT_SAVINGS_BENCH=1 2>&1 | grep -E '^(--- |ok|FAIL|PASS)|seeded|rows|groups:' || true
   # the Sessions list and replay (design 2.5 limits) and the copy of the backfill; each seeds its own database (steps_bench)
-  gotest steps_bench '^TestSessionsQueryCost$' AMBIT_SAVINGS_BENCH=1 2>&1 | grep -E '^(--- |ok|FAIL|PASS)|RESULT|QUERYLOG|seeded|rows' || true
+  gotest steps_bench '^TestSessionsQueryCost$' AMBIT_SAVINGS_BENCH=1 2>&1 | grep -E '^(--- |ok|FAIL|PASS)|RESULT|QUERYLOG|seeded|rows|ERROR|_test\.go:[0-9]+: [A-Za-z]' || true
   gotest steps_bench '^TestStepsBackfillCost$' AMBIT_SAVINGS_BENCH=1 AMBIT_STEPS_BENCH_SEEDED=1 2>&1 | grep -E '^(--- |ok|FAIL|PASS)|RESULT' || true
   gotest steps_bench '^TestMostRefusedQueryCost$' AMBIT_SAVINGS_BENCH=1 AMBIT_STEPS_BENCH_SEEDED=1 2>&1 | grep -E '^(--- |ok|FAIL|PASS)|RESULT|QUERYLOG' || true
   ch "SYSTEM FLUSH LOGS" >/dev/null

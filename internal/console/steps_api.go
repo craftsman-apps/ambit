@@ -774,15 +774,12 @@ func (a *Audit) sessionsWide(ctx context.Context, by string, g sessionGroup, fro
 		lo += n
 	}
 	parts := make([][]SessionRow, len(runs))
-	var eg errgroup.Group
+	eg, ectx := errgroup.WithContext(ctx) // the first error is kept, then the others are cancelled: the error that is returned is the real one
 	eg.SetLimit(sessionsDetailParallel)
-	ectx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	for i, r := range runs {
 		eg.Go(func() error {
 			rows, err := a.sessionsDetail(ectx, by, g, keys[r.lo:r.hi], r.hashed)
 			if err != nil {
-				cancel() // the others are not needed
 				return err
 			}
 			parts[i] = rows

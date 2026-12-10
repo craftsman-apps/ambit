@@ -112,7 +112,7 @@ check_installed() {
   [[ $want == baseline ]] || fail "$1: the release namespace has Pod Security level '$want', not baseline"
   want=$(kubectl get ns "$GRANTS" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')
   [[ $want == baseline ]] || fail "$1: the grants namespace has Pod Security level '$want', not baseline"
-  for p in ambit-mcpserver-pod-settings ambit-router-scale-only ambit-component-accounts; do
+  for p in ambit-mcpserver-pod-settings ambit-router-scale-only ambit-component-accounts ambit-workload-host-settings; do
     kubectl get validatingadmissionpolicy "$p" >/dev/null || fail "$1: policy $p is missing"
     kubectl get validatingadmissionpolicybinding "$p" >/dev/null || fail "$1: binding $p is missing"
     [[ -z $(kubectl get validatingadmissionpolicy "$p" -o jsonpath='{.status.typeChecking.expressionWarnings}') ]] || fail "$1: policy $p has type-checking warnings"
@@ -120,7 +120,7 @@ check_installed() {
   kubectl -n "$NS" get deploy,sts -o name | while read -r o; do
     kubectl -n "$NS" rollout status "$o" --timeout=300s >/dev/null || fail "$1: $o is not ready"
   done
-  pass "$1: both namespaces have Pod Security level baseline; the three policies exist; every Deployment and StatefulSet is ready"
+  pass "$1: both namespaces have Pod Security level baseline; the four policies exist; every Deployment and StatefulSet is ready"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -195,6 +195,8 @@ refusals() {
   allowed "$t 3o a person: Job as ambit-console" kubectl -n "$NS" create -f - <<<"$(workload Job wa-job ambit-console)"
   # The pod spec of a workload that runs as a component's account stays as it is for a service account of the namespace.
   refused "$t 3p a service account of the namespace: changes the image of the Deployment that runs as ambit-console" "$m3" as "$NS:wa-writer" -n "$NS" patch deploy wa-person --type merge -p '{"spec":{"template":{"spec":{"containers":[{"name":"c","image":"busybox:1.36"}]}}}}'
+  refused "$t 3v toolhive-operator: changes the pod template annotations of the Deployment that runs as ambit-console" "$m3" as "$NS:toolhive-operator" -n "$NS" patch deploy wa-person --type merge -p '{"spec":{"template":{"metadata":{"annotations":{"wa-test":"1"}}}}}'
+  refused "$t 3w toolhive-operator: moves the Deployment that runs as ambit-console to the account default with another image" "$m3" as "$NS:toolhive-operator" -n "$NS" patch deploy wa-person --type merge -p '{"spec":{"template":{"spec":{"serviceAccountName":"default","containers":[{"name":"c","image":"busybox:1.36"}]}}}}'
   allowed "$t 3q a person: a Pod that runs as ambit-console" kubectl -n "$NS" create -f - <<<"$(workload Pod wa-pod ambit-console)"
   refused "$t 3r a service account of the namespace: adds an ephemeral container to that Pod" "$m3" as "$NS:wa-writer" -n "$NS" patch pod wa-pod --subresource=ephemeralcontainers --type merge -p '{"spec":{"ephemeralContainers":[{"name":"dbg","image":"busybox"}]}}'
   # The gateway's account: only the agentgateway controller (which makes the gateway Deployments) may use it.
@@ -212,7 +214,7 @@ refusals() {
   rs_failure() { kubectl -n "$NS" get rs -l "app=$1" -o jsonpath='{.items[0].status.conditions[?(@.type=="ReplicaFailure")].message}'; }
   for i in 1 2; do
     spec=$priv; [[ $i == 2 ]] && spec=$hostp
-    as "$NS:toolhive-operator" -n "$NS" create -f - >/dev/null <<<"{apiVersion: apps/v1, kind: Deployment, metadata: {name: wa-ps$i}, spec: {replicas: 1, selector: {matchLabels: {app: wa-ps$i}}, template: {metadata: {labels: {app: wa-ps$i}}, spec: {$spec}}}}" ||
+    kubectl -n "$NS" create -f - >/dev/null <<<"{apiVersion: apps/v1, kind: Deployment, metadata: {name: wa-ps$i}, spec: {replicas: 1, selector: {matchLabels: {app: wa-ps$i}}, template: {metadata: {labels: {app: wa-ps$i}}, spec: {$spec}}}}" ||
       fail "$t 4: the Deployment itself must be accepted"
     wait_for 60 "rs_failure wa-ps$i | grep -q 'violates PodSecurity \"baseline'" || fail "$t 4: the pod of wa-ps$i was not refused by Pod Security baseline: $(rs_failure wa-ps$i)"
     [[ -z $(kubectl -n "$NS" get pods -l app=wa-ps$i -o name) ]] || fail "$t 4: a pod of wa-ps$i exists"
@@ -223,6 +225,30 @@ refusals() {
   allowed "$t 4f a person: an ordinary pod passes" kubectl -n "$NS" create -f - <<<"{apiVersion: v1, kind: Pod, metadata: {name: wa-ps6}, spec: {nodeSelector: {wa-test: never}, containers: [{name: c, image: busybox}]}}"
   kubectl -n "$NS" delete deploy wa-ps1 wa-ps2 --ignore-not-found >/dev/null; kubectl -n "$NS" delete pod wa-ps6 --ignore-not-found >/dev/null
   pass "$t 4: privileged, hostNetwork and hostPath pods are refused by Pod Security (baseline); an ordinary pod is not"
+
+  # 5 · host settings in the workloads that Ambit's accounts make: refused by the policy itself, with or without the namespace label.
+  local m5="may not start a pod with a privileged container, a host namespace, a host path, a host port or an added capability"
+  dep() { echo "{apiVersion: apps/v1, kind: Deployment, metadata: {name: wa-hs}, spec: {replicas: 0, selector: {matchLabels: {app: wa-hs}}, template: {metadata: {labels: {app: wa-hs}}, spec: {nodeSelector: {wa-test: never}, $1}}}}"; }
+  local plain='serviceAccountName: wa-own-account, containers: [{name: c, image: busybox, command: [sleep, "1"]}]'
+  local hs
+  host_cases() {
+    local u=$1 x=$2
+    refused "$t 5a$x $u: privileged container" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep "$priv")"
+    refused "$t 5b$x $u: hostPath volume" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep "$hostp")"
+    refused "$t 5c$x $u: hostNetwork" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep 'serviceAccountName: wa-own-account, hostNetwork: true, containers: [{name: c, image: busybox}]')"
+    refused "$t 5d$x $u: a host port" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep 'serviceAccountName: wa-own-account, containers: [{name: c, image: busybox, ports: [{containerPort: 80, hostPort: 80}]}]')"
+    refused "$t 5e$x $u: an init container with SYS_ADMIN" "$m5" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep 'serviceAccountName: wa-own-account, initContainers: [{name: i, image: busybox, securityContext: {capabilities: {add: [SYS_ADMIN]}}}], containers: [{name: c, image: busybox}]')"
+    allowed "$t 5f$x $u: an ordinary Deployment, and NET_BIND_SERVICE with drop ALL" as "$u" -n "$NS" create --dry-run=server -f - <<<"$(dep 'serviceAccountName: wa-own-account, containers: [{name: c, image: busybox, securityContext: {capabilities: {drop: [ALL], add: [NET_BIND_SERVICE]}}}]')"
+  }
+  host_cases "$NS:toolhive-operator" a
+  host_cases "$NS:wa-writer" b
+  refused "$t 5g a service account of the namespace: hostNetwork Pod" "$m5" as "$NS:wa-writer" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Pod, metadata: {name: wa-hs}, spec: {hostNetwork: true, containers: [{name: c, image: busybox}]}}"
+  # The same without the namespace label (plain Helm installs, older Argo CD files, other gateway namespaces).
+  kubectl label ns "$NS" pod-security.kubernetes.io/enforce- >/dev/null
+  host_cases "$NS:toolhive-operator" c
+  allowed "$t 5h a person: a privileged Pod is not limited by the policy (only by the label)" kubectl -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Pod, metadata: {name: wa-hs}, spec: {$priv}}"
+  kubectl label ns "$NS" pod-security.kubernetes.io/enforce=baseline >/dev/null
+  pass "$t 5: a service account of Ambit's namespaces starts no pod with host settings, also without the namespace label; ordinary workloads pass"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -243,6 +269,8 @@ YAML
   local sas; sas=$(kubectl -n "$NS" get pods -o jsonpath='{range .items[*]}{.metadata.name}={.spec.serviceAccountName}{"\n"}{end}' | grep '^wa-time' || true)
   [[ -n $sas ]] && ! grep -qE '=(ambit-|toolhive-operator)' <<<"$sas" || fail "$t: the MCP server's pods run as $sas"
   pass "$t: an MCP server started (ToolHive made its workloads under the policies and the Pod Security level): $(tr '\n' ' ' <<<"$sas")"
+  # The account that ToolHive made for this server's proxy may not make a workload that runs as another component's account.
+  refused "$t: the proxy account of the MCP server: StatefulSet as ambit-controller" "may not create or change a workload that runs as the account of an Ambit component" as "$NS:wa-time-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-ps-sts ambit-controller)"
   kubectl -n "$NS" delete server.$G wa-time --ignore-not-found >/dev/null
 
   # The LLM router: a ModelRouter of type LLM makes the controller scale ambit-router up; without one it goes back to 0.

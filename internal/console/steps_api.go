@@ -658,8 +658,10 @@ func (a *Audit) sessionsWide(ctx context.Context, by string, g sessionGroup, fro
 	// A step filter (server, tool, model, reason) holds when ONE step has all of them and the outcome (the same rule as sessions).
 	if cond := sf.cond(outcome); cond != "" {
 		flags = append(flags, cond)
-	} else if outcome == "refused" || outcome == "failed" {
-		flags = append(flags, "outcome = '"+outcome+"'")
+	} else if outcome == "refused" {
+		flags = append(flags, "outcome = 'refused'")
+	} else if outcome == "failed" {
+		flags = append(flags, "outcome = 'failed'")
 	}
 	if search != "" {
 		flags = append(flags, sessionsHitExpr)

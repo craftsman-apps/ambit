@@ -191,6 +191,7 @@ func TestSessionsQueryCost(t *testing.T) {
 	} else {
 		a = clickhouseTestDB(t, "steps_bench")
 		seedStepsBench(t, a)
+		waitForMerges(t, a) // the merges of 7 million records, then the insert of the cron agent
 		seedStepsCron(t, a)
 		if os.Getenv("AMBIT_STEPS_BENCH_SEED_ONLY") == "1" {
 			return

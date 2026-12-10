@@ -156,11 +156,13 @@ refusals() {
   # 2 · the router Deployment (only with the router on)
   if kubectl -n "$NS" get deploy ambit-router >/dev/null 2>&1; then
     local m2="may change only spec.replicas of ambit-router"
-    refused "$t 2a controller changes the account of ambit-router" "$m2" as "$NS:ambit-controller" -n "$NS" patch deploy ambit-router --type merge -p '{"spec":{"template":{"spec":{"serviceAccountName":"default"}}}}'
-    # to the account of a component, the component accounts policy refuses too (either message is a refusal by Ambit's policies)
+    # a change of the pod template or the account is refused by both policies (either message is a refusal by Ambit's policies)
+    refused "$t 2a controller changes the account of ambit-router" "ValidatingAdmissionPolicy 'ambit-" as "$NS:ambit-controller" -n "$NS" patch deploy ambit-router --type merge -p '{"spec":{"template":{"spec":{"serviceAccountName":"default"}}}}'
     refused "$t 2a2 controller changes the account of ambit-router to a component's" "ValidatingAdmissionPolicy 'ambit-" as "$NS:ambit-controller" -n "$NS" patch deploy ambit-router --type merge -p '{"spec":{"template":{"spec":{"serviceAccountName":"ambit-agentgateway"}}}}'
-    refused "$t 2b controller changes the pod template of ambit-router" "$m2" as "$NS:ambit-controller" -n "$NS" patch deploy ambit-router --type merge -p '{"spec":{"template":{"metadata":{"annotations":{"wa":"1"}}}}}'
+    refused "$t 2b controller changes the pod template of ambit-router" "ValidatingAdmissionPolicy 'ambit-" as "$NS:ambit-controller" -n "$NS" patch deploy ambit-router --type merge -p '{"spec":{"template":{"metadata":{"annotations":{"wa":"1"}}}}}'
     refused "$t 2c controller changes the strategy of ambit-router and scales it" "$m2" as "$NS:ambit-controller" -n "$NS" patch deploy ambit-router --type merge -p '{"spec":{"replicas":1,"strategy":{"type":"Recreate","rollingUpdate":null}}}'
+    refused "$t 2c2 controller changes the labels of the Deployment ambit-router" "$m2" as "$NS:ambit-controller" -n "$NS" patch deploy ambit-router --type merge -p '{"metadata":{"labels":{"wa":"1"}}}'
+    refused "$t 2c3 controller sets more replicas than routing.router.replicas" "$m2" as "$NS:ambit-controller" -n "$NS" patch deploy ambit-router --type merge -p '{"spec":{"replicas":1000}}'
     local cur; cur=$(kubectl -n "$NS" get deploy ambit-router -o jsonpath='{.spec.replicas}')
     allowed "$t 2d controller scales ambit-router" as "$NS:ambit-controller" -n "$NS" patch deploy ambit-router --type merge -p "{\"spec\":{\"replicas\":$((cur + 1))}}"
     allowed "$t 2e controller sets the replicas of ambit-router back" as "$NS:ambit-controller" -n "$NS" patch deploy ambit-router --type merge -p "{\"spec\":{\"replicas\":$cur}}"

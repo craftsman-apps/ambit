@@ -39,6 +39,8 @@ type CaptureWindows struct {
 	Client    client.Client
 	Namespace string
 	Settings  CaptureSettings
+	// Keys makes the key of each window before the window is Active (nil: no key is made; tests of the window logic only).
+	Keys *CaptureKeys
 	// Now is the clock (nil: time.Now).
 	Now func() time.Time
 
@@ -162,6 +164,11 @@ func (c *CaptureWindows) Start(ctx context.Context, req StartRequest) (*v1.Captu
 	}
 	if err := c.Client.Create(ctx, &w); err != nil {
 		return nil, err
+	}
+	if c.Keys != nil { // before Active: the controller and the receiver never see a window that has no key
+		if err := c.Keys.Provision(ctx, w.Name); err != nil {
+			return nil, fmt.Errorf("the key of window %s could not be made (the window stays inactive and is stopped within a minute): %w", w.Name, err)
+		}
 	}
 	w.Status.State = v1.CaptureActive
 	if err := c.Client.Status().Update(ctx, &w); err != nil {

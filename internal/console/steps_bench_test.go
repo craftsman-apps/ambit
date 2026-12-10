@@ -266,6 +266,25 @@ func TestSessionsQueryCost(t *testing.T) {
 			results = append(results, result{"list " + period + " by " + by, ds, limit})
 		}
 	}
+	// provider, server and tool for 7 days again, with what the console offers on them: a search and an outcome, the filters on one step, and the
+	// CSV (up to 10,000 sessions: the first query, then the detail queries one after another). Each is a request of its own with the limits of the list.
+	for _, by := range []string{"provider", "server", "tool"} {
+		for _, c := range []struct{ name, query string }{
+			{"search", "&q=user1&outcome=refused&limit=200"},
+			{"step filters", "&server=github&reason=no-rule&limit=200"},
+			{"csv", "&format=csv"},
+		} {
+			var ds []time.Duration
+			for i := 0; i < 3; i++ {
+				d, n := get("/api/sessions?period=7d&by="+by+c.query, fmt.Sprintf("steps-7d-%s-%s-%d", by, strings.ReplaceAll(c.name, " ", "-"), i))
+				ds = append(ds, d)
+				if i == 0 {
+					t.Logf("list 7d by %s, %s: %v (cold), %d bytes", by, c.name, d.Round(time.Millisecond), n)
+				}
+			}
+			results = append(results, result{"list 7d by " + by + ", " + c.name, ds, benchList7dOther})
+		}
+	}
 	// the session of 6 days is in the list of 7 days with all its steps and its guard records (one call in nine); a list of 24 hours has
 	// the part of it that is in those 24 hours (a session is cut at the period), so the page query of that list reads 24 hours for it
 	var long6 SessionsAnswer
@@ -319,7 +338,12 @@ func TestSessionsQueryCost(t *testing.T) {
 	cmpTo := time.Now().UTC()
 	for _, by := range []string{"provider", "server", "tool"} {
 		g := sessionGroups[by]
-		got, gotMore, err := a.sessions(ctx, by, g, cmpTo.Add(-7*24*time.Hour), cmpTo, "", "", sessionFilter{}, 200, 0)
+		var got []SessionRow
+		var gotMore bool
+		var err error
+		timed("steps-compare-"+by, func() {
+			got, gotMore, err = a.sessions(ctx, by, g, cmpTo.Add(-7*24*time.Hour), cmpTo, "", "", sessionFilter{}, 200, 0)
+		})
 		if err != nil {
 			t.Errorf("RESULT list 7 days by %s: %v", by, err)
 			continue
@@ -356,15 +380,22 @@ WHERE type = 'QueryFinish' AND log_comment IN ('ambit-sessions-list', 'ambit-ses
 	}
 	defer qr.Close()
 	suffix := map[string]string{"ambit-sessions-list": "", "ambit-sessions-replay": "", "ambit-sessions-detail": "-detail", "ambit-sessions-page": "-page"}
+	unmatched, unmatchedMem, matched := 0, uint64(0), 0
+	defer func() {
+		t.Logf("QUERYLOG %d lines matched a request; %d lines matched none (the reference queries and the seeding: not checked; the most memory of them %d bytes)", matched, unmatched, unmatchedMem)
+	}()
 	for qr.Next() {
 		var comment string
 		var at int64
 		var rr, rb, mem uint64
 		_ = qr.Scan(&comment, &at, &rr, &rb, &mem)
 		i := slices.IndexFunc(windows, func(w window) bool { return !time.UnixMicro(at).Before(w.from) && !time.UnixMicro(at).After(w.to) })
-		if i < 0 {
+		if i < 0 { // not a request of this test (the reference query of the comparison, a query of the seeding): its memory is not checked
+			unmatched++
+			unmatchedMem = max(unmatchedMem, mem)
 			continue
 		}
+		matched++
 		c := windows[i].name + suffix[comment]
 		t.Logf("QUERYLOG %-36s read_rows %9d read_bytes %11d memory %11d", c, rr, rb, mem)
 		if mem > benchMemoryMax {

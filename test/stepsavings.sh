@@ -253,6 +253,9 @@ grep -q -- "--- PASS: TestCardsToolHealthEqualsUsage" <<<"$out" || fail "3 card 
 scratch retention_test
 out=$(gotest retention_test '^TestRetention' 2>&1) || { gofail "$out"; fail "3 retention of stored rows on ClickHouse"; }
 grep -q -- "--- PASS: TestRetentionShorterRemovesOldRows" <<<"$out" || fail "3 retention tests did not run: $(tail -5 <<<"$out")"
+# #774: this test must have run and passed (a skip is not enough); its last line is shown.
+grep -q -- "--- PASS: TestRetentionLongerCancelsALaterDelete" <<<"$out" || fail "3 the test of a delete that is not done did not run or did not pass: $(tail -5 <<<"$out")"
+grep -- "ok: the unfinished delete" <<<"$out" | sed 's/^ *//'
 pass "3 summary views: equal to the Usage query, one all-groups row, router rows, guard records leave Audit unchanged; compression records annotate their own Audit row (ClickHouse $(ch 'SELECT version()'))"
 
 # 4 · query cost (slow; a few GB of disk): SAVINGS_BENCH=1

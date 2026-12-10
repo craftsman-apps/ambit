@@ -239,11 +239,14 @@ func (a *app) applyAndCheck(ctx context.Context, p *out.Printer, c *kube.Clients
 		p.Line("  release %s revision %d, %s", r.Name, r.Revision, r.Status)
 		if rel.chart == "ambit-crds" { // the namespace exists now; the pods of the next release start under the label
 			if err := step("Namespace "+ns+": Pod Security level "+kube.PodSecurityLevel, func() error {
-				set, warns, err := kube.EnsurePodSecurity(ctx, c.Kube, c.Config, ns)
-				if !set && err == nil {
-					p.Line("  the namespace already has the label %s: left as it is", kube.PodSecurityLabel)
+				r, err := kube.EnsurePodSecurity(ctx, c.Kube, c.Config, ns)
+				if err == nil && !r.Set {
+					p.Line("  the namespace already has the label %s=%s: left as it is", kube.PodSecurityLabel, r.Existing)
+					if risk := kube.PodSecurityRisk(r.Existing); risk != "" {
+						p.Line("  ! %s", risk)
+					}
 				}
-				for _, w := range warns {
+				for _, w := range r.Warnings {
 					p.Line("  %s", w)
 				}
 				return err

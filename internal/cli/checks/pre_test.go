@@ -6,11 +6,14 @@ import (
 	"strings"
 	"testing"
 
+	authv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/craftsman-apps/ambit/internal/cli/helmx"
+	"github.com/craftsman-apps/ambit/internal/cli/kube"
 )
 
 func TestR1KubeVersion(t *testing.T) {
@@ -23,6 +26,17 @@ func TestR2Permissions(t *testing.T) {
 	want(t, one(t, "R2", fx{allowed: true}), Pass, "you can create")
 	want(t, one(t, "R2", fx{allowed: false}), Fail, "you cannot create customresourcedefinitions, create namespaces, get namespaces, patch namespaces, create clusterroles, create clusterrolebindings, create validatingadmissionpolicies, create validatingadmissionpolicybindings, create deployments in ambit-system, create secrets in ambit-system, create services in ambit-system, create serviceaccounts in ambit-system, create roles in ambit-system, create rolebindings in ambit-system")
 	want(t, one(t, "R2", fx{kubeDenied: true}), Unknown, "cannot create selfsubjectaccessreviews")
+}
+
+// R2 asks for the right to patch the release namespace only when the Pod Security label is missing.
+func TestR2AsksForPatchOnlyWhenTheLabelIsMissing(t *testing.T) {
+	noPatch := func(a authv1.ResourceAttributes) bool { return a.Resource == "namespaces" && a.Verb == "patch" }
+	nsObj := func(labels map[string]string) *corev1.Namespace {
+		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: labels}}
+	}
+	want(t, one(t, "R2", fx{allowed: true, deny: noPatch, kubeObjs: []runtime.Object{nsObj(map[string]string{kube.PodSecurityLabel: "baseline"})}}), Pass, "you can create")
+	want(t, one(t, "R2", fx{allowed: true, deny: noPatch, kubeObjs: []runtime.Object{nsObj(nil)}}), Fail, "patch namespaces")
+	want(t, one(t, "R2", fx{allowed: true, deny: noPatch}), Fail, "patch namespaces") // no namespace yet (a new install)
 }
 
 func TestR3Installed(t *testing.T) {

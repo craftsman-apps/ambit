@@ -17,9 +17,9 @@ func nsWith(labels map[string]string) *corev1.Namespace {
 
 func TestEnsurePodSecuritySetsTheLevelOnAnUnlabelledNamespace(t *testing.T) {
 	cs := fake.NewSimpleClientset(nsWith(map[string]string{"team": "platform"}))
-	set, _, err := EnsurePodSecurity(context.Background(), cs, nil, "ambit-system")
-	if err != nil || !set {
-		t.Fatalf("set=%v err=%v", set, err)
+	r, err := EnsurePodSecurity(context.Background(), cs, nil, "ambit-system")
+	if err != nil || !r.Set || r.Existing != "" {
+		t.Fatalf("result %+v err=%v", r, err)
 	}
 	got, _ := cs.CoreV1().Namespaces().Get(context.Background(), "ambit-system", metav1.GetOptions{})
 	if got.Labels[PodSecurityLabel] != "baseline" || got.Labels["team"] != "platform" {
@@ -30,9 +30,9 @@ func TestEnsurePodSecuritySetsTheLevelOnAnUnlabelledNamespace(t *testing.T) {
 func TestEnsurePodSecurityKeepsALevelThatAPersonChose(t *testing.T) {
 	for _, level := range []string{"privileged", "restricted"} {
 		cs := fake.NewSimpleClientset(nsWith(map[string]string{PodSecurityLabel: level}))
-		set, _, err := EnsurePodSecurity(context.Background(), cs, nil, "ambit-system")
-		if err != nil || set {
-			t.Fatalf("%s: set=%v err=%v: the label of a person stays", level, set, err)
+		r, err := EnsurePodSecurity(context.Background(), cs, nil, "ambit-system")
+		if err != nil || r.Set || r.Existing != level {
+			t.Fatalf("%s: result %+v err=%v: the label of a person stays and is reported", level, r, err)
 		}
 		got, _ := cs.CoreV1().Namespaces().Get(context.Background(), "ambit-system", metav1.GetOptions{})
 		if got.Labels[PodSecurityLabel] != level {
@@ -42,7 +42,7 @@ func TestEnsurePodSecurityKeepsALevelThatAPersonChose(t *testing.T) {
 }
 
 func TestEnsurePodSecurityNamesAMissingNamespace(t *testing.T) {
-	_, _, err := EnsurePodSecurity(context.Background(), fake.NewSimpleClientset(), nil, "ambit-system")
+	_, err := EnsurePodSecurity(context.Background(), fake.NewSimpleClientset(), nil, "ambit-system")
 	if err == nil || !strings.Contains(err.Error(), "ambit-system") {
 		t.Fatalf("err %v: want the namespace named", err)
 	}
@@ -58,5 +58,14 @@ func TestPodSecurityLevelMatchesTheChart(t *testing.T) {
 	want := `dig "` + PodSecurityLabel + `" "` + PodSecurityLevel + `"`
 	if !strings.Contains(string(b), want) {
 		t.Fatalf("charts/ambit/templates/connections.yaml has no %q on the grants namespace", want)
+	}
+}
+
+// Only privileged (and a value that is not a level) is a risk; baseline and restricted are not.
+func TestPodSecurityRisk(t *testing.T) {
+	for level, risky := range map[string]bool{"baseline": false, "restricted": false, "privileged": true, "": true, "strict": true} {
+		if got := PodSecurityRisk(level) != ""; got != risky {
+			t.Errorf("level %q: risk=%v, want %v", level, got, risky)
+		}
 	}
 }

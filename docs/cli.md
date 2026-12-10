@@ -245,7 +245,7 @@ Without flags it first prints the summary (see [ambit status](#ambit-status)), t
 | ID | Group | Check | Source |
 |---|---|---|---|
 | R1 | pre | Kubernetes 1.30 or later | live objects |
-| R2 | pre | you can create what an install creates: CRDs, namespaces (and the right to label the release namespace), ClusterRoles, ClusterRoleBindings, ValidatingAdmissionPolicies and their bindings, and Deployments, Secrets, Services, ServiceAccounts, Roles and RoleBindings in the namespace | live objects |
+| R2 | pre | you can create what an install creates: CRDs, namespaces (and the right to label the release namespace, asked only when it has no Pod Security label), ClusterRoles, ClusterRoleBindings, ValidatingAdmissionPolicies and their bindings, and Deployments, Secrets, Services, ServiceAccounts, Roles and RoleBindings in the namespace | live objects |
 | R3 | pre | which of the releases `ambit-crds` and `ambit` are installed, and their versions | live objects |
 | R4 | pre | a default StorageClass when the chart's own ClickHouse is on | values (`-f`), live objects |
 | R5 | pre | the TLS Secret named in `gateway.tls.certificateSecret` exists | values (`-f`), live objects |
@@ -276,6 +276,7 @@ Without flags it first prints the summary (see [ambit status](#ambit-status)), t
 | P10 | production | every Model's credentials are in an existing Secret, or in the gateway's cloud identity | objects, Secret existence, values |
 | P11 | production | `access.mode` is `enforce` (audit-only mode is a warning, with the days since `modeSince`); with `--deep` in audit mode, it fails when a test call's audit record does not reach the store. A line under it counts the audit-mode call records of the last 24 hours with a missing or failed mark (a warning above 0). While a mode switch or rules change is not active, another line (a warning) names the object agentgateway rejected, the gateway's reason and the next step | values, `ambit-access-mode`, collector metrics; the line reads ClickHouse |
 | P12 | production | an AccessRule's `users` match verified emails only: a warning when `accessRules.usersRequireVerifiedEmail` is false | values |
+| P13 | production | the release namespace has a Pod Security level (`pod-security.kubernetes.io/enforce`); a warning when it has none or `privileged` | Namespace |
 
 ### Permissions
 

@@ -132,7 +132,7 @@ func (o *clusterOps) InstallCharts(ctx context.Context, charts Charts, vals map[
 	if _, err := o.h.Apply(ctx, "ambit-crds", charts.Ref("ambit-crds"), charts.Version, nil, recoverOwned); err != nil {
 		return fmt.Errorf("ambit-crds: %w", err)
 	}
-	if _, _, err := kube.EnsurePodSecurity(ctx, o.c.Kube, o.c.Config, Namespace); err != nil { // the namespace exists now
+	if _, err := kube.EnsurePodSecurity(ctx, o.c.Kube, o.c.Config, Namespace); err != nil { // the namespace exists now
 		return err
 	}
 	if _, err := o.h.Apply(ctx, "ambit", charts.Ref("ambit"), charts.Version, vals, recoverOwned); err != nil {

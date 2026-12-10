@@ -43,11 +43,18 @@ func r1KubeVersion(_ context.Context, e *Env) Result {
 // namespace and its Pod Security label, cluster-wide RBAC and admission policies, and the namespaced objects (spec D2 5.1).
 func r2Permissions(ctx context.Context, e *Env) Result {
 	var missing []string
-	for _, a := range []authv1.ResourceAttributes{
+	// The CLI sets the Pod Security label of the release namespace only when it is missing: it reads the namespace, then patches
+	// it. A namespace that already has the label (a platform team made it) needs neither right beyond the read just made.
+	var labelRights []authv1.ResourceAttributes
+	if cur, err := e.Kube.CoreV1().Namespaces().Get(ctx, e.Namespace, metav1.GetOptions{}); err != nil {
+		labelRights = []authv1.ResourceAttributes{{Verb: "get", Resource: "namespaces", Name: e.Namespace}, {Verb: "patch", Resource: "namespaces", Name: e.Namespace}}
+	} else if _, ok := cur.Labels[kube.PodSecurityLabel]; !ok {
+		labelRights = []authv1.ResourceAttributes{{Verb: "patch", Resource: "namespaces", Name: e.Namespace}}
+	}
+	for _, a := range append([]authv1.ResourceAttributes{
 		{Verb: "create", Group: "apiextensions.k8s.io", Resource: "customresourcedefinitions"},
 		{Verb: "create", Resource: "namespaces"},
-		{Verb: "get", Resource: "namespaces", Name: e.Namespace},   // the Pod Security label of the release namespace is read
-		{Verb: "patch", Resource: "namespaces", Name: e.Namespace}, // and set (a rule that names the namespace is enough)
+	}, append(labelRights, []authv1.ResourceAttributes{
 		{Verb: "create", Group: "rbac.authorization.k8s.io", Resource: "clusterroles"},
 		{Verb: "create", Group: "rbac.authorization.k8s.io", Resource: "clusterrolebindings"},
 		{Verb: "create", Group: "admissionregistration.k8s.io", Resource: "validatingadmissionpolicies"},
@@ -58,7 +65,7 @@ func r2Permissions(ctx context.Context, e *Env) Result {
 		{Verb: "create", Resource: "serviceaccounts", Namespace: e.Namespace},
 		{Verb: "create", Group: "rbac.authorization.k8s.io", Resource: "roles", Namespace: e.Namespace},
 		{Verb: "create", Group: "rbac.authorization.k8s.io", Resource: "rolebindings", Namespace: e.Namespace},
-	} {
+	}...)...) {
 		a := a
 		r, err := e.Kube.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx,
 			&authv1.SelfSubjectAccessReview{Spec: authv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &a}}, metav1.CreateOptions{})

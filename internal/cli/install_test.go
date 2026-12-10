@@ -188,7 +188,20 @@ func TestInstallKeepsThePodSecurityLevelOfAPerson(t *testing.T) {
 	}
 	code, s := r.run("install", "-f", r.path("values.yaml"), "--yes")
 	got, _ := r.kube.CoreV1().Namespaces().Get(context.Background(), "ambit-system", metav1.GetOptions{})
-	if code != 0 || got.Labels[kube.PodSecurityLabel] != "restricted" || !strings.Contains(s, "left as it is") {
+	if code != 0 || got.Labels[kube.PodSecurityLabel] != "restricted" || !strings.Contains(s, "label pod-security.kubernetes.io/enforce=restricted: left as it is") || strings.Contains(s, "! the level") {
+		t.Fatalf("exit %d, label %q\n%s", code, got.Labels[kube.PodSecurityLabel], s)
+	}
+}
+
+// A level that admits privileged pods stays too, and the install says so.
+func TestInstallWarnsWhenTheLevelOfAPersonIsPrivileged(t *testing.T) {
+	r := newInstallRig(t)
+	if _, err := r.kube.CoreV1().Namespaces().Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ambit-system", Labels: map[string]string{kube.PodSecurityLabel: "privileged"}}}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	code, s := r.run("install", "-f", r.path("values.yaml"), "--yes")
+	got, _ := r.kube.CoreV1().Namespaces().Get(context.Background(), "ambit-system", metav1.GetOptions{})
+	if code != 0 || got.Labels[kube.PodSecurityLabel] != "privileged" || !strings.Contains(s, "enforce=privileged: left as it is") || !strings.Contains(s, "! the level is privileged") {
 		t.Fatalf("exit %d, label %q\n%s", code, got.Labels[kube.PodSecurityLabel], s)
 	}
 }

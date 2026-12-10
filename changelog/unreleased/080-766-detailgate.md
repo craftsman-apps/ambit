@@ -1,0 +1,1 @@
+- The Sessions replay uses the same loading, error and "not found" states as the other detail pages, and its "Back to Sessions" link keeps the list's filters. A refused read of a replay (admins only) no longer shows a Retry button.

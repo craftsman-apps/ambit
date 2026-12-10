@@ -48,8 +48,7 @@ func h9Disk(ctx context.Context, e *Env) Result {
 	outp, err := e.Exec(ctx, "app.kubernetes.io/name=ambit-clickhouse", cmd)
 	if err != nil { // the error text is not printed: it comes from the pod and could hold anything
 		if denied(err) {
-			return res(Unknown, src, "cannot create pods/exec in %s, so the disk was not projected", e.Namespace).
-				next("ask for access to run a query in the ClickHouse pod; the Usage and Audit pages do not show the disk")
+			return res(NA, src, "not checked: needs pods/exec in %s (create), to run one read-only query in the ClickHouse pod", e.Namespace)
 		}
 		return res(Unknown, src, "ClickHouse did not answer the disk query")
 	}

@@ -105,13 +105,18 @@ func TestH9CannotRead(t *testing.T) {
 		"free over total": {h9(t, "8760h", disk(gib, 2*gib, days(0, 5, gib)), nil), "2147483648 free"},
 		"garbage":         {h9(t, "8760h", "not a table", nil), "cannot read"},
 		"exec error":      {h9(t, "8760h", "", errors.New("connection refused")), "did not answer"},
-		"exec denied":     {h9(t, "8760h", "", forbidden), "cannot create pods/exec"},
 		"bad retention":   {h9(t, "forever", disk(gib, gib, days(0, 5, 1)), nil), "not a duration"},
 	} {
 		want(t, c.r, Unknown, c.want)
 		if name == "" {
 			t.Fail()
 		}
+	}
+	// Without pods/exec the check is not checked (n/a), never unknown: --fail-on-unknown keeps passing.
+	den := h9(t, "8760h", "", forbidden)
+	want(t, den, NA, "needs pods/exec")
+	if ExitCode([]Result{den}, true) != 0 {
+		t.Error("a missing pods/exec must not fail --fail-on-unknown")
 	}
 	// The other skips: audit off, external ClickHouse, no way to run a query, Helm values unreadable.
 	one2 := func(f fx) Result { return one(t, "H9", f) }

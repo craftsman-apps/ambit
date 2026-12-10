@@ -200,6 +200,8 @@ func TestProcessCutsAtMaxItemBytes(t *testing.T) {
 		"exact":          {`"` + strings.Repeat("a", 256*1024-2) + `"`, false, 256 * 1024},
 		"one byte over":  {`"` + strings.Repeat("a", 256*1024-1) + `"`, true, 256 * 1024},
 		"multibyte edge": {`"` + strings.Repeat("가", 100000) + `"`, true, 0}, // 3 bytes each: the cut must not split a character
+		// Review F7: more bytes than the limit but fewer characters than the limit. The gateway's cut is not reached; ours is.
+		"150,000 CJK characters": {`"` + strings.Repeat("你", 150000) + `"`, true, 0},
 	} {
 		call := mcall(nil)
 		call.Fields = []Field{{Part: PartAnswer, Text: c.text}}

@@ -191,3 +191,21 @@ func TestServerCloseWritesWhatWasAccepted(t *testing.T) {
 		t.Fatalf("an export after Close: %v", err)
 	}
 }
+
+// Review requirement 2: the receiver finds the gateway's content span by its own attributes. A client that sends `traceparent ... -01`
+// gives the span a parent, and an unsampled-looking or parentless rule would lose or wrongly keep it.
+func TestServerDoesNotLookAtTheParentSpan(t *testing.T) {
+	r := newRig(t, mwindow("w1", v1.CaptureScope{People: []string{"user01@acme.com"}}))
+	withParent := span(1, t0.Add(time.Second), inScope...)
+	withParent.ParentSpanId = []byte{1, 2, 3, 4, 5, 6, 7, 8}
+	withParent.TraceId = []byte{9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9}
+	// A span with no window attribute is not a capture span, whatever its parent says.
+	noMark := span(2, t0.Add(time.Second), str(AttrEmail, "user01@acme.com"), str(AttrCompletion, `"not marked"`))
+	if _, err := r.client.Export(context.Background(), export(withParent, noMark)); err != nil {
+		t.Fatal(err)
+	}
+	rows := r.waitRows(t, 1)
+	if len(rows) != 1 || rows[0].StepID != "0000000000000001" {
+		t.Fatalf("rows = %+v", rows)
+	}
+}

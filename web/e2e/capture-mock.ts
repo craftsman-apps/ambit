@@ -2,7 +2,7 @@
 // invented (people at corp.example) and the text is invented. Register it after mockSessions (sessions-mock.ts): the route added last answers first,
 // and a path this mock does not know goes on to the earlier mock. Nothing here reaches a console.
 import type { Page, Route } from "@playwright/test";
-import { world } from "./sessions-mock";
+import { world } from "./sessions-mock.ts";
 
 export const HOSTILE_TEXT = [
   "Please summarise: <script>window.__xss=1</script> and <img src=x onerror=window.__xss=1>",

@@ -78,7 +78,7 @@ on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
 ## To the release with a tighter namespace policy (0.8.0)
 
-- **Service accounts can no longer create service-account token Secrets** in the release namespace and the grants namespace. The new admission policy is `ambit-sa-token-secrets`. If one of your own tools makes such a Secret in these namespaces, it is refused now; people with their own Kubernetes access are not affected. Before the upgrade, list the token Secrets that exist: `kubectl get secrets -A --field-selector type=kubernetes.io/service-account-token`. Delete the ones that nobody made on purpose, and change the tokens of the service accounts that they belong to.
+- **Service accounts can no longer create service-account token Secrets** in the release namespace and the grants namespace (admission policy `ambit-sa-token-secrets`). If one of your own tools makes such a Secret there, it is refused now. People with their own Kubernetes access are not affected.
 - **The agentgateway controller writes only in the release namespace.** The chart sets `agentgateway.rbac.gatewayNamespaces` to `[ambit-system]`. Change it if Ambit is installed in another namespace; the chart refuses a list that lacks the release namespace. With `helm upgrade --reuse-values` the new default is not applied: add `--set 'agentgateway.rbac.gatewayNamespaces={<release namespace>}'`. Gateways of your own in other namespaces then stop working; add their namespaces to the list.
 
 ## To the release with session fields in the audit record (0.8.0)

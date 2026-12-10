@@ -457,6 +457,16 @@ func TestStepsInjectionAndAddress(t *testing.T) {
 	if len(ans.Sessions) != 3 {
 		t.Fatalf("sessions: %+v", ans.Sessions)
 	}
+	for _, s := range ans.Sessions {
+		// the card fields' query found the session again by its hostile value (' " \ % a newline): a wrong escape would give silent zeros, not an error
+		var calls uint64
+		for _, n := range s.Calls {
+			calls += n
+		}
+		if s.Guard == nil || calls != 1 || s.Person != s.Value || s.Ingress != "private" {
+			t.Errorf("the card fields of %q were not matched: calls %v, person %q, guard %+v", s.Value, s.Calls, s.Person, s.Guard)
+		}
+	}
 	for _, s := range ans.Sessions { // the value comes back through its address; the path segment is base64url text only
 		if r := getJSON[SessionAnswer](t, mux, s.Address, 200); r.Value != s.Value || len(r.Steps) != 1 || r.Steps[0].Email != s.Value {
 			t.Errorf("the address of %q does not give the session back: %+v", s.Value, r)

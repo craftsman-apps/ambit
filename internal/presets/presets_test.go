@@ -359,7 +359,7 @@ func TestGooglePresetsAgreeOnTheConsentScreen(t *testing.T) {
 			continue
 		}
 		n++
-		for _, want := range []string{"select Internal if the project belongs to your Workspace organization", "select External and add each of them under Test users (up to 100)", "Google ends a test user's consent after 7 days"} {
+		for _, want := range []string{"select Internal if the project belongs to your Workspace organization", "select External, keep it in Testing and add every account that will connect under Test users (up to 100)", "Google ends a test user's consent after 7 days", "org_internal"} {
 			if !strings.Contains(p.Setup, want) {
 				t.Errorf("%s: setup lacks %q", p.ID, want)
 			}
@@ -370,7 +370,7 @@ func TestGooglePresetsAgreeOnTheConsentScreen(t *testing.T) {
 				row = l
 			}
 		}
-		if !strings.Contains(row, "External consent screen with test users") {
+		if !strings.Contains(row, "(Internal consent screen)") || !strings.Contains(row, "External consent screen with test users") {
 			t.Errorf("docs/presets.md row of %s: %q", p.ID, row)
 		}
 	}

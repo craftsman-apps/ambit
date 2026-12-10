@@ -253,11 +253,11 @@ Maintainers: see [Preset testing](https://github.com/craftsman-apps/ambit/blob/m
   refuses everyone else with an `org_internal` error. Use it when every person who connects is in your organization.
   Google may also require your Workspace administrators to allow the app for restricted scopes (Gmail and Drive).
 - **External with test users** works for people outside a Workspace organization, or when you have no organization.
-  Add each person who connects under Audience, Test users. The limits: up to 100 test users; the app stays in
-  Testing (it is not verified by Google), so Google shows an unverified-app warning; and Google ends a test user's
+  Keep the app in Testing and add every account that will connect (also your own colleagues) under Audience, Test users. The limits: up to 100 test users; the app stays in
+  Testing (it is not verified by Google), so Google shows a warning that the app is not verified; and Google ends a test user's
   consent after 7 days, which also ends the refresh token. The person must then connect the server again in Ambit.
-  Publishing the app removes the 7-day limit but then needs Google's verification for these scopes, and an
-  unverified published app is capped at 100 new users in total.
+  Publishing the app removes the 7-day limit, but then Google shows its unverified-app screen for these scopes
+  until the app is verified, and it allows only 100 new users in total until then.
 - **Personal** mode (one Google account, the one that created the app) has no 7-day limit, but no other account can
   sign in.
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -525,6 +526,10 @@ func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, t
 	return out, more, nil
 }
 
+// sessionsPageSeconds is the longest the query of the card fields may run. The fields are extra: when the query takes longer (a session
+// of weeks makes it read the guard's records of all those weeks), it is stopped and the list is answered without them (cardFieldsMissing).
+const sessionsPageSeconds = 10
+
 // sessionBuckets is the number of parts the calls of a session are counted in, for the small chart of a card.
 const sessionBuckets = 12
 
@@ -533,8 +538,10 @@ const sessionBuckets = 12
 // for each session), the calls in sessionBuckets equal parts of the session's time, the guard's records of its calls, and who it is
 // (the first agent, mode, platform, program and person). The steps of a session are found again by the same key that cut it (the
 // group value, the entrance, the actor of the cut and the client session) between its first and last time: two sessions of one key
-// never overlap in time. The guard's records are rows of otel_logs that follow their call by seconds: they are read from one minute
-// before the first session of the page to {lag} after the last one, and each call has them only when the record names the
+// never overlap in time. Each session is read only for its own time ({swhere}: its time, and its actor when the cut has one, so the
+// sort order (actor, ts) of the table finds it; not one range from the first to the last session of the page, which one session of
+// days would stretch over everything between). The guard's records are rows of otel_logs that follow their call by seconds: they
+// are read for the same times, from one minute before a session to guardRecordLag after it ({gwhere}, ranges that overlap are one), and each call has them only when the record names the
 // same email as the call (like the replay, addStepGuards). One row of g for each call, so a record delivered twice counts once.
 const sessionsPageSQL = `WITH pg AS (
   SELECT t.1 AS i, t.2 AS grp, t.3 AS ingress, t.4 AS pact, t.5 AS cs, t.6 AS s_ns, t.7 AS e_ns
@@ -545,7 +552,7 @@ const sessionsPageSQL = `WITH pg AS (
          max(LogAttributes['ambit.kind'] = 'injection') AS inj, max(LogAttributes['ambit.kind'] = 'compression') AS c
   FROM otel_logs
   WHERE LogAttributes['ambit.kind'] IN ('masking', 'withheld', 'injection', 'compression')
-    AND Timestamp >= {gfrom:DateTime64(9, 'UTC')} AND Timestamp < {gto:DateTime64(9, 'UTC')}
+    AND ({gwhere})
     AND LogAttributes['jwt.email'] != '' AND LogAttributes['ambit.call_id'] != ''
   GROUP BY id, who
 )
@@ -555,7 +562,7 @@ SELECT pg.i AS i, {buckets}, sum(g.m), sum(g.w), sum(g.inj), sum(g.c),
        argMinIf(s.client_program, s.tns, s.client_program != '') AS program
 FROM (SELECT toUnixTimestamp64Nano(ts) AS tns, {grp} AS grp, ingress, {pact} AS pact, client_session, call_id, email, agent, agent_mode, platform, client_program
       FROM ` + stepsTable + `
-      WHERE ts >= {from:DateTime64(9, 'UTC')} AND ts <= {to:DateTime64(9, 'UTC')}) AS s
+      WHERE {swhere}) AS s
 INNER JOIN pg ON s.grp = pg.grp AND s.ingress = pg.ingress AND s.pact = pg.pact AND s.client_session = pg.cs
 LEFT JOIN g ON s.call_id = g.id AND s.email = g.who
 WHERE s.tns >= pg.s_ns AND s.tns <= pg.e_ns
@@ -571,21 +578,36 @@ func (a *Audit) sessionsPage(ctx context.Context, g sessionGroup, rows []Session
 	if g.actorGroup {
 		pact = "if(" + g.expr + " = '', actor, '')"
 	}
-	lo, hi := rows[0].key.from, rows[0].key.to
 	tuples := make([]string, len(rows))
+	var sconds []string // the steps: one condition for each session that has an actor of its cut; the others are ranges of time that merge
+	var open, guard []span
 	for i, r := range rows {
-		lo, hi = min(lo, r.key.from), max(hi, r.key.to)
 		tuples[i] = fmt.Sprintf("(%d,%s,%s,%s,%s,%d,%d)", i, chQuote(r.key.grp), chQuote(r.key.ingress), chQuote(r.key.pact), chQuote(r.key.cs), r.key.from, r.key.to)
+		switch { // the actor of the session, when the group or the cut says it: the sort order (actor, ts) then finds the session's steps
+		case g.expr == "actor":
+			sconds = append(sconds, "(actor = "+chQuote(r.key.grp)+" AND "+span{r.key.from, r.key.to}.sql("ts", "<=")+")")
+		case r.key.pact != "":
+			sconds = append(sconds, "(actor = "+chQuote(r.key.pact)+" AND "+span{r.key.from, r.key.to}.sql("ts", "<=")+")")
+		default:
+			open = append(open, span{r.key.from, r.key.to})
+		}
+		guard = append(guard, span{r.key.from - int64(time.Minute), r.key.to + int64(guardRecordLag)})
+	}
+	for _, sp := range mergeSpans(open) {
+		sconds = append(sconds, "("+sp.sql("ts", "<=")+")")
+	}
+	var gconds []string
+	for _, sp := range mergeSpans(guard) {
+		gconds = append(gconds, "("+sp.sql("Timestamp", "<")+")")
 	}
 	buckets := make([]string, sessionBuckets)
 	for i := range buckets {
 		buckets[i] = fmt.Sprintf("countIf(intDiv((s.tns - pg.s_ns) * %d, pg.e_ns - pg.s_ns + 1) = %d)", sessionBuckets, i)
 	}
-	query := strings.NewReplacer("{buckets}", strings.Join(buckets, ", "), "{grp}", g.expr, "{pact}", pact).Replace(sessionsPageSQL)
-	from, to := time.Unix(0, lo).UTC(), time.Unix(0, hi).UTC()
-	params := clickhouse.Parameters{"page": "[" + strings.Join(tuples, ",") + "]", "from": chStamp(from), "to": chStamp(to),
-		"gfrom": chStamp(from.Add(-time.Minute)), "gto": chStamp(to.Add(guardRecordLag))}
-	settings := clickhouse.Settings{"max_execution_time": 60, "log_comment": "ambit-sessions-page", "max_bytes_before_external_group_by": 64 << 20, "max_threads": 2}
+	query := strings.NewReplacer("{buckets}", strings.Join(buckets, ", "), "{grp}", g.expr, "{pact}", pact,
+		"{swhere}", strings.Join(sconds, " OR "), "{gwhere}", strings.Join(gconds, " OR ")).Replace(sessionsPageSQL)
+	params := clickhouse.Parameters{"page": "[" + strings.Join(tuples, ",") + "]"}
+	settings := clickhouse.Settings{"max_execution_time": sessionsPageSeconds, "log_comment": "ambit-sessions-page", "max_bytes_before_external_group_by": 64 << 20, "max_threads": 2}
 	res, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(params), clickhouse.WithSettings(settings)), query)
 	if err != nil {
 		return err
@@ -616,6 +638,29 @@ func (a *Audit) sessionsPage(ctx context.Context, g sessionGroup, rows []Session
 		}
 	}
 	return res.Err()
+}
+
+// span is a time range in nanoseconds since the epoch: from (included) to (included for the steps, excluded for the guard's records).
+type span struct{ from, to int64 }
+
+// sql is the condition on a column of time for the range. Both numbers are integers that this code made: nothing of the data is in it.
+func (r span) sql(col, upper string) string {
+	return fmt.Sprintf("%[1]s >= fromUnixTimestamp64Nano(%[2]d, 'UTC') AND %[1]s %[4]s fromUnixTimestamp64Nano(%[3]d, 'UTC')", col, r.from, r.to, upper)
+}
+
+// mergeSpans joins the ranges that overlap or touch, in time order.
+func mergeSpans(in []span) []span {
+	s := slices.Clone(in)
+	slices.SortFunc(s, func(a, b span) int { return cmp.Compare(a.from, b.from) })
+	var out []span
+	for _, r := range s {
+		if n := len(out); n > 0 && r.from <= out[n-1].to {
+			out[n-1].to = max(out[n-1].to, r.to)
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // programWord is the client program of a session when it is one of the words the gateway writes (ambit.session.program in the

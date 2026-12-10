@@ -1010,6 +1010,72 @@ func TestStepsListAnswersWithoutCardFieldsWhenTheirQueryFails(t *testing.T) {
 	}
 }
 
+// The card fields' query reads each session of the page for its own time (not one range from the first to the last session of the page):
+// a session of three days, a session of another actor in its middle, and a call outside both. Every grouping finds each session's own calls
+// and guard records, and nothing of the others.
+func TestStepsCardFieldsOfASessionOfDaysAndItsNeighbours(t *testing.T) {
+	a := stepsDB(t)
+	mux := stepsMux(a)
+	d1, d2, d3 := stepsT0, stepsT0.Add(24*time.Hour), stepsT0.Add(48*time.Hour)
+	long := func(extra rec) rec { return with(rec{"ambit.agent": "long-bot", "ambit.session.mcp": "kk1"}, extra) }
+	mcpStep(t, a, d1, "lee@example.com", "github", "list", long(rec{"ambit.call_id": "l1"}))
+	mcpStep(t, a, d2, "lee@example.com", "github", "list", long(rec{"ambit.call_id": "l2"}))
+	mcpStep(t, a, d3, "lee@example.com", "github", "list", long(rec{"ambit.call_id": "l3"}))
+	mcpStep(t, a, d2.Add(5*time.Second), "kim@example.com", "github", "list", rec{"ambit.agent": "short-bot", "ambit.call_id": "s1"})
+	mcpStep(t, a, d3.Add(time.Hour), "kim@example.com", "github", "list", rec{"ambit.agent": "short-bot", "ambit.call_id": "s2"}) // far from the first
+	g := func(at time.Time, who, kind, call string) {
+		insertLog(t, a, at, rec{"jwt.email": who, "ambit.kind": kind, "ambit.call_id": call, "ambit.masking.count": "1", "ambit.withheld.reason": "masking-failed"})
+	}
+	g(d1.Add(2*time.Second), "lee@example.com", "masking", "l1")
+	g(d2.Add(2*time.Second), "lee@example.com", "withheld", "l2")
+	g(d2.Add(7*time.Second), "kim@example.com", "masking", "s1")
+	g(d3.Add(2*time.Second), "lee@example.com", "masking", "l3")
+	g(d3.Add(2*time.Second), "kim@example.com", "masking", "l3") // another email for the same call ID: not this call's
+	g(d3.Add(time.Hour+2*time.Second), "kim@example.com", "masking", "s2")
+	day := "from=2026-12-01&to=2026-12-06"
+	for _, by := range []string{"agent-run", "person", "agent", "tool"} {
+		ans := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+day+"&by="+by+"&limit=50", 200)
+		if ans.CardFieldsMissing {
+			t.Fatalf("by %s: card fields missing", by)
+		}
+		for _, s := range ans.Sessions {
+			var n uint64
+			for _, c := range s.Calls {
+				n += c
+			}
+			if s.Guard == nil || n != s.Steps {
+				t.Errorf("by %s: %q: %d calls over time for %d steps, guard %+v", by, s.Value, n, s.Steps, s.Guard)
+			}
+			if by == "agent" || by == "person" { // the guard counts of each session are its own calls' records, matched by call ID and email
+				want := map[string]SessionGuard{"long-bot": {Masked: 2, Withheld: 1}, "lee@example.com": {Masked: 2, Withheld: 1}, "short-bot": {Masked: 1}, "kim@example.com": {Masked: 1}}[s.Value]
+				if s.Steps == 3 && *s.Guard != want {
+					t.Errorf("by %s: %q: guard %+v, want %+v", by, s.Value, *s.Guard, want)
+				}
+			}
+		}
+	}
+	// the long bot has its three calls over three days (first and last of the 12 parts), the short bot two sessions of one call each
+	ar := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+day+"&by=agent&limit=50", 200)
+	var longRow SessionRow
+	shorts := 0
+	for _, s := range ar.Sessions {
+		if s.Value == "long-bot" {
+			longRow = s
+		}
+		if s.Value == "short-bot" {
+			shorts++
+		}
+	}
+	if longRow.Steps != 3 || longRow.Calls[0] != 1 || longRow.Calls[11] != 1 || longRow.Calls[5]+longRow.Calls[6] != 1 || longRow.Guard.Masked != 2 || longRow.Guard.Withheld != 1 || shorts != 2 {
+		t.Errorf("the session of days: %+v (short sessions %d)", longRow, shorts)
+	}
+	for _, s := range ar.Sessions {
+		if s.Value == "short-bot" && (s.Steps != 1 || s.Guard.Masked != 1) { // each short session has only its own call and its own record
+			t.Errorf("a short session: %+v", s)
+		}
+	}
+}
+
 // A table that an earlier console made has none of the 0.8.0 columns (agent mode, platform, client program): the console adds them,
 // its old rows keep them empty and the new rows fill them.
 func TestStepsTableOfAnOlderConsoleGetsTheNewColumns(t *testing.T) {

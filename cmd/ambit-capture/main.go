@@ -115,6 +115,7 @@ func run() error {
 	if !mgr.GetCache().WaitForCacheSync(ctx) {
 		return fmt.Errorf("the cache did not sync")
 	}
+	keys.Load(ctx) // before the first span and before the readiness probe answers
 	go keys.Run(ctx, 5*time.Second)
 	srv.Start(ctx)
 	g := srv.GRPC(creds)

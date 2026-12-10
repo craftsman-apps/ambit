@@ -40,14 +40,14 @@ func createCaptureBase(t *testing.T, ns string) {
 	if err := envClient.Create(t.Context(), base); err != nil {
 		t.Fatal(err)
 	}
-	createCaptureTLS(t, ns, "ambit-capture.ambit-system.svc.cluster.local", true)
+	createCaptureTLS(t, ns, capture.ReceiverHost("ambit-capture", ns), true)
 }
 
 // createCaptureTLS makes the policy of the chart (CA and sni on the Service ambit-capture); accepted says whether agentgateway accepted it.
 func createCaptureTLS(t *testing.T, ns, sni string, accepted bool) *unstructured.Unstructured {
 	t.Helper()
 	spec := map[string]any{"targetRefs": []any{map[string]any{"group": "", "kind": "Service", "name": "ambit-capture"}},
-		"backend": map[string]any{"tls": map[string]any{"caCertificateRefs": []any{map[string]any{"kind": "ConfigMap", "name": "ambit-capture-ca", "key": "ca.crt"}}}}}
+		"backend": map[string]any{"tls": map[string]any{"caCertificateRefs": []any{map[string]any{"kind": "ConfigMap", "name": capture.CAConfigMap, "key": "ca.crt"}}}}}
 	if sni != "" {
 		spec["backend"].(map[string]any)["tls"].(map[string]any)["sni"] = sni
 	}
@@ -382,7 +382,7 @@ func TestCaptureTracingBlockNeedsTheTLSPolicy(t *testing.T) {
 	if hasBlock() || gauge() != 0 {
 		t.Fatal("a block was written with no TLS policy")
 	}
-	p := createCaptureTLS(t, ns, "ambit-capture.ambit-system.svc.cluster.local", false)
+	p := createCaptureTLS(t, ns, capture.ReceiverHost("ambit-capture", ns), false)
 	if hasBlock() || gauge() != 0 {
 		t.Fatal("a block was written for a policy agentgateway has not accepted")
 	}
@@ -400,8 +400,20 @@ func TestCaptureTracingBlockNeedsTheTLSPolicy(t *testing.T) {
 		t.Fatal("the block stayed after the policy was edited and not accepted again")
 	}
 	acceptCaptureTLS(t, ns)
+	if hasBlock() {
+		t.Fatal("a block with another host name as sni, although agentgateway accepted the policy")
+	}
+	cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	_ = unstructured.SetNestedField(cur.Object, capture.ReceiverHost("ambit-capture", ns), "spec", "backend", "tls", "sni")
+	if err := envClient.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	if hasBlock() {
+		t.Fatal("the block came back before agentgateway accepted the repaired policy")
+	}
+	acceptCaptureTLS(t, ns)
 	if !hasBlock() {
-		t.Fatal("no block after the edited policy was accepted")
+		t.Fatal("no block after the repaired policy was accepted")
 	}
 	// A policy that skips the check, or that covers one port only, is not the chart's policy.
 	for _, tc := range []struct {
@@ -424,6 +436,23 @@ func TestCaptureTracingBlockNeedsTheTLSPolicy(t *testing.T) {
 		}
 		acceptCaptureTLS(t, ns)
 	}
+	// Another CA than the one the console made for ambit-capture.
+	cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	good, _, _ := unstructured.NestedSlice(cur.Object, "spec", "backend", "tls", "caCertificateRefs")
+	_ = unstructured.SetNestedSlice(cur.Object, []any{map[string]any{"kind": "ConfigMap", "name": "some-other-ca", "key": "ca.crt"}}, "spec", "backend", "tls", "caCertificateRefs")
+	if err := envClient.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	acceptCaptureTLS(t, ns)
+	if hasBlock() {
+		t.Fatal("a block with another CA")
+	}
+	cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	_ = unstructured.SetNestedSlice(cur.Object, good, "spec", "backend", "tls", "caCertificateRefs")
+	if err := envClient.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	acceptCaptureTLS(t, ns)
 	// A policy without sni would check the certificate against the pod address.
 	cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
 	unstructured.RemoveNestedField(cur.Object, "spec", "backend", "tls", "sni")
@@ -436,7 +465,7 @@ func TestCaptureTracingBlockNeedsTheTLSPolicy(t *testing.T) {
 	}
 	// Repaired, then deleted: the block is removed.
 	cur, _ = genGet(ctx, ns, "AgentgatewayPolicy", capture.TLSPolicy)
-	_ = unstructured.SetNestedField(cur.Object, "ambit-capture.ambit-system.svc.cluster.local", "spec", "backend", "tls", "sni")
+	_ = unstructured.SetNestedField(cur.Object, capture.ReceiverHost("ambit-capture", ns), "spec", "backend", "tls", "sni")
 	if err := envClient.Update(ctx, cur); err != nil {
 		t.Fatal(err)
 	}

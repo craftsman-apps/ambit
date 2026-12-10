@@ -96,7 +96,7 @@ func (c *CaptureCounters) Once(ctx context.Context) error {
 type held struct{ calls, bytes, people int64 }
 
 func (c *CaptureCounters) held(ctx context.Context) (map[string]held, error) {
-	rows, err := c.DB.QueryContext(ctx, "SELECT `window`, uniqExact(step_id), sum(length(sealed)), uniqExact(subject_hash) FROM "+capture.CaptureTable+" GROUP BY `window`")
+	rows, err := c.DB.QueryContext(ctx, fmt.Sprintf("SELECT `window`, uniqExact(step_id), sum(length(sealed)) + %d * count(), uniqExact(subject_hash) FROM %s GROUP BY `window`", capture.RowCost, capture.CaptureTable))
 	if err != nil {
 		return nil, err
 	}

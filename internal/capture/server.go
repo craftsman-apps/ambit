@@ -308,7 +308,7 @@ func (s *Server) write(ctx context.Context) {
 			s.Metrics.Rows.WithLabelValues().Inc()
 			s.Metrics.Bytes.WithLabelValues(r.Window).Add(float64(len(r.Sealed)))
 			s.mu.Lock()
-			s.written[r.Window] += int64(len(r.Sealed))
+			s.written[r.Window] += int64(len(r.Sealed)) + RowCost
 			s.mu.Unlock()
 			if calls[r.Window] == nil {
 				calls[r.Window] = map[string]bool{}

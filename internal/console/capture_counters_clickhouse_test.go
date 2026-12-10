@@ -52,13 +52,18 @@ func TestCaptureCountersOnClickHouse(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A row with no sealed bytes (a reference, "no key") counts its fixed cost too.
+	if _, err := a.DB.ExecContext(ctx, "INSERT INTO "+capture.CaptureTable+" (ts, `window`, subject_hash, step_id, part, note, sealed, expires_at) VALUES (?, 'cw-1', unhex('0102030405060708090a0b0c0d0e0f10'), 'aaaaaaaaaaaaaaaa', 'prompt', 'no key', '', now() + 3600)", t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
 	cc := &CaptureCounters{DB: a.DB, Windows: wins, MaxBytes: 1000, Grace: 2 * time.Minute}
 	if err := cc.Once(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var got v1.CaptureWindow
 	_ = c.Get(ctx, client.ObjectKey{Namespace: "ns", Name: "cw-1"}, &got)
-	if got.Status.Captured.Calls != 1 || got.Status.Captured.Bytes != 10 || got.Status.Captured.People != 1 {
+	if got.Status.Captured.Calls != 1 || got.Status.Captured.Bytes != 10+2*capture.RowCost || got.Status.Captured.People != 1 {
 		t.Fatalf("counts = %+v", got.Status.Captured)
 	}
 	if lost := gaugeValue(t, mCaptureLost, "cw-1"); lost != 2 {

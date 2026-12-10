@@ -274,8 +274,10 @@ func (r *Reconciler) captureTLSProblem(ctx context.Context) (string, error) {
 		return "the policy " + capture.TLSPolicy + " sets insecureSkipVerify, so the certificate would not be checked", nil
 	case !onService:
 		return "the policy " + capture.TLSPolicy + " does not target the Service " + r.Capture.Service, nil
-	case sni == "" || len(cas) == 0:
-		return "the policy " + capture.TLSPolicy + " has no CA or no sni (the certificate would be checked against the pod address)", nil
+	case sni != capture.ReceiverHost(r.Capture.Service, r.Namespace):
+		return "the policy " + capture.TLSPolicy + " does not name the host name of ambit-capture as sni (the certificate would not be checked against it)", nil
+	case !onlyCA(cas):
+		return "the policy " + capture.TLSPolicy + " does not name the CA of ambit-capture (the ConfigMap " + capture.CAConfigMap + ") alone", nil
 	}
 	entries, _, _ := unstructured.NestedSlice(p.Object, "status", "ancestors")
 	for _, e := range entries {
@@ -292,4 +294,13 @@ func (r *Reconciler) captureTLSProblem(ctx context.Context) (string, error) {
 		}
 	}
 	return "agentgateway has not accepted the policy " + capture.TLSPolicy + " at its current generation", nil
+}
+
+// onlyCA says whether the references are exactly the CA of ambit-capture.
+func onlyCA(refs []any) bool {
+	if len(refs) != 1 {
+		return false
+	}
+	m, _ := refs[0].(map[string]any)
+	return (m["kind"] == "ConfigMap" || m["kind"] == nil) && m["name"] == capture.CAConfigMap // kind defaults to ConfigMap
 }

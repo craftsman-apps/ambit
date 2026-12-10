@@ -36,8 +36,9 @@ CREATED=$CL
 export KUBECONFIG=$W/kubeconfig   # kubectl and helm below; never the default kubeconfig
 CTX=$(kubectl config current-context)
 [[ $CTX == "kind-$CL" && $CTX != kind-ambit ]] || fail "the context is $CTX, not kind-$CL"
-kind load docker-image "$IMG" --name "$CL" >/dev/null
-for a in ${WA_ARCHIVES:-}; do kind load image-archive "$a" --name "$CL" >/dev/null; done
+# CI: the images come as archives (the host Docker has none of them). Local: the image is in the host's Docker.
+if [[ -n ${WA_ARCHIVES:-} ]]; then for a in $WA_ARCHIVES; do kind load image-archive "$a" --name "$CL" >/dev/null; done
+else kind load docker-image "$IMG" --name "$CL" >/dev/null; fi
 # Local runs: images that the machine has already are loaded, so the nodes pull less (the nodes pull the rest).
 for i in "ghcr.io/craftsman-apps/ambit-console:$PREV" "$MCP_IMG"; do
   ! docker image inspect "$i" >/dev/null 2>&1 || kind load docker-image "$i" --name "$CL" >/dev/null 2>&1 || true
@@ -74,6 +75,7 @@ workload() {
     DaemonSet) echo "{apiVersion: apps/v1, kind: DaemonSet, metadata: {name: $name}, spec: {selector: {matchLabels: {app: $name}}, template: {$tpl}}}" ;;
     Job) echo "{apiVersion: batch/v1, kind: Job, metadata: {name: $name}, spec: {parallelism: 0, template: {metadata: {labels: {app: $name}}, spec: {restartPolicy: Never, $pod}}}}" ;;
     CronJob) echo "{apiVersion: batch/v1, kind: CronJob, metadata: {name: $name}, spec: {schedule: '0 0 1 1 *', suspend: true, jobTemplate: {spec: {template: {metadata: {labels: {app: $name}}, spec: {restartPolicy: Never, $pod}}}}}}" ;;
+    ReplicationController) echo "{apiVersion: v1, kind: ReplicationController, metadata: {name: $name}, spec: {replicas: 0, selector: {app: $name}, template: {$tpl}}}" ;;
     Pod) echo "{apiVersion: v1, kind: Pod, metadata: {name: $name}, spec: {restartPolicy: Never, $pod}}" ;;
   esac
 }
@@ -93,7 +95,7 @@ metadata: { name: wa-writer }
 rules:
   - { apiGroups: [apps], resources: [deployments, statefulsets, daemonsets, replicasets], verbs: ["*"] }
   - { apiGroups: [batch], resources: [jobs, cronjobs], verbs: ["*"] }
-  - { apiGroups: [""], resources: [pods], verbs: ["*"] }
+  - { apiGroups: [""], resources: [pods, pods/ephemeralcontainers, replicationcontrollers], verbs: ["*"] }
   - { apiGroups: [toolhive.stacklok.dev], resources: [mcpservers], verbs: ["*"] }
 YAML
     for u in "$NS:wa-writer" "$GRANTS:wa-writer" "kube-system:wa-kube" "$OTHER:wa-argo"; do
@@ -124,7 +126,7 @@ check_installed() {
 # ---------------------------------------------------------------------------------------------------------------------------
 # The refusals, and the people and tools that are not refused.
 refusals() {
-  local t=$1 comp=(ambit-console ambit-controller ambit-dex ambit-router ambit-guard ambit-hydra ambit-auth ambit-agentgateway toolhive-operator)
+  local t=$1 comp=(ambit-console ambit-controller ambit-dex ambit-router ambit-guard ambit-hydra ambit-auth ambit-agentgateway toolhive-operator ambit)
   prepare_writers
   # The policies take a moment to be enforced: wait until one refuses.
   workload Deployment wa-probe ambit-console > "$W/probe.json"
@@ -174,7 +176,7 @@ refusals() {
   done
   refused "$t 3b ambit-agentgateway: Deployment as toolhive-operator" "$m3" as "$NS:ambit-agentgateway" -n "$NS" create -f - <<<"$(workload Deployment wa-d1 toolhive-operator)"
   refused "$t 3c ambit-agentgateway: DaemonSet as ambit-agentgateway" "$m3" as "$NS:ambit-agentgateway" -n "$NS" create -f - <<<"$(workload DaemonSet wa-ds1 ambit-agentgateway)"
-  for k in Deployment StatefulSet DaemonSet ReplicaSet Job CronJob Pod; do
+  for k in Deployment StatefulSet DaemonSet ReplicaSet ReplicationController Job CronJob Pod; do
     refused "$t 3d a service account of the namespace: $k as ambit-console" "$m3" as "$NS:wa-writer" -n "$NS" create -f - <<<"$(workload "$k" "wa-$(tr 'A-Z' 'a-z' <<<"$k")" ambit-console)"
   done
   refused "$t 3e a service account of the grants namespace: Deployment as ambit-console" "$m3" as "$GRANTS:wa-writer" -n "$GRANTS" create -f - <<<"$(workload Deployment wa-g1 ambit-console)"
@@ -191,8 +193,16 @@ refusals() {
   allowed "$t 3m an account of another namespace (Argo CD, Flux): Deployment as ambit-console" as "$OTHER:wa-argo" -n "$NS" create -f - <<<"$(workload Deployment wa-argo ambit-console)"
   allowed "$t 3n a kube-system account: Deployment as ambit-console" as kube-system:wa-kube -n "$NS" create -f - <<<"$(workload Deployment wa-kube ambit-console)"
   allowed "$t 3o a person: Job as ambit-console" kubectl -n "$NS" create -f - <<<"$(workload Job wa-job ambit-console)"
-  kubectl -n "$NS" delete deploy,sts,ds,rs,job,cronjob,pod -l 'app in (wa-person,wa-plain,wa-own,wa-argo,wa-kube,wa-job)' --ignore-not-found >/dev/null
-  kubectl -n "$NS" delete deploy wa-person wa-plain wa-own wa-argo wa-kube --ignore-not-found >/dev/null; kubectl -n "$NS" delete job wa-job --ignore-not-found >/dev/null
+  # The pod spec of a workload that runs as a component's account stays as it is for a service account of the namespace.
+  refused "$t 3p a service account of the namespace: changes the image of the Deployment that runs as ambit-console" "$m3" as "$NS:wa-writer" -n "$NS" patch deploy wa-person --type merge -p '{"spec":{"template":{"spec":{"containers":[{"name":"c","image":"busybox:1.36"}]}}}}'
+  allowed "$t 3q a person: a Pod that runs as ambit-console" kubectl -n "$NS" create -f - <<<"$(workload Pod wa-pod ambit-console)"
+  refused "$t 3r a service account of the namespace: adds an ephemeral container to that Pod" "$m3" as "$NS:wa-writer" -n "$NS" patch pod wa-pod --subresource=ephemeralcontainers --type merge -p '{"spec":{"ephemeralContainers":[{"name":"dbg","image":"busybox"}]}}'
+  # The gateway's account: only the agentgateway controller (which makes the gateway Deployments) may use it.
+  refused "$t 3s toolhive-operator: Deployment as the gateway's account ambit" "$m3" as "$NS:toolhive-operator" -n "$NS" create --dry-run=server -f - <<<"$(workload Deployment wa-gw ambit)"
+  refused "$t 3t a service account of the namespace: Deployment as the gateway's account ambit" "$m3" as "$NS:wa-writer" -n "$NS" create --dry-run=server -f - <<<"$(workload Deployment wa-gw ambit)"
+  allowed "$t 3u the agentgateway controller: Deployment as the gateway's account ambit" as "$NS:ambit-agentgateway" -n "$NS" create --dry-run=server -f - <<<"$(workload Deployment wa-gw ambit)"
+  kubectl -n "$NS" delete deploy,sts,ds,rs,job,cronjob,pod -l 'app in (wa-person,wa-plain,wa-own,wa-argo,wa-kube,wa-job,wa-pod)' --ignore-not-found >/dev/null
+  kubectl -n "$NS" delete deploy wa-person wa-plain wa-own wa-argo wa-kube --ignore-not-found >/dev/null; kubectl -n "$NS" delete pod wa-pod --ignore-not-found >/dev/null; kubectl -n "$NS" delete job wa-job --ignore-not-found >/dev/null
   pass "$t 3: no service account of Ambit's namespaces starts a workload as a component's account; people, other namespaces and unchanged accounts pass"
 
   # 4 · Pod Security: no component starts a privileged or hostPath pod. The Deployment is accepted; its pod is not.

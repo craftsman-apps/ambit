@@ -31,7 +31,7 @@ func TestStorageMeasure(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, block := envInt("AMBIT_STORAGE_CALLS", 1_000_000), 5_000
-	epoch := time.Now().UTC().Truncate(24*time.Hour).Add(-48 * time.Hour).Unix()
+	epoch := time.Now().UTC().Truncate(24 * time.Hour).Add(-48 * time.Hour).Unix()
 	start := time.Now()
 	for off := 0; off < n; off += block {
 		if _, err := a.DB.ExecContext(ctx, storageSeedSQL(epoch, off, min(block, n-off))); err != nil {
@@ -78,7 +78,6 @@ func storageSeedSQL(epoch int64, offset, n int) string {
     'mcp.protocol.version', if(is_llm, '', '2025-06-18'), 'mcp.error.code', ''`
 	return strings.Replace(stepsSeedSQL(epoch, 1, offset, n), `'ambit.request_bytes', toString(200 + h % 5000)`, extra, 1)
 }
-
 
 // The sizing numbers are measured, not guessed: docs/performance.md must hold the measured row of each table and the date and
 // ClickHouse version of the run, and docs/install.md must hold the sizing table that uses them.

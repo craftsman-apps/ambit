@@ -68,11 +68,11 @@ func TestH9Projection(t *testing.T) {
 
 func TestH9NotEnoughData(t *testing.T) {
 	for name, perDay := range map[string]map[int]float64{
-		"a new install":    {},
-		"today only":       {0: 5 * gib},
-		"one full day":     {0: 1 * gib, 1: 1 * gib},
-		"zero growth":      days(0, 5, 0),
-		"only old days":    {40: 1 * gib, 41: 1 * gib},
+		"a new install": {},
+		"today only":    {0: 5 * gib},
+		"one full day":  {0: 1 * gib, 1: 1 * gib},
+		"zero growth":   days(0, 5, 0),
+		"only old days": {40: 1 * gib, 41: 1 * gib},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := h9(t, "8760h", disk(10*gib, 5*gib, perDay), nil)

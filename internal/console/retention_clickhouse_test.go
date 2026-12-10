@@ -159,7 +159,22 @@ func TestRetentionLongerCancelsALaterDelete(t *testing.T) {
 	if unfinished("toUnixTimestamp") != 1 || unfinished("1970-01-02") != 1 {
 		t.Skip("ClickHouse did not hold the mutations back; the test cannot show the case")
 	}
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+	if rows, err := a.DB.QueryContext(ctx, "SELECT mutation_id, command FROM system.mutations WHERE database = currentDatabase() AND table = '"+callsTable+"' AND NOT is_done"); err == nil {
+		for rows.Next() {
+			var id, cmd string
+			_ = rows.Scan(&id, &cmd)
+			t.Logf("unfinished before: %s: %s", id, cmd) // what ClickHouse wrote for the two statements
+		}
+		rows.Close()
+	}
 	a.EnforceRetention(ctx, 30, 30) // the retention is longer now (30 days): the cut-off of the first delete is later than the new one
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		t.Logf("console log: %s", line)
+	}
 	if n := unfinished("toUnixTimestamp"); n != 0 {
 		t.Errorf("%d unfinished age deletes with a later cut-off are left", n)
 	}

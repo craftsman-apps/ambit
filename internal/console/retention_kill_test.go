@@ -14,6 +14,7 @@ func TestAgeDeleteCut(t *testing.T) {
 		{"another spacing", "DELETE  WHERE toUnixTimestamp( toDateTime( toDateTime(day+1,'UTC') ) )<1790000000", true, 1790000000},
 		{"in a partition", "DELETE IN PARTITION ID '20261101' WHERE toUnixTimestamp(toDateTime(toDateTime(day + 1, 'UTC'))) < 1790000000", true, 1790000000},
 		{"in a partition, short form", "DELETE IN PARTITION '20261101' WHERE toUnixTimestamp(toDateTime(toDateTime(day + 1, 'UTC'))) < 1790000000", true, 1790000000},
+		{"parentheses and backticks as ClickHouse may write them", "DELETE WHERE toUnixTimestamp(toDateTime(toDateTime((`day` + 1), 'UTC'))) < 1790000000", true, 1790000000},
 		{"another condition", "DELETE WHERE toUnixTimestamp(toDateTime(toDateTime(day + 1, 'UTC'))) < 1790000000 AND email = 'a@b.example'", false, 0},
 		{"the erasure of a person", "DELETE WHERE email = 'a@b.example'", false, 0},
 		{"another row time", "DELETE WHERE toUnixTimestamp(toDateTime(toDateTime(ts))) < 1790000000", false, 0},

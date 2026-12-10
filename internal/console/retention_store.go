@@ -141,11 +141,12 @@ var mutationID = regexp.MustCompile(`^[A-Za-z0-9_.\-]{1,100}$`)
 
 // ageDeleteCut returns the cut-off (unix seconds) of a mutation command that is an age DELETE of this code for the row time at:
 // "DELETE WHERE toUnixTimestamp(toDateTime(<at>)) < <cut>", with or without IN PARTITION ID. Any other command (the erasure of a
-// person, a TTL change, a delete with another condition) is not one: ok is false and it is never killed. White space is ignored,
-// because ClickHouse writes the command again from its parsed form.
+// person, a TTL change, a delete with another condition) is not one: ok is false and it is never killed. ClickHouse writes the
+// command again from its parsed form, so white space, parentheses, quotes and backticks are ignored on both sides.
 func ageDeleteCut(command, at string) (cut int64, ok bool) {
-	strip := func(x string) string { return strings.Join(strings.Fields(x), "") }
-	re := regexp.MustCompile(`^DELETE(?:INPARTITION(?:ID)?'[^']*')?WHERE` + regexp.QuoteMeta(strip("toUnixTimestamp(toDateTime("+at+"))")) + `<([0-9]{1,12})$`)
+	norm := strings.NewReplacer("(", "", ")", "", "'", "", "`", "", `"`, "")
+	strip := func(x string) string { return strings.Join(strings.Fields(norm.Replace(x)), "") }
+	re := regexp.MustCompile(`^DELETE(?:INPARTITION(?:ID)?[A-Za-z0-9_\-]*)?WHERE` + regexp.QuoteMeta(strip("toUnixTimestamp(toDateTime("+at+"))")) + `<([0-9]{1,12})$`)
 	m := re.FindStringSubmatch(strip(command))
 	if m == nil {
 		return 0, false

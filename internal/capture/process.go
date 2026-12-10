@@ -131,7 +131,7 @@ func (p *Processor) maskFields(ctx context.Context, c Call, res *Result) []text 
 			if f.Cut() && i == len(parts)-1 {
 				s = string(trimPartial([]byte(s))) // the gateway cut here: a secret may be cut in two, and half of it matches no pattern
 			}
-			m, n, err := p.Masker.Mask(ctx, s)
+			m, n, err := maskText(ctx, p.Masker, s)
 			if err != nil {
 				t.failed, t.items = true, nil
 				res.Failed++

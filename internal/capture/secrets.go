@@ -68,6 +68,20 @@ func (b Both) Mask(ctx context.Context, text string) (string, int, error) {
 	return masked, n + m, err
 }
 
+// MaskAll masks each text with Secrets and then all of them with the personal masker in one call when it can take many (Presidio does).
+func (b Both) MaskAll(ctx context.Context, texts []string) ([]string, int, error) {
+	if b.Personal == nil {
+		return nil, 0, errNoMasker
+	}
+	pre, total := make([]string, len(texts)), 0
+	for i, t := range texts {
+		m, n, _ := Secrets{}.Mask(ctx, t) // never fails
+		pre[i], total = m, total+n
+	}
+	out, n, err := maskAll(ctx, b.Personal, pre)
+	return out, total + n, err
+}
+
 var errNoMasker = &maskError{"no masker"}
 
 type maskError struct{ s string }

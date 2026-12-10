@@ -303,6 +303,12 @@ spec:
       expression: object.spec.template.spec
     - name: claimTemplates
       expression: object.spec.?volumeClaimTemplates.orValue([])
+    - name: svcSelector
+      expression: object.spec.?selector.orValue({})
+    - name: svcType
+      expression: object.spec.?type.orValue("ClusterIP")
+    - name: svcExternalIPs
+      expression: has(object.spec.externalIPs)
     - name: podMetas
       expression: >-
         (request.operation == "DELETE" ? [] : [object.spec.template.metadata]) +
@@ -336,8 +342,8 @@ spec:
       message: "the pods of an MCP server may carry only the label app=<server>, ToolHive's toolhive labels and ToolHive's two annotations"
     - expression: >-
         !variables.proxy || request.kind.kind != "Service" || request.operation == "DELETE" ||
-        (object.spec.?selector.orValue({}) == {"app": variables.server} && !has(object.spec.externalIPs) &&
-        object.spec.?type.orValue("ClusterIP") in ["ClusterIP", "NodePort"])
+        (variables.svcSelector == {"app": variables.server} && !variables.svcExternalIPs &&
+        variables.svcType in ["ClusterIP", "NodePort"])
       message: "a Service of an MCP server has to select app=<server>, be of type ClusterIP or NodePort and have no externalIPs"
     - expression: >-
         !variables.proxy || request.kind.kind != "Service" ||

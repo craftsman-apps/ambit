@@ -947,6 +947,9 @@ assert var('ambit-mcpserver-proxy-accounts','server')=='variables.parts[3].subst
 assert var('ambit-mcpserver-proxy-accounts','target')=='request.operation == \"DELETE\" ? oldObject : object'
 assert var('ambit-mcpserver-proxy-accounts','podSpec')=='object.spec.template.spec'
 assert var('ambit-mcpserver-proxy-accounts','claimTemplates')=='object.spec.?volumeClaimTemplates.orValue([])'
+assert var('ambit-mcpserver-proxy-accounts','svcSelector')=='object.spec.?selector.orValue({})'
+assert var('ambit-mcpserver-proxy-accounts','svcType')=='object.spec.?type.orValue(\"ClusterIP\")'
+assert var('ambit-mcpserver-proxy-accounts','svcExternalIPs')=='has(object.spec.externalIPs)'
 assert var('ambit-mcpserver-proxy-accounts','podMetas')=='(request.operation == \"DELETE\" ? [] : [object.spec.template.metadata]) + (request.operation == \"CREATE\" ? [] : [oldObject.spec.template.metadata])'
 assert [v['expression'] for v in x['validations']]==[
  '!variables.proxy || request.kind.kind == \"PodAttachOptions\" || variables.target.metadata.name in (request.kind.kind == \"Service\" ? [\"mcp-\" + variables.server, \"mcp-\" + variables.server + \"-headless\"] : [variables.server])',
@@ -954,7 +957,7 @@ assert [v['expression'] for v in x['validations']]==[
  '!variables.proxy || request.kind.kind != \"PodAttachOptions\" || (request.name.startsWith(variables.server + \"-\") && request.name.substring(size(variables.server) + 1).matches(\"^[0-9]+$\"))',
  '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || (variables.podSpec.?serviceAccountName.orValue(\"\") == variables.server + \"-sa\" && size(variables.claimTemplates) == 0 && !variables.podSpec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) || has(v.ephemeral)))',
  '!variables.proxy || request.kind.kind != \"StatefulSet\" || variables.podMetas.all(m, m.?labels.orValue({}).all(k, k == \"app\" || k == \"toolhive\" || k.startsWith(\"toolhive-\")) && m.?labels.orValue({})[?\"app\"].orValue(\"\") == variables.server && m.?annotations.orValue({}).all(k, k in [\"kubectl.kubernetes.io/restartedAt\", \"toolhive.stacklok.dev/mcpserver-generation\"]))',
- '!variables.proxy || request.kind.kind != \"Service\" || request.operation == \"DELETE\" || (object.spec.?selector.orValue({}) == {\"app\": variables.server} && !has(object.spec.externalIPs) && object.spec.?type.orValue(\"ClusterIP\") in [\"ClusterIP\", \"NodePort\"])',
+ '!variables.proxy || request.kind.kind != \"Service\" || request.operation == \"DELETE\" || (variables.svcSelector == {\"app\": variables.server} && !variables.svcExternalIPs && variables.svcType in [\"ClusterIP\", \"NodePort\"])',
  '!variables.proxy || request.kind.kind != \"Service\" || ((request.operation == \"CREATE\" || oldObject.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)) && (request.operation == \"DELETE\" || object.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)))'], x['validations']
 assert bnd['ambit-mcpserver-proxy-accounts']['matchResources']==bnd['ambit-component-accounts']['matchResources']
 q=pols['ambit-mcpserver-secrets']

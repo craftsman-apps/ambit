@@ -130,6 +130,51 @@ func TestRetentionLongerKeepsRows(t *testing.T) {
 }
 
 // A run that is stopped (a restart) leaves nothing half done: the next run finishes the work.
+// #774: a delete that started with a shorter retention and is not done must not outlive a longer retention. The delete is held
+// unfinished with SYSTEM STOP MERGES (the user needs that grant; without it the test is skipped).
+func TestRetentionLongerCancelsALaterDelete(t *testing.T) {
+	a := retentionSeed(t)
+	ctx := context.Background()
+	if _, err := a.DB.ExecContext(ctx, "SYSTEM STOP MERGES "+callsTable); err != nil {
+		t.Skipf("cannot stop merges (the ClickHouse user needs SYSTEM STOP MERGES): %v", err)
+	}
+	defer func() { _, _ = a.DB.ExecContext(ctx, "SYSTEM START MERGES "+callsTable) }()
+	unfinished := func(like string) (n uint64) {
+		q := "SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = '" + callsTable + "' AND NOT is_done AND position(command, '" + like + "') > 0"
+		if err := a.DB.QueryRowContext(ctx, q).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// The retention was 1 day: the delete removes every row older than 2 days (both seeded calls). A second delete is of another kind.
+	short, _ := retentionCut(time.Now().Unix(), 1)
+	for _, stmt := range []string{
+		fmt.Sprintf("ALTER TABLE %s DELETE WHERE toUnixTimestamp(toDateTime(%s)) < %d", callsTable, utcDay, short),
+		"ALTER TABLE " + callsTable + " DELETE WHERE day < toDate('1970-01-02')",
+	} {
+		if _, err := a.DB.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if unfinished("toUnixTimestamp") != 1 || unfinished("1970-01-02") != 1 {
+		t.Skip("ClickHouse did not hold the mutations back; the test cannot show the case")
+	}
+	a.EnforceRetention(ctx, 30, 30) // the retention is longer now (30 days): the cut-off of the first delete is later than the new one
+	if n := unfinished("toUnixTimestamp"); n != 0 {
+		t.Errorf("%d unfinished age deletes with a later cut-off are left", n)
+	}
+	if n := unfinished("1970-01-02"); n != 1 {
+		t.Errorf("a delete of another kind was killed or lost: %d", n)
+	}
+	if _, err := a.DB.ExecContext(ctx, "SYSTEM START MERGES "+callsTable); err != nil {
+		t.Fatal(err)
+	}
+	retentionSettled(t, a)
+	if _, fresh := retentionRows(t, a, callsTable); fresh == 0 {
+		t.Error("the delete that was cancelled removed the rows of the 10-day call")
+	}
+}
+
 func TestRetentionRestartFinishes(t *testing.T) {
 	a := retentionSeed(t)
 	stopped, stop := context.WithCancel(context.Background())

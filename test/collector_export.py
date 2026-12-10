@@ -262,6 +262,44 @@ def load(s):
 s0 = start_sender("ambit-export-4a", 1, export=False)  # the same load without the export, to compare the memory
 sent0, acc0, peak0 = load(s0)  # only for the comparison of the memory: not a check
 subprocess.run(["docker", "rm", "-f", "ambit-export-4a"], capture_output=True); containers.remove("ambit-export-4a")
+# ---- 4m. Measurement for #806 (not a check): the same saturation at the chart's memory limit and at 512 MiB, with the peak read from the
+# collector's own telemetry every 200 ms (docker stats is too slow to see a short peak) and from the cgroup high-water mark.
+def telemetry_peak(s, stop, out):
+    seen = out.setdefault("seen", set())
+    while not stop.is_set():
+        try:
+            t = urllib.request.urlopen(f"http://127.0.0.1:{s.metrics}/metrics", timeout=2).read().decode()
+            for line in t.splitlines():
+                if line.startswith("#") or " " not in line: continue
+                name = line.split("{")[0].split(" ")[0]
+                if "process_" in name and ("heap" in name or "rss" in name or "memory" in name): seen.add(name)
+                for key, want in (("heap", "otelcol_process_runtime_heap_alloc_bytes"), ("rss", "otelcol_process_memory_rss")):
+                    if name.startswith(want): out[key] = max(out.get(key, 0), float(line.rsplit(" ", 1)[1]) / 1048576)
+        except Exception: pass
+        time.sleep(0.2)
+def cgroup_file(name, f):
+    cid = inspect(name, "{{.Id}}")
+    for d in (f"/sys/fs/cgroup/system.slice/docker-{cid}.scope", f"/sys/fs/cgroup/docker/{cid}"):
+        try: return int(open(f"{d}/{f}").read()) / 1048576
+        except Exception: pass
+    return None
+def measure(memory, tag):
+    nm = f"ambit-export-4m{tag}"
+    rs = Receiver("good", delay=60); sm = start_sender(nm, rs.port, extra=["evidence.export.otlp.timeout=2s"], memory=memory)
+    out, stop = {}, threading.Event(); th = threading.Thread(target=telemetry_peak, args=(sm, stop, out), daemon=True); th.start()
+    sent_, acc_, dpeak = load(sm)
+    stop.set(); th.join(5)
+    r = lambda x: "n/a" if x is None else f"{x:.0f}"
+    ref_main = metric(sm, "otelcol_processor_memory_limiter_refused_log_records", 'processor="memory_limiter"')
+    ref_export = metric(sm, "otelcol_processor_memory_limiter_refused_log_records", 'processor="memory_limiter/export"')
+    print(f"RESULT limit={memory or 'chart'} accepted={acc_}/{sent_} refused_main={ref_main:.0f} refused_export={ref_export:.0f} reasons={sorted(set(post_why))} "
+          f"heap_peak_mib={out.get('heap', -1):.0f} rss_peak_mib={out.get('rss', -1):.0f} cgroup_peak_mib={r(cgroup_file(nm, 'memory.peak'))} cgroup_max_mib={r(cgroup_file(nm, 'memory.max'))} "
+          f"docker_stats_peak_mib={dpeak:.0f} metrics_seen={sorted(out.get('seen', []))}", flush=True)
+    rs.stop(); subprocess.run(["docker", "rm", "-f", nm], capture_output=True); containers.remove(nm)
+for memory_, tag_ in ((None, "a"), ("512m", "b")):
+    try: measure(memory_, tag_)
+    except Exception as e: print(f"RESULT limit={memory_ or 'chart'} error={type(e).__name__}: {e}", flush=True)
+
 for qb, nm in ((None, "ambit-export-4"),):  # the default queue, which is also the largest the schema allows (8 MiB)
     rs = Receiver("good", delay=60); s4 = start_sender(nm, rs.port, extra=["evidence.export.otlp.timeout=2s"] + ([f"evidence.export.otlp.queueBytes={qb}"] if qb else []))
     sent, acc, peak = load(s4)

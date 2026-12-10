@@ -256,8 +256,9 @@ Maintainers: see [Preset testing](https://github.com/craftsman-apps/ambit/blob/m
   Keep the app in Testing and add every account that will connect (also your own colleagues) under Audience, Test users. The limits: up to 100 test users; the app stays in
   Testing (it is not verified by Google), so Google shows a warning that the app is not verified; and Google ends a test user's
   consent after 7 days, which also ends the refresh token. The person must then connect the server again in Ambit.
-  Publishing the app removes the 7-day limit, but then Google shows its unverified-app screen for these scopes
-  until the app is verified, and it allows only 100 new users in total until then.
+  For longer sessions, publish the app to In production (Audience, Publish app). That removes the 7-day limit, but
+  these scopes are sensitive or restricted: Google shows its unverified-app screen until the app passes Google's
+  verification (which can take weeks or months), and it allows only 100 new users in total until then.
 - **Personal** mode (one Google account, the one that created the app) has no 7-day limit, but no other account can
   sign in.
 

@@ -122,6 +122,16 @@ for c in "310 $HDR: $S1" "311" "312 $HDR: abc" "313 $HDR: not a valid id 123" "3
   [[ $(model_call "$pad" ${hs[@]+"${hs[@]}"}) == 200 ]] || fail "1d the model call with $pad padding was not answered 200: $(head -c 200 "$W/llm")"
 done
 CHUNKED=1 model_call 316 "$HDR: $S3" | grep -qx 200 || fail "1d the chunked model call was not answered 200: $(head -c 200 "$W/llm")"
+# The client program (ambit.session.program): a fixed word that the chart chooses, from the header that carried the detected ID.
+#   pad 317 opencode (x-opencode-session-id), 318 opencode (x-session-id), 319 and 320 Codex (session-id, thread-id, with Codex's
+#   User-Agent), 321 session-id without Codex's User-Agent (the gateway ignores it: no client session, no program), 322 another
+#   x-<name>-session-id (a client session, no program word), 323 the User-Agent of Codex with a Claude Code header (the Claude Code word).
+PO1=$(uuidgen | tr A-Z a-z); PO2=$(uuidgen | tr A-Z a-z); PC1=$(uuidgen | tr A-Z a-z); PC2=$(uuidgen | tr A-Z a-z); PC3=$(uuidgen | tr A-Z a-z); PF1=$(uuidgen | tr A-Z a-z); PC4=$(uuidgen | tr A-Z a-z)
+CODEX_UA='User-Agent: codex_cli_rs/0.50.0'
+for c in "317|x-opencode-session-id: $PO1" "318|x-session-id: $PO2" "319|session-id: $PC1|$CODEX_UA" "320|thread-id: $PC2|$CODEX_UA" "321|session-id: $PC3" "322|x-foo-session-id: $PF1" "323|x-claude-code-session-id: $PC4|$CODEX_UA"; do
+  IFS='|' read -ra hs <<<"$c"; pad=${hs[0]}; hs=("${hs[@]:1}")
+  [[ $(model_call "$pad" "${hs[@]}") == 200 ]] || fail "1d the model call with $pad padding was not answered 200: $(head -c 200 "$W/llm")"
+done
 # The MCP session: two calls in one session, one in a second, and a call that carries both an agent header and its MCP session.
 S4=$(uuidgen | tr A-Z a-z)
 mcp_open "$A2"; MS1=$SID
@@ -147,6 +157,22 @@ wait_n "LogAttributes['ambit.request_bytes'] = '$(len 313)' AND NOT mapContains(
 wait_look "LogAttributes['ambit.request_bytes'] = '$(len 315)'" "1$tab$(h16 "$SLONG")$tab$tab$(len 315)" "a header of 8005 characters is hashed like any other"
 wait_look "LogAttributes['ambit.request_bytes'] = '$(len 314)'" "1$tab$(h16 "$S2a")$tab$tab$(len 314)" "a header sent twice gives the hash of its first value"
 wait_look "LogAttributes['ambit.session.client'] = '$(h16 "$S3")'" "1$tab$(h16 "$S3")$tab$tab" "a chunked request has an empty ambit.request_bytes, not 0"
+# The program word: only the three fixed words, each from the header that carried the ID; none when there is no client session.
+prog() { ch "SELECT any(LogAttributes['ambit.session.client']), any(LogAttributes['ambit.session.program']) FROM otel.otel_logs WHERE Timestamp >= '$since1d' AND LogAttributes['ambit.request_bytes'] = '$(len "$1")'"; }
+wait_prog() { local want=$2 got=""; for _ in $(seq 1 45); do got=$(prog "$1"); [[ "$got" == "$want" ]] && return 0; sleep 2; done; fail "1d $3: got '$got', want '$want'"; }
+wait_prog 310 "$(h16 "$S1")${tab}claude-code" "x-claude-code-session-id gives the program claude-code"
+wait_prog 311 "$tab" "a call with no session header has no program"
+wait_prog 312 "$tab" "a session ID that is too short has no program"
+wait_prog 313 "$tab" "a session ID with other characters has no program"
+wait_prog 317 "$(h16 "$PO1")${tab}opencode" "x-opencode-session-id gives the program opencode"
+wait_prog 318 "$(h16 "$PO2")${tab}opencode" "x-session-id gives the program opencode"
+wait_prog 319 "$(h16 "$PC1")${tab}codex" "session-id with the User-Agent of Codex gives the program codex"
+wait_prog 320 "$(h16 "$PC2")${tab}codex" "thread-id with the User-Agent of Codex gives the program codex"
+wait_prog 321 "$tab" "session-id without the User-Agent of Codex is not a session ID, so no program"
+wait_prog 322 "$(h16 "$PF1")${tab}" "another x-<name>-session-id is a client session, with no program word"
+wait_prog 323 "$(h16 "$PC4")${tab}claude-code" "the program follows the header that carried the ID, not the User-Agent"
+n=$(ch "SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since1d' AND LogAttributes['ambit.session.program'] NOT IN ('', 'claude-code', 'opencode', 'codex')")
+[[ "$n" == 0 ]] || fail "1d $n record(s) have a program word outside the fixed list"
 # MCP: the same hash in one session, another in the next; the call with both IDs stores both.
 tool="LogAttributes['gen_ai.tool.name'] = 'get_current_time'"
 wait_n "LogAttributes['ambit.session.mcp'] = '$(h16 "$MS1")' AND $tool" 2 "two calls in one MCP session must have the same ambit.session.mcp"
@@ -154,7 +180,7 @@ wait_n "LogAttributes['ambit.session.mcp'] = '$(h16 "$MS1")' AND $tool" 2 "two c
 wait_n "LogAttributes['ambit.session.mcp'] = '$(h16 "$MS2")' AND $tool AND LogAttributes['ambit.session.client'] = ''" 1 "the second MCP session must have its own hash and, with no agent header, no client session"
 wait_n "LogAttributes['ambit.session.client'] = '$(h16 "$S4")' AND LogAttributes['ambit.session.mcp'] = '$(h16 "$MS2")' AND $tool" 1 "a call with an agent header and an MCP session must store both hashes"
 # No raw session text anywhere in a record of this step: not in the body, a key or a value of any attribute map.
-for raw in "$S1" "$S2a" "$S2b" "$S3" "$S4" "$SLONG" "$MS1" "$MS2" "not a valid id 123"; do
+for raw in "$S1" "$S2a" "$S2b" "$S3" "$S4" "$SLONG" "$MS1" "$MS2" "$PO1" "$PO2" "$PC1" "$PC2" "$PC3" "$PC4" "$PF1" "not a valid id 123"; do
   n=$(ch "SELECT count() FROM otel.otel_logs WHERE Timestamp >= '$since1d' AND position(concat(toString(Body), toString(ResourceAttributes), toString(ScopeAttributes), toString(LogAttributes), ServiceName, SeverityText, TraceId, SpanId), '$raw') > 0")
   [[ "$n" == 0 ]] || fail "1d the raw session text '${raw:0:40}' is in $n record(s)"
 done

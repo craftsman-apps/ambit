@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test";
 // first chooses that section. The pages of each section, in menu order (admin):
 export const MENU = {
   Govern: ["Overview", "Models", "Access rules", "MCP servers", "Budgets"],
-  Evidence: ["Audit", "Usage", "Savings"],
+  Evidence: ["Audit", "Sessions", "Usage", "Savings"],
   You: ["My connections", "My keys", "Agents"],
   Settings: ["Sign-in", "Apps", "All keys", "Service accounts", "Offboarding", "Evidence export", "Dependencies"],
 } as const;

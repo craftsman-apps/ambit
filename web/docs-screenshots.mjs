@@ -6,9 +6,11 @@
 //         docs/assets/console/server-request-{form,approve}.png (1280x960 form, 1280x800 approve; docs/guides/request-an-app.md),
 //         docs/assets/console/menu.png (1280x800), menu-rail.png and menu-expanded.png (1024x768, each also -dark) and menu-phone.png (390x844) (docs/console.md),
 //         docs/assets/console/overview.png (1280x1440) and overview-phone.png (390 wide, whole page) (docs/console.md),
-//         docs/assets/console/usage.png (1280x1700), usage-dark.png (1280x1700) and usage-phone.png (390 wide, whole page) (docs/console.md).
+//         docs/assets/console/usage.png (1280x1700), usage-dark.png (1280x1700) and usage-phone.png (390 wide, whole page) (docs/console.md),
+//         docs/assets/console/sessions.png, sessions-dark.png, session-replay.png and session-replay-dark.png (1280x1500) and session-replay-phone.png (390x1900) (docs/console.md).
 import { chromium } from "@playwright/test";
 import { isOwnerAddress } from "./e2e/base-url.ts";
+import { b64, mockSessions } from "./e2e/sessions-mock.ts";
 import { fileURLToPath } from "node:url";
 
 const BASE = process.env.BASE ?? "http://localhost:5173";
@@ -231,5 +233,23 @@ const browser = await chromium.launch({ channel: process.env.CI ? undefined : "c
   await phone.page.getByTestId("table-person").waitFor();
   await phone.page.screenshot({ path: root("docs/assets/console/usage-phone.png"), fullPage: true });
   await phone.ctx.close();
+}
+{ // Sessions and the replay (docs/console.md): made-up calls of the release-bot (model calls and tool calls in two sessions), a person, an agent for a person; wide, dark and phone.
+  const shoot = async (name, path, size, scheme) => {
+    const ctx = await browser.newContext({ viewport: size, colorScheme: scheme });
+    const page = await ctx.newPage();
+    await mockSessions(page);
+    await page.goto(BASE + path);
+    await page.waitForLoadState("networkidle");
+    await page.getByTestId(path === "/sessions" ? "session-card" : "step").first().waitFor();
+    await page.screenshot({ path: root(`docs/assets/console/${name}.png`) });
+    await ctx.close();
+  };
+  const replay = `/sessions/agent-run/${b64("release-bot")}/2026-12-07T09:14:02.000123456Z`;
+  await shoot("sessions", "/sessions", { width: 1280, height: 1500 }, "light");
+  await shoot("sessions-dark", "/sessions", { width: 1280, height: 1500 }, "dark");
+  await shoot("session-replay", replay, { width: 1280, height: 1500 }, "light");
+  await shoot("session-replay-dark", replay, { width: 1280, height: 1500 }, "dark");
+  await shoot("session-replay-phone", replay, { width: 390, height: 1900 }, "light");
 }
 await browser.close();

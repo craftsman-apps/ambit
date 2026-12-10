@@ -20,6 +20,8 @@ import { AppsPage } from "@/routes/apps";
 import { AppPresetPage } from "@/routes/app-preset";
 import { AuditPage, auditSearch } from "@/routes/audit";
 import { UsagePage } from "@/routes/usage";
+import { SessionsPage } from "@/routes/sessions";
+import { SessionReplayPage } from "@/routes/session-replay";
 import { usageSearch } from "@/lib/usage";
 import { watchSession } from "@/lib/session";
 import { SavingsPage } from "@/routes/savings";
@@ -121,6 +123,17 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/service-accounts/$name", component: ServiceAccountPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/audit", component: AuditPage,
     validateSearch: auditSearch,
+  }),
+  // The Sessions list keeps its choices in the address (period, by, outcome, q, page). A session's address is /sessions/<group>/<value>/<start>:
+  // the value is base64url text (never a key), and ?all=0 switches off "Show all calls of this agent in this time". Pasted into tickets, so it stays valid.
+  createRoute({
+    getParentRoute: () => rootRoute, path: "/sessions", component: SessionsPage,
+    validateSearch: (s: Record<string, unknown>): { period?: string; by?: string; outcome?: string; q?: string; page?: string } =>
+      Object.fromEntries(["period", "by", "outcome", "q", "page"].map((k) => [k, typeof s[k] === "string" ? s[k] : undefined])),
+  }),
+  createRoute({
+    getParentRoute: () => rootRoute, path: "/sessions/$group/$value/$start", component: SessionReplayPage,
+    validateSearch: (s: Record<string, unknown>): { all?: string } => ({ all: typeof s.all === "string" ? s.all : undefined }),
   }),
   createRoute({ getParentRoute: () => rootRoute, path: "/usage", component: UsagePage, validateSearch: usageSearch }),
   createRoute({ getParentRoute: () => rootRoute, path: "/savings", component: SavingsPage }),

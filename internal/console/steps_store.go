@@ -94,7 +94,9 @@ SELECT Timestamp AS ts,
        toUInt32OrZero(LogAttributes['gen_ai.usage.input_tokens']) AS input_tokens,
        toUInt32OrZero(LogAttributes['gen_ai.usage.output_tokens']) AS output_tokens,
        toUInt32OrZero(LogAttributes['ambit.request_bytes']) AS request_bytes,
-       LogAttributes['ambit.call_id'] AS call_id, LogAttributes['span.id'] AS span_id
+       LogAttributes['ambit.call_id'] AS call_id, LogAttributes['span.id'] AS span_id,
+       LogAttributes['ambit.agent_mode'] AS agent_mode, LogAttributes['ambit.platform_declared'] AS platform,
+       LogAttributes['ambit.session.program'] AS client_program
 FROM otel_logs
 WHERE ` + callRowsSQL + where)
 }
@@ -136,11 +138,15 @@ func stepsDDL(days int, cutover string) []string {
   outcome LowCardinality(String), refusal LowCardinality(String), limit_hit LowCardinality(String),
   status LowCardinality(String), mcp_error_code Int32, prompt_guard String,
   duration_ms UInt32, input_tokens UInt32, output_tokens UInt32, request_bytes UInt32,
-  call_id String, span_id String
+  call_id String, span_id String,
+  agent_mode LowCardinality(String), platform LowCardinality(String), client_program LowCardinality(String)
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMMDD(ts)
 ORDER BY (actor, ts)
 TTL toDateTime(ts) + INTERVAL ` + fmt.Sprint(days) + ` DAY`,
+		// A table that an earlier console made lacks the columns of 0.8.0 (agent mode, platform, client program): its rows keep them
+		// empty, new rows fill them. Before the view's SELECT is replaced (ensureStepsView).
+		`ALTER TABLE ` + stepsTable + ` ADD COLUMN IF NOT EXISTS agent_mode LowCardinality(String), ADD COLUMN IF NOT EXISTS platform LowCardinality(String), ADD COLUMN IF NOT EXISTS client_program LowCardinality(String)`,
 		`CREATE TABLE IF NOT EXISTS ` + stepsState + ` (key String, value String, at DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY (key, at)`,
 		`CREATE MATERIALIZED VIEW IF NOT EXISTS ` + stepsView + ` TO ` + stepsTable + ` AS
 ` + stepsViewSelect(cutover) + ` COMMENT '` + stepsViewComment(cutover) + `'`,

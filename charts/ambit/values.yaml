@@ -425,6 +425,26 @@ evidence:
       passwordSecret: ""
       # Optional Secret with key "ca.crt" (PEM) for a ClickHouse behind a private CA.
       caSecret: ""
+  # Send a copy of the audit records to your own monitoring (a SIEM or any OTLP receiver). Off by default. Metadata only: the exported
+  # copy keeps only the fields listed in docs/audit.md ("Send records to your monitoring"); ClickHouse still gets every record.
+  export:
+    otlp:
+      enabled: false
+      # grpc: host:port (for example siem.example.com:4317). http: the base address, for example https://siem.example.com:4318
+      # (the collector adds /v1/logs).
+      endpoint: ""
+      protocol: grpc  # grpc or http
+      # Headers for the receiver, for example a token. Each value is read from a Secret that already exists in the release
+      # namespace; it is never in these values or in a ConfigMap. Example: [{ name: Authorization, secret: siem-token, key: header }]
+      headers: []
+      tls:
+        insecure: false  # true sends without TLS (the receiver's address must not be reachable from outside your network)
+        caSecret: ""     # optional Secret with key "ca.crt" (PEM) for a receiver behind a private CA
+      timeout: 10s
+      retry: { initialInterval: 5s, maxInterval: 30s, maxElapsedTime: 120s }
+      # The export has its own queue in the collector's memory. When it is full, new batches for the export are dropped and
+      # counted; the ClickHouse path is not touched. The collector's memory limit (evidence.collector.resources) is shared.
+      queueBytes: 8388608  # 8 MiB
   collector:
     image: otel/opentelemetry-collector-contrib:0.161.0@sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1
     resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }

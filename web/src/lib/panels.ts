@@ -40,3 +40,8 @@ export function useStored<T>(key: string, initial: T, valid: (v: unknown) => v i
 
 export const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
 export const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+// What the middle (tablet) layout saves for the menu: only whether the rail is collapsed. It has no resize handle, so no
+// width. An older record that also has a width is still valid: the width is ignored and is not written back (#712).
+export const isRailSaved = (v: unknown): v is { collapsed: boolean } =>
+  !!v && typeof v === "object" && typeof (v as { collapsed?: unknown }).collapsed === "boolean";

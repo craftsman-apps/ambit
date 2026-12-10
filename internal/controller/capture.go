@@ -302,5 +302,5 @@ func onlyCA(refs []any) bool {
 		return false
 	}
 	m, _ := refs[0].(map[string]any)
-	return m["kind"] == "ConfigMap" && m["name"] == capture.CAConfigMap
+	return (m["kind"] == "ConfigMap" || m["kind"] == nil) && m["name"] == capture.CAConfigMap // kind defaults to ConfigMap
 }

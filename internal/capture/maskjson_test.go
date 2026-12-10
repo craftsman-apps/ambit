@@ -179,3 +179,49 @@ func TestMaskingMoreSecretForms(t *testing.T) {
 		}
 	}
 }
+
+// The structured form of a credential: the field name says what the value is (the patterns see a value without its name).
+func TestMaskingMasksNamedFields(t *testing.T) {
+	for _, in := range []string{
+		`{"aws_secret_access_key":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"}`,
+		`[{"type":"text","text":"{\"password\":\"hunter2\",\"user\":\"bob\"}"}]`,
+		`{"config":{"nested":[{"api_key":"abcd"}]}}`,
+		`{"Authorization":"Basic dXNlcjpwYXNzd29yZDEyMzQ1Ng=="}`,
+	} {
+		got, n, err := capture.MaskText(context.Background(), realMasker, in)
+		if err != nil || n == 0 || strings.Contains(got, "wJalr") || strings.Contains(got, "hunter2") || strings.Contains(got, "abcd") || strings.Contains(got, "dXNlcjpw") {
+			t.Errorf("%s: %s (%d, %v)", in, got, n, err)
+		}
+		if !json.Valid([]byte(got)) {
+			t.Errorf("%s: not JSON: %s", in, got)
+		}
+	}
+}
+
+// Go keeps the last of two equal keys; the first value must not stay in the stored text.
+func TestMaskingDuplicateKeys(t *testing.T) {
+	got, _, err := capture.MaskText(context.Background(), realMasker, `{"note":"AKIAIOSFODNN7EXAMPLE","note":"fine"}`)
+	if err != nil || strings.Contains(got, "AKIAIOSFODNN7") {
+		t.Fatalf("%s %v", got, err)
+	}
+	same := `{"a":{"b":1},"c":[{"b":2},{"b":3}],"d":"x"}` // the same key in different objects is not a duplicate
+	if got, n, _ := capture.MaskText(context.Background(), realMasker, same); n != 0 || got != same {
+		t.Errorf("%s %d", got, n)
+	}
+}
+
+// A cut text, a text with data after it and a document that is too deep are masked as text, with their escapes written out: an escaped
+// letter is a letter.
+func TestMaskingEscapedLettersInTextThatIsNotJSON(t *testing.T) {
+	for name, in := range map[string]string{
+		"cut":           `[{"role":"user","content":"key AKIAIOSFODNN7EXAMPLE and more`,
+		"trailing data": `{"content":"AKIAIOSFODNN7EXAMPLE"} {"x":1}`,
+		"too deep":      `{"a":"{\"a\":\"{\\\"a\\\":\\\"{\\\\\\\"a\\\\\\\":\\\\\\\"[\\\\\\\\\\\\\\\"AKIAIOSFODNN7EXAMPLE\\\\\\\\\\\\\\\"]\\\\\\\"}\\\"}\"}"}`,
+		"surrogates":    `{"a":"x"} ["😀 AKIAIOSFODNN7EXAMPLE"`,
+	} {
+		got, n, err := capture.MaskText(context.Background(), realMasker, in)
+		if err != nil || n == 0 || strings.Contains(got, "KIAIOSFODNN7") {
+			t.Errorf("%s: %s (%d, %v)", name, got, n, err)
+		}
+	}
+}

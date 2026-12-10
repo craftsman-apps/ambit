@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"regexp"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/craftsman-apps/ambit/internal/jsonwalk"
 )
@@ -22,7 +25,7 @@ const maxInnerJSON = 3
 // maskText masks one text of a call. The gateway writes the text as JSON (toJson), where a line break is the two characters \n and a
 // quote is \": a pattern that starts at a word boundary does not see a value at the start of a line. So the text is decoded, every
 // string and key is masked as the reader sees it, and the result is written as JSON again. A text that is not JSON (the gateway or
-// the receiver cut it) is masked as text, with its \n, \t and \r written as the characters they stand for, so that they are a boundary.
+// the receiver cut it) is masked as text, with its escapes (\n, \t, \", \uXXXX) written as the characters they stand for, so that a line break is a boundary and an escaped letter is a letter.
 func maskText(ctx context.Context, m Masker, s string) (string, int, error) {
 	out, n, ok, err := maskJSON(ctx, m, s, 0)
 	if err != nil {
@@ -31,7 +34,7 @@ func maskText(ctx context.Context, m Masker, s string) (string, int, error) {
 	if ok {
 		return out, n, nil
 	}
-	return m.Mask(ctx, unescapeLineBreaks(s))
+	return m.Mask(ctx, unescapeText(s))
 }
 
 // maskJSON masks the strings and keys of the JSON text s. ok is false when s is not one complete JSON value.
@@ -45,6 +48,7 @@ func maskJSON(ctx context.Context, m Masker, s string, depth int) (out string, f
 	if _, err := dec.Token(); err != io.EOF {
 		return "", 0, false, nil
 	}
+	found = maskNamedFields(root)
 	var ws jsonwalk.Strings
 	ws.Walk(root, func(v any) { root = v }, false, true)
 	// A string that holds a JSON document is opened and masked inside; the rest is masked as it is.
@@ -63,6 +67,9 @@ func maskJSON(ctx context.Context, m Masker, s string, depth int) (out string, f
 				done[i] = true
 				continue
 			}
+		}
+		if looksLikeJSON(t) { // a document that could not be opened (too deep, or not valid): its escapes are written out for the patterns
+			t = unescapeText(t)
 		}
 		rest, restAt = append(rest, t), append(restAt, i)
 	}
@@ -85,7 +92,7 @@ func maskJSON(ctx context.Context, m Masker, s string, depth int) (out string, f
 			found = max(found, 1) // a masker that changed a text and counted nothing
 		}
 	}
-	if found == 0 {
+	if found == 0 && !hasDuplicateKeys(s) {
 		return s, 0, true, nil // nothing was found: the text stays as the gateway wrote it (a map writes its keys in another order)
 	}
 	var b bytes.Buffer
@@ -122,30 +129,147 @@ func maskAll(ctx context.Context, m Masker, texts []string) ([]string, int, erro
 	return out, total, nil
 }
 
-// unescapeLineBreaks writes the JSON escapes \n, \t and \r as the characters, so that they are a boundary for the patterns. A
-// backslash that is itself escaped (\\n) is left as it is.
-func unescapeLineBreaks(s string) string {
+// secretFields are object keys whose string value is a secret whatever it looks like.
+var secretFields = regexp.MustCompile(`(?i)^(?:password|passwd|pwd|passphrase|secret|client_?secret|api_?key|x-api-key|secret_?key|secret_?access_?key|aws_?secret_?access_?key|access_?key|access_?token|auth_?token|refresh_?token|id_?token|token|private_?key|authorization)$`)
+
+// maskNamedFields replaces the string value of a field with such a name (for example "password") and says how many it replaced. The
+// patterns of Secrets see a value without its field name when the text is decoded, so the name is looked at here.
+func maskNamedFields(v any) int {
+	n := 0
+	switch x := v.(type) {
+	case []any:
+		for _, e := range x {
+			n += maskNamedFields(e)
+		}
+	case map[string]any:
+		for k, e := range x {
+			if str, ok := e.(string); ok && str != "" && secretFields.MatchString(k) {
+				x[k], n = "<SECRET>", n+1
+				continue
+			}
+			n += maskNamedFields(e)
+		}
+	}
+	return n
+}
+
+// hasDuplicateKeys says whether an object in the JSON text has the same key twice. A decoder keeps the last value only, so the text
+// is not returned as it is then: the earlier value was never looked at.
+func hasDuplicateKeys(s string) bool {
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	var stack []map[string]bool // one set of keys per open object; nil for an array
+	var wantKey []bool
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '{':
+				stack, wantKey = append(stack, map[string]bool{}), append(wantKey, true)
+			case '[':
+				stack, wantKey = append(stack, nil), append(wantKey, false)
+			default:
+				stack, wantKey = stack[:len(stack)-1], wantKey[:len(wantKey)-1]
+				if len(wantKey) > 0 && stack[len(stack)-1] != nil {
+					wantKey[len(wantKey)-1] = true // the value of that key is complete
+				}
+			}
+			continue
+		}
+		if len(stack) == 0 {
+			continue
+		}
+		top := len(stack) - 1
+		if stack[top] != nil && wantKey[top] { // a key
+			k, _ := tok.(string)
+			if stack[top][k] {
+				return true
+			}
+			stack[top][k], wantKey[top] = true, false
+			continue
+		}
+		if stack[top] != nil {
+			wantKey[top] = true // a scalar value
+		}
+	}
+}
+
+// unescapeText writes the JSON escapes (\n \t \r \" \\ \/ \b \f \uXXXX) as the characters they stand for. It is for a text that cannot be
+// decoded as JSON (the gateway or the receiver cut it): there a line break must be a boundary for the patterns, and an escaped letter
+// must be a letter. An escape that is not valid is left as it is.
+func unescapeText(s string) string {
 	if !strings.Contains(s, `\`) {
 		return s
 	}
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) {
-			switch s[i+1] {
-			case 'n':
-				b.WriteByte('\n')
-			case 't':
-				b.WriteByte('\t')
-			case 'r':
-				b.WriteByte('\r')
-			default:
-				b.WriteByte('\\')
-				b.WriteByte(s[i+1])
-			}
-			i++
+		c := s[i]
+		if c != '\\' || i+1 >= len(s) {
+			b.WriteByte(c)
 			continue
 		}
-		b.WriteByte(s[i])
+		switch e := s[i+1]; e {
+		case 'n':
+			b.WriteByte('\n')
+		case 't':
+			b.WriteByte('\t')
+		case 'r':
+			b.WriteByte('\r')
+		case 'b':
+			b.WriteByte('\b')
+		case 'f':
+			b.WriteByte('\f')
+		case '"', '\\', '/':
+			b.WriteByte(e)
+		case 'u':
+			if r, n := hex4(s[i+2:]); n > 0 {
+				end := i + 5 // the last of the 4 digits
+				if utf16.IsSurrogate(r) {
+					d := utf8.RuneError
+					if len(s) >= i+12 && s[i+6] == '\\' && s[i+7] == 'u' {
+						if r2, n2 := hex4(s[i+8:]); n2 > 0 {
+							d = utf16.DecodeRune(r, r2)
+							if d != utf8.RuneError {
+								end = i + 11
+							}
+						}
+					}
+					r = d
+				}
+				b.WriteRune(r)
+				i = end
+				continue
+			}
+			b.WriteString(`\u`)
+		default:
+			b.WriteByte('\\')
+			b.WriteByte(e)
+		}
+		i++
 	}
 	return b.String()
+}
+
+// hex4 reads 4 hexadecimal digits at the start of s.
+func hex4(s string) (rune, int) {
+	if len(s) < 4 {
+		return 0, 0
+	}
+	var r rune
+	for _, c := range []byte(s[:4]) {
+		switch {
+		case c >= '0' && c <= '9':
+			r = r<<4 | rune(c-'0')
+		case c >= 'a' && c <= 'f':
+			r = r<<4 | rune(c-'a'+10)
+		case c >= 'A' && c <= 'F':
+			r = r<<4 | rune(c-'A'+10)
+		default:
+			return 0, 0
+		}
+	}
+	return r, 4
 }

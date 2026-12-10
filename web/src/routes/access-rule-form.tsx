@@ -13,10 +13,11 @@ import { Shell } from "@/components/shell";
 import { ruleProblems } from "@/lib/forms";
 import { TOOL_BUDGET, build, kindOf, listSearch, prefill, split, valueOf, type LimitKind } from "@/lib/rule-form";
 
-export type RuleFormSearch = { filter?: string; rule?: string; model?: string; server?: string };
+export type RuleFormSearch = { filter?: string; rule?: string; model?: string; server?: string; tool?: string };
 export const ruleFormSearch = (s: Record<string, unknown>): RuleFormSearch => ({
   filter: typeof s.filter === "string" ? s.filter : undefined, rule: typeof s.rule === "string" ? s.rule : undefined,
   model: typeof s.model === "string" ? s.model : undefined, server: typeof s.server === "string" ? s.server : undefined,
+  tool: typeof s.tool === "string" ? s.tool : undefined,
 });
 
 export const NewRulePage = () => <RulePage search={useSearch({ from: "/access-rules/new" })} />;
@@ -75,8 +76,8 @@ function RuleForm({ name, init: current, pre, repository, onDone }: { name?: str
   const [users, setUsers] = useState<string[] | null>(null);
   const known = useGroups();
   const [picked, setPicked] = useState<string[] | null>(null);
-  // A new rule opened from a model or server page starts with it chosen.
-  const start = prefill(pre, models.data?.map((m) => m.name) ?? [], servers.data?.map((s) => s.name) ?? []);
+  // A new rule opened from a model or server page, or from a card of the Sessions page (server and one tool), starts with it chosen.
+  const start = prefill(pre, models.data?.map((m) => m.name) ?? [], servers.data?.map((s) => s.name) ?? [], (n) => servers.data?.find((s) => s.name === n)?.tools.map((t) => t.name));
   const allSignedIn = everyone ?? init?.allSignedIn ?? false;
   const chosenGroups = groups ?? init?.groups ?? [];
   const chosenUsers = users ?? init?.users ?? [];

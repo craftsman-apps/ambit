@@ -2,6 +2,7 @@ package identity
 
 import (
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -73,7 +74,8 @@ func TestCaptureOffChangesNothingRunning(t *testing.T) {
 			}
 		}
 	}
-	if v := consoleWindowVerbs(t, docs); len(v) != 3 {
+	// get, list, watch, and update (the expiry writes an annotation, also with capture off); never create
+	if v := consoleWindowVerbs(t, docs); len(v) != 4 || slices.Contains(v, any("create")) {
 		t.Errorf("the console may %v capture windows with capture off", v)
 	}
 }
@@ -90,7 +92,7 @@ func TestCaptureOnRendersTheFencesAndFlags(t *testing.T) {
 			t.Errorf("controller args %v lack %s", args, want)
 		}
 	}
-	if v := consoleWindowVerbs(t, docs); len(v) != 4 {
+	if v := consoleWindowVerbs(t, docs); len(v) != 5 || !slices.Contains(v, any("create")) {
 		t.Errorf("the console may %v capture windows with capture on", v)
 	}
 	role := find(t, docs, "Role", "ambit-controller")

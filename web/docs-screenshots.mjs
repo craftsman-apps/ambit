@@ -8,6 +8,7 @@
 //         docs/assets/console/overview.png (1280x1440) and overview-phone.png (390 wide, whole page) (docs/console.md),
 //         docs/assets/console/usage.png (1280x1700), usage-dark.png (1280x1700) and usage-phone.png (390 wide, whole page) (docs/console.md),
 //         docs/assets/console/sessions.png, sessions-dark.png, session-replay.png and session-replay-dark.png (1280x1500) and session-replay-phone.png (390x1900) (docs/console.md).
+//         docs/assets/console/sessions-cards.png, sessions-cards-dark.png (1280 wide) and sessions-cards-phone.png (390 wide): the Tool health and Most refused cards (docs/console.md).
 import { chromium } from "@playwright/test";
 import { isOwnerAddress } from "./e2e/base-url.ts";
 import { b64, mockSessions } from "./e2e/sessions-mock.ts";
@@ -251,5 +252,21 @@ const browser = await chromium.launch({ channel: process.env.CI ? undefined : "c
   await shoot("session-replay", replay, { width: 1280, height: 1500 }, "light");
   await shoot("session-replay-dark", replay, { width: 1280, height: 1500 }, "dark");
   await shoot("session-replay-phone", replay, { width: 390, height: 1900 }, "light");
+}
+{ // The Tool health and Most refused cards of the Sessions page (docs/console.md): the two cards only, wide, dark and phone.
+  const servers = [{ name: "linear", displayName: "Linear", tools: [{ name: "create_issue" }, { name: "get_issue" }], rules: [], changedTools: [] }];
+  const shoot = async (name, size, scheme) => {
+    const ctx = await browser.newContext({ viewport: size, colorScheme: scheme });
+    const page = await ctx.newPage();
+    await mockSessions(page, { servers });
+    await page.goto(BASE + "/sessions");
+    await page.waitForLoadState("networkidle");
+    await page.getByTestId("most-refused-row").first().waitFor();
+    await page.getByTestId("sessions-cards-slot").screenshot({ path: root(`docs/assets/console/${name}.png`) });
+    await ctx.close();
+  };
+  await shoot("sessions-cards", { width: 1280, height: 1000 }, "light");
+  await shoot("sessions-cards-dark", { width: 1280, height: 1000 }, "dark");
+  await shoot("sessions-cards-phone", { width: 390, height: 1000 }, "light");
 }
 await browser.close();

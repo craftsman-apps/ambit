@@ -106,7 +106,7 @@ On a phone (390 pixels) the tiles are two in a row, the tables scroll inside the
 
 **Evidence → Sessions** (admins only) answers "what did this agent or person do in this time?". It groups the calls of the audit trail into **sessions** and shows one card for each, newest first. It needs `evidence.enabled`; without it the page says that the audit store did not answer. It shows **metadata only**: who, when, which model or tool, the outcome, the time taken and the size. It never shows the text of a prompt, an answer or a tool result. All times are UTC. How a session is cut, and the API behind the page, are in [Audit](audit.md#sessions-experimental).
 
-**Choose what to see.** All four choices are in the address, so a link, a reload or the Back button keeps them.
+**Choose what to see.** All the choices are in the address, so a link, a reload or the Back button keeps them.
 
 | Choice | Values |
 |---|---|
@@ -114,10 +114,32 @@ On a phone (390 pixels) the tiles are two in a row, the tables scroll inside the
 | **Group by** | Agent run (default: the agent, else the key, else the person), Person, Agent, Key, Provider, Server, Tool, Client session |
 | **Outcome** | All, Refused (sessions with at least one refused call), Failed |
 | **Search** | A person, agent, key ID, server, tool or model name. It is a text, not a pattern, and never a key: a key is refused and removed from the address |
+| **Card filter** | `server`, `tool`, `model`, `reason` (a refusal code, or `none`) and the days `from` and `to` (`2026-12-04`, the end not included). They come from a row of the two cards below, replace the period, and are shown with a button **Show all sessions**. A session matches when one of its calls has the outcome and all of these |
 
 **A card** has the name of the group (an agent, a person), who made the calls (an agent says whom it acts for: **Agent (acts as itself)** or **Agent for <person>**), the kind of session (**Client session**: the agent program sent its own session ID, and the card says **Claude Code session**, **Codex session** or **opencode session** when the gateway could tell the program from the header; **MCP session**: the gateway's own session of an MCP connection; **30-minute gap**: no ID, so 30 minutes without calls ended the session), the start and end, the platform the agent declared, the models and servers used, and small charts: the length, the model and tool calls, the tokens (input and output), the outcome, and **Calls over time** (12 columns, each one twelfth of the session, scaled to the busiest one, which the card says). Below them are words: `2 refused`, `1 failed` or `all OK`, the number of calls, the entrance (**Private entrance** or **Public entrance**) and what the guard did to the calls of the session (`3 calls masked`, `1 call withheld`, `2 calls with an injection found`, `4 calls compressed`; only the kinds that happened). **Every chart has its exact number written beside it** (the calls over time have all 12 counts in the text for a screen reader), and the bars are scaled to the largest session on the page (the line above the list says the three maxima). A refused call and a failed call also have words, so colour is never the only sign. A card opens the replay. Press Tab to reach a card, and Enter to open it; Esc or Back on the replay returns to the card. A calls-over-time chart, the agent's platform and the program of a session are empty for calls that were stored before 0.8.0 (see [Audit](audit.md#where-sessions-are-stored)).
 
 If the sessions table is still being filled with older calls, the page says so. If the console cannot read the extra details of a page (who the agent acts for, the guard counts and the calls over time), the page says that once, the cards show everything else, and a missing count is never shown as zero. If the table does not exist yet, or the audit store does not answer, the page says that, with a Retry button. A person who is not an admin sees "Only admins can see Sessions" and no data. **Export CSV** downloads the sessions of the same choices (at most 10,000).
+
+### Tool health and Most refused
+
+![The two cards at the top of the Sessions page: Tool health with the failed and slow calls of each tool, and Most refused with the tools and models people were refused most and the reason.](assets/console/sessions-cards.png)
+
+Two cards sit above the list. Both are for admins and show **metadata only**. They count **whole UTC days**, like [Usage](usage.md#tool-health-and-most-refused-sessions-page-cards): "7 days" is the last seven days up to today, so the numbers can differ a little from a rolling "last 7 days" in the list. How each number is made, and the API, are in [Usage](usage.md#tool-health-and-most-refused-sessions-page-cards).
+
+- **Tool health** lists the tools with at least one failed call, or at least one call that took more than 2 seconds. Each row has the tool and its server, the **failed** calls and their share of all calls of the tool, the calls over 2 s and over 10 s, and the **people affected** (people or agents with at least one failed call; hover the number for the definition). Every bar has its exact number written beside it. A tool with fewer than 20 calls shows "2 of 7", not a percentage. Failed is amber, refused is red; the words are always there, so colour is never the only sign. **A row opens the Sessions list** with the sessions that have a failed call of that tool in the same days. If the tool has no failed call, the row opens the sessions with any call of it.
+- **Most refused** lists the tools and models that were refused most, one row for each reason: "No access rule lets this person use the model, server or tool", "A Budget limit was reached", "The prompt guard refused the request", "No reason was recorded" and so on (the same words as in [Audit](audit.md)). Each row has the number of refused calls, the people and the sessions. A row opens the Sessions list with the sessions that have such a refused call. The number of sessions in the list is the number on the row.
+
+  Two buttons can be on a row, for admins only, and only when they fit:
+  - **Add a rule** opens the new access rule form with the server and **exactly that one tool** chosen (or the model). It is not shown for a Budget limit or a prompt-guard refusal, because an access rule does not change those. If the server does not list the tool, the form opens with nothing chosen, never with all tools.
+  - **Request this app** opens the request flow of **Servers → Add** for a server that the console does not know. A model that the console does not know has no button.
+
+When the filter of the list comes from a card, the page shows a line with the choice (server, tool, reason, days) and a button **Show all sessions** that removes it. If a card has no data, it says "No failed or slow calls in this period." or "No refused calls in this period."; if the audit store does not answer, it says that, with a Retry button, and the list below still works. On a phone the cards stack and the rows wrap; nothing scrolls sideways.
+
+![The cards in the dark color mode.](assets/console/sessions-cards-dark.png)
+
+![The cards on a phone, 390 pixels wide.](assets/console/sessions-cards-phone.png)
+
+**Not in 0.8.0:** the **Tool health table on each MCP server page**. It comes in a 0.8.x patch.
 
 ### The replay
 

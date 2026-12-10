@@ -24,6 +24,7 @@ import (
 	"github.com/craftsman-apps/ambit/web"
 	"github.com/dexidp/dex/api/v2"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -269,6 +270,10 @@ func run(ctx context.Context) error {
 	// Capture windows: the console is their only writer. It ends them at their end time, stops them when capture is turned off or the
 	// admin who started one is offboarded. (The screens and the start call are the next package.)
 	captureWindows := &console.CaptureWindows{Client: objects, Namespace: ns, Settings: captureSettings}
+	captureKeys := &console.CaptureKeys{Kube: kube, Namespace: ns}
+	if captureSettings.Enabled {
+		captureWindows.Keys = captureKeys // the key of a window is made before the window is Active
+	}
 	go captureWindows.Run(ctx)
 	go func() { // stops: S2, S3 and the confirmation (S6) of every stopping agent, the orphan clock, pruning of stop entries
 		t := time.NewTicker(2 * time.Second)
@@ -453,6 +458,17 @@ func run(ctx context.Context) error {
 		}
 		defer appAudit.Close() // sends what is queued, within 5 seconds
 	}
+	// Expiry and erasure of capture: they need the capture tables, so they run with evidence. A proof record also goes to otel_logs.
+	var captureErase *console.CaptureErase
+	if audit != nil { // also with capture turned off: keys and rows of windows that exist must still expire
+		store := console.ClickHouseCaptureStore{DB: audit.DB}
+		var emit func(*logspb.LogRecord)
+		if appAudit != nil {
+			emit = appAudit.SendRecord
+		}
+		go (&console.CaptureExpiry{Windows: captureWindows, Keys: captureKeys, Store: store, Emit: emit, Margin: 10 * time.Minute}).Run(ctx)
+		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, Emit: emit, Settle: 45 * time.Second}
+	}
 	// Notifications (docs/notifications.md): off unless the chart sets notifications.enabled. The address comes from a Secret
 	// file; no console screen sets it. Nothing starts when it is off.
 	notifier, err := notify.FromEnv(os.Getenv, publicURL)
@@ -535,7 +551,7 @@ func run(ctx context.Context) error {
 		testCalls = &console.TestCalls{Gateway: gw}
 	}
 	srv := &http.Server{Addr: ":8080", Handler: console.NewServer(auth, web.FS(), loginOpts,
-		&console.Catalog{Hydra: hydra, OAuthIssuer: os.Getenv("AMBIT_OAUTH_ISSUER"), OAuthResource: os.Getenv("AMBIT_OAUTH_RESOURCE"), HydraPublic: os.Getenv("AMBIT_HYDRA_PUBLIC"), Client: objects, Namespace: ns, Version: os.Getenv("AMBIT_VERSION"), GitOps: gitops, ArgoApplication: os.Getenv("AMBIT_ARGOCD_APPLICATION"), PublicURL: publicURL, Connectors: sso, Conns: conns, SCIM: scim, Audit: audit, AppAudit: appAudit, Evidence: evidence, Budgets: budgets, Dependencies: deps, AccessMode: os.Getenv("AMBIT_ACCESS_MODE"), Prices: prices, Tools: reader, Presets: catalogPresets,
+		&console.Catalog{Hydra: hydra, OAuthIssuer: os.Getenv("AMBIT_OAUTH_ISSUER"), OAuthResource: os.Getenv("AMBIT_OAUTH_RESOURCE"), HydraPublic: os.Getenv("AMBIT_HYDRA_PUBLIC"), Client: objects, Namespace: ns, Erase: captureErase, Version: os.Getenv("AMBIT_VERSION"), GitOps: gitops, ArgoApplication: os.Getenv("AMBIT_ARGOCD_APPLICATION"), PublicURL: publicURL, Connectors: sso, Conns: conns, SCIM: scim, Audit: audit, AppAudit: appAudit, Evidence: evidence, Budgets: budgets, Dependencies: deps, AccessMode: os.Getenv("AMBIT_ACCESS_MODE"), Prices: prices, Tools: reader, Presets: catalogPresets,
 			Groups: groupStore, Approvers: approverStore, Keys: keySvc, TestCalls: testCalls, LLMURL: os.Getenv("AMBIT_LLM_URL"), MCPURL: os.Getenv("AMBIT_MCP_URL")}), ReadHeaderTimeout: 10 * time.Second}
 	shutDone := make(chan struct{})
 	go func() {

@@ -75,27 +75,37 @@ var sessionGroups = map[string]sessionGroup{
 //     slower and used more (19 s and 1.3 GiB, against 5 s and 385 MiB).
 //   - sessionsCutsArrays, for server, tool and provider (up to 7 days, many partitions with a few cuts each): the cuts of a
 //     partition are an array that each step counts in.
-const sessionsSQL = `WITH cuts AS (
+const sessionsSQL = sessionsWith + sessionsSelect + sessionsFrom + sessionsTail
+
+// The parts of sessionsSQL. The most-refused card (toolhealth_api.go) takes the first and the third, so it cuts sessions with the same
+// rules and the same text; {stepwhere} is empty for the list.
+const sessionsWith = `WITH cuts AS (
   SELECT grp, ingress, pact, {cuts}
   FROM (SELECT {grp} AS grp, ingress, {pact} AS pact, arraySort(groupArray(toUnixTimestamp64Nano(ts))) AS st
         FROM ` + stepsTable + `
         WHERE ts >= {from:DateTime64(9, 'UTC')} AND ts < {to:DateTime64(9, 'UTC')} AND client_session = ''
         GROUP BY grp, ingress, pact))
-SELECT grp, argMin(actor_kind, ts) AS kind_of, min(actor) AS actor_min, min(ts) AS started, max(ts) AS ended, count() AS steps,
+`
+
+const sessionsSelect = `SELECT grp, argMin(actor_kind, ts) AS kind_of, min(actor) AS actor_min, min(ts) AS started, max(ts) AS ended, count() AS steps,
        countIf(kind = 'llm') AS model_calls, countIf(kind = 'mcp') AS tool_calls,
        countIf(outcome = 'refused') AS refused, countIf(outcome = 'failed') AS failed,
        sum(input_tokens) AS tokens_in, sum(output_tokens) AS tokens_out,
        groupUniqArrayIf(3)(server, server != '') AS servers, groupUniqArrayIf(3)(model, model != '') AS models,
        argMin(session_source, ts) AS source, ingress AS ing, pact AS pa, client_session AS cs{hits}
-FROM (
+`
+
+const sessionsFrom = `FROM (
   SELECT s.*, if(s.client_session != '', 0, {sid}) AS sid
   FROM (SELECT ts, toUnixTimestamp64Nano(ts) AS tns, actor, actor_kind, ingress, client_session, session_source, kind, model, server, outcome, input_tokens, output_tokens{cols},
                {grp} AS grp, {pact} AS pact
         FROM ` + stepsTable + `
-        WHERE ts >= {from:DateTime64(9, 'UTC')} AND ts < {to:DateTime64(9, 'UTC')}) AS s
+        WHERE ts >= {from:DateTime64(9, 'UTC')} AND ts < {to:DateTime64(9, 'UTC')}{stepwhere}) AS s
   {join} cuts AS c ON s.grp = c.grp AND s.ingress = c.ingress AND s.pact = c.pact{asof}
 )
-GROUP BY grp, ingress, pact, client_session, sid
+`
+
+const sessionsTail = `GROUP BY grp, ingress, pact, client_session, sid
 {having}
 ORDER BY ended DESC, started DESC, grp ASC, actor_min ASC
 LIMIT {limit:UInt32} OFFSET {offset:UInt32}`
@@ -268,6 +278,9 @@ func sessionValue(seg string) (string, error) {
 func (a *Audit) registerSteps(mux *http.ServeMux, admin func(func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc) {
 	mux.HandleFunc("GET /api/sessions", admin(a.sessionsList))
 	mux.HandleFunc("GET /api/sessions/{group}/{value}/{start}", admin(a.sessionReplay))
+	// The two cards above the list (toolhealth_api.go). The paths are fixed words, so they do not match the replay's {group}/{value}/{start}.
+	mux.HandleFunc("GET /api/sessions/tool-health", admin(a.toolHealth))
+	mux.HandleFunc("GET /api/sessions/most-refused", admin(a.mostRefused))
 }
 
 // sessionsPeriod reads period (24h, 7d, 30d; the default is 24h) or from and to (RFC 3339 or a date; to is not included).
@@ -344,7 +357,7 @@ func (a *Audit) stepsReady(w http.ResponseWriter, r *http.Request) (since time.T
 
 func (a *Audit) sessionsList(w http.ResponseWriter, r *http.Request, _ Session) {
 	q := r.URL.Query()
-	for _, name := range []string{"period", "from", "to", "by", "outcome", "q", "limit", "offset", "format"} {
+	for _, name := range []string{"period", "from", "to", "by", "outcome", "q", "limit", "offset", "format", "server", "tool", "model", "reason"} {
 		if len(q[name]) > 1 {
 			for _, v := range q[name] {
 				if keyShaped.MatchString(v) {
@@ -380,6 +393,11 @@ func (a *Audit) sessionsList(w http.ResponseWriter, r *http.Request, _ Session) 
 	}
 	if !callName(search) {
 		writeErr(w, http.StatusBadRequest, "q is at most 200 characters, without control characters")
+		return
+	}
+	sf, err := sessionStepFilter(q)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	csv := q.Get("format") == "csv"
@@ -421,7 +439,7 @@ func (a *Audit) sessionsList(w http.ResponseWriter, r *http.Request, _ Session) 
 	if !ok {
 		return
 	}
-	rows, more, err := a.sessions(r.Context(), by, grp, from, to, outcome, search, limit, offset)
+	rows, more, err := a.sessions(r.Context(), by, grp, from, to, outcome, search, sf, limit, offset)
 	if err != nil {
 		slog.Error("sessions: list", "err", err)
 		writeErr(w, http.StatusBadGateway, "the audit store did not answer")
@@ -443,7 +461,7 @@ func (a *Audit) sessionsList(w http.ResponseWriter, r *http.Request, _ Session) 
 		writeJSON(w, http.StatusOK, ans)
 		return
 	}
-	note := fmt.Sprintf("Sessions by %s, %s to %s (UTC). Filters: outcome=%s; q=%s. Counted since %s%s. At most %d rows%s.", by, ans.Period.From, ans.Period.To, outcome, search, ans.Since,
+	note := fmt.Sprintf("Sessions by %s, %s to %s (UTC). Filters: outcome=%s; q=%s%s. Counted since %s%s. At most %d rows%s.", by, ans.Period.From, ans.Period.To, outcome, search, sf.text(), ans.Since,
 		map[bool]string{true: " (earlier calls are still being copied)", false: ""}[filling], sessionsCSVLimit, map[bool]string{true: "; more sessions exist: narrow the period or the filters", false: ""}[more])
 	table := make([][]any, 0, len(rows))
 	for _, s := range rows {
@@ -455,23 +473,41 @@ func (a *Audit) sessionsList(w http.ResponseWriter, r *http.Request, _ Session) 
 }
 
 // sessions runs sessionsSQL. It asks for one row more than limit to tell if another page exists.
-func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, to time.Time, outcome, search string, limit, offset int) ([]SessionRow, bool, error) {
+func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, to time.Time, outcome, search string, sf sessionFilter, limit, offset int) ([]SessionRow, bool, error) {
 	pact := "actor"
 	if g.actorGroup { // a group value that is empty is cut by actor
 		pact = "if(" + g.expr + " = '', actor, '')"
 	}
-	having, hits, cols := "", "", ""
+	having, hits := "", ""
 	var conds []string
-	switch outcome {
-	case "refused":
+	var extra []string // the columns of the step that the search and the filters read, each once
+	need := func(c string) {
+		if !slices.Contains(extra, c) {
+			extra = append(extra, c)
+		}
+	}
+	// A step filter (server, tool, model, reason) holds when ONE step has all of them and the outcome: a session with a refused call
+	// to one tool and an allowed call to another does not match by two different steps.
+	if cond := sf.cond(outcome); cond != "" {
+		conds = append(conds, "countIf("+cond+") > 0")
+		for _, c := range sf.columns() {
+			need(c)
+		}
+	} else if outcome == "refused" {
 		conds = append(conds, "refused > 0")
-	case "failed":
+	} else if outcome == "failed" {
 		conds = append(conds, "failed > 0")
 	}
 	if search != "" {
 		hits = sessionsHits
-		cols = ", email, agent, key_id, tool"
+		for _, c := range []string{"email", "agent", "key_id", "tool"} {
+			need(c)
+		}
 		conds = append(conds, "hits > 0")
+	}
+	cols := ""
+	if len(extra) > 0 {
+		cols = ", " + strings.Join(extra, ", ")
 	}
 	if len(conds) > 0 {
 		having = "HAVING " + strings.Join(conds, " AND ")
@@ -480,11 +516,12 @@ func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, t
 	if g.wide {
 		cuts, sid, join, asof = sessionsCutsArrays, sessionsSidArrays, sessionsJoinArrays, ""
 	}
-	query := strings.NewReplacer("{cuts}", cuts, "{sid}", sid, "{join}", join, "{asof}", asof, "{grp}", g.expr, "{pact}", pact, "{having}", having, "{hits}", hits, "{cols}", cols).Replace(sessionsSQL)
+	query := strings.NewReplacer("{cuts}", cuts, "{sid}", sid, "{join}", join, "{asof}", asof, "{grp}", g.expr, "{pact}", pact, "{having}", having, "{hits}", hits, "{cols}", cols, "{stepwhere}", "").Replace(sessionsSQL)
 	params := clickhouse.Parameters{"gap": strconv.Itoa(sessionGapSeconds), "from": chStamp(from), "to": chStamp(to), "limit": strconv.Itoa(limit + 1), "offset": strconv.Itoa(offset)}
 	if search != "" {
 		params["q"] = chString(search)
 	}
+	sf.params(params)
 	// The window functions sort the period; the sort and the grouping may use the disk after 64 MiB, and two threads read the period (each thread holds its own blocks) (design 2.5 asks for it for
 	// server, tool and provider, which are not in the sort order of the table; the others are in the same bounds).
 	settings := clickhouse.Settings{"max_execution_time": 60, "log_comment": "ambit-sessions-list",

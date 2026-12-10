@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   barPercent, logPercent, stripWeight, strip, readList, listSearch, readReplay, decodeValue, sinceStart, length, took, matches, counts, outcomeWords, refusalWords,
-  guardBadges, valueLabel, sourceWords, replayParams, range, programName, whoWords, readCard, guardWords, BUCKETS, stepKeys,
+  guardBadges, valueLabel, sourceWords, replayParams, range, programName, whoWords, readCard, guardWords, BUCKETS, stepKeys, listQuery, csvQuery, spanDays,
 } from "../src/lib/sessions.ts";
 
 const step = (o = {}) => ({ time: "2026-12-07T09:14:02.000000000Z", kind: "llm", outcome: "ok", refusal: "", limit: "", status: "200", mcpErrorCode: 0, promptGuard: "", durationMs: 100, inputTokens: 0, outputTokens: 0,
@@ -44,14 +44,14 @@ test("strip: one segment for each step up to the maximum, runs of steps above it
 });
 
 test("readList: the defaults, a good address, and every bad part dropped with a note", () => {
-  assert.deepEqual(readList({}), { state: { period: "24h", by: "agent-run", outcome: "any", q: "", page: 1 }, notes: [] });
+  assert.deepEqual(readList({}), { state: { period: "24h", by: "agent-run", outcome: "any", q: "", page: 1, server: "", tool: "", model: "", reason: "", from: "", to: "" }, notes: [] });
   const ok = readList({ period: "7d", by: "person", outcome: "refused", q: "release-bot", page: "3" });
-  assert.deepEqual(ok.state, { period: "7d", by: "person", outcome: "refused", q: "release-bot", page: 3 });
-  assert.deepEqual(listSearch(ok.state), { period: "7d", by: "person", outcome: "refused", q: "release-bot", page: "3" });
+  assert.deepEqual(ok.state, { period: "7d", by: "person", outcome: "refused", q: "release-bot", page: 3, server: "", tool: "", model: "", reason: "", from: "", to: "" });
+  assert.deepEqual(listSearch(ok.state), { period: "7d", by: "person", outcome: "refused", q: "release-bot", page: "3", server: undefined, tool: undefined, model: undefined, reason: undefined, from: undefined, to: undefined });
   const bad = readList({ period: "1y", by: "nope", outcome: "x", page: "0" });
   assert.equal(bad.notes.length, 4);
   assert.equal(bad.state.period, "24h");
-  assert.deepEqual(listSearch(readList({}).state), { period: undefined, by: undefined, outcome: undefined, q: undefined, page: undefined });
+  assert.deepEqual(listSearch(readList({}).state), { period: undefined, by: undefined, outcome: undefined, q: undefined, page: undefined, server: undefined, tool: undefined, model: undefined, reason: undefined, from: undefined, to: undefined });
 });
 test("readList: a key in the search text is never kept; provider, server and tool cover 7 days at most", () => {
   const k = readList({ q: "ambit_abcdefghijklmnop" });
@@ -183,4 +183,38 @@ test("guardWords: nothing for counts that were not sent, one phrase for each kin
   assert.deepEqual(guardWords({ masked: 0, withheld: 0, injection: 0, compressed: 0 }), []);
   assert.deepEqual(guardWords({ masked: 1, withheld: 3, injection: 1, compressed: 1200 }),
     ["1 call masked", "3 calls withheld", "1 call with an injection found", "1,200 calls compressed"]);
+});
+
+// A card row opens the list with the step filter and the days the card counted (0.8.0, P4).
+test("readList: the step filter and the days of a card row are kept, and a bad part is dropped with a note", () => {
+  const ok = readList({ outcome: "refused", server: "linear", tool: "create_issue", reason: "no-rule", from: "2026-12-04", to: "2026-12-11" });
+  assert.deepEqual(ok.notes, []);
+  assert.equal(ok.state.server, "linear"); assert.equal(ok.state.tool, "create_issue"); assert.equal(ok.state.reason, "no-rule");
+  assert.equal(ok.state.from, "2026-12-04"); assert.equal(ok.state.to, "2026-12-11");
+  assert.deepEqual(listSearch(ok.state), { period: undefined, by: undefined, outcome: "refused", q: undefined, page: undefined, server: "linear", tool: "create_issue", model: undefined, reason: "no-rule", from: "2026-12-04", to: "2026-12-11" });
+  assert.equal(readList({ reason: "none" }).state.reason, "none");
+  for (const bad of [{ reason: "No Rule" }, { reason: "a_b" }, { tool: "ambit_abcdefghijklmnop" }, { model: "x".repeat(201) }, { tool: "a\nb" }]) {
+    const r = readList(bad);
+    assert.equal(r.notes.length, 1, JSON.stringify(bad));
+    assert.deepEqual([r.state.reason, r.state.tool, r.state.model], ["", "", ""]);
+  }
+  // days: both, in order, real dates; else the period is used and the page says so
+  for (const bad of [{ from: "2026-12-04" }, { to: "2026-12-04" }, { from: "2026-12-11", to: "2026-12-04" }, { from: "yesterday", to: "today" }, { from: "2026-12-04", to: "2026-12-04" }]) {
+    const r = readList(bad);
+    assert.equal(r.notes.length, 1, JSON.stringify(bad));
+    assert.deepEqual([r.state.from, r.state.to], ["", ""]);
+  }
+  assert.equal(spanDays("2026-12-04", "2026-12-11"), 7);
+  // provider, server and tool cover 7 days at most: 8 days of a card are dropped with a note
+  const w = readList({ by: "tool", from: "2026-12-01", to: "2026-12-09" });
+  assert.equal(w.state.from, ""); assert.equal(w.notes.length, 1);
+});
+
+test("listQuery and csvQuery: the days replace the period, the step filter is sent, and a list without them keeps its request", () => {
+  const plain = readList({}).state;
+  assert.equal(listQuery(plain), "period=24h&by=agent-run&outcome=any&limit=50&offset=0");
+  const row = readList({ outcome: "failed", server: "github", tool: "create_pull_request", from: "2026-12-04", to: "2026-12-11" }).state;
+  assert.equal(listQuery(row), "by=agent-run&outcome=failed&limit=50&offset=0&from=2026-12-04&to=2026-12-11&server=github&tool=create_pull_request");
+  assert.equal(csvQuery(row), "by=agent-run&outcome=failed&format=csv&from=2026-12-04&to=2026-12-11&server=github&tool=create_pull_request");
+  assert.ok(!listQuery(row).includes("period="));
 });

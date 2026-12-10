@@ -68,8 +68,10 @@ func (f sessionFilter) cond(outcome string) string {
 		return ""
 	}
 	var c []string
-	if outcome == "refused" || outcome == "failed" {
-		c = append(c, "outcome = '"+outcome+"'")
+	if outcome == "refused" {
+		c = append(c, "outcome = 'refused'")
+	} else if outcome == "failed" {
+		c = append(c, "outcome = 'failed'")
 	} else if f.Reason == reasonNone {
 		c = append(c, "outcome = 'refused'") // "no reason" is about a refusal: a call that worked has no reason either
 	}

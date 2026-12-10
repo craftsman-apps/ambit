@@ -11,11 +11,14 @@ import (
 )
 
 // diskSQL reads the volume and the size of each daily partition of the two tables that grow with calls (otel_logs
-// is partitioned by toDate(Timestamp), ambit_steps_v1 by toYYYYMMDD(ts)); the day is normalized to YYYYMMDD. "today" is the
+// is partitioned by toDate(Timestamp), ambit_steps_v1 by toYYYYMMDD(ts)); the day is normalized to YYYYMMDD. "ttl" is the
+// retention that the table really has: the collector sets it when it creates otel_logs and nothing changes it later, so a changed
+// evidence.retention does not reach an existing table. "today" is the
 // server's UTC day, so the CLI's clock and time zone do not matter. The summary table ambit_calls_daily_v3 is small and
 // has no daily partition: it counts in the disk use, not in the daily growth.
 const diskSQL = `SELECT 'disk', toString(total_space), toString(free_space) FROM system.disks WHERE name = 'default'
 UNION ALL SELECT 'today', formatDateTime(now('UTC'), '%Y%m%d'), '0'
+UNION ALL SELECT 'ttl', extract(engine_full, 'toIntervalDay\\((\\d+)\\)'), '0' FROM system.tables WHERE database = currentDatabase() AND name = 'otel_logs'
 UNION ALL SELECT 'day', replaceAll(partition, '-', ''), toString(sum(bytes_on_disk)) FROM system.parts
 WHERE active AND database = currentDatabase() AND table IN ('otel_logs', 'ambit_steps_v1') GROUP BY replaceAll(partition, '-', '')`
 
@@ -36,7 +39,7 @@ func h9Disk(ctx context.Context, e *Env) Result {
 	}
 	ret, err := time.ParseDuration(str(all, "evidence.retention"))
 	if err != nil || ret < 24*time.Hour {
-		return res(Unknown, "values", "evidence.retention %q is not a duration of at least 24h", str(all, "evidence.retention"))
+		return res(Unknown, "values", "evidence.retention is not a duration of at least 24h")
 	}
 	if e.Exec == nil {
 		return res(Unknown, src, "the CLI cannot run a query here, so the disk was not projected")
@@ -54,7 +57,15 @@ func h9Disk(ctx context.Context, e *Env) Result {
 	if err != nil {
 		return res(Unknown, src, "ClickHouse answered something the CLI cannot read as disk use (%v)", err)
 	}
-	return projectDisk(d, int(math.Ceil(ret.Hours()/24)))
+	days, note := int(math.Ceil(ret.Hours()/24)), ""
+	if d.ttlDays > 0 && d.ttlDays != days { // what the table does counts, not what the values say
+		days, note = d.ttlDays, fmt.Sprintf("; the table otel_logs keeps %d days, evidence.retention says %d", d.ttlDays, int(math.Ceil(ret.Hours()/24)))
+	}
+	r := projectDisk(d, days)
+	if r.Status == Warn || r.Status == Pass {
+		r.Message += note
+	}
+	return r
 }
 
 type diskDay struct {
@@ -64,6 +75,7 @@ type diskDay struct {
 
 type diskUse struct {
 	total, free float64
+	ttlDays     int // the TTL of otel_logs in days; 0 when ClickHouse did not say
 	days        []diskDay
 }
 
@@ -86,6 +98,8 @@ func parseDisk(s string) (diskUse, error) {
 			}
 		case "today":
 			today = f[1]
+		case "ttl":
+			d.ttlDays, _ = strconv.Atoi(f[1])
 		case "day":
 			n, err := strconv.ParseFloat(f[2], 64)
 			if err != nil || n < 0 {
@@ -122,6 +136,9 @@ func projectDisk(d diskUse, retention int) Result {
 	if retention > 36500 {
 		retention = 36500
 	}
+	if d.free <= 0 {
+		return res(Warn, src, "the disk is full (%s of %s used)", human(d.total-d.free), human(d.total)).next(diskNext)
+	}
 	oldest := 0
 	for _, x := range d.days {
 		oldest = max(oldest, x.age)
@@ -141,18 +158,16 @@ func projectDisk(d diskUse, retention int) Result {
 	}
 	used := d.total - d.free
 	facts := fmt.Sprintf("%s of %s used, about %s a day", human(used), human(d.total), human(rate))
-	if d.free <= 0 {
-		return res(Warn, src, "the disk is full (%s)", facts).next(diskNext)
-	}
-	expire := make([]float64, retention+2) // (index retention+1: leaves after the loop) // expire[t]: bytes of the partitions that leave on day t
+	expire := make([]float64, retention+2) // expire[t]: bytes of the partitions that leave on day t
 	for _, x := range d.days {
 		expire[min(max(retention-x.age+1, 1), retention+1)] += x.bytes
 	}
 	for t, u := 1, used; t <= retention; t++ {
-		u += rate - expire[t]
-		if u >= d.total {
+		u += rate
+		if u >= d.total { // the day's new data counts before its expiry: ClickHouse drops a part some time after its TTL passes
 			return res(Warn, src, "the disk fills in %d days; retention is %d days (%s)", t, retention, facts).next(diskNext)
 		}
+		u -= expire[t]
 	}
 	return res(Pass, src, "the disk does not fill within the retention of %d days (%s)", retention, facts)
 }

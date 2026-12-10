@@ -60,8 +60,16 @@ func TestH9Projection(t *testing.T) {
 		m[a] = 0.6 * gib
 	}
 	want(t, h9(t, "1440h", disk(10*gib, 0.5*gib, m), nil), Warn, "the disk fills in")
-	// Already full.
+	// Already full, also on a new install with no history.
 	want(t, h9(t, "8760h", disk(10*gib, 0, days(0, 3, 1*gib)), nil), Warn, "the disk is full")
+	want(t, h9(t, "8760h", disk(10*gib, 0, nil), nil), Warn, "the disk is full")
+	// A table that keeps 30 days although the values say 365 (the collector sets the TTL once): the table counts.
+	r = h9(t, "8760h", "ttl\t30\t0\n"+disk(10*gib, 7*gib, days(0, 3, 1*gib)), nil)
+	want(t, r, Warn, "retention is 30 days")
+	if !strings.Contains(r.Message, "evidence.retention says 365") {
+		t.Errorf("%q", r.Message)
+	}
+	want(t, h9(t, "720h", "ttl\t5\t0\n"+disk(10*gib, 7*gib, days(0, 3, 1*gib)), nil), Pass, "within the retention of 5 days")
 	// Huge numbers do not overflow or loop for long.
 	want(t, h9(t, "876000h", disk(1e18, 9e17, days(0, 5, 1e15)), nil), Warn, "fills in")
 }

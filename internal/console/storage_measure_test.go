@@ -53,6 +53,9 @@ func TestStorageMeasure(t *testing.T) {
 		tables = append(tables, s)
 	}
 	rows.Close()
+	if len(tables) != 3 {
+		t.Fatalf("measured %v, want the three tables", tables)
+	}
 	for _, tb := range tables {
 		if _, err := a.DB.ExecContext(ctx, "OPTIMIZE TABLE "+tb+" FINAL"); err != nil {
 			t.Fatal(err)
@@ -60,6 +63,9 @@ func TestStorageMeasure(t *testing.T) {
 		var parts, r, comp, raw uint64
 		if err := a.DB.QueryRowContext(ctx, "SELECT count(), sum(rows), sum(bytes_on_disk), sum(data_uncompressed_bytes) FROM system.parts WHERE active AND database = currentDatabase() AND table = ?", tb).Scan(&parts, &r, &comp, &raw); err != nil {
 			t.Fatal(err)
+		}
+		if parts != 1 || r == 0 {
+			t.Fatalf("%s: %d active parts and %d rows after OPTIMIZE FINAL", tb, parts, r)
 		}
 		t.Logf("TABLE %-22s parts %d rows %9d compressed %12d B uncompressed %12d B  = %6.1f B/call on disk, %7.1f B/call raw", tb, parts, r, comp, raw, float64(comp)/float64(n), float64(raw)/float64(n))
 	}

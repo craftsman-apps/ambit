@@ -153,7 +153,7 @@ To measure your own install, run in the ClickHouse pod (the password stays in th
 kubectl -n ambit-system exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query "SELECT table, sum(rows), sum(bytes_on_disk) FROM system.parts WHERE active AND database = '"'"'otel'"'"' GROUP BY table"'
 ```
 
-Repeat the measurement: start the pinned ClickHouse, let the collector create `otel_logs`, save `SHOW CREATE TABLE otel.otel_logs FORMAT TSVRaw` to a file, and run `AMBIT_STORAGE_MEASURE=1 AMBIT_TEST_CLICKHOUSE_ADDR=<host:8123> AMBIT_TEST_CLICKHOUSE_USER=... AMBIT_TEST_CLICKHOUSE_PASSWORD=... AMBIT_TEST_OTEL_LOGS_DDL=<that file> go test ./internal/console -run TestStorageMeasure -v` (about 1 minute; `AMBIT_STORAGE_CALLS` sets the number of calls). The test prints one line for each table.
+Repeat the measurement: start the pinned ClickHouse, create the database `storage_measure` (the test drops the tables in it and creates its own), let the collector create `otel_logs` in `otel`, save `SHOW CREATE TABLE otel.otel_logs FORMAT TSVRaw` to a file, and run `AMBIT_STORAGE_MEASURE=1 AMBIT_TEST_CLICKHOUSE_ADDR=<host:8123> AMBIT_TEST_CLICKHOUSE_USER=... AMBIT_TEST_CLICKHOUSE_PASSWORD=... AMBIT_TEST_OTEL_LOGS_DDL=<that file> go test ./internal/console -run TestStorageMeasure -v` (about 1 minute; `AMBIT_STORAGE_CALLS` sets the number of calls). The test prints one line for each table.
 
 ## What was measured
 

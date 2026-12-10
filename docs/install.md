@@ -178,12 +178,19 @@ Volume to set, in GiB, with the 1.5 times headroom already in the number (the da
 | Calls a day | 30 days | 90 days | 1 year (default) |
 |---|---|---|---|
 | 10,000 | 0.1 (0.07) | 0.3 (0.2) | 1.3 (0.9) |
-| 100,000 | 1.1 (0.7) | 3.2 (2.2) | **13.1** (8.7) |
-| 1,000,000 | **10.7** (7.2) | **32.2** (21.5) | **130.6** (87.1) |
+| 100,000 | 1.1 (0.7) | 3.2 (2.1) | **13.1** (8.7) |
+| 1,000,000 | **10.7** (7.2) | **32.2** (21.5) | **130.6** (87.0) |
 
-**The default 10 Gi fits only the low rows**: up to 100,000 calls a day with 90 days, and 10,000 calls a day with one year. Bold rows are above 10 Gi. At 1,000,000 calls a day with the default one year, the volume fills in about 41 days. Your numbers will differ with your own records (about 1.5 to 2 KB of attributes in each); measure them as [Performance](performance.md#storage-per-call) shows.
+**The default 10 Gi fits only the low rows**: up to 100,000 calls a day with 90 days, and 10,000 calls a day with one year. Bold rows are above 10 Gi. At 1,000,000 calls a day with the default one year, the volume fills in about 42 days. Your numbers will differ with your own records (about 1.5 to 2 KB of attributes in each); measure them as [Performance](performance.md#storage-per-call) shows.
 
-To change it, set `evidence.clickhouse.storage` (for example `140Gi`) or lower `evidence.retention`. A larger volume needs a StorageClass that allows volume expansion (`allowVolumeExpansion: true`) to grow an existing install; otherwise the new size applies to a new volume only. With your own ClickHouse, size the disk of that service in the same way and watch its storage metric. Content capture, when you use it, adds about 2.5 to 8 MB for each 1,000 captured calls (an estimate until measured).
+To change it on a new install, set `evidence.clickhouse.storage` (for example `140Gi`) or a shorter `evidence.retention`. On an existing install the volume size in the StatefulSet cannot be changed by Helm. Expand the claim (the StorageClass needs `allowVolumeExpansion: true`), then recreate the StatefulSet without stopping its pod, and run `helm upgrade` with the new value:
+
+```sh
+kubectl -n ambit-system patch pvc data-ambit-clickhouse-0 -p '{"spec":{"resources":{"requests":{"storage":"140Gi"}}}}'
+kubectl -n ambit-system delete statefulset ambit-clickhouse --cascade=orphan
+```
+
+**A shorter `evidence.retention` does not change a table that exists.** The collector sets the retention (TTL) of `otel_logs` when it creates the table. On an existing install, also run `ALTER TABLE otel.otel_logs MODIFY TTL toDateTime(Timestamp) + toIntervalDay(90)` (90 days here) in ClickHouse. `ambit check` H9 uses the TTL that the table has, and says so when it differs from `evidence.retention`. With your own ClickHouse, size the disk of that service in the same way and watch its storage metric. Content capture, when you use it, adds about 2.5 to 8 MB for each 1,000 captured calls (an estimate until measured).
 
 `ambit check` warns before the disk fills (check H9): it reads the use of the volume and the daily growth in the ClickHouse pod, and warns when the volume will be full before the retention ends, for example `the disk fills in 41 days; retention is 365 days`. It needs at least 2 full days of audit data and does not look at an external ClickHouse.
 

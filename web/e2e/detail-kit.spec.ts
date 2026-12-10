@@ -525,6 +525,55 @@ test.describe("the focus request of the quick look (issues 609 and 663)", () => 
     await expect(row(page, "free-model")).toBeFocused();
   });
 
+  test("a slow panel does not take the focus from a control the user went to while it loaded", async ({ page }) => {
+    await setup(page);
+    await page.route("**/api/access-rules/eng-models", async (route) => { await new Promise((r) => setTimeout(r, 2000)); await route.fallback(); });
+    await page.goto("/access-rules");
+    await row(page, "eng-models").focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading", { name: "Loading…" })).toBeVisible();
+    await page.keyboard.press("Tab"); // the user moves on to another control
+    const away = await page.evaluate(() => document.activeElement?.tagName);
+    await expect(page.getByRole("heading", { name: "eng-models" })).toBeVisible({ timeout: 8000 });
+    await expect(page.locator("[data-detail-title]")).not.toBeFocused();
+    expect(await page.evaluate(() => document.activeElement?.tagName)).toBe(away);
+  });
+
+  test("a row that appears late does not take the focus after a click on the page (not a control)", async ({ page }) => {
+    await setup(page, { modelsDelayMs: 1500 });
+    await page.goto("/models?model=free-model");
+    await expect(row(page, "free-model")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(/\/models$/);
+    await page.getByRole("heading", { level: 1 }).click(); // pointerdown on text: no focus event
+    await expect(row(page, "free-model")).toBeVisible({ timeout: 8000 });
+    await page.waitForTimeout(300);
+    await expect(row(page, "free-model")).not.toBeFocused();
+  });
+
+  test("a row that appears late does not take the focus after Tab moved it", async ({ page }) => {
+    await setup(page, { modelsDelayMs: 1500 });
+    await page.goto("/models?model=free-model");
+    await expect(row(page, "free-model")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(/\/models$/);
+    await page.keyboard.press("Tab");
+    await expect(row(page, "free-model")).toBeVisible({ timeout: 8000 });
+    await page.waitForTimeout(300);
+    await expect(row(page, "free-model")).not.toBeFocused();
+  });
+
+  test("a row that does not come back within 10 s is not waited for", async ({ page }) => {
+    test.setTimeout(40_000);
+    await setup(page, { modelsDelayMs: 11_000 });
+    await page.goto("/models?model=free-model");
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(/\/models$/);
+    await expect(row(page, "free-model")).toBeVisible({ timeout: 20_000 });
+    await page.waitForTimeout(300);
+    await expect(row(page, "free-model")).not.toBeFocused();
+  });
+
   test("a row that appears late does not take the focus from a control the user clicked meanwhile", async ({ page }) => {
     await setup(page, { modelsDelayMs: 1500 });
     await page.goto("/models?model=free-model");

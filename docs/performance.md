@@ -165,13 +165,6 @@ The card is over 1 s for 7 days, so the Sessions page asks for it **after the li
 
 Repeat it (a few GB of disk, about 10 minutes for the seed): with a ClickHouse as above and `AMBIT_SAVINGS_BENCH=1`, run `go test ./internal/console -run TestSessionsQueryCost -v` (it seeds the database `steps_bench`) and then, on the seeded database, `AMBIT_STEPS_BENCH_SEEDED=1 go test ./internal/console -run TestStepsBackfillCost -v`; `test/stepsavings.sh` runs it in the cluster's ClickHouse pod with `SAVINGS_BENCH=1`. `AMBIT_STEPS_BENCH_PER_DAY` sets the calls a day.
 
-## Content download (capture)
-
-A download of captured content (`capture.enabled`) holds the text of the steps in the console's memory until the file is built: at most 64 MB of text (2,000 steps, and at most 200 items an hour for one admin, so in practice 200 steps). The console container is limited to 128Mi without capture and to 384Mi with `capture.enabled`.
-
-- **Measured**: one download of the whole window with 195 steps of 330 KB each (64 MB of English-like text; the file is 12 MB). The Go heap in use during the request rose by about 194 MB over the heap before it (240 MB to a peak of 434 MB). The test harness already held the sealed rows, as the request holds the rows it reads from ClickHouse. The peak is above 128Mi and above 96Mi, so the chart raises the limit to 384Mi with capture.
-- **What this is not**: the figure is measured in one Go process with a fake store, not in a container on a cluster with ClickHouse. It does not include the console's usual memory (about 30 Mi at rest) or ClickHouse's own answer buffer. The 384Mi limit leaves about 150 MB over the measured peak. Measure again on your cluster before you raise `capture.maxBytesPerWindow` or lower the console limit.
-
 ## Storage per call
 
 How much ClickHouse disk one call record needs, measured on 2026-12-10 with the test `TestStorageMeasure` (`internal/console/storage_measure_test.go`). The sizing table in [Install](install.md#clickhouse-disk-size) uses these numbers.

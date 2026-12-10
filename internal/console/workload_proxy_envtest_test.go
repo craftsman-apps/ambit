@@ -1,7 +1,7 @@
 package console
 
-// The admission policy for the account of an MCP server proxy (ToolHive: <server>-proxy-runner), against a real API server
-// (envtest), with the rendered chart template. Run with `make test-go`; plain `go test` skips it.
+// The admission policies for the account of an MCP server proxy (ToolHive: <server>-proxy-runner), against a real API server
+// (envtest), with the rendered chart template and the MCPServer CRD of the vendored ToolHive version. Run with `make test-go`; plain `go test` skips it.
 
 import (
 	"context"
@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -57,7 +58,33 @@ func TestAdmissionLimitsMCPServerProxyAccounts(t *testing.T) {
 	// Everyone may write StatefulSets and Services by RBAC; admission is what is under test.
 	must(admin.Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "writers"}, Rules: []rbacv1.PolicyRule{
 		{APIGroups: []string{"apps"}, Resources: []string{"statefulsets"}, Verbs: []string{"*"}},
-		{APIGroups: []string{""}, Resources: []string{"services"}, Verbs: []string{"*"}}}}))
+		{APIGroups: []string{""}, Resources: []string{"services", "pods", "pods/attach"}, Verbs: []string{"*"}}}}))
+	// The Secrets policy takes the MCPServer as its parameter: the CRD has to exist before the policy.
+	crds, err := os.ReadFile("../../deploy/crds/toolhive-crds-0.51.4.yaml")
+	must(err)
+	for _, doc := range strings.Split(string(crds), "\n---") {
+		var u unstructured.Unstructured
+		must(yaml.Unmarshal([]byte(doc), &u.Object))
+		if u.GetName() == "mcpservers.toolhive.stacklok.dev" {
+			must(admin.Create(ctx, &u))
+		}
+	}
+	mcpServer := func(name, secrets string) {
+		var u unstructured.Unstructured
+		must(yaml.Unmarshal([]byte(`{apiVersion: toolhive.stacklok.dev/v1beta1, kind: MCPServer, metadata: {name: `+name+`, namespace: `+admNS+`},
+spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.Object))
+		for end := time.Now().Add(30 * time.Second); ; time.Sleep(250 * time.Millisecond) { // until the CRD is established
+			err := admin.Create(ctx, &u)
+			if err == nil {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatalf("MCPServer %s: %v", name, err)
+			}
+		}
+	}
+	mcpServer("demo", "[{name: demo-token, key: token, targetEnvName: DEMO_TOKEN}]")
+	mcpServer("other", "[{name: other-token, key: token}]")
 	must(admin.Create(ctx, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "writers"}, RoleRef: rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "writers"},
 		Subjects: []rbacv1.Subject{{APIGroup: "rbac.authorization.k8s.io", Kind: "Group", Name: "system:authenticated"}}}))
 	for _, doc := range strings.Split(string(rendered), "\n---") {
@@ -73,21 +100,28 @@ func TestAdmissionLimitsMCPServerProxyAccounts(t *testing.T) {
 	outside := admClient(t, cfg, "system:serviceaccount:"+otherNS+":demo-proxy-runner", "")
 	person := admClient(t, cfg, "someone", "")
 	const (
-		msgName  = "may create or change only the StatefulSet named like its server"
-		msgSpec  = "has to run as <server>-sa and may not have a PersistentVolumeClaim"
-		msgOwner = "may not change a Service that another object owns"
+		msgName   = "may create or change only the StatefulSet named like its server"
+		msgSpec   = "has to run as <server>-sa and may not have a PersistentVolumeClaim"
+		msgOwner  = "may not change a Service that another object owns"
+		msgPod    = "may carry only the label app=<server>"
+		msgSvc    = "has to select app=<server>, be of type ClusterIP or NodePort and have no externalIPs"
+		msgAttach = "may attach only to the pods of its own StatefulSet"
+		msgSuffix = "does not exist for a server whose name ends in -proxy or -headless"
+		msgSecret = "may take only the Secret keys that its MCPServer names"
 	)
 	refused := func(err error, msg string) bool { return err != nil && strings.Contains(err.Error(), msg) }
 	sts := func(ns, name, account string, volumes ...corev1.Volume) *appsv1.StatefulSet {
 		l := map[string]string{"app": name}
 		return &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: appsv1.StatefulSetSpec{
 			Selector: &metav1.LabelSelector{MatchLabels: l}, ServiceName: name,
-			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: l}, Spec: corev1.PodSpec{
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": name, "toolhive": "true", "toolhive-name": name}, Annotations: map[string]string{
+				"kubectl.kubernetes.io/restartedAt": "2026-01-01T00:00:00Z", "toolhive.stacklok.dev/mcpserver-generation": "3"}}, Spec: corev1.PodSpec{
 				ServiceAccountName: account, Volumes: volumes, Containers: []corev1.Container{{Name: "mcp", Image: "example.com/mcp:1"}}}}}}
 	}
 	svc := func(ns, name string) *corev1.Service {
+		server := strings.TrimSuffix(strings.TrimPrefix(name, "mcp-"), "-headless")
 		return &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: corev1.ServiceSpec{
-			Ports: []corev1.ServicePort{{Port: 8080, TargetPort: intstr.FromInt32(8080)}}}}
+			Selector: map[string]string{"app": server}, Ports: []corev1.ServicePort{{Port: 8080, TargetPort: intstr.FromInt32(8080)}}}}
 	}
 	pvc := corev1.Volume{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "clickhouse-data"}}}
 	ephemeral := corev1.Volume{Name: "scratch", VolumeSource: corev1.VolumeSource{Ephemeral: &corev1.EphemeralVolumeSource{VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{
@@ -111,6 +145,21 @@ func TestAdmissionLimitsMCPServerProxyAccounts(t *testing.T) {
 			t.Fatalf("the policy is still not in force after 60 s (last error: %v)", err)
 		}
 		time.Sleep(250 * time.Millisecond)
+	}
+
+	secretRef := func(name, key string) corev1.EnvVar {
+		return corev1.EnvVar{Name: "X", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: key}}}
+	}
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(250 * time.Millisecond) {
+		bad := sts(admNS, "demo", "demo-sa")
+		bad.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{secretRef("other-token", "token")}
+		_, err := proxy.AppsV1().StatefulSets(admNS).Create(ctx, bad, metav1.CreateOptions{DryRun: []string{"All"}})
+		if refused(err, msgSecret) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the Secrets policy is still not in force after 60 s (last error: %v)", err)
+		}
 	}
 
 	// The normal start of an MCP server named "demo": ToolHive applies its StatefulSet and then the two Services (server-side apply,
@@ -169,6 +218,159 @@ func TestAdmissionLimitsMCPServerProxyAccounts(t *testing.T) {
 		t.Errorf("the proxy updates its StatefulSet: %v", err)
 	}
 
+	// The pods of a server carry app=<server>, toolhive* labels and ToolHive's two annotations; the old object is checked as well.
+	podCase := func(f func(*appsv1.StatefulSet)) *appsv1.StatefulSet {
+		x := sts(admNS, "demo", "demo-sa")
+		f(x)
+		return x
+	}
+	for what, x := range map[string]*appsv1.StatefulSet{
+		"a pod label of another workload": podCase(func(x *appsv1.StatefulSet) { x.Spec.Template.Labels["app.kubernetes.io/name"] = "ambit-clickhouse" }),
+		"a gateway pod label": podCase(func(x *appsv1.StatefulSet) {
+			x.Spec.Template.Labels["gateway.networking.k8s.io/gateway-name"] = "ambit"
+		}),
+		"a pod annotation": podCase(func(x *appsv1.StatefulSet) { x.Spec.Template.Annotations["example.com/inject"] = "yes" }),
+	} {
+		if _, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, x, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, msgPod) {
+			t.Errorf("%s must be refused, got %v", what, err)
+		}
+	}
+	other2 := sts(admNS, "app2", "app2-sa")
+	other2.Spec.Selector.MatchLabels = map[string]string{"app": "ambit-clickhouse"}
+	other2.Spec.Template.Labels["app"] = "ambit-clickhouse"
+	if _, err := admClient(t, cfg, "system:serviceaccount:"+admNS+":app2-proxy-runner", "").AppsV1().StatefulSets(admNS).Create(ctx, other2, metav1.CreateOptions{DryRun: []string{"All"}}); !refused(err, msgPod) {
+		t.Errorf("the pods of the server app2 with another app label must be refused, got %v", err)
+	}
+	// A StatefulSet of that name that has other labels (an Ambit component named like a server) is neither changed nor deleted.
+	db := sts(admNS, "ambit-db", "ambit-db-sa")
+	db.Spec.Template.Labels["app.kubernetes.io/name"] = "db"
+	must(admin.Create(ctx, db))
+	dbProxy := admClient(t, cfg, "system:serviceaccount:"+admNS+":ambit-db-proxy-runner", "")
+	if _, err := dbProxy.AppsV1().StatefulSets(admNS).Update(ctx, sts(admNS, "ambit-db", "ambit-db-sa"), metav1.UpdateOptions{}); !refused(err, msgPod) {
+		t.Errorf("a proxy changing a StatefulSet whose pods have other labels must be refused, got %v", err)
+	}
+	if err := dbProxy.AppsV1().StatefulSets(admNS).Delete(ctx, "ambit-db", metav1.DeleteOptions{}); !refused(err, msgPod) {
+		t.Errorf("a proxy deleting a StatefulSet whose pods have other labels must be refused, got %v", err)
+	}
+
+	// The Services of a server select its own pods, are of type ClusterIP or NodePort and have no external IPs.
+	svcCase := func(f func(*corev1.Service)) *corev1.Service {
+		x := svc(admNS, "mcp-app3")
+		f(x)
+		return x
+	}
+	app3 := admClient(t, cfg, "system:serviceaccount:"+admNS+":app3-proxy-runner", "")
+	for what, x := range map[string]*corev1.Service{
+		"a Service that selects another workload": svcCase(func(x *corev1.Service) {
+			x.Spec.Selector = map[string]string{"app.kubernetes.io/name": "ambit-clickhouse"}
+		}),
+		"a Service with no selector":           svcCase(func(x *corev1.Service) { x.Spec.Selector = nil }),
+		"a Service that selects more than app": svcCase(func(x *corev1.Service) { x.Spec.Selector = map[string]string{"app": "demo", "tier": "db"} }),
+		"a LoadBalancer Service":               svcCase(func(x *corev1.Service) { x.Spec.Type = corev1.ServiceTypeLoadBalancer }),
+		"an ExternalName Service": svcCase(func(x *corev1.Service) {
+			x.Spec.Type = corev1.ServiceTypeExternalName
+			x.Spec.ExternalName = "db.example.com"
+		}),
+		"a Service with external IPs": svcCase(func(x *corev1.Service) { x.Spec.ExternalIPs = []string{"192.0.2.10"} }),
+	} {
+		if _, err := app3.CoreV1().Services(admNS).Create(ctx, x, metav1.CreateOptions{DryRun: []string{"All"}}); !refused(err, msgSvc) {
+			t.Errorf("%s must be refused, got %v", what, err)
+		}
+	}
+	for what, x := range map[string]*corev1.Service{
+		"a headless Service":      svcCase(func(x *corev1.Service) { x.Spec.ClusterIP = corev1.ClusterIPNone }),
+		"a NodePort Service":      svcCase(func(x *corev1.Service) { x.Spec.Type = corev1.ServiceTypeNodePort; x.Spec.Ports[0].NodePort = 30123 }),
+		"a Service with affinity": svcCase(func(x *corev1.Service) { x.Spec.SessionAffinity = corev1.ServiceAffinityClientIP }),
+	} {
+		if _, err := app3.CoreV1().Services(admNS).Create(ctx, x, metav1.CreateOptions{DryRun: []string{"All"}}); err != nil {
+			t.Errorf("%s must be allowed: %v", what, err)
+		}
+	}
+
+	// attach: only to the pods <server>-<number>.
+	must(admin.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: admNS}}))
+	for _, n := range []string{"demo-0", "other-0"} {
+		must(admin.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: n, Namespace: admNS}, Spec: corev1.PodSpec{NodeName: "n1", Containers: []corev1.Container{{Name: "mcp", Image: "x", Stdin: true}}}}))
+	}
+	attach := func(cl kubernetes.Interface, pod string) error {
+		return cl.CoreV1().RESTClient().Post().Resource("pods").Namespace(admNS).Name(pod).SubResource("attach").
+			Param("container", "mcp").Param("stdin", "true").Param("stdout", "true").Do(ctx).Error()
+	}
+	for _, n := range []string{"demo-0", "demo-12"} {
+		// No node answers in envtest: the request gets past admission and fails later.
+		if err := attach(proxy, n); err != nil && strings.Contains(err.Error(), "ValidatingAdmissionPolicy") {
+			t.Errorf("attach to the pod %s must be allowed, got %v", n, err)
+		}
+	}
+	for _, n := range []string{"other-0", "demo-", "demo-x", "demo-0-1", "demo2-0", "mcp-demo-0"} {
+		if err := attach(proxy, n); !refused(err, msgAttach) {
+			t.Errorf("attach to the pod %s must be refused, got %v", n, err)
+		}
+	}
+	if err := attach(person, "other-0"); err != nil && strings.Contains(err.Error(), "ValidatingAdmissionPolicy") {
+		t.Errorf("a person attaching to a pod is not limited by the policies: %v", err)
+	}
+
+	// Secrets: only the keys that the MCPServer of the same name names in spec.secrets, and only plain volume types.
+	secretCase := func(f func(*corev1.PodSpec)) *appsv1.StatefulSet {
+		x := sts(admNS, "demo", "demo-sa")
+		f(&x.Spec.Template.Spec)
+		return x
+	}
+	volume := func(name string, src corev1.VolumeSource) corev1.Volume {
+		return corev1.Volume{Name: name, VolumeSource: src}
+	}
+	for what, x := range map[string]*appsv1.StatefulSet{
+		"the Secret key that the MCPServer names": secretCase(func(p *corev1.PodSpec) { p.Containers[0].Env = []corev1.EnvVar{secretRef("demo-token", "token")} }),
+		"a ConfigMap and an emptyDir volume": secretCase(func(p *corev1.PodSpec) {
+			p.Volumes = []corev1.Volume{volume("cfg", corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "demo-cfg"}}}),
+				volume("tmp", corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}})}
+		}),
+		"a projected volume of a token": secretCase(func(p *corev1.PodSpec) {
+			p.Volumes = []corev1.Volume{volume("tok", corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "t"}}}}})}
+		}),
+	} {
+		if _, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, x, metav1.UpdateOptions{DryRun: []string{"All"}}); err != nil {
+			t.Errorf("%s must be allowed: %v", what, err)
+		}
+	}
+	for what, x := range map[string]*appsv1.StatefulSet{
+		"a Secret key of another MCPServer": secretCase(func(p *corev1.PodSpec) { p.Containers[0].Env = []corev1.EnvVar{secretRef("other-token", "token")} }),
+		"another key of the Secret that the MCPServer names": secretCase(func(p *corev1.PodSpec) {
+			p.Containers[0].Env = []corev1.EnvVar{secretRef("demo-token", "other-key")}
+		}),
+		"a Secret key of Ambit": secretCase(func(p *corev1.PodSpec) { p.Containers[0].Env = []corev1.EnvVar{secretRef("ambit-console-keys", "k")} }),
+		"all keys of a Secret": secretCase(func(p *corev1.PodSpec) {
+			p.Containers[0].EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "demo-token"}}}}
+		}),
+		"a Secret key in an init container": secretCase(func(p *corev1.PodSpec) {
+			p.InitContainers = []corev1.Container{{Name: "init", Image: "x", Env: []corev1.EnvVar{secretRef("ambit-console-keys", "k")}}}
+		}),
+		"a Secret volume": secretCase(func(p *corev1.PodSpec) {
+			p.Volumes = []corev1.Volume{volume("s", corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "demo-token"}})}
+		}),
+		"a projected volume with a Secret": secretCase(func(p *corev1.PodSpec) {
+			p.Volumes = []corev1.Volume{volume("s", corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "demo-token"}}}}}})}
+		}),
+		"a CSI volume": secretCase(func(p *corev1.PodSpec) {
+			p.Volumes = []corev1.Volume{volume("c", corev1.VolumeSource{CSI: &corev1.CSIVolumeSource{Driver: "secrets-store.csi.k8s.io"}})}
+		}),
+		"an NFS volume": secretCase(func(p *corev1.PodSpec) {
+			p.Volumes = []corev1.Volume{volume("n", corev1.VolumeSource{NFS: &corev1.NFSVolumeSource{Server: "nfs.example.com", Path: "/"}})}
+		}),
+	} {
+		if _, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, x, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, msgSecret) {
+			t.Errorf("%s must be refused, got %v", what, err)
+		}
+	}
+	// A server whose MCPServer does not exist yet is not limited by the Secrets policy (a missing parameter is allowed); policy 5 still applies.
+	ghost := admClient(t, cfg, "system:serviceaccount:"+admNS+":ghost-proxy-runner", "")
+	ghostSts := sts(admNS, "ghost", "ghost-sa")
+	ghostSts.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{secretRef("ambit-console-keys", "k")}
+	if _, err := ghost.AppsV1().StatefulSets(admNS).Create(ctx, ghostSts, metav1.CreateOptions{DryRun: []string{"All"}}); err != nil {
+		t.Errorf("a proxy whose MCPServer does not exist is not limited by the Secrets policy: %v", err)
+	}
+
 	// Other objects: another name, another account, no account, a PersistentVolumeClaim volume.
 	for _, c := range []struct {
 		what string
@@ -179,7 +381,8 @@ func TestAdmissionLimitsMCPServerProxyAccounts(t *testing.T) {
 		{"a StatefulSet that runs as another account", sts(admNS, "demo-2", "other-sa"), msgName},
 		{"a StatefulSet named like the server with another account", sts(admNS, "demo", "other-sa"), msgSpec},
 		{"a StatefulSet without an account (the default account)", sts(admNS, "demo", ""), msgSpec},
-		{"a StatefulSet with a PersistentVolumeClaim volume", sts(admNS, "demo", "demo-sa", pvc), msgSpec},
+		// Two policies refuse a PersistentVolumeClaim volume of "demo" (it has an MCPServer); either message will do.
+		{"a StatefulSet with a PersistentVolumeClaim volume", sts(admNS, "demo", "demo-sa", pvc), "ValidatingAdmissionPolicy"},
 	} {
 		var err error
 		if c.s.Name == "demo" {
@@ -234,22 +437,28 @@ func TestAdmissionLimitsMCPServerProxyAccounts(t *testing.T) {
 		t.Errorf("the proxy deletes its StatefulSet: %v", err)
 	}
 
-	// Two servers whose names make one Service name: the proxy Service of "demo" (owned by its MCPServer) is also the backend Service
-	// name of a server called "demo-proxy". The second may not take it.
-	mcpOwned := svc(admNS, "mcp-demo-proxy")
+	// A server whose name ends in -proxy or -headless has no proxy account here: the Services of "demo-proxy" would be named like the
+	// proxy Service that the operator makes for "demo" (mcp-demo-proxy).
+	for _, server := range []string{"demo-proxy", "demo-headless"} {
+		clash := admClient(t, cfg, "system:serviceaccount:"+admNS+":"+server+"-proxy-runner", "")
+		if _, err := clash.AppsV1().StatefulSets(admNS).Create(ctx, sts(admNS, server, server+"-sa"), metav1.CreateOptions{}); !refused(err, msgSuffix) {
+			t.Errorf("the account of the server %s creating its StatefulSet must be refused, got %v", server, err)
+		}
+		if _, err := clash.CoreV1().Services(admNS).Create(ctx, svc(admNS, "mcp-"+server), metav1.CreateOptions{}); !refused(err, msgSuffix) {
+			t.Errorf("the account of the server %s creating its Service must be refused, got %v", server, err)
+		}
+	}
+	// A Service of the right name that another object owns (the second guard of the same rule): no change, no deletion.
+	mcpOwned := svc(admNS, "mcp-demo")
 	mcpOwned.OwnerReferences = []metav1.OwnerReference{{APIVersion: "toolhive.stacklok.dev/v1beta1", Kind: "MCPServer", Name: "demo", UID: "11111111-1111-1111-1111-111111111111"}}
 	must(admin.Create(ctx, mcpOwned))
-	clash := admClient(t, cfg, "system:serviceaccount:"+admNS+":demo-proxy-proxy-runner", "")
-	clashSvc := svc(admNS, "mcp-demo-proxy")
-	clashSvc.ResourceVersion = mcpOwned.ResourceVersion
-	if got, err := clash.CoreV1().Services(admNS).Get(ctx, "mcp-demo-proxy", metav1.GetOptions{}); err == nil {
-		clashSvc = got.DeepCopy()
-		clashSvc.Spec.Ports[0].Port = 9999
-	}
-	if _, err := clash.CoreV1().Services(admNS).Update(ctx, clashSvc, metav1.UpdateOptions{}); !refused(err, msgOwner) {
+	got, err := proxy.CoreV1().Services(admNS).Get(ctx, "mcp-demo", metav1.GetOptions{})
+	must(err)
+	got.Spec.Ports[0].Port = 9999
+	if _, err := proxy.CoreV1().Services(admNS).Update(ctx, got, metav1.UpdateOptions{}); !refused(err, msgOwner) {
 		t.Errorf("a proxy changing the Service that another object owns must be refused, got %v", err)
 	}
-	if err := clash.CoreV1().Services(admNS).Delete(ctx, "mcp-demo-proxy", metav1.DeleteOptions{}); !refused(err, msgOwner) {
+	if err := proxy.CoreV1().Services(admNS).Delete(ctx, "mcp-demo", metav1.DeleteOptions{}); !refused(err, msgOwner) {
 		t.Errorf("a proxy deleting the Service that another object owns must be refused, got %v", err)
 	}
 	// A name that ends twice in -proxy-runner belongs to the server "x-proxy-runner"; an account that is no proxy account is not limited.

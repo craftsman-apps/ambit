@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
+	"golang.org/x/sync/errgroup"
 )
 
 // GET /api/sessions and GET /api/sessions/{group}/{value}/{start} (experimental, docs/audit.md). Both read ambit_steps_v1
@@ -661,10 +662,11 @@ const (
 // and a query text over 256 KiB (max_query_size). So the keys of a page are sent in as many queries as the budgets below ask for, and a key that
 // is over a budget alone (a tool name of 100 KiB) goes by its hash (sessionsDetailHashSQL), or, for the card fields, has none.
 const (
-	sessionsDetailChunk = sessionsMaxLimit // sessions of one detail query at most: a page of the JSON list; the CSV (10,000 sessions) is read in pages
-	sessionsParamBytes  = 96 << 10         // the page parameter, URL-encoded
-	sessionsQueryBytes  = 128 << 10        // the text of the conditions on the steps
-	sessionsHashActor   = 4 << 10          // an actor longer than this is not in the conditions of a hashed key (its steps are read for the time only)
+	sessionsDetailChunk    = sessionsMaxLimit // sessions of one detail query at most: a page of the JSON list; the CSV (10,000 sessions) is read in pages
+	sessionsParamBytes     = 96 << 10         // the page parameter, URL-encoded
+	sessionsQueryBytes     = 128 << 10        // the text of the conditions on the steps
+	sessionsHashActor      = 4 << 10          // an actor longer than this is not in the conditions of a hashed key (its steps are read for the time only)
+	sessionsDetailParallel = 3                // detail queries of one list that run at the same time
 )
 
 // keyTuple is the tuple of one session in the page parameter.
@@ -758,15 +760,41 @@ func (a *Audit) sessionsWide(ctx context.Context, by string, g sessionGroup, fro
 	if more {
 		keys = keys[:limit]
 	}
+	// The queries for the sums run sessionsDetailParallel at a time (the CSV of 10,000 sessions is 50 of them or more: one after the other they took
+	// 5 s of the 9 s of the list by tool); each uses about 30 MiB. A session that a query does not find (its steps are gone, for example by the
+	// retention between the two queries) is left out.
+	type run struct {
+		lo, hi int
+		hashed bool
+	}
+	var runs []run
+	for lo := 0; lo < len(keys); {
+		n, hashed := keyRun(keys[lo:], sessionsDetailChunk)
+		runs = append(runs, run{lo, lo + n, hashed})
+		lo += n
+	}
+	parts := make([][]SessionRow, len(runs))
+	var eg errgroup.Group
+	eg.SetLimit(sessionsDetailParallel)
+	ectx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	for i, r := range runs {
+		eg.Go(func() error {
+			rows, err := a.sessionsDetail(ectx, by, g, keys[r.lo:r.hi], r.hashed)
+			if err != nil {
+				cancel() // the others are not needed
+				return err
+			}
+			parts[i] = rows
+			return nil
+		})
+	}
+	if err := eg.Wait(); err != nil {
+		return nil, false, err
+	}
 	out := make([]SessionRow, 0, len(keys))
-	for len(keys) > 0 { // a session that the second query does not find (its steps are gone, for example by the retention between the two queries) is left out
-		n, hashed := keyRun(keys, sessionsDetailChunk)
-		rows, err := a.sessionsDetail(ctx, by, g, keys[:n], hashed)
-		if err != nil {
-			return nil, false, err
-		}
+	for _, rows := range parts {
 		out = append(out, rows...)
-		keys = keys[n:]
 	}
 	return out, more, nil
 }

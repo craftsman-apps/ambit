@@ -3,6 +3,8 @@ package capture
 import (
 	"context"
 	"crypto/ecdh"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -301,5 +303,25 @@ func TestProcessSealsTheSequenceNumber(t *testing.T) {
 	moved.Seq = 0
 	if _, err := Open(keys.priv["w1"], Where{Window: moved.Window, SubjectHash: moved.SubjectHash, Step: moved.StepID, Part: moved.Part, Message: moved.MsgHash, Seq: moved.Seq}, moved.Sealed); err == nil {
 		t.Fatal("a row with a changed place in the prompt still opens")
+	}
+}
+
+// Review L2: msg_hash is stored in clear. It is keyed with a random key of the process, so the hash of a known text cannot be computed
+// by a reader of the table, and a second process makes another hash for the same text.
+func TestMessageHashIsKeyed(t *testing.T) {
+	hashOf := func(p *Processor) string {
+		c := mcall(nil)
+		c.Fields = []Field{{Part: PartPrompt, Text: `[{"role":"system","content":"You are a helpful assistant."}]`}}
+		return p.Process(context.Background(), c, []*v1.CaptureWindow{win("w1", time.Hour)}).Rows[0].MsgHash
+	}
+	p1, _ := newProc(t, "w1")
+	p2, _ := newProc(t, "w1")
+	a, b := hashOf(p1), hashOf(p2)
+	plain := sha256.Sum256([]byte(`{"role":"system","content":"You are a helpful assistant."}`))
+	if a == "" || a == b || a == hex.EncodeToString(plain[:16]) {
+		t.Fatalf("hashes %q %q", a, b)
+	}
+	if hashOf(p1) != a {
+		t.Error("the same process made two hashes for one text")
 	}
 }

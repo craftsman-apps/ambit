@@ -3,6 +3,8 @@ package capture
 import (
 	"context"
 	"crypto/ecdh"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -46,6 +48,7 @@ type Processor struct {
 	seen     map[seenKey]time.Time // a stored message and when its row expires
 	MaxSeen  int
 	initOnce sync.Once
+	hashKey  []byte // random per process: msg_hash is stored in clear and must not let a reader test a guessed text
 }
 
 type seenKey struct{ window, subject, msg string }
@@ -54,6 +57,10 @@ func (p *Processor) init() {
 	p.initOnce.Do(func() {
 		p.zstd, _ = zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithEncoderLevel(zstd.SpeedDefault))
 		p.seen = map[seenKey]time.Time{}
+		p.hashKey = make([]byte, 32)
+		if _, err := rand.Read(p.hashKey); err != nil {
+			panic("capture: no random numbers: " + err.Error())
+		}
 		if p.Now == nil {
 			p.Now = time.Now
 		}
@@ -143,8 +150,9 @@ func (p *Processor) maskFields(ctx context.Context, c Call, res *Result) []text 
 			}
 			it := item{body: body, cut: cut || (f.Cut() && i == len(parts)-1), places: n}
 			if f.Part == PartPrompt {
-				sum := sha256.Sum256([]byte(m))
-				it.hash = hex.EncodeToString(sum[:16])
+				mac := hmac.New(sha256.New, p.hashKey)
+				mac.Write([]byte(m))
+				it.hash = hex.EncodeToString(mac.Sum(nil)[:16])
 			}
 			t.items = append(t.items, it)
 		}

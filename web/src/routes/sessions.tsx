@@ -101,7 +101,15 @@ function List({ res, st, set }: { res: ReturnType<typeof useSessions>; st: ListS
   const rows = res.data?.sessions ?? [];
   // The bars are scaled to the largest session of this page; the words under the legend say the three maxima.
   const max = { dur: Math.max(0, ...rows.map((r) => ms(r.end) - ms(r.start))), steps: Math.max(0, ...rows.map((r) => r.steps)), tokens: Math.max(0, ...rows.map((r) => r.tokens)) };
-  // Back or Esc from a replay: the card that was opened gets the focus.
+  // Back or Esc from a replay: the card that was opened gets the focus when the list is there. If the person has moved on before the
+  // data came (a field was focused, a click anywhere), the focus is theirs: the request is dropped, as TitleHeading does for a panel (W3).
+  useEffect(() => {
+    if (!opened.address) return;
+    const drop = () => { opened.address = ""; };
+    document.addEventListener("focusin", drop);
+    document.addEventListener("pointerdown", drop);
+    return () => { document.removeEventListener("focusin", drop); document.removeEventListener("pointerdown", drop); };
+  }, []);
   useEffect(() => {
     if (!opened.address || rows.length === 0) return;
     const el = [...document.querySelectorAll<HTMLElement>("[data-session]")].find((e) => e.dataset.session === opened.address);

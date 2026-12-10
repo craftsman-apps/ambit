@@ -307,3 +307,19 @@ test("the steps keep their place when the filter or the switch changes the list 
   const kept = await steps(page).nth(1).evaluate((el) => (el as HTMLElement & { __kept?: number }).__kept);
   expect(kept).toBe(1); // the same element, not a new one: a content panel that is open in it (P6) stays open
 });
+
+test("Esc to a list that loads late: the card gets the focus, unless the person moved on first (then the focus stays where they put it)", async ({ page }) => {
+  for (const moveOn of [false, true]) {
+    const s: MockState = {};
+    await open(page, MODEL, s);
+    await expect(steps(page).first()).toBeVisible();
+    s.listDelayMs = 1500; // the list has no data in the cache: it loads late
+    await page.keyboard.press("Escape");
+    const search = page.getByLabel("Search");
+    await expect(search).toBeVisible();
+    if (moveOn) await search.focus();
+    await expect(page.getByTestId("session-card")).toHaveCount(6);
+    if (moveOn) await expect(search).toBeFocused();
+    else await expect(page.locator("[data-session]:focus")).toHaveCount(1);
+  }
+});

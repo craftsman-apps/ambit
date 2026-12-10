@@ -1,0 +1,112 @@
+{{- $c := .Values.capture | default dict }}
+{{- /* Values from a release before 0.8.0 (helm upgrade --reuse-values) have no capture block: the defaults apply. */ -}}
+{{- $maxWindow := $c.maxWindow | default "168h" }}
+{{- $maxRetention := $c.maxRetention | default "720h" }}
+{{- $item := int64 (include "ambit.capture.bytes" ($c.maxItemBytes | default "256Ki")) }}
+{{- if or (lt $item 1024) (gt $item 8388608) }}{{ fail "capture.maxItemBytes must be from 1Ki to 8Mi" }}{{ end }}
+{{- $win := int64 (include "ambit.capture.bytes" ($c.maxBytesPerWindow | default "2Gi")) }}
+{{- if or (lt $win 1048576) (gt $win 1099511627776) }}{{ fail "capture.maxBytesPerWindow must be from 1Mi to 1Ti" }}{{ end }}
+{{- range $k := list "retention" "maxRetention" "maxWindow" }}
+{{- if not (regexMatch "^[1-9][0-9]*h$" (index $c $k | default "168h" | toString)) }}{{ fail (printf "capture.%s must be a whole number of hours, such as 168h" $k) }}{{ end }}
+{{- end }}
+{{- if $c.enabled }}
+{{- if not .Values.evidence.enabled }}{{ fail "capture.enabled needs evidence.enabled=true: the audit trail records every window, view and deletion, and the gateway's access-log policy that carries the capture settings exists only with it" }}{{ end }}
+{{- end }}
+{{- if not (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) }}{{ fail "Ambit needs Kubernetes 1.30 or later (ValidatingAdmissionPolicy)" }}{{ end }}
+{{- $ns := .Release.Namespace }}
+{{- $console := printf "system:serviceaccount:%s:ambit-console" $ns }}
+# Capture windows and their keys are written only by the console, also while capture.enabled is false: the fence must not lift
+# when capture is turned off, or someone could leave an Active window or a key behind for the day it is turned on again. A window
+# is a short, time-bound act of an admin, and the console is where the admin check, the fresh sign-in and the audit record happen. The
+# controller and ambit-capture only read. The pattern is keys/admission.yaml. A cluster admin can still change the policy itself
+# (docs/concepts.md says so).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-capture-writer
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [ambitproject.dev]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [capturewindows, capturewindows/status]
+  variables:
+    - name: console
+      expression: >-
+        request.userInfo.username == {{ $console | quote }} &&
+        has(request.userInfo.extra) &&
+        "authentication.kubernetes.io/pod-name" in request.userInfo.extra
+    - name: cleanup
+      expression: >-
+        request.operation == "DELETE" &&
+        request.userInfo.username in ["system:serviceaccount:kube-system:namespace-controller", "system:serviceaccount:kube-system:generic-garbage-collector"]
+  validations:
+    - expression: "variables.console || variables.cleanup"
+      message: "only the Ambit console may write capture windows"
+    # The same limits the console applies, once more where nobody can talk around them.
+    - expression: >-
+        request.operation != "CREATE" || (
+        timestamp(object.spec.end) - timestamp(object.spec.start) <= duration({{ $maxWindow | quote }}) &&
+        duration(object.spec.retention) <= duration({{ $maxRetention | quote }}))
+      message: "a capture window may not be longer than capture.maxWindow, and its retention may not be longer than capture.maxRetention"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-capture-writer
+spec:
+  policyName: ambit-capture-writer
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }
+---
+# The window's keys (the Secrets ambit-capture-keys-<window>: private keys, read by the console only) and the public keys that ambit-capture
+# reads (the ConfigMap ambit-capture-pubkeys). Fenced by name; a generateName with the prefix is fenced too.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-capture-keys-writer
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [secrets, configmaps]
+  variables:
+    # The object's name. A delete by collection (what namespace deletion does) has no name in the request: the old object has it.
+    # A create with generateName is judged by its prefix (the generated suffix cannot make a fenced name out of another prefix).
+    - name: name
+      expression: >-
+        request.operation == "CREATE" ?
+          ((has(object.metadata.name) && object.metadata.name != "") ? object.metadata.name : (has(object.metadata.generateName) ? object.metadata.generateName : "")) :
+          (has(request.name) ? request.name : (has(oldObject.metadata.name) ? oldObject.metadata.name : ""))
+    - name: fenced
+      expression: >-
+        (request.resource.resource == "secrets" && variables.name.startsWith("ambit-capture-keys-")) ||
+        (request.resource.resource == "configmaps" && variables.name == "ambit-capture-pubkeys")
+    - name: console
+      expression: >-
+        request.userInfo.username == {{ $console | quote }} &&
+        has(request.userInfo.extra) &&
+        "authentication.kubernetes.io/pod-name" in request.userInfo.extra
+    - name: cleanup
+      expression: >-
+        request.operation == "DELETE" &&
+        request.userInfo.username in ["system:serviceaccount:kube-system:namespace-controller", "system:serviceaccount:kube-system:generic-garbage-collector"]
+  validations:
+    - expression: "!variables.fenced || variables.console || variables.cleanup"
+      message: "only the Ambit console may write capture keys"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-capture-keys-writer
+spec:
+  policyName: ambit-capture-keys-writer
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }

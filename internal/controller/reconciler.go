@@ -86,6 +86,8 @@ type Reconciler struct {
 	Snapshots *Snapshots
 	// AppRemovals records each deleted Server (MCP app removal) in otel_logs; nil: off (no evidence store).
 	AppRemovals *AppRemovals
+	// Capture is capture.* of the chart; the zero value turns it off.
+	Capture CaptureConfig
 
 	passRules        []v1.AccessRule             // the AccessRules this pass compiled (single worker, no lock)
 	watchRevocations bool                        // this pass enforces: a removed or narrowed rule ends its waits (revocation.go)
@@ -95,6 +97,7 @@ type Reconciler struct {
 	gateRetry        time.Duration               // the last wait before trying a stopped change again
 	refusal          *refusalStatic              // what the refusal fields are made of besides the lists (set by every pass)
 	accessLog        *logState                   // the mode and rules version ambit-access-log was last written with
+	captureNext      time.Time                   // the next start or end of a capture window, as this pass read them (single worker, no lock)
 	deletions        func(context.Context) error // this pass's deletions of objects no longer generated; urgent runs them
 }
 
@@ -278,6 +281,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&v1.Budget{}, all, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&v1.ModelRouter{}, all, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&v1.Connection{}, all, builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+	if r.Capture.Enabled { // every change counts, status too: the console starts and stops a window by its status
+		b = b.Watches(&v1.CaptureWindow{}, all)
+	}
 	if r.Classifier.Deployment != "" { // availability of ambit-router sets classifierState
 		b = b.Watches(&appsv1.Deployment{}, all)
 	}
@@ -304,7 +310,7 @@ func (r *Reconciler) recordServerRemoval(next handler.EventHandler) handler.Even
 	}
 }
 
-func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
+func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
 	logger := log.FromContext(ctx)
 	var models v1.ModelList
 	var servers v1.ServerList

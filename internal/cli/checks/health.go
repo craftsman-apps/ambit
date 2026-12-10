@@ -43,7 +43,7 @@ func h1Releases(_ context.Context, e *Env) Result {
 
 // ambitCRDNames are the CRDs of the ambit-crds chart. TestAmbitCRDNamesMatchChart keeps the list in step.
 var ambitCRDNames = []string{
-	"accessrules.ambitproject.dev", "budgets.ambitproject.dev", "connections.ambitproject.dev", "modelrouters.ambitproject.dev",
+	"accessrules.ambitproject.dev", "budgets.ambitproject.dev", "capturewindows.ambitproject.dev", "connections.ambitproject.dev", "modelrouters.ambitproject.dev",
 	"models.ambitproject.dev", "serverrequests.ambitproject.dev", "servers.ambitproject.dev",
 }
 

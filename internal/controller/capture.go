@@ -1,0 +1,170 @@
+package controller
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/capture"
+)
+
+// CaptureConfig is capture.* of the chart. Enabled false (the default): no window is read, and no tracing block is written.
+// The controller only reads windows (the console writes them and their status) and writes the access-log policies.
+type CaptureConfig struct {
+	Enabled bool
+	// Service is ambit-capture's Service (the tracing block's backendRef); Port its OTLP port.
+	Service string
+	Port    int64
+	// MaxActive is capture.maxActiveWindows; MaxItemBytes is capture.maxItemBytes.
+	MaxActive, MaxItemBytes int
+}
+
+var (
+	captureInForce = promauto.With(metrics.Registry).NewGauge(prometheus.GaugeOpts{Name: "ambit_capture_windows_in_force",
+		Help: "Capture windows in the gateway's tracing filter now."})
+	captureSkipped = promauto.With(metrics.Registry).NewGauge(prometheus.GaugeOpts{Name: "ambit_capture_windows_not_applied",
+		Help: "Active capture windows that are not in the gateway's tracing filter (too many, too long, or a scope that cannot be written). Their calls are not captured."})
+)
+
+var captureErrors = promauto.With(metrics.Registry).NewCounter(prometheus.CounterOpts{Name: "ambit_capture_policy_errors_total",
+	Help: "Times the capture windows could not be read when the access-log policy was written. The policy is then written without the tracing block (nothing is captured), and the next pass tries again."})
+
+// captureBlock is what the access-log policies get while a window is in force.
+type captureBlock struct {
+	tracing map[string]any
+	mark    map[string]any // the access-log attribute ambit.capture
+}
+
+// fingerprint identifies what a block says; "" for no block.
+func (b *captureBlock) fingerprint() string {
+	if b == nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprint(b.tracing["filter"], b.mark["expression"], b.tracing["attributes"])))
+	return hex.EncodeToString(sum[:8])
+}
+
+// captureSync rewrites the access-log policies when the windows in force are not the ones they were written with. It runs in urgent():
+// a stop of a window, the end of one, or capture turned off must never wait behind an unrelated change that agentgateway
+// has not accepted yet (the step "access log" comes after the authorization step of such a change).
+func (r *Reconciler) captureSync(ctx context.Context) {
+	if !r.Capture.Enabled || r.accessLog == nil {
+		return
+	}
+	var base corev1.ConfigMap
+	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: AccessLogBase}, &base); err != nil {
+		return
+	}
+	p, err := accessLogPolicy(&base, "", "", nil)
+	if err != nil {
+		return
+	}
+	add, _, _ := unstructured.NestedSlice(p.Object, "spec", "frontend", "accessLog", "attributes", "add")
+	cb, err := r.captureBlockFor(ctx, add)
+	if err != nil || cb.fingerprint() == r.accessLog.captureFP {
+		return
+	}
+	if _, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields); err != nil {
+		log.FromContext(ctx).Error(err, "the capture windows changed and the access-log policy could not be written; the next pass tries again")
+	}
+}
+
+// captureBlockFor reads the windows and returns the tracing block for the policies (nil: none in force, or capture off). The next
+// time the set changes by itself (a start or an end) is kept in r.captureNext. add is the access-log attributes of a policy: the
+// identity expressions are the ones the audit record uses.
+func (r *Reconciler) captureBlockFor(ctx context.Context, add []any) (*captureBlock, error) {
+	if !r.Capture.Enabled {
+		return nil, nil
+	}
+	var list v1.CaptureWindowList
+	if err := r.Live.List(ctx, &list, client.InNamespace(r.Namespace)); err != nil {
+		return nil, fmt.Errorf("read capture windows: %w", err)
+	}
+	now := r.now()
+	if next, ok := capture.Next(list.Items, now); ok && (r.captureNext.IsZero() || next.Before(r.captureNext)) {
+		r.captureNext = next
+	}
+	var active []v1.CaptureWindow
+	for i := range list.Items {
+		if capture.InForce(&list.Items[i], now) {
+			active = append(active, list.Items[i])
+		}
+	}
+	if len(active) == 0 {
+		captureInForce.Set(0)
+		captureSkipped.Set(0)
+		return nil, nil
+	}
+	id, err := capture.IdentityFromAccessLog(add)
+	if err != nil {
+		return nil, err
+	}
+	var models v1.ModelList
+	if err := r.Live.List(ctx, &models, client.InNamespace(r.Namespace)); err != nil {
+		return nil, fmt.Errorf("read models for capture scopes: %w", err)
+	}
+	wire := map[string]string{}
+	for _, m := range models.Items {
+		wire[m.Name] = m.Spec.Model
+	}
+	rendered := capture.Render(active, id, wire, r.Capture.MaxActive)
+	captureInForce.Set(float64(len(rendered.Included)))
+	captureSkipped.Set(float64(len(rendered.Skipped)))
+	for name, why := range rendered.Skipped { // never silent: the calls of this window are not captured
+		log.FromContext(ctx).Info("a capture window is not in the gateway's filter; its calls are not captured", "window", name, "why", why)
+	}
+	if len(rendered.Included) == 0 {
+		return nil, nil
+	}
+	return &captureBlock{
+		tracing: capture.Tracing(rendered, id, r.Capture.Service, r.Capture.Port, r.Capture.MaxItemBytes),
+		mark:    map[string]any{"name": capture.MarkAttr, "expression": rendered.Window},
+	}, nil
+}
+
+// applyCapture puts the tracing block and the in-scope mark into one access-log policy. The block exists only while a window is in
+// force: it also makes the gateway send its own traceparent header to every model provider and MCP server of that Gateway.
+func applyCapture(p *unstructured.Unstructured, cb *captureBlock) error {
+	if cb == nil {
+		return nil
+	}
+	if err := unstructured.SetNestedField(p.Object, cb.tracing, "spec", "frontend", "tracing"); err != nil {
+		return err
+	}
+	add, _, _ := unstructured.NestedSlice(p.Object, "spec", "frontend", "accessLog", "attributes", "add")
+	return unstructured.SetNestedSlice(p.Object, append(slices.Clone(add), cb.mark), "spec", "frontend", "accessLog", "attributes", "add")
+}
+
+// Reconcile runs a pass and then asks to be called again when the next capture window starts or ends: the gateway applies the
+// times itself, so this only adds the tracing block at the start of a window and removes it after the end.
+func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+	r.captureNext = time.Time{}
+	res, err := r.reconcileAll(ctx, req)
+	return r.withCaptureRequeue(res), err
+}
+
+// withCaptureRequeue adds the wait for the next capture start or end to a result. A result that asks for an immediate pass (Requeue,
+// the restart of #430: "a removal must not wait") is left alone: controller-runtime ignores Requeue when RequeueAfter is set, and the
+// immediate pass finds the next capture time again.
+func (r *Reconciler) withCaptureRequeue(res reconcile.Result) reconcile.Result {
+	if res.Requeue || r.captureNext.IsZero() {
+		return res
+	}
+	if d := max(r.captureNext.Sub(r.now()), 0) + 50*time.Millisecond; res.RequeueAfter == 0 || d < res.RequeueAfter {
+		res.RequeueAfter = d
+	}
+	return res
+}

@@ -342,6 +342,23 @@ The SBOM is not a separate cosign attestation. It is one of the records inside t
 
 Releases before 0.7.1 have no SBOM files on the release page; their images and CLI archives have the registry records and attestations described in [Compliance](compliance.md#supply-chain).
 
+## Content capture (off by default)
+
+Capture keeps the content of some calls for a short time, for a case an admin names (see [Sessions and Capture](concepts.md#sessions-and-capture)). It needs `evidence.enabled: true`; Helm refuses `capture.enabled` without it. The `CaptureWindow` resource is installed by the `ambit-crds` chart in every case and does nothing while `capture.enabled` is `false`.
+
+```yaml
+capture:
+  enabled: false
+  retention: 168h          # default retention of a window; at least 1h
+  maxRetention: 720h       # the highest retention a window may ask for
+  maxWindow: 168h          # the longest window (end minus start)
+  maxActiveWindows: 10     # windows active together (1 to 10); the gateway's filter has room for fewer wide ones
+  maxBytesPerWindow: 2Gi   # the window stops itself at this size
+  maxItemBytes: 256Ki      # one text is cut here in the gateway
+```
+
+The chart always installs the admission policy that lets only the console write windows and capture keys, also while capture is off, so nobody can place a window or a key before you turn capture on. With `capture.enabled: true` the console accepts windows. `retention`, `maxRetention` and `maxWindow` are whole hours (`168h`, not `7d` or `90m`). A new window reaches the gateway within a few seconds; the controller starts it 10 seconds early to cover that delay. Turning it off again stops the active windows and removes the gateway's tracing block at once; stored content expires by its retention. While a window is active, the gateway sends a `traceparent` header to every model provider and MCP server on that Gateway (see [Sessions and Capture](concepts.md#sessions-and-capture)).
+
 ## Upgrade and uninstall
 
 Read [Upgrading](upgrading.md) before each upgrade. One command updates the CLI and the cluster and keeps your settings

@@ -111,3 +111,28 @@ func TestMatchingReasons(t *testing.T) {
 		}
 	}
 }
+
+// Review M2: a call that starts inside the window and ends after it is stored (the window is Ended when its span arrives); a call that
+// starts after the end is not; a window that was stopped or deleted stores nothing. The 5 minutes after the end are KubeWindows' (kube_test).
+func TestACallThatEndsAfterTheWindowIsStored(t *testing.T) {
+	end := t0.Add(20 * time.Second)
+	for name, c := range map[string]struct {
+		state string
+		start time.Time
+		want  int
+	}{
+		"ended: started 2 s before the end": {v1.CaptureEnded, end.Add(-2 * time.Second), 1},
+		"ended: started 1 s after the end":  {v1.CaptureEnded, end.Add(time.Second), 0},
+		"ended: started at the end":         {v1.CaptureEnded, end, 0},
+		"stopped":                           {v1.CaptureStopped, end.Add(-2 * time.Second), 0},
+		"deleted":                           {v1.CaptureDeleted, end.Add(-2 * time.Second), 0},
+		"active, call ends later":           {v1.CaptureActive, end.Add(-2 * time.Second), 1},
+	} {
+		w := mwindow("w1", v1.CaptureScope{People: []string{"user01@acme.com"}})
+		w.Status.State = c.state
+		got, _ := Matching(fakeWindows{ws: []v1.CaptureWindow{w}}, mcall(func(x *Call) { x.Start = c.start }))
+		if len(got) != c.want {
+			t.Errorf("%s: %d windows, want %d", name, len(got), c.want)
+		}
+	}
+}

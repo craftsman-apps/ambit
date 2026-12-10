@@ -488,8 +488,8 @@ export function DetailGate({ state, kind, name, error, onRetry, listHref, listSe
   { state: DetailState; kind: Kind; name: string; error: unknown; onRetry: () => void; listHref: string; listSearch?: Record<string, unknown>; notFound?: string; children: ReactNode }) {
   const back = <Link to={listHref} search={listSearch as never} className="text-accent-text underline">Back to {kinds[kind].listLabel}</Link>;
   if (state === "loading") return <DetailSkeleton />;
-  if (state === "error") return <div className="space-y-2"><ErrorWithRetry error={error} onRetry={onRetry} />{back}</div>;
-  if (state === "forbidden") return <div className="space-y-2"><p role="alert">{forbiddenKindText(kind)}</p>{back}</div>;
+  if (state === "error") return <div className="space-y-2"><TitleHeading>{name}</TitleHeading><ErrorWithRetry error={error} onRetry={onRetry} />{back}</div>;
+  if (state === "forbidden") return <div className="space-y-2"><TitleHeading>{name}</TitleHeading><p role="alert">{forbiddenKindText(kind)}</p>{back}</div>;
   if (state === "notFound") return <div className="space-y-2"><TitleHeading>{name}</TitleHeading><p role="alert">{notFound ?? notFoundText(kind, name)}</p>{back}</div>;
   return (
     <DeletedContext.Provider value={{ deleted: state === "deleted" }}>

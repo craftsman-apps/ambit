@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { Badge, LockBadge, MiniBar, Strip, Swatch } from "@/components/viz";
 import { useOpened } from "@/components/sessions-nav";
 import { useSession } from "@/lib/sessions-data";
-import { forbiddenText } from "@/lib/detail";
 import { bytes } from "@/lib/savings";
 import {
   FILTERS, counts, groupLabel, guardBadges, length, logPercent, matches, ms, num, outcomeWords, range, readAll, readReplay, refusalWords, replayApi, sinceStart,
@@ -67,19 +66,16 @@ export function SessionReplayPage() {
   const crumb = <Crumbs items={[{ label: "Evidence" }, { label: "Sessions", to: "/sessions", search: listSearch }, { label: name }]} />;
 
   // The kit's gate draws the states of the page (issue 766): the skeleton, the error with Retry, "not found" with the link back to the list with
-  // its choices. A bad address is told as "not found" with the problem as its words. The page is for admins: a refused read is told apart.
-  let body;
-  if ((me && !admin) || (res.error instanceof ApiError && res.error.status === 403)) body = <p role="alert" data-testid="replay-forbidden">{forbiddenText("Sessions")}</p>;
-  else {
-    const bad = "problem" in parsed ? parsed.problem : undefined;
-    const state: DetailState = bad || (res.isError && res.error instanceof ApiError && res.error.status === 404) ? "notFound" : res.isError ? "error" : !res.data ? "loading" : "ok";
-    body = (
-      <DetailGate state={state} kind="session" name={bad ? "Session" : name} error={res.error} onRetry={() => res.refetch()} listHref="/sessions" listSearch={listSearch}
-        notFound={bad ?? "No session starts at this time. The calls may be older than the retention of the audit records, or the link may be wrong."}>
-        {res.data && replay && <Replay key={replay.seg + replay.start} a={res.data} seg={replay.seg} all={all} busy={res.isPlaceholderData} setAll={(v) => navigate({ search: { all: v ? undefined : "0" } as never, replace: true })} />}
-      </DetailGate>
-    );
-  }
+  // its choices. A bad address is told as "not found" with the problem as its words. The page is for admins: a refused read is the gate's "forbidden".
+  const bad = "problem" in parsed ? parsed.problem : undefined;
+  const status = res.error instanceof ApiError ? res.error.status : 0;
+  const state: DetailState = (me && !admin) || (res.isError && status === 403) ? "forbidden" : bad || (res.isError && status === 404) ? "notFound" : res.isError ? "error" : !res.data ? "loading" : "ok";
+  const body = (
+    <DetailGate state={state} kind="session" name={bad ? "Session" : name} error={res.error} onRetry={() => res.refetch()} listHref="/sessions" listSearch={listSearch}
+      notFound={bad ?? "No session starts at this time. The calls may be older than the retention of the audit records, or the link may be wrong."}>
+      {res.data && replay && <Replay key={replay.seg + replay.start} a={res.data} seg={replay.seg} all={all} busy={res.isPlaceholderData} setAll={(v) => navigate({ search: { all: v ? undefined : "0" } as never, replace: true })} />}
+    </DetailGate>
+  );
 
   return (
     <Shell crumb={crumb}>

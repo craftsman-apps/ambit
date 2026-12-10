@@ -22,6 +22,7 @@ HOST = "host.docker.internal"
 TOKEN = "tok-9f3a7c1e5b-secret"
 containers, servers = [], []
 
+subprocess.run(["docker", "rm", "-f"] + [f"ambit-export-{n}" for n in ("1", "2", "3", "4", "4a", "4b", "recv", "grpc")], capture_output=True)  # left over from a run that stopped
 def fail(m): print("FAIL collector-export:", m); cleanup(); sys.exit(1)
 def check(c, m):
     if not c: fail(m)
@@ -145,7 +146,7 @@ def ch_count(s):
         try: batch_ = json.loads(line)
         except ValueError: continue  # the exporter is still writing this line
         for rl in batch_["resourceLogs"]:
-            for sl in rl["scopeLogs"]: n += len(sl["logRecords"])
+            for sl in rl["scopeLogs"]: n += len(sl.get("logRecords", []))
     return n
 def wait(f, secs=40):
     for _ in range(secs * 4):
@@ -175,14 +176,18 @@ CALL = {"ambit.session.client": "7f1c2b3a-1111-4222-8333-444455556666", "ambit.s
         "mcp.target": "crm", "gen_ai.tool.name": "get_customer", "route": "mcp/crm", "ambit.call_id": "c_1", "http.response.status_code": "200", "ambit.identity": "key"}
 FAKE = {"llm.prompt": "PROMPT-TEXT-1", "llm.completion": "ANSWER-TEXT-2", "mcp.tool.arguments": "ARGS-TEXT-3", "mcp.tool.result": "RESULT-TEXT-4",
         "x.secret": "SECRET-TEXT-5", "ambit.captured": "yes", "error": "ERROR-TEXT-6", "url.path": "/PATH-TEXT-7"}
-BAD = ["NESTED-SECRET-12", "PROMPT-TEXT-1", "ANSWER-TEXT-2", "ARGS-TEXT-3", "RESULT-TEXT-4", "SECRET-TEXT-5", "ERROR-TEXT-6", "PATH-TEXT-7", "RES-SECRET-8", "SCOPE-SECRET-9", "BODY-SECRET-10", "ambit.captured"]
+BAD = ["EMPTY-RES-13", "EMPTY-SCOPE-14", "EMPTY-SCOPE-15", "NESTED-SECRET-12", "PROMPT-TEXT-1", "ANSWER-TEXT-2", "ARGS-TEXT-3", "RESULT-TEXT-4", "SECRET-TEXT-5", "ERROR-TEXT-6", "PATH-TEXT-7", "RES-SECRET-8", "SCOPE-SECRET-9", "BODY-SECRET-10", "ambit.captured"]
 
 # ---- 1. allow-list at every level, sessions, header, TLS with the CA; ClickHouse keeps everything
 r1 = Receiver("good"); s1 = start_sender("ambit-export-1", r1.port)
 cfg = s1.cm["data"]["config.yaml"]; check(TOKEN not in cfg and "tok-" not in cfg, "the header value is in the ConfigMap")
 check("${env:AMBIT_EXPORT_HEADER_0}" in cfg, "the header is not read from the environment")
 recs = [("BODY-SECRET-10", {**CALL, **FAKE, "jwt.sub": {"map": "NESTED-SECRET-12"}}), ("", {"ambit.kind": "refusal", "ambit.refusal.area": "key-create", "ambit.actor": "root@example.com", "ambit.app.comment": "COMMENT-TEXT-11"})]
-ok, _ = post(s1, batch(recs, res={"service.name": "gw", "x.res.secret": "RES-SECRET-8"}, scope={"x.scope.secret": "SCOPE-SECRET-9"})); check(ok, "ingest refused")
+body1 = batch(recs, res={"service.name": "gw", "x.res.secret": "RES-SECRET-8"}, scope={"x.scope.secret": "SCOPE-SECRET-9"})
+# a resource with no record, and a scope with no record, that hold unlisted attributes
+body1["resourceLogs"].append({"resource": {"attributes": kv({"x.empty.res": "EMPTY-RES-13"})}, "scopeLogs": [{"scope": {"name": "e", "attributes": kv({"x.empty.scope": "EMPTY-SCOPE-14"})}, "logRecords": []}]})
+body1["resourceLogs"][0]["scopeLogs"].append({"scope": {"name": "e2", "attributes": kv({"x.empty.scope2": "EMPTY-SCOPE-15"})}, "logRecords": []})
+ok, _ = post(s1, body1); check(ok, "ingest refused")
 check(wait(lambda: len(r1.records()) >= 2), f"the receiver got {len(r1.records())} of 2 records; collector log: {logs(s1).stderr[-600:]}")
 check(wait(lambda: ch_count(s1) >= 2), "ClickHouse stand-in did not get the records")
 raw = json.dumps(r1.got); BAD.append("COMMENT-TEXT-11")
@@ -206,11 +211,11 @@ lg = logs(s1); check(TOKEN not in lg.stdout + lg.stderr, "the header value is in
 print("ok allow-list at every level, session fields, header from the environment, TLS with the CA; ClickHouse copy is complete")
 
 # ---- 2. TLS: a receiver with a bad certificate gets nothing; ClickHouse is not affected
-rb = Receiver("bad"); s2 = start_sender("ambit-export-2", rb.port)
+rb = Receiver("bad"); s2 = start_sender("ambit-export-2", rb.port, extra=["evidence.export.otlp.timeout=2s", "evidence.export.otlp.retry.initialInterval=1s", "evidence.export.otlp.retry.maxInterval=1s", "evidence.export.otlp.retry.maxElapsedTime=3s"])
 ok, _ = post(s2, batch([("", CALL)])); check(ok, "ingest refused")
 check(wait(lambda: ch_count(s2) >= 1), "ClickHouse stand-in did not get the record")
-time.sleep(8); check(not rb.records(), "records were sent to a receiver with a bad certificate")
-check(metric(s2, "otelcol_exporter_send_failed_log_records", "export") + metric(s2, "otelcol_exporter_enqueue_failed_log_records", "export") >= 0, "metrics")
+check(wait(lambda: metric(s2, "otelcol_exporter_send_failed_log_records", "export") > 0, 30), "the failed send to the bad certificate is not counted")
+check(not rb.records(), "records were sent to a receiver with a bad certificate")
 rb.stop(); containers.remove("ambit-export-2"); subprocess.run(["docker", "rm", "-f", "ambit-export-2"], capture_output=True)
 print("ok a receiver with a bad certificate gets nothing (insecure: false)")
 
@@ -254,20 +259,22 @@ def load(s):
     time.sleep(3); stop.set()
     return sent, acc, peak[0]
 s0 = start_sender("ambit-export-4a", 1, export=False)  # the same load without the export, to compare the memory
-sent0, acc0, peak0 = load(s0); check(wait(lambda: ch_count(s0) >= acc0, 60), "no export: ClickHouse stand-in incomplete")
+sent0, acc0, peak0 = load(s0)  # only for the comparison of the memory: not a check
 subprocess.run(["docker", "rm", "-f", "ambit-export-4a"], capture_output=True); containers.remove("ambit-export-4a")
-rs = Receiver("good", delay=60); s4 = start_sender("ambit-export-4", rs.port, extra=["evidence.export.otlp.timeout=2s"])
-sent, acc, peak = load(s4)
-check(wait(lambda: ch_count(s4) >= acc, 60), f"ClickHouse stand-in has {ch_count(s4)} of {acc} accepted records")
-dropped = metric(s4, "otelcol_exporter_enqueue_failed_log_records", "export")
-q, cap = metric(s4, "otelcol_exporter_queue_size", "export"), metric(s4, "otelcol_exporter_queue_capacity", "export")
-check(0 < dropped < acc, f"the export queue must drop and count when full, and not everything: dropped {dropped} of {acc}")
-check(q <= cap, f"queue {q} of {cap}")
-check(acc == sent, f"the collector refused {sent - acc} records while the export was saturated")
-check(inspect("ambit-export-4", "{{.RestartCount}} {{.State.OOMKilled}}") == "0 false", "the collector restarted or was killed")
-check(peak < 384, f"peak memory {peak:.0f} MiB")
-print(f"ok saturation: {acc} of {sent} accepted, all {ch_count(s4)} in the ClickHouse copy, {dropped:.0f} export records dropped and counted, queue {q:.0f} of {cap:.0f} bytes, peak memory {peak:.0f} MiB of 384 (without the export: {peak0:.0f} MiB), no restart")
-rs.stop(); subprocess.run(["docker", "rm", "-f", "ambit-export-4"], capture_output=True); containers.remove("ambit-export-4")
+for qb, nm in ((None, "ambit-export-4"), (16777216, "ambit-export-4b")):  # the default queue, then the largest the schema allows (16 MiB)
+    rs = Receiver("good", delay=60); s4 = start_sender(nm, rs.port, extra=["evidence.export.otlp.timeout=2s"] + ([f"evidence.export.otlp.queueBytes={qb}"] if qb else []))
+    sent, acc, peak = load(s4)
+    check(wait(lambda: ch_count(s4) >= acc, 60), f"ClickHouse stand-in has {ch_count(s4)} of {acc} accepted records (queue {qb})")
+    dropped = metric(s4, "otelcol_exporter_enqueue_failed_log_records", "export") + metric(s4, "otelcol_processor_refused_log_records", "memory_limiter/export")
+    q, cap = metric(s4, "otelcol_exporter_queue_size", "export"), metric(s4, "otelcol_exporter_queue_capacity", "export")
+    check(0 < dropped < acc, f"the export must drop and count when saturated, and not everything: dropped {dropped} of {acc}")
+    check(q <= cap, f"queue {q} of {cap}")
+    check(acc == sent, f"the collector refused {sent - acc} records while the export was saturated (queue {qb})")
+    check(metric(s4, "otelcol_processor_refused_log_records", 'memory_limiter"') == 0, "the main memory_limiter refused records")
+    check(inspect(nm, "{{.RestartCount}} {{.State.OOMKilled}}") == "0 false", "the collector restarted or was killed")
+    check(peak < 384, f"peak memory {peak:.0f} MiB")
+    print(f"ok saturation (queue {qb or 'default'}): {acc} of {sent} accepted, all {ch_count(s4)} in the ClickHouse copy, {dropped:.0f} export records dropped or refused and counted, queue {q:.0f} of {cap:.0f} bytes, peak memory {peak:.0f} MiB of 384 (without the export: {peak0:.0f} MiB), the main memory_limiter refused none, no restart")
+    rs.stop(); subprocess.run(["docker", "rm", "-f", nm], capture_output=True); containers.remove(nm)
 
 # ---- 5. gRPC smoke test: a collector as the receiver
 RC = {"receivers": {"otlp": {"protocols": {"grpc": {"endpoint": "0.0.0.0:4317"}}}}, "exporters": {"file": {"path": "/w/recv.jsonl", "flush_interval": "200ms"}},
@@ -287,7 +294,7 @@ wait(lambda: post(s5, {"resourceLogs": []})[0], 30)
 post(s5, batch([("B", {**CALL, **FAKE})]))
 check(wait(lambda: "ambit.session.client" in open(W / "recv/recv.jsonl").read()), "gRPC receiver got nothing")
 got = open(W / "recv/recv.jsonl").read()
-check(all(t not in got for t in BAD[1:8]) and "ambit.request_bytes" in got, "gRPC export: content or missing fields")
+check(all(t not in got for t in BAD[4:11]) and "ambit.request_bytes" in got, "gRPC export: content or missing fields")
 print("ok gRPC export (insecure, no CA) reaches a collector receiver without content")
 cleanup()
 print("PASS collector-export")

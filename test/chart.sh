@@ -236,7 +236,7 @@ ON=(--set evidence.export.otlp.enabled=true --set evidence.export.otlp.endpoint=
 on=$(ex "${ON[@]}")
 exq 'p=c["service"]["pipelines"]
 assert p["logs"]["exporters"]==["clickhouse","forward/export"] and p["logs"]["processors"]==["memory_limiter","transform/session","batch"], p["logs"]
-assert p["logs/export"]=={"receivers":["forward/export"],"processors":["transform/export","batch/export"],"exporters":["otlp/export"]}, p["logs/export"]
+assert p["logs/export"]=={"receivers":["forward/export"],"processors":["memory_limiter/export","transform/export","batch/export"],"exporters":["otlp/export"]}, p["logs/export"]
 e=c["exporters"]["otlp/export"]
 assert e["tls"]=={"insecure":False,"ca_file":"/etc/ambit/export-ca/ca.crt"} and e["sending_queue"]["queue_size"]==8388608 and e["sending_queue"]["block_on_overflow"] is False, e
 assert e["headers"]=={"Authorization":"${env:AMBIT_EXPORT_HEADER_0}"}, e
@@ -244,11 +244,14 @@ env=[x for x in dep["containers"][0]["env"] if x["name"]=="AMBIT_EXPORT_HEADER_0
 assert env["valueFrom"]["secretKeyRef"]=={"name":"siem-token","key":"header"}, env
 assert {"name":"export-ca","secret":{"secretName":"siem-ca","items":[{"key":"ca.crt","path":"ca.crt"}]}} in dep["volumes"]
 st=c["processors"]["transform/export"]; assert st["error_mode"]=="propagate", st
-s=st["log_statements"][0]["statements"]
-assert s[0].startswith("keep_keys(resource.attributes") and s[1]=="keep_keys(instrumentation_scope.attributes, [])" and s[2].startswith("keep_keys(log.attributes") and s[-1]=="set(log.body, \"\")" and any("IsMap(log.attributes" in x for x in s), s
+g=st["log_statements"]; assert [x["context"] for x in g]==["resource","scope","log"], g
+assert g[0]["statements"][0].startswith("keep_keys(resource.attributes") and g[1]["statements"]==["keep_keys(scope.attributes, [])"], g
+s=g[2]["statements"]; assert s[0].startswith("keep_keys(log.attributes") and s[-1]=="set(log.body, \"\")" and any("IsMap(log.attributes" in x for x in s), s
+ml=c["processors"]["memory_limiter"]; me=c["processors"]["memory_limiter/export"]
+assert me["limit_percentage"]-me["spike_limit_percentage"] < ml["limit_percentage"]-ml["spike_limit_percentage"], (ml, me)  # the export is refused first
 import json,re
 l=yaml.safe_load(open("charts/ambit/files/otel-export-fields.yaml"))
-assert json.loads(re.match(r"keep_keys\(log.attributes, (.*)\)$",s[2]).group(1))==l["attributes"]  # the list in the chart is the one in the render
+assert json.loads(re.match(r"keep_keys\(log.attributes, (.*)\)$",s[0]).group(1))==l["attributes"]  # the list in the chart is the one in the render
 assert not any(re.search("prompt|completion|arguments|result",k) for k in l["attributes"] if k!="ambit.promptGuard")' "$on" "the export render: own pipeline from a forward connector, the allow-list before the exporter, header from a Secret, CA from a Secret"
 exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="384Mi", dep["containers"][0]["resources"]' "$on" "the export raises the default collector memory limit to 384Mi"
 exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="512Mi"' "$(ex "${ON[@]}" --set evidence.collector.resources.limits.memory=512Mi)" "a memory limit set by the user is kept"
@@ -259,6 +262,7 @@ exq 'assert "otlphttp/export" in c["exporters"] and c["service"]["pipelines"]["l
 ! ex "${ON[@]}" --set evidence.export.otlp.headers[0].value=tok-12345 >/dev/null 2>&1 || { echo "FAIL chart: a header value in the values must be refused"; exit 1; }
 ! ex "${ON[@]}" --set evidence.export.otlp.protocol=udp >/dev/null 2>&1 || { echo "FAIL chart: protocol must be grpc or http"; exit 1; }
 ! ex "${ON[@]}" --set 'evidence.export.otlp.endpoint=siem.example.com:4317@x' >/dev/null 2>&1 || { echo "FAIL chart: an endpoint with @ must be refused"; exit 1; }
+! ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set 'evidence.export.otlp.endpoint=HTTP://siem.example.com:4318' >/dev/null 2>&1 || { echo "FAIL chart: HTTP:// (upper case) needs tls.insecure"; exit 1; }
 ! ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set 'evidence.export.otlp.endpoint=http://siem.example.com:4318' >/dev/null 2>&1 || { echo "FAIL chart: http:// needs tls.insecure"; exit 1; }
 ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set 'evidence.export.otlp.endpoint=http://siem.example.com:4318' --set evidence.export.otlp.tls.insecure=true >/dev/null || { echo "FAIL chart: http:// with tls.insecure=true must render"; exit 1; }
 ! ex "${ON[@]}" --set 'evidence.export.otlp.endpoint=https://siem.example.com:4317' >/dev/null 2>&1 || { echo "FAIL chart: grpc endpoint is host:port"; exit 1; }

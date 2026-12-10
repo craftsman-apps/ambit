@@ -90,20 +90,28 @@ processors:
   # export (never sends it unfiltered).
   transform/export:
     error_mode: propagate
+    # The resource and scope groups run for every resource and scope, also one that holds no log record.
     log_statements:
-      - context: log
+      - context: resource
         statements:
           - keep_keys(resource.attributes, {{ toJson $f.resource }})
-          - keep_keys(instrumentation_scope.attributes, [])
-          - keep_keys(log.attributes, {{ toJson $f.attributes }})
-          # keep_keys looks at the top level only: a value that is a map could hold anything under an allowed name, so it is removed.
-          {{- range $k := concat $f.attributes }}
-          - 'delete_key(log.attributes, "{{ $k }}") where IsMap(log.attributes["{{ $k }}"])'
-          {{- end }}
           {{- range $k := $f.resource }}
           - 'delete_key(resource.attributes, "{{ $k }}") where IsMap(resource.attributes["{{ $k }}"])'
           {{- end }}
+      - context: scope
+        statements:
+          - keep_keys(scope.attributes, [])
+      - context: log
+        statements:
+          - keep_keys(log.attributes, {{ toJson $f.attributes }})
+          # keep_keys looks at the top level only: a value that is a map could hold anything under an allowed name, so it is removed.
+          {{- range $k := $f.attributes }}
+          - 'delete_key(log.attributes, "{{ $k }}") where IsMap(log.attributes["{{ $k }}"])'
+          {{- end }}
           - set(log.body, "")
+  # The export copy is refused before the main pipeline refuses anything: this limiter starts at 50% of the container's memory
+  # (the main one at 55%), so a full export queue never makes the main memory_limiter refuse the gateway's records.
+  memory_limiter/export: { check_interval: 1s, limit_percentage: 60, spike_limit_percentage: 10 }
   # Smaller batches for the export, so that its queue holds many of them and drops only a few when full (the first batch processor
   # makes batches of up to 8,192 records, a few MiB each).
   batch/export: { send_batch_size: 512, send_batch_max_size: 1024, timeout: 2s }
@@ -118,7 +126,7 @@ service:
   pipelines:
     {{- if include "ambit.export.enabled" . }}
     logs: { receivers: [otlp], processors: [memory_limiter, transform/session, batch], exporters: [clickhouse, forward/export] }
-    logs/export: { receivers: [forward/export], processors: [transform/export, batch/export], exporters: [{{ ternary "otlp" "otlphttp" (eq .Values.evidence.export.otlp.protocol "grpc") }}/export] }
+    logs/export: { receivers: [forward/export], processors: [memory_limiter/export, transform/export, batch/export], exporters: [{{ ternary "otlp" "otlphttp" (eq .Values.evidence.export.otlp.protocol "grpc") }}/export] }
     {{- else }}
     logs: { receivers: [otlp], processors: [memory_limiter, transform/session, batch], exporters: [clickhouse] }
     {{- end }}

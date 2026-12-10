@@ -136,14 +136,19 @@ type SessionRow struct {
 	OutputTokens uint64 `json:"outputTokens"`
 	Ingress      string `json:"ingress"` // private or public (a call that logs no entrance is private)
 	// The next fields come from one more query for the sessions of the page (sessionsPage): the JSON list has them, the CSV does not.
-	Agent         string       `json:"agent"`         // the first agent of the session ("" when no call has one)
-	AgentMode     string       `json:"agentMode"`     // itself or person: whom the agent acts for ("" when unknown)
-	Person        string       `json:"person"`        // the email of the first call that has one; "" when the agent acts as itself
-	Platform      string       `json:"platform"`      // the declared platform of the agent (what its owner said)
-	ClientProgram string       `json:"clientProgram"` // claude-code, opencode or codex when the session header says so, else ""
-	Guard         SessionGuard `json:"guard"`
-	Calls         []uint64     `json:"calls"` // the calls in sessionBuckets equal parts of the session's time, counts only
-	key           sessionKey   // what finds the steps of the session again
+	Agent         string        `json:"agent"`           // the first agent of the session ("" when no call has one)
+	AgentMode     string        `json:"agentMode"`       // itself or person: whom the agent acts for ("" when unknown)
+	Person        string        `json:"person"`          // the email of the first call that has one; "" when the agent acts as itself
+	Platform      string        `json:"platform"`        // the declared platform of the agent (what its owner said)
+	ClientProgram string        `json:"clientProgram"`   // claude-code, opencode or codex when the session header says so, else ""
+	Guard         *SessionGuard `json:"guard,omitempty"` // nil (no "guard") when the page's extra query failed: the answer says cardFieldsMissing
+	Calls         []uint64      `json:"calls,omitempty"` // the calls in sessionBuckets equal parts of the session's time, counts only
+	key           sessionKey    // what finds the steps of the session again
+}
+
+// clearCardFields empties what the page's query fills (sessionsPage), for an answer without it.
+func (r *SessionRow) clearCardFields() {
+	r.Agent, r.AgentMode, r.Person, r.Platform, r.ClientProgram, r.Guard, r.Calls = "", "", "", "", "", nil, nil
 }
 
 // SessionGuard counts the calls of a session that have a record of the guard (the same records and the same rule as the replay:
@@ -169,15 +174,18 @@ type sessionPeriod struct {
 
 // SessionsAnswer is the answer of GET /api/sessions.
 type SessionsAnswer struct {
-	Period   sessionPeriod `json:"period"`
-	By       string        `json:"by"`
-	Outcome  string        `json:"outcome"`
-	Limit    int           `json:"limit"`
-	Offset   int           `json:"offset"`
-	HasMore  bool          `json:"hasMore"`
-	Since    string        `json:"since"`
-	Filling  bool          `json:"filling"`
-	Sessions []SessionRow  `json:"sessions"`
+	Period  sessionPeriod `json:"period"`
+	By      string        `json:"by"`
+	Outcome string        `json:"outcome"`
+	Limit   int           `json:"limit"`
+	Offset  int           `json:"offset"`
+	HasMore bool          `json:"hasMore"`
+	Since   string        `json:"since"`
+	Filling bool          `json:"filling"`
+	// CardFieldsMissing is set when the query for the card fields of the page failed: the sessions are there, the fields that query
+	// fills (agent, person, platform, program, guard, calls) are empty, and the page says so. Absent when all is well.
+	CardFieldsMissing bool         `json:"cardFieldsMissing,omitempty"`
+	Sessions          []SessionRow `json:"sessions"`
 }
 
 // SessionStep is one call of a session. InSession is set only with all=1.
@@ -418,15 +426,18 @@ func (a *Audit) sessionsList(w http.ResponseWriter, r *http.Request, _ Session) 
 		writeErr(w, http.StatusBadGateway, "the audit store did not answer")
 		return
 	}
+	missing := false
 	if !csv { // the card's fields cost one more query, for the sessions of the page only; the CSV has the columns of the list query
-		if err := a.sessionsPage(r.Context(), grp, rows); err != nil {
-			slog.Error("sessions: page", "err", err)
-			writeErr(w, http.StatusBadGateway, "the audit store did not answer")
-			return
+		if err := a.sessionsPage(r.Context(), grp, rows); err != nil { // the list is still useful: answer it without these fields
+			slog.Error("sessions: card fields", "err", err)
+			missing = true
+			for i := range rows {
+				rows[i].clearCardFields()
+			}
 		}
 	}
 	ans := SessionsAnswer{Period: sessionPeriod{From: from.Format(sessionTime), To: to.Format(sessionTime)}, By: by, Outcome: outcome, Limit: limit, Offset: offset,
-		HasMore: more, Since: since.Format(sessionTime), Filling: filling, Sessions: rows}
+		HasMore: more, Since: since.Format(sessionTime), Filling: filling, CardFieldsMissing: missing, Sessions: rows}
 	if !csv {
 		writeJSON(w, http.StatusOK, ans)
 		return
@@ -501,7 +512,7 @@ func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, t
 		s.Tokens = s.InputTokens + s.OutputTokens
 		s.Ingress = cmp.Or(s.key.ingress, "private")
 		s.key.grp, s.key.from, s.key.to = s.Value, start.UnixNano(), end.UnixNano()
-		s.Guard, s.Calls = SessionGuard{}, make([]uint64, sessionBuckets)
+		s.Guard, s.Calls = &SessionGuard{}, make([]uint64, sessionBuckets)
 		out = append(out, s)
 	}
 	if err := rows.Err(); err != nil {
@@ -598,13 +609,23 @@ func (a *Audit) sessionsPage(ctx context.Context, g sessionGroup, rows []Session
 		}
 		r := &rows[i]
 		copy(r.Calls, n[:])
-		r.Guard = SessionGuard{Masked: m, Withheld: w, Injection: inj, Compressed: c}
-		r.Agent, r.AgentMode, r.Platform, r.ClientProgram = agent, mode, platform, program
+		r.Guard = &SessionGuard{Masked: m, Withheld: w, Injection: inj, Compressed: c}
+		r.Agent, r.AgentMode, r.Platform, r.ClientProgram = agent, mode, platform, programWord(program)
 		if mode != "itself" { // an agent that acts as itself has the email of its service account: that is not a person
 			r.Person = person
 		}
 	}
 	return res.Err()
+}
+
+// programWord is the client program of a session when it is one of the words the gateway writes (ambit.session.program in the
+// chart's access log); any other value of the column is not passed on, so the API keeps the promise of docs/audit.md whatever the table holds.
+func programWord(v string) string {
+	switch v {
+	case "claude-code", "opencode", "codex":
+		return v
+	}
+	return ""
 }
 
 // chQuote writes one String inside a tuple of a parameter: quoted, with the characters that the text format reads as escapes written as escapes.

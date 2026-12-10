@@ -905,6 +905,8 @@ func TestStepsCardFields(t *testing.T) {
 	mcpStep(t, a, stepsT0.Add(3*time.Hour), me, "github", "list", rec{"ambit.agent": "grok-bot", "ambit.agent_mode": "person"})
 	// an agent that acts as itself: its service account's email is not a person
 	mcpStep(t, a, stepsT0.Add(time.Minute), "nightly@svc.ambit.internal", "wiki", "search", rec{"ambit.agent": "nightly", "ambit.agent_mode": "itself", "ambit.call_id": "c_n"})
+	// a program word that is not one of the three (a gateway of another version, a forged record): the table keeps it, the API does not pass it on
+	mcpStep(t, a, stepsT0.Add(90*time.Second), "odd@example.com", "wiki", "search", rec{"ambit.agent": "odd-bot", "ambit.session.program": "<img src=x onerror=1>"})
 	// a person with no agent, on the private path (no entrance logged): no agent, no program
 	mcpStep(t, a, stepsT0.Add(2*time.Minute), "plain@example.com", "wiki", "search", nil)
 
@@ -923,7 +925,7 @@ func TestStepsCardFields(t *testing.T) {
 	if grok.Agent != "grok-bot" || grok.AgentMode != "person" || grok.Person != me || grok.Platform != "grok" || grok.ClientProgram != "codex" {
 		t.Errorf("who: agent %q mode %q person %q platform %q program %q", grok.Agent, grok.AgentMode, grok.Person, grok.Platform, grok.ClientProgram)
 	}
-	if want := (SessionGuard{Masked: 1, Withheld: 1, Injection: 1, Compressed: 1}); grok.Guard != want {
+	if want := (SessionGuard{Masked: 1, Withheld: 1, Injection: 1, Compressed: 1}); grok.Guard == nil || *grok.Guard != want {
 		t.Errorf("guard: %+v, want %+v (a record of another email, one with no email and a record delivered twice are not counted again)", grok.Guard, want)
 	}
 	if want := []uint64{4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}; !slices.Equal(grok.Calls, want) { // 15 calls in 110 seconds: the first one, 1 s, 2 s and 3 s in the first twelfth
@@ -931,8 +933,15 @@ func TestStepsCardFields(t *testing.T) {
 	}
 	// the other session of the actor has none of it: no client session, no program, no guard record, one call in one bucket
 	late := by["grok-bot/13:00:00"]
-	if late.Steps != 1 || late.ClientProgram != "" || late.Platform != "" || late.Guard != (SessionGuard{}) || late.Ingress != "private" || !slices.Equal(late.Calls, []uint64{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}) {
+	if late.Steps != 1 || late.ClientProgram != "" || late.Platform != "" || late.Guard == nil || *late.Guard != (SessionGuard{}) || late.Ingress != "private" || !slices.Equal(late.Calls, []uint64{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}) {
 		t.Errorf("the later session: %+v", late)
+	}
+	if o := by["odd-bot/10:01:30"]; o.Agent != "odd-bot" || o.ClientProgram != "" || o.Steps != 1 {
+		t.Errorf("a program word outside the list: %+v", o)
+	}
+	var stored string
+	if err := a.DB.QueryRowContext(context.Background(), "SELECT any(client_program) FROM "+stepsTable+" WHERE agent = 'odd-bot'").Scan(&stored); err != nil || stored == "" {
+		t.Errorf("the table keeps the value the gateway wrote (that is why the API checks it): %q %v", stored, err)
 	}
 	if n := by["nightly/10:01:00"]; n.Agent != "nightly" || n.AgentMode != "itself" || n.Person != "" {
 		t.Errorf("an agent that acts as itself: %+v", n)
@@ -954,6 +963,40 @@ func TestStepsCardFields(t *testing.T) {
 	mux.ServeHTTP(rec2, httptest.NewRequest("GET", "/api/sessions?"+stepsDay+"&by=agent&format=csv", nil))
 	if body := rec2.Body.String(); !strings.Contains(body, `"15","1","14","0","0","1234","github","mock/echo","client","1200","34","public"`) || strings.Contains(body, "dana@") || strings.Contains(body, "codex") {
 		t.Errorf("list csv: %s", body)
+	}
+}
+
+// F1 of the review of PR 746: when the query for the card fields fails (a table that lacks a column, a timeout), the list still answers:
+// the sessions and their counts, cardFieldsMissing, and no guard counts and no calls over time (a missing count must not read as zero).
+func TestStepsListAnswersWithoutCardFieldsWhenTheirQueryFails(t *testing.T) {
+	a := stepsDB(t)
+	mux := stepsMux(a)
+	for i := 0; i < 3; i++ {
+		mcpStep(t, a, stepsT0.Add(time.Duration(i)*time.Second), "dana@example.com", "github", "list", rec{"ambit.agent": "grok-bot", "ambit.session.client": "k1", "ambit.session.program": "codex", "ambit.call_id": fmt.Sprintf("c_%d", i)})
+	}
+	ok := getJSON[SessionsAnswer](t, mux, "/api/sessions?"+stepsDay+"&by=agent&limit=10", 200)
+	if ok.CardFieldsMissing || len(ok.Sessions) != 1 || ok.Sessions[0].Guard == nil || len(ok.Sessions[0].Calls) != sessionBuckets || ok.Sessions[0].ClientProgram != "codex" {
+		t.Fatalf("before: %+v", ok)
+	}
+	// the list query does not read client_program, the card fields' query does
+	if _, err := a.DB.ExecContext(context.Background(), "ALTER TABLE "+stepsTable+" DROP COLUMN client_program"); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/sessions?"+stepsDay+"&by=agent&limit=10", nil))
+	if rec.Code != 200 {
+		t.Fatalf("a failed card-field query must not fail the list: %d %s", rec.Code, rec.Body)
+	}
+	var got SessionsAnswer
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if !got.CardFieldsMissing || len(got.Sessions) != 1 || got.Sessions[0].Steps != 3 || got.Sessions[0].Value != "grok-bot" {
+		t.Errorf("the list without card fields: %+v", got)
+	}
+	if r := got.Sessions[0]; r.Guard != nil || r.Calls != nil || r.Agent != "" || r.ClientProgram != "" {
+		t.Errorf("card fields must be empty, not zero: %+v", r)
+	}
+	if body := rec.Body.String(); strings.Contains(body, `"guard"`) || strings.Contains(body, `"calls"`) || !strings.Contains(body, `"cardFieldsMissing":true`) {
+		t.Errorf("the JSON: %s", body)
 	}
 }
 

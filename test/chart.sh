@@ -88,7 +88,8 @@ off=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-ki
 ! grep -q -- '--router-deployment' <<<"$off" || { echo "FAIL chart: no controller flag when off"; exit 1; }
 # Quick start: the gateways accept tokens from Ambit's own Dex (llm/mcp.jwt.dex), fetched in-cluster.
 qs=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml)
-check_qs() { uv run --no-project --with pyyaml python -c "import sys,yaml
+# `qs=... check_qs` exports qs to the function; a value over 128 KB in the environment makes exec of uv fail on Linux, so it is not exported.
+check_qs() { export -n qs; uv run --no-project --with pyyaml python -c "import sys,yaml
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
 $1" <<<"$qs" || { echo "FAIL chart: $2"; exit 1; }; }

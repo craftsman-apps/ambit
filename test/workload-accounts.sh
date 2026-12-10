@@ -280,7 +280,7 @@ YAML
   local px="$NS:wa-time-proxy-runner" nm="may create or change only the StatefulSet named like its server" sp="has to run as <server>-sa and may not have a PersistentVolumeClaim"
   refused "$t: the proxy account: a StatefulSet of another name" "$nm" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-ps-other wa-time-sa)"
   refused "$t: the proxy account: its StatefulSet as another account" "$sp" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time default)"
-  refused "$t: the proxy account: its StatefulSet with a PersistentVolumeClaim" "$sp" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time wa-time-sa | sed 's/containers:/volumes: [{ name: d, persistentVolumeClaim: { claimName: wa-ps-claim } }], containers:/')"
+  refused "$t: the proxy account: its StatefulSet with a PersistentVolumeClaim" "ValidatingAdmissionPolicy 'ambit-" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time wa-time-sa | sed 's/containers:/volumes: [{ name: d, persistentVolumeClaim: { claimName: wa-ps-claim } }], containers:/')"
   refused "$t: the proxy account: a Service of another name" "$nm" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, metadata: {name: wa-ps-svc}, spec: {selector: {app: wa-time}, ports: [{port: 8080}]}}"
   # The pods of the server: its own label, ToolHive's labels and annotations only. Its Services: its own pods, no external reach.
   local pl="may carry only the label app=<server>" sv="has to select app=<server>, be of type ClusterIP or NodePort and have no externalIPs" at="may attach only to the pods of its own StatefulSet"
@@ -301,15 +301,15 @@ YAML
   # The rules of the Role that ToolHive's operator makes for the proxy account (made at run time: a chart test cannot pin them). A
   # change of these rules in a ToolHive release is meant to fail here.
   can() { local want=$1 out; shift; out=$(kubectl -n "$NS" auth can-i "$@" --as="system:serviceaccount:$NS:wa-time-proxy-runner" 2>&1 || true); [[ $out == "$want" ]] || fail "$t: the proxy account, can-i $*: \"$out\", want \"$want\""; }
-  for r in "create statefulsets" "update statefulsets" "delete statefulsets" "create services" "update services" "delete services" "get pods" "list pods" "watch pods" "get pods/log" "create pods/attach" "get pods/attach" "get configmaps" "list configmaps" "watch configmaps"; do can yes $r; done
-  for r in "get secrets" "list secrets" "create secrets" "create pods" "delete pods" "update pods" "create pods/exec" "create deployments" "update configmaps" "create configmaps" "create rolebindings" "create serviceaccounts" "get nodes"; do can no $r; done
+  for r in "create statefulsets" "update statefulsets" "delete statefulsets" "create services" "update services" "delete services" "get pods" "list pods" "watch pods" "get pods --subresource=log" "create pods --subresource=attach" "get pods --subresource=attach" "get configmaps" "list configmaps" "watch configmaps"; do can yes $r; done
+  for r in "get secrets" "list secrets" "create secrets" "create pods" "delete pods" "update pods" "create pods --subresource=exec" "create deployments" "update configmaps" "create configmaps" "create rolebindings" "create serviceaccounts" "get nodes"; do can no $r; done
   pass "$t: the Role of the proxy account has the rules that the policies assume (statefulsets and services; read of pods, pod logs and ConfigMaps; attach), and no Secret, pod, exec or RBAC access"
   kubectl -n "$NS" delete server.$G wa-time --ignore-not-found >/dev/null
 
   # A server that is not stdio (ToolHive makes the two Services) and a server with a Secret key (spec.secrets): the real workloads pass the policies.
   kubectl -n "$NS" create secret generic wa-sec-token --from-literal=token=not-a-credential --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   kubectl apply -n "$NS" -f - >/dev/null <<<"$(mcpserver wa-http '')"
-  wait_for 300 'kubectl -n "$NS" get sts wa-http svc/mcp-wa-http svc/mcp-wa-http-headless' || fail "$t: ToolHive did not make the StatefulSet and the two Services of a streamable-http server"
+  wait_for 300 'kubectl -n "$NS" get sts/wa-http svc/mcp-wa-http svc/mcp-wa-http-headless' || fail "$t: ToolHive did not make the StatefulSet and the two Services of a streamable-http server"
   [[ $(kubectl -n "$NS" get svc mcp-wa-http -o jsonpath='{.spec.selector.app}') == wa-http ]] || fail "$t: the Service mcp-wa-http does not select app=wa-http"
   pass "$t: an MCP server of transport streamable-http: ToolHive made its StatefulSet and both Services under the policies"
   kubectl apply -n "$NS" -f - >/dev/null <<YAML

@@ -106,7 +106,7 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		msgPod    = "may carry only the label app=<server>"
 		msgSvc    = "has to select app=<server>, be of type ClusterIP or NodePort and have no externalIPs"
 		msgAttach = "may attach only to the pods of its own StatefulSet"
-		msgSuffix = "does not exist for a server whose name ends in -proxy or -headless"
+		msgSuffix = "may not make Services for a server whose name ends in -proxy or -headless"
 		msgSecret = "may take only the Secret keys that its MCPServer names"
 	)
 	refused := func(err error, msg string) bool { return err != nil && strings.Contains(err.Error(), msg) }
@@ -253,6 +253,14 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		t.Errorf("a proxy deleting a StatefulSet whose pods have other labels must be refused, got %v", err)
 	}
 
+	// Annotations of an old StatefulSet do not lock the proxy: it can change the object to the allowed ones.
+	annOld := sts(admNS, "ann", "ann-sa")
+	annOld.Spec.Template.Annotations["example.com/old"] = "yes"
+	must(admin.Create(ctx, annOld))
+	if _, err := admClient(t, cfg, "system:serviceaccount:"+admNS+":ann-proxy-runner", "").AppsV1().StatefulSets(admNS).Update(ctx, sts(admNS, "ann", "ann-sa"), metav1.UpdateOptions{}); err != nil {
+		t.Errorf("a proxy removing an annotation that is not allowed must be allowed: %v", err)
+	}
+
 	// The Services of a server select its own pods, are of type ClusterIP or NodePort and have no external IPs.
 	svcCase := func(f func(*corev1.Service)) *corev1.Service {
 		x := svc(admNS, "mcp-app3")
@@ -265,7 +273,7 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 			x.Spec.Selector = map[string]string{"app.kubernetes.io/name": "ambit-clickhouse"}
 		}),
 		"a Service with no selector":           svcCase(func(x *corev1.Service) { x.Spec.Selector = nil }),
-		"a Service that selects more than app": svcCase(func(x *corev1.Service) { x.Spec.Selector = map[string]string{"app": "demo", "tier": "db"} }),
+		"a Service that selects more than app": svcCase(func(x *corev1.Service) { x.Spec.Selector = map[string]string{"app": "app3", "tier": "db"} }),
 		"a LoadBalancer Service":               svcCase(func(x *corev1.Service) { x.Spec.Type = corev1.ServiceTypeLoadBalancer }),
 		"an ExternalName Service": svcCase(func(x *corev1.Service) {
 			x.Spec.Type = corev1.ServiceTypeExternalName
@@ -352,6 +360,7 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		"a projected volume with a Secret": secretCase(func(p *corev1.PodSpec) {
 			p.Volumes = []corev1.Volume{volume("s", corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "demo-token"}}}}}})}
 		}),
+		"an image pull Secret": secretCase(func(p *corev1.PodSpec) { p.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "registry-creds"}} }),
 		"a CSI volume": secretCase(func(p *corev1.PodSpec) {
 			p.Volumes = []corev1.Volume{volume("c", corev1.VolumeSource{CSI: &corev1.CSIVolumeSource{Driver: "secrets-store.csi.k8s.io"}})}
 		}),
@@ -437,12 +446,12 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		t.Errorf("the proxy deletes its StatefulSet: %v", err)
 	}
 
-	// A server whose name ends in -proxy or -headless has no proxy account here: the Services of "demo-proxy" would be named like the
-	// proxy Service that the operator makes for "demo" (mcp-demo-proxy).
+	// The proxy of a server whose name ends in -proxy or -headless may not make Services: those of "demo-proxy" would be named like
+	// the proxy Service that the operator makes for "demo" (mcp-demo-proxy). Its StatefulSet is not refused (a stdio server has no Services).
 	for _, server := range []string{"demo-proxy", "demo-headless"} {
 		clash := admClient(t, cfg, "system:serviceaccount:"+admNS+":"+server+"-proxy-runner", "")
-		if _, err := clash.AppsV1().StatefulSets(admNS).Create(ctx, sts(admNS, server, server+"-sa"), metav1.CreateOptions{}); !refused(err, msgSuffix) {
-			t.Errorf("the account of the server %s creating its StatefulSet must be refused, got %v", server, err)
+		if _, err := clash.AppsV1().StatefulSets(admNS).Create(ctx, sts(admNS, server, server+"-sa"), metav1.CreateOptions{DryRun: []string{"All"}}); err != nil {
+			t.Errorf("the account of the server %s creating its StatefulSet must be allowed, got %v", server, err)
 		}
 		if _, err := clash.CoreV1().Services(admNS).Create(ctx, svc(admNS, "mcp-"+server), metav1.CreateOptions{}); !refused(err, msgSuffix) {
 			t.Errorf("the account of the server %s creating its Service must be refused, got %v", server, err)

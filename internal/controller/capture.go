@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 
@@ -47,6 +48,9 @@ var captureTLSReady = promauto.With(metrics.Registry).NewGauge(prometheus.GaugeO
 var captureErrors = promauto.With(metrics.Registry).NewCounter(prometheus.CounterOpts{Name: "ambit_capture_policy_errors_total",
 	Help: "Times the capture windows could not be read when the access-log policy was written. The policy is then written without the tracing block (nothing is captured), and the next pass tries again."})
 
+// captureFPUnknown is the fingerprint of a restored state: no block is known to be the one in force, so no fingerprint equals it.
+const captureFPUnknown = "?"
+
 // captureBlock is what the access-log policies get while a window is in force.
 type captureBlock struct {
 	tracing map[string]any
@@ -65,8 +69,12 @@ func (b *captureBlock) fingerprint() string {
 // captureSync rewrites the access-log policies when the windows in force are not the ones they were written with. It runs in urgent():
 // a stop of a window, the end of one, or capture turned off must never wait behind an unrelated change that agentgateway
 // has not accepted yet (the step "access log" comes after the authorization step of such a change).
+//
+// It runs also with capture off: a controller that restarted does not know what the policies were written with (captureFPUnknown), so
+// its first sync writes them again, and a tracing block written before the restart (or before capture.enabled went false) is removed
+// at once, not at the next pass of the steps.
 func (r *Reconciler) captureSync(ctx context.Context) {
-	if !r.Capture.Enabled || r.accessLog == nil {
+	if r.accessLog == nil {
 		return
 	}
 	var base corev1.ConfigMap
@@ -82,9 +90,49 @@ func (r *Reconciler) captureSync(ctx context.Context) {
 	if err != nil || cb.fingerprint() == r.accessLog.captureFP {
 		return
 	}
+	if r.accessLog.captureFP == captureFPUnknown && !r.accessLog.listsKnown {
+		// Restored while other rules wait at the gate: writing the whole policy now would pair the rules in force with the fields of the
+		// new ones. Only what must not stay is removed; the steps of that change write the rest.
+		if cb == nil && r.dropCaptureBlock(ctx) {
+			r.accessLog.captureFP = ""
+		}
+		return
+	}
 	if _, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields); err != nil {
 		log.FromContext(ctx).Error(err, "the capture windows changed and the access-log policy could not be written; the next pass tries again")
 	}
+}
+
+// dropCaptureBlock removes the tracing block and the mark from the live access-log policies and says whether none is left.
+func (r *Reconciler) dropCaptureBlock(ctx context.Context) bool {
+	names := []string{AccessLogPolicy}
+	if r.PublicGateway != "" {
+		names = append(names, PublicAccessLogPolicy)
+	}
+	clean := true
+	for _, name := range names {
+		cur := &unstructured.Unstructured{}
+		cur.SetGroupVersionKind(AgentgatewayPolicyGVK)
+		if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name}, cur); err != nil {
+			clean = clean && apierrors.IsNotFound(err)
+			continue
+		}
+		orig := cur.DeepCopy()
+		unstructured.RemoveNestedField(cur.Object, "spec", "frontend", "tracing")
+		add, _, _ := unstructured.NestedSlice(cur.Object, "spec", "frontend", "accessLog", "attributes", "add")
+		kept := slices.DeleteFunc(slices.Clone(add), func(a any) bool { m, _ := a.(map[string]any); return m["name"] == capture.MarkAttr })
+		if len(kept) != len(add) {
+			_ = unstructured.SetNestedSlice(cur.Object, kept, "spec", "frontend", "accessLog", "attributes", "add")
+		}
+		if reflect.DeepEqual(orig.Object, cur.Object) {
+			continue
+		}
+		if err := r.Patch(ctx, cur, client.MergeFrom(orig)); err != nil {
+			log.FromContext(ctx).Error(err, "the capture tracing block could not be removed from the access-log policy; the next pass tries again", "policy", name)
+			clean = false
+		}
+	}
+	return clean
 }
 
 // captureBlockFor reads the windows and returns the tracing block for the policies (nil: none in force, or capture off). The next

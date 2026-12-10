@@ -430,3 +430,45 @@ func TestCaptureTracingBlockNeedsTheTLSPolicy(t *testing.T) {
 		t.Fatal("the block stayed after the policy was deleted")
 	}
 }
+
+// Review F3: a controller that restarted (or restarts with capture.enabled false) does not know what the policies were written with. The
+// urgent path removes a block written before the restart at once, also while another change waits at the gate (the rules in force are
+// then not the ones the controller would write, so only the block and the mark go).
+func TestCaptureRestartRemovesTheOldBlock(t *testing.T) {
+	needEnv(t)
+	for name, known := range map[string]bool{"same rules": true, "other rules wait at the gate": false} {
+		t.Run(name, func(t *testing.T) {
+			ns := "ambit-capture-restart-" + strings.ReplaceAll(name, " ", "-")
+			namespace(t, ns)
+			ctx := t.Context()
+			createCaptureBase(t, ns)
+			clock := time.Date(2026, 12, 7, 9, 30, 0, 0, time.UTC)
+			cfg := CaptureConfig{Enabled: true, Service: "ambit-capture", Port: 4317, MaxActive: 10, MaxItemBytes: 262144}
+			r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, PublicGateway: "ambit-public",
+				Now: func() time.Time { return clock }, Capture: cfg}
+			startWindow(t, ns, "cw-1", v1.CaptureScope{Groups: []string{"contractors"}}, clock.Add(-time.Hour), clock.Add(time.Hour))
+			reconcileCapture(t, r)
+			if len(tracingOf(ctx, t, ns, AccessLogPolicy)) == 0 {
+				t.Fatal("no block before the restart")
+			}
+			restarted := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, PublicGateway: "ambit-public",
+				Now: func() time.Time { return clock }, Capture: CaptureConfig{Enabled: false}}
+			restarted.accessLog = &logState{mode: "enforce", rulesVersion: "old", listsKnown: known, captureFP: captureFPUnknown}
+			if err := restarted.urgent(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, pol := range []string{AccessLogPolicy, PublicAccessLogPolicy} {
+				if tr := tracingOf(ctx, t, ns, pol); len(tr) != 0 {
+					t.Errorf("%s: the block stayed after the restart: %v", pol, tr)
+				}
+				p, _ := genGet(ctx, ns, "AgentgatewayPolicy", pol)
+				if _, ok := attributes(p)[capture.MarkAttr]; ok {
+					t.Errorf("%s: the mark stayed after the restart", pol)
+				}
+				if _, ok := attributes(p)["ambit.accessMode"]; !ok {
+					t.Errorf("%s: the rest of the policy was lost", pol)
+				}
+			}
+		})
+	}
+}

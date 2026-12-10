@@ -46,12 +46,11 @@ const STEP = 32;
 export function WidthButtons({ label, value, min, max, onSize, onReset }: {
   label: string; value: number; min: number; max: number; onSize: (width: number) => void; onReset: () => void;
 }) {
-  const btn = "rounded-md border border-line bg-surface px-2 py-0.5 text-small text-ink hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent disabled:text-muted disabled:hover:bg-surface";
+  const btn = "rounded-md border border-line bg-surface px-2 py-0.5 text-small text-ink hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent aria-disabled:text-muted aria-disabled:hover:bg-surface";
   return (
-    <div role="group" aria-label={`Width of ${label.toLowerCase()}`} className="mb-3 flex items-center gap-1 text-small text-muted" data-testid="width-buttons">
-      <span aria-hidden="true">Width</span>
-      <button type="button" className={btn} disabled={value <= min} aria-label={`Make ${label.toLowerCase()} narrower`} onClick={() => onSize(value - STEP)}>Narrower</button>
-      <button type="button" className={btn} disabled={value >= max} aria-label={`Make ${label.toLowerCase()} wider`} onClick={() => onSize(value + STEP)}>Wider</button>
+    <div role="group" aria-label={`Width of ${label.toLowerCase()}`} className="mb-3 flex flex-wrap items-center justify-end gap-1 text-small text-muted" data-testid="width-buttons">
+      <button type="button" className={btn} aria-disabled={value <= min} aria-label={`Make ${label.toLowerCase()} narrower`} onClick={() => value > min && onSize(value - STEP)}>Narrower</button>
+      <button type="button" className={btn} aria-disabled={value >= max} aria-label={`Make ${label.toLowerCase()} wider`} onClick={() => value < max && onSize(value + STEP)}>Wider</button>
       <button type="button" className={btn} onClick={onReset}>Reset</button>
     </div>
   );

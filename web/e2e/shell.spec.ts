@@ -766,6 +766,11 @@ test.describe("right column of a list page", () => {
     await expect(handle).toHaveAttribute("aria-valuenow", "300");
     await group.getByRole("button", { name: "Make rule details wider" }).click();
     await expect(handle).toHaveAttribute("aria-valuenow", "332");
+    const wider = await group.getByRole("button", { name: "Make rule details wider" }).boundingBox();
+    await page.mouse.click(wider!.x + wider!.width / 2, wider!.y + wider!.height / 2); // the same spot again: still "Wider", the buttons did not move under the pointer
+    await expect(handle).toHaveAttribute("aria-valuenow", "364");
+    await group.getByRole("button", { name: "Make rule details narrower" }).click();
+    await expect(handle).toHaveAttribute("aria-valuenow", "332");
     await group.getByRole("button", { name: "Make rule details narrower" }).click();
     await group.getByRole("button", { name: "Make rule details narrower" }).click();
     await expect(handle).toHaveAttribute("aria-valuenow", "268");
@@ -774,7 +779,8 @@ test.describe("right column of a list page", () => {
     await group.getByRole("button", { name: "Make rule details narrower" }).focus();
     await page.keyboard.press("Enter");
     await expect(handle).toHaveAttribute("aria-valuenow", "240");
-    await expect(group.getByRole("button", { name: "Make rule details narrower" })).toBeDisabled();
+    await expect(group.getByRole("button", { name: "Make rule details narrower" })).toHaveAttribute("aria-disabled", "true");
+    await expect(group.getByRole("button", { name: "Make rule details narrower" })).toBeFocused(); // not blurred at the limit
     await group.getByRole("button", { name: "Reset" }).click();
     await expect(handle).toHaveAttribute("aria-valuenow", "300");
     await group.getByRole("button", { name: "Make rule details wider" }).click();

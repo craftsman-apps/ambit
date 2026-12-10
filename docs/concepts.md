@@ -377,6 +377,8 @@ The window is `[start, end)` on the **start time of each call**. A call that sta
 
 **Turning capture off.** When `capture.enabled` goes back to `false`, the controller removes the tracing block at once, the console stops the windows that are active ("capture disabled"), and the keys and rows already stored expire by their retention.
 
+**Known limits.** (1) The gateway cuts a text by characters but measures its size in bytes, so for text with multibyte characters (for example Korean or emoji) a cut text can be up to four times `capture.maxItemBytes` when it leaves the gateway; `ambit-capture` cuts it again by bytes before it stores it. (2) A new window reaches the gateway a few seconds after it is started (the controller applies it ten seconds before its start time); a call that starts in that gap is not captured. A narrow window still makes the gateway prepare the content fields for calls outside it. In tests this cost was small.
+
 **Limits.** Only the text of a call is captured: not images, not embeddings, not the raw model request. A tool result over 2 MiB fails at the gateway with or without capture. A cluster admin can read Secrets and change policies; Ambit cannot protect against that. Capture may need a legal basis and notice to employees in your country, and Ambit never tells the captured person.
 
 ## Setup path

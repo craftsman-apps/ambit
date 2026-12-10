@@ -85,11 +85,14 @@ export function ruleSearch(r: Pick<MostRefusedRow, "target" | "server" | "tool" 
 // get a rule when the server lists the tool; a server that Ambit does not have can be requested; a model that Ambit has can get a rule. Names are
 // read as they are: nothing is guessed. `servers` and `models` are undefined until they are loaded: no button yet.
 export type Known = { servers?: { name: string; tools: { name: string }[] }[]; models?: { name: string; model?: string }[] };
-export function actions(role: string | undefined, r: Pick<MostRefusedRow, "target" | "server" | "tool" | "model">, known: Known): { rule: boolean; request: boolean } {
+// An access rule does not change a Budget stop or a prompt-guard refusal, so those rows get no "Add a rule".
+const NO_RULE_FIX = new Set(["budget-limit", "prompt-guard"]);
+export function actions(role: string | undefined, r: Pick<MostRefusedRow, "target" | "server" | "tool" | "model"> & { reason?: string }, known: Known): { rule: boolean; request: boolean } {
   const none = { rule: false, request: false };
   if (role !== "admin") return none;
-  if (r.target === "model") return { rule: !!modelOf(known.models, r.model), request: false };
+  const fixable = !NO_RULE_FIX.has(r.reason ?? "");
+  if (r.target === "model") return { rule: fixable && !!modelOf(known.models, r.model), request: false };
   if (!known.servers) return none;
   const s = known.servers.find((x) => x.name === r.server);
-  return s ? { rule: s.tools.some((t) => t.name === r.tool), request: false } : { rule: false, request: true };
+  return s ? { rule: fixable && s.tools.some((t) => t.name === r.tool), request: false } : { rule: false, request: true };
 }

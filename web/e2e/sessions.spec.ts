@@ -323,7 +323,7 @@ test("tool health: failed, refused and slow shares with a bar and the exact numb
   await expect(files.getByText("Refused", { exact: true })).toBeVisible();
   await expect(page.getByTestId("tool-health-note")).toContainText("75 tool calls to 7 tools, 2 failed. Days are whole UTC days: Last 24 hours is yesterday and today.");
   await expect(page.getByTestId("tool-health-people")).toHaveCount(2);
-  await expect(page.getByTestId("tool-health-people").first()).toHaveAttribute("title", /counted by email .* Calls with no person/);
+  await expect(page.getByTestId("tool-health-people").first()).toHaveAttribute("title", /People or agents .* counted by email .* A call with neither/);
 });
 
 test("tool health: a row opens the sessions with a failed call to the tool, for the days of the card, and the same sessions are listed", async ({ page }) => {
@@ -404,7 +404,8 @@ test("most refused: Add a rule opens the form with the server and exactly that t
   await expect(pg.getByRole("link", { name: "Request this app" })).toBeVisible(); // the server is not in Ambit
   await expect(pg.getByRole("link", { name: "Add a rule" })).toHaveCount(0);
   const model = mrCard(page).getByTestId("most-refused-row").filter({ hasText: "openai/gpt-4.1-mini" });
-  await expect(model.getByRole("link", { name: "Add a rule" })).toHaveAttribute("href", /\/access-rules\/new\?model=gpt-4-1-mini$/); // the Model's own name
+  await expect(model).toContainText("A Budget limit was reached");
+  await expect(model.getByRole("link", { name: "Add a rule" })).toHaveCount(0); // an access rule does not change a Budget stop
   await linear.getByRole("link", { name: "Add a rule" }).click();
   await expect(page).toHaveURL(/\/access-rules\/new\?server=linear&tool=create_issue$/);
   await expect(page.locator("#server-linear")).toBeChecked();
@@ -467,4 +468,13 @@ test("the cards at 390 px: no sideways scroll, and no axe violation in light, da
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   await page.emulateMedia({ colorScheme: "light" });
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+});
+
+test("most refused asks after the list has its answer, so the list is never the slower for it", async ({ page }) => {
+  const seen = await open(page);
+  await expect(mrCard(page).getByTestId("most-refused-row")).toHaveCount(3);
+  const list = seen.findIndex((u) => u.startsWith("/api/sessions?") && !u.includes("format=csv"));
+  const card = seen.findIndex((u) => u.startsWith("/api/sessions/most-refused"));
+  expect(list).toBeGreaterThanOrEqual(0);
+  expect(card).toBeGreaterThan(list);
 });

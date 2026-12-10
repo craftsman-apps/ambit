@@ -286,6 +286,10 @@ func (a *Audit) toolHealth(w http.ResponseWriter, r *http.Request, _ Session) {
 		usageBadRequest(w, err)
 		return
 	}
+	if q.Has("outcome") { // every share is of all calls of the tool, so an outcome filter would make them meaningless
+		writeErr(w, http.StatusBadRequest, "outcome is not a filter of Tool health: it counts every outcome")
+		return
+	}
 	f, err := usageFilter(q)
 	if err != nil {
 		usageBadRequest(w, err)
@@ -432,6 +436,12 @@ func pickMostRefused(m map[refusedKey]*MostRefusedRow, top int, from, to time.Ti
 
 func (a *Audit) mostRefused(w http.ResponseWriter, r *http.Request, _ Session) {
 	q := r.URL.Query()
+	for k := range q { // the approved shape has no filter: a script that sends one is told, not given the numbers of everybody
+		if !slices.Contains([]string{"period", "from", "to", "top"}, k) {
+			writeErr(w, http.StatusBadRequest, "Most refused takes only period, from, to and top")
+			return
+		}
+	}
 	from, to, err := cardPeriod(r, time.Now())
 	if err != nil {
 		usageBadRequest(w, err)

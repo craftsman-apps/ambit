@@ -6,13 +6,17 @@ import { Badge, MiniBar, Vz } from "@/components/viz";
 import { useMostRefused } from "@/lib/sessions-data";
 import { keyShaped } from "@/lib/usage";
 import { num, type ListState } from "@/lib/sessions";
+
+const plural = (n: number, one: string, many: string) => `${num(n)} ${n === 1 ? one : many}`;
 import { actions, daysWords, reasonWords, rowSearch, ruleSearch, type MostRefusedRow } from "@/lib/tool-health";
 
 // Most refused (0.8.0, P4; design 2.6, idea 3): what people asked for that policy refused, so an admin can add a rule or ask for the app. One row for
 // each tool or model and reason. A row opens the sessions behind it (the same number of sessions as the row says); the buttons are for admins.
 
-export function MostRefusedCard({ st }: { st: ListState }) {
-  const res = useMostRefused(st, true);
+// `after` is true once the list has its answer: the card cuts all the sessions of the period like the list does (about 1 s for 7 days at
+// 1 million calls a day), so it asks after the list and the list is never the slower for it.
+export function MostRefusedCard({ st, after }: { st: ListState; after: boolean }) {
+  const res = useMostRefused(st, after);
   const me = useMe().data;
   const servers = useServers(), models = useModels();
   return (
@@ -34,7 +38,7 @@ export function MostRefusedCard({ st }: { st: ListState }) {
             )}
             <p className="mt-1 text-small text-muted">
               Whole UTC days: Last 24 hours is yesterday and today. People are counted by email (or by the token’s subject when a call has no email, no agent and no key). A refused call that names no model, server or tool is not listed.
-              {res.data.rows.length > 0 && <> Bars are scaled to the row with the most: {num(Math.max(...res.data.rows.map((r) => r.refused)))} refusals, {num(Math.max(...res.data.rows.map((r) => r.people)))} people, {num(Math.max(...res.data.rows.map((r) => r.sessions)))} sessions. Choose a name to open its sessions.</>}
+              {res.data.rows.length > 0 && <> Bars are scaled to the row with the most: {plural(Math.max(...res.data.rows.map((r) => r.refused)), "refusal", "refusals")}, {plural(Math.max(...res.data.rows.map((r) => r.people)), "person", "people")}, {plural(Math.max(...res.data.rows.map((r) => r.sessions)), "session", "sessions")}. Choose a name to open its sessions.</>}
             </p>
           </>
         ) : null}

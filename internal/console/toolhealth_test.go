@@ -201,4 +201,11 @@ func TestCardsAdminOnly(t *testing.T) {
 			t.Errorf("no sign-in %s: %d, want 401", p, r.Code)
 		}
 	}
+	// An admin who sends a filter the endpoint does not take is told (400), before any query runs.
+	admin := user(auth, "admin@example.com", RoleAdmin)
+	for _, p := range []string{"/api/sessions/most-refused?email=a@example.com", "/api/sessions/most-refused?key=k_abc", "/api/sessions/most-refused?server=github", "/api/sessions/tool-health?outcome=failed"} {
+		if r := do(t, h, "GET", p, admin, nil); r.Code != http.StatusBadRequest {
+			t.Errorf("admin %s: %d, want 400", p, r.Code)
+		}
+	}
 }

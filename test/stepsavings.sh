@@ -260,6 +260,7 @@ if [[ "${SAVINGS_BENCH:-}" == 1 ]]; then
   # the Sessions list and replay (design 2.5 limits) and the copy of the backfill; each seeds its own database (steps_bench)
   gotest steps_bench '^TestSessionsQueryCost$' AMBIT_SAVINGS_BENCH=1 2>&1 | grep -E '^(--- |ok|FAIL|PASS)|RESULT|QUERYLOG|seeded|rows' || true
   gotest steps_bench '^TestStepsBackfillCost$' AMBIT_SAVINGS_BENCH=1 AMBIT_STEPS_BENCH_SEEDED=1 2>&1 | grep -E '^(--- |ok|FAIL|PASS)|RESULT' || true
+  gotest steps_bench '^TestMostRefusedQueryCost$' AMBIT_SAVINGS_BENCH=1 AMBIT_STEPS_BENCH_SEEDED=1 2>&1 | grep -E '^(--- |ok|FAIL|PASS)|RESULT|QUERYLOG' || true
   ch "SYSTEM FLUSH LOGS" >/dev/null
   echo "query_log (log_comment, runs, read_rows, read_bytes, query_duration_ms, memory_usage):"
   ch "SELECT log_comment, count(), any(read_rows), any(read_bytes), round(avg(query_duration_ms)), max(memory_usage) FROM system.query_log WHERE type = 'QueryFinish' AND log_comment LIKE 'savings-%' GROUP BY log_comment ORDER BY log_comment"

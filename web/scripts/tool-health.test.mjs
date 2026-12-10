@@ -75,6 +75,12 @@ test("buttons: only admins; Add a rule for a listed tool or a known model; Reque
   assert.deepEqual(actions("admin", tool("linear", "delete_all"), known), { rule: false, request: false }); // the server does not list it: nothing to grant
   assert.deepEqual(actions("admin", tool("jira", "search"), known), { rule: false, request: true });
   assert.deepEqual(actions("admin", { target: "model", server: "", tool: "", model: "openai/gpt-4.1" }, known), { rule: true, request: false });
+  // A Budget stop and a prompt-guard refusal are not fixed by an access rule; a missing rule is
+  for (const reason of ["budget-limit", "prompt-guard"]) {
+    assert.deepEqual(actions("admin", { target: "model", server: "", tool: "", model: "openai/gpt-4.1", reason }, known), { rule: false, request: false });
+    assert.deepEqual(actions("admin", { ...tool("linear", "create_issue"), reason }, known), { rule: false, request: false });
+  }
+  assert.deepEqual(actions("admin", { ...tool("linear", "create_issue"), reason: "no-rule" }, known), { rule: true, request: false });
   assert.deepEqual(actions("admin", { target: "model", server: "", tool: "", model: "gpt-4-1" }, known), { rule: true, request: false });
   assert.deepEqual(actions("admin", { target: "model", server: "", tool: "", model: "gone" }, known), { rule: false, request: false });
   for (const role of ["viewer", "approver", undefined]) {

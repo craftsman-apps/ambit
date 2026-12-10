@@ -57,7 +57,7 @@ export function SessionsPage() {
             {/* The Tool health and Most refused cards (P4): whole UTC days, for the period of the list (or the days of the card row that opened it). */}
             <div data-testid="sessions-cards-slot" className="grid gap-3">
               <ToolHealthCard st={state} />
-              <MostRefusedCard st={state} />
+              <MostRefusedCard st={state} after={!res.isFetching} />
             </div>
             <ActiveFilter st={state} set={set} />
             <List res={res} st={state} set={set} />

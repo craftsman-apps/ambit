@@ -945,5 +945,10 @@ WA_RENDER=$oa wa "assert json.loads(var('ambit-component-accounts','gatewayAccou
 comp=set(json.loads(var('ambit-component-accounts','components')))
 sas={x['metadata']['name'] for x in docs if x['kind']=='ServiceAccount'}
 assert sas<=comp, sorted(sas-comp)" "workload accounts: every rendered ServiceAccount is a protected component account"
+# A release name that contains "agentgateway" gives the agentgateway account the release name itself (its fullname helper).
+WA_RENDER=$(helm template my-agentgateway charts/ambit -n ambit-system -f deploy/quickstart.yaml) wa "comp=set(json.loads(var('ambit-component-accounts','components')))
+sas={x['metadata']['name'] for x in docs if x['kind']=='ServiceAccount'}
+assert sas<=comp and 'my-agentgateway' in sas, sorted(sas-comp)
+assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:my-agentgateway']" "workload accounts: a release name that contains agentgateway"
 rm -f "$W2"
 echo "PASS chart"

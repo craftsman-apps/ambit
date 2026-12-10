@@ -18,9 +18,11 @@ kube-system controllers are never refused by these policies. Reads are never ref
 # one of them can do what the component can. Names that the subcharts let the installer change are added as well.
 {{- $agwValues := .Values.agentgateway | default dict }}
 {{- $thValues := (index .Values "toolhive-operator") | default dict }}
-{{- $agwNames := list (printf "%s-agentgateway" .Release.Name) }}
+{{- /* The agentgateway chart names its account like its fullname helper: the release name when that contains the chart name, else <release>-<chart name>. */ -}}
+{{- $agwChart := $agwValues.nameOverride | default "agentgateway" }}
+{{- $agwFull := $agwValues.fullnameOverride | default (ternary .Release.Name (printf "%s-%s" .Release.Name $agwChart) (contains $agwChart .Release.Name)) | trunc 63 | trimSuffix "-" }}
+{{- $agwNames := list $agwFull }}
 {{- with ($agwValues.serviceAccount | default dict).name }}{{ $agwNames = append $agwNames . }}{{ end }}
-{{- with $agwValues.fullnameOverride }}{{ $agwNames = append $agwNames . }}{{ end }}
 {{- $thNames := list "toolhive-operator" }}
 {{- with ((($thValues.operator | default dict).serviceAccount | default dict).name) }}{{ $thNames = append $thNames . }}{{ end }}
 {{- with $thValues.fullnameOverride }}{{ $thNames = append $thNames . }}{{ end }}

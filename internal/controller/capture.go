@@ -2,12 +2,15 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -36,10 +39,47 @@ var (
 		Help: "Active capture windows that are not in the gateway's tracing filter (too many, too long, or a scope that cannot be written). Their calls are not captured."})
 )
 
+var captureErrors = promauto.With(metrics.Registry).NewCounter(prometheus.CounterOpts{Name: "ambit_capture_policy_errors_total",
+	Help: "Times the capture windows could not be read when the access-log policy was written. The policy is then written without the tracing block (nothing is captured), and the next pass tries again."})
+
 // captureBlock is what the access-log policies get while a window is in force.
 type captureBlock struct {
 	tracing map[string]any
 	mark    map[string]any // the access-log attribute ambit.capture
+}
+
+// fingerprint identifies what a block says; "" for no block.
+func (b *captureBlock) fingerprint() string {
+	if b == nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprint(b.tracing["filter"], b.mark["expression"], b.tracing["attributes"])))
+	return hex.EncodeToString(sum[:8])
+}
+
+// captureSync rewrites the access-log policies when the windows in force are not the ones they were written with. It runs in urgent():
+// a stop of a window, the end of one, or capture turned off must never wait behind an unrelated change that agentgateway
+// has not accepted yet (the step "access log" comes after the authorization step of such a change).
+func (r *Reconciler) captureSync(ctx context.Context) {
+	if !r.Capture.Enabled || r.accessLog == nil {
+		return
+	}
+	var base corev1.ConfigMap
+	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: AccessLogBase}, &base); err != nil {
+		return
+	}
+	p, err := accessLogPolicy(&base, "", "", nil)
+	if err != nil {
+		return
+	}
+	add, _, _ := unstructured.NestedSlice(p.Object, "spec", "frontend", "accessLog", "attributes", "add")
+	cb, err := r.captureBlockFor(ctx, add)
+	if err != nil || cb.fingerprint() == r.accessLog.captureFP {
+		return
+	}
+	if _, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields); err != nil {
+		log.FromContext(ctx).Error(err, "the capture windows changed and the access-log policy could not be written; the next pass tries again")
+	}
 }
 
 // captureBlockFor reads the windows and returns the tracing block for the policies (nil: none in force, or capture off). The next
@@ -114,7 +154,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	r.captureNext = time.Time{}
 	res, err := r.reconcileAll(ctx, req)
 	if !r.captureNext.IsZero() {
-		if d := max(r.captureNext.Sub(r.now()), 0) + time.Second; res.RequeueAfter == 0 || d < res.RequeueAfter {
+		if d := max(r.captureNext.Sub(r.now()), 0) + 50*time.Millisecond; res.RequeueAfter == 0 || d < res.RequeueAfter {
 			res.RequeueAfter = d
 		}
 	}

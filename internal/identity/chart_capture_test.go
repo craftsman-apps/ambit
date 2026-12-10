@@ -42,16 +42,25 @@ func consoleWindowVerbs(t *testing.T, docs []doc) []any {
 	return nil
 }
 
-// capture.enabled false (the default): no capture object, no flag, no setting reaches a running component. The one thing in a
-// default install is the console's right to read windows and set their status, which it needs to stop the windows that were
-// active when capture was turned off.
+// capture.enabled false (the default): no pod, no Service, no flag and no setting reaches a running component. A default install
+// has two things for capture: the admission fences (windows and keys stay the console's alone while capture is off, so that nothing
+// can be left behind for the day it is turned on) and the console's right to read windows and set their status (it stops the windows
+// that were active when capture was turned off).
 func TestCaptureOffChangesNothingRunning(t *testing.T) {
 	docs := render(t)
 	for _, d := range docs {
 		name, _ := get(t, d, "metadata", "name").(string)
-		if strings.Contains(name, "capture") && d["kind"] != "Role" {
+		switch d["kind"] {
+		case "Role", "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding":
+			continue
+		}
+		if strings.Contains(name, "capture") {
 			t.Errorf("%s %s is rendered with capture off", d["kind"], name)
 		}
+	}
+	for _, name := range []string{"ambit-capture-writer", "ambit-capture-keys-writer"} {
+		find(t, docs, "ValidatingAdmissionPolicy", name)
+		find(t, docs, "ValidatingAdmissionPolicyBinding", name)
 	}
 	if hasArg(containerArgs(t, docs, "ambit-controller"), "--capture") {
 		t.Error("the controller gets a capture flag with capture off")
@@ -110,6 +119,9 @@ func TestCaptureRefusals(t *testing.T) {
 		"11 active windows": {[]string{"capture.maxActiveWindows=11"}, "maxActiveWindows"},
 		"bad item size":     {[]string{"capture.maxItemBytes=256K"}, "maxItemBytes"},
 		"bad duration":      {[]string{"capture.maxWindow=7d"}, "maxWindow"},
+		"minutes":           {[]string{"capture.maxWindow=30m"}, "maxWindow"},
+		"huge item":         {[]string{"capture.maxItemBytes=16Mi"}, "capture.maxItemBytes must be from 1Ki to 8Mi"},
+		"tiny window cap":   {[]string{"capture.maxBytesPerWindow=1Ki"}, "capture.maxBytesPerWindow must be from 1Mi to 1Ti"},
 		"unknown value":     {[]string{"capture.everyone=true"}, "everyone"},
 	} {
 		args := []string{"template", "ambit", "../../charts/ambit", "-n", "ambit-system", "-f", "../../deploy/quickstart.yaml"}

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 )
@@ -65,9 +66,13 @@ func IdentityFromAccessLog(add []any) (Identity, error) {
 	return id, nil
 }
 
-// InForce: the window is Active, was started by an admin, and now is in [start, end). Only these make a tracing block.
+// Lead is how long before its start a window goes into the gateway's filter: the filter takes a few seconds to reach every
+// gateway pod, and the filter itself checks the start time of each call, so an early filter captures nothing early.
+const Lead = 10 * time.Second
+
+// InForce: the window is Active, was started by an admin, and now is in [start - Lead, end). Only these make a tracing block.
 func InForce(w *v1.CaptureWindow, now time.Time) bool {
-	return Live(w, now) && !now.Before(w.Spec.Start.Time)
+	return Live(w, now) && !now.Add(Lead).Before(w.Spec.Start.Time)
 }
 
 // Live: the window is Active and started by an admin, and its end is not past. A window that has not started yet is Live too: the
@@ -76,7 +81,7 @@ func Live(w *v1.CaptureWindow, now time.Time) bool {
 	return w.Status.State == v1.CaptureActive && w.Spec.StartedBy != "" && now.Before(w.Spec.End.Time)
 }
 
-// Next is the next time the set of windows in force changes by itself: the start of a Live window that has not started, or the end
+// Next is the next time the set of windows in force changes by itself: Lead before the start of a Live window that has not started, or the end
 // of a window in force. ok is false when there is none.
 func Next(ws []v1.CaptureWindow, now time.Time) (next time.Time, ok bool) {
 	for i := range ws {
@@ -85,8 +90,8 @@ func Next(ws []v1.CaptureWindow, now time.Time) (next time.Time, ok bool) {
 			continue
 		}
 		t := w.Spec.End.Time
-		if now.Before(w.Spec.Start.Time) {
-			t = w.Spec.Start.Time
+		if now.Add(Lead).Before(w.Spec.Start.Time) {
+			t = w.Spec.Start.Time.Add(-Lead)
 		}
 		if !ok || t.Before(next) {
 			next, ok = t, true
@@ -126,7 +131,7 @@ func Render(ws []v1.CaptureWindow, id Identity, wire map[string]string, maxActiv
 			continue
 		}
 		next := append(slices.Clone(tests), t)
-		if len(orJoin(next)) > MaxExpression || len(chain(next, append(slices.Clone(r.Included), w.Name))) > MaxExpression {
+		if utf8.RuneCountInString(orJoin(next)) > MaxExpression || utf8.RuneCountInString(chain(next, append(slices.Clone(r.Included), w.Name))) > MaxExpression {
 			r.Skipped[w.Name] = fmt.Sprintf("the gateway's filter would be longer than %d characters", MaxExpression)
 			continue
 		}
@@ -210,7 +215,7 @@ func scopeTest(s v1.CaptureScope, id Identity, wire map[string]string) (string, 
 	case len(s.Agents) > 0 && len(s.People)+len(s.Groups)+len(s.Servers)+len(s.Models) == 0:
 		return fmt.Sprintf("(%s) in %s", id.Agent, quoteList(s.Agents, false)), nil
 	case len(s.Servers) > 0 && len(s.People)+len(s.Groups)+len(s.Agents)+len(s.Models) == 0:
-		return "has(mcp.tool.target) && mcp.tool.target in " + quoteList(s.Servers, false), nil
+		return "has(mcp.tool) && mcp.tool.target in " + quoteList(s.Servers, false), nil
 	case len(s.Models) > 0 && len(s.People)+len(s.Groups)+len(s.Agents)+len(s.Servers) == 0:
 		var names []string
 		for _, m := range s.Models {
@@ -228,7 +233,8 @@ func scopeTest(s v1.CaptureScope, id Identity, wire map[string]string) (string, 
 }
 
 // Attributes are the span attributes of the tracing block: the content (each cut at itemBytes in the gateway, with the full size
-// beside it), the identity the receiver checks, the call ID and the window.
+// beside it; agentgateway's size() counts bytes and substring() counts characters, so a cut field may hold up to four times
+// itemBytes of multibyte text: ambit-capture cuts again, by bytes), the identity the receiver checks, the call ID and the window.
 func Attributes(r Rendered, id Identity, itemBytes int) []any {
 	cut := func(expr string) string {
 		return fmt.Sprintf("toJson(%s).with(s, s.size() > %d ? s.substring(0, %d) : s)", expr, itemBytes, itemBytes)
@@ -242,7 +248,7 @@ func Attributes(r Rendered, id Identity, itemBytes int) []any {
 	attr(AttrEmail, id.Email)
 	attr(AttrGroups, id.Groups)
 	attr(AttrAgent, id.Agent)
-	attr(AttrServer, `has(mcp.tool.target) ? mcp.tool.target : ""`)
+	attr(AttrServer, `has(mcp.tool) ? mcp.tool.target : ""`)
 	attr(AttrModel, `has(llm.requestModel) ? llm.requestModel : ""`)
 	call := id.CallID
 	if call == "" {

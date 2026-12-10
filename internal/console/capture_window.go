@@ -40,6 +40,7 @@ type CaptureWindows struct {
 	// Now is the clock (nil: time.Now).
 	Now func() time.Time
 
+	startMu  sync.Mutex // one start at a time: the count and the filter length are checked against the windows as they are now
 	wakeOnce sync.Once
 	wake     chan struct{}
 }
@@ -96,6 +97,8 @@ func (c *CaptureWindows) Windows(ctx context.Context) ([]v1.CaptureWindow, error
 // Start checks the request and stores an Active window. Every refusal is a *CaptureInputError with its reason, or an error of the
 // cluster. The caller has checked that the signed-in person is an admin who signed in again just now.
 func (c *CaptureWindows) Start(ctx context.Context, req StartRequest) (*v1.CaptureWindow, error) {
+	c.startMu.Lock()
+	defer c.startMu.Unlock()
 	s := c.Settings
 	if !s.Enabled {
 		return nil, inputErr("Capture is turned off. An administrator of the cluster can turn it on with capture.enabled in the Helm values.")
@@ -287,12 +290,15 @@ func (c *CaptureWindows) Sweep(ctx context.Context) (next time.Time, err error) 
 			}
 			continue
 		}
-		if w.Status.State == "" { // a window with no state: the status is set directly
-			w.Status.State = v1.CaptureActive
+		if w.Status.State == "" { // never Active: it goes straight to Stopped, so that the controller never sees it Active
+			at := metav1.NewTime(now)
+			w.Status.State, w.Status.Stopped = v1.CaptureStopped, v1.CaptureStop{By: "ambit-console", At: &at, Why: why}
 			if err := c.Client.Status().Update(ctx, w); err != nil {
 				errs = append(errs, err)
 				continue
 			}
+			slog.Info("capture window finished", "window", w.Name, "state", state, "why", why)
+			continue
 		}
 		by := ""
 		if state == v1.CaptureStopped {

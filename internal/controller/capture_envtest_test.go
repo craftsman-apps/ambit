@@ -247,3 +247,45 @@ func TestCaptureModelScopeUsesTheWireName(t *testing.T) {
 	}
 	_ = corev1.ConfigMap{}
 }
+
+// A stop, an end or capture turned off must reach the gateway even while an unrelated change waits (urgent() runs before the steps of a
+// change and on every poll of the gate); it must not wait for the step "access log".
+func TestCaptureStopDoesNotWaitForTheRules(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-capture-urgent"
+	namespace(t, ns)
+	ctx := t.Context()
+	createCaptureBase(t, ns)
+	clock := time.Date(2026, 12, 7, 9, 30, 0, 0, time.UTC)
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}, Now: func() time.Time { return clock },
+		Capture: CaptureConfig{Enabled: true, Service: "ambit-capture", Port: 4317, MaxActive: 10, MaxItemBytes: 262144}}
+	w := startWindow(t, ns, "cw-u", v1.CaptureScope{People: []string{"a@corp.example"}}, clock.Add(-time.Hour), clock.Add(time.Hour))
+	reconcileCapture(t, r)
+	if tracingOf(ctx, t, ns, AccessLogPolicy)["filter"] == nil {
+		t.Fatal("no block with a window in force")
+	}
+	w.Status.State = v1.CaptureStopped
+	if err := envClient.Status().Update(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.urgent(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if tr := tracingOf(ctx, t, ns, AccessLogPolicy); len(tr) != 0 {
+		t.Fatalf("the stop waited for the next pass: %v", tr)
+	}
+	// And a window started meanwhile is added by the same route.
+	startWindow(t, ns, "cw-v", v1.CaptureScope{Groups: []string{"eng"}}, clock.Add(-time.Hour), clock.Add(time.Hour))
+	if err := r.urgent(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if tracingOf(ctx, t, ns, AccessLogPolicy)["filter"] == nil {
+		t.Fatal("a new window was not added by urgent")
+	}
+	// Capture turned off while the controller runs is a restart; its first pass has no block. Reading failures never hold the policy back.
+	r.Capture.Enabled = false
+	reconcileCapture(t, r)
+	if tr := tracingOf(ctx, t, ns, AccessLogPolicy); len(tr) != 0 {
+		t.Fatalf("block with capture off: %v", tr)
+	}
+}

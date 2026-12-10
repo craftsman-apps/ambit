@@ -7,9 +7,9 @@
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
-        "retention": { "type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$" },
-        "maxRetention": { "type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$" },
-        "maxWindow": { "type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$" },
+        "retention": { "type": "string", "pattern": "^[1-9][0-9]*h$" },
+        "maxRetention": { "type": "string", "pattern": "^[1-9][0-9]*h$" },
+        "maxWindow": { "type": "string", "pattern": "^[1-9][0-9]*h$" },
         "maxActiveWindows": { "type": "integer", "minimum": 1, "maximum": 10 },
         "maxBytesPerWindow": { "type": "string", "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti)?$" },
         "maxItemBytes": { "type": "string", "pattern": "^[1-9][0-9]*(Ki|Mi|Gi|Ti)?$" }

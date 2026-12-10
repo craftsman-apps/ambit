@@ -67,7 +67,7 @@ func (c call) eval(t *testing.T, expr string) any {
 	}
 	mcp := c.mcp
 	if mcp == nil {
-		mcp = map[string]any{"tool": map[string]any{}} // a call that is not a tool call has no target (the gateway answers has() with false)
+		mcp = map[string]any{} // not a tool call: has(mcp.tool) is false, and reading mcp.tool.target would be an error
 	}
 	v, _, err := p.Eval(map[string]any{"jwt": orEmpty(c.jwt), "apiKey": orEmpty(c.key), "llm": orEmpty(c.llm), "mcp": mcp,
 		"request": map[string]any{"headers": orEmpty(c.headers), "startTime": types.Timestamp{Time: c.start}}})
@@ -273,12 +273,20 @@ func TestNoWindowNoFilterAndTimes(t *testing.T) {
 			t.Errorf("%s: InForce %v Live %v", tc.w.Name, InForce(&tc.w, now), Live(&tc.w, now))
 		}
 	}
-	// The next change is the end of the window in force or the start of the future one, whichever is first.
-	if next, ok := Next([]v1.CaptureWindow{live, future, past, stopped}, now); !ok || !next.Equal(t0.Add(2*time.Hour)) {
+	// The next change is the end of the window in force or Lead before the start of the future one, whichever is first.
+	if next, ok := Next([]v1.CaptureWindow{live, future, past, stopped}, now); !ok || !next.Equal(now.Add(time.Hour).Add(-Lead)) {
 		t.Fatalf("next %v %v", next, ok)
 	}
-	if next, ok := Next([]v1.CaptureWindow{future}, now); !ok || !next.Equal(now.Add(time.Hour)) {
+	if next, ok := Next([]v1.CaptureWindow{future}, now); !ok || !next.Equal(now.Add(time.Hour).Add(-Lead)) {
 		t.Fatalf("next %v %v", next, ok)
+	}
+	if next, ok := Next([]v1.CaptureWindow{live, past}, now); !ok || !next.Equal(t0.Add(2*time.Hour)) {
+		t.Fatalf("next %v %v", next, ok)
+	}
+	// A window that starts in 5 seconds is already in the filter (Lead), and a one-second window is never missed.
+	soon := window("soon", v1.CaptureScope{People: []string{"a@corp.example"}}, now.Add(5*time.Second), now.Add(6*time.Second))
+	if !InForce(&soon, now) {
+		t.Fatal("a window that starts in 5 seconds is not in force")
 	}
 	if _, ok := Next([]v1.CaptureWindow{past, stopped}, now); ok {
 		t.Fatal("a window that is over has a next time")

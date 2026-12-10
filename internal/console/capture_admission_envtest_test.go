@@ -173,7 +173,19 @@ func TestAdmissionFencesCapture(t *testing.T) {
 	if err := controller.Create(ctx, secret("some-other-secret", "")); err != nil {
 		t.Errorf("an unrelated Secret was fenced: %v", err)
 	}
-	if err := cleanup.Delete(ctx, secret("ambit-capture-keys-cw-ok", "")); err != nil {
-		t.Errorf("namespace cleanup cannot delete a capture key Secret: %v", err)
+	if err := controller.Create(ctx, secret("", "other-")); err != nil {
+		t.Errorf("an unrelated Secret made with generateName was fenced: %v", err)
+	}
+	// Namespace deletion removes objects by collection (no object name in the request): the fence must not stand in its way.
+	if err := cleanup.DeleteAllOf(ctx, &corev1.Secret{}, client.InNamespace(admNS)); err != nil {
+		t.Errorf("namespace cleanup cannot delete Secrets by collection: %v", err)
+	}
+	if err := cleanup.DeleteAllOf(ctx, &corev1.ConfigMap{}, client.InNamespace(admNS)); err != nil {
+		t.Errorf("namespace cleanup cannot delete ConfigMaps by collection: %v", err)
+	}
+	var left corev1.SecretList
+	must(root.List(ctx, &left, client.InNamespace(admNS)))
+	if len(left.Items) != 0 {
+		t.Errorf("%d Secrets are left after the cleanup", len(left.Items))
 	}
 }

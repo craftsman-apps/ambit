@@ -458,7 +458,8 @@ capture:
   # with ambit-crds in every case and does nothing while this is false. Turning it off stops the windows that are Active
   # ("capture disabled"), removes the gateway's tracing block at once, and lets the keys and rows already stored expire by their retention.
   enabled: false
-  # Retention of each call's content after the call: the default of a window, and the highest a window may ask for.
+  # Retention of each call's content after the call: the default of a window, and the highest a window may ask for. Durations here
+  # are whole hours (168h); one text is cut by maxItemBytes (1Ki to 8Mi); maxBytesPerWindow is 1Mi to 1Ti.
   retention: 168h
   maxRetention: 720h
   # The longest window (end minus start).

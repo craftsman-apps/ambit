@@ -147,10 +147,14 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 		return nil, err
 	}
 	// While a capture window is in force, every Gateway's policy also exports the window's calls to ambit-capture.
+	// The access log is evidence: when the windows cannot be read, the policies are written without the block (nothing is captured) and
+	// never held back; the next pass tries again.
 	var cb *captureBlock
 	if add, _, _ := unstructured.NestedSlice(policies[0].Object, "spec", "frontend", "accessLog", "attributes", "add"); r.Capture.Enabled {
 		if cb, err = r.captureBlockFor(ctx, add); err != nil {
-			return nil, err
+			captureErrors.Inc()
+			log.FromContext(ctx).Error(err, "the capture windows could not be read: the access-log policy is written without the tracing block")
+			cb = nil
 		}
 	}
 	var written []gated
@@ -173,7 +177,7 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 			return nil, err
 		}
 	}
-	r.accessLog = &logState{mode: mode, rulesVersion: rulesVersion, fields: fields, lists: lists, listsKnown: true}
+	r.accessLog = &logState{mode: mode, rulesVersion: rulesVersion, fields: fields, lists: lists, listsKnown: true, captureFP: cb.fingerprint()}
 	return written, nil
 }
 
@@ -236,6 +240,8 @@ type logState struct {
 	// listsUnread: restored, so the lists the policy carries are not known: the first sync writes it whatever the lists are
 	// (a person reinstated, or an agent started again, while the controller was down).
 	listsUnread bool
+	// captureFP is the fingerprint of the capture block it was written with ("": none).
+	captureFP string
 }
 
 // urgent applies what a change waiting for agentgateway must never hold back: the offboarding policy, from
@@ -254,6 +260,7 @@ func (r *Reconciler) urgent(ctx context.Context) error {
 	if r.accessLog == nil { // not written yet in this process: the pass (or the start) writes it
 		return nil
 	}
+	r.captureSync(ctx)
 	names := []string{AccessLogPolicy}
 	if r.PublicGateway != "" {
 		names = append(names, PublicAccessLogPolicy)

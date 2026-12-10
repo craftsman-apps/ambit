@@ -320,7 +320,7 @@ capture:
   maxItemBytes: 256Ki      # one text is cut here in the gateway
 ```
 
-With `capture.enabled: true` the chart adds an admission policy so that only the console writes windows and their keys. Turning it off again stops the active windows and removes the gateway's tracing block at once; stored content expires by its retention. While a window is active, the gateway sends a `traceparent` header to every model provider and MCP server on that Gateway (see [Sessions and Capture](concepts.md#sessions-and-capture)).
+The chart always installs the admission policy that lets only the console write windows and capture keys, also while capture is off, so nobody can place a window or a key before you turn capture on. With `capture.enabled: true` the console accepts windows. `retention`, `maxRetention` and `maxWindow` are whole hours (`168h`, not `7d` or `90m`). A new window reaches the gateway within a few seconds; the controller starts it 10 seconds early to cover that delay. Turning it off again stops the active windows and removes the gateway's tracing block at once; stored content expires by its retention. While a window is active, the gateway sends a `traceparent` header to every model provider and MCP server on that Gateway (see [Sessions and Capture](concepts.md#sessions-and-capture)).
 
 ## Upgrade and uninstall
 

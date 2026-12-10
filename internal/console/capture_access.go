@@ -44,8 +44,8 @@ const (
 	CaptureFileBytes = 64 << 20
 	// captureCaseMax is the longest case reference.
 	captureCaseMax = 200
-	// captureTextMax caps one opened text, so that a damaged row cannot make the console allocate without limit (the receiver cuts at 256 KB).
-	captureTextMax = 4 << 20
+	// captureTextMax caps one opened text, so that a damaged row cannot make the console allocate without limit (the receiver cuts at capture.maxItemBytes, at most 8 MiB).
+	captureTextMax = 9 << 20
 )
 
 // CaptureRow is one stored row of ambit_capture_v1 as the console reads it.
@@ -473,6 +473,13 @@ func (cc *CaptureConsole) Access(ctx context.Context, req AccessRequest) (*Acces
 			byteCount += uint64(p.Bytes)
 		}
 	}
+	// The count and the rows are two reads: a step that arrived between them must not leave with a reservation that did not count it.
+	if itemCount > count.Items {
+		return fail(accErr(http.StatusConflict, "changed", "The window received new content while it was read. Nothing was shown. Try again."))
+	}
+	if req.Download && (len(out) > cc.fileSteps() || byteCount > cc.fileBytes()) {
+		return fail(accErr(http.StatusRequestEntityTooLarge, "too-large", "The selection grew while it was read and is now over the limit of a file. Download one session at a time instead."))
+	}
 	rec := CaptureAccess{Time: now.UTC(), Actor: admin, Roles: roles(req.Admin), Action: "view", Window: w.Name, Case: caseRef, Address: req.Address, AuthTime: req.FreshAt,
 		Items: uint32(itemCount), Bytes: byteCount, Subjects: uint32(count.Subjects)}
 	for _, s := range out {
@@ -710,8 +717,9 @@ func buildCaptureFile(w *v1.CaptureWindow, steps []AccessStep, admin string, now
 	if until.IsZero() {
 		until = w.Spec.End.Time.Add(w.Spec.Retention.Duration)
 	}
-	var plain bytes.Buffer
-	enc := json.NewEncoder(&plain)
+	var out bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&out, gzip.BestCompression) // the lines go straight into gzip: no second copy of the text
+	enc := json.NewEncoder(zw)
 	enc.SetEscapeHTML(false)
 	header := map[string]any{
 		"type": "header", "window": w.Name, "scope": scopeJSON(w.Spec.Scope), "downloaded_by": admin, "downloaded_at": now.UTC().Format(time.RFC3339),
@@ -733,11 +741,6 @@ func buildCaptureFile(w *v1.CaptureWindow, steps []AccessStep, admin string, now
 		if err := enc.Encode(line); err != nil {
 			return nil, "", err
 		}
-	}
-	var out bytes.Buffer
-	zw, _ := gzip.NewWriterLevel(&out, gzip.BestCompression)
-	if _, err := zw.Write(plain.Bytes()); err != nil {
-		return nil, "", err
 	}
 	if err := zw.Close(); err != nil {
 		return nil, "", err
@@ -774,7 +777,7 @@ func scopeJSON(s v1.CaptureScope) map[string]any {
 }
 
 // AccessLogRecord is the copy of a window record in otel_logs (kind capture-proof, like the proofs): who did what to which window. It holds
-// no text, no subject and no case reference; the audit table has them.
+// no text, no subject, no case reference and no free text of the admin (a stop reason): the audit table has them.
 func AccessLogRecord(a CaptureAccess) *logspb.LogRecord {
-	return ProofRecord(CaptureProof{Time: a.Time, Action: a.Action, Window: a.Window, Actor: a.Actor, Reason: a.Reason})
+	return ProofRecord(CaptureProof{Time: a.Time, Action: a.Action, Window: a.Window, Actor: a.Actor})
 }

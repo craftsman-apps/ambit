@@ -78,7 +78,7 @@ func signInTime(now time.Time, authTime int64) time.Time {
 }
 
 // finishStepUp ends a step-up flow: the person who came back must be the person of the live session.
-func (a *Auth) finishStepUp(w http.ResponseWriter, r *http.Request, tx loginTx, sub, email string, authTime int64) {
+func (a *Auth) finishStepUp(w http.ResponseWriter, r *http.Request, tx loginTx, sub, email, role string, authTime int64) {
 	refuse := func(code int, reason, msg string) {
 		if a.onRefused != nil {
 			a.onRefused(r, refusal.Event{Area: refusal.ConsoleSignIn, Reason: reason, Status: code})
@@ -88,6 +88,14 @@ func (a *Auth) finishStepUp(w http.ResponseWriter, r *http.Request, tx loginTx, 
 	cur, ok := a.Current(r)
 	if !ok {
 		http.Redirect(w, r, "/login", http.StatusFound)
+		return
+	}
+	if cur.ID != tx.Session {
+		refuse(http.StatusForbidden, "step-up-other-session", "this sign-in was asked by another session. Start it again from the page.")
+		return
+	}
+	if cur.Role != role {
+		refuse(http.StatusForbidden, "step-up-role-changed", "your role is not the role of the session that is signed in. Sign out and sign in again.")
 		return
 	}
 	if cur.Sub != sub || !strings.EqualFold(cur.Email, email) {

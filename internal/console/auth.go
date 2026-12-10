@@ -58,9 +58,10 @@ type loginTx struct {
 	State, Nonce, Verifier string
 	Exp                    int64
 	// StepUp marks a fresh sign-in asked by a signed-in admin (capture_stepup.go); At is its start (unix seconds) and Return where to go after.
-	StepUp bool
-	At     int64
-	Return string
+	StepUp  bool
+	At      int64
+	Return  string
+	Session string // the session that asked for the step-up: only that session is made fresh
 }
 
 func (a *Auth) clock() time.Time {
@@ -150,8 +151,8 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 	tx := loginTx{State: randomString(), Nonce: randomString(), Verifier: oauth2.GenerateVerifier(), Exp: now.Add(10 * time.Minute).Unix()}
 	opts := []oauth2.AuthCodeOption{oidc.Nonce(tx.Nonce), oauth2.S256ChallengeOption(tx.Verifier)}
 	if r.URL.Query().Get("stepup") == "1" { // a fresh sign-in of the admin who is signed in (capture_stepup.go); without a session it is an ordinary sign-in
-		if _, ok := a.Current(r); ok {
-			tx.StepUp, tx.At, tx.Exp, tx.Return = true, now.Unix(), now.Add(StepUpWindow).Unix(), safeReturn(r.URL.Query().Get("return"))
+		if cur, ok := a.Current(r); ok {
+			tx.StepUp, tx.At, tx.Exp, tx.Return, tx.Session = true, now.Unix(), now.Add(StepUpWindow).Unix(), safeReturn(r.URL.Query().Get("return")), cur.ID
 			opts = append(opts, oauth2.SetAuthURLParam("max_age", strconv.Itoa(int(StepUpWindow/time.Second))), oauth2.SetAuthURLParam("prompt", "login"))
 		}
 	}
@@ -258,7 +259,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if tx.StepUp {
-		a.finishStepUp(w, r, tx, idt.Subject, cl.Email, cl.AuthTime)
+		a.finishStepUp(w, r, tx, idt.Subject, cl.Email, roleFor(cl.Federated.ConnectorID, cl.Email, cl.Groups), cl.AuthTime)
 		return
 	}
 	now := a.clock()

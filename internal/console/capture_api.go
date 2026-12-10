@@ -1,6 +1,7 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -383,11 +384,14 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 		var bad *CaptureInputError
 		switch {
 		case errors.As(err, &bad):
+			if info.recorded { // the record says a window started: a second record says it did not
+				cc.recordStopFailed(context.WithoutCancel(r.Context()), info, info.window)
+			}
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": bad.Msg, "code": "input"})
 			return
 		case err != nil:
-			if info.recorded { // the record says a window started: a second record says it did not
-				cc.recordStopFailed(context.WithoutCancel(r.Context()), info, "")
+			if info.recorded {
+				cc.recordStopFailed(context.WithoutCancel(r.Context()), info, info.window)
 			}
 			slog.Error("capture: start", "err", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "The window could not be started: " + err.Error(), "code": "start-failed"})
@@ -550,6 +554,7 @@ type startInfo struct {
 	address  string
 	freshAt  time.Time
 	recorded bool
+	window   string // the name the record gave the window
 }
 
 type startInfoKey struct{}
@@ -567,7 +572,7 @@ func (cc *CaptureConsole) RecordStart(ctx context.Context, w *v1.CaptureWindow) 
 	if err := cc.Store.InsertAccess(ctx, rec); err != nil {
 		return fmt.Errorf("the record of the start could not be written, so no window was started: %w", err)
 	}
-	info.recorded = true
+	info.recorded, info.window = true, w.Name
 	if cc.Emit != nil {
 		cc.Emit(AccessLogRecord(rec))
 	}
@@ -600,12 +605,12 @@ func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Sessi
 	if s.Bootstrap {
 		freshAt = proof.Password
 	}
-	if !proof.Grant.After(now) {
+	needGrant := !proof.Grant.After(now)
+	if needGrant {
 		var ok bool
 		if freshAt, ok = c.needFresh(w, s, auth); !ok {
 			return
 		}
-		auth.Sessions.SetGrant(s.ID, now.Add(GrantDuration))
 	}
 	q := r.URL.Query()
 	req := AccessRequest{Download: download, Window: r.PathValue("name"), Step: r.PathValue("step"), Session: q.Get("session"), Case: q.Get("case"), Admin: s,
@@ -618,13 +623,20 @@ func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Sessi
 		writeJSON(w, aerr.Status, map[string]string{"error": aerr.Msg, "code": aerr.Code})
 		return
 	}
+	// The session may have ended while the record was written (a sign-out or a revocation): then nothing leaves. The record stays.
+	if _, alive := auth.Sessions.Proof(s.ID); !alive {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Your session ended. Nothing was shown. Sign in again.", "code": "session-ended"})
+		return
+	}
+	// The grant starts with the first read that was answered: a request that was refused (no case reference, no content, a limit) does not open one.
+	if needGrant {
+		auth.Sessions.SetGrant(s.ID, now.Add(GrantDuration))
+	}
 	if download {
 		h := w.Header()
 		h.Set("Content-Type", "application/gzip")
 		h.Set("Content-Disposition", `attachment; filename="`+res.FileName+`"`)
-		h.Set("Content-Length", strconv.Itoa(len(res.File)))
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(res.File)
+		http.ServeContent(w, r, res.FileName, time.Time{}, bytes.NewReader(res.File))
 		return
 	}
 	step := AccessStep{Step: req.Step, Parts: []AccessPart{}}

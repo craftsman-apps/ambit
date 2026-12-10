@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/craftsman-apps/ambit/internal/capture"
 )
 
@@ -40,6 +41,8 @@ func (s ClickHouseCaptureStore) InsertAccess(ctx context.Context, a CaptureAcces
 	if steps == nil {
 		steps = []string{}
 	}
+	// The record must be on disk when the insert answers: a server profile with async_insert and wait_for_async_insert=0 would answer first.
+	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"async_insert": 0, "wait_for_async_insert": 1}))
 	_, err := s.DB.ExecContext(ctx, "INSERT INTO "+capture.AuditTable+" (time, actor, actor_roles, action, `window`, session, steps, subject_hash, subject, case_ref, client_address, auth_time, "+
 		"items, bytes, file_sha256, subjects, downloads, reason, detail) VALUES (?, ?, ?, ?, ?, ?, ?, unhex(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		a.Time.UTC(), a.Actor, a.Roles, a.Action, a.Window, a.Session, steps, padHash(a.SubjectHash), a.Subject, a.Case, a.Address, at.UTC(),

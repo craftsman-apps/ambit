@@ -178,3 +178,39 @@ func TestSignInWithAnOldAuthTimeIsNotFresh(t *testing.T) {
 		t.Fatal("a silent sign-in of an hour ago is fresh")
 	}
 }
+
+// The step-up makes fresh only the session that asked for it, and only when the new token still maps to the role of that session.
+func TestStepUpIsBoundToTheSessionAndItsRole(t *testing.T) {
+	t.Run("the role of the new token is another one", func(t *testing.T) {
+		s := newStepFix(t, true)
+		signIn(t, s.ts, s.c, s.f, false)
+		s.clock.add(StepUpWindow + time.Second)
+		q := s.begin("/settings/capture")
+		s.f.mu.Lock()
+		s.f.groups = nil // the person left the admin group in the meantime: the token maps to viewer
+		s.f.mu.Unlock()
+		if r := s.callback(q); r.StatusCode != http.StatusForbidden {
+			t.Fatalf("a new token with another role: %d", r.StatusCode)
+		}
+		if s.fresh() {
+			t.Fatal("the admin session became fresh with a token that is not an admin's")
+		}
+	})
+	t.Run("another session of the same person holds the cookie at the callback", func(t *testing.T) {
+		s := newStepFix(t, true)
+		signIn(t, s.ts, s.c, s.f, false)
+		s.clock.add(StepUpWindow + time.Second)
+		q := s.begin("/settings/capture")
+		other := s.session()
+		other.ID = randomString()
+		testAuth.Sessions.Add(other.ID, other.Email, other.Exp)
+		u, _ := url.Parse(s.ts.URL)
+		s.c.Jar.SetCookies(u, []*http.Cookie{{Name: SessionCookie, Value: testAuth.codec.Encode(other), Path: "/"}})
+		if r := s.callback(q); r.StatusCode != http.StatusForbidden {
+			t.Fatalf("a session that did not ask: %d", r.StatusCode)
+		}
+		if s.fresh() {
+			t.Fatal("a session that did not ask for the step-up became fresh")
+		}
+	})
+}

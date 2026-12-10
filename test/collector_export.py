@@ -142,7 +142,9 @@ def post(s, body):
 def ch_count(s):
     n = 0
     for line in open(s.ch):
-        for rl in json.loads(line)["resourceLogs"]:
+        try: batch_ = json.loads(line)
+        except ValueError: continue  # the exporter is still writing this line
+        for rl in batch_["resourceLogs"]:
             for sl in rl["scopeLogs"]: n += len(sl["logRecords"])
     return n
 def wait(f, secs=40):

@@ -79,6 +79,24 @@ SELECT toDateTime64(%[1]d, 9, 'UTC') + toIntervalSecond(sec) + toIntervalMillise
 FROM numbers(%[4]d) WHERE i %% 20 = 11`, epoch, daySeed, offset, n)
 }
 
+// waitForMerges returns when no merge of this database has run for 10 seconds, or after 20 minutes (the measurement then goes on).
+func waitForMerges(t *testing.T, a *Audit) {
+	t.Helper()
+	idle := 0
+	for deadline := time.Now().Add(20 * time.Minute); idle < 5 && time.Now().Before(deadline); time.Sleep(2 * time.Second) {
+		var n uint64
+		if err := a.DB.QueryRowContext(context.Background(), "SELECT count() FROM system.merges WHERE database = currentDatabase()").Scan(&n); err != nil {
+			t.Logf("system.merges is not readable by this user (%v): the measurement starts at once", err)
+			return
+		}
+		if n == 0 {
+			idle++
+		} else {
+			idle = 0
+		}
+	}
+}
+
 func medianOf(d []time.Duration) time.Duration {
 	s := slices.Clone(d)
 	slices.Sort(s)
@@ -178,6 +196,7 @@ func TestSessionsQueryCost(t *testing.T) {
 			return
 		}
 	}
+	waitForMerges(t, a) // the seed has thousands of small parts: the merges that follow use memory and disk that the queries below would share
 	var rows, bytes uint64
 	if err := a.DB.QueryRowContext(ctx, "SELECT count(), sum(bytes_on_disk) FROM system.parts WHERE database = currentDatabase() AND table = '"+stepsTable+"' AND active").Scan(&rows, &bytes); err == nil {
 		t.Logf("%s: %d bytes on disk (system.parts)", stepsTable, bytes)
@@ -187,15 +206,21 @@ func TestSessionsQueryCost(t *testing.T) {
 	}
 	benchStart := time.Now().Add(-2 * time.Second)
 	mux := stepsMux(a)
-	var order []string // the requests in the order they were made; each one runs one list or replay query
-	get := func(path, comment string, detail bool) (time.Duration, int) {
-		order = append(order, comment)
-		if strings.HasPrefix(path, "/api/sessions?") {
-			if detail { // provider, server and tool sum their sessions in a second query
-				order = append(order, comment+"-detail")
-			}
-			order = append(order, comment+"-page") // a JSON list also runs the query of the card fields (sessionsPage) for the sessions of its page
-		}
+	// The queries that a request runs (a list: the list query, for provider, server and tool also the detail query, and the query of the card
+	// fields; a replay: one) are found again in system.query_log by the time they ended: it is inside the time of the request. A request that
+	// fails runs fewer queries, and the others keep their own.
+	type window struct {
+		name     string
+		from, to time.Time
+	}
+	var windows []window
+	timed := func(name string, f func()) {
+		t0 := time.Now()
+		f()
+		windows = append(windows, window{name, t0, time.Now()})
+	}
+	get := func(path, comment string) (time.Duration, int) {
+		defer func(t0 time.Time) { windows = append(windows, window{comment, t0, time.Now()}) }(time.Now())
 		r := httptest.NewRequest("GET", path, nil)
 		rec := httptest.NewRecorder()
 		t0 := time.Now()
@@ -205,7 +230,7 @@ func TestSessionsQueryCost(t *testing.T) {
 			return time.Hour, 0
 		}
 		if strings.Contains(rec.Body.String(), `"cardFieldsMissing":true`) {
-			t.Errorf("%s: the card fields were not read (the page query failed or ran over %d s)", path, sessionsPageSeconds)
+			t.Errorf("RESULT %s: the card fields were not read (the page query failed or ran over %d s)", path, sessionsPageSeconds)
 		}
 		return time.Since(t0), rec.Body.Len()
 	}
@@ -231,7 +256,7 @@ func TestSessionsQueryCost(t *testing.T) {
 			}
 			var ds []time.Duration
 			for i := 0; i < 3; i++ { // the first run is cold
-				d, n := get("/api/sessions?period="+period+"&by="+by+"&limit=200", fmt.Sprintf("steps-%s-%s-%d", period, by, i), sessionGroups[by].wide)
+				d, n := get("/api/sessions?period="+period+"&by="+by+"&limit=200", fmt.Sprintf("steps-%s-%s-%d", period, by, i))
 				ds = append(ds, d)
 				if i == 0 {
 					t.Logf("list %s by %s: %v (cold), %d bytes", period, by, d.Round(time.Millisecond), n)
@@ -242,7 +267,10 @@ func TestSessionsQueryCost(t *testing.T) {
 	}
 	// the session of 6 days is in the list of 7 days with all its steps and its guard records (one call in nine); a list of 24 hours has
 	// the part of it that is in those 24 hours (a session is cut at the period), so the page query of that list reads 24 hours for it
-	long6 := getJSON[SessionsAnswer](t, mux, "/api/sessions?period=7d&by=agent&q=long-agent&limit=10", 200)
+	var long6 SessionsAnswer
+	timed("steps-long-list", func() {
+		long6 = getJSON[SessionsAnswer](t, mux, "/api/sessions?period=7d&by=agent&q=long-agent&limit=10", 200)
+	})
 	var longRow *SessionRow
 	for i := range long6.Sessions {
 		if long6.Sessions[i].Value == "long-agent" {
@@ -253,14 +281,14 @@ func TestSessionsQueryCost(t *testing.T) {
 		t.Fatalf("the session of 6 days: %+v", longRow)
 	}
 	// the replay of the session of 2,000 steps, by its address from the list
-	order = append(order, "steps-heavy-list", "steps-heavy-list-page")
-	list := getJSON[SessionsAnswer](t, mux, "/api/sessions?period=24h&q=heavy-agent&limit=5", 200)
+	var list SessionsAnswer
+	timed("steps-heavy-list", func() { list = getJSON[SessionsAnswer](t, mux, "/api/sessions?period=24h&q=heavy-agent&limit=5", 200) })
 	if len(list.Sessions) != 1 || list.Sessions[0].Steps != 2000 {
 		t.Fatalf("the heavy session: %+v", list.Sessions)
 	}
 	var ds []time.Duration
 	for i := 0; i < 3; i++ {
-		d, n := get(list.Sessions[0].Address, fmt.Sprintf("steps-replay-%d", i), false)
+		d, n := get(list.Sessions[0].Address, fmt.Sprintf("steps-replay-%d", i))
 		ds = append(ds, d)
 		if i == 0 {
 			t.Logf("replay of 2,000 steps: %v (cold), %d bytes", d.Round(time.Millisecond), n)
@@ -268,15 +296,17 @@ func TestSessionsQueryCost(t *testing.T) {
 	}
 	results = append(results, result{"replay of 2,000 steps", ds, benchReplay})
 	// the replay of a session of the cron agent that is 6 days old (its steps and guard records are read between its first and last step)
-	order = append(order, "steps-old-list", "steps-old-list-page")
 	t6 := time.Now().UTC().Add(-6 * 24 * time.Hour).Truncate(time.Hour) // the runs start on the hour
-	old6 := getJSON[SessionsAnswer](t, mux, "/api/sessions?from="+t6.Format(time.RFC3339)+"&to="+t6.Add(2*time.Hour).Format(time.RFC3339)+"&q=cron-agent&limit=5", 200)
+	var old6 SessionsAnswer
+	timed("steps-old-list", func() {
+		old6 = getJSON[SessionsAnswer](t, mux, "/api/sessions?from="+t6.Format(time.RFC3339)+"&to="+t6.Add(2*time.Hour).Format(time.RFC3339)+"&q=cron-agent&limit=5", 200)
+	})
 	if len(old6.Sessions) == 0 || old6.Sessions[0].Steps < 500 {
 		t.Fatalf("the old session: %+v", old6.Sessions)
 	}
 	ds = nil
 	for i := 0; i < 3; i++ {
-		d, n := get(old6.Sessions[0].Address, fmt.Sprintf("steps-old-replay-%d", i), false)
+		d, n := get(old6.Sessions[0].Address, fmt.Sprintf("steps-old-replay-%d", i))
 		ds = append(ds, d)
 		if i == 0 {
 			t.Logf("replay of a session 6 days old (%d steps): %v (cold), %d bytes", old6.Sessions[0].Steps, d.Round(time.Millisecond), n)
@@ -290,25 +320,25 @@ func TestSessionsQueryCost(t *testing.T) {
 		g := sessionGroups[by]
 		got, gotMore, err := a.sessions(ctx, by, g, cmpTo.Add(-7*24*time.Hour), cmpTo, "", "", 200, 0)
 		if err != nil {
-			t.Errorf("list 7 days by %s: %v", by, err)
+			t.Errorf("RESULT list 7 days by %s: %v", by, err)
 			continue
 		}
 		want, wantMore, err := refWideSessions(a, by, g, cmpTo.Add(-7*24*time.Hour), cmpTo, "", "", 200, 0)
 		if err != nil {
-			t.Logf("the reference list 7 days by %s did not run (%v): not compared", by, err)
+			t.Logf("RESULT the reference list 7 days by %s did not run (%v): not compared", by, err)
 			continue
 		}
 		if d := sameSessions(got, want); d != "" || gotMore != wantMore {
-			t.Errorf("list 7 days by %s: more %v (want %v); %s", by, gotMore, wantMore, d)
+			t.Errorf("RESULT list 7 days by %s differs from the reference: more %v (want %v); %s", by, gotMore, wantMore, d)
 		} else {
-			t.Logf("list 7 days by %s: the same %d sessions as the reference query", by, len(got))
+			t.Logf("RESULT list 7 days by %s: the same %d sessions as the reference query", by, len(got))
 		}
 	}
 	for _, r := range results {
 		m := medianOf(r.d)
 		t.Logf("RESULT %-34s median %7v  runs %v  limit %v", r.name, m.Round(time.Millisecond), r.d, r.limit)
 		if m > r.limit {
-			t.Errorf("%s: median %v is over the limit %v (design 2.5)", r.name, m.Round(time.Millisecond), r.limit)
+			t.Errorf("RESULT %s: median %v is over the limit %v (design 2.5)", r.name, m.Round(time.Millisecond), r.limit)
 		}
 	}
 	// rows read and memory of each query, when the test user may read the query log
@@ -316,7 +346,7 @@ func TestSessionsQueryCost(t *testing.T) {
 		t.Logf("system.query_log is not readable by this user (%v): the memory limit is not checked; test/stepsavings.sh prints the numbers", err)
 		return
 	}
-	qr, err := a.DB.QueryContext(ctx, `SELECT read_rows, read_bytes, memory_usage FROM system.query_log
+	qr, err := a.DB.QueryContext(ctx, `SELECT log_comment, toUnixTimestamp64Micro(event_time_microseconds), read_rows, read_bytes, memory_usage FROM system.query_log
 WHERE type = 'QueryFinish' AND log_comment IN ('ambit-sessions-list', 'ambit-sessions-detail', 'ambit-sessions-page', 'ambit-sessions-replay') AND query LIKE '%`+stepsTable+`%' AND event_time >= toDateTime(`+strconv.FormatInt(benchStart.Unix(), 10)+`)
   AND query NOT LIKE '%WHERE ts = %' ORDER BY event_time_microseconds`)
 	if err != nil {
@@ -324,21 +354,23 @@ WHERE type = 'QueryFinish' AND log_comment IN ('ambit-sessions-list', 'ambit-ses
 		return
 	}
 	defer qr.Close()
-	i2 := 0
+	suffix := map[string]string{"ambit-sessions-list": "", "ambit-sessions-replay": "", "ambit-sessions-detail": "-detail", "ambit-sessions-page": "-page"}
 	for qr.Next() {
+		var comment string
+		var at int64
 		var rr, rb, mem uint64
-		_ = qr.Scan(&rr, &rb, &mem)
-		if i2 >= len(order) {
-			break
+		_ = qr.Scan(&comment, &at, &rr, &rb, &mem)
+		i := slices.IndexFunc(windows, func(w window) bool { return !time.UnixMicro(at).Before(w.from) && !time.UnixMicro(at).After(w.to) })
+		if i < 0 {
+			continue
 		}
-		c := order[i2]
-		i2++
+		c := windows[i].name + suffix[comment]
 		t.Logf("QUERYLOG %-36s read_rows %9d read_bytes %11d memory %11d", c, rr, rb, mem)
 		if mem > benchMemoryMax {
-			t.Errorf("%s: %d bytes of memory, over %d", c, mem, benchMemoryMax)
+			t.Errorf("QUERYLOG %s: %d bytes of memory, over %d", c, mem, benchMemoryMax)
 		}
 		if mem > benchMemoryOther && !strings.HasSuffix(c, "-page") && (strings.HasPrefix(c, "steps-24h-server-") || strings.HasPrefix(c, "steps-24h-tool-") || strings.HasPrefix(c, "steps-24h-provider-")) {
-			t.Errorf("%s: %d bytes of memory, over the %d of design 2.5", c, mem, benchMemoryOther)
+			t.Errorf("QUERYLOG %s: %d bytes of memory, over the %d of design 2.5", c, mem, benchMemoryOther)
 		}
 	}
 }

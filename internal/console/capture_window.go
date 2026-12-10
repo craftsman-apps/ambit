@@ -329,17 +329,29 @@ func (c *CaptureWindows) offboarded(ctx context.Context) []string {
 	return emails
 }
 
+// captureRetry is the wait after the failed-th failure in a row (0 is the first): 5 s, doubling, up to 5 minutes.
+func captureRetry(failed int) time.Duration { return min(5*time.Second<<min(failed, 6), 5*time.Minute) }
+
 // Run sweeps until ctx ends: at the next end, when a window starts or stops, and at least every 30 seconds.
+//
+// A sweep that fails (for example the CaptureWindow CRD is missing because ambit-crds was not upgraded first) is tried again after 5
+// seconds, then after twice as long each time, up to 5 minutes; the first success starts over.
 func (c *CaptureWindows) Run(ctx context.Context) {
+	failed := 0
 	for {
 		wait := 30 * time.Second
 		next, err := c.Sweep(ctx)
 		switch {
 		case err != nil:
-			slog.Error("capture sweep", "err", err)
-			wait = 5 * time.Second
+			wait = captureRetry(failed)
+			if failed++; failed == 1 || wait == 5*time.Minute {
+				slog.Error("capture sweep", "err", err, "retry in", wait)
+			}
 		case !next.IsZero():
+			failed = 0
 			wait = min(max(next.Sub(c.now()), 100*time.Millisecond), wait)
+		default:
+			failed = 0
 		}
 		select {
 		case <-ctx.Done():

@@ -191,3 +191,31 @@ func TestServerCloseWritesWhatWasAccepted(t *testing.T) {
 		t.Fatalf("an export after Close: %v", err)
 	}
 }
+
+// Rows wait up to a second in the writer's batch. Before the insert the receiver asks again: a window that ended, was stopped or was
+// deleted since, and a person who was erased since, store nothing (a late write after expiry is refused; erasure sticks).
+func TestWriteFenceDropsRowsOfClosedWindowsAndErasedPeople(t *testing.T) {
+	_, keys := newProc(t, "w1", "w2", "w3")
+	erased := SubjectHash(keys.salt, "gone@acme.com")
+	keys.erased = map[string]bool{erased: true} // the erasure came after the rows were made
+	p := &Processor{Keys: keys}
+	srv := &Server{Windows: fakeWindows{ws: []v1.CaptureWindow{mwindow("w1", v1.CaptureScope{}), mwindow("w3", v1.CaptureScope{})}}, Processor: p,
+		Metrics: NewMetrics(prometheus.NewRegistry())}
+	batch := []Row{
+		{Window: "w1", SubjectHash: SubjectHash(keys.salt, "user01@acme.com"), StepID: "a"}, // kept
+		{Window: "w2", SubjectHash: SubjectHash(keys.salt, "user01@acme.com"), StepID: "b"}, // the window is not Active any more
+		{Window: "w1", SubjectHash: erased, StepID: "c"},                                    // the person was erased
+		{Window: "w3", SubjectHash: SubjectHash(keys.salt, "user02@acme.com"), StepID: "d"}, // kept
+	}
+	got := srv.fence(batch)
+	if len(got) != 2 || got[0].StepID != "a" || got[1].StepID != "d" {
+		t.Fatalf("kept %+v", got)
+	}
+	if srv.dropped(UnknownWindow) != 1 || srv.dropped(Erased) != 1 {
+		t.Fatalf("unknown %v, erased %v", srv.dropped(UnknownWindow), srv.dropped(Erased))
+	}
+}
+
+func (s *Server) dropped(reason string) float64 {
+	return testutil.ToFloat64(s.Metrics.Dropped.WithLabelValues(reason))
+}

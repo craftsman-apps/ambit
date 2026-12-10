@@ -46,6 +46,7 @@ type fakeCH struct {
 	refusals   [][]driver.Value
 	compress   [][]driver.Value // rows of evidenceCompressionSQL: the first (day's) query gets them all
 	guard      [][]driver.Value // rows of evidenceGuardRecordsSQL, the same way
+	injection  [][]driver.Value // rows of evidenceInjectionSQL, the same way
 	subjects   []string
 	queries    []string
 	snapshots  [][]driver.Value   // access snapshots: time, rules version, hash, mode, body (oldest first)
@@ -151,6 +152,12 @@ func (c fakeConn) QueryContext(ctx context.Context, q string, _ []driver.NamedVa
 		f.guard = nil
 		f.mu.Unlock()
 		return &fakeRows{ctx: ctx, f: f, cols: len(guardRecordsHeader), n: len(rows), row: func(i int) []driver.Value { return rows[i] }}, nil
+	case q == evidenceInjectionSQL:
+		f.mu.Lock()
+		rows := f.injection
+		f.injection = nil
+		f.mu.Unlock()
+		return &fakeRows{ctx: ctx, f: f, cols: len(injectionHeader), n: len(rows), row: func(i int) []driver.Value { return rows[i] }}, nil
 	case strings.Contains(q, "LogAttributes['ambit.agent'] = {agent:String}"):
 		return &fakeRows{ctx: ctx, f: f, cols: 6, n: len(f.agentCalls), row: func(i int) []driver.Value { return f.agentCalls[i] }}, nil
 	case q == evidenceAppSQL:
@@ -444,6 +451,10 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	ch.guard = [][]driver.Value{
 		{evT0.Add(2 * time.Hour), "call-1", "masking", "ana@example.com", "k1", "crm", "get_customer", "tools/call", "3", "", `["eng"]`},
 		{evT0.Add(3 * time.Hour), "call-2", "withheld", "ana@example.com", "k1", "crm", "get_customer", "tools/call", "", "masking-failed", `["eng"]`}}
+	// One finding has no call_id (resources/read), one has a rule name that starts with "=".
+	ch.injection = [][]driver.Value{
+		{evT0.Add(4 * time.Hour), "call-1", "ana@example.com", "k1", "crm", "get_customer", "block", "rejected", "ignore-previous"},
+		{evT0.Add(5 * time.Hour), "", "", "", "crm", "=cmd", "audit", "found", "=my-rule"}}
 	ch.app = [][]driver.Value{{evT0.Add(time.Hour), "approved", "=cmd@example.com", "admin", "github", "req-1", "ana@example.com", "ghcr.io/x/y@sha256:1", "", "ok", "", `["a","b"]`, ""}}
 	e := newEvidenceFixture(t, ch)
 	// the agent's record today: moved since the keys were issued
@@ -482,7 +493,7 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 			t.Errorf("%s: manifest %d rows %s; file %d rows %x (%v)", f.Name, f.Rows, f.SHA256, len(recs)-1, sum, err)
 		}
 	}
-	if strings.Join(names, " ") != "calls.csv daily-counts.csv app-requests.csv compression.csv guard-records.csv refusals.csv" {
+	if strings.Join(names, " ") != "calls.csv daily-counts.csv app-requests.csv compression.csv guard-records.csv injection.csv refusals.csv" {
 		t.Errorf("files %v", names)
 	}
 	calls, _ := csv.NewReader(bytes.NewReader(files["calls.csv"])).ReadAll()
@@ -576,6 +587,17 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	if !strings.Contains(m.Queries["guard-records.csv"], "ambit.kind'] IN ('masking', 'withheld')") || strings.Contains(m.Queries["guard-records.csv"], "ambit.masking.data") {
 		t.Errorf("guard-records query: %.300s", m.Queries["guard-records.csv"])
 	}
+	// injection.csv (#384): one row per finding; a record without call_id is kept with an empty field; a value that starts
+	// with = is written inert; the query reads no text of a result.
+	inj, _ := csv.NewReader(bytes.NewReader(files["injection.csv"])).ReadAll()
+	if len(inj) != 3 || strings.Join(inj[0], ",") != "time,call_id,email,key_id,server,tool,mode,action,rule" ||
+		strings.Join(inj[1], ",") != `2026-10-01T12:00:00Z,call-1,ana@example.com,k1,crm,get_customer,block,rejected,ignore-previous` ||
+		strings.Join(inj[2], ",") != `2026-10-01T13:00:00Z,,,,crm,'=cmd,audit,found,'=my-rule` {
+		t.Errorf("injection records %v", inj)
+	}
+	if q := m.Queries["injection.csv"]; !strings.Contains(q, "ambit.kind'] = 'injection'") || strings.Contains(q, "Body") {
+		t.Errorf("injection.csv query: %.300s", q)
+	}
 	app, _ := csv.NewReader(bytes.NewReader(files["app-requests.csv"])).ReadAll()
 	if len(app) != 2 || app[1][2] != "'=cmd@example.com" || app[1][9] != "a, b" {
 		t.Errorf("app requests %v", app)
@@ -588,7 +610,7 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	}
 	h := e.history(t)
 	zipSum := sha256.Sum256(body)
-	if len(h) != 2 || h[0].Result != "started" || h[1].Result != "complete" || h[1].Rows != 44 || h[1].ZipSHA256 != hex.EncodeToString(zipSum[:]) {
+	if len(h) != 2 || h[0].Result != "started" || h[1].Result != "complete" || h[1].Rows != 46 || h[1].ZipSHA256 != hex.EncodeToString(zipSum[:]) {
 		t.Errorf("history %+v", h)
 	}
 	for _, ev := range h {
@@ -738,5 +760,12 @@ func TestCallReadingMatchesTheAuditPage(t *testing.T) {
 func TestEvidenceCountIncludesGuardRecords(t *testing.T) {
 	if !strings.Contains(evidenceCountSQL, evidenceGuardRecordsWhere) {
 		t.Error("evidenceCountSQL does not count guard-records.csv")
+	}
+}
+
+// The maxRows check counts injection.csv as well (#384).
+func TestEvidenceCountIncludesInjectionRecords(t *testing.T) {
+	if !strings.Contains(evidenceCountSQL, evidenceInjectionWhere) {
+		t.Error("evidenceCountSQL does not count injection.csv")
 	}
 }

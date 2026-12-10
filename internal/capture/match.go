@@ -41,12 +41,12 @@ const (
 
 // Windows is what the receiver knows about the windows: only those that exist as Active with startedBy set.
 type Windows interface {
-	// Active returns the windows that are Active and started by an admin, and the Model names as the gateway sees them.
+	// Active returns the windows that take spans (Active, or ended a few minutes ago) and were started by an admin, and the Model names as the gateway sees them.
 	Active() (windows []v1.CaptureWindow, wire map[string]string)
 }
 
-// Matching returns the windows a call belongs to: the window the span names must exist as Active, and the call is kept once for
-// every Active window whose scope and time it fits (windows overlap, and the receiver knows both). When none, the reason says why.
+// Matching returns the windows a call belongs to: the window the span names must exist as Active (or Ended, for a call that started before
+// the end and finished after it), and the call is kept once for every such window whose scope and time it fits (windows overlap, and the receiver knows both). When none, the reason says why.
 func Matching(ws Windows, c Call) ([]*v1.CaptureWindow, string) {
 	if c.SpanID == "" || strings.Trim(c.SpanID, "0") == "" {
 		return nil, NoSpanID
@@ -56,7 +56,7 @@ func Matching(ws Windows, c Call) ([]*v1.CaptureWindow, string) {
 	var out []*v1.CaptureWindow
 	for i := range active {
 		w := &active[i]
-		if w.Spec.StartedBy == "" || w.Status.State != v1.CaptureActive {
+		if w.Spec.StartedBy == "" || (w.Status.State != v1.CaptureActive && w.Status.State != v1.CaptureEnded) {
 			continue
 		}
 		named = named || w.Name == c.Window

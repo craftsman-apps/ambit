@@ -176,6 +176,19 @@ rule=[x for x in r if x['apiGroups']==[''] and set(x['resources'])=={'secrets','
 assert any(set(x['verbs'])=={'get','list','watch','create','update','patch','delete'} for x in rule), r
 l=[x for x in r if x['apiGroups']==['coordination.k8s.io']]
 assert len(l)==1 and l[0]['resources']==['leases'] and set(l[0]['verbs'])=={'get','create','update'}, l" "console Role: key objects and Lease (no Lease delete)"
+# The step-up password check reads the Secret the console made for the bootstrap admin: by name only, never list or watch by name.
+check_qs "r=one('Role','ambit-console')['rules']
+named=[x for x in r if x['apiGroups']==[''] and x.get('resources')==['secrets'] and x.get('resourceNames')]
+a=[x for x in named if x['resourceNames']==['ambit-initial-admin']]
+assert len(a)==1 and set(a[0]['verbs'])=={'get','update','delete'}, named
+assert {n for x in named for n in x['resourceNames']}=={'ambit-console-keys','ambit-initial-admin','ambit-clickhouse'}, named
+assert all(not {'list','watch','create'}&set(x['verbs']) for x in named), named" "console Role: the bootstrap admin Secret is read by name only"
+# A content download holds up to 64 MB of text and its copies (docs/performance.md): the console container gets 384Mi with capture.enabled, 128Mi without.
+mem() { helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml "$@" |
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+d=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='Deployment' and x['metadata']['name']=='ambit-console'][0]
+print(d['spec']['template']['spec']['containers'][0]['resources']['limits']['memory'])"; }
+[ "$(mem)" = 128Mi ] && [ "$(mem --set capture.enabled=true --set evidence.enabled=true)" = 384Mi ] || { echo "FAIL chart: console memory limit is 128Mi, and 384Mi with capture.enabled"; exit 1; }
 check_qs "d=one('Deployment','ambit-console')['spec']
 assert d['strategy']=={'type':'RollingUpdate','rollingUpdate':{'maxSurge':0,'maxUnavailable':1}} and d['replicas']==1, d
 e={x['name']:x for x in d['template']['spec']['containers'][0]['env']}

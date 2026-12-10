@@ -129,7 +129,7 @@ Nothing to do for most installs. **The first start of the new console can remove
 
 - If you shortened `evidence.retention` earlier and nothing seemed to change, expect the old rows to go after this upgrade (they were already past your retention). To keep them, export them first (**Settings → Evidence export**) before you upgrade.
 - **If you changed the TTL of `otel_logs` by hand** (for example a longer one for a legal hold, or move rules to another volume on an external ClickHouse), the console replaces it with `evidence.retention` at the first start (`MODIFY TTL` replaces all TTL rules), and removes the rows older than that. Set `evidence.retention` to the value you want to keep before you upgrade.
-- `evidence.retention` of `0s` or less keeps everything, in every table.
+- `evidence.retention` of `0s` or less (or `0`, an empty value or `null` in the Helm values) keeps everything in `otel_logs`, Usage and Sessions. The Savings tables still follow `evidence.summaryRetention`.
 
 With an external ClickHouse the user needs `ALTER MODIFY TTL` and `ALTER DELETE` (which also covers `DROP PARTITION`); without them the console logs a warning and the old rows stay. See [Install](install.md#your-own-clickhouse-and-valkey).
 

@@ -391,7 +391,7 @@ evidence:
   # in the console (Audit, Usage). Every call is kept, denied ones included, for `retention`. The Usage summary table
   # (ambit_calls_daily_v3) also keeps each person's email and key ID for `retention` (docs/usage.md).
   enabled: false
-  retention: 8760h  # one year
+  retention: 8760h  # one year; 0 keeps everything (the same in the collector and the console)
   # How long the daily summaries behind the Savings page are kept (counts only: no email, no content; group names are
   # the only identifying text). Rounded up to whole days, at least 24h. A change applies at the next console start.
   summaryRetention: 26280h  # three years

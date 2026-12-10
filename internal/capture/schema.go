@@ -8,6 +8,14 @@ import "fmt"
 // writes the tracing block only while it exists and is accepted.
 const TLSPolicy = "ambit-capture-tls"
 
+// CAConfigMap is the ConfigMap with the CA that the policy names (made by the console).
+const CAConfigMap = "ambit-capture-ca"
+
+// ReceiverHost is the host name in the certificate of ambit-capture, and the sni the policy must name.
+func ReceiverHost(service, namespace string) string {
+	return service + "." + namespace + ".svc.cluster.local"
+}
+
 const (
 	CaptureTable = "ambit_capture_v1"
 	AuditTable   = "ambit_capture_audit_v1"

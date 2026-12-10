@@ -336,9 +336,9 @@ export function Problems({ items, tone = "warn" }: { items: string[]; tone?: "wa
 }
 
 // Section 3: facts as a list of label and value.
-export function Facts({ items }: { items: [label: string, value: ReactNode][] }) {
+export function Facts({ items, className }: { items: [label: string, value: ReactNode][]; className?: string }) {
   return (
-    <dl className="mb-5 grid grid-cols-[minmax(6rem,9rem)_1fr] gap-x-3 gap-y-2">
+    <dl className={cn("mb-5 grid grid-cols-[minmax(6rem,9rem)_1fr] gap-x-3 gap-y-2", className)}>
       {items.map(([label, value]) => <div key={label} className="contents"><dt className="text-muted">{label}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{value}</dd></div>)}
     </dl>
   );

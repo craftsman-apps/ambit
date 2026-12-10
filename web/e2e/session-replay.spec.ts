@@ -61,7 +61,7 @@ test("the timeline is in time order; a model step shows its tokens; a refused st
   await expect(failed).toContainText("check for personal data failed");
   await open(page, `${MODEL}?all=0`);
   await expect(steps(page).first().getByTestId("step-tokens")).toContainText("18,000 in · 380 out tokens");
-  await expect(steps(page).first()).toContainText("request 20.5 KB");
+  await expect(steps(page).first()).toContainText("request 20.5 KiB");
   await expect(steps(page).first()).toContainText("1.5 s");
   await expect(steps(page).filter({ hasText: "Refused · 429" })).toContainText("group's dollars limit per day");
 });
@@ -256,4 +256,54 @@ test("a bar with a tiny part keeps every part visible", async ({ page }) => {
   await open(page, `/sessions/agent-run/${b64("batch-agent")}/2026-12-06T12:00:00.000123456Z?all=0`, { long: true });
   const widths = await page.getByTestId("replay-facts").getByRole("img", { name: /of 2,000 steps$/ }).first().locator("i").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().width));
   expect(widths.every((w) => w >= 2.9)).toBe(true);
+});
+
+test("a session of a call that names nobody: its card opens the replay at the address with _ and shows the steps", async ({ page }) => {
+  await open(page, "/sessions", { unnamed: true });
+  const link = page.getByRole("link", { name: "Unknown caller", exact: true });
+  await expect(link).toBeVisible();
+  await link.click();
+  await expect(page).toHaveURL(/\/sessions\/agent-run\/_\/2026-12-07T00(:|%3A)30(:|%3A)00\./);
+  await expect(page.getByRole("heading", { level: 1, name: "Unknown caller" })).toBeVisible();
+  await expect(steps(page)).toHaveCount(1);
+  await page.reload(); // the address alone gives the same replay
+  await expect(page.getByRole("heading", { level: 1, name: "Unknown caller" })).toBeVisible();
+  await expect(steps(page)).toHaveCount(1);
+});
+
+test("Esc that closes a menu tooltip or layer does not leave the replay; the next Esc does", async ({ page }) => {
+  await open(page, "/sessions", {}, { width: 1040, height: 800 }); // at this width the menu is a rail with tooltips and layers
+  await page.getByTestId("session-link").first().click();
+  await expect(page.getByTestId("session-replay")).toBeVisible();
+  const url = page.url();
+  const rail = page.getByRole("navigation").getByRole("button", { name: /^Evidence/ });
+  await rail.hover();
+  await expect(page.getByRole("tooltip")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  expect(page.url()).toBe(url);
+  await rail.click();
+  await expect(page.locator("#menu-layer")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#menu-layer")).toHaveCount(0);
+  expect(page.url()).toBe(url);
+  await page.mouse.move(600, 600); // no tooltip any more (the button has the focus again, which shows it)
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("sessions")).toBeVisible(); // nothing else was open: Esc leaves the replay
+});
+
+test("the steps keep their place when the filter or the switch changes the list (a stable key, not the index)", async ({ page }) => {
+  await open(page, MODEL);
+  const models = steps(page).filter({ has: page.getByText("Model", { exact: true }) });
+  await expect(models.nth(1)).toBeVisible();
+  const before = await steps(page).evaluateAll((els) => els.findIndex((e) => e.querySelector("[data-testid=step-what]")?.textContent?.startsWith("Model")));
+  expect(before).toBe(0);
+  const index = await steps(page).evaluateAll((els) => els.map((e, i) => (e.querySelector("[data-testid=step-what]")?.textContent?.startsWith("Model") ? i : -1)).filter((i) => i >= 0)[1]);
+  expect(index).toBeGreaterThan(1); // with the tool calls in between, the second model step is not the second step of the list
+  await models.nth(1).evaluate((el) => { (el as HTMLElement & { __kept?: number }).__kept = 1; });
+  await filter(page, "model").click(); // now it is the second step of the list: another index, the same key
+  const kept = await steps(page).nth(1).evaluate((el) => (el as HTMLElement & { __kept?: number }).__kept);
+  expect(kept).toBe(1); // the same element, not a new one: a content panel that is open in it (P6) stays open
 });

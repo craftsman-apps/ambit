@@ -156,6 +156,17 @@ test("text only: a tool or agent name that holds HTML is shown as text and does 
   expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
 });
 
+test("the card fields could not be read: the cards stay, the page says so once, and a missing count is not shown as zero", async ({ page }) => {
+  await open(page, { noCard: true });
+  await expect(page.getByTestId("sessions-card-missing")).toHaveCount(1);
+  await expect(page.getByTestId("sessions-card-missing")).toContainText("could not be read just now");
+  await expect(cards(page)).toHaveCount(6);
+  await expect(card(page, "release-bot", "Agent · Client session")).toContainText("2026-12-07 09:14:02 → 09:49:41"); // no program, no mode: the older words
+  await expect(page.getByTestId("spark")).toHaveCount(0); // no calls over time
+  await expect(page.getByText(/masked|withheld|injection found|compressed/)).toHaveCount(0);
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+});
+
 test("keyboard: Tab reaches the controls and then the cards; Enter opens a card; Esc returns focus to it", async ({ page }) => {
   await open(page);
   await expect(cards(page)).toHaveCount(6);

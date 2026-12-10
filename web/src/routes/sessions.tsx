@@ -6,6 +6,7 @@ import { Shell } from "@/components/shell";
 import { Button } from "@/components/ui/button";
 import { Badge, LockBadge, MiniBar, MiniColumns, Swatch, Vz } from "@/components/viz";
 import { useSessions } from "@/lib/sessions-data";
+import { forbiddenText } from "@/lib/detail";
 import { keyShaped } from "@/lib/usage";
 import {
   GROUPS, OUTCOMES, PAGE, PERIODS, csvQuery, groupLabel, guardWords, isWide, length, listSearch, ms, num, opened, range, readCard, readList, replayParams, sourceWords, valueLabel, whoWords,
@@ -44,7 +45,7 @@ export function SessionsPage() {
           <h1 className="text-h1 font-semibold tracking-tight">Sessions</h1>
           <p className="text-muted">Calls grouped into sessions. A client session ID is used when the client sends one; otherwise 30 minutes without calls ends a session. All times are UTC. No content is shown here.</p>
         </div>
-        {me && !admin ? <p role="alert" data-testid="sessions-forbidden">Only admins can see Sessions.</p> : (
+        {me && !admin ? <p role="alert" data-testid="sessions-forbidden">{forbiddenText("Sessions")}</p> : (
           <>
             <Controls st={state} set={set} setNamed={setNamed} />
             <Problems items={named} />
@@ -117,6 +118,7 @@ function List({ res, st, set }: { res: ReturnType<typeof useSessions>; st: ListS
   return (
     <>
       {a.filling && <p role="status" className="rounded-md border border-warn bg-warn-soft p-2.5" data-testid="sessions-filling">Older calls are still being copied into the sessions table, so earlier sessions may be missing for now.</p>}
+      {a.cardFieldsMissing && <p role="status" className="rounded-md border border-warn bg-warn-soft p-2.5" data-testid="sessions-card-missing">Some details of these sessions could not be read just now: who the agent acts for, the guard counts and the calls over time. The cards do not show them, and a missing number does not mean zero. The sessions, their times and their counts are complete. Reload the page to try again.</p>}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-small text-muted" aria-label="Colour key">
         <span><Swatch tone="model" />model call</span><span><Swatch tone="tool" />tool call</span><span><Swatch tone="bad" />refused</span><span><Swatch tone="warn" />failed</span>
         {rows.length > 0 && <span data-testid="sessions-scale">Bars are scaled to the largest session on this page: {num(max.steps)} calls, {length(max.dur)}, {num(max.tokens)} tokens.</span>}

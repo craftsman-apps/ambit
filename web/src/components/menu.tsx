@@ -88,7 +88,8 @@ function Tip({ text, children }: { text: string; children: ReactNode }) {
   };
   useEffect(() => {
     if (!at) return;
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setAt(null);
+    // preventDefault says "this Esc was used": a page that leaves on Esc (the Session replay) leaves it alone.
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); setAt(null); } };
     document.addEventListener("keydown", esc);
     return () => document.removeEventListener("keydown", esc);
   }, [at]);
@@ -274,6 +275,7 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
     // Esc closes a layer wherever the focus is (WCAG 1.4.13); focus goes back to the button only when it was in the menu.
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      e.preventDefault(); // this Esc closed the layer: a page that leaves on Esc (the Session replay) leaves it alone
       if (nav.current?.contains(document.activeElement)) buttons.current[layer.sec]?.focus();
       setLayer(null);
     };

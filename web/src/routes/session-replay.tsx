@@ -1,15 +1,16 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { ApiError, useMe } from "@/api";
-import { Crumbs, DetailSkeleton, ErrorWithRetry, TitleHeading } from "@/components/detail";
+import { Crumbs, DetailSkeleton, ErrorWithRetry, Facts, TitleHeading } from "@/components/detail";
 import { Shell } from "@/components/shell";
 import { Button } from "@/components/ui/button";
 import { Badge, LockBadge, MiniBar, Strip, Swatch } from "@/components/viz";
 import { useSession } from "@/lib/sessions-data";
 import { forbiddenText } from "@/lib/detail";
+import { bytes } from "@/lib/savings";
 import {
-  FILTERS, bytes, counts, groupLabel, guardBadges, length, logPercent, matches, ms, num, opened, outcomeWords, range, readAll, readReplay, refusalWords, replayApi, sinceStart,
-  sourceWords, stepKind, stepWhat, strip, took, valueLabel, withheldWords, isModel, isRefused, isFailed,
+  FILTERS, counts, groupLabel, guardBadges, length, logPercent, matches, ms, num, opened, outcomeWords, range, readAll, readReplay, refusalWords, replayApi, sinceStart,
+  sourceWords, stepKeys, stepKind, stepWhat, strip, took, valueLabel, withheldWords, isModel, isRefused, isFailed,
   type Step, type StepFilter,
 } from "@/lib/sessions";
 
@@ -49,15 +50,16 @@ export function SessionReplayPage() {
   }, [badAll]); // eslint-disable-line react-hooks/exhaustive-deps
   const res = useSession(replay, all, admin);
   const listSearch = (() => { try { return JSON.parse(opened.list || "{}"); } catch { return {}; } })();
-  // Esc leaves the replay as Back does, and the card that was opened gets the focus on the list.
+  // Esc leaves the replay as Back does, and the card that was opened gets the focus on the list. An Esc that something else used (the menu
+  // closes a layer or a tooltip with it, a drawer or a dialog too) calls preventDefault on the way up; this listener is on window, after them.
   useEffect(() => {
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || /^(INPUT|SELECT|TEXTAREA)$/.test((e.target as HTMLElement).tagName)) return;
       opened.address = apiAddr;
       if (fromList.current) window.history.back(); else navigate({ to: "/sessions", search: listSearch });
     };
-    document.addEventListener("keydown", esc);
-    return () => document.removeEventListener("keydown", esc);
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
   }, [apiAddr]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const name = replay ? valueLabel(replay.group, replay.value) : "Session";
@@ -100,7 +102,8 @@ function Replay({ a, seg, all, busy, setAll }: { a: Answer; seg: string; all: bo
   const tin = own.reduce((n, s) => n + s.inputTokens, 0), tout = own.reduce((n, s) => n + s.outputTokens, 0);
   const cs = own.find((s) => s.clientSession)?.clientSession;
   const c = counts(a.steps);
-  const list = a.steps.filter((s) => matches(filter, s));
+  const keys = stepKeys(a.steps); // computed on all steps: a filter or the switch does not change the key of a step
+  const list = a.steps.map((s, i) => ({ s, key: keys[i] })).filter((x) => matches(filter, x.s));
   const maxMs = Math.max(0, ...a.steps.map((s) => s.durationMs)), maxTok = Math.max(0, ...a.steps.map((s) => s.inputTokens + s.outputTokens));
   const segs = strip(a.steps);
   const title = valueLabel(a.group, a.value);
@@ -120,17 +123,19 @@ function Replay({ a, seg, all, busy, setAll }: { a: Answer; seg: string; all: bo
         <p className="text-muted">{groupLabel(a.group)} · {sourceWords(head?.sessionSource ?? "")}{cs && <> <code className="font-mono text-small">{cs}</code></>}</p>
       </header>
 
-      <dl className="grid grid-cols-[minmax(5rem,8rem)_1fr] gap-x-3 gap-y-2 rounded-md border border-line bg-surface p-3" data-testid="replay-facts">
-        <Row k="Time (UTC)"><span className="font-mono">{range(a.start, a.end)}</span> ({length(dur)})</Row>
-        <Row k="Steps"><span data-testid="replay-steps">{num(own.length)}: {num(m)} model calls, {num(t)} tool calls</span>
-          <MiniBar className="mt-1 max-w-md" parts={[{ value: m, tone: "model" }, { value: t, tone: "tool" }]} max={own.length} label={`${num(m)} model calls, ${num(t)} tool calls of ${num(own.length)} steps`} /></Row>
-        <Row k="Outcome"><span><span className={refused ? "font-medium text-bad" : ""}>{num(refused)} refused</span>, <span className={failed ? "text-warn" : ""}>{num(failed)} failed</span>{would > 0 && <>, <span className="text-warn">{num(would)} would be refused (audit-only mode)</span></>}, {num(ok)} OK</span>
-          <MiniBar className="mt-1 max-w-md" parts={[{ value: ok, tone: "model" }, { value: would, tone: "quiet" }, { value: refused, tone: "bad" }, { value: failed, tone: "warn" }]} max={own.length} label={`${num(ok)} OK, ${would > 0 ? `${num(would)} would be refused, ` : ""}${num(refused)} refused, ${num(failed)} failed of ${num(own.length)} steps`} /></Row>
-        <Row k="Tokens">{tin + tout > 0 ? <><span data-testid="replay-tokens">{num(tin)} in · {num(tout)} out</span>
-          <MiniBar className="mt-1 max-w-md" parts={[{ value: tin, tone: "model" }, { value: tout, tone: "tool" }]} max={tin + tout} label={`${num(tin)} input and ${num(tout)} output tokens`} /></> : "None: no model calls"}</Row>
-        <Row k="Who">{[head?.agent && `Agent ${head.agent}`, head?.email && head.email].filter(Boolean).join(" · ") || "Unknown caller"}</Row>
-        <Row k="Called with">{[identityWords[head?.identity ?? ""] ?? "", head?.keyId && `key ${head.keyId}`, head?.ingress && `${head.ingress} entrance`].filter(Boolean).join(" · ") || "No credential"}</Row>
-      </dl>
+      <div className="rounded-md border border-line bg-surface p-3" data-testid="replay-facts">
+        <Facts className="mb-0" items={[
+          ["Time (UTC)", <><span className="font-mono">{range(a.start, a.end)}</span> ({length(dur)})</>],
+          ["Steps", <><span data-testid="replay-steps">{num(own.length)}: {num(m)} model calls, {num(t)} tool calls</span>
+            <MiniBar className="mt-1 max-w-md" parts={[{ value: m, tone: "model" }, { value: t, tone: "tool" }]} max={own.length} label={`${num(m)} model calls, ${num(t)} tool calls of ${num(own.length)} steps`} /></>],
+          ["Outcome", <><span><span className={refused ? "font-medium text-bad" : ""}>{num(refused)} refused</span>, <span className={failed ? "text-warn" : ""}>{num(failed)} failed</span>{would > 0 && <>, <span className="text-warn">{num(would)} would be refused (audit-only mode)</span></>}, {num(ok)} OK</span>
+            <MiniBar className="mt-1 max-w-md" parts={[{ value: ok, tone: "model" }, { value: would, tone: "quiet" }, { value: refused, tone: "bad" }, { value: failed, tone: "warn" }]} max={own.length} label={`${num(ok)} OK, ${would > 0 ? `${num(would)} would be refused, ` : ""}${num(refused)} refused, ${num(failed)} failed of ${num(own.length)} steps`} /></>],
+          ["Tokens", <>{tin + tout > 0 ? <><span data-testid="replay-tokens">{num(tin)} in · {num(tout)} out</span>
+            <MiniBar className="mt-1 max-w-md" parts={[{ value: tin, tone: "model" }, { value: tout, tone: "tool" }]} max={tin + tout} label={`${num(tin)} input and ${num(tout)} output tokens`} /></> : "None: no model calls"}</>],
+          ["Who", <>{[head?.agent && `Agent ${head.agent}`, head?.email && head.email].filter(Boolean).join(" · ") || "Unknown caller"}</>],
+          ["Called with", <>{[identityWords[head?.identity ?? ""] ?? "", head?.keyId && `key ${head.keyId}`, head?.ingress && `${head.ingress} entrance`].filter(Boolean).join(" · ") || "No credential"}</>],
+        ]} />
+      </div>
 
       {/* P6: the lock notice of the capture window (scope, who started it, delete date) renders here. */}
 
@@ -173,7 +178,7 @@ function Replay({ a, seg, all, busy, setAll }: { a: Answer; seg: string; all: bo
       {list.length === 0 ? <p className="mt-3 text-muted" data-testid="replay-no-steps">No steps match this filter.</p> : (
         <ol aria-label="Steps in order" data-testid="timeline"
           className="relative mt-3 pl-[18px] before:absolute before:bottom-2 before:left-[5px] before:top-2 before:w-0.5 before:bg-line before:content-['']">
-          {list.slice(0, shown).map((s, i) => <StepItem key={s.time + i + s.callId} s={s} start={a.start} maxMs={maxMs} maxTok={maxTok} />)}
+          {list.slice(0, shown).map((x) => <StepItem key={x.key} s={x.s} start={a.start} maxMs={maxMs} maxTok={maxTok} />)}
         </ol>
       )}
       <p className="mt-1 text-small text-muted">Mini bars in a step: time taken on the same log scale as above (longest {took(maxMs)}); tokens up to {num(maxTok)}, input in blue and output in teal.</p>
@@ -184,8 +189,6 @@ function Replay({ a, seg, all, busy, setAll }: { a: Answer; seg: string; all: bo
     </div>
   );
 }
-
-const Row = ({ k, children }: { k: string; children: ReactNode }) => <div className="contents"><dt className="text-muted">{k}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{children}</dd></div>;
 
 const dot: Record<string, string> = {
   model: "before:border-viz-1-edge", tool: "before:rounded-sm before:border-viz-2-edge", bad: "before:border-viz-bad-edge before:bg-viz-bad", warn: "before:border-viz-warn-edge before:bg-viz-warn",

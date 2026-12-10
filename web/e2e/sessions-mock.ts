@@ -7,7 +7,7 @@ import type { Page, Route } from "@playwright/test";
 type Step = Record<string, any>;
 export type MockState = {
   me?: object; listStatus?: number; replayStatus?: number; listDelayMs?: number; empty?: boolean; filling?: boolean;
-  captured?: boolean; old?: boolean; evil?: boolean; keyName?: boolean; wouldRefuse?: boolean; many?: boolean; long?: boolean; hostile?: boolean; odd?: boolean; // extra sessions: 2,000 steps; a tool name that holds HTML; a name with + @ / and Unicode
+  captured?: boolean; old?: boolean; noCard?: boolean; unnamed?: boolean; evil?: boolean; keyName?: boolean; wouldRefuse?: boolean; many?: boolean; long?: boolean; hostile?: boolean; odd?: boolean; // extra sessions: 2,000 steps; a tool name that holds HTML; a name with + @ / and Unicode
   steps?: Step[];
 };
 
@@ -66,7 +66,9 @@ const odd = (): Step[] => [mk({ time: iso(Date.UTC(2026, 11, 7, 4, 0, 0)), actor
 const keyName = (): Step[] => [mk({ time: iso(Date.UTC(2026, 11, 7, 3, 0, 0)), kind: "mcp", actor: "key-tool-agent", agent: "key-tool-agent", server: "wiki", tool: "ambit_abcdefghijklmnopqrstuvwxyz", clientSession: "bbbbbbbbbbbbbbbb", sessionSource: "client", provider: "", model: "", callId: "c-k" })];
 const would = (): Step[] => [mk({ time: iso(Date.UTC(2026, 11, 7, 2, 0, 0)), actor: "audit-only-agent", agent: "audit-only-agent", clientSession: "cccccccccccccccc", sessionSource: "client", outcome: "would-refuse" })];
 const many = (): Step[] => Array.from({ length: 101 }, (_, i) => mk({ time: iso(Date.UTC(2026, 11, 7, 1, 0, 0) + i * 1000), actor: "many-agent", agent: "many-agent", clientSession: "dddddddddddddddd", sessionSource: "client" }));
-export const world = (s: MockState = {}): Step[] => s.steps ?? [...(s.keyName ? keyName() : []), ...(s.wouldRefuse ? would() : []), ...(s.many ? many() : []),...releaseBot(), ...opsPerson(), ...triage(), ...codex(), ...(s.long ? long() : []), ...(s.hostile ? hostile() : []), ...(s.odd ? odd() : [])];
+// A call that names nobody (no person, no key, no agent): its group value is "" (the address has _ for it).
+const unnamed = (): Step[] => [mk({ time: iso(Date.UTC(2026, 11, 7, 0, 30, 0)), actor: "", actorKind: "none", email: "", keyId: "", agent: "", identity: "", durationMs: 30, inputTokens: 5, outputTokens: 1 })];
+export const world = (s: MockState = {}): Step[] => s.steps ?? [...(s.unnamed ? unnamed() : []), ...(s.keyName ? keyName() : []), ...(s.wouldRefuse ? would() : []), ...(s.many ? many() : []),...releaseBot(), ...opsPerson(), ...triage(), ...codex(), ...(s.long ? long() : []), ...(s.hostile ? hostile() : []), ...(s.odd ? odd() : [])];
 
 const valueOf = (by: string, s: Step) => ({ "agent-run": s.actor, person: s.email, agent: s.agent, key: s.keyId, provider: s.provider, server: s.server, tool: s.kind === "mcp" ? `${s.server} · ${s.tool}` : " · ", "client-session": s.clientSession }[by] ?? "");
 const t = (s: Step) => Date.parse(s.time);
@@ -120,9 +122,10 @@ export function answer(s: MockState, steps: Step[], u: URL): Answer | undefined 
       .filter((x) => !text || x.steps.some((y) => [y.email, y.agent, y.keyId, y.server, y.tool, y.model].join("\n").toLowerCase().includes(text))).map(rowOf);
     rows = rows.sort((a, b) => (a.end < b.end ? 1 : a.end > b.end ? -1 : 0));
     if (s.old) rows = rows.map((r) => { const { inputTokens, outputTokens, ingress, agent, agentMode, person, platform, clientProgram, guard, calls, ...rest } = r; return rest as typeof r; }); // an API from before the card fields
+    if (s.noCard) rows = rows.map((r) => { const { agent, agentMode, person, platform, clientProgram, guard, calls, ...rest } = r; return rest as typeof r; }); // the console could not read the card fields of the page
     if (s.evil) rows = rows.map((r) => (r.value === "release-bot" ? { ...r, platform: "<img src=x onerror=window.__xss=1>", agentMode: "person", person: "<b>x</b>@corp.example", clientProgram: "<script>alert(1)</script>" } : r));
     if (s.captured && rows[0]) rows[0] = { ...rows[0], captured: true }; // P5, P6: the API says a capture window covered the session
-    return { status: 200, body: { period: { from: "2026-12-06T12:00:00.000000000Z", to: "2026-12-08T12:00:00.000000000Z" }, by, outcome, limit, offset, hasMore: rows.length > offset + limit, since: "2026-11-10T00:00:00.000000000Z", filling: !!s.filling, sessions: rows.slice(offset, offset + limit) } };
+    return { status: 200, body: { period: { from: "2026-12-06T12:00:00.000000000Z", to: "2026-12-08T12:00:00.000000000Z" }, by, outcome, limit, offset, hasMore: rows.length > offset + limit, since: "2026-11-10T00:00:00.000000000Z", filling: !!s.filling, ...(s.noCard ? { cardFieldsMissing: true } : {}), sessions: rows.slice(offset, offset + limit) } };
   }
   const m = p.match(/^\/api\/sessions\/([^/]+)\/([^/]+)\/([^/]+)$/);
   if (m) {

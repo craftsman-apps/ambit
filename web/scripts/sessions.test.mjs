@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   barPercent, logPercent, stripWeight, strip, readList, listSearch, readReplay, decodeValue, sinceStart, length, took, matches, counts, outcomeWords, refusalWords,
-  guardBadges, valueLabel, sourceWords, replayParams, range, programName, whoWords, readCard, guardWords, BUCKETS,
+  guardBadges, valueLabel, sourceWords, replayParams, range, programName, whoWords, readCard, guardWords, BUCKETS, stepKeys,
 } from "../src/lib/sessions.ts";
 
 const step = (o = {}) => ({ time: "2026-12-07T09:14:02.000000000Z", kind: "llm", outcome: "ok", refusal: "", limit: "", status: "200", mcpErrorCode: 0, promptGuard: "", durationMs: 100, inputTokens: 0, outputTokens: 0,
@@ -116,7 +116,28 @@ test("a refused step has its reason in words; a failed one its error; the guard 
   assert.match(refusalWords(step({ outcome: "refused", refusal: "no-rule" })), /No access rule/);
   assert.match(refusalWords(step({ outcome: "refused", limit: "group:dollars:day" })), /group's dollars limit per day/);
   assert.equal(refusalWords(step()), undefined);
-  assert.deepEqual(guardBadges(step({ promptGuard: "mask", guard: { masking: { count: 2 }, withheld: { reason: "masking-failed" } } })), ["prompt guard: mask", "2 masked", "withheld: masking-failed"]);
+  assert.deepEqual(guardBadges(step({ promptGuard: "mask", guard: { masking: { count: 2 }, withheld: { reason: "masking-failed" } } })), ["prompt guard: masked text in it", "2 masked", "withheld: masking-failed"]);
+});
+test("the words of a refusal, a limit and the guard are the Audit page's words (one source: audit-call.ts)", () => {
+  assert.equal(refusalWords(step({ outcome: "refused", limit: "user:requests:minute" })), "The person's requests limit per minute was reached");
+  assert.equal(refusalWords(step({ outcome: "refused", limit: "group:dollars:day,user:dollars:day" })), "The group's dollars limit per day or The person's dollars limit per day was reached");
+  assert.deepEqual(guardBadges(step({ guard: { injection: { action: "rejected", rules: [] } } })), ["injection refused"]);
+  assert.deepEqual(guardBadges(step({ guard: { injection: { action: "found", rules: [] } } })), ["injection found"]);
+  assert.deepEqual(guardBadges(step({ promptGuard: "reject" })), ["prompt guard: refused the request"]);
+  assert.deepEqual(guardBadges(step({ promptGuard: "audit" })), ["prompt guard: would have refused it (audit-only mode)"]);
+  assert.deepEqual(guardBadges(step({ promptGuard: "strange" })), ["prompt guard: strange"]); // a word the page does not know is shown as it came
+  assert.deepEqual(guardBadges(step({ promptGuard: "constructor", guard: { injection: { action: "toString", rules: [] } } })), ["prompt guard: constructor", "injection toString"]); // names of Object are not words
+  assert.deepEqual(guardBadges(step({ promptGuard: "allow" })), []);
+});
+test("stepKeys: one stable key for each step; the same step has the same key when the filter or the switch changes the list", () => {
+  const a = step({ time: "2026-12-07T09:14:02.000000001Z", callId: "c_1" }), b = step({ time: "2026-12-07T09:14:02.000000002Z", callId: "c_2" });
+  const twin1 = step({ time: "2026-12-07T09:14:03.000000000Z" }), twin2 = step({ time: "2026-12-07T09:14:03.000000000Z" }); // no call ID, same time: still two keys
+  const all = [a, twin1, b, twin2];
+  const k = stepKeys(all);
+  assert.equal(new Set(k).size, 4);
+  assert.deepEqual(stepKeys([a, b]).map((x, i) => x === k[[0, 2][i]]), [true, true]); // a filtered list: the keys of a and b do not move
+  assert.deepEqual(stepKeys([b, a]), [k[2], k[0]]);
+  assert.deepEqual(stepKeys([]), []);
 });
 
 // ---- The card fields (the list answer of 0.8.0 P3) ----
@@ -149,7 +170,7 @@ test("whoWords: an agent says whom it acts for; others keep their kind", () => {
 
 test("readCard: an answer without the card fields gives empty values, never a missing number", () => {
   const old = readCard({ tokens: 10 });
-  assert.deepEqual(old, { input: 0, output: 0, split: false, ingress: "", guard: { masked: 0, withheld: 0, injection: 0, compressed: 0 }, calls: null });
+  assert.deepEqual(old, { input: 0, output: 0, split: false, ingress: "", guard: null, calls: null }); // no guard counts: not "no guard action"
   const full = readCard({ inputTokens: 1200, outputTokens: 34, ingress: "public", guard: { masked: 1, withheld: 0, injection: 2, compressed: 0 }, calls: [4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] });
   assert.equal(full.split, true); assert.equal(full.input, 1200); assert.equal(full.ingress, "public"); assert.equal(full.calls.length, BUCKETS);
   assert.equal(readCard({ ingress: "elsewhere" }).ingress, ""); // only the two entrances
@@ -157,7 +178,8 @@ test("readCard: an answer without the card fields gives empty values, never a mi
   assert.deepEqual(readCard({ calls: [1, -2, "x", ...Array(9).fill(0)] }).calls.slice(0, 3), [1, 0, 0]);
 });
 
-test("guardWords: one phrase for each kind that acted, with the count and the word 'call'", () => {
+test("guardWords: nothing for counts that were not sent, one phrase for each kind that acted, with the count and the word 'call'", () => {
+  assert.deepEqual(guardWords(null), []);
   assert.deepEqual(guardWords({ masked: 0, withheld: 0, injection: 0, compressed: 0 }), []);
   assert.deepEqual(guardWords({ masked: 1, withheld: 3, injection: 1, compressed: 1200 }),
     ["1 call masked", "3 calls withheld", "1 call with an injection found", "1,200 calls compressed"]);

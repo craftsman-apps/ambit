@@ -3,7 +3,7 @@
 // and the words for a step. The pages show metadata only: there is no content in these answers. Relative imports end in .ts
 // because `node --test` cannot resolve the @/ alias.
 import { keyShaped } from "./usage.ts";
-import { refusalText, withheldText } from "./audit-call.ts";
+import { guardText, injectionTag, limitText, refusalText, withheldText } from "./audit-call.ts";
 
 // ---- The answers of the API ----
 
@@ -11,7 +11,7 @@ export type SessionRow = {
   group: string; value: string; address: string; actorKind: "agent" | "key" | "person" | "none" | string; start: string; end: string;
   steps: number; modelCalls: number; toolCalls: number; refused: number; failed: number; tokens: number; servers: string[]; models: string[];
   source: "client" | "mcp" | "" | string;
-  captured?: boolean; // content capture (P5, P6): set by the API when a window covered the session. Absent today: no lock is drawn
+  captured?: boolean; // content was stored for this call (one meaning in P2, P6 and P7); on a session, for at least one of its calls. Absent today: no lock is drawn
   // The card fields (0.8.0 P3, additive in the API): the token split, the entrance, who the agent is, the client program, what the guard did and
   // the calls over the time of the session. An older console does not send them: readCard fills the empty values.
   inputTokens?: number; outputTokens?: number; ingress?: "private" | "public" | string;
@@ -21,6 +21,7 @@ export type SessionRow = {
 export type SessionGuard = { masked: number; withheld: number; injection: number; compressed: number };
 export type SessionsAnswer = {
   period: { from: string; to: string }; by: string; outcome: string; limit: number; offset: number; hasMore: boolean; since: string; filling: boolean; sessions: SessionRow[];
+  cardFieldsMissing?: boolean; // the console could not read the card fields of this page (who, guard counts, calls over time): the cards do not show them
 };
 export type StepGuard = {
   masking?: { count: number }; withheld?: { reason: string }; injection?: { action: string; rules: string[] };
@@ -31,7 +32,7 @@ export type Step = {
   clientSession: string; sessionSource: string; provider: string; model: string; router: string; server: string; tool: string;
   outcome: "ok" | "refused" | "failed" | "would-refuse" | "other" | string; refusal: string; limit: string; status: string; mcpErrorCode: number; promptGuard: string;
   durationMs: number; inputTokens: number; outputTokens: number; requestBytes: number; callId: string; spanId: string; inSession?: boolean; guard?: StepGuard;
-  captured?: boolean; // P6
+  captured?: boolean; // content was stored for this call (P5, P6, P7)
 };
 export type SessionAnswer = { group: string; value: string; start: string; end: string; all: boolean; truncated: boolean; steps: Step[] };
 
@@ -152,7 +153,6 @@ export function length(ms: number): string {
   const h = Math.floor(m / 60), mm = m % 60;
   return mm ? `${h} h ${mm} min` : `${h} h`;
 }
-export const bytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 // The API's time has nanoseconds: Date keeps milliseconds, which is enough to show and to subtract.
 export const ms = (t: string) => Date.parse(t);
 export const utcDay = (t: string) => t.slice(0, 10);
@@ -187,11 +187,11 @@ export const BUCKETS = 12;
 export function readCard(r: SessionRow) {
   const input = Number(r.inputTokens ?? 0), output = Number(r.outputTokens ?? 0);
   const split = r.inputTokens !== undefined || r.outputTokens !== undefined;
-  const g = r.guard ?? { masked: 0, withheld: 0, injection: 0, compressed: 0 };
+  const g = r.guard ?? null; // no counts (an older console, or the card fields could not be read) is not "the guard did nothing"
   const calls = Array.isArray(r.calls) && r.calls.length === BUCKETS ? r.calls.map((n) => Math.max(0, Number(n) || 0)) : null;
   return { input, output, split, ingress: r.ingress === "public" || r.ingress === "private" ? r.ingress : "", guard: g, calls };
 }
-export const guardWords = (g: SessionGuard): string[] => [
+export const guardWords = (g: SessionGuard | null): string[] => !g ? [] : [
   g.masked > 0 && `${g.masked.toLocaleString("en-US")} ${g.masked === 1 ? "call" : "calls"} masked`,
   g.withheld > 0 && `${g.withheld.toLocaleString("en-US")} ${g.withheld === 1 ? "call" : "calls"} withheld`,
   g.injection > 0 && `${g.injection.toLocaleString("en-US")} ${g.injection === 1 ? "call" : "calls"} with an injection found`,
@@ -232,7 +232,7 @@ export function outcomeWords(s: Step): string {
 export function refusalWords(s: Step): string | undefined {
   if (s.outcome !== "refused" && s.outcome !== "would-refuse") return undefined;
   if (s.refusal) return refusalText[s.refusal] ?? s.refusal;
-  if (s.limit) return s.limit.split(",").map((l) => { const [scope, unit, win] = l.split(":"); return `${scope === "group" ? "The group's" : "The person's"} ${unit} limit per ${win} was reached`; }).join(" or ");
+  if (s.limit) return `${limitText(s)} was reached`;
   if (s.promptGuard === "reject") return "The prompt guard refused the request";
   if (s.guard?.injection?.action === "rejected") return `The injection guard refused the result${s.guard.injection.rules.length ? `: ${s.guard.injection.rules.join(", ")}` : ""}`;
   return undefined;
@@ -243,12 +243,25 @@ export const withheldWords = (reason: string) => withheldText[reason] ?? `The gu
 // Guard badges of a step: short words, each a fact the API gave (counts and names, never content).
 export function guardBadges(s: Step): string[] {
   const g = s.guard, out: string[] = [];
-  if (s.promptGuard && s.promptGuard !== "allow") out.push(`prompt guard: ${s.promptGuard}`);
+  if (s.promptGuard && s.promptGuard !== "allow") out.push(`prompt guard: ${(Object.hasOwn(guardText, s.promptGuard) ? guardText[s.promptGuard] : s.promptGuard).toLowerCase()}`);
   if (g?.masking) out.push(`${g.masking.count} masked`);
   if (g?.withheld) out.push(`withheld: ${g.withheld.reason}`);
-  if (g?.injection) out.push(`injection ${g.injection.action}`);
+  if (g?.injection) out.push((Object.hasOwn(injectionTag, g.injection.action) ? injectionTag[g.injection.action as keyof typeof injectionTag].text : `injection ${g.injection.action}`));
   if (g?.compression) out.push("compressed");
   return out;
+}
+
+// One key for each step, for the list of the timeline: the same step has the same key when the filter or the switch changes the list (the
+// index would move it), so a panel that is open inside a step (P6) stays open. A call ID or span ID names it; steps that have neither and the
+// same time (the time has nanoseconds) are told apart by their order among the same.
+export function stepKeys(steps: Step[]): string[] {
+  const seen = new Map<string, number>();
+  return steps.map((s) => {
+    const base = `${s.time}|${s.kind}|${s.callId}|${s.spanId ?? ""}`;
+    const n = seen.get(base) ?? 0;
+    seen.set(base, n + 1);
+    return n ? `${base}#${n}` : base;
+  });
 }
 
 // ---- The strip: every step is one segment, in order ----

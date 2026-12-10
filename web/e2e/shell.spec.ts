@@ -68,7 +68,7 @@ test.describe("menu: sections and pages", () => {
     await expect(menu(page).locator("button[aria-pressed]")).toHaveText([/^Govern/, /^Evidence/, /^You/, /^Settings/]);
     await expect(pages(page)).toHaveText([/^Overview/, /^Models/, /^Access rules/, /^MCP servers/, /^Budgets/]);
     await section(page, "Evidence").click();
-    await expect(pages(page)).toHaveText(["Audit", "Usage", "Savings"]);
+    await expect(pages(page)).toHaveText(["Audit", "Sessions", "Usage", "Savings"]);
     await section(page, "You").click();
     await expect(pages(page)).toHaveText(["My connections", "My keys", "Agents"]);
     await section(page, "Settings").click();
@@ -477,7 +477,7 @@ test.describe("menu: layers (rail only)", () => {
     const layer = page.locator("#menu-layer");
     await expect(layer).toBeVisible();
     await expect(button).toHaveAttribute("aria-expanded", "true");
-    await expect(layer.getByRole("link")).toHaveText(["Audit", "Usage", "Savings"]);
+    await expect(layer.getByRole("link")).toHaveText(["Audit", "Sessions", "Usage", "Savings"]);
     await expect(layer.getByRole("link").first()).toBeFocused();
     // Esc closes it and returns focus to the section button.
     await page.keyboard.press("Escape");
@@ -520,7 +520,7 @@ test.describe("menu: layers (rail only)", () => {
   test("a layer also opens when the pointer rests on a section button, and closes when it leaves", async ({ page }) => {
     await open(page, "/models", TABLET);
     await section(page, "Evidence").hover();
-    await expect(page.locator("#menu-layer").getByRole("link")).toHaveText(["Audit", "Usage", "Savings"]);
+    await expect(page.locator("#menu-layer").getByRole("link")).toHaveText(["Audit", "Sessions", "Usage", "Savings"]);
     await page.mouse.move(700, 400);
     await expect(page.locator("#menu-layer")).toHaveCount(0);
   });

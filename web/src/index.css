@@ -28,6 +28,15 @@
   /* Chart series of the Usage page: five models and "other". Each is 3:1 or more against the surface (non-text contrast);
      the legend and the figures carry the names, so colour is not the only signal. */
   --color-s1: #2563eb; --color-s2: #0e7490; --color-s3: #b45309; --color-s4: #7c3aed; --color-s5: #be185d; --color-s-other: #606a74;
+  /* Sessions and Replay, "Soft ink" (owner decision 2026-12-08): pastel fills, each with an edge token (a darker step of the same
+     hue) that is drawn as a 1px outline, so a low-contrast fill is still 3:1 against the surface. Soft blue = model calls and input
+     tokens, mint teal = tool calls and output tokens, orchid = captured content; pale red = refused, pale amber = failed. The
+     numbers and words next to a mark stay in ink: a mark never carries a number alone, and colour is never the only signal. */
+  --color-viz-1: #91b7fe; --color-viz-2: #74d3b6; --color-viz-capture: #bd89c2; --color-viz-bad: #f89999; --color-viz-warn: #f7d471; --color-viz-quiet: #b7bfc7; --color-viz-track: #e6ebef;
+  --color-viz-1-edge: #3c6ac4; --color-viz-2-edge: #008268; --color-viz-capture-edge: #94509a; --color-viz-bad-edge: #b73f48; --color-viz-warn-edge: #876b01; --color-viz-quiet-edge: #66707a;
+  --color-ok-soft: #e6f3ed;
+  --color-lock: #6d28d9;         /* captured content (P5, P6): text and border */
+  --color-lock-soft: #f1ebfd;
   --radius-md: 4px;
 
   /* Type scale, decided 2026-10-14 (option C). 1rem = 16px. Use as text-body, text-small, text-label, text-h2, text-h1. */
@@ -78,6 +87,9 @@
     --color-warn-soft: #2a2113;
     --color-bad: #ef8578;
     --color-s1: #5b8def; --color-s2: #2dd4bf; --color-s3: #f59e0b; --color-s4: #a78bfa; --color-s5: #f472b6; --color-s-other: #8e99a4;
+    --color-viz-1: #6d97e5; --color-viz-2: #4cac91; --color-viz-capture: #9a639f; --color-viz-bad: #db7678; --color-viz-warn: #d5b455; --color-viz-quiet: #6b727a; --color-viz-track: #262e37;
+    --color-viz-1-edge: #afcbfe; --color-viz-2-edge: #58e7c0; --color-viz-capture-edge: #f8aaff; --color-viz-bad-edge: #ffb4b3; --color-viz-warn-edge: #f3c530; --color-viz-quiet-edge: #c1ccd8;
+    --color-ok-soft: #12261d; --color-lock: #b9a2f5; --color-lock-soft: #1f1a2e;
     color-scheme: dark;
   }
 }
@@ -101,6 +113,9 @@
   --color-warn-soft: #2a2113;
   --color-bad: #ef8578;
   --color-s1: #5b8def; --color-s2: #2dd4bf; --color-s3: #f59e0b; --color-s4: #a78bfa; --color-s5: #f472b6; --color-s-other: #8e99a4;
+  --color-viz-1: #6d97e5; --color-viz-2: #4cac91; --color-viz-capture: #9a639f; --color-viz-bad: #db7678; --color-viz-warn: #d5b455; --color-viz-quiet: #6b727a; --color-viz-track: #262e37;
+  --color-viz-1-edge: #afcbfe; --color-viz-2-edge: #58e7c0; --color-viz-capture-edge: #f8aaff; --color-viz-bad-edge: #ffb4b3; --color-viz-warn-edge: #f3c530; --color-viz-quiet-edge: #c1ccd8;
+  --color-ok-soft: #12261d; --color-lock: #b9a2f5; --color-lock-soft: #1f1a2e;
   color-scheme: dark;
 }
 
@@ -111,6 +126,15 @@ body {
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
+
+/* Marks of the Sessions pages (components/viz.tsx). A mark has a fill and a 1px inset outline in its edge token; --e is set by the colour class. */
+.viz-mark { box-shadow: inset 0 0 0 1px var(--e, transparent); }
+.viz-model { background: var(--color-viz-1); --e: var(--color-viz-1-edge); }
+.viz-tool { background: var(--color-viz-2); --e: var(--color-viz-2-edge); }
+.viz-cap { background: var(--color-viz-capture); --e: var(--color-viz-capture-edge); }
+.viz-bad { background: var(--color-viz-bad); --e: var(--color-viz-bad-edge); }
+.viz-warn { background: var(--color-viz-warn); --e: var(--color-viz-warn-edge); }
+.viz-quiet { background: var(--color-viz-quiet); --e: var(--color-viz-quiet-edge); }
 
 /* Reduced motion: nothing in the console animates except short color changes; those stop too. */
 @media (prefers-reduced-motion: reduce) {

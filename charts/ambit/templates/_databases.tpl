@@ -28,3 +28,6 @@ limits.valkey.external). */}}
 it has a CA file, whatever the endpoint says). */}}
 {{- define "ambit.clickhouse.ca" -}}{{ with .Values.evidence.clickhouse.external }}{{ if and .host .tls .caSecret }}{{ .caSecret }}{{ end }}{{ end }}{{- end -}}
 {{- define "ambit.valkey.ca" -}}{{ with .Values.limits.valkey.external }}{{ if and .address .tls .caSecret }}{{ .caSecret }}{{ end }}{{ end }}{{- end -}}
+
+{{/* "true" when evidence.export.otlp.enabled (the key may be missing: helm upgrade --reuse-values from an older release). */}}
+{{- define "ambit.export.enabled" -}}{{ with (.Values.evidence).export }}{{ with .otlp }}{{ if .enabled }}true{{ end }}{{ end }}{{ end }}{{- end -}}

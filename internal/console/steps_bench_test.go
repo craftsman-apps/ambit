@@ -65,6 +65,20 @@ SELECT toDateTime64(%[1]d, 9, 'UTC') + toIntervalSecond(sec) + toIntervalMillise
 FROM numbers(%[4]d)`, epoch, daySeed, offset, n)
 }
 
+// stepsGuardSeedSQL writes the guard's records for the same slice as stepsSeedSQL: one record (masking, compression, withheld or
+// injection) for about one tool call in nine, with the call's ID and the caller's email, the way the guard writes them (ServiceName
+// "ambit-guard", the kind in ambit.kind). They are not calls: the view does not take them; the card fields read them.
+func stepsGuardSeedSQL(epoch int64, daySeed, offset, n int) string {
+	return fmt.Sprintf(`INSERT INTO otel_logs (Timestamp, ServiceName, LogAttributes)
+WITH number + %[3]d AS i, cityHash64(i, 11) %% 1500 AS u, cityHash64(i, 12) %% 3 AS k, cityHash64(u, k, %[2]d) AS bh,
+     (bh %% 72000) + (cityHash64(i, 13) %% 2700) AS sec, cityHash64(i) AS h,
+     multiIf(u < 1000, concat('user', toString(u), '@example.com'), concat('user', toString(u %% 1000), '@example.com')) AS email
+SELECT toDateTime64(%[1]d, 9, 'UTC') + toIntervalSecond(sec) + toIntervalMillisecond(i %% 1000) + toIntervalSecond(3), 'ambit-guard',
+  map('ambit.kind', arrayElement(['masking', 'compression', 'withheld', 'injection'], 1 + cityHash64(i, 14) %% 4), 'jwt.email', email,
+      'ambit.call_id', concat('c_', hex(h)), 'mcp.target', 'github')
+FROM numbers(%[4]d) WHERE i %% 20 = 11`, epoch, daySeed, offset, n)
+}
+
 func medianOf(d []time.Duration) time.Duration {
 	s := slices.Clone(d)
 	slices.Sort(s)
@@ -86,6 +100,9 @@ func seedStepsBench(t *testing.T, a *Audit) {
 			if _, err := a.DB.ExecContext(ctx, stepsSeedSQL(epoch, d+1, off, min(block, perDay-off))); err != nil {
 				t.Fatalf("seed day %d +%d: %v", d, off, err)
 			}
+			if _, err := a.DB.ExecContext(ctx, stepsGuardSeedSQL(epoch, d+1, off, min(block, perDay-off))); err != nil {
+				t.Fatalf("seed guard records day %d +%d: %v", d, off, err)
+			}
 		}
 	}
 	// the replay's session: 2,000 calls, one a second, one client session, in the last 24 hours
@@ -97,7 +114,24 @@ SELECT toDateTime64(%d, 9, 'UTC') + toIntervalSecond(number), map('jwt.email', '
 FROM numbers(2000)`, heavy.Unix())); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("seeded %d records (and 2,000 of the heavy session) in %v", 7*perDay, time.Since(start).Round(time.Second))
+	// a session that lasts 6 days (review of PR 746, F1): one client session ID that a bot sends on every call, one tool call every 3 minutes
+	// until an hour ago, one call in nine with a guard record. It is on page 1 of every list (it ended in the last hour), so the time
+	// range of the card fields' query is 6 days long, whatever the other sessions of the page are.
+	long := now.Add(-time.Hour - 6*24*time.Hour)
+	if _, err := a.DB.ExecContext(ctx, fmt.Sprintf(`INSERT INTO otel_logs (Timestamp, LogAttributes)
+SELECT toDateTime64(%d, 9, 'UTC') + toIntervalSecond(number * 180), map('jwt.email', 'long@example.com', 'ambit.agent', 'long-agent', 'ambit.identity', 'key', 'ambit.accessMode', 'enforce',
+  'http.status', '200', 'route', 'ambit/mcp', 'protocol', 'mcp', 'mcp.method.name', 'tools/call', 'mcp.target', 'github', 'gen_ai.tool.name', concat('tool_', toString(number %% 30)),
+  'ambit.call_id', concat('c_long', toString(number)), 'ambit.session.mcp', 'longlong00000001')
+FROM numbers(%d)`, long.Unix(), 6*24*20)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.ExecContext(ctx, fmt.Sprintf(`INSERT INTO otel_logs (Timestamp, ServiceName, LogAttributes)
+SELECT toDateTime64(%d, 9, 'UTC') + toIntervalSecond(number * 180 + 3), 'ambit-guard',
+  map('ambit.kind', arrayElement(['masking', 'compression', 'withheld', 'injection'], 1 + number %% 4), 'jwt.email', 'long@example.com', 'ambit.call_id', concat('c_long', toString(number)), 'mcp.target', 'github')
+FROM numbers(%d) WHERE number %% 9 = 0`, long.Unix(), 6*24*20)); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("seeded %d records (and 2,000 of the heavy session, 2,880 of the 6-day session) in %v", 7*perDay, time.Since(start).Round(time.Second))
 }
 
 // seedStepsCron adds the actor that is hardest for the list: "cron-agent" runs every hour for 30 days, each run 1,000 calls in 1,000
@@ -156,12 +190,19 @@ func TestSessionsQueryCost(t *testing.T) {
 	var order []string // the requests in the order they were made; each one runs one list or replay query
 	get := func(path, comment string) (time.Duration, int) {
 		order = append(order, comment)
+		if strings.HasPrefix(path, "/api/sessions?") { // a JSON list also runs the query of the card fields (sessionsPage) for the sessions of its page
+			order = append(order, comment+"-page")
+		}
 		r := httptest.NewRequest("GET", path, nil)
 		rec := httptest.NewRecorder()
 		t0 := time.Now()
 		mux.ServeHTTP(rec, r)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+			t.Errorf("%s: %d %s", path, rec.Code, rec.Body) // the other cases are measured all the same
+			return time.Hour, 0
+		}
+		if strings.Contains(rec.Body.String(), `"cardFieldsMissing":true`) {
+			t.Errorf("%s: the card fields were not read (the page query failed or ran over %d s)", path, sessionsPageSeconds)
 		}
 		return time.Since(t0), rec.Body.Len()
 	}
@@ -196,8 +237,20 @@ func TestSessionsQueryCost(t *testing.T) {
 			results = append(results, result{"list " + period + " by " + by, ds, limit})
 		}
 	}
+	// the session of 6 days is in the list of 7 days with all its steps and its guard records (one call in nine); a list of 24 hours has
+	// the part of it that is in those 24 hours (a session is cut at the period), so the page query of that list reads 24 hours for it
+	long6 := getJSON[SessionsAnswer](t, mux, "/api/sessions?period=7d&by=agent&q=long-agent&limit=10", 200)
+	var longRow *SessionRow
+	for i := range long6.Sessions {
+		if long6.Sessions[i].Value == "long-agent" {
+			longRow = &long6.Sessions[i]
+		}
+	}
+	if longRow == nil || longRow.Steps != 6*24*20 || longRow.Guard == nil || longRow.Guard.Masked+longRow.Guard.Withheld+longRow.Guard.Injection+longRow.Guard.Compressed != 320 {
+		t.Fatalf("the session of 6 days: %+v", longRow)
+	}
 	// the replay of the session of 2,000 steps, by its address from the list
-	order = append(order, "steps-heavy-list")
+	order = append(order, "steps-heavy-list", "steps-heavy-list-page")
 	list := getJSON[SessionsAnswer](t, mux, "/api/sessions?period=24h&q=heavy-agent&limit=5", 200)
 	if len(list.Sessions) != 1 || list.Sessions[0].Steps != 2000 {
 		t.Fatalf("the heavy session: %+v", list.Sessions)
@@ -212,7 +265,7 @@ func TestSessionsQueryCost(t *testing.T) {
 	}
 	results = append(results, result{"replay of 2,000 steps", ds, benchReplay})
 	// the replay of a session of the cron agent that is 6 days old (its steps and guard records are read between its first and last step)
-	order = append(order, "steps-old-list")
+	order = append(order, "steps-old-list", "steps-old-list-page")
 	t6 := time.Now().UTC().Add(-6 * 24 * time.Hour).Truncate(time.Hour) // the runs start on the hour
 	old6 := getJSON[SessionsAnswer](t, mux, "/api/sessions?from="+t6.Format(time.RFC3339)+"&to="+t6.Add(2*time.Hour).Format(time.RFC3339)+"&q=cron-agent&limit=5", 200)
 	if len(old6.Sessions) == 0 || old6.Sessions[0].Steps < 500 {
@@ -240,7 +293,7 @@ func TestSessionsQueryCost(t *testing.T) {
 		return
 	}
 	qr, err := a.DB.QueryContext(ctx, `SELECT read_rows, read_bytes, memory_usage FROM system.query_log
-WHERE type = 'QueryFinish' AND log_comment IN ('ambit-sessions-list', 'ambit-sessions-replay') AND query LIKE '%`+stepsTable+`%' AND event_time >= toDateTime(`+strconv.FormatInt(benchStart.Unix(), 10)+`)
+WHERE type = 'QueryFinish' AND log_comment IN ('ambit-sessions-list', 'ambit-sessions-page', 'ambit-sessions-replay') AND query LIKE '%`+stepsTable+`%' AND event_time >= toDateTime(`+strconv.FormatInt(benchStart.Unix(), 10)+`)
   AND query NOT LIKE '%WHERE ts = %' ORDER BY event_time_microseconds`)
 	if err != nil {
 		t.Logf("system.query_log: %v", err)
@@ -260,7 +313,7 @@ WHERE type = 'QueryFinish' AND log_comment IN ('ambit-sessions-list', 'ambit-ses
 		if mem > benchMemoryMax {
 			t.Errorf("%s: %d bytes of memory, over %d", c, mem, benchMemoryMax)
 		}
-		if mem > benchMemoryOther && (strings.HasPrefix(c, "steps-24h-server-") || strings.HasPrefix(c, "steps-24h-tool-") || strings.HasPrefix(c, "steps-24h-provider-")) {
+		if mem > benchMemoryOther && !strings.HasSuffix(c, "-page") && (strings.HasPrefix(c, "steps-24h-server-") || strings.HasPrefix(c, "steps-24h-tool-") || strings.HasPrefix(c, "steps-24h-provider-")) {
 			t.Errorf("%s: %d bytes of memory, over the %d of design 2.5", c, mem, benchMemoryOther)
 		}
 	}

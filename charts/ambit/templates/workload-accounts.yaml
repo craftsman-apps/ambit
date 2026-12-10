@@ -1,5 +1,5 @@
 {{- /*
-Which service accounts Ambit's workloads may run as. Four admission policies (one only with the LLM router). "A service account of Ambit's namespaces" is a
+Which service accounts Ambit's workloads may run as. Five admission policies (one only with the LLM router). "A service account of Ambit's namespaces" is a
 service account that lives in the release namespace, the grants namespace, a namespace of agentgateway.rbac.gatewayNamespaces or one of
 the ToolHive operator's allowedNamespaces:
 Ambit's own components and any other account there. People, the installer, Argo CD or Flux (other namespaces) and the
@@ -246,6 +246,63 @@ metadata:
   name: ambit-workload-host-settings
 spec:
   policyName: ambit-workload-host-settings
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: {{ $nsSelector }}
+---
+# 5. The account of an MCP server proxy (ToolHive: <server>-proxy-runner) creates the StatefulSet of its own MCP server and the
+# two Services in front of it, and nothing else. It may create, change or delete only the StatefulSet named <server>, which has to
+# run as <server>-sa and mount no PersistentVolumeClaim, and only the Services mcp-<server> and mcp-<server>-headless
+# (ToolHive v0.51.4 names; the operator makes the proxy's own Service).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-mcpserver-proxy-accounts
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [statefulsets]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [services]
+  variables:
+    - name: ambitSA
+      expression: {{ $inAmbitNs | quote }}
+    - name: parts
+      expression: >-
+        request.userInfo.username.split(":")
+    - name: proxy
+      expression: >-
+        variables.ambitSA && size(variables.parts) == 4 && variables.parts[3].endsWith("-proxy-runner")
+    - name: server
+      expression: >-
+        variables.parts[3].substring(0, size(variables.parts[3]) - 13)
+    - name: target
+      expression: >-
+        request.operation == "DELETE" ? oldObject : object
+  validations:
+    - expression: >-
+        !variables.proxy ||
+        variables.target.metadata.name in (request.kind.kind == "Service" ?
+        ["mcp-" + variables.server, "mcp-" + variables.server + "-headless"] : [variables.server])
+      message: "the service account of an MCP server proxy may create or change only the StatefulSet named like its server and the Services mcp-<server> and mcp-<server>-headless"
+    - expression: >-
+        !variables.proxy || request.kind.kind != "StatefulSet" || request.operation == "DELETE" ||
+        (object.spec.template.spec.?serviceAccountName.orValue("") == variables.server + "-sa" &&
+        !object.spec.template.spec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim)))
+      message: "the StatefulSet of an MCP server has to run as <server>-sa and may not mount a PersistentVolumeClaim"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-mcpserver-proxy-accounts
+spec:
+  policyName: ambit-mcpserver-proxy-accounts
   validationActions: [Deny]
   matchResources:
     namespaceSelector: {{ $nsSelector }}

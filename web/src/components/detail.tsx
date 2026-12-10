@@ -33,11 +33,13 @@ const DeletedContext = createContext({ deleted: false });
 // True on a page whose object was deleted while it was open: buttons that change the object are disabled.
 export const useDeleted = () => useContext(DeletedContext).deleted;
 
-// Enter on a row asks for focus to move to the panel heading once the panel shows (wantPanelFocus).
-// pending is a time limit: a request that no heading took in time (the panel is slow to load) is dropped, so it cannot
-// pull focus away later.
-const panelFocus = { until: 0 };
-const wantPanelFocus = () => { panelFocus.until = Date.now() + 2000; };
+// Enter on a row asks for focus to move to the panel heading once the panel shows. The request names the panel it is for
+// (the URL parameter of the kind and the object name), not a time limit (issue 609): a slow panel still gets its focus, and
+// the request is dropped when that panel closes or another one opens or is chosen by mouse, so it cannot pull focus away later.
+// The heading takes it only when the address names the same object.
+const ROW_WAIT_MS = 10_000; // how long a closed panel's row is waited for when it is not in the list (issue 663)
+type PanelFocus = { param: string; name: string };
+const panelFocus: { request: PanelFocus | null } = { request: null };
 
 const isField = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input, textarea, select, [contenteditable='true']");
 // Focus goes back to the row after the next turn of the event loop. open() cancels a request that is still waiting: a busy
@@ -92,32 +94,58 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
   const open = (name: string, byKeyboard = false) => {
     clearTimeout(rowFocusTimer);
     if (opts.page !== false && layout === "phone") { navigate({ to: pagePath(name) } as never); return; }
-    if (byKeyboard && name === selected) { document.querySelector<HTMLElement>("[data-detail-title]")?.focus(); return; } // already open: nothing navigates, so move focus now
-    if (byKeyboard) wantPanelFocus();
+    panelFocus.request = null; // a request for another panel ends when this one is chosen
+    if (byKeyboard && name === selected) {
+      // Esc was pressed and the Back it started has not committed: the panel is about to go. Open it again after it closed, so the
+      // focus is not left on a heading that is removed a moment later (issue 609).
+      if (closed.current === selected) { reopen.current = name; return; }
+      document.querySelector<HTMLElement>("[data-detail-title]")?.focus(); return; // already open: nothing navigates, so move focus now
+    }
+    if (byKeyboard) panelFocus.request = { param, name };
     const without = (p: Record<string, unknown>) => Object.fromEntries(Object.entries(p).filter(([k]) => !opts.drop?.includes(k)));
     navigate({ search: ((p: Record<string, unknown>) => ({ ...without(p), [param]: name })) as never, replace: selected !== undefined, state: { quickLook: selected === undefined || pushed } as never, resetScroll: false });
   };
   // Esc can reach close() twice (this list and the tablet drawer both listen); the guard lets it run once per selection.
   const closed = useRef<string | undefined>(undefined);
+  // Enter on the row of a panel that is closing: the row to open again once the panel is gone.
+  const reopen = useRef<string | undefined>(undefined);
   // The row that takes focus once the panel is gone. Going Back is asynchronous (the popstate event comes later), and the
   // tablet drawer gives focus back to where it was before it opened when it closes: a timer set at Esc can run before that
   // and lose to it. This effect runs after the drawer's own clean-up, in the render where ?param is gone.
   const returnTo = useRef<string | undefined>(undefined);
+  const closedAt = useRef(0); // when the row was asked for: a row that does not come back within ROW_WAIT_MS is not waited for
   // Until the address changes, the request to focus the row can be cancelled (issue 619): by the user moving the focus to a control
   // outside the panel (focusin), and by a Back that arrives with the same selection (onResolved). Both listeners end with it.
   const endWatch = useRef<(() => void) | undefined>(undefined);
-  const stopWatching = () => { endWatch.current?.(); endWatch.current = undefined; };
+  const stopWatching = () => { endWatch.current?.(); endWatch.current = undefined; waiting.current = false; };
+  // True once the render without a panel has run and the row is still missing: a later move of the focus is the user's.
+  const waiting = useRef(false);
   // The selection of the render that is running: the drawer gives focus back while it unmounts, in the render where ?param is gone,
   // and that is not the user moving on.
   const current = useRef(selected);
   current.current = selected;
   useEffect(() => {
     closed.current = undefined;
-    if (selected === undefined && returnTo.current) document.querySelector<HTMLElement>(`[data-row="${CSS.escape(returnTo.current)}"]`)?.focus();
+    if (panelFocus.request?.param === param && panelFocus.request.name !== selected) panelFocus.request = null; // its panel closed, or another one opened (a request of another list stays)
+    if (selected !== undefined) { returnTo.current = undefined; reopen.current = undefined; stopWatching(); return; }
+    const again = reopen.current;
+    reopen.current = undefined;
+    if (again !== undefined) { returnTo.current = undefined; stopWatching(); open(again, true); }
+  }, [selected]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The panel is gone: focus goes to the row it was for. When that row is not in the list yet (the list is being read again), the
+  // request stays and this runs again at every render, until the row appears (issue 663). It ends when the user moves on (`away`).
+  useEffect(() => {
+    const name = returnTo.current;
+    if (selected !== undefined) return;
+    if (name === undefined) { stopWatching(); return; } // the user moved on: the listeners are not needed any more
+    if (Date.now() - closedAt.current > ROW_WAIT_MS) { returnTo.current = undefined; stopWatching(); return; } // the row did not come back: a later one is not the user's wish
+    const row = document.querySelector<HTMLElement>(`[data-row="${CSS.escape(name)}"]`);
+    if (!row) { waiting.current = true; return; }
+    row.focus();
     returnTo.current = undefined;
     stopWatching();
-  }, [selected]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => stopWatching, []); // eslint-disable-line react-hooks/exhaustive-deps
+  });
+  useEffect(() => () => { stopWatching(); if (panelFocus.request?.param === param) panelFocus.request = null; }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // F8: the panel closed (Back, or a link to another address) and nothing moved the focus: it fell to the page, or the tablet
   // drawer gave it back to the row that opened it, not the row that was selected last. It goes to the row that was open.
   // After a frame, so the drawer has finished giving the focus back.
@@ -127,6 +155,7 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
     lastSelected.current = selected;
     if (was === undefined || selected !== undefined) return;
     const id = requestAnimationFrame(() => {
+      if (panelFocus.request?.name === was) return; // Enter reopened this panel: its heading will take the focus
       const a = document.activeElement;
       if (!a || a === document.body || (a instanceof HTMLElement && a.dataset.row !== undefined && a.dataset.row !== was)) focusRow(was, true);
     });
@@ -150,18 +179,22 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
     if (selected === undefined || closed.current === selected) return;
     closed.current = selected;
     returnTo.current = selected;
+    closedAt.current = Date.now();
+    panelFocus.request = null;
     const closing = selected;
     // A control the user chose: not the panel, not the drawer, and not a row itself (a link or button inside a row is a control).
-    const away = (e: FocusEvent) => {
+    // While the row is waited for (`waiting`), a click anywhere outside the panel and the rows also ends the request.
+    const away = (e: FocusEvent | PointerEvent) => {
       const t = e.target;
-      if (current.current !== undefined && t instanceof HTMLElement && t.dataset.row === undefined && !t.closest("[data-quick-look], [role=dialog]")) returnTo.current = undefined;
+      if ((current.current !== undefined || waiting.current) && t instanceof HTMLElement && t.dataset.row === undefined && !t.closest("[data-quick-look], [role=dialog]")) { returnTo.current = undefined; reopen.current = undefined; }
     };
     document.addEventListener("focusin", away);
+    document.addEventListener("pointerdown", away);
     const unsubscribe = router.subscribe("onResolved", () => {
       // Back is done and the panel is still open: the next Esc closes it, and no row is waiting for the focus.
-      if ((router.state.location.search as Record<string, unknown>)[param] === closing) { closed.current = undefined; returnTo.current = undefined; stopWatching(); }
+      if ((router.state.location.search as Record<string, unknown>)[param] === closing) { closed.current = undefined; returnTo.current = undefined; reopen.current = undefined; stopWatching(); }
     });
-    endWatch.current = () => { document.removeEventListener("focusin", away); unsubscribe(); };
+    endWatch.current = () => { document.removeEventListener("focusin", away); document.removeEventListener("pointerdown", away); unsubscribe(); };
     if (pushed) router.history.back();
     else navigate({ search: ((p: Record<string, unknown>) => ({ ...p, [param]: undefined })) as never, replace: true, state: {} as never, resetScroll: false });
   };
@@ -293,8 +326,16 @@ export function PageNav({ items }: { items: [id: string, label: string][] }) {
 export function TitleHeading({ children, level, className, takesFocus = true }: { children: ReactNode; level?: 1 | 2; className?: string; takesFocus?: boolean }) {
   const inPanel = useContext(InPanel);
   const ref = useRef<HTMLHeadingElement>(null);
+  const search = useSearch({ strict: false }) as Record<string, unknown>;
   useEffect(() => {
-    if (takesFocus && (inPanel || level === 2) && Date.now() < panelFocus.until) { panelFocus.until = 0; ref.current?.focus(); }
+    const want = panelFocus.request;
+    if (takesFocus && (inPanel || level === 2) && want && search[want.param] === want.name) {
+      // The user may have moved on while the panel loaded (typing in a field, another control): then the request ends and the focus stays.
+      const a = document.activeElement;
+      const mine = !a || a === document.body || (a instanceof HTMLElement && (a.dataset.row === want.name || !!a.closest("[data-quick-look], [role=dialog]")));
+      panelFocus.request = null;
+      if (mine) ref.current?.focus();
+    }
   });
   const H = (level ?? (inPanel ? 2 : 1)) === 2 ? "h2" : "h1";
   return <H ref={ref} tabIndex={-1} data-detail-title className={cn(className ?? "text-h1 font-semibold tracking-tight", "outline-none focus-visible:outline-2 focus-visible:outline-accent")}>{children}</H>;

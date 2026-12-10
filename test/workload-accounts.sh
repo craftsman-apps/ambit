@@ -242,10 +242,10 @@ refusals() {
   }
   host_cases "$NS:toolhive-operator" a
   host_cases "$NS:wa-writer" b
-  refused "$t 5g a service account of the namespace: hostNetwork Pod" "$m5" as "$NS:wa-writer" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Pod, metadata: {name: wa-hs}, spec: {hostNetwork: true, containers: [{name: c, image: busybox}]}}"
   # The same without the namespace label (plain Helm installs, older Argo CD files, other gateway namespaces).
   kubectl label ns "$NS" pod-security.kubernetes.io/enforce- >/dev/null
   host_cases "$NS:toolhive-operator" c
+  refused "$t 5g a service account of the namespace: hostNetwork Pod (the namespace label would refuse it first)" "$m5" as "$NS:wa-writer" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Pod, metadata: {name: wa-hs}, spec: {hostNetwork: true, containers: [{name: c, image: busybox}]}}"
   allowed "$t 5h a person: a privileged Pod is not limited by the policy (only by the label)" kubectl -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Pod, metadata: {name: wa-hs}, spec: {$priv}}"
   kubectl label ns "$NS" pod-security.kubernetes.io/enforce=baseline >/dev/null
   pass "$t 5: a service account of Ambit's namespaces starts no pod with host settings, also without the namespace label; ordinary workloads pass"

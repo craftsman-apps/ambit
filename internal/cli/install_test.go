@@ -87,6 +87,13 @@ func (r *installRig) path(name string) string { return filepath.Join(r.dir, name
 func (r *installRig) run(args ...string) (int, string) {
 	r.t.Helper()
 	var b bytes.Buffer
+	if r.helm.afterApply == nil { // Helm makes the namespace with the first release (--create-namespace)
+		r.helm.afterApply = func(string) {
+			if _, err := r.kube.CoreV1().Namespaces().Get(context.Background(), "ambit-system", metav1.GetOptions{}); err != nil {
+				_, _ = r.kube.CoreV1().Namespaces().Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ambit-system"}}, metav1.CreateOptions{})
+			}
+		}
+	}
 	if r.update == nil { // never the network: the CLI is the latest release
 		r.update = &fakeUpdate{latest: version}
 	}
@@ -145,6 +152,66 @@ func TestInstallHappyPath(t *testing.T) {
 	var crd apiextensionsv1.CustomResourceDefinition
 	if err := r.ctrl.Get(context.Background(), client.ObjectKey{Name: "gateways.gateway.networking.k8s.io"}, &crd); err != nil {
 		t.Fatalf("dependency CRD not applied: %v", err)
+	}
+}
+
+// The release namespace gets the Pod Security level after the release that makes it (ambit-crds) and before the release whose pods it
+// admits (ambit); a level that a person chose stays.
+func TestInstallLabelsTheNamespaceBeforeTheAppRelease(t *testing.T) {
+	r := newInstallRig(t)
+	label := func() string {
+		ns, _ := r.kube.CoreV1().Namespaces().Get(context.Background(), "ambit-system", metav1.GetOptions{})
+		return ns.Labels[kube.PodSecurityLabel]
+	}
+	var seen = map[string]string{}
+	r.helm.beforeApply = func(name string) {
+		if _, err := r.kube.CoreV1().Namespaces().Get(context.Background(), "ambit-system", metav1.GetOptions{}); err == nil {
+			seen[name] = label()
+		}
+	}
+	code, s := r.run("install", "-f", r.path("values.yaml"), "--yes")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, s)
+	}
+	if seen["ambit-crds"] != "" || seen["ambit"] != "baseline" || label() != "baseline" {
+		t.Fatalf("label before ambit-crds %q, before ambit %q, at the end %q", seen["ambit-crds"], seen["ambit"], label())
+	}
+	if !strings.Contains(s, "✓ Namespace ambit-system: Pod Security level baseline") {
+		t.Fatalf("no step line in\n%s", s)
+	}
+}
+
+func TestInstallKeepsThePodSecurityLevelOfAPerson(t *testing.T) {
+	r := newInstallRig(t)
+	if _, err := r.kube.CoreV1().Namespaces().Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ambit-system", Labels: map[string]string{kube.PodSecurityLabel: "restricted"}}}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	code, s := r.run("install", "-f", r.path("values.yaml"), "--yes")
+	got, _ := r.kube.CoreV1().Namespaces().Get(context.Background(), "ambit-system", metav1.GetOptions{})
+	if code != 0 || got.Labels[kube.PodSecurityLabel] != "restricted" || !strings.Contains(s, "label pod-security.kubernetes.io/enforce=restricted: left as it is") || strings.Contains(s, "! the level") {
+		t.Fatalf("exit %d, label %q\n%s", code, got.Labels[kube.PodSecurityLabel], s)
+	}
+}
+
+// A level that admits privileged pods stays too, and the install says so.
+func TestInstallWarnsWhenTheLevelOfAPersonIsPrivileged(t *testing.T) {
+	r := newInstallRig(t)
+	if _, err := r.kube.CoreV1().Namespaces().Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ambit-system", Labels: map[string]string{kube.PodSecurityLabel: "privileged"}}}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	code, s := r.run("install", "-f", r.path("values.yaml"), "--yes")
+	got, _ := r.kube.CoreV1().Namespaces().Get(context.Background(), "ambit-system", metav1.GetOptions{})
+	if code != 0 || got.Labels[kube.PodSecurityLabel] != "privileged" || !strings.Contains(s, "enforce=privileged: left as it is") || !strings.Contains(s, "! the level is privileged") {
+		t.Fatalf("exit %d, label %q\n%s", code, got.Labels[kube.PodSecurityLabel], s)
+	}
+}
+
+func TestInstallDryRunSaysItWouldLabelTheNamespace(t *testing.T) {
+	r := newInstallRig(t)
+	code, s := r.run("install", "-f", r.path("values.yaml"), "--dry-run")
+	got, _ := r.kube.CoreV1().Namespaces().Get(context.Background(), "ambit-system", metav1.GetOptions{})
+	if code != 0 || got.Labels[kube.PodSecurityLabel] != "" || !strings.Contains(s, "Would set the Pod Security level baseline on namespace ambit-system") {
+		t.Fatalf("exit %d, label %q\n%s", code, got.Labels[kube.PodSecurityLabel], s)
 	}
 }
 

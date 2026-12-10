@@ -12,11 +12,13 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	ambitv1alpha1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/cli/kube"
 )
 
 func vals(all map[string]any) *fakeHelm { return &fakeHelm{all: all, user: map[string]any{}} }
@@ -308,4 +310,18 @@ otelcol_exporter_sent_log_records_totalx{exporter="clickhouse"} 9
 	if n, err := sentLogRecords(context.Background(), http.DefaultClient, s.URL); err != nil || n != 2 {
 		t.Fatalf("sentLogRecords = %v, %v; want 2", n, err)
 	}
+}
+
+// P13: baseline and restricted pass; a missing label, privileged and a value that is no level warn.
+func TestP13PodSecurity(t *testing.T) {
+	nsObj := func(labels map[string]string) []runtime.Object {
+		return []runtime.Object{&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: labels}}}
+	}
+	for _, level := range []string{"baseline", "restricted"} {
+		want(t, one(t, "P13", fx{kubeObjs: nsObj(map[string]string{kube.PodSecurityLabel: level})}), Pass, "level is "+level)
+	}
+	want(t, one(t, "P13", fx{kubeObjs: nsObj(nil)}), Warn, "no Pod Security level")
+	want(t, one(t, "P13", fx{kubeObjs: nsObj(map[string]string{kube.PodSecurityLabel: "privileged"})}), Warn, "level is privileged")
+	want(t, one(t, "P13", fx{kubeObjs: nsObj(map[string]string{kube.PodSecurityLabel: "strict"})}), Warn, "treats it as restricted")
+	want(t, one(t, "P13", fx{kubeDenied: true}), Unknown, "cannot get namespaces")
 }

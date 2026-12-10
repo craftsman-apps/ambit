@@ -7,6 +7,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/craftsman-apps/ambit/internal/cli/assets"
+	"github.com/craftsman-apps/ambit/internal/cli/kube"
 	"github.com/craftsman-apps/ambit/internal/cli/out"
 )
 
@@ -47,9 +48,12 @@ func argoFiles(g *gitopsAnswers, ns string) map[string][]byte {
 		"source":     map[string]any{"repoURL": repo, "targetRevision": g.branch, "path": path.Join(g.path, "crds")},
 		"syncPolicy": withOptions("ServerSideApply=true"),
 	})
+	// The Application that creates the release namespace also sets its Pod Security level (docs/install.md).
+	crdsPolicy := withOptions("CreateNamespace=true")
+	crdsPolicy["managedNamespaceMetadata"] = map[string]any{"labels": map[string]any{kube.PodSecurityLabel: kube.PodSecurityLevel}}
 	files["argocd/ambit-crds.yaml"] = app("ambit-crds", "-1", map[string]any{
 		"source":     map[string]any{"repoURL": chartRegistry, "chart": "ambit-crds", "targetRevision": version},
-		"syncPolicy": withOptions("CreateNamespace=true"),
+		"syncPolicy": crdsPolicy,
 	})
 	files["argocd/ambit.yaml"] = app("ambit", "0", map[string]any{
 		"sources": []any{

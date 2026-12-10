@@ -31,7 +31,7 @@ func TestCaptureCountersOnClickHouse(t *testing.T) {
 	_ = v1.AddToScheme(scheme)
 	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	w := v1.CaptureWindow{ObjectMeta: metav1.ObjectMeta{Name: "cw-1", Namespace: "ns"}, Spec: v1.CaptureWindowSpec{Scope: v1.CaptureScope{People: []string{"a@b.co"}},
-		Start: metav1.NewTime(t0), End: metav1.NewTime(t0.Add(time.Hour)), StartedBy: "admin@x.co"}, Status: v1.CaptureWindowStatus{State: v1.CaptureActive}}
+		Start: metav1.NewTime(t0), End: metav1.NewTime(t0.Add(time.Hour)), Retention: metav1.Duration{Duration: 168 * time.Hour}, StartedBy: "admin@x.co"}, Status: v1.CaptureWindowStatus{State: v1.CaptureActive}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&w).WithStatusSubresource(&w).Build()
 	now := t0.Add(30 * time.Minute)
 	wins := &CaptureWindows{Client: c, Namespace: "ns", Now: func() time.Time { return now }}

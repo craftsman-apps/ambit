@@ -915,7 +915,7 @@ assert c['matchConstraints']['resourceRules']==[
  {'apiGroups':[''],'apiVersions':['v1'],'operations':['CREATE','UPDATE'],'resources':['pods','pods/ephemeralcontainers','replicationcontrollers']}], c
 assert var('ambit-component-accounts','ambitSA')==sa
 comp=json.loads(var('ambit-component-accounts','components'))
-assert sorted(comp)==sorted(['ambit-console','ambit-controller','ambit-dex','ambit-router','ambit-guard','ambit-hydra','ambit-auth','ambit-agentgateway','toolhive-operator','ambit']), comp
+assert sorted(comp)==sorted(['ambit-console','ambit-controller','ambit-dex','ambit-router','ambit-guard','ambit-hydra','ambit-auth','ambit-capture','ambit-agentgateway','toolhive-operator','ambit']), comp
 assert json.loads(var('ambit-component-accounts','gatewayAccounts'))==['ambit']
 assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:ambit-agentgateway']
 assert var('ambit-component-accounts','spec')=='request.kind.kind == \"Pod\" ? object.spec : request.kind.kind == \"CronJob\" ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec'
@@ -938,7 +938,7 @@ assert sel==['ambit-system','123','gw2'], sel
 assert json.loads(var('ambit-component-accounts','ambitSA').split('.exists')[0])==['system:serviceaccount:ambit-system:','system:serviceaccount:123:','system:serviceaccount:gw2:']
 comp=json.loads(var('ambit-component-accounts','components'))
 assert {'zz-agentgateway','agw-sa','toolhive-operator','th-sa'}<=set(comp) and 'default' not in comp, comp
-assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:zz-agentgateway','system:serviceaccount:ambit-system:agw-sa']" "workload accounts: release name, extra gateway namespaces, a numeric grants namespace and renamed subchart accounts"
+assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:agw-sa']" "workload accounts: release name, extra gateway namespaces, a numeric grants namespace and renamed subchart accounts"
 # With the front door the account of its gateway is protected as well; every ServiceAccount that the chart and its subcharts
 # render (with OAuth, the guard and MCP on) is in the list.
 WA_RENDER=$oa wa "assert json.loads(var('ambit-component-accounts','gatewayAccounts'))==['ambit','ambit-public']
@@ -950,5 +950,13 @@ WA_RENDER=$(helm template my-agentgateway charts/ambit -n ambit-system -f deploy
 sas={x['metadata']['name'] for x in docs if x['kind']=='ServiceAccount'}
 assert sas<=comp and 'my-agentgateway' in sas, sorted(sas-comp)
 assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:my-agentgateway']" "workload accounts: a release name that contains agentgateway"
+# Without an account made by the agentgateway chart, its controller runs as "default": that account makes the gateway workloads.
+WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set agentgateway.serviceAccount.create=false) wa "comp=json.loads(var('ambit-component-accounts','components'))
+assert 'default' not in comp, comp
+assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:default']" "workload accounts: the agentgateway controller without its own account"
+# With Capture on, its account is covered too.
+WA_RENDER=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set capture.enabled=true --set evidence.enabled=true) wa "comp=set(json.loads(var('ambit-component-accounts','components')))
+sas={x['metadata']['name'] for x in docs if x['kind']=='ServiceAccount'}
+assert 'ambit-capture' in sas and sas<=comp, sorted(sas-comp)" "workload accounts: the Capture account is protected"
 rm -f "$W2"
 echo "PASS chart"

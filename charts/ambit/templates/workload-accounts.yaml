@@ -13,24 +13,26 @@ kube-system controllers are never refused by these policies. Reads are never ref
 {{- $inAmbitNs := printf "%s.exists(p, request.userInfo.username.startsWith(p))" ($prefixes | toJson) }}
 {{- $nsSelector := printf "{ matchExpressions: [{ key: kubernetes.io/metadata.name, operator: In, values: %s }] }" ($ambitNs | toJson) }}
 # The accounts of Ambit's own components, one per ServiceAccount the chart and its two subcharts render (test/chart.sh checks
-# that this list and the rendered accounts agree), plus the accounts of the gateways that Ambit declares (the front door adds one) (the agentgateway
-# controller creates their Deployments, named like the Gateway, with a service account of the same name). A workload that runs as
-# one of them can do what the component can. Names that the subcharts let the installer change are added as well.
+# that this list and the rendered accounts agree), plus the accounts of the gateways that Ambit declares. The agentgateway
+# controller creates the Deployments of a gateway, named like the Gateway, with a service account of the same name; only the
+# controller's own account may do so. A workload that runs as one of these accounts can do what the component can. Names that
+# the subcharts let the installer change are added as well.
 {{- $agwValues := .Values.agentgateway | default dict }}
 {{- $thValues := (index .Values "toolhive-operator") | default dict }}
-{{- /* The agentgateway chart names its account like its fullname helper: the release name when that contains the chart name, else <release>-<chart name>. */ -}}
+{{- /* A subchart names its account like its fullname helper: the release name when that contains the chart name, else <release>-<chart name>. */ -}}
 {{- $agwChart := $agwValues.nameOverride | default "agentgateway" }}
 {{- $agwFull := $agwValues.fullnameOverride | default (ternary .Release.Name (printf "%s-%s" .Release.Name $agwChart) (contains $agwChart .Release.Name)) | trunc 63 | trimSuffix "-" }}
-{{- $agwNames := list $agwFull }}
-{{- with ($agwValues.serviceAccount | default dict).name }}{{ $agwNames = append $agwNames . }}{{ end }}
-{{- $thNames := list "toolhive-operator" }}
-{{- with ((($thValues.operator | default dict).serviceAccount | default dict).name) }}{{ $thNames = append $thNames . }}{{ end }}
-{{- with $thValues.fullnameOverride }}{{ $thNames = append $thNames . }}{{ end }}
+{{- $agwSA := $agwValues.serviceAccount | default dict }}
+{{- /* The account that the controller runs as: the named one, else the generated one, else "default" when the chart makes none. */ -}}
+{{- $agwAccount := ternary ($agwSA.name | default $agwFull) ($agwSA.name | default "default") (ne (toString $agwSA.create) "false") }}
+{{- $thChart := $thValues.nameOverride | default "toolhive-operator" }}
+{{- $thFull := $thValues.fullnameOverride | default (ternary .Release.Name (printf "%s-%s" .Release.Name $thChart) (contains $thChart .Release.Name)) | trunc 63 | trimSuffix "-" }}
+{{- $thSA := (($thValues.operator | default dict).serviceAccount | default dict) }}
+{{- $thAccount := ternary ($thSA.name | default $thFull) ($thSA.name | default "default") (ne (toString $thSA.create) "false") }}
 {{- $gatewayAccounts := list "ambit" }}
 {{- if (.Values.frontDoor | default dict).enabled }}{{ $gatewayAccounts = append $gatewayAccounts "ambit-public" }}{{ end }}
-{{- $components := uniq (without (concat (list "ambit-console" "ambit-controller" "ambit-dex" "ambit-router" "ambit-guard" "ambit-hydra" "ambit-auth") $agwNames $thNames $gatewayAccounts) "default") }}
-{{- $gatewayCreators := list }}
-{{- range $agwNames }}{{ $gatewayCreators = append $gatewayCreators (printf "system:serviceaccount:%s:%s" $ns .) }}{{ end }}
+{{- $components := uniq (without (concat (list "ambit-console" "ambit-controller" "ambit-dex" "ambit-router" "ambit-guard" "ambit-hydra" "ambit-auth" "ambit-capture") (list $agwFull $agwAccount $thFull $thAccount) $gatewayAccounts) "default") }}
+{{- $gatewayCreators := list (printf "system:serviceaccount:%s:%s" $ns $agwAccount) }}
 ---
 # 1. An MCPServer (ToolHive) that names its own service account, pod template or host volumes. Ambit's controller writes
 # MCPServer objects and sets none of these (internal/controller/compile_mcp.go, mcpServer). A change that leaves them as they are
@@ -108,7 +110,7 @@ spec:
   policyName: ambit-router-scale-only
   validationActions: [Deny]
   matchResources:
-    namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }
+    namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns | quote }} } }
 {{- end }}
 ---
 # 3. A workload (or Pod) that runs as the account of an Ambit component. Only people, the installer's tools and the kube-system

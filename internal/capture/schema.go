@@ -8,6 +8,10 @@ import "fmt"
 // writes the tracing block only while it exists and is accepted.
 const TLSPolicy = "ambit-capture-tls"
 
+// RowCost is what a row counts against capture.maxBytesPerWindow besides its sealed bytes: the other columns, and a reference row or a row
+// that says "no key" or "masking failed" has no sealed bytes at all. The receiver and the console count the same way.
+const RowCost = 128
+
 // CAConfigMap is the ConfigMap with the CA that the policy names (made by the console).
 const CAConfigMap = "ambit-capture-ca"
 

@@ -170,6 +170,26 @@ func TestAdmissionFencesCapture(t *testing.T) {
 	if err := console.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ambit-capture-pubkeys", Namespace: admNS}}); err != nil {
 		t.Errorf("the console cannot create the public-key ConfigMap: %v", err)
 	}
+	// The receiver's certificate, its CA and its ClickHouse password are the console's too: ambit-capture could not otherwise be trusted
+	// to be the one the gateway sends unmasked content to.
+	for _, name := range []string{"ambit-capture-tls", "ambit-capture-ca-key", "ambit-capture-clickhouse"} {
+		for who, c := range map[string]client.Client{"the controller": controller, "ambit-capture": capSvc, "no pod": noPod} {
+			if err := c.Create(ctx, secret(name, "")); !refused(err, keyMsg) {
+				t.Errorf("%s created Secret %s: %v", who, name, err)
+			}
+		}
+		if err := console.Create(ctx, secret(name, "")); err != nil {
+			t.Errorf("the console cannot create Secret %s: %v", name, err)
+		}
+	}
+	for who, c := range map[string]client.Client{"the controller": controller, "ambit-capture": capSvc} {
+		if err := c.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ambit-capture-ca", Namespace: admNS}}); !refused(err, keyMsg) {
+			t.Errorf("%s created the CA ConfigMap: %v", who, err)
+		}
+	}
+	if err := console.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ambit-capture-ca", Namespace: admNS}}); err != nil {
+		t.Errorf("the console cannot create the CA ConfigMap: %v", err)
+	}
 	if err := controller.Create(ctx, secret("some-other-secret", "")); err != nil {
 		t.Errorf("an unrelated Secret was fenced: %v", err)
 	}

@@ -347,3 +347,18 @@ func (c *CaptureWindows) Run(ctx context.Context) {
 		}
 	}
 }
+
+// SetCounts writes what a window holds into its status (calls, bytes, people). The views and downloads that 5c counts stay as they are.
+func (c *CaptureWindows) SetCounts(ctx context.Context, name string, calls, bytes, people int64) error {
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		var w v1.CaptureWindow
+		if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, &w); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if w.Status.Captured.Calls == calls && w.Status.Captured.Bytes == bytes && w.Status.Captured.People == people {
+			return nil
+		}
+		w.Status.Captured.Calls, w.Status.Captured.Bytes, w.Status.Captured.People = calls, bytes, people
+		return c.Client.Status().Update(ctx, &w)
+	})
+}

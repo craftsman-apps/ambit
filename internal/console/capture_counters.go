@@ -1,0 +1,141 @@
+package console
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/capture"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+)
+
+var (
+	mCaptureFill = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "ambit_capture_window_fill_ratio",
+		Help: "Stored content of a capture window as a part of capture.maxBytesPerWindow. The window stops at 1; AmbitCaptureWindowNearLimit fires at 0.8."}, []string{"window"})
+	mCaptureLost = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "ambit_capture_lost_calls",
+		Help: "Calls that were in scope of a capture window (the audit record carries the mark) and whose content never arrived."}, []string{"window"})
+	mCaptureStops = promauto.NewCounter(prometheus.CounterOpts{Name: "ambit_capture_size_stops_total", Help: "Capture windows stopped at capture.maxBytesPerWindow."})
+)
+
+// querier is the part of a database that the counters job uses.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// CaptureCounters counts what each window holds (from ClickHouse, which only the console can read), writes it into the status of the
+// window, stops a window that reached capture.maxBytesPerWindow, and counts the calls whose content never arrived: the access-log records
+// that carry the in-scope mark (ambit.capture = window) and whose span.id is not in the capture table. agentgateway counts no failed
+// or dropped spans, so this is where a loss shows (P0, 2026-12-08).
+type CaptureCounters struct {
+	DB       querier
+	Windows  *CaptureWindows
+	MaxBytes int64
+	// Grace is how long a record may take to reach ClickHouse before a missing span counts as lost.
+	Grace time.Duration
+}
+
+// Run counts every 30 seconds until ctx ends.
+func (c *CaptureCounters) Run(ctx context.Context) {
+	for {
+		if err := c.Once(ctx); err != nil {
+			slog.Warn("capture counters", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(30 * time.Second):
+		}
+	}
+}
+
+// Once counts once.
+func (c *CaptureCounters) Once(ctx context.Context) error {
+	ws, err := c.Windows.Windows(ctx)
+	if err != nil {
+		return err
+	}
+	held, err := c.held(ctx)
+	if err != nil {
+		return fmt.Errorf("count the stored content: %w", err)
+	}
+	var errs []error
+	for _, w := range ws {
+		if w.Status.State == v1.CaptureDeleted {
+			continue
+		}
+		h := held[w.Name]
+		if err := c.Windows.SetCounts(ctx, w.Name, h.calls, h.bytes, h.people); err != nil {
+			errs = append(errs, err)
+		}
+		if c.MaxBytes > 0 {
+			mCaptureFill.WithLabelValues(w.Name).Set(float64(h.bytes) / float64(c.MaxBytes))
+			if w.Status.State == v1.CaptureActive && h.bytes >= c.MaxBytes {
+				switch err := c.Windows.Stop(ctx, w.Name, "ambit-console", fmt.Sprintf("size limit reached (%d bytes)", c.MaxBytes)); {
+				case err == nil:
+					mCaptureStops.Inc()
+					slog.Warn("capture window stopped at its size limit", "window", w.Name, "bytes", h.bytes)
+				case !errors.Is(err, ErrNotActive):
+					errs = append(errs, err)
+				}
+			}
+		}
+		if lost, err := c.lost(ctx, w); err != nil {
+			errs = append(errs, err)
+		} else {
+			mCaptureLost.WithLabelValues(w.Name).Set(float64(lost))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+type held struct{ calls, bytes, people int64 }
+
+func (c *CaptureCounters) held(ctx context.Context) (map[string]held, error) {
+	rows, err := c.DB.QueryContext(ctx, "SELECT `window`, uniqExact(step_id), sum(length(sealed)), uniqExact(subject_hash) FROM "+capture.CaptureTable+" GROUP BY `window`")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]held{}
+	for rows.Next() {
+		var w string
+		var h held
+		if err := rows.Scan(&w, &h.calls, &h.bytes, &h.people); err != nil {
+			return nil, err
+		}
+		out[w] = h
+	}
+	return out, rows.Err()
+}
+
+// lost counts the in-scope calls of the window whose span never reached the capture table. Calls that are younger than Grace are left out.
+func (c *CaptureCounters) lost(ctx context.Context, w v1.CaptureWindow) (int64, error) {
+	now := c.Windows.now()
+	from, to := w.Spec.Start.Time, w.Spec.End.Time
+	if limit := now.Add(-c.Grace); to.After(limit) {
+		to = limit
+	}
+	if !to.After(from) {
+		return 0, nil
+	}
+	const q = "SELECT count() FROM otel_logs WHERE Timestamp >= fromUnixTimestamp64Nano(?) AND Timestamp < fromUnixTimestamp64Nano(?) " +
+		"AND LogAttributes['" + capture.MarkAttr + "'] = ? AND (LogAttributes['span.id'] = '' OR LogAttributes['span.id'] NOT IN " +
+		"(SELECT step_id FROM " + capture.CaptureTable + " WHERE `window` = ?))"
+	rows, err := c.DB.QueryContext(ctx, q, from.UnixNano(), to.UnixNano(), w.Name, w.Name)
+	if err != nil {
+		return 0, fmt.Errorf("count lost calls of %s: %w", w.Name, err)
+	}
+	defer rows.Close()
+	var n int64
+	if rows.Next() {
+		if err := rows.Scan(&n); err != nil {
+			return 0, err
+		}
+	}
+	return n, rows.Err()
+}

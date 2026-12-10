@@ -134,14 +134,15 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
   // request stays and this runs again at every render, until the row appears (issue 663). It ends when the user moves on (`away`).
   useEffect(() => {
     const name = returnTo.current;
-    if (selected !== undefined || name === undefined) return;
+    if (selected !== undefined) return;
+    if (name === undefined) { stopWatching(); return; } // the user moved on: the listeners are not needed any more
     const row = document.querySelector<HTMLElement>(`[data-row="${CSS.escape(name)}"]`);
     if (!row) { waiting.current = true; return; }
     row.focus();
     returnTo.current = undefined;
     stopWatching();
   });
-  useEffect(() => stopWatching, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => { stopWatching(); panelFocus.request = null; }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // F8: the panel closed (Back, or a link to another address) and nothing moved the focus: it fell to the page, or the tablet
   // drawer gave it back to the row that opened it, not the row that was selected last. It goes to the row that was open.
   // After a frame, so the drawer has finished giving the focus back.
@@ -181,7 +182,7 @@ export function useQuickLook(kind: Kind, names: string[], pagePath: (name: strin
     // While the row is waited for (`waiting`), a click anywhere outside the panel and the rows also ends the request.
     const away = (e: FocusEvent | PointerEvent) => {
       const t = e.target;
-      if ((current.current !== undefined || waiting.current) && t instanceof HTMLElement && t.dataset.row === undefined && !t.closest("[data-quick-look], [role=dialog]")) returnTo.current = undefined;
+      if ((current.current !== undefined || waiting.current) && t instanceof HTMLElement && t.dataset.row === undefined && !t.closest("[data-quick-look], [role=dialog]")) { returnTo.current = undefined; reopen.current = undefined; }
     };
     document.addEventListener("focusin", away);
     document.addEventListener("pointerdown", away);

@@ -40,12 +40,13 @@ func r1KubeVersion(_ context.Context, e *Env) Result {
 }
 
 // R2: the user can create what `helm install` of both charts creates (SelfSubjectAccessReview): CRDs, the
-// namespace, cluster-wide RBAC and admission policies, and the namespaced objects (spec D2 5.1).
+// namespace and its Pod Security label, cluster-wide RBAC and admission policies, and the namespaced objects (spec D2 5.1).
 func r2Permissions(ctx context.Context, e *Env) Result {
 	var missing []string
 	for _, a := range []authv1.ResourceAttributes{
 		{Verb: "create", Group: "apiextensions.k8s.io", Resource: "customresourcedefinitions"},
 		{Verb: "create", Resource: "namespaces"},
+		{Verb: "patch", Resource: "namespaces"}, // the Pod Security label of the release namespace
 		{Verb: "create", Group: "rbac.authorization.k8s.io", Resource: "clusterroles"},
 		{Verb: "create", Group: "rbac.authorization.k8s.io", Resource: "clusterrolebindings"},
 		{Verb: "create", Group: "admissionregistration.k8s.io", Resource: "validatingadmissionpolicies"},

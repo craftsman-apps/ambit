@@ -111,6 +111,7 @@ func (a *app) target(registryConfig string) (*kube.Clients, helmx.Client, error)
 	}
 	if a.testKube != nil {
 		c.Kube, c.Ctrl = a.testKube.Kube, a.testKube.Ctrl
+		c.Config = nil // the real config would send the Pod Security dry run to the address of the test kubeconfig
 	}
 	h, err := a.newHelm(helmx.Options{Kubeconfig: a.g.kubeconfig, Context: c.Context, Namespace: a.g.namespace, RegistryConfig: registryConfig, Log: logw})
 	if err != nil {
@@ -236,6 +237,20 @@ func (a *app) applyAndCheck(ctx context.Context, p *out.Printer, c *kube.Clients
 				Next: fmt.Sprintf("helm history %s -n %s shows the revisions; fix the cause, then run %s again", rel.name, ns, again)}
 		}
 		p.Line("  release %s revision %d, %s", r.Name, r.Revision, r.Status)
+		if rel.chart == "ambit-crds" { // the namespace exists now; the pods of the next release start under the label
+			if err := step("Namespace "+ns+": Pod Security level "+kube.PodSecurityLevel, func() error {
+				set, warns, err := kube.EnsurePodSecurity(ctx, c.Kube, c.Config, ns)
+				if !set && err == nil {
+					p.Line("  the namespace already has the label %s: left as it is", kube.PodSecurityLabel)
+				}
+				for _, w := range warns {
+					p.Line("  %s", w)
+				}
+				return err
+			}); err != nil {
+				return &out.Error{What: "the namespace was not labelled", Why: err.Error(), Next: fmt.Sprintf("kubectl label namespace %s %s=%s, then run %s again", ns, kube.PodSecurityLabel, kube.PodSecurityLevel, again)}
+			}
+		}
 	}
 	if err := step("Workloads ready", func() error {
 		return kube.WaitWorkloads(ctx, c.Kube, ns, []string{kube.GatewaySelector}, 10*time.Second, timeout, func(l string) { p.Line("  %s", l) })

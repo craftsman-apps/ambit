@@ -41,7 +41,7 @@ helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version
 kubectl label namespace ambit-system pod-security.kubernetes.io/enforce=baseline
 ```
 
-The last command sets the Pod Security level of the namespace ([Pod Security and service accounts](#pod-security-and-service-accounts)). The CLI does it for you.
+The last command sets the Pod Security level of the namespace ([Pod Security and service accounts](#pod-security-and-service-accounts)). The CLI does it for you. The admission policies of that section are part of the chart from release 0.8.0; before that release a chart you install has none, and only the label applies.
 
 Write a values file, `values.yaml`. This one is the smallest useful production file: HTTPS addresses, the LLM and MCP gateways, and the audit log.
 
@@ -376,22 +376,23 @@ The chart always installs the admission policy that lets only the console write 
 
 Ambit limits what can run in its namespaces: the release namespace (`ambit-system`), the grants namespace (`<release namespace>-grants`) and the namespaces in `agentgateway.rbac.gatewayNamespaces`.
 
-**Pod Security level.** `ambit install`, `ambit upgrade` and `ambit local up` set the label `pod-security.kubernetes.io/enforce=baseline` on the release namespace, and the chart sets it on the grants namespace. The level `baseline` refuses privileged containers, host namespaces, host ports, `hostPath` volumes and added capabilities. Every pod of Ambit, ToolHive, agentgateway, Dex, ClickHouse, the collector and the guard passes it, and so does the MCP server pod that ToolHive starts for a `Server`. The level `restricted` is not used: the agentgateway controller and the gateway pods that it starts have no `seccompProfile`, which `restricted` requires. If the namespace already has this label, the CLI leaves it as it is, so a stricter or looser level that you chose stays. With Helm only, set it yourself, as in [Install with Helm only](#install-with-helm-only). Pods that already run are not stopped by a label; a pod that a controller creates later is checked.
+**Pod Security level.** `ambit install`, `ambit upgrade` and `ambit local up` set the label `pod-security.kubernetes.io/enforce=baseline` on the release namespace, and the chart sets it on the grants namespace. The level `baseline` refuses privileged containers, host namespaces, host ports and `hostPath` volumes, and it allows only a short list of added capabilities. Every pod of Ambit, ToolHive, agentgateway, Dex, ClickHouse, the collector and the guard passes it, and so does the MCP server pod that ToolHive starts for a `Server`. The level `restricted` is not used: the agentgateway controller and the gateway pods that it starts have no `seccompProfile`, which `restricted` requires. If the namespace already has this label, the CLI leaves it as it is, so a stricter or looser level that you chose stays. With Helm only, set it yourself, as in [Install with Helm only](#install-with-helm-only). Pods that already run are not stopped by a label; a pod that a controller creates later is checked.
 
 **Three admission policies** (always installed, except the router policy, which needs `llm.enabled` and `routing.router.enabled`). "A service account of Ambit's namespaces" is a service account that lives in one of the namespaces above, for example `ambit-controller`, `toolhive-operator` or the agentgateway controller. People with their own Kubernetes access, tools that run in other namespaces (Argo CD, Flux, a CI job) and the Kubernetes controllers in `kube-system` are not limited by them.
 
 | Policy | Rule |
 |---|---|
 | `ambit-mcpserver-pod-settings` | A service account of Ambit's namespaces may not create an `MCPServer` (ToolHive) that sets `spec.serviceAccount`, `spec.podTemplateSpec` or `spec.volumes`, or add one of them to an `MCPServer`. Ambit's controller sets none of these. A change that leaves them as they are is allowed. |
-| `ambit-router-scale-only` | The Ambit controller may change only `spec.replicas` of the Deployment `ambit-router` (it scales the router). |
-| `ambit-component-accounts` | A service account of Ambit's namespaces may not create or change a workload (Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob or Pod) so that it runs as the service account of an Ambit component: `ambit-console`, `ambit-controller`, `ambit-dex`, `ambit-router`, `ambit-guard`, `ambit-hydra`, `ambit-auth`, `<release name>-agentgateway` and `toolhive-operator`. A workload that already runs as one may still be changed as long as the account stays the same. |
+| `ambit-router-scale-only` | The Ambit controller may change only `spec.replicas` of the Deployment `ambit-router` (it scales the router): not its pod template, selector, strategy, finalizers or owner references. |
+| `ambit-component-accounts` | A service account of Ambit's namespaces may not create or change a workload (Deployment, StatefulSet, DaemonSet, ReplicaSet, ReplicationController, Job, CronJob or Pod, also its ephemeral containers) so that it runs as the service account of an Ambit component: `ambit-console`, `ambit-controller`, `ambit-dex`, `ambit-router`, `ambit-guard`, `ambit-hydra`, `ambit-auth`, the accounts of the agentgateway controller and of the ToolHive operator (also when you rename them in the values) and the account of each gateway that Ambit declares (`ambit`, and `ambit-public` with the front door). Only the agentgateway controller creates the gateway workloads. A workload that already runs as one of these accounts may be changed only when its pod spec stays the same. |
 
 **If you run your own workloads in these namespaces:**
 
 - A pod that needs more than `baseline` allows (a privileged container, `hostPath`) is refused when it is created. Run such workloads in another namespace. If you must keep them here, set the label yourself before you install (`kubectl label namespace ambit-system pod-security.kubernetes.io/enforce=privileged --overwrite`); then Ambit's namespace has no Pod Security limit. `ambit install` and `ambit upgrade` print the running pods that the level would refuse when they set it.
 - A tool that runs as a service account in the release namespace and creates an `MCPServer` with `podTemplateSpec`, or a workload that runs as one of the accounts above, is refused. Run the tool in another namespace, or create the object with your own Kubernetes account.
 - Do not start your own workloads with the service account of an Ambit component. Give them an account of their own.
-- Argo CD and Flux that run in another namespace and apply Ambit's chart or your own objects are not affected.
+- Argo CD and Flux that run in another namespace and apply Ambit's chart or your own objects are not affected. The Argo CD files that `ambit init --gitops argocd` writes set the Pod Security level on the release namespace (`managedNamespaceMetadata` of the `ambit-crds` Application); change it there if you want another level.
+- The chart sets the Pod Security level only on the grants namespace, and only when it has none. The other namespaces in `agentgateway.rbac.gatewayNamespaces` are yours: set `pod-security.kubernetes.io/enforce` on them in the same way.
 
 ## Upgrade and uninstall
 

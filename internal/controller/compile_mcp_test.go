@@ -692,3 +692,19 @@ func TestServerNetworkPolicyNames(t *testing.T) {
 		}
 	}
 }
+
+// The policy of a Server selects only the pods that run its image: ToolHive's proxy pods are labeled app=mcpserver, so a
+// Server named "mcpserver" must not select them (they have app.kubernetes.io/name).
+func TestServerNetworkPolicyNeverSelectsProxyPods(t *testing.T) {
+	o := serverNetworkPolicy(server("mcpserver", "streamable-http"))
+	sel, _, _ := unstructured.NestedMap(o.Object, "spec", "podSelector")
+	exprs, _ := sel["matchExpressions"].([]any)
+	if len(exprs) != 1 || exprs[0].(map[string]any)["key"] != "app.kubernetes.io/name" || exprs[0].(map[string]any)["operator"] != "DoesNotExist" {
+		t.Fatalf("the policy can select a proxy pod: %v", sel)
+	}
+	if ports, _, _ := unstructured.NestedSlice(o.Object, "spec", "ingress"); len(ports) != 1 {
+		t.Fatalf("ingress %v", ports)
+	} else if p, _, _ := unstructured.NestedSlice(ports[0].(map[string]any), "ports"); len(p) != 1 || p[0].(map[string]any)["port"] != int64(8080) {
+		t.Fatalf("with no mcpPort the rule admits ToolHive's default port 8080: %v", p)
+	}
+}

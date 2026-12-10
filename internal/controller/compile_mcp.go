@@ -380,19 +380,25 @@ const NetworkPolicyPrefix = "ambit-mcp-server-"
 // ToolHive labels the proxy pods app.kubernetes.io/name=mcpserver and app.kubernetes.io/instance=<name>, and the pods of
 // the image app=<name> (both with toolhive=true). The chart's policy ambit-mcp-servers-backends admits nothing to those
 // pods; policies add up, so this is the only way in. A stdio server has no network path (the proxy attaches through
-// the API server), so it has no rule. A streamable-http or sse server admits its mcpPort (any port if none is set).
+// the API server), so it has no rule. A streamable-http or sse server admits its mcpPort (8080 if none is set, as ToolHive does).
 func serverNetworkPolicy(s v1.Server) *unstructured.Unstructured {
 	spec := map[string]any{
-		"podSelector": map[string]any{"matchLabels": map[string]any{"app": s.Name, "toolhive": "true"}},
+		// DoesNotExist: a proxy pod is labeled app=mcpserver, so a Server named "mcpserver" would select every proxy pod.
+		"podSelector": map[string]any{
+			"matchLabels":      map[string]any{"app": s.Name, "toolhive": "true"},
+			"matchExpressions": []any{map[string]any{"key": "app.kubernetes.io/name", "operator": "DoesNotExist"}},
+		},
 		"policyTypes": []any{"Ingress"},
 		"ingress":     []any{}, // written even when empty, so a rule added by hand is overwritten
 	}
 	if t := s.Spec.Transport; t == "streamable-http" || t == "sse" {
 		rule := map[string]any{"from": []any{map[string]any{"podSelector": map[string]any{"matchLabels": map[string]any{
 			"app.kubernetes.io/name": "mcpserver", "app.kubernetes.io/instance": s.Name, "toolhive": "true"}}}}}
+		port := int64(8080) // ToolHive's default when the MCPServer has no mcpPort
 		if s.Spec.MCPPort != 0 {
-			rule["ports"] = []any{map[string]any{"port": int64(s.Spec.MCPPort)}}
+			port = int64(s.Spec.MCPPort)
 		}
+		rule["ports"] = []any{map[string]any{"port": port}}
 		spec["ingress"] = []any{rule}
 	}
 	o := generated("networking.k8s.io/v1", "NetworkPolicy", NetworkPolicyPrefix+s.Name, s.Namespace, spec)

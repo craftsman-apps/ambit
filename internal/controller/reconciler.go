@@ -940,7 +940,10 @@ func (r *Reconciler) applyAll(ctx context.Context, objs []*unstructured.Unstruct
 				conds[owner] = c
 			}
 		case "MCPServer":
-			conds[owner] = mcpServerCondition(current)
+			// A failure to write the Server's network policy (applied just before) stays: ToolHive's verdict must not hide it.
+			if c := conds[owner]; c.Reason != "ApplyFailed" && c.Reason != "NameConflict" {
+				conds[owner] = mcpServerCondition(current)
+			}
 		}
 	}
 	return applyFailed, written, nil

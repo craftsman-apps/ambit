@@ -351,12 +351,17 @@ kind: Server
 metadata: { name: wa-net-stdio }
 spec: { displayName: Net stdio, image: $MCP_IMG, transport: stdio }
 YAML
-    kubectl -n "$NS" wait "servers.$G" wa-net-http wa-net-stdio --for=condition=Ready --timeout=420s >/dev/null || { kubectl -n "$NS" get "servers.$G" -o yaml >&2 || true; fail "$t: the servers did not become Ready"; }
+    # The test image answers 401 to a request without a token, so its Server is not Ready (the controller cannot read its tools
+    # without a Connection): wait for its pods instead. The stdio server is Ready.
+    kubectl -n "$NS" wait "servers.$G" wa-net-stdio --for=condition=Ready --timeout=420s >/dev/null || { kubectl -n "$NS" get "servers.$G" -o yaml >&2 || true; fail "$t: the stdio server did not become Ready"; }
+    wait_for 420 '[[ $(kubectl -n "$NS" get pod -l app=wa-net-http,toolhive=true -o jsonpath="{.items[0].status.phase}") == Running && $(kubectl -n "$NS" get pod -l app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-http -o jsonpath="{.items[0].status.phase}") == Running ]]' ||
+      { kubectl -n "$NS" get pods >&2 || true; fail "$t: the pods of the http server do not run"; }
     pass "$t: an http server (streamable-http) and a stdio server run"
     return
   fi
   # after: the servers still run, and the controller made one policy for each
-  kubectl -n "$NS" wait "servers.$G" wa-net-http wa-net-stdio --for=condition=Ready --timeout=420s >/dev/null || fail "$t: a server is not Ready"
+  kubectl -n "$NS" wait "servers.$G" wa-net-stdio --for=condition=Ready --timeout=420s >/dev/null || fail "$t: the stdio server is not Ready"
+  kubectl -n "$NS" wait pod -l app=wa-net-http,toolhive=true --for=condition=Ready --timeout=300s >/dev/null || fail "$t: the pod of the http server is not Ready"
   wait_for 180 'kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-http ambit-mcp-server-wa-net-stdio' || fail "$t: the controller made no network policy for the servers"
   [[ $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-http -o jsonpath='{.spec.ingress[0].ports[0].port}') == 8080 ]] || fail "$t: the policy of the http server does not admit its port"
   [[ -z $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-stdio -o jsonpath='{.spec.ingress}') ]] || fail "$t: the policy of the stdio server admits a connection"
@@ -366,7 +371,7 @@ YAML
   local own="app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-http,toolhive=true"
   local other="app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-stdio,toolhive=true"
   local c
-  c=$(probe_code wa-probe-own "$own" "http://$ip:8080/"); [[ $c != 000 ]] || fail "$t: the proxy of wa-net-http does not reach its own server pod"
+  c=$(probe_code wa-probe-own "$own" "http://$ip:8080/"); [[ $c =~ ^[1-5][0-9][0-9]$ ]] || fail "$t: the proxy of wa-net-http does not reach its own server pod"
   c=$(probe_code wa-probe-other "$other" "http://$ip:8080/"); [[ $c == 000 ]] || fail "$t: the proxy of another server reached the server pod of wa-net-http (status $c)"
   c=$(probe_code wa-probe-peer "$other" "http://$pip:8080/"); [[ $c == 000 ]] || fail "$t: the proxy of another server reached the proxy pod of wa-net-http (status $c)"
   c=$(probe_code wa-probe-plain "" "http://$ip:8080/"); [[ $c == 000 ]] || fail "$t: a pod without labels reached the server pod of wa-net-http (status $c)"

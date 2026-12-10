@@ -1072,7 +1072,7 @@ func TestImageServerNetworkPolicy(t *testing.T) {
 	}
 	check(reconcileOnce(), 9100)
 
-	// Without a port, the own proxy pods reach any port of the pods.
+	// Without a port, the rule has ToolHive's default, 8080.
 	if err := envClient.Get(ctx, client.ObjectKeyFromObject(srv), srv); err != nil {
 		t.Fatal(err)
 	}
@@ -1080,9 +1080,7 @@ func TestImageServerNetworkPolicy(t *testing.T) {
 	if err := envClient.Update(ctx, srv); err != nil {
 		t.Fatal(err)
 	}
-	if np := reconcileOnce(); len(np.Spec.Ingress) != 1 || len(np.Spec.Ingress[0].Ports) != 0 {
-		t.Fatalf("with no mcpPort the rule has no port: %+v", np.Spec.Ingress)
-	}
+	check(reconcileOnce(), 8080)
 
 	// A stdio server has no network path (ToolHive attaches through the API server): no rule, so nothing reaches its pods.
 	if err := envClient.Get(ctx, client.ObjectKeyFromObject(srv), srv); err != nil {
@@ -1104,5 +1102,37 @@ func TestImageServerNetworkPolicy(t *testing.T) {
 	}
 	if np := reconcileOnce(); len(np.Spec.Ingress) != 0 {
 		t.Fatalf("an edit of the policy was kept: %+v", np.Spec.Ingress)
+	}
+}
+
+// A network policy of the same name that Ambit did not make is not overwritten, and the Server does not report Ready
+// (ToolHive's verdict on the MCPServer must not hide it): its pods would stay closed.
+func TestServerNetworkPolicyNameConflictShowsOnTheServer(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-server-netpol-conflict"
+	namespace(t, ns)
+	ctx := t.Context()
+	mine := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: NetworkPolicyPrefix + "crm", Namespace: ns},
+		Spec: networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"x": "y"}}}}
+	if err := envClient.Create(ctx, mine); err != nil {
+		t.Fatal(err)
+	}
+	srv := &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "crm", Namespace: ns}, Spec: v1.ServerSpec{Image: digestImage, Transport: "streamable-http", MCPPort: 9000}}
+	if err := envClient.Create(ctx, srv); err != nil {
+		t.Fatal(err)
+	}
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}}
+	if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := envClient.Get(ctx, client.ObjectKeyFromObject(srv), srv); err != nil {
+		t.Fatal(err)
+	}
+	c := meta.FindStatusCondition(srv.Status.Conditions, "Ready")
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "NameConflict" {
+		t.Fatalf("Ready condition %+v, want False NameConflict", c)
+	}
+	if err := envClient.Get(ctx, client.ObjectKeyFromObject(mine), mine); err != nil || len(mine.Spec.Ingress) != 0 || mine.Spec.PodSelector.MatchLabels["x"] != "y" {
+		t.Fatalf("the policy that Ambit did not make was changed: %v %+v", err, mine.Spec)
 	}
 }

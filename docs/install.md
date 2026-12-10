@@ -402,7 +402,7 @@ With `mcp.enabled`, ToolHive runs two kinds of pods for an image `Server`: a **p
 | Pod | Admits | Policy |
 |---|---|---|
 | proxy pod of a server | the Gateway, `ambit-controller` and `ambit-console` on port 8080; the public Gateway on port 8080, for a server on the [front door](front-door.md) only | `ambit-mcp-servers` and `ambit-mcp-servers-front-door` (chart) |
-| server pod of an image | the proxy pods of the same server, on its `mcpPort` (`streamable-http` and `sse` only) | `ambit-mcp-server-<name>` (`ambit-controller` makes one for each image `Server` and removes it with the `Server`) |
+| server pod of an image | the proxy pods of the same server, on its `mcpPort`, or 8080 without one (`streamable-http` and `sse` only) | `ambit-mcp-server-<name>` (`ambit-controller` makes one for each image `Server` and removes it with the `Server`) |
 | any server pod, before its policy exists | no pod | `ambit-mcp-servers-backends` (chart) |
 
 A proxy pod therefore reaches the server pod of its own server and no other proxy pod or server pod. A `stdio` server has no network path: ToolHive attaches to its process through the Kubernetes API. Network policies add up, so do not add a policy that admits all proxy pods to the server pods. An `MCPServer` of your own in the release namespace needs a policy of your own for its server pods (the one of `Server` objects covers only the servers that Ambit starts). The policies limit incoming connections only; connections from a server to the internet are not limited.

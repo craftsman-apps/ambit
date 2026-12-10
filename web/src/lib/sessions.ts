@@ -50,8 +50,17 @@ export const groupLabel = (g: string) => GROUPS.find(([v]) => v === g)?.[1] ?? g
 // Provider, server and tool are not in the sort order of the table: the API reads at most 7 days for them.
 export const isWide = (g: Group) => g === "provider" || g === "server" || g === "tool";
 
-export type ListState = { period: Period; by: Group; outcome: Outcome; q: string; page: number };
-export const DEFAULTS: ListState = { period: "24h", by: "agent-run", outcome: "any", q: "", page: 1 };
+// server, tool, model and reason are the filter of one step (a card row opens the list with them): a session is listed when ONE of its steps has the
+// outcome and all of them. from and to are whole UTC days ([from, to), YYYY-MM-DD) that a card row sets so the list counts the days the card counted;
+// they replace the period until the person chooses a period.
+export type ListState = { period: Period; by: Group; outcome: Outcome; q: string; page: number; server: string; tool: string; model: string; reason: string; from: string; to: string };
+export const DEFAULTS: ListState = { period: "24h", by: "agent-run", outcome: "any", q: "", page: 1, server: "", tool: "", model: "", reason: "", from: "", to: "" };
+export const STEP_FILTERS = ["server", "tool", "model", "reason"] as const;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const REASON = /^(none|[a-z][a-z-]{0,39})$/;
+const DAY_MS = 86_400_000;
+// Days of a from/to pair, or 0 when it is not a valid pair of days (from before to, both real dates).
+export const spanDays = (from: string, to: string) => { const a = Date.parse(from), b = Date.parse(to); return DAY.test(from) && DAY.test(to) && b > a ? Math.round((b - a) / DAY_MS) : 0; };
 const MAX_PAGE = 20_000; // the API's offset ends at 1,000,000
 
 // What the address says. A part that is not valid is dropped and named in `notes`, so a link never sends it on. A search text that
@@ -59,7 +68,7 @@ const MAX_PAGE = 20_000; // the API's offset ends at 1,000,000
 export function readList(given: Record<string, string | undefined>): { state: ListState; notes: string[] } {
   const notes: string[] = [];
   const s: ListState = { ...DEFAULTS };
-  const { period, by, outcome, q, page } = given;
+  const { period, by, outcome, q, page, from, to } = given;
   if (period !== undefined) { if (PERIODS.some(([p]) => p === period)) s.period = period as Period; else notes.push("The period in the address is not valid, so the last 24 hours are shown."); }
   if (by !== undefined) { if (isGroup(by)) s.by = by; else notes.push("The grouping in the address is not valid, so sessions are grouped by agent run."); }
   if (outcome !== undefined) { if (OUTCOMES.some(([o]) => o === outcome)) s.outcome = outcome as Outcome; else notes.push("The outcome in the address is not valid, so all sessions are shown."); }
@@ -68,18 +77,36 @@ export function readList(given: Record<string, string | undefined>): { state: Li
     else if (q.length > 200 || /[\u0000-\u001f\u007f]/.test(q)) notes.push("The search text in the address is not valid (at most 200 characters, no control characters), so it was removed.");
     else s.q = q;
   }
+  for (const k of STEP_FILTERS) {
+    const v = given[k];
+    if (v === undefined || v === "") continue;
+    if (keyShaped(v)) notes.push("A key value was in the address. It was removed: a key is never accepted here.");
+    else if (v.length > 200 || /[\u0000-\u001f\u007f]/.test(v) || (k === "reason" && !REASON.test(v))) notes.push(`The ${k} in the address is not valid, so it was removed.`);
+    else s[k] = v;
+  }
+  if (from !== undefined || to !== undefined) {
+    if (spanDays(from ?? "", to ?? "") > 0) { s.from = from!; s.to = to!; } else notes.push("The days in the address are not valid (from and to are two dates, 2026-12-01 and 2026-12-08), so the period is used.");
+  }
   if (page !== undefined) { const n = Math.floor(Number(page)); if (n >= 1 && n <= MAX_PAGE) s.page = n; else notes.push("The page in the address is not valid, so the first page is shown."); }
+  if (s.from && isWide(s.by) && spanDays(s.from, s.to) > 7) { s.from = ""; s.to = ""; notes.push(`Sessions grouped by ${groupLabel(s.by).toLowerCase()} cover at most 7 days, so the days in the address were removed.`); }
   if (isWide(s.by) && s.period === "30d") { s.period = "7d"; notes.push(`Sessions grouped by ${groupLabel(s.by).toLowerCase()} cover at most 7 days, so the last 7 days are shown.`); }
   return { state: s, notes };
 }
 // The address of a state: only what differs from the defaults, so a link carries nothing else.
 export function listSearch(s: ListState): Record<string, string | undefined> {
   return { period: s.period === DEFAULTS.period ? undefined : s.period, by: s.by === DEFAULTS.by ? undefined : s.by, outcome: s.outcome === DEFAULTS.outcome ? undefined : s.outcome,
-    q: s.q || undefined, page: s.page > 1 ? String(s.page) : undefined };
+    q: s.q || undefined, page: s.page > 1 ? String(s.page) : undefined, server: s.server || undefined, tool: s.tool || undefined, model: s.model || undefined, reason: s.reason || undefined,
+    from: s.from || undefined, to: s.to || undefined };
+}
+// The part of the request that says when and which steps: the days when a card row set them, else the period.
+function whenAndWhich(s: ListState, p: URLSearchParams) {
+  if (s.from) { p.delete("period"); p.set("from", s.from); p.set("to", s.to); }
+  for (const k of STEP_FILTERS) if (s[k]) p.set(k, s[k]);
 }
 export function listQuery(s: ListState, extra: Record<string, string> = {}): string {
   const p = new URLSearchParams({ period: s.period, by: s.by, outcome: s.outcome, limit: String(PAGE), offset: String((s.page - 1) * PAGE), ...extra });
   if (s.q) p.set("q", s.q);
+  whenAndWhich(s, p);
   return p.toString();
 }
 
@@ -287,8 +314,6 @@ export function strip(steps: Step[], max = STRIP_MAX): Seg[] {
 }
 
 // ---- Moving between the two pages ----
-// The card that was opened last: the list gives it the focus again when the person comes back (Back or Esc on the replay).
-export const opened = { address: "", list: "", note: "" }; // note: said once on the list, after an address of the replay was dropped
 // "/api/sessions/<group>/<value>/<start>" (the list's `address`) as the parameters of the page route.
 export function replayParams(address: string): { group: string; value: string; start: string } {
   const [, , , group = "", value = "", start = ""] = address.split("/");
@@ -298,5 +323,6 @@ export function replayParams(address: string): { group: string; value: string; s
 export function csvQuery(s: ListState): string {
   const p = new URLSearchParams({ period: s.period, by: s.by, outcome: s.outcome, format: "csv" });
   if (s.q) p.set("q", s.q);
+  whenAndWhich(s, p);
   return p.toString();
 }

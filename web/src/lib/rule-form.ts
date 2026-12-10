@@ -35,11 +35,15 @@ export const listSearch = (filter: string | undefined, rule: string | undefined)
   filter: filter === "attention" ? "attention" : undefined, rule: rule || undefined,
 });
 
-// What the new-rule page starts with when it is opened from a model or a server page (?model=, ?server=). A name
-// that is not in the list is ignored, so a stale link gives an empty form and not a rule that fails on Save.
-export function prefill(search: { model?: string; server?: string }, models: string[], servers: string[]) {
+// What the new-rule page starts with when it is opened from a model or a server page (?model=, ?server=) or from a card of the Sessions page
+// (?server=&tool=). A name that is not in the list is ignored, so a stale link gives an empty form and not a rule that fails on Save.
+// With a tool, the rule is for that one tool ("only these tools"), never for all tools of the server: when the server does not list the tool
+// (`toolsOf` gives the names of its tools), the server is not chosen either, because "all tools" is a much wider grant than the link asked for.
+export function prefill(search: { model?: string; server?: string; tool?: string }, models: string[], servers: string[], toolsOf?: (server: string) => string[] | undefined) {
+  const known = !!search.server && servers.includes(search.server);
+  const one = known && search.tool ? toolsOf?.(search.server!)?.includes(search.tool) : undefined;
   return {
     models: search.model && models.includes(search.model) ? [search.model] : [],
-    servers: search.server && servers.includes(search.server) ? [{ name: search.server } as ServerAccess] : [],
+    servers: !known ? [] : !search.tool ? [{ name: search.server } as ServerAccess] : one ? [{ name: search.server, tools: [search.tool] } as ServerAccess] : [],
   };
 }

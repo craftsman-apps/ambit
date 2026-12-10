@@ -40,6 +40,17 @@ test("prefill chooses the model or server from the link, and ignores a name that
   assert.deepEqual(prefill({ model: "gpt" }, [], []), { models: [], servers: [] }); // the lists are not loaded yet
 });
 
+test("prefill with a server and a tool chooses exactly that tool, never all the tools of the server", () => {
+  const toolsOf = (n) => ({ linear: ["create_issue", "get_issue"], time: [] })[n];
+  assert.deepEqual(prefill({ server: "linear", tool: "create_issue" }, [], ["linear", "time"], toolsOf), { models: [], servers: [{ name: "linear", tools: ["create_issue"] }] });
+  // a tool the server does not list, a server that is gone, or the tools not loaded yet: nothing is chosen (not "all tools")
+  assert.deepEqual(prefill({ server: "linear", tool: "delete_all" }, [], ["linear"], toolsOf), { models: [], servers: [] });
+  assert.deepEqual(prefill({ server: "gone", tool: "create_issue" }, [], ["linear"], toolsOf), { models: [], servers: [] });
+  assert.deepEqual(prefill({ server: "linear", tool: "create_issue" }, [], ["linear"]), { models: [], servers: [] });
+  assert.deepEqual(prefill({ tool: "create_issue" }, [], ["linear"], toolsOf), { models: [], servers: [] }); // a tool with no server
+  assert.deepEqual(prefill({ server: "linear" }, [], ["linear"], toolsOf), { models: [], servers: [{ name: "linear" }] }); // the old link still means all tools
+});
+
 test("ruleProblems: any display name is accepted; who and can-use are the mistakes, each with its reason", () => {
   const ok = { displayName: "Finance: payments (EU) 💳", allSignedIn: false, groups: ["finance"], users: [], models: ["gpt"], servers: 0 };
   assert.deepEqual(ruleProblems(ok, true), []);

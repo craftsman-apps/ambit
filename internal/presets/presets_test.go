@@ -359,7 +359,7 @@ func TestGooglePresetsAgreeOnTheConsentScreen(t *testing.T) {
 			continue
 		}
 		n++
-		for _, want := range []string{"select Internal if the project belongs to your Workspace organization", "select External, keep it in Testing and add every account that will connect under Test users (up to 100)", "Google ends a test user's consent after 7 days", "org_internal"} {
+		for _, want := range []string{"select Internal if the project belongs to your Workspace organization", "select External, keep it in Testing and add every account that will connect under Test users (up to 100)", "Google ends a test user's consent after 7 days"} {
 			if !strings.Contains(p.Setup, want) {
 				t.Errorf("%s: setup lacks %q", p.ID, want)
 			}

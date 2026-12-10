@@ -155,3 +155,27 @@ type failing struct{}
 func (failing) Mask(context.Context, string) (string, int, error) {
 	return "", 0, context.DeadlineExceeded
 }
+
+// Review L7: a prefixed key name, a Basic header, a password in a URL and a named password.
+func TestMaskingMoreSecretForms(t *testing.T) {
+	for in, gone := range map[string]string{
+		"export MY_AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY": "wJalrXUtnFEMI",
+		"Authorization: Basic dXNlcjpwYXNzd29yZDEyMzQ1Ng==":                        "dXNlcjpwYXNz",
+		"postgres://admin:s3cr3tpassw0rd@db.internal:5432/app":                     "s3cr3tpassw0rd",
+		"password = hunter2hunter2":                                                "hunter2hunter2",
+		"api_key: abcd1234efgh5678":                                                "abcd1234efgh5678",
+	} {
+		for _, lead := range []string{"", "x\n"} {
+			b, _ := json.Marshal(map[string]string{"content": lead + in})
+			got, n, err := capture.MaskText(context.Background(), realMasker, string(b))
+			if err != nil || n == 0 || strings.Contains(got, gone) {
+				t.Errorf("%q%q: not masked: %s (%d, %v)", lead, in, got, n, err)
+			}
+		}
+	}
+	for _, ok := range []string{"the password is stored in a vault", "a basic idea of the plan", "http://example.com/path@x"} {
+		if got, n, _ := capture.MaskText(context.Background(), realMasker, `{"content":"`+ok+`"}`); n != 0 {
+			t.Errorf("%q was changed: %s", ok, got)
+		}
+	}
+}

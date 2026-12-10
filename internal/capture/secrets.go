@@ -24,7 +24,8 @@ var secretRules = []struct {
 	{regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----|\z)`), "<PRIVATE_KEY>"},
 	// AWS access key IDs and their secret when it is named.
 	{regexp.MustCompile(`\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{16}\b`), "<CLOUD_ACCESS_KEY>"},
-	{regexp.MustCompile(`(?i)\baws_?secret_?(?:access_?)?key\b[\\"'\s:=]{1,12}[A-Za-z0-9/+=]{40}`), "<CLOUD_ACCESS_KEY>"},
+	// Also with a prefix (MY_AWS_SECRET_ACCESS_KEY=...).
+	{regexp.MustCompile(`(?i)aws_?secret_?(?:access_?)?key\b[\\"'\s:=]{1,12}[A-Za-z0-9/+=]{40}`), "<CLOUD_ACCESS_KEY>"},
 	// Google API key; Azure storage and Service Bus keys.
 	{regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}`), "<CLOUD_ACCESS_KEY>"},
 	{regexp.MustCompile(`(?i)\b(?:AccountKey|SharedAccessKey)=[A-Za-z0-9+/=]{20,}`), "<CLOUD_ACCESS_KEY>"},
@@ -32,6 +33,10 @@ var secretRules = []struct {
 	{regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}`), "<TOKEN>"},
 	// The texts are JSON: a line break between the word and the token is the two characters \n, not a white space.
 	{regexp.MustCompile(`(?i)\bbearer(?:\s|\\[nrt])+[A-Za-z0-9._~+/\-]{16,}=*`), "<TOKEN>"},
+	// A Basic authorization header, a password in a URL, and an assignment of a named password or key.
+	{regexp.MustCompile(`(?i)\bbasic(?:\s|\\[nrt])+[A-Za-z0-9+/]{16,}={0,2}`), "<TOKEN>"},
+	{regexp.MustCompile(`://[^\s/:@"'\\]+:[^\s/@"'\\]+@`), "://<CREDENTIALS>@"},
+	{regexp.MustCompile(`(?i)\b(?:password|passwd|pwd|client_?secret|api_?key|secret_?key|access_?token|auth_?token)\b["']?[ \t]*[:=][ \t]*["']?[^\s"',;&\\]{8,}`), "<SECRET>"},
 	// Ambit's keys, and the keys of common providers and code hosts.
 	{regexp.MustCompile(`\bambit_[A-Za-z0-9_\-]{16,}`), "<AMBIT_KEY>"},
 	{regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{40,}`), "<API_KEY>"},

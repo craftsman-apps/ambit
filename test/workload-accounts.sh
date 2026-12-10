@@ -284,10 +284,10 @@ YAML
   refused "$t: the proxy account: a Service of another name" "$nm" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, metadata: {name: wa-ps-svc}, spec: {selector: {app: wa-time}, ports: [{port: 8080}]}}"
   # The pods of the server: its own label, ToolHive's labels and annotations only. Its Services: its own pods, no external reach.
   local pl="may carry only the label app=<server>" sv="has to select app=<server>, be of type ClusterIP or NodePort and have no externalIPs" at="may attach only to the pods of its own StatefulSet"
-  refused "$t: the proxy account: a pod label of another workload" "$pl" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time wa-time-sa | sed 's|metadata: { labels: { app: wa-time } }|metadata: { labels: { app: wa-time, example.com/x: y } }|')"
-  refused "$t: the proxy account: a pod annotation" "$pl" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time wa-time-sa | sed 's|metadata: { labels: { app: wa-time } }|metadata: { labels: { app: wa-time }, annotations: { example.com/x: y } }|')"
+  refused "$t: the proxy account: a pod label of another workload" "$pl" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time wa-time-sa | sed 's|metadata: { labels: { app: wa-time } }|metadata: { labels: { app: wa-time, example.com/x: other } }|')"
+  refused "$t: the proxy account: a pod annotation" "$pl" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time wa-time-sa | sed 's|metadata: { labels: { app: wa-time } }|metadata: { labels: { app: wa-time }, annotations: { example.com/x: other } }|')"
   local svcs="metadata: {name: mcp-wa-time}, spec: {ports: [{port: 8080}]"
-  refused "$t: the proxy account: a Service that selects other pods" "$sv" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, $svcs, selector: {example.com/x: y}}}"
+  refused "$t: the proxy account: a Service that selects other pods" "$sv" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, $svcs, selector: {example.com/x: other}}}"
   refused "$t: the proxy account: a Service of type LoadBalancer" "$sv" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, $svcs, selector: {app: wa-time}, type: LoadBalancer}}"
   refused "$t: the proxy account: a Service with external IPs" "$sv" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, $svcs, selector: {app: wa-time}, externalIPs: [192.0.2.10]}}"
   : > "$W/empty"

@@ -129,7 +129,7 @@ def v(x):
     if isinstance(x, int): return {"intValue": str(x)}
     if isinstance(x, list): return {"arrayValue": {"values": [v(i) for i in x]}}
     return {"stringValue": x}
-def kv(d): return [{"key": k, "value": v(x)} for k, x in d.items()]
+def kv(d): return [{"key": k, "value": ({"kvlistValue": {"values": [{"key": "inner", "value": {"stringValue": x["map"]}}]}} if isinstance(x, dict) else v(x))} for k, x in d.items()]
 def batch(recs, res=None, scope=None):
     return {"resourceLogs": [{"resource": {"attributes": kv(res or {})}, "scopeLogs": [{"scope": {"name": "t", "attributes": kv(scope or {})},
             "logRecords": [{"timeUnixNano": str(time.time_ns()), "body": {"stringValue": b}, "attributes": kv(a)} for b, a in recs]}]}]}
@@ -175,13 +175,13 @@ CALL = {"ambit.session.client": "7f1c2b3a-1111-4222-8333-444455556666", "ambit.s
         "mcp.target": "crm", "gen_ai.tool.name": "get_customer", "route": "mcp/crm", "ambit.call_id": "c_1", "http.response.status_code": "200", "ambit.identity": "key"}
 FAKE = {"llm.prompt": "PROMPT-TEXT-1", "llm.completion": "ANSWER-TEXT-2", "mcp.tool.arguments": "ARGS-TEXT-3", "mcp.tool.result": "RESULT-TEXT-4",
         "x.secret": "SECRET-TEXT-5", "ambit.captured": "yes", "error": "ERROR-TEXT-6", "url.path": "/PATH-TEXT-7"}
-BAD = ["PROMPT-TEXT-1", "ANSWER-TEXT-2", "ARGS-TEXT-3", "RESULT-TEXT-4", "SECRET-TEXT-5", "ERROR-TEXT-6", "PATH-TEXT-7", "RES-SECRET-8", "SCOPE-SECRET-9", "BODY-SECRET-10", "ambit.captured"]
+BAD = ["NESTED-SECRET-12", "PROMPT-TEXT-1", "ANSWER-TEXT-2", "ARGS-TEXT-3", "RESULT-TEXT-4", "SECRET-TEXT-5", "ERROR-TEXT-6", "PATH-TEXT-7", "RES-SECRET-8", "SCOPE-SECRET-9", "BODY-SECRET-10", "ambit.captured"]
 
 # ---- 1. allow-list at every level, sessions, header, TLS with the CA; ClickHouse keeps everything
 r1 = Receiver("good"); s1 = start_sender("ambit-export-1", r1.port)
 cfg = s1.cm["data"]["config.yaml"]; check(TOKEN not in cfg and "tok-" not in cfg, "the header value is in the ConfigMap")
 check("${env:AMBIT_EXPORT_HEADER_0}" in cfg, "the header is not read from the environment")
-recs = [("BODY-SECRET-10", {**CALL, **FAKE}), ("", {"ambit.kind": "refusal", "ambit.refusal.area": "key-create", "ambit.actor": "root@example.com", "ambit.app.comment": "COMMENT-TEXT-11"})]
+recs = [("BODY-SECRET-10", {**CALL, **FAKE, "jwt.sub": {"map": "NESTED-SECRET-12"}}), ("", {"ambit.kind": "refusal", "ambit.refusal.area": "key-create", "ambit.actor": "root@example.com", "ambit.app.comment": "COMMENT-TEXT-11"})]
 ok, _ = post(s1, batch(recs, res={"service.name": "gw", "x.res.secret": "RES-SECRET-8"}, scope={"x.scope.secret": "SCOPE-SECRET-9"})); check(ok, "ingest refused")
 check(wait(lambda: len(r1.records()) >= 2), f"the receiver got {len(r1.records())} of 2 records; collector log: {logs(s1).stderr[-600:]}")
 check(wait(lambda: ch_count(s1) >= 2), "ClickHouse stand-in did not get the records")
@@ -199,7 +199,7 @@ check(r.get("body", {}).get("stringValue", "") == "", f"the body arrived: {r.get
 rr = [attrs(x[2]) for x in r1.records() if attrs(x[2]).get("ambit.kind") == "refusal"][0]
 check(rr == {"ambit.kind": "refusal", "ambit.refusal.area": "key-create", "ambit.actor": "root@example.com"}, f"refusal record {rr}")
 lines = open(s1.ch).read()
-for t in ["PROMPT-TEXT-1", "ANSWER-TEXT-2", "ARGS-TEXT-3", "RESULT-TEXT-4", "SECRET-TEXT-5", "RES-SECRET-8", "SCOPE-SECRET-9", "BODY-SECRET-10", "COMMENT-TEXT-11", "ambit.captured"]:
+for t in ["PROMPT-TEXT-1", "ANSWER-TEXT-2", "ARGS-TEXT-3", "RESULT-TEXT-4", "SECRET-TEXT-5", "RES-SECRET-8", "SCOPE-SECRET-9", "BODY-SECRET-10", "COMMENT-TEXT-11", "NESTED-SECRET-12", "ambit.captured"]:
     check(t in lines, f"{t!r} is not in the ClickHouse copy")
 check(all(hd.get("Authorization") == TOKEN for hd in r1.headers), f"the header: {[hd.get('Authorization') for hd in r1.headers]}")
 lg = logs(s1); check(TOKEN not in lg.stdout + lg.stderr, "the header value is in the collector log")
@@ -287,7 +287,7 @@ wait(lambda: post(s5, {"resourceLogs": []})[0], 30)
 post(s5, batch([("B", {**CALL, **FAKE})]))
 check(wait(lambda: "ambit.session.client" in open(W / "recv/recv.jsonl").read()), "gRPC receiver got nothing")
 got = open(W / "recv/recv.jsonl").read()
-check(all(t not in got for t in BAD[:7]) and "ambit.request_bytes" in got, "gRPC export: content or missing fields")
+check(all(t not in got for t in BAD[1:8]) and "ambit.request_bytes" in got, "gRPC export: content or missing fields")
 print("ok gRPC export (insecure, no CA) reaches a collector receiver without content")
 cleanup()
 print("PASS collector-export")

@@ -245,7 +245,7 @@ assert env["valueFrom"]["secretKeyRef"]=={"name":"siem-token","key":"header"}, e
 assert {"name":"export-ca","secret":{"secretName":"siem-ca","items":[{"key":"ca.crt","path":"ca.crt"}]}} in dep["volumes"]
 st=c["processors"]["transform/export"]; assert st["error_mode"]=="propagate", st
 s=st["log_statements"][0]["statements"]
-assert s[0].startswith("keep_keys(resource.attributes") and s[1]=="keep_keys(instrumentation_scope.attributes, [])" and s[2].startswith("keep_keys(log.attributes") and s[3]=="set(log.body, \"\")", s
+assert s[0].startswith("keep_keys(resource.attributes") and s[1]=="keep_keys(instrumentation_scope.attributes, [])" and s[2].startswith("keep_keys(log.attributes") and s[-1]=="set(log.body, \"\")" and any("IsMap(log.attributes" in x for x in s), s
 import json,re
 l=yaml.safe_load(open("charts/ambit/files/otel-export-fields.yaml"))
 assert json.loads(re.match(r"keep_keys\(log.attributes, (.*)\)$",s[2]).group(1))==l["attributes"]  # the list in the chart is the one in the render
@@ -258,6 +258,10 @@ exq 'assert "otlphttp/export" in c["exporters"] and c["service"]["pipelines"]["l
 # a header value never is a value of the chart: the render holds the Secret's name only (the test passes a token as a value that must not exist)
 ! ex "${ON[@]}" --set evidence.export.otlp.headers[0].value=tok-12345 >/dev/null 2>&1 || { echo "FAIL chart: a header value in the values must be refused"; exit 1; }
 ! ex "${ON[@]}" --set evidence.export.otlp.protocol=udp >/dev/null 2>&1 || { echo "FAIL chart: protocol must be grpc or http"; exit 1; }
+! ex "${ON[@]}" --set 'evidence.export.otlp.endpoint=siem.example.com:4317@x' >/dev/null 2>&1 || { echo "FAIL chart: an endpoint with @ must be refused"; exit 1; }
+! ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set 'evidence.export.otlp.endpoint=http://siem.example.com:4318' >/dev/null 2>&1 || { echo "FAIL chart: http:// needs tls.insecure"; exit 1; }
+ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set 'evidence.export.otlp.endpoint=http://siem.example.com:4318' --set evidence.export.otlp.tls.insecure=true >/dev/null || { echo "FAIL chart: http:// with tls.insecure=true must render"; exit 1; }
+! ex "${ON[@]}" --set 'evidence.export.otlp.endpoint=https://siem.example.com:4317' >/dev/null 2>&1 || { echo "FAIL chart: grpc endpoint is host:port"; exit 1; }
 ! ex --set evidence.export.otlp.enabled=true >/dev/null 2>&1 || { echo "FAIL chart: the export needs an endpoint"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set evidence.enabled=false "${ON[@]}" >/dev/null 2>&1 || { echo "FAIL chart: the export needs evidence.enabled"; exit 1; }
 # Audit-only mode (#81): one value, refused unless enforce or audit, and audit only with the audit store.

@@ -120,7 +120,7 @@ evidence:
 | Value | What it does |
 |---|---|
 | `enabled` | `false` by default. Needs `evidence.enabled: true` and an `endpoint`; Helm refuses the install without them |
-| `endpoint` | With `grpc`: `host:port`. With `http`: the base address, for example `https://siem.example.com:4318` (the collector adds `/v1/logs`) |
+| `endpoint` | With `grpc`: `host:port`. With `http`: the base address, for example `https://siem.example.com:4318` (the collector adds `/v1/logs`). No `user:password@` in it (Helm refuses it: use `headers`), and `http://` needs `tls.insecure: true` |
 | `protocol` | `grpc` or `http` (OTLP over HTTP, protobuf) |
 | `headers` | A list of `name`, `secret`, `key`: the header `name` gets the value of `key` in the Secret `secret` (same namespace as the release). The value is never in the values, in a ConfigMap or in a log. The collector reads it when it starts: after you change the Secret, restart the collector (`kubectl rollout restart deployment/ambit-otel-collector`) |
 | `tls.insecure` | `false`: the collector checks the receiver's certificate and sends nothing when it is not valid. `true` sends in clear text: use it only inside a network you control |
@@ -208,7 +208,6 @@ These are all the fields. **The list is a contract:** a field is added only with
 | `ambit.app.request` | The `ServerRequest` name |
 | `ambit.app.requested_by` | Who asked |
 | `ambit.app.image` | The image of the requested server |
-| `ambit.app.url` | The address of the requested server |
 | `ambit.app.pull_request` | The pull request of a GitOps approval |
 | `ambit.app.tools` | The tools approved (a JSON array) |
 | `ambit.app.dropped_approvals` | How many old approvals were dropped |
@@ -232,7 +231,7 @@ The resource attributes that are sent (every other resource attribute is removed
 ### What is never sent
 
 - Prompts, answers, tool arguments and tool results. They are not in the audit records at all.
-- Any field that is not in the table above, at any level: the record, the resource, the scope and the body. This includes fields that hold text a person or the gateway wrote: the error text (`error`), the URL path (`url.path`), the reason text of a router (`ambit.routeReason`), the comment of an app request (`ambit.app.comment`) and the first characters of an invalid key (`ambit.key_prefix`).
+- Any field that is not in the table above, at any level: the record, the resource, the scope and the body. This includes fields that hold text a person or the gateway wrote: the error text (`error`), the URL path (`url.path`), the reason text of a router (`ambit.routeReason`), the comment and the address of an app request (`ambit.app.comment`, `ambit.app.url`: an address can hold a path or credentials) and the first characters of an invalid key (`ambit.key_prefix`).
 - The mark that a call was inside a capture window. It is for admins in the console and is not exported.
 - Raw session IDs: the session fields are hashes (see [Session fields in the record](#session-fields-in-the-record)).
 

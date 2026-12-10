@@ -1,5 +1,8 @@
 {{- if include "ambit.export.enabled" . }}{{ with .Values.evidence.export.otlp }}
 {{- if not $.Values.evidence.enabled }}{{ fail "evidence.export.otlp.enabled needs evidence.enabled=true (the export is a copy of the audit records)" }}{{ end }}
+{{- if regexMatch "@" (.endpoint | toString) }}{{ fail "evidence.export.otlp.endpoint must not hold user:password@ (use evidence.export.otlp.headers with a Secret)" }}{{ end }}
+{{- if and (hasPrefix "http://" (.endpoint | toString)) (not .tls.insecure) }}{{ fail "evidence.export.otlp.endpoint uses http:// : set evidence.export.otlp.tls.insecure=true or use https://" }}{{ end }}
+{{- if and (eq .protocol "grpc") (contains "://" (.endpoint | toString)) }}{{ fail "evidence.export.otlp.endpoint with protocol grpc is host:port, without http:// or https://" }}{{ end }}
 {{- if not .endpoint }}{{ fail "evidence.export.otlp.enabled needs evidence.export.otlp.endpoint" }}{{ end }}
 {{- end }}{{ end }}
 {{- if .Values.evidence.enabled }}

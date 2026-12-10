@@ -2,7 +2,7 @@
 # ClickHouse). Adding a name here changes what leaves the cluster: add it to docs/audit.md ("Send records to your monitoring") and
 # to the changelog in the same change; test/collector-export.sh fails when the two lists differ.
 # Never add a name that can hold text a person or a model wrote (a prompt, an answer, a tool argument or result, a comment, an
-# error text, a URL path or query). error, url.path, ambit.routeReason, ambit.app.comment and ambit.key_prefix are left out on purpose.
+# error text, a URL path or query). error, url.path, ambit.routeReason, ambit.app.comment, ambit.app.url (a URL can hold credentials and paths) and ambit.key_prefix are left out on purpose.
 # The record body is never sent (it is emptied): only the access-snapshot record has one, and it is the AccessRules.
 resource:
   - service.name
@@ -87,7 +87,6 @@ attributes:
   - ambit.app.request
   - ambit.app.requested_by
   - ambit.app.image
-  - ambit.app.url
   - ambit.app.pull_request
   - ambit.app.tools
   - ambit.app.dropped_approvals

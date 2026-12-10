@@ -265,15 +265,15 @@ for qb, nm in ((None, "ambit-export-4"), (16777216, "ambit-export-4b")):  # the 
     rs = Receiver("good", delay=60); s4 = start_sender(nm, rs.port, extra=["evidence.export.otlp.timeout=2s"] + ([f"evidence.export.otlp.queueBytes={qb}"] if qb else []))
     sent, acc, peak = load(s4)
     check(wait(lambda: ch_count(s4) >= acc, 60), f"ClickHouse stand-in has {ch_count(s4)} of {acc} accepted records (queue {qb})")
-    dropped = metric(s4, "otelcol_exporter_enqueue_failed_log_records", "export") + metric(s4, "otelcol_processor_refused_log_records", "memory_limiter/export")
+    dropped = metric(s4, "otelcol_exporter_enqueue_failed_log_records", "export")
     q, cap = metric(s4, "otelcol_exporter_queue_size", "export"), metric(s4, "otelcol_exporter_queue_capacity", "export")
     check(0 < dropped < acc, f"the export must drop and count when saturated, and not everything: dropped {dropped} of {acc}")
     check(q <= cap, f"queue {q} of {cap}")
     check(acc == sent, f"the collector refused {sent - acc} records while the export was saturated (queue {qb})")
-    check(metric(s4, "otelcol_processor_refused_log_records", 'memory_limiter"') == 0, "the main memory_limiter refused records")
+    check('otelcol_receiver_refused_log_records{receiver="otlp",transport="http"} 0' in urllib.request.urlopen(f"http://127.0.0.1:{s4.metrics}/metrics", timeout=10).read().decode(), "the main memory_limiter refused records (the receiver counts them)")
     check(inspect(nm, "{{.RestartCount}} {{.State.OOMKilled}}") == "0 false", "the collector restarted or was killed")
     check(peak < 384, f"peak memory {peak:.0f} MiB")
-    print(f"ok saturation (queue {qb or 'default'}): {acc} of {sent} accepted, all {ch_count(s4)} in the ClickHouse copy, {dropped:.0f} export records dropped or refused and counted, queue {q:.0f} of {cap:.0f} bytes, peak memory {peak:.0f} MiB of 384 (without the export: {peak0:.0f} MiB), the main memory_limiter refused none, no restart")
+    print(f"ok saturation (queue {qb or 'default'}): {acc} of {sent} accepted, all {ch_count(s4)} in the ClickHouse copy, {dropped:.0f} export records dropped and counted, queue {q:.0f} of {cap:.0f} bytes, peak memory {peak:.0f} MiB of 384 (without the export: {peak0:.0f} MiB), the main memory_limiter refused none, no restart")
     rs.stop(); subprocess.run(["docker", "rm", "-f", nm], capture_output=True); containers.remove(nm)
 
 # ---- 5. gRPC smoke test: a collector as the receiver

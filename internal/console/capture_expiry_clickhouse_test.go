@@ -116,6 +116,18 @@ func TestCaptureEraseOnClickHouse(t *testing.T) {
 	if n, _ := s.CountRows(ctx, "cw-2"); n != 1 {
 		t.Fatalf("bob's rows: %d", n)
 	}
+	// The list for the start form: who was erased, when, and by which admin (the newest record of a person).
+	for i, at := range []time.Time{ts, ts.Add(time.Hour)} {
+		if err := s.InsertProof(ctx, CaptureProof{Time: at, Actor: []string{"first@corp.example", "second@corp.example"}[i], Action: ProofEraseStarted, SubjectHash: alice, Reason: "case"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.InsertProof(ctx, CaptureProof{Time: ts, Actor: "ambit-console", Action: ProofKeysDestroyed, Window: "cw-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ErasedPeople(ctx); err != nil || len(got) != 1 || got[0].SubjectHash != alice || got[0].Actor != "second@corp.example" || !got[0].At.Equal(ts.Add(time.Hour)) {
+		t.Fatalf("erased people: %+v %v", got, err)
+	}
 
 	if _, err := a.DB.ExecContext(ctx, stepsDDL(30, "2026-12-01 00:00:00")[0]); err != nil {
 		t.Fatal(err)

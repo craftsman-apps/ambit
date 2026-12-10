@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
@@ -191,10 +192,10 @@ func (e *CaptureExpiry) prove(ctx context.Context, p CaptureProof, work func(*Ca
 func ProofRecord(p CaptureProof) *logspb.LogRecord {
 	attrs := []*commonpb.KeyValue{otlplog.Str("ambit.kind", CaptureProofKind), otlplog.Str("ambit.capture.action", p.Action), otlplog.Str("ambit.capture.window", p.Window),
 		otlplog.Str("ambit.actor", p.Actor)}
-	for _, kv := range [][2]string{{"ambit.capture.subject_hash", p.SubjectHash}, {"ambit.capture.reason", p.Reason}} {
-		if kv[1] != "" {
-			attrs = append(attrs, otlplog.Str(kv[0], kv[1]))
-		}
+	// No subject hash: the hash of an email is linkable to a list of emails, and otel_logs is read by more people than the capture audit
+	// table, which keeps it for the proof.
+	if p.Reason != "" {
+		attrs = append(attrs, otlplog.Str("ambit.capture.reason", p.Reason))
 	}
 	if p.Action == ProofRowsDeleted || p.Action == ProofErased {
 		attrs = append(attrs, otlplog.Str("ambit.capture.rows_before", strconv.FormatUint(p.RowsBefore, 10)), otlplog.Str("ambit.capture.rows_after", strconv.FormatUint(p.RowsAfter, 10)),
@@ -270,6 +271,32 @@ func (s ClickHouseCaptureStore) HasProof(ctx context.Context, window, action str
 	var n uint64
 	err := s.row(ctx, &n, "SELECT count() FROM "+capture.AuditTable+" WHERE `window` = ? AND action = ?", window, action)
 	return n > 0, err
+}
+
+// ErasedPerson is one person who was erased from capture, as the record erase-started says.
+type ErasedPerson struct {
+	SubjectHash string // hex, as in the ConfigMap key erased.<hash>
+	Actor       string // the admin who erased
+	At          time.Time
+}
+
+// ErasedPeople lists the people who were erased (the newest record of each), for the start form and the window page.
+func (s ClickHouseCaptureStore) ErasedPeople(ctx context.Context) ([]ErasedPerson, error) {
+	rows, err := s.DB.QueryContext(ctx, "SELECT hex(subject_hash), argMax(actor, time), max(time) FROM "+capture.AuditTable+" WHERE action = ? GROUP BY subject_hash ORDER BY max(time)", ProofEraseStarted)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ErasedPerson
+	for rows.Next() {
+		var p ErasedPerson
+		if err := rows.Scan(&p.SubjectHash, &p.Actor, &p.At); err != nil {
+			return nil, err
+		}
+		p.SubjectHash = strings.ToLower(p.SubjectHash)
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 func (s ClickHouseCaptureStore) InsertProof(ctx context.Context, p CaptureProof) error {

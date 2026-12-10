@@ -209,7 +209,7 @@ assert p['failurePolicy']=='Fail' and 'paramKind' not in p, p
 assert 'system:serviceaccount:ambit-system:ambit-console' in p['validations'][0]['expression'] and '!=' in p['validations'][0]['expression'], p
 assert b['policyName']=='ambit-notify-secret-writer' and b['validationActions']==['Deny'], b
 assert b['matchResources']['namespaceSelector']=={'matchLabels':{'kubernetes.io/metadata.name':'ambit-system'}}, b" || { echo "FAIL chart: notifications Secret policy"; exit 1; }
-! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml | grep -q ambit-notify-secret-writer || { echo "FAIL chart: no notifications Secret policy without notifications"; exit 1; }
+off=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml); ! grep -q ambit-notify-secret-writer <<<"$off" || { echo "FAIL chart: no notifications Secret policy without notifications"; exit 1; }
 # An upgrade that keeps old values has no event list: that means every event, not none. A Secret name Kubernetes cannot hold is refused.
 noev=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set notifications.enabled=true,notifications.webhook.existingSecret=hook --set-json 'notifications.events=null')
 grep -q 'AMBIT_NOTIFY_EVENTS, value: "" }' <<<"$noev" || { echo "FAIL chart: no notifications.events list must mean every event"; exit 1; }

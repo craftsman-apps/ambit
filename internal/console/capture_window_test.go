@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	clienttesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -268,6 +269,50 @@ func TestUnfinishedStartIsStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	if st := stateOf(t, k, "cw-unfinished"); st.State != v1.CaptureStopped || st.Stopped.Why != "the start did not finish" {
+		t.Fatalf("%+v", st)
+	}
+}
+
+// The key exists before the window is Active: nothing is ever captured without a key to seal to.
+func TestStartMakesTheKeyBeforeTheWindowIsActive(t *testing.T) {
+	c, k := captureFixture(t, nil)
+	keys, kube := newKeys()
+	c.Keys = keys
+	w, err := c.Start(t.Context(), goodRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pubKeysMap(t, kube)["window."+w.Name] == "" {
+		t.Fatalf("no public key for %s", w.Name)
+	}
+	if _, err := keys.PrivateKey(t.Context(), w.Name); err != nil {
+		t.Fatal(err)
+	}
+	if stateOf(t, k, w.Name).State != v1.CaptureActive {
+		t.Fatal("not active")
+	}
+}
+
+// With no key the window never becomes Active (the controller never sees it), and the sweep stops it.
+func TestStartWithoutAKeyLeavesTheWindowInactive(t *testing.T) {
+	c, k := captureFixture(t, nil)
+	keys, kube := newKeys()
+	kube.PrependReactor("create", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("the API server is down")
+	})
+	c.Keys = keys
+	if _, err := c.Start(t.Context(), goodRequest()); err == nil || !strings.Contains(err.Error(), "key") {
+		t.Fatalf("%v", err)
+	}
+	all, _ := c.Windows(t.Context())
+	if len(all) != 1 || all[0].Status.State != "" {
+		t.Fatalf("%+v", all)
+	}
+	c.at(cwNow.Add(2 * time.Minute))
+	if _, err := c.Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if st := stateOf(t, k, all[0].Name); st.State != v1.CaptureStopped {
 		t.Fatalf("%+v", st)
 	}
 }

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRootRoute, createRoute, createRouter, Outlet, redirect, RouterProvider } from "@tanstack/react-router";
 import { ApiError } from "@/api";
+import { SessionsNavProvider } from "@/components/sessions-nav";
 import { LoginPage } from "@/routes/login";
 import { HomePage } from "@/routes/home";
 import { AccessRulesPage } from "@/routes/access-rules";
@@ -124,12 +125,12 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/audit", component: AuditPage,
     validateSearch: auditSearch,
   }),
-  // The Sessions list keeps its choices in the address (period, by, outcome, q, page). A session's address is /sessions/<group>/<value>/<start>:
+  // The Sessions list keeps its choices in the address (period, by, outcome, q, page; and server, tool, model, reason, from, to when a card row opens it). A session's address is /sessions/<group>/<value>/<start>:
   // the value is base64url text (never a key), and ?all=0 switches off "Show all calls of this agent in this time". Pasted into tickets, so it stays valid.
   createRoute({
     getParentRoute: () => rootRoute, path: "/sessions", component: SessionsPage,
-    validateSearch: (s: Record<string, unknown>): { period?: string; by?: string; outcome?: string; q?: string; page?: string } =>
-      Object.fromEntries(["period", "by", "outcome", "q", "page"].map((k) => [k, typeof s[k] === "string" ? s[k] : undefined])),
+    validateSearch: (s: Record<string, unknown>): { period?: string; by?: string; outcome?: string; q?: string; page?: string; server?: string; tool?: string; model?: string; reason?: string; from?: string; to?: string } =>
+      Object.fromEntries(["period", "by", "outcome", "q", "page", "server", "tool", "model", "reason", "from", "to"].map((k) => [k, typeof s[k] === "string" ? s[k] : undefined])),
   }),
   createRoute({
     getParentRoute: () => rootRoute, path: "/sessions/$group/$value/$start", component: SessionReplayPage,
@@ -155,7 +156,9 @@ declare module "@tanstack/react-router" {
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <SessionsNavProvider>
+        <RouterProvider router={router} />
+      </SessionsNavProvider>
     </QueryClientProvider>
   </StrictMode>,
 );

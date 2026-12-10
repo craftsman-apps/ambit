@@ -5,11 +5,12 @@ import { Crumbs, DetailSkeleton, ErrorWithRetry, Facts, TitleHeading } from "@/c
 import { Shell } from "@/components/shell";
 import { Button } from "@/components/ui/button";
 import { Badge, LockBadge, MiniBar, Strip, Swatch } from "@/components/viz";
+import { useOpened } from "@/components/sessions-nav";
 import { useSession } from "@/lib/sessions-data";
 import { forbiddenText } from "@/lib/detail";
 import { bytes } from "@/lib/savings";
 import {
-  FILTERS, counts, groupLabel, guardBadges, length, logPercent, matches, ms, num, opened, outcomeWords, range, readAll, readReplay, refusalWords, replayApi, sinceStart,
+  FILTERS, counts, groupLabel, guardBadges, length, logPercent, matches, ms, num, outcomeWords, range, readAll, readReplay, refusalWords, replayApi, sinceStart,
   sourceWords, stepKeys, stepKind, stepWhat, strip, took, valueLabel, withheldWords, isModel, isRefused, isFailed,
   type Step, type StepFilter,
 } from "@/lib/sessions";
@@ -24,6 +25,7 @@ const identityWords: Record<string, string> = { key: "Personal or agent key", "s
 const back = "text-accent-text underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-text";
 
 export function SessionReplayPage() {
+  const opened = useOpened();
   const me = useMe().data;
   const admin = me?.role === "admin";
   const p = useParams({ strict: false }) as { group?: string; value?: string; start?: string };

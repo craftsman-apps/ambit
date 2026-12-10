@@ -35,10 +35,11 @@ rules:
     resources: [models, modelrouters, accessrules, servers, serverrequests, connections, budgets]
     verbs: [get, list, watch]
   # Capture windows: the console reads them always (it stops the Active ones when capture.enabled is turned off) and changes their
-  # status; it creates them only with capture.enabled. ambit-capture-writer (capture/admission.yaml) lets only this account write them.
+  # status; it creates them only with capture.enabled. The expiry (which also runs with capture off) writes an annotation on a window
+  # (update). ambit-capture-writer (capture/admission.yaml) lets only this account write them.
   - apiGroups: [ambitproject.dev]
     resources: [capturewindows]
-    verbs: [get, list, watch{{ if (.Values.capture | default dict).enabled }}, create{{ end }}]
+    verbs: [get, list, watch, update{{ if (.Values.capture | default dict).enabled }}, create{{ end }}]
   - apiGroups: [ambitproject.dev]
     resources: [capturewindows/status]
     verbs: [update]

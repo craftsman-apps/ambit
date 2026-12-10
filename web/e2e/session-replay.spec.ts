@@ -161,7 +161,7 @@ test("a key value in the address is refused: nothing is sent, the address is rep
   const seen = await open(page, `/sessions/key/${b64("ambit_abcdefghijklmnopqrstuvwxyz0123")}/2026-12-07T04:00:00.000000000Z`);
   await expect(page).toHaveURL(/\/sessions$/);
   await expect(page.getByTestId("problems")).toContainText("A key value was in the address of a session");
-  expect(seen.filter((u) => u.startsWith("/api/sessions/"))).toEqual([]);
+  expect(seen.filter((u) => u.startsWith("/api/sessions/") && !/^\/api\/sessions\/(tool-health|most-refused)/.test(u))).toEqual([]); // the two cards of the list are not a replay
 });
 test("a bad address says what is wrong and links back; an unknown session says so in words", async ({ page }) => {
   const seen = await open(page, "/sessions/nope/_/2026-12-07T04:00:00.000000000Z");

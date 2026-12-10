@@ -167,6 +167,15 @@ How the sessions are cut (`sessionsSQL` in `steps_api.go`): the first version us
 
 **The one-time copy** (`BackfillSteps`, the first start after the upgrade) took 16 s for the 7,722,000 records of the seed, 2 s for 1,000,000 calls, so about 1 minute for the 30 days at 1,000,000 calls a day (`TestStepsBackfillCost`; the limit of the test is 30 minutes). It runs in the background, two threads, one day at a time. The 30 days stay.
 
+**The Most refused card** (package P4, `TestMostRefusedQueryCost`) cuts all the sessions of its period like the list by `agent-run`, and the Sessions page asks for it on every load. Measured on the same seed (7,722,880 steps: 1,000,000 calls a day for 7 days and the cron agent for 30 days), in a ClickHouse container of 1,536 MiB, on a laptop with 4 CPUs, median of 3 runs of the whole request (two queries: the refusals of each row, and their sessions):
+
+| Period | Whole request | Rows read (two queries) | Memory of the larger query |
+|---|---|---|---|
+| 7 days | 1.2 s (0.9 to 1.7 s) | 6.5 and 13.1 million | 74 MiB |
+| 30 days (the seed has 7 days of calls, and 30 days of one agent) | 0.84 s (0.77 to 1.5 s) | 7.0 and 14.7 million | 80 MiB |
+
+The card is over 1 s for 7 days, so the Sessions page asks for it **after the list has its answer** (the list is never slower because of it). Its Tool health card reads the daily summary table (a few thousand rows) and is not measured. The 30-day figure is not for a 30-day volume: the seed has 7 days of calls, so a team with 1,000,000 calls a day will take about 4 times as long for 30 days (not measured). When this card ran after the list tests in the same ClickHouse of 1,536 MiB, the server stopped a query for memory (the same stop that the 30-day list by client session hits there), so the measurement above is of a fresh server.
+
 Repeat it (a few GB of disk, about 10 minutes for the seed): with a ClickHouse as above and `AMBIT_SAVINGS_BENCH=1`, run `go test ./internal/console -run TestSessionsQueryCost -v` (it seeds the database `steps_bench`) and then, on the seeded database, `AMBIT_STEPS_BENCH_SEEDED=1 go test ./internal/console -run TestStepsBackfillCost -v`; `test/stepsavings.sh` runs it in the cluster's ClickHouse pod with `SAVINGS_BENCH=1`. `AMBIT_STEPS_BENCH_PER_DAY` sets the calls a day.
 
 ## Storage per call

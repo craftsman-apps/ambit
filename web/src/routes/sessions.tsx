@@ -2,16 +2,20 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useMe } from "@/api";
 import { Empty, ErrorWithRetry, Lines, Problems } from "@/components/detail";
+import { MostRefusedCard } from "@/components/most-refused-card";
+import { useOpened } from "@/components/sessions-nav";
 import { Shell } from "@/components/shell";
+import { ToolHealthCard } from "@/components/tool-health-card";
 import { Button } from "@/components/ui/button";
 import { Badge, LockBadge, MiniBar, MiniColumns, Swatch, Vz } from "@/components/viz";
 import { useSessions } from "@/lib/sessions-data";
 import { forbiddenText } from "@/lib/detail";
 import { keyShaped } from "@/lib/usage";
 import {
-  GROUPS, OUTCOMES, PAGE, PERIODS, csvQuery, groupLabel, guardWords, isWide, length, listSearch, ms, num, opened, range, readCard, readList, replayParams, sourceWords, valueLabel, whoWords,
+  GROUPS, OUTCOMES, PAGE, PERIODS, STEP_FILTERS, csvQuery, groupLabel, guardWords, isWide, length, listSearch, ms, num, range, readCard, readList, replayParams, sourceWords, valueLabel, whoWords,
   type ListState, type SessionRow,
 } from "@/lib/sessions";
+import { daysWords } from "@/lib/tool-health";
 
 // Evidence / Sessions (0.8.0, P3; design 4, screen 1): what each agent or person did in a time range, one card for each session.
 // Data: GET /api/sessions (docs/audit.md#sessions-experimental). The page shows metadata only: no prompt, answer or tool content.
@@ -20,6 +24,7 @@ import {
 const field = "min-w-0 rounded-md border border-line bg-surface px-2.5 py-1.5 text-body outline-none focus:border-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent max-md:min-h-11";
 
 export function SessionsPage() {
+  const opened = useOpened();
   const me = useMe().data;
   const admin = me?.role === "admin";
   const given = useSearch({ strict: false }) as Record<string, string | undefined>;
@@ -49,8 +54,12 @@ export function SessionsPage() {
           <>
             <Controls st={state} set={set} setNamed={setNamed} />
             <Problems items={named} />
-            {/* Slot for the Tool health and Most refused cards (P4): they render here, above the list. */}
-            <div data-testid="sessions-cards-slot" className="grid gap-3 empty:hidden" />
+            {/* The Tool health and Most refused cards (P4): whole UTC days, for the period of the list (or the days of the card row that opened it). */}
+            <div data-testid="sessions-cards-slot" className="grid gap-3">
+              <ToolHealthCard st={state} />
+              <MostRefusedCard st={state} after={!res.isFetching} />
+            </div>
+            <ActiveFilter st={state} set={set} />
             <List res={res} st={state} set={set} />
           </>
         )}
@@ -71,7 +80,8 @@ function Controls({ st, set, setNamed }: { st: ListState; set: (s: ListState) =>
   return (
     <form onSubmit={search} className="grid gap-3 rounded-md border border-line bg-surface p-3 sm:grid-cols-2 lg:grid-cols-4" data-testid="sessions-controls" role="search" aria-label="Sessions">
       <label className="grid gap-1"><span className="text-small text-muted">Period</span>
-        <select value={st.period} onChange={(e) => set({ ...st, period: e.target.value as ListState["period"], page: 1 })} className={field}>
+        <select value={st.from ? "days" : st.period} onChange={(e) => set({ ...st, period: e.target.value as ListState["period"], from: "", to: "", page: 1 })} className={field}>
+          {st.from && <option value="days" disabled>{daysWords(st.from, st.to)}</option>}
           {PERIODS.map(([v, t]) => <option key={v} value={v} disabled={v === "30d" && isWide(st.by)}>{t}{v === "30d" && isWide(st.by) ? " (not for this grouping)" : ""}</option>)}
         </select></label>
       <label className="grid gap-1"><span className="text-small text-muted">Group by</span>
@@ -94,10 +104,27 @@ function Controls({ st, set, setNamed }: { st: ListState; set: (s: ListState) =>
 }
 
 // The words of an empty list: what was asked for, so the person can tell "nothing happened" from "my filter is too narrow".
-const asked = (st: ListState) => [PERIODS.find(([v]) => v === st.period)![1].toLowerCase(), st.outcome === "refused" ? "with a refused call" : st.outcome === "failed" ? "with a failed call" : "",
-  st.q ? `that match “${st.q}”` : ""].filter(Boolean).join(" ");
+// "with a refused call (tool linear · create_issue, reason no-rule)": the outcome and the step filter of a card row, in words.
+const callWords = (st: ListState) => {
+  const what = [st.server && `server ${st.server}`, st.tool && `tool ${st.tool}`, st.model && `model ${st.model}`, st.reason && `reason ${st.reason === "none" ? "none recorded" : st.reason}`].filter(Boolean).join(", ");
+  return `${st.outcome === "refused" ? "with a refused call" : st.outcome === "failed" ? "with a failed call" : what ? "with a call" : ""}${what ? ` (${what})` : ""}`;
+};
+const asked = (st: ListState) => [st.from ? daysWords(st.from, st.to) : PERIODS.find(([v]) => v === st.period)![1].toLowerCase(), callWords(st), st.q ? `that match “${st.q}”` : ""].filter(Boolean).join(" ");
+
+// Shown when a card row (or an address) set a step filter or days: what the list is narrowed to, and a button to clear it.
+function ActiveFilter({ st, set }: { st: ListState; set: (s: ListState) => void }) {
+  if (!st.from && !STEP_FILTERS.some((k) => st[k])) return null;
+  const clear = () => set({ ...st, outcome: "any", server: "", tool: "", model: "", reason: "", from: "", to: "", page: 1 });
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-line bg-surface p-2.5" data-testid="sessions-active-filter">
+      <span className="min-w-0 text-small [overflow-wrap:anywhere]">Sessions {callWords(st) || "in"}{st.from ? ` · ${daysWords(st.from, st.to)}` : ""}.</span>
+      <Button type="button" variant="outline" className="w-auto" onClick={clear}>Show all sessions</Button>
+    </div>
+  );
+}
 
 function List({ res, st, set }: { res: ReturnType<typeof useSessions>; st: ListState; set: (s: ListState) => void }) {
+  const opened = useOpened();
   const rows = res.data?.sessions ?? [];
   // The bars are scaled to the largest session of this page; the words under the legend say the three maxima.
   const max = { dur: Math.max(0, ...rows.map((r) => ms(r.end) - ms(r.start))), steps: Math.max(0, ...rows.map((r) => r.steps)), tokens: Math.max(0, ...rows.map((r) => r.tokens)) };
@@ -161,6 +188,7 @@ function List({ res, st, set }: { res: ReturnType<typeof useSessions>; st: ListS
 }
 
 function Card({ r, max }: { r: SessionRow; max: { dur: number; steps: number; tokens: number } }) {
+  const opened = useOpened();
   const dur = ms(r.end) - ms(r.start);
   const ok = Math.max(0, r.steps - r.refused - r.failed);
   // A name that looks like a key (a tool name can hold anything) is shown as text and never put in an address: no link is made for it.

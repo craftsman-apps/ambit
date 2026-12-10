@@ -25,28 +25,40 @@ const (
 )
 
 // refWideSessions is sessions() of the release before sessionsWide, for a grouping that is not in the sort order of the table.
-func refWideSessions(a *Audit, by string, g sessionGroup, from, to time.Time, outcome, search string, limit, offset int) ([]SessionRow, bool, error) {
+func refWideSessions(a *Audit, by string, g sessionGroup, from, to time.Time, outcome, search string, sf sessionFilter, limit, offset int) ([]SessionRow, bool, error) {
 	having, hits, cols := "", "", ""
 	var conds []string
-	switch outcome {
-	case "refused":
+	var extra []string
+	if cond := sf.cond(outcome); cond != "" { // one step has the filters and the outcome
+		conds = append(conds, "countIf("+cond+") > 0")
+		extra = append(extra, sf.columns()...)
+	} else if outcome == "refused" {
 		conds = append(conds, "refused > 0")
-	case "failed":
+	} else if outcome == "failed" {
 		conds = append(conds, "failed > 0")
 	}
 	if search != "" {
-		hits, cols = sessionsHits, ", email, agent, key_id, tool"
+		hits = sessionsHits
+		for _, c := range []string{"email", "agent", "key_id", "tool"} {
+			if !slices.Contains(extra, c) {
+				extra = append(extra, c)
+			}
+		}
 		conds = append(conds, "hits > 0")
+	}
+	if len(extra) > 0 {
+		cols = ", " + strings.Join(extra, ", ")
 	}
 	if len(conds) > 0 {
 		having = "HAVING " + strings.Join(conds, " AND ")
 	}
 	query := strings.NewReplacer("{cuts}", refCutsArrays, "{sid}", refSidArrays, "{join}", refJoinArrays, "{asof}", "", "{grp}", g.expr, "{pact}", "actor",
-		"{having}", having, "{hits}", hits, "{cols}", cols).Replace(sessionsSQL)
+		"{having}", having, "{hits}", hits, "{cols}", cols, "{stepwhere}", "").Replace(sessionsSQL)
 	params := clickhouse.Parameters{"gap": strconv.Itoa(sessionGapSeconds), "from": chStamp(from), "to": chStamp(to), "limit": strconv.Itoa(limit + 1), "offset": strconv.Itoa(offset)}
 	if search != "" {
 		params["q"] = chString(search)
 	}
+	sf.params(params)
 	rows, err := a.DB.QueryContext(clickhouse.Context(context.Background(), clickhouse.WithParameters(params), clickhouse.WithSettings(sessionsSettings("ambit-sessions-reference"))), query)
 	if err != nil {
 		return nil, false, err
@@ -121,6 +133,9 @@ func TestStepsWideListEqualsTheArraysQuery(t *testing.T) {
 				extra["ambit.key_id"], extra["ambit.identity"] = fmt.Sprintf("%012d", u), "key"
 			}
 			st := statuses[r.Intn(len(statuses))]
+			if st == "403" && r.Intn(2) == 0 {
+				extra["ambit.refusal"] = "no-rule" // the other refusals have no reason
+			}
 			if r.Intn(2) == 0 {
 				extra["gen_ai.usage.input_tokens"], extra["gen_ai.usage.output_tokens"] = strconv.Itoa(r.Intn(900)), strconv.Itoa(r.Intn(90))
 				insertLog(t, a, at, gwLLM(models[r.Intn(len(models))], email, st, extra))
@@ -143,13 +158,18 @@ func TestStepsWideListEqualsTheArraysQuery(t *testing.T) {
 	checked := 0
 	for _, by := range []string{"provider", "server", "tool"} {
 		g := sessionGroups[by]
-		for _, f := range []struct{ outcome, search string }{{"", ""}, {"refused", ""}, {"failed", ""}, {"", "git"}, {"", "BOT-4"}, {"refused", "jira"}, {"failed", "user3@"}, {"", "no-such-text"}} {
+		for _, f := range []struct {
+			outcome, search string
+			sf              sessionFilter
+		}{{"", "", sessionFilter{}}, {"refused", "", sessionFilter{}}, {"failed", "", sessionFilter{}}, {"", "git", sessionFilter{}}, {"", "BOT-4", sessionFilter{}}, {"refused", "jira", sessionFilter{}}, {"failed", "user3@", sessionFilter{}}, {"", "no-such-text", sessionFilter{}},
+			{"", "", sessionFilter{Server: "github"}}, {"", "", sessionFilter{Tool: "get"}}, {"", "", sessionFilter{Model: "openai/o3"}}, {"", "", sessionFilter{Reason: "no-rule"}}, {"", "", sessionFilter{Reason: reasonNone}},
+			{"refused", "", sessionFilter{Server: "crm", Tool: "list"}}, {"refused", "", sessionFilter{Reason: "no-rule"}}, {"failed", "", sessionFilter{Server: "jira"}}, {"", "user3@", sessionFilter{Server: "github", Reason: "no-rule"}}} {
 			for _, p := range []struct{ limit, offset int }{{100000, 0}, {7, 0}, {7, 5}, {1, 3}} {
-				got, gotMore, err := a.sessions(ctx, by, g, from, to, f.outcome, f.search, p.limit, p.offset)
+				got, gotMore, err := a.sessions(ctx, by, g, from, to, f.outcome, f.search, f.sf, p.limit, p.offset)
 				if err != nil {
 					t.Fatalf("%s %+v %+v: %v", by, f, p, err)
 				}
-				want, wantMore, err := refWideSessions(a, by, g, from, to, f.outcome, f.search, p.limit, p.offset)
+				want, wantMore, err := refWideSessions(a, by, g, from, to, f.outcome, f.search, f.sf, p.limit, p.offset)
 				if err != nil {
 					t.Fatalf("%s %+v %+v: the reference query: %v", by, f, p, err)
 				}
@@ -164,7 +184,7 @@ func TestStepsWideListEqualsTheArraysQuery(t *testing.T) {
 		t.Fatalf("only %d sessions were compared", checked)
 	}
 	// a period that is empty and one with a single instant
-	if got, more, err := a.sessions(ctx, "tool", sessionGroups["tool"], to, to.Add(time.Hour), "", "", 10, 0); err != nil || len(got) != 0 || more {
+	if got, more, err := a.sessions(ctx, "tool", sessionGroups["tool"], to, to.Add(time.Hour), "", "", sessionFilter{}, 10, 0); err != nil || len(got) != 0 || more {
 		t.Errorf("an empty period: %v %v %v", got, more, err)
 	}
 }

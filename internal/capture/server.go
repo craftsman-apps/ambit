@@ -251,6 +251,29 @@ func (s *Server) full(window string) bool {
 	return n >= s.MaxBytesPerWindow
 }
 
+// fence is the last check before rows are written: rows wait up to a second in a batch, and in that time a window may have been stopped,
+// ended or deleted (its keys are destroyed and its rows deleted, and a late row would stay), or a person may have been erased. Such rows
+// are dropped and counted. The rows of one window and person are all kept or all dropped, so a reference never points to a dropped row.
+func (s *Server) fence(batch []Row) []Row {
+	active, _ := s.Windows.Active()
+	live := make(map[string]bool, len(active))
+	for i := range active {
+		live[active[i].Name] = true
+	}
+	kept := make([]Row, 0, len(batch))
+	for _, r := range batch {
+		switch {
+		case !live[r.Window]:
+			s.Metrics.Dropped.WithLabelValues(UnknownWindow).Inc()
+		case s.Processor.Keys.Erased(r.SubjectHash):
+			s.Metrics.Dropped.WithLabelValues(Erased).Inc()
+		default:
+			kept = append(kept, r)
+		}
+	}
+	return kept
+}
+
 // write sends the rows to ClickHouse in batches. A failed write loses its rows (nothing is kept on disk) and is counted; the loss
 // check of the console finds the calls whose spans never arrived in the table.
 func (s *Server) write(ctx context.Context) {
@@ -266,6 +289,10 @@ func (s *Server) write(ctx context.Context) {
 			size += int64(len(r.Sealed)) + 256
 		}
 		defer func() { s.pending.Add(-size) }()
+		batch = s.fence(batch)
+		if len(batch) == 0 {
+			return
+		}
 		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		err := s.Sink.Insert(wctx, batch)
 		cancel()

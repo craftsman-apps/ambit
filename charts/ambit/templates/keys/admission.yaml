@@ -12,6 +12,8 @@
 {{- if not (has (int ($sa.maxDays | default 90)) (list 30 90 365)) }}{{ fail "serviceAccounts.maxDays must be 30, 90 or 365" }}{{ end }}
 {{- if or (lt (int ($sa.exposureDays | default 0)) 0) (gt (int ($sa.exposureDays | default 0)) 30) }}{{ fail "serviceAccounts.exposureDays must be 0-30" }}{{ end }}
 {{- $ns := .Release.Namespace }}
+{{- $agw := ((.Values.agentgateway | default dict).rbac | default dict).gatewayNamespaces }}
+{{- if and $agw (not (has .Release.Namespace $agw)) }}{{ fail (printf "agentgateway.rbac.gatewayNamespaces must include the release namespace %q, or the gateways cannot run here" .Release.Namespace) }}{{ end }}
 {{- $console := printf "system:serviceaccount:%s:ambit-console" $ns }}
 {{- $labels := list "ambitproject.dev/key" "ambitproject.dev/key-owner-record" "ambitproject.dev/key-event" "ambitproject.dev/agent" "ambitproject.dev/agent-stops" "ambitproject.dev/oauth-rotation" }}
 # Personal API keys: key Secrets, owner records (Secrets) and key events (ConfigMaps) carry a label that starts with
@@ -204,3 +206,36 @@ spec:
   matchResources:
     namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }
 {{- end }}
+---
+# Long-lived service-account tokens: no service account may create a token Secret in Ambit's namespaces (the release
+# namespace and the grants namespace). People (installers, cluster admins) still can. The type of a Secret cannot change
+# after it is created, so CREATE is enough.
+{{- $grantsNs := .Values.connections.grantsNamespace | default (printf "%s-grants" .Release.Namespace) }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-sa-token-secrets
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [secrets]
+  validations:
+    - expression: >-
+        object.type != "kubernetes.io/service-account-token" ||
+        !request.userInfo.username.startsWith("system:serviceaccount:")
+      message: "service accounts may not create service-account token Secrets in the Ambit namespaces"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-sa-token-secrets
+spec:
+  policyName: ambit-sa-token-secrets
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions: [{ key: kubernetes.io/metadata.name, operator: In, values: [{{ $ns }}{{ if ne $grantsNs $ns }}, {{ $grantsNs }}{{ end }}] }]

@@ -76,6 +76,11 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release with a tighter namespace policy (0.8.0)
+
+- **Service accounts can no longer create service-account token Secrets** in the release namespace and the grants namespace. The new admission policy is `ambit-sa-token-secrets`. If one of your own tools makes such a Secret in these namespaces, it is refused now; people with their own Kubernetes access are not affected. Before the upgrade, list the token Secrets that exist: `kubectl get secrets -A --field-selector type=kubernetes.io/service-account-token`. Delete the ones that nobody made on purpose, and change the tokens of the service accounts that they belong to.
+- **The agentgateway controller writes only in the release namespace.** The chart sets `agentgateway.rbac.gatewayNamespaces` to `[ambit-system]`. Change it if Ambit is installed in another namespace; the chart refuses a list that lacks the release namespace. With `helm upgrade --reuse-values` the new default is not applied: add `--set 'agentgateway.rbac.gatewayNamespaces={<release namespace>}'`. Gateways of your own in other namespaces then stop working; add their namespaces to the list.
+
 ## To the release with session fields in the audit record (0.8.0)
 
 Read this before you upgrade from 0.7.x or older. There is no CRD field change for this. After the upgrade, do the steps in [After the upgrade: older session IDs](#after-the-upgrade-older-session-ids).

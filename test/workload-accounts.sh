@@ -154,7 +154,9 @@ refusals() {
   # 2 · the router Deployment (only with the router on)
   if kubectl -n "$NS" get deploy ambit-router >/dev/null 2>&1; then
     local m2="may change only spec.replicas of ambit-router"
-    refused "$t 2a controller changes the account of ambit-router" "$m2" as "$NS:ambit-controller" -n "$NS" patch deploy ambit-router --type merge -p '{"spec":{"template":{"spec":{"serviceAccountName":"ambit-agentgateway"}}}}'
+    refused "$t 2a controller changes the account of ambit-router" "$m2" as "$NS:ambit-controller" -n "$NS" patch deploy ambit-router --type merge -p '{"spec":{"template":{"spec":{"serviceAccountName":"default"}}}}'
+    # to the account of a component, the component accounts policy refuses too (either message is a refusal by Ambit's policies)
+    refused "$t 2a2 controller changes the account of ambit-router to a component's" "ValidatingAdmissionPolicy 'ambit-" as "$NS:ambit-controller" -n "$NS" patch deploy ambit-router --type merge -p '{"spec":{"template":{"spec":{"serviceAccountName":"ambit-agentgateway"}}}}'
     refused "$t 2b controller changes the pod template of ambit-router" "$m2" as "$NS:ambit-controller" -n "$NS" patch deploy ambit-router --type merge -p '{"spec":{"template":{"metadata":{"annotations":{"wa":"1"}}}}}'
     refused "$t 2c controller changes the strategy of ambit-router and scales it" "$m2" as "$NS:ambit-controller" -n "$NS" patch deploy ambit-router --type merge -p '{"spec":{"replicas":1,"strategy":{"type":"Recreate","rollingUpdate":null}}}'
     local cur; cur=$(kubectl -n "$NS" get deploy ambit-router -o jsonpath='{.spec.replicas}')
@@ -178,6 +180,8 @@ refusals() {
   refused "$t 3e a service account of the grants namespace: Deployment as ambit-console" "$m3" as "$GRANTS:wa-writer" -n "$GRANTS" create -f - <<<"$(workload Deployment wa-g1 ambit-console)"
   refused "$t 3f a service account of the grants namespace: Deployment in the release namespace as ambit-controller" "$m3" as "$GRANTS:wa-writer" -n "$NS" create -f - <<<"$(workload Deployment wa-g2 ambit-controller)"
   # Changes: the account may not change to a component's; a workload that runs as a component's may stay as it is.
+  # the deprecated field name of the same setting
+  refused "$t 3d2 a service account of the namespace: Deployment that sets only the deprecated serviceAccount field" "$m3" as "$NS:wa-writer" -n "$NS" create -f - <<<"$(workload Deployment wa-dep ambit-console | sed 's/serviceAccountName:/serviceAccount:/')"
   allowed "$t 3g a person: Deployment as ambit-console" kubectl -n "$NS" create -f - <<<"$(workload Deployment wa-person ambit-console)"
   allowed "$t 3h a person: Deployment as an ordinary account" kubectl -n "$NS" create -f - <<<"$(workload Deployment wa-plain default)"
   refused "$t 3i a service account of the namespace: changes the account of a Deployment to ambit-dex" "$m3" as "$NS:wa-writer" -n "$NS" patch deploy wa-plain --type merge -p '{"spec":{"template":{"spec":{"serviceAccountName":"ambit-dex"}}}}'

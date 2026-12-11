@@ -33,13 +33,13 @@ export const stopWindow = (name: string, reason?: string) => json<{ window: Wind
 export const reachOf = (scope: Scope) => json<Reach>("POST", "/api/capture/reach", scope);
 export const sendPassword = (password: string) => json<{ ok: boolean; freshUntil: string }>("POST", "/api/capture/password", { password });
 
-const q = (o: Record<string, string>) => new URLSearchParams(o).toString();
+// The case reference and the session address go in the body of a POST and never in the URL, so that they are not in access logs, browser history or proxy logs.
 export const viewContent = (window: string, step: string, caseRef: string) =>
-  json<ContentView>("GET", `/api/capture/windows/${encodeURIComponent(window)}/steps/${encodeURIComponent(step)}/content?${q({ case: caseRef })}`);
+  json<ContentView>("POST", `/api/capture/windows/${encodeURIComponent(window)}/steps/${encodeURIComponent(step)}/content`, { case: caseRef });
 
 // The download: the file is the answer of the console, kept in memory and handed to the browser as a file. The page never reads it.
 export async function downloadContent(window: string, caseRef: string, session?: string): Promise<{ name: string; blob: Blob }> {
-  const r = await call("GET", `/api/capture/windows/${encodeURIComponent(window)}/download?${q({ case: caseRef, ...(session ? { session } : {}) })}`);
+  const r = await call("POST", `/api/capture/windows/${encodeURIComponent(window)}/download`, { case: caseRef, ...(session ? { session } : {}) });
   const name = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") ?? "")?.[1] ?? `ambit-capture-${window}.jsonl.gz`;
   return { name, blob: await r.blob() };
 }

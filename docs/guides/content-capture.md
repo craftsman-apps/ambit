@@ -62,6 +62,8 @@ Captured calls have the badge **Content captured** on their card in **Evidence â
 
 The console writes the record **before** it sends the text. If the record cannot be written, or the store of captured text does not answer, you get an error and **no text**.
 
+The case reference is sent in the body of the request (`POST`), never in the address. So it is not in the access logs of your ingress or proxy, in the history of the browser or in a copied link. A view or a download is not a link you can save or share. The same is true for the address of a session in a download.
+
 **The limit.** Each admin can read at most **200 steps per hour**, views and downloads together. A step counts again each time you open it. When the limit stops you, the page says so, the channel gets an event, and a new sign-in starts a new count. The count is kept in the memory of **one console replica**: a restart of the console, or a second replica, starts a count of its own. The limit slows down copying in bulk; it is not a strict ceiling in a cluster that runs more than one console.
 
 ## Download

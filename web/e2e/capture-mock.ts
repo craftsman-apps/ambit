@@ -1,4 +1,4 @@
-// Made-up answers of the capture API (GET /api/capture, windows, reach, content, download, password) for the capture specs. Every name is
+// Made-up answers of the capture API (GET /api/capture, windows, reach, POST content, download, password) for the capture specs. Every name is
 // invented (people at corp.example) and the text is invented. Register it after mockSessions (sessions-mock.ts): the route added last answers first,
 // and a path this mock does not know goes on to the earlier mock. Nothing here reaches a console.
 import type { Page, Route } from "@playwright/test";
@@ -31,7 +31,7 @@ export type CaptureMock = {
   contentStatus?: number; contentCode?: string; contentText?: string; downloadStatus?: number; downloadCode?: string; startStatus?: number; startCode?: string; startError?: string;
   stopFails?: boolean; reachAvailable?: boolean; delayMs?: number;
 };
-export type CaptureSeen = { calls: string[]; started: any[]; stopped: string[]; contentCases: string[]; downloads: string[]; passwords: number; reaches: any[] };
+export type CaptureSeen = { calls: string[]; started: any[]; stopped: string[]; contentCases: string[]; downloads: any[]; contentUrls: string[]; passwords: number; reaches: any[] };
 
 const json = (route: Route, status: number, body: unknown, headers: Record<string, string> = {}) => route.fulfill({ status, contentType: "application/json", headers, body: JSON.stringify(body) });
 
@@ -58,7 +58,7 @@ export function capturedWorld() {
 }
 
 export async function mockCapture(page: Page, c: CaptureMock = {}): Promise<CaptureSeen> {
-  const seen: CaptureSeen = { calls: [], started: [], stopped: [], contentCases: [], downloads: [], passwords: 0, reaches: [] };
+  const seen: CaptureSeen = { calls: [], started: [], stopped: [], contentCases: [], downloads: [], contentUrls: [], passwords: 0, reaches: [] };
   const windows: any[] = (c.windows ?? [ACTIVE, DELETED]).map((w) => ({ ...w }));
   let fresh = c.fresh !== false;
   let views = 0;
@@ -107,21 +107,27 @@ export async function mockCapture(page: Page, c: CaptureMock = {}): Promise<Capt
       return json(route, 200, { window: w, recorded: true });
     }
     r = p.match(/^\/api\/capture\/windows\/([^/]+)\/steps\/([^/]+)\/content$/);
-    if (r && m === "GET") {
-      seen.contentCases.push(u.searchParams.get("case") ?? "");
+    if (r && m !== "POST") return json(route, 405, { error: "Content is read with POST. Send the case reference in the body, not in the URL." }, { Allow: "POST" });
+    if (r) {
+      const body = route.request().postDataJSON() ?? {};
+      seen.contentUrls.push(u.pathname + u.search); // the case reference is in the body, never in the URL
+      seen.contentCases.push(body.case ?? "");
       if (c.contentStatus) return json(route, c.contentStatus, { error: c.contentStatus === 429 ? "You have read 200 steps in the last hour." : "Reading content needs a sign-in of the last 5 minutes.", code: c.contentCode ?? "fresh-sign-in", stepUp: "/auth/login?stepup=1" }, c.contentStatus === 429 ? { "Retry-After": "60" } : {});
       views++;
       return json(route, 200, { window: r[1], step: { step: r[2], parts: [
         { part: "arguments", text: c.contentText ?? HOSTILE_TEXT, plain_bytes: 300, cut: false, masked_places: 2 },
         { part: "result", text: "Found 3 matches in shop/api:\nsrc/refunds/notify.go:41  // contact <EMAIL_ADDRESS> on failure", plain_bytes: 90, cut: false, masked_places: 1 },
-      ] }, viewedBy: "user10@example.com", viewedAt: iso(Date.now()), case: u.searchParams.get("case"), recorded: true,
+      ] }, viewedBy: "user10@example.com", viewedAt: iso(Date.now()), case: body.case, recorded: true,
       earlier: views > 1 ? [{ by: "user10@example.com", at: iso(Date.now() - 60_000) }] : [{ by: "sec.lead-1@corp.example", at: iso(T0 + 3_600_000) }], itemsLeft: 199 - views, grantUntil: iso(Date.now() + 900_000) });
     }
     r = p.match(/^\/api\/capture\/windows\/([^/]+)\/download$/);
-    if (r && m === "GET") {
-      seen.downloads.push(u.search);
+    if (r && m !== "POST") return json(route, 405, { error: "Content is read with POST. Send the case reference in the body, not in the URL." }, { Allow: "POST" });
+    if (r) {
+      const body = route.request().postDataJSON() ?? {};
+      seen.contentUrls.push(u.pathname + u.search);
+      seen.downloads.push(body);
       if (c.downloadStatus) return json(route, c.downloadStatus, { error: c.downloadStatus === 413 ? "This selection has 2,001 steps. A file holds at most 2,000." : "Reading content needs a sign-in of the last 5 minutes.", code: c.downloadCode ?? "fresh-sign-in" });
-      const name = `ambit-capture-${r[1]}-${u.searchParams.get("session") ? "3f9c2a71" : "all"}.jsonl.gz`;
+      const name = `ambit-capture-${r[1]}-${body.session ? "3f9c2a71" : "all"}.jsonl.gz`;
       return route.fulfill({ status: 200, contentType: "application/gzip", headers: { "Content-Disposition": `attachment; filename="${name}"` }, body: "not a real gzip file: a mock" });
     }
     return route.fallback();

@@ -282,6 +282,8 @@ test("the content is plain text: a script, an image tag, a formula and a Markdow
   await expect(page.getByTestId("content-part").first()).toContainText("2 masked");
   await expect(text.locator("span", { hasText: "<EMAIL_ADDRESS>" }).first()).toBeVisible();
   expect(seen.contentCases).toEqual(["Case 4411"]);
+  expect(seen.contentUrls).toHaveLength(1);
+  expect(seen.contentUrls[0]).toMatch(/^\/api\/capture\/windows\/[^/?]+\/steps\/[^/?]+\/content$/); // no query: the case reference is in the body
   await expect(page.getByTestId("content-viewed")).toContainText("Viewed as user10@example.com (admin) · case Case 4411 · ");
   await expect(page.getByTestId("content-viewed")).toContainText("this view is recorded");
   await expect(page.getByTestId("content-earlier")).toContainText("sec.lead-1@corp.example");
@@ -343,9 +345,8 @@ test("Download content: the confirm line comes first, then the file is saved, an
   const d = await file;
   expect(d.suggestedFilename()).toBe("ambit-capture-cw-4411-3f9c2a71.jsonl.gz");
   expect(seen.downloads).toHaveLength(1);
-  const q = new URLSearchParams(seen.downloads[0]);
-  expect(q.get("case")).toBe("Case 4411");
-  expect(q.get("session")).toBe(`agent-run/${b64("release-bot")}/2026-12-07T09:14:05.007123456Z`);
+  expect(seen.downloads[0]).toEqual({ case: "Case 4411", session: `agent-run/${b64("release-bot")}/2026-12-07T09:14:05.007123456Z` });
+  expect(seen.contentUrls.every((x) => !x.includes("?") && !x.includes("Case"))).toBe(true); // nothing that identifies a case or a session is in the URL
   await expect(page.getByTestId("download-saved")).toContainText("The download is recorded");
 });
 
@@ -366,7 +367,8 @@ test("the whole-window download from the window page uses no session", async ({ 
   const file = page.waitForEvent("download");
   await box.getByRole("button", { name: "I understand, download" }).click();
   expect((await file).suggestedFilename()).toBe("ambit-capture-cw-4411-all.jsonl.gz");
-  expect(new URLSearchParams(seen.downloads[0]).has("session")).toBe(false);
+  expect(seen.downloads[0]).toEqual({ case: "Case 4411" });
+  expect(seen.contentUrls).toEqual(["/api/capture/windows/cw-4411/download"]);
 });
 
 // ---- Phone, colours, keyboard ----

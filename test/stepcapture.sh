@@ -333,9 +333,10 @@ PY
   (( size <= 262144 )) || fail "13 the stored text has $size bytes, more than 256 KB"
   [[ "$(read_step "$WA" "$step")" == 200 ]] || fail "13 reading the step: $(head -c 300 "$W/api")"
   text=$(part_text prompt-message)
-  python3 - "$text" <<'PY' || fail "13 the stored text is not valid or has a cut character"
+  printf '%s' "$text" > "$W/stored.txt"   # in a file: one argument of a command line may have 128 KB at most on Linux
+  python3 - "$W/stored.txt" <<'PY' || fail "13 the stored text is not valid or has a cut character"
 import sys
-t = sys.argv[1]
+t = open(sys.argv[1], encoding="utf-8").read()
 assert "�" not in t, "replacement character"
 assert t.encode("utf-8").decode("utf-8") == t
 assert "漢字とかな交じり" in t, "the text is gone"

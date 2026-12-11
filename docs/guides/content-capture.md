@@ -1,0 +1,111 @@
+# Capture the content of calls
+
+Ambit's audit trail never keeps what was said in a call: no prompt, no answer, no tool arguments, no tool result. **Content capture** is an opt-in exception. For a short time, and for the calls you choose, Ambit keeps the text so that an admin can read it, for example to look into a security case.
+
+This guide is for admins. It shows how to start a capture window, read what it captured, download it, and stop it. The settings and the way the content is stored are in [Concepts: Sessions and Capture](../concepts.md#sessions-and-capture).
+
+## What you accept first
+
+Read this before you turn capture on.
+
+- **An admin can read personal data.** The text of a prompt or a tool result can hold names, business secrets and private words. Any admin can read it after a fresh sign-in. Nobody has to approve a window, and the captured person is not told.
+- **Masking is pattern-based.** Before storage the text is masked: emails, card numbers, national ID numbers and keys become marks such as `<EMAIL_ADDRESS>`. Names, code and business text can stay readable. Masking does not make the text safe to share.
+- **A downloaded file is outside Ambit's control.** The retention and the key destruction cover the stored rows, not a file on someone's disk. Whoever downloads a file must delete it when the retention ends. Each download is recorded.
+- **You may need a legal basis.** Capture is a way to process personal data. Ask your data protection officer before you use it. [Compliance](../compliance.md) lists what Ambit stores.
+
+What is **not** captured: images and files that a model reads, embeddings, the raw request to the model provider, and a tool result over 2 MiB (the gateway refuses it, with or without capture). A text over 256 KB is cut and marked as cut. If the masking fails for a text, that text is not stored.
+
+## Before you start
+
+- The Helm value `capture.enabled` is `true`. Without it, the page **Settings → Content capture** says capture is off and has no form.
+- You are an **admin**. Approvers and viewers cannot open the page, the content or the download, even when the person is the one who is captured.
+- You can sign in again. Starting a window and the first reading of content need a sign-in of the **last 5 minutes**.
+
+### The sign-in of the last 5 minutes
+
+When you press **Start capture** (or open content for the first time), the console may send you through the sign-in again and bring you back to the same page, with the form as you left it.
+
+- The console measures the 5 minutes itself. Dex, the sign-in service that Ambit ships, does not tell the console when you signed in, so the console starts a new sign-in, requires you to come back within 5 minutes, and checks that you are the same person (the same subject and email) as before. If your identity provider does send the time of the sign-in, it must be within 5 minutes too.
+- **If your upstream single sign-on session is still active, you may pass without typing a password.** Your identity provider can sign you in again from its own session. A stolen console cookie alone does not pass: the sign-in has to come back through your provider. Dex's local password login asks for the password every time.
+- The **bootstrap admin** (the local account that Ambit makes at install) has no identity provider. It types its **password again** instead. The console checks it once, keeps nothing, and allows 5 wrong tries in 5 minutes.
+
+After a sign-in, reading content opens a **grant of 15 minutes**, tied to your session. Signing out, a revoked session, or a restart of the console ends it.
+
+## Start a window
+
+1. Open **Settings → Content capture**.
+2. Choose the scope: **Person** (by email), **Group**, **Agent**, **Server** or **Model**. Give 1 to 20 values. A form shows the **expected reach** from the last 7 days of usage ("1 person · 412 calls").
+3. Give the **end** (UTC) and how many hours to **keep** the content after each call. A window is at most `capture.maxWindow` long and the content is kept at most `capture.maxRetention`.
+4. Write the **reason or case number** (at most 200 characters, one line). It is stored with the window and shown to every admin.
+5. Read the sentences under the form. They say what the window does:
+   - A person scope and a group scope also capture the calls of the person's agents.
+   - A model scope matches the model that served the call, after a fallback. To capture everything sent to a model, list it and the models it falls back to.
+   - The window is from the start up to, but not including, the end. A call counts by its start time.
+   - An item over 256 KB is cut. A tool result over 2 MiB is never captured.
+   - Masking finds patterns. Names, code and business text can stay readable.
+6. Press **Start capture**. The window is **Active** at once.
+
+The console makes the window name (`cw-` and random letters and digits). You cannot choose it, so a name never holds the name of the captured person. The start is written to the capture audit table **before** the window takes effect. If that write fails, or if the window's key cannot be made, no window is created.
+
+A person who was **erased** from capture (see [Offboarding](../offboarding.md#erasing-a-person-from-capture)) is named on the form, with the date and the admin, and cannot be put in a scope. Nothing of an erased person is ever stored again.
+
+If `capture.maxActiveWindows` windows are already active, a new start is refused.
+
+## Read content
+
+Captured calls have the badge **Content captured** on their card in **Evidence → Sessions** and on their steps in the replay. Open the replay of a session.
+
+1. At a step with the badge, press **Show content**.
+2. Give the **case reference** (at most 200 characters; the console proposes the window's reason). Press **Show content** again.
+3. The text opens in place, as **plain text**. Nothing in it is run or turned into a link, a table or a picture, so a `<script>` or a Markdown link in a prompt shows as characters. The guard's marks (`<EMAIL_ADDRESS>`) are coloured.
+4. The line under the text says who viewed it, the case, the time, and that **the view is recorded**. It also lists the earlier views of the step.
+
+The console writes the record **before** it sends the text. If the record cannot be written, or the store of captured text does not answer, you get an error and **no text**.
+
+The case reference is sent in the body of the request (`POST`), never in the address. So it is not in the access logs of your ingress or proxy, in the history of the browser or in a copied link. A view or a download is not a link you can save or share. The same is true for the address of a session in a download.
+
+**The limit.** Each admin can read at most **200 steps per hour**, views and downloads together. A step counts again each time you open it. When the limit stops you, the page says so, the channel gets an event, and a new sign-in starts a new count. The count is kept in the memory of **one console replica**: a restart of the console, or a second replica, starts a count of its own. The limit slows down copying in bulk; it is not a strict ceiling in a cluster that runs more than one console.
+
+## Download
+
+On the replay, **Download content** saves **one session**. On the page of a window (`/settings/capture/<window name>`), **Download the whole window** saves the content of the window.
+
+Before the file is made, the page shows a line you must accept: *the copy is outside the retention control; you must delete it yourself when the retention ends*.
+
+- The file is `ambit-capture-<window>-<session or all>.jsonl.gz`: [JSON lines](https://jsonlines.org), compressed with gzip. It is never CSV.
+- **Line 1** is a header: `type`, `window`, `scope`, `downloaded_by`, `downloaded_at`, `case`, `file_id`, `steps`, `retention_ends`, `note` (the sentence about deleting the copy) and, for one session, `session`.
+- **Each next line** is one step: `type`, `step`, `ts`, `kind`, `actor`, `server`, `tool`, `model`, `outcome`, `call_id` and `parts`. A part has `part` (`prompt-message`, `answer`, `tool-calls`, `arguments` or `result`), `text`, `plain_bytes`, `cut` and `masked_places`. A step with no stored text has empty `parts` and a `reason`.
+- The text is **exactly what is stored** (masked). There is no way to ask for the unmasked text.
+- A file has at most **2,000 steps** and **64 MB** of uncompressed text. A larger selection is refused. Download one session at a time instead.
+- The record of the download, with the **SHA-256 of the file**, is written before the file is sent. Count the steps too: a whole-window download counts every step against your 200 steps per hour, so a window with more than 200 captured steps can only be read session by session.
+
+## Stop a window
+
+Press **Stop now** on the window's row (or its page) and confirm. Any admin can stop any window. Capture stops at once; the stop is recorded with the admin's name and the time. Stopping twice does nothing the second time. Content that is already stored stays until its retention ends.
+
+A window also ends by itself at its end time, when its size limit is reached, or when the admin who started it is offboarded. The page says why.
+
+## After a window
+
+| When | What happens |
+|---|---|
+| At the end of the retention | The last rows expire, the console destroys the window's key, deletes the rows and writes two proof records. The window shows **Deleted**, the time the keys were destroyed, and **rows after deletion: 0**. |
+| Downloaded copies | The window page shows how many copies were downloaded. They are **not** covered by the deletion. |
+| An erased person | Their rows are deleted from every window and nothing of them is stored again. |
+
+## Who is told
+
+- **Other admins** can see every start, stop, view and download on the page (counts) and in the capture audit table, and the channel you set in `notifications.*` gets a message for each ([Notifications](../notifications.md)): started, stopped, viewed, downloaded and limit reached. A message never holds text of a call, a case reference or the name of the captured person.
+- **The captured person is told nothing**, by the console, the API or the channel.
+
+## If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| "Capture is turned off" | Ask the person who runs the cluster to set `capture.enabled`. |
+| The page sends you to sign in and comes back | This is the sign-in of the last 5 minutes. Press the button again. |
+| "Reading content needs the password again" (bootstrap admin) | Type the password in the box. |
+| "The record of this view could not be written" | The capture audit table did not answer. Nothing was shown. Try again in a minute. |
+| "You have read 200 steps in the last hour" | Sign in again to start a new count, or read fewer steps. |
+| "…was erased from capture" | The person cannot be captured again. |
+| A step has the badge but no text | The text is past its retention, was cut out by the masking, or is in an earlier step of the window (the page says so). |

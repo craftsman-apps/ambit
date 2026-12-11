@@ -87,11 +87,12 @@ that an admin can move it to a new owner (`PUT /api/agents/{name}/owner`); then 
 
 ## Stored usage data of the person
 
-Offboarding stops a person's access. It does not delete what Ambit already stored about their calls. With `evidence.enabled`, the person's emails and token subjects are in three places in ClickHouse, and all age out with `evidence.retention` (default one year, unless it is `0s` or less):
+Offboarding stops a person's access. It does not delete what Ambit already stored about their calls. With `evidence.enabled`, the person's emails and token subjects are in three places in ClickHouse, and all age out with `evidence.retention` (default one year, unless it is `0s` or less). With `capture.enabled` there are two more (below):
 
 - the raw records, `otel.otel_logs` (email, subject and key ID in `LogAttributes`);
 - the [Usage](usage.md) summary table, `otel.ambit_calls_daily_v3` (columns `email`, `subject` and `key_id`). The three summary tables behind [Savings](savings.md) hold no email;
 - the [Sessions](audit.md#sessions-experimental) table, `otel.ambit_steps_v1`, with one row for each call (columns `email`, `key_id`, and `actor`, which is the agent, else the key ID, else the email, else the token subject). Its state table `ambit_steps_state_v1` holds no personal data.
+- with [content capture](concepts.md#sessions-and-capture) only: the capture table `ambit_capture_v1` holds the sealed content of the person's calls (the person is a salted hash, not the email), and the capture audit table `ambit_capture_audit_v1` holds the emails of the admins who acted and, for each view or download of captured content, the email of the person whose content it was. The capture table expires by its own retention (`capture.retention`); [Erasing a person from capture](#erasing-a-person-from-capture) deletes the person's rows earlier. The capture audit table is the evidence of who read what and when, so Ambit keeps it as long as `evidence.retention` and an erasure does not delete from it (the record of an erasure holds only the hash).
 
 The console applies `evidence.retention` to these tables at each start, also to rows that are stored already: when you shorten it, the rows older than the new value are removed in the background soon after the console starts (see [Install](install.md#your-own-clickhouse-and-valkey) for the ClickHouse rights it needs). The Savings summary tables hold no email and follow `evidence.summaryRetention`. With `evidence.retention` of `0s` or less nothing ages out of these three tables: delete the rows yourself.
 

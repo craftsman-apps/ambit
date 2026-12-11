@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Which service accounts Ambit's workloads may run as, and the Pod Security level of Ambit's namespaces (issue 780).
 # On a new kind cluster of its own, twice: (1) Ambit 0.7.1 installed with Helm, then `ambit upgrade`; (2) `ambit install` on
-# a clean cluster. After each: the labels and the three admission policies are there, each refusal is shown (and the people
+# a clean cluster. After each: the labels and the admission policies are there, each refusal is shown (and the people
 # and tools that must not be refused are not), an MCP server starts, the LLM router scales, and every component restarts.
 # No request goes to any gateway: the test uses the Kubernetes API only, and a port that nothing listens on in the URLs.
 #   lockf /tmp/ambit-kind.lock env WA_LOCAL=yes WA_IMAGE=ambit-console:dev test/workload-accounts.sh
@@ -40,7 +40,7 @@ CTX=$(kubectl config current-context)
 if [[ -n ${WA_ARCHIVES:-} ]]; then for a in $WA_ARCHIVES; do kind load image-archive "$a" --name "$CL" >/dev/null; done
 else kind load docker-image "$IMG" --name "$CL" >/dev/null; fi
 # Local runs: images that the machine has already are loaded, so the nodes pull less (the nodes pull the rest).
-for i in "ghcr.io/craftsman-apps/ambit-console:$PREV" "$MCP_IMG"; do
+for i in "ghcr.io/craftsman-apps/ambit-console:$PREV" "$MCP_IMG" ambit-tokenhash:dev; do
   ! docker image inspect "$i" >/dev/null 2>&1 || kind load docker-image "$i" --name "$CL" >/dev/null 2>&1 || true
 done
 A=("$AMBIT" --kubeconfig "$KUBECONFIG" --context "$CTX")
@@ -112,15 +112,17 @@ check_installed() {
   [[ $want == baseline ]] || fail "$1: the release namespace has Pod Security level '$want', not baseline"
   want=$(kubectl get ns "$GRANTS" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')
   [[ $want == baseline ]] || fail "$1: the grants namespace has Pod Security level '$want', not baseline"
-  for p in ambit-mcpserver-pod-settings ambit-router-scale-only ambit-component-accounts ambit-workload-host-settings; do
+  for p in ambit-mcpserver-pod-settings ambit-router-scale-only ambit-component-accounts ambit-workload-host-settings ambit-mcpserver-proxy-accounts ambit-mcpserver-secrets; do
     kubectl get validatingadmissionpolicy "$p" >/dev/null || fail "$1: policy $p is missing"
     kubectl get validatingadmissionpolicybinding "$p" >/dev/null || fail "$1: binding $p is missing"
-    [[ -z $(kubectl get validatingadmissionpolicy "$p" -o jsonpath='{.status.typeChecking.expressionWarnings}') ]] || fail "$1: policy $p has type-checking warnings"
+    # the type-checking status is written a moment after the policy appears
+    wait_for 120 '[[ -n $(kubectl get validatingadmissionpolicy "$p" -o jsonpath="{.status.observedGeneration}") ]]' || fail "$1: policy $p has no status after 120 s"
+    [[ -z $(kubectl get validatingadmissionpolicy "$p" -o jsonpath='{.status.typeChecking.expressionWarnings}') ]] || fail "$1: policy $p has type-checking warnings: $(kubectl get validatingadmissionpolicy "$p" -o jsonpath='{.status.typeChecking.expressionWarnings}')"
   done
   kubectl -n "$NS" get deploy,sts -o name | while read -r o; do
     kubectl -n "$NS" rollout status "$o" --timeout=300s >/dev/null || fail "$1: $o is not ready"
   done
-  pass "$1: both namespaces have Pod Security level baseline; the four policies exist; every Deployment and StatefulSet is ready"
+  pass "$1: both namespaces have Pod Security level baseline; the six policies exist; every Deployment and StatefulSet is ready"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -272,8 +274,58 @@ YAML
   [[ -n $sas ]] && ! grep -qE '=(ambit-|toolhive-operator)' <<<"$sas" || fail "$t: the MCP server's pods run as $sas"
   pass "$t: an MCP server started (ToolHive made its workloads under the policies and the Pod Security level): $(tr '\n' ' ' <<<"$sas")"
   # The account that ToolHive made for this server's proxy may not make a workload that runs as another component's account.
-  refused "$t: the proxy account of the MCP server: StatefulSet as ambit-controller" "may not create or change a workload that runs as the account of an Ambit component" as "$NS:wa-time-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-ps-sts ambit-controller)"
+  # (the proxy policy refuses it as well: either message is a refusal by Ambit's policies)
+  refused "$t: the proxy account of the MCP server: StatefulSet as ambit-controller" "ValidatingAdmissionPolicy 'ambit-" as "$NS:wa-time-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time ambit-controller)"
+  # ... and nothing besides its own StatefulSet (wa-time, as wa-time-sa, without a PersistentVolumeClaim) and its two Services.
+  local px="$NS:wa-time-proxy-runner" nm="may create or change only the StatefulSet named like its server" sp="has to run as <server>-sa and may not have a PersistentVolumeClaim"
+  refused "$t: the proxy account: a StatefulSet of another name" "$nm" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-ps-other wa-time-sa)"
+  refused "$t: the proxy account: its StatefulSet as another account" "$sp" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time default)"
+  refused "$t: the proxy account: its StatefulSet with a PersistentVolumeClaim" "ValidatingAdmissionPolicy 'ambit-" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time wa-time-sa | sed 's/containers:/volumes: [{ name: d, persistentVolumeClaim: { claimName: wa-ps-claim } }], containers:/')"
+  refused "$t: the proxy account: a Service of another name" "$nm" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, metadata: {name: wa-ps-svc}, spec: {selector: {app: wa-time}, ports: [{port: 8080}]}}"
+  # The pods of the server: its own label, ToolHive's labels and annotations only. Its Services: its own pods, no external reach.
+  local pl="may carry only the label app=<server>" sv="has to select app=<server>, be of type ClusterIP or NodePort and have no externalIPs" at="may attach only to the pods of its own StatefulSet"
+  refused "$t: the proxy account: a pod label of another workload" "$pl" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time wa-time-sa | sed 's|metadata: { labels: { app: wa-time } }|metadata: { labels: { app: wa-time, example.com/x: other } }|')"
+  refused "$t: the proxy account: a pod annotation" "$pl" as "$px" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time wa-time-sa | sed 's|metadata: { labels: { app: wa-time } }|metadata: { labels: { app: wa-time }, annotations: { example.com/x: other } }|')"
+  local svcs="metadata: {name: mcp-wa-time}, spec: {ports: [{port: 8080}]"
+  refused "$t: the proxy account: a Service that selects other pods" "$sv" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, $svcs, selector: {example.com/x: other}}}"
+  refused "$t: the proxy account: a Service of type LoadBalancer" "$sv" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, $svcs, selector: {app: wa-time}, type: LoadBalancer}}"
+  refused "$t: the proxy account: a Service with external IPs" "$sv" as "$px" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: Service, $svcs, selector: {app: wa-time}, externalIPs: [192.0.2.10]}}"
+  : > "$W/empty"
+  local other_pod; other_pod=$(kubectl -n "$NS" get pods -o name | grep -v '/wa-time-' | head -n 1 | cut -d/ -f2)
+  [[ -n $other_pod ]] || fail "$t: there is no pod to attach to"
+  refused "$t: the proxy account: attach to the pod of another workload" "$at" as "$px" -n "$NS" create --raw "/api/v1/namespaces/$NS/pods/$other_pod/attach?container=x&stdin=true" -f "$W/empty"
+  kubectl -n "$NS" apply -f - >/dev/null <<<"$(workload StatefulSet wa-ps-victim default)"
+  refused "$t: the proxy account: delete the StatefulSet of another workload" "$nm" as "$px" -n "$NS" delete --dry-run=server statefulset wa-ps-victim
+  kubectl -n "$NS" delete statefulset wa-ps-victim --ignore-not-found >/dev/null
+  pass "$t: the proxy account of the MCP server can make nothing but its own StatefulSet and Services (another name, another account, a PersistentVolumeClaim, pod labels and annotations, Service spec, attach, delete: refused)"
+  # The rules of the Role that ToolHive's operator makes for the proxy account (made at run time: a chart test cannot pin them). A
+  # change of these rules in a ToolHive release is meant to fail here.
+  can() { local want=$1 out; shift; out=$(kubectl -n "$NS" auth can-i "$@" --as="system:serviceaccount:$NS:wa-time-proxy-runner" 2>&1 || true); [[ $out == "$want" ]] || fail "$t: the proxy account, can-i $*: \"$out\", want \"$want\""; }
+  for r in "create statefulsets" "update statefulsets" "delete statefulsets" "create services" "update services" "delete services" "get pods" "list pods" "watch pods" "get pods --subresource=log" "create pods --subresource=attach" "get pods --subresource=attach" "get configmaps" "list configmaps" "watch configmaps"; do can yes $r; done
+  for r in "get secrets" "list secrets" "create secrets" "create pods" "delete pods" "update pods" "create pods --subresource=exec" "create deployments" "update configmaps" "create configmaps" "create rolebindings" "create serviceaccounts"; do can no $r; done
+  pass "$t: the Role of the proxy account has the rules that the policies assume (statefulsets and services; read of pods, pod logs and ConfigMaps; attach), and no Secret, pod, exec or RBAC access"
   kubectl -n "$NS" delete server.$G wa-time --ignore-not-found >/dev/null
+
+  # A server that is not stdio (ToolHive makes the two Services) and a server with a Secret key (spec.secrets): the real workloads pass the policies.
+  kubectl -n "$NS" create secret generic wa-sec-token --from-literal=token=not-a-credential --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl apply -n "$NS" -f - >/dev/null <<<"$(mcpserver wa-http '')"
+  wait_for 300 'kubectl -n "$NS" get sts/wa-http svc/mcp-wa-http svc/mcp-wa-http-headless' || fail "$t: ToolHive did not make the StatefulSet and the two Services of a streamable-http server"
+  [[ $(kubectl -n "$NS" get svc mcp-wa-http -o jsonpath='{.spec.selector.app}') == wa-http ]] || fail "$t: the Service mcp-wa-http does not select app=wa-http"
+  pass "$t: an MCP server of transport streamable-http: ToolHive made its StatefulSet and both Services under the policies"
+  kubectl apply -n "$NS" -f - >/dev/null <<YAML
+{apiVersion: toolhive.stacklok.dev/v1beta1, kind: MCPServer, metadata: {name: wa-sec}, spec: {image: $MCP_IMG, transport: stdio, secrets: [{name: wa-sec-token, key: token, targetEnvName: WA_TOKEN}]}}
+YAML
+  wait_for 300 '[[ $(kubectl -n "$NS" get mcpserver wa-sec -o jsonpath="{.status.phase}") == Ready ]]' || { kubectl -n "$NS" get mcpserver wa-sec -o yaml >&2 || true; fail "$t: the MCP server with a Secret key did not become Ready"; }
+  [[ $(kubectl -n "$NS" get sts wa-sec -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="WA_TOKEN")].valueFrom.secretKeyRef.name}') == wa-sec-token ]] || fail "$t: the StatefulSet of wa-sec does not take its Secret key from wa-sec-token"
+  local sk="may take only the Secret keys that its MCPServer names" sx="$NS:wa-sec-proxy-runner"
+  local sts_env='s|containers: \[{ name: c,|containers: [{ name: c, env: [{ name: X, valueFrom: { secretKeyRef: { name: ambit-console-keys, key: k } } }],|'
+  refused "$t: the proxy account of wa-sec: a Secret key that its MCPServer does not name" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-sec wa-sec-sa | sed "$sts_env")"
+  refused "$t: the proxy account of wa-sec: all keys of a Secret" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-sec wa-sec-sa | sed 's|containers: \[{ name: c,|containers: [{ name: c, envFrom: [{ secretRef: { name: wa-sec-token } }],|')"
+  refused "$t: the proxy account of wa-sec: a Secret volume" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, secret: { secretName: wa-sec-token } }], containers:|')"
+  refused "$t: the proxy account of wa-sec: a CSI volume" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, csi: { driver: secrets-store.csi.k8s.io } }], containers:|')"
+  pass "$t: an MCP server with a Secret key (spec.secrets) starts; its proxy account may take no other Secret key, no envFrom, no Secret, CSI or NFS volume"
+  kubectl -n "$NS" delete mcpserver wa-http wa-sec --ignore-not-found >/dev/null
+  kubectl -n "$NS" delete secret wa-sec-token --ignore-not-found >/dev/null
 
   # The LLM router: a ModelRouter of type LLM makes the controller scale ambit-router up; without one it goes back to 0.
   if kubectl -n "$NS" get deploy ambit-router >/dev/null 2>&1; then
@@ -318,6 +370,71 @@ YAML
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------
+# The network of MCP servers (issue 823): the proxy pod of a server reaches the pods of its own server and no other proxy
+# or server pod. mcp_network before (the servers are made, with the release that is installed) and mcp_network after (the
+# controller of this release has made their network policies): the servers are Ready, the own path is open, the others are not.
+# A probe pod takes the labels of a proxy pod (a test may: it is an administrator) and asks for the status of an HTTP address:
+# 000 is a connection that timed out. The test image server (test/tokenhash, loaded by make image) listens on 8080.
+CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
+probe_code() { # probe_code POD LABELS URL
+  local pod=$1 labels=$2 url=$3  # not n: wait_for has a local n, and its command is evaluated inside it
+  kubectl -n "$NS" delete pod "$pod" --ignore-not-found --wait=true >/dev/null
+  kubectl -n "$NS" run "$pod" --restart=Never --image="$CURL_IMAGE" --labels="$labels" --command -- \
+    curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" >/dev/null
+  wait_for 240 '[[ $(kubectl -n "$NS" get pod "$pod" -o jsonpath="{.status.phase}") =~ ^(Succeeded|Failed)$ ]]' || { kubectl -n "$NS" describe pod "$pod" >&2 || true; fail "probe pod $pod did not finish"; }
+  kubectl -n "$NS" logs "$pod" | head -c 3
+  kubectl -n "$NS" delete pod "$pod" --wait=false >/dev/null
+}
+mcp_network() {
+  local t=$2
+  if [[ $1 == before ]]; then
+    local node=$CL-control-plane dg
+    dg=$(docker exec "$node" ctr -n k8s.io images ls "name~=ambit-tokenhash:dev" | awk 'NR==2{print $3}')  # REF TYPE DIGEST ...
+    [[ "$dg" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "$t: the node has no digest for ambit-tokenhash:dev (run make image): '$dg'"
+    docker exec "$node" ctr -n k8s.io images tag --force docker.io/library/ambit-tokenhash:dev "docker.io/library/ambit-tokenhash@$dg" >/dev/null
+    kubectl -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: $G/v1alpha1
+kind: Server
+metadata: { name: wa-net-http }
+spec: { displayName: Net http, image: docker.io/library/ambit-tokenhash@$dg, transport: streamable-http, mcpPort: 8080 }
+---
+apiVersion: $G/v1alpha1
+kind: Server
+metadata: { name: wa-net-stdio }
+spec: { displayName: Net stdio, image: $MCP_IMG, transport: stdio }
+YAML
+    # The test image answers 401 to a request without a token, so its Server is not Ready (the controller cannot read its tools
+    # without a Connection): wait for its pods instead. The stdio server is Ready.
+    kubectl -n "$NS" wait "servers.$G" wa-net-stdio --for=condition=Ready --timeout=420s >/dev/null || { kubectl -n "$NS" get "servers.$G" -o yaml >&2 || true; fail "$t: the stdio server did not become Ready"; }
+    wait_for 420 '[[ $(kubectl -n "$NS" get pod -l app=wa-net-http,toolhive=true -o jsonpath="{.items[0].status.phase}") == Running && $(kubectl -n "$NS" get pod -l app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-http -o jsonpath="{.items[0].status.phase}") == Running ]]' ||
+      { kubectl -n "$NS" get pods >&2 || true; fail "$t: the pods of the http server do not run"; }
+    pass "$t: an http server (streamable-http) and a stdio server run"
+    return
+  fi
+  # after: the servers still run, and the controller made one policy for each
+  kubectl -n "$NS" wait "servers.$G" wa-net-stdio --for=condition=Ready --timeout=420s >/dev/null || fail "$t: the stdio server is not Ready"
+  kubectl -n "$NS" wait pod -l app=wa-net-http,toolhive=true --for=condition=Ready --timeout=300s >/dev/null || fail "$t: the pod of the http server is not Ready"
+  wait_for 180 'kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-http ambit-mcp-server-wa-net-stdio' || fail "$t: the controller made no network policy for the servers"
+  [[ $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-http -o jsonpath='{.spec.ingress[0].ports[0].port}') == 8080 ]] || fail "$t: the policy of the http server does not admit its port"
+  [[ -z $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-stdio -o jsonpath='{.spec.ingress}') ]] || fail "$t: the policy of the stdio server admits a connection"
+  local ip; ip=$(kubectl -n "$NS" get pod -l app=wa-net-http,toolhive=true -o jsonpath='{.items[0].status.podIP}')
+  local pip; pip=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-http -o jsonpath='{.items[0].status.podIP}')
+  [[ -n $ip && -n $pip ]] || fail "$t: the pods of wa-net-http have no address ($ip, $pip)"
+  local own="app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-http,toolhive=true"
+  local other="app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-stdio,toolhive=true"
+  local c
+  c=$(probe_code wa-probe-own "$own" "http://$ip:8080/"); [[ $c =~ ^[1-5][0-9][0-9]$ ]] || fail "$t: the proxy of wa-net-http does not reach its own server pod"
+  c=$(probe_code wa-probe-other "$other" "http://$ip:8080/"); [[ $c == 000 ]] || fail "$t: the proxy of another server reached the server pod of wa-net-http (status $c)"
+  c=$(probe_code wa-probe-peer "$other" "http://$pip:8080/"); [[ $c == 000 ]] || fail "$t: the proxy of another server reached the proxy pod of wa-net-http (status $c)"
+  c=$(probe_code wa-probe-plain "probe=plain" "http://$ip:8080/"); [[ $c == 000 ]] || fail "$t: a pod without labels reached the server pod of wa-net-http (status $c)"
+  c=$(probe_code wa-probe-plain-proxy "probe=plain" "http://$pip:8080/"); [[ $c == 000 ]] || fail "$t: a pod without labels reached the proxy pod of wa-net-http (status $c)"
+  pass "$t: the proxy of wa-net-http reaches its own server pod; the proxy of another server and a pod without labels reach neither its server pod nor its proxy pod"
+  kubectl -n "$NS" delete "servers.$G" wa-net-http wa-net-stdio >/dev/null
+  wait_for 180 '[[ -z $(kubectl -n "$NS" get networkpolicy -o name | grep ambit-mcp-server-wa-net) ]]' || fail "$t: the policies of the deleted servers are still there"
+  pass "$t: the policies were removed with their servers"
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------
 # 1 · Ambit $PREV with plain Helm (as docs/install.md says), then ambit upgrade
 R=https://github.com/craftsman-apps/ambit/releases/download/v$PREV
 curl -fsSL "$R/crds.yaml" -o "$W/crds.yaml" && curl -fsSL "$R/quickstart.yaml" -o "$W/quickstart-prev.yaml" || fail "1 download v$PREV"
@@ -328,11 +445,13 @@ helm install ambit "oci://ghcr.io/craftsman-apps/charts/ambit" --version "$PREV"
 [[ -z $(kubectl get ns "$NS" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}') ]] || fail "1 the old release has a Pod Security label already"
 ! kubectl get validatingadmissionpolicy ambit-component-accounts >/dev/null 2>&1 || fail "1 the old release has the new policies already"
 pass "1 Ambit $PREV installed with Helm: no Pod Security label, no workload account policies"
+mcp_network before "1 under $PREV"
 rc=0; "${A[@]}" upgrade --reuse-values -f "$W/own.yaml" -f "$W/image.yaml" --chart-dir charts --yes > "$W/upgrade.log" 2>&1 || rc=$?
 cat "$W/upgrade.log"
 [[ $rc == 0 || $rc == 3 ]] || fail "1 ambit upgrade from $PREV exited $rc"
 grep -q "✓ Namespace $NS: Pod Security level baseline" "$W/upgrade.log" || fail "1 ambit upgrade did not report the Pod Security level"
 check_installed "1 after ambit upgrade from $PREV"
+mcp_network after "1 after ambit upgrade from $PREV"
 works "1 after ambit upgrade from $PREV"
 refusals "1 after ambit upgrade from $PREV"
 
@@ -346,6 +465,8 @@ cat "$W/install.log"
 [[ $rc == 0 || $rc == 3 ]] || fail "2 ambit install exited $rc"
 grep -q "✓ Namespace $NS: Pod Security level baseline" "$W/install.log" || fail "2 ambit install did not report the Pod Security level"
 check_installed "2 after a fresh ambit install"
+mcp_network before "2 after a fresh ambit install"
+mcp_network after "2 after a fresh ambit install"
 works "2 after a fresh ambit install"
 refusals "2 after a fresh ambit install"
 echo "PASS: workload-accounts"

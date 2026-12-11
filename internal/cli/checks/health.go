@@ -342,3 +342,28 @@ func deepCall(ctx context.Context, e *Env, all map[string]any, model string) (in
 	sb.Write(buf[:n])
 	return resp.StatusCode, sb.String(), nil
 }
+
+// upgradeNote is the page that explains what happens to a Server whose name ends in -proxy or -headless.
+const upgradeNote = "https://ambitproject.dev/docs/upgrading#servers-with-a-name-that-ends-in--proxy-or--headless"
+
+// H10: no Server that runs from an image and speaks streamable-http or sse has a name that ends in -proxy or -headless. Ambit's
+// policy for the proxy account (ambit-mcpserver-proxy-accounts) refuses the Services of such a server, so it does not start.
+func h10ServerNames(ctx context.Context, e *Env) Result {
+	var servers ambitv1alpha1.ServerList
+	if err := e.Ctrl.List(ctx, &servers, client.InNamespace(e.Namespace)); err != nil {
+		return unknownFor(err, "list", "servers.ambitproject.dev", e.Namespace, "live objects")
+	}
+	if len(servers.Items) == 0 {
+		return res(NA, "live objects", "no MCP Server")
+	}
+	var bad []string
+	for _, s := range servers.Items {
+		if ambitv1alpha1.ServerNameRefused(s.Name, s.Spec) {
+			bad = append(bad, s.Name)
+		}
+	}
+	if len(bad) > 0 {
+		return res(Fail, "live objects", "%s: a server of the transport streamable-http or sse that runs from an image cannot have a name that ends in -proxy or -headless (its Services would be named like those of another server), so it does not start; create it again under another name", strings.Join(bad, ", ")).next(upgradeNote)
+	}
+	return res(Pass, "live objects", "%d MCP Servers have names that ToolHive's Services can use", len(servers.Items))
+}

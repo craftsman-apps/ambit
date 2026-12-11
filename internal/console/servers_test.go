@@ -520,3 +520,47 @@ func TestServerNamedNewIsRefusedAndTheDisplayNameNewGetsASuffix(t *testing.T) {
 		t.Errorf("display name New: %d %s", r.Code, r.Body)
 	}
 }
+
+// ToolHive names the Services of a server mcp-<name>, mcp-<name>-headless and (the operator) mcp-<name>-proxy; Ambit's policy for
+// the proxy account refuses a server of the transport streamable-http or sse whose name ends in -proxy or -headless. The console
+// never derives such a name, and refuses a typed one with its reason.
+func TestServerRequestNeverDerivesANameThatEndsInProxyOrHeadless(t *testing.T) {
+	h, _, a := serversFixture(t)
+	user01 := user(a, "user01@example.com", RoleViewer)
+	for display, want := range map[string]string{"Jira Proxy": `^jira-proxy-[a-z0-9]{4}$`, "Wiki (headless)": `^wiki-headless-[a-z0-9]{4}$`} {
+		for _, in := range []RequestInput{
+			{DisplayName: display, Image: echoDigest},
+			{DisplayName: display, Image: echoDigest, Transport: "streamable-http"},
+			{DisplayName: display, URL: "https://mcp.example.com/mcp"},
+		} {
+			r := do(t, h, "POST", "/api/server-requests", user01, in)
+			name := decodeAs[RequestView](t, r.Body.String()).ServerName
+			if r.Code != http.StatusCreated || !regexp.MustCompile(want).MatchString(name) {
+				t.Errorf("%q (%+v): %d %s; want a name like %s", display, in, r.Code, r.Body, want)
+			}
+		}
+	}
+}
+
+func TestServerRequestRefusesATypedNameThatEndsInProxyOrHeadlessForAServerWithServices(t *testing.T) {
+	h, _, a := serversFixture(t)
+	user01 := user(a, "user01@example.com", RoleViewer)
+	for _, name := range []string{"jira-proxy", "jira-headless"} {
+		for _, tr := range []string{"streamable-http", "sse"} {
+			r := do(t, h, "POST", "/api/server-requests", user01, RequestInput{ServerName: name, DisplayName: "Jira", Image: echoDigest, Transport: tr})
+			got := decodeAs[struct{ Error, Field string }](t, r.Body.String())
+			if r.Code != http.StatusBadRequest || got.Field != "serverName" || !strings.Contains(got.Error, "ends in -proxy or -headless") || !strings.Contains(got.Error, "Services") {
+				t.Errorf("%s with %s: %d %s", name, tr, r.Code, r.Body)
+			}
+		}
+	}
+	// A stdio server has no Services, and a remote server runs no pod: both keep their name.
+	for i, in := range []RequestInput{
+		{ServerName: "jira-proxy", DisplayName: "Jira", Image: echoDigest},
+		{ServerName: "wiki-headless", DisplayName: "Wiki", URL: "https://mcp.example.com/mcp"},
+	} {
+		if r := do(t, h, "POST", "/api/server-requests", user01, in); r.Code != http.StatusCreated {
+			t.Errorf("case %d: %d %s", i, r.Code, r.Body)
+		}
+	}
+}

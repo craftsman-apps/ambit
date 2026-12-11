@@ -216,6 +216,13 @@ rule=[x for x in r if x['apiGroups']==[''] and set(x['resources'])=={'secrets','
 assert any(set(x['verbs'])=={'get','list','watch','create','update','patch','delete'} for x in rule), r
 l=[x for x in r if x['apiGroups']==['coordination.k8s.io']]
 assert len(l)==1 and l[0]['resources']==['leases'] and set(l[0]['verbs'])=={'get','create','update'}, l" "console Role: key objects and Lease (no Lease delete)"
+# The step-up password check reads the Secret the console made for the bootstrap admin: by name only, never list or watch by name.
+check_qs "r=one('Role','ambit-console')['rules']
+named=[x for x in r if x['apiGroups']==[''] and x.get('resources')==['secrets'] and x.get('resourceNames')]
+a=[x for x in named if x['resourceNames']==['ambit-initial-admin']]
+assert len(a)==1 and set(a[0]['verbs'])=={'get','update','delete'}, named
+assert {n for x in named for n in x['resourceNames']}=={'ambit-console-keys','ambit-initial-admin','ambit-clickhouse'}, named
+assert all(not {'list','watch','create'}&set(x['verbs']) for x in named), named" "console Role: the rule for the bootstrap admin Secret names it (get, update, delete; no list or watch)"
 check_qs "d=one('Deployment','ambit-console')['spec']
 assert d['strategy']=={'type':'RollingUpdate','rollingUpdate':{'maxSurge':0,'maxUnavailable':1}} and d['replicas']==1, d
 e={x['name']:x for x in d['template']['spec']['containers'][0]['env']}

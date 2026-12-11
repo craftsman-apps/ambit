@@ -1,0 +1,1 @@
+- Fixed: the console test buttons (List tools, Call a tool, Send test call) try once more when the first connection to the gateway cannot be made, instead of answering "the gateway did not answer in time" after 5 seconds. Nothing was sent when that happens, so the second try cannot make a second call. Fixes #849.

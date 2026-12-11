@@ -367,7 +367,7 @@ export default function HomeSections({version, released}: {version: string; rele
           <div>
             <p className="mk">03 Evidence</p>
             <h2>Prove it. Records an auditor can read.</h2>
-            <p className="lede">With the audit log turned on (it is off by default), every call is recorded with the person or agent who made it. Ambit records metadata and token counts, not the text of prompts or answers.</p>
+            <p className="lede">With the audit log turned on (it is off by default), every call is recorded with the person or agent who made it. Ambit records who called what, when, and the result. It stores no prompt, answer or tool content unless you turn on content capture (off by default), for a scope and a time you choose.</p>
             <ul className="pts">
               <li><i className="lamp"></i><span><b>An audit log</b> of every call, refusals included, with the agent, its declared platform and its owner when the key was issued.</span></li>
               <li><i className="lamp"></i><span><b>Evidence exports:</b> ZIP files for an access review, offboarding records and the audit log of a period.</span></li>
@@ -535,7 +535,7 @@ export default function HomeSections({version, released}: {version: string; rele
             <div className="ctl"><span className="h"><i className="lamp"></i>Self-hosted</span><p>Runs only in your Kubernetes cluster. There is no hosted service.</p><Link to="/docs/install">install</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Provider keys</span><p>Model provider keys stay inside Ambit. People and agents use their own Ambit keys instead.</p><Link to="/docs/providers">providers</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Own keys</span><p>A key per person and per agent, shown once, with an end date and optional source ranges.</p><Link to="/docs/api-keys">api keys</Link></div>
-            <div className="ctl"><span className="h"><i className="lamp"></i>Audit</span><p>Every call is recorded, refusals included, once the audit log is on (it is off by default). No text of prompts or answers is stored.</p><Link to="/docs/compliance">compliance</Link></div>
+            <div className="ctl"><span className="h"><i className="lamp"></i>Audit</span><p>Every call is recorded, refusals included, once the audit log is on (it is off by default). No content is stored unless an admin turns on capture (off by default), for one scope and one time window.</p><Link to="/docs/compliance">compliance</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Offboarding</span><p>SCIM deactivation ends sessions, keys and app grants. A revoked key is refused about 350 ms later (median).</p><Link to="/docs/offboarding">offboarding</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Supply chain</span><p>The Ambit console image is signed with cosign (keyless). CLI archives carry build attestations you can verify.</p><Link to="/docs/compliance">verify</Link></div>
             <div className="ctl"><span className="h"><i className="lamp"></i>Stop with proof</span><p>A stop is shown as done only after every gateway confirmed it. Limits are measured and published.</p><Link to="/docs/agents#stopping-an-agent">agents</Link></div>

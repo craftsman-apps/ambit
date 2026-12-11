@@ -179,7 +179,7 @@ func (g *GatewayClient) post(ctx context.Context, hc *http.Client, key *TestKey,
 	}
 	g.headers(req, key, session)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := hc.Do(req)
+	resp, err := send(hc, req)
 	if err != nil {
 		return gwReply{}, errUnreachable(err)
 	}
@@ -203,6 +203,24 @@ func (g *GatewayClient) headers(req *http.Request, key *TestKey, session string)
 	if session != "" {
 		req.Header.Set("Mcp-Session-Id", session)
 	}
+}
+
+// send is hc.Do, with one more try when the connection could not be made (a lost SYN, a DNS answer that did not come: #849). Then
+// nothing was sent, so sending again cannot make a second call. A failure after the connection was made is never repeated.
+func send(hc *http.Client, req *http.Request) (*http.Response, error) {
+	resp, err := hc.Do(req)
+	var op *net.OpError
+	if err == nil || !errors.As(err, &op) || op.Op != "dial" || req.Context().Err() != nil {
+		return resp, err
+	}
+	if req.GetBody != nil {
+		body, gerr := req.GetBody()
+		if gerr != nil {
+			return nil, err
+		}
+		req.Body = body
+	}
+	return hc.Do(req)
 }
 
 // errUnreachable never wraps the error of net/http: it can hold the URL, and the text must hold nothing else than a class.

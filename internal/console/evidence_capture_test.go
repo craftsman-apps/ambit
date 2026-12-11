@@ -7,6 +7,8 @@ import (
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +59,7 @@ func TestAuditExportCaptureFiles(t *testing.T) {
 		captureWindow("cw-crm", v1.CaptureScope{Servers: []string{"crm", "github"}}, day.Add(24*time.Hour), "case 12", "other@example.com", v1.CaptureEnded, 2),
 		captureWindow("cw-old", v1.CaptureScope{Groups: []string{"eng"}}, day.AddDate(0, -2, 0), "case 3", "admin@example.com", v1.CaptureDeleted, 5),    // deleted in the period
 		captureWindow("cw-gone", v1.CaptureScope{Groups: []string{"eng"}}, day.AddDate(0, -3, 0), "case 1", "admin@example.com", v1.CaptureDeleted, 5),   // deleted before it
+		stoppedEarly("cw-stopped", day.AddDate(0, 0, -12), day.AddDate(0, 0, -10)),                                                                       // scheduled to end after the period start, stopped before it
 		captureWindow("cw-later", v1.CaptureScope{Agents: []string{"grok-y"}}, day.AddDate(0, 1, 0), "case 9", "admin@example.com", v1.CaptureActive, 0), // starts after it
 	} {
 		if err := e.kube.Create(t.Context(), w); err != nil {
@@ -74,6 +77,7 @@ func TestAuditExportCaptureFiles(t *testing.T) {
 	ch.erasures = [][]driver.Value{
 		{day.Add(4 * time.Hour), "erase-started", "admin@example.com", "00112233445566778899aabbccddeeff", "=CASE-7", uint64(0), uint64(0)},
 		{day.Add(5 * time.Hour), "erased", "admin@example.com", "00112233445566778899aabbccddeeff", "=CASE-7", uint64(7), uint64(0)},
+		{day.Add(6 * time.Hour), "erased", "admin@example.com", "00000000000000000000000000000000", "case-8", uint64(0), uint64(0)}, // before any capture: no hash
 	}
 
 	files, raw, m := auditZip(t, e, "from=2026-10-01&to=2026-10-04")
@@ -110,14 +114,12 @@ func TestAuditExportCaptureFiles(t *testing.T) {
 		t.Errorf("cw-old %v", old)
 	}
 	er := files["capture-erasures.csv"]
-	if len(er) != 3 || er[1][1] != "erase-started" || er[2][1] != "erased" || er[2][3] != "00112233445566778899aabbccddeeff" || er[2][5] != "7" || !strings.HasPrefix(er[2][4], "'=") {
+	if len(er) != 4 || er[1][1] != "erase-started" || er[2][1] != "erased" || er[2][3] != "00112233445566778899aabbccddeeff" || er[2][5] != "7" || !strings.HasPrefix(er[2][4], "'=") || er[3][3] != "" {
 		t.Errorf("erasures %v", er)
 	}
 	// Never content: no file has a text that a window could have kept, and the erasure has no email (only the hash).
-	for name, b := range raw {
-		if strings.Contains(name, "capture-erasures") && bytes.Contains(b, []byte("@")) && !bytes.Contains(b, []byte("admin@example.com")) {
-			t.Errorf("%s has an address that is not the admin's", name)
-		}
+	if emails := regexp.MustCompile(`[\w.+-]+@[\w.-]+`).FindAllString(string(raw["capture-erasures.csv"]), -1); len(emails) != 3 || slices.ContainsFunc(emails, func(e string) bool { return e != "admin@example.com" }) {
+		t.Errorf("capture-erasures.csv holds an address that is not the admin's: %v", emails) // the person is a hash, never an email
 	}
 	// The manifest lists the files with their query, a note, a SHA-256 that matches, and the rows.
 	for _, f := range m.Files {
@@ -232,4 +234,13 @@ func TestAuditExportSessionAndCapturedColumns(t *testing.T) {
 	if sessions != 3 || captured != 2 {
 		t.Errorf("%d sessions and %d captured in 12 calls", sessions, captured)
 	}
+}
+
+// stoppedEarly is a window that was scheduled for weeks and stopped after two days: it is not "in force" after the stop.
+func stoppedEarly(name string, start, stop time.Time) *v1.CaptureWindow {
+	w := captureWindow(name, v1.CaptureScope{Groups: []string{"eng"}}, start, "case 5", "admin@example.com", v1.CaptureStopped, 3)
+	w.Spec.End = metav1.NewTime(start.AddDate(0, 0, 30))
+	at := metav1.NewTime(stop)
+	w.Status.Stopped = v1.CaptureStop{By: "admin@example.com", At: &at, Why: "case closed"}
+	return w
 }

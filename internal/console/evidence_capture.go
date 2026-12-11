@@ -24,6 +24,9 @@ import (
 
 const captureWindowsFile, captureErasuresFile = "capture-windows.csv", "capture-erasures.csv"
 
+// noSubjectHash is how the audit table keeps "no hash" (the column is FixedString(16)).
+const noSubjectHash = "00000000000000000000000000000000"
+
 var captureWindowsHeader = []string{"window", "scope_type", "scope", "start", "end", "retention_hours", "reason", "started_by", "started_at", "state",
 	"stopped_by", "stopped_at", "stopped_why", "calls", "bytes", "people", "keys_destroyed_at", "rows_deleted_at", "rows_before_deletion", "rows_after_deletion"}
 
@@ -116,7 +119,11 @@ func (c *Catalog) captureEvidence(ctx context.Context, from, to time.Time, email
 		if p == nil {
 			p = &captureProofs{}
 		}
-		inForce := w.Spec.Start.Time.Before(to) && w.Spec.End.Time.After(from)
+		end := w.Spec.End.Time // a window that was stopped early ends at the stop
+		if at := w.Status.Stopped.At; at != nil && at.Time.Before(end) {
+			end = at.Time
+		}
+		inForce := w.Spec.Start.Time.Before(to) && end.After(from)
 		if !inForce && !inPeriod(p.keysDestroyed) && !inPeriod(p.rowsDeleted) {
 			continue
 		}
@@ -133,7 +140,7 @@ func (c *Catalog) captureEvidence(ctx context.Context, from, to time.Time, email
 	// Erasures: filtered by the person's subject hash (the email is not in a record).
 	eparams := clickhouse.Parameters{"from": params["from"], "to": params["to"], "byPerson": "0", "subjectHash": ""}
 	skipErasures := false
-	if person != "" {
+	if person != "" && tables > 0 {
 		eparams["byPerson"] = "1"
 		hash := ""
 		switch {
@@ -189,6 +196,9 @@ func (c *Catalog) captureEvidence(ctx context.Context, from, to time.Time, email
 				if err := rows.Scan(&at, &action, &actor, &hash, &caseRef, &before, &after); err != nil {
 					return err
 				}
+				if hash == noSubjectHash {
+					hash = "" // an erasure before anything was captured: there was no install salt, so no hash
+				}
 				if err := w.Row(csvTime(at), action, actor, hash, caseRef, before, after); err != nil {
 					return err
 				}
@@ -197,8 +207,8 @@ func (c *Catalog) captureEvidence(ctx context.Context, from, to time.Time, email
 		}},
 	}
 	ev.notes = []string{
-		"capture-windows.csv has one row per capture window that was in force in the period, or whose keys or rows were destroyed in it (from the CaptureWindow objects, which stay after the window is deleted): its scope (scope_type and scope), start and end, retention, reason, who started it and when (started_at is the time the window was made), who or what stopped it and why, the counters of what was kept (calls, bytes, people: from the console's last count), and the proof of its deletion. Never content. keys_destroyed_at is the time the window's keys were destroyed (from then on nothing of the window can be read); rows_deleted_at, rows_before_deletion and rows_after_deletion are the proof that the rows were deleted (rows_after_deletion must be 0). Empty keys_destroyed_at and rows_deleted_at: not done yet (the window's content has not expired).",
-		"capture-erasures.csv has the erasure records of the period: one with event erase-started when an admin asked, and one with event erased when the deletion was finished (an erasure with only the first was not finished). The person is a subject_hash (a salted SHA-256, never the email); case is the case number the admin gave; rows_before and rows_after are the rows of the person that were in the capture table before and after the deletion. An erasure covers every window of the person at once, so the file has no window column. It does not cover a copy that an admin downloaded: that file is outside Ambit.",
+		"capture-windows.csv has one row per capture window that was in force in the period, or whose keys or rows were destroyed in it (from the CaptureWindow objects, which stay after the window is deleted): its scope (scope_type and scope), start and end, retention, reason, who started it and when (started_at is the time the window was made), who or what stopped it and why, the counters of what was kept (calls, bytes, people: from the console's last count), and the proof of its deletion. Never content. keys_destroyed_at is the time the window's keys were destroyed (from then on nothing of the window can be read); rows_deleted_at, rows_before_deletion and rows_after_deletion are the proof that the rows were deleted (rows_after_deletion must be 0). Empty keys_destroyed_at and rows_deleted_at: not done yet (the window's content has not expired), or the records are older than evidence.retention and were deleted.",
+		"capture-erasures.csv has the erasure records of the period: one with event erase-started when an admin asked, and one with event erased when the deletion was finished (an erasure with only the first was not finished, or its second record is outside the period). The person is a subject_hash (a salted SHA-256, never the email; empty when the erasure was made before anything was captured, so there was no hash); case is the case number the admin gave; rows_before and rows_after are the rows of the person that were in the capture table before and after the deletion. An erasure covers every window of the person at once, so the file has no window column. It does not cover a copy that an admin downloaded: that file is outside Ambit.",
 	}
 	if person != "" {
 		ev.notes = append(ev.notes, "Limited to "+email+": capture-windows.csv has the windows whose scope lists that email (a person scope) or that this person started; a window of a group, agent, server or model scope is not selected by an email, even when it captured this person's calls (a group is whatever the identity provider says it is). capture-erasures.csv has the erasures of this person (by their subject hash).")

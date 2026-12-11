@@ -1,7 +1,7 @@
 {
-  "date": "2026-12-07T17:15:36.971499Z",
-  "commit": "1de5972c729042c403abbf594f370fae33e01259",
-  "catalogHash": "e6dd125f6d9c658ed50d26bf7ae43d6295c846d34872c34fe24b4e3027ce4075",
+  "date": "2026-12-11T19:11:33.04395Z",
+  "commit": "d59d509323d189acf960fd27f806a3695d378775",
+  "catalogHash": "0663c40dce06a3b9f6b30e428c61d3415826754b7d595305f9a0594ab71e1f72",
   "presets": [
     {
       "preset": "github",
@@ -68,6 +68,7 @@
         "delete_comment",
         "delete_diff_comment",
         "delete_home_resource",
+        "delete_review_criterion",
         "delete_status_update",
         "extract_images",
         "get_agent_skill",
@@ -104,6 +105,7 @@
         "list_release_notes",
         "list_release_pipelines",
         "list_releases",
+        "list_review_criteria",
         "list_teams",
         "list_templates",
         "list_users",
@@ -111,6 +113,7 @@
         "merge_diff",
         "prepare_attachment_upload",
         "prepare_file_upload",
+        "request_linear_review",
         "resolve_diff_thread",
         "restore_issue_label",
         "restore_project_label",
@@ -128,6 +131,7 @@
         "save_project_label",
         "save_release",
         "save_release_note",
+        "save_review_criterion",
         "save_status_update",
         "search_documentation",
         "share_document",
@@ -136,6 +140,7 @@
         "unshare_document",
         "unshare_issue",
         "update_diff",
+        "update_diff_finding",
         "whoami"
       ]
     },
@@ -522,18 +527,19 @@
       "version": 1,
       "pass": true,
       "tools": [
-        "crm_property_history",
         "discover_hubspot_schema",
         "get_aeo_metrics",
         "get_campaign_attribution_reports",
         "get_content_analytics_report",
         "get_conversation_channel_metadata",
         "get_crm_objects",
+        "get_file_import_status",
         "get_organization_details",
         "get_properties",
         "get_social_channels",
         "get_social_post_analytics",
         "get_user_details",
+        "import_file_from_url",
         "manage_aeo_prompts",
         "manage_aeo_recommendations",
         "manage_campaign_objects",
@@ -549,11 +555,13 @@
         "search_communications",
         "search_conversations",
         "search_crm_objects",
+        "search_files_and_folders",
         "search_intent_signals",
         "search_owners",
         "search_properties",
         "submit_feedback",
-        "tool_guidance"
+        "tool_guidance",
+        "upload_file"
       ]
     },
     {
@@ -561,24 +569,17 @@
       "version": 2,
       "pass": true,
       "tools": [
-        "assessTemplatesForDV",
         "cancelWorkflowInstance",
-        "cloneDVEnabledTemplates",
         "createEnvelope",
         "createEnvelopeFromTemplate",
-        "discoverDVApps",
         "getAccount",
         "getAgreementDetails",
         "getAgreementFilterSkill",
         "getAllAgreements",
-        "getBillingPlan",
-        "getBrand",
-        "getBrands",
         "getClmWorkflowDefinitions",
         "getEnvelope",
         "getEnvelopeVsAgreementSkill",
         "getEnvelopes",
-        "getTabGroups",
         "getTemplates",
         "getUser",
         "getUserInfo",
@@ -587,18 +588,13 @@
         "getWorkflowInstancesList",
         "getWorkflowTriggerRequirements",
         "getWorkflowsList",
-        "installDVApps",
-        "listBillingPlans",
         "listEnvelopeDocuments",
         "listRecipients",
         "pauseNewWorkflowInstances",
-        "planTemplateDataVerification",
         "resumeWorkflow",
-        "searchDocusignDocs",
         "sendReminder",
         "startClmWorkflow",
         "stopClmWorkflow",
-        "suggestBestPractices",
         "triggerWorkflow",
         "updateEnvelope",
         "updateEnvelopeRecipients",
@@ -607,7 +603,7 @@
     },
     {
       "preset": "gmail",
-      "version": 3,
+      "version": 5,
       "pass": true,
       "tools": [
         "apply_sensitive_message_label",
@@ -644,7 +640,7 @@
     },
     {
       "preset": "google-calendar",
-      "version": 3,
+      "version": 5,
       "pass": true,
       "tools": [
         "create_event",
@@ -660,7 +656,7 @@
     },
     {
       "preset": "google-drive",
-      "version": 3,
+      "version": 5,
       "pass": true,
       "tools": [
         "add_comment_reply",
@@ -685,7 +681,7 @@
     },
     {
       "preset": "google-docs",
-      "version": 3,
+      "version": 5,
       "pass": true,
       "tools": [
         "read_doc",
@@ -694,7 +690,7 @@
     },
     {
       "preset": "google-sheets",
-      "version": 3,
+      "version": 5,
       "pass": true,
       "tools": [
         "append_values",

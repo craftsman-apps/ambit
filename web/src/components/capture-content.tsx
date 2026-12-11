@@ -21,7 +21,7 @@ export const signInAgain = () => window.location.assign(stepUpHref(here()));
 export function PasswordStep({ onDone, onCancel }: { onDone: () => void; onCancel: () => void }) {
   const [pw, setPw] = useState("");
   const id = useId();
-  const send = useMutation({ mutationFn: () => sendPassword(pw), onSuccess: () => { setPw(""); onDone(); }, onSettled: () => setPw("") });
+  const send = useMutation({ gcTime: 0, mutationFn: () => sendPassword(pw), onSuccess: () => { setPw(""); onDone(); }, onSettled: () => setPw("") });
   return (
     <div role="group" aria-label="Type your password again" className="grid gap-2 rounded-md border border-line p-3" data-testid="password-step"
       onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onCancel(); } if (e.key === "Enter") { e.preventDefault(); if (pw && !send.isPending) send.mutate(); } }}>
@@ -76,7 +76,7 @@ export function ContentPanel({ window, step }: { window: string; step: string })
   const [caseRef, setCaseRef] = useState<string | null>(null); // null: not touched, the proposal shows
   const [needPw, setNeedPw] = useState(false);
   const shownCase = caseRef ?? proposal;
-  const read = useMutation({ mutationFn: () => viewContent(window, step, shownCase.trim()), onSuccess: (v) => { setView(v); setNeedPw(false); } });
+  const read = useMutation({ gcTime: 0, mutationFn: () => viewContent(window, step, shownCase.trim()), onSuccess: (v) => { setView(v); setNeedPw(false); } });
   const hide = () => { setView(null); setOpen(false); read.reset(); setCaseRef(null); };
   if (!open) return (
     <div><Button type="button" variant="outline" className="w-auto" onClick={() => setOpen(true)} aria-label={`Show content of this step (window ${window})`} data-testid="content-open"><LockIcon className="mr-1.5 size-3.5" />Show content</Button></div>
@@ -161,7 +161,7 @@ export function DownloadContent({ window, session, label, steps }: { window: str
   const proposal = useCaseProposal(window, open);
   const w = useCaptureWindow(window, open);
   const shownCase = caseRef ?? proposal;
-  const get = useMutation({ mutationFn: () => downloadContent(window, shownCase.trim(), session), onSuccess: (f) => { saveFile(f.name, f.blob); setSaved(f.name); setNeedPw(false); setOpen(false); setCaseRef(null); } });
+  const get = useMutation({ gcTime: 0, mutationFn: () => downloadContent(window, shownCase.trim(), session), onSuccess: (f) => { saveFile(f.name, f.blob); setSaved(f.name); setNeedPw(false); setOpen(false); setCaseRef(null); } });
   const until = dateOf(w.data?.contentUntil);
   return (
     <div className={open || saved ? "grid w-full gap-2" : "grid gap-2"}>

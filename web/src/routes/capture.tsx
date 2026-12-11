@@ -110,7 +110,7 @@ function WindowSummary({ w, detail }: { w: WindowView; detail?: boolean }) {
       </div>
       <p className="text-small text-muted" data-testid="window-why">{w.stateWhy}</p>
       {w.erased && w.erased.length > 0 && w.erased.map((e) => (
-        <p key={e.value} className="text-small text-warn" data-testid="window-erased">{e.value} was erased on {dateOf(e.at) || "an earlier date"} by {e.by || "an admin (the record has expired)"}. Nothing of them is captured.</p>
+        <p key={e.value} className="text-small text-warn" data-testid="window-erased">{e.value} was erased on {dateOf(e.at) || "a date that is not known"} by {e.by || "an admin (not known)"}. Nothing of them is captured.</p>
       ))}
       <Facts className="mb-0" items={[
         ["Scope", <span className="[overflow-wrap:anywhere]">{scopeWords(w.scope)}</span>],
@@ -211,7 +211,7 @@ function StartCard({ o, onStarted }: { o: CaptureOverview; onStarted: (w: Window
   const reach = useReach(f.kind, values);
   const problems = startProblems(f, limits, Date.now());
   const erasedNow = f.kind === "people" ? reach.data?.erased ?? [] : [];
-  const all = [...problems, ...erasedNow.map((e) => ({ field: "values", label: "people", message: `${e.value} was erased from capture on ${dateOf(e.at) || "an earlier date"} by ${e.by || "an admin (the record has expired)"}. Erased people are never captured again.` }))];
+  const all = [...problems, ...erasedNow.map((e) => ({ field: "values", label: "people", message: `${e.value} was erased from capture on ${dateOf(e.at) || "a date that is not known"} by ${e.by || "an admin (not known)"}. Erased people are never captured again.` }))];
 
   const signIn = () => {
     try { sessionStorage.setItem(DRAFT, JSON.stringify(f)); } catch { /* the form is empty after the sign-in */ }

@@ -63,6 +63,9 @@ type fakeCH struct {
 	captureTables uint64
 	proofs        [][]driver.Value
 	erasures      [][]driver.Value
+	// Views and downloads of the capture audit table: the rows of captureViewsSQL and captureDownloadsSQL, and the rows of captureWindowStatsSQL.
+	views, downloads, windowStats [][]driver.Value
+	adminActivity                 [][]driver.Value // rows of captureAdminActivitySQL
 }
 
 // snapshotsIn are the snapshots before the query's {end} parameter, and from its {start} parameter when withStart
@@ -108,6 +111,16 @@ func (c fakeConn) QueryContext(ctx context.Context, q string, _ []driver.NamedVa
 		return one(1, f.captureTables), nil
 	case q == captureProofsSQL:
 		return &fakeRows{ctx: ctx, f: f, cols: 5, n: len(f.proofs), row: func(i int) []driver.Value { return f.proofs[i] }}, nil
+	case q == captureAdminActivitySQL:
+		return &fakeRows{ctx: ctx, f: f, cols: 9, n: len(f.adminActivity), row: func(i int) []driver.Value { return f.adminActivity[i] }}, nil
+	case q == captureWindowStatsSQL:
+		return &fakeRows{ctx: ctx, f: f, cols: 3, n: len(f.windowStats), row: func(i int) []driver.Value { return f.windowStats[i] }}, nil
+	case q == captureAccessCountSQL:
+		return one(2, uint64(len(f.views)), uint64(len(f.downloads))), nil
+	case q == captureViewsSQL:
+		return &fakeRows{ctx: ctx, f: f, cols: len(captureViewsHeader), n: len(f.views), row: func(i int) []driver.Value { return f.views[i] }}, nil
+	case q == captureDownloadsSQL:
+		return &fakeRows{ctx: ctx, f: f, cols: len(captureDownloadsHeader), n: len(f.downloads), row: func(i int) []driver.Value { return f.downloads[i] }}, nil
 	case q == captureErasuresCountSQL:
 		return one(1, uint64(len(f.erasures))), nil
 	case q == captureErasuresSQL:

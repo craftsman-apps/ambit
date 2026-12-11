@@ -299,3 +299,43 @@ func TestAccessSnapshotsOfADay(t *testing.T) {
 		t.Errorf("no audit store: %d %s", resp.StatusCode, body)
 	}
 }
+
+// admin-capture-activity.csv: who used the admin rights of content capture in the 90 days before the date. Without the capture audit table there is no
+// file and a note says so.
+func TestAccessExportCaptureActivity(t *testing.T) {
+	d := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	for _, withTable := range []bool{false, true} {
+		ch := goodCH(0)
+		ch.snapshots = [][]driver.Value{{d.Add(15 * time.Hour), "3f9a1c0e2b7d", "bbbb", "enforce", "[]"}}
+		if withTable {
+			ch.captureTables = 1
+			ch.adminActivity = [][]driver.Value{
+				{"admin@example.com", "admin", uint64(2), uint64(1), uint64(14), uint64(3), uint64(1), d.AddDate(0, 0, -40), d.AddDate(0, 0, -2)},
+				{"=boot@example.com", "admin admin,bootstrap", uint64(0), uint64(0), uint64(1), uint64(0), uint64(0), d.AddDate(0, 0, -3), d.AddDate(0, 0, -3)},
+			}
+		}
+		e := newEvidenceFixture(t, ch)
+		e.cat.Evidence.Now = func() time.Time { return d.AddDate(0, 1, 0) }
+		resp, body, err := e.get(t, t.Context(), "/api/evidence/access.zip?date=2026-12-31", e.admin)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("%v %v %s", resp, err, body)
+		}
+		files, m := csvFiles(t, body)
+		notes := strings.Join(m.Notes, " ")
+		if !withTable {
+			if _, ok := files["admin-capture-activity.csv"]; ok || !strings.Contains(notes, "No admin-capture-activity.csv: content capture (capture.enabled) was never turned on") {
+				t.Errorf("without the table: file %v, notes %s", files["admin-capture-activity.csv"], notes)
+			}
+			continue
+		}
+		a := files["admin-capture-activity.csv"]
+		if len(a) != 3 || strings.Join(a[0], ",") != "admin,roles,windows_started,windows_stopped,views,downloads,erasures_started,first_activity,last_activity" ||
+			strings.Join(a[1], "|") != "admin@example.com|admin|2|1|14|3|1|2026-11-21T00:00:00Z|2026-12-29T00:00:00Z" || a[2][0] != "'=boot@example.com" || a[2][1] != "admin admin,bootstrap" {
+			t.Errorf("admin-capture-activity.csv %v", a)
+		}
+		if !strings.Contains(notes, "admin-capture-activity.csv lists the admins who used the rights of content capture in the 90 days before") || !strings.Contains(notes, "with no second approver") ||
+			!strings.Contains(m.Queries["admin-capture-activity.csv"], "actor_roles != 'system'") {
+			t.Errorf("notes %s, queries %v", notes, m.Queries)
+		}
+	}
+}

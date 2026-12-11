@@ -33,8 +33,11 @@ func captureWindow(name string, scope v1.CaptureScope, start time.Time, reason, 
 func auditZip(t *testing.T, e *evidenceFixture, query string) (map[string][][]string, map[string][]byte, manifest) {
 	t.Helper()
 	resp, body, err := e.get(t, t.Context(), "/api/evidence/audit.zip?"+query, e.admin)
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("%s: %v %v %s", query, resp.StatusCode, err, body)
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	if resp.StatusCode != 200 {
+		t.Fatalf("%s: %v %s", query, resp.StatusCode, body)
 	}
 	raw := readZip(t, body)
 	var m manifest
@@ -80,6 +83,17 @@ func TestAuditExportCaptureFiles(t *testing.T) {
 		{day.Add(6 * time.Hour), "erased", "admin@example.com", "00000000000000000000000000000000", "case-8", uint64(0), uint64(0)}, // before any capture: no hash
 	}
 
+	ch.windowStats = [][]driver.Value{{"cw-ana", uint64(3), uint64(1)}, {"cw-old", uint64(0), uint64(0)}}
+	signedIn := day.Add(6*time.Hour + 55*time.Minute)
+	ch.views = [][]driver.Value{
+		{day.Add(7 * time.Hour), "cw-ana", "admin@example.com", "admin", "=CASE-9", uint64(2), uint32(2), uint64(1200), uint32(1), "00112233445566778899aabbccddeeff", "ana@example.com", "10.0.0.5", signedIn},
+		{day.Add(8 * time.Hour), "cw-crm", "other@example.com", "admin,bootstrap", "case 12", uint64(5), uint32(4), uint64(900), uint32(3), noSubjectHash, "", "10.0.0.6", time.Unix(0, 0).UTC()},
+	}
+	ch.downloads = [][]driver.Value{
+		{day.Add(9 * time.Hour), "cw-ana", "admin@example.com", "admin", "case 4", "people/ana@example.com/2026-10-02T09:00:00Z", uint64(3), uint32(3), uint64(2048), uint32(1),
+			"00112233445566778899aabbccddeeff", "ana@example.com", "ambit-capture-cw-ana-x.jsonl.gz", "0123456789abcdef", strings.Repeat("ab", 32), "10.0.0.5", signedIn},
+	}
+
 	files, raw, m := auditZip(t, e, "from=2026-10-01&to=2026-10-04")
 	w := files["capture-windows.csv"]
 	if strings.Join(w[0], ",") != strings.Join(captureWindowsHeader, ",") {
@@ -101,6 +115,7 @@ func TestAuditExportCaptureFiles(t *testing.T) {
 	if ana[col["scope_type"]] != "people" || ana[col["scope"]] != "Ana@Example.com" || ana[col["start"]] != "2026-10-02T09:00:00Z" || ana[col["end"]] != "2026-10-02T10:00:00Z" ||
 		ana[col["retention_hours"]] != "168" || ana[col["started_by"]] != "admin@example.com" || ana[col["started_at"]] != "2026-10-02T08:59:00Z" ||
 		ana[col["state"]] != "Deleted" || ana[col["calls"]] != "7" || ana[col["bytes"]] != "700" || ana[col["people"]] != "1" ||
+		ana[col["views"]] != "3" || ana[col["downloads"]] != "1" || crm[col["views"]] != "0" || crm[col["downloads"]] != "0" ||
 		ana[col["keys_destroyed_at"]] != "2026-10-02T12:00:00Z" || ana[col["rows_deleted_at"]] != "" || ana[col["rows_before_deletion"]] != "" {
 		t.Errorf("cw-ana %v", ana)
 	}
@@ -112,6 +127,30 @@ func TestAuditExportCaptureFiles(t *testing.T) {
 	}
 	if old[col["keys_destroyed_at"]] != "2026-10-02T10:00:00Z" || old[col["rows_deleted_at"]] != "2026-10-02T11:00:00Z" || old[col["rows_before_deletion"]] != "5" || old[col["rows_after_deletion"]] != "0" {
 		t.Errorf("cw-old %v", old)
+	}
+	vw, dl := files["capture-views.csv"], files["capture-downloads.csv"]
+	if strings.Join(vw[0], ",") != strings.Join(captureViewsHeader, ",") || strings.Join(dl[0], ",") != strings.Join(captureDownloadsHeader, ",") || len(vw) != 3 || len(dl) != 2 {
+		t.Fatalf("views %v downloads %v", vw, dl)
+	}
+	vc := map[string]int{}
+	for i, h := range vw[0] {
+		vc[h] = i
+	}
+	if v := vw[1]; v[vc["time"]] != "2026-10-02T16:00:00Z" || v[vc["window"]] != "cw-ana" || v[vc["admin"]] != "admin@example.com" || v[vc["admin_roles"]] != "admin" || !strings.HasPrefix(v[vc["case"]], "'=") ||
+		v[vc["steps"]] != "2" || v[vc["items"]] != "2" || v[vc["bytes"]] != "1200" || v[vc["people"]] != "1" || v[vc["subject_hash"]] != "00112233445566778899aabbccddeeff" ||
+		v[vc["subject"]] != "ana@example.com" || v[vc["client_address"]] != "10.0.0.5" || v[vc["signed_in_at"]] != "2026-10-02T15:55:00Z" {
+		t.Errorf("view %v", v)
+	}
+	if v := vw[2]; v[vc["subject_hash"]] != "" || v[vc["subject"]] != "" || v[vc["people"]] != "3" || v[vc["signed_in_at"]] != "" || v[vc["admin_roles"]] != "admin,bootstrap" {
+		t.Errorf("a view of several people, with no sign-in time: %v", v) // no hash and no email, and the epoch is not a time
+	}
+	dc := map[string]int{}
+	for i, h := range dl[0] {
+		dc[h] = i
+	}
+	if d := dl[1]; d[dc["session"]] != "people/ana@example.com/2026-10-02T09:00:00Z" || d[dc["file"]] != "ambit-capture-cw-ana-x.jsonl.gz" || d[dc["file_id"]] != "0123456789abcdef" ||
+		d[dc["file_sha256"]] != strings.Repeat("ab", 32) || d[dc["items"]] != "3" || d[dc["bytes"]] != "2048" || d[dc["steps"]] != "3" || d[dc["case"]] != "case 4" {
+		t.Errorf("download %v", d)
 	}
 	er := files["capture-erasures.csv"]
 	if len(er) != 4 || er[1][1] != "erase-started" || er[2][1] != "erased" || er[2][3] != "00112233445566778899aabbccddeeff" || er[2][5] != "7" || !strings.HasPrefix(er[2][4], "'=") || er[3][3] != "" {
@@ -132,12 +171,14 @@ func TestAuditExportCaptureFiles(t *testing.T) {
 		}
 	}
 	notes := strings.Join(m.Notes, "\n")
-	for _, want := range []string{"capture-windows.csv has one row per capture window", "capture-erasures.csv has the erasure records", "calls.csv has two columns at the end"} {
+	for _, want := range []string{"capture-windows.csv has one row per capture window", "capture-erasures.csv has the erasure records", "calls.csv has two columns at the end",
+		"capture-views.csv has one row for each time an admin opened captured content", "capture-downloads.csv has one row for each download"} {
 		if !strings.Contains(notes, want) {
 			t.Errorf("no note %q", want)
 		}
 	}
-	if !strings.Contains(m.Queries["capture-windows.csv"], "keys-destroyed") || !strings.Contains(m.Queries["capture-erasures.csv"], "erase-started") {
+	if !strings.Contains(m.Queries["capture-windows.csv"], "keys-destroyed") || !strings.Contains(m.Queries["capture-erasures.csv"], "erase-started") ||
+		!strings.Contains(m.Queries["capture-views.csv"], "action = 'view'") || !strings.Contains(m.Queries["capture-downloads.csv"], "action = 'download'") {
 		t.Errorf("queries %v", m.Queries)
 	}
 
@@ -243,4 +284,24 @@ func stoppedEarly(name string, start, stop time.Time) *v1.CaptureWindow {
 	at := metav1.NewTime(stop)
 	w.Status.Stopped = v1.CaptureStop{By: "admin@example.com", At: &at, Why: "case closed"}
 	return w
+}
+
+// The views and downloads count toward evidence.exports.maxRows too.
+func TestAuditExportCaptureAccessRowsCountTowardTheLimit(t *testing.T) {
+	ch := goodCH(0)
+	ch.count = 998
+	e := newEvidenceFixture(t, ch)
+	ch.captureTables = 1
+	at := time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
+	ch.views = [][]driver.Value{{at, "cw-a", "admin@example.com", "admin", "case", uint64(1), uint32(1), uint64(10), uint32(1), noSubjectHash, "", "10.0.0.1", at}}
+	ch.downloads = [][]driver.Value{{at, "cw-a", "admin@example.com", "admin", "case", "", uint64(1), uint32(1), uint64(10), uint32(1), noSubjectHash, "", "f", "id", "sum", "10.0.0.1", at}}
+	resp, body, err := e.get(t, t.Context(), "/api/evidence/audit.zip?from=2026-10-01&to=2026-10-04", e.admin) // 998 + 1 view + 1 download = 1000
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("at the limit: %v %v %s", resp, err, body)
+	}
+	ch.downloads = append(ch.downloads, ch.downloads[0])
+	resp, body, err = e.get(t, t.Context(), "/api/evidence/audit.zip?from=2026-10-01&to=2026-10-04", e.admin) // 1001
+	if err != nil || resp.StatusCode != 413 {
+		t.Fatalf("over the limit: %v %v %s", resp, err, body)
+	}
 }

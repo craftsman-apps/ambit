@@ -163,6 +163,35 @@ Names that come from the gateway (an agent, a server, a tool) are always shown a
 
 ![The replay on a phone, 390 pixels wide: the header, the switch, the strip and the first steps.](assets/console/session-replay-phone.png)
 
+## Content capture
+
+![Settings, Content capture at 1280 pixels wide: the status line, the list of windows (one active, one deleted with "rows after deletion: 0"), and the form to start a window with the expected reach and the sentences about what is stored.](assets/console/capture.png)
+
+**Settings → Content capture** (admins only; with `capture.enabled`) lists the capture windows and starts new ones. The full steps are in [Capture the content of calls](guides/content-capture.md); this part describes the screens. An approver or a viewer sees the sentence "Only admins can see content capture." and the page asks the console for nothing.
+
+- **The status line** says how many windows are on and that outside a window no content is stored. With capture off it says how to turn it on (`capture.enabled`).
+- **Windows.** One block for each window, newest first: the name (`cw-` and random letters and digits; it opens the page of the window at `/settings/capture/<name>`), the state (**Active**, **Ended**, **Stopped** or **Deleted**) with the reason in words, the scope, the time in UTC, how long the content is kept, who started it and the reason, a bar for the time used and one for the retention that is left, the calls, size, people, **views and downloads**, and **Stop now** while the window is Active. **Stop now** asks "Stop window cw-… now?" first, and Escape or **Keep it running** leaves it on. A **Deleted** window shows when its key was destroyed, **rows after deletion: 0** and how many downloaded copies exist (the deletion does not cover them). A person of the window's scope who was erased is named with the date and the admin.
+- **Start a capture window.** The scope kind (Person, Group, Agent, Server, Model), 1 to 20 values, the end (UTC), the hours to keep the content and the reason or case number (at most 200 characters). The **expected reach** (last 7 days: "1 person · 412 calls") follows the scope. The form shows the five sentences about what a window does (agents of a person or group, the model that served a call, `[start, end)` on the call's start time, 256 KB cut, 2 MiB never captured) and the sentence that masking is pattern-based. A start needs a sign-in of the last 5 minutes: if yours is older, the button says **Sign in again and start**, the page sends you through the sign-in, and brings you back with the form as it was. The bootstrap admin types its password in a box instead. A person who was erased from capture is named before you press the button, and the button stays "still to do".
+
+![The same page in the dark color mode.](assets/console/capture-dark.png)
+
+![The page on a phone, 390 pixels wide.](assets/console/capture-phone.png)
+
+### Content in the replay
+
+![The replay of a session with the content of one step open: the arguments and the result as plain text, with the masks coloured, and the line that says who viewed it.](assets/console/session-content.png)
+
+A session with captured calls has the badge **Content captured** on its card in [Sessions](#the-sessions-page). In its replay:
+
+- A **lock notice** under the header names the window (a link), its scope, who started it, when its content is deleted, and that every view and download is recorded.
+- A step with the badge has **Show content**. It asks for a **case reference** (proposed from the window's reason) and shows the text **in place, as plain text**. A tag, a link, a formula or Markdown in the text is shown as characters and does nothing. The guard's marks (`<EMAIL_ADDRESS>`) are coloured. The line under the text says "Viewed as … (admin) · case … · … · this view is recorded", how many steps you can still read this hour, and the earlier views of the step. **Hide content** removes the text from the page.
+- If the sign-in is too old, the page says so and offers **Sign in again**, which brings you back to the same replay. The bootstrap admin gets a box for the password. When you reach the limit of 200 steps in an hour, the page says so and shows no text.
+- **Download content** saves the content of the session. First it shows the confirm line, "The copy is outside the retention control", and asks for the case reference.
+
+![The confirm line before a download.](assets/console/capture-download.png)
+
+![The replay with content in the dark color mode.](assets/console/session-content-dark.png)
+
 ## The menu
 
 ![The console at 1280 pixels wide: a narrow rail with four sections on the left, the pages of Govern next to it, and the list of access rules with the rule details on the right.](assets/console/menu.png)

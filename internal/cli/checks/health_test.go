@@ -253,3 +253,20 @@ func TestDeepFailureExcerptIsValidUTF8(t *testing.T) {
 		t.Fatalf("deepFailure = %q", got)
 	}
 }
+
+func TestH10ServerNames(t *testing.T) {
+	srv := func(name, image, url, transport string) *ambitv1alpha1.Server {
+		return &ambitv1alpha1.Server{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: ambitv1alpha1.ServerSpec{Image: image, URL: url, Transport: transport}}
+	}
+	const img = "ghcr.io/org/x@sha256:abc"
+	want(t, one(t, "H10", fx{}), NA, "no MCP Server")
+	want(t, one(t, "H10", fx{ctrlObjs: []runtime.Object{srv("jira", img, "", "streamable-http"), srv("wiki-proxy", img, "", "stdio"), srv("docs-headless", "", "https://x/mcp", "streamable-http")}}),
+		Pass, "3 MCP Servers have names that ToolHive's Services can use")
+	r := one(t, "H10", fx{ctrlObjs: []runtime.Object{srv("jira-proxy", img, "", "streamable-http"), srv("wiki-headless", img, "", "sse"), srv("ok", img, "", "sse")}})
+	want(t, r, Fail, "jira-proxy, wiki-headless")
+	want(t, r, Fail, "ends in -proxy or -headless")
+	if !strings.Contains(r.Next, "upgrading") {
+		t.Errorf("next step %q does not point to the upgrade note", r.Next)
+	}
+	want(t, one(t, "H10", fx{ctrlDenied: true}), Unknown, "cannot list servers.ambitproject.dev in ambit-system")
+}

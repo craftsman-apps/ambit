@@ -293,8 +293,8 @@ func TestStartMakesTheKeyBeforeTheWindowIsActive(t *testing.T) {
 	}
 }
 
-// With no key the window never becomes Active (the controller never sees it), and the sweep stops it.
-func TestStartWithoutAKeyLeavesTheWindowInactive(t *testing.T) {
+// With no key the start fails and leaves no window and no key (a failed key or resource creation leaves nothing behind).
+func TestStartWithoutAKeyLeavesNothing(t *testing.T) {
 	c, k := captureFixture(t, nil)
 	keys, kube := newKeys()
 	kube.PrependReactor("create", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) {
@@ -304,17 +304,10 @@ func TestStartWithoutAKeyLeavesTheWindowInactive(t *testing.T) {
 	if _, err := c.Start(t.Context(), goodRequest()); err == nil || !strings.Contains(err.Error(), "key") {
 		t.Fatalf("%v", err)
 	}
-	all, _ := c.Windows(t.Context())
-	if len(all) != 1 || all[0].Status.State != "" {
-		t.Fatalf("%+v", all)
+	if all, _ := c.Windows(t.Context()); len(all) != 0 {
+		t.Fatalf("a window is left: %+v", all)
 	}
-	c.at(cwNow.Add(2 * time.Minute))
-	if _, err := c.Sweep(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if st := stateOf(t, k, all[0].Name); st.State != v1.CaptureStopped {
-		t.Fatalf("%+v", st)
-	}
+	_, _ = k, kube
 }
 
 // Review F10: a sweep that keeps failing (the CaptureWindow CRD is missing) does not log every 5 seconds forever.

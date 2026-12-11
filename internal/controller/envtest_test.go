@@ -17,6 +17,7 @@ import (
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1013,5 +1014,125 @@ func TestUnacknowledgedImageServerLosesTheFrontDoorLabel(t *testing.T) {
 	}
 	if got := label(); got != "" {
 		t.Fatalf("the proxy pod keeps the front-door label: %q", got)
+	}
+}
+
+// Each image Server gets a network policy that admits only its own proxy pods to its pods. It follows the Server's
+// transport and port, and it is owned by the Server (the garbage collector removes it with the Server; envtest has none).
+func TestImageServerNetworkPolicy(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-server-netpol"
+	namespace(t, ns)
+	ctx := t.Context()
+	srv := &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "crm", Namespace: ns},
+		Spec: v1.ServerSpec{Image: digestImage, Transport: "sse", MCPPort: 9000}}
+	if err := envClient.Create(ctx, srv); err != nil {
+		t.Fatal(err)
+	}
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}}
+	reconcileOnce := func() *networkingv1.NetworkPolicy {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil {
+			t.Fatal(err)
+		}
+		var np networkingv1.NetworkPolicy
+		if err := envClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: NetworkPolicyPrefix + "crm"}, &np); err != nil {
+			t.Fatal(err)
+		}
+		return &np
+	}
+	np := reconcileOnce()
+	if got := np.Spec.PodSelector.MatchLabels; len(got) != 2 || got["app"] != "crm" || got["toolhive"] != "true" {
+		t.Fatalf("the policy selects %v, want the pods of the image (app=crm, toolhive=true)", got)
+	}
+	if len(np.OwnerReferences) != 1 || np.OwnerReferences[0].UID != srv.UID || np.OwnerReferences[0].Kind != "Server" {
+		t.Fatalf("the Server does not own the policy: %v", np.OwnerReferences)
+	}
+	wantFrom := map[string]string{"app.kubernetes.io/name": "mcpserver", "app.kubernetes.io/instance": "crm", "toolhive": "true"}
+	check := func(np *networkingv1.NetworkPolicy, port int32) {
+		t.Helper()
+		if len(np.Spec.Ingress) != 1 || len(np.Spec.Ingress[0].From) != 1 || len(np.Spec.Ingress[0].Ports) != 1 ||
+			np.Spec.Ingress[0].Ports[0].Port.IntValue() != int(port) {
+			t.Fatalf("ingress %+v, want one rule: own proxy pods, port %d", np.Spec.Ingress, port)
+		}
+		got := np.Spec.Ingress[0].From[0].PodSelector.MatchLabels
+		if len(got) != len(wantFrom) || got["app.kubernetes.io/name"] != "mcpserver" || got["app.kubernetes.io/instance"] != "crm" || got["toolhive"] != "true" {
+			t.Fatalf("the rule admits %v, want %v", got, wantFrom)
+		}
+	}
+	check(np, 9000)
+
+	// The port and the transport change with the Server's spec: the policy follows.
+	if err := envClient.Get(ctx, client.ObjectKeyFromObject(srv), srv); err != nil {
+		t.Fatal(err)
+	}
+	srv.Spec.MCPPort, srv.Spec.Transport = 9100, "streamable-http"
+	if err := envClient.Update(ctx, srv); err != nil {
+		t.Fatal(err)
+	}
+	check(reconcileOnce(), 9100)
+
+	// Without a port, the rule has ToolHive's default, 8080.
+	if err := envClient.Get(ctx, client.ObjectKeyFromObject(srv), srv); err != nil {
+		t.Fatal(err)
+	}
+	srv.Spec.MCPPort = 0
+	if err := envClient.Update(ctx, srv); err != nil {
+		t.Fatal(err)
+	}
+	check(reconcileOnce(), 8080)
+
+	// A stdio server has no network path (ToolHive attaches through the API server): no rule, so nothing reaches its pods.
+	if err := envClient.Get(ctx, client.ObjectKeyFromObject(srv), srv); err != nil {
+		t.Fatal(err)
+	}
+	srv.Spec.Transport = "stdio"
+	if err := envClient.Update(ctx, srv); err != nil {
+		t.Fatal(err)
+	}
+	if np := reconcileOnce(); len(np.Spec.Ingress) != 0 || len(np.Spec.PolicyTypes) != 1 || np.Spec.PolicyTypes[0] != networkingv1.PolicyTypeIngress {
+		t.Fatalf("a stdio server's policy must select its pods and admit nothing: %+v", np.Spec)
+	}
+
+	// A manual edit is reverted.
+	np = reconcileOnce()
+	np.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{}}
+	if err := envClient.Update(ctx, np); err != nil {
+		t.Fatal(err)
+	}
+	if np := reconcileOnce(); len(np.Spec.Ingress) != 0 {
+		t.Fatalf("an edit of the policy was kept: %+v", np.Spec.Ingress)
+	}
+}
+
+// A network policy of the same name that Ambit did not make is not overwritten, and the Server does not report Ready
+// (ToolHive's verdict on the MCPServer must not hide it): its pods would stay closed.
+func TestServerNetworkPolicyNameConflictShowsOnTheServer(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-server-netpol-conflict"
+	namespace(t, ns)
+	ctx := t.Context()
+	mine := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: NetworkPolicyPrefix + "crm", Namespace: ns},
+		Spec: networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"x": "y"}}}}
+	if err := envClient.Create(ctx, mine); err != nil {
+		t.Fatal(err)
+	}
+	srv := &v1.Server{ObjectMeta: metav1.ObjectMeta{Name: "crm", Namespace: ns}, Spec: v1.ServerSpec{Image: digestImage, Transport: "streamable-http", MCPPort: 9000}}
+	if err := envClient.Create(ctx, srv); err != nil {
+		t.Fatal(err)
+	}
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}}
+	if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := envClient.Get(ctx, client.ObjectKeyFromObject(srv), srv); err != nil {
+		t.Fatal(err)
+	}
+	c := meta.FindStatusCondition(srv.Status.Conditions, "Ready")
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "NameConflict" {
+		t.Fatalf("Ready condition %+v, want False NameConflict", c)
+	}
+	if err := envClient.Get(ctx, client.ObjectKeyFromObject(mine), mine); err != nil || len(mine.Spec.Ingress) != 0 || mine.Spec.PodSelector.MatchLabels["x"] != "y" {
+		t.Fatalf("the policy that Ambit did not make was changed: %v %+v", err, mine.Spec)
 	}
 }

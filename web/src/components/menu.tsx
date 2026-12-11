@@ -7,7 +7,7 @@ import { ThemeSwitch } from "@/components/theme-switch";
 import { Mark } from "@/components/wordmark";
 import {
   ActivityIcon, ArchiveIcon, BlocksIcon, BookOpenIcon, BotIcon, BugIcon, ChartColumnIcon, CircleAlertIcon, CircleHelpIcon,
-  CircleUserRoundIcon, ExternalLinkIcon, FileSearchIcon, FingerprintIcon, GithubIcon, GlobeIcon, KeyRoundIcon, KeySquareIcon, LandmarkIcon,
+  CircleUserRoundIcon, ExternalLinkIcon, FileSearchIcon, FingerprintIcon, GithubIcon, GlobeIcon, KeyRoundIcon, KeySquareIcon, LandmarkIcon, LockIcon,
   LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PiggyBankIcon, PlugIcon, RouteIcon, ScrollTextIcon, ServerIcon, SettingsIcon,
   ShieldCheckIcon, SparklesIcon, TagIcon, UserCogIcon, UserMinusIcon, WalletIcon, XIcon,
 } from "@/components/icons";
@@ -48,6 +48,7 @@ export const SECTIONS: Section[] = [
     { to: "/settings/service-accounts", label: "Service accounts", icon: UserCogIcon },
     { to: "/settings/offboarding", label: "Offboarding", icon: UserMinusIcon },
     { to: "/settings/evidence", label: "Evidence export", icon: ArchiveIcon },
+    { to: "/settings/capture", label: "Content capture", icon: LockIcon },
     { to: "/settings/dependencies", label: "Dependencies", icon: ActivityIcon },
   ] },
 ];

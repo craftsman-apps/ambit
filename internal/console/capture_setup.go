@@ -252,7 +252,8 @@ func ensureCAConfigMap(ctx context.Context, kube kubernetes.Interface, ns string
 // EnsureCaptureTables creates the two capture tables (the console has CREATE TABLE; the receiver's user can only insert into the first).
 // auditDays is evidence.retention in days.
 func EnsureCaptureTables(ctx context.Context, db execer, auditDays int) error {
-	for _, ddl := range []string{capture.CaptureDDL(), capture.AuditDDL(auditDays)} {
+	// detail (JSON: the scope, times and retention of a start; the file of a download) came with the console screens: the ALTER adds it to a table of 5c.
+	for _, ddl := range []string{capture.CaptureDDL(), capture.AuditDDL(auditDays), "ALTER TABLE " + capture.AuditTable + " ADD COLUMN IF NOT EXISTS detail String"} {
 		if _, err := db.ExecContext(ctx, ddl); err != nil {
 			return fmt.Errorf("create the capture tables: %w", err)
 		}

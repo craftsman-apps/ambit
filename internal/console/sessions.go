@@ -1,6 +1,7 @@
 package console
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
@@ -17,6 +18,11 @@ type SessionStore struct {
 type storedSession struct {
 	email string
 	exp   int64
+	// fresh is the unix time of the last sign-in that the console accepts as fresh (a sign-in, or a step-up, with the identity
+	// provider; capture_stepup.go). pwAt is the time of the last password step of the bootstrap admin. grant is the end of the 15-minute
+	// content grant. All three live here, not in the cookie: a sign-out, a revocation or a restart ends them, and a copy of the cookie
+	// cannot carry them. 0 means never.
+	fresh, pwAt, grant int64
 }
 
 func NewSessionStore() *SessionStore { return &SessionStore{byID: map[string]storedSession{}} }
@@ -33,6 +39,54 @@ func (s *SessionStore) Add(id, email string, exp int64) {
 	s.byID[id] = storedSession{email: email, exp: exp}
 }
 
+// SessionProof is what a session has proved: see storedSession.
+type SessionProof struct{ Fresh, Password, Grant time.Time }
+
+// Proof returns the proofs of a live session; ok is false for a session that is not here or has expired.
+func (s *SessionStore) Proof(id string) (p SessionProof, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.byID[id]
+	if !ok || v.exp < time.Now().Unix() {
+		return SessionProof{}, false
+	}
+	at := func(u int64) time.Time {
+		if u == 0 {
+			return time.Time{}
+		}
+		return time.Unix(u, 0)
+	}
+	return SessionProof{Fresh: at(v.fresh), Password: at(v.pwAt), Grant: at(v.grant)}, true
+}
+
+// update changes one live session under the lock; it reports false when the session is gone.
+func (s *SessionStore) update(id string, f func(*storedSession)) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.byID[id]
+	if !ok || v.exp < time.Now().Unix() {
+		return false
+	}
+	f(&v)
+	s.byID[id] = v
+	return true
+}
+
+// SetFresh records a fresh sign-in at t (never moves the time back).
+func (s *SessionStore) SetFresh(id string, t time.Time) bool {
+	return s.update(id, func(v *storedSession) { v.fresh = max(v.fresh, t.Unix()) })
+}
+
+// SetPassword records the bootstrap admin's password step at t.
+func (s *SessionStore) SetPassword(id string, t time.Time) bool {
+	return s.update(id, func(v *storedSession) { v.pwAt = max(v.pwAt, t.Unix()) })
+}
+
+// SetGrant records the end of the content grant of the session.
+func (s *SessionStore) SetGrant(id string, until time.Time) bool {
+	return s.update(id, func(v *storedSession) { v.grant = until.Unix() })
+}
+
 func (s *SessionStore) Valid(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -46,13 +100,14 @@ func (s *SessionStore) Remove(id string) {
 	delete(s.byID, id)
 }
 
-// RevokeUser ends every session of one person; offboarding (step 6) calls this.
+// RevokeUser ends every session of one person; offboarding (step 6) calls this. Email addresses are compared without regard to case:
+// the identity provider may send capitals, offboarding sends the canonical lower-case address.
 func (s *SessionStore) RevokeUser(email string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := 0
 	for k, v := range s.byID {
-		if v.email == email {
+		if strings.EqualFold(v.email, email) {
 			delete(s.byID, k)
 			n++
 		}

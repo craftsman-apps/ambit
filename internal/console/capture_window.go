@@ -41,6 +41,9 @@ type CaptureWindows struct {
 	Settings  CaptureSettings
 	// Keys makes the key of each window before the window is Active (nil: no key is made; tests of the window logic only).
 	Keys *CaptureKeys
+	// Record writes the audit record of a start. It is called when the window has its name and every check has passed, before anything is
+	// created: an error stops the start, so no window and no key exist without a record (nil: no record; tests of the window logic only).
+	Record func(ctx context.Context, w *v1.CaptureWindow) error
 	// Now is the clock (nil: time.Now).
 	Now func() time.Time
 
@@ -162,17 +165,39 @@ func (c *CaptureWindows) Start(ctx context.Context, req StartRequest) (*v1.Captu
 	if err := capture.Fits(live, w, id, wire, s.MaxActive); err != nil {
 		return nil, inputErr("The gateway cannot take this window together with the active ones: %s. Use fewer values, or wait for a window to end.", strings.TrimPrefix(err.Error(), capture.ErrNotIncluded.Error()+": "))
 	}
+	if c.Record != nil {
+		if err := c.Record(ctx, &w); err != nil {
+			return nil, err
+		}
+	}
+	// A failure after this point leaves no window and no key: both are removed (the sweep stops a window that stays without a state).
+	undo := func() {
+		ctx := context.WithoutCancel(ctx)
+		if c.Keys != nil {
+			if err := c.Keys.Destroy(ctx, w.Name); err != nil {
+				slog.Warn("capture: the key of a window that did not start could not be removed", "window", w.Name, "err", err)
+			}
+		}
+		if err := c.Client.Delete(ctx, &w); err != nil && !apierrors.IsNotFound(err) {
+			slog.Warn("capture: a window that did not start could not be removed (it is stopped within a minute)", "window", w.Name, "err", err)
+		}
+	}
 	if err := c.Client.Create(ctx, &w); err != nil {
+		if apierrors.IsInvalid(err) {
+			return nil, inputErr("The cluster refused the window: %s", err.Error())
+		}
 		return nil, err
 	}
 	if c.Keys != nil { // before Active: the controller and the receiver never see a window that has no key
 		if err := c.Keys.Provision(ctx, w.Name); err != nil {
-			return nil, fmt.Errorf("the key of window %s could not be made (the window stays inactive and is stopped within a minute): %w", w.Name, err)
+			undo()
+			return nil, fmt.Errorf("the key of window %s could not be made, so the window was not started: %w", w.Name, err)
 		}
 	}
 	w.Status.State = v1.CaptureActive
 	if err := c.Client.Status().Update(ctx, &w); err != nil {
-		return nil, fmt.Errorf("the window %s was created but could not be made active (it is stopped within a minute): %w", w.Name, err)
+		undo()
+		return nil, fmt.Errorf("the window %s could not be made active, so it was not started: %w", w.Name, err)
 	}
 	c.poke()
 	return &w, nil

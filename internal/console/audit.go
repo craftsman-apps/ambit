@@ -46,6 +46,11 @@ type Audit struct {
 
 	sumMu sync.Mutex
 	sum   summaryState
+
+	// capReady is whether the capture table exists, checked at most once a minute (captureReady).
+	capMu      sync.Mutex
+	capReady   bool
+	capChecked time.Time
 }
 
 // ClickHouse is where the audit store is: the chart's own (plain HTTP inside the cluster) or an external

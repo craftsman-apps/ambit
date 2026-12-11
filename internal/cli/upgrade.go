@@ -46,6 +46,11 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.7.0", "To the release with the model and MCP server pages (0.7.0)"},
 	{"0.7.0", "To the release with sign-in, network and API changes (0.7.0)"},
 	{"0.7.1", "To the release with the stricter local up, the Valkey memory limit and OAuth sign-in steps (0.7.1)"},
+	{"0.8.0", "To the release with a tighter namespace policy (0.8.0)"},
+	{"0.8.0", "To the release with session fields in the audit record (0.8.0)"},
+	{"0.8.0", "To the release where `evidence.retention` reaches every table (0.8.0)"},
+	{"0.8.0", "To the release with the Sessions API (0.8.0)"},
+	{"0.8.0", "To the release with content capture and its evidence (0.8.0)"},
 }
 
 type upgradeFlags struct {

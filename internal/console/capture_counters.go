@@ -27,6 +27,13 @@ type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
+// noContentMCPMethods is the SQL list of the MCP methods whose requests store nothing, so that a record with the mark of a window and
+// no row is not a lost call. Checked on a cluster (2026-12-11): a session of a person with initialize, notifications/initialized, ping,
+// tools/list, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get, completion/complete, logging/setLevel
+// and two tools/call left rows for the two tools/call only.
+const noContentMCPMethods = "'initialize', 'ping', 'tools/list', 'resources/list', 'resources/templates/list', 'resources/read', " +
+	"'resources/subscribe', 'resources/unsubscribe', 'prompts/list', 'prompts/get', 'completion/complete', 'logging/setLevel'"
+
 // CaptureCounters counts what each window holds (from ClickHouse, which only the console can read), writes it into the status of the
 // window, stops a window that reached capture.maxBytesPerWindow, and counts the calls whose content never arrived: the access-log records
 // that carry the in-scope mark (ambit.capture = window) and whose span.id is not in the capture table. agentgateway counts no failed
@@ -128,13 +135,14 @@ func (c *CaptureCounters) lost(ctx context.Context, w v1.CaptureWindow) (int64, 
 	if !to.After(from) {
 		return 0, nil
 	}
-	// An MCP request that is not a tool call (initialize, notifications/initialized, tools/list, ping) has the mark but no content to
-	// store: the gateway sends no span for it, so it is not a lost call.
+	// An MCP request of a method that stores nothing (initialize, notifications/*, ping, the lists) has the mark but no content: it is not
+	// a lost call. Capture reads content only from llm.* and mcp.tool.* (capture.Content), so only tools/call and the LLM calls store any.
+	// Only the methods named in noContentMCPMethods are left out: a record with another method, or with no method name, is counted.
 	// An anti join, not "span.id NOT IN (SELECT ...)": on ClickHouse 26.3 the collector's otel_logs table has text indexes on the keys and
 	// values of LogAttributes, and a NOT IN subquery on a LogAttributes value fails there with "Not-ready Set is passed as the second argument
 	// for function 'notIn'" (code 49), so no loss was ever counted. A record without a span ID has no partner and is counted.
 	const q = "SELECT count() FROM (SELECT LogAttributes['span.id'] AS sid FROM otel_logs WHERE Timestamp >= fromUnixTimestamp64Nano(?) AND Timestamp < fromUnixTimestamp64Nano(?) " +
-		"AND LogAttributes['" + capture.MarkAttr + "'] = ? AND NOT (LogAttributes['protocol'] = 'mcp' AND LogAttributes['mcp.method.name'] != 'tools/call')) AS l LEFT ANTI JOIN (SELECT DISTINCT step_id FROM " + capture.CaptureTable + " WHERE `window` = ?) AS c ON l.sid = c.step_id"
+		"AND LogAttributes['" + capture.MarkAttr + "'] = ? AND NOT (LogAttributes['protocol'] = 'mcp' AND (startsWith(LogAttributes['mcp.method.name'], 'notifications/') OR LogAttributes['mcp.method.name'] IN (" + noContentMCPMethods + "))) ) AS l LEFT ANTI JOIN (SELECT DISTINCT step_id FROM " + capture.CaptureTable + " WHERE `window` = ?) AS c ON l.sid = c.step_id"
 	rows, err := c.DB.QueryContext(ctx, q, from.UnixNano(), to.UnixNano(), w.Name, w.Name)
 	if err != nil {
 		return 0, fmt.Errorf("count lost calls of %s: %w", w.Name, err)

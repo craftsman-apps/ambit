@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"fmt"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"testing"
@@ -48,14 +49,20 @@ func TestCaptureCountersOnClickHouse(t *testing.T) {
 	insertLog(t, a, t0.Add(3*time.Minute), mark(""))                                         // lost: no span ID at all
 	insertLog(t, a, t0.Add(4*time.Minute), map[string]string{"span.id": "cccccccccccccccc"}) // out of scope: no mark
 	insertLog(t, a, now.Add(-30*time.Second), mark("dddddddddddddddd"))                      // younger than the grace time
-	// MCP: the requests that set up a session have the mark and no content, so they are not lost; a tool call that never arrived is.
-	mcp := func(method, span string) map[string]string {
-		return map[string]string{"protocol": "mcp", "mcp.method.name": method, "ambit.capture": "cw-1", "span.id": span}
+	// MCP: a request of a method that stores nothing has the mark and no content, so it is not lost; a tool call that never arrived is, and
+	// so is a record with another method name or with none (only the methods that store nothing are left out).
+	n := 0
+	mcp := func(method string) map[string]string {
+		n++
+		return map[string]string{"protocol": "mcp", "mcp.method.name": method, "ambit.capture": "cw-1", "span.id": fmt.Sprintf("%016x", 0x100+n)}
 	}
-	insertLog(t, a, t0.Add(5*time.Minute), mcp("initialize", "eeeeeeeeeeeeeeee"))                // not lost: no content to store
-	insertLog(t, a, t0.Add(5*time.Minute), mcp("notifications/initialized", "ffffffffffffffff")) // not lost
-	insertLog(t, a, t0.Add(5*time.Minute), mcp("tools/list", "0000000000000001"))                // not lost
-	insertLog(t, a, t0.Add(6*time.Minute), mcp("tools/call", "0000000000000002"))                // lost: never arrived
+	for _, m := range []string{"initialize", "notifications/initialized", "notifications/cancelled", "ping", "tools/list", "resources/list",
+		"resources/templates/list", "resources/read", "prompts/list", "prompts/get", "completion/complete", "logging/setLevel"} {
+		insertLog(t, a, t0.Add(5*time.Minute), mcp(m)) // not lost: no content to store
+	}
+	insertLog(t, a, t0.Add(6*time.Minute), mcp("tools/call")) // lost: never arrived
+	insertLog(t, a, t0.Add(6*time.Minute), mcp(""))           // lost: no method name
+	insertLog(t, a, t0.Add(6*time.Minute), mcp("tasks/get"))  // lost: a method that is not known to store nothing
 	if _, err := a.DB.ExecContext(ctx, "INSERT INTO "+capture.CaptureTable+" (ts, `window`, subject_hash, step_id, part, sealed, expires_at) VALUES (?, 'cw-1', unhex('0102030405060708090a0b0c0d0e0f10'), 'aaaaaaaaaaaaaaaa', 'answer', ?, now() + 3600)", t0.Add(time.Minute), "0123456789"); err != nil {
 		t.Fatal(err)
 	}
@@ -74,8 +81,8 @@ func TestCaptureCountersOnClickHouse(t *testing.T) {
 	if got.Status.Captured.Calls != 1 || got.Status.Captured.Bytes != 10+2*capture.RowCost || got.Status.Captured.People != 1 {
 		t.Fatalf("counts = %+v", got.Status.Captured)
 	}
-	if lost := gaugeValue(t, mCaptureLost, "cw-1"); lost != 3 {
-		t.Fatalf("lost = %v, want 3 (an LLM call and a tool call that never arrived, one record with no span ID; no MCP setup request)", lost)
+	if lost := gaugeValue(t, mCaptureLost, "cw-1"); lost != 5 {
+		t.Fatalf("lost = %v, want 5 (an LLM call, a tool call, an MCP record with no method name and one with another method that never arrived, and one record with no span ID; no MCP request that stores nothing)", lost)
 	}
 	if got.Status.State != v1.CaptureActive {
 		t.Fatalf("state = %s", got.Status.State)

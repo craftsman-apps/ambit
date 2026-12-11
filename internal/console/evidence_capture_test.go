@@ -112,7 +112,7 @@ func TestAuditExportCaptureFiles(t *testing.T) {
 		t.Fatalf("windows %v: %v", names, w)
 	}
 	ana, crm, old := w[2], w[3], w[1]
-	if ana[col["scope_type"]] != "people" || ana[col["scope"]] != "Ana@Example.com" || ana[col["start"]] != "2026-10-02T09:00:00Z" || ana[col["end"]] != "2026-10-02T10:00:00Z" ||
+	if ana[col["scope_type"]] != "people" || ana[col["scope"]] != noPersonHash || ana[col["start"]] != "2026-10-02T09:00:00Z" || ana[col["end"]] != "2026-10-02T10:00:00Z" ||
 		ana[col["retention_hours"]] != "168" || ana[col["started_by"]] != "admin@example.com" || ana[col["started_at"]] != "2026-10-02T08:59:00Z" ||
 		ana[col["state"]] != "Deleted" || ana[col["calls"]] != "7" || ana[col["bytes"]] != "700" || ana[col["people"]] != "1" ||
 		ana[col["views"]] != "3" || ana[col["downloads"]] != "1" || crm[col["views"]] != "0" || crm[col["downloads"]] != "0" ||
@@ -207,6 +207,57 @@ func TestAuditExportCaptureFiles(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(m.Notes, "\n"), "a window of a group, agent, server or model scope is not selected by an email") {
 		t.Errorf("the filter note is missing: %v", m.Notes)
+	}
+}
+
+// A person scope is shown as the people's subject hashes (the same hash as capture-views.csv and capture-downloads.csv), never as emails: the
+// email of a captured person is not in capture-windows.csv. The admin who started the window stays an email. Without an install salt (nothing
+// was ever captured) there is no hash to show: the cell says so.
+func TestAuditExportCaptureWindowsShowPeopleAsHashes(t *testing.T) {
+	day := time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
+	ch := goodCH(0)
+	e := newEvidenceFixture(t, ch)
+	keys, _ := newKeys()
+	e.cat.Erase = &CaptureErase{Keys: keys}
+	for _, w := range []*v1.CaptureWindow{
+		captureWindow("cw-two", v1.CaptureScope{People: []string{"Ana@Example.com", "bob@example.com"}}, day, "case 1", "admin@example.com", v1.CaptureActive, 0),
+		captureWindow("cw-grp", v1.CaptureScope{Groups: []string{"eng"}}, day.Add(time.Hour), "case 2", "admin@example.com", v1.CaptureActive, 0),
+	} {
+		if err := e.kube.Create(t.Context(), w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ch.captureTables = 1
+	query := "from=2026-10-01&to=2026-10-04"
+
+	files, _, _ := auditZip(t, e, query) // no salt yet
+	w := files["capture-windows.csv"]
+	if len(w) != 3 || w[1][2] != noPersonHash+", "+noPersonHash || w[2][2] != "eng" {
+		t.Fatalf("without a salt: %v", w)
+	}
+
+	if err := keys.Provision(t.Context(), "cw-two"); err != nil { // makes the install salt
+		t.Fatal(err)
+	}
+	ana, _ := keys.SubjectHash(t.Context(), "ana@example.com") // the hash is of the lower-case email
+	bob, _ := keys.SubjectHash(t.Context(), "bob@example.com")
+	files, raw, _ := auditZip(t, e, query)
+	w = files["capture-windows.csv"]
+	if len(w) != 3 || w[1][1] != "people" || w[1][2] != ana+", "+bob || w[2][1] != "groups" || w[2][2] != "eng" {
+		t.Fatalf("with a salt: %v", w)
+	}
+	if w[1][7] != "admin@example.com" {
+		t.Errorf("the admin who started the window stays an email: %v", w[1])
+	}
+	for _, f := range []string{"ana@example.com", "bob@example.com"} {
+		if strings.Contains(strings.ToLower(string(raw["capture-windows.csv"])), f) {
+			t.Errorf("capture-windows.csv holds the email of a captured person %s", f)
+		}
+	}
+	// The email filter still selects the window by the email in its scope, and writes the hash.
+	files, _, _ = auditZip(t, e, query+"&email=ana@example.com")
+	if w := files["capture-windows.csv"]; len(w) != 2 || w[1][0] != "cw-two" || w[1][2] != ana+", "+bob {
+		t.Errorf("one person: %v", w)
 	}
 }
 

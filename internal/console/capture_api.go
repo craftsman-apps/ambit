@@ -27,8 +27,11 @@ import (
 //	GET  /api/capture/windows/{name}                         one window
 //	POST /api/capture/windows/{name}/stop                    stop it at once
 //	POST /api/capture/reach {"<kind>": ["a","b"]}            the people and calls of the last 7 days that a scope would capture
-//	GET  /api/capture/windows/{name}/steps/{step}/content    the text of one step (case reference; a fresh sign-in or the grant)
-//	GET  /api/capture/windows/{name}/download                one session (?session=group/value/start) or the whole window as .jsonl.gz
+//	POST /api/capture/windows/{name}/steps/{step}/content    the text of one step: {"case": "<case reference>"} (a fresh sign-in or the grant)
+//	POST /api/capture/windows/{name}/download                one session ({"case": "...", "session": "group/value/start"}) or the whole window, as .jsonl.gz
+//
+// The case reference and the session address are in the body of the two content calls and never in the URL, so that they do not reach access
+// logs, browser history or proxy logs. A GET to these two paths is answered 405 and its query is not read.
 //	POST /api/capture/password                               the bootstrap admin types its password again
 //	POST /api/capture/erase                                  erase one person (a fresh sign-in is needed)
 
@@ -448,12 +451,21 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 		writeJSON(w, http.StatusOK, map[string]any{"window": cc.view(&cw, nil, nil), "recorded": recorded})
 	}))
 
-	mux.HandleFunc("GET /api/capture/windows/{name}/steps/{step}/content", admin(func(w http.ResponseWriter, r *http.Request, s Session) {
+	// Content is a POST with a JSON body (like reach): the case reference and the session address are not in the URL. The JSON rule of post
+	// also keeps a page of another site from sending the call. The old GET form is refused, with no record, and its query is not read.
+	mux.HandleFunc("POST /api/capture/windows/{name}/steps/{step}/content", post(func(w http.ResponseWriter, r *http.Request, s Session) {
 		c.captureContent(w, r, s, auth, false)
 	}))
-	mux.HandleFunc("GET /api/capture/windows/{name}/download", admin(func(w http.ResponseWriter, r *http.Request, s Session) {
+	mux.HandleFunc("POST /api/capture/windows/{name}/download", post(func(w http.ResponseWriter, r *http.Request, s Session) {
 		c.captureContent(w, r, s, auth, true)
 	}))
+	usePost := admin(func(w http.ResponseWriter, r *http.Request, s Session) {
+		noStore(w)
+		w.Header().Set("Allow", "POST")
+		writeErr(w, http.StatusMethodNotAllowed, "Content is read with POST. Send the case reference in the body, not in the URL.")
+	})
+	mux.HandleFunc("GET /api/capture/windows/{name}/steps/{step}/content", usePost)
+	mux.HandleFunc("GET /api/capture/windows/{name}/download", usePost)
 
 	mux.HandleFunc("POST /api/capture/password", post(func(w http.ResponseWriter, r *http.Request, s Session) {
 		noStore(w)
@@ -598,17 +610,27 @@ func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Sessi
 		writeErr(w, http.StatusForbidden, "Content is opened from the Ambit console only.")
 		return
 	}
-	// HEAD and conditional requests would write a record and send no file (or no body): refuse them before anything is read.
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
-		writeErr(w, http.StatusMethodNotAllowed, "Content is read with GET.")
-		return
-	}
+	// Conditional requests would write a record and send no file (or no body): refuse them before anything is read.
 	for _, h := range []string{"If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", "If-Range"} {
 		if r.Header.Get(h) != "" {
 			writeErr(w, http.StatusBadRequest, "Content is read without conditions.")
 			return
 		}
+	}
+	// The case reference and the session address come in the body. The query of the URL is never read.
+	var in struct {
+		Case    string `json:"case"`
+		Session string `json:"session"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	dec.DisallowUnknownFields() // a misspelled "session" would otherwise download the whole window
+	if err := dec.Decode(&in); err != nil || (!download && in.Session != "") {
+		msg := `Send {"case": "<case reference>"} in the body.`
+		if download {
+			msg = `Send {"case": "<case reference>"} in the body, and "session" for one session.`
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg, "code": "bad-request"})
+		return
 	}
 	// The first view or download needs a fresh sign-in; it gives a grant of 15 minutes, bound to this session.
 	now := auth.clock()
@@ -624,8 +646,7 @@ func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Sessi
 			return
 		}
 	}
-	q := r.URL.Query()
-	req := AccessRequest{Download: download, Window: r.PathValue("name"), Step: r.PathValue("step"), Session: q.Get("session"), Case: q.Get("case"), Admin: s,
+	req := AccessRequest{Download: download, Window: r.PathValue("name"), Step: r.PathValue("step"), Session: in.Session, Case: in.Case, Admin: s,
 		Address: callerAddress(r), FreshAt: freshAt}
 	res, aerr := cc.Access(r.Context(), req)
 	if aerr != nil {

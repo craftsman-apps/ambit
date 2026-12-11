@@ -285,8 +285,13 @@ fi
 if want 5; then SECTION=5
   start_window '{"people":["keytest@example.com"]}' 1200; WE=$WIN
   wait_capturing "$WE" 90 || fail "5 the window never started capturing"
-  [[ "$(llm keytest mock/unpriced 'ECHO erasure marker-E1')" == 200 ]] || fail "5 the call of keytest failed: $(head -c 200 "$W/llm")"
-  wait_for 120 'rows_ge "$WE" 2' || fail "5 no rows for the call of keytest"
+  # The console says "capturing" when the controller has written the filter; the gateway takes it a moment later, and a call in
+  # between has no mark and is never stored. So the call is sent again until a row is stored (a CI run lost the first call).
+  for try in 1 2 3 4 5 6; do
+    [[ "$(llm keytest mock/unpriced 'ECHO erasure marker-E1')" == 200 ]] || fail "5 the call of keytest failed: $(head -c 200 "$W/llm")"
+    wait_for 20 'rows_ge "$WE" 2' && break
+    (( try < 6 )) || fail "5 no rows for the call of keytest after $try calls"
+  done
   admin || fail "5 admin sign-in"
   code=$(api POST /api/capture/erase '{"email":"keytest@example.com","reason":"e2e erasure"}'); [[ "$code" == 200 ]] || fail "5 erase: HTTP $code $(cat "$W/api")"
   [[ "$(rows "$WE")" == 0 ]] || fail "5 rows of the erased person are still there: $(rows "$WE")"

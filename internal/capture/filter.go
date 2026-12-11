@@ -273,6 +273,16 @@ func Tracing(r Rendered, id Identity, service string, port int64, itemBytes int)
 	}
 }
 
+// ProbeTracing is the tracing block of a window that must not be captured yet: it names the Service, so that agentgateway attaches the TLS
+// policy of the Service, and its filter is false, so that no span is ever made and no content is ever exported. The real block
+// (Tracing) is written only after agentgateway has attached the policy. It carries no attributes and no sampling fields.
+func ProbeTracing(service string, port int64) map[string]any {
+	return map[string]any{
+		"backendRef": map[string]any{"name": service, "port": port},
+		"filter":     "false",
+	}
+}
+
 func btoi(b bool) int {
 	if b {
 		return 1

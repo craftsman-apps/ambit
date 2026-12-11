@@ -476,18 +476,22 @@ export function useDetail<T>(q: UseQueryResult<T[]> | UseQueryResult<T>, a: ((x:
     : item ? "ok" : gone ? "deleted" : "notFound";
   return { state, item: item ?? gone, error: q.error, retry: () => q.refetch() };
 }
-type DetailState = "loading" | "error" | "forbidden" | "notFound" | "deleted" | "ok";
+export type DetailState = "loading" | "error" | "forbidden" | "notFound" | "deleted" | "ok";
 type Detail<T> = { state: DetailState; item: T | undefined; error: unknown; retry: () => void };
 
 // Draws the states that replace the object, or the object. A deleted object still shows what was there, under a
 // banner, with its actions off (useDeleted()). listHref: where "back to the list" goes.
-export function DetailGate({ state, kind, name, error, onRetry, listHref, children }:
-  { state: DetailState; kind: Kind; name: string; error: unknown; onRetry: () => void; listHref: string; children: ReactNode }) {
-  const back = <Link to={listHref} className="text-accent-text underline">Back to {kinds[kind].listLabel}</Link>;
+// notFound: the sentence of the "not found" state, when the default ("There is no <kind> named <name>. It may have been deleted.") is
+// not the right words (the Sessions replay: a session is found by its start time). listSearch: the list's search parameters, so that
+// "Back to <list>" returns to the list as the person left it.
+export function DetailGate({ state, kind, name, error, onRetry, listHref, listSearch, notFound, children }:
+  { state: DetailState; kind: Kind; name: string; error: unknown; onRetry: () => void; listHref: string; listSearch?: Record<string, unknown>; notFound?: string; children: ReactNode }) {
+  const back = <Link to={listHref} search={listSearch as never} className="text-accent-text underline">Back to {kinds[kind].listLabel}</Link>;
   if (state === "loading") return <DetailSkeleton />;
-  if (state === "error") return <div className="space-y-2"><ErrorWithRetry error={error} onRetry={onRetry} />{back}</div>;
-  if (state === "forbidden") return <div className="space-y-2"><p role="alert">{forbiddenKindText(kind)}</p>{back}</div>;
-  if (state === "notFound") return <div className="space-y-2"><TitleHeading>{name}</TitleHeading><p role="alert">{notFoundText(kind, name)}</p>{back}</div>;
+  // takesFocus false: a panel keeps its pending focus request through the error, so that the real heading takes it after a successful Retry.
+  if (state === "error") return <div className="space-y-2"><TitleHeading takesFocus={false}>{name}</TitleHeading><ErrorWithRetry error={error} onRetry={onRetry} />{back}</div>;
+  if (state === "forbidden") return <div className="space-y-2"><TitleHeading>{name}</TitleHeading><p role="alert">{forbiddenKindText(kind)}</p>{back}</div>;
+  if (state === "notFound") return <div className="space-y-2"><TitleHeading>{name}</TitleHeading><p role="alert">{notFound ?? notFoundText(kind, name)}</p>{back}</div>;
   return (
     <DeletedContext.Provider value={{ deleted: state === "deleted" }}>
       {state === "deleted" && <p role="alert" className="mb-4 rounded-md border border-bad p-2.5" data-testid="deleted-banner">{deletedText(kind)} {back}</p>}

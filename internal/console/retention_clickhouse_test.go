@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/craftsman-apps/ambit/internal/capture"
 )
 
 // evidence.retention reaches every table, also for rows that are stored already (#745, #765), on a real ClickHouse (see
@@ -17,7 +19,7 @@ import (
 
 // retentionTables are the tables that hold audit or personal data, with the expression of the time of a row.
 var retentionTables = map[string]string{logsTable: "Timestamp", stepsTable: "ts", callsTable: "toDateTime(day)",
-	llmTable: "toDateTime(day)", compressTable: "toDateTime(day)", classifierTable: "toDateTime(day)"}
+	llmTable: "toDateTime(day)", compressTable: "toDateTime(day)", classifierTable: "toDateTime(day)", capture.AuditTable: "toDateTime(time)"}
 
 // retentionSeed creates every table and seeds one call (with the records every table counts) 40 days and one 10 days ago.
 func retentionSeed(t *testing.T) *Audit {
@@ -30,9 +32,15 @@ func retentionSeed(t *testing.T) *Audit {
 	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
 		t.Fatal(err)
 	}
+	if err := EnsureCaptureTables(ctx, a.DB, 365); err != nil { // the capture audit table follows evidence.retention too (#829)
+		t.Fatal(err)
+	}
 	now := time.Now().UTC()
 	for _, ago := range []int{40, 10} {
 		at := now.AddDate(0, 0, -ago)
+		if _, err := a.DB.ExecContext(ctx, "INSERT INTO "+capture.AuditTable+" (time, actor, action, `window`) VALUES (?, 'admin@example.com', 'view', 'cw-1')", at); err != nil {
+			t.Fatal(err)
+		}
 		r := llm("ana@example.com", `["eng"]`, "gemma", "auto", 500, 50)
 		r["ambit.classifier.input_tokens"], r["ambit.classifier.output_tokens"] = "300", "2"
 		r["ambit.key_id"] = "k1"
@@ -98,8 +106,10 @@ func TestRetentionShorterRemovesOldRows(t *testing.T) {
 				t.Errorf("run %d: %s has %d rows older than 35 days (want 0) and %d newer than 20 days (want some)", run, table, old, fresh)
 			}
 		}
-		if ddl := retentionTTLDays(t, a, logsTable); !strings.Contains(ddl, "toIntervalDay(30)") {
-			t.Errorf("run %d: the TTL of otel_logs is not 30 days:\n%s", run, ddl)
+		for _, table := range []string{logsTable, capture.AuditTable} {
+			if ddl := retentionTTLDays(t, a, table); !strings.Contains(ddl, "toIntervalDay(30)") {
+				t.Errorf("run %d: the TTL of %s is not 30 days:\n%s", run, table, ddl)
+			}
 		}
 	}
 }
@@ -124,8 +134,31 @@ func TestRetentionLongerKeepsRows(t *testing.T) {
 			t.Errorf("%s: %v rows before, %d old and %d new after a longer retention", table, before[table], o, f)
 		}
 	}
-	if ddl := retentionTTLDays(t, a, logsTable); !strings.Contains(ddl, "toIntervalDay(90)") {
-		t.Errorf("the TTL of otel_logs is not 90 days:\n%s", ddl)
+	for _, table := range []string{logsTable, capture.AuditTable} {
+		if ddl := retentionTTLDays(t, a, table); !strings.Contains(ddl, "toIntervalDay(90)") {
+			t.Errorf("the TTL of %s is not 90 days:\n%s", table, ddl)
+		}
+	}
+}
+
+// Capture is off: the capture audit table does not exist, and that is no failure (no warning, no counted failure).
+func TestRetentionWithoutCaptureTables(t *testing.T) {
+	a := retentionSeed(t)
+	ctx := context.Background()
+	if _, err := a.DB.ExecContext(ctx, "DROP TABLE "+capture.AuditTable+" SYNC"); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+	a.EnforceRetention(ctx, 30, 30)
+	retentionSettled(t, a)
+	if strings.Contains(logs.String(), capture.AuditTable) || strings.Contains(logs.String(), "level=WARN") {
+		t.Errorf("the missing capture audit table is logged as a problem:\n%s", logs.String())
+	}
+	if old, _ := retentionRows(t, a, callsTable); old != 0 {
+		t.Errorf("the other tables are not purged: %d old rows left in %s", old, callsTable)
 	}
 }
 

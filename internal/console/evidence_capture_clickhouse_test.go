@@ -111,14 +111,14 @@ func TestCaptureEvidenceOnClickHouse(t *testing.T) {
 		dc[h] = i
 	}
 	if len(vw) != 3 || vw[1][vc["time"]] != "2026-10-02T17:00:00Z" || vw[1][vc["admin"]] != "admin@example.com" || vw[1][vc["steps"]] != "2" || vw[1][vc["items"]] != "2" || vw[1][vc["bytes"]] != "30" ||
-		vw[1][vc["people"]] != "1" || vw[1][vc["subject_hash"]] != hashOf("ana@example.com") || vw[1][vc["subject"]] != "ana@example.com" || vw[1][vc["client_address"]] != "10.0.0.5" ||
+		vw[1][vc["people"]] != "1" || vw[1][vc["subject_hash"]] != hashOf("ana@example.com") || vw[1][vc["client_address"]] != "10.0.0.5" ||
 		vw[1][vc["signed_in_at"]] != "2026-10-02T16:57:00Z" || !strings.HasPrefix(vw[1][vc["case"]], "'=") {
 		t.Errorf("capture-views.csv %v", vw)
 	}
-	if len(vw) == 3 && (vw[2][vc["admin_roles"]] != "admin,bootstrap" || vw[2][vc["people"]] != "2" || vw[2][vc["subject_hash"]] != "" || vw[2][vc["subject"]] != "" || vw[2][vc["signed_in_at"]] != "") {
+	if len(vw) == 3 && (vw[2][vc["admin_roles"]] != "admin,bootstrap" || vw[2][vc["people"]] != "2" || vw[2][vc["subject_hash"]] != "" || vw[2][vc["signed_in_at"]] != "") {
 		t.Errorf("a view of two people by the bootstrap admin: %v", vw[2])
 	}
-	if len(dl) != 2 || dl[1][dc["session"]] != "people/ana@example.com/2026-10-02T09:00:00Z" || dl[1][dc["file"]] != "ambit-capture-cw-ana-x.jsonl.gz" || dl[1][dc["file_id"]] != "0123456789abcdef" ||
+	if len(dl) != 2 || dl[1][dc["session"]] != "people/person:"+hashOf("ana@example.com")+"/2026-10-02T09:00:00Z" || dl[1][dc["file"]] != "ambit-capture-cw-ana-x.jsonl.gz" || dl[1][dc["file_id"]] != "0123456789abcdef" ||
 		dl[1][dc["file_sha256"]] != strings.Repeat("cd", 32) || dl[1][dc["steps"]] != "3" || dl[1][dc["items"]] != "3" {
 		t.Errorf("capture-downloads.csv %v", dl)
 	}
@@ -153,8 +153,8 @@ func TestCaptureEvidenceOnClickHouse(t *testing.T) {
 	if er := files["capture-erasures.csv"]; len(er) != 3 || er[1][3] != hashOf("ana@example.com") || er[2][3] != hashOf("ana@example.com") {
 		t.Errorf("ana's erasures: %v", er)
 	}
-	// The views and downloads of ana: the admin's email matches the admin who read, the subject matches the person who was read.
-	if vw, dl := files["capture-views.csv"], files["capture-downloads.csv"]; len(vw) != 2 || vw[1][vc["subject"]] != "ana@example.com" || len(dl) != 2 {
+	// The views and downloads of ana: the admin's email matches the admin who read, the hash matches the person who was read.
+	if vw, dl := files["capture-views.csv"], files["capture-downloads.csv"]; len(vw) != 2 || vw[1][vc["subject_hash"]] != hashOf("ana@example.com") || len(dl) != 2 {
 		t.Errorf("ana's views and downloads: %v %v", vw, dl)
 	}
 	files, _, _ = auditZip(t, e, "from=2026-10-01&to=2026-10-04&email=root%40example.com") // the bootstrap admin read two people's content

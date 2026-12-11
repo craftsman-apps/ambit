@@ -33,13 +33,13 @@ var captureWindowsHeader = []string{"window", "scope_type", "scope", "start", "e
 var captureErasuresHeader = []string{"time", "event", "admin", "subject_hash", "case", "rows_before", "rows_after"}
 
 // The records of the admins' reading: one row for each view (a step or a session opened in the console) and for each download. items are
-// the steps with stored text, bytes their plain size, people how many people the selection held (subject is the email only when it was
-// one person). Never the content.
-var captureViewsHeader = []string{"time", "window", "admin", "admin_roles", "case", "steps", "items", "bytes", "people", "subject_hash", "subject",
+// the steps with stored text, bytes their plain size, people how many people the selection held (subject_hash is the person only when it was
+// one person, and only as a hash: the email of the captured person is not in these files). Never the content.
+var captureViewsHeader = []string{"time", "window", "admin", "admin_roles", "case", "steps", "items", "bytes", "people", "subject_hash",
 	"client_address", "signed_in_at"}
 
 var captureDownloadsHeader = []string{"time", "window", "admin", "admin_roles", "case", "session", "steps", "items", "bytes", "people", "subject_hash",
-	"subject", "file", "file_id", "file_sha256", "client_address", "signed_in_at"}
+	"file", "file_id", "file_sha256", "client_address", "signed_in_at"}
 
 // captureTableSQL tells whether the capture audit table exists (the console makes it when capture is first turned on).
 const captureTableSQL = `SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = '` + capture.AuditTable + `'`
@@ -62,14 +62,15 @@ const captureErasuresCountSQL = "SELECT count() FROM " + capture.AuditTable + " 
 const captureWindowStatsSQL = "SELECT `window`, countIf(action = 'view'), countIf(action = 'download') FROM " + capture.AuditTable + " WHERE `window` != '' GROUP BY `window`"
 
 // captureAccessWhere selects the views or downloads of [from, to). With an email it keeps the records where that person is the admin who
-// read, or the person whose content was read.
+// read (the admin's own email is in the file), or the person whose content was read (found by the person's subject hash: the email of the
+// captured person is not compared and not written).
 const captureAccessWhere = `time >= {from:DateTime64(9)} AND time < {to:DateTime64(9)}
-  AND ({byPerson:UInt8} = 0 OR lower(actor) = {email:String} OR lower(subject) = {email:String})`
+  AND ({byPerson:UInt8} = 0 OR lower(actor) = {email:String} OR ({subjectHash:String} != '' AND subject_hash = unhex({subjectHash:String})))`
 
-const captureViewsSQL = "SELECT time, `window`, actor, actor_roles, case_ref, length(steps), items, bytes, subjects, lower(hex(subject_hash)), subject, client_address, auth_time FROM " +
+const captureViewsSQL = "SELECT time, `window`, actor, actor_roles, case_ref, length(steps), items, bytes, subjects, lower(hex(subject_hash)), client_address, auth_time FROM " +
 	capture.AuditTable + " WHERE action = 'view' AND " + captureAccessWhere + " ORDER BY time"
 
-const captureDownloadsSQL = "SELECT time, `window`, actor, actor_roles, case_ref, session, length(steps), items, bytes, subjects, lower(hex(subject_hash)), subject, " +
+const captureDownloadsSQL = "SELECT time, `window`, actor, actor_roles, case_ref, session, length(steps), items, bytes, subjects, lower(hex(subject_hash)), " +
 	"JSONExtractString(detail, 'file'), JSONExtractString(detail, 'file_id'), file_sha256, client_address, auth_time FROM " +
 	capture.AuditTable + " WHERE action = 'download' AND " + captureAccessWhere + " ORDER BY time"
 
@@ -182,12 +183,13 @@ func (c *Catalog) captureEvidence(ctx context.Context, from, to time.Time, email
 	})
 	ev.rows = int64(len(windows))
 
-	// Erasures: filtered by the person's subject hash (the email is not in a record).
+	// The person's subject hash (the email is not in a record): erasures, and the views and downloads where the person was the one read, are
+	// found by it. No hash (no key store, or nothing was ever captured, so there is no install salt): none of those records can match.
 	eparams := clickhouse.Parameters{"from": params["from"], "to": params["to"], "byPerson": "0", "subjectHash": ""}
 	skipErasures := false
+	subjectHash := ""
 	if person != "" && tables > 0 {
 		eparams["byPerson"] = "1"
-		hash := ""
 		switch {
 		case c.Erase == nil || c.Erase.Keys == nil:
 			skipErasures = true
@@ -199,15 +201,15 @@ func (c *Catalog) captureEvidence(ctx context.Context, from, to time.Time, email
 			case err != nil:
 				return nil, err
 			default:
-				hash = h
+				subjectHash = h
 			}
 		}
-		eparams["subjectHash"] = hash
+		eparams["subjectHash"] = subjectHash
 	}
 	// Views and downloads: the records of the period, of one person when an email is given (as the admin who read or the person who was read).
-	aparams := clickhouse.Parameters{"from": params["from"], "to": params["to"], "byPerson": "0", "email": ""}
+	aparams := clickhouse.Parameters{"from": params["from"], "to": params["to"], "byPerson": "0", "email": "", "subjectHash": ""}
 	if person != "" {
-		aparams["byPerson"], aparams["email"] = "1", person
+		aparams["byPerson"], aparams["email"], aparams["subjectHash"] = "1", person, subjectHash
 	}
 	if tables > 0 {
 		var views, downloads uint64
@@ -273,12 +275,12 @@ func (c *Catalog) captureEvidence(ctx context.Context, from, to time.Time, email
 	}
 	ev.notes = []string{
 		"capture-windows.csv has one row per capture window that was in force in the period, or whose keys or rows were destroyed in it (from the CaptureWindow objects, which stay after the window is deleted): its scope (scope_type and scope), start and end, retention, reason, who started it and when (started_at is the time the window was made), who or what stopped it and why, the counters of what was kept (calls, bytes, people: from the console's last count), how many times admins viewed (views) and downloaded (downloads) its content (from the capture audit table; all records that are kept, not only the period), and the proof of its deletion. Never content. keys_destroyed_at is the time the window's keys were destroyed (from then on nothing of the window can be read); rows_deleted_at, rows_before_deletion and rows_after_deletion are the proof that the rows were deleted (rows_after_deletion must be 0). Empty keys_destroyed_at and rows_deleted_at: not done yet (the window's content has not expired), or the records are older than evidence.retention and were deleted.",
-		"capture-views.csv has one row for each time an admin opened captured content in the console in the period (time, window, the admin and the admin's roles, the case reference the admin gave, how many steps and items were shown, their size in bytes before compression (the masked text as it was stored), how many people the selection held, the client address of the admin and the time of the admin's last fresh sign-in). subject is the email of the person whose content was shown when it was one person, and empty when the selection held several people; subject_hash is the same person as in capture-erasures.csv. The record is written before the content is shown, so a row exists for every view, and a view whose record could not be written showed nothing. Never content. Records older than evidence.retention are deleted.",
-		"capture-downloads.csv has one row for each download of captured content in the period, with the same columns as capture-views.csv and, besides: session (the replay address of the session for a download of one session; empty for a whole window), file and file_id (the file name and its ID), and file_sha256 (the SHA-256 of the file that was sent: a copy that is found later can be matched to its row). The file itself is outside Ambit and no retention reaches it.",
+		"capture-views.csv has one row for each time an admin opened captured content in the console in the period (time, window, the admin and the admin's roles, the case reference the admin gave, how many steps and items were shown, their size in bytes before compression (the masked text as it was stored), how many people the selection held, the client address of the admin and the time of the admin's last fresh sign-in). subject_hash is the person whose content was shown when it was one person (a salted SHA-256 of the lower-case email, the same hash as in capture-erasures.csv and in the console), and empty when the selection held several people. The email of the captured person is not in these files: to find a person's rows, hash the email the same way, or look the person up in the console (Capture, People). The admin's own email is in the file. The record is written before the content is shown, so a row exists for every view, and a view whose record could not be written showed nothing. Never content. Records older than evidence.retention are deleted.",
+		"capture-downloads.csv has one row for each download of captured content in the period, with the same columns as capture-views.csv and, besides: session (the replay address of the session for a download of one session, with the hash of the person in place of the email; empty for a whole window), file and file_id (the file name and its ID), and file_sha256 (the SHA-256 of the file that was sent: a copy that is found later can be matched to its row). The file itself is outside Ambit and no retention reaches it.",
 		"capture-erasures.csv has the erasure records of the period: one with event erase-started when an admin asked, and one with event erased when the deletion was finished (an erasure with only the first was not finished, or its second record is outside the period). The person is a subject_hash (a salted SHA-256, never the email; empty when the erasure was made before anything was captured, so there was no hash); case is the case number the admin gave; rows_before and rows_after are the rows of the person that were in the capture table before and after the deletion. An erasure covers every window of the person at once, so the file has no window column. It does not cover a copy that an admin downloaded: that file is outside Ambit.",
 	}
 	if person != "" {
-		ev.notes = append(ev.notes, "Limited to "+email+": capture-windows.csv has the windows whose scope lists that email (a person scope) or that this person started; a window of a group, agent, server or model scope is not selected by an email, even when it captured this person's calls (a group is whatever the identity provider says it is). capture-erasures.csv has the erasures of this person (by their subject hash). capture-views.csv and capture-downloads.csv have the records where this person is the admin who read, or the person whose content was read (subject).")
+		ev.notes = append(ev.notes, "Limited to "+email+": capture-windows.csv has the windows whose scope lists that email (a person scope) or that this person started; a window of a group, agent, server or model scope is not selected by an email, even when it captured this person's calls (a group is whatever the identity provider says it is). capture-erasures.csv has the erasures of this person (by their subject hash). capture-views.csv and capture-downloads.csv have the records where this person is the admin who read, or the person whose content was read (found by the subject hash).")
 	}
 	return ev, nil
 }
@@ -340,14 +342,14 @@ func (c *Catalog) writeCaptureAccess(ctx context.Context, w *csvWriter, query st
 	}
 	for rows.Next() {
 		var at, signedIn time.Time
-		var window, admin, roles, caseRef, hash, subject, address string
+		var window, admin, roles, caseRef, hash, address string
 		var steps, people, items, bytes uint64
 		var session, file, fileID, sum string
 		var err error
 		if download {
-			err = rows.Scan(&at, &window, &admin, &roles, &caseRef, &session, &steps, &items, &bytes, &people, &hash, &subject, &file, &fileID, &sum, &address, &signedIn)
+			err = rows.Scan(&at, &window, &admin, &roles, &caseRef, &session, &steps, &items, &bytes, &people, &hash, &file, &fileID, &sum, &address, &signedIn)
 		} else {
-			err = rows.Scan(&at, &window, &admin, &roles, &caseRef, &steps, &items, &bytes, &people, &hash, &subject, &address, &signedIn)
+			err = rows.Scan(&at, &window, &admin, &roles, &caseRef, &steps, &items, &bytes, &people, &hash, &address, &signedIn)
 		}
 		if err != nil {
 			return err
@@ -357,9 +359,9 @@ func (c *Catalog) writeCaptureAccess(ctx context.Context, w *csvWriter, query st
 		}
 		cells := []any{csvTime(at), window, admin, roles, caseRef}
 		if download {
-			cells = append(cells, session)
+			cells = append(cells, sessionWithoutEmail(session, hash))
 		}
-		cells = append(cells, steps, items, bytes, people, hash, subject)
+		cells = append(cells, steps, items, bytes, people, hash)
 		if download {
 			cells = append(cells, file, fileID, sum)
 		}
@@ -369,4 +371,15 @@ func (c *Catalog) writeCaptureAccess(ctx context.Context, w *csvWriter, query st
 		}
 	}
 	return rows.Err()
+}
+
+// sessionWithoutEmail is the replay address of a session ("kind/value/start") for the download file. The value of a person's session is
+// the person's email: the file shows "person:" and the subject hash instead, so that the email of the captured person is not in it.
+func sessionWithoutEmail(session, hash string) string {
+	parts := strings.SplitN(session, "/", 3)
+	if len(parts) != 3 || !strings.Contains(parts[1], "@") {
+		return session
+	}
+	parts[1] = "person:" + hash
+	return strings.Join(parts, "/")
 }

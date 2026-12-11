@@ -86,12 +86,12 @@ func TestAuditExportCaptureFiles(t *testing.T) {
 	ch.windowStats = [][]driver.Value{{"cw-ana", uint64(3), uint64(1)}, {"cw-old", uint64(0), uint64(0)}}
 	signedIn := day.Add(6*time.Hour + 55*time.Minute)
 	ch.views = [][]driver.Value{
-		{day.Add(7 * time.Hour), "cw-ana", "admin@example.com", "admin", "=CASE-9", uint64(2), uint32(2), uint64(1200), uint32(1), "00112233445566778899aabbccddeeff", "ana@example.com", "10.0.0.5", signedIn},
-		{day.Add(8 * time.Hour), "cw-crm", "other@example.com", "admin,bootstrap", "case 12", uint64(5), uint32(4), uint64(900), uint32(3), noSubjectHash, "", "10.0.0.6", time.Unix(0, 0).UTC()},
+		{day.Add(7 * time.Hour), "cw-ana", "admin@example.com", "admin", "=CASE-9", uint64(2), uint32(2), uint64(1200), uint32(1), "00112233445566778899aabbccddeeff", "10.0.0.5", signedIn},
+		{day.Add(8 * time.Hour), "cw-crm", "other@example.com", "admin,bootstrap", "case 12", uint64(5), uint32(4), uint64(900), uint32(3), noSubjectHash, "10.0.0.6", time.Unix(0, 0).UTC()},
 	}
 	ch.downloads = [][]driver.Value{
 		{day.Add(9 * time.Hour), "cw-ana", "admin@example.com", "admin", "case 4", "people/ana@example.com/2026-10-02T09:00:00Z", uint64(3), uint32(3), uint64(2048), uint32(1),
-			"00112233445566778899aabbccddeeff", "ana@example.com", "ambit-capture-cw-ana-x.jsonl.gz", "0123456789abcdef", strings.Repeat("ab", 32), "10.0.0.5", signedIn},
+			"00112233445566778899aabbccddeeff", "ambit-capture-cw-ana-x.jsonl.gz", "0123456789abcdef", strings.Repeat("ab", 32), "10.0.0.5", signedIn},
 	}
 
 	files, raw, m := auditZip(t, e, "from=2026-10-01&to=2026-10-04")
@@ -138,19 +138,28 @@ func TestAuditExportCaptureFiles(t *testing.T) {
 	}
 	if v := vw[1]; v[vc["time"]] != "2026-10-02T16:00:00Z" || v[vc["window"]] != "cw-ana" || v[vc["admin"]] != "admin@example.com" || v[vc["admin_roles"]] != "admin" || !strings.HasPrefix(v[vc["case"]], "'=") ||
 		v[vc["steps"]] != "2" || v[vc["items"]] != "2" || v[vc["bytes"]] != "1200" || v[vc["people"]] != "1" || v[vc["subject_hash"]] != "00112233445566778899aabbccddeeff" ||
-		v[vc["subject"]] != "ana@example.com" || v[vc["client_address"]] != "10.0.0.5" || v[vc["signed_in_at"]] != "2026-10-02T15:55:00Z" {
+		v[vc["client_address"]] != "10.0.0.5" || v[vc["signed_in_at"]] != "2026-10-02T15:55:00Z" {
 		t.Errorf("view %v", v)
 	}
-	if v := vw[2]; v[vc["subject_hash"]] != "" || v[vc["subject"]] != "" || v[vc["people"]] != "3" || v[vc["signed_in_at"]] != "" || v[vc["admin_roles"]] != "admin,bootstrap" {
+	if v := vw[2]; v[vc["subject_hash"]] != "" || v[vc["people"]] != "3" || v[vc["signed_in_at"]] != "" || v[vc["admin_roles"]] != "admin,bootstrap" {
 		t.Errorf("a view of several people, with no sign-in time: %v", v) // no hash and no email, and the epoch is not a time
 	}
 	dc := map[string]int{}
 	for i, h := range dl[0] {
 		dc[h] = i
 	}
-	if d := dl[1]; d[dc["session"]] != "people/ana@example.com/2026-10-02T09:00:00Z" || d[dc["file"]] != "ambit-capture-cw-ana-x.jsonl.gz" || d[dc["file_id"]] != "0123456789abcdef" ||
+	if d := dl[1]; d[dc["session"]] != "people/person:00112233445566778899aabbccddeeff/2026-10-02T09:00:00Z" || d[dc["file"]] != "ambit-capture-cw-ana-x.jsonl.gz" || d[dc["file_id"]] != "0123456789abcdef" ||
 		d[dc["file_sha256"]] != strings.Repeat("ab", 32) || d[dc["items"]] != "3" || d[dc["bytes"]] != "2048" || d[dc["steps"]] != "3" || d[dc["case"]] != "case 4" {
 		t.Errorf("download %v", d)
+	}
+	// The email of the captured person is in neither file: only the hash (the admin's own email stays).
+	for _, f := range []string{"capture-views.csv", "capture-downloads.csv"} {
+		if strings.Contains(strings.ToLower(string(raw[f])), "ana@example.com") {
+			t.Errorf("%s has the email of the captured person: %s", f, raw[f])
+		}
+		if !strings.Contains(string(raw[f]), "admin@example.com") || !strings.Contains(string(raw[f]), "00112233445566778899aabbccddeeff") {
+			t.Errorf("%s lacks the admin's email or the subject hash: %s", f, raw[f])
+		}
 	}
 	er := files["capture-erasures.csv"]
 	if len(er) != 4 || er[1][1] != "erase-started" || er[2][1] != "erased" || er[2][3] != "00112233445566778899aabbccddeeff" || er[2][5] != "7" || !strings.HasPrefix(er[2][4], "'=") || er[3][3] != "" {
@@ -293,8 +302,8 @@ func TestAuditExportCaptureAccessRowsCountTowardTheLimit(t *testing.T) {
 	e := newEvidenceFixture(t, ch)
 	ch.captureTables = 1
 	at := time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
-	ch.views = [][]driver.Value{{at, "cw-a", "admin@example.com", "admin", "case", uint64(1), uint32(1), uint64(10), uint32(1), noSubjectHash, "", "10.0.0.1", at}}
-	ch.downloads = [][]driver.Value{{at, "cw-a", "admin@example.com", "admin", "case", "", uint64(1), uint32(1), uint64(10), uint32(1), noSubjectHash, "", "f", "id", "sum", "10.0.0.1", at}}
+	ch.views = [][]driver.Value{{at, "cw-a", "admin@example.com", "admin", "case", uint64(1), uint32(1), uint64(10), uint32(1), noSubjectHash, "10.0.0.1", at}}
+	ch.downloads = [][]driver.Value{{at, "cw-a", "admin@example.com", "admin", "case", "", uint64(1), uint32(1), uint64(10), uint32(1), noSubjectHash, "f", "id", "sum", "10.0.0.1", at}}
 	resp, body, err := e.get(t, t.Context(), "/api/evidence/audit.zip?from=2026-10-01&to=2026-10-04", e.admin) // 998 + 1 view + 1 download = 1000
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("at the limit: %v %v %s", resp, err, body)

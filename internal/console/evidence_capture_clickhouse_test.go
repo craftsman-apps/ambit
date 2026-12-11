@@ -92,8 +92,8 @@ func TestCaptureEvidenceOnClickHouse(t *testing.T) {
 	for i, h := range calls[0] {
 		col[h] = i
 	}
-	if len(calls) != 3 || calls[1][col["session"]] != "ab12cd34ef56ab12" || calls[1][col["captured"]] != "yes" || calls[2][col["session"]] != "" || calls[2][col["captured"]] != "" {
-		t.Errorf("session and captured of calls.csv: %v", calls)
+	if len(calls) != 3 || calls[1][col["session"]] != "ab12cd34ef56ab12" || calls[1][col["capture_window"]] != "cw-ana" || calls[2][col["session"]] != "" || calls[2][col["capture_window"]] != "" {
+		t.Errorf("session and capture_window of calls.csv: %v", calls)
 	}
 	// maxRows: 2 calls + 1 window + 3 erasure records = 6.
 	e.cat.Evidence.MaxRows = 5

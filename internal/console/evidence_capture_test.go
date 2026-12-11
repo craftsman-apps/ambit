@@ -185,7 +185,7 @@ func TestAuditExportCaptureRowsCountTowardTheLimit(t *testing.T) {
 }
 
 // An install where capture was never used (no window object, no audit table): no capture file, a note that says so, and calls.csv with
-// the session and captured columns (captured empty for every call).
+// the session and capture_window columns (capture_window empty for every call).
 func TestAuditExportWithoutCapture(t *testing.T) {
 	e := newEvidenceFixture(t, goodCH(8))
 	files, _, m := auditZip(t, e, "from=2026-10-01&to=2026-10-07")
@@ -202,13 +202,13 @@ func TestAuditExportWithoutCapture(t *testing.T) {
 			t.Errorf("manifest lists %s", f.Name)
 		}
 	}
-	if len(files["calls.csv"]) != 9 || strings.Join(files["calls.csv"][0][len(files["calls.csv"][0])-2:], ",") != "session,captured" {
+	if len(files["calls.csv"]) != 9 || strings.Join(files["calls.csv"][0][len(files["calls.csv"][0])-2:], ",") != "session,capture_window" {
 		t.Fatalf("calls.csv %v", files["calls.csv"][0])
 	}
 }
 
-// session and captured of calls.csv: the hashed session as the gateway wrote it, and "yes" for a call that a window covered.
-func TestAuditExportSessionAndCapturedColumns(t *testing.T) {
+// session and capture_window of calls.csv: the hashed session as the gateway wrote it, and the name of the window that covered the call.
+func TestAuditExportSessionAndCaptureWindowColumns(t *testing.T) {
 	e := newEvidenceFixture(t, goodCH(12))
 	files, _, _ := auditZip(t, e, "from=2026-10-01&to=2026-10-31")
 	calls := files["calls.csv"]
@@ -216,23 +216,23 @@ func TestAuditExportSessionAndCapturedColumns(t *testing.T) {
 	for i, h := range calls[0] {
 		col[h] = i
 	}
-	var sessions, captured int
+	var sessions, inWindow int
 	for i, r := range calls[1:] {
 		if (r[col["session"]] != "") != (i%4 == 0) || r[col["session"]] != map[bool]string{true: "ab12cd34ef56ab12", false: ""}[i%4 == 0] {
 			t.Errorf("row %d session %q", i, r[col["session"]])
 		}
-		if (r[col["captured"]] == "yes") != (i%6 == 1) || (r[col["captured"]] != "" && r[col["captured"]] != "yes") {
-			t.Errorf("row %d captured %q", i, r[col["captured"]])
+		if (r[col["capture_window"]] == "win-a") != (i%6 == 1) || (r[col["capture_window"]] != "" && r[col["capture_window"]] != "win-a") {
+			t.Errorf("row %d capture_window %q", i, r[col["capture_window"]])
 		}
 		if r[col["session"]] != "" {
 			sessions++
 		}
-		if r[col["captured"]] != "" {
-			captured++
+		if r[col["capture_window"]] != "" {
+			inWindow++
 		}
 	}
-	if sessions != 3 || captured != 2 {
-		t.Errorf("%d sessions and %d captured in 12 calls", sessions, captured)
+	if sessions != 3 || inWindow != 2 {
+		t.Errorf("%d sessions and %d calls in a window of 12 calls", sessions, inWindow)
 	}
 }
 

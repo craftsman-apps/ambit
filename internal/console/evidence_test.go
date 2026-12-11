@@ -249,16 +249,16 @@ func seededCall(i int) []driver.Value {
 	case i%11 == 2:
 		method, tool, status, errText = "tools/call", "@SUM(A1),\"x\"\nnext", "400", "Unknown tool"
 	}
-	session, captured := "", "" // 0.8.0 columns: every fourth call has a client session, every sixth was in a capture window
+	session, captureWindow := "", "" // 0.8.0 columns: every fourth call has a client session, every sixth was in a capture window
 	if i%4 == 0 {
 		session = "ab12cd34ef56ab12"
 	}
 	if i%6 == 1 {
-		captured = "yes"
+		captureWindow = "win-a"
 	}
 	return []driver.Value{evT0.Add(time.Duration(i) * 3 * time.Hour), email, "ambit-system/ambit-llm", method, "", tool, "gpt-5", status, errText,
 		int64(12), int64(3), "", "", "", "k1", identity, "sub-ana", mode, "", rules, "n/a", "/v1/chat/completions", "", client, fmt.Sprintf("call-%d", i),
-		agent, agentMode, agentOwner, platform, "", "", "private", i%9 == 4, "", "", "", "", session, captured}
+		agent, agentMode, agentOwner, platform, "", "", "private", i%9 == 4, "", "", "", "", session, captureWindow}
 }
 
 type evidenceFixture struct {
@@ -535,7 +535,7 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	if got := callsHeader[:25]; strings.Join(got, ",") != "time,email,what,target,outcome,status,error,input_tokens,output_tokens,mark,rules_version,identity,key_id,subject,route,method,server,tool,model,router,path,access_mode,client_address,prompt_guard,call_id" {
 		t.Errorf("the first 25 columns changed: %v", got)
 	}
-	if got := strings.Join(callsHeader[25:], ","); got != "agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test,refusal,limit,limit_group,key_prefix,key_agent,session,captured" {
+	if got := strings.Join(callsHeader[25:], ","); got != "agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test,refusal,limit,limit_group,key_prefix,key_agent,session,capture_window" {
 		t.Errorf("appended columns: %s", got)
 	}
 	for i, r := range calls[1:] { // the seeded calls are in time order: every 9th (from the 4th) is a test-button call

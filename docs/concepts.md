@@ -383,6 +383,8 @@ The window is `[start, end)` on the **start time of each call**. A call that sta
 
 **Who can start and read.** Only an admin can start a window, stop it, read captured content or download it. There is no second approver, no investigator role and no list of named readers. Before the first view or download an admin signs in again (a sign-in not older than five minutes), and then has a content grant of 15 minutes. Each view or download asks for a case reference (at most 200 characters), and views and downloads together are limited to 200 content items for each admin in an hour. The record of a view or a download is written before the content is sent; when it cannot be written, nothing is sent. A download is one file of JSON lines, compressed, masked as it was stored. That copy is outside the retention. The captured person is never told. [Content capture](compliance.md#content-capture-opt-in) says what risk this accepts.
 
+**Two names to keep apart.** `captured` on the Sessions pages and in the Sessions API means that a session has stored content now (it is empty after the content expired or was erased). The column `capture_window` of `calls.csv` in the Audit log export means that a window covered the call, and names it, whether or not the content is still there.
+
 **Limits.** Only the text of a call is captured: not images, not embeddings, not the raw model request. A tool result over 2 MiB fails at the gateway with or without capture. A cluster admin can read Secrets and change policies; Ambit cannot protect against that. Capture may need a legal basis and notice to employees in your country, and Ambit never tells the captured person.
 
 ## Setup path

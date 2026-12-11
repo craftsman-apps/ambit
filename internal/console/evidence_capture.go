@@ -77,7 +77,7 @@ func (c *Catalog) captureEvidence(ctx context.Context, from, to time.Time, email
 		return nil, err
 	}
 	if tables == 0 && len(list.Items) == 0 {
-		ev.notes = []string{"No capture files: content capture (capture.enabled) was never turned on in this installation, so there is no capture window to show. calls.csv has the column captured, empty for every call."}
+		ev.notes = []string{"No capture files: content capture (capture.enabled) was never turned on in this installation, so there is no capture window to show. calls.csv has the column capture_window, empty for every call."}
 		return ev, nil
 	}
 	proofs := map[string]*captureProofs{}

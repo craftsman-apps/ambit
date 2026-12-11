@@ -1,6 +1,7 @@
 package console
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
@@ -99,13 +100,14 @@ func (s *SessionStore) Remove(id string) {
 	delete(s.byID, id)
 }
 
-// RevokeUser ends every session of one person; offboarding (step 6) calls this.
+// RevokeUser ends every session of one person; offboarding (step 6) calls this. Email addresses are compared without regard to case:
+// the identity provider may send capitals, offboarding sends the canonical lower-case address.
 func (s *SessionStore) RevokeUser(email string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := 0
 	for k, v := range s.byID {
-		if v.email == email {
+		if strings.EqualFold(v.email, email) {
 			delete(s.byID, k)
 			n++
 		}

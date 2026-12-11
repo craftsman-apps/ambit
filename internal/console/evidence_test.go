@@ -24,8 +24,12 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 )
 
 // fakeCH answers the export's queries the way ClickHouse would, by query text. Calls rows come from callRow.
@@ -54,6 +58,11 @@ type fakeCH struct {
 	stats      [][]driver.Value   // answers of offboardStatsSQL, in call order
 	after      [][][]driver.Value // rows of offboardCallsAfterSQL, in call order
 	agentCalls [][]driver.Value   // rows of the agent-stop calls query
+	// The capture audit table: the answer of captureTableSQL (0: the table does not exist), the rows of captureProofsSQL, and the rows of
+	// captureErasuresSQL (its count is their number).
+	captureTables uint64
+	proofs        [][]driver.Value
+	erasures      [][]driver.Value
 }
 
 // snapshotsIn are the snapshots before the query's {end} parameter, and from its {start} parameter when withStart
@@ -95,6 +104,14 @@ func (c fakeConn) QueryContext(ctx context.Context, q string, _ []driver.NamedVa
 		return &fakeRows{ctx: ctx, f: f, cols: cols, n: 1, row: func(int) []driver.Value { return v }}
 	}
 	switch {
+	case q == captureTableSQL:
+		return one(1, f.captureTables), nil
+	case q == captureProofsSQL:
+		return &fakeRows{ctx: ctx, f: f, cols: 5, n: len(f.proofs), row: func(i int) []driver.Value { return f.proofs[i] }}, nil
+	case q == captureErasuresCountSQL:
+		return one(1, uint64(len(f.erasures))), nil
+	case q == captureErasuresSQL:
+		return &fakeRows{ctx: ctx, f: f, cols: len(captureErasuresHeader), n: len(f.erasures), row: func(i int) []driver.Value { return f.erasures[i] }}, nil
 	case strings.Contains(q, "system.tables"):
 		return one(1, f.engine), nil
 	case q == oldestRecordSQL:
@@ -232,9 +249,16 @@ func seededCall(i int) []driver.Value {
 	case i%11 == 2:
 		method, tool, status, errText = "tools/call", "@SUM(A1),\"x\"\nnext", "400", "Unknown tool"
 	}
+	session, captured := "", "" // 0.8.0 columns: every fourth call has a client session, every sixth was in a capture window
+	if i%4 == 0 {
+		session = "ab12cd34ef56ab12"
+	}
+	if i%6 == 1 {
+		captured = "yes"
+	}
 	return []driver.Value{evT0.Add(time.Duration(i) * 3 * time.Hour), email, "ambit-system/ambit-llm", method, "", tool, "gpt-5", status, errText,
 		int64(12), int64(3), "", "", "", "k1", identity, "sub-ana", mode, "", rules, "n/a", "/v1/chat/completions", "", client, fmt.Sprintf("call-%d", i),
-		agent, agentMode, agentOwner, platform, "", "", "private", i%9 == 4, "", "", "", ""}
+		agent, agentMode, agentOwner, platform, "", "", "private", i%9 == 4, "", "", "", "", session, captured}
 }
 
 type evidenceFixture struct {
@@ -248,7 +272,10 @@ type evidenceFixture struct {
 
 func newEvidenceFixture(t *testing.T, ch *fakeCH) *evidenceFixture {
 	t.Helper()
-	kube := fake.NewClientBuilder().Build()
+	scheme := runtime.NewScheme()
+	_ = v1.AddToScheme(scheme)
+	_ = clientgoscheme.AddToScheme(scheme)
+	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
 	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: NewSessionStore()}
 	cat := &Catalog{Client: kube, Namespace: testNS, PublicURL: "https://console.example.com", AccessMode: "enforce",
 		Keys:     &KeyService{Client: kube, Namespace: testNS, Now: time.Now},
@@ -508,7 +535,7 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	if got := callsHeader[:25]; strings.Join(got, ",") != "time,email,what,target,outcome,status,error,input_tokens,output_tokens,mark,rules_version,identity,key_id,subject,route,method,server,tool,model,router,path,access_mode,client_address,prompt_guard,call_id" {
 		t.Errorf("the first 25 columns changed: %v", got)
 	}
-	if got := strings.Join(callsHeader[25:], ","); got != "agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test,refusal,limit,limit_group,key_prefix,key_agent" {
+	if got := strings.Join(callsHeader[25:], ","); got != "agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test,refusal,limit,limit_group,key_prefix,key_agent,session,captured" {
 		t.Errorf("appended columns: %s", got)
 	}
 	for i, r := range calls[1:] { // the seeded calls are in time order: every 9th (from the 4th) is a test-button call

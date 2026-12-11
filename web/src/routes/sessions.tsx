@@ -9,7 +9,7 @@ import { ToolHealthCard } from "@/components/tool-health-card";
 import { Button } from "@/components/ui/button";
 import { Badge, LockBadge, MiniBar, MiniColumns, Swatch, Vz } from "@/components/viz";
 import { useSessions } from "@/lib/sessions-data";
-import { forbiddenText } from "@/lib/detail";
+import { forbiddenKindText } from "@/lib/detail";
 import { keyShaped } from "@/lib/usage";
 import {
   GROUPS, OUTCOMES, PAGE, PERIODS, STEP_FILTERS, csvQuery, groupLabel, guardWords, isWide, length, listSearch, ms, num, range, readCard, readList, replayParams, sourceWords, valueLabel, whoWords,
@@ -50,7 +50,7 @@ export function SessionsPage() {
           <h1 className="text-h1 font-semibold tracking-tight">Sessions</h1>
           <p className="text-muted">Calls grouped into sessions. A client session ID is used when the client sends one; otherwise 30 minutes without calls ends a session. All times are UTC. No content is shown here.</p>
         </div>
-        {me && !admin ? <p role="alert" data-testid="sessions-forbidden">{forbiddenText("Sessions")}</p> : (
+        {me && !admin ? <p role="alert" data-testid="sessions-forbidden">{forbiddenKindText("session")}</p> : (
           <>
             <Controls st={state} set={set} setNamed={setNamed} />
             <Problems items={named} />
@@ -144,7 +144,7 @@ function List({ res, st, set }: { res: ReturnType<typeof useSessions>; st: ListS
     el?.focus();
   }, [res.data]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (res.isError) return <ErrorWithRetry error={res.error} what="Sessions" onRetry={() => res.refetch()} />;
+  if (res.isError) return <ErrorWithRetry error={res.error} what="the sessions" onRetry={() => res.refetch()} />;
   if (res.isLoading) return <div role="status" aria-label="Loading sessions" data-testid="sessions-loading"><Lines /></div>;
   if (!res.data) return null;
   const a = res.data;

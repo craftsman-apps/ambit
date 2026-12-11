@@ -116,7 +116,7 @@ Clients call `https://<mcp host>/mcp`.
 2. **Server and tool access.** An `AccessRule` must allow the `Server` and the tool. (In audit-only mode the call goes on, and the record says whether it would have been refused.)
 3. **Guard.** With `protection.enabled`, `ambit-guard` refuses a tool whose definition changed (tool pinning), checks the `arguments` limits of the rule, makes the tool result smaller if the `Server` has `resultCompression`, and masks personal data in tool results (for example card numbers and national ID numbers).
 4. **Token broker.** For a `Server` that has a `connection`, Ambit adds the calling person's own app token. The console refreshes the token when it expires.
-5. **MCP server.** The call reaches the remote server, or the server that ToolHive runs in your cluster. Only the gateway can reach ToolHive's pods.
+5. **MCP server.** The call reaches the remote server, or the server that ToolHive runs in your cluster. Only the gateway (and, for tool lists, the controller and the console) can reach the proxy pod of a server, and a proxy pod reaches only its own server's pod ([Network of MCP servers](install.md#network-of-mcp-servers)).
 6. **Audit.** With `evidence.enabled: true` the call is recorded, denied calls included, and so is a call that the guard refused (with the guard's reason) and a result in which the guard masked personal data (who, which call, how many places; never the data). With the default install (`evidence.enabled: false`) nothing is recorded durably: see the step above for the model path.
 
 Budgets belong to the model path. They count LLM requests.

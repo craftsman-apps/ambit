@@ -54,10 +54,11 @@ var captureErrors = promauto.With(metrics.Registry).NewCounter(prometheus.Counte
 // captureFPUnknown is the fingerprint of a restored state: no block is known to be the one in force, so no fingerprint equals it.
 const captureFPUnknown = "?"
 
-// captureAttachWait is how long agentgateway has, after the tracing block is written, to report the TLS policy of ambit-capture as attached.
+// captureAttachWait is how long agentgateway has, after the probe block is written, to report the TLS policy of ambit-capture as attached.
 // agentgateway attaches a policy that targets a Service only when something refers to the Service, and the tracing block is that
-// reference: the policy is Accepted before the block exists and Attached only after it. So the block is written on Accepted, and
-// taken away again (fail closed) when Attached does not follow.
+// reference: the policy is Accepted before the block exists and Attached only after it. So a probe block (filter false: no span, no
+// content) is written on Accepted, the real block only on Attached, and the probe is taken away again when Attached does not follow.
+// Without the TLS policy the gateway would send an export in clear text, and the request leaves before the receiver refuses it.
 const captureAttachWait = 30 * time.Second
 
 // captureAttachBackoff is how long the block stays away after an attach check failed for the failures-th time in a row: 30 s, 1 min,
@@ -78,7 +79,8 @@ type captureAttachState struct {
 // captureBlock is what the access-log policies get while a window is in force.
 type captureBlock struct {
 	tracing map[string]any
-	mark    map[string]any // the access-log attribute ambit.capture
+	mark    map[string]any // the access-log attribute ambit.capture (nil for a probe)
+	probe   bool           // only refers to the Service, exports nothing: written until agentgateway has attached the TLS policy
 }
 
 // fingerprint identifies what a block says; "" for no block.
@@ -126,7 +128,7 @@ func (r *Reconciler) captureSync(ctx context.Context) {
 	if r.accessLog.captureFP == captureFPUnknown && !r.accessLog.listsKnown {
 		// Restored while other rules wait at the gate: writing the whole policy now would pair the rules in force with the fields of the
 		// new ones. Only what must not stay is removed; the steps of that change write the rest.
-		if cb == nil && r.dropCaptureBlock(ctx) {
+		if (cb == nil || cb.probe) && r.dropCaptureBlock(ctx) { // a probe is not the block that may stay
 			r.accessLog.captureFP = ""
 		}
 		return
@@ -231,9 +233,10 @@ func (r *Reconciler) captureBlockFor(ctx context.Context, add []any) (*captureBl
 		r.captureReport = report
 		return nil, nil
 	}
-	// Fail closed: the content is unmasked on this hop. Without the TLS policy the gateway would send it in clear text (and ambit-capture
-	// takes TLS only, so a hop without the policy sends nothing). The policy must exist, say what the chart's policy says and be Accepted.
-	// It is Attached only once the block below refers to the Service, so Attached is checked after the block is written, not before.
+	// Fail closed: the content is unmasked on this hop. Without the TLS policy the gateway sends an export in clear text (the receiver takes
+	// TLS only and refuses it, but the request is on the network by then). So the policy must exist, say what the chart's policy says and
+	// be Accepted, and the real block is written only when it is also Attached. Attached comes only after something refers to the
+	// Service: until then a probe block does that and exports nothing.
 	why, attached, gen, err := r.captureTLSProblem(ctx)
 	if err != nil {
 		return nil, err
@@ -247,10 +250,14 @@ func (r *Reconciler) captureBlockFor(ctx context.Context, add []any) (*captureBl
 	}
 	if attached {
 		r.captureAttach = captureAttachState{gen: gen}
-	} else if why := r.captureAttachWait(ctx, gen); why != "" {
-		captureTLSReady.Set(0)
-		held(why)
-		return nil, nil
+	} else {
+		captureTLSReady.Set(0) // nothing is captured until the policy is attached, so this is "not ready" and the alert can fire
+		if why := r.captureAttachWait(ctx, gen); why != "" {
+			held(why)
+			return nil, nil
+		}
+		held("Waiting for agentgateway to attach the TLS policy of ambit-capture; nothing is captured until it has.")
+		return &captureBlock{tracing: capture.ProbeTracing(r.Capture.Service, r.Capture.Port), probe: true}, nil
 	}
 	captureTLSReady.Set(1)
 	report.Capturing = rendered.Included
@@ -269,6 +276,9 @@ func applyCapture(p *unstructured.Unstructured, cb *captureBlock) error {
 	}
 	if err := unstructured.SetNestedField(p.Object, cb.tracing, "spec", "frontend", "tracing"); err != nil {
 		return err
+	}
+	if cb.mark == nil {
+		return nil
 	}
 	add, _, _ := unstructured.NestedSlice(p.Object, "spec", "frontend", "accessLog", "attributes", "add")
 	return unstructured.SetNestedSlice(p.Object, append(slices.Clone(add), cb.mark), "spec", "frontend", "accessLog", "attributes", "add")
@@ -299,7 +309,7 @@ func (r *Reconciler) withCaptureRequeue(res reconcile.Result) reconcile.Result {
 // exist, name the CA and the TLS host name, and be accepted by agentgateway at its current generation. A policy that was deleted or
 // edited makes the controller remove the block on its next pass (the policies are watched). An error is a failed read, not an answer.
 // attached says whether agentgateway also reports the policy as Attached at that generation (no Attached condition at all counts as
-// attached: an agentgateway that does not report it); gen is the generation the answer is about.
+// attached: an agentgateway that does not report it, see the follow-up issue on this); gen is the generation the answer is about.
 func (r *Reconciler) captureTLSProblem(ctx context.Context) (why string, attached bool, gen int64, err error) {
 	p := &unstructured.Unstructured{}
 	p.SetGroupVersionKind(schema.GroupVersionKind{Group: "agentgateway.dev", Version: "v1alpha1", Kind: "AgentgatewayPolicy"})
@@ -346,9 +356,9 @@ func (r *Reconciler) captureTLSProblem(ctx context.Context) (why string, attache
 	return "agentgateway has not accepted the policy " + capture.TLSPolicy + " at its current generation", false, gen, nil
 }
 
-// captureAttachWait decides, for a policy that is Accepted but not yet Attached, whether the tracing block may be written now. It returns
-// "" to write the block, or the reason to hold it back. The block is written, and agentgateway has captureAttachWait to attach the
-// policy; when it does not, the block is removed and held back for captureAttachBackoff, and the check starts again after that. Another
+// captureAttachWait decides, for a policy that is Accepted but not yet Attached, whether the probe block may be written now. It returns
+// "" to write the probe, or the reason to hold it back. The probe is written, and agentgateway has captureAttachWait to attach the
+// policy; when it does not, the probe is removed and held back for captureAttachBackoff, and the check starts again after that. Another
 // generation of the policy starts the check from the beginning. Every pass of the controller asks again; the next time that matters is
 // put in captureNext, so no event is needed to see the end of the wait.
 func (r *Reconciler) captureAttachWait(ctx context.Context, gen int64) string {

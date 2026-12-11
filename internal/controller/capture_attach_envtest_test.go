@@ -71,42 +71,97 @@ func newAttachRig(t *testing.T, ns string) *attachRig {
 	return g
 }
 
-// pass runs one pass after d and says whether both policies have the block, and when the next pass is asked for.
-func (g *attachRig) pass(d time.Duration) (block bool, next time.Duration) {
+// blockOf says what an access-log policy carries: "" (no tracing block), "probe" (only the Service and filter false: nothing can be
+// exported) or "real". It fails the test when a probe carries what could export content: sampling, attributes, or the in-scope mark.
+func (g *attachRig) blockOf(policy string) string {
+	g.t.Helper()
+	tr := tracingOf(g.t.Context(), g.t, g.ns, policy)
+	if len(tr) == 0 {
+		return ""
+	}
+	p, _ := genGet(g.t.Context(), g.ns, "AgentgatewayPolicy", policy)
+	if tr["filter"] == "false" {
+		if len(tr) != 2 || tr["backendRef"] == nil {
+			g.t.Fatalf("%s: the probe says more than the Service and filter false: %v", policy, tr)
+		}
+		if m, ok := attributes(p)[capture.MarkAttr]; ok {
+			g.t.Fatalf("%s: the probe has the in-scope mark %q", policy, m)
+		}
+		return "probe"
+	}
+	if tr["attributes"] == nil {
+		g.t.Fatalf("%s: a tracing block that is not a probe has no attributes: %v", policy, tr)
+	}
+	return "real"
+}
+
+// pass runs one pass after d and says what both policies carry ("", "probe" or "real"), and when the next pass is asked for.
+func (g *attachRig) pass(d time.Duration) (block string, next time.Duration) {
 	g.t.Helper()
 	g.clock = g.clock.Add(d)
 	res := reconcileCapture(g.t, g.r)
-	a, b := len(tracingOf(g.t.Context(), g.t, g.ns, AccessLogPolicy)) != 0, len(tracingOf(g.t.Context(), g.t, g.ns, PublicAccessLogPolicy)) != 0
+	a, b := g.blockOf(AccessLogPolicy), g.blockOf(PublicAccessLogPolicy)
 	if a != b {
-		g.t.Fatalf("the two policies differ: %v %v", a, b)
+		g.t.Fatalf("the two policies differ: %q %q", a, b)
 	}
 	return a, res.RequeueAfter
 }
 
 // The deadlock of a fresh install: agentgateway attaches the policy on the Service only once the tracing block refers to the Service, so
-// a policy that is Accepted and not Attached must get the block. Attached within 30 s keeps it, and the check is then done.
+// a policy that is Accepted and not Attached gets a probe block: it refers to the Service and exports nothing. The real block comes only
+// when the policy is Attached (until then an export would leave in clear text), and the check is then done.
 func TestCaptureBlockIsWrittenWhenAcceptedAndNotYetAttached(t *testing.T) {
 	g := newAttachRig(t, "ambit-capture-attach-ok")
 	setCaptureTLSStatus(t, g.ns, "False")
-	if block, next := g.pass(0); !block || next <= 0 || next > captureAttachWait+time.Second {
-		t.Fatalf("Accepted and not Attached: block %v, next pass in %v; the block must be written, and the next pass asked for within %v", block, next, captureAttachWait)
+	if block, next := g.pass(0); block != "probe" || next <= 0 || next > captureAttachWait+time.Second {
+		t.Fatalf("Accepted and not Attached: block %q, next pass in %v; a probe must be written, and the next pass asked for within %v", block, next, captureAttachWait)
+	}
+	// F3: until the real block is in force nothing is captured, and the gauge, the state and the console say so.
+	if testutil.ToFloat64(captureTLSReady) != 0 {
+		t.Error("the gauge says the TLS policy is ready while only the probe is written")
+	}
+	if st := publishedState(t, g.ns); len(st.Capturing) != 0 || st.NotCapturing["cw-attach-a1"] == "" {
+		t.Errorf("the published state is %+v: the window is not capturing yet, and the reason is given", st)
+	}
+	if block, next := g.pass(10 * time.Second); block != "probe" || next <= 0 || next > 20*time.Second+time.Second {
+		t.Fatalf("10 s later: block %q, next %v: the probe stays, and the pass at 30 s is asked for", block, next)
+	}
+	setCaptureTLSStatus(t, g.ns, "True") // agentgateway attached the policy: it saw the Service in the probe
+	if block, _ := g.pass(10 * time.Second); block != "real" {
+		t.Fatalf("the policy is attached and the block is %q: the real block must be written", block)
 	}
 	if testutil.ToFloat64(captureTLSReady) != 1 {
-		t.Error("the gauge says the TLS policy is not ready while the block is written")
-	}
-	if block, next := g.pass(10 * time.Second); !block || next <= 0 || next > 20*time.Second+time.Second {
-		t.Fatalf("10 s later: block %v, next %v: the block stays, and the pass at 30 s is asked for", block, next)
-	}
-	setCaptureTLSStatus(t, g.ns, "True") // agentgateway attached the policy: it saw the Service in the tracing block
-	if block, _ := g.pass(10 * time.Second); !block {
-		t.Fatal("the block was removed after the policy was attached")
+		t.Error("the gauge says the TLS policy is not ready after it was attached")
 	}
 	// The deadline of the check is gone: a long time later the block is still there, and nothing is held back.
-	if block, _ := g.pass(10 * time.Minute); !block {
-		t.Fatal("the block was removed 10 minutes after the policy was attached")
+	if block, _ := g.pass(10 * time.Minute); block != "real" {
+		t.Fatalf("the block is %q 10 minutes after the policy was attached", block)
 	}
 	if st := publishedState(t, g.ns); len(st.Capturing) != 1 || st.Capturing[0] != "cw-attach-a1" || len(st.NotCapturing) != 0 {
 		t.Errorf("the published state is %+v: the window is capturing", st)
+	}
+}
+
+// F1: a policy that is Accepted and not Attached never gets a block that can export content, not at any time of the wait, not in any
+// retry. The real filter and the content attributes are not in the policies before Attached=True.
+func TestCaptureNoContentBlockBeforeTheTLSPolicyIsAttached(t *testing.T) {
+	g := newAttachRig(t, "ambit-capture-attach-noleak")
+	setCaptureTLSStatus(t, g.ns, "False")
+	at := time.Duration(0)
+	for _, step := range []time.Duration{0, 5 * time.Second, 20 * time.Second, 6 * time.Second, 40 * time.Second, 30 * time.Second, time.Minute} {
+		at += step
+		if block, _ := g.pass(step); block == "real" { // blockOf also fails a probe that carries sampling, attributes or the mark
+			t.Fatalf("%v after the start: the real block was written while the policy is not attached", at)
+		}
+	}
+	// Not Accepted at the current generation: no block at all, not even the probe.
+	cur, _ := genGet(t.Context(), g.ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	_ = unstructured.SetNestedField(cur.Object, "other.example", "spec", "backend", "tls", "sni")
+	if err := envClient.Update(t.Context(), cur); err != nil {
+		t.Fatal(err)
+	}
+	if block, _ := g.pass(time.Second); block != "" {
+		t.Fatalf("a policy that does not say what the chart says got the block %q", block)
 	}
 }
 
@@ -115,11 +170,11 @@ func TestCaptureBlockIsWrittenWhenAcceptedAndNotYetAttached(t *testing.T) {
 func TestCaptureBlockIsRemovedAndRetriedWhenNeverAttached(t *testing.T) {
 	g := newAttachRig(t, "ambit-capture-attach-backoff")
 	setCaptureTLSStatus(t, g.ns, "False")
-	if block, _ := g.pass(0); !block {
-		t.Fatal("no block with an accepted policy")
+	if block, _ := g.pass(0); block != "probe" {
+		t.Fatalf("an accepted policy: block %q, want the probe", block)
 	}
-	if block, next := g.pass(captureAttachWait + time.Second); block || next < captureAttachBackoff(1) || next > captureAttachBackoff(1)+time.Second {
-		t.Fatalf("31 s without Attached: block %v, next pass in %v; the block must be gone and the next pass in %v", block, next, captureAttachBackoff(1))
+	if block, next := g.pass(captureAttachWait + time.Second); block != "" || next < captureAttachBackoff(1) || next > captureAttachBackoff(1)+time.Second {
+		t.Fatalf("31 s without Attached: block %q, next pass in %v; the probe must be gone and the next pass in %v", block, next, captureAttachBackoff(1))
 	}
 	if testutil.ToFloat64(captureTLSReady) != 0 {
 		t.Error("the gauge says the TLS policy is ready while the block is held back")
@@ -129,18 +184,18 @@ func TestCaptureBlockIsRemovedAndRetriedWhenNeverAttached(t *testing.T) {
 		t.Fatalf("the published state is %+v: the window is not capturing, and the reason is given", st)
 	}
 	// Passes inside the wait do not write the block again.
-	if block, _ := g.pass(10 * time.Second); block {
+	if block, _ := g.pass(10 * time.Second); block != "" {
 		t.Fatal("the block came back before its time")
 	}
-	if block, _ := g.pass(10 * time.Second); block {
+	if block, _ := g.pass(10 * time.Second); block != "" {
 		t.Fatal("the block came back before its time")
 	}
-	// After 30 s (1st wait) it is written again, for another 30 s.
-	if block, _ := g.pass(11 * time.Second); !block {
-		t.Fatal("no new try after the first wait")
+	// After 30 s (1st wait) the probe is written again, for another 30 s.
+	if block, _ := g.pass(11 * time.Second); block != "probe" {
+		t.Fatalf("after the first wait the block is %q, want the probe", block)
 	}
-	if block, next := g.pass(captureAttachWait + time.Second); block || next < captureAttachBackoff(2) || next > captureAttachBackoff(2)+time.Second {
-		t.Fatalf("second failure: block %v, next %v; want the block gone and %v", block, next, captureAttachBackoff(2))
+	if block, next := g.pass(captureAttachWait + time.Second); block != "" || next < captureAttachBackoff(2) || next > captureAttachBackoff(2)+time.Second {
+		t.Fatalf("second failure: block %q, next %v; want the block gone and %v", block, next, captureAttachBackoff(2))
 	}
 	// The waits: 30 s, 1 min, 2 min, 4 min, 5 min, 5 min.
 	want := []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute}
@@ -149,10 +204,10 @@ func TestCaptureBlockIsRemovedAndRetriedWhenNeverAttached(t *testing.T) {
 			t.Errorf("wait after failure %d is %v, want %v", i+1, got, w)
 		}
 	}
-	// Agentgateway attaches the policy at last, while the block is away: the next try keeps it.
+	// Agentgateway attaches the policy at last, while the block is away: the real block comes back at once.
 	setCaptureTLSStatus(t, g.ns, "True")
-	if block, _ := g.pass(0); !block {
-		t.Fatal("an attached policy did not bring the block back at once")
+	if block, _ := g.pass(0); block != "real" {
+		t.Fatalf("an attached policy brought the block %q, want the real block at once", block)
 	}
 	if st := publishedState(t, g.ns); len(st.Capturing) != 1 {
 		t.Errorf("the published state is %+v after the policy was attached", st)
@@ -164,10 +219,10 @@ func TestCaptureAttachCheckStartsAgainWithTheGeneration(t *testing.T) {
 	g := newAttachRig(t, "ambit-capture-attach-gen")
 	setCaptureTLSStatus(t, g.ns, "False")
 	g.pass(0)
-	if block, _ := g.pass(captureAttachWait + time.Second); block {
+	if block, _ := g.pass(captureAttachWait + time.Second); block != "" {
 		t.Fatal("the block stayed after 31 s")
 	}
-	if block, _ := g.pass(5 * time.Second); block {
+	if block, _ := g.pass(5 * time.Second); block != "" {
 		t.Fatal("the block came back inside the wait")
 	}
 	// Two edits with no pass between them: the generation moves by two and the text is the same as before.
@@ -180,10 +235,10 @@ func TestCaptureAttachCheckStartsAgainWithTheGeneration(t *testing.T) {
 		}
 	}
 	setCaptureTLSStatus(t, g.ns, "False") // agentgateway has the new generation: accepted, not attached
-	if block, _ := g.pass(time.Second); !block {
-		t.Fatal("a new generation, accepted and not attached, did not get the block: the wait of the old generation still holds it back")
+	if block, _ := g.pass(time.Second); block != "probe" {
+		t.Fatalf("a new generation, accepted and not attached, got %q, want the probe: the wait of the old generation still holds it back", block)
 	}
-	if block, _ := g.pass(captureAttachWait + time.Second); block {
+	if block, _ := g.pass(captureAttachWait + time.Second); block != "" {
 		t.Fatal("the new generation was never attached and kept the block past its 30 s")
 	}
 }

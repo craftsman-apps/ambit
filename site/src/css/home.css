@@ -68,6 +68,7 @@
 .ah .hero-top{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,.85fr);gap:64px;align-items:end;margin-top:40px}
 .ah .ah-hero h1{font-size:clamp(44px,6.6vw,88px);font-weight:600;letter-spacing:-.045em;line-height:.98;max-width:11.5ch}
 .ah .sub{font-size:20px;line-height:1.5;color:var(--ink-2)}
+.ah .def{margin-top:14px;font-size:15px;line-height:1.55;color:var(--ink-2)}
 .ah .ctas{display:flex;flex-wrap:wrap;gap:12px;margin-top:28px}
 .ah .fine{margin-top:18px;font:12px/1.6 var(--mono);color:var(--muted)}
 .ah .bus-wrap{margin-top:64px;padding-bottom:28px}

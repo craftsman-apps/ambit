@@ -1,3 +1,9 @@
+---
+title: "Audit: what Ambit records for each call (off by default)"
+sidebar_label: Audit
+description: The Audit page lists model requests and MCP tool calls, refused ones too, with who made them. Audit is off by default, and delivery of records is best effort.
+---
+
 # Audit
 
 The **Audit** page (**Evidence → Audit**, admins only) lists the calls that went through the gateway: model requests and MCP tool calls, the refused ones too. It reads the audit trail in ClickHouse (`evidence.enabled: true`). Without it the page says that the audit store did not answer.

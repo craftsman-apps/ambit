@@ -1,5 +1,6 @@
 ---
-title: Compliance and audits
+title: "Compliance mapping: SOC 2, ISO 27001 and EU AI Act controls"
+sidebar_label: Compliance and audits
 description: How Ambit's features map to SOC 2, ISO/IEC 27001:2022 and EU AI Act controls, which evidence you can show an auditor today, and what Ambit does not cover.
 ---
 

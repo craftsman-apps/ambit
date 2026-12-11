@@ -1,8 +1,10 @@
 // The homepage sections. Text and layout follow the approved design (Signal path, logo blue, hero A, Why Ambit).
 // The version and its date come from CHANGELOG.md (docusaurus.config.ts customFields); nothing here names a version by hand.
-// Update at each release: the experimental features named in the Security section and the FAQ ("0.7.x").
+// Update at each release: the experimental features named in the Security section. The FAQ answers are in src/data/faq.ts (also "0.7.x").
 import type {CSSProperties, ReactNode} from 'react';
 import Link from '@docusaurus/Link';
+import {HOME_IDS, ITEMS} from '../../data/faq';
+import Answer from '../Answer';
 
 // A console picture: the whole window, taken in the light and in the dark mode (web/home-screenshots.mjs writes docs/assets/home).
 // The CSS shows the one of the page's mode. The pictures are of sample data.
@@ -25,6 +27,7 @@ export default function HomeSections({version, released}: {version: string; rele
             <h1>The enterprise control proxy for AI agents</h1>
             <div>
               <p className="sub">Give each agent an owner, allowed tools, an audit trail, and a kill switch.</p>
+              <p className="def">Ambit is an open-source control proxy for AI agents, a self-hosted MCP gateway and LLM gateway for Kubernetes that gives each agent an owner, a list of allowed tools, an audit trail (off by default) and a kill switch (experimental).</p>
               <div className="ctas">
                 <a className="btn go" href="#quick-start">Start on your laptop</a>
                 <Link to="/docs/install" className="btn">Install on your cluster</Link>
@@ -172,7 +175,7 @@ export default function HomeSections({version, released}: {version: string; rele
               <tr role="row"><th role="rowheader" scope="row">Deny by default</th><td role="cell" className="am"><span className="v yes">Yes</span><span className="s">models and tools</span></td><td role="cell"><span className="v part">Partly</span><span className="s">keys inherit team access</span></td><td role="cell"><span className="v no">No</span><span className="s">until you add CEL rules</span></td></tr>
               <tr role="row"><th role="rowheader" scope="row">MCP servers in your cluster</th><td role="cell" className="am"><span className="v yes">Yes</span><span className="s">containers, digest, approval</span></td><td role="cell"><span className="v part">Partly</span><span className="s">stdio, off by default</span></td><td role="cell"><span className="v part">Partly</span><span className="s">stdio, standalone only</span></td></tr>
               <tr role="row"><th role="rowheader" scope="row">Model providers</th><td role="cell" className="am"><span className="v part">Weaker</span><span className="s">19 + OpenAI-compatible</span></td><td role="cell"><span className="v yes">Stronger</span><span className="s">100+</span></td><td role="cell"><span className="v yes">Strong</span><span className="s">many</span></td></tr>
-              <tr role="row"><th role="rowheader" scope="row">Maturity</th><td role="cell" className="am"><span className="v part">Weaker</span><span className="s">alpha, since 2026</span></td><td role="cell"><span className="v yes">Stronger</span><span className="s">since 2023, ~2,000 people</span></td><td role="cell"><span className="v yes">Stronger</span><span className="s">Linux Foundation, ~300 people</span></td></tr>
+              <tr role="row"><th role="rowheader" scope="row">Maturity</th><td role="cell" className="am"><span className="v part">Weaker</span><span className="s">alpha, since 2026</span></td><td role="cell"><span className="v yes">Stronger</span><span className="s">since 2023</span></td><td role="cell"><span className="v yes">Stronger</span><span className="s">Linux Foundation</span></td></tr>
               <tr role="row"><th role="rowheader" scope="row">Support</th><td role="cell" className="am"><span className="v part">Weaker</span><span className="s">none, no SOC 2 report</span></td><td role="cell"><span className="v yes">Stronger</span><span className="s">Enterprise, SOC 2 claim</span></td><td role="cell"><span className="v yes">Stronger</span><span className="s">Solo.io and partners</span></td></tr>
             </tbody>
           </table>
@@ -186,11 +189,11 @@ export default function HomeSections({version, released}: {version: string; rele
               <li><b>Deny by default</b><p><span className="who">Ambit</span>Nobody reaches a model or tool until an access rule names their group or them. <Link to="/docs/concepts#accessrule">concepts: AccessRule</Link></p><p><span className="who">LiteLLM</span>A key with no MCP setting inherits its team's access; allow_all_keys opens a server to every key. <a href="https://docs.litellm.ai/docs/mcp">mcp</a></p><p><span className="who">agentgateway</span>"By default, all tool access is allowed." You add CEL rules to limit it. <a href="https://agentgateway.dev/docs/kubernetes/latest/documentation/mcp/tool-access/">tool access</a></p></li>
               <li><b>MCP servers in your cluster</b><p><span className="who">Ambit</span>ToolHive runs each server you add as its own container, pinned by digest, after an approver says yes. <Link to="/docs/guides/request-an-app">request-an-app</Link> <Link to="/docs/concepts#server">concepts: Server</Link></p><p><span className="who">LiteLLM</span>stdio servers start as processes of the proxy, off unless LITELLM_ENABLE_MCP_STDIO=true. <a href="https://docs.litellm.ai/docs/mcp">mcp</a></p><p><span className="who">agentgateway</span>Standalone mode runs a stdio server as a subprocess. On Kubernetes you deploy servers yourself. <a href="https://agentgateway.dev/docs/standalone/latest/mcp/connect/stdio/">stdio</a></p></li>
               <li><b>Model providers</b><p><span className="who">Ambit</span>19 named providers, plus any OpenAI-compatible server you run. <Link to="/docs/providers">providers</Link></p><p><span className="who">LiteLLM</span>100+ providers. <a href="https://github.com/BerriAI/litellm">README</a></p><p><span className="who">agentgateway</span>Many providers; Ambit uses agentgateway for its model traffic. <a href="https://agentgateway.dev/docs/kubernetes/latest/">docs</a></p></li>
-              <li><b>Maturity</b><p><span className="who">Ambit</span>Alpha. First release 2026-10-12; the API is v1alpha1; a small team. <a href="https://github.com/craftsman-apps/ambit/releases">releases</a></p><p><span className="who">LiteLLM</span>Since 2023, about 2,000 contributors, about 64,000 GitHub stars, weekly releases. <a href="https://github.com/BerriAI/litellm">GitHub</a></p><p><span className="who">agentgateway</span>Since 2025, about 300 contributors, a Linux Foundation project, monthly releases. <a href="https://github.com/agentgateway/agentgateway">GitHub</a></p></li>
+              <li><b>Maturity</b><p><span className="who">Ambit</span>Alpha. First release 2026-10-12; the API is v1alpha1; a small team. <a href="https://github.com/craftsman-apps/ambit/releases">releases</a></p><p><span className="who">LiteLLM</span>Since 2023, with weekly releases. <a href="https://github.com/BerriAI/litellm">GitHub</a></p><p><span className="who">agentgateway</span>Since 2025, a Linux Foundation project, with monthly releases. <a href="https://github.com/agentgateway/agentgateway">GitHub</a></p></li>
               <li><b>Support</b><p><span className="who">Ambit</span>No paid support, no SOC 2 report or ISO certificate. Your own audit covers it, as it runs in your cluster. <Link to="/docs/compliance">compliance</Link></p><p><span className="who">LiteLLM</span>Enterprise support with response targets; SOC 2 Type II (the vendor's claim). <a href="https://docs.litellm.ai/docs/enterprise">enterprise</a></p><p><span className="who">agentgateway</span>Paid support from Solo.io and other partners. <a href="https://agentgateway.dev/enterprise/">enterprise</a></p></li>
             </ol>
           </details>
-          <p className="cmp-foot">"Not found" and "not in the docs" mean the documentation we read does not show it, not that it cannot be built. Counts of contributors and stars change every day. If you see a mistake, <a href="https://github.com/craftsman-apps/ambit/issues" style={{'color': 'var(--sig-ink)'} as CSSProperties}>open an issue</a>.</p>
+          <p className="cmp-foot">"Not found" and "not in the docs" mean the documentation we read does not show it, not that it cannot be built. If you see a mistake, <a href="https://github.com/craftsman-apps/ambit/issues" style={{'color': 'var(--sig-ink)'} as CSSProperties}>open an issue</a>. Read more: <Link to="/docs/compare/litellm">Ambit vs LiteLLM</Link>, <Link to="/docs/compare/agentgateway">Ambit vs agentgateway</Link> and <Link to="/docs/compare/toolhive">Ambit and ToolHive</Link>.</p>
         </div>
       </section>
 
@@ -545,17 +548,13 @@ export default function HomeSections({version, released}: {version: string; rele
           <div className="side">
             <p className="mk">08 Questions</p>
             <h2 style={{'marginTop': '14px'} as CSSProperties}>Questions people ask</h2>
-            <p>Short answers. The <Link to="/docs">docs</Link> have the detail.</p>
+            <p>Short answers. The <Link to="/faq">FAQ</Link> has more, and the <Link to="/docs">docs</Link> have the detail.</p>
           </div>
           <div className="qa">
-            <details><summary>Is Ambit free?</summary><div className="a"><p>Yes. Ambit is open source under Apache-2.0, including every feature. There is no paid edition. You run it on your own infrastructure, so you pay for that infrastructure.</p></div></details>
-            <details><summary>Does it need Kubernetes?</summary><div className="a"><p>Yes. Ambit runs only in a Kubernetes cluster and installs with Helm. To try it on a laptop, <code>ambit local up</code> creates a small kind cluster in Docker; you do not need kubectl or Helm for that.</p></div></details>
-            <details><summary>How is it different from agentgateway?</summary><div className="a"><p>Ambit is built on agentgateway. agentgateway moves the traffic and checks tokens. Ambit adds what a company needs around it: access rules from your identity provider, a console, agents with owners and scopes, per-person app sign-in, budgets, the audit log, and offboarding, in one Helm chart.</p></div></details>
-            <details><summary>How is it different from LiteLLM?</summary><div className="a"><p>LiteLLM is an older and wider AI gateway, with a very large list of models and a paid tier for features such as SSO and audit logs. Ambit is narrower: it is built for Kubernetes, denies by default, keeps every feature under one open licence, and focuses on MCP tools, agents and evidence for auditors.</p><p>The two can work together: Ambit can use a LiteLLM server as an OpenAI-compatible model backend.</p></div></details>
-            <details><summary>Which agents and platforms work?</summary><div className="a"><p>Coding tools such as Claude Code, Cursor and Codex, and SDKs, call models and MCP servers through Ambit with a personal key or a company token. <code>ambit connect</code> writes their settings (for Cursor it prints the steps).</p><p>For hosted platforms, the docs have setups for Grok Bot, Copilot Studio, AWS AgentCore, Cloudflare Agents and a shared Claude.ai team key. These are tested with the requests the platforms send, not yet with live accounts.</p></div></details>
-            <details><summary>What is experimental?</summary><div className="a"><p>In 0.7.x: agents, the public front door for hosted platforms, OAuth sign-in and the injection guard. They may change in a later release, with a note in the upgrade guide. They do not change without a note inside 0.7.x. The rest of Ambit is alpha: the API is <code>v1alpha1</code>.</p></div></details>
-            <details><summary>Does Ambit slow down calls?</summary><div className="a"><p>A little. On a test cluster it added about 1.3 ms at the median to a model call with a personal key, and 1.5 to 4.0 ms to an MCP tool call through the guard. <Link to="/docs/performance">The method</Link> shows how to measure it on your cluster.</p></div></details>
-            <details><summary>Does Ambit store our prompts?</summary><div className="a"><p>No. Ambit records metadata and token counts: who called what, when, and the result. It does not store the text of prompts or answers. If you need the content, record it elsewhere.</p></div></details>
+            {HOME_IDS.map((id) => {
+              const item = ITEMS.find((i) => i.id === id)!;
+              return <details key={id}><summary>{item.q}</summary><div className="a">{item.a.map((p, n) => <p key={n}><Answer text={p} /></p>)}</div></details>;
+            })}
           </div>
         </div>
       </section>

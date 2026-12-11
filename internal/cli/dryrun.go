@@ -110,6 +110,7 @@ func (a *app) dryRun(ctx context.Context, p *out.Printer, c *kube.Clients, h hel
 		return &out.Error{What: fmt.Sprintf("the API server refused %d objects (dry run)", len(invalid)), Why: strings.Join(invalid, "; "),
 			Next: "fix the values file, then run the command again"}
 	}
+	p.Line("Would set the Pod Security level %s on namespace %s, unless it has one (%s)", kube.PodSecurityLevel, ns, kube.PodSecurityLabel)
 	p.Line("%s dry run: nothing was changed", p.Mark("ok"))
 	return nil
 }

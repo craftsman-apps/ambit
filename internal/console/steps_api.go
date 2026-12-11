@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
+	"golang.org/x/sync/errgroup"
 )
 
 // GET /api/sessions and GET /api/sessions/{group}/{value}/{start} (experimental, docs/audit.md). Both read ambit_steps_v1
@@ -68,13 +70,10 @@ var sessionGroups = map[string]sessionGroup{
 // partition starts (its first step, and each step more than {gap} seconds after the one before it); the session of a step is the
 // last cut at or before it. So a model call that has an ID and a tool call that has none, of one agent, do not cut each other into
 // single-step sessions. Window functions were measured first: 560 MiB for 7 days, over the memory of the chart's ClickHouse
-// (docs/performance.md). Two ways to find the last cut, by what was measured:
-//   - sessionsCutsASOF, for a grouping by actor (agent-run, person, agent, key, client-session; up to 30 days): an ASOF join with
-//     the cuts, one row each. Nothing is copied to the steps, so the memory does not grow with the number of cuts of an actor (an
-//     agent that runs every hour has 720 in 30 days: 120 MiB, against 620 MiB with arrays). With the 33,000 partitions of a 7-day list by tool it was
-//     slower and used more (19 s and 1.3 GiB, against 5 s and 385 MiB).
-//   - sessionsCutsArrays, for server, tool and provider (up to 7 days, many partitions with a few cuts each): the cuts of a
-//     partition are an array that each step counts in.
+// (docs/performance.md). The last cut is found by an ASOF join with the cuts, one row each, for a grouping by actor (agent-run,
+// person, agent, key, client-session; up to 30 days): nothing is copied to the steps, so the memory does not grow with the number
+// of cuts of an actor (an agent that runs every hour has 720 in 30 days: 120 MiB, against 620 MiB with an array on every step).
+// provider, server and tool (up to 7 days, many partitions with a few cuts each) do not use this query: see sessionsWideSQL.
 const sessionsSQL = sessionsWith + sessionsSelect + sessionsFrom + sessionsTail
 
 // The parts of sessionsSQL. The most-refused card (toolhealth_api.go) takes the first and the third, so it cuts sessions with the same
@@ -107,23 +106,22 @@ const sessionsFrom = `FROM (
 
 const sessionsTail = `GROUP BY grp, ingress, pact, client_session, sid
 {having}
-ORDER BY ended DESC, started DESC, grp ASC, actor_min ASC
+ORDER BY ended DESC, started DESC, grp ASC, actor_min ASC, ingress ASC, client_session ASC
 LIMIT {limit:UInt32} OFFSET {offset:UInt32}`
 
-// The two ways to find the cut of a step (see sessionsSQL): the cuts column or rows of the CTE, the expression of the session, the join.
+// How the cut of a step is found (see sessionsSQL): the cuts column or rows of the CTE, the expression of the session, the join.
 const (
-	sessionsCutsASOF   = `arrayJoin(arrayFilter((x, d, i) -> i = 1 OR d > {gap:UInt32} * 1000000000, st, arrayDifference(st), arrayEnumerate(st))) AS cut`
-	sessionsSidASOF    = `c.cut`
-	sessionsJoinASOF   = `ASOF LEFT JOIN`
-	sessionsOnASOF     = ` AND s.tns >= c.cut`
-	sessionsCutsArrays = `arrayFilter((x, d) -> d > {gap:UInt32} * 1000000000, st, arrayDifference(st)) AS cuts`
-	sessionsSidArrays  = `arrayCount(x -> x <= s.tns, c.cuts)`
-	sessionsJoinArrays = `LEFT JOIN`
+	sessionsCutsASOF = `arrayJoin(arrayFilter((x, d, i) -> i = 1 OR d > {gap:UInt32} * 1000000000, st, arrayDifference(st), arrayEnumerate(st))) AS cut`
+	sessionsSidASOF  = `c.cut`
+	sessionsJoinASOF = `ASOF LEFT JOIN`
+	sessionsOnASOF   = ` AND s.tns >= c.cut`
 )
 
-// sessionsHits counts the steps that contain the search text (a case-insensitive text match, never a pattern).
+// sessionsHitExpr is true for a step that contains the search text (a case-insensitive text match, never a pattern); sessionsHits counts them.
+const sessionsHitExpr = `positionCaseInsensitiveUTF8(concat(email, '\n', agent, '\n', key_id, '\n', server, '\n', tool, '\n', model), {q:String}) > 0`
+
 const sessionsHits = `,
-       countIf(positionCaseInsensitiveUTF8(concat(email, '\n', agent, '\n', key_id, '\n', server, '\n', tool, '\n', model), {q:String}) > 0) AS hits`
+       countIf(` + sessionsHitExpr + `) AS hits`
 
 // SessionRow is one session of the list.
 type SessionRow struct {
@@ -178,7 +176,8 @@ type SessionGuard struct {
 // the client session and the first and last time. Not in the JSON: the client session is a hash that stays in the store.
 type sessionKey struct {
 	grp, ingress, pact, cs string
-	from, to               int64 // nanoseconds
+	from, to               int64  // nanoseconds
+	hash                   uint64 // of the four strings, from the first query of the list for provider, server and tool (sessionsDetailHashSQL)
 }
 
 type sessionPeriod struct {
@@ -454,13 +453,14 @@ func (a *Audit) sessionsList(w http.ResponseWriter, r *http.Request, _ Session) 
 	}
 	missing := false
 	if !csv { // the card's fields cost one more query, for the sessions of the page only; the CSV has the columns of the list query
-		if err := a.sessionsPage(r.Context(), grp, rows); err != nil { // the list is still useful: answer it without these fields
+		partial, err := a.sessionsPage(r.Context(), grp, rows)
+		if err != nil { // the list is still useful: answer it without these fields
 			slog.Error("sessions: card fields", "err", err)
-			missing = true
 			for i := range rows {
 				rows[i].clearCardFields()
 			}
 		}
+		missing = partial || err != nil // a row whose key is too long to send has none either
 	}
 	ans := SessionsAnswer{Period: sessionPeriod{From: from.Format(sessionTime), To: to.Format(sessionTime)}, By: by, Outcome: outcome, Limit: limit, Offset: offset,
 		HasMore: more, Since: since.Format(sessionTime), Filling: filling, CardFieldsMissing: missing, Sessions: rows}
@@ -479,8 +479,20 @@ func (a *Audit) sessionsList(w http.ResponseWriter, r *http.Request, _ Session) 
 		[]any{"group", "value", "start", "end", "steps", "model_calls", "tool_calls", "refused", "failed", "tokens", "servers", "models", "source", "input_tokens", "output_tokens", "ingress"}, table)
 }
 
-// sessions runs sessionsSQL. It asks for one row more than limit to tell if another page exists.
+// sessionsSettings are the limits of every query of the list: the sort and the grouping may use the disk after 64 MiB, and two threads read
+// the period (each thread holds its own blocks). Design 2.5 asks for it for server, tool and provider, which are not in the sort order of
+// the table; the others are in the same bounds.
+func sessionsSettings(comment string) clickhouse.Settings {
+	return clickhouse.Settings{"max_execution_time": 60, "log_comment": comment,
+		"max_bytes_before_external_sort": 64 << 20, "max_bytes_before_external_group_by": 64 << 20, "max_threads": 2,
+		"join_default_strictness": "ALL"} // the joins match every row of the other side: a profile with ANY would drop sessions
+}
+
+// sessions runs sessionsSQL (or, for provider, server and tool, sessionsWide). It asks for one row more than limit to tell if another page exists.
 func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, to time.Time, outcome, search string, sf sessionFilter, limit, offset int) ([]SessionRow, bool, error) {
+	if g.wide {
+		return a.sessionsWide(ctx, by, g, from, to, outcome, search, sf, limit, offset)
+	}
 	pact := "actor"
 	if g.actorGroup { // a group value that is empty is cut by actor
 		pact = "if(" + g.expr + " = '', actor, '')"
@@ -519,25 +531,34 @@ func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, t
 	if len(conds) > 0 {
 		having = "HAVING " + strings.Join(conds, " AND ")
 	}
-	cuts, sid, join, asof := sessionsCutsASOF, sessionsSidASOF, sessionsJoinASOF, sessionsOnASOF
-	if g.wide {
-		cuts, sid, join, asof = sessionsCutsArrays, sessionsSidArrays, sessionsJoinArrays, ""
-	}
-	query := strings.NewReplacer("{cuts}", cuts, "{sid}", sid, "{join}", join, "{asof}", asof, "{grp}", g.expr, "{pact}", pact, "{having}", having, "{hits}", hits, "{cols}", cols, "{stepwhere}", "").Replace(sessionsSQL)
+	query := strings.NewReplacer("{cuts}", sessionsCutsASOF, "{sid}", sessionsSidASOF, "{join}", sessionsJoinASOF, "{asof}", sessionsOnASOF, "{grp}", g.expr, "{pact}", pact, "{having}", having, "{hits}", hits, "{cols}", cols, "{stepwhere}", "").Replace(sessionsSQL)
 	params := clickhouse.Parameters{"gap": strconv.Itoa(sessionGapSeconds), "from": chStamp(from), "to": chStamp(to), "limit": strconv.Itoa(limit + 1), "offset": strconv.Itoa(offset)}
 	if search != "" {
 		params["q"] = chString(search)
 	}
 	sf.params(params)
-	// The window functions sort the period; the sort and the grouping may use the disk after 64 MiB, and two threads read the period (each thread holds its own blocks) (design 2.5 asks for it for
-	// server, tool and provider, which are not in the sort order of the table; the others are in the same bounds).
-	settings := clickhouse.Settings{"max_execution_time": 60, "log_comment": "ambit-sessions-list",
-		"max_bytes_before_external_sort": 64 << 20, "max_bytes_before_external_group_by": 64 << 20, "max_threads": 2}
-	rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(params), clickhouse.WithSettings(settings)), query)
+	rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(params), clickhouse.WithSettings(sessionsSettings("ambit-sessions-list"))), query)
 	if err != nil {
 		return nil, false, err
 	}
 	defer rows.Close()
+	out, err := scanSessions(rows, by, search != "")
+	if err != nil {
+		return nil, false, err
+	}
+	more := len(out) > limit
+	if more {
+		out = out[:limit]
+	}
+	return out, more, nil
+}
+
+// scanSessions reads the rows of sessionsSQL (or of sessionsDetailSQL, which has the same columns); withHits says the query also has the hits column.
+func scanSessions(rows interface {
+	Next() bool
+	Scan(...any) error
+	Err() error
+}, by string, withHits bool) ([]SessionRow, error) {
 	out := []SessionRow{}
 	for rows.Next() {
 		var s SessionRow
@@ -546,11 +567,11 @@ func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, t
 		var hitsN uint64
 		dst := []any{&s.Value, &s.ActorKind, &actor, &start, &end, &s.Steps, &s.ModelCalls, &s.ToolCalls, &s.Refused, &s.Failed, &s.InputTokens, &s.OutputTokens, &s.Servers, &s.Models, &s.Source,
 			&s.key.ingress, &s.key.pact, &s.key.cs}
-		if search != "" {
+		if withHits {
 			dst = append(dst, &hitsN)
 		}
 		if err := rows.Scan(dst...); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		s.Group, s.Start, s.End = by, start.UTC().Format(sessionTime), end.UTC().Format(sessionTime)
 		s.Address = SessionAddress(by, s.Value, start)
@@ -560,14 +581,255 @@ func (a *Audit) sessions(ctx context.Context, by string, g sessionGroup, from, t
 		s.Guard, s.Calls = &SessionGuard{}, make([]uint64, sessionBuckets)
 		out = append(out, s)
 	}
-	if err := rows.Err(); err != nil {
+	return out, rows.Err()
+}
+
+// sessionsWideSQL is the first step of the list for provider, server and tool (see sessionsWide): the key, the first and the last
+// time of every session, for the sessions that pass the filters, newest first. It reads six columns (and the ones the filters need)
+// and keeps no state for each session, only for each partition, which is the same grouping as sessionsSQL (the group value, the
+// entrance, the actor, the client session). A step with a client session ID is in the session of that ID: min and max of the time. The
+// steps without one are cut by the gap, in an array of the partition: rt holds their times, st sorted; d the gaps between neighbours;
+// ss the times at which a session starts (the first step and each step more than {gap} seconds after the one before it) and ee the
+// times at which it ends (a step that the next one is more than {gap} seconds after, or the last): two arrays of the same length, one
+// row for each session after ARRAY JOIN. This is the same rule as the cuts of sessionsSQL (a gap of exactly {gap} seconds is no cut).
+// A filter on the sessions (the outcome, the search text) needs a count of the steps that pass it in each session: {fsel} adds, for
+// each filter, the flags of the steps in the same order as st, their running sum cf, and the difference of the running sum at the end
+// and before the start of each session (c); {fjoin} and {fwhere} keep the sessions that have at least one such step. An array of a
+// partition is as long as the steps of one actor with one tool in the period, and nothing in a lambda uses a whole array, so the memory
+// does not grow with the number of cuts (an agent that runs every hour: 720 sessions in 30 days).
+const sessionsWideSQL = `SELECT grp, ingress, pact, cs, s_start, s_end, cityHash64(toString(grp), toString(ingress), toString(pact), toString(cs)) AS h
+FROM (
+  {fwith}SELECT {grp} AS grp, ingress, actor AS pact, client_session AS cs, min(ts) AS mn, max(ts) AS mx,
+         groupArrayIf(toUnixTimestamp64Nano(ts), client_session = '') AS rt, arraySort(rt) AS st, arrayDifference(st) AS d,
+         arraySlice(arrayPushBack(d, toInt64({gap:UInt32} * 1000000000) + 1), 2) AS dn,
+         arrayConcat(arrayFilter((x, di, i) -> i = 1 OR di > {gap:UInt32} * 1000000000, st, d, arrayEnumerate(st)), if(cs != '', [toUnixTimestamp64Nano(mn)], [])) AS ss,
+         arrayConcat(arrayFilter((x, dj) -> dj > {gap:UInt32} * 1000000000, st, dn), if(cs != '', [toUnixTimestamp64Nano(mx)], [])) AS ee{fsel}
+  FROM ` + stepsTable + `
+  WHERE ts >= {from:DateTime64(9, 'UTC')} AND ts < {to:DateTime64(9, 'UTC')}
+  GROUP BY grp, ingress, pact, cs)
+ARRAY JOIN ss AS s_start, ee AS s_end{fjoin}
+{fwhere}
+ORDER BY s_end DESC, s_start DESC, grp ASC, pact ASC, ingress ASC, cs ASC
+LIMIT {limit:UInt32} OFFSET {offset:UInt32}`
+
+// sessionsWideFilter is the part of sessionsWideSQL for one filter (flag is the condition on one step). The steps of the client sessions are summed.
+const sessionsWideFilter = `,
+         groupArrayIf(toUInt8(%[2]s), client_session = '') AS rf%[1]d, sum(toUInt8(%[2]s)) AS tf%[1]d, arrayCumSum(arraySort((f, t) -> t, rf%[1]d, rt)) AS cf%[1]d,
+         arrayConcat(arrayMap((e, b) -> toUInt64(e - b), arrayFilter((x, dj) -> dj > {gap:UInt32} * 1000000000, cf%[1]d, dn),
+                     arrayFilter((x, di, i) -> i = 1 OR di > {gap:UInt32} * 1000000000, arraySlice(arrayPushFront(cf%[1]d, 0), 1, length(cf%[1]d)), d, arrayEnumerate(st))),
+                     if(cs != '', [tf%[1]d], [])) AS c%[1]d`
+
+// sessionsDetailSQL is the second step of the list for provider, server and tool: the sums of sessionsSQL for the sessions that the
+// first step found, in the order of the page (the {page} parameter: one tuple of index, group value, entrance, actor, client session, first and last
+// time in nanoseconds for each session), with the same columns as sessionsSQL. Each session is read for its own time and its own actor, so the sort
+// order (actor, ts) of the table finds it (like sessionsPageSQL): the cost grows with the sessions of the page, not with the period.
+const sessionsDetailSQL = `WITH pg AS (
+  SELECT t.1 AS i, t.2 AS grp, t.3 AS ingress, t.4 AS pact, t.5 AS cs, t.6 AS s_ns, t.7 AS e_ns
+  FROM (SELECT arrayJoin({page:Array(Tuple(UInt32, String, String, String, String, Int64, Int64))}) AS t)
+)
+SELECT pg.grp, ` + sessionsDetailSums + `, pg.ingress AS ing, pg.pact AS pa, pg.cs AS cs
+FROM (SELECT ` + sessionsDetailCols + `, {grp} AS grp
+      FROM ` + stepsTable + `
+      WHERE {swhere}) AS s
+INNER JOIN pg ON s.grp = pg.grp AND s.ingress = pg.ingress AND s.actor = pg.pact AND s.client_session = pg.cs
+WHERE s.tns >= pg.s_ns AND s.tns <= pg.e_ns
+GROUP BY pg.i, pg.grp, pg.ingress, pg.pact, pg.cs
+ORDER BY pg.i`
+
+// sessionsDetailHashSQL is sessionsDetailSQL for the sessions whose key is too long to send (keyRun): the page has the index, the hash of the
+// key (which the first query computed) and the time, and the steps are matched by the same hash of their own group value, entrance, actor and
+// client session; the strings are read from the steps. The conditions on the steps ({swhere}) still bound the time (and the actor, when it is short).
+const sessionsDetailHashSQL = `WITH pg AS (
+  SELECT t.1 AS i, t.2 AS h, t.3 AS s_ns, t.4 AS e_ns
+  FROM (SELECT arrayJoin({page:Array(Tuple(UInt32, UInt64, Int64, Int64))}) AS t)
+)
+SELECT any(toString(s.grp)), ` + sessionsDetailSums + `, any(toString(s.ingress)) AS ing, any(s.actor) AS pa, any(s.client_session) AS cs
+FROM (SELECT ` + sessionsDetailCols + `, {grp} AS grp, cityHash64(toString(grp), toString(ingress), toString(actor), toString(client_session)) AS h
+      FROM ` + stepsTable + `
+      WHERE {swhere}) AS s
+INNER JOIN pg ON s.h = pg.h
+WHERE s.tns >= pg.s_ns AND s.tns <= pg.e_ns
+GROUP BY pg.i
+ORDER BY pg.i`
+
+// The sums and the columns of the steps that sessionsDetailSQL and sessionsDetailHashSQL share.
+const (
+	sessionsDetailSums = `argMin(s.actor_kind, s.ts) AS kind_of, min(s.actor) AS actor_min, min(s.ts) AS started, max(s.ts) AS ended, count() AS steps,
+       countIf(s.kind = 'llm') AS model_calls, countIf(s.kind = 'mcp') AS tool_calls,
+       countIf(s.outcome = 'refused') AS refused, countIf(s.outcome = 'failed') AS failed,
+       sum(s.input_tokens) AS tokens_in, sum(s.output_tokens) AS tokens_out,
+       groupUniqArrayIf(3)(s.server, s.server != '') AS servers, groupUniqArrayIf(3)(s.model, s.model != '') AS models,
+       argMin(s.session_source, s.ts) AS source`
+	sessionsDetailCols = `ts, toUnixTimestamp64Nano(ts) AS tns, actor, actor_kind, ingress, client_session, session_source, kind, model, server, outcome, input_tokens, output_tokens`
+)
+
+// A detail query (and the query of the card fields) sends the keys of its sessions as one parameter of the HTTP request, and writes the
+// conditions on their actors in its text. ClickHouse refuses a parameter over 128 KiB (http_max_field_value_size, counted on the value as the URL
+// has it: every quote and backslash is two characters in the tuple and each of them three more in the URL, a letter outside ASCII is up to nine)
+// and a query text over 256 KiB (max_query_size). So the keys of a page are sent in as many queries as the budgets below ask for, and a key that
+// is over a budget alone (a tool name of 100 KiB) goes by its hash (sessionsDetailHashSQL), or, for the card fields, has none.
+const (
+	sessionsDetailChunk    = sessionsMaxLimit // sessions of one detail query at most: a page of the JSON list; the CSV (10,000 sessions) is read in pages
+	sessionsParamBytes     = 96 << 10         // the page parameter, URL-encoded
+	sessionsQueryBytes     = 128 << 10        // the text of the conditions on the steps
+	sessionsHashActor      = 4 << 10          // an actor longer than this is not in the conditions of a hashed key (its steps are read for the time only)
+	sessionsDetailParallel = 3                // detail queries of one list that run at the same time
+)
+
+// keyTuple is the tuple of one session in the page parameter.
+func keyTuple(i int, k sessionKey) string {
+	return fmt.Sprintf("(%d,%s,%s,%s,%s,%d,%d)", i, chQuote(k.grp), chQuote(k.ingress), chQuote(k.pact), chQuote(k.cs), k.from, k.to)
+}
+
+// keyCost is what a key adds to the page parameter as the URL has it (the tuple and its comma) and to the text of the query.
+func keyCost(k sessionKey) (param, text int) {
+	return len(url.QueryEscape(keyTuple(0, k))) + len("%2C") + 3, len(chQuote(k.pact)) + 200
+}
+
+// keyRun is how many of the first keys one query takes (at most max, at least one), and whether they are hashed: a key that is over a budget by
+// itself is hashed, with the keys of its kind that follow it; the others are taken while the budgets hold.
+func keyRun(keys []sessionKey, max int) (n int, hashed bool) {
+	big := func(k sessionKey) bool {
+		p, q := keyCost(k)
+		return p > sessionsParamBytes || q > sessionsQueryBytes
+	}
+	if big(keys[0]) {
+		for n = 1; n < len(keys) && n < max && big(keys[n]); n++ {
+		}
+		return n, true
+	}
+	param, text := 0, 0
+	for i, k := range keys {
+		p, q := keyCost(k)
+		if i >= max || param+p > sessionsParamBytes || text+q > sessionsQueryBytes {
+			return i, false
+		}
+		param, text = param+p, text+q
+	}
+	return len(keys), false
+}
+
+// sessionsWide is the list for provider, server and tool: two queries, so that the sums (the servers, the models, the tokens) are not kept for every
+// session of the period but are made only for the sessions of the page. The first finds the sessions (sessionsWideSQL), the second sums them
+// (sessionsDetailSQL). It asks for one row more than limit to tell if another page exists.
+func (a *Audit) sessionsWide(ctx context.Context, by string, g sessionGroup, from, to time.Time, outcome, search string, sf sessionFilter, limit, offset int) ([]SessionRow, bool, error) {
+	var flags []string // what a step must have for the session to be listed (the filters are on the session: they never change where it starts or ends)
+	// A step filter (server, tool, model, reason) holds when ONE step has all of them and the outcome (the same rule as sessions).
+	if cond := sf.cond(outcome); cond != "" {
+		flags = append(flags, cond)
+	} else if outcome == "refused" {
+		flags = append(flags, "outcome = 'refused'")
+	} else if outcome == "failed" {
+		flags = append(flags, "outcome = 'failed'")
+	}
+	if search != "" {
+		flags = append(flags, sessionsHitExpr)
+	}
+	var fsel, fjoin, fwhere []string
+	for i, f := range flags {
+		fsel = append(fsel, fmt.Sprintf(sessionsWideFilter, i, f))
+		fjoin = append(fjoin, fmt.Sprintf("c%[1]d AS f%[1]d", i))
+		fwhere = append(fwhere, fmt.Sprintf("f%d > 0", i))
+	}
+	if len(flags) > 0 {
+		fjoin[0] = ", " + fjoin[0]
+		fwhere[0] = "WHERE " + fwhere[0]
+	}
+	fwith := ""
+	if sf.Reason != "" { // the reason is computed from the columns of the step; the filter reads it by this name
+		fwith = "WITH " + stepReasonSQL + " AS reason "
+	}
+	query := strings.NewReplacer("{fwith}", fwith, "{grp}", g.expr, "{fsel}", strings.Join(fsel, ""), "{fjoin}", strings.Join(fjoin, ", "), "{fwhere}", strings.Join(fwhere, " AND ")).Replace(sessionsWideSQL)
+	params := clickhouse.Parameters{"gap": strconv.Itoa(sessionGapSeconds), "from": chStamp(from), "to": chStamp(to), "limit": strconv.Itoa(limit + 1), "offset": strconv.Itoa(offset)}
+	if search != "" {
+		params["q"] = chString(search)
+	}
+	sf.params(params)
+	res, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(params), clickhouse.WithSettings(sessionsSettings("ambit-sessions-list"))), query)
+	if err != nil {
 		return nil, false, err
 	}
-	more := len(out) > limit
+	defer res.Close()
+	var keys []sessionKey
+	for res.Next() {
+		var k sessionKey
+		var start, end int64
+		if err := res.Scan(&k.grp, &k.ingress, &k.pact, &k.cs, &start, &end, &k.hash); err != nil {
+			return nil, false, err
+		}
+		k.from, k.to = start, end
+		keys = append(keys, k)
+	}
+	if err := res.Err(); err != nil {
+		return nil, false, err
+	}
+	more := len(keys) > limit
 	if more {
-		out = out[:limit]
+		keys = keys[:limit]
+	}
+	// The queries for the sums run sessionsDetailParallel at a time (the CSV of 10,000 sessions is 50 of them or more: one after the other they took
+	// 5 s of the 9 s of the list by tool); each uses about 30 MiB. A session that a query does not find (its steps are gone, for example by the
+	// retention between the two queries) is left out.
+	type run struct {
+		lo, hi int
+		hashed bool
+	}
+	var runs []run
+	for lo := 0; lo < len(keys); {
+		n, hashed := keyRun(keys[lo:], sessionsDetailChunk)
+		runs = append(runs, run{lo, lo + n, hashed})
+		lo += n
+	}
+	parts := make([][]SessionRow, len(runs))
+	eg, ectx := errgroup.WithContext(ctx) // the first error is kept, then the others are cancelled: the error that is returned is the real one
+	eg.SetLimit(sessionsDetailParallel)
+	for i, r := range runs {
+		eg.Go(func() error {
+			rows, err := a.sessionsDetail(ectx, by, g, keys[r.lo:r.hi], r.hashed)
+			if err != nil {
+				return err
+			}
+			parts[i] = rows
+			return nil
+		})
+	}
+	if err := eg.Wait(); err != nil {
+		return nil, false, err
+	}
+	out := make([]SessionRow, 0, len(keys))
+	for _, rows := range parts {
+		out = append(out, rows...)
 	}
 	return out, more, nil
+}
+
+// sessionsDetail runs sessionsDetailSQL for the sessions of keys (as many as keyRun says), or sessionsDetailHashSQL when hashed: the rows of the
+// list, in the order of keys.
+func (a *Audit) sessionsDetail(ctx context.Context, by string, g sessionGroup, keys []sessionKey, hashed bool) ([]SessionRow, error) {
+	var tuples, sconds []string
+	sql := sessionsDetailSQL
+	if hashed {
+		sql = sessionsDetailHashSQL
+		short := slices.Clone(keys)
+		tuples = make([]string, len(keys))
+		for i, k := range keys {
+			tuples[i] = fmt.Sprintf("(%d,%d,%d,%d)", i, k.hash, k.from, k.to)
+			if len(k.pact) > sessionsHashActor {
+				short[i].pact = ""
+			}
+		}
+		_, sconds = pageKeys(short, g)
+	} else {
+		tuples, sconds = pageKeys(keys, g)
+	}
+	query := strings.NewReplacer("{grp}", g.expr, "{swhere}", strings.Join(sconds, " OR ")).Replace(sql)
+	params := clickhouse.Parameters{"page": "[" + strings.Join(tuples, ",") + "]"}
+	res, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(params), clickhouse.WithSettings(sessionsSettings("ambit-sessions-detail"))), query)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Close()
+	return scanSessions(res, by, false)
 }
 
 // sessionsPageSeconds is the longest the query of the card fields may run. The fields are extra: when the query takes longer (a session
@@ -614,34 +876,65 @@ LEFT JOIN g ON s.call_id = g.id AND s.email = g.who
 WHERE s.tns >= pg.s_ns AND s.tns <= pg.e_ns
 GROUP BY pg.i`
 
-// sessionsPage fills the card fields of the rows (see sessionsPageSQL). A session that the query does not find (its steps are
-// gone, for example by the retention between the two queries) keeps zeros.
-func (a *Audit) sessionsPage(ctx context.Context, g sessionGroup, rows []SessionRow) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	pact := "actor"
-	if g.actorGroup {
-		pact = "if(" + g.expr + " = '', actor, '')"
-	}
-	tuples := make([]string, len(rows))
-	var sconds []string // the steps: one condition for each session that has an actor of its cut; the others are ranges of time that merge
-	var open, guard []span
-	for i, r := range rows {
-		tuples[i] = fmt.Sprintf("(%d,%s,%s,%s,%s,%d,%d)", i, chQuote(r.key.grp), chQuote(r.key.ingress), chQuote(r.key.pact), chQuote(r.key.cs), r.key.from, r.key.to)
+// pageKeys is what the queries for the sessions of one page (sessionsPageSQL, sessionsDetailSQL) share: the {page} parameter, one tuple for each
+// session, and the conditions on the steps: one for each session that has an actor of its cut (or whose group value is the actor), the others
+// are ranges of time that merge.
+func pageKeys(keys []sessionKey, g sessionGroup) (tuples, sconds []string) {
+	tuples = make([]string, len(keys))
+	var open []span
+	for i, k := range keys {
+		tuples[i] = keyTuple(i, k)
 		switch { // the actor of the session, when the group or the cut says it: the sort order (actor, ts) then finds the session's steps
 		case g.expr == "actor":
-			sconds = append(sconds, "(actor = "+chQuote(r.key.grp)+" AND "+span{r.key.from, r.key.to}.sql("ts", "<=")+")")
-		case r.key.pact != "":
-			sconds = append(sconds, "(actor = "+chQuote(r.key.pact)+" AND "+span{r.key.from, r.key.to}.sql("ts", "<=")+")")
+			sconds = append(sconds, "(actor = "+chQuote(k.grp)+" AND "+span{k.from, k.to}.sql("ts", "<=")+")")
+		case k.pact != "":
+			sconds = append(sconds, "(actor = "+chQuote(k.pact)+" AND "+span{k.from, k.to}.sql("ts", "<=")+")")
 		default:
-			open = append(open, span{r.key.from, r.key.to})
+			open = append(open, span{k.from, k.to})
 		}
-		guard = append(guard, span{r.key.from - int64(time.Minute), r.key.to + int64(guardRecordLag)})
 	}
 	for _, sp := range mergeSpans(open) {
 		sconds = append(sconds, "("+sp.sql("ts", "<=")+")")
 	}
+	return tuples, sconds
+}
+
+// sessionsPage fills the card fields of the rows (see sessionsPageSQL) in as many queries as the size of their keys asks for (keyRun). A row
+// whose key is too long to send has no card fields (they are cleared) and partial is true; the others are filled. A session that the query
+// does not find (its steps are gone, for example by the retention between the two queries) keeps zeros.
+func (a *Audit) sessionsPage(ctx context.Context, g sessionGroup, rows []SessionRow) (partial bool, err error) {
+	for len(rows) > 0 {
+		keys := make([]sessionKey, len(rows))
+		for i := range rows {
+			keys[i] = rows[i].key
+		}
+		n, tooLong := keyRun(keys, sessionsMaxLimit)
+		if tooLong {
+			for i := range rows[:n] {
+				rows[i].clearCardFields()
+			}
+			partial = true
+		} else if err := a.sessionsPageChunk(ctx, g, rows[:n]); err != nil {
+			return partial, err
+		}
+		rows = rows[n:]
+	}
+	return partial, nil
+}
+
+// sessionsPageChunk runs sessionsPageSQL for the rows, which keyRun said fit one query.
+func (a *Audit) sessionsPageChunk(ctx context.Context, g sessionGroup, rows []SessionRow) error {
+	pact := "actor"
+	if g.actorGroup {
+		pact = "if(" + g.expr + " = '', actor, '')"
+	}
+	keys := make([]sessionKey, len(rows))
+	var guard []span
+	for i, r := range rows {
+		keys[i] = r.key
+		guard = append(guard, span{r.key.from - int64(time.Minute), r.key.to + int64(guardRecordLag)})
+	}
+	tuples, sconds := pageKeys(keys, g)
 	var gconds []string
 	for _, sp := range mergeSpans(guard) {
 		gconds = append(gconds, "("+sp.sql("Timestamp", "<")+")")

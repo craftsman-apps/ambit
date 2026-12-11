@@ -12,6 +12,7 @@ import (
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	authzv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -81,6 +82,15 @@ func TestExpiryRunsWithTheConsolesRole(t *testing.T) {
 			kube, err := kubernetes.NewForConfig(asConsole)
 			if err != nil {
 				t.Fatal(err)
+			}
+			// The API server's RBAC authorizer learns a new Role a moment after it is created. Wait until it allows the service account, so a
+			// first call does not fail with "role not found". After 15 s go on: the real call then shows the real error.
+			for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+				r, err := kube.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authzv1.SelfSubjectAccessReview{Spec: authzv1.SelfSubjectAccessReviewSpec{
+					ResourceAttributes: &authzv1.ResourceAttributes{Namespace: ns, Verb: "create", Resource: "secrets"}}}, metav1.CreateOptions{})
+				if err == nil && r.Status.Allowed {
+					break
+				}
 			}
 			keys := &CaptureKeys{Kube: kube, Namespace: ns}
 			must(keys.Provision(ctx, "cw-old"))

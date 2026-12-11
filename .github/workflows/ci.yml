@@ -472,7 +472,7 @@ jobs:
     needs: [changes, image]
     if: needs.changes.outputs.cli_kind == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Docker Hub images come through mirror.gcr.io on this job's kind nodes too (#323; the e2e job sets it in its kind
@@ -508,6 +508,12 @@ jobs:
           HELM4: "${{ runner.temp }}/helm4/helm"
           CLI_PREVIOUS: "0.4.0"
         run: test/cli-install.sh  # prints the cluster's pods itself on a failure
+      # Issue 780: the Pod Security level and the three workload account policies, on a new cluster: Ambit 0.7.1 by Helm, then ambit upgrade;
+      # then ambit install. Each refusal, an MCP server start, the LLM router scaling and a restart of every component.
+      - name: test/workload-accounts.sh (0.7.1 upgraded, fresh install, refusals, MCP server, router, restarts)
+        env:
+          WA_ARCHIVES: "${{ runner.temp }}/images.tar ${{ runner.temp }}/thirdparty/agentgateway.tar"
+        run: test/workload-accounts.sh  # prints the cluster's pods itself on a failure
 
   # Spec D2 3.1.1: the files of ambit init --gitops argocd on Argo CD on kind; the console must become Ready. The
   # repository is served from the runner, so no GitHub repository or App is needed. Release charts and images.

@@ -564,3 +564,25 @@ func markMissingLine(ctx context.Context, e *Env, all map[string]any, verr error
 	}
 	return Line{Status: Pass, Message: fmt.Sprintf("%s: 0", what)}
 }
+
+// P13: the release namespace has a Pod Security level that refuses privileged pods and host settings. The CLI sets baseline
+// when the namespace has none (Helm only: kubectl label); a person's own level stays, so this says which level is there.
+func p13PodSecurity(ctx context.Context, e *Env) Result {
+	src := "namespace " + e.Namespace
+	cur, err := e.Kube.CoreV1().Namespaces().Get(ctx, e.Namespace, metav1.GetOptions{})
+	if err != nil {
+		return unknownFor(err, "get", "namespaces", "", src)
+	}
+	level, ok := cur.Labels[kube.PodSecurityLabel]
+	fix := fmt.Sprintf("kubectl label namespace %s %s=%s", e.Namespace, kube.PodSecurityLabel, kube.PodSecurityLevel)
+	if !ok {
+		return res(Warn, src, "the namespace has no Pod Security level: pods with host settings are not refused by the API server").next(fix)
+	}
+	if risk := kube.PodSecurityRisk(level); risk != "" {
+		if level == "privileged" {
+			return res(Warn, src, "%s", risk).next("use baseline or restricted (" + fix + " --overwrite) unless pods of your own need privileged")
+		}
+		return res(Warn, src, "%s", risk).next("correct the label: " + fix + " --overwrite")
+	}
+	return res(Pass, src, "the Pod Security level is %s", level)
+}

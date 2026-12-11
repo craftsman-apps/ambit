@@ -204,6 +204,8 @@ gotest() {
   local db=$1 re=$2; shift 2
   kubectl -n "$NS" exec "$CH_POD" -- sh -c "cd /tmp && env AMBIT_TEST_CLICKHOUSE_ADDR=127.0.0.1:8123 AMBIT_TEST_CLICKHOUSE_USER=ambit AMBIT_TEST_CLICKHOUSE_PASSWORD=\"\$CLICKHOUSE_PASSWORD\" AMBIT_TEST_OTEL_LOGS_DDL=/tmp/otel_logs.sql $* ./console.test -test.run '$re' -test.v -test.timeout 90m"
 }
+# On a failed go test: the lines that name the failing tests and their messages (they are far above the end of a long output), then the last 30 lines.
+gofail() { printf '%s\n' "$1" | grep -E -- '--- FAIL|_test\.go:[0-9]+:|^panic' | head -40; printf '%s\n' "$1" | tail -30; }
 command -v go >/dev/null || fail "3 needs go on the PATH"
 arch=$(kubectl -n "$NS" exec "$CH_POD" -- uname -m); case $arch in aarch64) arch=arm64 ;; x86_64) arch=amd64 ;; esac
 GOOS=linux GOARCH=$arch CGO_ENABLED=0 go test -c -o "$W/console.test" ./internal/console || fail "3 cannot build the console tests"
@@ -211,37 +213,37 @@ ch "SHOW CREATE TABLE otel.otel_logs FORMAT TSVRaw" > "$W/otel_logs.sql"
 kubectl -n "$NS" exec -i "$CH_POD" -- sh -c 'cat > /tmp/console.test && chmod +x /tmp/console.test' < "$W/console.test"
 kubectl -n "$NS" exec -i "$CH_POD" -- sh -c 'cat > /tmp/otel_logs.sql' < "$W/otel_logs.sql"
 scratch savings_test
-out=$(gotest savings_test '^TestSummariesOnClickHouse$' 2>&1) || { echo "$out" | tail -30; fail "3 summary views on ClickHouse"; }
+out=$(gotest savings_test '^TestSummariesOnClickHouse$' 2>&1) || { gofail "$out"; fail "3 summary views on ClickHouse"; }
 grep -q -- "--- PASS: TestSummariesOnClickHouse" <<<"$out" || fail "3 test did not run: $(tail -5 <<<"$out")"
 scratch savings_since
-out=$(gotest savings_since '^TestSinceIsTheViewCreationDay$' 2>&1) || { echo "$out" | tail -30; fail "3 since / Usage on the creation day"; }
+out=$(gotest savings_since '^TestSinceIsTheViewCreationDay$' 2>&1) || { gofail "$out"; fail "3 since / Usage on the creation day"; }
 grep -q -- "--- PASS: TestSinceIsTheViewCreationDay" <<<"$out" || fail "3 since test did not run: $(tail -5 <<<"$out")"
 scratch audit_compress
-out=$(gotest audit_compress '^TestAuditCompressionOnClickHouse$' 2>&1) || { echo "$out" | tail -30; fail "3 Audit compression join on ClickHouse"; }
+out=$(gotest audit_compress '^TestAuditCompressionOnClickHouse$' 2>&1) || { gofail "$out"; fail "3 Audit compression join on ClickHouse"; }
 grep -q -- "--- PASS: TestAuditCompressionOnClickHouse" <<<"$out" || fail "3 Audit compression test did not run: $(tail -5 <<<"$out")"
 # #494: the usage summary table and the Usage endpoints; their counts equal Audit's for many filters.
 scratch usage_summary; scratch usage_missing
-out=$(gotest usage_summary '^TestUsageSummaryOnClickHouse$' 2>&1) || { echo "$out" | tail -30; fail "3 usage summary on ClickHouse"; }
+out=$(gotest usage_summary '^TestUsageSummaryOnClickHouse$' 2>&1) || { gofail "$out"; fail "3 usage summary on ClickHouse"; }
 grep -q -- "--- PASS: TestUsageSummaryOnClickHouse" <<<"$out" || fail "3 usage summary test did not run: $(tail -5 <<<"$out")"
-out=$(gotest usage_missing '^TestUsageSummaryFallbackOnClickHouse$' 2>&1) || { echo "$out" | tail -30; fail "3 usage summary fallback on ClickHouse"; }
+out=$(gotest usage_missing '^TestUsageSummaryFallbackOnClickHouse$' 2>&1) || { gofail "$out"; fail "3 usage summary fallback on ClickHouse"; }
 grep -q -- "--- PASS: TestUsageSummaryFallbackOnClickHouse" <<<"$out" || fail "3 usage fallback test did not run: $(tail -5 <<<"$out")"
 # #565: a refusal by ambit-guard counts as refused and a withheld result as failed, in Usage and in Audit alike.
 scratch usage_guard
-out=$(gotest usage_guard '^TestUsageCountsGuardRefusalsLikeAudit$' 2>&1) || { echo "$out" | tail -30; fail "3 guard refusals in Usage and Audit on ClickHouse"; }
+out=$(gotest usage_guard '^TestUsageCountsGuardRefusalsLikeAudit$' 2>&1) || { gofail "$out"; fail "3 guard refusals in Usage and Audit on ClickHouse"; }
 grep -q -- "--- PASS: TestUsageCountsGuardRefusalsLikeAudit" <<<"$out" || fail "3 guard refusal test did not run: $(tail -5 <<<"$out")"
 
 # #565: the usage view is replaced when its rules change (a cluster that has the view from an older console).
 scratch usage_view_replace
-out=$(gotest usage_view_replace '^TestUsageViewIsReplacedWhenItsRulesChange$' 2>&1) || { echo "$out" | tail -30; fail "3 replacing the usage summary view on ClickHouse"; }
+out=$(gotest usage_view_replace '^TestUsageViewIsReplacedWhenItsRulesChange$' 2>&1) || { gofail "$out"; fail "3 replacing the usage summary view on ClickHouse"; }
 grep -q -- "--- PASS: TestUsageViewIsReplacedWhenItsRulesChange" <<<"$out" || fail "3 usage view replacement test did not run: $(tail -5 <<<"$out")"
 
 # #407: the last use and the tools used of agents (GET /api/usage/agents).
 scratch agent_use
-out=$(gotest agent_use '^TestAgentUseOnClickHouse$' 2>&1) || { echo "$out" | tail -30; fail "3 agent use on ClickHouse"; }
+out=$(gotest agent_use '^TestAgentUseOnClickHouse$' 2>&1) || { gofail "$out"; fail "3 agent use on ClickHouse"; }
 grep -q -- "--- PASS: TestAgentUseOnClickHouse" <<<"$out" || fail "3 agent use test did not run: $(tail -5 <<<"$out")"
 # 080 P2: the steps table and the Sessions API (the list, the replay, the session rules, the backfill) on this ClickHouse.
 scratch steps_test
-out=$(gotest steps_test '^TestSteps' 2>&1) || { echo "$out" | tail -30; fail "3 steps table and Sessions API on ClickHouse"; }
+out=$(gotest steps_test '^TestSteps' 2>&1) || { gofail "$out"; fail "3 steps table and Sessions API on ClickHouse"; }
 grep -q -- "--- PASS: TestStepsSessionRules" <<<"$out" || fail "3 steps tests did not run: $(tail -5 <<<"$out")"
 # 080 P4: the Tool health and Most refused cards (counts equal Usage; a Most refused row opens a list with the same number of sessions).
 scratch tool_health
@@ -249,8 +251,11 @@ out=$(gotest tool_health '^TestCards' 2>&1) || { echo "$out" | tail -30; fail "3
 grep -q -- "--- PASS: TestCardsToolHealthEqualsUsage" <<<"$out" || fail "3 card tests did not run: $(tail -5 <<<"$out")"
 # 080 W6: evidence.retention reaches every table, also for stored rows (#745, #765).
 scratch retention_test
-out=$(gotest retention_test '^TestRetention' 2>&1) || { echo "$out" | tail -30; fail "3 retention of stored rows on ClickHouse"; }
+out=$(gotest retention_test '^TestRetention' 2>&1) || { gofail "$out"; fail "3 retention of stored rows on ClickHouse"; }
 grep -q -- "--- PASS: TestRetentionShorterRemovesOldRows" <<<"$out" || fail "3 retention tests did not run: $(tail -5 <<<"$out")"
+# #774: this test must have run and passed (a skip is not enough); its last line is shown.
+grep -q -- "--- PASS: TestRetentionLongerCancelsALaterDelete" <<<"$out" || fail "3 the test of a delete that is not done did not run or did not pass: $(tail -5 <<<"$out")"
+grep -- "ok: the unfinished delete" <<<"$out" | sed 's/^ *//'
 pass "3 summary views: equal to the Usage query, one all-groups row, router rows, guard records leave Audit unchanged; compression records annotate their own Audit row (ClickHouse $(ch 'SELECT version()'))"
 
 # 4 · query cost (slow; a few GB of disk): SAVINGS_BENCH=1
@@ -258,7 +263,7 @@ if [[ "${SAVINGS_BENCH:-}" == 1 ]]; then
   scratch savings_bench; scratch savings_bench_card; scratch steps_bench
   gotest savings_bench '^(TestQueryCost|TestSummaryCardinality)$' AMBIT_SAVINGS_BENCH=1 2>&1 | grep -E '^(--- |ok|FAIL|PASS)|seeded|rows|groups:' || true
   # the Sessions list and replay (design 2.5 limits) and the copy of the backfill; each seeds its own database (steps_bench)
-  gotest steps_bench '^TestSessionsQueryCost$' AMBIT_SAVINGS_BENCH=1 2>&1 | grep -E '^(--- |ok|FAIL|PASS)|RESULT|QUERYLOG|seeded|rows' || true
+  gotest steps_bench '^TestSessionsQueryCost$' AMBIT_SAVINGS_BENCH=1 2>&1 | grep -E '^(--- |ok|FAIL|PASS)|RESULT|QUERYLOG|seeded|rows|ERROR|_test\.go:[0-9]+: [A-Za-z]' || true
   gotest steps_bench '^TestStepsBackfillCost$' AMBIT_SAVINGS_BENCH=1 AMBIT_STEPS_BENCH_SEEDED=1 2>&1 | grep -E '^(--- |ok|FAIL|PASS)|RESULT' || true
   gotest steps_bench '^TestMostRefusedQueryCost$' AMBIT_SAVINGS_BENCH=1 AMBIT_STEPS_BENCH_SEEDED=1 2>&1 | grep -E '^(--- |ok|FAIL|PASS)|RESULT|QUERYLOG' || true
   ch "SYSTEM FLUSH LOGS" >/dev/null

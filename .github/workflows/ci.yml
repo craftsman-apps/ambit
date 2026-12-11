@@ -142,11 +142,19 @@ jobs:
       # which is how the Audit filters went untested in CI. So this step names the tests and fails if one did not report PASS.
       # The tests that need the collector's own table (savings, usage, evidence) run in the e2e steps (test/stepsavings.sh,
       # test/stepevidence.sh), where the collector creates it.
-      - name: Go tests on a real ClickHouse (Audit filters, outcome table, refusal reasons)
-        env: { AMBIT_TEST_CLICKHOUSE_ADDR: "127.0.0.1:8123" }
+      # TestCaptureCountersOnClickHouse needs the table of the collector with its text indexes on the keys and values of LogAttributes
+      # (internal/console/testdata/otel_logs.sql, the SHOW CREATE TABLE of the collector's table): on this ClickHouse a NOT IN subquery on
+      # a LogAttributes value failed there and not on a table without the indexes, so no lost call was ever counted. Refresh the file when the
+      # collector's schema changes (the e2e steps use the table the collector made itself).
+      - name: Go tests on a real ClickHouse (Audit filters, outcome table, refusal reasons, capture counters)
+        env:
+          AMBIT_TEST_CLICKHOUSE_ADDR: "127.0.0.1:8123"
+          AMBIT_TEST_CLICKHOUSE_USER: default
+          AMBIT_TEST_OTEL_LOGS_DDL: ${{ github.workspace }}/internal/console/testdata/otel_logs.sql
         run: |
           set -o pipefail
-          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestAuditPeriodOfOneNanosecondAgainstClickHouse"
+          curl -sSf http://127.0.0.1:8123/ --data-binary 'CREATE DATABASE IF NOT EXISTS capture_counters_test'
+          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestAuditPeriodOfOneNanosecondAgainstClickHouse TestCaptureCountersOnClickHouse"
           go test -count=1 -v -run "^($(echo $tests | tr ' ' '|'))\$" ./internal/console | tee /tmp/clickhouse-tests.log
           for t in $tests; do grep -q -- "--- PASS: $t " /tmp/clickhouse-tests.log || { echo "::error::$t did not run or did not pass"; exit 1; }; done
       - name: Result compression saves tokens (offline tokenizer)

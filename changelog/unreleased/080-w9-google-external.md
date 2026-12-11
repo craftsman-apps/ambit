@@ -1,1 +1,0 @@
-- The Google preset steps and [Presets](docs/presets.md) now also say that an External app can be published to In production for sessions longer than 7 days, and that Google may then require app verification for these scopes. The preset version of the five Google presets is 5.

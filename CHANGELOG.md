@@ -8,6 +8,251 @@ For upgrade steps in detail, read [docs/upgrading.md](docs/upgrading.md).
 
 Each pull request adds a file in changelog/unreleased/ (see its README); the release assembles them here.
 
+## 0.8.0 (2026-12-11)
+
+Ambit 0.8.0 adds the **Sessions** page with a replay of each session, **opt-in content capture**, a **notifications**
+webhook and an **OTLP copy of the audit records**. It also keeps session IDs out of the gateway pod log, limits what MCP
+server proxies can do in Ambit's namespaces, and makes a changed `evidence.retention` reach every table.
+**One promise changes: before, Ambit stored no content. Now it stores no content unless an admin turns on capture.**
+Capture is off by default. **Read the upgrade notes**: several behaviours change, and the first start of the new console
+can delete stored rows that are older than your retention. The agents, the public front door, OAuth sign-in, the
+injection guard and the Sessions API are still experimental.
+
+### What is new
+
+**Sessions and Replay**
+
+- **Evidence → Sessions** (admins) lists what each person, agent, key, model provider, MCP server or tool did in a period
+  (24 hours, 7 days or 30 days), one card for each session. A session is the calls of one actor on one entrance that
+  belong together: they carry the client's own session ID, or they are less than 30 minutes apart. Filters: the outcome
+  (refused or failed) and a search.
+- A card opens the **replay**: the steps of the session as a timeline, with the time, the model or tool, the outcome and
+  the reason when a call was refused, the time taken, the tokens, and the guard's marks (masking, withheld, injection,
+  compression). The address of a session can be pasted into a ticket and never holds a key.
+- Two cards for admins above the list: **Tool health** (tools with failed or slow calls) and **Most refused** (tools and
+  models that were refused most, with the reason, and a button to add a rule or request the app). They count whole UTC
+  days. The Tool health table on each MCP server page is not in 0.8.0; it comes in a 0.8.x patch.
+- New experimental endpoints `GET /api/sessions`, `GET /api/sessions/{group}/{value}/{start}`,
+  `GET /api/sessions/tool-health` and `GET /api/sessions/most-refused`, with CSV output. The console keeps one row for each
+  call in the new ClickHouse table `ambit_steps_v1` (email and key ID included, with the retention of the raw records)
+  and copies the last 30 days into it once, in the background, after the upgrade.
+- Each audit record has session labels (`ambit.session.client`, `ambit.session.mcp`, `ambit.session.program`) and the
+  request size. Session IDs are stored only as a hash of 16 hex characters. The pages show metadata only.
+
+**Content capture (off by default)**
+
+- An admin starts a **capture window** for one scope (people, groups, agents, MCP servers or models), a time and a
+  retention, with a reason. While it is active, the text of the calls in scope (prompts, answers, tool arguments and
+  results) is kept: it is **masked** by the guard, **sealed with a key of the window**, and **deleted** when the retention
+  ends (default 7 days, at most 30 days unless you set another limit in Helm). When the last row has expired, the key is
+  destroyed and the proof is written to the audit records.
+- Starting a window, erasing a person and the first view of captured text need a **fresh sign-in** (the last 5 minutes).
+  Only **admins** can view or download captured text. Every start, stop, view and download is recorded in Audit, and the
+  record is written before the text is shown. Each admin can read at most 200 steps an hour.
+- **Erasure per person**: an admin erases one person from capture and from the Sessions table, and nothing of that person is
+  stored again.
+- **Evidence export files** for capture: the Audit log ZIP has `capture-windows.csv`, `capture-views.csv`,
+  `capture-downloads.csv` and `capture-erasures.csv` (only when capture was ever used; never content, and a captured person
+  is a hash, never an email). The Access review ZIP has `admin-capture-activity.csv`. `calls.csv` has two new last
+  columns, `session` and `capture_window`. A new `injection.csv` lists the findings of the injection guard.
+- See [Capture the content of calls](docs/guides/content-capture.md), [Compliance](docs/compliance.md#content-capture-opt-in)
+  for the risk that this design accepts (one admin can start capture alone, and the person is not told), and
+  [Offboarding](docs/offboarding.md#erasing-a-person-from-capture).
+
+**Notifications and OTLP export (both off by default)**
+
+- **Notifications webhook:** a short message in one team channel when a request or a changed MCP tool waits for an admin,
+  and, with capture on, when a window starts or stops or captured text is read or downloaded. The message is one generic
+  JSON object with a plain `text` line, so Slack and Mattermost incoming webhooks accept it. The address is set in Helm
+  and in a Secret only, and an admission policy keeps the console from writing that Secret. See
+  [Notifications](docs/notifications.md).
+- **OTLP export:** `evidence.export.otlp` sends a copy of the audit records to your SIEM or any OTLP receiver. Only the
+  fields on the list in [Audit](docs/audit.md#send-records-to-your-monitoring) are sent, never a prompt, an answer, a tool
+  argument or a tool result. A slow or dead receiver never blocks or drops the records for ClickHouse.
+
+**Session IDs no longer in the gateway pod log**
+
+- The gateway used to write the MCP session ID in plain text to its pod log and, with audit on, to the audit record. It
+  now writes only the first 16 hex characters of its SHA-256 hash. Older records and log lines keep the plain value: see the
+  upgrade notes.
+
+**MCP server proxy accounts and network rules**
+
+- Two admission policies limit the account that ToolHive makes for the proxy of an MCP server in Ambit's namespaces: it can
+  manage only its own server's StatefulSet and Services (`ambit-mcpserver-proxy-accounts`, `ambit-mcpserver-secrets`).
+- Each MCP server that runs from an image now accepts connections only from its own proxy pod. The controller makes one
+  network policy for each such `Server`.
+- Four more admission policies set which service accounts workloads in Ambit's namespaces can run as, the release
+  namespace and the grants namespace get the Pod Security level `baseline`, service accounts can no longer make
+  service-account token Secrets there, and the agentgateway controller writes only in the release namespace.
+  `ambit check` has new checks for this (P13, H10).
+
+**Release pipeline and supply chain**
+
+- The release workflow checks the image by the digest that it pushed, not by its tag, so a re-run checks the same image. The
+  npm packages are published with npm trusted publishing only, with no stored token. The preset version check also runs in
+  the merge queue.
+- Every release still has an SBOM for each CLI archive and each image platform, and the build attestations and the cosign
+  signature.
+
+**Console and CLI follow-ups**
+
+- A changed `evidence.retention` now reaches every table, also for rows that are stored already (see the upgrade notes).
+- `ambit check` has a new check, H9, that warns when the ClickHouse volume will fill before the retention ends. The docs
+  have a table of the disk size for 10,000, 100,000 and 1,000,000 calls a day.
+- The console quick look has "Narrower", "Wider" and "Reset" buttons and a more reliable keyboard focus; in the menu, a
+  section that needs attention and a section with something waiting have different marks, not only different colors. The
+  Sessions replay uses the same loading, error and "not allowed" states as the other detail pages. The console test buttons
+  try once more when the first connection to the gateway cannot be made.
+- The five Google presets and [Presets](docs/presets.md) say when the Internal consent screen is required and when an
+  External one with test users works.
+- The documentation has a new FAQ page, a page "What is an MCP gateway?", three comparison pages (LiteLLM, agentgateway,
+  ToolHive) and four use-case pages. The FAQ, the README and the documentation say "experimental in 0.8.x".
+
+### Upgrade notes
+
+Run `ambit upgrade` (or `ambit upgrade --local`). It upgrades `ambit-crds` first and then `ambit`, keeps your Helm values,
+and lists the sections of [Upgrading](docs/upgrading.md) that apply. With Helm only, keep that order. If you use the
+`ambit validate` workflow, raise its image tag to `0.8.0`. These behaviours change:
+
+- **Upgrade `ambit-crds` first.** 0.8.0 adds the resource `CaptureWindow`. It does nothing while `capture.enabled` is
+  false.
+- **Content capture is off until an admin turns it on.** After the upgrade nothing stores content and the gateway sends
+  nothing extra. To use it, set `capture.enabled: true` (it needs `evidence.enabled: true`); then an admin starts a window.
+  Two admission policies are installed also while capture is off: only the console can write a capture window and the
+  Secrets with the keys of a window.
+- **MCP servers that run from an image, speak `streamable-http` or `sse`, and have a name that ends in `-proxy` or
+  `-headless` do not start again.** Create the server again under another name and delete the old one. `ambit check` (H10)
+  names them. See [Upgrading](docs/upgrading.md#servers-with-a-name-that-ends-in--proxy-or--headless).
+- **One network policy for each MCP server.** Until the new controller has written the policies, the proxy of a
+  `streamable-http` or `sse` server cannot open a new connection to its server pod. An `MCPServer` of your own in the
+  release namespace needs a network policy of your own. Network policies act only with a network plugin that enforces them.
+- **The collector memory limit is 512 MiB when the OTLP export is on** (256 MiB without it). A limit that you set in
+  `evidence.collector.resources.limits.memory` is kept. The audit collector also restarts during the upgrade, so a record
+  that arrives at that moment can be lost.
+- **Older session IDs stay in your data until you remove them. Nothing is automatic.** Records and gateway logs from 0.7.1
+  and older hold MCP session IDs in plain text. You run the steps in
+  [After the upgrade: older session IDs](docs/upgrading.md#after-the-upgrade-older-session-ids): a new session key for each
+  Gateway (every MCP client starts a new session once) and a ClickHouse statement that replaces the plain values.
+- **`evidence.retention` now reaches every table. The first start of the new console can delete rows that are older than
+  your retention, and this cannot be undone.** If you set the TTL of `otel_logs` by hand, set `evidence.retention` to the value
+  you want before you upgrade. Export what you need first (Settings → Evidence export).
+- **`ambit check` has the new check H9 for the ClickHouse disk.** It runs one read-only `SELECT` in the ClickHouse pod and so
+  needs `create` on `pods/exec`; a warning never changes the exit code.
+- **Pod Security and service accounts.** `ambit upgrade` sets the label `pod-security.kubernetes.io/enforce=baseline` on the
+  release namespace unless it already has one. Workloads of your own in Ambit's namespaces that need a privileged
+  container, a host path or a host port are refused when they are created. Service accounts cannot make token Secrets
+  there. The agentgateway controller writes only in the release namespace: Gateways of your own in other namespaces stop
+  working until you add their namespaces to `agentgateway.rbac.gatewayNamespaces`.
+- **Audit-only mode has four attributes less for the rules.** A cluster that used nearly all of the 64 attributes of the
+  access-log policy gets the condition `AuditTooLarge` on its AccessRules and enforces the rules, which is the safe side.
+- **The Audit log export has new columns and files** (see above). A script that reads `calls.csv` by column position keeps
+  working; a script that checks the number of columns does not.
+
+### Verify the image signature
+
+With cosign 3 or newer:
+
+```sh
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.8.0 \
+  --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The release page also lists the SBOM of every CLI archive and of each image platform. The commands to check them are in
+[Verify a download](docs/install.md#verify-a-download).
+
+### Known limits and open issues
+
+- **MCP server proxies in one namespace can read each other's pod logs.** The admission policies limit what the proxy
+  account of an MCP server may write, not what it may read. Run MCP servers that must not see each other in separate
+  namespaces. See [Pod Security and service accounts](docs/install.md#pod-security-and-service-accounts).
+- **Free text that an admin writes is stored as written.** The reason of a capture window and the case reference of a view
+  are not masked, and they appear in the capture records and in the audit export. Do not write personal data in them.
+- **Capture has limits.** One admin can start capture alone, and the captured person is not told. Masking is
+  pattern-based: names, code and business text can stay readable. A file that an admin downloads is outside the retention.
+  Images, embeddings and the raw request to the model provider are not captured, and a call that ends more than five
+  minutes after its window ended is not captured. See [Compliance](docs/compliance.md#limits). Capture follow-ups are listed in
+  the milestone v0.8.1.
+- **The Sessions API and the Sessions page are experimental**, and they need `evidence.enabled`. The Tool health table on
+  the MCP server pages is not in this release.
+- **Tool approval limits.** The earlier approvals of tools that a server no longer lists are kept up to 2000 approvals or 256 KiB of stored names
+  and fingerprints (fewer for long names). A tool whose definition is above 32 KiB waits until the server makes it shorter.
+  A decimal number with 16 or more digits in a tool's schema can be read as two neighbouring numbers, so that tool stays hidden.
+- **A per-person server with no reader chosen is not pinned**: its tools pass without approval.
+- **The MCP guard does not see JSON-RPC errors, log and progress notifications, and sampling or elicitation requests
+  from an MCP server**; they reach the client unmasked, because agentgateway sends only successful results to the guard
+  ([agentgateway issue 4245](https://github.com/agentgateway/agentgateway/issues/4245), Ambit #333). This is why a
+  server on the front door needs the written acknowledgment.
+- **Audit is off by default, and delivery of records is best effort** (a record can be dropped). A connection refused
+  before any HTTP request (no PROXY protocol header, a wrong TLS name) is not recorded.
+- **No hosted platform has been tested with a live account**, neither with a key nor with OAuth.
+- OAuth: the person is identified by the email address, so an identity provider that gives an old address to a new
+  person gives that person the old person's grants (#405). When the **same** client signs in twice in one browser, the second sign-in makes the first fail (#404). Hydra's clean-up leaves two tables that grow by a few MB a day at 1,000 sign-ins a day (#435). To
+  roll back Hydra, restore the database backup (#437). Hydra's admin API trusts pod labels only (#402).
+- Front door: an MCP session that is already open keeps a server that was taken off the front door until the session
+  ends; its tool calls are still refused (#401). The stop of an agent with a key has not been measured on the public
+  gateway (#410).
+- **Google presets: Google's MCP servers refuse tokens of an OAuth client that is not marked "Use this client for an
+  AI-powered agent"** (Google Auth Platform, Clients). Mark your client, and enable both the product's API and its MCP
+  API in the same Google Cloud project. See [MCP servers and apps](docs/presets.md).
+- winget and Scoop are not available until the maintainers set them up; the release then skips them with a notice. On
+  Windows, use `install.ps1` or npm.
+- The Databricks and PagerDuty presets were not verified again and are not offered in the console (#244).
+
+### All changes
+
+- The Sessions replay uses the same loading, error, "not found" and "not allowed" states as the other detail pages. A person who is not an admin now reads "Only admins can see the sessions." (on the replay and on the Sessions list), with the heading and a link back to the list, and a refused read has no Retry button. The error and "not allowed" states of the detail pages now show the object's name as the page heading.
+- Changed: with the OTLP export of the audit records on (`evidence.export.otlp`), the chart sets the memory limit of the collector to 512 MiB instead of 384 MiB. In the CI test with a receiver that never answers, 384 MiB was too little in some runs (the collector refused records or hit its limit). A limit you set in `evidence.collector.resources.limits.memory` is kept, and without the export the limit stays 256 MiB. Fixes #806.
+- A changed `evidence.retention` now reaches the capture audit table `ambit_capture_audit_v1` too (with `capture.enabled`): the console sets its new TTL and removes the rows older than the retention, as it does for the other tables. Before, it kept the retention it had when it was created.
+- Content capture: the gateway filter of a window now starts on the first start of a window on a new install. Before, the controller waited for agentgateway to attach the TLS policy of the receiver, and agentgateway attaches it only after the filter exists. Now the controller first writes a probe that only names the receiver and exports nothing (its filter is false), and writes the real filter only when agentgateway reports the policy as attached. If the attachment does not come within 30 seconds, the probe is removed and the controller tries again after 30 seconds, then 1, 2, 4 and at most 5 minutes. No content leaves the gateway before the attachment.
+- Content capture: a window that is Active but not in the gateway's filter shows "Not capturing" with the reason on its page and in the API (`capturing`, `notCapturingWhy`), so an Active window never looks like one that stores content when it does not.
+- Two admission policies, `ambit-mcpserver-proxy-accounts` and `ambit-mcpserver-secrets` (the second with `mcp.enabled`), limit the service account that ToolHive makes for the proxy of an MCP server in Ambit's namespaces: it may create, change or delete only the StatefulSet named like its server (running as `<server>-sa`, with no PersistentVolumeClaim volume, its own pod labels and annotations, and only the Secret keys that the `MCPServer` names in `spec.secrets`) and the Services `mcp-<server>` and `mcp-<server>-headless` (which select only that server's pods), and attach to its own pods. MCP servers that Ambit starts are not affected, with one exception: a `Server` that runs from an image, speaks streamable-http or sse and has a name that ends in `-proxy` or `-headless` does not start (its Services would be named like those of another server). `ambit check` (H10) names such servers, the console no longer derives such a name and refuses a typed one with its reason, and [Upgrading](docs/upgrading.md#servers-with-a-name-that-ends-in--proxy-or--headless) says how to create the server again under another name. An `MCPServer` of your own that sets its own `serviceAccount`, a volume claim, other pod labels or annotations, or a Secret volume has to run in another namespace. `ambit-mcpserver-secrets` needs the `MCPServer` CRD (ToolHive's CRDs, applied by `ambit install` and `ambit upgrade`): while the CRD is missing, the API server refuses StatefulSet writes in Ambit's namespaces. See [Install](docs/install.md#pod-security-and-service-accounts).
+- The FAQ answer "Does Ambit store our prompts?" now says that content capture exists: it is off by default, an admin turns it on for a scope and a time, the text is masked and encrypted, and it is deleted after a short retention. The FAQ, the README and the documentation say "experimental in 0.8.x" (not 0.7.x), and the list of experimental features now includes the Sessions API.
+- Fixed: the console test buttons (List tools, Call a tool, Send test call) try once more when the first connection to the gateway cannot be made, instead of answering "the gateway did not answer in time" after 5 seconds. Nothing was sent when that happens, so the second try cannot make a second call. Fixes #849.
+- Console: when you make `evidence.retention` longer while a delete of the earlier, shorter retention is still running (or failing and being retried), the next start of the console cancels that delete, so it no longer removes rows that the longer retention keeps. Rows it removed before stay removed. The ClickHouse user needs `KILL MUTATION` (it comes with `ALTER DELETE`). See [Install](docs/install.md).
+- MCP servers that run from an image: each proxy pod now reaches only the pods of its own server. The chart's network policy `ambit-mcp-servers` admits only the Gateway, `ambit-controller` and `ambit-console` to a proxy pod (no other proxy pod), the new policy `ambit-mcp-servers-backends` admits no pod to a server pod, and `ambit-controller` makes one policy for each image `Server` (`ambit-mcp-server-<name>`) that admits that server's own proxy pods on its `mcpPort`, and removes it with the `Server`. After an upgrade, until the new `ambit-controller` has written the policies, the proxy of a `streamable-http` or `sse` server cannot open a new connection to its server pod. An `MCPServer` of your own in the release namespace needs a network policy of your own for its server pods. See [Network of MCP servers](docs/install.md#network-of-mcp-servers) and [Upgrading](docs/upgrading.md).
+- Audit: each call record now has two session labels and a request size, so calls can be grouped into sessions: `ambit.session.client` (the agent's own session ID, for example Claude Code's `x-claude-code-session-id`), `ambit.session.mcp` (the MCP session) and `ambit.request_bytes` (the request's `Content-Length`; missing for a chunked request). Each session ID is stored only as the first 16 hex characters of its SHA-256 hash, never as the raw text, and the gateway's own `mcp.session.id` is no longer stored. The three fields use three of the 64 attributes of the access-log policy, so audit-only mode has room for slightly fewer rules. See [Audit](docs/audit.md#session-fields-in-the-record) and [Upgrading](docs/upgrading.md#to-the-release-with-session-fields-in-the-audit-record-080).
+- Logs: the gateway no longer writes raw MCP session IDs to its log (its pod log) or to the audit record. It writes the first 16 hex characters of the SHA-256 hash instead, with `evidence.enabled` on or off (without evidence the chart adds the policy `ambit-session-log`). The collector no longer hashes a value that is already a hash. Older audit records and log lines keep the plain value: see [Upgrading](docs/upgrading.md#after-the-upgrade-older-session-ids) for a new gateway session key and a ClickHouse cleanup statement that you run yourself.
+- Sessions API (experimental): `GET /api/sessions` lists sessions (the calls of one agent, key or person on one entrance, joined by the client's own session ID, or cut by a gap of more than 30 minutes), and `GET /api/sessions/{group}/{value}/{start}` returns the steps of one session in time order with the guard's records of each call. Both are for admins and can answer as CSV (`format=csv`). The console keeps one row for each call in the new ClickHouse table `ambit_steps_v1` (it holds email and key ID, with the retention of the raw records) and copies the last 30 days into it once, in the background, after the upgrade. See [Audit](docs/audit.md#sessions-experimental), [Offboarding](docs/offboarding.md#stored-usage-data-of-the-person) and [Usage](docs/usage.md#the-summary-table).
+- Console: new **Evidence → Sessions** page (admins). It lists what each agent or person did in a time range, one card for each session, grouped by agent run, person, agent, key, provider, server, tool or client session, with filters for the period (24 hours, 7 days, 30 days), the outcome (refused or failed) and a search. A card opens the **replay**: the steps of the session as a timeline with the time, the model or tool, the outcome and the reason a call was refused, the time taken, the tokens and the guard's marks. The switch "Show all calls of this agent in this time" is on by default, because many agent programs send their session ID only on model calls, so a run's model calls and tool calls are two sessions. The page address of a session (`/sessions/<group>/<name>/<start>`) can be pasted into a ticket and never holds a key. The pages show metadata only. See [The Sessions page](docs/console.md#the-sessions-page) and [Audit](docs/audit.md#sessions-experimental).
+- `GET /api/sessions` (experimental) has more fields on each session, all additive: `inputTokens`, `outputTokens`, `ingress`, `agent`, `agentMode`, `person`, `platform`, `clientProgram`, `guard` (calls with a masking, withheld, injection or compression record) and `calls` (12 counts over the time of the session). The cards show them. The CSV gets `input_tokens`, `output_tokens` and `ingress` only. The JSON list runs one more query, for the sessions of its page. The gateway's access log has one more attribute, `ambit.session.program` (`claude-code`, `opencode`, `codex` or empty: one of three fixed words, chosen from the header that carried the session ID, never the text of a header), and `ambit_steps_v1` gets the columns `agent_mode`, `platform` and `client_program`; the console adds them to an existing table, and calls stored before have them empty. The access log uses 4 of its 64 attributes for session fields. See [Audit](docs/audit.md#sessions-experimental).
+- Console: the **Sessions** page has two new cards for admins. **Tool health** lists the tools with failed or slow calls (failed, over 2 s, over 10 s, people affected) and **Most refused** lists the tools and models that were refused most, with the reason. Both count whole UTC days. A Tool health row opens the Sessions list with the failed calls of that tool; a Most refused row opens the sessions with that refusal, and has **Add a rule** (the access rule form with the server and exactly that one tool) or **Request this app**. The Tool health table on each MCP server page is not in this release; it comes in a 0.8.x patch. See [The Sessions page](docs/console.md#tool-health-and-most-refused) and [Usage](docs/usage.md#tool-health-and-most-refused-sessions-page-cards).
+- New admin-only endpoints `GET /api/sessions/tool-health` and `GET /api/sessions/most-refused`. `GET /api/sessions` (experimental) gets the exact filters `server`, `tool`, `model` and `reason`, all additive. The page `/sessions` accepts the address fields `server`, `tool`, `model`, `reason`, `from` and `to`, and `/access-rules/new` accepts `tool`.
+- New (off by default): the `CaptureWindow` resource and the gateway settings behind opt-in content capture. While an admin's capture window is active, `ambit-controller` adds a tracing block to the access-log policies of both Gateways, scoped to the window's people, groups, agents, servers or models and to its time `[start, end)`. New Helm values `capture.enabled`, `capture.retention`, `capture.maxRetention`, `capture.maxWindow`, `capture.maxActiveWindows`, `capture.maxBytesPerWindow` and `capture.maxItemBytes`. While a window is active, the gateway sends its own `traceparent` header to every model provider and MCP server on that Gateway. See [Sessions and Capture](docs/concepts.md#sessions-and-capture).
+- New (off by default, `capture.enabled`): `ambit-capture`, the pod that receives the content of captured calls from the gateway over TLS, checks each span against the active capture windows, masks it (the guard's masker plus patterns for cloud keys, private keys, bearer tokens and Ambit keys), keeps only new prompt messages, seals it and writes it to ClickHouse. It has its own ClickHouse user that can only insert, a NetworkPolicy that admits the Gateway pods only, and a read-only file system. New tables `ambit_capture_v1` and `ambit_capture_audit_v1`, new values `capture.memoryLimitMiB` and `capture.clickhouse.user` / `capture.clickhouse.passwordSecret` (external ClickHouse), and alerts for a window near its size limit, lost calls, failed writes, an overloaded receiver and failed masking. The console makes the certificate of `ambit-capture`.
+- New (with `capture.enabled`): the keys and the end of life of a capture window. The console makes a key pair for each window before it becomes active; when the last row of a window has expired it destroys the key, deletes the window's rows and writes the proof records `keys-destroyed` and `rows-deleted` once each (also to `otel_logs`). New `POST /api/capture/erase` (admins only) erases one person from capture and from the Sessions table, marks them so that nothing of them is stored again, and returns the statements for `otel_logs` and the usage summary. See [Sessions and Capture](docs/concepts.md#sessions-and-capture) and [Offboarding](docs/offboarding.md#erasing-a-person-from-capture).
+- New (with `capture.enabled`): the capture API of the console, for admins only (approvers and viewers get 403 on every route). `POST /api/capture/windows` starts a capture window and `POST /api/capture/windows/{name}/stop` stops it. `POST /api/capture/windows/{name}/steps/{step}/content` returns the captured text of one step and `POST /api/capture/windows/{name}/download` returns one session or one window as a masked JSON-lines file (`ambit-capture-<window>-<session or all>.jsonl.gz`, at most 2,000 steps and 64 MB). The case reference and the session address are sent in the JSON body of these two calls, never in the URL, so they are not in access logs, browser history or proxy logs; a GET to these paths is refused with 405. Every start, stop, view and download is written to `ambit_capture_audit_v1` before the text leaves the console, and nothing is sent if that write fails. A new `detail` column in that table holds the scope of a window.
+- New (with `capture.enabled`): starting a window, erasing a person and the first view or download of captured text need a sign-in of the last 5 minutes (a step-up sign-in; the bootstrap admin types the password again). The console measures the 5 minutes itself, because Dex does not send `auth_time`. After that, one admin may read content for 15 minutes under a case reference. Each admin can read or download at most 200 steps per hour (counted in the memory of one console replica); the channel gets an event when the limit stops a request. Sessions and the replay of a session show which steps have captured content.
+- New (with `capture.enabled`): **Settings → Content capture** (admins only) lists the capture windows with their state, scope, calls, size, views and downloads, starts a window (with the expected reach from the last 7 days and the sentences about what a window captures) and stops one with **Stop now** after a confirm. Each window has its own page at `/settings/capture/<name>`. In the replay of a session, a step with captured content has **Show content** (a case reference is asked, the text opens as plain text, and the line under it says the view is recorded) and the session has **Download content**, with a line that says the copy is outside the retention control. See [Capture the content of calls](docs/guides/content-capture.md) and [The console](docs/console.md#content-capture).
+- New: the Audit log ZIP has four new files, `capture-windows.csv` (one row per capture window: scope (the people of a person scope as subject hashes, never emails), times, retention, reason, who started and stopped it, what was kept, how many times it was viewed and downloaded, and the proof that its keys and rows were deleted), `capture-views.csv` and `capture-downloads.csv` (one row for each time an admin opened or downloaded captured content: which admin, when, the case reference, the size, the file's SHA-256 for a download, and the captured person as a subject hash, never an email and never content) and `capture-erasures.csv` (the erasure records: a subject hash, never an email). They are only in the ZIP when capture was ever used. The period and email filters apply to them, and their rows count toward `evidence.exports.maxRows`. The Access review ZIP has `admin-capture-activity.csv`: which admins started or stopped a window, viewed or downloaded content, or erased a person in the 90 days before the date.
+- Changed: `calls.csv` has two new columns at the end, `session` (the hashed session ID of the client) and `capture_window` (the name of the capture window that covered the call; not the `captured` of the Sessions pages, which means that a session has stored content now). A script that reads the file by column position keeps working: the new columns are last. The offboarding ZIP's `calls-after.csv` has them too.
+- Docs: the compliance page says what content capture changes for an auditor (the new evidence files, ISO 27001 controls 8.2, 8.10, 8.11, 8.12 and 8.15, SOC 2 CC6.1 and CC6.3, the EU AI Act sentence, the limits) and states plainly the risk it accepts: one admin can start capture on anyone, and read and download it, without a second person and without telling the person. The upgrade guide has a 0.8.0 note for capture, and `ambit upgrade` lists the 0.8.0 notes.
+- New: a message to one team channel when something waits for an admin (a request for an MCP server, or MCP server tools that changed since their approval). It is off by default; set `notifications.enabled` and `notifications.webhook.existingSecret` (an `https://` address in a Secret). The address is set in Helm only, so a console admin cannot change it. See [Notifications](docs/notifications.md).
+- Settings → Dependencies shows the last send, the last failure and the last 200 attempts of the notification sender (kept in memory until the console restarts). The new alert `AmbitConsoleNotifyFailing` and the metric `ambit_console_notify_total` report failed deliveries.
+- New: send a copy of the audit records to your own monitoring (a SIEM or any OTLP receiver) with `evidence.export.otlp` (off by default). Only the fields listed in the [Audit page of the docs](docs/audit.md#send-records-to-your-monitoring) are sent: never a prompt, an answer, a tool argument or a tool result, and any field that is not on the list is removed from the copy. A slow or dead receiver never blocks or drops the path to ClickHouse; the export has its own queue and counts what it drops. Headers come from a Secret and the CA from a Secret.
+- The release namespace and the grants namespace have a Pod Security level (`baseline`): `ambit install`, `ambit upgrade` and `ambit local up` set it on the release namespace unless it already has one, and the chart sets it on the grants namespace. Four admission policies limit which service accounts workloads in Ambit's namespaces can run as: `ambit-mcpserver-pod-settings`, `ambit-router-scale-only` (with the LLM router), `ambit-component-accounts` and `ambit-workload-host-settings`. `ambit check` has a new check, P13, for the Pod Security level. People, tools in other namespaces and the Kubernetes controllers are not affected. See [Install](docs/install.md#pod-security-and-service-accounts) and [Upgrading](docs/upgrading.md#to-the-release-with-a-tighter-namespace-policy-080).
+- Sessions API (experimental): the list of 7 days grouped by `provider`, `server` or `tool` reads less data and uses less memory. On the test seed (7.7 million steps, a ClickHouse as small as the chart's) it took 3.0 to 3.8 seconds instead of 8 seconds or a memory-limit error, and each query stays under 100 MiB. The answer is the same as before; the API and the console are not changed.
+- Console: keyboard focus in the quick look is more reliable. A panel that is slow to load still gets the focus on its heading after Enter, a panel that was closed or replaced no longer takes the focus later, Enter pressed right after Esc opens the panel again instead of losing the focus, and when a list is slow to load, the focus goes back to the row once it appears (unless you chose another control meanwhile).
+- Console: the width of the right column (quick look) can now be changed without dragging: the column has "Narrower", "Wider" and "Reset" buttons that work with the keyboard. In the menu rail, a section that needs attention now shows a diamond and a section with something waiting shows a round dot, so the two marks no longer differ by color only.
+- `ambit check` has a new check, H9, that warns when the volume of the chart's ClickHouse will fill before `evidence.retention` ends ("the disk fills in 41 days; retention is 365 days"), from the current fill and the net growth. A warning does not change the exit code. It runs one read-only `SELECT` in the ClickHouse pod, so it needs `create` on `pods/exec` (otherwise it shows `-`, "needs pods/exec", and never fails `--fail-on-unknown`). The docs have a table of the ClickHouse disk size for 10,000, 100,000 and 1,000,000 calls a day and for 30 days, 90 days and one year, with measured bytes per call: the default 10 GiB fits only the low rows. See [Install](docs/install.md#clickhouse-disk-size) and [Performance](docs/performance.md#storage-per-call).
+- The five Google presets (Gmail, Calendar, Drive, Docs, Sheets) and [Presets](docs/presets.md) now say when the Internal consent screen is required and when an External one with test users works (people outside a Workspace organization): up to 100 test users, the app stays in Testing, and Google ends each test user's consent after 7 days, so that person connects the server again. The setup text of the five presets changed, so their preset version is 4.
+- The audit export (`ambit evidence` and the Evidence page) has a new file, `injection.csv`: one row for each finding of the injection guard (time, call ID, caller, key ID, server, tool, mode, action, rule name). It never holds the matched text or the result. See [Evidence exports](docs/compliance.md#evidence-exports).
+- **Retention: a changed `evidence.retention` now reaches every table, also for rows that are stored already.** At each start the console sets the retention (TTL) of `otel.otel_logs` as it already did for the summary tables, and removes in the background the rows that are older than the retention (by more than one day; the TTL takes the last day) from `otel_logs`, `ambit_calls_daily_v3`, `ambit_steps_v1` and the three Savings summary tables (a whole old day is dropped as a partition; other tables get one bounded delete). **The first start after the upgrade can remove rows that were already past a retention you shortened earlier, and this cannot be undone. If you set a TTL on `otel_logs` by hand, set `evidence.retention` to the value you want first.** A daily summary row goes only when its whole UTC day is past the retention. A retention of `0s` or less keeps everything in `otel_logs`, Usage and Sessions (the Savings tables follow `evidence.summaryRetention`), and a retention over 20000 days is cut to 20000 days. With an external ClickHouse the user needs `ALTER MODIFY TTL` and `ALTER DELETE`; without them the console logs a warning and goes on. The Helm values `evidence.retention: 0`, an empty value and `null` now mean the same for the console and the collector: keep everything (before, the console used one year there while the collector kept everything). See [Install](docs/install.md#your-own-clickhouse-and-valkey), [Upgrading](docs/upgrading.md#to-the-release-where-evidenceretention-reaches-every-table-080) and [Offboarding](docs/offboarding.md#stored-usage-data-of-the-person) (#745, #765).
+- With notifications on, the chart adds an admission policy (`ambit-notify-secret-writer`) that refuses writes to the notifications Secret by the console service account. See [Notifications](docs/notifications.md).
+- Ambit refuses service-account token Secrets that a service account creates in its namespaces, and the agentgateway controller now writes only in the release namespace (`agentgateway.rbac.gatewayNamespaces`). See [Upgrading](docs/upgrading.md).
+- The Google preset steps and [Presets](docs/presets.md) now also say that an External app can be published to In production for sessions longer than 7 days, and that Google may then require app verification for these scopes. The preset version of the five Google presets is 5.
+- The README keeps the condition next to each claim: audit is off by default, the kill switch is experimental and measured only on a test cluster, access is denied once a rule exists, and Claude.ai, Copilot Studio and Grok Bot are not yet tested with live accounts.
+- The documentation has three comparison pages: Ambit vs LiteLLM, Ambit vs agentgateway, and Ambit and ToolHive. Each statement about another project has a source link and the date it was compared (2026-11-30), and says where the other project is stronger.
+- Documentation page titles and descriptions say what each page does, so they read better in search results and in answers. The pages "Give an agent tools and apps", "Offboard someone who leaves" and "Set spending limits" are now titled "How to control which MCP tools an AI agent can use", "How to revoke a leaver's AI agent keys" and "How to set per-team LLM spending limits". The sidebar names stay the same. Six long descriptions are shorter.
+- Each release page on the website has the title "Ambit <version> release notes" and a description, instead of only the version number.
+- The documentation has a new page, "What is an MCP gateway?": a plain explanation, how an MCP gateway differs from an API gateway and an LLM gateway, the six jobs of a gateway for AI agents, and 10 questions to ask any MCP gateway.
+- The website has a new FAQ page at `/faq` with about 20 questions in five groups. The home page FAQ and the FAQ page use the same list of answers, and the FAQ page has `FAQPage` structured data made from that list.
+- The website home page, the README and the documentation home page now say what Ambit is in one sentence that uses the words "MCP gateway" and "LLM gateway", and the home page has a new title and description. The headline does not change. Each claim in the sentence keeps its condition: the audit trail is off by default and the kill switch is experimental.
+- The website has structured data for search engines (name, version, licence, source code), a `llms.txt` file with the main documentation links, and a `robots.txt` that asks crawlers not to fetch the search page. The search page and the paged release lists are no longer in the sitemap.
+- The README has a documentation badge and an alpha badge, and links to the FAQ and to the comparison with LiteLLM and agentgateway.
+- The documentation has four new use-case pages: audit AI agent tool calls (audit is off by default), offboard people and their AI agents (agents are experimental), control AI spend by team, and a short guide to the mapping of Ambit to SOC 2, ISO 27001 and EU AI Act controls (a mapping, not a certificate or a report).
+
 ## 0.7.1 (2026-12-08)
 
 Ambit 0.7.1 is a small release after 0.7.0. It makes the upgrade path clearer (`ambit local up` on an older local

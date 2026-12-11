@@ -1,1 +1,0 @@
-- The FAQ answer "Does Ambit store our prompts?" now says that content capture exists: it is off by default, an admin turns it on for a scope and a time, the text is masked and encrypted, and it is deleted after a short retention. The FAQ, the README and the documentation say "experimental in 0.8.x" (not 0.7.x), and the list of experimental features now includes the Sessions API.

@@ -1,1 +1,0 @@
-- A changed `evidence.retention` now reaches the capture audit table `ambit_capture_audit_v1` too (with `capture.enabled`): the console sets its new TTL and removes the rows older than the retention, as it does for the other tables. Before, it kept the retention it had when it was created.

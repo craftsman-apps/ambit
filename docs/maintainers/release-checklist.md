@@ -27,7 +27,7 @@ deploys nothing.
    In the same PR, update the version in `docs/install-by-hand.md` and `docs/install.md`; the site build fails otherwise.
    The homepage shows the date of that heading as the release date: use the day you push the tag, and correct the
    heading if the tag is pushed later. Also check the experimental features that the homepage names
-   (`site/src/components/home/HomeSections.tsx`, Security and the FAQ: "Experimental in 0.7.x").
+   (`site/src/components/home/HomeSections.tsx`, Security and the FAQ: "Experimental in 0.8.x").
    The site Releases section (one page per version) is generated from `CHANGELOG.md` (without "Unreleased") and appears at the next `v*` or `site-*` tag.
 2. Push the tag on that commit: `git tag v0.2.0 <commit>` then `git push origin v0.2.0`. The `release` workflow
    publishes the image, the charts and the CLI; the `site` workflow deploys ambitproject.dev from the same commit.

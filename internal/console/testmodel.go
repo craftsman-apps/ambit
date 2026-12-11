@@ -52,7 +52,7 @@ func (g *GatewayClient) llmDo(ctx context.Context, hc *http.Client, key *TestKey
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := hc.Do(req)
+	resp, err := send(hc, req)
 	if err != nil {
 		return 0, nil, errUnreachable(err)
 	}

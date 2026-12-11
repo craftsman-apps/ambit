@@ -165,19 +165,61 @@ test("a key value in the address is refused: nothing is sent, the address is rep
 });
 test("a bad address says what is wrong and links back; an unknown session says so in words", async ({ page }) => {
   const seen = await open(page, "/sessions/nope/_/2026-12-07T04:00:00.000000000Z");
-  await expect(page.getByTestId("replay-bad-address")).toContainText("does not name a kind of session");
+  await expect(page.getByRole("alert")).toContainText("does not name a kind of session");
   await expect(page.getByRole("link", { name: "Back to Sessions" })).toBeVisible();
   await page.goto(`/sessions/agent-run/${b64("release-bot")}/2026-12-07T04:00:00.000000000Z`);
-  await expect(page.getByTestId("replay-not-found")).toContainText("No session starts at this time");
+  await expect(page.getByRole("alert")).toContainText("No session starts at this time");
   expect(seen.some((u) => u.includes("nope"))).toBe(false);
 });
-test("403 is told in words; an error has Retry; loading shows grey lines", async ({ page }) => {
-  await open(page, TOOLS, { replayStatus: 403 });
-  await expect(page.getByRole("alert")).toContainText("Only admins can see Sessions.");
-  await expect(steps(page)).toHaveCount(0);
-  await open(page, TOOLS, { replayStatus: 502 });
+test("a session that is not found says so in its own words, keeps the name as the heading and links back with the list's choices (issue 766)", async ({ page }) => {
+  await open(page, "/sessions?outcome=refused&period=7d", { replayStatus: 404 });
+  await page.getByTestId("session-link").first().click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("release-bot");
+  await expect(page.getByRole("alert")).toHaveText(/^No session starts at this time\. The calls may be older than the retention of the audit records, or the link may be wrong\.$/);
+  await expect(page.getByRole("alert")).not.toContainText("There is no");
+  const back = page.getByRole("main").getByRole("link", { name: "Back to Sessions" });
+  await expect(back).toHaveAttribute("href", /\/sessions\?(?=.*outcome=refused)(?=.*period=7d)/);
+  await back.click();
+  await expect(page).toHaveURL(/\/sessions\?(?=.*outcome=refused)(?=.*period=7d)/);
+});
+test("a replay that fails for another reason has Retry and the same link back (issue 766)", async ({ page }) => {
+  await open(page, "/sessions?outcome=refused", { replayStatus: 502, listDelayMs: 0 });
+  await page.getByTestId("session-link").first().click();
   await expect(page.getByRole("alert")).toContainText("The audit store did not answer");
   await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+  await expect(page.getByRole("main").getByRole("link", { name: "Back to Sessions" })).toHaveAttribute("href", /outcome=refused/);
+});
+test("403 is told in words, with the heading and the link back and no Retry; an error has Retry that asks again (issue 766)", async ({ page }) => {
+  await open(page, TOOLS, { replayStatus: 403 });
+  await expect(page.getByRole("alert")).toContainText("Only admins can see the sessions.");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("release-bot"); // the page keeps its heading and the link back (issue 766)
+  await expect(page.getByRole("main").getByRole("link", { name: "Back to Sessions" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  await expect(steps(page)).toHaveCount(0);
+  const seen = await open(page, TOOLS, { replayStatus: 502 });
+  await expect(page.getByRole("alert")).toContainText("The audit store did not answer");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("release-bot");
+  const before = seen.filter((u) => u.startsWith("/api/sessions/agent-run")).length;
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect.poll(() => seen.filter((u) => u.startsWith("/api/sessions/agent-run")).length).toBeGreaterThan(before); // Retry asks again
+});
+
+test("while the replay loads, the kit's skeleton is shown, then the replay (issue 766)", async ({ page }) => {
+  await open(page, "/sessions", { replayDelayMs: 1500 });
+  await page.getByTestId("session-link").first().click();
+  const loading = page.getByRole("status", { name: "Loading" });
+  await expect(loading).toBeVisible();
+  await expect(loading).toHaveAttribute("aria-busy", "true");
+  await expect(steps(page).first()).toBeVisible({ timeout: 8000 });
+  await expect(loading).toHaveCount(0);
+});
+test("a person who is not an admin reads the sentence, keeps the heading and the link back, and no replay is asked for (issue 766)", async ({ page }) => {
+  const seen = await open(page, TOOLS, { me: { email: "u@example.com", name: "u", role: "viewer", groups: [], bootstrap: false } });
+  await expect(page.getByRole("alert")).toHaveText("Only admins can see the sessions.");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("release-bot");
+  await expect(page.getByRole("main").getByRole("link", { name: "Back to Sessions" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  expect(seen.filter((u) => u.startsWith("/api/sessions/agent-run"))).toEqual([]);
 });
 
 test("a 2,000-step session does not freeze: 100 steps are drawn at a time and the strip has at most 120 segments", async ({ page }) => {

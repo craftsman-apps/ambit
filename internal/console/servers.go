@@ -634,6 +634,9 @@ func (c *Catalog) validateRequest(r *http.Request, in *RequestInput) error {
 	if in.ServerName == reservedServerName {
 		return badField("serverName", "The server name %q is reserved: the console page /servers/%s adds a server. Choose another name.", reservedServerName, reservedServerName)
 	}
+	if in.ServerName != "" && v1.ServerNameRefused(in.ServerName, v1.ServerSpec{Image: in.Image, Transport: defaultTransport(*in)}) {
+		return badField("serverName", "The server name %q ends in -proxy or -headless. A server that runs from an image and speaks streamable-http or sse cannot have such a name: its Services would be named like those of another server. Choose another name.", in.ServerName)
+	}
 	if in.ServerName != "" { // an explicit name (an API call, a script): taken is an error
 		if t, err := taken(in.ServerName); err != nil {
 			return err
@@ -642,7 +645,10 @@ func (c *Catalog) validateRequest(r *http.Request, in *RequestInput) error {
 		}
 		return nil
 	}
-	name, err := pickName(nameCandidates(in.DisplayName, 40, "server", randomSuffixes(3)), taken)
+	// A derived name never ends in -proxy or -headless ("Jira Proxy" becomes jira-proxy-k3x9): the plain name would not start as a
+	// server with Services (see v1.ServerNameRefused). A suffixed name ends in four random characters.
+	candidates := slices.DeleteFunc(nameCandidates(in.DisplayName, 40, "server", randomSuffixes(3)), v1.ReservedServerNameEnding)
+	name, err := pickName(candidates, taken)
 	if errors.Is(err, errNoFreeName) {
 		return badField("displayName", "%s", errNoFreeName.Error())
 	}

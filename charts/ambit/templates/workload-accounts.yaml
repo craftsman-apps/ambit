@@ -1,5 +1,5 @@
 {{- /*
-Which service accounts Ambit's workloads may run as. Four admission policies (one only with the LLM router). "A service account of Ambit's namespaces" is a
+Which service accounts Ambit's workloads may run as. Six admission policies (one only with the LLM router, one only with mcp.enabled). "A service account of Ambit's namespaces" is a
 service account that lives in the release namespace, the grants namespace, a namespace of agentgateway.rbac.gatewayNamespaces or one of
 the ToolHive operator's allowedNamespaces:
 Ambit's own components and any other account there. People, the installer, Argo CD or Flux (other namespaces) and the
@@ -249,3 +249,190 @@ spec:
   validationActions: [Deny]
   matchResources:
     namespaceSelector: {{ $nsSelector }}
+---
+# 5. The account of an MCP server proxy (ToolHive: <server>-proxy-runner) creates the StatefulSet of its own MCP server and the
+# two Services in front of it, and attaches to the pods of that StatefulSet, and does nothing else. It may create, change or
+# delete only the StatefulSet named <server>, which has to run as <server>-sa, have no PersistentVolumeClaim (a volume, a volume
+# claim template or a generic ephemeral volume), and carry only the pod labels app=<server> and toolhive* and the two pod
+# annotations that ToolHive sets. It may create, change or delete only the Services mcp-<server> and mcp-<server>-headless
+# (ToolHive v0.51.4 names; the operator makes the proxy's own Service, mcp-<server>-proxy), which select app=<server>, are of type
+# ClusterIP (or NodePort, which ToolHive uses for a host port) and have no externalIPs. ToolHive makes each of these two Services
+# with the StatefulSet as its owner; a Service that another object owns is not touched. The operator's own account is never taken
+# for a proxy account, also when its name ends in -proxy-runner. The proxy of a server whose name ends in -proxy or -headless may
+# not make Services: their names would collide with those of another server. The Secrets that the StatefulSet uses are limited by
+# policy 6. The pod labels of the old StatefulSet are checked as well as those of the new one, so that a proxy cannot change or
+# delete a workload that has other labels.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-mcpserver-proxy-accounts
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [statefulsets]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [services]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CONNECT]
+        resources: [pods/attach]
+  variables:
+    - name: ambitSA
+      expression: {{ $inAmbitNs | quote }}
+    - name: parts
+      expression: >-
+        request.userInfo.username.split(":")
+    - name: operator
+      expression: {{ printf "system:serviceaccount:%s:%s" $ns $thAccount | toJson | quote }}
+    - name: proxy
+      expression: >-
+        variables.ambitSA && size(variables.parts) == 4 && variables.parts[3].endsWith("-proxy-runner") &&
+        request.userInfo.username != variables.operator
+    - name: server
+      expression: >-
+        variables.parts[3].substring(0, size(variables.parts[3]) - 13)
+    - name: target
+      expression: >-
+        request.operation == "DELETE" ? oldObject : object
+    - name: podSpec
+      expression: object.spec.template.spec
+    - name: claimTemplates
+      expression: object.spec.?volumeClaimTemplates.orValue([])
+    - name: svcSelector
+      expression: object.spec.?selector.orValue({})
+    - name: svcType
+      expression: object.spec.?type.orValue("ClusterIP")
+    - name: svcExternalIPs
+      expression: has(object.spec.externalIPs)
+    - name: newMetas
+      expression: >-
+        request.operation == "DELETE" ? [] : [object.spec.template.metadata]
+    - name: podMetas
+      expression: >-
+        variables.newMetas + (request.operation == "CREATE" ? [] : [oldObject.spec.template.metadata])
+  validations:
+    - expression: >-
+        !variables.proxy || request.kind.kind == "PodAttachOptions" ||
+        variables.target.metadata.name in (request.kind.kind == "Service" ?
+        ["mcp-" + variables.server, "mcp-" + variables.server + "-headless"] : [variables.server])
+      message: "the account of an MCP server proxy may create or change only the StatefulSet named like its server and the Services mcp-<server> and mcp-<server>-headless"
+    - expression: >-
+        !variables.proxy || request.kind.kind != "Service" ||
+        (!variables.server.endsWith("-proxy") && !variables.server.endsWith("-headless"))
+      message: "the account of an MCP server proxy may not make Services for a server whose name ends in -proxy or -headless"
+    - expression: >-
+        !variables.proxy || request.kind.kind != "PodAttachOptions" ||
+        (request.name.startsWith(variables.server + "-") &&
+        request.name.substring(size(variables.server) + 1).matches("^[0-9]+$"))
+      message: "the account of an MCP server proxy may attach only to the pods of its own StatefulSet"
+    - expression: >-
+        !variables.proxy || request.kind.kind != "StatefulSet" || request.operation == "DELETE" ||
+        (variables.podSpec.?serviceAccountName.orValue("") == variables.server + "-sa" &&
+        size(variables.claimTemplates) == 0 &&
+        !variables.podSpec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) || has(v.ephemeral)))
+      message: "the StatefulSet of an MCP server has to run as <server>-sa and may not have a PersistentVolumeClaim"
+    - expression: >-
+        !variables.proxy || request.kind.kind != "StatefulSet" ||
+        variables.podMetas.all(m, m.?labels.orValue({}).all(k, k == "app" || k == "toolhive" || k.startsWith("toolhive-")) &&
+        m.?labels.orValue({})[?"app"].orValue("") == variables.server) &&
+        variables.newMetas.all(m, m.?annotations.orValue({}).all(k, k in ["kubectl.kubernetes.io/restartedAt", "toolhive.stacklok.dev/mcpserver-generation"]))
+      message: "the pods of an MCP server may carry only the label app=<server>, ToolHive's toolhive labels and ToolHive's two annotations"
+    - expression: >-
+        !variables.proxy || request.kind.kind != "Service" || request.operation == "DELETE" ||
+        (variables.svcSelector == {"app": variables.server} && !variables.svcExternalIPs &&
+        variables.svcType in ["ClusterIP", "NodePort"])
+      message: "a Service of an MCP server has to select app=<server>, be of type ClusterIP or NodePort and have no externalIPs"
+    - expression: >-
+        !variables.proxy || request.kind.kind != "Service" ||
+        ((request.operation == "CREATE" ||
+        oldObject.metadata.?ownerReferences.orValue([]).all(o, o.kind == "StatefulSet" && o.name == variables.server)) &&
+        (request.operation == "DELETE" ||
+        object.metadata.?ownerReferences.orValue([]).all(o, o.kind == "StatefulSet" && o.name == variables.server)))
+      message: "the account of an MCP server proxy may not change a Service that another object owns"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-mcpserver-proxy-accounts
+spec:
+  policyName: ambit-mcpserver-proxy-accounts
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: {{ $nsSelector }}
+{{- if .Values.mcp.enabled }}
+---
+# 6. The Secrets that the StatefulSet of an MCP server may use. The parameter is the MCPServer (ToolHive) of the same name as the
+# server of the proxy account. The StatefulSet may take a Secret key only when that MCPServer names it in spec.secrets, and may use
+# no other kind of volume than emptyDir, configMap, downwardAPI and projected (without a Secret source). Policy 5 limits what else
+# the proxy account may create. A proxy account whose MCPServer does not exist is not limited by this policy (the binding allows
+# a missing parameter; a missing parameter has to be allowed, or no StatefulSet could start before its MCPServer). The policy is
+# rendered only with mcp.enabled: it needs the MCPServer CRD (ToolHive's CRDs come with the dependency CRDs, not with ambit-crds),
+# and without it the API server refuses every StatefulSet write in Ambit's namespaces. The policy's own matchConstraints carry the
+# namespace selector, because the API server resolves the parameter kind before it looks at the binding's selector: without the
+# selector here, a missing CRD would stop StatefulSet writes in the whole cluster.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-mcpserver-secrets
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: toolhive.stacklok.dev/v1beta1
+    kind: MCPServer
+  matchConstraints:
+    namespaceSelector: {{ $nsSelector }}
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [statefulsets]
+  variables:
+    - name: ambitSA
+      expression: {{ $inAmbitNs | quote }}
+    - name: parts
+      expression: >-
+        request.userInfo.username.split(":")
+    - name: operator
+      expression: {{ printf "system:serviceaccount:%s:%s" $ns $thAccount | toJson | quote }}
+    - name: proxy
+      expression: >-
+        variables.ambitSA && size(variables.parts) == 4 && variables.parts[3].endsWith("-proxy-runner") &&
+        request.userInfo.username != variables.operator
+    - name: server
+      expression: >-
+        variables.parts[3].substring(0, size(variables.parts[3]) - 13)
+    - name: podSpec
+      expression: object.spec.template.spec
+    - name: containers
+      expression: >-
+        variables.podSpec.containers + variables.podSpec.?initContainers.orValue([])
+  validations:
+    - expression: >-
+        !variables.proxy || params.metadata.name != variables.server || (
+        size(variables.podSpec.?imagePullSecrets.orValue([])) == 0 &&
+        variables.podSpec.?volumes.orValue([]).all(v, has(v.emptyDir) || has(v.configMap) || has(v.downwardAPI) ||
+        (has(v.projected) && v.projected.?sources.orValue([]).all(s, has(s.configMap) || has(s.downwardAPI) || has(s.serviceAccountToken) || has(s.clusterTrustBundle)))) &&
+        variables.containers.all(c, c.?envFrom.orValue([]).all(e, !has(e.secretRef)) &&
+        c.?env.orValue([]).all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) ||
+        params.?spec.?secrets.orValue([]).exists(s, s.name == e.valueFrom.secretKeyRef.name && s.key == e.valueFrom.secretKeyRef.key))))
+      message: "the StatefulSet of an MCP server may take only the Secret keys that its MCPServer names in spec.secrets, has no imagePullSecrets, and has only emptyDir, configMap, downwardAPI and projected volumes (without a Secret source)"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-mcpserver-secrets
+spec:
+  policyName: ambit-mcpserver-secrets
+  validationActions: [Deny]
+  paramRef:
+    selector: {}
+    parameterNotFoundAction: Allow
+  matchResources:
+    namespaceSelector: {{ $nsSelector }}
+{{- end }}

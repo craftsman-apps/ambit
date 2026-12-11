@@ -9,7 +9,7 @@ package console
 //
 //   - a table partitioned by day (ambit_steps_v1, and otel_logs): a whole old partition is dropped (DROP PARTITION ID, exact and
 //     cheap); a partition that holds old and new rows gets one DELETE limited to that partition;
-//   - a table without day partitions (ambit_calls_daily_v3 and the three Savings summaries): one DELETE, only when it holds old
+//   - a table without day partitions (ambit_calls_daily_v3, the three Savings summaries and the capture audit table): one DELETE, only when it holds old
 //     rows and no earlier mutation of the table is still running.
 //
 // A DELETE of this code that is not done yet and has a cut-off after the current one (the operator made the retention longer while it
@@ -33,6 +33,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+
+	"github.com/craftsman-apps/ambit/internal/capture"
 )
 
 const logsTable = "otel_logs"
@@ -55,6 +57,9 @@ func EvidenceRetention(s string) (days int, off bool, err error) {
 	days, err = RetentionDays(s)
 	return min(days, MaxRetentionDays), false, err
 }
+
+// captureAuditAt is the row time of the capture audit table, as in the TTL of capture.AuditDDL.
+const captureAuditAt = "toDateTime(time)"
 
 // utcDay is the time of a summary row: its day is a UTC date, and the row sums calls up to the end of that day, so it is old
 // only when the whole day is past.
@@ -85,7 +90,7 @@ func retentionCut(now int64, days int) (cut int64, ok bool) {
 }
 
 // EnforceRetention sets the TTL of otel_logs and removes the rows older than the retention from every table that holds audit
-// or personal data. days is evidence.summaryRetention (the three Savings tables), callDays is evidence.retention.
+// or personal data (the capture audit table too, when capture is on). days is evidence.summaryRetention (the three Savings tables), callDays is evidence.retention.
 // It never returns an error: each failure is a warning and the next table is tried.
 func (a *Audit) EnforceRetention(ctx context.Context, days, callDays int) {
 	var now int64 // the server's clock: the TTL uses it too
@@ -116,6 +121,15 @@ func (a *Audit) enforceRetentionAt(ctx context.Context, now int64, days, callDay
 		{llmTable, utcDay, days},
 		{compressTable, utcDay, days},
 		{classifierTable, utcDay, days},
+	}
+	// The capture audit table exists only when capture is on. Its TTL is set when the console creates it (capture.AuditDDL), so a
+	// changed evidence.retention reaches it here (#829). Off ("keep everything") is MaxRetentionDays, as it is at creation.
+	var captured uint64
+	if err := a.DB.QueryRowContext(ctx, `SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = '`+capture.AuditTable+`'`).Scan(&captured); err == nil && captured > 0 && callDays >= 1 && callDays <= MaxRetentionDays {
+		if _, err := a.DB.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s MODIFY TTL %s + INTERVAL %d DAY SETTINGS materialize_ttl_after_modify = 0", capture.AuditTable, captureAuditAt, callDays)); err != nil {
+			slog.Warn("retention: cannot set the TTL of the capture audit table; it keeps the retention it was created with (the ClickHouse user needs ALTER MODIFY TTL)", "table", capture.AuditTable, "retentionDays", callDays, "err", err)
+		}
+		targets = append(targets, retentionTarget{capture.AuditTable, captureAuditAt, callDays})
 	}
 	if !a.LogsRetentionOff {
 		targets = append([]retentionTarget{{logsTable, logAt, callDays}}, targets...)

@@ -56,6 +56,8 @@ type Catalog struct {
 	Keys *KeyService
 	// Erase serves POST /api/capture/erase; nil leaves the route out (capture is off).
 	Erase *CaptureErase
+	// Capture serves the capture windows, their content and the downloads (capture_api.go); nil leaves the routes out (no audit store).
+	Capture *CaptureConsole
 	// Hydra is the admin API of OAuth sign-in (docs/oauth.md); nil without it.
 	Hydra *oauth.HydraAdmin
 	// OAuthIssuer and OAuthResource are the issuer (https://<authHost>) and the MCP URL of the public route: what the probe tokens of a key rotation name.
@@ -253,7 +255,8 @@ func (c *Catalog) register(mux *http.ServeMux, auth *Auth) {
 	}
 	c.registerKeys(mux, auth, read, allow)
 	c.registerTestCalls(mux, allow)
-	c.registerCapture(mux, allow)
+	c.registerCapture(mux, allow, auth)
+	c.registerCaptureConsole(mux, auth, read, allow)
 	write := func(h func(http.ResponseWriter, *http.Request, Session)) http.HandlerFunc {
 		return allow("only admins can change access rules", h, RoleAdmin)
 	}

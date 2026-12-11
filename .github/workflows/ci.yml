@@ -388,14 +388,30 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "playwright-traces-${{ matrix.part.name }}", path: web/test-results, retention-days: 7, if-no-files-found: ignore }
+      # The same files go to the job log (the tails below) and to the artifact diagnostics-<part>: the state of every pod (a pod that
+      # is not Ready, its restarts, why the last one ended), the events, and the log of every pod, also of the one before a restart (#854).
       - name: Diagnostics on failure
         if: failure()
         run: |
-          df -h /
-          kubectl get pods -A
-          cat "$RUNNER_TEMP/prepull.log" || true
+          d=diagnostics; mkdir -p "$d"
+          df -h / | tee "$d/disk.txt"
+          kubectl get pods -A -o wide | tee "$d/pods.txt"
+          kubectl get events -A --sort-by=.lastTimestamp > "$d/events.txt" 2>&1 || true
+          kubectl -n ambit-system describe pods > "$d/describe-pods.txt" 2>&1 || true
+          kubectl top pods -A > "$d/top-pods.txt" 2>&1 || true
+          cp "$RUNNER_TEMP/prepull.log" "$d/prepull.log" 2>/dev/null || true
+          cat "$d/prepull.log" || true
+          for pod in $(kubectl -n ambit-system get pods -o name 2>/dev/null); do
+            pod=${pod#pod/}
+            kubectl -n ambit-system logs "$pod" --all-containers --prefix --tail=1000 > "$d/log-$pod.txt" 2>&1 || true
+            kubectl -n ambit-system logs "$pod" --all-containers --prefix --previous --tail=1000 > "$d/log-$pod-previous.txt" 2>/dev/null || rm -f "$d/log-$pod-previous.txt"
+          done
           kubectl -n ambit-system logs deploy/ambit-console --tail=100 || true
           kubectl -n ambit-system logs deploy/ambit-controller --tail=100 || true
+      - name: Diagnostics artifact
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "diagnostics-${{ matrix.part.name }}", path: diagnostics, retention-days: 7, if-no-files-found: ignore }
 
   # Spec 9.2: the CLI is built and unit-tested on all three systems, so Windows-only code (paths, the PowerShell
   # example, the install script) is compiled and tested on Windows. arm64 builds ship untested (docs say so).

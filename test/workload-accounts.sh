@@ -329,7 +329,7 @@ probe_code() { # probe_code POD LABELS URL
   kubectl -n "$NS" delete pod "$pod" --ignore-not-found --wait=true >/dev/null
   kubectl -n "$NS" run "$pod" --restart=Never --image="$CURL_IMAGE" --labels="$labels" --command -- \
     curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" >/dev/null
-  wait_for 240 '[[ $(kubectl -n "$NS" get pod "$pod" -o jsonpath="{.status.phase}") =~ ^(Succeeded|Failed)$ ]]' || { kubectl -n "$NS" describe pod "$pod" >&2 || true; fail "probe pod $n did not finish"; }
+  wait_for 240 '[[ $(kubectl -n "$NS" get pod "$pod" -o jsonpath="{.status.phase}") =~ ^(Succeeded|Failed)$ ]]' || { kubectl -n "$NS" describe pod "$pod" >&2 || true; fail "probe pod $pod did not finish"; }
   kubectl -n "$NS" logs "$pod" | head -c 3
   kubectl -n "$NS" delete pod "$pod" --wait=false >/dev/null
 }
@@ -374,7 +374,7 @@ YAML
   c=$(probe_code wa-probe-own "$own" "http://$ip:8080/"); [[ $c =~ ^[1-5][0-9][0-9]$ ]] || fail "$t: the proxy of wa-net-http does not reach its own server pod"
   c=$(probe_code wa-probe-other "$other" "http://$ip:8080/"); [[ $c == 000 ]] || fail "$t: the proxy of another server reached the server pod of wa-net-http (status $c)"
   c=$(probe_code wa-probe-peer "$other" "http://$pip:8080/"); [[ $c == 000 ]] || fail "$t: the proxy of another server reached the proxy pod of wa-net-http (status $c)"
-  c=$(probe_code wa-probe-plain "" "http://$ip:8080/"); [[ $c == 000 ]] || fail "$t: a pod without labels reached the server pod of wa-net-http (status $c)"
+  c=$(probe_code wa-probe-plain "probe=plain" "http://$ip:8080/"); [[ $c == 000 ]] || fail "$t: a pod without labels reached the server pod of wa-net-http (status $c)"
   pass "$t: the proxy of wa-net-http reaches its own server pod; the proxy of another server and a pod without labels reach neither its server pod nor its proxy pod"
   kubectl -n "$NS" delete "servers.$G" wa-net-http wa-net-stdio >/dev/null
   wait_for 180 '[[ -z $(kubectl -n "$NS" get networkpolicy -o name | grep ambit-mcp-server-wa-net) ]]' || fail "$t: the policies of the deleted servers are still there"

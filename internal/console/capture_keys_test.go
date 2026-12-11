@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"testing"
 	"time"
 
@@ -181,6 +182,12 @@ func (f fakeEraseRecords) EraseRecords(context.Context) (map[string]ErasedPerson
 	return f, nil
 }
 
+type failingEraseRecords struct{}
+
+func (failingEraseRecords) EraseRecords(context.Context) (map[string]ErasedPerson, error) {
+	return nil, errors.New("clickhouse is down")
+}
+
 // The list for the start form comes from the permanent marks; the audit record gives the date and the admin while it exists. A person
 // whose erase-started was written but whose mark was not is not listed, and the zero hash of an erasure without capture is not a mark.
 func TestErasedPeopleStartsFromTheMarks(t *testing.T) {
@@ -206,6 +213,10 @@ func TestErasedPeopleStartsFromTheMarks(t *testing.T) {
 	}
 	got, err := ErasedPeople(ctx, k, records)
 	if err != nil || len(got) != 2 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// The records cannot be read: the marks still list both people, without a date.
+	if got, err := ErasedPeople(ctx, k, failingEraseRecords{}); err != nil || len(got) != 2 || !got[0].At.IsZero() || got[0].Actor != "" || !got[1].At.IsZero() {
 		t.Fatalf("%+v %v", got, err)
 	}
 	// Bob's record has expired: still listed, without a date and an admin; the zero time sorts first.

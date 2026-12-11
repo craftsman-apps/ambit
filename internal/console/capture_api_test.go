@@ -1417,8 +1417,8 @@ func TestADownloadHoldsOneStepInMemory(t *testing.T) {
 	}
 }
 
-// The file is built twice: for the record, then for the client. Rows that changed in between make the second file different: the length
-// that was announced (the one of the record) is then not reached, so the client never holds a whole file that the record does not describe.
+// The file is built twice: for the record, then for the client. Rows that changed in between make the second file different; here a step
+// is gone, so the file is shorter than the length that was announced (the one of the record) and the connection ends early.
 func TestAFileThatChangesAfterItsRecordIsNotWhole(t *testing.T) {
 	f := newCapFix(t)
 	w := f.start()
@@ -1481,4 +1481,30 @@ func (g *goneWriter) Write(p []byte) (int, error) {
 		return 0, errors.New("broken pipe")
 	}
 	return len(p), nil
+}
+
+// HEAD and conditional requests would write a record and send nothing: they are refused before anything is read or recorded, and the
+// download does not offer ranges.
+func TestHeadAndConditionalRequestsWriteNoRecord(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 2)
+	ck, _ := f.admin()
+	for _, path := range []string{"/api/capture/windows/" + w + "/download?case=x", contentPath(w, spanID(0))} {
+		if r := f.req("HEAD", path, ck, nil); r.Code != http.StatusMethodNotAllowed || r.Header().Get("Allow") != "GET" {
+			t.Fatalf("HEAD %s: %d", path, r.Code)
+		}
+		for _, h := range []string{"If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", "If-Range"} {
+			if r := f.req("GET", path+"&case=x", ck, nil, h, `"x"`); r.Code != http.StatusBadRequest {
+				t.Fatalf("%s %s: %d", h, path, r.Code)
+			}
+		}
+	}
+	if n := len(f.store.records_("download")) + len(f.store.records_("view")); n != 0 {
+		t.Fatalf("%d records for requests that sent nothing", n)
+	}
+	r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil)
+	if r.Code != 200 || r.Header().Get("Accept-Ranges") != "none" {
+		t.Fatalf("%d, Accept-Ranges %q", r.Code, r.Header().Get("Accept-Ranges"))
+	}
 }

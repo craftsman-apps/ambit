@@ -535,13 +535,13 @@ func (cc *CaptureConsole) erasedNotes(ctx context.Context, scope v1.CaptureScope
 // erasedInScope refuses a people scope that names a person who was erased.
 func (cc *CaptureConsole) erasedInScope(ctx context.Context, scope v1.CaptureScope) string {
 	for _, e := range cc.erasedNotes(ctx, scope) {
-		when := "an earlier date"
+		when := "a date that is not known"
 		if e.At != "" {
 			when = e.At[:10]
 		}
 		by := e.By
 		if by == "" {
-			by = "an admin (the record has expired)"
+			by = "an admin (not known)"
 		}
 		return fmt.Sprintf("%s was erased from capture on %s by %s. Erased people are never captured again.", e.Value, when, by)
 	}
@@ -598,6 +598,18 @@ func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Sessi
 		writeErr(w, http.StatusForbidden, "Content is opened from the Ambit console only.")
 		return
 	}
+	// HEAD and conditional requests would write a record and send no file (or no body): refuse them before anything is read.
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		writeErr(w, http.StatusMethodNotAllowed, "Content is read with GET.")
+		return
+	}
+	for _, h := range []string{"If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", "If-Range"} {
+		if r.Header.Get(h) != "" {
+			writeErr(w, http.StatusBadRequest, "Content is read without conditions.")
+			return
+		}
+	}
 	// The first view or download needs a fresh sign-in; it gives a grant of 15 minutes, bound to this session.
 	now := auth.clock()
 	proof, _ := auth.Sessions.Proof(s.ID)
@@ -640,7 +652,7 @@ func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Sessi
 		// is the one of the record, so a file that came out different ends the connection before it is whole.
 		r.Header.Del("Range")
 		body := newSendReader(res.Send, res.Size)
-		http.ServeContent(w, r, res.FileName, time.Time{}, body)
+		http.ServeContent(noRanges{w}, r, res.FileName, time.Time{}, body)
 		body.Close()
 		if err := body.Err(); err != nil && !errors.Is(err, io.ErrClosedPipe) { // a closed pipe is a client that went away
 			slog.Error("capture: a download did not end as its record says", "window", res.Window.Name, "err", err)
@@ -661,4 +673,12 @@ func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Sessi
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"window": res.Window.Name, "step": step, "viewedBy": strings.ToLower(s.Email), "viewedAt": rfc(now), "case": strings.TrimSpace(req.Case),
 		"recorded": true, "earlier": earlier, "itemsLeft": res.Left, "grantUntil": rfc(grant)})
+}
+
+// noRanges says that the file is not sent in ranges (ServeContent announces "bytes", but a range request is answered with the whole file).
+type noRanges struct{ http.ResponseWriter }
+
+func (n noRanges) WriteHeader(code int) {
+	n.Header().Set("Accept-Ranges", "none")
+	n.ResponseWriter.WriteHeader(code)
 }

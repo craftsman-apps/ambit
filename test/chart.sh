@@ -182,7 +182,7 @@ named=[x for x in r if x['apiGroups']==[''] and x.get('resources')==['secrets'] 
 a=[x for x in named if x['resourceNames']==['ambit-initial-admin']]
 assert len(a)==1 and set(a[0]['verbs'])=={'get','update','delete'}, named
 assert {n for x in named for n in x['resourceNames']}=={'ambit-console-keys','ambit-initial-admin','ambit-clickhouse'}, named
-assert all(not {'list','watch','create'}&set(x['verbs']) for x in named), named" "console Role: the bootstrap admin Secret is read by name only"
+assert all(not {'list','watch','create'}&set(x['verbs']) for x in named), named" "console Role: the rule for the bootstrap admin Secret names it (get, update, delete; no list or watch)"
 check_qs "d=one('Deployment','ambit-console')['spec']
 assert d['strategy']=={'type':'RollingUpdate','rollingUpdate':{'maxSurge':0,'maxUnavailable':1}} and d['replicas']==1, d
 e={x['name']:x for x in d['template']['spec']['containers'][0]['env']}

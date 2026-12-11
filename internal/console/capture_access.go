@@ -523,9 +523,10 @@ type downloadJob struct {
 
 // download builds the file twice, one step at a time, so that the console holds one step and not the file (design 3.7). The first pass
 // writes into a hash only: it gives the size, the SHA-256 and the counts for the record. The record is written. The second pass is the
-// one that is sent. Both read the same rows, so the bytes are the same (the gzip header holds no time); when they are not (a step arrived,
-// or a row passed its retention in between), the second pass fails, and the length announced with the file makes the connection fail
-// before the client has a file that the record does not describe.
+// one that is sent. Both read the same rows, so the bytes are the same (the gzip header holds no time). When they are not (a step arrived,
+// or a row passed its retention in between), the second pass ends with an error and the console logs it. The file can then be shorter than
+// the length that was announced (the connection ends early), or have the same length and a SHA-256 that is not the one of the record: the
+// file never holds a step that the record does not list, and never more bytes than recorded, but it cannot be matched to its record.
 func (cc *CaptureConsole) download(ctx context.Context, j downloadJob) (*AccessResult, *AccessError) {
 	w := j.w
 	fail := func(e *AccessError) (*AccessResult, *AccessError) {

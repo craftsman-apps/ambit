@@ -329,6 +329,8 @@ func run(ctx context.Context) error {
 		auth, e = console.NewAuth(ctx, console.AuthConfig{
 			Issuer: publicURL + "/dex", InternalIssuer: os.Getenv("AMBIT_DEX_URL"), ClientID: console.ClientID, ClientSecret: keys.ClientSecret,
 			PublicURL: publicURL, SessionKey: keys.SessionKey, SessionTTL: time.Duration(hours) * time.Hour,
+			// The identity provider is this install's own Dex, which sends no auth_time (capture_stepup.go).
+			TokenMayLackAuthTime: true,
 			OnSignIn: func(c context.Context, sess console.Session) {
 				groupStore.RecordAsync(c, sess.Groups)
 				approverStore.RecordAsync(c, sess)
@@ -460,12 +462,16 @@ func run(ctx context.Context) error {
 	}
 	// Expiry and erasure of capture: they need the capture tables, so they run with evidence. A proof record also goes to otel_logs.
 	var captureErase *console.CaptureErase
+	var captureStore console.ClickHouseCaptureStore
+	var captureEmit func(*logspb.LogRecord)
 	if audit != nil { // also with capture turned off: keys and rows of windows that exist must still expire
 		store := console.ClickHouseCaptureStore{DB: audit.DB}
+		captureStore = store
 		var emit func(*logspb.LogRecord)
 		if appAudit != nil {
 			emit = appAudit.SendRecord
 		}
+		captureEmit = emit
 		go (&console.CaptureExpiry{Windows: captureWindows, Keys: captureKeys, Store: store, Emit: emit, Margin: 10 * time.Minute}).Run(ctx)
 		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, Emit: emit, Settle: 45 * time.Second}
 	}
@@ -484,6 +490,22 @@ func run(ctx context.Context) error {
 		}()
 		go (&console.NeedsYouWatcher{Client: objects, Namespace: ns, Notify: notifier}).Run(ctx, 30*time.Second)
 		slog.Info("notifications on: a message goes to the channel set in notifications.webhook")
+	}
+	// The admin side of capture: windows, content and downloads. It needs the audit store (the records are written there first).
+	var captureConsole *console.CaptureConsole
+	if audit != nil {
+		captureConsole = &console.CaptureConsole{Windows: captureWindows, Keys: captureKeys, Store: captureStore, Steps: console.AuditSteps{A: audit}, Emit: captureEmit,
+			State: console.ReadCaptureState(objects, ns),
+			Erased: func(ctx context.Context) ([]console.ErasedPerson, error) {
+				return console.ErasedPeople(ctx, captureKeys, captureStore)
+			}}
+		if notifier != nil {
+			captureConsole.Notify = notifier
+		}
+		if bootstrapAdmin {
+			captureConsole.Password = &console.PasswordStep{Check: console.BootstrapPasswordCheck(kube, ns)}
+		}
+		captureWindows.Record = captureConsole.RecordStart // the start is on record before the window exists
 	}
 	if appAudit != nil || notifier != nil || captureSettings.Enabled {
 		// ambit_capture_window_fill_ratio and ambit_capture_lost_calls (AmbitCaptureWindowNearLimit, AmbitCaptureCallsLost),
@@ -551,7 +573,7 @@ func run(ctx context.Context) error {
 		testCalls = &console.TestCalls{Gateway: gw}
 	}
 	srv := &http.Server{Addr: ":8080", Handler: console.NewServer(auth, web.FS(), loginOpts,
-		&console.Catalog{Hydra: hydra, OAuthIssuer: os.Getenv("AMBIT_OAUTH_ISSUER"), OAuthResource: os.Getenv("AMBIT_OAUTH_RESOURCE"), HydraPublic: os.Getenv("AMBIT_HYDRA_PUBLIC"), Client: objects, Namespace: ns, Erase: captureErase, Version: os.Getenv("AMBIT_VERSION"), GitOps: gitops, ArgoApplication: os.Getenv("AMBIT_ARGOCD_APPLICATION"), PublicURL: publicURL, Connectors: sso, Conns: conns, SCIM: scim, Audit: audit, AppAudit: appAudit, Evidence: evidence, Budgets: budgets, Dependencies: deps, AccessMode: os.Getenv("AMBIT_ACCESS_MODE"), Prices: prices, Tools: reader, Presets: catalogPresets,
+		&console.Catalog{Hydra: hydra, OAuthIssuer: os.Getenv("AMBIT_OAUTH_ISSUER"), OAuthResource: os.Getenv("AMBIT_OAUTH_RESOURCE"), HydraPublic: os.Getenv("AMBIT_HYDRA_PUBLIC"), Client: objects, Namespace: ns, Erase: captureErase, Capture: captureConsole, Version: os.Getenv("AMBIT_VERSION"), GitOps: gitops, ArgoApplication: os.Getenv("AMBIT_ARGOCD_APPLICATION"), PublicURL: publicURL, Connectors: sso, Conns: conns, SCIM: scim, Audit: audit, AppAudit: appAudit, Evidence: evidence, Budgets: budgets, Dependencies: deps, AccessMode: os.Getenv("AMBIT_ACCESS_MODE"), Prices: prices, Tools: reader, Presets: catalogPresets,
 			Groups: groupStore, Approvers: approverStore, Keys: keySvc, TestCalls: testCalls, LLMURL: os.Getenv("AMBIT_LLM_URL"), MCPURL: os.Getenv("AMBIT_MCP_URL")}), ReadHeaderTimeout: 10 * time.Second}
 	shutDone := make(chan struct{})
 	go func() {

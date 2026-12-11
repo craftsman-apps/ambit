@@ -6,7 +6,7 @@ export const MENU = {
   Govern: ["Overview", "Models", "Access rules", "MCP servers", "Budgets"],
   Evidence: ["Audit", "Sessions", "Usage", "Savings"],
   You: ["My connections", "My keys", "Agents"],
-  Settings: ["Sign-in", "Apps", "All keys", "Service accounts", "Offboarding", "Evidence export", "Dependencies"],
+  Settings: ["Sign-in", "Apps", "All keys", "Service accounts", "Offboarding", "Evidence export", "Content capture", "Dependencies"],
 } as const;
 
 export const menu = (page: Page) => page.getByRole("navigation", { name: "Console" });

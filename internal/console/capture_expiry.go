@@ -308,15 +308,17 @@ type eraseRecords interface {
 
 // ErasedPeople lists the people with a permanent erased mark, for the start form and the window page, oldest first. The date and the admin
 // come from the erase-started record while it still exists; when the record has expired, At is zero and Actor is empty (show
-// "erased, record expired"). A person whose erase-started was written but whose mark was not is not listed.
+// "erased, date unknown"). A person whose erase-started was written but whose mark was not is not listed.
 func ErasedPeople(ctx context.Context, keys *CaptureKeys, records eraseRecords) ([]ErasedPerson, error) {
 	marks, err := keys.ErasedMarks(ctx)
 	if err != nil {
 		return nil, err
 	}
+	// The marks are the source of truth: when the records cannot be read, the people stay listed, without a date and an admin.
 	recs, err := records.EraseRecords(ctx)
 	if err != nil {
-		return nil, err
+		slog.Warn("capture: the records of the erasures could not be read; the erased people are listed without a date", "err", err)
+		recs = nil
 	}
 	out := make([]ErasedPerson, 0, len(marks))
 	for _, h := range marks {

@@ -146,7 +146,7 @@ Create a `Model` for each model, with its credentials in a Secret. For Amazon Be
 
 ## Send audit records to your monitoring
 
-With `evidence.enabled: true`, the collector can also send a copy of the audit records, metadata only, to a SIEM or any OTLP receiver. It is off by default. Create a Secret for the header (for example a token) and, for a receiver behind a private CA, a Secret with `ca.crt`, then set `evidence.export.otlp` (`endpoint`, `protocol`, `headers`, `tls`). See [Send records to your monitoring](audit.md#send-records-to-your-monitoring) for the values, the fields that are sent and what is never sent.
+With `evidence.enabled: true`, the collector can also send a copy of the audit records, metadata only, to a SIEM or any OTLP receiver. It is off by default. With the export on, the chart raises the collector's memory limit from 256 MiB to 512 MiB (a limit you set yourself is kept; see [Send records to your monitoring](audit.md#send-records-to-your-monitoring)). Create a Secret for the header (for example a token) and, for a receiver behind a private CA, a Secret with `ca.crt`, then set `evidence.export.otlp` (`endpoint`, `protocol`, `headers`, `tls`). See [Send records to your monitoring](audit.md#send-records-to-your-monitoring) for the values, the fields that are sent and what is never sent.
 
 ## Your own ClickHouse and Valkey
 
@@ -205,7 +205,7 @@ kubectl -n ambit-system patch pvc data-ambit-clickhouse-0 -p '{"spec":{"resource
 kubectl -n ambit-system delete statefulset ambit-clickhouse --cascade=orphan
 ```
 
-**A shorter `evidence.retention` does not change a table that exists.** The collector sets the retention (TTL) of `otel_logs` when it creates the table. On an existing install, also run `ALTER TABLE otel.otel_logs MODIFY TTL toDateTime(Timestamp) + toIntervalDay(90)` (90 days here) in ClickHouse. `ambit check` H9 uses the TTL that the table has, and says so when it differs from `evidence.retention`. With your own ClickHouse, size the disk of that service in the same way and watch its storage metric. Content capture, when you use it, adds about 2.5 to 8 MB for each 1,000 captured calls (an estimate until measured).
+**A shorter `evidence.retention` does not change a table that exists.** The collector sets the retention (TTL) of `otel_logs` when it creates the table. On an existing install, also run `ALTER TABLE otel.otel_logs MODIFY TTL toDateTime(Timestamp) + toIntervalDay(90)` (90 days here) in ClickHouse. `ambit check` H9 uses the TTL that the table has, and says so when it differs from `evidence.retention`. With your own ClickHouse, size the disk of that service in the same way and watch its storage metric. Content capture, when you use it, adds about 3.2 MB for each 1,000 captured calls (measured; it depends on the size of the texts, see [Storage per call](performance.md#storage-per-call)).
 
 `ambit check` warns before the disk fills (check H9): it reads the use of the volume and the daily growth in the ClickHouse pod, and warns when the volume will be full before the retention ends, for example `the disk fills in 41 days; retention is 365 days`. It needs at least 2 full days of audit data and does not look at an external ClickHouse.
 
@@ -398,6 +398,18 @@ Ambit limits what can run in its namespaces: the release namespace (`ambit-syste
 - Do not start your own workloads with the service account of an Ambit component. Give them an account of their own.
 - Argo CD and Flux that run in another namespace and apply Ambit's chart or your own objects are not affected. The Argo CD files that `ambit init --gitops argocd` writes set the Pod Security level on the release namespace (`managedNamespaceMetadata` of the `ambit-crds` Application); change it there if you want another level. Argo CD renders the chart without access to the cluster, so it also sets `baseline` on the grants namespace again at each sync.
 - The chart sets the Pod Security level only on the grants namespace, and only when it has none. The other namespaces in `agentgateway.rbac.gatewayNamespaces` are yours: set `pod-security.kubernetes.io/enforce` on them in the same way (the policy `ambit-workload-host-settings` already covers workloads of Ambit's accounts there).
+
+### Network of MCP servers
+
+With `mcp.enabled`, ToolHive runs two kinds of pods for an image `Server`: a **proxy pod** (`app.kubernetes.io/name: mcpserver`; the Gateway calls it on port 8080) and the **server pod** that runs the image (`app: <name>`). Network policies limit both. Your cluster needs a network plugin that enforces NetworkPolicy.
+
+| Pod | Admits | Policy |
+|---|---|---|
+| proxy pod of a server | the Gateway, `ambit-controller` and `ambit-console` on port 8080; the public Gateway on port 8080, for a server on the [front door](front-door.md) only | `ambit-mcp-servers` and `ambit-mcp-servers-front-door` (chart) |
+| server pod of an image | the proxy pods of the same server, on its `mcpPort`, or 8080 without one (`streamable-http` and `sse` only) | `ambit-mcp-server-<name>` (`ambit-controller` makes one for each image `Server` and removes it with the `Server`) |
+| any server pod, before its policy exists | no pod | `ambit-mcp-servers-backends` (chart) |
+
+A proxy pod therefore reaches the server pod of its own server and no other proxy pod or server pod. A `stdio` server has no network path: ToolHive attaches to its process through the Kubernetes API. Network policies add up, so do not add a policy that admits all proxy pods to the server pods. An `MCPServer` of your own in the release namespace needs a policy of your own for its server pods (the one of `Server` objects covers only the servers that Ambit starts). `ambit-controller` creates and removes the policies `ambit-mcp-server-<name>` in the release namespace, so it needs the right to manage NetworkPolicies there (the chart's Role has it); if an admission or policy engine of yours refuses these writes, the image `Server`s show `ApplyFailed` and their pods stay closed. The policies limit incoming connections only; connections from a server to the internet are not limited.
 
 ## Upgrade and uninstall
 

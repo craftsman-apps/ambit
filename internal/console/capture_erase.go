@@ -123,11 +123,14 @@ func (e *CaptureErase) record(ctx context.Context, p CaptureProof) error {
 }
 
 // registerCapture adds POST /api/capture/erase (admins only). The route exists when the console can reach the capture store.
-func (c *Catalog) registerCapture(mux *http.ServeMux, allow func(string, func(http.ResponseWriter, *http.Request, Session), ...string) http.HandlerFunc) {
+func (c *Catalog) registerCapture(mux *http.ServeMux, allow func(string, func(http.ResponseWriter, *http.Request, Session), ...string) http.HandlerFunc, auth *Auth) {
 	if c.Erase == nil {
 		return
 	}
 	mux.HandleFunc("POST /api/capture/erase", allow("only admins can erase a person from capture", func(w http.ResponseWriter, r *http.Request, s Session) {
+		if _, ok := c.needFresh(w, s, auth); !ok { // the same fresh sign-in as a start and the first content (5c review L2)
+			return
+		}
 		var in struct {
 			Email  string `json:"email"`
 			Reason string `json:"reason"`

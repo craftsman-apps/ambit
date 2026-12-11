@@ -72,7 +72,7 @@ test.describe("menu: sections and pages", () => {
     await section(page, "You").click();
     await expect(pages(page)).toHaveText(["My connections", "My keys", "Agents"]);
     await section(page, "Settings").click();
-    await expect(pages(page)).toHaveText(["Sign-in", "Apps", "All keys", "Service accounts", "Offboarding", "Evidence export", "Dependencies"]);
+    await expect(pages(page)).toHaveText(["Sign-in", "Apps", "All keys", "Service accounts", "Offboarding", "Evidence export", "Content capture", "Dependencies"]);
   });
 
   test("the Overview cards keep the menu's order for the areas they share: Models, MCP servers, then Budgets (e2e/overview.spec.ts has the rest)", async ({ page }) => {
@@ -694,7 +694,7 @@ test.describe("phone width (390 px)", () => {
     const dialog = page.getByRole("dialog", { name: "Menu" });
     await expect(dialog.getByRole("link")).toHaveText([/^Overview/, /^Models/, /^Access rules/, /^MCP servers/, /^Budgets/]);
     await dialog.getByRole("button", { name: /^Settings/ }).click();
-    await expect(dialog.getByRole("link")).toHaveCount(7);
+    await expect(dialog.getByRole("link")).toHaveCount(8);
     const boxes = [
       ...(await dialog.getByRole("link").all()), ...(await dialog.getByRole("button", { name: /^(Govern|Evidence|You|Settings)/ }).all()),
       dialog.getByRole("button", { name: "Close menu" }), dialog.getByRole("button", { name: "Help" }), dialog.getByRole("button", { name: "Account" }),

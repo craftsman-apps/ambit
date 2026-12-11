@@ -189,6 +189,14 @@ The card is over 1 s for 7 days, so the Sessions page asks for it **after the li
 
 Repeat it (a few GB of disk, about 10 minutes for the seed): with a ClickHouse as above and `AMBIT_SAVINGS_BENCH=1`, run `go test ./internal/console -run TestSessionsQueryCost -v` (it seeds the database `steps_bench`) and then, on the seeded database, `AMBIT_STEPS_BENCH_SEEDED=1 go test ./internal/console -run TestStepsBackfillCost -v`; `test/stepsavings.sh` runs it in the cluster's ClickHouse pod with `SAVINGS_BENCH=1`. `AMBIT_STEPS_BENCH_PER_DAY` sets the calls a day.
 
+## Content download (capture)
+
+A download of captured content (`capture.enabled`) holds one step in the console's memory, not the file. The console reads the rows of one step, opens them, writes the step into the gzip stream and drops it. It builds the file twice: the first pass writes into a hash only (this gives the size, the SHA-256 and the counts for the record); after the record is written, the second pass builds the same bytes while the file is sent. The cost is that the rows are read and decrypted twice. If the rows changed between the two passes (a row passed its retention), the second file is different from the first. The console logs this; the file the admin received can then have a SHA-256 that is not the one in the record. It never holds a step that the record does not list. The console container keeps its limit of 128Mi.
+
+- **Measured**: one download of the whole window, 5, 20 and 64 MB of English-like text in steps of 330 KB (the file of 64 MB of text is 12 MB). The Go heap in use during the request rose by 10 MB in all three cases (`TestADownloadHoldsOneStepInMemory`, with `AMBIT_TEST_CAPTURE_MB` = 5, 20 and 64, the garbage collector set to 5 % so that garbage does not count). The test fails above 32 MB. Before the change the same download of 64 MB needed about 194 MB.
+- **What the figure holds**: two gzip writers of the two passes (a little over 1 MB each) and the largest step. One step is at most five parts of 8 MiB (the largest text the receiver keeps), so a step of the largest size needs about 40 MB for a moment; the figure above is for steps of 330 KB.
+- **What this is not**: the figure is measured in one Go process with a fake store, not in a container on a cluster with ClickHouse. It does not include the console's usual memory or ClickHouse's answer buffer for one step's rows.
+
 ## Storage per call
 
 How much ClickHouse disk one call record needs, measured on 2026-12-10 with the test `TestStorageMeasure` (`internal/console/storage_measure_test.go`). The sizing table in [Install](install.md#clickhouse-disk-size) uses these numbers.
@@ -207,9 +215,11 @@ How much ClickHouse disk one call record needs, measured on 2026-12-10 with the 
 
 The summary table holds one row for each different combination of day, person, key, model, server, tool and outcome, so its size per call falls when the same people repeat the same calls and grows when they do not. The three older Savings summary tables are small and are not in the sum.
 
-| Table | Per 1,000 captured calls | Status |
-|---|---|---|
-| `ambit_capture_v1` (content capture) | 2.5 to 8 MB on disk | **Estimate** from the design, not measured: the capture feature is not merged yet. It is added only for the calls inside a capture window, and replaces nothing above. This row is replaced by a measurement when the feature is merged. |
+| Table | Rows for 1,000 captured calls | Per 1,000 captured calls on disk | Status |
+|---|---|---|---|
+| `ambit_capture_v1` (content capture) | 11,546 (3,203 with text, 8,343 references to a message stored before) | **3.17 MB** (3,171 B for each call) | Measured on 2026-12-11 on ClickHouse 26.3.36.6, 50,000 captured calls, one part for each window and day after `OPTIMIZE TABLE ... FINAL`. It is added only for the calls inside a capture window, and replaces nothing above. |
+
+How the capture row was measured: the test `TestCaptureStorageMeasure` (`internal/capture/storage_measure_test.go`, off unless `AMBIT_CAPTURE_STORAGE_MEASURE=1`) makes rows as `ambit-capture` does (zstd, then the seal to the window's key, one row for each text, a reference row for each prompt message that was stored before) and writes them with the receiver's own insert into a table made by the same DDL. The texts are slices of this repository's documents and Go files, so the size depends on the text of your calls. The shape of the calls: 55 % model calls in conversations of 10 calls (the system message once, then the last answer and the new user message of each call are stored, and every older message is a reference row; an answer of 0.5 to 5 KB, a user message of 0.2 to 3 KB, 30 % of the answers call a tool), and 45 % tool calls (arguments of 0.1 to 0.6 KB and a result of 0.5 to 12 KB). That is 5.1 KB of plain text for each call, 2.8 KB after zstd and the seal, and 3.2 KB on disk: about 0.6 B on disk for each byte of plain text, plus the rows that point to older messages. Sealed text cannot be compressed again by ClickHouse, so a text that compresses less (already compressed data, base64) takes more, and a text that is shorter takes less. A long conversation costs more rows for each call (every older message is a reference row of a few tens of bytes). The window's size limit (`capture.maxBytesPerWindow`) counts a fixed 128 B for each row besides its sealed bytes; the measured cost of the other columns is 29 B for each row, so a window reaches its limit before its rows take that much disk.
 
 To measure your own install, run in the ClickHouse pod (the password stays in the pod):
 

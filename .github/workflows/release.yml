@@ -138,7 +138,7 @@ jobs:
         if: ${{ contains(github.ref_name, '-') }}
         run: |
           echo "::notice::${GITHUB_REF_NAME} is a prerelease (the tag has a '-'): no Homebrew formula, and the cli-channels job (Homebrew and npm) is skipped."
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ !contains(github.ref_name, '-') }}
         with: { node-version: 26 }
       # The formula installs the prebuilt binary from this release's archives, pinned by sha256 (ruling S6). This only
@@ -192,7 +192,7 @@ jobs:
     permissions: { contents: read, id-token: write }  # id-token: npm trusted publishing with provenance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 26, registry-url: "https://registry.npmjs.org" }
       - name: The release's archives and checksums.txt, as published
         env: { GH_TOKEN: "${{ github.token }}" }
@@ -295,7 +295,7 @@ jobs:
     defaults: { run: { shell: pwsh } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 26 }
       - name: The zip from the release, checked against checksums.txt and its attestation, runs
         env: { GH_TOKEN: "${{ github.token }}" }

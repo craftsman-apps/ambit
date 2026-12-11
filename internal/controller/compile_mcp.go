@@ -64,7 +64,7 @@ func compileServers(servers []v1.Server, rules []v1.AccessRule) []*unstructured.
 			continue // a URL that does not parse (the console refuses these; kubectl can still write one): left out
 		}
 		if s.Spec.URL == "" {
-			out = append(out, mcpServer(s))
+			out = append(out, serverNetworkPolicy(s), mcpServer(s)) // the policy first: the server's pods never start without it
 		}
 		if s.Spec.Connection != "" {
 			out = append(out, connectionPolicy(s))
@@ -365,6 +365,43 @@ func mcpServer(s v1.Server) *unstructured.Unstructured {
 			"labels": map[string]any{FrontDoorLabel: "true"}}}}
 	}
 	o := generated("toolhive.stacklok.dev/v1beta1", "MCPServer", s.Name, s.Namespace, spec)
+	o.SetOwnerReferences([]metav1.OwnerReference{{
+		APIVersion: v1.GroupVersion.String(), Kind: "Server", Name: s.Name, UID: s.UID,
+		Controller: ptr.To(true), BlockOwnerDeletion: ptr.To(true),
+	}})
+	return o
+}
+
+// NetworkPolicyPrefix names the network policy of each image Server. It cannot equal the chart's policies
+// (ambit-mcp-servers, ambit-mcp-servers-backends, ambit-mcp-servers-front-door): none has a dash after "server".
+const NetworkPolicyPrefix = "ambit-mcp-server-"
+
+// serverNetworkPolicy admits the proxy pods of one image Server to the pods that run its image, and no other pod.
+// ToolHive labels the proxy pods app.kubernetes.io/name=mcpserver and app.kubernetes.io/instance=<name>, and the pods of
+// the image app=<name> (both with toolhive=true). The chart's policy ambit-mcp-servers-backends admits nothing to those
+// pods; policies add up, so this is the only way in. A stdio server has no network path (the proxy attaches through
+// the API server), so it has no rule. A streamable-http or sse server admits its mcpPort (8080 if none is set, as ToolHive does).
+func serverNetworkPolicy(s v1.Server) *unstructured.Unstructured {
+	spec := map[string]any{
+		// DoesNotExist: a proxy pod is labeled app=mcpserver, so a Server named "mcpserver" would select every proxy pod.
+		"podSelector": map[string]any{
+			"matchLabels":      map[string]any{"app": s.Name, "toolhive": "true"},
+			"matchExpressions": []any{map[string]any{"key": "app.kubernetes.io/name", "operator": "DoesNotExist"}},
+		},
+		"policyTypes": []any{"Ingress"},
+		"ingress":     []any{}, // written even when empty, so a rule added by hand is overwritten
+	}
+	if t := s.Spec.Transport; t == "streamable-http" || t == "sse" {
+		rule := map[string]any{"from": []any{map[string]any{"podSelector": map[string]any{"matchLabels": map[string]any{
+			"app.kubernetes.io/name": "mcpserver", "app.kubernetes.io/instance": s.Name, "toolhive": "true"}}}}}
+		port := int64(8080) // ToolHive's default when the MCPServer has no mcpPort
+		if s.Spec.MCPPort != 0 {
+			port = int64(s.Spec.MCPPort)
+		}
+		rule["ports"] = []any{map[string]any{"port": port}}
+		spec["ingress"] = []any{rule}
+	}
+	o := generated("networking.k8s.io/v1", "NetworkPolicy", NetworkPolicyPrefix+s.Name, s.Namespace, spec)
 	o.SetOwnerReferences([]metav1.OwnerReference{{
 		APIVersion: v1.GroupVersion.String(), Kind: "Server", Name: s.Name, UID: s.UID,
 		Controller: ptr.To(true), BlockOwnerDeletion: ptr.To(true),

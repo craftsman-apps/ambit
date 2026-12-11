@@ -36,6 +36,7 @@ import { AgentsPage } from "@/routes/agents";
 import { AgentPage } from "@/routes/agent-detail";
 import { AgentEditPage } from "@/routes/agent-edit";
 import { SettingsKeysPage } from "@/routes/settings-keys";
+import { CapturePage, CaptureWindowPage } from "@/routes/capture";
 import { ServiceAccountsPage } from "@/routes/service-accounts";
 import { ServiceAccountPage } from "@/routes/service-account-detail";
 import "@fontsource/ibm-plex-sans/400.css";
@@ -89,6 +90,8 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/connections", component: ConnectionsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/offboarding", component: OffboardingPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/evidence", component: EvidencePage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/settings/capture", component: CapturePage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/settings/capture/$name", component: CaptureWindowPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/apps", component: AppsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/apps/add/$id", component: AppPresetPage }),
   // A key's page is /keys/<key ID>. An old link /keys?key=<key ID> goes there. The console never takes a key in an address: a value that is

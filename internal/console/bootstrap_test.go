@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/dexidp/dex/api/v2"
@@ -186,5 +187,30 @@ func TestBootstrapDisabledOnFirstStartCreatesNoAdmin(t *testing.T) {
 	// Running again stays quiet: DeletePassword on a missing entry is not an error.
 	if _, err := Bootstrap(t.Context(), kube, dex, ns, pub, false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBootstrapPasswordCheck(t *testing.T) {
+	kube, dex := fake.NewClientset(), newFakeDex()
+	check := BootstrapPasswordCheck(kube, ns)
+	if ok, err := check(t.Context(), "anything"); ok || err != nil {
+		t.Fatalf("no Secret yet: %v %v", ok, err)
+	}
+	if _, err := Bootstrap(t.Context(), kube, dex, ns, pub, true); err != nil {
+		t.Fatal(err)
+	}
+	sec, _ := kube.CoreV1().Secrets(ns).Get(t.Context(), AdminSecret, metav1.GetOptions{})
+	pw := string(sec.Data["password"])
+	for pass, want := range map[string]bool{pw: true, pw + "x": false, pw[:len(pw)-1]: false, "": false, strings.ToUpper(pw): false} {
+		if ok, err := check(t.Context(), pass); ok != want || err != nil {
+			t.Errorf("%q: %v %v, want %v", pass, ok, err, want)
+		}
+	}
+	// without the bootstrap admin the Secret is deleted and nothing passes
+	if _, err := Bootstrap(t.Context(), kube, dex, ns, pub, false); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := check(t.Context(), pw); ok {
+		t.Fatal("the password passed after the bootstrap admin was removed")
 	}
 }

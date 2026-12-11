@@ -46,6 +46,45 @@ for d in docs:
 # the check itself: each kind of rule that opens 8080 is seen as one
 assert all(opens(p) for p in ({"port":8080},{"port":"http"},{"protocol":"TCP"},{"port":8000,"endPort":8090})) and not any(opens(p) for p in ({"port":8082},{"port":8084},{"port":8081,"endPort":8090},{"port":"metrics"}))
 assert selects({}) and selects({"matchExpressions":[{"key":"app.kubernetes.io/name","operator":"In","values":["ambit-console"]}]}) and selects({"matchExpressions":[{"key":"app.kubernetes.io/name","operator":"NotIn","values":["dex"]}]}) and not selects({"matchLabels":{"app.kubernetes.io/name":"dex"}})' "the console's port 8080 admits the private Gateway's pods only; no other policy of the console opens it"
+check 'def sel(s,pod):
+    if any(pod.get(k)!=v for k,v in s.get("matchLabels",{}).items()): return False
+    for e in s.get("matchExpressions",[]):
+        has,v,op=e["key"] in pod,pod.get(e["key"]),e["operator"]
+        if (op=="In" and v not in e.get("values",[])) or (op=="NotIn" and v in e.get("values",[])) or (op=="Exists" and not has) or (op=="DoesNotExist" and has): return False
+    return True
+def admits(pols,src,dst,port):
+    # same-namespace pod to pod; NetworkPolicies add up. A rule without ports admits every port, a rule without from every source.
+    for d in pols:
+        if d["kind"]!="NetworkPolicy" or "Ingress" not in d["spec"].get("policyTypes",["Ingress"]) or not sel(d["spec"]["podSelector"],dst): continue
+        for i in d["spec"].get("ingress",[]):
+            if i.get("ports") is not None and not any(q.get("port") in (port,None) for q in i["ports"]): continue
+            if "from" not in i or any("podSelector" in f and "namespaceSelector" not in f and sel(f["podSelector"],src) for f in i["from"]): return True
+    return False
+def isolated(pols,dst): return any(d["kind"]=="NetworkPolicy" and sel(d["spec"]["podSelector"],dst) for d in pols)
+def proxy(n): return {"app":"mcpserver","app.kubernetes.io/name":"mcpserver","app.kubernetes.io/instance":n,"toolhive":"true","toolhive-name":n}
+def backend(n): return {"app":n,"toolhive":"true"}
+gw={"gateway.networking.k8s.io/gateway-name":"ambit"}
+ctl={"app.kubernetes.io/name":"ambit-controller"}; con={"app.kubernetes.io/name":"ambit-console"}
+# a proxy pod: the Gateway, the controller and the console reach port 8080, nothing else does, not even another proxy
+assert all(admits(docs,s,proxy("a"),8080) for s in (gw,ctl,con))
+assert not any(admits(docs,s,proxy("a"),p) for s in (proxy("b"),backend("b"),backend("a"),{}) for p in (8080,9000))
+assert not any(admits(docs,s,proxy("a"),9000) for s in (gw,ctl,con))
+# the pods of a ToolHive object of the customer (an MCPRemoteProxy or a VirtualMCPServer has app.kubernetes.io/name, no server pod): selected, with the same limit
+for n in ("mcpremoteproxy","virtualmcpserver"):
+    other={"app.kubernetes.io/name":n,"toolhive":"true"}
+    assert isolated(docs,other) and all(admits(docs,s,other,8080) for s in (gw,ctl,con)) and not any(admits(docs,s,other,p) for s in (proxy("a"),backend("a"),{}) for p in (8080,9000)), n
+# a pod that runs a server image: isolated, and no chart policy admits a proxy pod (the policy of each Server, from the controller, does)
+for b in (backend("b"),dict(backend("b"),**{"toolhive-name":"b"})):
+    assert isolated(docs,b), b
+    assert not any(admits(docs,s,b,p) for s in (proxy("a"),proxy("b"),gw,ctl,con,backend("a"),{}) for p in (80,8080,9000)), b
+# every ToolHive pod is selected by exactly one of the two policies
+sp={d["metadata"]["name"]:d["spec"]["podSelector"] for d in docs if d["kind"]=="NetworkPolicy" and d["metadata"]["name"] in ("ambit-mcp-servers","ambit-mcp-servers-backends")}
+assert set(sp)=={"ambit-mcp-servers","ambit-mcp-servers-backends"}, sp
+for pod in (proxy("a"),backend("a"),{"app.kubernetes.io/name":"mcpremoteproxy","toolhive":"true"},{"toolhive":"true"}):
+    assert sum(sel(s,pod) for s in sp.values())==1, pod
+# the check itself: a policy that admits every proxy pod to the server pods is seen
+bad=docs+[{"kind":"NetworkPolicy","spec":{"podSelector":{"matchLabels":{"toolhive":"true"}},"ingress":[{"from":[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"mcpserver"}}}]}]}}]
+assert admits(bad,proxy("a"),backend("b"),9000) and admits(bad,proxy("a"),proxy("b"),8080)' "MCP servers: a proxy pod admits the Gateway, the controller and the console on 8080 and no other proxy; a ToolHive pod of your own keeps that limit; the pods of a server image admit no proxy pod (the controller adds the one of its own server)"
 check 'p=one("AgentgatewayPolicy","ambit-console-client-address")["spec"]
 assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-console"}], p
 t=p["traffic"]["transformation"]["request"]
@@ -177,6 +216,13 @@ rule=[x for x in r if x['apiGroups']==[''] and set(x['resources'])=={'secrets','
 assert any(set(x['verbs'])=={'get','list','watch','create','update','patch','delete'} for x in rule), r
 l=[x for x in r if x['apiGroups']==['coordination.k8s.io']]
 assert len(l)==1 and l[0]['resources']==['leases'] and set(l[0]['verbs'])=={'get','create','update'}, l" "console Role: key objects and Lease (no Lease delete)"
+# The step-up password check reads the Secret the console made for the bootstrap admin: by name only, never list or watch by name.
+check_qs "r=one('Role','ambit-console')['rules']
+named=[x for x in r if x['apiGroups']==[''] and x.get('resources')==['secrets'] and x.get('resourceNames')]
+a=[x for x in named if x['resourceNames']==['ambit-initial-admin']]
+assert len(a)==1 and set(a[0]['verbs'])=={'get','update','delete'}, named
+assert {n for x in named for n in x['resourceNames']}=={'ambit-console-keys','ambit-initial-admin','ambit-clickhouse'}, named
+assert all(not {'list','watch','create'}&set(x['verbs']) for x in named), named" "console Role: the rule for the bootstrap admin Secret names it (get, update, delete; no list or watch)"
 check_qs "d=one('Deployment','ambit-console')['spec']
 assert d['strategy']=={'type':'RollingUpdate','rollingUpdate':{'maxSurge':0,'maxUnavailable':1}} and d['replicas']==1, d
 e={x['name']:x for x in d['template']['spec']['containers'][0]['env']}
@@ -292,8 +338,8 @@ l=yaml.safe_load(open("charts/ambit/files/otel-export-fields.yaml"))
 assert json.loads(re.match(r"keep_keys\(log.attributes, (.*)\)$",s[0]).group(1))==l["attributes"]  # the list in the chart is the one in the render
 assert not any(k.startswith("ambit.capture") for k in l["attributes"]+l["resource"])  # the capture mark and capture fields are never exported
 assert not any(re.search("prompt|completion|arguments|result",k) for k in l["attributes"] if k!="ambit.promptGuard")' "$on" "the export render: own pipeline from a forward connector, the allow-list before the exporter, header from a Secret, CA from a Secret"
-exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="384Mi", dep["containers"][0]["resources"]' "$on" "the export raises the default collector memory limit to 384Mi"
-exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="512Mi"' "$(ex "${ON[@]}" --set evidence.collector.resources.limits.memory=512Mi)" "a memory limit set by the user is kept"
+exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="512Mi", dep["containers"][0]["resources"]' "$on" "the export raises the default collector memory limit to 512Mi"
+exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="768Mi"' "$(ex "${ON[@]}" --set evidence.collector.resources.limits.memory=768Mi)" "a memory limit set by the user is kept"
 exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="256Mi"' "$(ex)" "without the export the collector limit stays 256Mi"
 # the protocol picks the exporter
 exq 'assert "otlphttp/export" in c["exporters"] and c["service"]["pipelines"]["logs/export"]["exporters"]==["otlphttp/export"], c' "$(ex "${ON[@]}" --set evidence.export.otlp.protocol=http)" "protocol http uses the otlphttp exporter"

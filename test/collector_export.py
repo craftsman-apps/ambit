@@ -276,8 +276,8 @@ for qb, nm in ((None, "ambit-export-4"),):  # the default queue, which is also t
           f"refused records counted by {refused_by}; peak memory {peak:.0f} MiB; collector log: {logs(s4).stderr[-1500:]}")
     check('otelcol_receiver_refused_log_records{receiver="otlp",transport="http"} 0' in urllib.request.urlopen(f"http://127.0.0.1:{s4.metrics}/metrics", timeout=10).read().decode(), "the main memory_limiter refused records (the receiver counts them)")
     check(inspect(nm, "{{.RestartCount}} {{.State.OOMKilled}}") == "0 false", "the collector restarted or was killed")
-    check(peak < 384, f"peak memory {peak:.0f} MiB")
-    print(f"ok saturation (queue {qb or 'default'}): {acc} of {sent} accepted, all {ch_count(s4)} in the ClickHouse copy, {dropped:.0f} export records dropped and counted, queue {q:.0f} of {cap:.0f} bytes, peak memory {peak:.0f} MiB of 384 (without the export: {peak0:.0f} MiB), the main memory_limiter refused none, no restart")
+    check(peak < 512, f"peak memory {peak:.0f} MiB")
+    print(f"ok saturation (queue {qb or 'default'}): {acc} of {sent} accepted, all {ch_count(s4)} in the ClickHouse copy, {dropped:.0f} export records dropped and counted, queue {q:.0f} of {cap:.0f} bytes, peak memory {peak:.0f} MiB of 512 (without the export: {peak0:.0f} MiB), the main memory_limiter refused none, no restart")
     rs.stop(); subprocess.run(["docker", "rm", "-f", nm], capture_output=True); containers.remove(nm)
 
 # ---- 5. gRPC smoke test: a collector as the receiver

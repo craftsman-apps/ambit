@@ -150,16 +150,22 @@ func TestEraseAPI(t *testing.T) {
 	if len(st.order) != 0 {
 		t.Fatalf("a refused call deleted something: %v", st.order)
 	}
-	r := do(t, srv, "POST", "/api/capture/erase", as(auth, RoleAdmin), body)
+	if r := do(t, srv, "POST", "/api/capture/erase", staleAdmin(auth), body); r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "fresh-sign-in") {
+		t.Errorf("an admin who signed in long ago: %d %s", r.Code, r.Body)
+	}
+	if len(st.order) != 0 {
+		t.Fatalf("a stale sign-in deleted something: %v", st.order)
+	}
+	r := do(t, srv, "POST", "/api/capture/erase", freshAdmin(auth), body)
 	var got EraseResult
 	if err := json.NewDecoder(r.Body).Decode(&got); err != nil || r.Code != 200 || got.CaptureRows != 2 || len(got.Statements) == 0 {
 		t.Fatalf("%d %+v %v", r.Code, got, err)
 	}
-	if r := do(t, srv, "POST", "/api/capture/erase", as(auth, RoleAdmin), map[string]string{"email": "a'b@c.co", "reason": "x"}); r.Code != http.StatusBadRequest {
+	if r := do(t, srv, "POST", "/api/capture/erase", freshAdmin(auth), map[string]string{"email": "a'b@c.co", "reason": "x"}); r.Code != http.StatusBadRequest {
 		t.Errorf("bad email: %d", r.Code)
 	}
 	for _, bad := range []string{"unknown", "a@b@c.co", "@c.co", "a@"} {
-		if r := do(t, srv, "POST", "/api/capture/erase", as(auth, RoleAdmin), map[string]string{"email": bad, "reason": "x"}); r.Code != http.StatusBadRequest {
+		if r := do(t, srv, "POST", "/api/capture/erase", freshAdmin(auth), map[string]string{"email": bad, "reason": "x"}); r.Code != http.StatusBadRequest {
 			t.Errorf("%q: %d", bad, r.Code)
 		}
 	}

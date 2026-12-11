@@ -161,6 +161,8 @@ type CaptureConsole struct {
 	Password *PasswordStep
 	// Erased lists the people erased from capture (permanent marks), nil: none known.
 	Erased func(ctx context.Context) ([]ErasedPerson, error)
+	// State reads what the controller published about the windows in force; nil: the windows do not say whether they capture.
+	State func(ctx context.Context) (capture.State, error)
 
 	Now func() time.Time
 	// HourItems, FileSteps and FileBytes replace the limits above (tests only); zero keeps them.

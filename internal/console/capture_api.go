@@ -8,12 +8,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/capture"
 	"github.com/craftsman-apps/ambit/internal/console/notify"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -61,6 +63,11 @@ type WindowView struct {
 	// RowsAfterDeletion is the number of rows the proof record counted after the deletion (0); absent before the deletion.
 	RowsAfterDeletion *uint64 `json:"rowsAfterDeletion,omitempty"`
 	CanStop           bool    `json:"canStop"`
+	// Capturing is set for a window that is Active and inside its time, when the console knows the controller's state: true when the window is
+	// in the gateway's filter, false when it is not (NotCapturingWhy says why, and StateWhy starts with "Not capturing"). Nothing is
+	// stored for a window that is not capturing.
+	Capturing       *bool  `json:"capturing,omitempty"`
+	NotCapturingWhy string `json:"notCapturingWhy,omitempty"`
 	// Erased names the people of a people scope who were erased from capture: nothing of them is stored.
 	Erased []ErasedNote `json:"erased,omitempty"`
 }
@@ -172,6 +179,42 @@ func (cc *CaptureConsole) view(w *v1.CaptureWindow, stats map[string]CaptureWind
 	return v
 }
 
+// captureState reads what the controller published about the windows in force (capture.State); nil when no reader is set. A state that
+// is not there yet (the controller has not written it) is an empty state: no window is confirmed.
+func (cc *CaptureConsole) captureState(ctx context.Context) *capture.State {
+	if cc.State == nil {
+		return nil
+	}
+	st, err := cc.State(ctx)
+	if err != nil {
+		slog.Warn("capture: the state of the windows could not be read", "err", err)
+		return &capture.State{}
+	}
+	return &st
+}
+
+// markCapturing says on a window that is Active and inside its time whether the gateway runs its filter. Before the start and after the
+// end the window is not in force, so nothing is said.
+func (cc *CaptureConsole) markCapturing(v *WindowView, w *v1.CaptureWindow, st *capture.State) {
+	if st == nil || w.Status.State != v1.CaptureActive {
+		return
+	}
+	if now := cc.now(); now.Before(w.Spec.Start.Time) || !now.Before(w.Spec.End.Time) {
+		return
+	}
+	yes, no := true, false
+	if slices.Contains(st.Capturing, w.Name) {
+		v.Capturing = &yes
+		return
+	}
+	why := st.NotCapturing[w.Name]
+	if why == "" {
+		why = "The gateway has not confirmed this window yet."
+	}
+	v.Capturing, v.NotCapturingWhy = &no, why
+	v.StateWhy = "Not capturing: " + why + " No content is stored until the window is in the gateway's filter."
+}
+
 func (cc *CaptureConsole) erasedByHash(ctx context.Context) (map[string]ErasedPerson, []ErasedPerson) {
 	if cc.Erased == nil {
 		return nil, nil
@@ -199,9 +242,12 @@ func (cc *CaptureConsole) views(ctx context.Context) ([]WindowView, []ErasedPers
 		stats = nil // the list still works; the counts show 0 and the window's own status says the rest
 	}
 	byHash, list := cc.erasedByHash(ctx)
+	st := cc.captureState(ctx)
 	out := make([]WindowView, 0, len(ws))
 	for i := range ws {
-		out = append(out, cc.view(&ws[i], stats, byHash))
+		v := cc.view(&ws[i], stats, byHash)
+		cc.markCapturing(&v, &ws[i], st)
+		out = append(out, v)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].StartedAt > out[j].StartedAt })
 	return out, list, nil
@@ -303,7 +349,9 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 		}
 		stats, _ := cc.Store.WindowStats(r.Context())
 		byHash, _ := cc.erasedByHash(r.Context())
-		writeJSON(w, http.StatusOK, cc.view(&cw, stats, byHash))
+		v := cc.view(&cw, stats, byHash)
+		cc.markCapturing(&v, &cw, cc.captureState(r.Context()))
+		writeJSON(w, http.StatusOK, v)
 	}))
 	// Reach is a POST with a JSON body so that the emails of people are not in a URL or an access log.
 	mux.HandleFunc("POST /api/capture/reach", post(func(w http.ResponseWriter, r *http.Request, s Session) {

@@ -76,7 +76,7 @@ spec:
           labels: { severity: warning }
           annotations:
             summary: "Capture windows are active but the gateway sends no content to ambit-capture"
-            description: "The controller writes the tracing block only while the TLS policy ambit-capture-tls is accepted by agentgateway. Read why: kubectl -n {{ $ns }} logs deploy/ambit-controller | grep 'no tracing block'"
+            description: "The controller writes the tracing block only while the TLS policy ambit-capture-tls is accepted and attached by agentgateway. Read why: kubectl -n {{ $ns }} logs deploy/ambit-controller | grep -E 'no tracing block|did not attach'"
         - alert: AmbitCaptureWindowsNotApplied
           expr: max by (namespace) (ambit_capture_windows_not_applied{namespace="{{ $ns }}"}) > 0
           for: 10m

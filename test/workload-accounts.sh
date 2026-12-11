@@ -325,13 +325,13 @@ YAML
 # 000 is a connection that timed out. The test image server (test/tokenhash, loaded by make image) listens on 8080.
 CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
 probe_code() { # probe_code POD LABELS URL
-  local n=$1 labels=$2 url=$3
-  kubectl -n "$NS" delete pod "$n" --ignore-not-found --wait=true >/dev/null
-  kubectl -n "$NS" run "$n" --restart=Never --image="$CURL_IMAGE" --labels="$labels" --command -- \
+  local pod=$1 labels=$2 url=$3  # not n: wait_for has a local n, and its command is evaluated inside it
+  kubectl -n "$NS" delete pod "$pod" --ignore-not-found --wait=true >/dev/null
+  kubectl -n "$NS" run "$pod" --restart=Never --image="$CURL_IMAGE" --labels="$labels" --command -- \
     curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" >/dev/null
-  wait_for 240 '[[ $(kubectl -n "$NS" get pod "$n" -o jsonpath="{.status.phase}") =~ ^(Succeeded|Failed)$ ]]' || { kubectl -n "$NS" describe pod "$n" >&2 || true; fail "probe pod $n did not finish"; }
-  kubectl -n "$NS" logs "$n" | head -c 3
-  kubectl -n "$NS" delete pod "$n" --wait=false >/dev/null
+  wait_for 240 '[[ $(kubectl -n "$NS" get pod "$pod" -o jsonpath="{.status.phase}") =~ ^(Succeeded|Failed)$ ]]' || { kubectl -n "$NS" describe pod "$pod" >&2 || true; fail "probe pod $n did not finish"; }
+  kubectl -n "$NS" logs "$pod" | head -c 3
+  kubectl -n "$NS" delete pod "$pod" --wait=false >/dev/null
 }
 mcp_network() {
   local t=$2

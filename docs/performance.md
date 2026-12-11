@@ -207,9 +207,11 @@ How much ClickHouse disk one call record needs, measured on 2026-12-10 with the 
 
 The summary table holds one row for each different combination of day, person, key, model, server, tool and outcome, so its size per call falls when the same people repeat the same calls and grows when they do not. The three older Savings summary tables are small and are not in the sum.
 
-| Table | Per 1,000 captured calls | Status |
-|---|---|---|
-| `ambit_capture_v1` (content capture) | 2.5 to 8 MB on disk | **Estimate** from the design, not measured: the capture feature is not merged yet. It is added only for the calls inside a capture window, and replaces nothing above. This row is replaced by a measurement when the feature is merged. |
+| Table | Rows for 1,000 captured calls | Per 1,000 captured calls on disk | Status |
+|---|---|---|---|
+| `ambit_capture_v1` (content capture) | 11,546 (3,203 with text, 8,343 references to a message stored before) | **3.17 MB** (3,171 B for each call) | Measured on 2026-12-11 on ClickHouse 26.3.36.6, 50,000 captured calls, one part for each window and day after `OPTIMIZE TABLE ... FINAL`. It is added only for the calls inside a capture window, and replaces nothing above. |
+
+How the capture row was measured: the test `TestCaptureStorageMeasure` (`internal/capture/storage_measure_test.go`, off unless `AMBIT_CAPTURE_STORAGE_MEASURE=1`) makes rows as `ambit-capture` does (zstd, then the seal to the window's key, one row for each text, a reference row for each prompt message that was stored before) and writes them with the receiver's own insert into a table made by the same DDL. The texts are slices of this repository's documents and Go files, so the size depends on the text of your calls. The shape of the calls: 55 % model calls in conversations of 10 calls (the system message once, then the last answer and the new user message of each call are stored, and every older message is a reference row; an answer of 0.5 to 5 KB, a user message of 0.2 to 3 KB, 30 % of the answers call a tool), and 45 % tool calls (arguments of 0.1 to 0.6 KB and a result of 0.5 to 12 KB). That is 5.1 KB of plain text for each call, 2.8 KB after zstd and the seal, and 3.2 KB on disk: about 0.6 B on disk for each byte of plain text, plus the rows that point to older messages. Sealed text cannot be compressed again by ClickHouse, so a text that compresses less (already compressed data, base64) takes more, and a text that is shorter takes less. A long conversation costs more rows for each call (every older message is a reference row of a few tens of bytes). The window's size limit (`capture.maxBytesPerWindow`) counts a fixed 128 B for each row besides its sealed bytes; the measured cost of the other columns is 29 B for each row, so a window reaches its limit before its rows take that much disk.
 
 To measure your own install, run in the ClickHouse pod (the password stays in the pod):
 

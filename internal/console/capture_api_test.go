@@ -14,7 +14,6 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"regexp"
 	goruntime "runtime"
@@ -375,9 +374,23 @@ func (f *capFix) content(window string, n int) {
 	}
 }
 
-func contentPath(w, step string) string {
-	return "/api/capture/windows/" + w + "/steps/" + step + "/content?case=" + url.QueryEscape("Case 4411")
+// postCase is a download request for a test that needs the raw request: a JSON body with the shortest case reference.
+func postCase(path string, ck *http.Cookie) *http.Request {
+	r := httptest.NewRequest("POST", path, strings.NewReader(`{"case":"x"}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.AddCookie(ck)
+	return r
 }
+
+func contentPath(w, step string) string {
+	return "/api/capture/windows/" + w + "/steps/" + step + "/content"
+}
+
+// caseBody is the body of a view or a download: the case reference is never in the URL.
+var caseBody = map[string]any{"case": "Case 4411"}
+
+// xCase is the shortest case reference.
+var xCase = map[string]any{"case": "x"}
 
 // ---- admin only ----
 
@@ -387,7 +400,7 @@ func TestCaptureRoutesAreForAdminsOnly(t *testing.T) {
 	f.content(w, 1)
 	routes := []struct{ method, path string }{
 		{"GET", "/api/capture"}, {"GET", "/api/capture/windows"}, {"GET", "/api/capture/windows/" + w}, {"POST", "/api/capture/windows"},
-		{"POST", "/api/capture/windows/" + w + "/stop"}, {"GET", contentPath(w, spanID(0))}, {"GET", "/api/capture/windows/" + w + "/download?case=x"},
+		{"POST", "/api/capture/windows/" + w + "/stop"}, {"POST", contentPath(w, spanID(0))}, {"POST", "/api/capture/windows/" + w + "/download"},
 		{"POST", "/api/capture/reach"}, {"POST", "/api/capture/password"},
 	}
 	for _, role := range []string{RoleViewer, RoleApprover} {
@@ -642,7 +655,7 @@ func TestViewNeedsAFreshSignInThenAGrantOf15Minutes(t *testing.T) {
 	w := f.start()
 	f.content(w, 1)
 	ck, s := f.adminAgo(StepUpWindow+time.Second, "admin@example.com")
-	r := f.req("GET", contentPath(w, spanID(0)), ck, nil)
+	r := f.req("POST", contentPath(w, spanID(0)), ck, caseBody)
 	if r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "fresh-sign-in") || strings.Contains(r.Body.String(), "answer 0") {
 		t.Fatalf("stale: %d %s", r.Code, r.Body)
 	}
@@ -650,18 +663,18 @@ func TestViewNeedsAFreshSignInThenAGrantOf15Minutes(t *testing.T) {
 		t.Fatal("a refused view left a record")
 	}
 	f.auth.Sessions.SetFresh(s.ID, f.clock.Now()) // the step-up
-	r = f.req("GET", contentPath(w, spanID(0)), ck, nil)
+	r = f.req("POST", contentPath(w, spanID(0)), ck, caseBody)
 	step, _ := decodeView(t, r)
 	if r.Code != 200 || len(step.Parts) != 1 || step.Parts[0].Text != "answer 0 for [email masked]" {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
 	// the grant: 14 minutes later the sign-in is older than 300 s, and the view still works; after 15 minutes it does not
 	f.clock.add(14 * time.Minute)
-	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil); r.Code != 200 {
+	if r := f.req("POST", contentPath(w, spanID(0)), ck, caseBody); r.Code != 200 {
 		t.Fatalf("inside the grant: %d %s", r.Code, r.Body)
 	}
 	f.clock.add(2 * time.Minute)
-	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil); r.Code != http.StatusForbidden {
+	if r := f.req("POST", contentPath(w, spanID(0)), ck, caseBody); r.Code != http.StatusForbidden {
 		t.Fatalf("after the grant: %d %s", r.Code, r.Body)
 	}
 	rec := f.store.records_("view")
@@ -675,11 +688,11 @@ func TestViewGrantEndsWithTheSession(t *testing.T) {
 	w := f.start()
 	f.content(w, 1)
 	ck, _ := f.admin()
-	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil); r.Code != 200 {
+	if r := f.req("POST", contentPath(w, spanID(0)), ck, caseBody); r.Code != 200 {
 		t.Fatalf("%d", r.Code)
 	}
 	f.auth.Sessions.RevokeUser("admin@example.com") // offboarded, or signed out
-	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil); r.Code != http.StatusUnauthorized {
+	if r := f.req("POST", contentPath(w, spanID(0)), ck, caseBody); r.Code != http.StatusUnauthorized {
 		t.Fatalf("after the revocation: %d", r.Code)
 	}
 	// the grant belongs to one session: a second sign-in of the same admin starts without it
@@ -687,7 +700,7 @@ func TestViewGrantEndsWithTheSession(t *testing.T) {
 	if p, _ := f.auth.Sessions.Proof(s2.ID); !p.Grant.IsZero() {
 		t.Fatal("a new session has a grant")
 	}
-	if r := f.req("GET", contentPath(w, spanID(0)), ck2, nil); r.Code != http.StatusForbidden {
+	if r := f.req("POST", contentPath(w, spanID(0)), ck2, caseBody); r.Code != http.StatusForbidden {
 		t.Fatalf("%d", r.Code)
 	}
 }
@@ -698,13 +711,13 @@ func TestViewClickHouseDownAnswersWithoutContent(t *testing.T) {
 	f.content(w, 1)
 	ck, _ := f.admin()
 	f.store.down = true
-	r := f.req("GET", contentPath(w, spanID(0)), ck, nil)
+	r := f.req("POST", contentPath(w, spanID(0)), ck, caseBody)
 	if r.Code < 500 || strings.Contains(r.Body.String(), "answer 0") || strings.Contains(r.Body.String(), "masked") {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
 	f.store.down = false
 	f.store.failInsert = true
-	r = f.req("GET", contentPath(w, spanID(0)), ck, nil)
+	r = f.req("POST", contentPath(w, spanID(0)), ck, caseBody)
 	if r.Code != http.StatusServiceUnavailable || strings.Contains(r.Body.String(), "answer 0") || !strings.Contains(r.Body.String(), "nothing was shown") {
 		t.Fatalf("record write failed: %d %s", r.Code, r.Body)
 	}
@@ -723,22 +736,32 @@ func TestViewChecksTheCaseAndTheStep(t *testing.T) {
 	w := f.start()
 	f.content(w, 1)
 	ck, _ := f.admin()
-	for name, path := range map[string]string{
-		"no case":  "/api/capture/windows/" + w + "/steps/" + spanID(0) + "/content",
-		"long":     "/api/capture/windows/" + w + "/steps/" + spanID(0) + "/content?case=" + strings.Repeat("c", 201),
-		"bad step": "/api/capture/windows/" + w + "/steps/not%20hex/content?case=x",
+	step := "/api/capture/windows/" + w + "/steps/" + spanID(0) + "/content"
+	for name, c := range map[string]struct {
+		path string
+		body map[string]any
+	}{
+		"no case":     {step, map[string]any{}},
+		"empty case":  {step, map[string]any{"case": "  "}},
+		"long":        {step, map[string]any{"case": strings.Repeat("c", 201)}},
+		"bad step":    {"/api/capture/windows/" + w + "/steps/not%20hex/content", xCase},
+		"unknown key": {step, map[string]any{"case": "x", "sessoin": "a/b/c"}},
+		"session key": {step, map[string]any{"case": "x", "session": "a/b/c"}}, // a view is of one step: it has no session
 	} {
-		if r := f.req("GET", path, ck, nil); r.Code != http.StatusBadRequest {
+		if r := f.req("POST", c.path, ck, c.body); r.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d %s", name, r.Code, r.Body)
 		}
 	}
-	if r := f.req("GET", contentPath(w, spanID(9)), ck, nil); r.Code != http.StatusNotFound {
+	if r := f.req("POST", step, ck, nil); r.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("a body that is not JSON: %d", r.Code)
+	}
+	if r := f.req("POST", contentPath(w, spanID(9)), ck, caseBody); r.Code != http.StatusNotFound {
 		t.Errorf("a step without content: %d", r.Code)
 	}
-	if r := f.req("GET", contentPath("cw-nope", spanID(0)), ck, nil); r.Code != http.StatusNotFound {
+	if r := f.req("POST", contentPath("cw-nope", spanID(0)), ck, caseBody); r.Code != http.StatusNotFound {
 		t.Errorf("unknown window: %d", r.Code)
 	}
-	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil, "Sec-Fetch-Site", "cross-site"); r.Code != http.StatusForbidden {
+	if r := f.req("POST", contentPath(w, spanID(0)), ck, caseBody, "Sec-Fetch-Site", "cross-site"); r.Code != http.StatusForbidden {
 		t.Errorf("a cross-site request: %d", r.Code)
 	}
 }
@@ -751,7 +774,7 @@ func TestViewResolvesReferencesAndExpiry(t *testing.T) {
 	ref := f.seal(w, spanID(1), capture.PartPrompt, 0, msg, "unused")
 	f.store.rows[len(f.store.rows)-1] = CaptureRow{TS: ref.TS, SubjectHash: ref.SubjectHash, StepID: spanID(1), CallID: ref.CallID, Part: ref.Part, MsgHash: msg, Note: capture.NoteReference, PlainBytes: 31, Expires: ref.Expires}
 	ck, _ := f.admin()
-	r := f.req("GET", contentPath(w, spanID(1)), ck, nil)
+	r := f.req("POST", contentPath(w, spanID(1)), ck, caseBody)
 	step, _ := decodeView(t, r)
 	if r.Code != 200 || len(step.Parts) != 1 || step.Parts[0].Text != `{"role":"user","content":"hello"}` {
 		t.Fatalf("%d %s", r.Code, r.Body)
@@ -759,7 +782,7 @@ func TestViewResolvesReferencesAndExpiry(t *testing.T) {
 	// content past its retention is not read, whatever the table still holds
 	f.clock.add(8 * 24 * time.Hour)
 	ck2, _ := f.admin()
-	if r := f.req("GET", contentPath(w, spanID(0)), ck2, nil); r.Code != http.StatusNotFound {
+	if r := f.req("POST", contentPath(w, spanID(0)), ck2, caseBody); r.Code != http.StatusNotFound {
 		t.Fatalf("expired: %d %s", r.Code, r.Body)
 	}
 }
@@ -770,7 +793,7 @@ func TestViewOfADeletedWindowIsGone(t *testing.T) {
 	f.content(w, 1)
 	_ = f.keys.Destroy(t.Context(), w)
 	ck, _ := f.admin()
-	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil); r.Code != http.StatusGone {
+	if r := f.req("POST", contentPath(w, spanID(0)), ck, caseBody); r.Code != http.StatusGone {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
 }
@@ -806,8 +829,9 @@ func TestDownloadEqualsTheStoredMaskedText(t *testing.T) {
 		{SpanID: spanID(1), Kind: "mcp", Email: capSubject, Server: "github", Tool: "search", Outcome: "ok", CallID: "c1"},
 		{SpanID: "deadbeef00000001", Kind: "mcp", Email: capSubject, Server: "github", Tool: "get", Outcome: "refused", CallID: "c9"}} // no stored content
 	ck, _ := f.admin()
-	for name, path := range map[string]string{"session": "/api/capture/windows/" + w + "/download?case=Case+4411&session=agent-run/x/2026-12-07T09:00:00Z", "window": "/api/capture/windows/" + w + "/download?case=Case+4411"} {
-		r := f.req("GET", path, ck, nil)
+	for name, body := range map[string]map[string]any{"session": {"case": "Case 4411", "session": "agent-run/x/2026-12-07T09:00:00Z"}, "window": caseBody} {
+		path := "/api/capture/windows/" + w + "/download"
+		r := f.req("POST", path, ck, body)
 		if r.Code != 200 || r.Header().Get("Content-Type") != "application/gzip" || !strings.HasPrefix(r.Header().Get("Content-Disposition"), `attachment; filename="ambit-capture-`+w+`-`) ||
 			!strings.HasSuffix(r.Header().Get("Content-Disposition"), `.jsonl.gz"`) || r.Header().Get("Content-Security-Policy") == "" {
 			t.Fatalf("%s: %d %v", name, r.Code, r.Header())
@@ -857,7 +881,7 @@ func TestDownloadRecordFailureSendsNoFile(t *testing.T) {
 	f.content(w, 2)
 	ck, _ := f.admin()
 	f.store.failInsert = true
-	r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil)
+	r := f.req("POST", "/api/capture/windows/"+w+"/download", ck, xCase)
 	if r.Code != http.StatusServiceUnavailable || r.Header().Get("Content-Type") == "application/gzip" || strings.Contains(r.Body.String(), "answer 0") || r.Header().Get("Content-Disposition") != "" {
 		t.Fatalf("%d %v %s", r.Code, r.Header(), r.Body)
 	}
@@ -872,24 +896,24 @@ func TestDownloadLimitsOfAFile(t *testing.T) {
 		f.store.rows = append(f.store.rows, CaptureRow{StepID: spanID(i), SubjectHash: strings.Repeat("1", 32), Part: capture.PartAnswer, Expires: f.clock.Now().Add(time.Hour), Note: capture.NoteMaskingFailed})
 	}
 	ck, _ := f.admin()
-	r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil)
+	r := f.req("POST", "/api/capture/windows/"+w+"/download", ck, xCase)
 	if r.Code != http.StatusRequestEntityTooLarge || !strings.Contains(r.Body.String(), "2001 steps") || !strings.Contains(r.Body.String(), "one session at a time") {
 		t.Fatalf("2,001 steps: %d %s", r.Code, r.Body)
 	}
 	// 2,000 steps are not refused for their number (they hold no text here, so they are "no content")
 	f.store.rows = f.store.rows[:2000]
-	if r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil); r.Code == http.StatusRequestEntityTooLarge {
+	if r := f.req("POST", "/api/capture/windows/"+w+"/download", ck, xCase); r.Code == http.StatusRequestEntityTooLarge {
 		t.Fatalf("2,000 steps refused: %s", r.Body)
 	}
 	// 64 MB of text
 	f.store.rows = []CaptureRow{{StepID: spanID(0), SubjectHash: strings.Repeat("1", 32), Part: capture.PartAnswer, PlainBytes: 40 << 20, Expires: f.clock.Now().Add(time.Hour)},
 		{StepID: spanID(1), SubjectHash: strings.Repeat("1", 32), Part: capture.PartAnswer, PlainBytes: 25 << 20, Expires: f.clock.Now().Add(time.Hour)}}
-	if r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil); r.Code != http.StatusRequestEntityTooLarge || !strings.Contains(r.Body.String(), "64 MB") {
+	if r := f.req("POST", "/api/capture/windows/"+w+"/download", ck, xCase); r.Code != http.StatusRequestEntityTooLarge || !strings.Contains(r.Body.String(), "64 MB") {
 		t.Fatalf("65 MB: %d %s", r.Code, r.Body)
 	}
 	// a session of 2,001 steps
 	f.steps.steps = make([]SessionStep, 2001)
-	if r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x&session=a/b/c", ck, nil); r.Code != http.StatusRequestEntityTooLarge || !strings.Contains(r.Body.String(), "2001 steps") {
+	if r := f.req("POST", "/api/capture/windows/"+w+"/download", ck, map[string]any{"case": "x", "session": "a/b/c"}); r.Code != http.StatusRequestEntityTooLarge || !strings.Contains(r.Body.String(), "2001 steps") {
 		t.Fatalf("session: %d %s", r.Code, r.Body)
 	}
 	if len(f.store.records_("download")) != 0 {
@@ -915,7 +939,7 @@ func TestBulkLimitIsPerAdminAcrossSessionsAndParallelRequests(t *testing.T) {
 			if i%2 == 1 {
 				ck = a2
 			}
-			switch r := f.req("GET", contentPath(w, spanID(i)), ck, nil); r.Code {
+			switch r := f.req("POST", contentPath(w, spanID(i)), ck, caseBody); r.Code {
 			case 200:
 				ok.Add(1)
 			case http.StatusTooManyRequests:
@@ -939,7 +963,7 @@ func TestBulkLimitIsPerAdminAcrossSessionsAndParallelRequests(t *testing.T) {
 		t.Fatalf("%d bulk-limit events", bulk)
 	}
 	// still refused for the other admin session, and for a download
-	if r := f.req("GET", contentPath(w, spanID(200)), a2, nil); r.Code != http.StatusTooManyRequests || !strings.Contains(r.Body.String(), "Sign in again") {
+	if r := f.req("POST", contentPath(w, spanID(200)), a2, caseBody); r.Code != http.StatusTooManyRequests || !strings.Contains(r.Body.String(), "Sign in again") {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
 	if bulk = 0; len(f.notes.kinds()) > 0 {
@@ -955,7 +979,7 @@ func TestBulkLimitIsPerAdminAcrossSessionsAndParallelRequests(t *testing.T) {
 	// a new fresh sign-in lifts it
 	f.clock.add(time.Second)
 	f.auth.Sessions.SetFresh(sessionID(t, f, a1), f.clock.Now())
-	if r := f.req("GET", contentPath(w, spanID(200)), a1, nil); r.Code != 200 {
+	if r := f.req("POST", contentPath(w, spanID(200)), a1, caseBody); r.Code != 200 {
 		t.Fatalf("after a fresh sign-in: %d %s", r.Code, r.Body)
 	}
 	// an hour later the count is gone as well
@@ -964,14 +988,14 @@ func TestBulkLimitIsPerAdminAcrossSessionsAndParallelRequests(t *testing.T) {
 	f2.content(w2, 201)
 	ck, _ := f2.admin()
 	for i := 0; i < 200; i++ {
-		f2.req("GET", contentPath(w2, spanID(i)), ck, nil)
+		f2.req("POST", contentPath(w2, spanID(i)), ck, caseBody)
 	}
-	if r := f2.req("GET", contentPath(w2, spanID(200)), ck, nil); r.Code != http.StatusTooManyRequests {
+	if r := f2.req("POST", contentPath(w2, spanID(200)), ck, caseBody); r.Code != http.StatusTooManyRequests {
 		t.Fatalf("%d", r.Code)
 	}
 	f2.clock.add(61 * time.Minute)
 	ck, _ = f2.admin()
-	if r := f2.req("GET", contentPath(w2, spanID(200)), ck, nil); r.Code != 200 {
+	if r := f2.req("POST", contentPath(w2, spanID(200)), ck, caseBody); r.Code != 200 {
 		t.Fatalf("an hour later: %d %s", r.Code, r.Body)
 	}
 }
@@ -990,7 +1014,7 @@ func TestDownloadAboveTheHourlyLimitIsRefusedWithAWayToSplit(t *testing.T) {
 	w := f.start()
 	f.content(w, 201)
 	ck, _ := f.admin()
-	r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil)
+	r := f.req("POST", "/api/capture/windows/"+w+"/download", ck, xCase)
 	if r.Code != http.StatusRequestEntityTooLarge || !strings.Contains(r.Body.String(), "at most 200") || len(f.store.records_("download")) != 0 {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
@@ -1006,9 +1030,9 @@ func TestBootstrapAdminTypesThePasswordAgain(t *testing.T) {
 	f.content(w, 1)
 	ck, s := f.adminAgo(time.Hour, BootstrapEmail) // password step an hour ago
 	// start, view and download are refused without a password step in the last 300 s
-	for name, rt := range map[string][2]string{"start": {"POST", "/api/capture/windows"}, "view": {"GET", contentPath(w, spanID(0))}, "download": {"GET", "/api/capture/windows/" + w + "/download?case=x"}} {
-		var body any
-		if rt[0] == "POST" {
+	for name, rt := range map[string][2]string{"start": {"POST", "/api/capture/windows"}, "view": {"POST", contentPath(w, spanID(0))}, "download": {"POST", "/api/capture/windows/" + w + "/download"}} {
+		var body any = xCase
+		if name == "start" {
 			body = startBody()
 		}
 		r := f.req(rt[0], rt[1], ck, body)
@@ -1021,15 +1045,15 @@ func TestBootstrapAdminTypesThePasswordAgain(t *testing.T) {
 	if r.Code != http.StatusForbidden || strings.Contains(r.Body.String(), "hunter2") {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
-	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil); r.Code != http.StatusForbidden {
+	if r := f.req("POST", contentPath(w, spanID(0)), ck, caseBody); r.Code != http.StatusForbidden {
 		t.Fatalf("a wrong password made the session fresh: %d", r.Code)
 	}
 	r = f.req("POST", "/api/capture/password", ck, map[string]string{"password": "right-password"})
 	if r.Code != 200 {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
-	for name, rt := range map[string][2]string{"view": {"GET", contentPath(w, spanID(0))}, "download": {"GET", "/api/capture/windows/" + w + "/download?case=x"}} {
-		if r := f.req(rt[0], rt[1], ck, nil); r.Code != 200 {
+	for name, rt := range map[string][2]string{"view": {"POST", contentPath(w, spanID(0))}, "download": {"POST", "/api/capture/windows/" + w + "/download"}} {
+		if r := f.req(rt[0], rt[1], ck, xCase); r.Code != 200 {
 			t.Errorf("%s after the password: %d %s", name, r.Code, r.Body)
 		}
 	}
@@ -1048,7 +1072,7 @@ func TestBootstrapAdminTypesThePasswordAgain(t *testing.T) {
 	}
 	// the grant ends with the session
 	f.auth.Sessions.Remove(s.ID)
-	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil); r.Code != http.StatusUnauthorized {
+	if r := f.req("POST", contentPath(w, spanID(0)), ck, caseBody); r.Code != http.StatusUnauthorized {
 		t.Fatalf("after sign-out: %d", r.Code)
 	}
 	// another admin does not use this route
@@ -1098,7 +1122,7 @@ func TestContentIsServedAsPlainJSONWithAStrictPolicy(t *testing.T) {
 	evil := `<script>alert(1)</script><img src=x onerror=alert(2)> =cmd|' /C calc'!A0 [click](javascript:alert(3))`
 	f.seal(w, spanID(0), capture.PartResult, 0, "", evil)
 	ck, _ := f.admin()
-	r := f.req("GET", contentPath(w, spanID(0)), ck, nil)
+	r := f.req("POST", contentPath(w, spanID(0)), ck, caseBody)
 	if r.Code != 200 || !strings.HasPrefix(r.Header().Get("Content-Type"), "application/json") || r.Header().Get("X-Content-Type-Options") != "nosniff" || r.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("%d %v", r.Code, r.Header())
 	}
@@ -1110,7 +1134,7 @@ func TestContentIsServedAsPlainJSONWithAStrictPolicy(t *testing.T) {
 	if step.Parts[0].Text != evil { // exactly what is stored: the page shows it as text
 		t.Fatalf("%q", step.Parts[0].Text)
 	}
-	d := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil)
+	d := f.req("POST", "/api/capture/windows/"+w+"/download", ck, xCase)
 	if !strings.Contains(d.Header().Get("Content-Security-Policy"), "default-src 'none'") || !strings.HasSuffix(d.Header().Get("Content-Disposition"), `.jsonl.gz"`) {
 		t.Fatalf("%v", d.Header())
 	}
@@ -1141,8 +1165,8 @@ func TestEventsGoOutOnceEachThroughTheRealSender(t *testing.T) {
 	w := f.start()
 	f.content(w, 1)
 	ck, _ := f.admin()
-	f.req("GET", contentPath(w, spanID(0)), ck, nil)
-	f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil)
+	f.req("POST", contentPath(w, spanID(0)), ck, caseBody)
+	f.req("POST", "/api/capture/windows/"+w+"/download", ck, xCase)
 	f.req("POST", "/api/capture/windows/"+w+"/stop", ck, map[string]string{})
 	f.req("POST", "/api/capture/windows/"+w+"/stop", ck, map[string]string{}) // the second stop sends nothing
 	n.Close(t.Context())
@@ -1226,11 +1250,11 @@ func TestARefusedRequestOpensNoGrant(t *testing.T) {
 	f.content(w, 1)
 	ck, _ := f.adminAgo(250*time.Second, "admin@example.com") // fresh for 50 seconds more
 	noCase := "/api/capture/windows/" + w + "/steps/" + spanID(0) + "/content"
-	if r := f.req("GET", noCase, ck, nil); r.Code != http.StatusBadRequest {
+	if r := f.req("POST", noCase, ck, map[string]any{}); r.Code != http.StatusBadRequest {
 		t.Fatalf("no case: %d", r.Code)
 	}
 	f.clock.add(2 * time.Minute) // the sign-in is now 370 seconds old
-	if r := f.req("GET", contentPath(w, spanID(0)), ck, nil); r.Code != http.StatusForbidden {
+	if r := f.req("POST", contentPath(w, spanID(0)), ck, caseBody); r.Code != http.StatusForbidden {
 		t.Fatalf("a refused request gave a grant: %d %s", r.Code, r.Body)
 	}
 	if len(f.store.records_("view")) != 0 {
@@ -1245,9 +1269,9 @@ func TestSessionEndsWhileTheRecordIsWritten(t *testing.T) {
 	f.content(w, 2)
 	ck, _ := f.admin()
 	f.store.onInsert = func(CaptureAccess) { f.auth.Sessions.RevokeUser("admin@example.com") }
-	for name, path := range map[string]string{"view": contentPath(w, spanID(0)), "download": "/api/capture/windows/" + w + "/download?case=x"} {
+	for name, path := range map[string]string{"view": contentPath(w, spanID(0)), "download": "/api/capture/windows/" + w + "/download"} {
 		ck, _ := f.adminAgo(0, "admin@example.com")
-		r := f.req("GET", path, ck, nil)
+		r := f.req("POST", path, ck, xCase)
 		if r.Code != http.StatusUnauthorized || strings.Contains(r.Body.String(), "answer") || r.Body.Len() > 300 {
 			t.Fatalf("%s: %d %s", name, r.Code, r.Body)
 		}
@@ -1279,7 +1303,7 @@ func TestAStepThatArrivesBetweenTheCountAndTheRowsIsNotSent(t *testing.T) {
 		f.store.mu.Unlock()
 		f.seal(w, spanID(5), capture.PartAnswer, 0, "", "answer 5 arrived late")
 	}}
-	r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil)
+	r := f.req("POST", "/api/capture/windows/"+w+"/download", ck, xCase)
 	if r.Code != http.StatusConflict || strings.Contains(r.Body.String(), "arrived late") || len(f.store.records_("download")) != 0 {
 		t.Fatalf("%d %s", r.Code, r.Body)
 	}
@@ -1294,7 +1318,7 @@ func TestAnItemOfFiveMiBOpens(t *testing.T) {
 	w := f.start()
 	f.seal(w, spanID(0), capture.PartResult, 0, "", strings.Repeat("a", 5<<20))
 	ck, _ := f.admin()
-	r := f.req("GET", contentPath(w, spanID(0)), ck, nil)
+	r := f.req("POST", contentPath(w, spanID(0)), ck, caseBody)
 	if r.Code != 200 || r.Body.Len() < 5<<20 {
 		t.Fatalf("%d, %d bytes", r.Code, r.Body.Len())
 	}
@@ -1378,8 +1402,7 @@ func TestADownloadHoldsOneStepInMemory(t *testing.T) {
 		f.seal(w, spanID(i), "result", 0, "", b.String())
 	}
 	ck, _ := f.admin()
-	r := httptest.NewRequest("GET", "/api/capture/windows/"+w+"/download?case=x", nil)
-	r.AddCookie(ck)
+	r := postCase("/api/capture/windows/"+w+"/download", ck)
 	dw := &discardWriter{h: http.Header{}}
 	old := debug.SetGCPercent(5) // little garbage between two collections: the peak is then what the download needs
 	defer debug.SetGCPercent(old)
@@ -1429,7 +1452,7 @@ func TestAFileThatChangesAfterItsRecordIsNotWhole(t *testing.T) {
 		}
 	}
 	ck, _ := f.admin()
-	r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil)
+	r := f.req("POST", "/api/capture/windows/"+w+"/download", ck, xCase)
 	rec := f.store.records_("download")
 	if len(rec) != 1 {
 		t.Fatalf("%d records", len(rec))
@@ -1452,8 +1475,7 @@ func TestAClientThatLeavesEndsTheBuild(t *testing.T) {
 		f.seal(w, spanID(i), "result", 0, "", string(b))
 	}
 	ck, _ := f.admin()
-	r := httptest.NewRequest("GET", "/api/capture/windows/"+w+"/download?case=x", nil)
-	r.AddCookie(ck)
+	r := postCase("/api/capture/windows/"+w+"/download", ck)
 	gone := &goneWriter{h: http.Header{}}
 	done := make(chan struct{})
 	go func() { f.srv.ServeHTTP(gone, r); close(done) }()
@@ -1483,27 +1505,39 @@ func (g *goneWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// HEAD and conditional requests would write a record and send nothing: they are refused before anything is read or recorded, and the
-// download does not offer ranges.
-func TestHeadAndConditionalRequestsWriteNoRecord(t *testing.T) {
+// HEAD, GET and conditional requests would write a record and send nothing: they are refused before anything is read or recorded, and the
+// download does not offer ranges. The case reference is read from the body only: a case reference in the query does not count.
+func TestOnlyAPostWithTheCaseInTheBodyReadsContent(t *testing.T) {
 	f := newCapFix(t)
 	w := f.start()
 	f.content(w, 2)
 	ck, _ := f.admin()
-	for _, path := range []string{"/api/capture/windows/" + w + "/download?case=x", contentPath(w, spanID(0))} {
-		if r := f.req("HEAD", path, ck, nil); r.Code != http.StatusMethodNotAllowed || r.Header().Get("Allow") != "GET" {
-			t.Fatalf("HEAD %s: %d", path, r.Code)
+	for _, path := range []string{"/api/capture/windows/" + w + "/download", contentPath(w, spanID(0))} {
+		// The old GET form, with the case reference and the session address in the query, is refused and its query is not read.
+		for _, method := range []string{"GET", "HEAD"} {
+			r := f.req(method, path+"?case=x&session=agent-run/x/2026-12-07T09:00:00Z", ck, nil)
+			if r.Code != http.StatusMethodNotAllowed || r.Header().Get("Allow") != "POST" || strings.Contains(r.Body.String(), "answer") || r.Body.Len() > 300 {
+				t.Fatalf("%s %s: %d %s", method, path, r.Code, r.Body)
+			}
+		}
+		// A case reference in the query of a POST is not read: the body has none.
+		if r := f.req("POST", path+"?case=x", ck, map[string]any{}); r.Code != http.StatusBadRequest {
+			t.Fatalf("POST %s with the case in the query: %d %s", path, r.Code, r.Body)
 		}
 		for _, h := range []string{"If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", "If-Range"} {
-			if r := f.req("GET", path+"&case=x", ck, nil, h, `"x"`); r.Code != http.StatusBadRequest {
+			if r := f.req("POST", path, ck, xCase, h, `"x"`); r.Code != http.StatusBadRequest {
 				t.Fatalf("%s %s: %d", h, path, r.Code)
 			}
 		}
 	}
+	// The refusal of a GET does not depend on the step: it says nothing about whether a step has content.
+	if r := f.req("GET", contentPath(w, spanID(9))+"?case=x", ck, nil); r.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET of a step without content: %d", r.Code)
+	}
 	if n := len(f.store.records_("download")) + len(f.store.records_("view")); n != 0 {
 		t.Fatalf("%d records for requests that sent nothing", n)
 	}
-	r := f.req("GET", "/api/capture/windows/"+w+"/download?case=x", ck, nil)
+	r := f.req("POST", "/api/capture/windows/"+w+"/download", ck, xCase)
 	if r.Code != 200 || r.Header().Get("Accept-Ranges") != "none" {
 		t.Fatalf("%d, Accept-Ranges %q", r.Code, r.Header().Get("Accept-Ranges"))
 	}

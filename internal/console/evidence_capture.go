@@ -24,6 +24,10 @@ import (
 
 const captureWindowsFile, captureErasuresFile, captureViewsFile, captureDownloadsFile = "capture-windows.csv", "capture-erasures.csv", "capture-views.csv", "capture-downloads.csv"
 
+// noPersonHash is what capture-windows.csv shows for a person of a people scope when there is no hash to show: capture has not made its
+// install salt yet (nothing was ever captured), or this console has no key store.
+const noPersonHash = "no hash yet"
+
 // noSubjectHash is how the audit table keeps "no hash" (the column is FixedString(16)).
 const noSubjectHash = "00000000000000000000000000000000"
 
@@ -182,6 +186,16 @@ func (c *Catalog) captureEvidence(ctx context.Context, from, to time.Time, email
 		return cmp.Or(a.Spec.Start.Time.Compare(b.Spec.Start.Time), strings.Compare(a.Name, b.Name))
 	})
 	ev.rows = int64(len(windows))
+	// The scope of a people scope is shown as the people's subject hashes, never as emails (the same hash as in capture-views.csv and
+	// capture-downloads.csv). It is read here, so that an error of the key store stops the export before any file is written.
+	scopes := make(map[string][2]string, len(windows))
+	for _, w := range windows {
+		typ, text, err := c.captureScopeCells(ctx, w.Spec.Scope)
+		if err != nil {
+			return nil, err
+		}
+		scopes[w.Name] = [2]string{typ, text}
+	}
 
 	// The person's subject hash (the email is not in a record): erasures, and the views and downloads where the person was the one read, are
 	// found by it. No hash (no key store, or nothing was ever captured, so there is no install salt): none of those records can match.
@@ -235,7 +249,7 @@ func (c *Catalog) captureEvidence(ctx context.Context, from, to time.Time, email
 	ev.files = []exportFile{
 		{name: captureWindowsFile, header: captureWindowsHeader, rows: func(_ context.Context, w *csvWriter) error {
 			for _, win := range windows {
-				if err := w.Row(captureWindowCells(win, proofs[win.Name], stats[win.Name])...); err != nil {
+				if err := w.Row(captureWindowCells(win, proofs[win.Name], stats[win.Name], scopes[win.Name])...); err != nil {
 					return err
 				}
 			}
@@ -274,7 +288,7 @@ func (c *Catalog) captureEvidence(ctx context.Context, from, to time.Time, email
 		}},
 	}
 	ev.notes = []string{
-		"capture-windows.csv has one row per capture window that was in force in the period, or whose keys or rows were destroyed in it (from the CaptureWindow objects, which stay after the window is deleted): its scope (scope_type and scope), start and end, retention, reason, who started it and when (started_at is the time the window was made), who or what stopped it and why, the counters of what was kept (calls, bytes, people: from the console's last count), how many times admins viewed (views) and downloaded (downloads) its content (from the capture audit table; all records that are kept, not only the period), and the proof of its deletion. Never content. keys_destroyed_at is the time the window's keys were destroyed (from then on nothing of the window can be read); rows_deleted_at, rows_before_deletion and rows_after_deletion are the proof that the rows were deleted (rows_after_deletion must be 0). Empty keys_destroyed_at and rows_deleted_at: not done yet (the window's content has not expired), or the records are older than evidence.retention and were deleted.",
+		"capture-windows.csv has one row per capture window that was in force in the period, or whose keys or rows were destroyed in it (from the CaptureWindow objects, which stay after the window is deleted): its scope (scope_type and scope; the people of a person scope are shown as subject hashes, the same hash as in capture-views.csv, never as emails, and as \"" + noPersonHash + "\" when capture has not made its install salt yet; the admin who started or stopped the window is shown by email), start and end, retention, reason, who started it and when (started_at is the time the window was made), who or what stopped it and why, the counters of what was kept (calls, bytes, people: from the console's last count), how many times admins viewed (views) and downloaded (downloads) its content (from the capture audit table; all records that are kept, not only the period), and the proof of its deletion. Never content. keys_destroyed_at is the time the window's keys were destroyed (from then on nothing of the window can be read); rows_deleted_at, rows_before_deletion and rows_after_deletion are the proof that the rows were deleted (rows_after_deletion must be 0). Empty keys_destroyed_at and rows_deleted_at: not done yet (the window's content has not expired), or the records are older than evidence.retention and were deleted.",
 		"capture-views.csv has one row for each time an admin opened captured content in the console in the period (time, window, the admin and the admin's roles, the case reference the admin gave, how many steps and items were shown, their size in bytes before compression (the masked text as it was stored), how many people the selection held, the client address of the admin and the time of the admin's last fresh sign-in). subject_hash is the person whose content was shown when it was one person (a salted SHA-256 of the lower-case email, the same hash as in capture-erasures.csv and in the console), and empty when the selection held several people. The email of the captured person is not in these files: to find a person's rows, hash the email the same way, or look the person up in the console (Capture, People). The admin's own email is in the file. The record is written before the content is shown, so a row exists for every view, and a view whose record could not be written showed nothing. Never content. Records older than evidence.retention are deleted.",
 		"capture-downloads.csv has one row for each download of captured content in the period, with the same columns as capture-views.csv and, besides: session (the replay address of the session for a download of one session, with the hash of the person in place of the email; empty for a whole window), file and file_id (the file name and its ID), and file_sha256 (the SHA-256 of the file that was sent: a copy that is found later can be matched to its row). The file itself is outside Ambit and no retention reaches it.",
 		"capture-erasures.csv has the erasure records of the period: one with event erase-started when an admin asked, and one with event erased when the deletion was finished (an erasure with only the first was not finished, or its second record is outside the period). The person is a subject_hash (a salted SHA-256, never the email; empty when the erasure was made before anything was captured, so there was no hash); case is the case number the admin gave; rows_before and rows_after are the rows of the person that were in the capture table before and after the deletion. An erasure covers every window of the person at once, so the file has no window column. It does not cover a copy that an admin downloaded: that file is outside Ambit.",
@@ -285,12 +299,11 @@ func (c *Catalog) captureEvidence(ctx context.Context, from, to time.Time, email
 	return ev, nil
 }
 
-// captureWindowCells is one row of capture-windows.csv.
-func captureWindowCells(w v1.CaptureWindow, p *captureProofs, st [2]uint64) []any {
+// captureWindowCells is one row of capture-windows.csv; scope is the scope's kind and its text (see captureScopeCells).
+func captureWindowCells(w v1.CaptureWindow, p *captureProofs, st [2]uint64, scope [2]string) []any {
 	if p == nil {
 		p = &captureProofs{}
 	}
-	typ, scope := scopeText(w.Spec.Scope)
 	opt := func(t *time.Time) string {
 		if t == nil {
 			return ""
@@ -306,9 +319,34 @@ func captureWindowCells(w v1.CaptureWindow, p *captureProofs, st [2]uint64) []an
 	if p.rowsDeleted != nil {
 		before, after = p.before, p.after
 	}
-	return []any{w.Name, typ, scope, csvTime(w.Spec.Start.Time), csvTime(w.Spec.End.Time), int64(w.Spec.Retention.Duration / time.Hour), w.Spec.Reason,
+	return []any{w.Name, scope[0], scope[1], csvTime(w.Spec.Start.Time), csvTime(w.Spec.End.Time), int64(w.Spec.Retention.Duration / time.Hour), w.Spec.Reason,
 		w.Spec.StartedBy, csvTime(w.CreationTimestamp.Time), w.Status.State, w.Status.Stopped.By, opt(stoppedAt), w.Status.Stopped.Why,
 		w.Status.Captured.Calls, w.Status.Captured.Bytes, w.Status.Captured.People, st[0], st[1], opt(p.keysDestroyed), opt(p.rowsDeleted), before, after}
+}
+
+// captureScopeCells is the scope's kind and its text for capture-windows.csv: the list of the scope, except that a person is shown as the
+// subject hash (a salted SHA-256 of the lower-case email, the hash of capture-views.csv) and never as an email. A person without a hash
+// (capture has not made its install salt yet, or this console has no key store) is shown as noPersonHash.
+func (c *Catalog) captureScopeCells(ctx context.Context, s v1.CaptureScope) (string, string, error) {
+	typ, text := scopeText(s)
+	if typ != "people" {
+		return typ, text, nil
+	}
+	shown := make([]string, 0, len(s.People))
+	for _, p := range s.People {
+		h := noPersonHash
+		if c.Erase != nil && c.Erase.Keys != nil {
+			got, err := c.Erase.Keys.SubjectHash(ctx, p)
+			switch {
+			case err == nil:
+				h = got
+			case !errors.Is(err, ErrCaptureNoSalt):
+				return "", "", err
+			}
+		}
+		shown = append(shown, h)
+	}
+	return typ, strings.Join(shown, ", "), nil
 }
 
 // scopeText is the scope's kind and its list (the scope has exactly one list).

@@ -97,7 +97,7 @@ func TestCaptureEvidenceOnClickHouse(t *testing.T) {
 	for i, h := range w[0] {
 		wc[h] = i
 	}
-	if len(w) != 2 || w[1][0] != "cw-ana" || w[1][wc["keys_destroyed_at"]] != "2026-10-02T12:00:00Z" || w[1][wc["rows_deleted_at"]] != "2026-10-02T13:00:00Z" ||
+	if len(w) != 2 || w[1][0] != "cw-ana" || w[1][wc["scope"]] != hashOf("ana@example.com") || w[1][wc["keys_destroyed_at"]] != "2026-10-02T12:00:00Z" || w[1][wc["rows_deleted_at"]] != "2026-10-02T13:00:00Z" ||
 		w[1][wc["rows_before_deletion"]] != "9" || w[1][wc["rows_after_deletion"]] != "0" || w[1][wc["views"]] != "2" || w[1][wc["downloads"]] != "1" || !strings.HasPrefix(w[1][wc["reason"]], "'=") {
 		t.Errorf("capture-windows.csv %v", w)
 	}

@@ -15,6 +15,8 @@ export const kinds = {
   // A key: the page is My keys (/keys/<id>), the quick look is on All keys (?key=<id>). The URL holds the key ID.
   key: { param: "key", listLabel: "Keys", word: "key" },
   account: { param: "account", listLabel: "Service accounts", word: "service account" },
+  // A session has a replay page (/sessions/<group>/<value>/<start>) and no quick look: its list shows cards that open the page.
+  session: { param: "session", listLabel: "Sessions", word: "session" },
 } as const;
 export type Kind = keyof typeof kinds;
 

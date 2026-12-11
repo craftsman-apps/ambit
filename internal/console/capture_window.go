@@ -408,3 +408,18 @@ func (c *CaptureWindows) SetCounts(ctx context.Context, name string, calls, byte
 		return c.Client.Status().Update(ctx, &w)
 	})
 }
+
+// ReadCaptureState returns the reader of ambit-capture-state, the ConfigMap in which the controller says which windows in force are in the
+// gateway's filter. A ConfigMap that is not there is an empty state (the controller has not written it yet).
+func ReadCaptureState(c client.Reader, namespace string) func(context.Context) (capture.State, error) {
+	return func(ctx context.Context) (capture.State, error) {
+		var cm corev1.ConfigMap
+		if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: capture.StateConfigMap}, &cm); err != nil {
+			if apierrors.IsNotFound(err) {
+				return capture.State{}, nil
+			}
+			return capture.State{}, err
+		}
+		return capture.DecodeState(cm.Data[capture.StateKey])
+	}
+}

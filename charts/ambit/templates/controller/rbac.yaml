@@ -37,13 +37,14 @@ rules:
   - apiGroups: [""]
     resources: [configmaps]
     verbs: [get, list, watch]
-  # Generated ConfigMaps: the ratelimit service's config (from Budgets), ambit-router's, and the published access mode.
+  # Generated ConfigMaps: the ratelimit service's config (from Budgets), ambit-router's, the published access mode, and (capture) the
+  # state of the windows that the console shows on the window.
   - apiGroups: [""]
     resources: [configmaps]
     verbs: [create]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [ambit-ratelimit-config, ambit-router-config, ambit-access-mode, ambit-agent-stops-ack]
+    resourceNames: [ambit-ratelimit-config, ambit-router-config, ambit-access-mode, ambit-agent-stops-ack, ambit-capture-state]
     verbs: [update, patch]
   # The stop policies are attached to the Gateways' routes: the controller reads which Gateway each route belongs to.
   - apiGroups: [gateway.networking.k8s.io]

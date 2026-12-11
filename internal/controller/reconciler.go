@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/capture"
 	"github.com/craftsman-apps/ambit/internal/pricing"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -99,6 +100,9 @@ type Reconciler struct {
 	refusal          *refusalStatic              // what the refusal fields are made of besides the lists (set by every pass)
 	accessLog        *logState                   // the mode and rules version ambit-access-log was last written with
 	captureNext      time.Time                   // the next start or end of a capture window, as this pass read them (single worker, no lock)
+	captureAttach    captureAttachState          // how long agentgateway has had to attach the TLS policy of ambit-capture (single worker, no lock)
+	captureReport    *capture.State              // which windows in force are in the filter, as the last captureBlockFor saw it; nil: not computed
+	captureSent      string                      // the state last published in the ConfigMap, without its time ("" before the first)
 	deletions        func(context.Context) error // this pass's deletions of objects no longer generated; urgent runs them
 }
 

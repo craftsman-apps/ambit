@@ -21,6 +21,7 @@ W = Path(tempfile.mkdtemp()); os.chmod(W, 0o777)
 HOST = "host.docker.internal"
 TOKEN = "tok-9f3a7c1e5b-secret"
 containers, servers = [], []
+post_why = []  # why each post that was not answered with 200 failed: "HTTP 503", or the name of the exception (a timeout)
 
 subprocess.run(["docker", "rm", "-f"] + [f"ambit-export-{n}" for n in ("1", "2", "3", "4", "4a", "4b", "recv", "grpc")], capture_output=True)  # left over from a run that stopped
 def fail(m): print("FAIL collector-export:", m); cleanup(); sys.exit(1)
@@ -138,7 +139,7 @@ def post(s, body):
     t = time.time()
     req = urllib.request.Request(f"http://127.0.0.1:{s.inp}/v1/logs", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
     try: ok = urllib.request.urlopen(req, timeout=30).status == 200
-    except Exception: ok = False
+    except Exception as e: ok = False; post_why.append(f"HTTP {e.code}" if hasattr(e, "code") else type(e).__name__)
     return ok, time.time() - t
 def ch_count(s):
     n = 0
@@ -245,7 +246,7 @@ subprocess.run(["docker", "rm", "-f", "ambit-export-3"], capture_output=True); c
 # ---- 4. Saturation: a slow receiver and more records than the export queue holds
 def load(s):
     """About 60 MiB of records (1 KiB each) in 60 posts; returns (sent, accepted, peak memory in MiB)."""
-    peak, stop = [0], threading.Event()
+    peak, stop = [0], threading.Event(); post_why.clear()
     def sample():
         while not stop.is_set():
             try:
@@ -269,7 +270,10 @@ for qb, nm in ((None, "ambit-export-4"),):  # the default queue, which is also t
     q, cap = metric(s4, "otelcol_exporter_queue_size", "export"), metric(s4, "otelcol_exporter_queue_capacity", "export")
     check(0 < dropped < acc, f"the export must drop and count when saturated, and not everything: dropped {dropped} of {acc}")
     check(q <= cap, f"queue {q} of {cap}")
-    check(acc == sent, f"the collector refused {sent - acc} records while the export was saturated (queue {qb})")
+    refused_by = {"receiver": metric(s4, "otelcol_receiver_refused_log_records", 'receiver="otlp"'), "main limiter": metric(s4, "otelcol_processor_memory_limiter_refused_log_records", 'processor="memory_limiter"'),
+                  "export limiter": metric(s4, "otelcol_processor_memory_limiter_refused_log_records", 'processor="memory_limiter/export"')}
+    check(acc == sent, f"the collector did not accept {sent - acc} records while the export was saturated (queue {qb or 'default'}); the posts failed with {sorted(set(post_why))}; "
+          f"refused records counted by {refused_by}; peak memory {peak:.0f} MiB; collector log: {logs(s4).stderr[-1500:]}")
     check('otelcol_receiver_refused_log_records{receiver="otlp",transport="http"} 0' in urllib.request.urlopen(f"http://127.0.0.1:{s4.metrics}/metrics", timeout=10).read().decode(), "the main memory_limiter refused records (the receiver counts them)")
     check(inspect(nm, "{{.RestartCount}} {{.State.OOMKilled}}") == "0 false", "the collector restarted or was killed")
     check(peak < 384, f"peak memory {peak:.0f} MiB")

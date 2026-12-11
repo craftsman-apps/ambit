@@ -1,0 +1,1 @@
+- The README keeps the condition next to each claim: audit is off by default, the kill switch is experimental and measured only on a test cluster, access is denied once a rule exists, and Claude.ai, Copilot Studio and Grok Bot are not yet tested with live accounts.

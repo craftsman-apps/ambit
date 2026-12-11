@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/craftsman-apps/ambit/internal/capture"
 )
 
 // evidence.retention reaches every table, also for rows that are stored already (#745, #765), on a real ClickHouse (see
@@ -17,7 +19,7 @@ import (
 
 // retentionTables are the tables that hold audit or personal data, with the expression of the time of a row.
 var retentionTables = map[string]string{logsTable: "Timestamp", stepsTable: "ts", callsTable: "toDateTime(day)",
-	llmTable: "toDateTime(day)", compressTable: "toDateTime(day)", classifierTable: "toDateTime(day)"}
+	llmTable: "toDateTime(day)", compressTable: "toDateTime(day)", classifierTable: "toDateTime(day)", capture.AuditTable: "toDateTime(time)"}
 
 // retentionSeed creates every table and seeds one call (with the records every table counts) 40 days and one 10 days ago.
 func retentionSeed(t *testing.T) *Audit {
@@ -30,9 +32,15 @@ func retentionSeed(t *testing.T) *Audit {
 	if err := EnsureSummaries(ctx, a.DB, 365, 365); err != nil {
 		t.Fatal(err)
 	}
+	if err := EnsureCaptureTables(ctx, a.DB, 365); err != nil { // the capture audit table follows evidence.retention too (#829)
+		t.Fatal(err)
+	}
 	now := time.Now().UTC()
 	for _, ago := range []int{40, 10} {
 		at := now.AddDate(0, 0, -ago)
+		if _, err := a.DB.ExecContext(ctx, "INSERT INTO "+capture.AuditTable+" (time, actor, action, `window`) VALUES (?, 'admin@example.com', 'view', 'cw-1')", at); err != nil {
+			t.Fatal(err)
+		}
 		r := llm("ana@example.com", `["eng"]`, "gemma", "auto", 500, 50)
 		r["ambit.classifier.input_tokens"], r["ambit.classifier.output_tokens"] = "300", "2"
 		r["ambit.key_id"] = "k1"
@@ -98,8 +106,10 @@ func TestRetentionShorterRemovesOldRows(t *testing.T) {
 				t.Errorf("run %d: %s has %d rows older than 35 days (want 0) and %d newer than 20 days (want some)", run, table, old, fresh)
 			}
 		}
-		if ddl := retentionTTLDays(t, a, logsTable); !strings.Contains(ddl, "toIntervalDay(30)") {
-			t.Errorf("run %d: the TTL of otel_logs is not 30 days:\n%s", run, ddl)
+		for _, table := range []string{logsTable, capture.AuditTable} {
+			if ddl := retentionTTLDays(t, a, table); !strings.Contains(ddl, "toIntervalDay(30)") {
+				t.Errorf("run %d: the TTL of %s is not 30 days:\n%s", run, table, ddl)
+			}
 		}
 	}
 }
@@ -124,8 +134,95 @@ func TestRetentionLongerKeepsRows(t *testing.T) {
 			t.Errorf("%s: %v rows before, %d old and %d new after a longer retention", table, before[table], o, f)
 		}
 	}
-	if ddl := retentionTTLDays(t, a, logsTable); !strings.Contains(ddl, "toIntervalDay(90)") {
-		t.Errorf("the TTL of otel_logs is not 90 days:\n%s", ddl)
+	for _, table := range []string{logsTable, capture.AuditTable} {
+		if ddl := retentionTTLDays(t, a, table); !strings.Contains(ddl, "toIntervalDay(90)") {
+			t.Errorf("the TTL of %s is not 90 days:\n%s", table, ddl)
+		}
+	}
+}
+
+// Capture is off: the capture audit table does not exist, and that is no failure (no warning, no counted failure).
+func TestRetentionWithoutCaptureTables(t *testing.T) {
+	a := retentionSeed(t)
+	ctx := context.Background()
+	if _, err := a.DB.ExecContext(ctx, "DROP TABLE "+capture.AuditTable+" SYNC"); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+	a.EnforceRetention(ctx, 30, 30)
+	retentionSettled(t, a)
+	if strings.Contains(logs.String(), capture.AuditTable) || strings.Contains(logs.String(), "level=WARN") {
+		t.Errorf("the missing capture audit table is logged as a problem:\n%s", logs.String())
+	}
+	if old, _ := retentionRows(t, a, callsTable); old != 0 {
+		t.Errorf("the other tables are not purged: %d old rows left in %s", old, callsTable)
+	}
+}
+
+// #774: a delete that started with a shorter retention and is not done must not outlive a longer retention. The delete is held
+// unfinished with SYSTEM STOP MERGES (the user needs that grant). This test runs only where a ClickHouse is given
+// (AMBIT_TEST_CLICKHOUSE_ADDR); there it fails, and does not skip, when it cannot show the case, so that a run in CI cannot pass without it.
+func TestRetentionLongerCancelsALaterDelete(t *testing.T) {
+	a := retentionSeed(t)
+	ctx := context.Background()
+	if _, err := a.DB.ExecContext(ctx, "SYSTEM STOP MERGES "+callsTable); err != nil {
+		t.Fatalf("cannot stop merges (the ClickHouse user needs SYSTEM STOP MERGES): %v", err)
+	}
+	defer func() { _, _ = a.DB.ExecContext(ctx, "SYSTEM START MERGES "+callsTable) }()
+	unfinished := func(like string) (n uint64) {
+		q := "SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = '" + callsTable + "' AND NOT is_done AND position(command, '" + like + "') > 0"
+		if err := a.DB.QueryRowContext(ctx, q).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// The retention was 1 day: the delete removes every row older than 2 days (both seeded calls). A second delete is of another kind.
+	short, _ := retentionCut(time.Now().Unix(), 1)
+	for _, stmt := range []string{
+		fmt.Sprintf("ALTER TABLE %s DELETE WHERE toUnixTimestamp(toDateTime(%s)) < %d", callsTable, utcDay, short),
+		"ALTER TABLE " + callsTable + " DELETE WHERE day < toDate('1970-01-02')",
+	} {
+		if _, err := a.DB.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if unfinished("toUnixTimestamp") != 1 || unfinished("1970-01-02") != 1 {
+		t.Fatal("ClickHouse did not hold the mutations back; the test cannot show the case")
+	}
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+	if rows, err := a.DB.QueryContext(ctx, "SELECT mutation_id, command FROM system.mutations WHERE database = currentDatabase() AND table = '"+callsTable+"' AND NOT is_done"); err == nil {
+		for rows.Next() {
+			var id, cmd string
+			_ = rows.Scan(&id, &cmd)
+			t.Logf("unfinished before: %s: %s", id, cmd) // what ClickHouse wrote for the two statements
+		}
+		rows.Close()
+	}
+	a.EnforceRetention(ctx, 30, 30) // the retention is longer now (30 days): the cut-off of the first delete is later than the new one
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		t.Logf("console log: %s", line)
+	}
+	if n := unfinished("toUnixTimestamp"); n != 0 {
+		t.Errorf("%d unfinished age deletes with a later cut-off are left", n)
+	}
+	if n := unfinished("1970-01-02"); n != 1 {
+		t.Errorf("a delete of another kind was killed or lost: %d", n)
+	}
+	if _, err := a.DB.ExecContext(ctx, "SYSTEM START MERGES "+callsTable); err != nil {
+		t.Fatal(err)
+	}
+	retentionSettled(t, a)
+	if _, fresh := retentionRows(t, a, callsTable); fresh == 0 {
+		t.Error("the delete that was cancelled removed the rows of the 10-day call")
+	}
+	if !t.Failed() {
+		t.Log("ok: the unfinished delete with a later cut-off was cancelled, the delete of another kind stayed, the rows of the 10-day call are kept")
 	}
 }
 

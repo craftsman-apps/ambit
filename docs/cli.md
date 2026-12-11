@@ -245,7 +245,7 @@ Without flags it first prints the summary (see [ambit status](#ambit-status)), t
 | ID | Group | Check | Source |
 |---|---|---|---|
 | R1 | pre | Kubernetes 1.30 or later | live objects |
-| R2 | pre | you can create what an install creates: CRDs, namespaces, ClusterRoles, ClusterRoleBindings, ValidatingAdmissionPolicies and their bindings, and Deployments, Secrets, Services, ServiceAccounts, Roles and RoleBindings in the namespace | live objects |
+| R2 | pre | you can create what an install creates: CRDs, namespaces (and the right to label the release namespace, asked only when it has no Pod Security label), ClusterRoles, ClusterRoleBindings, ValidatingAdmissionPolicies and their bindings, and Deployments, Secrets, Services, ServiceAccounts, Roles and RoleBindings in the namespace | live objects |
 | R3 | pre | which of the releases `ambit-crds` and `ambit` are installed, and their versions | live objects |
 | R4 | pre | a default StorageClass when the chart's own ClickHouse is on | values (`-f`), live objects |
 | R5 | pre | the TLS Secret named in `gateway.tls.certificateSecret` exists | values (`-f`), live objects |
@@ -276,6 +276,7 @@ Without flags it first prints the summary (see [ambit status](#ambit-status)), t
 | P10 | production | every Model's credentials are in an existing Secret, or in the gateway's cloud identity | objects, Secret existence, values |
 | P11 | production | `access.mode` is `enforce` (audit-only mode is a warning, with the days since `modeSince`); with `--deep` in audit mode, it fails when a test call's audit record does not reach the store. A line under it counts the audit-mode call records of the last 24 hours with a missing or failed mark (a warning above 0). While a mode switch or rules change is not active, another line (a warning) names the object agentgateway rejected, the gateway's reason and the next step | values, `ambit-access-mode`, collector metrics; the line reads ClickHouse |
 | P12 | production | an AccessRule's `users` match verified emails only: a warning when `accessRules.usersRequireVerifiedEmail` is false | values |
+| P13 | production | the release namespace has a Pod Security level (`pod-security.kubernetes.io/enforce`); a warning when it has none or `privileged` | Namespace |
 
 ### Permissions
 
@@ -412,7 +413,7 @@ Steps, each printed as one line with its duration:
 2. **Preflight.** The checks R1, R2, R4 and R5 of `ambit check --pre` (R5 is skipped when `--secret-file` writes the TLS Secret), and both charts render with your values. It stops (exit 1) when a Helm release of chart `ambit` or `ambit-crds` exists in any namespace (`use ambit upgrade`), also one left in `pending-install` or `pending-upgrade`. Without `list` on Secrets in all namespaces it checks the target namespace only, and says so. It also stops when the Deployment `ambit-console` exists without a Helm release: Ambit was installed by Argo CD or another tool, so change it there.
 3. **Secrets** from `--secret-file`.
 4. **Dependency CRDs**, by server-side apply with the field manager `ambit-cli`. A CRD that does not exist is created. A Gateway API CRD with a newer `gateway.networking.k8s.io/bundle-version` on the cluster is left alone, with a warning (another product, such as a service mesh, may own it). A Gateway API CRD with an older version, and an agentgateway or ToolHive CRD that differs from the one this CLI needs (found by a server-side dry run), is listed, and the CLI asks `Update these <n> CRDs? [y/N]`; `--yes` updates them. The answer `n` stops the install before anything is written.
-5. **Charts** `ambit-crds`, then `ambit`, exactly as `helm install` would install them (client-side apply, Helm's Secret storage), so Helm 3 and Helm 4 can read, upgrade and roll them back. A release left pending is never changed on its own.
+5. **Charts** `ambit-crds`, then `ambit`, exactly as `helm install` would install them (client-side apply, Helm's Secret storage), so Helm 3 and Helm 4 can read, upgrade and roll them back. A release left pending is never changed on its own. Between the two, the release namespace gets the label `pod-security.kubernetes.io/enforce=baseline` (printed as `Namespace <namespace>: Pod Security level baseline`), unless it already has that label with any value. The step also lists the running pods that the level would refuse. `ambit upgrade` and `ambit local up` do the same. See [Pod Security and service accounts](install.md#pod-security-and-service-accounts).
 6. **Wait** for the workloads, with progress every 10 seconds.
 7. **Production checks**, the production group of `ambit check`. All pass: exit 0. Any fails: the failures are printed and the exit code is 3 (Ambit is installed and working; the setup is not production-ready yet).
 

@@ -5,7 +5,7 @@ description: "Connect an agent built with the Cloudflare Agents SDK to the MCP s
 
 # Cloudflare Agents with Ambit's MCP tools
 
-**Request shape tested; not yet tested with a live account.** The test `test/stepplatforms.sh` sends the request that this page describes to the public front door of a test cluster. It does not use Cloudflare Agents's own service, so how Cloudflare Agents behaves is not verified (see [What is not verified](#what-is-not-verified)). The [public front door](../../front-door.md) and agents are experimental in 0.7.x.
+**Request shape tested; not yet tested with a live account.** The test `test/stepplatforms.sh` sends the request that this page describes to the public front door of a test cluster. It does not use Cloudflare Agents's own service, so how Cloudflare Agents behaves is not verified (see [What is not verified](#what-is-not-verified)). The [public front door](../../front-door.md) and agents are experimental in 0.8.x.
 
 An agent built with the Cloudflare Agents SDK runs on Cloudflare Workers, so it reaches Ambit through the [public front door](../../front-door.md). A worker that works alone (a scheduled job) uses an agent in **itself mode**; a worker that acts for one person uses that person's own agent in **person mode**.
 

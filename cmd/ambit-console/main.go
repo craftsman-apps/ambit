@@ -495,6 +495,7 @@ func run(ctx context.Context) error {
 	var captureConsole *console.CaptureConsole
 	if audit != nil {
 		captureConsole = &console.CaptureConsole{Windows: captureWindows, Keys: captureKeys, Store: captureStore, Steps: console.AuditSteps{A: audit}, Emit: captureEmit,
+			State: console.ReadCaptureState(objects, ns),
 			Erased: func(ctx context.Context) ([]console.ErasedPerson, error) {
 				return console.ErasedPeople(ctx, captureKeys, captureStore)
 			}}

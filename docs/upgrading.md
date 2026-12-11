@@ -159,6 +159,18 @@ With `evidence.enabled`, the console creates two more ClickHouse tables and a ma
 - With an external ClickHouse the console user needs the rights of Usage (`CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT`, `SELECT`) and `SELECT` on `system.processes`. If the creation fails, the console retries.
 - `GET /api/sessions` and `GET /api/sessions/{group}/{value}/{start}` are new and experimental.
 
+## To the release with content capture and its evidence (0.8.0)
+
+Nothing to do for most installs. Content capture is **off by default** (`capture.enabled: false`): after the upgrade nothing stores content, and the gateway sends nothing extra. Things to know:
+
+- **A new resource, `CaptureWindow`** (`capturewindows.ambitproject.dev`). It comes with `ambit-crds`, so upgrade `ambit-crds` first, then `ambit`; `ambit upgrade` does both in this order. It does nothing while `capture.enabled` is `false`.
+- **Two admission policies are installed also while capture is off** (`ambit-capture-writer` and `ambit-capture-keys-writer`). They let only the console write a capture window and the Secrets that hold a window's key. A tool of your own that writes one of those is refused. Nothing else changes.
+- **New Helm values** under `capture:` (`enabled`, `retention`, `maxRetention`, `maxWindow`, `maxActiveWindows`, `maxBytesPerWindow`, `maxItemBytes`, `memoryLimitMiB`, `clickhouse.user`, `clickhouse.passwordSecret`). All have defaults; see [Install](install.md#content-capture-off-by-default). With `capture.enabled: true` (which needs `evidence.enabled: true`) the chart adds the pod `ambit-capture`, its NetworkPolicy, its ClickHouse user and its alerts. With an external ClickHouse you create that user yourself.
+- **Two new ClickHouse tables, only with capture on:** `ambit_capture_v1` (the sealed content) and `ambit_capture_audit_v1` (the capture audit trail). The console creates them. They hold personal data: see [Offboarding](offboarding.md#stored-usage-data-of-the-person). The one-time copy into the Sessions table is in [the Sessions API note](#to-the-release-with-the-sessions-api-080).
+- **The audit collector restarts during the upgrade**, because its configuration changes (the session fields of the note above). Audit records are best effort (see [Audit](audit.md)): a record that the gateway sends while the collector restarts can be lost, and the alert `AmbitAuditLogsDropped` can fire for a short time.
+- **The audit record has one more field for capture.** A call that a capture window covered carries `ambit.capture` (the window's name). It is not sent in the OTLP export (see [Send records to your monitoring](audit.md#send-records-to-your-monitoring)).
+- **The Audit log export (ZIP) changes.** `calls.csv` has two new columns at the end, `session` and `capture_window` (the name of the window that covered the call; `calls-after.csv` of the offboarding ZIP too). `capture_window` is not the `captured` of the Sessions pages, which means that a session has stored content now. The earlier columns keep their place: a script that reads the file by position keeps working, and a script that checks the number of columns does not. If capture was ever used, the Audit log ZIP also has `capture-windows.csv`, `capture-views.csv`, `capture-downloads.csv` and `capture-erasures.csv`, and the Access review ZIP has `admin-capture-activity.csv` (see [Evidence exports](compliance.md#evidence-exports)).
+
 ## To the release with the stricter local up, the Valkey memory limit and OAuth sign-in steps (0.7.1)
 
 Read this before you upgrade from 0.7.0. There is no CRD field change in 0.7.1. Three behaviours change.

@@ -128,11 +128,13 @@ func (c *CaptureCounters) lost(ctx context.Context, w v1.CaptureWindow) (int64, 
 	if !to.After(from) {
 		return 0, nil
 	}
+	// An MCP request that is not a tool call (initialize, notifications/initialized, tools/list, ping) has the mark but no content to
+	// store: the gateway sends no span for it, so it is not a lost call.
 	// An anti join, not "span.id NOT IN (SELECT ...)": on ClickHouse 26.3 the collector's otel_logs table has text indexes on the keys and
 	// values of LogAttributes, and a NOT IN subquery on a LogAttributes value fails there with "Not-ready Set is passed as the second argument
 	// for function 'notIn'" (code 49), so no loss was ever counted. A record without a span ID has no partner and is counted.
 	const q = "SELECT count() FROM (SELECT LogAttributes['span.id'] AS sid FROM otel_logs WHERE Timestamp >= fromUnixTimestamp64Nano(?) AND Timestamp < fromUnixTimestamp64Nano(?) " +
-		"AND LogAttributes['" + capture.MarkAttr + "'] = ?) AS l LEFT ANTI JOIN (SELECT DISTINCT step_id FROM " + capture.CaptureTable + " WHERE `window` = ?) AS c ON l.sid = c.step_id"
+		"AND LogAttributes['" + capture.MarkAttr + "'] = ? AND NOT (LogAttributes['protocol'] = 'mcp' AND LogAttributes['mcp.method.name'] != 'tools/call')) AS l LEFT ANTI JOIN (SELECT DISTINCT step_id FROM " + capture.CaptureTable + " WHERE `window` = ?) AS c ON l.sid = c.step_id"
 	rows, err := c.DB.QueryContext(ctx, q, from.UnixNano(), to.UnixNano(), w.Name, w.Name)
 	if err != nil {
 		return 0, fmt.Errorf("count lost calls of %s: %w", w.Name, err)

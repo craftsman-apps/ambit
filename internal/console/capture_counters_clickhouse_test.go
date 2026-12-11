@@ -48,6 +48,14 @@ func TestCaptureCountersOnClickHouse(t *testing.T) {
 	insertLog(t, a, t0.Add(3*time.Minute), mark(""))                                         // lost: no span ID at all
 	insertLog(t, a, t0.Add(4*time.Minute), map[string]string{"span.id": "cccccccccccccccc"}) // out of scope: no mark
 	insertLog(t, a, now.Add(-30*time.Second), mark("dddddddddddddddd"))                      // younger than the grace time
+	// MCP: the requests that set up a session have the mark and no content, so they are not lost; a tool call that never arrived is.
+	mcp := func(method, span string) map[string]string {
+		return map[string]string{"protocol": "mcp", "mcp.method.name": method, "ambit.capture": "cw-1", "span.id": span}
+	}
+	insertLog(t, a, t0.Add(5*time.Minute), mcp("initialize", "eeeeeeeeeeeeeeee"))                // not lost: no content to store
+	insertLog(t, a, t0.Add(5*time.Minute), mcp("notifications/initialized", "ffffffffffffffff")) // not lost
+	insertLog(t, a, t0.Add(5*time.Minute), mcp("tools/list", "0000000000000001"))                // not lost
+	insertLog(t, a, t0.Add(6*time.Minute), mcp("tools/call", "0000000000000002"))                // lost: never arrived
 	if _, err := a.DB.ExecContext(ctx, "INSERT INTO "+capture.CaptureTable+" (ts, `window`, subject_hash, step_id, part, sealed, expires_at) VALUES (?, 'cw-1', unhex('0102030405060708090a0b0c0d0e0f10'), 'aaaaaaaaaaaaaaaa', 'answer', ?, now() + 3600)", t0.Add(time.Minute), "0123456789"); err != nil {
 		t.Fatal(err)
 	}
@@ -66,8 +74,8 @@ func TestCaptureCountersOnClickHouse(t *testing.T) {
 	if got.Status.Captured.Calls != 1 || got.Status.Captured.Bytes != 10+2*capture.RowCost || got.Status.Captured.People != 1 {
 		t.Fatalf("counts = %+v", got.Status.Captured)
 	}
-	if lost := gaugeValue(t, mCaptureLost, "cw-1"); lost != 2 {
-		t.Fatalf("lost = %v, want 2 (one never arrived, one has no span ID)", lost)
+	if lost := gaugeValue(t, mCaptureLost, "cw-1"); lost != 3 {
+		t.Fatalf("lost = %v, want 3 (an LLM call and a tool call that never arrived, one record with no span ID; no MCP setup request)", lost)
 	}
 	if got.Status.State != v1.CaptureActive {
 		t.Fatalf("state = %s", got.Status.State)

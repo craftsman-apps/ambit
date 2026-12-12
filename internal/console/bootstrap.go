@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"fmt"
 	"math/big"
 	"strings"
@@ -155,4 +156,21 @@ func randomPassword(n int) string {
 		b[i] = alphabet[j.Int64()]
 	}
 	return string(b)
+}
+
+// BootstrapPasswordCheck checks a typed password against the one the console made for the bootstrap admin (the Secret ambit-initial-admin;
+// Dex's list of passwords does not return the hash), at the moment of the call. It is the fresh password step of capture (owner decision c).
+// The password is not kept and not logged; a wrong password and a missing Secret give the same answer (false).
+func BootstrapPasswordCheck(kube kubernetes.Interface, ns string) func(ctx context.Context, password string) (bool, error) {
+	return func(ctx context.Context, password string) (bool, error) {
+		sec, err := kube.CoreV1().Secrets(ns).Get(ctx, AdminSecret, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("read %s: %w", AdminSecret, err)
+		}
+		want := sec.Data["password"]
+		return len(want) > 0 && subtle.ConstantTimeCompare(want, []byte(password)) == 1, nil
+	}
 }

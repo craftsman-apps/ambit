@@ -5,6 +5,7 @@ delete_attachment
 delete_comment
 delete_diff_comment
 delete_home_resource
+delete_review_criterion
 delete_status_update
 extract_images
 get_agent_skill
@@ -41,6 +42,7 @@ list_projects
 list_release_notes
 list_release_pipelines
 list_releases
+list_review_criteria
 list_teams
 list_templates
 list_users
@@ -48,6 +50,7 @@ mark_notification
 merge_diff
 prepare_attachment_upload
 prepare_file_upload
+request_linear_review
 resolve_diff_thread
 restore_issue_label
 restore_project_label
@@ -65,6 +68,7 @@ save_project
 save_project_label
 save_release
 save_release_note
+save_review_criterion
 save_status_update
 search_documentation
 share_document
@@ -73,4 +77,5 @@ submit_diff_review
 unshare_document
 unshare_issue
 update_diff
+update_diff_finding
 whoami

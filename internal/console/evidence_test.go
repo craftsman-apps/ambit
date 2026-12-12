@@ -24,8 +24,12 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 )
 
 // fakeCH answers the export's queries the way ClickHouse would, by query text. Calls rows come from callRow.
@@ -46,6 +50,7 @@ type fakeCH struct {
 	refusals   [][]driver.Value
 	compress   [][]driver.Value // rows of evidenceCompressionSQL: the first (day's) query gets them all
 	guard      [][]driver.Value // rows of evidenceGuardRecordsSQL, the same way
+	injection  [][]driver.Value // rows of evidenceInjectionSQL, the same way
 	subjects   []string
 	queries    []string
 	snapshots  [][]driver.Value   // access snapshots: time, rules version, hash, mode, body (oldest first)
@@ -53,6 +58,14 @@ type fakeCH struct {
 	stats      [][]driver.Value   // answers of offboardStatsSQL, in call order
 	after      [][][]driver.Value // rows of offboardCallsAfterSQL, in call order
 	agentCalls [][]driver.Value   // rows of the agent-stop calls query
+	// The capture audit table: the answer of captureTableSQL (0: the table does not exist), the rows of captureProofsSQL, and the rows of
+	// captureErasuresSQL (its count is their number).
+	captureTables uint64
+	proofs        [][]driver.Value
+	erasures      [][]driver.Value
+	// Views and downloads of the capture audit table: the rows of captureViewsSQL and captureDownloadsSQL, and the rows of captureWindowStatsSQL.
+	views, downloads, windowStats [][]driver.Value
+	adminActivity                 [][]driver.Value // rows of captureAdminActivitySQL
 }
 
 // snapshotsIn are the snapshots before the query's {end} parameter, and from its {start} parameter when withStart
@@ -94,6 +107,24 @@ func (c fakeConn) QueryContext(ctx context.Context, q string, _ []driver.NamedVa
 		return &fakeRows{ctx: ctx, f: f, cols: cols, n: 1, row: func(int) []driver.Value { return v }}
 	}
 	switch {
+	case q == captureTableSQL:
+		return one(1, f.captureTables), nil
+	case q == captureProofsSQL:
+		return &fakeRows{ctx: ctx, f: f, cols: 5, n: len(f.proofs), row: func(i int) []driver.Value { return f.proofs[i] }}, nil
+	case q == captureAdminActivitySQL:
+		return &fakeRows{ctx: ctx, f: f, cols: 9, n: len(f.adminActivity), row: func(i int) []driver.Value { return f.adminActivity[i] }}, nil
+	case q == captureWindowStatsSQL:
+		return &fakeRows{ctx: ctx, f: f, cols: 3, n: len(f.windowStats), row: func(i int) []driver.Value { return f.windowStats[i] }}, nil
+	case q == captureAccessCountSQL:
+		return one(2, uint64(len(f.views)), uint64(len(f.downloads))), nil
+	case q == captureViewsSQL:
+		return &fakeRows{ctx: ctx, f: f, cols: len(captureViewsHeader), n: len(f.views), row: func(i int) []driver.Value { return f.views[i] }}, nil
+	case q == captureDownloadsSQL:
+		return &fakeRows{ctx: ctx, f: f, cols: len(captureDownloadsHeader), n: len(f.downloads), row: func(i int) []driver.Value { return f.downloads[i] }}, nil
+	case q == captureErasuresCountSQL:
+		return one(1, uint64(len(f.erasures))), nil
+	case q == captureErasuresSQL:
+		return &fakeRows{ctx: ctx, f: f, cols: len(captureErasuresHeader), n: len(f.erasures), row: func(i int) []driver.Value { return f.erasures[i] }}, nil
 	case strings.Contains(q, "system.tables"):
 		return one(1, f.engine), nil
 	case q == oldestRecordSQL:
@@ -151,6 +182,12 @@ func (c fakeConn) QueryContext(ctx context.Context, q string, _ []driver.NamedVa
 		f.guard = nil
 		f.mu.Unlock()
 		return &fakeRows{ctx: ctx, f: f, cols: len(guardRecordsHeader), n: len(rows), row: func(i int) []driver.Value { return rows[i] }}, nil
+	case q == evidenceInjectionSQL:
+		f.mu.Lock()
+		rows := f.injection
+		f.injection = nil
+		f.mu.Unlock()
+		return &fakeRows{ctx: ctx, f: f, cols: len(injectionHeader), n: len(rows), row: func(i int) []driver.Value { return rows[i] }}, nil
 	case strings.Contains(q, "LogAttributes['ambit.agent'] = {agent:String}"):
 		return &fakeRows{ctx: ctx, f: f, cols: 6, n: len(f.agentCalls), row: func(i int) []driver.Value { return f.agentCalls[i] }}, nil
 	case q == evidenceAppSQL:
@@ -225,9 +262,16 @@ func seededCall(i int) []driver.Value {
 	case i%11 == 2:
 		method, tool, status, errText = "tools/call", "@SUM(A1),\"x\"\nnext", "400", "Unknown tool"
 	}
+	session, captureWindow := "", "" // 0.8.0 columns: every fourth call has a client session, every sixth was in a capture window
+	if i%4 == 0 {
+		session = "ab12cd34ef56ab12"
+	}
+	if i%6 == 1 {
+		captureWindow = "win-a"
+	}
 	return []driver.Value{evT0.Add(time.Duration(i) * 3 * time.Hour), email, "ambit-system/ambit-llm", method, "", tool, "gpt-5", status, errText,
 		int64(12), int64(3), "", "", "", "k1", identity, "sub-ana", mode, "", rules, "n/a", "/v1/chat/completions", "", client, fmt.Sprintf("call-%d", i),
-		agent, agentMode, agentOwner, platform, "", "", "private", i%9 == 4, "", "", "", ""}
+		agent, agentMode, agentOwner, platform, "", "", "private", i%9 == 4, "", "", "", "", session, captureWindow}
 }
 
 type evidenceFixture struct {
@@ -241,7 +285,10 @@ type evidenceFixture struct {
 
 func newEvidenceFixture(t *testing.T, ch *fakeCH) *evidenceFixture {
 	t.Helper()
-	kube := fake.NewClientBuilder().Build()
+	scheme := runtime.NewScheme()
+	_ = v1.AddToScheme(scheme)
+	_ = clientgoscheme.AddToScheme(scheme)
+	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
 	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: NewSessionStore()}
 	cat := &Catalog{Client: kube, Namespace: testNS, PublicURL: "https://console.example.com", AccessMode: "enforce",
 		Keys:     &KeyService{Client: kube, Namespace: testNS, Now: time.Now},
@@ -444,6 +491,10 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	ch.guard = [][]driver.Value{
 		{evT0.Add(2 * time.Hour), "call-1", "masking", "ana@example.com", "k1", "crm", "get_customer", "tools/call", "3", "", `["eng"]`},
 		{evT0.Add(3 * time.Hour), "call-2", "withheld", "ana@example.com", "k1", "crm", "get_customer", "tools/call", "", "masking-failed", `["eng"]`}}
+	// One finding has no call_id (resources/read), one has a rule name that starts with "=".
+	ch.injection = [][]driver.Value{
+		{evT0.Add(4 * time.Hour), "call-1", "ana@example.com", "k1", "crm", "get_customer", "block", "rejected", "ignore-previous"},
+		{evT0.Add(5 * time.Hour), "", "", "", "crm", "=cmd", "audit", "found", "=my-rule"}}
 	ch.app = [][]driver.Value{{evT0.Add(time.Hour), "approved", "=cmd@example.com", "admin", "github", "req-1", "ana@example.com", "ghcr.io/x/y@sha256:1", "", "ok", "", `["a","b"]`, ""}}
 	e := newEvidenceFixture(t, ch)
 	// the agent's record today: moved since the keys were issued
@@ -482,7 +533,7 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 			t.Errorf("%s: manifest %d rows %s; file %d rows %x (%v)", f.Name, f.Rows, f.SHA256, len(recs)-1, sum, err)
 		}
 	}
-	if strings.Join(names, " ") != "calls.csv daily-counts.csv app-requests.csv compression.csv guard-records.csv refusals.csv" {
+	if strings.Join(names, " ") != "calls.csv daily-counts.csv app-requests.csv compression.csv guard-records.csv injection.csv refusals.csv" {
 		t.Errorf("files %v", names)
 	}
 	calls, _ := csv.NewReader(bytes.NewReader(files["calls.csv"])).ReadAll()
@@ -497,7 +548,7 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	if got := callsHeader[:25]; strings.Join(got, ",") != "time,email,what,target,outcome,status,error,input_tokens,output_tokens,mark,rules_version,identity,key_id,subject,route,method,server,tool,model,router,path,access_mode,client_address,prompt_guard,call_id" {
 		t.Errorf("the first 25 columns changed: %v", got)
 	}
-	if got := strings.Join(callsHeader[25:], ","); got != "agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test,refusal,limit,limit_group,key_prefix,key_agent" {
+	if got := strings.Join(callsHeader[25:], ","); got != "agent,agent_mode,agent_owner_at_issue,agent_owner_now,platform_declared,grant_id,token_issuer,ingress,console_test,refusal,limit,limit_group,key_prefix,key_agent,session,capture_window" {
 		t.Errorf("appended columns: %s", got)
 	}
 	for i, r := range calls[1:] { // the seeded calls are in time order: every 9th (from the 4th) is a test-button call
@@ -576,6 +627,17 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	if !strings.Contains(m.Queries["guard-records.csv"], "ambit.kind'] IN ('masking', 'withheld')") || strings.Contains(m.Queries["guard-records.csv"], "ambit.masking.data") {
 		t.Errorf("guard-records query: %.300s", m.Queries["guard-records.csv"])
 	}
+	// injection.csv (#384): one row per finding; a record without call_id is kept with an empty field; a value that starts
+	// with = is written inert; the query reads no text of a result.
+	inj, _ := csv.NewReader(bytes.NewReader(files["injection.csv"])).ReadAll()
+	if len(inj) != 3 || strings.Join(inj[0], ",") != "time,call_id,email,key_id,server,tool,mode,action,rule" ||
+		strings.Join(inj[1], ",") != `2026-10-01T12:00:00Z,call-1,ana@example.com,k1,crm,get_customer,block,rejected,ignore-previous` ||
+		strings.Join(inj[2], ",") != `2026-10-01T13:00:00Z,,,,crm,'=cmd,audit,found,'=my-rule` {
+		t.Errorf("injection records %v", inj)
+	}
+	if q := m.Queries["injection.csv"]; !strings.Contains(q, "ambit.kind'] = 'injection'") || strings.Contains(q, "Body") {
+		t.Errorf("injection.csv query: %.300s", q)
+	}
 	app, _ := csv.NewReader(bytes.NewReader(files["app-requests.csv"])).ReadAll()
 	if len(app) != 2 || app[1][2] != "'=cmd@example.com" || app[1][9] != "a, b" {
 		t.Errorf("app requests %v", app)
@@ -588,7 +650,7 @@ func TestAuditExportZipAndManifest(t *testing.T) {
 	}
 	h := e.history(t)
 	zipSum := sha256.Sum256(body)
-	if len(h) != 2 || h[0].Result != "started" || h[1].Result != "complete" || h[1].Rows != 44 || h[1].ZipSHA256 != hex.EncodeToString(zipSum[:]) {
+	if len(h) != 2 || h[0].Result != "started" || h[1].Result != "complete" || h[1].Rows != 46 || h[1].ZipSHA256 != hex.EncodeToString(zipSum[:]) {
 		t.Errorf("history %+v", h)
 	}
 	for _, ev := range h {
@@ -738,5 +800,12 @@ func TestCallReadingMatchesTheAuditPage(t *testing.T) {
 func TestEvidenceCountIncludesGuardRecords(t *testing.T) {
 	if !strings.Contains(evidenceCountSQL, evidenceGuardRecordsWhere) {
 		t.Error("evidenceCountSQL does not count guard-records.csv")
+	}
+}
+
+// The maxRows check counts injection.csv as well (#384).
+func TestEvidenceCountIncludesInjectionRecords(t *testing.T) {
+	if !strings.Contains(evidenceCountSQL, evidenceInjectionWhere) {
+		t.Error("evidenceCountSQL does not count injection.csv")
 	}
 }

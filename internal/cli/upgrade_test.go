@@ -283,6 +283,21 @@ func TestUpgradeLinksFrom070To071NameTheSection(t *testing.T) {
 	}
 }
 
+// The 0.8.0 notes are printed when upgrading from 0.7.1, the capture note among them, with the anchor the docs site makes.
+func TestUpgradeLinksFrom071To080NameTheSections(t *testing.T) {
+	got := upgradeLinks("0.7.1", "0.8.0")
+	if len(got) != 6 { // the line that introduces them, and the five sections of 0.8.0
+		t.Fatalf("links = %q", got)
+	}
+	want := "To the release with content capture and its evidence (0.8.0): https://ambitproject.dev/docs/upgrading#to-the-release-with-content-capture-and-its-evidence-080"
+	if !strings.HasSuffix(got[5], want) {
+		t.Errorf("last link = %q, want it to end with %q", got[5], want)
+	}
+	if len(upgradeLinks("0.8.0", "0.8.0")) != 0 {
+		t.Errorf("a cluster that is on 0.8.0 already gets 0.8.0 notes: %q", upgradeLinks("0.8.0", "0.8.0"))
+	}
+}
+
 func TestUpgradeLinksNameEachVersionOnce(t *testing.T) {
 	got := upgradeLinks("0.4.0", "0.5.0")
 	if len(got) != 2 || !strings.HasSuffix(got[1], "service accounts (0.5.0): https://ambitproject.dev/docs/upgrading#to-the-release-with-service-accounts-050") {

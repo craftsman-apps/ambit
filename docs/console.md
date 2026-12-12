@@ -29,6 +29,8 @@ Lines are in this order: Fails now, Waits for you, Stops soon, Near limit. Sever
 
 The list shows at most 5 lines (3 on a phone). If more lines exist, **Show all 12 · 2 more lines: 1 Stops soon, 2 Near limit** opens them in place, and **Show fewer** closes them. If only one line would be hidden, it is shown. The number next to the title (`Needs you 12`) counts problems, not lines, and the dots and badges in the menu count the same problems. When nothing needs you, the list is one line: **Nothing needs you.** If a list could not be read, the strip does not say that: it says **Some checks could not be read: …** with the names, and **Retry** reads them again.
 
+The two kinds that wait for an admin (MCP server requests and MCP servers whose tools changed) can also be sent to a team channel: see [Notifications](notifications.md).
+
 Admins also see a note at the bottom when personal keys of other people stop within 7 days. It is a count only. It is not an action for you: each owner sees a notice on every page.
 
 ### The 7-day chart
@@ -98,6 +100,98 @@ On a phone (390 pixels) the tiles are two in a row, the tables scroll inside the
 
 ![The Usage page on a phone: tiles two in a row, the chart, and the cards one under the other.](assets/console/usage-phone.png)
 
+## The Sessions page
+
+![The Sessions page at 1280 pixels wide: the period, grouping, outcome and search controls, a colour key, and one card for each session with its time, a bar for its length, calls, tokens and outcome, and words such as "1 refused" and "1 failed".](assets/console/sessions.png)
+
+**Evidence → Sessions** (admins only) answers "what did this agent or person do in this time?". It groups the calls of the audit trail into **sessions** and shows one card for each, newest first. It needs `evidence.enabled`; without it the page says that the audit store did not answer. It shows **metadata only**: who, when, which model or tool, the outcome, the time taken and the size. It never shows the text of a prompt, an answer or a tool result. All times are UTC. How a session is cut, and the API behind the page, are in [Audit](audit.md#sessions-experimental).
+
+**Choose what to see.** All the choices are in the address, so a link, a reload or the Back button keeps them.
+
+| Choice | Values |
+|---|---|
+| **Period** | Last 24 hours (default), last 7 days, last 30 days. Grouped by provider, server or tool, at most 7 days |
+| **Group by** | Agent run (default: the agent, else the key, else the person), Person, Agent, Key, Provider, Server, Tool, Client session |
+| **Outcome** | All, Refused (sessions with at least one refused call), Failed |
+| **Search** | A person, agent, key ID, server, tool or model name. It is a text, not a pattern, and never a key: a key is refused and removed from the address |
+| **Card filter** | `server`, `tool`, `model`, `reason` (a refusal code, or `none`) and the days `from` and `to` (`2026-12-04`, the end not included). They come from a row of the two cards below, replace the period, and are shown with a button **Show all sessions**. A session matches when one of its calls has the outcome and all of these |
+
+**A card** has the name of the group (an agent, a person), who made the calls (an agent says whom it acts for: **Agent (acts as itself)** or **Agent for <person>**), the kind of session (**Client session**: the agent program sent its own session ID, and the card says **Claude Code session**, **Codex session** or **opencode session** when the gateway could tell the program from the header; **MCP session**: the gateway's own session of an MCP connection; **30-minute gap**: no ID, so 30 minutes without calls ended the session), the start and end, the platform the agent declared, the models and servers used, and small charts: the length, the model and tool calls, the tokens (input and output), the outcome, and **Calls over time** (12 columns, each one twelfth of the session, scaled to the busiest one, which the card says). Below them are words: `2 refused`, `1 failed` or `all OK`, the number of calls, the entrance (**Private entrance** or **Public entrance**) and what the guard did to the calls of the session (`3 calls masked`, `1 call withheld`, `2 calls with an injection found`, `4 calls compressed`; only the kinds that happened). **Every chart has its exact number written beside it** (the calls over time have all 12 counts in the text for a screen reader), and the bars are scaled to the largest session on the page (the line above the list says the three maxima). A refused call and a failed call also have words, so colour is never the only sign. A card opens the replay. Press Tab to reach a card, and Enter to open it; Esc or Back on the replay returns to the card. A calls-over-time chart, the agent's platform and the program of a session are empty for calls that were stored before 0.8.0 (see [Audit](audit.md#where-sessions-are-stored)).
+
+If the sessions table is still being filled with older calls, the page says so. If the console cannot read the extra details of a page (who the agent acts for, the guard counts and the calls over time), the page says that once, the cards show everything else, and a missing count is never shown as zero. If the table does not exist yet, or the audit store does not answer, the page says that, with a Retry button. A person who is not an admin sees "Only admins can see Sessions" and no data. **Export CSV** downloads the sessions of the same choices (at most 10,000).
+
+### Tool health and Most refused
+
+![The two cards at the top of the Sessions page: Tool health with the failed and slow calls of each tool, and Most refused with the tools and models people were refused most and the reason.](assets/console/sessions-cards.png)
+
+Two cards sit above the list. Both are for admins and show **metadata only**. They count **whole UTC days**, like [Usage](usage.md#tool-health-and-most-refused-sessions-page-cards): "7 days" is the last seven days up to today, so the numbers can differ a little from a rolling "last 7 days" in the list. How each number is made, and the API, are in [Usage](usage.md#tool-health-and-most-refused-sessions-page-cards).
+
+- **Tool health** lists the tools with at least one failed call, or at least one call that took more than 2 seconds. Each row has the tool and its server, the **failed** calls and their share of all calls of the tool, the calls over 2 s and over 10 s, and the **people affected** (people or agents with at least one failed call; hover the number for the definition). Every bar has its exact number written beside it. A tool with fewer than 20 calls shows "2 of 7", not a percentage. Failed is amber, refused is red; the words are always there, so colour is never the only sign. **A row opens the Sessions list** with the sessions that have a failed call of that tool in the same days. If the tool has no failed call, the row opens the sessions with any call of it.
+- **Most refused** lists the tools and models that were refused most, one row for each reason: "No access rule lets this person use the model, server or tool", "A Budget limit was reached", "The prompt guard refused the request", "No reason was recorded" and so on (the same words as in [Audit](audit.md)). Each row has the number of refused calls, the people and the sessions. A row opens the Sessions list with the sessions that have such a refused call. The number of sessions in the list is the number on the row.
+
+  Two buttons can be on a row, for admins only, and only when they fit:
+  - **Add a rule** opens the new access rule form with the server and **exactly that one tool** chosen (or the model). It is not shown for a Budget limit or a prompt-guard refusal, because an access rule does not change those. If the server does not list the tool, the form opens with nothing chosen, never with all tools.
+  - **Request this app** opens the request flow of **Servers → Add** for a server that the console does not know. A model that the console does not know has no button.
+
+When the filter of the list comes from a card, the page shows a line with the choice (server, tool, reason, days) and a button **Show all sessions** that removes it. If a card has no data, it says "No failed or slow calls in this period." or "No refused calls in this period."; if the audit store does not answer, it says that, with a Retry button, and the list below still works. On a phone the cards stack and the rows wrap; nothing scrolls sideways.
+
+![The cards in the dark color mode.](assets/console/sessions-cards-dark.png)
+
+![The cards on a phone, 390 pixels wide.](assets/console/sessions-cards-phone.png)
+
+**Not in 0.8.0:** the **Tool health table on each MCP server page**. It comes in a 0.8.x patch.
+
+### The replay
+
+![The replay of one session: the header with the time, steps, outcome and tokens, the switch "Show all calls of this agent in this time", the strip of steps and the timeline with a refused and a failed step.](assets/console/session-replay.png)
+
+A card opens **the replay**: the steps of one session as a timeline. The header gives the actor, the time (with the length), the number of steps and how many were model calls and tool calls, the outcome, the tokens (input and output) and who made the calls (the agent, the person, the key ID and the entrance). Below it:
+
+- **The strip.** One coloured segment for each step, in order. A segment is wider when the step took longer (a log scale, so 3 ms and 3 s both stay visible). Refused steps have a `✕` and failed steps a `!` under them. A session of more than 120 steps shows a segment for each run of steps.
+- **The filters** All, Model, Tools, Refused and Guard, with the number of steps in each.
+- **The timeline.** Each step has the time from the start of the session (`+03:12`), the kind (Model or Tool), what it was (the model, or `server · tool`), the outcome (`OK`, `Refused · 403`, `Failed · MCP error -32603`), the time taken and the tokens (each with a small bar), the size of the request, and the guard's marks: `prompt guard: mask`, `2 masked`, `withheld: masking-failed`, `injection rejected`, `compressed`. A refused step says **why** in words ("No access rule lets this person use the model, server or tool") with the reason code beside it. Only 100 steps are drawn at a time; **Show 100 more** draws the next ones, so a session of thousands of steps stays quick.
+
+**Show all calls of this agent in this time.** This switch is **on by default**. Many agent programs (Codex and opencode, measured for 0.8.0) send their session ID only on model calls. The tool calls of the same run then carry only an MCP session ID, so the model calls and the tool calls of one run are **two sessions**. With the switch on, the replay adds every call of the same actor in the same minutes, in time order, and marks the calls of another session with `other session`. Switch it off to see only the calls of this one session. The header always counts the session itself, and a line says how many calls of other sessions are shown.
+
+**Copy link.** The link is the address of the page: `/sessions/<group>/<name>/<start>`, plus `?all=0` when the switch is off. The name is base64url text, so a name with `+`, `@`, `/` or any letter works. **A link never holds a key**: a key ID may be in it, a key never. An address that holds a key is not used and is replaced by the list. The link opens only for admins, and a session older than the retention of the audit records says "No session starts at this time".
+
+Names that come from the gateway (an agent, a server, a tool) are always shown as text, never as HTML.
+
+![The Sessions page in the dark color mode.](assets/console/sessions-dark.png)
+
+![The replay in the dark color mode.](assets/console/session-replay-dark.png)
+
+![The replay on a phone, 390 pixels wide: the header, the switch, the strip and the first steps.](assets/console/session-replay-phone.png)
+
+## Content capture
+
+![Settings, Content capture at 1280 pixels wide: the status line, the list of windows (one active, one deleted with "rows after deletion: 0"), and the form to start a window with the expected reach and the sentences about what is stored.](assets/console/capture.png)
+
+**Settings → Content capture** (admins only; with `capture.enabled`) lists the capture windows and starts new ones. The full steps are in [Capture the content of calls](guides/content-capture.md); this part describes the screens. An approver or a viewer sees the sentence "Only admins can see content capture." and the page asks the console for nothing.
+
+- **The status line** says how many windows are on and that outside a window no content is stored. With capture off it says how to turn it on (`capture.enabled`).
+- **Windows.** One block for each window, newest first: the name (`cw-` and random letters and digits; it opens the page of the window at `/settings/capture/<name>`), the state (**Active**, **Ended**, **Stopped** or **Deleted**) with the reason in words, the scope, the time in UTC, how long the content is kept, who started it and the reason, a bar for the time used and one for the retention that is left, the calls, size, people, **views and downloads**, and **Stop now** while the window is Active. **Stop now** asks "Stop window cw-… now?" first, and Escape or **Keep it running** leaves it on. A **Deleted** window shows when its key was destroyed, **rows after deletion: 0** and how many downloaded copies exist (the deletion does not cover them). A person of the window's scope who was erased is named with the date and the admin.
+- **Start a capture window.** The scope kind (Person, Group, Agent, Server, Model), 1 to 20 values, the end (UTC), the hours to keep the content and the reason or case number (at most 200 characters). The **expected reach** (last 7 days: "1 person · 412 calls") follows the scope. The form shows the five sentences about what a window does (agents of a person or group, the model that served a call, `[start, end)` on the call's start time, 256 KB cut, 2 MiB never captured) and the sentence that masking is pattern-based. A start needs a sign-in of the last 5 minutes: if yours is older, the button says **Sign in again and start**, the page sends you through the sign-in, and brings you back with the form as it was. The bootstrap admin types its password in a box instead. A person who was erased from capture is named before you press the button, and the button stays "still to do".
+
+![The same page in the dark color mode.](assets/console/capture-dark.png)
+
+![The page on a phone, 390 pixels wide.](assets/console/capture-phone.png)
+
+### Content in the replay
+
+![The replay of a session with the content of one step open: the arguments and the result as plain text, with the masks coloured, and the line that says who viewed it.](assets/console/session-content.png)
+
+A session with captured calls has the badge **Content captured** on its card in [Sessions](#the-sessions-page). In its replay:
+
+- A **lock notice** under the header names the window (a link), its scope, who started it, when its content is deleted, and that every view and download is recorded.
+- A step with the badge has **Show content**. It asks for a **case reference** (proposed from the window's reason) and shows the text **in place, as plain text**. A tag, a link, a formula or Markdown in the text is shown as characters and does nothing. The guard's marks (`<EMAIL_ADDRESS>`) are coloured. The line under the text says "Viewed as … (admin) · case … · … · this view is recorded", how many steps you can still read this hour, and the earlier views of the step. **Hide content** removes the text from the page.
+- If the sign-in is too old, the page says so and offers **Sign in again**, which brings you back to the same replay. The bootstrap admin gets a box for the password. When you reach the limit of 200 steps in an hour, the page says so and shows no text.
+- **Download content** saves the content of the session. First it shows the confirm line, "The copy is outside the retention control", and asks for the case reference.
+
+![The confirm line before a download.](assets/console/capture-download.png)
+
+![The replay with content in the dark color mode.](assets/console/session-content-dark.png)
+
 ## The menu
 
 ![The console at 1280 pixels wide: a narrow rail with four sections on the left, the pages of Govern next to it, and the list of access rules with the rule details on the right.](assets/console/menu.png)
@@ -120,10 +214,10 @@ The page list always shows the section of the page you are on. To look at anothe
 
 A small dot on a section button means something needs you:
 
-- an **amber** dot: something waits for you (for example a server request that waits for an approver), a key stops soon or a budget is near its limit;
-- a **red** dot: something is not working (an access rule that is not applied, a model or server that is degraded, a part of Ambit that does not answer).
+- a small **round amber** dot: something waits for you (for example a server request that waits for an approver), a key stops soon or a budget is near its limit;
+- a larger **red diamond**: something is not working (an access rule that is not applied, a model or server that is degraded, a part of Ambit that does not answer).
 
-The dot is never the only sign. The page shows a badge (**1 new**, **1 soon** for a key, **1 near** for a budget, or a red sign with a number), and a screen reader hears the words: "MCP servers, 1 request waiting for an approver", "Govern, 1 thing needs you". The badges and the **Needs you** list on the Overview are the same list, so their counts are equal.
+The mark is never the only sign: its shape differs (a round dot or a diamond). The page also shows a badge (**1 new**, **1 soon** for a key, **1 near** for a budget, or a red sign with a number), and a screen reader hears the words: "MCP servers, 1 request waiting for an approver", "Govern, 1 thing needs you". The badges and the **Needs you** list on the Overview are the same list, so their counts are equal.
 
 ## Make the menu narrower, or hide the page list
 
@@ -131,6 +225,7 @@ On a screen 1280 pixels wide or wider:
 
 - **Drag** the right edge of the page list to change its width (160 to 320 pixels). **Double-click** the edge to set the default width (208 pixels).
 - The edge is a control you can reach with the keyboard (it is named "Resize menu"): the arrow keys change the width by 16 pixels (64 with Shift), Home and End go to the smallest and the largest width.
+- Without dragging: the page list has the buttons **Narrower**, **Wider** and **Reset** under its pages (32 pixels per press; **Reset** sets 208 pixels). They work with the keyboard and a single click or tap.
 - **Collapse menu** (the button under the logo), or dragging the edge below the smallest width, hides the page list. Only the rail stays. **Expand menu** or dragging the rail open brings it back.
 
 On a screen 768 to 1279 pixels wide, the menu starts as a rail, and the same button, **Expand menu**, docks the page list beside the page (the page becomes narrower; the list has the default width and no resize edge). **Collapse menu** returns to the rail with layers. The button says which state it is in (`aria-expanded`) and controls the page list (`aria-controls`); Enter or Space press it, and the focus stays on it.
@@ -153,7 +248,7 @@ The layer, the Help and Account panels and the tooltips are always above the pag
 
 At the bottom of the rail:
 
-- **Help** opens a small panel with links to the documentation, the website, the GitHub page of Ambit, the page to report an issue and the release notes of the version you have installed. It also shows the installed version (for example `Ambit 0.7.1`). The links open in a new tab. The console sends nothing to these sites: the links are plain links, so a cluster without internet access works as before.
+- **Help** opens a small panel with links to the documentation, the website, the GitHub page of Ambit, the page to report an issue and the release notes of the version you have installed. It also shows the installed version (for example `Ambit 0.8.0`). The links open in a new tab. The console sends nothing to these sites: the links are plain links, so a cluster without internet access works as before.
 - **Account** shows your email address and role, the color mode (System, Light or Dark) and **Sign out**.
 
 Esc closes either panel.
@@ -168,7 +263,7 @@ Esc closes either panel.
 | 768 to 1279 pixels | A rail; the pages of a section open in a layer. **Expand menu** docks the list beside the page | A drawer over the list, with a close button |
 | Under 768 pixels | A **Menu** button in the top bar opens a drawer | Below the list |
 
-- **The right column** (on Access rules: the details of a rule; on MCP servers: the requests that wait for an approver) is resizable like the menu. Drag its left edge, or focus it ("Resize rule details") and use the arrow keys; double-click resets it. Its width is remembered for each kind of column, not for each page.
+- **The right column** (on Access rules: the details of a rule; on MCP servers: the requests that wait for an approver) is resizable like the menu. Drag its left edge, or focus it ("Resize rule details") and use the arrow keys; double-click resets it. The buttons **Narrower**, **Wider** and **Reset** at the top of the column do the same without dragging. Its width is remembered for each kind of column, not for each page.
 - **The drawer** of the menu (phone) and of the right column (tablet) closes with the close button, Esc, a tap on the dimmed page, or by choosing a page. The focus moves into the drawer and stays in it while it is open, and goes back to the button, or to the row, that opened it.
 - **Tables** that are wider than the screen scroll inside their own frame; the page itself never scrolls sideways, also not at 400 % zoom.
 - Buttons and menu rows are at least 44 pixels high on a phone.

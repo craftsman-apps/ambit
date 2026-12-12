@@ -72,6 +72,269 @@ The code names the **first** reason that applies, in this order:
 
 A refused call counts as **Refused by policy** in Audit, [Usage](usage.md), the Overview and the [evidence export](compliance.md#evidence-exports) by the same rule: a status of 401 or 403, a 429 with a Budget limit, or a refusal reason together with a failed answer (an error, or a status of 400 and up). A tool call refused in an MCP answer (HTTP 200 with a JSON-RPC error) is a refusal when it has a reason and the error. A call that has a reason but was served (HTTP 200, no error) is not a refusal: for a short time after a rules change the access log still has the old rules, and a call the new rules allow can carry a reason from them. Other kinds of records (those with `ambit.kind` set) may use the same attribute names for their own meaning; the calls on this page are the records with no `ambit.kind`, so always filter on `ambit.kind` in your own SQL.
 
+## Session fields in the record
+
+Each call record has four fields that group calls together and tell how big a request was and which program sent the session ID. They are in `LogAttributes` of the ClickHouse table `otel_logs` (with `evidence.enabled: true`). Later pages use them to show the calls of one session.
+
+| Field | What it holds |
+|---|---|
+| `ambit.session.client` | The **client session**: the session ID that the agent program sends in its own header, for example Claude Code's `x-claude-code-session-id`, any `x-<name>-session-id`, or opencode's `x-session-id`. Codex's `session-id`, `session_id`, `thread-id` and `conversation_id` count only when the User-Agent is Codex. Stored as a hash (see below) |
+| `ambit.session.mcp` | The ID of the MCP session of a tool call (the `Mcp-Session-Id` header). Stored as a hash. The private and the public gateway give different IDs, so one agent run can have two |
+| `ambit.session.program` | The **client program** that the client session ID came from: `claude-code`, `opencode` or `codex`, or empty. It is one of these three words, chosen by Ambit from the header whose value is the session ID that the gateway used (`x-claude-code-session-id`; `x-opencode-session-id` or `x-session-id`; Codex's `session-id`, `session_id`, `thread-id` or `conversation_id`, which count only with Codex's User-Agent). It is never the text of a header and never the User-Agent. A client can send any of these headers, so like the session ID it proves nothing. It is empty when there is no client session, or when the ID came from another header such as `x-<name>-session-id` |
+| `ambit.request_bytes` | The `Content-Length` of the request, in bytes. Ambit never reads the body to measure it. A request sent in chunks has no length: the field is then missing, never `0` |
+
+**What a client session means.** It is text that the client chose. It groups calls and proves nothing: any client can send any value, so never use it to decide who may do what.
+
+**The values are hashed.** The gateway replaces each session ID by the first 16 characters of its SHA-256 hash (lowercase hex, no salt) before it writes anything, so these fields never hold the raw text, in the record or in the gateway's own log (its pod log). The collector hashes a value again only when it is not 16 hex characters yet, so the same ID gives the same 16 characters everywhere. An ID that a client also puts in the request path or query string stays in the `url` fields of the record, which this change does not touch. The hash is the same for the same ID, on every install, so you can find the calls of a session you know: `echo -n '<the ID>' | shasum -a 256 | cut -c1-16`. A random ID such as a UUID cannot be read back from its hash; a short or guessable ID can be found by trying values, because the hash has no salt. The gateway's own `mcp.session.id` field is not written any more (`ambit.session.mcp` takes its place). With `evidence.enabled: false` the pod log has the same hash in `ambit.session.mcp` and still no raw ID (chart policy `ambit-session-log`). Records and log lines written before 0.8.0 may still hold the raw ID: see [Upgrading](upgrading.md#to-the-release-with-session-fields-in-the-audit-record-080) for the key change and the cleanup.
+
+**When there is no session.**
+- A call with no session header has no `ambit.session.client` (the field is missing, not the hash of an empty text).
+- The gateway uses a session header only when its value has 8 or more characters and only letters, digits, `-` and `_`. A shorter value, or a value with a space or another character, is ignored: the gateway then tries its other header names, and if none fits, the record has no client session.
+- If the header is sent twice, the gateway uses the first value. A very long value (8000 characters tested) is hashed like any other.
+- A value that is empty, or not text, is deleted by the collector, and the record is still stored.
+- A call with both an agent header and an MCP session has both fields.
+
+The four fields are in the access-log policy, so they use four of its 64 attributes (see [Turn Ambit on without blocking anyone](guides/audit-only.md#3-write-the-rules)).
+
+## Send records to your monitoring
+
+With `evidence.enabled: true` you can send a copy of the audit records to your own monitoring: a SIEM, or any receiver that speaks OpenTelemetry (OTLP). It is **off by default**. Ambit sends **metadata only**. The copy keeps only the fields in the lists below. Every other field is removed from the copy, so a prompt, an answer, a tool argument or a tool result never leaves the cluster this way, even if a later version adds such a field to a record. ClickHouse and the Audit page still get every record: the filter changes only the copy.
+
+```yaml
+evidence:
+  enabled: true
+  export:
+    otlp:
+      enabled: true
+      endpoint: siem.example.com:4317      # grpc: host:port. http: https://siem.example.com:4318
+      protocol: grpc                       # grpc (default) or http
+      headers:                             # each value is read from a Secret that already exists
+        - { name: Authorization, secret: siem-token, key: header }
+      tls:
+        insecure: false                    # the default. true sends without TLS
+        caSecret: siem-ca                  # optional: a Secret with key ca.crt (PEM) for a receiver behind a private CA
+      timeout: 10s
+      retry: { initialInterval: 5s, maxInterval: 30s, maxElapsedTime: 120s }
+      queueBytes: 8388608                  # the size of the export queue in the collector's memory (8 MiB)
+```
+
+| Value | What it does |
+|---|---|
+| `enabled` | `false` by default. Needs `evidence.enabled: true` and an `endpoint`; Helm refuses the install without them |
+| `endpoint` | With `grpc`: `host:port`. With `http`: the base address, for example `https://siem.example.com:4318` (the collector adds `/v1/logs`). No `user:password@` in it (Helm refuses it: use `headers`), and `http://` needs `tls.insecure: true` |
+| `protocol` | `grpc` or `http` (OTLP over HTTP, protobuf) |
+| `headers` | A list of `name`, `secret`, `key`: the header `name` gets the value of `key` in the Secret `secret` (same namespace as the release). The value is never in the values, in a ConfigMap or in a log. The collector reads it when it starts: after you change the Secret, restart the collector (`kubectl rollout restart deployment/ambit-otel-collector`) |
+| `tls.insecure` | `false`: the collector checks the receiver's certificate and sends nothing when it is not valid. `true` sends in clear text: use it only inside a network you control |
+| `tls.caSecret` | A Secret with key `ca.crt` for a receiver whose certificate comes from a private CA. Without it, the CAs of the collector image are used |
+| `timeout`, `retry` | How long one send may take, and how a failed send is tried again. After `maxElapsedTime` the batch is dropped |
+| `queueBytes` | The size of the export queue. See [When the receiver is slow or down](#when-the-receiver-is-slow-or-down) |
+
+A receiver that is a collector, as an example (`otlp` receiver with a `debug` or a file exporter): set `endpoint: otel-receiver.monitoring.svc:4317`, `tls.insecure: true` inside your own network, or give it a certificate and set `tls.caSecret`.
+
+### The fields that are sent
+
+These are all the fields. **The list is a contract:** a field is added only with a note in the changelog and in this table. The record body is never sent, and neither are the attributes of the scope. Which fields a record has depends on its kind (`ambit.kind`): the gateway's record of a call, the guard's records, the refusal records of the console and the sign-in service, the access snapshot and the app approval records. See [Where the evidence is](compliance.md#where-the-evidence-is) for each kind.
+
+| Field | What it holds |
+|---|---|
+| `ambit.kind` | The kind of record. Missing for the gateway's record of a call |
+| `ambit.call_id` | The call ID; the guard's records of the same call carry it too |
+| `jwt.email` | The person the call was made as |
+| `jwt.groups` | The groups of that person |
+| `jwt.sub` | The subject of a sign-in token (empty for a key) |
+| `ambit.key_id` | The key ID (12 characters), never the key |
+| `mcp.target` | The MCP server |
+| `gen_ai.tool.name` | The tool |
+| `route` | The gateway route |
+| `protocol` | `llm` or `mcp` |
+| `duration` | How long the call took |
+| `client.address` | The address of the caller as the gateway saw it |
+| `http.status` | The HTTP status |
+| `http.response.status_code` | The HTTP status |
+| `mcp.method.name` | The MCP method (`tools/call` and so on) |
+| `mcp.error.code` | The JSON-RPC error code. Never the error text |
+| `gen_ai.request.model` | The model that answered |
+| `agw.ai.original_model` | The model the client asked for |
+| `gen_ai.usage.input_tokens` | Input tokens |
+| `gen_ai.usage.output_tokens` | Output tokens |
+| `gen_ai.usage.cache_read.input_tokens` | Input tokens read from the provider's cache |
+| `ambit.identity` | `key`, `service account`, `invalid key` or `jwt` |
+| `ambit.console_test` | `1` for a call with a console test key |
+| `ambit.ingress` | `private` or `public` (the front door) |
+| `ambit.agent` | The agent |
+| `ambit.agent_mode` | The agent mode |
+| `ambit.agent_owner_at_issue` | The agent's owner when its key was made |
+| `ambit.platform_declared` | The platform the agent declared |
+| `ambit.grant_id` | The OAuth grant |
+| `ambit.token_issuer` | Who issued the sign-in token |
+| `ambit.router` | The router the client asked for |
+| `ambit.route` | The label a router chose |
+| `ambit.classifier.input_tokens` | Tokens the router's classifier read |
+| `ambit.classifier.output_tokens` | Tokens the router's classifier wrote |
+| `ambit.promptGuard` | What the prompt guard did, as `phase:guard:action`, never the matched text |
+| `ambit.accessMode` | `enforce` or `audit` |
+| `ambit.rulesVersion` | The version of the AccessRules that judged the call |
+| `ambit.wouldRefuse` | In audit-only mode: the rules would have refused the call |
+| `ambit.wouldRefuseTool` | In audit-only mode: the rules would have refused the tool |
+| `ambit.refusal` | The reason code of a refused call |
+| `ambit.limit` | The Budget limit a 429 hit |
+| `ambit.limit_group` | The group of that limit |
+| `ambit.session.client` | The client session, 16 hex characters of a SHA-256 hash |
+| `ambit.session.mcp` | The MCP session, 16 hex characters of a SHA-256 hash |
+| `ambit.request_bytes` | The `Content-Length` of the request |
+| `ambit.compress.type` | Compression record: the type of the text |
+| `ambit.compress.mode` | The mode |
+| `ambit.compress.part` | The index of the text in the result |
+| `ambit.compress.bytes_in` | Bytes before |
+| `ambit.compress.bytes_out` | Bytes after |
+| `ambit.compress.omitted` | The number of cuts |
+| `ambit.masking.method` | Masking record: the MCP method |
+| `ambit.masking.count` | How many places were masked |
+| `ambit.injection.rule` | Injection record: the rule name |
+| `ambit.injection.mode` | The mode |
+| `ambit.injection.action` | `found`, `masked` or `rejected` |
+| `ambit.withheld.method` | Withheld record: the MCP method |
+| `ambit.withheld.reason` | Why the result was withheld |
+| `ambit.refusal.area` | Refusal record: where the refusal happened |
+| `ambit.refusal.route` | The console route |
+| `ambit.refusal.status` | The HTTP status the caller got |
+| `ambit.refusal.client` | The OAuth client ID |
+| `ambit.refusal.source` | The caller's address |
+| `ambit.refusal.suppressed` | How many records of the same kind were left out |
+| `ambit.actor` | The person who acted (email) |
+| `ambit.actor.role` | Their console role |
+| `ambit.rulesHash` | Access snapshot: SHA-256 of the AccessRules |
+| `ambit.snapshot.accessMode` | `enforce` or `audit` |
+| `ambit.app.action` | App approval record: what happened |
+| `ambit.app.request` | The `ServerRequest` name |
+| `ambit.app.requested_by` | Who asked |
+| `ambit.app.image` | The image of the requested server |
+| `ambit.app.pull_request` | The pull request of a GitOps approval |
+| `ambit.app.tools` | The tools approved (a JSON array) |
+| `ambit.app.dropped_approvals` | How many old approvals were dropped |
+| `ambit.app.refused_reason` | The reason code of a refused attempt |
+| `ambit.test.action` | Console test record: the action |
+| `ambit.test.created` | Whether a test key was made |
+| `ambit.test.key_deleted` | Whether it was deleted |
+| `ambit.test.key_id` | The test key ID |
+| `ambit.test.object` | The tested object |
+| `ambit.test.outcome` | The outcome |
+| `ambit.test.reason` | The reason code |
+| `ambit.test.tool` | The tested tool |
+
+The resource attributes that are sent (every other resource attribute is removed):
+
+| Field | What it holds |
+|---|---|
+| `service.name` | The sender (`ambit-guard` and so on, or the gateway) |
+| `service.namespace` | Its namespace |
+
+### What is never sent
+
+- Prompts, answers, tool arguments and tool results. They are not in the audit records at all.
+- Any field that is not in the table above, at any level: the record, the resource, the scope and the body. This includes fields that hold text a person or the gateway wrote: the error text (`error`), the URL path (`url.path`), the reason text of a router (`ambit.routeReason`), the comment and the address of an app request (`ambit.app.comment`, `ambit.app.url`: an address can hold a path or credentials) and the first characters of an invalid key (`ambit.key_prefix`).
+- The mark that a call was inside a capture window. It is for admins: it is not sent in this export. The Audit log ZIP of the [evidence export](compliance.md#evidence-exports) (admins only) has it as the column `capture_window` of `calls.csv` (the name of the window that covered the call), together with the hashed client session (`session`). `capture_window` is not the `captured` of the Sessions pages, which says that a session has stored content now.
+- Raw session IDs: the session fields are hashes (see [Session fields in the record](#session-fields-in-the-record)).
+
+A receiver therefore gets who (email, groups, key ID), what (server, tool, model, route), the outcome (status, reason, error code), sizes, and the session hashes. The email and the address of a caller are personal data: see [Compliance](compliance.md#records-that-leave-the-cluster).
+
+### When the receiver is slow or down
+
+A slow or dead receiver never blocks or drops the path to ClickHouse. The export has its own pipeline and its own queue of `queueBytes` (8 MiB by default). The queue holds batches while the receiver is slow or a send is tried again. When it is full, the collector drops new batches **of the export only** and counts them: `otelcol_exporter_enqueue_failed_log_records_total` with `exporter="otlp/export"` (or `otlphttp/export`), and `otelcol_exporter_send_failed_log_records_total` for batches that failed after the retries. The export is therefore best effort, like the rest of the audit path: a missing record at your receiver does not prove that nothing happened, and ClickHouse has the full record.
+
+The collector has one memory limit (`evidence.collector.resources`), shared by both paths. The default is 256 MiB without the export. **With the export on, the chart sets it to 512 MiB** (only when you have not set `evidence.collector.resources.limits.memory` yourself; a value you set is kept). **Ambit does not check a value you set:** with the export on, a limit below 512 MiB can make the limiters refuse audit records under load, so do not set one lower. Why 512 MiB: the CI test fills the export queue of a receiver that never answers, with 60 MiB of records. At 384 MiB, the heap went over the main limiter's line in 3 of 8 runs and the collector reached its limit in 2 of 8. At 512 MiB, none of 8 runs did, and the smallest margin to the limit was 71 MiB. Without the export the limit stays 256 MiB.
+
+Two memory limiters protect the paths, and they act in this order:
+
+1. The export has its own `memory_limiter/export`. When the heap of the collector reaches 50% of the memory limit, the export refuses new batches and drops them. The count is `otelcol_processor_memory_limiter_refused_log_records_total{processor="memory_limiter/export"}` (it appears after the first refusal); the drops of the export queue are counted in `otelcol_exporter_enqueue_failed_log_records_total`. ClickHouse is not affected.
+2. The main `memory_limiter` refuses new records for both paths when the heap reaches 55% of the limit (about 282 MiB of heap at 512 MiB). The receiver counts them (`otelcol_receiver_refused_log_records`), the gateway sees a failed send and the alert `AmbitAuditLogsDropped` fires (see [Alerts](alerts.md)). The export limiter is set lower, so a full export queue should not make this one refuse, but the two sample the heap once a second, so a very fast burst can still reach the main limiter: the export reduces the risk, and the alert tells you.
+
+A queued batch takes more heap than its size on the wire (the queue counts the size of the records before compression): in the CI test, a saturated export raised the peak of the collector by 109 to 152 MiB over the same burst without the export, because of the copy and the batches that are being sent again. So a larger `queueBytes` does not give you more records at the receiver once the heap is at 50%: the export drops them earlier. In tests with a queue of 16 MiB or more, a burst of 60 MiB of records with a receiver that never answered sometimes took the heap over the main limiter's line, and audit records were refused or lost, so **`queueBytes` is limited to 1 MiB to 8 MiB** (Helm refuses other values), and the default is 8 MiB, the size that was measured. The test `test/collector-export.sh` runs a receiver that is down for 60 seconds, and a receiver that never answers with more records than the queue holds: ClickHouse got every accepted record, the main limiter refused none, and the collector did not restart.
+
+**Use HTTPS, and a receiver that does not redirect.** With `protocol: http`, the collector follows up to 10 redirects from the receiver and sends the configured headers (and, for a 307 or 308, also the records) again to the new address, whatever its host or scheme. A receiver or a load balancer that redirects to another address would get your token and the records. Use an endpoint that answers directly, or use `grpc`, which does not follow redirects.
+
+## Sessions (experimental)
+
+The console shows sessions on the **Sessions** page (**Evidence → Sessions**) and the steps of one session as a replay: see [The Sessions page](console.md#the-sessions-page). The page uses the two endpoints below.
+
+A **session** is the calls of one actor on one entrance that belong together. The two Sessions endpoints are **experimental in 0.8.x**: a later release may change them, with a note in the release notes, as for the [agent API](agents.md#public-api-experimental). They need `evidence.enabled: true` and are for admins only, like `GET /api/audit`.
+
+In plain words: the audit log is a list of single calls; a session is a group of calls that one agent made in one run. Ambit cuts the list into sessions for you, so you can read what an agent did from the first call to the last.
+
+**What is one session.**
+
+- The calls of one **actor** are one session when they carry the same **client session** (the session ID the agent program sends, see [Session fields in the record](#session-fields-in-the-record); the MCP session ID is used when there is no client session). The calls can be hours apart. The actor is the agent, else the key, else the person, unless you choose another grouping with `by`.
+- Calls with **no** session ID are cut by a **gap**: a call that comes **more than 1,800 seconds (30 minutes)** after the one before starts a new session. Exactly 1,800 seconds is still the same session. The gap is fixed; there is no setting for it.
+- The same client session ID from two different actors is **two sessions**. An ID joins calls of the same actor only, because a client can send any text.
+- Two entrances (`private` and `public`) are never one session.
+- A call with an ID and a call without one of the same agent are cut separately: the model calls of an agent run usually carry the agent's session ID, and its tool calls usually carry only an MCP session ID (or none), so they are often **two sessions**. Use `all=1` (below) to see them together.
+- The ID is text that the client chose. It groups calls and proves nothing, and the page never uses it to decide who may do what.
+
+The list counts the same calls as [Usage](usage.md): protocol messages (`initialize`, `tools/list`) are not steps, and the refused and failed counts equal the Audit counts for the same period.
+
+### `GET /api/sessions`
+
+Answers `200` with JSON, `400` for a wrong parameter, `503` while the table does not exist yet (the console creates it after the collector has created `otel_logs`) and `502` when the audit store does not answer.
+
+| Parameter | Value |
+|---|---|
+| `period` | `24h` (default), `7d` or `30d`, back from now. Do not combine with `from` and `to` |
+| `from`, `to` | `2026-12-03` or RFC 3339; the end is not included. At most 30 days; with `by=provider`, `server` or `tool` at most 7 days |
+| `by` | How the list is grouped: `agent-run` (default: the agent, else the key, else the person), `person` (email), `agent`, `key` (key ID), `client-session`, `provider` (the part of the model name before `/`), `server`, `tool` (shown as `server · tool`). A call without the attribute (no key ID, no agent, no email, no model provider, no server or tool, or no identity at all, such as a refused call of an unknown caller) is in the group with the empty value (`_` in the address). That group is cut by actor, so the calls of different callers are never one session. With `provider`, `server` and `tool` the sessions are those of one actor, counted over the calls with that value, so a session that used two servers is in two rows |
+| `outcome` | `any` (default), `refused` or `failed`: only sessions with at least one such call. The sessions are cut first, so this never changes where a session starts or ends |
+| `q` | A search text, at most 200 characters without control characters: only sessions with a call whose email, agent, key ID, server, tool or model contains it (not case-sensitive; a text, never a pattern). A key (`ambit_` and more) gives `400` |
+| `server`, `tool`, `model`, `reason` | Exact filters on one call (not a text search; a key gives `400`). With `outcome=refused` or `failed`, a session matches only when **one call** has that outcome and all the given values together. `reason` is the refusal code (`ambit.refusal`), `budget-limit`, `prompt-guard`, or `none` for a refused call with no reason recorded. Without `outcome`, a session matches when one call has all the values. Used by the rows of the [Tool health and Most refused cards](usage.md#tool-health-and-most-refused-sessions-page-cards) |
+| `limit`, `offset` | 1 to 200 (default 50; a larger value is cut to 200), and the sessions to skip |
+| `format` | `json` (default) or `csv` |
+
+The answer has `period`, `by`, `outcome`, `limit`, `offset`, `hasMore` (another page exists; there is no total), `since` (the first time the table covers) `filling` (`true` while the [one-time copy](#where-sessions-are-stored) of older calls still runs), `cardFieldsMissing` (only present, and `true`, when the console could not read the card fields of the page, see below) and `sessions`, newest end first (equal ends: by value). Each session has:
+
+| Field | Meaning |
+|---|---|
+| `group`, `value` | The grouping and the group value |
+| `address` | The path of the replay (below). Use it as given |
+| `actorKind` | `agent`, `key`, `person` or `none` |
+| `start`, `end` | Times of the first and last call, UTC, with nanoseconds |
+| `steps`, `modelCalls`, `toolCalls`, `refused`, `failed`, `tokens` | Counts; `tokens` is input plus output |
+| `servers`, `models` | Up to 3 names each |
+| `source` | `client` (the agent's session ID), `mcp` (the MCP session) or empty (cut by the gap) |
+| `inputTokens`, `outputTokens` | The two parts of `tokens` |
+| `ingress` | `private` or `public`: the entrance of the calls (a call that logged no entrance is `private`) |
+| `agent`, `agentMode`, `person` | The first agent of the session (empty when no call has one), whom it acts for (`itself` or `person`; empty when unknown, and for calls from before the upgrade) and the email of the first call that has one (empty when the agent acts as itself: the email of its service account is not a person) |
+| `platform` | The platform that the agent's owner declared (Ambit does not check it), from the first call that has one |
+| `clientProgram` | `claude-code`, `opencode` or `codex` when the client session ID told it (see `ambit.session.program`), else empty (the API passes no other value, whatever the table holds). The page shows it as "Claude Code session", "Codex session" or "opencode session", else "Client session" |
+| `guard` | `masked`, `withheld`, `injection` and `compressed`: the number of calls of the session that have a record of that kind from the guard (masking, a withheld result, an injection finding of any action, compression). The same records and the same rule as in the replay: a record counts only when it names the same email as its call. A record delivered twice counts once |
+| `calls` | 12 counts: the calls of the session in 12 equal parts of its time, from the first to the last call. They add up to `steps` |
+
+The fields from `agent` to `calls` come from one more query, for the sessions of the page only. If that query fails (a time-out, for example), the list is still answered: the sessions and all their other fields are there, `cardFieldsMissing` is `true`, and `agent`, `agentMode`, `person`, `platform`, `clientProgram` are empty and `guard` and `calls` are absent (an absent count is not a zero). The page says so once.
+
+`format=csv` gives the table as CSV with a first line that names the period and the filters. Columns: `group`, `value`, `start`, `end`, `steps`, `model_calls`, `tool_calls`, `refused`, `failed`, `tokens`, `servers`, `models`, `source` (names joined with `; `), `input_tokens`, `output_tokens` and `ingress`. The CSV has none of the other fields (agent, person, platform, program, guard, calls): they cost one more query, which the JSON list runs only for the sessions of its page. A CSV has at most 10,000 rows (`limit` up to 10,000, default 10,000); a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, as in the [evidence exports](compliance.md#evidence-exports).
+
+### `GET /api/sessions/{group}/{value}/{start}`
+
+The calls of one session in time order. `group` is the `by` name, `value` is the group value as **base64url text without padding** (the empty value is `_`), and `start` is the session's start time with 9 digits, for example `2026-12-08T09:14:02.123456789Z`. Take the whole path from the `address` of the list: the value is never a key, so a key ID may be in it but never a key. `404` when no session starts there. A session that began before the period starts, in the list, at its first call in the period, and the replay of that address begins there and goes on to the end of the session, also past the end of the period. An address with the time of a call in the middle of a session gives the rest of the session from that call, not a `404`; the replay reads at most 30 days from the start. Two sessions of different actors with the same group value and the same start time to the nanosecond have one address; the replay shows the one of the first actor in alphabetical order.
+
+| Parameter | Value |
+|---|---|
+| `all` | `1`: also every call of the same actor in the whole minutes from the session's first to its last call, including the calls of other sessions. Each step then has `inSession` (`true` or `false`). Another actor's calls are never added. It is the way to see the model calls and the tool calls of one agent run together |
+| `format` | `json` (default) or `csv` |
+
+The answer has `group`, `value`, `start`, `end`, `all`, `truncated` (`true` when the session has more than 5,000 calls; the first 5,000 are shown) and `steps`. Each step has `time`, `kind` (`llm`, `mcp` or `other`: a model-list call), `actor`, `actorKind`, `email`, `keyId`, `agent`, `identity`, `ingress`, `clientSession` (the hash), `sessionSource`, `provider`, `model`, `router`, `server`, `tool`, `outcome` (`ok`, `refused`, `failed`, `would-refuse` or `other`: the classes of the [Audit filter](#api)), `refusal`, `limit`, `status`, `mcpErrorCode`, `promptGuard` (what the prompt guard did, as one word, like `promptGuard` in `GET /api/audit`: `reject`, `audit`, `mask`, `allow` or empty), `durationMs`, `inputTokens`, `outputTokens`, `requestBytes`, `callId`, `spanId` and, with `all=1`, `inSession`. A step with a `callId` and an `email` has `guard` when the guard wrote records for the call (a record is tied to a call only when it has the same email, as in `GET /api/audit`; a call without an email, such as an agent's own, has none), read from one minute before the first step to five minutes after the last: `masking`, `withheld`, `injection` and `compression`, in the same shapes as in `GET /api/audit` (counts and names only, never content). A model call has no `callId` and no `guard`, and is still a step. The CSV has one row per step; its columns are `time`, `kind`, `actor`, `actor_kind`, `email`, `key_id`, `agent`, `identity`, `ingress`, `client_session`, `session_source`, `provider`, `model`, `router`, `server`, `tool`, `outcome`, `refusal`, `limit`, `status`, `mcp_error_code`, `prompt_guard`, `duration_ms`, `input_tokens`, `output_tokens`, `request_bytes`, `call_id`, `in_session`, `masking_places`, `withheld_reason`, `injection`, `compression_bytes_in`, `compression_bytes_out`, with the same formula guard and at most 5,000 rows.
+
+```sh
+# Sessions of the last 7 days that had a refused call; then the first one, with the other calls of the same agent in that time:
+curl -s -b "$COOKIES" "$CONSOLE/api/sessions?period=7d&outcome=refused&limit=20"
+curl -s -b "$COOKIES" "$CONSOLE$ADDRESS?all=1"
+```
+
+### Where sessions are stored
+
+The console keeps one row for each call in the ClickHouse table `ambit_steps_v1`, filled by a materialized view from `otel_logs`, with the retention of the raw records (`evidence.retention`, rounded up to whole days, like the Usage summary). **The table holds personal data** (the email and the key ID of each call; see [Offboarding](offboarding.md#stored-usage-data-of-the-person)). The columns are `ts`, `actor`, `actor_kind`, `email`, `key_id`, `agent`, `identity`, `groups`, `ingress`, `client_session`, `session_source`, `kind`, `provider`, `model`, `router`, `server`, `tool`, `outcome`, `refusal`, `limit_hit`, `status`, `mcp_error_code`, `prompt_guard`, `duration_ms`, `input_tokens`, `output_tokens`, `request_bytes`, `call_id`, `span_id`, `agent_mode`, `platform` and `client_program`; it holds no prompt, no tool content and no error text.
+
+**Older calls.** A materialized view fills a table only with new records, so after the upgrade the console copies the last 30 days (or `evidence.retention`, when it is shorter) from `otel_logs` into the table, **once**, in the background, one UTC day at a time, oldest first. It writes a log line for each day (`steps backfill: day copied`) and the metrics `ambit_steps_backfill_days_total{result="done|failed"}`, `ambit_steps_backfill_rows_total` and `ambit_steps_backfill_pending_days` on the console's metrics port. The answer says `filling: true` until it is done. Calls from before the upgrade have no session ID, so the gap rule cuts them. The three columns `agent_mode`, `platform` and `client_program` are new in 0.8.0: the console adds them to a table that an earlier console made, and the calls that table already holds keep them empty (a card then shows no platform, no program and no word about whom an agent acts for). A table that the console creates for the first time has them from the one-time copy on, for every call that has the field in its record. The view takes the records at or after the *cutover* (one minute after the view is created, kept in the view's comment), and the copy takes only the records before it, so no call is counted twice, even when records arrive while the copy runs. The copy starts 2 minutes after the cutover, so records that arrive a little late (on any of the days) are copied; **a record that reaches ClickHouse more than 2 minutes after the cutover, with a time before it, is in neither and is not counted.** If the retention is raised while the copy runs and the console restarts, the copy starts again from its first day. The table is partitioned by UTC day, whatever the time zone of the ClickHouse server. The table `ambit_steps_state_v1` holds the progress (it holds no personal data): after a restart the copy goes on after the last finished day, and a day that was not finished is replaced, never added to.
+
+The queries read this narrow table, not the `Map` column of `otel_logs`. [Performance](performance.md#sessions-list-and-replay) has the measured times at one million calls a day.
+
 ## The call panel
 
 Each call is one line in the table: the time, what it was, the server or model, the outcome and the tokens, with short badges (service account, agent, public, injection, shortened). Click a row, or focus it with Tab and press Enter, to open the **call panel** on the right (on a tablet it is a drawer; on a phone it is under the table). **Esc** closes it, and **Up** and **Down** move to the call before or after. The panel holds every fact of the call:

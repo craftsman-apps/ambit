@@ -46,6 +46,45 @@ for d in docs:
 # the check itself: each kind of rule that opens 8080 is seen as one
 assert all(opens(p) for p in ({"port":8080},{"port":"http"},{"protocol":"TCP"},{"port":8000,"endPort":8090})) and not any(opens(p) for p in ({"port":8082},{"port":8084},{"port":8081,"endPort":8090},{"port":"metrics"}))
 assert selects({}) and selects({"matchExpressions":[{"key":"app.kubernetes.io/name","operator":"In","values":["ambit-console"]}]}) and selects({"matchExpressions":[{"key":"app.kubernetes.io/name","operator":"NotIn","values":["dex"]}]}) and not selects({"matchLabels":{"app.kubernetes.io/name":"dex"}})' "the console's port 8080 admits the private Gateway's pods only; no other policy of the console opens it"
+check 'def sel(s,pod):
+    if any(pod.get(k)!=v for k,v in s.get("matchLabels",{}).items()): return False
+    for e in s.get("matchExpressions",[]):
+        has,v,op=e["key"] in pod,pod.get(e["key"]),e["operator"]
+        if (op=="In" and v not in e.get("values",[])) or (op=="NotIn" and v in e.get("values",[])) or (op=="Exists" and not has) or (op=="DoesNotExist" and has): return False
+    return True
+def admits(pols,src,dst,port):
+    # same-namespace pod to pod; NetworkPolicies add up. A rule without ports admits every port, a rule without from every source.
+    for d in pols:
+        if d["kind"]!="NetworkPolicy" or "Ingress" not in d["spec"].get("policyTypes",["Ingress"]) or not sel(d["spec"]["podSelector"],dst): continue
+        for i in d["spec"].get("ingress",[]):
+            if i.get("ports") is not None and not any(q.get("port") in (port,None) for q in i["ports"]): continue
+            if "from" not in i or any("podSelector" in f and "namespaceSelector" not in f and sel(f["podSelector"],src) for f in i["from"]): return True
+    return False
+def isolated(pols,dst): return any(d["kind"]=="NetworkPolicy" and sel(d["spec"]["podSelector"],dst) for d in pols)
+def proxy(n): return {"app":"mcpserver","app.kubernetes.io/name":"mcpserver","app.kubernetes.io/instance":n,"toolhive":"true","toolhive-name":n}
+def backend(n): return {"app":n,"toolhive":"true"}
+gw={"gateway.networking.k8s.io/gateway-name":"ambit"}
+ctl={"app.kubernetes.io/name":"ambit-controller"}; con={"app.kubernetes.io/name":"ambit-console"}
+# a proxy pod: the Gateway, the controller and the console reach port 8080, nothing else does, not even another proxy
+assert all(admits(docs,s,proxy("a"),8080) for s in (gw,ctl,con))
+assert not any(admits(docs,s,proxy("a"),p) for s in (proxy("b"),backend("b"),backend("a"),{}) for p in (8080,9000))
+assert not any(admits(docs,s,proxy("a"),9000) for s in (gw,ctl,con))
+# the pods of a ToolHive object of the customer (an MCPRemoteProxy or a VirtualMCPServer has app.kubernetes.io/name, no server pod): selected, with the same limit
+for n in ("mcpremoteproxy","virtualmcpserver"):
+    other={"app.kubernetes.io/name":n,"toolhive":"true"}
+    assert isolated(docs,other) and all(admits(docs,s,other,8080) for s in (gw,ctl,con)) and not any(admits(docs,s,other,p) for s in (proxy("a"),backend("a"),{}) for p in (8080,9000)), n
+# a pod that runs a server image: isolated, and no chart policy admits a proxy pod (the policy of each Server, from the controller, does)
+for b in (backend("b"),dict(backend("b"),**{"toolhive-name":"b"})):
+    assert isolated(docs,b), b
+    assert not any(admits(docs,s,b,p) for s in (proxy("a"),proxy("b"),gw,ctl,con,backend("a"),{}) for p in (80,8080,9000)), b
+# every ToolHive pod is selected by exactly one of the two policies
+sp={d["metadata"]["name"]:d["spec"]["podSelector"] for d in docs if d["kind"]=="NetworkPolicy" and d["metadata"]["name"] in ("ambit-mcp-servers","ambit-mcp-servers-backends")}
+assert set(sp)=={"ambit-mcp-servers","ambit-mcp-servers-backends"}, sp
+for pod in (proxy("a"),backend("a"),{"app.kubernetes.io/name":"mcpremoteproxy","toolhive":"true"},{"toolhive":"true"}):
+    assert sum(sel(s,pod) for s in sp.values())==1, pod
+# the check itself: a policy that admits every proxy pod to the server pods is seen
+bad=docs+[{"kind":"NetworkPolicy","spec":{"podSelector":{"matchLabels":{"toolhive":"true"}},"ingress":[{"from":[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"mcpserver"}}}]}]}}]
+assert admits(bad,proxy("a"),backend("b"),9000) and admits(bad,proxy("a"),proxy("b"),8080)' "MCP servers: a proxy pod admits the Gateway, the controller and the console on 8080 and no other proxy; a ToolHive pod of your own keeps that limit; the pods of a server image admit no proxy pod (the controller adds the one of its own server)"
 check 'p=one("AgentgatewayPolicy","ambit-console-client-address")["spec"]
 assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-console"}], p
 t=p["traffic"]["transformation"]["request"]
@@ -88,7 +127,8 @@ off=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-ki
 ! grep -q -- '--router-deployment' <<<"$off" || { echo "FAIL chart: no controller flag when off"; exit 1; }
 # Quick start: the gateways accept tokens from Ambit's own Dex (llm/mcp.jwt.dex), fetched in-cluster.
 qs=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml)
-check_qs() { uv run --no-project --with pyyaml python -c "import sys,yaml
+# `qs=... check_qs` exports qs to the function; a value over 128 KB in the environment makes exec of uv fail on Linux, so it is not exported.
+check_qs() { export -n qs; uv run --no-project --with pyyaml python -c "import sys,yaml
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
 $1" <<<"$qs" || { echo "FAIL chart: $2"; exit 1; }; }
@@ -138,8 +178,8 @@ noemail=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.
 grep -q -- '--require-email=false' <<<"$noemail" || { echo "FAIL chart: controller flag"; exit 1; }
 check_qs "pols={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicy'}
 # No Lease-holder check in admission: the API server's parameter cache can go stale and lock out every key write.
-assert set(pols)=={'ambit-keys-writer','ambit-key-lease','ambit-agent-ack-writer','ambit-access-mode-writer'}, list(pols)
-assert all('paramKind' not in p for p in pols.values()), pols
+assert set(pols)=={'ambit-keys-writer','ambit-key-lease','ambit-agent-ack-writer','ambit-access-mode-writer','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer','ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets'}, list(pols)
+assert all(('paramKind' in p)==(n=='ambit-mcpserver-secrets') for n,p in pols.items()), pols
 w=pols['ambit-keys-writer']
 assert w['failurePolicy']=='Fail', w
 rs=w['matchConstraints']['resourceRules'][0]
@@ -152,9 +192,10 @@ assert [v['expression'] for v in w['validations']]==['variables.console || varia
 assert w['validations'][0]['message']=='only the Ambit console may write personal API key objects', w
 sel=['ambitproject.dev/key','ambitproject.dev/key-owner-record','ambitproject.dev/key-event','ambitproject.dev/agent','ambitproject.dev/agent-stops','ambitproject.dev/oauth-rotation']
 bs={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding'}
-assert set(bs)=={'ambit-keys-writer-%d'%i for i in range(6)}|{'ambit-key-lease','ambit-agent-ack-writer','ambit-keys-writer-stops-name','ambit-access-mode-writer'}, list(bs)
-assert all('paramRef' not in b for b in bs.values()), bs
-bs.pop('ambit-key-lease'); bs.pop('ambit-agent-ack-writer'); bs.pop('ambit-keys-writer-stops-name'); bs.pop('ambit-access-mode-writer')
+assert set(bs)=={'ambit-keys-writer-%d'%i for i in range(6)}|{'ambit-key-lease','ambit-agent-ack-writer','ambit-keys-writer-stops-name','ambit-access-mode-writer','ambit-sa-token-secrets','ambit-capture-writer','ambit-capture-keys-writer','ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets'}, list(bs)
+assert all(('paramRef' in b)==(n=='ambit-mcpserver-secrets') for n,b in bs.items()), bs
+bs.pop('ambit-key-lease'); bs.pop('ambit-agent-ack-writer'); bs.pop('ambit-keys-writer-stops-name'); bs.pop('ambit-access-mode-writer'); bs.pop('ambit-capture-writer'); bs.pop('ambit-capture-keys-writer')
+bs.pop('ambit-sa-token-secrets'); bs.pop('ambit-mcpserver-pod-settings'); bs.pop('ambit-router-scale-only'); bs.pop('ambit-component-accounts'); bs.pop('ambit-workload-host-settings'); bs.pop('ambit-mcpserver-proxy-accounts'); bs.pop('ambit-mcpserver-secrets')
 for n,b in bs.items():
   i=int(n[-1])
   assert b['policyName']=='ambit-keys-writer' and b['validationActions']==['Deny'], b
@@ -175,6 +216,13 @@ rule=[x for x in r if x['apiGroups']==[''] and set(x['resources'])=={'secrets','
 assert any(set(x['verbs'])=={'get','list','watch','create','update','patch','delete'} for x in rule), r
 l=[x for x in r if x['apiGroups']==['coordination.k8s.io']]
 assert len(l)==1 and l[0]['resources']==['leases'] and set(l[0]['verbs'])=={'get','create','update'}, l" "console Role: key objects and Lease (no Lease delete)"
+# The step-up password check reads the Secret the console made for the bootstrap admin: by name only, never list or watch by name.
+check_qs "r=one('Role','ambit-console')['rules']
+named=[x for x in r if x['apiGroups']==[''] and x.get('resources')==['secrets'] and x.get('resourceNames')]
+a=[x for x in named if x['resourceNames']==['ambit-initial-admin']]
+assert len(a)==1 and set(a[0]['verbs'])=={'get','update','delete'}, named
+assert {n for x in named for n in x['resourceNames']}=={'ambit-console-keys','ambit-initial-admin','ambit-clickhouse'}, named
+assert all(not {'list','watch','create'}&set(x['verbs']) for x in named), named" "console Role: the rule for the bootstrap admin Secret names it (get, update, delete; no list or watch)"
 check_qs "d=one('Deployment','ambit-console')['spec']
 assert d['strategy']=={'type':'RollingUpdate','rollingUpdate':{'maxSurge':0,'maxUnavailable':1}} and d['replicas']==1, d
 e={x['name']:x for x in d['template']['spec']['containers'][0]['env']}
@@ -182,6 +230,61 @@ assert e['AMBIT_KEYS_ENABLED']['value']=='true' and e['AMBIT_KEYS_INACTIVITY_DAY
 assert e['AMBIT_KEYS_DEVICE_SIGNIN']['value']=='true', e
 assert e['AMBIT_POD_NAME']['valueFrom']['fieldRef']['fieldPath']=='metadata.name', e" "console: RollingUpdate maxSurge 0, key settings, pod name"
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set console.replicas=2 >/dev/null 2>&1 || { echo "FAIL chart: console.replicas>1 must be refused"; exit 1; }
+# Notifications: off renders nothing of them; on mounts the Secret as a file (the address is never an env value) and needs the Secret's name.
+check 'e={x["name"] for x in one("Deployment","ambit-console")["spec"]["template"]["spec"]["containers"][0]["env"]}
+assert not any(n.startswith("AMBIT_NOTIFY") for n in e), e' "notifications are off by default"
+! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set notifications.enabled=true >/dev/null 2>&1 || { echo "FAIL chart: notifications.enabled without a Secret must be refused"; exit 1; }
+! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set 'notifications.events={bogus}' >/dev/null 2>&1 || { echo "FAIL chart: an unknown notification event must be refused"; exit 1; }
+helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set notifications.enabled=true,notifications.webhook.existingSecret=hook,notifications.rateLimitPerHour=2 --set-json 'notifications.events=["capture_viewed"]' |
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+d=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='Deployment' and x['metadata']['name']=='ambit-console'][0]['spec']['template']['spec']
+c=d['containers'][0]; e={x['name']:x for x in c['env']}
+assert e['AMBIT_NOTIFY_ENABLED']['value']=='true' and e['AMBIT_NOTIFY_URL_FILE']['value']=='/etc/ambit/notifications/url', e
+assert e['AMBIT_NOTIFY_EVENTS']['value']=='capture_viewed' and e['AMBIT_NOTIFY_RATE_PER_HOUR']['value']=='2', e
+assert all('valueFrom' not in x and 'hook' not in str(x) for n,x in e.items() if n.startswith('AMBIT_NOTIFY')), e
+assert {'name':'notifications','mountPath':'/etc/ambit/notifications','readOnly':True} in c['volumeMounts'], c['volumeMounts']
+assert [v for v in d['volumes'] if v['name']=='notifications'][0]['secret']=={'secretName':'hook','items':[{'key':'url','path':'url'}]}, d['volumes']
+assert any(p['name']=='metrics' for p in c['ports']), c['ports']" || { echo "FAIL chart: notifications render"; exit 1; }
+# No service account may create a service-account token Secret in the release or the grants namespace; always rendered.
+check_qs "p=one('ValidatingAdmissionPolicy','ambit-sa-token-secrets')['spec']
+b=one('ValidatingAdmissionPolicyBinding','ambit-sa-token-secrets')['spec']
+r=p['matchConstraints']['resourceRules']; assert len(r)==1 and set(r[0]['operations'])=={'CREATE','UPDATE'} and r[0]['resources']==['secrets'], r
+assert p['failurePolicy']=='Fail' and 'paramKind' not in p, p
+e=p['validations'][0]['expression']
+assert e=='object.type != \"kubernetes.io/service-account-token\" || !request.userInfo.username.startsWith(\"system:serviceaccount:\") || (request.operation == \"UPDATE\" && request.userInfo.username in [\"system:serviceaccount:kube-system:generic-garbage-collector\", \"system:serviceaccount:kube-system:legacy-service-account-token-cleaner\"])', e
+assert b['policyName']=='ambit-sa-token-secrets' and b['validationActions']==['Deny'], b
+assert b['matchResources']['namespaceSelector']['matchExpressions']==[{'key':'kubernetes.io/metadata.name','operator':'In','values':['ambit-system','ambit-system-grants']}], b" "admission: service accounts may not create token Secrets in the release and grants namespaces"
+check_qs "b=one('ValidatingAdmissionPolicyBinding','ambit-sa-token-secrets')['spec']
+assert b['matchResources']['namespaceSelector']['matchExpressions'][0]['values']==['ambit-system','ambit-system-grants'], b" "token Secrets: default namespaces"
+helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set 'agentgateway.rbac.gatewayNamespaces={ambit-system,gw2}' --set connections.grantsNamespace=123 |
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+b=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name']=='ambit-sa-token-secrets'][0]['spec']
+assert b['matchResources']['namespaceSelector']['matchExpressions'][0]['values']==['ambit-system','123','gw2'], b" || { echo "FAIL chart: token Secrets policy must cover the grants and extra gateway namespaces as strings"; exit 1; }
+# The agentgateway controller writes in the release namespace only (no cluster-wide write binding), and the chart refuses a list without it.
+check_qs "w=[(x['kind'],x['metadata'].get('namespace')) for x in docs if x['kind'] in ('RoleBinding','ClusterRoleBinding') and x['metadata']['name']=='agentgateway-write-role-ambit-system']
+assert w==[('RoleBinding','ambit-system')], w" "agentgateway writes only in the release namespace"
+! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set 'agentgateway.rbac.gatewayNamespaces={other}' >/dev/null 2>&1 || { echo "FAIL chart: agentgateway.rbac.gatewayNamespaces without the release namespace must be refused"; exit 1; }
+# The console Role never gets deletecollection, or a wildcard, on Secrets or ConfigMaps (admission policies that match by name do not see deletecollection).
+check_qs "for role in [x for x in docs if x['kind']=='Role' and x['metadata']['name']=='ambit-console']:
+  for r in role['rules']:
+    if set(r.get('resources',[]))&{'secrets','configmaps','*'} and (set(r['verbs'])&{'deletecollection','*'} or '*' in r.get('resources',[])): raise AssertionError(r)" "console Role: no deletecollection or wildcard on Secrets or ConfigMaps"
+# The notifications Secret is fenced against the console's service account, and only when notifications are on.
+helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set notifications.enabled=true,notifications.webhook.existingSecret=hook |
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[x for x in yaml.safe_load_all(sys.stdin) if x]
+p=[x for x in docs if x['kind']=='ValidatingAdmissionPolicy' and x['metadata']['name']=='ambit-notify-secret-writer'][0]['spec']
+b=[x for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name']=='ambit-notify-secret-writer'][0]['spec']
+r=p['matchConstraints']['resourceRules']; assert len(r)==1, r
+assert r[0]['resources']==['secrets'] and r[0]['resourceNames']==['hook'] and r[0]['operations']==['CREATE','UPDATE','DELETE'], r
+assert p['failurePolicy']=='Fail' and 'paramKind' not in p, p
+assert 'system:serviceaccount:ambit-system:ambit-console' in p['validations'][0]['expression'] and '!=' in p['validations'][0]['expression'], p
+assert b['policyName']=='ambit-notify-secret-writer' and b['validationActions']==['Deny'], b
+assert b['matchResources']['namespaceSelector']=={'matchLabels':{'kubernetes.io/metadata.name':'ambit-system'}}, b" || { echo "FAIL chart: notifications Secret policy"; exit 1; }
+off=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml); ! grep -q ambit-notify-secret-writer <<<"$off" || { echo "FAIL chart: no notifications Secret policy without notifications"; exit 1; }
+# An upgrade that keeps old values has no event list: that means every event, not none. A Secret name Kubernetes cannot hold is refused.
+noev=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set notifications.enabled=true,notifications.webhook.existingSecret=hook --set-json 'notifications.events=null')
+grep -q 'AMBIT_NOTIFY_EVENTS, value: "" }' <<<"$noev" || { echo "FAIL chart: no notifications.events list must mean every event"; exit 1; }
+! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set notifications.enabled=true,notifications.webhook.existingSecret=Bad_Name >/dev/null 2>&1 || { echo "FAIL chart: a Secret name that Kubernetes cannot hold must be refused"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --kube-version 1.29.0 >/dev/null 2>&1 || { echo "FAIL chart: Kubernetes < 1.30 must be refused"; exit 1; }
 helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --kube-version v1.30.4-eks-a737599 >/dev/null || { echo "FAIL chart: vendor-suffixed 1.30 must render"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set apiKeys.maxDays=60 >/dev/null 2>&1 || { echo "FAIL chart: maxDays must be 30, 90 or 365"; exit 1; }
@@ -200,6 +303,56 @@ assert d["readinessProbe"]["httpGet"]["port"]=="health" and {"name":"health","co
 c=yaml.safe_load(one("ConfigMap","ambit-otel-collector")["data"]["config.yaml"])
 assert c["extensions"]["health_check"]["endpoint"]=="0.0.0.0:13133", c.get("extensions")
 assert "health_check" in c["service"]["extensions"], c["service"]' "collector is ready only when its pipelines run"
+# OTLP export of the audit records (evidence.export.otlp, docs/audit.md): off by default, and then the render has no second exporter,
+# no export pipeline, no connector and no header variable.
+ex() { helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set evidence.enabled=true "$@"; }
+exq() { uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
+c=yaml.safe_load(one('ConfigMap','ambit-otel-collector')['data']['config.yaml'])
+dep=one('Deployment','ambit-otel-collector')['spec']['template']['spec']
+$1" <<<"$2" || { echo "FAIL chart: $3"; exit 1; }; }
+exq 'p=c["service"]["pipelines"]
+assert list(p)==["logs"] and p["logs"]["exporters"]==["clickhouse"], p
+assert list(c["exporters"])==["clickhouse"] and "connectors" not in c and "transform/export" not in c["processors"], c
+assert not any(e["name"].startswith("AMBIT_EXPORT") for e in dep["containers"][0]["env"]) and all(v["name"]!="export-ca" for v in dep["volumes"])' "$(ex)" "the default render has no second exporter"
+ON=(--set evidence.export.otlp.enabled=true --set evidence.export.otlp.endpoint=siem.example.com:4317 --set evidence.export.otlp.headers[0].name=Authorization --set evidence.export.otlp.headers[0].secret=siem-token --set evidence.export.otlp.headers[0].key=header --set evidence.export.otlp.tls.caSecret=siem-ca)
+on=$(ex "${ON[@]}")
+exq 'p=c["service"]["pipelines"]
+assert p["logs"]["exporters"]==["clickhouse","forward/export"] and p["logs"]["processors"]==["memory_limiter","transform/session","batch"], p["logs"]
+assert p["logs/export"]=={"receivers":["forward/export"],"processors":["memory_limiter/export","transform/export","batch/export"],"exporters":["otlp/export"]}, p["logs/export"]
+e=c["exporters"]["otlp/export"]
+assert e["tls"]=={"insecure":False,"ca_file":"/etc/ambit/export-ca/ca.crt"} and e["sending_queue"]["queue_size"]==8388608 and e["sending_queue"]["block_on_overflow"] is False, e
+assert e["headers"]=={"Authorization":"${env:AMBIT_EXPORT_HEADER_0}"}, e
+env=[x for x in dep["containers"][0]["env"] if x["name"]=="AMBIT_EXPORT_HEADER_0"][0]
+assert env["valueFrom"]["secretKeyRef"]=={"name":"siem-token","key":"header"}, env
+assert {"name":"export-ca","secret":{"secretName":"siem-ca","items":[{"key":"ca.crt","path":"ca.crt"}]}} in dep["volumes"]
+st=c["processors"]["transform/export"]; assert st["error_mode"]=="propagate", st
+g=st["log_statements"]; assert [x["context"] for x in g]==["resource","scope","log"], g
+assert g[0]["statements"][0].startswith("keep_keys(resource.attributes") and g[1]["statements"]==["keep_keys(scope.attributes, [])"], g
+s=g[2]["statements"]; assert s[0].startswith("keep_keys(log.attributes") and s[-1]=="set(log.body, \"\")" and any("IsMap(log.attributes" in x for x in s), s
+ml=c["processors"]["memory_limiter"]; me=c["processors"]["memory_limiter/export"]
+assert me["limit_percentage"]-me["spike_limit_percentage"] < ml["limit_percentage"]-ml["spike_limit_percentage"], (ml, me)  # the export is refused first
+import json,re
+l=yaml.safe_load(open("charts/ambit/files/otel-export-fields.yaml"))
+assert json.loads(re.match(r"keep_keys\(log.attributes, (.*)\)$",s[0]).group(1))==l["attributes"]  # the list in the chart is the one in the render
+assert not any(k.startswith("ambit.capture") for k in l["attributes"]+l["resource"])  # the capture mark and capture fields are never exported
+assert not any(re.search("prompt|completion|arguments|result",k) for k in l["attributes"] if k!="ambit.promptGuard")' "$on" "the export render: own pipeline from a forward connector, the allow-list before the exporter, header from a Secret, CA from a Secret"
+exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="512Mi", dep["containers"][0]["resources"]' "$on" "the export raises the default collector memory limit to 512Mi"
+exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="768Mi"' "$(ex "${ON[@]}" --set evidence.collector.resources.limits.memory=768Mi)" "a memory limit set by the user is kept"
+exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="256Mi"' "$(ex)" "without the export the collector limit stays 256Mi"
+# the protocol picks the exporter
+exq 'assert "otlphttp/export" in c["exporters"] and c["service"]["pipelines"]["logs/export"]["exporters"]==["otlphttp/export"], c' "$(ex "${ON[@]}" --set evidence.export.otlp.protocol=http)" "protocol http uses the otlphttp exporter"
+# a header value never is a value of the chart: the render holds the Secret's name only (the test passes a token as a value that must not exist)
+! ex "${ON[@]}" --set evidence.export.otlp.headers[0].value=tok-12345 >/dev/null 2>&1 || { echo "FAIL chart: a header value in the values must be refused"; exit 1; }
+! ex "${ON[@]}" --set evidence.export.otlp.protocol=udp >/dev/null 2>&1 || { echo "FAIL chart: protocol must be grpc or http"; exit 1; }
+! ex "${ON[@]}" --set 'evidence.export.otlp.endpoint=siem.example.com:4317@x' >/dev/null 2>&1 || { echo "FAIL chart: an endpoint with @ must be refused"; exit 1; }
+! ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set 'evidence.export.otlp.endpoint=HTTP://siem.example.com:4318' >/dev/null 2>&1 || { echo "FAIL chart: HTTP:// (upper case) needs tls.insecure"; exit 1; }
+! ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set 'evidence.export.otlp.endpoint=http://siem.example.com:4318' >/dev/null 2>&1 || { echo "FAIL chart: http:// needs tls.insecure"; exit 1; }
+ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set 'evidence.export.otlp.endpoint=http://siem.example.com:4318' --set evidence.export.otlp.tls.insecure=true >/dev/null || { echo "FAIL chart: http:// with tls.insecure=true must render"; exit 1; }
+! ex "${ON[@]}" --set 'evidence.export.otlp.endpoint=https://siem.example.com:4317' >/dev/null 2>&1 || { echo "FAIL chart: grpc endpoint is host:port"; exit 1; }
+! ex --set evidence.export.otlp.enabled=true >/dev/null 2>&1 || { echo "FAIL chart: the export needs an endpoint"; exit 1; }
+! helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set evidence.enabled=false "${ON[@]}" >/dev/null 2>&1 || { echo "FAIL chart: the export needs evidence.enabled"; exit 1; }
 # Audit-only mode (#81): one value, refused unless enforce or audit, and audit only with the audit store.
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set access.mode=Audit >/dev/null 2>&1 || { echo "FAIL chart: access.mode must be enforce or audit"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set access.mode=audit --set evidence.enabled=false >/dev/null 2>&1 || { echo "FAIL chart: access.mode=audit needs evidence.enabled=true"; exit 1; }
@@ -225,11 +378,34 @@ assert m=={"tools/list":"Response","tools/call":"Full","resources/read":"Respons
 check_qs 'assert not [x for x in docs if x["kind"]=="AgentgatewayPolicy" and x["metadata"]["name"]=="ambit-access-log"]
 s=yaml.safe_load(one("ConfigMap","ambit-access-log-base")["data"]["spec.yaml"])
 assert s["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"Gateway","name":"ambit"}], s
-assert [x["name"] for x in s["frontend"]["accessLog"]["attributes"]["add"]]==["jwt.email","jwt.groups","jwt.sub","ambit.key_id","ambit.console_test","ambit.identity","ambit.key_prefix","ambit.agent","ambit.agent_mode","ambit.agent_owner_at_issue","ambit.platform_declared","ambit.grant_id","ambit.token_issuer","ambit.router","ambit.route","ambit.routeReason","ambit.classifier.input_tokens","ambit.classifier.output_tokens"], s
-assert s["frontend"]["accessLog"]["attributes"]["remove"]==["mcp.error.message"], s
+assert [x["name"] for x in s["frontend"]["accessLog"]["attributes"]["add"]]==["jwt.email","jwt.groups","jwt.sub","ambit.key_id","ambit.console_test","ambit.identity","ambit.key_prefix","ambit.agent","ambit.agent_mode","ambit.agent_owner_at_issue","ambit.platform_declared","ambit.grant_id","ambit.token_issuer","ambit.router","ambit.session.client","ambit.session.mcp","ambit.session.program","ambit.request_bytes","ambit.route","ambit.routeReason","ambit.classifier.input_tokens","ambit.classifier.output_tokens"], s
+assert s["frontend"]["accessLog"]["attributes"]["remove"]==["mcp.error.message","mcp.session.id"], s
+ex={x["name"]:x["expression"] for x in s["frontend"]["accessLog"]["attributes"]["add"]}
+prog=ex["ambit.session.program"]  # a fixed list: the words come from the chart, the headers are only looked at, and no header value is copied
+assert all(w in prog for w in ["claude-code","opencode","codex","x-claude-code-session-id","x-opencode-session-id","x-session-id","session-id","thread-id"]) and "user-agent" not in prog.lower() and "substring" not in prog, prog
+assert ex["ambit.session.client"]=="sha256.encode(request.agent.session).substring(0, 16)" and ex["ambit.session.mcp"]=="sha256.encode(mcp.sessionId).substring(0, 16)", ex  # hashed in the gateway: the raw ID is not in its pod log
 assert s["frontend"]["accessLog"]["otlp"]=={"protocol":"GRPC","backendRef":{"name":"ambit-otel-collector","port":4317}}, s' "access-log base ConfigMap, no chart AgentgatewayPolicy ambit-access-log"
+# The collector hashes the session IDs (and the gateway's raw mcp.session.id) before ClickHouse (the raw value is replaced in place, never copied); runtime test: test/collector-session.sh.
+check_qs 'c=yaml.safe_load(one("ConfigMap","ambit-otel-collector")["data"]["config.yaml"])
+assert c["service"]["pipelines"]["logs"]["processors"]==["memory_limiter","transform/session","batch"], c["service"]["pipelines"]
+t=c["processors"]["transform/session"]; st=t["log_statements"][0]["statements"]
+assert t["error_mode"]=="ignore" and t["log_statements"][0]["context"]=="log" and len(st)==6, t
+for k in ("ambit.session.client","ambit.session.mcp","mcp.session.id"):
+    sets=[x for x in st if x.startswith("set(") and f"\"{k}\"" in x]; dels=[x for x in st if x.startswith("delete_key(") and f"\"{k}\"" in x]
+    assert len(sets)==1 and sets[0].startswith(f"set(log.attributes[\"{k}\"], Substring(SHA256(log.attributes[\"{k}\"]), 0, 16))"), sets
+    assert "IsString(" in sets[0] and "!= \"\"" in sets[0], sets  # an empty value is not hashed
+    assert f"not IsMatch(log.attributes[\"{k}\"], \"^[0-9a-f]{{16}}$\")" in sets[0], sets  # the gateway'"'"'s hash is not hashed again
+    assert len(dels)==1 and "^[0-9a-f]{16}$" in dels[0] and "not IsString(" in dels[0], dels  # fail closed: anything but a 16-hex text is deleted' "the collector hashes the session IDs in place and fails closed"
 noev=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set evidence.enabled=false)
 ! grep -q 'name: ambit-access-log-base' <<<"$noev" || { echo "FAIL chart: no access-log base without evidence"; exit 1; }
+# Without evidence the gateway's pod log must still not hold the raw MCP session ID: a small policy replaces it by the hash. With
+# evidence, ambit-access-log (the controller's) does it, and agentgateway uses only one access-log policy per Gateway.
+sl() { helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml "$@"; }
+out=$(sl --set evidence.enabled=false) check 'p=one("AgentgatewayPolicy","ambit-session-log")["spec"]
+assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"Gateway","name":"ambit"}], p
+a=p["frontend"]["accessLog"]["attributes"]
+assert a["remove"]==["mcp.session.id"] and a["add"]==[{"name":"ambit.session.mcp","expression":"sha256.encode(mcp.sessionId).substring(0, 16)"}] and "otlp" not in p["frontend"]["accessLog"], p' "no evidence: the policy ambit-session-log hashes the MCP session ID in the gateway log"
+! grep -q 'name: ambit-session-log' <<<"$(sl --set evidence.enabled=true)" || { echo "FAIL chart: ambit-session-log with evidence.enabled (a second access-log policy)"; exit 1; }
 check_qs 'r=one("Role","ambit-controller")["rules"]
 def can(g,res,verbs): return any(g in x["apiGroups"] and res in x["resources"] and set(verbs)<=set(x["verbs"]) and not x.get("resourceNames") for x in r)
 assert can("","events",["get","list","watch"]), r
@@ -292,12 +468,12 @@ ig() { helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yam
 igv=$(ig --set protection.injectionGuard.enabled=true --set protection.injectionGuard.mode=mask --set 'protection.injectionGuard.disabledBuiltins[0]=role-prefix' \
   --set 'protection.injectionGuard.patterns[0]=(?i)secret handshake' --set protection.injectionGuard.webhook.service=inj-hook --set protection.injectionGuard.webhook.namespace=guards \
   --set protection.injectionGuard.webhook.port=9000 --set protection.injectionGuard.webhook.timeout=500ms --set protection.injectionGuard.webhook.failureMode=FailOpen)
-IGV="$igv" uv run --no-project --with pyyaml python -c "import os,json,yaml
-docs=[d for d in yaml.safe_load_all(os.environ['IGV']) if d]
+uv run --no-project --with pyyaml python -c "import sys,json,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 d=[x for x in docs if x['kind']=='Deployment' and x['metadata']['name']=='ambit-guard'][0]
 v=[e['value'] for e in d['spec']['template']['spec']['containers'][0]['env'] if e['name']=='AMBIT_INJECTION_GUARD'][0]
 assert json.loads(v)=={'mode':'mask','builtins':True,'disabledBuiltins':['role-prefix'],'patterns':['(?i)secret handshake'],
-  'webhook':{'url':'http://inj-hook.guards.svc:9000/request','timeout':'500ms','failureMode':'FailOpen'}}, v" || { echo "FAIL chart: the guard's AMBIT_INJECTION_GUARD value"; exit 1; }
+  'webhook':{'url':'http://inj-hook.guards.svc:9000/request','timeout':'500ms','failureMode':'FailOpen'}}, v" <<<"$igv" || { echo "FAIL chart: the guard's AMBIT_INJECTION_GUARD value"; exit 1; }
 igd=$(ig --set protection.injectionGuard.enabled=true)
 grep -q 'AMBIT_INJECTION_GUARD' <<<"$igd" && grep -q 'mode.*audit' <<<"$igd" && grep -q 'builtins.*true' <<<"$igd" || { echo "FAIL chart: injectionGuard.enabled=true must give audit mode with the built-in rules"; exit 1; }
 longp=$(printf 'a%.0s' $(seq 1 1025))
@@ -338,6 +514,9 @@ assert r==[{'from':[{'podSelector':{'matchLabels':{'gateway.networking.k8s.io/ga
 fd=$(fdt) || { echo "FAIL chart: the front door values must render"; exit 1; }
 ! fdt --set frontDoor.service.externalTrafficPolicy=local >/dev/null 2>&1 || { echo "FAIL chart: a bad frontDoor.service.externalTrafficPolicy must fail the render"; exit 1; }
 [ "$fd" = "$(fdt --set frontDoor.service.externalTrafficPolicy=Local)" ] || { echo "FAIL chart: the default front door render must equal an explicit Local"; exit 1; }
+# with_fd runs a command with fd set for it only. A prefix assignment (fd=$x cmd) would put the render in the environment of uv, and one
+# environment string may not pass 128 KiB (E2BIG: "Argument list too long"); the front door render is about that size.
+with_fd() { local fd=$1; shift; "$@"; }
 check_fd() { uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
@@ -429,14 +608,26 @@ check_fd 'n=one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"][0]["f
 assert n==["ambit","ambit-public"], n' "front door: the public gateway may send its access log to the collector"
 # The load balancer defaults of the real thing (type LoadBalancer): the client address is kept and the source ranges are passed on.
 lb=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml -f test/frontdoor/values.yaml --set frontDoor.service.type=LoadBalancer --set 'frontDoor.service.loadBalancerSourceRanges={203.0.113.0/24}' --set 'frontDoor.service.annotations.service\.beta\.kubernetes\.io/aws-load-balancer-type=nlb')
-fd=$lb check_fd 'a=one("AgentgatewayParameters","ambit-public")["spec"]["service"]
+with_fd "$lb" check_fd 'a=one("AgentgatewayParameters","ambit-public")["spec"]["service"]
 assert a["spec"]["type"]=="LoadBalancer" and a["spec"]["externalTrafficPolicy"]=="Local" and a["spec"]["loadBalancerSourceRanges"]==["203.0.113.0/24"], a
 assert a["metadata"]["annotations"]=={"service.beta.kubernetes.io/aws-load-balancer-type":"nlb"}, a' "LoadBalancer: externalTrafficPolicy Local, source ranges and annotations reach the Service"
 pp=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml -f test/frontdoor/values.yaml --set frontDoor.clientAddress=proxyProtocol)
-fd=$pp check_fd 'p=one("AgentgatewayPolicy","ambit-public-proxy-protocol")["spec"]
+with_fd "$pp" check_fd 'p=one("AgentgatewayPolicy","ambit-public-proxy-protocol")["spec"]
 assert p["frontend"]["proxyProtocol"]=={"mode":"Strict","version":"All"}, p
 e=one("AgentgatewayPolicy","ambit-public-source-limit")["spec"]["traffic"]["extAuth"]["http"]
 assert "string(source.address)" in e["body"], e' "clientAddress proxyProtocol: the Gateway requires the PROXY protocol"
+# evidence.retention: the console and the collector read one rule. null, "" and 0 keep everything (the console removes no raw record
+# and no Usage or Sessions row, the collector sets no TTL); any other value reaches both as written.
+RW=$(mktemp)
+for pair in "null:0" '"":0' "0:0" "720h:720h" "8760h:8760h"; do
+  v=${pair%:*}; want=${pair##*:}
+  printf 'evidence: { enabled: true, retention: %s }\n' "$v" > "$RW"
+  r=$(fdt -f "$RW")
+  [[ $(grep -c "name: AMBIT_EVIDENCE_RETENTION, value: \"$want\"" <<<"$r") -ge 1 && $(grep -c "name: AMBIT_EVIDENCE_RETENTION" <<<"$r") == $(grep -c "name: AMBIT_EVIDENCE_RETENTION, value: \"$want\"" <<<"$r") ]] \
+    || { echo "FAIL chart: evidence.retention $v must give the console \"$want\""; exit 1; }
+  grep -q "^        ttl: $want\$" <<<"$r" || { echo "FAIL chart: evidence.retention $v must give the collector ttl $want"; exit 1; }
+done
+rm -f "$RW"
 # Refusals: each message names the value.
 refuse() { local why=$1; shift; ! ${RT:-fdt} "$@" >/dev/null 2>"$W2" || { echo "FAIL chart: $why must be refused"; exit 1; }; grep -q "$MSG" "$W2" || { echo "FAIL chart: $why: wrong message: $(head -c 300 "$W2")"; exit 1; }; }
 W2=$(mktemp)
@@ -738,5 +929,149 @@ MSG='refreshTokenIdleDays' refuse "no refresh life" --set oauth.refreshTokenIdle
 MSG='oauth.hydra.replicas' refuse "no Hydra pod" --set oauth.hydra.replicas=0
 MSG='agents.stopRetentionMinutes' refuse "a stop entry that does not outlive the access tokens" --set oauth.accessTokenMinutes=30 --set agents.stopRetentionMinutes=30
 MSG='agents.tokenIssuer' refuse "another agent token issuer than the sign-in host" --set agents.tokenIssuer=https://other.example.com
+# Workload accounts (docs/install.md, "Pod Security and service accounts"): six admission policies, each with its exact
+# expressions; the router policy only with the router, the Secrets policy only with mcp.enabled; the grants namespace carries the Pod Security level.
+# The render comes as WA_RENDER=... before the call; it is copied and unset so that it is not in the environment of uv (a value over
+# 128 KB makes exec fail on Linux).
+wa() { local r=${WA_RENDER:-$qs}; unset WA_RENDER; uv run --no-project --with pyyaml python -c "import sys,yaml,json
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
+pols={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicy' and x['metadata']['name'] in ('ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets')}
+bnd={x['metadata']['name']:x['spec'] for x in docs if x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name'] in ('ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets')}
+def var(p,n): return [v['expression'] for v in pols[p]['variables'] if v['name']==n][0]
+$1" <<<"$r" || { echo "FAIL chart: $2"; exit 1; }; }
+wa "assert set(pols)=={'ambit-mcpserver-pod-settings','ambit-router-scale-only','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets'}, list(pols)
+assert set(bnd)==set(pols), list(bnd)
+for n,p in pols.items():
+  assert p['failurePolicy']=='Fail' and ('paramKind' in p)==(n=='ambit-mcpserver-secrets'), n
+  assert bnd[n]['policyName']==n and bnd[n]['validationActions']==['Deny'] and ('paramRef' in bnd[n])==(n=='ambit-mcpserver-secrets'), bnd[n]
+sel='{ matchExpressions: [{ key: kubernetes.io/metadata.name, operator: In, values: [\"ambit-system\", \"ambit-system-grants\"] }] }'
+sa=json.dumps(['system:serviceaccount:ambit-system:','system:serviceaccount:ambit-system-grants:'],separators=(',',':'))+'.exists(p, request.userInfo.username.startsWith(p))'
+m=pols['ambit-mcpserver-pod-settings']
+assert m['matchConstraints']['resourceRules']==[{'apiGroups':['toolhive.stacklok.dev'],'apiVersions':['*'],'operations':['CREATE','UPDATE'],'resources':['mcpservers']}], m
+assert var('ambit-mcpserver-pod-settings','ambitSA')==sa
+assert [v['expression'] for v in m['validations']]==['!variables.ambitSA || (!has(object.spec.serviceAccount) && !has(object.spec.podTemplateSpec) && !has(object.spec.volumes)) || (request.operation == \"UPDATE\" && object.spec.?serviceAccount == oldObject.spec.?serviceAccount && object.spec.?podTemplateSpec == oldObject.spec.?podTemplateSpec && object.spec.?volumes == oldObject.spec.?volumes)'], m['validations']
+assert 'serviceAccount, podTemplateSpec or volumes' in m['validations'][0]['message']
+assert bnd['ambit-mcpserver-pod-settings']['matchResources']['namespaceSelector']=={'matchExpressions':[{'key':'kubernetes.io/metadata.name','operator':'In','values':['ambit-system','ambit-system-grants']}]}, bnd
+r=pols['ambit-router-scale-only']
+assert r['matchConstraints']['resourceRules']==[{'apiGroups':['apps'],'apiVersions':['v1'],'operations':['UPDATE'],'resources':['deployments'],'resourceNames':['ambit-router']}], r
+assert [v['expression'] for v in r['validations']]==['request.userInfo.username != \"system:serviceaccount:ambit-system:ambit-controller\" || (object.spec.template == oldObject.spec.template && object.spec.selector == oldObject.spec.selector && object.spec.?strategy == oldObject.spec.?strategy && object.spec.?minReadySeconds == oldObject.spec.?minReadySeconds && object.spec.?revisionHistoryLimit == oldObject.spec.?revisionHistoryLimit && object.spec.?progressDeadlineSeconds == oldObject.spec.?progressDeadlineSeconds && object.spec.?paused == oldObject.spec.?paused && object.metadata.?finalizers == oldObject.metadata.?finalizers && object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences && object.metadata.?labels == oldObject.metadata.?labels && object.metadata.?annotations == oldObject.metadata.?annotations && object.spec.?replicas.orValue(0) <= 2)'], r['validations']
+assert bnd['ambit-router-scale-only']['matchResources']['namespaceSelector']=={'matchLabels':{'kubernetes.io/metadata.name':'ambit-system'}}, bnd
+c=pols['ambit-component-accounts']
+assert c['matchConstraints']['resourceRules']==[
+ {'apiGroups':['apps'],'apiVersions':['v1'],'operations':['CREATE','UPDATE'],'resources':['deployments','statefulsets','daemonsets','replicasets']},
+ {'apiGroups':['batch'],'apiVersions':['v1'],'operations':['CREATE','UPDATE'],'resources':['jobs','cronjobs']},
+ {'apiGroups':[''],'apiVersions':['v1'],'operations':['CREATE','UPDATE'],'resources':['pods','pods/ephemeralcontainers','replicationcontrollers']}], c
+assert var('ambit-component-accounts','ambitSA')==sa
+comp=json.loads(var('ambit-component-accounts','components'))
+assert sorted(comp)==sorted(['ambit-console','ambit-controller','ambit-dex','ambit-router','ambit-guard','ambit-hydra','ambit-auth','ambit-capture','ambit-agentgateway','toolhive-operator','ambit']), comp
+assert json.loads(var('ambit-component-accounts','gatewayAccounts'))==['ambit']
+assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:ambit-agentgateway']
+assert var('ambit-component-accounts','spec')=='request.kind.kind == \"Pod\" ? object.spec : request.kind.kind == \"CronJob\" ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec'
+assert var('ambit-component-accounts','oldSpec')=='request.operation != \"UPDATE\" ? variables.spec : request.kind.kind == \"Pod\" ? oldObject.spec : request.kind.kind == \"CronJob\" ? oldObject.spec.jobTemplate.spec.template.spec : oldObject.spec.template.spec'
+assert var('ambit-component-accounts','account')=='variables.spec.?serviceAccountName.orValue(\"\")'
+assert var('ambit-component-accounts','oldAccount')=='request.operation != \"UPDATE\" ? \"\" : variables.oldSpec.?serviceAccountName.orValue(\"\")'
+assert var('ambit-component-accounts','sameTemplate')=='request.operation == \"UPDATE\" && ( request.kind.kind == \"Pod\" ? object.spec == oldObject.spec : request.kind.kind == \"CronJob\" ? object.spec.jobTemplate == oldObject.spec.jobTemplate : object.spec.template == oldObject.spec.template)'
+assert [v['expression'] for v in c['validations']]==['!variables.ambitSA || (!(variables.account in variables.components) && !(variables.oldAccount in variables.components)) || (variables.account in variables.gatewayAccounts && (variables.oldAccount == \"\" || variables.oldAccount in variables.gatewayAccounts) && request.userInfo.username in variables.gatewayCreators) || (variables.account == variables.oldAccount && variables.sameTemplate)'], c['validations']
+assert bnd['ambit-component-accounts']['matchResources']['namespaceSelector']==bnd['ambit-mcpserver-pod-settings']['matchResources']['namespaceSelector']
+h=pols['ambit-workload-host-settings']
+assert h['matchConstraints']==c['matchConstraints'], h['matchConstraints']
+assert var('ambit-workload-host-settings','ambitSA')==sa
+assert var('ambit-workload-host-settings','spec')==var('ambit-component-accounts','spec')
+assert var('ambit-workload-host-settings','containers')=='variables.spec.containers + variables.spec.?initContainers.orValue([]) + variables.spec.?ephemeralContainers.orValue([])'
+assert [v['expression'] for v in h['validations']]==['!variables.ambitSA || ( !variables.spec.?hostNetwork.orValue(false) && !variables.spec.?hostPID.orValue(false) && !variables.spec.?hostIPC.orValue(false) && !variables.spec.?securityContext.?windowsOptions.?hostProcess.orValue(false) && variables.spec.?volumes.orValue([]).all(v, !has(v.hostPath)) && variables.containers.all(c, !c.?securityContext.?privileged.orValue(false) && !c.?securityContext.?windowsOptions.?hostProcess.orValue(false) && c.?ports.orValue([]).all(p, p.?hostPort.orValue(0) == 0) && c.?securityContext.?capabilities.?add.orValue([]).all(a, a in [\"AUDIT_WRITE\",\"CHOWN\",\"DAC_OVERRIDE\",\"FOWNER\",\"FSETID\",\"KILL\",\"MKNOD\",\"NET_BIND_SERVICE\",\"SETFCAP\",\"SETGID\",\"SETPCAP\",\"SETUID\",\"SYS_CHROOT\"])))'], h['validations']
+assert bnd['ambit-workload-host-settings']['matchResources']==bnd['ambit-component-accounts']['matchResources']
+x=pols['ambit-mcpserver-proxy-accounts']
+assert x['matchConstraints']['resourceRules']==[
+ {'apiGroups':['apps'],'apiVersions':['v1'],'operations':['CREATE','UPDATE','DELETE'],'resources':['statefulsets']},
+ {'apiGroups':[''],'apiVersions':['v1'],'operations':['CREATE','UPDATE','DELETE'],'resources':['services']},
+ {'apiGroups':[''],'apiVersions':['v1'],'operations':['CONNECT'],'resources':['pods/attach']}], x['matchConstraints']
+assert var('ambit-mcpserver-proxy-accounts','ambitSA')==sa
+assert var('ambit-mcpserver-proxy-accounts','parts')=='request.userInfo.username.split(\":\")'
+assert var('ambit-mcpserver-proxy-accounts','operator')=='\"system:serviceaccount:ambit-system:toolhive-operator\"'
+assert var('ambit-mcpserver-proxy-accounts','proxy')=='variables.ambitSA && size(variables.parts) == 4 && variables.parts[3].endsWith(\"-proxy-runner\") && request.userInfo.username != variables.operator'
+assert var('ambit-mcpserver-proxy-accounts','server')=='variables.parts[3].substring(0, size(variables.parts[3]) - 13)' and len('-proxy-runner')==13
+assert var('ambit-mcpserver-proxy-accounts','target')=='request.operation == \"DELETE\" ? oldObject : object'
+assert var('ambit-mcpserver-proxy-accounts','podSpec')=='object.spec.template.spec'
+assert var('ambit-mcpserver-proxy-accounts','claimTemplates')=='object.spec.?volumeClaimTemplates.orValue([])'
+assert var('ambit-mcpserver-proxy-accounts','svcSelector')=='object.spec.?selector.orValue({})'
+assert var('ambit-mcpserver-proxy-accounts','svcType')=='object.spec.?type.orValue(\"ClusterIP\")'
+assert var('ambit-mcpserver-proxy-accounts','svcExternalIPs')=='has(object.spec.externalIPs)'
+assert var('ambit-mcpserver-proxy-accounts','newMetas')=='request.operation == \"DELETE\" ? [] : [object.spec.template.metadata]'
+assert var('ambit-mcpserver-proxy-accounts','podMetas')=='variables.newMetas + (request.operation == \"CREATE\" ? [] : [oldObject.spec.template.metadata])'
+assert [v['expression'] for v in x['validations']]==[
+ '!variables.proxy || request.kind.kind == \"PodAttachOptions\" || variables.target.metadata.name in (request.kind.kind == \"Service\" ? [\"mcp-\" + variables.server, \"mcp-\" + variables.server + \"-headless\"] : [variables.server])',
+ '!variables.proxy || request.kind.kind != \"Service\" || (!variables.server.endsWith(\"-proxy\") && !variables.server.endsWith(\"-headless\"))',
+ '!variables.proxy || request.kind.kind != \"PodAttachOptions\" || (request.name.startsWith(variables.server + \"-\") && request.name.substring(size(variables.server) + 1).matches(\"^[0-9]+$\"))',
+ '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || (variables.podSpec.?serviceAccountName.orValue(\"\") == variables.server + \"-sa\" && size(variables.claimTemplates) == 0 && !variables.podSpec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) || has(v.ephemeral)))',
+ '!variables.proxy || request.kind.kind != \"StatefulSet\" || variables.podMetas.all(m, m.?labels.orValue({}).all(k, k == \"app\" || k == \"toolhive\" || k.startsWith(\"toolhive-\")) && m.?labels.orValue({})[?\"app\"].orValue(\"\") == variables.server) && variables.newMetas.all(m, m.?annotations.orValue({}).all(k, k in [\"kubectl.kubernetes.io/restartedAt\", \"toolhive.stacklok.dev/mcpserver-generation\"]))',
+ '!variables.proxy || request.kind.kind != \"Service\" || request.operation == \"DELETE\" || (variables.svcSelector == {\"app\": variables.server} && !variables.svcExternalIPs && variables.svcType in [\"ClusterIP\", \"NodePort\"])',
+ '!variables.proxy || request.kind.kind != \"Service\" || ((request.operation == \"CREATE\" || oldObject.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)) && (request.operation == \"DELETE\" || object.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)))'], x['validations']
+assert bnd['ambit-mcpserver-proxy-accounts']['matchResources']==bnd['ambit-component-accounts']['matchResources']
+q=pols['ambit-mcpserver-secrets']
+assert q['paramKind']=={'apiVersion':'toolhive.stacklok.dev/v1beta1','kind':'MCPServer'}, q['paramKind']
+assert q['matchConstraints']['resourceRules']==[{'apiGroups':['apps'],'apiVersions':['v1'],'operations':['CREATE','UPDATE'],'resources':['statefulsets']}], q['matchConstraints']
+assert q['matchConstraints']['namespaceSelector']==bnd['ambit-mcpserver-secrets']['matchResources']['namespaceSelector']==bnd['ambit-component-accounts']['matchResources']['namespaceSelector'], q['matchConstraints']
+for n in ('ambitSA','parts','operator','proxy','server'):
+  assert var('ambit-mcpserver-secrets',n)==var('ambit-mcpserver-proxy-accounts',n), n
+assert var('ambit-mcpserver-secrets','podSpec')=='object.spec.template.spec'
+assert var('ambit-mcpserver-secrets','containers')=='variables.podSpec.containers + variables.podSpec.?initContainers.orValue([])'
+assert [v['expression'] for v in q['validations']]==['!variables.proxy || params.metadata.name != variables.server || ( size(variables.podSpec.?imagePullSecrets.orValue([])) == 0 && variables.podSpec.?volumes.orValue([]).all(v, has(v.emptyDir) || has(v.configMap) || has(v.downwardAPI) || (has(v.projected) && v.projected.?sources.orValue([]).all(s, has(s.configMap) || has(s.downwardAPI) || has(s.serviceAccountToken) || has(s.clusterTrustBundle)))) && variables.containers.all(c, c.?envFrom.orValue([]).all(e, !has(e.secretRef)) && c.?env.orValue([]).all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) || params.?spec.?secrets.orValue([]).exists(s, s.name == e.valueFrom.secretKeyRef.name && s.key == e.valueFrom.secretKeyRef.key))))'], q['validations']
+assert bnd['ambit-mcpserver-secrets']['paramRef']=={'selector':{},'parameterNotFoundAction':'Allow'}, bnd['ambit-mcpserver-secrets']
+assert bnd['ambit-mcpserver-secrets']['matchResources']==bnd['ambit-component-accounts']['matchResources']
+ns=one('Namespace','ambit-system-grants')
+assert ns['metadata']['labels']['pod-security.kubernetes.io/enforce']=='baseline', ns" "workload accounts: the six policies, their expressions and bindings, and the grants namespace level"
+# The router policy only where the router exists; the other five with MCP (the Secrets policy only with it).
+for flag in "--set llm.enabled=false" "--set routing.router.enabled=false"; do
+  WA_RENDER=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml $flag) wa "assert set(pols)=={'ambit-mcpserver-pod-settings','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts','ambit-mcpserver-secrets'} and set(bnd)==set(pols), (list(pols),list(bnd))" "workload accounts: no router policy with $flag"
+done
+# The default render (no values file): the four policies that always apply, and neither the router policy (llm.enabled is false) nor the Secrets policy (mcp.enabled is false).
+WA_RENDER=$(helm template ambit charts/ambit -n ambit-system) wa "assert set(pols)=={'ambit-mcpserver-pod-settings','ambit-component-accounts','ambit-workload-host-settings','ambit-mcpserver-proxy-accounts'}, list(pols)" "workload accounts: the default render has four policies"
+# Another release name, more gateway namespaces and a grants namespace that looks like a number.
+WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set 'agentgateway.rbac.gatewayNamespaces={ambit-system,gw2}' --set 'toolhive-operator.operator.rbac.allowedNamespaces={ambit-system,th2}' --set routing.router.replicas=3 --set connections.grantsNamespace=123 --set agentgateway.serviceAccount.name=agw-sa --set toolhive-operator.operator.serviceAccount.name=th-sa) wa "
+sel=bnd['ambit-component-accounts']['matchResources']['namespaceSelector']['matchExpressions'][0]['values']
+assert sel==['ambit-system','123','gw2','th2'], sel
+assert bnd['ambit-mcpserver-proxy-accounts']['matchResources']['namespaceSelector']['matchExpressions'][0]['values']==sel
+assert var('ambit-mcpserver-proxy-accounts','ambitSA')==var('ambit-component-accounts','ambitSA')
+assert var('ambit-mcpserver-proxy-accounts','operator')=='\"system:serviceaccount:ambit-system:th-sa\"', var('ambit-mcpserver-proxy-accounts','operator')
+assert json.loads(var('ambit-component-accounts','ambitSA').split('.exists')[0])==['system:serviceaccount:ambit-system:','system:serviceaccount:123:','system:serviceaccount:gw2:','system:serviceaccount:th2:']
+assert pols['ambit-router-scale-only']['validations'][0]['expression'].endswith('object.spec.?replicas.orValue(0) <= 3)')
+comp=json.loads(var('ambit-component-accounts','components'))
+assert {'zz-agentgateway','agw-sa','toolhive-operator','th-sa'}<=set(comp) and 'default' not in comp, comp
+assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:agw-sa']" "workload accounts: release name, extra gateway namespaces, a numeric grants namespace and renamed subchart accounts"
+# With the front door the account of its gateway is protected as well; every ServiceAccount that the chart and its subcharts
+# render (with OAuth, the guard and MCP on) is in the list.
+WA_RENDER=$oa wa "assert json.loads(var('ambit-component-accounts','gatewayAccounts'))==['ambit','ambit-public']
+comp=set(json.loads(var('ambit-component-accounts','components')))
+sas={x['metadata']['name'] for x in docs if x['kind']=='ServiceAccount'}
+assert sas<=comp, sorted(sas-comp)" "workload accounts: every rendered ServiceAccount is a protected component account"
+# A release name that contains "agentgateway" gives the agentgateway account the release name itself (its fullname helper).
+WA_RENDER=$(helm template my-agentgateway charts/ambit -n ambit-system -f deploy/quickstart.yaml) wa "comp=set(json.loads(var('ambit-component-accounts','components')))
+sas={x['metadata']['name'] for x in docs if x['kind']=='ServiceAccount'}
+assert sas<=comp and 'my-agentgateway' in sas, sorted(sas-comp)
+assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:my-agentgateway']" "workload accounts: a release name that contains agentgateway"
+# Without an account made by the agentgateway chart, its controller runs as "default": that account makes the gateway workloads.
+WA_RENDER=$(helm template zz charts/ambit -n ambit-system -f deploy/quickstart.yaml --set agentgateway.serviceAccount.create=false) wa "comp=json.loads(var('ambit-component-accounts','components'))
+assert 'default' not in comp, comp
+assert json.loads(var('ambit-component-accounts','gatewayCreators'))==['system:serviceaccount:ambit-system:default']" "workload accounts: the agentgateway controller without its own account"
+# With Capture on, its account is covered too.
+WA_RENDER=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set capture.enabled=true --set evidence.enabled=true) wa "comp=set(json.loads(var('ambit-component-accounts','components')))
+sas={x['metadata']['name'] for x in docs if x['kind']=='ServiceAccount'}
+assert 'ambit-capture' in sas and sas<=comp, sorted(sas-comp)" "workload accounts: the Capture account is protected"
+# RBAC guard for the workload account policies: only these roles write to workload, pod, namespace, token or admission APIs. A new
+# role (or new rights on one of these APIs) must be reviewed against the policies, so this test fails until the list is changed.
+WA_RENDER=$oa wa "W={'create','update','patch','delete','deletecollection','*'}
+RES={'pods','pods/exec','pods/ephemeralcontainers','pods/attach','serviceaccounts/token','deployments','statefulsets','daemonsets','replicasets','replicationcontrollers','jobs','cronjobs','namespaces','validatingadmissionpolicies','validatingadmissionpolicybindings','validatingwebhookconfigurations','mutatingwebhookconfigurations','*'}
+got={}
+for d in docs:
+  if d['kind'] in ('Role','ClusterRole'):
+    for r in d.get('rules',[]):
+      v=set(r.get('verbs',[])); res=set(r.get('resources',[])); hit=sorted(res&RES)
+      if hit and (v&W or 'impersonate' in v): got.setdefault(d['metadata']['name'],[]).append((sorted(v),hit,r.get('apiGroups'),r.get('resourceNames')))
+want={'agentgateway-ambit-system-deployer','toolhive-operator-manager-role','ambit-controller','ambit-dex'}
+assert set(got)==want, sorted(got)
+assert got['ambit-controller']==[(['get','list','patch','watch'],['deployments'],['apps'],['ambit-router'])], got['ambit-controller']
+assert all(g[2]==['dex.coreos.com'] for g in got['ambit-dex']), got['ambit-dex']
+assert [g[1] for g in got['agentgateway-ambit-system-deployer']]==[['daemonsets','deployments']], got['agentgateway-ambit-system-deployer']" "workload accounts: only the agentgateway deployer, the ToolHive operator, the Ambit controller (the router, by name) and Dex have write rights on workload, pod, namespace or admission APIs"
 rm -f "$W2"
 echo "PASS chart"

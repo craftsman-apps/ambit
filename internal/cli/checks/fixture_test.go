@@ -79,9 +79,10 @@ var forbidden = apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}
 type fx struct {
 	kubeObjs, ctrlObjs []runtime.Object
 	helm               *fakeHelm
-	ctrlDenied         bool // every controller-runtime read is forbidden
-	kubeDenied         bool // every client-go call is forbidden
-	allowed            bool // SelfSubjectAccessReviews answer allowed
+	ctrlDenied         bool                                   // every controller-runtime read is forbidden
+	kubeDenied         bool                                   // every client-go call is forbidden
+	allowed            bool                                   // SelfSubjectAccessReviews answer allowed
+	deny               func(a authv1.ResourceAttributes) bool // ... except the ones that this function selects
 	minor              string
 	values             map[string]any // check -f
 	forward            http.HandlerFunc
@@ -102,7 +103,7 @@ func (f fx) env(t *testing.T) *Env {
 	cs.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &version.Info{Major: "1", Minor: minor, GitVersion: "v1." + minor + ".0"}
 	cs.PrependReactor("create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		r := a.(k8stesting.CreateAction).GetObject().(*authv1.SelfSubjectAccessReview).DeepCopy()
-		r.Status.Allowed = f.allowed
+		r.Status.Allowed = f.allowed && (f.deny == nil || !f.deny(*r.Spec.ResourceAttributes))
 		return true, r, nil
 	})
 	if f.kubeDenied {

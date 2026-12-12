@@ -23,7 +23,7 @@ spec:
         - name: console
           image: "{{ .Values.console.image.repository }}:{{ .Values.console.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.console.image.pullPolicy }}
-          ports: [{ name: http, containerPort: 8080 }, { name: broker, containerPort: 8082 }, { name: tools, containerPort: 8083 }{{ if .Values.evidence.enabled }}, { name: metrics, containerPort: 8084 }{{ end }}{{ if (.Values.oauth | default dict).enabled }}, { name: oauth, containerPort: 8085 }{{ end }}]
+          ports: [{ name: http, containerPort: 8080 }, { name: broker, containerPort: 8082 }, { name: tools, containerPort: 8083 }{{ if or .Values.evidence.enabled (.Values.notifications | default dict).enabled }}, { name: metrics, containerPort: 8084 }{{ end }}{{ if (.Values.oauth | default dict).enabled }}, { name: oauth, containerPort: 8085 }{{ end }}]
           env:
             - { name: AMBIT_PUBLIC_URL, value: {{ .Values.console.url | quote }} }
             {{- if (.Values.oauth | default dict).enabled }}
@@ -35,6 +35,15 @@ spec:
             # What the probe tokens of an emergency key rotation name (docs/oauth.md): the sign-in host and the MCP URL of the public route.
             - { name: AMBIT_OAUTH_ISSUER, value: {{ include "ambit.agents.tokenIssuer" . | quote }} }
             - { name: AMBIT_OAUTH_RESOURCE, value: {{ printf "https://%s/mcp" .Values.frontDoor.host | quote }} }
+            {{- end }}
+            {{- $capture := .Values.capture | default dict }}
+            {{- if $capture.enabled }}
+            - { name: AMBIT_CAPTURE_ENABLED, value: "true" }
+            - { name: AMBIT_CAPTURE_RETENTION, value: {{ $capture.retention | quote }} }
+            - { name: AMBIT_CAPTURE_MAX_RETENTION, value: {{ $capture.maxRetention | quote }} }
+            - { name: AMBIT_CAPTURE_MAX_WINDOW, value: {{ $capture.maxWindow | quote }} }
+            - { name: AMBIT_CAPTURE_MAX_ACTIVE, value: {{ $capture.maxActiveWindows | quote }} }
+            - { name: AMBIT_CAPTURE_MAX_BYTES_PER_WINDOW, value: {{ include "ambit.capture.bytes" ($capture.maxBytesPerWindow | default "2Gi") | quote }} }
             {{- end }}
             - { name: AMBIT_DEX_GRPC, value: "ambit-dex:5557" }
             # Dex inside the cluster: console.url may not resolve from a pod (on kind it is 127.0.0.1).
@@ -73,7 +82,7 @@ spec:
             - { name: AMBIT_EVIDENCE_EXPORTS, value: "true" }
             - { name: AMBIT_EVIDENCE_MAX_ROWS, value: {{ $exports.maxRows | default 5000000 | int64 | quote }} }
             - { name: AMBIT_EVIDENCE_MAX_DAYS, value: {{ $exports.maxDays | default 366 | int | quote }} }
-            - { name: AMBIT_EVIDENCE_RETENTION, value: {{ .Values.evidence.retention | default "8760h" | quote }} }
+            - { name: AMBIT_EVIDENCE_RETENTION, value: {{ include "ambit.evidence.retention" . | quote }} }
             - { name: AMBIT_VERSION, value: {{ .Chart.AppVersion | quote }} }
             {{- end }}
             - { name: AMBIT_KEYS_ENABLED, value: {{ .Values.apiKeys.enabled | quote }} }
@@ -111,13 +120,21 @@ spec:
             {{- if and .Values.llm.enabled .Values.routing.router.enabled }}
             - { name: AMBIT_MODEL_ROUTING, value: "true" }
             {{- end }}
+            {{- if (.Values.notifications | default dict).enabled }}
+            # Notifications (docs/notifications.md): the channel's address is a file from the Secret, never an env value.
+            - { name: AMBIT_NOTIFY_ENABLED, value: "true" }
+            - { name: AMBIT_NOTIFY_URL_FILE, value: /etc/ambit/notifications/url }
+            {{- /* No list at all (an upgrade that keeps old values) means every event; an empty list means none. */}}
+            - { name: AMBIT_NOTIFY_EVENTS, value: {{ if kindIs "slice" .Values.notifications.events }}{{ if .Values.notifications.events }}{{ join "," .Values.notifications.events | quote }}{{ else }}"-"{{ end }}{{ else }}""{{ end }} }
+            - { name: AMBIT_NOTIFY_RATE_PER_HOUR, value: {{ .Values.notifications.rateLimitPerHour | default 1 | quote }} }
+            {{- end }}
             {{- if .Values.evidence.enabled }}
             # MCP app requests and decisions go to otel_logs through the collector, like the gateway's records.
             - { name: AMBIT_OTLP_ENDPOINT, value: "ambit-otel-collector:4317" }
             - { name: AMBIT_CLICKHOUSE_ADDR, value: {{ include "ambit.clickhouse.http" . | quote }} }
             {{- if eq (toString $exports.enabled) "false" }}
             # The Usage summary table keeps each person's email and key ID for the raw records' retention (the exports block sets it too).
-            - { name: AMBIT_EVIDENCE_RETENTION, value: {{ .Values.evidence.retention | default "8760h" | quote }} }
+            - { name: AMBIT_EVIDENCE_RETENTION, value: {{ include "ambit.evidence.retention" . | quote }} }
             {{- end }}
             - { name: AMBIT_SUMMARY_RETENTION, value: {{ .Values.evidence.summaryRetention | default "26280h" | quote }} }
             {{- with (.Values.console.savings | default dict).referenceInputPricePerMillion }}
@@ -174,6 +191,9 @@ spec:
             {{- if .Values.console.caBundleSecret }}
             - { name: extra-ca, mountPath: /etc/ambit/ca, readOnly: true }
             {{- end }}
+            {{- if (.Values.notifications | default dict).enabled }}
+            - { name: notifications, mountPath: /etc/ambit/notifications, readOnly: true }
+            {{- end }}
             {{- if .Values.gitops.enabled }}
             - { name: github-app, mountPath: /etc/ambit/github, readOnly: true }
             {{- end }}
@@ -196,6 +216,11 @@ spec:
         {{- with .Values.console.caBundleSecret }}
         - name: extra-ca
           secret: { secretName: {{ . | quote }}, items: [{ key: ca.crt, path: ca.crt }] }
+        {{- end }}
+        {{- if (.Values.notifications | default dict).enabled }}
+        # Created by you (kubectl or External Secrets); the chart never holds the address.
+        - name: notifications
+          secret: { secretName: {{ required "notifications.webhook.existingSecret is required when notifications.enabled=true" (.Values.notifications.webhook | default dict).existingSecret | quote }}, items: [{ key: {{ (.Values.notifications.webhook | default dict).key | default "url" | quote }}, path: url }] }
         {{- end }}
         {{- if .Values.gitops.enabled }}
         # Created by you (kubectl or External Secrets); the chart never holds the key.

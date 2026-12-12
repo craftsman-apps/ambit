@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Drawer } from "@/components/drawer";
-import { ResizeHandle } from "@/components/resize-handle";
+import { ResizeHandle, WidthButtons } from "@/components/resize-handle";
 import { RowHint } from "@/components/detail";
 import { XIcon } from "@/components/icons";
 import { clamp, isNumber, useLayout, useStored } from "@/lib/panels";
@@ -51,6 +51,7 @@ export function SideLayout({ kind, label, side, open, onClose, phone = "below", 
         <aside aria-label={label} style={{ width: w }} className="relative shrink-0 border-l border-line bg-sunken p-5">
           <ResizeHandle label={`Resize ${label.toLowerCase()}`} value={w} min={min} max={limit()} grow={-1} className="-left-1"
             valueText={`${w} pixels`} onSize={(n) => setWidth(clamp(n, min, limit()))} onReset={() => setWidth(defaultWidth)} />
+          <WidthButtons label={label} value={w} min={min} max={limit()} onSize={(n) => setWidth(clamp(n, min, limit()))} onReset={() => setWidth(defaultWidth)} />
           {side}
         </aside>
       )}

@@ -36,10 +36,28 @@ spec:
 {{- end }}
 {{- if .Values.mcp.enabled }}
 ---
-# MCP servers run third-party code: only the gateway may call their proxies, so every call passes
-# token and tool checks. ambit-controller also calls them, only to read their tool lists. ambit-console calls
-# an image server with a bound connection (and only that), to read its tools with the reader's own token.
-# ToolHive's proxy pods may reach the server pods behind them (http transports).
+# MCP servers run third-party code. ToolHive makes two kinds of pods for an image server: the proxy pod and the pod that
+# runs the image (labels app and toolhive; no app.kubernetes.io/name: the admission policy ambit-mcpserver-proxy-accounts
+# does not let a proxy set it). This policy admits no pod to the pods that run an image. The network policy of each Server,
+# which ambit-controller creates (ambit-mcp-server-<name>), admits that server's own proxy pods. Network policies add up, so
+# no policy of the chart may admit proxy pods to these pods. It comes first, so that an upgrade closes these pods before the
+# next policy no longer selects them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ambit-mcp-servers-backends
+spec:
+  podSelector:
+    matchLabels: { toolhive: "true" }
+    matchExpressions: [{ key: app.kubernetes.io/name, operator: DoesNotExist }]
+  policyTypes: [Ingress]
+  ingress: []
+---
+# Only the gateway may call a proxy, so every call passes token and tool checks. ambit-controller also calls it, only to
+# read tool lists. ambit-console calls an image server with a bound connection (and only that), to read its tools with the
+# reader's own token. No other proxy pod may call it: a proxy reaches only the server pods of its own server. The policy
+# selects every ToolHive pod with an app.kubernetes.io/name (MCPServer proxies, and the pods of an MCPRemoteProxy or
+# VirtualMCPServer of your own); the one above selects the others. Together they select every ToolHive pod.
 # ponytail: ingress only; add egress limits per Server when a customer needs servers without internet.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -48,6 +66,7 @@ metadata:
 spec:
   podSelector:
     matchLabels: { toolhive: "true" }
+    matchExpressions: [{ key: app.kubernetes.io/name, operator: Exists }]
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -55,7 +74,6 @@ spec:
         - podSelector: { matchLabels: { app.kubernetes.io/name: ambit-controller } }
         - podSelector: { matchLabels: { app.kubernetes.io/name: ambit-console } }
       ports: [{ port: 8080 }]
-    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: mcpserver, toolhive: "true" } } }]
 {{- if (.Values.frontDoor | default dict).enabled }}
 ---
 # The public Gateway reaches only the servers an admin put on the front door (Server spec.frontDoor): ambit-controller

@@ -19,12 +19,44 @@ exporters:
     {{- end }}
     password: ${env:CLICKHOUSE_PASSWORD}
     logs_table_name: otel_logs
-    ttl: {{ .Values.evidence.retention }}
+    ttl: {{ include "ambit.evidence.retention" . }}
     create_schema: true
     # While ClickHouse refuses writes, failed batches wait here for a retry. Capped in bytes: unbounded,
     # this queue grew until the collector was killed at its memory limit (24-hour soak, 2026-10-01).
     sending_queue: { enabled: true, sizer: bytes, queue_size: 67108864 }
     retry_on_failure: { enabled: true }
+  {{- if include "ambit.export.enabled" . }}
+  {{- with .Values.evidence.export.otlp }}
+  # evidence.export.otlp (docs/audit.md): a copy of every record to the customer's own receiver, from its own pipeline (logs/export).
+  # Its own queue, capped in bytes: when the receiver is slow or down the queue fills and then drops new batches (counted in
+  # otelcol_exporter_enqueue_failed_log_records); it never blocks the pipeline that writes to ClickHouse.
+  {{ ternary "otlp" "otlphttp" (eq .protocol "grpc") }}/export:
+    endpoint: {{ .endpoint | quote }}
+    timeout: {{ .timeout }}
+    tls:
+      insecure: {{ .tls.insecure }}
+      {{- if .tls.caSecret }}
+      ca_file: /etc/ambit/export-ca/ca.crt
+      {{- end }}
+    {{- if .headers }}
+    headers:
+      {{- range $i, $h := .headers }}
+      {{ $h.name | quote }}: ${env:AMBIT_EXPORT_HEADER_{{ $i }}}
+      {{- end }}
+    {{- end }}
+    retry_on_failure:
+      enabled: true
+      initial_interval: {{ .retry.initialInterval }}
+      max_interval: {{ .retry.maxInterval }}
+      max_elapsed_time: {{ .retry.maxElapsedTime }}
+    sending_queue: { enabled: true, sizer: bytes, queue_size: {{ .queueBytes | int64 }}, block_on_overflow: false }
+  {{- end }}
+  {{- end }}
+{{- if include "ambit.export.enabled" . }}
+connectors:
+  # Copies each batch into the export pipeline. That pipeline changes only its copy (the allow-list below).
+  forward/export: {}
+{{- end }}
 extensions:
   # Answers 200 only after every pipeline started: the exporter created otel_logs and the receiver listens.
   health_check: { endpoint: 0.0.0.0:13133 }
@@ -32,6 +64,58 @@ processors:
   # Refuses new logs (the gateway sees the export fail) before the container's memory limit is reached.
   memory_limiter: { check_interval: 1s, limit_percentage: 75, spike_limit_percentage: 20 }
   batch: { timeout: 2s }
+  # The session IDs are client-chosen text: only a hash of each reaches
+  # ClickHouse. The gateway makes the hash itself (access-log policy): the first 16 hex characters of SHA-256, no salt (a salt
+  # needs a Secret and would change every hash at an upgrade). The first statement of each pair hashes a text that is not 16
+  # lowercase hex characters yet, which is a raw value from an older gateway policy (during an upgrade): a hash is never hashed
+  # twice, so the hash stays the one that `shasum` gives. Fail closed: the second statement of each pair deletes the
+  # attribute when it is not a text of 16 lowercase hex characters, so an empty value or a value that is not text never stays.
+  # (A raw ID that is itself 16 lowercase hex characters stays as it is.) error_mode ignore: a failing statement never drops the
+  # record. mcp.session.id is the gateway's own raw field, which the access-log policy removes; it is hashed here too, for the
+  # time an older gateway policy is still in force.
+  transform/session:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          {{- range $k := list "ambit.session.client" "ambit.session.mcp" "mcp.session.id" }}
+          - 'set(log.attributes["{{ $k }}"], Substring(SHA256(log.attributes["{{ $k }}"]), 0, 16)) where IsString(log.attributes["{{ $k }}"]) and log.attributes["{{ $k }}"] != "" and not IsMatch(log.attributes["{{ $k }}"], "^[0-9a-f]{16}$")'
+          - 'delete_key(log.attributes, "{{ $k }}") where log.attributes["{{ $k }}"] != nil and (not IsString(log.attributes["{{ $k }}"]) or not IsMatch(log.attributes["{{ $k }}"], "^[0-9a-f]{16}$"))'
+          {{- end }}
+{{- if include "ambit.export.enabled" . }}
+  {{- $f := .Files.Get "files/otel-export-fields.yaml" | fromYaml }}
+  # The allow-list of evidence.export.otlp (files/otel-export-fields.yaml, docs/audit.md): of the copy that is exported, every
+  # attribute not named is removed, at every level: the record, the resource and the scope. The body is emptied. ClickHouse gets
+  # its records from the other pipeline and is not changed. error_mode propagate: a statement that fails drops the batch from the
+  # export (never sends it unfiltered).
+  transform/export:
+    error_mode: propagate
+    # The resource and scope groups run for every resource and scope, also one that holds no log record.
+    log_statements:
+      - context: resource
+        statements:
+          - keep_keys(resource.attributes, {{ toJson $f.resource }})
+          {{- range $k := $f.resource }}
+          - 'delete_key(resource.attributes, "{{ $k }}") where IsMap(resource.attributes["{{ $k }}"])'
+          {{- end }}
+      - context: scope
+        statements:
+          - keep_keys(scope.attributes, [])
+      - context: log
+        statements:
+          - keep_keys(log.attributes, {{ toJson $f.attributes }})
+          # keep_keys looks at the top level only: a value that is a map could hold anything under an allowed name, so it is removed.
+          {{- range $k := $f.attributes }}
+          - 'delete_key(log.attributes, "{{ $k }}") where IsMap(log.attributes["{{ $k }}"])'
+          {{- end }}
+          - set(log.body, "")
+  # Starts to refuse the export copy at 50% of the container's memory as heap (the main limiter: 55%), to lower the risk that a full
+  # export queue makes the main memory_limiter refuse the gateway's records. It does not guarantee it: both sample once a second.
+  memory_limiter/export: { check_interval: 1s, limit_percentage: 60, spike_limit_percentage: 10 }
+  # Smaller batches for the export, so that its queue holds many of them and drops only a few when full (the first batch processor
+  # makes batches of up to 8,192 records, a few MiB each).
+  batch/export: { send_batch_size: 512, send_batch_max_size: 1024, timeout: 2s }
+{{- end }}
 service:
   extensions: [health_check]
   # The collector's own metrics (records sent, failed, refused) for Prometheus; alerts.enabled scrapes them.
@@ -40,4 +124,9 @@ service:
       readers:
         - pull: { exporter: { prometheus: { host: 0.0.0.0, port: 8888 } } }
   pipelines:
-    logs: { receivers: [otlp], processors: [memory_limiter, batch], exporters: [clickhouse] }
+    {{- if include "ambit.export.enabled" . }}
+    logs: { receivers: [otlp], processors: [memory_limiter, transform/session, batch], exporters: [clickhouse, forward/export] }
+    logs/export: { receivers: [forward/export], processors: [memory_limiter/export, transform/export, batch/export], exporters: [{{ ternary "otlp" "otlphttp" (eq .Values.evidence.export.otlp.protocol "grpc") }}/export] }
+    {{- else }}
+    logs: { receivers: [otlp], processors: [memory_limiter, transform/session, batch], exporters: [clickhouse] }
+    {{- end }}

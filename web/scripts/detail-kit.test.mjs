@@ -21,6 +21,7 @@ test("the state texts say what is wrong in plain words", () => {
   assert.equal(notFoundText("model", "z-ai-glm-5-3"), "There is no model named z-ai-glm-5-3. It may have been deleted.");
   assert.equal(notFoundText("server", "github"), "There is no MCP server named github. It may have been deleted.");
   assert.equal(deletedText("model"), "This model was deleted. Its actions are off.");
+  assert.equal(notFoundText("session", "release-bot"), "There is no session named release-bot. It may have been deleted."); // the Sessions replay is a detail page too (issue 766)
   assert.equal(forbiddenText("budgets"), "Only admins can see budgets.");
   assert.equal(forbiddenKindText("model"), "Only admins can see the models.");
   assert.equal(forbiddenKindText("agent"), "You can see only the agents you own. Admins can see every agent."); // a person sees their own agents

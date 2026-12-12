@@ -245,7 +245,7 @@ Without flags it first prints the summary (see [ambit status](#ambit-status)), t
 | ID | Group | Check | Source |
 |---|---|---|---|
 | R1 | pre | Kubernetes 1.30 or later | live objects |
-| R2 | pre | you can create what an install creates: CRDs, namespaces, ClusterRoles, ClusterRoleBindings, ValidatingAdmissionPolicies and their bindings, and Deployments, Secrets, Services, ServiceAccounts, Roles and RoleBindings in the namespace | live objects |
+| R2 | pre | you can create what an install creates: CRDs, namespaces (and the right to label the release namespace, asked only when it has no Pod Security label), ClusterRoles, ClusterRoleBindings, ValidatingAdmissionPolicies and their bindings, and Deployments, Secrets, Services, ServiceAccounts, Roles and RoleBindings in the namespace | live objects |
 | R3 | pre | which of the releases `ambit-crds` and `ambit` are installed, and their versions | live objects |
 | R4 | pre | a default StorageClass when the chart's own ClickHouse is on | values (`-f`), live objects |
 | R5 | pre | the TLS Secret named in `gateway.tls.certificateSecret` exists | values (`-f`), live objects |
@@ -263,6 +263,8 @@ Without flags it first prints the summary (see [ambit status](#ambit-status)), t
 | H6 | health | the chart's ClickHouse answers a ping when evidence is on (active: port-forward); a warning when `evidence.enabled` is false, because then no request is recorded durably, refused ones too | values, live objects |
 | H7 | health | every Model, Server and AccessRule is Ready | live objects |
 | H8 | health | with `--deep`: each Ready model answers a test call | live objects |
+| H9 | health | the chart's ClickHouse volume will not fill before `evidence.retention` ends. A warning names the days until it is full ("the disk fills in 41 days; retention is 365 days") and the two settings to change. It uses the current fill of the volume and the net growth: the mean size of the last 7 full days of audit data (fewer when there is less history), less the days that expire. The retention is the one the table `otel_logs` really has (the collector sets it when it creates the table). It is `n/a` (`-`) without `pods/exec`, with less than 2 full days of data, with `evidence.enabled` false or with an external ClickHouse (the CLI cannot read that disk: watch the storage of the service). A warning does not change the exit code | values, one `SELECT` in the ClickHouse pod |
+| H10 | health | no `Server` that runs from an image and speaks `streamable-http` or `sse` has a name that ends in `-proxy` or `-headless` (the policy `ambit-mcpserver-proxy-accounts` refuses its Services, so it does not start). A failure names the servers; see [Upgrading](upgrading.md#servers-with-a-name-that-ends-in--proxy-or--headless) | live objects |
 | P1 | production | `gateway.replicas` is 2 or more, with a PodDisruptionBudget and 2 Ready replicas | values, PDB, Deployment |
 | P2 | production | `bootstrapAdmin.enabled` is false | values |
 | P3 | production | HTTPS: `console.url` uses HTTPS, `gateway.tls` is set, the certificate covers the hosts and is valid for 14 more days | values, Secret (certificate only) |
@@ -275,10 +277,11 @@ Without flags it first prints the summary (see [ambit status](#ambit-status)), t
 | P10 | production | every Model's credentials are in an existing Secret, or in the gateway's cloud identity | objects, Secret existence, values |
 | P11 | production | `access.mode` is `enforce` (audit-only mode is a warning, with the days since `modeSince`); with `--deep` in audit mode, it fails when a test call's audit record does not reach the store. A line under it counts the audit-mode call records of the last 24 hours with a missing or failed mark (a warning above 0). While a mode switch or rules change is not active, another line (a warning) names the object agentgateway rejected, the gateway's reason and the next step | values, `ambit-access-mode`, collector metrics; the line reads ClickHouse |
 | P12 | production | an AccessRule's `users` match verified emails only: a warning when `accessRules.usersRequireVerifiedEmail` is false | values |
+| P13 | production | the release namespace has a Pod Security level (`pod-security.kubernetes.io/enforce`); a warning when it has none or `privileged` | Namespace |
 
 ### Permissions
 
-`ambit check` needs read access (`get`, `list`) to the Ambit objects (Models, Servers, AccessRules), Deployments, Pods, PodDisruptionBudgets and StorageClasses in the namespace, to CustomResourceDefinitions, and `get` on Secrets in the namespace: Helm keeps the release values in Secrets, P3 reads the TLS certificate, and P10 checks that each credentials Secret exists (without reading its values). The active checks need `create` on `pods/portforward`: the health probes, and P4 and P11 with `--deep`, which read the collector's metrics on port 8888 (one test call serves both). The mark-missing line under P11 needs `create` on `pods/exec` in the ClickHouse pod: it runs one `SELECT` there with the pod's own credentials, so the CLI never reads the ClickHouse password. With an external ClickHouse, or without that permission, the line is `?`; the Audit page shows the same count. R2 uses SelfSubjectAccessReviews, which every signed-in user may create. Without a permission, the check is `?` and names what is missing, for example `cannot get secrets in ambit-system`.
+`ambit check` needs read access (`get`, `list`) to the Ambit objects (Models, Servers, AccessRules), Deployments, Pods, PodDisruptionBudgets and StorageClasses in the namespace, to CustomResourceDefinitions, and `get` on Secrets in the namespace: Helm keeps the release values in Secrets, P3 reads the TLS certificate, and P10 checks that each credentials Secret exists (without reading its values). The active checks need `create` on `pods/portforward`: the health probes, and P4 and P11 with `--deep`, which read the collector's metrics on port 8888 (one test call serves both). H9 and the mark-missing line under P11 need `create` on `pods/exec` in the ClickHouse pod: each runs one read-only `SELECT` there (H9 reads `system.disks` and `system.parts`) with the pod's own credentials, so the CLI never reads the ClickHouse password. Without that right the line is `?` and H9 is `-` (not checked, "needs pods/exec"): H9 is never `?` for this, so `--fail-on-unknown` stays at 0 because of it. With an external ClickHouse the CLI does not reach it: the line is `?` and the Audit page shows the same count, and H9 is `-`. R2 uses SelfSubjectAccessReviews, which every signed-in user may create. Without a permission, the check is `?` and names what is missing, for example `cannot get secrets in ambit-system`.
 
 ## ambit status
 
@@ -288,7 +291,7 @@ Prints what this Ambit is and how it is set, on one screen. It is `ambit check -
 Cluster
   context prod-eu (https://1.2.3.4:6443), namespace ambit-system: reachable
 Versions
-  ambit CLI 0.7.1
+  ambit CLI 0.8.0
   installed: ambit 0.6.0, ambit-crds 0.6.0 (deployed)
   the cluster runs an older version than this CLI: run ambit upgrade
 Components: 7 of 8 ready
@@ -411,7 +414,7 @@ Steps, each printed as one line with its duration:
 2. **Preflight.** The checks R1, R2, R4 and R5 of `ambit check --pre` (R5 is skipped when `--secret-file` writes the TLS Secret), and both charts render with your values. It stops (exit 1) when a Helm release of chart `ambit` or `ambit-crds` exists in any namespace (`use ambit upgrade`), also one left in `pending-install` or `pending-upgrade`. Without `list` on Secrets in all namespaces it checks the target namespace only, and says so. It also stops when the Deployment `ambit-console` exists without a Helm release: Ambit was installed by Argo CD or another tool, so change it there.
 3. **Secrets** from `--secret-file`.
 4. **Dependency CRDs**, by server-side apply with the field manager `ambit-cli`. A CRD that does not exist is created. A Gateway API CRD with a newer `gateway.networking.k8s.io/bundle-version` on the cluster is left alone, with a warning (another product, such as a service mesh, may own it). A Gateway API CRD with an older version, and an agentgateway or ToolHive CRD that differs from the one this CLI needs (found by a server-side dry run), is listed, and the CLI asks `Update these <n> CRDs? [y/N]`; `--yes` updates them. The answer `n` stops the install before anything is written.
-5. **Charts** `ambit-crds`, then `ambit`, exactly as `helm install` would install them (client-side apply, Helm's Secret storage), so Helm 3 and Helm 4 can read, upgrade and roll them back. A release left pending is never changed on its own.
+5. **Charts** `ambit-crds`, then `ambit`, exactly as `helm install` would install them (client-side apply, Helm's Secret storage), so Helm 3 and Helm 4 can read, upgrade and roll them back. A release left pending is never changed on its own. Between the two, the release namespace gets the label `pod-security.kubernetes.io/enforce=baseline` (printed as `Namespace <namespace>: Pod Security level baseline`), unless it already has that label with any value. The step also lists the running pods that the level would refuse. `ambit upgrade` and `ambit local up` do the same. See [Pod Security and service accounts](install.md#pod-security-and-service-accounts).
 6. **Wait** for the workloads, with progress every 10 seconds.
 7. **Production checks**, the production group of `ambit check`. All pass: exit 0. Any fails: the failures are printed and the exit code is 3 (Ambit is installed and working; the setup is not production-ready yet).
 

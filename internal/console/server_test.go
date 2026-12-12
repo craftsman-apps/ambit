@@ -187,6 +187,10 @@ func TestUnauthenticatedAccess(t *testing.T) {
 	if r := get(t, c, ts.URL+"/servers/github"); r.StatusCode != http.StatusFound {
 		t.Errorf("deep link: got %d, want 302", r.StatusCode)
 	}
+	// A session's address ends with its start time, which has a dot (fractions of a second): it is a page, not a build file.
+	if r := get(t, c, ts.URL+"/sessions/agent-run/cmVsZWFzZS1ib3Q/2026-12-07T09:14:05.007123456Z"); r.StatusCode != http.StatusFound {
+		t.Errorf("session replay address: got %d, want 302", r.StatusCode)
+	}
 	if r := get(t, c, ts.URL+"/api/me"); r.StatusCode != http.StatusUnauthorized {
 		t.Errorf("GET /api/me: got %d, want 401", r.StatusCode)
 	}

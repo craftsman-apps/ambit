@@ -5,7 +5,7 @@ description: "Connect a Copilot Studio agent to the MCP servers on Ambit's publi
 
 # Copilot Studio with Ambit's MCP tools (API key)
 
-**Request shape tested; not yet tested with a live account.** The test `test/stepplatforms.sh` sends the request that this page describes to the public front door of a test cluster. It does not use Copilot Studio's own service, so how Copilot Studio behaves is not verified (see [What is not verified](#what-is-not-verified)). The [public front door](../../front-door.md) and agents are experimental in 0.7.x.
+**Request shape tested; not yet tested with a live account.** The test `test/stepplatforms.sh` sends the request that this page describes to the public front door of a test cluster. It does not use Copilot Studio's own service, so how Copilot Studio behaves is not verified (see [What is not verified](#what-is-not-verified)). The [public front door](../../front-door.md) and agents are experimental in 0.8.x.
 
 A Copilot Studio agent runs on Microsoft's service, so it reaches Ambit through the [public front door](../../front-door.md). Copilot Studio asks **each user** for the API key when the user first uses the connection. So each user makes **their own agent** in Ambit and enters its key. This is not delegation: every key acts for its own owner only.
 

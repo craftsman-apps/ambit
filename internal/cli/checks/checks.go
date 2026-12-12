@@ -57,12 +57,12 @@ var Catalogue = []Check{
 	{"R4", GroupPre, r4StorageClass}, {"R5", GroupPre, r5TLSSecret}, {"R6", GroupPre, r6ThirdPartyCRDs},
 	{"H1", GroupHealth, h1Releases}, {"H2", GroupHealth, h2CRDs}, {"H3", GroupHealth, h3Pods},
 	{"H4", GroupHealth, h4Gateway}, {"H5", GroupHealth, h5Dex}, {"H6", GroupHealth, h6ClickHouse},
-	{"H7", GroupHealth, h7Objects}, {"H8", GroupHealth, h8Models},
+	{"H7", GroupHealth, h7Objects}, {"H8", GroupHealth, h8Models}, {"H9", GroupHealth, h9Disk}, {"H10", GroupHealth, h10ServerNames},
 	{"P1", GroupProduction, p1Gateway}, {"P2", GroupProduction, p2Bootstrap}, {"P3", GroupProduction, p3TLS},
 	{"P4", GroupProduction, p4Evidence}, {"P5", GroupProduction, p5Limits}, {"P6", GroupProduction, p6Valkey},
 	{"P7", GroupProduction, p7Protection}, {"P8", GroupProduction, p8Alerts}, {"P9", GroupProduction, p9Console},
 	{"P10", GroupProduction, p10Credentials}, {"P11", GroupProduction, p11AuditMode},
-	{"P12", GroupProduction, p12VerifiedEmail},
+	{"P12", GroupProduction, p12VerifiedEmail}, {"P13", GroupProduction, p13PodSecurity},
 }
 
 // Run runs the checks of the given groups. A check that panics becomes an unknown result, so `ambit check`

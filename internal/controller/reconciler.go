@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/capture"
 	"github.com/craftsman-apps/ambit/internal/pricing"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -39,10 +40,11 @@ var (
 	AgentgatewayBackendGVK = schema.GroupVersionKind{Group: "agentgateway.dev", Version: "v1alpha1", Kind: "AgentgatewayBackend"}
 	AgentgatewayPolicyGVK  = schema.GroupVersionKind{Group: "agentgateway.dev", Version: "v1alpha1", Kind: "AgentgatewayPolicy"}
 	MCPServerGVK           = schema.GroupVersionKind{Group: "toolhive.stacklok.dev", Version: "v1beta1", Kind: "MCPServer"}
+	NetworkPolicyGVK       = schema.GroupVersionKind{Group: "networking.k8s.io", Version: "v1", Kind: "NetworkPolicy"}
 )
 
 // Every kind the controller generates; each is watched so manual edits are reverted.
-var generatedGVKs = []schema.GroupVersionKind{AgentgatewayModelGVK, MCPServerGVK, AgentgatewayBackendGVK, AgentgatewayPolicyGVK}
+var generatedGVKs = []schema.GroupVersionKind{AgentgatewayModelGVK, MCPServerGVK, AgentgatewayBackendGVK, AgentgatewayPolicyGVK, NetworkPolicyGVK}
 
 const fieldOwner = client.FieldOwner("ambit-controller")
 
@@ -86,6 +88,8 @@ type Reconciler struct {
 	Snapshots *Snapshots
 	// AppRemovals records each deleted Server (MCP app removal) in otel_logs; nil: off (no evidence store).
 	AppRemovals *AppRemovals
+	// Capture is capture.* of the chart; the zero value turns it off.
+	Capture CaptureConfig
 
 	passRules        []v1.AccessRule             // the AccessRules this pass compiled (single worker, no lock)
 	watchRevocations bool                        // this pass enforces: a removed or narrowed rule ends its waits (revocation.go)
@@ -95,6 +99,10 @@ type Reconciler struct {
 	gateRetry        time.Duration               // the last wait before trying a stopped change again
 	refusal          *refusalStatic              // what the refusal fields are made of besides the lists (set by every pass)
 	accessLog        *logState                   // the mode and rules version ambit-access-log was last written with
+	captureNext      time.Time                   // the next start or end of a capture window, as this pass read them (single worker, no lock)
+	captureAttach    captureAttachState          // how long agentgateway has had to attach the TLS policy of ambit-capture (single worker, no lock)
+	captureReport    *capture.State              // which windows in force are in the filter, as the last captureBlockFor saw it; nil: not computed
+	captureSent      string                      // the state last published in the ConfigMap, without its time ("" before the first)
 	deletions        func(context.Context) error // this pass's deletions of objects no longer generated; urgent runs them
 }
 
@@ -278,6 +286,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&v1.Budget{}, all, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&v1.ModelRouter{}, all, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&v1.Connection{}, all, builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+	if r.Capture.Enabled { // every change counts, status too: the console starts and stops a window by its status
+		b = b.Watches(&v1.CaptureWindow{}, all)
+	}
 	if r.Classifier.Deployment != "" { // availability of ambit-router sets classifierState
 		b = b.Watches(&appsv1.Deployment{}, all)
 	}
@@ -304,7 +315,7 @@ func (r *Reconciler) recordServerRemoval(next handler.EventHandler) handler.Even
 	}
 }
 
-func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
+func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
 	logger := log.FromContext(ctx)
 	var models v1.ModelList
 	var servers v1.ServerList
@@ -501,7 +512,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		// The lists are written again at once only when the rules in force are these (else the steps of the change write the policy,
 		// with the version of the new rules).
 		same := published.Data["mode"] == mode && published.Data["rulesVersion"] == version
-		r.accessLog = &logState{mode: published.Data["mode"], rulesVersion: published.Data["rulesVersion"], listsKnown: same, listsUnread: same}
+		r.accessLog = &logState{mode: published.Data["mode"], rulesVersion: published.Data["rulesVersion"], listsKnown: same, listsUnread: same, captureFP: captureFPUnknown}
 		if published.Data["mode"] == "audit" { // the current rules' fields: the published ones are not kept
 			r.accessLog.fields = fields
 		}
@@ -933,7 +944,10 @@ func (r *Reconciler) applyAll(ctx context.Context, objs []*unstructured.Unstruct
 				conds[owner] = c
 			}
 		case "MCPServer":
-			conds[owner] = mcpServerCondition(current)
+			// A failure to write the Server's network policy (applied just before) stays: ToolHive's verdict must not hide it.
+			if c := conds[owner]; c.Reason != "ApplyFailed" && c.Reason != "NameConflict" {
+				conds[owner] = mcpServerCondition(current)
+			}
 		}
 	}
 	return applyFailed, written, nil

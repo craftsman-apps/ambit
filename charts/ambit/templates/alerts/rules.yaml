@@ -62,6 +62,68 @@ spec:
             description: "limits.failureMode is FailOpen: requests pass uncounted until it is back."
             {{- end }}
         {{- end }}
+        {{- if (.Values.capture | default dict).enabled }}
+        - alert: AmbitCaptureWindowNearLimit
+          expr: max by (namespace, window) (ambit_capture_window_fill_ratio{namespace="{{ $ns }}"}) >= 0.8
+          labels: { severity: warning }
+          annotations:
+            summary: "Capture window {{`{{ $labels.window }}`}} holds {{`{{ $value | humanizePercentage }}`}} of capture.maxBytesPerWindow"
+            description: "The console stops the window at 100 %. Stop it yourself, or raise capture.maxBytesPerWindow in the chart values and start a new window."
+        - alert: AmbitCaptureNotCapturing
+          # A window is Active but the gateway has no tracing block for it, so nothing is captured. The controller says why in its log.
+          expr: max by (namespace) (ambit_capture_tls_policy_ready{namespace="{{ $ns }}"}) == 0
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "Capture windows are active but the gateway sends no content to ambit-capture"
+            description: "The controller writes the tracing block only while the TLS policy ambit-capture-tls is accepted and attached by agentgateway. Read why: kubectl -n {{ $ns }} logs deploy/ambit-controller | grep -E 'no tracing block|did not attach'"
+        - alert: AmbitCaptureWindowsNotApplied
+          expr: max by (namespace) (ambit_capture_windows_not_applied{namespace="{{ $ns }}"}) > 0
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{`{{ $value | printf \"%.0f\" }}`}} active capture windows are not applied by the controller"
+            description: "Calls in those windows are not captured. Read why: kubectl -n {{ $ns }} logs deploy/ambit-controller | grep capture"
+        - alert: AmbitCaptureCallsLost
+          # The audit record of a call in scope carries the mark, and its span never reached the capture table. agentgateway counts no
+          # failed or dropped spans, so the console counts them (docs/concepts.md, Sessions and Capture).
+          expr: delta(ambit_capture_lost_calls{namespace="{{ $ns }}"}[15m]) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "Capture window {{`{{ $labels.window }}`}} lost the content of {{`{{ $value | printf \"%.0f\" }}`}} more calls in 15 minutes"
+            description: "The calls happened and are in the audit trail; their content was not stored. Read why: kubectl -n {{ $ns }} logs deploy/ambit-capture, and the ambit_capture_spans_dropped_total reasons."
+        - alert: AmbitCaptureWriteFailing
+          expr: sum by (namespace, pod) (increase(ambit_capture_write_errors_total{namespace="{{ $ns }}"}[10m])) > 0
+          labels: { severity: critical }
+          annotations:
+            summary: "ambit-capture could not write to ClickHouse in the last 10 minutes; the content of those calls is lost"
+            description: "Calls are not slowed and the audit trail is not affected. Check ClickHouse and the user ambit_capture: kubectl -n {{ $ns }} logs deploy/ambit-capture"
+        - alert: AmbitCaptureOverloaded
+          expr: sum by (namespace, pod) (increase(ambit_capture_spans_dropped_total{namespace="{{ $ns }}", reason="overloaded"}[10m])) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "ambit-capture dropped {{`{{ $value | printf \"%.0f\" }}`}} spans in 10 minutes because it could not keep up"
+            description: "Raise capture.memoryLimitMiB, or narrow the windows. Masking with Presidio that answers slowly is the usual cause."
+        - alert: AmbitCaptureMaskingFailed
+          expr: sum by (namespace, pod) (increase(ambit_capture_texts_not_stored_total{namespace="{{ $ns }}", reason="masking failed"}[10m])) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "ambit-capture did not store {{`{{ $value | printf \"%.0f\" }}`}} texts in 10 minutes because masking failed"
+            description: "A text that cannot be masked is never stored (the step says \"content not stored: masking failed\"). Check Presidio (protection.presidio) if it is set."
+        {{- end }}
+        {{- if (.Values.notifications | default dict).enabled }}
+        - alert: AmbitConsoleNotifyFailing
+          # A failed try or a dropped message in the last hour, and no message sent in that hour. A webhook that was removed
+          # answers 403, 404 or 410; those answers are one try each (they are not tried again), so the alert counts messages, not tries.
+          expr: |
+            (sum by (namespace, pod) (increase(ambit_console_notify_total{namespace="{{ $ns }}", result=~"failed|dropped"}[1h])) > 0)
+              unless
+            (sum by (namespace, pod) (increase(ambit_console_notify_total{namespace="{{ $ns }}", result="sent"}[1h])) > 0)
+          labels: { severity: warning }
+          annotations:
+            summary: "The console could not deliver notification messages in the last hour (failed tries and lost messages: {{`{{ $value | printf \"%.0f\" }}`}}, messages sent: 0)"
+            description: "The channel in notifications.webhook gets no messages, so nobody sees what waits for an admin or what capture does. The events themselves are in the console and the Audit page. Read why: Settings → Dependencies (Notifications: last failure) or kubectl -n {{ $ns }} logs deploy/ambit-console | grep 'notification not delivered'. An answer of 403, 404 or 410 usually means the webhook was removed: check the address in the Secret and that the receiver is reachable from the cluster."
+        {{- end }}
         {{- if .Values.evidence.enabled }}
         - alert: AmbitAuditLogsDropped
           expr: |
@@ -207,6 +269,20 @@ spec:
   selector: { matchLabels: { app.kubernetes.io/name: ambit-guard } }
   podMetricsEndpoints: [{ port: health }]
 {{- end }}
+{{- if and (.Values.notifications | default dict).enabled (not .Values.evidence.enabled) }}
+---
+# The console's /metrics (ambit_console_notify_total), on its metrics port.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ambit-console
+  {{- with .Values.alerts.labels }}
+  labels: {{ toJson . }}
+  {{- end }}
+spec:
+  selector: { matchLabels: { app.kubernetes.io/name: ambit-console } }
+  podMetricsEndpoints: [{ port: metrics }]
+{{- end }}
 {{- if .Values.evidence.enabled }}
 ---
 # The console's /metrics (ambit_console_audit_send_failures_total), on its metrics port.
@@ -257,5 +333,18 @@ metadata:
 spec:
   selector: { matchLabels: { app.kubernetes.io/name: ambit-otel-collector } }
   podMetricsEndpoints: [{ port: metrics }]
+{{- if (.Values.capture | default dict).enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ambit-capture
+  {{- with .Values.alerts.labels }}
+  labels: {{ toJson . }}
+  {{- end }}
+spec:
+  selector: { matchLabels: { app.kubernetes.io/name: ambit-capture } }
+  podMetricsEndpoints: [{ port: metrics }]
+{{- end }}
 {{- end }}
 {{- end }}

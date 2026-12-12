@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRootRoute, createRoute, createRouter, Outlet, redirect, RouterProvider } from "@tanstack/react-router";
 import { ApiError } from "@/api";
+import { SessionsNavProvider } from "@/components/sessions-nav";
 import { LoginPage } from "@/routes/login";
 import { HomePage } from "@/routes/home";
 import { AccessRulesPage } from "@/routes/access-rules";
@@ -20,6 +21,8 @@ import { AppsPage } from "@/routes/apps";
 import { AppPresetPage } from "@/routes/app-preset";
 import { AuditPage, auditSearch } from "@/routes/audit";
 import { UsagePage } from "@/routes/usage";
+import { SessionsPage } from "@/routes/sessions";
+import { SessionReplayPage } from "@/routes/session-replay";
 import { usageSearch } from "@/lib/usage";
 import { watchSession } from "@/lib/session";
 import { SavingsPage } from "@/routes/savings";
@@ -33,6 +36,7 @@ import { AgentsPage } from "@/routes/agents";
 import { AgentPage } from "@/routes/agent-detail";
 import { AgentEditPage } from "@/routes/agent-edit";
 import { SettingsKeysPage } from "@/routes/settings-keys";
+import { CapturePage, CaptureWindowPage } from "@/routes/capture";
 import { ServiceAccountsPage } from "@/routes/service-accounts";
 import { ServiceAccountPage } from "@/routes/service-account-detail";
 import "@fontsource/ibm-plex-sans/400.css";
@@ -86,6 +90,8 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/connections", component: ConnectionsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/offboarding", component: OffboardingPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/evidence", component: EvidencePage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/settings/capture", component: CapturePage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/settings/capture/$name", component: CaptureWindowPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/apps", component: AppsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/apps/add/$id", component: AppPresetPage }),
   // A key's page is /keys/<key ID>. An old link /keys?key=<key ID> goes there. The console never takes a key in an address: a value that is
@@ -122,6 +128,17 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/audit", component: AuditPage,
     validateSearch: auditSearch,
   }),
+  // The Sessions list keeps its choices in the address (period, by, outcome, q, page; and server, tool, model, reason, from, to when a card row opens it). A session's address is /sessions/<group>/<value>/<start>:
+  // the value is base64url text (never a key), and ?all=0 switches off "Show all calls of this agent in this time". Pasted into tickets, so it stays valid.
+  createRoute({
+    getParentRoute: () => rootRoute, path: "/sessions", component: SessionsPage,
+    validateSearch: (s: Record<string, unknown>): { period?: string; by?: string; outcome?: string; q?: string; page?: string; server?: string; tool?: string; model?: string; reason?: string; from?: string; to?: string } =>
+      Object.fromEntries(["period", "by", "outcome", "q", "page", "server", "tool", "model", "reason", "from", "to"].map((k) => [k, typeof s[k] === "string" ? s[k] : undefined])),
+  }),
+  createRoute({
+    getParentRoute: () => rootRoute, path: "/sessions/$group/$value/$start", component: SessionReplayPage,
+    validateSearch: (s: Record<string, unknown>): { all?: string } => ({ all: typeof s.all === "string" ? s.all : undefined }),
+  }),
   createRoute({ getParentRoute: () => rootRoute, path: "/usage", component: UsagePage, validateSearch: usageSearch }),
   createRoute({ getParentRoute: () => rootRoute, path: "/savings", component: SavingsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/budgets", component: BudgetsPage }),
@@ -142,7 +159,9 @@ declare module "@tanstack/react-router" {
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <SessionsNavProvider>
+        <RouterProvider router={router} />
+      </SessionsNavProvider>
     </QueryClientProvider>
   </StrictMode>,
 );

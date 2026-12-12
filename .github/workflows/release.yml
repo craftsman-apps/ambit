@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     # contents: the GitHub release and its files. id-token: keyless cosign signatures of the image (Sigstore).
     permissions: { contents: write, packages: write, id-token: write }
+    # The digest of the image index that this job pushed; supply-chain-check checks that image, not a tag.
+    outputs: { digest: "${{ steps.image.outputs.digest }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 }
@@ -136,7 +138,7 @@ jobs:
         if: ${{ contains(github.ref_name, '-') }}
         run: |
           echo "::notice::${GITHUB_REF_NAME} is a prerelease (the tag has a '-'): no Homebrew formula, and the cli-channels job (Homebrew and npm) is skipped."
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ !contains(github.ref_name, '-') }}
         with: { node-version: 26 }
       # The formula installs the prebuilt binary from this release's archives, pinned by sha256 (ruling S6). This only
@@ -149,11 +151,13 @@ jobs:
   # The release check for the supply-chain files (docs/maintainers/release-checklist.md, step 4). It fails when an SBOM or an
   # attestation is missing, and cli-channels waits for it, so no channel is written from an incomplete release.
   supply-chain-check:
-    needs: cli
+    # publish is listed because a job reads needs.publish.outputs only from a job it names itself.
+    needs: [publish, cli]
     runs-on: ubuntu-latest
     permissions: { contents: read }
     env: { GH_TOKEN: "${{ github.token }}" }
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with: { cosign-release: v3.1.3 }
       - name: The release has an SBOM for every archive and every image platform
@@ -170,15 +174,11 @@ jobs:
           for f in rel/ambit_* rel/checksums.txt; do
             gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
           done
+      # By the digest that the publish job pushed (not the tag, which can move after the release). A re-run checks the
+      # same image. With no digest the step fails; it never falls back to the tag. The script has a test: .github/scripts/check-image_test.sh.
       - name: The image has an SBOM, build provenance and a signature in the registry
-        run: |
-          img="ghcr.io/${GITHUB_REPOSITORY_OWNER}/ambit-console:${GITHUB_REF_NAME#v}"
-          for k in SBOM Provenance; do
-            docker buildx imagetools inspect "$img" --format "{{ json .$k }}" | jq -e '."linux/amd64" and ."linux/arm64"' > /dev/null || { echo "::error::$img has no $k for both platforms"; exit 1; }
-          done
-          cosign verify "$img" \
-            --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release\.yml@refs/tags/v' \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+        env: { DIGEST: "${{ needs.publish.outputs.digest }}" }
+        run: .github/scripts/check-image.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER}/ambit-console" "$DIGEST"
 
   # Homebrew (a formula), npm, Scoop and winget. Runs in the Environment release-channels, so a maintainer approves each release first. A
   # failure here does not undo the GitHub release; both steps are safe to re-run (the job can be re-run alone).
@@ -192,7 +192,7 @@ jobs:
     permissions: { contents: read, id-token: write }  # id-token: npm trusted publishing with provenance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 26, registry-url: "https://registry.npmjs.org" }
       - name: The release's archives and checksums.txt, as published
         env: { GH_TOKEN: "${{ github.token }}" }
@@ -242,11 +242,8 @@ jobs:
       - name: npm (@craftsman-apps/ambit and one package per platform)
         # Runs even when the tap step failed (both are safe to re-run), but never from archives that failed verification.
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
-        # npm first tries trusted publishing: each package names craftsman-apps/ambit, release.yml and the Environment
-        # release-channels as its trusted publisher on npmjs.com. npm uses NODE_AUTH_TOKEN only when that fails.
-        # NPM_TOKEN (a granular token on @craftsman-apps, in release-channels) stays as that fallback until one release
-        # has published through trusted publishing; then delete it (docs/maintainers/release-checklist.md).
-        env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" }
+        # Trusted publishing (#148): each package names craftsman-apps/ambit, release.yml and the Environment
+        # release-channels as its trusted publisher on npmjs.com. No npm token is stored or used.
         run: node scripts/npm/publish.mjs --dir rel --version "${GITHUB_REF_NAME#v}" --out npm-out --publish
       # Scoop (spec D2 8.2): the manifest from the verified checksums.txt, pushed to the bucket craftsman-apps/scoop-ambit.
       # Skipped, with a notice and before anything else, until the bucket and its token exist (owner actions O1 and O2);
@@ -298,7 +295,7 @@ jobs:
     defaults: { run: { shell: pwsh } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 26 }
       - name: The zip from the release, checked against checksums.txt and its attestation, runs
         env: { GH_TOKEN: "${{ github.token }}" }

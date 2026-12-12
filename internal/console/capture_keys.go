@@ -1,0 +1,192 @@
+package console
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/craftsman-apps/ambit/internal/capture"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
+)
+
+// CaptureKeysSecretPrefix starts the name of the Secret that holds the private key of a window. The console reads it (ambit-capture has no right on
+// Secrets; so can anyone who may read Secrets in the namespace, and the controller while model routing is on); the admission policy ambit-capture-keys-writer lets only the console write it.
+const CaptureKeysSecretPrefix = "ambit-capture-keys-"
+
+// CaptureKeys makes and destroys the keys of capture windows (keys design A: one X25519 key pair per window).
+//
+//	Secret ambit-capture-keys-<window>   private: the 32 bytes of the private key. Read by the console (and see CaptureKeysSecretPrefix).
+//	ConfigMap ambit-capture-pubkeys      salt, window.<name> (public key), erased.<subject hash>. Read by ambit-capture.
+//
+// A person's content in a window is told apart by the subject hash in the associated data of each sealed text, so erasing a person
+// deletes their rows (and writes the erased marker so that nothing of them is stored again); it does not destroy a key. Destroying the
+// window's key makes every row of the window unreadable.
+type CaptureKeys struct {
+	Kube      kubernetes.Interface
+	Namespace string
+	mu        sync.Mutex // one change of the keys at a time: Start, the expiry and an erasure run in different goroutines
+}
+
+func keysSecretName(window string) string { return CaptureKeysSecretPrefix + window }
+
+// Provision makes the key pair of a window and publishes its public key, and makes the install salt when there is none. Safe to repeat:
+// an existing pair is kept (content sealed to it must stay readable), and a public key that is missing is published again.
+func (k *CaptureKeys) Provision(ctx context.Context, window string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	priv, err := k.ensurePrivate(ctx, window)
+	if err != nil {
+		return err
+	}
+	pub := base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes())
+	salt := make([]byte, 32)
+	if _, err := rand.Read(salt); err != nil {
+		return err
+	}
+	return k.editPubKeys(ctx, func(d map[string]string) bool {
+		changed := false
+		if d["salt"] == "" {
+			d["salt"], changed = base64.StdEncoding.EncodeToString(salt), true
+		}
+		if d["window."+window] != pub {
+			d["window."+window], changed = pub, true
+		}
+		return changed
+	})
+}
+
+func (k *CaptureKeys) ensurePrivate(ctx context.Context, window string) (*ecdh.PrivateKey, error) {
+	secrets := k.Kube.CoreV1().Secrets(k.Namespace)
+	if priv, err := k.PrivateKey(ctx, window); err == nil {
+		return priv, nil
+	} else if !apierrors.IsNotFound(err) {
+		return nil, err
+	}
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	_, err = secrets.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: keysSecretName(window)}, Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{"private": priv.Bytes()}}, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) { // two callers raced: use the winner's pair
+		return k.PrivateKey(ctx, window)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store the key of window %s: %w", window, err)
+	}
+	return priv, nil
+}
+
+// PrivateKey reads the private key of a window. The error satisfies apierrors.IsNotFound when there is no key (never made, or destroyed).
+func (k *CaptureKeys) PrivateKey(ctx context.Context, window string) (*ecdh.PrivateKey, error) {
+	sec, err := k.Kube.CoreV1().Secrets(k.Namespace).Get(ctx, keysSecretName(window), metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return ecdh.X25519().NewPrivateKey(sec.Data["private"])
+}
+
+// Destroy removes the public key first (nothing is sealed to the window after it), then the private key. Safe to repeat.
+func (k *CaptureKeys) Destroy(ctx context.Context, window string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	err := k.editPubKeys(ctx, func(d map[string]string) bool {
+		_, ok := d["window."+window]
+		delete(d, "window."+window)
+		return ok
+	})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	if err := k.Kube.CoreV1().Secrets(k.Namespace).Delete(ctx, keysSecretName(window), metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete the key of window %s: %w", window, err)
+	}
+	return nil
+}
+
+// ErrCaptureNoSalt: capture has never made a key, so no person was ever stored (the install salt is made with the first key).
+var ErrCaptureNoSalt = errors.New("capture has no install salt yet: nothing was ever captured")
+
+// SubjectHash is the hash the receiver stores for a person (their lower-case email), with the install salt.
+func (k *CaptureKeys) SubjectHash(ctx context.Context, email string) (string, error) {
+	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", ErrCaptureNoSalt
+	}
+	if err != nil {
+		return "", err
+	}
+	salt, err := base64.StdEncoding.DecodeString(cm.Data["salt"])
+	if err != nil || len(salt) < 16 {
+		return "", ErrCaptureNoSalt
+	}
+	return capture.SubjectHash(salt, strings.ToLower(strings.TrimSpace(email))), nil
+}
+
+// MarkErased tells the receiver that the person with this subject hash was erased: it stores nothing of them again. Safe to repeat.
+func (k *CaptureKeys) MarkErased(ctx context.Context, subjectHash string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.editPubKeys(ctx, func(d map[string]string) bool {
+		if _, ok := d["erased."+subjectHash]; ok {
+			return false
+		}
+		d["erased."+subjectHash] = "1"
+		return true
+	})
+}
+
+// ErasedMarks returns the subject hashes (hex) that have an erased mark in the ConfigMap, sorted. The marks are permanent.
+func (k *CaptureKeys) ErasedMarks(ctx context.Context) ([]string, error) {
+	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for key := range cm.Data {
+		if h, ok := strings.CutPrefix(key, "erased."); ok && h != "" {
+			out = append(out, h)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// editPubKeys changes the ConfigMap with edit (which returns false when it changed nothing), and makes the ConfigMap when it is missing.
+func (k *CaptureKeys) editPubKeys(ctx context.Context, edit func(map[string]string) bool) error {
+	cms := k.Kube.CoreV1().ConfigMaps(k.Namespace)
+	// A conflict, or another creator that was faster (AlreadyExists), is repeated with a fresh read.
+	return retry.OnError(retry.DefaultBackoff, func(err error) bool { return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) }, func() error {
+		cm, err := cms.Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			d := map[string]string{}
+			edit(d)
+			_, err = cms.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: capture.PubKeysConfigMap}, Data: d}, metav1.CreateOptions{})
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		if cm.Data == nil {
+			cm.Data = map[string]string{}
+		}
+		if !edit(cm.Data) {
+			return nil
+		}
+		_, err = cms.Update(ctx, cm, metav1.UpdateOptions{})
+		return err
+	})
+}

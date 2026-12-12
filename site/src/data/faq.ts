@@ -1,7 +1,7 @@
 // The questions and answers of the FAQ page (/faq) and of the homepage FAQ. One source: the visible text and the FAQPage
 // structured data are both made from this list, so they cannot differ (Google asks that markup matches the page).
 // Answers use two marks: [text](address) for a link (an address that starts with / is a page of this site) and `code`.
-// Update at each release: the answers that name "0.7.x" or the experimental features, and "Does Ambit store our prompts?".
+// Update at each release: the answers that name "0.8.x" or the experimental features, and "Does Ambit store our prompts?".
 // Rules for the text: each claim keeps its condition in the same sentence (audit is off by default; agents, the kill
 // switch and the front door are experimental; numbers are measured on a test cluster); a claim about another product
 // has a source link and a date; no "compliant" and no "certified".
@@ -34,7 +34,7 @@ export const GROUPS: Group[] = [
     {id: 'record', q: 'Does Ambit record every call?', a: [
       'Only when audit is on, and audit is off by default. With audit on, every request that reaches a gateway is recorded, refusals included, with the person or agent who made it. Delivery is best effort: records can be dropped under load, so a missing record does not prove that nothing happened. See [Audit](/docs/audit).']},
     {id: 'prompts', q: 'Does Ambit store our prompts?', a: [
-      'No. Ambit records metadata and token counts: who called what, when, and the result. It does not store the text of prompts or answers. If you need the content, record it elsewhere.']},
+      'Not by default. Ambit records metadata and token counts: who called what, when, and the result. An admin can turn on content capture (it is off by default) for a person, group, agent, server or model, for a set time. The text is masked and encrypted, admins can read it, every start, view and download is recorded, and the stored copy is deleted after 7 days unless you set a shorter or longer time (Helm sets the longest allowed). One admin can start capture alone, and the person is not told: see [Content capture](/docs/compliance#content-capture-opt-in) for the risk this accepts.']},
     {id: 'report', q: 'Does Ambit have a SOC 2 report, and how does it map to ISO 27001 and the EU AI Act?', a: [
       'No. Ambit has no SOC 2 report and no ISO certificate. The compliance page maps Ambit\'s features to SOC 2, ISO/IEC 27001 and EU AI Act controls, with your part for each. It is a mapping, not a certificate and not a report, and your own audit covers Ambit because it runs in your cluster. See [Compliance and audits](/docs/compliance).']},
     {id: 'owner', q: 'How do I give each AI agent an owner and an audit trail?', a: [
@@ -64,7 +64,7 @@ export const GROUPS: Group[] = [
   ]},
   {id: 'limits', title: 'Limits and status', items: [
     {id: 'experimental', q: 'What is experimental?', a: [
-      'In 0.7.x: agents, the public front door for hosted platforms, OAuth sign-in and the injection guard. They may change in a later release, with a note in the upgrade guide. They do not change without a note inside 0.7.x. The rest of Ambit is alpha: the API is `v1alpha1`.']},
+      'In 0.8.x: agents, the public front door for hosted platforms, OAuth sign-in, the injection guard and the Sessions API. They may change in a later release, with a note in the upgrade guide. They do not change without a note inside 0.8.x. The rest of Ambit is alpha: the API is `v1alpha1`.']},
     {id: 'latency', q: 'Does Ambit slow down calls?', a: [
       'A little. On a test cluster it added about 1.3 ms at the median to a model call with a personal key at 10 requests per second, and 1.5 to 4.0 ms at the median to an MCP tool call through the guard. [The method](/docs/performance) shows how to measure it on your cluster.']},
     {id: 'not-use', q: 'When should I not use Ambit?', a: [

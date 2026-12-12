@@ -31,14 +31,17 @@ It shows the target cluster and asks first, then installs the dependency CRDs, t
 
 ## Install with Helm only
 
-Install the dependency CRDs, the Ambit CRDs, and then Ambit. This page installs 0.7.1. To install another release, replace `0.7.1` with it.
+Install the dependency CRDs, the Ambit CRDs, and then Ambit. This page installs 0.8.0. To install another release, replace `0.8.0` with it.
 
 ```sh
-R=https://github.com/craftsman-apps/ambit/releases/download/v0.7.1
+R=https://github.com/craftsman-apps/ambit/releases/download/v0.8.0
 curl -fsSLO $R/crds.yaml
 kubectl apply --server-side -f crds.yaml
-helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version 0.7.1 -n ambit-system --create-namespace --wait
+helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version 0.8.0 -n ambit-system --create-namespace --wait
+kubectl label namespace ambit-system pod-security.kubernetes.io/enforce=baseline
 ```
+
+The last command sets the Pod Security level of the namespace ([Pod Security and service accounts](#pod-security-and-service-accounts)). The CLI does it for you. The admission policies of that section are part of the chart from release 0.8.0; before that release a chart you install has none, and only the label applies.
 
 Write a values file, `values.yaml`. This one is the smallest useful production file: HTTPS addresses, the LLM and MCP gateways, and the audit log.
 
@@ -65,7 +68,7 @@ protection:
 The chart refuses to render with `llm.enabled` or `mcp.enabled` and no token issuer. Add the settings from [Tokens for the gateways](#tokens-for-the-gateways) to this file before you install.
 
 ```sh
-helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.7.1 -n ambit-system -f values.yaml --wait --timeout 10m
+helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.8.0 -n ambit-system -f values.yaml --wait --timeout 10m
 ```
 
 `console.host` must be the host of `console.url`. Point DNS for the three hosts at the gateway's Service (`kubectl -n ambit-system get service`; with `gateway.service.type: LoadBalancer` it has an external address).
@@ -141,6 +144,10 @@ Personal API keys work with both choices. They are on by default (`apiKeys.enabl
 
 Create a `Model` for each model, with its credentials in a Secret. For Amazon Bedrock and Google Vertex AI you can leave the credentials out and use the gateway's own cloud identity (IRSA or EKS Pod Identity for AWS, workload identity for Google). Set the role on the gateway's ServiceAccount with `gateway.serviceAccount.annotations`. See [Models and providers](providers.md).
 
+## Send audit records to your monitoring
+
+With `evidence.enabled: true`, the collector can also send a copy of the audit records, metadata only, to a SIEM or any OTLP receiver. It is off by default. With the export on, the chart raises the collector's memory limit from 256 MiB to 512 MiB (a limit you set yourself is kept; see [Send records to your monitoring](audit.md#send-records-to-your-monitoring)). Create a Secret for the header (for example a token) and, for a receiver behind a private CA, a Secret with `ca.crt`, then set `evidence.export.otlp` (`endpoint`, `protocol`, `headers`, `tls`). See [Send records to your monitoring](audit.md#send-records-to-your-monitoring) for the values, the fields that are sent and what is never sent.
+
 ## Your own ClickHouse and Valkey
 
 The chart installs ClickHouse (the audit log) and Valkey (budget counters) in your cluster. Use your own instead for a larger or managed setup.
@@ -167,7 +174,40 @@ limits:
 
 The ClickHouse user needs `CREATE TABLE` in the database once, then `INSERT` and `SELECT`. The collector writes over the native protocol (`nativePort`, default 9440) and the console reads over HTTPS (`httpPort`, default 8443). Without TLS the ports are 9000 and 8123.
 
+**Retention follows `evidence.retention` after a change.** At each start the console sets the retention (TTL) of `otel_logs`, `ambit_calls_daily_v3` and `ambit_steps_v1` to `evidence.retention` (and of the three Savings tables to `evidence.summaryRetention`), and, in the background and after the summary tables are ready, removes the rows that are older than it by more than one day (the last day is left to the TTL). A shorter retention therefore frees the old rows soon after the console starts; nobody runs SQL by hand. It logs `retention: ...` lines and counts `ambit_retention_purge_total{table,action}` on the console's metrics port; a started delete shows in `system.mutations`. It removes only rows older than the retention, and a second run finds nothing to do. Notes:
+
+- **Whole days.** The console rounds the retention up to whole days (`36h` is 2 days), so the TTL of `otel_logs` can differ from the Helm value (the collector writes `toIntervalHour(36)`). A daily row of the Usage and Savings tables is removed only when its whole UTC day is older than the retention. A retention over 20000 days (about 54 years) is cut to 20000 days.
+- **`0s` or less keeps everything** in `otel_logs`, Usage (`ambit_calls_daily_v3`) and Sessions (`ambit_steps_v1`): the collector sets no TTL on `otel_logs` and the console removes no row from these three tables. The three Savings tables still follow `evidence.summaryRetention`. In the Helm values, `0`, an empty value and `null` all mean the same for the collector and the console.
+- **Rights.** The ClickHouse user needs, on the database: `ALTER MODIFY TTL` (set the retention), `ALTER DELETE` (remove old rows, and drop a whole old day partition of `otel_logs` and `ambit_steps_v1`; ClickHouse checks `DROP PARTITION` against this grant) and `SELECT` on `system.tables`, `system.columns`, `system.parts` and `system.mutations`. Without a grant the console logs a warning (`retention: cannot set the TTL of otel_logs` or `retention: cannot remove old rows`) and goes on: nothing crashes, but old rows stay until ClickHouse removes them with its own merges, or until you remove them.
+- **Large partitions.** ClickHouse refuses `DROP PARTITION` for a partition larger than 50 GB (`max_partition_size_to_drop`). The console then logs the warning for that table and does not remove that day; raise the server setting once, or delete the day by hand.
+- **A delete that failed.** A table with an unfinished mutation (a running one, or one that fails and is retried) gets no new delete. A failed mutation is logged as a warning with ClickHouse's reason; end it with `KILL MUTATION`. **A longer retention cancels a delete that is not done:** when you make `evidence.retention` longer while a delete of an earlier, shorter retention is still running (or failing and being retried), the next start of the console cancels that delete with `KILL MUTATION` before it looks at the table (`retention: cancelled an unfinished delete ...`, `ambit_retention_purge_total{action="killed_mutation"}`). It cancels only deletes that this code started and whose cut-off is later than the new one; rows that such a delete already removed stay removed. The ClickHouse user needs `KILL MUTATION` (it follows `ALTER DELETE`). Without it the console logs `retention: cannot look at the unfinished deletes` and goes on.
+
 Valkey holds the budget counters (see [Budgets](budgets.md)). The Valkey that the chart installs has no persistence: a restart sets today's counters to zero. An external Valkey with persistence keeps them.
+
+## ClickHouse disk size
+
+The chart's ClickHouse keeps every call record for `evidence.retention` (default one year) on one volume, `evidence.clickhouse.storage` (default **10 Gi**). One call takes about **256 bytes** on disk: the audit record (199 B), the Sessions row (54 B) and the Usage summary (3 B), measured on 2026-12-10 ([how](performance.md#storage-per-call)). Multiply by the calls a day and the retention, then add headroom: **plan for 1.5 times the data**. ClickHouse needs free space to merge its parts, and a day's traffic can be above the average.
+
+Volume to set, in GiB, with the 1.5 times headroom already in the number (the data without headroom is in brackets):
+
+| Calls a day | 30 days | 90 days | 1 year (default) |
+|---|---|---|---|
+| 10,000 | 0.1 (0.07) | 0.3 (0.2) | 1.3 (0.9) |
+| 100,000 | 1.1 (0.7) | 3.2 (2.1) | **13.1** (8.7) |
+| 1,000,000 | **10.7** (7.2) | **32.2** (21.5) | **130.6** (87.0) |
+
+**The default 10 Gi fits only the low rows**: up to 100,000 calls a day with 90 days, and 10,000 calls a day with one year. Bold rows are above 10 Gi. At 1,000,000 calls a day with the default one year, the volume fills in about 42 days. Your numbers will differ with your own records (about 1.5 to 2 KB of attributes in each); measure them as [Performance](performance.md#storage-per-call) shows.
+
+To change it on a new install, set `evidence.clickhouse.storage` (for example `140Gi`) or a shorter `evidence.retention`. On an existing install the volume size in the StatefulSet cannot be changed by Helm. Expand the claim (the StorageClass needs `allowVolumeExpansion: true`), then recreate the StatefulSet without stopping its pod, and run `helm upgrade` with the new value:
+
+```sh
+kubectl -n ambit-system patch pvc data-ambit-clickhouse-0 -p '{"spec":{"resources":{"requests":{"storage":"140Gi"}}}}'
+kubectl -n ambit-system delete statefulset ambit-clickhouse --cascade=orphan
+```
+
+**A shorter `evidence.retention` does not change a table that exists.** The collector sets the retention (TTL) of `otel_logs` when it creates the table. On an existing install, also run `ALTER TABLE otel.otel_logs MODIFY TTL toDateTime(Timestamp) + toIntervalDay(90)` (90 days here) in ClickHouse. `ambit check` H9 uses the TTL that the table has, and says so when it differs from `evidence.retention`. With your own ClickHouse, size the disk of that service in the same way and watch its storage metric. Content capture, when you use it, adds about 3.2 MB for each 1,000 captured calls (measured; it depends on the size of the texts, see [Storage per call](performance.md#storage-per-call)).
+
+`ambit check` warns before the disk fills (check H9): it reads the use of the volume and the daily growth in the ClickHouse pod, and warns when the volume will be full before the retention ends, for example `the disk fills in 41 days; retention is 365 days`. It needs at least 2 full days of audit data and does not look at an external ClickHouse.
 
 ## Argo CD and GitOps
 
@@ -226,7 +266,7 @@ jobs:
       - name: ambit validate
         run: |
           docker run --rm -v "$PWD:/repo:ro" --entrypoint /ambit \
-            ghcr.io/craftsman-apps/ambit-console:0.7.1 validate /repo/ambit
+            ghcr.io/craftsman-apps/ambit-console:0.8.0 validate /repo/ambit
 ```
 
 With the example above, the check fails on the merged rule (`set groups, users or allSignedIn: true`) and the merge queue does not merge it. The test `TestMergeResultOfTwoValidChangesIsRefused` in `internal/validate` runs this case with `git merge-file`.
@@ -284,7 +324,7 @@ sha256sum --check --ignore-missing checksums.txt   # on macOS: shasum -a 256 --c
 **The console image.** The signature is bound to the release workflow. The command fails for an image that the workflow did not build on a `v*` tag:
 
 ```sh
-cosign verify ghcr.io/craftsman-apps/ambit-console:0.7.1 \
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.8.0 \
   --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -297,11 +337,79 @@ cosign verify ghcr.io/craftsman-apps/ambit-console:0.7.1 \
 The image also carries its SBOM and its build provenance in the registry. The cosign signature covers both, because they are part of the image that it signs:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.7.1 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.7.1 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.8.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.8.0 --format '{{ json .Provenance }}'
 ```
 
+The SBOM is not a separate cosign attestation. It is one of the records inside the signed image index, and the index lists it by digest, so any change to it changes the digest that the signature covers. A separate attestation would add no protection. It would also be large: the SPDX document of one platform is 1.8 MB (136 KB compressed), and the Sigstore transparency log (Rekor) stores an attestation body only up to 100 KiB, so the log would record only a hash of the SBOM, and the SBOM itself would be in the registry only. The release check of every release reads the SBOM, the provenance and the signature by the image digest, not by the tag.
+
 Releases before 0.7.1 have no SBOM files on the release page; their images and CLI archives have the registry records and attestations described in [Compliance](compliance.md#supply-chain).
+
+## Content capture (off by default)
+
+Capture keeps the content of some calls for a short time, for a case an admin names (see [Sessions and Capture](concepts.md#sessions-and-capture)). It needs `evidence.enabled: true`; Helm refuses `capture.enabled` without it. The `CaptureWindow` resource is installed by the `ambit-crds` chart in every case and does nothing while `capture.enabled` is `false`.
+
+```yaml
+capture:
+  enabled: false
+  retention: 168h          # default retention of a window; at least 1h
+  maxRetention: 720h       # the highest retention a window may ask for
+  maxWindow: 168h          # the longest window (end minus start)
+  maxActiveWindows: 10     # windows active together (1 to 10); the gateway's filter has room for fewer wide ones
+  maxBytesPerWindow: 2Gi   # the window stops itself at this size
+  maxItemBytes: 256Ki      # one text is cut here in the gateway
+  memoryLimitMiB: 1024     # memory limit of ambit-capture
+  clickhouse:              # only with an external ClickHouse (see below)
+    user: ambit_capture
+    passwordSecret: ""
+```
+
+**The new pod.** With `capture.enabled: true` the chart adds `ambit-capture`, one pod that receives the content from the gateway over TLS, masks it, seals it and writes it to ClickHouse. Its port 4317 admits the Gateway pods only (a NetworkPolicy; your cluster needs a network plugin that enforces NetworkPolicy, as for the collector). It has a read-only root file system and nothing it can write to: unmasked text is only in its memory. It may read windows, Models and the ConfigMap of public keys, and it has no right on Secrets. The console makes its certificate (the Secrets `ambit-capture-tls` and `ambit-capture-ca-key`, the ConfigMap `ambit-capture-ca`; the certificate is made again 30 days before it ends) and, with the bundled ClickHouse, its ClickHouse password (the Secret `ambit-capture-clickhouse`) when it first starts, so the pod starts a few seconds after the console. The gateway checks the certificate against that CA and the name `ambit-capture.<namespace>.svc.cluster.local` (an `AgentgatewayPolicy` on the Service sets both).
+
+**ClickHouse.** The console creates two tables in the audit database, `ambit_capture_v1` (the sealed content) and `ambit_capture_audit_v1` (the capture audit trail, kept as long as `evidence.retention`). The user of the console needs `CREATE TABLE`, `INSERT`, `SELECT` and `ALTER` on them, as for the other Ambit tables ([Usage](usage.md), "ClickHouse rights"). `ambit-capture` has its own user, `ambit_capture`, with `INSERT` on `ambit_capture_v1` **and nothing else**: it cannot read what it wrote. The bundled ClickHouse gets this user from the chart. With an external ClickHouse you create it yourself (`CREATE USER ambit_capture IDENTIFIED BY '...'; GRANT INSERT ON <database>.ambit_capture_v1 TO ambit_capture;`), put its password in a Secret with the key `password`, and name the Secret in `capture.clickhouse.passwordSecret`; Helm refuses `capture.enabled` without it.
+
+**Sizes.** A window stops itself when `ambit_capture_v1` holds `capture.maxBytesPerWindow` for it; the console counts this every 30 seconds, so a window can go a little over. The alert `AmbitCaptureWindowNearLimit` fires at 80 %. If ClickHouse is down, calls are not slowed and the audit trail is not affected: `ambit-capture` counts the failed writes (`AmbitCaptureWriteFailing`) and the content of those calls is lost. The console also counts the calls that were in scope and whose content never arrived (`AmbitCaptureCallsLost`).
+
+The chart always installs the admission policy that lets only the console write windows and capture keys, also while capture is off, so nobody can place a window or a key before you turn capture on. With `capture.enabled: true` the console accepts windows. `retention`, `maxRetention` and `maxWindow` are whole hours (`168h`, not `7d` or `90m`). A new window reaches the gateway within a few seconds; the controller starts it 10 seconds early to cover that delay. Turning it off again stops the active windows and removes the gateway's tracing block at once; stored content expires by its retention. While a window is active, the gateway sends a `traceparent` header to every model provider and MCP server on that Gateway (see [Sessions and Capture](concepts.md#sessions-and-capture)).
+
+## Pod Security and service accounts
+
+Ambit limits what can run in its namespaces: the release namespace (`ambit-system`), the grants namespace (`<release namespace>-grants`), the namespaces in `agentgateway.rbac.gatewayNamespaces` and the namespaces in the ToolHive operator's `allowedNamespaces`.
+
+**Pod Security level.** `ambit install`, `ambit upgrade` and `ambit local up` set the label `pod-security.kubernetes.io/enforce=baseline` on the release namespace, and the chart sets it on the grants namespace. The level `baseline` refuses privileged containers, host namespaces, host ports and `hostPath` volumes, and it allows only a short list of added capabilities. Every pod of Ambit, ToolHive, agentgateway, Dex, ClickHouse, the collector and the guard passes it, and so does the MCP server pod that ToolHive starts for a `Server`. The level `restricted` is not used: the agentgateway controller and the gateway pods that it starts have no `seccompProfile`, which `restricted` requires. If the namespace already has this label, the CLI leaves it as it is, so a stricter or looser level that you chose stays; it prints the level it found and warns when that level is `privileged`. `ambit check` (P13) reports the level too. With Helm only, set it yourself, as in [Install with Helm only](#install-with-helm-only). Pods that already run are not stopped by a label; a pod that a controller creates later is checked.
+
+**Six admission policies** (always installed, except the router policy, which needs `llm.enabled` and `routing.router.enabled`, and the MCP Secrets policy, which needs `mcp.enabled`). "A service account of Ambit's namespaces" is a service account that lives in one of the namespaces above (or in another namespace of the ToolHive operator's `allowedNamespaces`), for example `ambit-controller`, `toolhive-operator` or the agentgateway controller. People with their own Kubernetes access, tools that run in other namespaces (Argo CD, Flux, a CI job) and the Kubernetes controllers in `kube-system` are not limited by them.
+
+| Policy | Rule |
+|---|---|
+| `ambit-mcpserver-pod-settings` | A service account of Ambit's namespaces may not create an `MCPServer` (ToolHive) that sets `spec.serviceAccount`, `spec.podTemplateSpec` or `spec.volumes`, or add one of them to an `MCPServer`. Ambit's controller sets none of these. A change that leaves them as they are is allowed. |
+| `ambit-router-scale-only` | The Ambit controller may change only `spec.replicas` of the Deployment `ambit-router` (it scales the router): not its pod template, selector, strategy, finalizers, owner references, labels or annotations, and at most `routing.router.replicas` replicas. |
+| `ambit-component-accounts` | A service account of Ambit's namespaces may not create or change a workload (Deployment, StatefulSet, DaemonSet, ReplicaSet, ReplicationController, Job, CronJob or Pod, also its ephemeral containers) so that it runs as the service account of an Ambit component: `ambit-console`, `ambit-controller`, `ambit-dex`, `ambit-router`, `ambit-guard`, `ambit-hydra`, `ambit-auth`, `ambit-capture`, the accounts of the agentgateway controller and of the ToolHive operator (also when you rename them in the values) and the account of each gateway that Ambit declares (`ambit`, and `ambit-public` with the front door). Only the agentgateway controller creates the gateway workloads. A workload that already runs as one of these accounts may be changed only when its pod template (pod spec, labels and annotations) and its account stay the same. |
+| `ambit-workload-host-settings` | A service account of Ambit's namespaces may not create or change a workload (the same kinds as above) so that its pods have a privileged container, host networking, host PID or IPC, a `hostPath` volume, a host port or an added capability outside the list of the level `baseline`. This holds also where the namespace has no Pod Security level (Helm only, Argo CD files from an older release, the other gateway namespaces). Your own pods follow the namespace label only. Gateways (`AgentgatewayParameters`) and `MCPServer`s of your own are turned into pods by agentgateway and ToolHive, so the policy applies to them: one that needs a host setting (a `hostPath` volume such as the SPIRE socket, host networking, a host port, a privileged container) is refused when its controller creates or updates it. Use the SPIFFE CSI driver instead of `hostPath`, or run that gateway or MCP server in a namespace that is not one of Ambit's. |
+| `ambit-mcpserver-proxy-accounts` | The service account that ToolHive makes for the proxy of an MCP server (`<server>-proxy-runner`), when it lives in Ambit's namespaces, may create, change or delete only the StatefulSet named `<server>` and only the Services `mcp-<server>` and `mcp-<server>-headless` (ToolHive v0.51.4 makes the two Services for the SSE and streamable HTTP transports), and may attach only to the pods `<server>-<number>`. That StatefulSet has to run as `<server>-sa`, may have no PersistentVolumeClaim (no `persistentVolumeClaim` or generic `ephemeral` volume, no volume claim template), and its pods may carry only the label `app: <server>`, labels that start with `toolhive`, and the two annotations that ToolHive sets (`kubectl.kubernetes.io/restartedAt`, `toolhive.stacklok.dev/mcpserver-generation`); the policy checks the pod labels of the old object of a change or deletion as well. Each of the two Services has to select `app: <server>`, be of type `ClusterIP` or `NodePort`, and have no `externalIPs`; the proxy may not change a Service that another object owns, such as the proxy Service that the operator makes. The proxy of a server whose name ends in `-proxy` or `-headless` may not make Services (their names would be those of another server), so a server of the SSE or streamable HTTP transport with such a name does not start; a `stdio` server with such a name does. This is what ToolHive creates for every MCP server that Ambit starts. An `MCPServer` of your own that sets a `spec.serviceAccount` other than `<server>-sa`, or a pod template with other labels, annotations or a volume claim, does not start in Ambit's namespaces: run it in another namespace. |
+| `ambit-mcpserver-secrets` (with `mcp.enabled`) | The StatefulSet of an MCP server may take a Secret key only when the `MCPServer` of the same name lists it in `spec.secrets` (an environment variable with `secretKeyRef`; `envFrom` with a Secret and `imagePullSecrets` are refused), and has only `emptyDir`, `configMap`, `downwardAPI` and `projected` volumes (a projected volume without a Secret source). The policy reads the `MCPServer` as its parameter, so it needs the `MCPServer` CRD that comes with ToolHive's CRDs (the dependency CRDs that `ambit install` and `ambit upgrade` apply; not the `ambit-crds` chart). While the CRD is missing, the API server refuses StatefulSet writes in Ambit's namespaces (other namespaces are not affected); after you apply the CRD again, the policy limits them again within about half a minute. A removed CRD can go unnoticed until the next restart of the API server. A proxy account whose `MCPServer` does not exist is limited only by the policy above. |
+
+**If you run your own workloads in these namespaces:**
+
+- A pod that needs more than `baseline` allows (a privileged container, `hostPath`) is refused when it is created. Run such workloads in another namespace. If you must keep them here, set the label yourself before you install (`kubectl label namespace ambit-system pod-security.kubernetes.io/enforce=privileged --overwrite`); then Ambit's namespace has no Pod Security limit. `ambit install` and `ambit upgrade` print the running pods that the level would refuse when they set it.
+- A tool that runs as a service account in the release namespace and creates an `MCPServer` with `podTemplateSpec`, or a workload that runs as one of the accounts above, is refused. Run the tool in another namespace, or create the object with your own Kubernetes account.
+- An `MCPServer` of your own in these namespaces runs as the account `<server>-sa` that ToolHive makes for it, uses no PersistentVolumeClaim volume, adds no pod labels or annotations of its own, takes Secrets only through `spec.secrets` and mounts no Secret, CSI or NFS volume (`ambit-mcpserver-proxy-accounts`, `ambit-mcpserver-secrets`), and, for the SSE and streamable HTTP transports, its name does not end in `-proxy` or `-headless`. One that needs more runs in another namespace.
+- The policies limit what the proxy account of an MCP server may write. They do not limit what it may read: ToolHive gives each proxy account read access to the pods, the pod logs and the ConfigMaps of its namespace, so the proxies of MCP servers that share a namespace can read each other's pod logs. Run MCP servers that must not see each other in separate namespaces (add each to the ToolHive operator's `allowedNamespaces`).
+- Do not start your own workloads with the service account of an Ambit component. Give them an account of their own.
+- Argo CD and Flux that run in another namespace and apply Ambit's chart or your own objects are not affected. The Argo CD files that `ambit init --gitops argocd` writes set the Pod Security level on the release namespace (`managedNamespaceMetadata` of the `ambit-crds` Application); change it there if you want another level. Argo CD renders the chart without access to the cluster, so it also sets `baseline` on the grants namespace again at each sync.
+- The chart sets the Pod Security level only on the grants namespace, and only when it has none. The other namespaces in `agentgateway.rbac.gatewayNamespaces` are yours: set `pod-security.kubernetes.io/enforce` on them in the same way (the policy `ambit-workload-host-settings` already covers workloads of Ambit's accounts there).
+
+### Network of MCP servers
+
+With `mcp.enabled`, ToolHive runs two kinds of pods for an image `Server`: a **proxy pod** (`app.kubernetes.io/name: mcpserver`; the Gateway calls it on port 8080) and the **server pod** that runs the image (`app: <name>`). Network policies limit both. Your cluster needs a network plugin that enforces NetworkPolicy.
+
+| Pod | Admits | Policy |
+|---|---|---|
+| proxy pod of a server | the Gateway, `ambit-controller` and `ambit-console` on port 8080; the public Gateway on port 8080, for a server on the [front door](front-door.md) only | `ambit-mcp-servers` and `ambit-mcp-servers-front-door` (chart) |
+| server pod of an image | the proxy pods of the same server, on its `mcpPort`, or 8080 without one (`streamable-http` and `sse` only) | `ambit-mcp-server-<name>` (`ambit-controller` makes one for each image `Server` and removes it with the `Server`) |
+| any server pod, before its policy exists | no pod | `ambit-mcp-servers-backends` (chart) |
+
+A proxy pod therefore reaches the server pod of its own server and no other proxy pod or server pod. A `stdio` server has no network path: ToolHive attaches to its process through the Kubernetes API. Network policies add up, so do not add a policy that admits all proxy pods to the server pods. An `MCPServer` of your own in the release namespace needs a policy of your own for its server pods (the one of `Server` objects covers only the servers that Ambit starts). `ambit-controller` creates and removes the policies `ambit-mcp-server-<name>` in the release namespace, so it needs the right to manage NetworkPolicies there (the chart's Role has it); if an admission or policy engine of yours refuses these writes, the image `Server`s show `ApplyFailed` and their pods stay closed. The policies limit incoming connections only; connections from a server to the internet are not limited.
 
 ## Upgrade and uninstall
 
@@ -350,11 +458,14 @@ Helm refuses `audit` when `evidence.enabled` is `false`. Only a change of this v
 - `gateway.replicas` is 2 or more. With two replicas the chart also adds a PodDisruptionBudget. A rolling update starts one extra pod first, so the nodes need room for one more.
 - `bootstrapAdmin.enabled` is `false` after company sign-in works.
 - `console.url` and all hosts use HTTPS, and `gateway.tls` is set.
-- `evidence.enabled` is `true`, with a `retention` that fits your rules. Check that audit records reach ClickHouse. **The default is `false`, and then no request is recorded durably, refused requests included**: there is no Audit page, no usage history and no evidence export, and only pod logs remain (lost when a pod restarts). `ambit check` warns about it (H6), and `ambit check --production` fails (P4).
+- `evidence.enabled` is `true`, with a `retention` that fits your rules and a ClickHouse volume that fits the retention ([sizing table](#clickhouse-disk-size); `ambit check` H9 warns). Check that audit records reach ClickHouse. **The default is `false`, and then no request is recorded durably, refused requests included**: there is no Audit page, no usage history and no evidence export, and only pod logs remain (lost when a pod restarts). `ambit check` warns about it (H6), and `ambit check --production` fails (P4).
 - `limits.enabled` is `true`, and you decided `limits.failureMode`: `FailOpen` (the default) lets requests pass uncounted when the budget store is down; `FailClosed` refuses them.
 - Budget counters survive a restart only with an external Valkey that has persistence. The Valkey in the chart has none.
 - `protection.enabled` is `true` if you use MCP servers, for tool pinning and masking of personal data.
 - Turn on `alerts.enabled` if you run the Prometheus Operator. See [Alerts](alerts.md).
+- Turn on `notifications.enabled` to get a message in a team channel when something waits for an admin. Keep the channel outside the control of the console admins. See [Notifications](notifications.md).
+- Ambit refuses service-account token Secrets (`kubernetes.io/service-account-token`) that a service account creates or changes in its namespaces (two Kubernetes cleanup controllers in kube-system may still change one; the release namespace, the grants namespace and the namespaces in `agentgateway.rbac.gatewayNamespaces`), with the admission policy `ambit-sa-token-secrets`. A person with their own Kubernetes access can still create one. The agentgateway controller writes only in the release namespace (`agentgateway.rbac.gatewayNamespaces`).
+- The release namespace has a Pod Security level (`kubectl get namespace ambit-system --show-labels` shows `pod-security.kubernetes.io/enforce`), and no workload of yours runs there as the service account of an Ambit component ([Pod Security and service accounts](#pod-security-and-service-accounts)).
 - The console runs as one replica (`console.replicas` must be 1). It is briefly unavailable during an upgrade. LLM and MCP requests keep working.
 - Provider credentials are in Secrets. `Model` objects hold only the Secret name, so they are safe in Git.
 - `access.mode` is `enforce`. `ambit check --production` (P11) warns while audit-only mode is on, with the number of days, and with `--deep` it fails when the audit records do not reach the store.

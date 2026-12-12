@@ -8,7 +8,7 @@ For upgrade steps in detail, read [docs/upgrading.md](docs/upgrading.md).
 
 Each pull request adds a file in changelog/unreleased/ (see its README); the release assembles them here.
 
-## 0.8.0 (2026-12-11)
+## 0.8.0 (2026-12-12)
 
 Ambit 0.8.0 adds the **Sessions** page with a replay of each session, **opt-in content capture**, a **notifications**
 webhook and an **OTLP copy of the audit records**. It also keeps session IDs out of the gateway pod log, limits what MCP

@@ -1,1 +1,0 @@
-- Console: the width of the right column (quick look) can now be changed without dragging: the column has "Narrower", "Wider" and "Reset" buttons that work with the keyboard. In the menu rail, a section that needs attention now shows a diamond and a section with something waiting shows a round dot, so the two marks no longer differ by color only.

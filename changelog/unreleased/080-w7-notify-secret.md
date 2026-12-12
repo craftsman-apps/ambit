@@ -1,1 +1,0 @@
-- With notifications on, the chart adds an admission policy (`ambit-notify-secret-writer`) that refuses writes to the notifications Secret by the console service account. See [Notifications](docs/notifications.md).

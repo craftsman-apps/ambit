@@ -1,1 +1,0 @@
-- Ambit refuses service-account token Secrets that a service account creates in its namespaces, and the agentgateway controller now writes only in the release namespace (`agentgateway.rbac.gatewayNamespaces`). See [Upgrading](docs/upgrading.md).

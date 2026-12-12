@@ -15,6 +15,7 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
+	"github.com/craftsman-apps/ambit/internal/capture"
 	"github.com/craftsman-apps/ambit/internal/controller"
 	"github.com/craftsman-apps/ambit/internal/identity"
 )
@@ -228,6 +229,15 @@ func (c *Catalog) accessSnapshots(w http.ResponseWriter, r *http.Request, _ Sess
 	writeJSON(w, http.StatusOK, map[string]any{"date": day.Format("2006-01-02"), "snapshots": ofDay})
 }
 
+// captureAdminActivitySQL is who used the admin rights of content capture in the days before the export: each admin's records of the capture audit
+// table (a window started or stopped, a view, a download, an erasure started). The console's own records (roles system) are left out.
+const captureAdminActivitySQL = "SELECT actor, arrayStringConcat(arraySort(groupUniqArray(actor_roles)), ' '), countIf(action = 'start'), countIf(action = 'stop'), " +
+	"countIf(action = 'view'), countIf(action = 'download'), countIf(action = 'erase-started'), min(time), max(time) FROM " + capture.AuditTable +
+	" WHERE time >= {start:DateTime64(9)} AND time < {end:DateTime64(9)} AND actor_roles != 'system' AND action IN ('start', 'stop', 'view', 'download', 'erase-started') " +
+	"GROUP BY actor ORDER BY actor"
+
+const captureAdminActivityFile = "admin-capture-activity.csv"
+
 func (c *Catalog) prepareAccessExport(ctx context.Context, q url.Values) (*exportJob, error) {
 	if c.Audit == nil {
 		return nil, refuse(http.StatusNotFound, "the audit store is off (evidence.enabled: false): access snapshots are kept there, so there is no access review to export")
@@ -341,6 +351,16 @@ func (c *Catalog) prepareAccessExport(ctx context.Context, q url.Values) (*expor
 	if !src.insideRetention(seenFrom) {
 		job.notes = append(job.notes, "The 90 days of people-seen.csv start before the oldest audit record kept (sources.oldestRecordKept): people seen only before it are missing.")
 	}
+	var captureTable uint64
+	if err := c.Audit.DB.QueryRowContext(ctx, captureTableSQL).Scan(&captureTable); err != nil {
+		return nil, err
+	}
+	if captureTable > 0 {
+		job.queries[captureAdminActivityFile] = captureAdminActivitySQL
+		job.notes = append(job.notes, fmt.Sprintf("admin-capture-activity.csv lists the admins who used the rights of content capture in the %d days before %s (from the capture audit table, as far as evidence.retention keeps it): for each admin the windows started and stopped, the views and downloads of captured content, the erasures started, and the first and last time. It shows who did, not who may: every member of the admin role can start a window, read and download content and erase a person, alone, with no second approver, and the person who is captured is not told (docs/compliance.md, Content capture). Compare the admins in this file with the people you expect, and review the membership of the admin group. A stop by the console itself (the start of a window did not finish) is not counted.", peopleSeenDays, when))
+	} else {
+		job.notes = append(job.notes, "No admin-capture-activity.csv: content capture (capture.enabled) was never turned on in this installation. Every member of the admin role could start it, alone, once it is on.")
+	}
 	job.files = []exportFile{
 		{name: "grants.csv", header: []string{"snapshot_time", "rules_version", "rules_hash", "rule", "who_type", "who", "what_type", "what", "argument_limits", "access_mode"},
 			rows: func(_ context.Context, w *csvWriter) error {
@@ -379,6 +399,28 @@ func (c *Catalog) prepareAccessExport(ctx context.Context, q url.Values) (*expor
 			}
 			return rows.Err()
 		}},
+	}
+	if captureTable > 0 {
+		job.files = append(job.files, exportFile{name: captureAdminActivityFile, header: []string{"admin", "roles", "windows_started", "windows_stopped", "views", "downloads", "erasures_started", "first_activity", "last_activity"},
+			rows: func(ctx context.Context, w *csvWriter) error {
+				rows, err := c.Audit.DB.QueryContext(exportContext(ctx, seenParams), captureAdminActivitySQL)
+				if err != nil {
+					return err
+				}
+				defer rows.Close()
+				for rows.Next() {
+					var admin, roles string
+					var started, stopped, views, downloads, erasures uint64
+					var first, last time.Time
+					if err := rows.Scan(&admin, &roles, &started, &stopped, &views, &downloads, &erasures, &first, &last); err != nil {
+						return err
+					}
+					if err := w.Row(admin, roles, started, stopped, views, downloads, erasures, csvTime(first), csvTime(last)); err != nil {
+						return err
+					}
+				}
+				return rows.Err()
+			}})
 	}
 	return job, nil
 }

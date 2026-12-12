@@ -97,10 +97,13 @@ func TestStorageDocsHaveMeasuredRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, w := range []string{"## Storage per call", "measured on 2026-12-10", "26.3.36.6", "1,000,000 call records",
-		"| `otel_logs` (the audit records) | 1,000,000 |", "| `ambit_steps_v1` (Sessions) | 1,000,000 |", "| `ambit_calls_daily_v3` (Usage summary) |", "`ambit_capture_v1`"} {
+		"| `otel_logs` (the audit records) | 1,000,000 |", "| `ambit_steps_v1` (Sessions) | 1,000,000 |", "| `ambit_calls_daily_v3` (Usage summary) |", "`ambit_capture_v1`", "Measured on 2026-12-11 on ClickHouse 26.3.36.6", "TestCaptureStorageMeasure"} {
 		if !strings.Contains(string(perf), w) {
 			t.Errorf("docs/performance.md lacks %q", w)
 		}
+	}
+	if strings.Contains(string(perf), "**Estimate**") {
+		t.Error("docs/performance.md still has an estimate row: the capture row is measured")
 	}
 	for _, w := range []string{"## ClickHouse disk size", "| 1,000,000 |", "| 100,000 |", "| 10,000 |", "default 10 Gi fits only the low rows", "performance.md#storage-per-call"} {
 		if !strings.Contains(string(install), w) {

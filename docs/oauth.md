@@ -6,9 +6,9 @@ description: How a hosted AI platform that cannot send a fixed key signs a perso
 
 # OAuth sign-in for hosted MCP clients
 
-> **Experimental in 0.7.x.** The values (`oauth.*`, `frontDoor.authHost`), the public endpoints on the sign-in host, the
+> **Experimental in 0.8.x.** The values (`oauth.*`, `frontDoor.authHost`), the public endpoints on the sign-in host, the
 > objects named here and the token claims may change in a later release, with an upgrade note. They never change silently inside
-> 0.7.x. Ambit claims **standards-based OAuth for MCP clients**. It does not claim support for a named platform: no
+> 0.8.x. Ambit claims **standards-based OAuth for MCP clients**. It does not claim support for a named platform: no
 > platform has been tested with a live account.
 
 Some hosted AI platforms cannot send a fixed API key. They ask the person to sign in, then call Ambit with a short-lived

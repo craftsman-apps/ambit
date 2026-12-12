@@ -1,6 +1,6 @@
 // The homepage sections. Text and layout follow the approved design (Signal path, logo blue, hero A, Why Ambit).
 // The version and its date come from CHANGELOG.md (docusaurus.config.ts customFields); nothing here names a version by hand.
-// Update at each release: the experimental features named in the Security section. The FAQ answers are in src/data/faq.ts (also "0.7.x").
+// Update at each release: the experimental features named in the Security section. The FAQ answers are in src/data/faq.ts (also "0.8.x").
 import type {CSSProperties, ReactNode} from 'react';
 import Link from '@docusaurus/Link';
 import {HOME_IDS, ITEMS} from '../../data/faq';
@@ -522,7 +522,7 @@ export default function HomeSections({version, released}: {version: string; rele
               <h3>Alpha. Read this before you rely on it.</h3>
               <ul>
                 <li><i></i><span><b>Alpha.</b> The API is <code>v1alpha1</code> and can change between releases.</span></li>
-                <li><i></i><span><b>Experimental in 0.7.x:</b> agents, the public front door, OAuth sign-in and the injection guard. They may change in a later release, with an upgrade note.</span></li>
+                <li><i></i><span><b>Experimental in 0.8.x:</b> agents, the public front door, OAuth sign-in, the injection guard and the Sessions API. They may change in a later release, with an upgrade note.</span></li>
                 <li><i></i><span><b>No SOC 2 report or ISO certificate,</b> and none planned now. Ambit runs in your cluster, so your audit covers it.</span></li>
                 <li><i></i><span><b>Hosted platforms are not yet tested with live accounts.</b> Their setups are tested with the request shapes the platforms send.</span></li>
               </ul>

@@ -233,7 +233,7 @@ The resource attributes that are sent (every other resource attribute is removed
 
 - Prompts, answers, tool arguments and tool results. They are not in the audit records at all.
 - Any field that is not in the table above, at any level: the record, the resource, the scope and the body. This includes fields that hold text a person or the gateway wrote: the error text (`error`), the URL path (`url.path`), the reason text of a router (`ambit.routeReason`), the comment and the address of an app request (`ambit.app.comment`, `ambit.app.url`: an address can hold a path or credentials) and the first characters of an invalid key (`ambit.key_prefix`).
-- The mark that a call was inside a capture window. It is for admins in the console and is not exported.
+- The mark that a call was inside a capture window. It is for admins: it is not sent in this export. The Audit log ZIP of the [evidence export](compliance.md#evidence-exports) (admins only) has it as the column `capture_window` of `calls.csv` (the name of the window that covered the call), together with the hashed client session (`session`). `capture_window` is not the `captured` of the Sessions pages, which says that a session has stored content now.
 - Raw session IDs: the session fields are hashes (see [Session fields in the record](#session-fields-in-the-record)).
 
 A receiver therefore gets who (email, groups, key ID), what (server, tool, model, route), the outcome (status, reason, error code), sizes, and the session hashes. The email and the address of a caller are personal data: see [Compliance](compliance.md#records-that-leave-the-cluster).

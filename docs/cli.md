@@ -291,7 +291,7 @@ Prints what this Ambit is and how it is set, on one screen. It is `ambit check -
 Cluster
   context prod-eu (https://1.2.3.4:6443), namespace ambit-system: reachable
 Versions
-  ambit CLI 0.7.1
+  ambit CLI 0.8.0
   installed: ambit 0.6.0, ambit-crds 0.6.0 (deployed)
   the cluster runs an older version than this CLI: run ambit upgrade
 Components: 7 of 8 ready

@@ -241,11 +241,31 @@ Maintainers: see [Preset testing](https://github.com/craftsman-apps/ambit/blob/m
 | servicenow | ServiceNow | your instance (service-now.com) | yes | MCP Server Console, Zurich Patch 9 or Australia Patch 2 or later | not yet |
 | databricks | Databricks | your workspace host | no | SQL warehouse; account admin creates the app connection | not now (see below) |
 | pagerduty | PagerDuty | mcp.pagerduty.com | yes | Advanced Permissions | not now (see below) |
-| gmail | Gmail | gmailmcp.googleapis.com | yes | Workspace organization (Internal consent screen) | 2026-10-08 |
-| google-calendar | Google Calendar | calendarmcp.googleapis.com | yes | Workspace organization (Internal consent screen) | 2026-10-08 |
-| google-drive | Google Drive | drivemcp.googleapis.com | yes | Workspace organization (Internal consent screen) | 2026-10-08 |
-| google-docs | Google Docs | docsmcp.googleapis.com | yes | Workspace organization (Internal consent screen) | 2026-10-08 |
-| google-sheets | Google Sheets | sheetsmcp.googleapis.com | yes | Workspace organization (Internal consent screen) | 2026-10-08 |
+| gmail | Gmail | gmailmcp.googleapis.com | yes | Google Cloud project in a Workspace organization (Internal consent screen), or an External consent screen with test users (see below) | 2026-10-08 |
+| google-calendar | Google Calendar | calendarmcp.googleapis.com | yes | Google Cloud project in a Workspace organization (Internal consent screen), or an External consent screen with test users (see below) | 2026-10-08 |
+| google-drive | Google Drive | drivemcp.googleapis.com | yes | Google Cloud project in a Workspace organization (Internal consent screen), or an External consent screen with test users (see below) | 2026-10-08 |
+| google-docs | Google Docs | docsmcp.googleapis.com | yes | Google Cloud project in a Workspace organization (Internal consent screen), or an External consent screen with test users (see below) | 2026-10-08 |
+| google-sheets | Google Sheets | sheetsmcp.googleapis.com | yes | Google Cloud project in a Workspace organization (Internal consent screen), or an External consent screen with test users (see below) | 2026-10-08 |
+
+**Which consent screen.** In Google Auth Platform, Audience, you choose the user type of the app:
+
+- **Internal** works only for members of the Google Workspace organization that owns the Google Cloud project. Google
+  refuses everyone else with an `org_internal` error. Use it when every person who connects is in your organization.
+  Google may also require your Workspace administrators to allow the app for restricted scopes (Gmail and Drive).
+- **External with test users** works for people outside a Workspace organization, or when you have no organization.
+  Keep the app in Testing and add every account that will connect (also your own colleagues) under Audience, Test users. The limits: up to 100 test users; the app stays in
+  Testing (it is not verified by Google), so Google shows a warning that the app is not verified; and Google ends a test user's
+  consent after 7 days, which also ends the refresh token. The person must then connect the server again in Ambit.
+  For longer sessions, publish the app to In production (Audience, Publish app). That removes the 7-day limit, but
+  these scopes are sensitive or restricted: Google shows its unverified-app screen until the app passes Google's
+  verification (which can take weeks or months), and it allows only 100 new users in total until then.
+- **Personal** mode (one Google account, the one that created the app) has no 7-day limit, but no other account can
+  sign in.
+
+Google's text: [Manage App Audience](https://support.google.com/cloud/answer/15549945) and [Configure the Google
+Workspace MCP servers](https://developers.google.com/workspace/guides/configure-mcp-servers) (it says to select
+External if you cannot select Internal, and to add test users); the 7-day limit also in [Using OAuth 2.0 to Access
+Google APIs](https://developers.google.com/identity/protocols/oauth2) (Refresh token expiration).
 
 **The Google presets need an OAuth client marked for AI agents.** Google's MCP servers refuse tokens of an OAuth client
 that is not marked as one (enforced since November 2026). In the Google Cloud console, open Google Auth Platform, then

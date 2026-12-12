@@ -4,21 +4,51 @@ set -uo pipefail
 cd "$(dirname "$0")"
 fails=0
 bin=$(mktemp -d); trap 'rm -rf "$bin"' EXIT
+export COUNT=$bin/count
 cat >"$bin/gh" <<'GH'
 #!/usr/bin/env bash
 if [ "$1" = api ] && [ "$2" = graphql ]; then
-  [ "$CASE" = error ] && exit 1
-  [ "$CASE" = removed ] || [ "$CASE" = conflict ] && echo false || echo true; exit 0
+  n=$(cat "$COUNT" 2>/dev/null || echo 0)   # polls so far: gh pr view runs first in each poll
+  # The answer GitHub gives, through the script's own --jq filter. The query must ask for mergeQueueEntry.
+  case " $* " in *mergeQueueEntry*) ;; *) exit 1 ;; esac
+  filter=; prev=; for a in "$@"; do [ "$prev" = --jq ] && filter=$a; prev=$a; done
+  in_queue='{"data":{"repository":{"pullRequest":{"isInMergeQueue":false,"mergeQueueEntry":{"position":1,"state":"AWAITING_CHECKS"}}}}}'
+  not_queued='{"data":{"repository":{"pullRequest":{"isInMergeQueue":false,"mergeQueueEntry":null}}}}'
+  case $CASE in
+    error|mergedqerr) exit 1 ;;
+    removed|conflict|norequest) answer=$not_queued ;;
+    # the first answer is empty or an error, the next ones are fine
+    emptyonce) [ "$n" = 1 ] && exit 0; answer=$in_queue ;;
+    erroronce) [ "$n" = 1 ] && exit 1; answer=$in_queue ;;
+    emptyalways) exit 0 ;;
+    # the PR is not queued for one poll only (hand-over from auto-merge to the queue entry)
+    blip) [ "$n" = 1 ] && answer=$not_queued || answer=$in_queue ;;
+    # not queued, an error, not queued: not two answers in a row
+    gap) case $n in 1|3) answer=$not_queued ;; 2) exit 1 ;; *) answer=$in_queue ;; esac ;;
+    *) answer=$in_queue ;; # queued, stale and the rest
+  esac
+  jq -r "$filter" <<<"$answer"
+  exit 0
 fi
 if [ "$1" = api ]; then
-  echo '[{"event":"removed_from_merge_queue","reason":"FAILED_CHECKS"}]'; exit 0
+  if [ "$CASE" = stale ]; then # an old removal, then a newer queue entry
+    echo '[{"event":"removed_from_merge_queue","reason":"FAILED_CHECKS"},{"event":"added_to_merge_queue"}]'
+  else
+    echo '[{"event":"removed_from_merge_queue","reason":"FAILED_CHECKS"}]'
+  fi
+  exit 0
 fi
+n=$(( $(cat "$COUNT" 2>/dev/null || echo 0) + 1 )); echo $n >"$COUNT"
+case $CASE in queued|stale|emptyonce|erroronce|blip|gap)
+  if [ "$n" -ge 4 ]; then echo '{"state":"MERGED","mergedAt":"2026-12-08T00:00:00Z","statusCheckRollup":[]}'; exit 0; fi
+  echo '{"state":"OPEN","mergedAt":null,"autoMergeRequest":null,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[]}'; exit 0 ;;
+esac
 q='"autoMergeRequest":null,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"'
 run='{"name":"e2e (f)","workflowName":"ci","status":"COMPLETED","conclusion":"%s","detailsUrl":"https://github.com/o/r/actions/runs/1"}'
 case $CASE in
-  merged) echo '{"state":"MERGED","mergedAt":"2026-11-26T00:00:00Z","statusCheckRollup":[]}' ;;
+  merged|mergedqerr) echo '{"state":"MERGED","mergedAt":"2026-11-26T00:00:00Z","statusCheckRollup":[]}' ;;
   closed) echo '{"state":"CLOSED","mergedAt":null,"statusCheckRollup":[]}' ;;
-  removed) echo '{"state":"OPEN","mergedAt":null,"autoMergeRequest":null,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[]}' ;;
+  removed|norequest|emptyalways) echo '{"state":"OPEN","mergedAt":null,"autoMergeRequest":null,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[]}' ;;
   conflict) echo '{"state":"OPEN","mergedAt":null,"autoMergeRequest":{},"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","statusCheckRollup":[]}' ;;
   failed) echo "{\"state\":\"OPEN\",\"mergedAt\":null,$q,\"statusCheckRollup\":[$(printf "$run" FAILURE)]}" ;;
   pending) echo "{\"state\":\"OPEN\",\"mergedAt\":null,$q,\"statusCheckRollup\":[{\"name\":\"build\",\"status\":\"IN_PROGRESS\",\"conclusion\":\"\"}]}" ;;
@@ -34,6 +64,7 @@ chmod +x "$bin/gh"
 check() { # check <want rc> <want text> <case> [wait-pr args]
   local want=$1 text=$2 case=$3; shift 3
   local out rc=0
+  rm -f "$COUNT"
   out=$(CASE=$case PATH="$bin:$PATH" ./wait-pr.sh 7 --interval 1 "$@" 2>&1) || rc=$?
   if [ "$rc" = "$want" ] && [[ $out == *"$text"* ]]; then echo "ok   $case $*"; else echo "FAIL $case $*: want $want '$text', got $rc '$out'"; fails=$((fails + 1)); fi
 }
@@ -56,4 +87,13 @@ check 6 "TIMEOUT #7" pending --timeout 2s --interval 08   # a leading zero is de
 check 0 "CHECKS GREEN #7" superseded --checks --timeout 5s # a job of an older, cancelled run is not a failure
 check 5 "CHECK FAILED #7" action_required --timeout 5s
 check 6 "TIMEOUT #7" expected --checks --timeout 2s       # a status that is still expected is not green
+# #726: a queued pull request (no auto-merge request, queue entry present) keeps the wait going until the merge
+check 0 "MERGED #7" queued --timeout 30s
+check 0 "MERGED #7" stale --timeout 30s          # an old removed_from_merge_queue event is history
+check 0 "MERGED #7" emptyonce --timeout 30s      # an empty answer is an error to retry, not "removed"
+check 0 "MERGED #7" erroronce --timeout 30s
+check 0 "MERGED #7" blip --timeout 30s           # one poll without a queue entry is not a removal
+check 0 "MERGED #7" gap --timeout 30s            # a failed answer between two "not queued" answers breaks the streak
+check 1 "merge queue answer failed 5 times" emptyalways --timeout 30s
+check 0 "MERGED #7" mergedqerr --timeout 5s       # a failed queue answer does not hide a merged pull request
 [ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }

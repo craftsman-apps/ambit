@@ -15,13 +15,13 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/craftsman-apps/ambit/internal/controller"
 	"github.com/craftsman-apps/ambit/internal/extmcp"
 	"github.com/craftsman-apps/ambit/internal/identity"
+	"github.com/craftsman-apps/ambit/internal/jsonwalk"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/structpb"
 )
@@ -344,57 +344,13 @@ func (g *Guard) maskResult(ctx context.Context, resp *extmcp.McpResponse) (*extm
 	// failed, the injection guard refused it) saved nobody anything.
 	var pendingRecords []func()
 	compressed := resp.Method == "tools/call" && g.compressContent(ctx, resp.ServiceNames, resp.MetadataContext, result, &pendingRecords)
-	var texts, keys []string
-	var set []func(string)
-	var renames []func(string) bool // false: the masked key is taken
-	// number masks a number from its text; a masked number becomes the placeholder text, an unchanged one stays as it is.
-	number := func(text string, put func(any)) {
-		texts, set = append(texts, text), append(set, func(s string) {
-			if s != text {
-				put(s)
-			}
-		})
-	}
-	var walk func(v any, put func(any), item, withKeys bool)
-	walk = func(v any, put func(any), item, withKeys bool) {
-		switch x := v.(type) {
-		case string:
-			texts, set = append(texts, x), append(set, func(s string) { put(s) })
-		case float64: // exact for integers up to 2^53, which holds 16-digit card numbers
-			number(strconv.FormatFloat(x, 'f', -1, 64), put)
-		case json.Number: // the digits the server wrote (issue 360)
-			number(numberText(string(x)), put)
-		case []any:
-			for i := range x {
-				walk(x[i], func(s any) { x[i] = s }, item, withKeys)
-			}
-		case map[string]any:
-			for k, e := range x {
-				if item && (k == "type" || k == "mimeType") { // structure of a content item
-					continue
-				}
-				walk(e, func(s any) { x[k] = s }, item, withKeys)
-				if withKeys {
-					keys, renames = append(keys, k), append(renames, func(m string) bool {
-						if m == k {
-							return true
-						}
-						if _, taken := x[m]; taken {
-							return false
-						}
-						x[m] = x[k]
-						delete(x, k)
-						return true
-					})
-				}
-			}
-		}
-	}
+	var ws jsonwalk.Strings // the strings, numbers and keys to mask (the walk is shared with ambit-capture)
 	for _, r := range maskRoots[resp.Method] {
 		if v, ok := result[r.key]; ok {
-			walk(v, func(s any) { result[r.key] = s }, r.item, r.keys)
+			ws.Walk(v, func(s any) { result[r.key] = s }, r.item, r.keys)
 		}
 	}
+	texts, keys, set, renames := ws.Texts, ws.Keys, ws.Set, ws.Renames
 	all := append(texts, keys...)
 	var hidden []string
 	if g.Injection != nil {

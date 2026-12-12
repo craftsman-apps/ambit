@@ -82,6 +82,13 @@ jobs:
         run: .github/scripts/e2e-parts_test.sh
       - name: The Scoop and winget steps of the release skip, with exit 0, without their secrets
         run: .github/scripts/release-skip_test.sh
+      - name: The release check looks at the image by digest, and fails without one
+        run: .github/scripts/check-image_test.sh
+      - name: No workflow uses an npm token (npm publishes through trusted publishing, #148)
+        # The brackets keep this line from matching itself.
+        run: |
+          grep -rnE '[N]PM_TOKEN|[N]ODE_AUTH_TOKEN' .github/workflows && exit 1  # exit 1 of grep (no match) is the pass
+          [ $? = 1 ]
 
   build:
     needs: changes
@@ -105,9 +112,9 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 26, cache: npm, cache-dependency-path: web/package-lock.json }
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       # cr.agentgateway.dev failed twice on 2026-10-10. Its chart and images come from this cache (filled on main by
       # ci-cache.yml, which every PR can read) and reach the e2e clusters through the artifact below.
@@ -135,18 +142,31 @@ jobs:
       # which is how the Audit filters went untested in CI. So this step names the tests and fails if one did not report PASS.
       # The tests that need the collector's own table (savings, usage, evidence) run in the e2e steps (test/stepsavings.sh,
       # test/stepevidence.sh), where the collector creates it.
-      - name: Go tests on a real ClickHouse (Audit filters, outcome table, refusal reasons)
-        env: { AMBIT_TEST_CLICKHOUSE_ADDR: "127.0.0.1:8123" }
+      # TestCaptureCountersOnClickHouse needs the table of the collector with its text indexes on the keys and values of LogAttributes
+      # (internal/console/testdata/otel_logs.sql, the SHOW CREATE TABLE of the collector's table): on this ClickHouse a NOT IN subquery on
+      # a LogAttributes value failed there and not on a table without the indexes, so no lost call was ever counted. Refresh the file when the
+      # collector's schema changes (the e2e steps use the table the collector made itself).
+      - name: Go tests on a real ClickHouse (Audit filters, outcome table, refusal reasons, capture counters)
+        env:
+          AMBIT_TEST_CLICKHOUSE_ADDR: "127.0.0.1:8123"
+          AMBIT_TEST_CLICKHOUSE_USER: default
+          AMBIT_TEST_OTEL_LOGS_DDL: ${{ github.workspace }}/internal/console/testdata/otel_logs.sql
         run: |
           set -o pipefail
-          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestAuditPeriodOfOneNanosecondAgainstClickHouse"
+          curl -sSf http://127.0.0.1:8123/ --data-binary 'CREATE DATABASE IF NOT EXISTS capture_counters_test'
+          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestAuditPeriodOfOneNanosecondAgainstClickHouse TestCaptureCountersOnClickHouse"
           go test -count=1 -v -run "^($(echo $tests | tr ' ' '|'))\$" ./internal/console | tee /tmp/clickhouse-tests.log
           for t in $tests; do grep -q -- "--- PASS: $t " /tmp/clickhouse-tests.log || { echo "::error::$t did not run or did not pass"; exit 1; }; done
       - name: Result compression saves tokens (offline tokenizer)
         run: go test -count=1 -tags tokencheck -run TestTokenRatios ./internal/guard
+      # In the queue the base is the commit the entry is built on (main, or the entry ahead), see preset-base.sh.
       - name: Preset versions bumped
-        if: github.event_name == 'pull_request'
-        run: go run ./cmd/presetcheck lockcheck --base "origin/${{ github.base_ref }}"
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: go run ./cmd/presetcheck lockcheck --base "$(.github/scripts/preset-base.sh)"
       - name: Generated CRDs and deepcopy code are up to date
         run: make generate && git diff --exit-code -- api charts/ambit-crds internal/validate/crds
       - name: Helm lint and deterministic render
@@ -159,6 +179,10 @@ jobs:
         run: test/alerts.sh
       - name: Chart rules (ambit-router shape and RBAC)
         run: test/chart.sh
+      - name: Collector hashes the session IDs (the chart's collector config, in its pinned image)
+        run: test/collector-session.sh
+      - name: OTLP export of the audit records (allow-list, TLS, dead and slow receiver; the chart's collector config, in its pinned image)
+        run: test/collector-export.sh
 
   # The image and chart archives that quickstart, e2e, cli-local and cli-partial download. Its own job so they start
   # without waiting for the tests in `build`. It repeats build's setup: the same Go cache, front end build and
@@ -174,7 +198,7 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 26, cache: npm, cache-dependency-path: web/package-lock.json }
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       # cr.agentgateway.dev failed twice on 2026-10-10. Its chart and images come from this cache (filled on main by
@@ -199,7 +223,7 @@ jobs:
       # (release.yml builds the released one from the Dockerfile).
       - name: Build the Ambit image for the e2e and cli jobs
         run: |
-          for c in ambit-console ambit-controller ambit ambit-guard ambit-router ambit-auth; do
+          for c in ambit-console ambit-controller ambit ambit-guard ambit-capture ambit-router ambit-auth; do
             go build -ldflags="-s -w" -o "bin/$c" "./cmd/$c"
           done
           docker build --target prebuilt -t ambit-console:dev .
@@ -248,7 +272,7 @@ jobs:
       # create their own clusters. Docker Hub is still the fallback.
       - name: Docker Hub mirror for the kind nodes (background)
         run: nohup hack/ci-kind-mirror.sh > "$RUNNER_TEMP/kind-mirror.log" 2>&1 &
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with: { install_only: true }
@@ -299,9 +323,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: contains(matrix.part.steps, 'savings') || contains(matrix.part.steps, 'evidence') || contains(matrix.part.steps, 'agents')
         with: { go-version-file: go.mod }
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 26, cache: npm, cache-dependency-path: web/package-lock.json }
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       # Docker Hub images come through Google's mirror (mirror.gcr.io), then Docker Hub itself if the mirror fails.
       # On 2026-11-16 the runner could not pull ClickHouse and python from Docker Hub for 10 minutes, and the install
@@ -372,14 +396,30 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "playwright-traces-${{ matrix.part.name }}", path: web/test-results, retention-days: 7, if-no-files-found: ignore }
+      # The same files go to the job log (the tails below) and to the artifact diagnostics-<part>: the state of every pod (a pod that
+      # is not Ready, its restarts, why the last one ended), the events, and the log of every pod, also of the one before a restart (#854).
       - name: Diagnostics on failure
         if: failure()
         run: |
-          df -h /
-          kubectl get pods -A
-          cat "$RUNNER_TEMP/prepull.log" || true
+          d=diagnostics; mkdir -p "$d"
+          df -h / | tee "$d/disk.txt"
+          kubectl get pods -A -o wide | tee "$d/pods.txt"
+          kubectl get events -A --sort-by=.lastTimestamp > "$d/events.txt" 2>&1 || true
+          kubectl -n ambit-system describe pods > "$d/describe-pods.txt" 2>&1 || true
+          kubectl top pods -A > "$d/top-pods.txt" 2>&1 || true
+          cp "$RUNNER_TEMP/prepull.log" "$d/prepull.log" 2>/dev/null || true
+          cat "$d/prepull.log" || true
+          for pod in $(kubectl -n ambit-system get pods -o name 2>/dev/null); do
+            pod=${pod#pod/}
+            kubectl -n ambit-system logs "$pod" --all-containers --prefix --tail=1000 > "$d/log-$pod.txt" 2>&1 || true
+            kubectl -n ambit-system logs "$pod" --all-containers --prefix --previous --tail=1000 > "$d/log-$pod-previous.txt" 2>/dev/null || rm -f "$d/log-$pod-previous.txt"
+          done
           kubectl -n ambit-system logs deploy/ambit-console --tail=100 || true
           kubectl -n ambit-system logs deploy/ambit-controller --tail=100 || true
+      - name: Diagnostics artifact
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "diagnostics-${{ matrix.part.name }}", path: diagnostics, retention-days: 7, if-no-files-found: ignore }
 
   # Spec 9.2: the CLI is built and unit-tested on all three systems, so Windows-only code (paths, the PowerShell
   # example, the install script) is compiled and tested on Windows. arm64 builds ship untested (docs say so).
@@ -456,7 +496,7 @@ jobs:
     needs: [changes, image]
     if: needs.changes.outputs.cli_kind == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Docker Hub images come through mirror.gcr.io on this job's kind nodes too (#323; the e2e job sets it in its kind
@@ -492,6 +532,12 @@ jobs:
           HELM4: "${{ runner.temp }}/helm4/helm"
           CLI_PREVIOUS: "0.4.0"
         run: test/cli-install.sh  # prints the cluster's pods itself on a failure
+      # Issue 780: the Pod Security level and the three workload account policies, on a new cluster: Ambit 0.7.1 by Helm, then ambit upgrade;
+      # then ambit install. Each refusal, an MCP server start, the LLM router scaling and a restart of every component.
+      - name: test/workload-accounts.sh (0.7.1 upgraded, fresh install, refusals, MCP server, router, restarts)
+        env:
+          WA_ARCHIVES: "${{ runner.temp }}/images.tar ${{ runner.temp }}/thirdparty/agentgateway.tar"
+        run: test/workload-accounts.sh  # prints the cluster's pods itself on a failure
 
   # Spec D2 3.1.1: the files of ambit init --gitops argocd on Argo CD on kind; the console must become Ready. The
   # repository is served from the runner, so no GitHub repository or App is needed. Release charts and images.
@@ -629,7 +675,7 @@ jobs:
           [ -z "$(find dist -name '*.rb')" ]
           tar -xzf dist/ambit_linux_amd64.tar.gz -C "$RUNNER_TEMP" ambit
           "$RUNNER_TEMP/ambit" version --kubeconfig /dev/null | grep -E '^ambit [0-9]+\.[0-9]+\.[0-9]+'
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 26 }
       - name: npm packages from the snapshot archives; the launcher runs the linux x64 binary
         run: |

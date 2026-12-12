@@ -56,6 +56,18 @@ func pendingOf(t *testing.T, ns string) map[string]string {
 	return p
 }
 
+// pendingStep waits until the change is pending at the step. A step writes its objects first and records itself in the pending
+// record after that, so a test that has seen the objects may still read the record of the step before (or none).
+func pendingStep(t *testing.T, ns, step string) {
+	t.Helper()
+	eventually(t, "the change is pending at the step "+step, func() error {
+		if p := pendingOf(t, ns); p["step"] != step {
+			return fmt.Errorf("pending %v", p)
+		}
+		return nil
+	})
+}
+
 // stays checks for a while that a condition keeps holding: the next step must not move before the status.
 func stays(t *testing.T, what string, f func() error) {
 	t.Helper()
@@ -116,6 +128,7 @@ func TestRulesChangeStepsWaitForAgentgateway(t *testing.T) {
 		Activation: &Activation{Timeout: 10 * time.Second, Poll: 50 * time.Millisecond}}
 	done := reconcileAsync(r)
 	eventually(t, "authorization written", func() error { _, err := genGet(ctx, ns, "AgentgatewayModel", "gemma"); return err })
+	pendingStep(t, ns, "authorization")
 	stays(t, "access log waits for authorization", func() error {
 		if _, err := accessLogOf(ctx, ns); !apierrors.IsNotFound(err) {
 			return fmt.Errorf("access log written: %v", err)
@@ -130,6 +143,7 @@ func TestRulesChangeStepsWaitForAgentgateway(t *testing.T) {
 	})
 	playAgentgateway(t, ns, "AgentgatewayModel", "gemma")
 	eventually(t, "access log written", func() error { _, err := accessLogOf(ctx, ns); return err })
+	pendingStep(t, ns, "access log")
 	stays(t, "published only after the access log is active", func() error {
 		if d, _ := accessMode(ctx, ns); d["rulesVersion"] != "" {
 			return fmt.Errorf("published early: %v", d)

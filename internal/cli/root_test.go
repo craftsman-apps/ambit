@@ -29,13 +29,21 @@ type fakeHelm struct {
 	uninstalled []string
 	renderErr   error
 	manifest    map[string]string // Render's manifest by release name; default: one ConfigMap
+	beforeApply func(name string) // called at the start of Apply, to look at the cluster at that moment
+	afterApply  func(name string) // called when Apply has worked, to change the cluster as Helm would
 }
 
 func (f *fakeHelm) Apply(_ context.Context, name, ref, version string, vals map[string]any, o helmx.ApplyOptions) (helmx.Release, error) {
+	if f.beforeApply != nil {
+		f.beforeApply(name)
+	}
 	f.applied = append(f.applied, name+" "+ref+" "+version)
 	f.applyVals, f.applyOpts = append(f.applyVals, vals), append(f.applyOpts, o)
 	if f.applyErr != nil {
 		return helmx.Release{}, f.applyErr
+	}
+	if f.afterApply != nil {
+		f.afterApply(name)
 	}
 	return helmx.Release{Name: name, Revision: 1, Status: "deployed", ChartVersion: version}, f.err
 }

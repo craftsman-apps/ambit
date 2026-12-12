@@ -54,6 +54,12 @@ spec:
             {{- if (.Values.frontDoor | default dict).enabled }}
             - --public-gateway=ambit-public
             {{- end }}
+            {{- if (.Values.capture | default dict).enabled }}
+            - --capture-enabled=true
+            - --capture-service=ambit-capture
+            - --capture-max-active-windows={{ .Values.capture.maxActiveWindows }}
+            - --capture-max-item-bytes={{ .Values.capture.maxItemBytes }}
+            {{- end }}
             {{- if .Values.limits.enabled }}
             - --ratelimit-service=ambit-ratelimit
             - --ratelimit-failure-mode={{ .Values.limits.failureMode }}

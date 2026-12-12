@@ -1,0 +1,144 @@
+{{- $c := .Values.capture | default dict }}
+{{- if $c.enabled }}
+{{- $ns := .Release.Namespace }}
+{{- $host := printf "ambit-capture.%s.svc.cluster.local" $ns }}
+{{- $ext := include "ambit.clickhouse.external" . }}
+{{- if and $ext (not (($c.clickhouse | default dict).passwordSecret)) }}{{ fail "capture.enabled with an external ClickHouse needs capture.clickhouse.passwordSecret: a Secret with key \"password\" for a ClickHouse user that has INSERT on ambit_capture_v1 and nothing else (docs/install.md, Content capture)" }}{{ end }}
+# ambit-capture: receives the content of captured calls from the gateway (OTLP over TLS), masks it, seals it to the public key of its window and
+# writes it to ClickHouse. It reads windows, Models and one ConfigMap of public keys; it has no right on Secrets, and its ClickHouse user can
+# only insert. Its Secret ambit-capture-tls (certificate) and the ConfigMap ambit-capture-ca are made by the console at its first start.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: ambit-capture }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: ambit-capture }
+rules:
+  - apiGroups: [ambitproject.dev]
+    resources: [capturewindows, models]
+    verbs: [get, list, watch]
+  # The public keys, by name. No right on Secrets: the private keys are in Secrets that only the console reads.
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [ambit-capture-pubkeys]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: ambit-capture }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: ambit-capture }
+subjects: [{ kind: ServiceAccount, name: ambit-capture }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ambit-capture
+  labels: { app.kubernetes.io/name: ambit-capture }
+spec:
+  replicas: 1  # ponytail: one receiver; the message-reference cache and the byte count are per pod
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: ambit-capture }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: ambit-capture }
+    spec:
+      serviceAccountName: ambit-capture
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: capture
+          image: "{{ .Values.console.image.repository }}:{{ .Values.console.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.console.image.pullPolicy }}
+          command: [/ambit-capture]
+          env:
+            - name: AMBIT_NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            - { name: GOMEMLIMIT, value: "{{ div (mul ($c.memoryLimitMiB | default 1024) 80) 100 }}MiB" }
+            - { name: AMBIT_CAPTURE_TLS_CERT, value: /etc/ambit/capture-tls/tls.crt }
+            - { name: AMBIT_CAPTURE_TLS_KEY, value: /etc/ambit/capture-tls/tls.key }
+            - { name: AMBIT_CAPTURE_MAX_ITEM_BYTES, value: {{ include "ambit.capture.bytes" ($c.maxItemBytes | default "256Ki") | quote }} }
+            - { name: AMBIT_CAPTURE_MAX_BYTES_PER_WINDOW, value: {{ include "ambit.capture.bytes" ($c.maxBytesPerWindow | default "2Gi") | quote }} }
+            - { name: AMBIT_CLICKHOUSE_ADDR, value: {{ include "ambit.clickhouse.http" . | quote }} }
+            {{- if $ext }}
+            {{- with .Values.evidence.clickhouse.external }}
+            - { name: AMBIT_CLICKHOUSE_USER, value: {{ ($c.clickhouse | default dict).user | default "ambit_capture" | quote }} }
+            - { name: AMBIT_CLICKHOUSE_DATABASE, value: {{ .database | quote }} }
+            {{- if .tls }}
+            - { name: AMBIT_CLICKHOUSE_TLS, value: "true" }
+            {{- end }}
+            {{- end }}
+            {{- if include "ambit.clickhouse.ca" . }}
+            - { name: AMBIT_CLICKHOUSE_CA, value: /etc/ambit/clickhouse-ca/ca.crt }
+            {{- end }}
+            - name: AMBIT_CLICKHOUSE_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $c.clickhouse.passwordSecret | quote }}, key: password } }
+            {{- else }}
+            - { name: AMBIT_CLICKHOUSE_USER, value: ambit_capture }
+            - { name: AMBIT_CLICKHOUSE_DATABASE, value: otel }
+            - name: AMBIT_CLICKHOUSE_PASSWORD
+              valueFrom: { secretKeyRef: { name: ambit-capture-clickhouse, key: password } }
+            {{- end }}
+            {{- with .Values.protection.presidio }}{{ if .analyzerURL }}
+            - { name: AMBIT_PRESIDIO_ANALYZER_URL, value: {{ .analyzerURL | quote }} }
+            - { name: AMBIT_PRESIDIO_ANONYMIZER_URL, value: {{ .anonymizerURL | quote }} }
+            - { name: AMBIT_PRESIDIO_LANGUAGE, value: {{ .language | quote }} }
+            - { name: AMBIT_PRESIDIO_TIMEOUT, value: {{ .timeout | default "10s" | quote }} }
+            {{- end }}{{ end }}
+          ports: [{ name: grpc, containerPort: 4317 }, { name: metrics, containerPort: 8081 }]
+          readinessProbe: { httpGet: { path: /, port: metrics }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /, port: metrics }, periodSeconds: 20, failureThreshold: 6 }
+          # Unmasked text is in memory only, never on disk: the root file system is read-only and nothing is mounted for writing.
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: {{ $c.memoryLimitMiB | default 1024 }}Mi }
+          volumeMounts:
+            - { name: tls, mountPath: /etc/ambit/capture-tls, readOnly: true }
+            {{- if and $ext (include "ambit.clickhouse.ca" .) }}
+            - { name: clickhouse-ca, mountPath: /etc/ambit/clickhouse-ca, readOnly: true }
+            {{- end }}
+      volumes:
+        - { name: tls, secret: { secretName: ambit-capture-tls, items: [{ key: tls.crt, path: tls.crt }, { key: tls.key, path: tls.key }] } }
+        {{- if and $ext (include "ambit.clickhouse.ca" .) }}
+        - { name: clickhouse-ca, secret: { secretName: {{ include "ambit.clickhouse.ca" . }}, items: [{ key: ca.crt, path: ca.crt }] } }
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ambit-capture
+  labels: { app.kubernetes.io/name: ambit-capture }
+spec:
+  selector: { app.kubernetes.io/name: ambit-capture }
+  ports:
+    - { name: grpc, port: 4317, targetPort: grpc }
+---
+# The gateway checks the certificate of ambit-capture against the chart's CA and against the Service's host name. Without sni it checks it against
+# the pod's IP address, and the export fails (measured in P0). The target is the Service the tracing block's backendRef names.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: ambit-capture-tls
+spec:
+  targetRefs: [{ group: "", kind: Service, name: ambit-capture }]
+  backend:
+    tls:
+      caCertificateRefs: [{ kind: ConfigMap, name: ambit-capture-ca, key: ca.crt }]
+      sni: {{ $host | quote }}
+---
+# Port 4317 takes content from the Gateway pods only (the content is unmasked in transit). Metrics and the probe stay open to scrapes.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ambit-capture
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: ambit-capture }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchExpressions: [{ key: gateway.networking.k8s.io/gateway-name, operator: In, values: [ambit{{ if (.Values.frontDoor | default dict).enabled }}, ambit-public{{ end }}] }] }
+      ports: [{ port: 4317 }]
+    - ports: [{ port: 8081 }]
+{{- end }}

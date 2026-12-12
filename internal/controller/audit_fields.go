@@ -19,7 +19,8 @@ const (
 	maxLogFields = 64    // attributes one access-log policy may add
 	// Fixed fields besides the chunks of ambit.wouldRefuse: ambit.accessMode, ambit.rulesVersion,
 	// ambit.wouldRefuseTool, one kept free, and the three of the refusal reasons (ambit.refusal, ambit.limit,
-	// ambit.limit_group).
+	// ambit.limit_group). The free one is now the capture mark ambit.capture (applyCapture, only while a window is
+	// in force): no other feature may use it. TestAccessLogHoldsTheCaptureMarkInTheFreeSlot counts it.
 	fixedLogFields = 7
 )
 

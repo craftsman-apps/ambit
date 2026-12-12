@@ -57,7 +57,7 @@ The kind cluster lock (`/tmp/ambit-kind.lock`) is for local clusters and does no
 |---|---|---|
 | Draft pull request | The quick checks: `changes`, `build`, `image`, `cli-unit` on three systems, the `cli-*` jobs the path filter asks for. No quickstart, no e2e. | about 10 minutes: the slowest job is `cli-snapshot` (9 minutes), then `build` (5) and `image` (4) |
 | Pull request that is ready | The same, plus `quickstart` when the path filter asks for it. **No e2e** once the queue is on. | about 10 minutes, the same jobs plus `quickstart` (2 minutes) |
-| Merge queue (event `merge_group`) | Everything the path filter asks for: the quick checks, `quickstart`, and the full e2e (`e2e (a)` to `e2e (g3)`, every part of the matrix in `.github/scripts/e2e-parts.sh`). | about 21 minutes: `image` (4) and then the slowest e2e part (17) |
+| Merge queue (event `merge_group`) | Everything the path filter asks for: the quick checks, `quickstart`, and the full e2e (`e2e (a)` to `e2e (capture)`, every part of the matrix in `.github/scripts/e2e-parts.sh`). | about 21 minutes: `image` (4) and then the slowest e2e part (17) |
 | A manual run (event `workflow_dispatch`) | Everything, for any branch, whatever files changed; with `-f parts=...` only the e2e parts you name. | about 21 minutes, as in the queue |
 
 The rule that keeps `main` safe: the one required check is `merge-gate`. On a queue branch it fails when e2e was skipped
@@ -103,6 +103,7 @@ Each part runs on its own runner and its own kind cluster. Measured in the merge
 | g2 | oauth2: check 15 (two waits of 5 minutes) | | 16 |
 | g3 | oauth3: checks 16, 19, 20 | | 13 |
 | refusal | refusal (the reasons of refused requests, #564) | | not measured in CI yet (the step alone: 1.5 to 3 minutes on a private kind cluster) |
+| capture | capture (content capture on the real start route: windows of every scope kind, masking, boundaries, erasure, expiry, off) | | not measured in CI yet |
 
 The OAuth step (`test/stepoauth.sh`) is one script that took 33 minutes. It runs as three parts now: `test/stepoauth1.sh`
 to `stepoauth3.sh` set `OAUTH_PART` and run it. Every part runs check 0 (the install), the set-up that the later checks share
@@ -147,8 +148,10 @@ hack/wait-pr.sh <number> --timeout 3h --interval 60
 ```
 
 It ends with one line that says why, and an exit code: 0 merged (with `--checks`: all checks green), 2 closed without a
-merge, 3 removed from the merge queue (the reason from the timeline is printed), 4 merge conflict, 5 a check failed
-(the check name and the run link are printed), 6 timeout, 1 wrong usage. Its test is `hack/wait-pr_test.sh`.
+merge, 3 removed from the merge queue (no auto-merge request and no queue entry on two polls in a row; the reason from
+the timeline is printed), 4 merge conflict, 5 a check failed (the check name and the run link are printed), 6 timeout,
+1 wrong usage or `gh` keeps failing (an empty or failed queue answer is retried; it never counts as "removed"). Its test
+is `hack/wait-pr_test.sh`.
 
 ## Which checks must pass
 
@@ -172,8 +175,10 @@ change run the same jobs, also when `main` moved in between, and for a second en
 The gate also reads every leg of `cli-unit` and `e2e` from the list of jobs of the run, because GitHub has reported a
 matrix as passed when one leg was cancelled before it got a runner.
 
-A known gap: the check "preset versions bumped" runs on the pull request only. Two pull requests that change the same
-preset in the same way can pass it each and still change it twice without a second bump. The queue does not catch that.
+The check "preset versions bumped" runs on the pull request (against `origin/<base branch>`) and in the queue. In the
+queue its base is `github.event.merge_group.base_sha`, the commit the entry is built on: `main` for the first entry,
+the entry ahead for later ones. So two entries that change the same preset in the same way fail on the second one.
+`.github/scripts/preset-base.sh` chooses the base; `cmd/presetcheck/ciwiring_test.go` checks it and the step in `ci.yml`.
 
 ## Count the failures per step
 

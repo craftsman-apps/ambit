@@ -673,3 +673,38 @@ func TestAuditModeNeverRelaxesThePublicPolicy(t *testing.T) {
 		t.Errorf("public policy relaxed: %q (was %q)", e, before)
 	}
 }
+
+// A Server's network policy cannot take the name of a chart policy, however the Server is named, and a Server that
+// points at a remote url (no pods of ours) gets none.
+func TestServerNetworkPolicyNames(t *testing.T) {
+	chart := map[string]bool{"ambit-mcp-servers": true, "ambit-mcp-servers-backends": true, "ambit-mcp-servers-front-door": true}
+	for _, name := range []string{"servers", "servers-backends", "servers-front-door", "crm"} {
+		got := serverNetworkPolicy(server(name, "sse")).GetName()
+		if chart[got] || got != "ambit-mcp-server-"+name {
+			t.Errorf("Server %q: policy named %q", name, got)
+		}
+	}
+	remote := server("remote", "")
+	remote.Spec.Image, remote.Spec.URL = "", "https://mcp.example.com/mcp"
+	for _, o := range compileServers([]v1.Server{remote}, nil) {
+		if o.GetKind() == "NetworkPolicy" {
+			t.Errorf("a remote Server has the policy %s", o.GetName())
+		}
+	}
+}
+
+// The policy of a Server selects only the pods that run its image: ToolHive's proxy pods are labeled app=mcpserver, so a
+// Server named "mcpserver" must not select them (they have app.kubernetes.io/name).
+func TestServerNetworkPolicyNeverSelectsProxyPods(t *testing.T) {
+	o := serverNetworkPolicy(server("mcpserver", "streamable-http"))
+	sel, _, _ := unstructured.NestedMap(o.Object, "spec", "podSelector")
+	exprs, _ := sel["matchExpressions"].([]any)
+	if len(exprs) != 1 || exprs[0].(map[string]any)["key"] != "app.kubernetes.io/name" || exprs[0].(map[string]any)["operator"] != "DoesNotExist" {
+		t.Fatalf("the policy can select a proxy pod: %v", sel)
+	}
+	if ports, _, _ := unstructured.NestedSlice(o.Object, "spec", "ingress"); len(ports) != 1 {
+		t.Fatalf("ingress %v", ports)
+	} else if p, _, _ := unstructured.NestedSlice(ports[0].(map[string]any), "ports"); len(p) != 1 || p[0].(map[string]any)["port"] != int64(8080) {
+		t.Fatalf("with no mcpPort the rule admits ToolHive's default port 8080: %v", p)
+	}
+}

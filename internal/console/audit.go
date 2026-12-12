@@ -28,6 +28,8 @@ import (
 // server-side query parameter, never as SQL text.
 type Audit struct {
 	DB *sql.DB
+	// LogsRetentionOff is set when evidence.retention is zero or negative: the collector gives otel_logs no TTL then, and EnforceRetention leaves it alone.
+	LogsRetentionOff bool
 	// Prices returns each model's price by the name clients send (from Model objects); nil means none.
 	Prices func(ctx context.Context) map[string]v1.ModelPrice
 	// Routers returns the ModelRouters as they are now (for the routing baseline of the Savings page); nil means none.
@@ -44,6 +46,11 @@ type Audit struct {
 
 	sumMu sync.Mutex
 	sum   summaryState
+
+	// capReady is whether the capture table exists, checked at most once a minute (captureReady).
+	capMu      sync.Mutex
+	capReady   bool
+	capChecked time.Time
 }
 
 // ClickHouse is where the audit store is: the chart's own (plain HTTP inside the cluster) or an external
@@ -399,17 +406,24 @@ func (a *Audit) Calls(ctx context.Context, email string, from, to time.Time, lim
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := a.addCompression(ctx, email, from, out); err != nil {
+	if err := a.addCompression(ctx, email, from, guardNoEnd, out); err != nil {
 		return out, err
 	}
-	if err := a.addInjection(ctx, email, from, out); err != nil {
+	if err := a.addInjection(ctx, email, from, guardNoEnd, out); err != nil {
 		return out, err
 	}
-	if err := a.addMasking(ctx, email, from, out); err != nil {
+	if err := a.addMasking(ctx, email, from, guardNoEnd, out); err != nil {
 		return out, err
 	}
-	return out, a.addWithheld(ctx, email, from, out)
+	return out, a.addWithheld(ctx, email, from, guardNoEnd, out)
 }
+
+// guardNoEnd is the end of the guard-record reads of the Audit page (they have none: a record follows its call by seconds). The
+// Sessions replay bounds them to the minutes of the session.
+var guardNoEnd = time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// guardReadSettings bound a guard-record read, which reads the attribute map of otel_logs.
+var guardReadSettings = clickhouse.Settings{"max_execution_time": 60}
 
 // injectionSQL reads the injection guard's records of the given calls by the same person: one row per call and rule, so a
 // record delivered twice counts once. Like the compression records it is written up to a few seconds after its call, and
@@ -418,7 +432,7 @@ const injectionSQL = `SELECT LogAttributes['ambit.call_id'] AS id, LogAttributes
        argMin(LogAttributes['ambit.injection.mode'], Timestamp), argMin(LogAttributes['ambit.injection.action'], Timestamp)
 FROM otel_logs
 WHERE LogAttributes['ambit.kind'] = 'injection' AND ({email:String} = '' OR LogAttributes['jwt.email'] = {email:String})
-  AND Timestamp >= {from:DateTime64(9)} AND has({ids:Array(String)}, LogAttributes['ambit.call_id'])
+  AND Timestamp >= {from:DateTime64(9)} AND Timestamp < {to:DateTime64(9)} AND has({ids:Array(String)}, LogAttributes['ambit.call_id'])
 GROUP BY id, rule, who
 ORDER BY id, rule`
 
@@ -426,7 +440,7 @@ ORDER BY id, rule`
 var injectionRank = map[string]int{"found": 1, "masked": 2, "rejected": 3}
 
 // addInjection sets Injection on the calls that have records.
-func (a *Audit) addInjection(ctx context.Context, email string, from time.Time, calls []Call) error {
+func (a *Audit) addInjection(ctx context.Context, email string, from, to time.Time, calls []Call) error {
 	byID := map[string]*Call{}
 	var ids []string
 	for i := range calls {
@@ -439,7 +453,7 @@ func (a *Audit) addInjection(ctx context.Context, email string, from time.Time, 
 		return nil
 	}
 	rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"email": chString(email), "ids": arrayLiteral(ids),
-		"from": from.UTC().Format("2006-01-02 15:04:05.000000000")})), injectionSQL)
+		"from": from.UTC().Format("2006-01-02 15:04:05.000000000"), "to": to.UTC().Format("2006-01-02 15:04:05.000000000")}), clickhouse.WithSettings(guardReadSettings)), injectionSQL)
 	if err != nil {
 		return err
 	}
@@ -471,12 +485,12 @@ const maskingSQL = `SELECT LogAttributes['ambit.call_id'] AS id, LogAttributes['
        argMin(toInt64OrZero(LogAttributes['ambit.masking.count']), Timestamp)
 FROM otel_logs
 WHERE LogAttributes['ambit.kind'] = 'masking' AND ({email:String} = '' OR LogAttributes['jwt.email'] = {email:String})
-  AND Timestamp >= {from:DateTime64(9)} AND has({ids:Array(String)}, LogAttributes['ambit.call_id'])
+  AND Timestamp >= {from:DateTime64(9)} AND Timestamp < {to:DateTime64(9)} AND has({ids:Array(String)}, LogAttributes['ambit.call_id'])
 GROUP BY id, who
 ORDER BY id`
 
 // addMasking sets Masking on the calls that have a masking record.
-func (a *Audit) addMasking(ctx context.Context, email string, from time.Time, calls []Call) error {
+func (a *Audit) addMasking(ctx context.Context, email string, from, to time.Time, calls []Call) error {
 	byID := map[string]*Call{}
 	var ids []string
 	for i := range calls {
@@ -489,7 +503,7 @@ func (a *Audit) addMasking(ctx context.Context, email string, from time.Time, ca
 		return nil
 	}
 	rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"email": chString(email), "ids": arrayLiteral(ids),
-		"from": from.UTC().Format("2006-01-02 15:04:05.000000000")})), maskingSQL)
+		"from": from.UTC().Format("2006-01-02 15:04:05.000000000"), "to": to.UTC().Format("2006-01-02 15:04:05.000000000")}), clickhouse.WithSettings(guardReadSettings)), maskingSQL)
 	if err != nil {
 		return err
 	}
@@ -512,12 +526,12 @@ const withheldSQL = `SELECT LogAttributes['ambit.call_id'] AS id, LogAttributes[
        argMin(LogAttributes['ambit.withheld.reason'], Timestamp)
 FROM otel_logs
 WHERE LogAttributes['ambit.kind'] = 'withheld' AND ({email:String} = '' OR LogAttributes['jwt.email'] = {email:String})
-  AND Timestamp >= {from:DateTime64(9)} AND has({ids:Array(String)}, LogAttributes['ambit.call_id'])
+  AND Timestamp >= {from:DateTime64(9)} AND Timestamp < {to:DateTime64(9)} AND has({ids:Array(String)}, LogAttributes['ambit.call_id'])
 GROUP BY id, who
 ORDER BY id`
 
 // addWithheld sets Withheld on the calls that have a withheld record.
-func (a *Audit) addWithheld(ctx context.Context, email string, from time.Time, calls []Call) error {
+func (a *Audit) addWithheld(ctx context.Context, email string, from, to time.Time, calls []Call) error {
 	byID := map[string]*Call{}
 	var ids []string
 	for i := range calls {
@@ -530,7 +544,7 @@ func (a *Audit) addWithheld(ctx context.Context, email string, from time.Time, c
 		return nil
 	}
 	rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"email": chString(email), "ids": arrayLiteral(ids),
-		"from": from.UTC().Format("2006-01-02 15:04:05.000000000")})), withheldSQL)
+		"from": from.UTC().Format("2006-01-02 15:04:05.000000000"), "to": to.UTC().Format("2006-01-02 15:04:05.000000000")}), clickhouse.WithSettings(guardReadSettings)), withheldSQL)
 	if err != nil {
 		return err
 	}
@@ -558,12 +572,12 @@ const compressionSQL = `SELECT LogAttributes['ambit.call_id'] AS id, toInt64OrZe
        argMin(toInt64OrZero(LogAttributes['ambit.compress.omitted']), Timestamp)
 FROM otel_logs
 WHERE LogAttributes['ambit.kind'] = 'compression' AND ({email:String} = '' OR LogAttributes['jwt.email'] = {email:String})
-  AND Timestamp >= {from:DateTime64(9)} AND has({ids:Array(String)}, LogAttributes['ambit.call_id'])
+  AND Timestamp >= {from:DateTime64(9)} AND Timestamp < {to:DateTime64(9)} AND has({ids:Array(String)}, LogAttributes['ambit.call_id'])
 GROUP BY id, part, who
 ORDER BY id, part`
 
 // addCompression sets Compression on the calls that have records. Calls from before 0.5.0 have no call ID.
-func (a *Audit) addCompression(ctx context.Context, email string, from time.Time, calls []Call) error {
+func (a *Audit) addCompression(ctx context.Context, email string, from, to time.Time, calls []Call) error {
 	byID := map[string]*Call{}
 	var ids []string
 	for i := range calls {
@@ -576,7 +590,7 @@ func (a *Audit) addCompression(ctx context.Context, email string, from time.Time
 		return nil
 	}
 	rows, err := a.DB.QueryContext(clickhouse.Context(ctx, clickhouse.WithParameters(clickhouse.Parameters{"email": chString(email), "ids": arrayLiteral(ids),
-		"from": from.UTC().Format("2006-01-02 15:04:05.000000000")})), compressionSQL)
+		"from": from.UTC().Format("2006-01-02 15:04:05.000000000"), "to": to.UTC().Format("2006-01-02 15:04:05.000000000")}), clickhouse.WithSettings(guardReadSettings)), compressionSQL)
 	if err != nil {
 		return err
 	}
@@ -654,7 +668,9 @@ func (a *Audit) KeysLastUsed(ctx context.Context, ids []string, from time.Time) 
 
 // chString writes a String parameter value: ClickHouse reads the value of an HTTP parameter in its escaped text format,
 // where \n is a newline, so a backslash in a name (a model or tool called demo\net) is doubled to arrive as it is written.
-func chString(v string) string { return strings.ReplaceAll(v, `\`, `\\`) }
+func chString(v string) string {
+	return strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\r", `\r`, "\t", `\t`, "\b", `\b`, "\f", `\f`, "\x00", `\0`).Replace(v)
+}
 
 // arrayLiteral writes an Array(String) parameter value: quoted, with \ and ' escaped.
 func arrayLiteral(items []string) string {

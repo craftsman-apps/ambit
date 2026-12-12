@@ -28,9 +28,9 @@ The table counts the same calls as the Audit page without its protocol messages,
 
 **The table holds personal data.** It stores each person's **email** and token subject and the **ID of the key** they used (the three older summary tables behind [Savings](savings.md) do not). It follows the retention of the raw records, `evidence.retention` (default `8760h`, one year), and not `evidence.summaryRetention`. The table expires whole UTC days: a row goes when its day is `evidence.retention` rounded up to whole days old, counted from midnight of that day. So a call can leave this table a few hours before or after it leaves `otel_logs`, which counts from the exact time of the call. It holds no prompt, no tool content and no error text. See [Compliance](compliance.md#where-the-evidence-is) and [Offboarding](offboarding.md#stored-usage-data-of-the-person) for how to delete one person's rows.
 
-- **Counted since.** The view sees only records written after the console created it, and there is **no backfill** (a copy from `otel_logs` cannot be exact: the table has no insert time). The answers say `countedSince`, the day counting began. **That first day is partial**: it holds only the calls after the console created the view, so its figures can be lower than Audit's for the same day. Earlier days show no person, key, agent, tool or refusal figures. A new column would need a new table (`v3`) that starts empty, so the columns above are fixed.
+- **Counted since.** The view sees only records written after the console created it, and there is **no backfill** (a copy from `otel_logs` would count twice the records that the view also saw, because `otel_logs` has no insert time, and this table's view has no creation-time cutoff). The [Sessions](audit.md#where-sessions-are-stored) table has such a cutoff in its view, so it can copy the last 30 days once. The answers say `countedSince`, the day counting began. **That first day is partial**: it holds only the calls after the console created the view, so its figures can be lower than Audit's for the same day. Earlier days show no person, key, agent, tool or refusal figures. A new column would need a new table (`v3`) that starts empty, so the columns above are fixed.
 - **Missing table.** The console creates the table when it starts, and retries until the collector has created `otel_logs`. Until then `GET /api/usage/summary` answers with `"summary": false`, a note, and the old answer (LLM requests and tokens per group and day, as `GET /api/usage`). A CSV, a breakdown and any answer with a filter answer `503` (the old answer cannot be filtered).
-- **ClickHouse rights.** The same as for [Savings](savings.md#where-the-numbers-are-stored): `CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT`, `SELECT` in the database, and `SELECT` on `system.tables`.
+- **ClickHouse rights.** The same as for [Savings](savings.md#where-the-numbers-are-stored): `CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT`, `SELECT` in the database, and `SELECT` on `system.tables`. The [Sessions](audit.md#sessions-experimental) tables (`ambit_steps_v1`, `ambit_steps_state_v1`) need the same rights: `ALTER` covers the `DROP PARTITION` and `DELETE` of the one-time copy, and `INSERT` and `SELECT` on `otel_logs` and the new tables, and `SELECT` on `system.processes` (the copy does not replace a day while a copy of an earlier run still runs; without the right the copy stops and retries).
 - **Cost.** Dollars are computed when the answer is made, at the current Model prices (`spec.price`), so a price change changes past days. Cached input tokens are priced at `spec.price.cachedInputPerMillionTokens` when the Model has it, and at the input price when it does not (then the estimate is high for a prompt that is mostly cached). Cached tokens are part of the input tokens: a record that counts more cached tokens than input tokens is stored with its input tokens as the cached tokens, so all its input tokens are priced at the cached price and no amount is negative. A model without a price is never shown as `0`: its tokens are in `unpricedTokens` and the model is named in `unpricedModels`.
 
 ## API
@@ -84,9 +84,42 @@ The answer has `by`, `from`, `to`, `countedSince`, `filters`, `top`, `names` (ho
 curl -s -b "$COOKIES" "$CONSOLE/api/usage/breakdown?by=tool&period=30d&top=5"
 ```
 
+## Tool health and Most refused (Sessions page cards)
+
+The two cards at the top of the [Sessions page](console.md#tool-health-and-most-refused) use two admin-only endpoints. In plain words: **Tool health** says which tools fail or are slow and how many people that hit; **Most refused** says which tool or model people were refused most, and why.
+
+**How the numbers are made.**
+
+- **Tool health reads the summary table above**, so its calls and failed counts equal the Usage counts of the same days and the same filters (`GET /api/usage/breakdown?by=tool`). A test checks this for many filters.
+- **Periods are whole UTC days**, as in Usage. `24h` is yesterday and today, `7d` the last seven days, and `to` is not included. The default is `7d`; the longest is 30 days. Because a row of the Sessions list is a rolling time, a card row opens the list with the same days as `from` and `to` (`2026-12-04` to `2026-12-11`), so the list counts the same days as the card.
+- **Shares** are the count divided by all calls of the tool in the period, with every outcome in the divisor. A tool with fewer than 20 calls is shown as "2 of 7", not as a percentage, because 1 of 3 says little.
+- **Over 2 s** is a call that took **more than** 2,000 ms; a call of exactly 2,000 ms is not over. **Over 10 s** is the same for 10,000 ms. The table keeps a count of calls up to each limit, so these are exact. They are the time the gateway measured for the whole call.
+- **People affected** is the number of different people **or agents** with **at least one failed call** of the tool in the period. It is counted by the email of the call, or by the token subject when the call has no email (an agent that uses a token with a subject and no email is counted once, by that subject); a call with neither is not counted. A refused call does not count: a refusal is the gateway's answer, not a failure of the tool. The card says this in the tooltip of the number.
+- **A tool is listed when it has at least one failed call or at least one call over 2 s.** The list is sorted by failed calls, then by calls over 2 s, then by calls. A tool with no calls in the period is not listed. A tool with only slow calls is listed with 0 failed.
+- **Most refused reads the Sessions table** (`ambit_steps_v1`). A row is one target (a tool of a server, or a model) and one **reason**. The reason is the refusal code the gateway logged (`ambit.refusal`); when there is none, `budget-limit` for a budget stop, `prompt-guard` for a prompt the guard rejected, and empty otherwise (shown as "No reason was recorded"). **People** are the people with a refused call on the row (a different rule from Tool health, which also counts the subject of an agent's call): the email, or the token subject when the call has no email, no agent and no key (a call of an agent or a key with no email is counted as no person, because the Sessions table keeps one actor for each call). **Sessions** are the sessions of the Sessions list (grouped by agent run) that hold such a refused call, cut with the same rule as the list, so a row opens a list with the same session count.
+- The key filter takes a **key ID** only. A key is never accepted and never repeated in an answer or an address.
+
+Both endpoints answer `200`, `400` for a wrong parameter, `403` for anyone who is not an admin, `401` without sign-in, `503` while the table does not exist yet, and `502` when the audit store does not answer.
+
+| Endpoint | Parameters | Answer |
+|---|---|---|
+| `GET /api/sessions/tool-health` | `period` (`24h`, `7d` default, `30d`) or `from` and `to` (at most 30 days); `top` (1 to 100, default 10); the same filters as the table above (`group`, `email`, `model`, `server`, `tool`, `key`, `agent`, `platform_declared`, `identity`, `ingress`; not `outcome`, which answers `400`, because every share is of all calls of the tool) | `from`, `to`, `days`, `countedSince`, `filters`, `top`, `totals` (`tools` with calls, `calls`, `failed`) and `tools`: each with `server`, `tool`, `calls`, `failed`, `refused`, `over2s`, `over10s`, `peopleAffected`, `failedShare`, `refusedShare`, `over2sShare`, `over10sShare` and `address` (the Sessions page of the failed calls of this tool, or of all its calls when none failed) |
+| `GET /api/sessions/most-refused` | `period` or `from` and `to` (as above); `top` (1 to 100, default 10). It takes **no filter**: any other parameter answers `400` | `from`, `to`, `days`, `since`, `filling` (`true` while the [one-time copy](audit.md#where-sessions-are-stored) of older calls runs), `top`, `refused` (the refused calls of all rows, that is the refused calls that name a model, or a server and a tool) and `rows`: each with `target` (`tool` or `model`), `server`, `tool`, `model`, `reason`, `refused`, `people`, `sessions` and `address` |
+
+```sh
+curl -s -b "$COOKIES" "$CONSOLE/api/sessions/tool-health?period=7d&top=5"
+curl -s -b "$COOKIES" "$CONSOLE/api/sessions/most-refused?from=2026-12-01&to=2026-12-08"
+```
+
+**Not in 0.8.0.** The **Tool health table on each MCP server page** is not built. It comes in a 0.8.x patch. Until then, the card on the Sessions page can be narrowed to one server with the `server` filter of the endpoint.
+
 ## `GET /api/usage` is deprecated
 
 `GET /api/usage` (requests, tokens and cost per group and day, LLM only) is **deprecated since 0.7.0** and is removed in the release after. Use `GET /api/usage/summary` and `GET /api/usage/breakdown?by=group`. Until then the answer is unchanged, and it carries the headers `Deprecation: true` and `Link: </api/usage/summary>; rel="successor-version"`.
+
+## Disk size
+
+The summary table is small (about 3 bytes for each call). All the audit data together takes about 256 bytes for each call, and the default ClickHouse volume of 10 Gi fits one year only up to about 75,000 calls a day (with the recommended 1.5 times headroom). See the [sizing table](install.md#clickhouse-disk-size) and [`ambit check`](cli.md#ambit-check) (H9).
 
 ## Cost of the queries
 

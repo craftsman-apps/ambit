@@ -1,3 +1,10 @@
+{{- if include "ambit.export.enabled" . }}{{ with .Values.evidence.export.otlp }}
+{{- if not $.Values.evidence.enabled }}{{ fail "evidence.export.otlp.enabled needs evidence.enabled=true (the export is a copy of the audit records)" }}{{ end }}
+{{- if regexMatch "@" (.endpoint | toString) }}{{ fail "evidence.export.otlp.endpoint must not hold user:password@ (use evidence.export.otlp.headers with a Secret)" }}{{ end }}
+{{- if and (hasPrefix "http://" (lower (.endpoint | toString))) (not .tls.insecure) }}{{ fail "evidence.export.otlp.endpoint uses http:// : set evidence.export.otlp.tls.insecure=true or use https://" }}{{ end }}
+{{- if and (eq .protocol "grpc") (contains "://" (.endpoint | toString)) }}{{ fail "evidence.export.otlp.endpoint with protocol grpc is host:port, without http:// or https://" }}{{ end }}
+{{- if not .endpoint }}{{ fail "evidence.export.otlp.enabled needs evidence.export.otlp.endpoint" }}{{ end }}
+{{- end }}{{ end }}
 {{- if .Values.evidence.enabled }}
 {{- $config := tpl (.Files.Get "files/otel-collector.yaml") . }}
 apiVersion: v1
@@ -30,20 +37,38 @@ spec:
           env:
             - name: CLICKHOUSE_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ include "ambit.clickhouse.passwordSecret" . }}, key: password } }
+            {{- if include "ambit.export.enabled" . }}
+            {{- with .Values.evidence.export.otlp }}
+            # Header values come from Secrets that already exist; the config file holds only the variable name.
+            {{- range $i, $h := .headers }}
+            - name: AMBIT_EXPORT_HEADER_{{ $i }}
+              valueFrom: { secretKeyRef: { name: {{ $h.secret | quote }}, key: {{ $h.key | quote }} } }
+            {{- end }}
+            {{- end }}
+            {{- end }}
           ports: [{ name: otlp, containerPort: 4317 }, { name: metrics, containerPort: 8888 }, { name: health, containerPort: 13133 }]
           # Not ready until the pipelines run; until then the gateway's records would be lost (helm --wait waits for this).
           readinessProbe: { httpGet: { path: /, port: health }, periodSeconds: 2 }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
-          resources: {{ toJson .Values.evidence.collector.resources }}
+          {{- /* With the export on, the default memory limit (256Mi) becomes 512Mi: the export queue lives in the same memory (docs/audit.md). A limit the user set is kept. */}}
+          {{- $res := deepCopy .Values.evidence.collector.resources }}
+          {{- if and (include "ambit.export.enabled" .) (eq (toString (($res.limits).memory)) "256Mi") }}{{ $_ := set $res.limits "memory" "512Mi" }}{{ end }}
+          resources: {{ toJson $res }}
           volumeMounts:
             - { name: config, mountPath: /etc/otel }
             {{- if include "ambit.clickhouse.ca" . }}
             - { name: clickhouse-ca, mountPath: /etc/ambit/clickhouse-ca, readOnly: true }
             {{- end }}
+            {{- if and (include "ambit.export.enabled" .) .Values.evidence.export.otlp.tls.caSecret }}
+            - { name: export-ca, mountPath: /etc/ambit/export-ca, readOnly: true }
+            {{- end }}
       volumes:
         - { name: config, configMap: { name: ambit-otel-collector } }
         {{- with include "ambit.clickhouse.ca" . }}
         - { name: clickhouse-ca, secret: { secretName: {{ . }}, items: [{ key: ca.crt, path: ca.crt }] } }
+        {{- end }}
+        {{- if and (include "ambit.export.enabled" .) .Values.evidence.export.otlp.tls.caSecret }}
+        - { name: export-ca, secret: { secretName: {{ .Values.evidence.export.otlp.tls.caSecret | quote }}, items: [{ key: ca.crt, path: ca.crt }] } }
         {{- end }}
 ---
 # The OTLP port takes records from Ambit's own senders only: the gateways' access logs, and the guard, the controller, the console
@@ -94,8 +119,9 @@ data:
       accessLog:
         attributes:
           # The text of an MCP server's JSON-RPC error can hold personal data the guard never sees (issue 335):
-          # never stored or logged. mcp.error.code stays.
-          remove: [mcp.error.message]
+          # never stored or logged. mcp.error.code stays. mcp.session.id (the gateway's own, raw MCP session ID) is replaced by
+          # ambit.session.mcp below, which is already a hash: the raw ID is neither in this record nor in the gateway's pod log.
+          remove: [mcp.error.message, mcp.session.id]
           add:
             {{- $v := include "ambit.identity.validKey" . }}{{ $p := include "ambit.identity.presented" . }}
             - { name: jwt.email, expression: {{ include "ambit.identity.logEmail" . | quote }} }
@@ -128,6 +154,25 @@ data:
             {{- end }}
             # The model name the client asked for (a ModelRouter such as "auto"); gen_ai.request.model is the one that answered.
             - { name: ambit.router, expression: "metadata.ambit_requested_model" }
+            # What groups calls into sessions. Both are text the client or the gateway chose: they prove nothing. The gateway makes
+            # the hash itself (the first 16 hex characters of SHA-256), so the raw text is in neither this record nor the pod log
+            # (a gateway line has every field of this list). The collector hashes again only a value that is not 16 hex characters
+            # yet (files/otel-collector.yaml). ambit.session.client is the agent's own session
+            # header (for example Claude Code's x-claude-code-session-id; agentgateway ignores an ID that is too short or has
+            # other characters); ambit.session.mcp is the MCP session of the call. A call with none leaves the
+            # attribute out. ambit.request_bytes is the Content-Length header: left out for a chunked request, and the body is never read.
+            - { name: ambit.session.client, expression: "sha256.encode(request.agent.session).substring(0, 16)" }
+            - { name: ambit.session.mcp, expression: "sha256.encode(mcp.sessionId).substring(0, 16)" }
+            # Which program the client session ID came from, from a FIXED list that Ambit chooses (never the text of a header, never the
+            # User-Agent): the header whose value is the session ID that agentgateway detected. Left empty for any other header.
+            # Codex's headers count only with Codex's User-Agent: agentgateway has already checked that when it detected the ID.
+            - name: ambit.session.program
+              expression: >-
+                default(request.agent.session, "") == "" ? "" :
+                default(request.headers["x-claude-code-session-id"], "") == request.agent.session ? "claude-code" :
+                (default(request.headers["x-opencode-session-id"], "") == request.agent.session || default(request.headers["x-session-id"], "") == request.agent.session) ? "opencode" :
+                (default(request.headers["session-id"], "") == request.agent.session || default(request.headers["session_id"], "") == request.agent.session || default(request.headers["thread-id"], "") == request.agent.session || default(request.headers["conversation_id"], "") == request.agent.session) ? "codex" : ""
+            - { name: ambit.request_bytes, expression: 'request.headers["content-length"]' }
             # A classifier's label and its reason (set by ambit-router, PR 2); empty for type Rules. These four fields are read only for a
             # request that was routed to a backend, which is after the Gateway's own header removal: a request refused before
             # routing is recorded as it came in, so its headers are not trusted.

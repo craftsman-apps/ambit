@@ -3,6 +3,8 @@ package console
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -171,5 +173,72 @@ func TestAModelTestKeyReachesOnlyItsModelAndTheLLMRoute(t *testing.T) {
 		if _, err := f.keys.CreateTest(ctx, user01(), spec); !errors.Is(err, ErrBadInput) {
 			t.Errorf("%+v: %v", spec, err)
 		}
+	}
+}
+
+// #849: one stalled connection (a lost SYN, a DNS answer that did not come) must not fail the press. Nothing was sent then, so the
+// request is sent again, once.
+type scriptedTransport struct {
+	errs   []error // the error of each call, in order; nil means an answer
+	bodies []string
+}
+
+func (s *scriptedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	b := ""
+	if r.Body != nil {
+		d, _ := io.ReadAll(r.Body)
+		b = string(d)
+	}
+	s.bodies = append(s.bodies, b)
+	if i := len(s.bodies) - 1; i < len(s.errs) && s.errs[i] != nil {
+		return nil, s.errs[i]
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}")), Header: http.Header{}, Request: r}, nil
+}
+
+func TestSendRepeatsARequestWhoseConnectionWasNotMade(t *testing.T) {
+	dialErr := &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}
+	readErr := &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}
+	cases := []struct {
+		name  string
+		errs  []error
+		calls int
+		fails bool
+	}{
+		{"one stalled dial", []error{dialErr}, 2, false},
+		{"two stalled dials", []error{dialErr, dialErr}, 2, true},
+		{"a failure after the connection was made is not repeated", []error{readErr}, 1, true},
+		{"no failure", nil, 1, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tr := &scriptedTransport{errs: c.errs}
+			req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://gw.example.com/v1/chat/completions", strings.NewReader(`{"a":1}`))
+			resp, err := send(&http.Client{Transport: tr}, req)
+			if (err != nil) != c.fails {
+				t.Fatalf("err %v, want failure %v", err, c.fails)
+			}
+			if err == nil {
+				resp.Body.Close()
+			}
+			if len(tr.bodies) != c.calls {
+				t.Fatalf("%d calls, want %d", len(tr.bodies), c.calls)
+			}
+			for i, b := range tr.bodies {
+				if b != `{"a":1}` {
+					t.Errorf("call %d sent the body %q: a repeated request must carry the whole body", i, b)
+				}
+			}
+		})
+	}
+}
+
+func TestSendDoesNotRepeatWhenThePressIsOver(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	tr := &scriptedTransport{errs: []error{&net.OpError{Op: "dial", Err: context.Canceled}}}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://gw.example.com/", nil)
+	if _, err := send(&http.Client{Transport: tr}, req); err == nil || len(tr.bodies) != 1 {
+		t.Fatalf("err %v, %d calls: a finished press must not dial again", err, len(tr.bodies))
 	}
 }

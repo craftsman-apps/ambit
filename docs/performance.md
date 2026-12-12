@@ -94,6 +94,141 @@ All measurements, in milliseconds; the median of 3 runs, with the lowest and hig
 
 The pull request had a gate at 100 KB: added p50 under 2 ms and added p99 under 10 ms. It passed (the added time was below the noise bounds of 1.5 ms and 2.4 ms). Prompts that match a pattern were not measured: in `reject` mode they end before the model, and in `mask` mode the guard also rewrites the prompt.
 
+## Sessions list and replay
+
+The Sessions API ([Audit](audit.md#sessions-experimental)) reads the table `ambit_steps_v1`. This section is the cost of its list and of the replay of one session on a ClickHouse as small as the chart's, measured on 2026-12-08 with the test `TestSessionsQueryCost` (`internal/console/steps_bench_test.go`). The numbers are reference numbers on one machine, not a guarantee.
+
+What was measured:
+
+- **Data**: 7 days of 1,000,000 calls each (7,002,000 steps through the real materialized view, the last 24 hours hold about 1,000,000 of them), 1,500 actors in bursts of about 200 steps, 5 servers, 30 tools, 8 models of 4 providers, about half of the steps with a client session ID, 3 % refused and 2 % failed. Two more agents: `heavy-agent` has one session of 2,000 steps (the replay), and `cron-agent` runs every hour for 30 days, 1,000 calls in each run and **no session ID**: 720 runs, 720,000 steps and 720 cuts in one actor, the hardest case for the cut of the sessions. The table took 233 MiB on disk (about 30 bytes a step).
+- **ClickHouse**: the pinned image (26.3.36.6) with the chart's `clickhouse-low-memory.xml`, in a container limited to 1,536 MiB, as the chart's pod (the server stops a query at about 1.2 GiB, which includes its caches and its code). The parts were merged (`OPTIMIZE ... FINAL`) before the run.
+- **Method**: the HTTP API of the console, `limit=200`, 3 runs per case (the first one is cold), the median. Memory is the `memory_usage` of the query in `system.query_log`. The 30-day list is measured for the groupings that allow it (not for `provider`, `server` and `tool`, at most 7 days).
+
+| Grouping (`by`) | 24 hours: median | 24 hours: memory | 7 days: median | 7 days: memory | 30 days: median | 30 days: memory |
+|---|---|---|---|---|---|---|
+| `agent-run` | 0.17 s | 41 MiB | 1.3 s | 105 MiB | 1.5 s | 123 MiB |
+| `person` | 0.16 s | 40 MiB | 1.4 s | 117 MiB | 1.6 s | 115 MiB |
+| `agent` | 0.17 s | 39 MiB | 1.4 s | 110 MiB | 1.9 s | 167 MiB |
+| `key` | 0.16 s | 40 MiB | 1.4 s | 105 MiB | 1.9 s | 156 MiB |
+| `client-session` | 0.14 s | 39 MiB | 1.3 s | 99 MiB | 1.6 s | 149 MiB |
+| `provider` | 0.35 s | 94 MiB | 2.2 s | 161 MiB | | |
+| `server` | 0.36 s | 72 MiB | 2.0 s | 149 MiB | | |
+| `tool` | 0.64 s | 75 MiB | 5.1 s | 386 MiB | | |
+
+The replay of the session of 2,000 steps (all its steps and the guard records, 1 MB of JSON) took 35 ms (median of 3; 5 MiB of memory); the replay of a session of 1,000 steps that is 6 days old, 78 ms. The replay reads only the minutes of the session: its steps from the start for at most 30 days, and the guard records from one minute before its first step to five minutes after its last.
+
+The limits are the estimates of the design and the test fails above them: the list of 24 hours for `agent-run` 1.5 s (the design said 0.3 to 1.5 s), for the other groupings 2 s (0.5 to 2 s) and, for `server`, `tool` and `provider`, 150 MiB of memory; the list of 7 days 8 s (2 to 8 s); the replay 0.3 s. The design has no number for 30 days: the test allows 20 s, and every list uses less than 600 MiB (the chart's ClickHouse stops at about 1.2 GiB). Every case is under its limit; the slowest is the list of 7 days by `tool` (5.1 s). No rollup table is needed at 1,000,000 calls a day.
+
+**The card fields (0.8.0, package P3).** The JSON list answer has more fields for each session (the token split, the entrance, who the agent is, the program, the guard counts and 12 counts of calls over time). The list query only gains the three keys that find a session again; the rest comes from **one more query for the sessions of the returned page** (`sessionsPage`: at most `limit` sessions, never for the CSV). It reads the steps of those sessions again (by the same key and the time of each session) and the guard's records of the minutes around them. Measured on 2026-12-09 in the ClickHouse pod of a kind cluster (the chart's pod, 1,536 MiB; Docker Desktop with 6 GB, slower than the machine above), with the same seed and the same test, once with the code of P2 and once with the new code, `limit=200`, median of 3 runs of the whole request (list query and page query):
+
+| Case | P2 | With the card fields |
+|---|---|---|
+| list 24 hours, `agent-run` | 0.32 s | 0.34 s |
+| list 24 hours, `tool` | 1.3 s | 1.2 s |
+| list 7 days, `agent-run` | 3.0 s | 2.8 s |
+| list 7 days, `person` | 2.0 s | 2.6 s |
+| list 7 days, `tool` | 11.0 s | 10.9 s |
+| list 30 days, `agent-run` | 4.0 s | 3.0 s |
+| replay of 2,000 steps | 51 ms | 46 ms |
+
+The differences are the noise of the machine (the runs of one case differ by as much). The extra query itself, from `system.query_log` over all 146 list requests of the run: median 44 ms, slowest 203 ms, at most 20 MiB of memory, about 430,000 rows read (the list queries read 7 to 14 million rows). The memory of the list queries did not change measurably (the 7-day list by `tool` used 539 to 616 MiB with the code of P2 and 549 to 635 MiB with the new code; the runs of one code differ by as much).
+
+**A session of days and the guard's records (review of PR 746).** The first seed had sessions of about 45 minutes and no guard records, which is the cheap case for the card fields: the page query reads the guard's records of the whole time of the page, and one session of days stretches that time. The test now also seeds the guard's records (one for about every ninth tool call, 50,000 a day, written the way the guard writes them) and `long-agent`, a session of 6 days that ends in the last hour (one tool call every 3 minutes, 2,880 calls, 320 of them with a guard record). It is on the first page of the lists of 7 and 30 days; a list of 24 hours cuts a session at the period, so it reads 24 hours for it. Measured on 2026-12-10 on the same machine, but in a Docker container of the chart's ClickHouse image and settings (1,536 MiB, 2 CPUs) and not in the kind pod, with 8,075,200 records in `otel_logs` and 7,724,880 steps, `limit=200`, 3 runs of the page query alone:
+
+| Page query of the list | Time (median) | Rows read | Memory |
+|---|---|---|---|
+| 24 hours, `agent-run` | 0.44 s | 1.8 million | 34 MiB |
+| 24 hours, `person` | 0.34 s | 2.3 million | 22 MiB |
+| 7 days, `agent-run` (the session of 6 days is on the page) | 1.7 s | 10.1 million | 43 MiB |
+| 7 days, `person`, `agent`, `key` | 2.2 to 2.3 s | 12.6 million | 34 to 43 MiB |
+| 7 days, `client-session` | 1.9 s | 10.1 million | 42 MiB |
+| 7 days, `server`, `provider`, `tool` | 1.8 to 2.3 s | 8.2 to 8.9 million | 42 to 46 MiB |
+
+So with a session of days on the page the extra query is **not small**: it reads about as many rows as the list query itself (the 6 days of the session: about 6 million records of the guard's table, and the steps of the other sessions of the page) and takes 1.7 to 2.3 s here, against 44 ms for the first seed. It stays at 22 to 46 MiB of memory. The first version of the query read one range from the first to the last session of the page; it now reads each session for its own time (and, for `agent-run`, its own actor, which the sort order of the table finds), and the guard's records of ranges that overlap once. That cut the rows read by up to a third (12.6 to 8.2 million for `tool`) and did not change the time much: the 6 days of the one session are most of the read. It cannot be cheaper without a table or an index for the guard's records of a call; the cost is the same as the replay of that session has. The time grows with the period: a list of 30 days with a session of 30 days reads about 5 times as much (not measured: the seed has 7 days). The query is stopped after 10 seconds, and the list is then answered without the card fields (`cardFieldsMissing`, see [Audit](audit.md#sessions-experimental)), so a slow card query costs at most 10 seconds and never the list.
+
+The whole request (list query and page query, median of 3 runs, same seed, same container) is under its limit in every case except the 7-day list by `tool` (12.6 s against 8 s; see below): 24 hours 0.5 to 1.6 s (`agent-run` 0.59 s, limit 1.5 s; `tool` 1.56 s, limit 2 s), 7 days 4.1 to 7.2 s (limit 8 s), 30 days 5.2 to 6.6 s (limit 20 s), the replay of 2,000 steps 54 ms and of a session 6 days old 73 ms (limit 300 ms). No list used more than 850 MiB.
+
+**On this machine the 7-day list by `tool` was over its limits with the code of P2 too** (11 s against 8 s, and 539 to 616 MiB against 600 MiB; in the container of 2026-12-10 it took 12.6 s, and in one run its list query was stopped at 1.2 GiB), and `provider` and `server` took 5 to 6 s; the numbers in the table above were measured on a faster machine (5.1 s and 386 MiB). The cause is the machine, not the card fields; it was filed as [issue 747](https://github.com/craftsman-apps/ambit/issues/747) and is fixed in the next paragraphs.
+
+**The 7-day lists by `provider`, `server` and `tool` (0.8.0, issue 747).** These three groupings are not in the sort order of the table, and the list query kept the sums of every session of the period (the servers, the models, the tokens) in memory while it grouped 7 days of steps. The list now runs two queries (`sessionsWide` in `steps_api.go`): the first finds the sessions, with the group value, the entrance, the actor and the first and the last time of each, reading only the columns that it needs and keeping nothing for each session but those two times; the second sums only the sessions of the page (at most 200), reading each one for its own time and its own actor. The keys of the sessions go to ClickHouse as one parameter of the HTTP request, which ClickHouse refuses above 128 KiB as the URL has it (a quote or a backslash is two characters in the key and six in the URL), so a page is read in as many queries as the size of its keys asks for (96 KiB of URL for each), and a key that is too long alone (a tool name of 100 KiB) goes by a hash of its four parts; the card fields of such a row are left out (`cardFieldsMissing`) and the list answers. No new table and no migration; the list answers exactly what the old query answered (the test `TestStepsWideListEqualsTheArraysQuery` keeps the old query as a reference and compares both on random steps: the three groupings, the outcome, the search, the filters on one step, four pages, periods that cut sessions, and names with quotes and backslashes; `TestSessionsQueryCost` compares only the first page of 200 without filters on the seed, and for `tool` it skips that comparison, because ClickHouse stops the old query there). Measured on 2026-12-10 in the ClickHouse pod of a kind cluster (Docker Desktop with 6 GB), with the same seed (7,724,880 steps) and the same test, `limit=200`, median of 3 runs of the whole request (the list query, the query for the sums, and the query of the card fields), once with the code of 0.8.0 before this change and once after it:
+
+| Case | Before: time | Before: memory of the list query | After: time | After: memory (the list query / the sums / the card fields, the highest of 3 runs) |
+|---|---|---|---|---|
+| list 7 days, `provider` | 8.05 s (7.6 to 8.2) | 278 to 317 MiB | 2.98 s (2.9 to 3.6) | 98 / 42 / 85 MiB |
+| list 7 days, `server` | 8.12 s (7.8 to 8.6) | 319 to 380 MiB | 3.14 s (3.1 to 3.3) | 80 / 44 / 88 MiB |
+| list 7 days, `tool` | stopped by ClickHouse (memory limit) in all 3 runs | not measured (the query was stopped; the measurement of issue 747: 11.0 s, 539 to 616 MiB) | 3.83 s (3.8 to 4.0) | 82 / 40 / 77 MiB |
+| list 24 hours, `provider` | 1.27 s | | 0.77 s | 85 / 25 / 45 MiB (all three groupings, most) |
+| list 24 hours, `server` | 1.22 s | | 0.95 s | |
+| list 24 hours, `tool` | 1.73 s | | 1.05 s | |
+
+All three are under the limits (8 s and 600 MiB) with room, so the longest period of these groupings stays 7 days: the API and the console are not changed. The first measurement of the new code the same day (before the test matched its memory lines to the requests by time) gave 3.34 s, 2.97 s and 3.61 s. The lists by the other groupings were not changed. The machine has a spread of up to 3 s between the runs of one case (for example the 7-day list by `agent-run` took 8.69, 5.52 and 8.33 s in one run, 5.6 s in another and 4.95 s before this change), so a case near the limit of 8 s can pass in one run and fail in the next. The query for the sums uses the primary key of the table; it reads little only when the merges of the seed have ended (right after the seed there are many small parts), so the test waits for the merges before it measures.
+
+The same three lists for 7 days with a search, with the filters on one step, and as CSV (all sessions, up to 10,000), measured the same way (median of 3, whole request; `limit=200` except the CSV; a search `q=user1` with `outcome=refused`; the filters `server=github` and `reason=no-rule`):
+
+| Case | `provider` | `server` | `tool` | Memory of the list query, first run (MiB) |
+|---|---|---|---|---|
+| search and outcome | 2.40 s | 2.20 s | 2.74 s | 86 / 80 / 107 |
+| filters on one step | 1.71 s | 1.38 s | 1.95 s | 79 / 78 / 95 |
+| CSV, three detail queries at a time | 4.35 s | 4.00 s | 4.44 s | 78 / 80 / 124 |
+| CSV, one detail query at a time (first measurement) | 7.95 s | 7.34 s | 8.81 s | 79 / 80 / 125 |
+
+The CSV of a list takes 1 query for the sessions and 50 or more for the sums (200 sessions each, or fewer when their names are long): one after the other they took 5 s, with `tool` over the limit of 8 s, so the list runs three at a time (`sessionsDetailParallel`), each of about 20 to 37 MiB (the detail queries of the CSV). In the second measurement 2 requests were stopped by ClickHouse because the whole server was at its memory limit of 1.2 GiB (one was a list by `key`, which this change does not touch, one was the search by `server`); a failed request counts as one hour in the median, so a median is the slower of the two other runs.
+
+How the sessions are cut (`sessionsSQL` in `steps_api.go`): the first version used window functions and held 560 MiB for 7 days; the chart's ClickHouse stopped it. The second counted the cuts of each actor in an array that every step carries: 80 MiB for 7 days, but 620 MiB for 30 days of `cron-agent` (the array is copied to each step; memory grows with the steps times the cuts). The lists by actor now find the cut of a step with an ASOF join against one row for each cut (120 MiB for the same 30 days, 1.7 s). That join was slower for the lists by `server`, `tool` and `provider` (33,000 partitions with a few cuts each: 19 s and 1.3 GiB against 5 s and 385 MiB), so they kept the array until 0.8.0, when they changed to the two queries above (the cuts of a partition are found in an array of its times, which is not copied to the steps); they are at most 7 days. If you change the list query, run the test again.
+
+**The one-time copy** (`BackfillSteps`, the first start after the upgrade) took 16 s for the 7,722,000 records of the seed, 2 s for 1,000,000 calls, so about 1 minute for the 30 days at 1,000,000 calls a day (`TestStepsBackfillCost`; the limit of the test is 30 minutes). It runs in the background, two threads, one day at a time. The 30 days stay.
+
+**The Most refused card** (package P4, `TestMostRefusedQueryCost`) cuts all the sessions of its period like the list by `agent-run`, and the Sessions page asks for it on every load. Measured on the same seed (7,722,880 steps: 1,000,000 calls a day for 7 days and the cron agent for 30 days), in a ClickHouse container of 1,536 MiB, on a laptop with 4 CPUs, median of 3 runs of the whole request (two queries: the refusals of each row, and their sessions):
+
+| Period | Whole request | Rows read (two queries) | Memory of the larger query |
+|---|---|---|---|
+| 7 days | 1.2 s (0.9 to 1.7 s) | 6.5 and 13.1 million | 74 MiB |
+| 30 days (the seed has 7 days of calls, and 30 days of one agent) | 0.84 s (0.77 to 1.5 s) | 7.0 and 14.7 million | 80 MiB |
+
+The card is over 1 s for 7 days, so the Sessions page asks for it **after the list has its answer** (the list is never slower because of it). Its Tool health card reads the daily summary table (a few thousand rows) and is not measured. The 30-day figure is not for a 30-day volume: the seed has 7 days of calls, so a team with 1,000,000 calls a day will take about 4 times as long for 30 days (not measured). When this card ran after the list tests in the same ClickHouse of 1,536 MiB, the server stopped a query for memory (the same stop that the 30-day list by client session hits there), so the measurement above is of a fresh server.
+
+Repeat it (a few GB of disk, about 10 minutes for the seed): with a ClickHouse as above and `AMBIT_SAVINGS_BENCH=1`, run `go test ./internal/console -run TestSessionsQueryCost -v` (it seeds the database `steps_bench`) and then, on the seeded database, `AMBIT_STEPS_BENCH_SEEDED=1 go test ./internal/console -run TestStepsBackfillCost -v`; `test/stepsavings.sh` runs it in the cluster's ClickHouse pod with `SAVINGS_BENCH=1`. `AMBIT_STEPS_BENCH_PER_DAY` sets the calls a day.
+
+## Content download (capture)
+
+A download of captured content (`capture.enabled`) holds one step in the console's memory, not the file. The console reads the rows of one step, opens them, writes the step into the gzip stream and drops it. It builds the file twice: the first pass writes into a hash only (this gives the size, the SHA-256 and the counts for the record); after the record is written, the second pass builds the same bytes while the file is sent. The cost is that the rows are read and decrypted twice. If the rows changed between the two passes (a row passed its retention), the second file is different from the first. The console logs this; the file the admin received can then have a SHA-256 that is not the one in the record. It never holds a step that the record does not list. The console container keeps its limit of 128Mi.
+
+- **Measured**: one download of the whole window, 5, 20 and 64 MB of English-like text in steps of 330 KB (the file of 64 MB of text is 12 MB). The Go heap in use during the request rose by 10 MB in all three cases (`TestADownloadHoldsOneStepInMemory`, with `AMBIT_TEST_CAPTURE_MB` = 5, 20 and 64, the garbage collector set to 5 % so that garbage does not count). The test fails above 32 MB. Before the change the same download of 64 MB needed about 194 MB.
+- **What the figure holds**: two gzip writers of the two passes (a little over 1 MB each) and the largest step. One step is at most five parts of 8 MiB (the largest text the receiver keeps), so a step of the largest size needs about 40 MB for a moment; the figure above is for steps of 330 KB.
+- **What this is not**: the figure is measured in one Go process with a fake store, not in a container on a cluster with ClickHouse. It does not include the console's usual memory or ClickHouse's answer buffer for one step's rows.
+
+## Storage per call
+
+How much ClickHouse disk one call record needs, measured on 2026-12-10 with the test `TestStorageMeasure` (`internal/console/storage_measure_test.go`). The sizing table in [Install](install.md#clickhouse-disk-size) uses these numbers.
+
+- **Data**: 1,000,000 call records of one day, loaded into `otel_logs` through the real insert path, so the views filled `ambit_calls_daily_v3` and `ambit_steps_v1` at the same time. Each record has about 45 attributes (the access-log attributes of the chart's policy and agentgateway's own fields); 1,500 actors, 5 servers, 30 tools, 8 models of 4 providers; 55 % model calls and 45 % tool calls, 3 % refused, 2 % failed. The resource columns of `otel_logs` stay empty in the seed; in a real install they hold the same few values in every record and cost almost nothing.
+- **ClickHouse**: the pinned image 26.3.36.6, in a container limited to 1,536 MiB with the chart's `clickhouse-low-memory.xml`. `otel_logs` has the collector's own schema (`PARTITION BY toDate(Timestamp)`, ZSTD(1) on every column), created by the pinned OpenTelemetry Collector 0.161.0 from the chart's exporter settings.
+- **Method**: after the load every table was merged to one part (`OPTIMIZE TABLE ... FINAL`); the bytes are the sums of `bytes_on_disk` (compressed) and `data_uncompressed_bytes` of the active parts in `system.parts`.
+- **Limit of the numbers**: the seed is synthetic. A real install has less repetitive values (longer paths, more different user agents, request IDs), so measure your own table with the query below after a week of use.
+
+| Table | Rows for 1,000,000 calls | On disk | Per call on disk | Per call, uncompressed |
+|---|---|---|---|---|
+| `otel_logs` (the audit records) | 1,000,000 | 198,906,578 B (190 MiB) | 198.9 B | 778.0 B |
+| `ambit_steps_v1` (Sessions) | 1,000,000 | 53,792,795 B (51 MiB) | 53.8 B | 181.7 B |
+| `ambit_calls_daily_v3` (Usage summary) | 134,201 | 3,377,106 B (3.2 MiB) | 3.4 B | 20.8 B |
+| **Together** | | **256,076,479 B (244 MiB)** | **256.1 B** | 980.5 B |
+
+The summary table holds one row for each different combination of day, person, key, model, server, tool and outcome, so its size per call falls when the same people repeat the same calls and grows when they do not. The three older Savings summary tables are small and are not in the sum.
+
+| Table | Rows for 1,000 captured calls | Per 1,000 captured calls on disk | Status |
+|---|---|---|---|
+| `ambit_capture_v1` (content capture) | 11,546 (3,203 with text, 8,343 references to a message stored before) | **3.17 MB** (3,171 B for each call) | Measured on 2026-12-11 on ClickHouse 26.3.36.6, 50,000 captured calls, one part for each window and day after `OPTIMIZE TABLE ... FINAL`. It is added only for the calls inside a capture window, and replaces nothing above. |
+
+How the capture row was measured: the test `TestCaptureStorageMeasure` (`internal/capture/storage_measure_test.go`, off unless `AMBIT_CAPTURE_STORAGE_MEASURE=1`) makes rows as `ambit-capture` does (zstd, then the seal to the window's key, one row for each text, a reference row for each prompt message that was stored before) and writes them with the receiver's own insert into a table made by the same DDL. The texts are slices of this repository's documents and Go files, so the size depends on the text of your calls. The shape of the calls: 55 % model calls in conversations of 10 calls (the system message once, then the last answer and the new user message of each call are stored, and every older message is a reference row; an answer of 0.5 to 5 KB, a user message of 0.2 to 3 KB, 30 % of the answers call a tool), and 45 % tool calls (arguments of 0.1 to 0.6 KB and a result of 0.5 to 12 KB). That is 5.1 KB of plain text for each call, 2.8 KB after zstd and the seal, and 3.2 KB on disk: about 0.6 B on disk for each byte of plain text, plus the rows that point to older messages. Sealed text cannot be compressed again by ClickHouse, so a text that compresses less (already compressed data, base64) takes more, and a text that is shorter takes less. A long conversation costs more rows for each call (every older message is a reference row of a few tens of bytes). The window's size limit (`capture.maxBytesPerWindow`) counts a fixed 128 B for each row besides its sealed bytes; the measured cost of the other columns is 29 B for each row, so a window reaches its limit before its rows take that much disk.
+
+To measure your own install, run in the ClickHouse pod (the password stays in the pod):
+
+```sh
+kubectl -n ambit-system exec ambit-clickhouse-0 -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query "SELECT table, sum(rows), sum(bytes_on_disk) FROM system.parts WHERE active AND database = '"'"'otel'"'"' GROUP BY table"'
+```
+
+Repeat the measurement: start the pinned ClickHouse, create the database `storage_measure` (the test drops the tables in it and creates its own), let the collector create `otel_logs` in `otel`, save `SHOW CREATE TABLE otel.otel_logs FORMAT TSVRaw` to a file, and run `AMBIT_STORAGE_MEASURE=1 AMBIT_TEST_CLICKHOUSE_ADDR=<host:8123> AMBIT_TEST_CLICKHOUSE_USER=... AMBIT_TEST_CLICKHOUSE_PASSWORD=... AMBIT_TEST_OTEL_LOGS_DDL=<that file> go test ./internal/console -run TestStorageMeasure -v` (about 1 minute; `AMBIT_STORAGE_CALLS` sets the number of calls). The test prints one line for each table.
+
 ## What was measured
 
 A request through Ambit takes the time of the direct request plus the time the gateway adds: the check of the token or personal key, the access rule, the budget check, the audit record, and for MCP the guard (masking and, if it is on, compression). To see only that added time, the model and the MCP server are small test servers with no real model or app behind them, and each case through the gateway is compared with a separate measurement of direct requests to the same test server.

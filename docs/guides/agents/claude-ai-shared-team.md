@@ -5,7 +5,7 @@ description: "One shared Ambit key for a whole Claude.ai organization, entered a
 
 # Claude.ai shared team setup (lower assurance)
 
-**Request shape tested; not yet tested with a live account.** The test `test/stepplatforms.sh` sends the request that this page describes to the public front door of a test cluster. It does not use Claude.ai's own service, so how Claude.ai behaves is not verified (see [What is not verified](#what-is-not-verified)). The [public front door](../../front-door.md) and agents are experimental in 0.7.x.
+**Request shape tested; not yet tested with a live account.** The test `test/stepplatforms.sh` sends the request that this page describes to the public front door of a test cluster. It does not use Claude.ai's own service, so how Claude.ai behaves is not verified (see [What is not verified](#what-is-not-verified)). The [public front door](../../front-door.md) and agents are experimental in 0.8.x.
 
 > **Lower assurance. Prefer OAuth when it is available.** This page is **not** the main way to connect Claude.ai to Ambit. A shared key is one credential for the whole organization: **Audit shows a shared identity, never a person**, and everyone in the organization who can use the connector has the same access. Use it only when you accept that, for a small, trusted team. Connecting each person with their own sign-in (OAuth) keeps every call attributed to a person; it needs a later step of this release series.
 

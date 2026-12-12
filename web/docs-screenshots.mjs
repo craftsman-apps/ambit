@@ -6,9 +6,15 @@
 //         docs/assets/console/server-request-{form,approve}.png (1280x960 form, 1280x800 approve; docs/guides/request-an-app.md),
 //         docs/assets/console/menu.png (1280x800), menu-rail.png and menu-expanded.png (1024x768, each also -dark) and menu-phone.png (390x844) (docs/console.md),
 //         docs/assets/console/overview.png (1280x1440) and overview-phone.png (390 wide, whole page) (docs/console.md),
-//         docs/assets/console/usage.png (1280x1700), usage-dark.png (1280x1700) and usage-phone.png (390 wide, whole page) (docs/console.md).
+//         docs/assets/console/usage.png (1280x1700), usage-dark.png (1280x1700) and usage-phone.png (390 wide, whole page) (docs/console.md),
+//         docs/assets/console/sessions.png, sessions-dark.png, session-replay.png and session-replay-dark.png (1280x1500) and session-replay-phone.png (390x1900) (docs/console.md).
+//         docs/assets/console/capture.png, capture-dark.png (1280x1900) and capture-phone.png (390 wide, whole page): Settings, Content capture (docs/console.md, docs/guides/content-capture.md).
+//         docs/assets/console/session-content.png and session-content-dark.png (1280x1500): the replay with the content of a step open; capture-download.png: the confirm line of a download.
+//         docs/assets/console/sessions-cards.png, sessions-cards-dark.png (1280 wide) and sessions-cards-phone.png (390 wide): the Tool health and Most refused cards (docs/console.md).
 import { chromium } from "@playwright/test";
 import { isOwnerAddress } from "./e2e/base-url.ts";
+import { b64, mockSessions } from "./e2e/sessions-mock.ts";
+import { capturedWorld, mockCapture } from "./e2e/capture-mock.ts";
 import { fileURLToPath } from "node:url";
 
 const BASE = process.env.BASE ?? "http://localhost:5173";
@@ -231,5 +237,72 @@ const browser = await chromium.launch({ channel: process.env.CI ? undefined : "c
   await phone.page.getByTestId("table-person").waitFor();
   await phone.page.screenshot({ path: root("docs/assets/console/usage-phone.png"), fullPage: true });
   await phone.ctx.close();
+}
+{ // Sessions and the replay (docs/console.md): made-up calls of the release-bot (model calls and tool calls in two sessions), a person, an agent for a person; wide, dark and phone.
+  const shoot = async (name, path, size, scheme) => {
+    const ctx = await browser.newContext({ viewport: size, colorScheme: scheme });
+    const page = await ctx.newPage();
+    await mockSessions(page);
+    await page.goto(BASE + path);
+    await page.waitForLoadState("networkidle");
+    await page.getByTestId(path === "/sessions" ? "session-card" : "step").first().waitFor();
+    await page.screenshot({ path: root(`docs/assets/console/${name}.png`) });
+    await ctx.close();
+  };
+  const replay = `/sessions/agent-run/${b64("release-bot")}/2026-12-07T09:14:02.000123456Z`;
+  await shoot("sessions", "/sessions", { width: 1280, height: 1500 }, "light");
+  await shoot("sessions-dark", "/sessions", { width: 1280, height: 1500 }, "dark");
+  await shoot("session-replay", replay, { width: 1280, height: 1500 }, "light");
+  await shoot("session-replay-dark", replay, { width: 1280, height: 1500 }, "dark");
+  await shoot("session-replay-phone", replay, { width: 390, height: 1900 }, "light");
+}
+{ // The Tool health and Most refused cards of the Sessions page (docs/console.md): the two cards only, wide, dark and phone.
+  const servers = [{ name: "linear", displayName: "Linear", tools: [{ name: "create_issue" }, { name: "get_issue" }], rules: [], changedTools: [] }];
+  const shoot = async (name, size, scheme) => {
+    const ctx = await browser.newContext({ viewport: size, colorScheme: scheme });
+    const page = await ctx.newPage();
+    await mockSessions(page, { servers });
+    await page.goto(BASE + "/sessions");
+    await page.waitForLoadState("networkidle");
+    await page.getByTestId("most-refused-row").first().waitFor();
+    await page.getByTestId("sessions-cards-slot").screenshot({ path: root(`docs/assets/console/${name}.png`) });
+    await ctx.close();
+  };
+  await shoot("sessions-cards", { width: 1280, height: 1000 }, "light");
+  await shoot("sessions-cards-dark", { width: 1280, height: 1000 }, "dark");
+  await shoot("sessions-cards-phone", { width: 390, height: 1000 }, "light");
+}
+{ // Content capture (docs/console.md, docs/guides/content-capture.md): the page with a window on and a deleted one, the replay with content open, the download confirm. Made-up text.
+  const shoot = async (name, path, size, scheme, act, o = {}) => {
+    const ctx = await browser.newContext({ viewport: size, colorScheme: scheme });
+    const page = await ctx.newPage();
+    await mockSessions(page, { steps: capturedWorld() });
+    await mockCapture(page, { contentText: "Search the repository for refunds: query \"refund <EMAIL_ADDRESS> order 88213\"" });
+    await page.goto(BASE + path);
+    await page.waitForLoadState("networkidle");
+    await act(page);
+    await (o.target ? o.target(page).screenshot({ path: root(`docs/assets/console/${name}.png`) }) : page.screenshot({ path: root(`docs/assets/console/${name}.png`), fullPage: !!o.full }));
+    await ctx.close();
+  };
+  const ready = async (page) => { await page.getByTestId("capture-window").first().waitFor(); };
+  const withForm = async (page) => {
+    await ready(page);
+    await page.getByLabel(/^People/).fill("dev.042@corp.example");
+    await page.getByLabel("Reason or case number").fill("Case 4417: possible export of customer records through a model prompt.");
+    await page.getByTestId("reach-figure").waitFor();
+  };
+  await shoot("capture", "/settings/capture", { width: 1280, height: 1900 }, "light", withForm);
+  await shoot("capture-dark", "/settings/capture", { width: 1280, height: 1900 }, "dark", withForm);
+  await shoot("capture-phone", "/settings/capture", { width: 390, height: 844 }, "light", withForm, { full: true });
+  const replay = `/sessions/agent-run/${b64("release-bot")}/2026-12-07T09:14:05.007123456Z?all=0`;
+  const open = async (page) => {
+    await page.getByTestId("content-open").first().click();
+    await page.getByTestId("content-ask").getByRole("button", { name: "Show content" }).click();
+    await page.getByTestId("content-text").first().waitFor();
+  };
+  await shoot("session-content", replay, { width: 1280, height: 1500 }, "light", open);
+  await shoot("session-content-dark", replay, { width: 1280, height: 1500 }, "dark", open);
+  await shoot("capture-download", replay, { width: 1280, height: 1000 }, "light", async (page) => { await page.getByTestId("step").first().waitFor(); await page.getByTestId("download-open").click(); await page.getByTestId("download-confirm").waitFor(); },
+    { target: (page) => page.getByTestId("replay-actions") });
 }
 await browser.close();

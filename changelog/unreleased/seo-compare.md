@@ -1,1 +1,0 @@
-- The documentation has three comparison pages: Ambit vs LiteLLM, Ambit vs agentgateway, and Ambit and ToolHive. Each statement about another project has a source link and the date it was compared (2026-11-30), and says where the other project is stronger.

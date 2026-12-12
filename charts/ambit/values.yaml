@@ -391,7 +391,7 @@ evidence:
   # in the console (Audit, Usage). Every call is kept, denied ones included, for `retention`. The Usage summary table
   # (ambit_calls_daily_v3) also keeps each person's email and key ID for `retention` (docs/usage.md).
   enabled: false
-  retention: 8760h  # one year
+  retention: 8760h  # one year; 0 keeps everything (the same in the collector and the console)
   # How long the daily summaries behind the Savings page are kept (counts only: no email, no content; group names are
   # the only identifying text). Rounded up to whole days, at least 24h. A change applies at the next console start.
   summaryRetention: 26280h  # three years
@@ -403,6 +403,9 @@ evidence:
     maxDays: 366      # the longest period of one export
   clickhouse:
     image: clickhouse/clickhouse-server:26.3.36.6@sha256:5b10577fc3382ee6b26c4916a1d915d90543ade66e85fc29e3a78c4ce08daeb3
+    # One call takes about 256 bytes on disk for `retention` (measured: docs/performance.md). 10Gi fits one year only up to about
+    # 75,000 calls a day with 1.5x headroom (1,000,000 calls a day needs about 130Gi). Sizing table: docs/install.md, "ClickHouse disk size";
+    # `ambit check` (H9) warns when the volume will fill before the retention ends.
     storage: 10Gi
     resources: { requests: { cpu: 100m, memory: 512Mi }, limits: { memory: 1536Mi } }
     # Use an existing ClickHouse (e.g. ClickHouse Cloud) instead of installing one: set host. The collector
@@ -422,9 +425,83 @@ evidence:
       passwordSecret: ""
       # Optional Secret with key "ca.crt" (PEM) for a ClickHouse behind a private CA.
       caSecret: ""
+  # Send a copy of the audit records to your own monitoring (a SIEM or any OTLP receiver). Off by default. Metadata only: the exported
+  # copy keeps only the fields listed in docs/audit.md ("Send records to your monitoring"); ClickHouse still gets every record.
+  export:
+    otlp:
+      enabled: false
+      # grpc: host:port (for example siem.example.com:4317). http: the base address, for example https://siem.example.com:4318
+      # (the collector adds /v1/logs).
+      endpoint: ""
+      protocol: grpc  # grpc or http
+      # Headers for the receiver, for example a token. Each value is read from a Secret that already exists in the release
+      # namespace; it is never in these values or in a ConfigMap. Example: [{ name: Authorization, secret: siem-token, key: header }]
+      headers: []
+      tls:
+        insecure: false  # true sends without TLS (the receiver's address must not be reachable from outside your network)
+        caSecret: ""     # optional Secret with key "ca.crt" (PEM) for a receiver behind a private CA
+      timeout: 10s
+      retry: { initialInterval: 5s, maxInterval: 30s, maxElapsedTime: 120s }
+      # The export has its own queue in the collector's memory. When it is full, new batches for the export are dropped and
+      # counted; the ClickHouse path is not touched. The collector's memory limit (evidence.collector.resources) is shared.
+      queueBytes: 8388608  # 8 MiB
   collector:
     image: otel/opentelemetry-collector-contrib:0.161.0@sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1
     resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
+
+notifications:
+  # A short message to one channel when something waits for an admin or capture starts, stops or is read (docs/notifications.md).
+  # Off by default. Keep the channel outside the control of the console admins, and keep the number of admins small.
+  enabled: false
+  webhook:
+    # A Secret you create (kubectl or External Secrets) with the https:// address of the channel as the value of `key`.
+    # The address is read from a mounted file at start; it is never in these values, in a log or in the console.
+    # No console screen sets it, so an admin of the console cannot redirect the messages. A change needs a console restart.
+    existingSecret: ""
+    key: url
+  # Which events are sent. An empty list sends none. Names: server_request_waiting, server_tools_changed, capture_started,
+  # capture_stopped, capture_ended, capture_viewed, capture_downloaded, capture_bulk_limit_reached.
+  events:
+    - server_request_waiting
+    - server_tools_changed
+    - capture_started
+    - capture_stopped
+    - capture_ended
+    - capture_viewed
+    - capture_downloaded
+    - capture_bulk_limit_reached
+  # Messages per "Needs you" kind per hour (server_request_waiting, server_tools_changed). Further triggers of the kind in
+  # that hour are sent as one message at the end of the hour, with their count. It does not apply to capture events.
+  rateLimitPerHour: 1
+
+capture:
+  # Content capture (docs/concepts.md, "Sessions and Capture"): an admin starts a time-limited capture window for a person,
+  # a group, an agent, a server or a model, and the content of the matching calls (prompts, answers, tool arguments and results)
+  # is kept, masked and sealed, for a short time. Off by default. Needs evidence.enabled. The CaptureWindow CRD is installed
+  # with ambit-crds in every case and does nothing while this is false. Turning it off stops the windows that are Active
+  # ("capture disabled"), removes the gateway's tracing block at once, and lets the keys and rows already stored expire by their retention.
+  enabled: false
+  # Retention of each call's content after the call: the default of a window, and the highest a window may ask for. Durations here
+  # are whole hours (168h); one text is cut by maxItemBytes (1Ki to 8Mi); maxBytesPerWindow is 1Mi to 1Ti.
+  retention: 168h
+  maxRetention: 720h
+  # The longest window (end minus start).
+  maxWindow: 168h
+  # The most windows in the gateway's filter at once (the filter is one CEL expression of at most 16,384 characters, so a
+  # start that would not fit is refused even below this number).
+  maxActiveWindows: 10
+  # A window stops itself at this much stored content (compressed), and an alert fires at 80 %.
+  maxBytesPerWindow: 2Gi
+  # One text (a prompt, an answer, a tool result) is cut here in the gateway, and marked "cut".
+  maxItemBytes: 256Ki
+  # Memory limit of ambit-capture, in MiB. It holds the unmasked text of the calls it works on (at most 256 MiB at a time) and masks it.
+  memoryLimitMiB: 1024
+  # Only with an external ClickHouse (evidence.clickhouse.external.host): the user of ambit-capture. Create it yourself with
+  # GRANT INSERT ON <database>.ambit_capture_v1 and nothing else, and put its password in a Secret with key "password".
+  # The bundled ClickHouse gets this user from the chart.
+  clickhouse:
+    user: ambit_capture
+    passwordSecret: ""
 
 alerts:
   # Prometheus alert rules for every Ambit component (a PrometheusRule and a PodMonitor, for the Prometheus
@@ -543,6 +620,10 @@ toolhive-operator:
 
 # Passed to the agentgateway subchart. Set agentgateway.image.registry for a private registry.
 agentgateway:
+  rbac:
+    # The namespaces where the agentgateway controller may write (Gateways, certificates). Empty means every namespace.
+    # Must be the namespace Ambit is installed in; the chart refuses to render if it is set and lacks that namespace.
+    gatewayNamespaces: [ambit-system]
   # AgentgatewayModel is on by default since v1.6.0; kept explicit because Ambit cannot work without it.
   # Ambit needs it: per-model authorization only works on AgentgatewayModel, because route-level
   # authorization runs before the gateway reads the requested model.

@@ -87,19 +87,37 @@ that an admin can move it to a new owner (`PUT /api/agents/{name}/owner`); then 
 
 ## Stored usage data of the person
 
-Offboarding stops a person's access. It does not delete what Ambit already stored about their calls. With `evidence.enabled`, the person's emails and token subjects are in two places in ClickHouse, and both age out with `evidence.retention` (default one year):
+Offboarding stops a person's access. It does not delete what Ambit already stored about their calls. With `evidence.enabled`, the person's emails and token subjects are in three places in ClickHouse, and all age out with `evidence.retention` (default one year, unless it is `0s` or less). With `capture.enabled` there are two more (below):
 
 - the raw records, `otel.otel_logs` (email, subject and key ID in `LogAttributes`);
-- the [Usage](usage.md) summary table, `otel.ambit_calls_daily_v3` (columns `email`, `subject` and `key_id`). The three summary tables behind [Savings](savings.md) hold no email.
+- the [Usage](usage.md) summary table, `otel.ambit_calls_daily_v3` (columns `email`, `subject` and `key_id`). The three summary tables behind [Savings](savings.md) hold no email;
+- the [Sessions](audit.md#sessions-experimental) table, `otel.ambit_steps_v1`, with one row for each call (columns `email`, `key_id`, and `actor`, which is the agent, else the key ID, else the email, else the token subject). Its state table `ambit_steps_state_v1` holds no personal data.
+- with [content capture](concepts.md#sessions-and-capture) only: the capture table `ambit_capture_v1` holds the sealed content of the person's calls (the person is a salted hash, not the email), and the capture audit table `ambit_capture_audit_v1` holds the emails of the admins who acted and, for each view or download of captured content, the email of the person whose content it was (the Audit log export lists them in `capture-views.csv` and `capture-downloads.csv`). The capture table expires by its own retention (`capture.retention`); [Erasing a person from capture](#erasing-a-person-from-capture) deletes the person's rows earlier. The capture audit table is the evidence of who read what and when, so Ambit keeps it as long as `evidence.retention`, and an erasure does not delete from it (the record of an erasure holds only the hash).
 
-Ambit does not delete these rows when a person leaves, because the Audit and Usage pages exist to show what that person did. If your data rules require deletion earlier, run both statements (an admin of the ClickHouse; replace the email and the subject):
+The console applies `evidence.retention` to these tables at each start, also to rows that are stored already: when you shorten it, the rows older than the new value are removed in the background soon after the console starts (see [Install](install.md#your-own-clickhouse-and-valkey) for the ClickHouse rights it needs). The Savings summary tables hold no email and follow `evidence.summaryRetention`. With `evidence.retention` of `0s` or less nothing ages out of these three tables: delete the rows yourself. With `capture.enabled`, the capture audit table `ambit_capture_audit_v1` (who looked at captured content, with the email of the actor) follows `evidence.retention` in the same way: when you change it, the console sets the new retention on that table too, and removes the older rows. Its `0s` or less behaves as for the three tables.
+
+Ambit does not delete these rows when a person leaves, because the Audit and Usage pages exist to show what that person did. If your data rules require deletion earlier, run these statements (an admin of the ClickHouse; replace the email and the subject):
 
 ```sql
 ALTER TABLE otel.otel_logs DELETE WHERE LogAttributes['jwt.email'] = 'person@example.com';
 ALTER TABLE otel.ambit_calls_daily_v3 DELETE WHERE email = 'person@example.com';
+ALTER TABLE otel.ambit_steps_v1 DELETE WHERE email = 'person@example.com' OR actor = 'subject-of-the-person';
 ```
 
-A refusal that the gateway logged with the token's subject and no email has no email in either place; delete it by `LogAttributes['jwt.sub']` and `subject`. The deletion removes these calls from the totals of the Usage and Audit pages.
+A refusal that the gateway logged with the token's subject and no email has no email in any of the three places; delete it by `LogAttributes['jwt.sub']`, `subject` and `actor`. The deletion removes these calls from the totals of the Usage and Audit pages and from the Sessions list.
+
+### Erasing a person from capture
+
+Content kept by a [capture window](concepts.md#sessions-and-capture) is also stored data of the person. It expires by itself (`capture.retention`), and an admin can erase one person earlier with `POST /api/capture/erase` (send JSON `{"email": "person@example.com", "reason": "Case 4411"}`; admins only, and only after a sign-in of the last 5 minutes, as for starting a window). The console then, in this order:
+
+1. writes the record `erase-started` to the capture audit table. If it cannot, nothing else happens;
+2. marks the person as erased for `ambit-capture`, which stores nothing of them again (a call that was in flight, or a restart, cannot bring them back: the receiver checks the mark again just before each write, as long as it can read the mark; it reads it every 5 seconds);
+3. waits 45 seconds for the receiver to read the mark, then deletes the person's rows in `ambit_capture_v1` in every window, and their rows in the Sessions table `ambit_steps_v1`;
+4. writes the proof record `erased` (rows before and after, the hash of the person, the reason; **not** the email) and a copy of it and of `erase-started` to `otel_logs`.
+
+The answer lists what was deleted and the two statements for `otel_logs` and `ambit_calls_daily_v3` shown above, with the person's email in them: the console does not run them, because it has no right to delete from those tables. Run them as an admin of the ClickHouse. Do not write the person's email in the reason (the console refuses it); ClickHouse itself keeps the text of a deletion statement, with the email, in its mutation and query logs (`system.mutations`, `system.query_log`) until their own retention. The Sessions table is filled from `otel_logs` as calls arrive: a call of the person made after the erasure is recorded again, so offboarding (which blocks their calls) comes first. If the call fails in the middle, ask again: every step is safe to repeat.
+
+Each capture window has one key pair (not one for each person), so erasing a person deletes their rows and does not destroy a key; the window's key is destroyed when the whole window expires. **Backups.** A backup of your ClickHouse that was made before the erasure still holds the person's sealed rows until the backup expires. The sealed rows can be opened only with the window's private key, which is in a Kubernetes Secret and is destroyed when the window expires. That protects an old ClickHouse backup only if no backup of the Secret from the same period exists: an etcd snapshot, or a Velero backup (which includes Secrets by default), together with the ClickHouse backup opens every row of the window (any copy of the key opens every row of that window in the backup). Treat both kinds of backup as holding the content until they expire. Rows that were deleted can also remain in ClickHouse parts that are inactive for a few minutes after the deletion (`old_parts_lifetime`, 8 minutes by default) or that are in the `detached` directory; the counts in the proof do not include them. The Sessions table is filled once from `otel_logs` when it is created; that happens before any capture exists, so it cannot bring erased rows back.
 
 ## Prove it to an auditor: the offboarding export
 

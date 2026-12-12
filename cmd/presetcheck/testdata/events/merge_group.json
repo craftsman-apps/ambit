@@ -1,0 +1,13 @@
+{
+  "event_name": "merge_group",
+  "base_ref": "",
+  "event": {
+    "action": "checks_requested",
+    "merge_group": {
+      "base_ref": "refs/heads/main",
+      "base_sha": "2222222222222222222222222222222222222222",
+      "head_ref": "refs/heads/gh-readonly-queue/main/pr-728-1111111111111111111111111111111111111111",
+      "head_sha": "3333333333333333333333333333333333333333"
+    }
+  }
+}

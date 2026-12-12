@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -59,6 +60,23 @@ func TestLogoutInvalidatesACopiedCookie(t *testing.T) {
 	r.Body.Close()
 	if r.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("a cookie copied before logout still works: %d", r.StatusCode)
+	}
+}
+
+// The identity provider may send capitals in the address; offboarding names the person by the lower-case address.
+func TestRevokeUserIgnoresTheCaseOfTheEmail(t *testing.T) {
+	st := NewSessionStore()
+	exp := time.Now().Add(time.Hour).Unix()
+	st.Add("a", "Sec.Lead@Corp.example", exp)
+	st.Add("b", "other@corp.example", exp)
+	if n := st.RevokeUser("sec.lead@corp.example"); n != 1 {
+		t.Fatalf("revoked %d sessions, want 1", n)
+	}
+	if _, ok := st.Proof("a"); ok {
+		t.Fatal("the session with capitals is still open")
+	}
+	if _, ok := st.Proof("b"); !ok {
+		t.Fatal("another person's session ended")
 	}
 }
 

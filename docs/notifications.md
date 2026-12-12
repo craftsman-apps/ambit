@@ -1,0 +1,149 @@
+# Notifications
+
+Ambit can post a short message to one channel when something waits for an admin, and (when capture is on) when a capture
+window starts or stops or when captured content is read. The channel is a web address that you set in the Helm values. It
+is off by default.
+
+**Why it exists.** An admin can change things in the console alone. A message in a channel that other people read is the
+only control they see at once. For that reason the address is set in Helm and in a Secret only: no console screen shows it
+or changes it, so the admin who acts cannot turn it off or point it somewhere else.
+
+## Turn it on
+
+1. Create a Secret that holds the address of the channel. It must be an `https://` address. Slack and Mattermost give you
+   such an address as an "incoming webhook", and they accept the message as it is.
+
+   ```sh
+   kubectl -n ambit-system create secret generic ambit-notify --from-literal=url='https://hooks.example.com/services/...'
+   ```
+
+2. Set the values and run `helm upgrade`:
+
+   ```yaml
+   notifications:
+     enabled: true
+     webhook:
+       existingSecret: ambit-notify
+       key: url
+   ```
+
+The console reads the address from a mounted file when it starts. A new address needs a restart of the console
+(`kubectl -n ambit-system rollout restart deploy/ambit-console`).
+
+| Value | Default | Meaning |
+|---|---|---|
+| `notifications.enabled` | `false` | `false` sends nothing and starts nothing. |
+| `notifications.webhook.existingSecret` | empty | Name of your Secret. Required when `enabled` is `true`. |
+| `notifications.webhook.key` | `url` | The key in the Secret that holds the address. |
+| `notifications.events` | all eight | The events that are sent (names below). An empty list sends none. |
+| `notifications.rateLimitPerHour` | `1` | Messages for each "Needs you" kind in one hour. It does not apply to capture events. |
+
+## What is sent, and when
+
+| Event | When |
+|---|---|
+| `server_request_waiting` | A request for an MCP server has no decision yet. |
+| `server_tools_changed` | The tools of an MCP server changed after an admin approved them. The gateway hides them until they are approved again. In a merged message, `count` is the number of changes, and one server can count more than once. |
+| `capture_started` | An admin started a capture window. |
+| `capture_stopped` | An admin stopped a capture window before its end. |
+| `capture_ended` | A capture window ended by itself (its end time, its size limit, or the admin who started it left). |
+| `capture_viewed` | An admin opened captured content. |
+| `capture_downloaded` | An admin downloaded captured content. |
+| `capture_bulk_limit_reached` | An admin reached the limit of content items per hour. |
+
+The first two are the "Needs you" items of the Overview ([The console](console.md#needs-you)). The console looks at the
+cluster every 30 seconds, so a message comes within about 30 seconds after the item appears. Items that already wait when the
+console starts are not announced again. The capture events are sent by the capture features when they happen.
+
+**Merging.** For a "Needs you" kind, the first trigger in an hour is sent at once, with `count` 1. Further triggers of the
+same kind in the next hour are sent as one message at the end of that hour, with their number in `count` ("3 MCP server
+requests came in and wait for approval."). The summary counts as the first message of the next hour, so a kind never sends more than `notifications.rateLimitPerHour` messages in an hour. With a rate of 1, a kind that triggers all the time gives one message an hour. Capture events are never merged and have no limit: each one is one message.
+
+## The format
+
+One HTTP `POST` with `Content-Type: application/json`. The body has these fields:
+
+| Field | Meaning |
+|---|---|
+| `text` | One plain line for a person. A Slack-style incoming webhook accepts the body as it is: it reads `text` and ignores the rest. |
+| `event` | The event name from the table above. |
+| `time` | When Ambit made the message, in UTC (RFC 3339). |
+| `count` | How many triggers the message stands for. 1, except for a merged "Needs you" message. |
+| `link` | The console page of the item. |
+| `actor` | Capture events only: the email of the admin who acted. Not present when the window ended by itself. |
+| `scope` | Capture events only: the kind of scope, one of `people`, `groups`, `agents`, `servers`, `models`. |
+| `window` | Capture events only: the name of the capture window. |
+
+Examples:
+
+```json
+{"text":"An MCP server request waits for approval.","event":"server_request_waiting","time":"2026-12-08T09:30:00Z","count":1,"link":"https://console.example.com/servers"}
+```
+
+```json
+{"text":"sec.lead@corp.example started capture window cw-4411-a7k2 (scope: people).","event":"capture_started","time":"2026-12-08T09:30:00Z","count":1,"link":"https://console.example.com/settings/capture/cw-4411-a7k2","actor":"sec.lead@corp.example","scope":"people","window":"cw-4411-a7k2"}
+```
+
+A message never holds the text of a session, a key, the name of a server or the name of the person who is captured.
+Ambit never sends a message to a captured person. Characters other than letters, digits and `- _ . @ +` in the admin and
+window names are replaced with `?`, so a name cannot add a link or mention a whole channel.
+
+## Delivery
+
+- The receiver has 5 seconds to answer. A `2xx` answer is success.
+- A message is tried at most 3 times, with a wait of 1 and then 3 seconds. A `5xx`, `408` or `429` answer, a timeout and a
+  network error are tried again. Any other answer (a `404`, a `401`, a redirect) is not.
+- Redirects are not followed.
+- Only `https://` addresses are accepted. Ambit refuses to start with another kind of address.
+- Ambit does not connect to link-local addresses (169.254.0.0/16 and fe80::/10, which hold the cloud metadata services), to
+  the metadata address 100.100.100.200, or to loopback addresses (127.0.0.0/8 and ::1, the console's own pod). The check is
+  made on the address that the connection really uses, so a name that changes its answer is caught. Other private addresses are
+  allowed, so a receiver inside the cluster works. A proxy is never used.
+- A failed delivery never slows or fails a console request. Messages wait in a queue of 100; when it is full, the oldest is
+  dropped and counted.
+- When the console stops, it tries each message that is still queued once, for up to 4 seconds. A merged "Needs you"
+  message whose hour has not ended is not sent.
+
+## See what happened
+
+**Settings → Dependencies → Notifications** shows the last send, the last failure, the number of messages lost because the
+queue was full, and the last 200 attempts (time, event, result, HTTP status). It never shows the address or a message.
+
+**Known limit: the log is in memory, for the one console replica.** A restart of the console empties it, and so does the
+queue.
+
+The metric `ambit_console_notify_total{result}` counts tries: `sent`, `failed` (each try that did not deliver) and `dropped`
+(messages lost because the queue was full). The alert `AmbitConsoleNotifyFailing` fires when a try failed or a message was lost in the last
+hour and no message was sent in that hour ([Alerts](alerts.md)). A webhook that was removed usually answers 403, 404 or 410, which is
+not tried again, so the alert counts messages and not tries. Both need `notifications.enabled`; the alert also needs `alerts.enabled`.
+
+The address is a secret: it is never written to a log, a metric, the delivery log or an error message. A failed try is
+named with a fixed word (`timeout`, `connection failed`, `certificate not trusted`, `name not found`, `address not allowed`,
+`unexpected answer`).
+
+## Test it
+
+1. Turn it on as above and restart the console. The console log says `notifications on`.
+2. Make something wait, for example a new request for an MCP server from a user who is not an approver. A message arrives
+   within about 30 seconds.
+3. Look at **Settings → Dependencies → Notifications**. "Last send" shows the time, the event and `HTTP 200`.
+
+If nothing arrives, read "Last failure" on the same page, and `kubectl -n ambit-system logs deploy/ambit-console | grep notification`.
+`certificate not trusted` means the receiver's certificate is not signed by a CA that the console trusts; put your CA in
+`console.caBundleSecret` ([Install](install.md)).
+
+## Keep the channel outside the control of the admins
+
+One admin can start a capture window alone. The channel message is how other people learn about it at once, so it helps
+only if the admin who acts does not control the channel and other people read it. Advice:
+
+- Make the channel one that the console admins cannot change. The chart installs a ValidatingAdmissionPolicy
+  (`ambit-notify-secret-writer`) when `notifications.enabled` is `true`. It refuses create, update and delete of the Secret
+  named in `notifications.webhook.existingSecret` by the console's service account (`ambit-console`), so the console's own account cannot
+  change the address. It covers that one Secret and that one account. Helm, the operator and
+  people with their own Kubernetes access are not affected, so do not give console admins Kubernetes write access to Secrets
+  in the Ambit namespace (the Secret must be in that namespace, because the console mounts it), or fill the Secret from a
+  secret store such as External Secrets, so that a change in the cluster is undone.
+- Keep the number of console admins small.
+- Have a few people (security, works council, a manager) read the channel, and ask them to react to a start that they do not expect.
+- The channel is a signal, not a record. The Audit page and the evidence export hold the record.

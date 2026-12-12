@@ -2,17 +2,17 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { Link, useRouterState } from "@tanstack/react-router";
 import { useConfig, useMe, type Me } from "@/api";
 import { Button } from "@/components/ui/button";
-import { ResizeHandle } from "@/components/resize-handle";
+import { ResizeHandle, WidthButtons } from "@/components/resize-handle";
 import { ThemeSwitch } from "@/components/theme-switch";
 import { Mark } from "@/components/wordmark";
 import {
   ActivityIcon, ArchiveIcon, BlocksIcon, BookOpenIcon, BotIcon, BugIcon, ChartColumnIcon, CircleAlertIcon, CircleHelpIcon,
-  CircleUserRoundIcon, ExternalLinkIcon, FileSearchIcon, FingerprintIcon, GithubIcon, GlobeIcon, KeyRoundIcon, KeySquareIcon, LandmarkIcon,
-  LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PiggyBankIcon, PlugIcon, ScrollTextIcon, ServerIcon, SettingsIcon,
+  CircleUserRoundIcon, ExternalLinkIcon, FileSearchIcon, FingerprintIcon, GithubIcon, GlobeIcon, KeyRoundIcon, KeySquareIcon, LandmarkIcon, LockIcon,
+  LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PiggyBankIcon, PlugIcon, RouteIcon, ScrollTextIcon, ServerIcon, SettingsIcon,
   ShieldCheckIcon, SparklesIcon, TagIcon, UserCogIcon, UserMinusIcon, WalletIcon, XIcon,
 } from "@/components/icons";
 import { useAttention, type SectionId } from "@/lib/attention";
-import { clamp, isNumber, useStored } from "@/lib/panels";
+import { clamp, isNumber, isRailSaved, useStored } from "@/lib/panels";
 import { cn } from "@/lib/utils";
 
 // ---- What the menu lists (issue #493, design C "sections rail") ----
@@ -32,6 +32,7 @@ export const SECTIONS: Section[] = [
   ] },
   { id: "evidence", label: "Evidence", icon: FileSearchIcon, admin: true, pages: [
     { to: "/audit", label: "Audit", icon: ScrollTextIcon },
+    { to: "/sessions", label: "Sessions", icon: RouteIcon },
     { to: "/usage", label: "Usage", icon: ChartColumnIcon },
     { to: "/savings", label: "Savings", icon: PiggyBankIcon },
   ] },
@@ -47,6 +48,7 @@ export const SECTIONS: Section[] = [
     { to: "/settings/service-accounts", label: "Service accounts", icon: UserCogIcon },
     { to: "/settings/offboarding", label: "Offboarding", icon: UserMinusIcon },
     { to: "/settings/evidence", label: "Evidence export", icon: ArchiveIcon },
+    { to: "/settings/capture", label: "Content capture", icon: LockIcon },
     { to: "/settings/dependencies", label: "Dependencies", icon: ActivityIcon },
   ] },
 ];
@@ -55,7 +57,7 @@ const isSection = (v: unknown): v is SectionId => SECTIONS.some((s) => s.id === 
 export const sectionOf = (path: string) =>
   SECTIONS.find((s) => s.pages.some((p) => (p.to === "/" ? path === "/" : path === p.to || path.startsWith(p.to + "/"))))?.id;
 
-// ---- Badges: "waiting for you" (amber) and "needs attention" (red), never colour alone (list: lib/attention.ts) ----
+// ---- Badges: "waiting for you" (amber, a round dot, text "new") and "needs attention" (red, a diamond, an alert icon), never colour alone (list: lib/attention.ts) ----
 
 type Badge = { warn: number; soon: number; near: number; bad: number; words: string };
 
@@ -87,7 +89,8 @@ function Tip({ text, children }: { text: string; children: ReactNode }) {
   };
   useEffect(() => {
     if (!at) return;
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setAt(null);
+    // preventDefault says "this Esc was used": a page that leaves on Esc (the Session replay) leaves it alone.
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); setAt(null); } };
     document.addEventListener("keydown", esc);
     return () => document.removeEventListener("keydown", esc);
   }, [at]);
@@ -230,8 +233,9 @@ type Saved = { width: number; collapsed: boolean };
 const isSaved = (v: unknown): v is Saved =>
   !!v && typeof v === "object" && isNumber((v as Saved).width) && typeof (v as Saved).collapsed === "boolean";
 
-// wide: the saved width and state. tablet: the rail (page lists open as layers) until the person expands it; the state is saved
-// apart from the wide one (#707) and the list has the default width. drawer: both columns, in a dialog.
+// wide: the saved width and state. tablet: the rail (page lists open as layers) until the person expands it; only the collapsed
+// flag is saved, apart from the wide state (#707), because the tablet layout has no resize handle: its list always has the
+// default width (an old record that has a width is read and the width is ignored; #712). drawer: both columns, in a dialog.
 export type MenuMode = "wide" | "tablet" | "drawer";
 
 export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode; onNavigate?: () => void; onClose?: () => void }) {
@@ -241,8 +245,10 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
   const current = sectionOf(path);
   const [last, setLast] = useStored<SectionId>("ambit-menu-section", "govern", isSection);
   const [savedWide, setSavedWide] = useStored<Saved>("ambit-menu", { width: DEFAULT, collapsed: false }, isSaved);
-  const [savedTablet, setSavedTablet] = useStored<Saved>("ambit-menu-tablet", { width: DEFAULT, collapsed: true }, isSaved);
-  const [saved, setSaved] = mode === "tablet" ? [savedTablet, setSavedTablet] : [savedWide, setSavedWide];
+  const [savedTablet, setSavedTablet] = useStored<{ collapsed: boolean }>("ambit-menu-tablet", { collapsed: true }, isRailSaved);
+  const tablet = mode === "tablet";
+  const saved: Saved = tablet ? { width: DEFAULT, collapsed: savedTablet.collapsed } : savedWide;
+  const setSaved = (v: Saved) => (tablet ? setSavedTablet({ collapsed: v.collapsed }) : setSavedWide(v));
   const [shown, setShown] = useState<SectionId>(current ?? last);
   const [layer, setLayer] = useState<{ sec: SectionId; pinned: boolean } | null>(null);
   const nav = useRef<HTMLElement>(null);
@@ -273,6 +279,7 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
     // Esc closes a layer wherever the focus is (WCAG 1.4.13); focus goes back to the button only when it was in the menu.
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      e.preventDefault(); // this Esc closed the layer: a page that leaves on Esc (the Session replay) leaves it alone
       if (nav.current?.contains(document.activeElement)) buttons.current[layer.sec]?.focus();
       setLayer(null);
     };
@@ -320,7 +327,10 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
                     !on && current === s.id && "text-accent-text")}>
                     <s.icon className="size-[18px]" />
                     {(b.warn > 0 || b.soon > 0 || b.near > 0 || b.bad > 0) && (
-                      <i aria-hidden="true" className={cn("absolute right-1.5 top-0.5 size-2 rounded-full ring-2", b.bad ? "bg-bad" : "bg-warn", on ? "ring-accent" : "ring-sunken")} />
+                      <i aria-hidden="true" data-mark={b.bad ? "attention" : "waiting"}
+                        className={cn("absolute ring-2 forced-colors:bg-[CanvasText]", on ? "ring-accent" : "ring-sunken",
+                          // The two marks differ by shape as well as by color (WCAG 1.4.1, #506): "needs attention" is a larger diamond, "waiting" a small round dot.
+                          b.bad ? "right-1.5 top-0.5 size-2.5 rotate-45 rounded-[2px] bg-bad" : "right-1.5 top-0.5 size-2 rounded-full bg-warn")} />
                     )}
                   </span>
                   <span className="text-label font-medium">{s.label}</span>
@@ -345,6 +355,11 @@ export function Menu({ mode, onNavigate = () => {}, onClose }: { mode: MenuMode;
             </button>
           )}
           <div className="min-h-0 flex-1 overflow-y-auto pb-3"><PageLinks section={section} badges={badges} onNavigate={done} large={large} /></div>
+          {mode === "wide" && (
+            <div className="px-2 pt-2">
+              <WidthButtons label="Menu" value={width} min={MIN} max={MAX} onSize={resize} onReset={() => setSaved({ width: DEFAULT, collapsed: false })} />
+            </div>
+          )}
         </div>
       )}
 

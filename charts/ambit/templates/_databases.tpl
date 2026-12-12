@@ -1,3 +1,8 @@
+{{/* evidence.retention as the collector and the console read it: null, "" and 0 keep everything (the value 0); anything else as written. */}}
+{{- define "ambit.evidence.retention" -}}
+{{- $r := ternary "" (toString .Values.evidence.retention) (kindIs "invalid" .Values.evidence.retention) -}}
+{{- if or (eq $r "") (eq $r "0") }}0{{ else }}{{ $r }}{{ end -}}
+{{- end -}}
 {{/* Where ClickHouse and Valkey are: the chart's own, or external ones (evidence.clickhouse.external,
 limits.valkey.external). */}}
 {{- define "ambit.clickhouse.external" -}}{{ if .Values.evidence.clickhouse.external.host }}true{{ end }}{{- end -}}
@@ -23,3 +28,6 @@ limits.valkey.external). */}}
 it has a CA file, whatever the endpoint says). */}}
 {{- define "ambit.clickhouse.ca" -}}{{ with .Values.evidence.clickhouse.external }}{{ if and .host .tls .caSecret }}{{ .caSecret }}{{ end }}{{ end }}{{- end -}}
 {{- define "ambit.valkey.ca" -}}{{ with .Values.limits.valkey.external }}{{ if and .address .tls .caSecret }}{{ .caSecret }}{{ end }}{{ end }}{{- end -}}
+
+{{/* "true" when evidence.export.otlp.enabled (the key may be missing: helm upgrade --reuse-values from an older release). */}}
+{{- define "ambit.export.enabled" -}}{{ with (.Values.evidence).export }}{{ with .otlp }}{{ if .enabled }}true{{ end }}{{ end }}{{ end }}{{- end -}}

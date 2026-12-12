@@ -76,6 +76,101 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release with a tighter namespace policy (0.8.0)
+
+- **Each MCP server that runs from an image now accepts connections only from its own proxy pod.** The chart has two network policies for the pods of ToolHive: `ambit-mcp-servers` (the proxy pods: the Gateway, `ambit-controller` and `ambit-console` on port 8080, and no other pod) and `ambit-mcp-servers-backends` (the pods that run the images: no pod). `ambit-controller` adds one policy for each image `Server`, `ambit-mcp-server-<name>`, that admits the proxy pods of that server to its pods (the `mcpPort` of a `streamable-http` or `sse` server; a `stdio` server needs no network path). Before, every proxy pod could reach every other proxy pod and every server pod. During the upgrade, a proxy cannot open new connections to its `streamable-http` or `sse` server pod until the new `ambit-controller` has written the policies and your network plugin enforces them (whether a connection that is already open continues depends on the plugin); `stdio` servers are not affected. Network policies act only with a network plugin that enforces them. An `MCPServer` of your own in the release namespace (not made from a `Server`) that speaks `streamable-http` or `sse` needs a network policy of your own that admits its proxy pods to its server pods. Details: [Network of MCP servers](install.md#network-of-mcp-servers).
+- **Service accounts can no longer create or change service-account token Secrets** in the release namespace, the grants namespace and the namespaces in `agentgateway.rbac.gatewayNamespaces` (admission policy `ambit-sa-token-secrets`). If one of your own tools makes or changes such a Secret there, it is refused now (two Kubernetes cleanup controllers in kube-system may still change one). People with their own Kubernetes access are not affected.
+- **The agentgateway controller writes only in the release namespace.** The chart sets `agentgateway.rbac.gatewayNamespaces` to `[ambit-system]`. Change it if Ambit is installed in another namespace; the chart refuses a list that lacks the release namespace. With `helm upgrade --reuse-values` the new default is not applied: add `--set 'agentgateway.rbac.gatewayNamespaces={<release namespace>}'`. With `ambit upgrade -n <namespace>`, put `agentgateway: { rbac: { gatewayNamespaces: [<release namespace>] } }` in the values file (`-f`). Gateways of your own in other namespaces then stop working; add their namespaces to the list.
+
+- **The release namespace and the grants namespace get a Pod Security level.** `ambit upgrade` sets the label `pod-security.kubernetes.io/enforce=baseline` on the release namespace (after `ambit-crds`, before `ambit`) unless the namespace already has that label; the chart sets it on the grants namespace unless that namespace already has one. With Helm only, run `kubectl label namespace <release namespace> pod-security.kubernetes.io/enforce=baseline` once. `ambit upgrade --dry-run` says that it would set it. Pods that run now keep running; a pod that a controller creates later must pass `baseline` (no privileged container, host namespace, host port, `hostPath` volume or added capability). The CLI prints the running pods that the level would refuse. Your own workloads in the namespace that need more: see [Pod Security and service accounts](install.md#pod-security-and-service-accounts).
+- **Six admission policies limit which service accounts workloads can run as** (`ambit-mcpserver-pod-settings`, `ambit-router-scale-only` with the LLM router on, `ambit-component-accounts`, `ambit-workload-host-settings`, `ambit-mcpserver-proxy-accounts`, `ambit-mcpserver-secrets` with `mcp.enabled`). They refuse a service account of the release namespace, the grants namespace, `agentgateway.rbac.gatewayNamespaces` or the ToolHive operator's `allowedNamespaces` that sets `serviceAccount`, `podTemplateSpec` or `volumes` on an `MCPServer`, that changes more than `spec.replicas` of `ambit-router` (the Ambit controller only), that starts a workload as the service account of an Ambit component, or that starts a workload with a privileged container, a host namespace, a host path, a host port or an added capability, and the account that ToolHive makes for an MCP server's proxy may create only that server's own StatefulSet (running as `<server>-sa`, with no PersistentVolumeClaim volume, its own pod labels and annotations, and the Secret keys that the `MCPServer` names in `spec.secrets`), its two Services (which select only that server's pods) and attach to its pods. This includes the pods that agentgateway and ToolHive make for gateways and MCP servers of your own: if one needs a host setting (for example a `hostPath` volume for the SPIRE socket), its controller can no longer create or update it. Use the SPIFFE CSI driver instead, or run it in a namespace that is not one of Ambit's (this holds for an `MCPServer` of your own that sets its own `serviceAccount`, a volume claim, other pod labels or annotations, or a Secret volume as well). People, Argo CD and Flux in other namespaces, and the `kube-system` controllers are not affected. Ambit's own components are not affected either. Details and the list of accounts: [Pod Security and service accounts](install.md#pod-security-and-service-accounts).
+
+### Servers with a name that ends in -proxy or -headless
+
+**What happens.** A `Server` that runs from an image and speaks `streamable-http` or `sse` makes ToolHive create two Services for it, `mcp-<name>` and `mcp-<name>-headless`, and the ToolHive operator makes a third, `mcp-<name>-proxy`, for every server. A server named `docs-proxy` would make a Service named like the proxy Service of the server `docs`. The admission policy `ambit-mcpserver-proxy-accounts` therefore refuses the Services of a server whose name ends in `-proxy` or `-headless`. After the upgrade, such a server does not start again: the proxy of the server fails when it restarts, and the `MCPServer` stays without its Services. `stdio` servers and servers that you add by URL are not affected, and a server that runs now keeps running until its proxy restarts.
+
+**How to see it.** `ambit check` (check H10, health group) names each affected `Server`. Before the upgrade, `kubectl get servers.ambitproject.dev -n ambit-system` shows the names, and the `image` and `transport` fields of the ones to look at.
+
+**How to fix it.** Create the server again under another name, then delete the old one: in the console, request the server again with a name that does not end in `-proxy` or `-headless` (the console no longer proposes such a name; for example "Jira Proxy" becomes `jira-proxy-k3x9`) and, after approval, delete the old one with `kubectl -n ambit-system delete servers.ambitproject.dev <name>` (or remove its file from Git). Update the access rules that name the server.
+
+## To the release with session fields in the audit record (0.8.0)
+
+Read this before you upgrade from 0.7.x or older. There is no CRD field change for this. After the upgrade, do the steps in [After the upgrade: older session IDs](#after-the-upgrade-older-session-ids).
+
+- **Each call record gets two session labels and a request size** (`ambit.session.client`, `ambit.session.mcp`, `ambit.request_bytes`). Each session ID is stored only as a hash. See [Session fields in the record](audit.md#session-fields-in-the-record).
+- **The gateway no longer writes the plain MCP session ID to its log.** Ambit 0.7.1 and older wrote it in every gateway log line (the pod log), with `evidence.enabled` on or off. Now the gateway writes only the first 16 hex characters of its SHA-256 hash, and the field `mcp.session.id` is gone. With `evidence.enabled: false` the chart adds a small policy, `ambit-session-log`, for this. Nothing to do for it.
+- **During the upgrade, no plain value of the new fields is stored.** The gateway makes the hash, so even the old collector pod gets only hashes. Until the controller writes the new access-log policy (seconds, up to about a minute), the old policy still writes `mcp.session.id`. Audit records written before the upgrade (and in that time) still hold the plain MCP session ID in `mcp.session.id`; only records written after the upgrade hold the hashed value.
+- **Audit-only mode has three attributes less for the rules.** The three new fields use three of the 64 attributes of the access-log policy. A cluster that used nearly all of them gets the condition `AuditTooLarge` on its AccessRules after the upgrade and enforces the rules, which is the safe side. See [Turn Ambit on without blocking anyone](guides/audit-only.md).
+
+Upgrade `ambit-crds` first, then `ambit`, as always; `ambit upgrade` does both in this order.
+
+### After the upgrade: older session IDs
+
+**Older audit records and gateway logs can hold MCP session IDs as plain text.** Ambit 0.7.1 and earlier wrote the gateway's MCP session ID to the gateway's pod log, and, with `evidence.enabled: true`, stored it in `mcp.session.id` of the ClickHouse table `otel_logs`. 0.8.0 writes only a hash. The older records keep the plain value until the retention ends (`evidence.retention`, one year by default). Ambit changes none of your old data by itself; you run the steps below.
+
+1. **Give each Gateway a new session key.** The old session IDs then stop working, and the gateway pods start again (a new pod has a new pod log). Every MCP client starts a new session once; Claude Code and other clients do this on their own. A tool call that is running at that moment can fail, so do it at a quiet time. Replace `<namespace>` with the namespace of Ambit (`ambit-system` in the quick start). Run every `kubectl` command of these steps against the cluster of your Ambit install (`kubectl config current-context` shows which cluster kubectl uses; add `--context <name>` if it is another one). The `kubectl wait --for=create` command needs kubectl 1.31 or newer.
+
+   ```sh
+   kubectl -n <namespace> delete secret ambit-session-key
+   kubectl -n <namespace> wait --for=create secret/ambit-session-key --timeout=60s
+   kubectl -n <namespace> rollout restart deployment ambit
+   kubectl -n <namespace> rollout status deployment ambit
+   ```
+
+   The gateway controller makes a new key at once when you delete the Secret (the second command waits for it). The gateway pods read the key when they start, so the restart in the third command makes them use the new one; the fourth command waits for it. With the public front door (`frontDoor.enabled`), do the same for the Secret `ambit-public-session-key` and `deployment ambit-public`. Check: a client that sends an old session ID gets the answer `404 session not found`, and `kubectl -n <namespace> get pods` shows new gateway pods.
+2. **Remove the plain values from ClickHouse** (only with `evidence.enabled: true`). Run this after the upgrade is finished. The statement runs in the background and rewrites the affected data, so run it at a quiet time and keep free disk space for it. It deletes `mcp.session.id` from the records, and it replaces any other plain value of `ambit.session.client` or `ambit.session.mcp` by its 16-character hash. Records that hold hashes already, and every other field, stay as they are (a plain value that has exactly 16 lowercase hex characters looks like a hash, so it stays too). Save the statement as `cleanup.sql`. The database `otel` is the default; an external ClickHouse can use another name.
+
+   ```sql
+   ALTER TABLE otel.otel_logs
+     UPDATE LogAttributes = mapApply(
+         (k, v) -> (k, if(k IN ('ambit.session.client', 'ambit.session.mcp') AND v != '' AND NOT match(v, '^[0-9a-f]{16}$'),
+                          substring(lower(hex(SHA256(v))), 1, 16), v)),
+         mapFilter((k, v) -> k != 'mcp.session.id', LogAttributes))
+     WHERE mapContains(LogAttributes, 'mcp.session.id')
+        OR NOT match(LogAttributes['ambit.session.client'], '^([0-9a-f]{16})?$')
+        OR NOT match(LogAttributes['ambit.session.mcp'], '^([0-9a-f]{16})?$');
+   ```
+
+   ```sh
+   kubectl -n <namespace> exec -i ambit-clickhouse-0 -- sh -c 'clickhouse-client --user ambit --password "$CLICKHOUSE_PASSWORD" --multiquery' < cleanup.sql
+   ```
+
+   With an external ClickHouse (`evidence.clickhouse.external`) there is no `ambit-clickhouse-0` pod: run `cleanup.sql` with your own client, with an account that may run `ALTER TABLE ... UPDATE` on the table.
+
+   See the progress with `SELECT mutation_id, is_done, latest_fail_reason FROM system.mutations WHERE table = 'otel_logs' AND NOT is_done;` (no row left means it is finished). It is safe to run the statement again. It changes stored records: if you keep audit records for legal reasons, decide before you run it. Your own copies of the table (backups, exports to other systems) are not changed by it.
+3. **Remove old gateway log lines in your log platform.** If a platform collects the pod logs of the gateway, its copies of the older lines keep the plain session IDs until its own retention ends. Ambit cannot change them.
+
+## To the release where `evidence.retention` reaches every table (0.8.0)
+
+Nothing to do for most installs. **The first start of the new console can remove stored rows, and this cannot be undone.** Before, a changed `evidence.retention` applied only to new rows, and only to some tables: the TTL of `otel_logs` was never changed after the collector created it, and the old rows of `ambit_calls_daily_v3` stayed on disk. Now, in the background after the summary tables are ready, the console sets the retention of `otel_logs` too, and removes the rows that are older than the retention (by more than one day) from `otel_logs`, `ambit_calls_daily_v3`, `ambit_steps_v1`, the three Savings summary tables and, with `capture.enabled`, `ambit_capture_audit_v1`. A delete finishes in minutes, longer on a large table; follow it in the `retention:` log lines, the metric `ambit_retention_purge_total` and `system.mutations`.
+
+- If you shortened `evidence.retention` earlier and nothing seemed to change, expect the old rows to go after this upgrade (they were already past your retention). To keep them, export them first (**Settings → Evidence export**) before you upgrade.
+- **If you changed the TTL of `otel_logs` by hand** (for example a longer one for a legal hold, or move rules to another volume on an external ClickHouse), the console replaces it with `evidence.retention` at the first start (`MODIFY TTL` replaces all TTL rules), and removes the rows older than that. Set `evidence.retention` to the value you want to keep before you upgrade.
+- `evidence.retention` of `0s` or less (or `0`, an empty value or `null` in the Helm values) keeps everything in `otel_logs`, Usage and Sessions. The Savings tables still follow `evidence.summaryRetention`.
+
+With an external ClickHouse the user needs `ALTER MODIFY TTL` and `ALTER DELETE` (which also covers `DROP PARTITION`); without them the console logs a warning and the old rows stay. See [Install](install.md#your-own-clickhouse-and-valkey).
+
+## To the release with the Sessions API (0.8.0)
+
+With `evidence.enabled`, the console creates two more ClickHouse tables and a materialized view when it starts: `ambit_steps_v1` (one row for each call), `ambit_steps_v1_mv` and `ambit_steps_state_v1`. No action is needed. Things to know:
+
+- **The table holds personal data** (each call's email and key ID), with the retention of the raw records, `evidence.retention`. See [Audit](audit.md#where-sessions-are-stored) and [Offboarding](offboarding.md#stored-usage-data-of-the-person).
+- **A one-time copy runs after the first start**: the last 30 days (or the retention, if it is shorter) are copied from `otel_logs` into the new table, one day at a time, in the background. The console logs each day and reports `ambit_steps_backfill_*` metrics. The Sessions API answers `filling: true` until it is done. The measured time is in [Performance](performance.md#sessions-list-and-replay).
+- With an external ClickHouse the console user needs the rights of Usage (`CREATE TABLE`, `CREATE VIEW`, `ALTER`, `INSERT`, `SELECT`) and `SELECT` on `system.processes`. If the creation fails, the console retries.
+- `GET /api/sessions` and `GET /api/sessions/{group}/{value}/{start}` are new and experimental.
+
+## To the release with content capture and its evidence (0.8.0)
+
+Nothing to do for most installs. Content capture is **off by default** (`capture.enabled: false`): after the upgrade nothing stores content, and the gateway sends nothing extra. Things to know:
+
+- **A new resource, `CaptureWindow`** (`capturewindows.ambitproject.dev`). It comes with `ambit-crds`, so upgrade `ambit-crds` first, then `ambit`; `ambit upgrade` does both in this order. It does nothing while `capture.enabled` is `false`.
+- **Two admission policies are installed also while capture is off** (`ambit-capture-writer` and `ambit-capture-keys-writer`). They let only the console write a capture window and the Secrets that hold a window's key. A tool of your own that writes one of those is refused. Nothing else changes.
+- **New Helm values** under `capture:` (`enabled`, `retention`, `maxRetention`, `maxWindow`, `maxActiveWindows`, `maxBytesPerWindow`, `maxItemBytes`, `memoryLimitMiB`, `clickhouse.user`, `clickhouse.passwordSecret`). All have defaults; see [Install](install.md#content-capture-off-by-default). With `capture.enabled: true` (which needs `evidence.enabled: true`) the chart adds the pod `ambit-capture`, its NetworkPolicy, its ClickHouse user and its alerts. With an external ClickHouse you create that user yourself.
+- **Two new ClickHouse tables, only with capture on:** `ambit_capture_v1` (the sealed content) and `ambit_capture_audit_v1` (the capture audit trail). The console creates them. They hold personal data: see [Offboarding](offboarding.md#stored-usage-data-of-the-person). The one-time copy into the Sessions table is in [the Sessions API note](#to-the-release-with-the-sessions-api-080).
+- **The audit collector restarts during the upgrade**, because its configuration changes (the session fields of the note above). Audit records are best effort (see [Audit](audit.md)): a record that the gateway sends while the collector restarts can be lost, and the alert `AmbitAuditLogsDropped` can fire for a short time.
+- **The audit record has one more field for capture.** A call that a capture window covered carries `ambit.capture` (the window's name). It is not sent in the OTLP export (see [Send records to your monitoring](audit.md#send-records-to-your-monitoring)).
+- **The Audit log export (ZIP) changes.** `calls.csv` has two new columns at the end, `session` and `capture_window` (the name of the window that covered the call; `calls-after.csv` of the offboarding ZIP too). `capture_window` is not the `captured` of the Sessions pages, which means that a session has stored content now. The earlier columns keep their place: a script that reads the file by position keeps working, and a script that checks the number of columns does not. If capture was ever used, the Audit log ZIP also has `capture-windows.csv`, `capture-views.csv`, `capture-downloads.csv` and `capture-erasures.csv`, and the Access review ZIP has `admin-capture-activity.csv` (see [Evidence exports](compliance.md#evidence-exports)).
+
 ## To the release with the stricter local up, the Valkey memory limit and OAuth sign-in steps (0.7.1)
 
 Read this before you upgrade from 0.7.0. There is no CRD field change in 0.7.1. Three behaviours change.

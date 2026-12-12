@@ -34,6 +34,15 @@ rules:
   - apiGroups: [ambitproject.dev]
     resources: [models, modelrouters, accessrules, servers, serverrequests, connections, budgets]
     verbs: [get, list, watch]
+  # Capture windows: the console reads them always (it stops the Active ones when capture.enabled is turned off) and changes their
+  # status; it creates them only with capture.enabled. The expiry (which also runs with capture off) writes an annotation on a window
+  # (update). ambit-capture-writer (capture/admission.yaml) lets only this account write them.
+  - apiGroups: [ambitproject.dev]
+    resources: [capturewindows]
+    verbs: [get, list, watch, update{{ if (.Values.capture | default dict).enabled }}, create{{ end }}]
+  - apiGroups: [ambitproject.dev]
+    resources: [capturewindows/status]
+    verbs: [update]
   # Offboarding (SCIM): the list of deactivated users that the controller blocks at the gateway.
   - apiGroups: [""]
     resources: [configmaps]
@@ -42,6 +51,14 @@ rules:
     resources: [configmaps]
     resourceNames: [ambit-offboarded]
     verbs: [get, update]
+{{- if (.Values.capture | default dict).enabled }}
+  # Capture: the state the controller publishes about the windows in force (which are in the gateway's filter, and why the others
+  # are not), shown on the window. Read only.
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [ambit-capture-state]
+    verbs: [get]
+{{- end }}
   {{- if .Values.gitops.enabled }}
   # GitOps mode: rules and servers change only through pull requests, so the console cannot write them.
   - apiGroups: [ambitproject.dev]

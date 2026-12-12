@@ -8,11 +8,11 @@ import Answer from '../Answer';
 
 // A console picture: the whole window, taken in the light and in the dark mode (web/home-screenshots.mjs writes docs/assets/home).
 // The CSS shows the one of the page's mode. The pictures are of sample data.
-function Shot({name, w, h, alt}: {name: string; w: number; h: number; alt: string}): ReactNode {
+function Shot({name, w, h, alt, dir = 'home'}: {name: string; w: number; h: number; alt: string; dir?: string}): ReactNode {
   return (
     <div className="shot" style={{'--w': String(w), '--h': String(h)} as CSSProperties}>
-      <img className="lt" src={`/home/${name}-light.png`} width={w} height={h} alt={alt} loading="lazy" />
-      <img className="dk" src={`/home/${name}-dark.png`} width={w} height={h} alt={alt} loading="lazy" />
+      <img className="lt" src={`/${dir}/${name}${dir === 'home' ? '-light' : ''}.png`} width={w} height={h} alt={alt} loading="lazy" />
+      <img className="dk" src={`/${dir}/${name}-dark.png`} width={w} height={h} alt={alt} loading="lazy" />
     </div>
   );
 }
@@ -210,54 +210,42 @@ export default function HomeSections({version, released}: {version: string; rele
         </div>
       </section>
 
-      {/* Update at each release: the content of this section is the news of one version (the 0.7.0 release notes). */}
+      {/* Update at each release: the content of this section is the news of one version (the 0.8.0 release notes). */}
       <section className="pil" id="new">
         <div className="wrap pil-grid">
           <div>
-            <p className="mk">New in 0.7.0</p>
-            <h2>Every refusal explained. Tool changes you can read. A new console.</h2>
-            <p className="lede">The console is rebuilt, and the audit trail now says why a request was refused.</p>
+            <p className="mk">New in 0.8.0</p>
+            <h2>Sessions and replay. Content capture, only when an admin turns it on.</h2>
+            <p className="lede">Ambit now shows what each person or agent did in a session. It still stores no prompt, answer or tool content unless an admin turns on capture (off by default).</p>
             <ul className="pts">
-              <li><i className="lamp"></i><span><b>Refused requests say who and why.</b> Audit says why a call was refused. Refused sign-ins and console requests have their own list, with the person when it is known.</span></li>
-              <li><i className="lamp"></i><span><b>Tool approval shows what changed.</b> The server page shows each field an approval covers and the change since the last approval. A tool whose definition is too large to show is not approved by the page.</span></li>
-              <li><i className="lamp"></i><span><b>Protection against stale edits.</b> Saving a rule, a budget or an agent over a change made by someone else is refused, and the console asks you to reload the page.</span></li>
-              <li><i className="lamp"></i><span><b>A redesigned console.</b> A left menu with four sections, an Overview of what needs you, a Usage page, and a page for each model, MCP server, key and agent. It works on tablets and phones.</span></li>
-              <li><i className="lamp"></i><span><b><code>ambit upgrade</code> and <code>ambit status</code>.</b> One command upgrades the command-line tool and the cluster (it asks first) and keeps your Helm values. One screen shows the versions, the workloads, the settings and the counts.</span></li>
+              <li><i className="lamp"></i><span><b>A Sessions page, for admins.</b> The calls of one person or agent are grouped into sessions. A replay shows each step in time order, with the refused and the failed steps marked.</span></li>
+              <li><i className="lamp"></i><span><b>Opt-in content capture.</b> Off by default. An admin starts a capture window for one scope (a person, group, agent, MCP server or model) and a set time. The text of those calls is masked, encrypted and deleted after 7 days by default. Only admins read it, after a fresh sign-in, and every view is recorded in Audit.</span></li>
+              <li><i className="lamp"></i><span><b>Notifications and an OTLP copy of the audit records.</b> Send events to a webhook, and copy the audit records to your own OpenTelemetry collector.</span></li>
+              <li><i className="lamp"></i><span><b>Safer MCP servers.</b> Plain MCP session IDs are no longer written to the gateway pod log. Each MCP server that runs from an image gets its own network policy.</span></li>
+              <li><i className="lamp"></i><span><b>Read the upgrade notes first.</b> Some servers must be renamed, and the first start of the new console can delete audit rows that are older than your retention.</span></li>
             </ul>
             <Link to="/releases" className="more">Release notes</Link>
           </div>
           <div>
             <div className="scr-tabs" role="tablist" aria-label="New console screens" data-tabs="n">
-              <button role="tab" aria-selected="true" aria-controls="n-a" id="n-ta">Menu</button>
-              <button role="tab" aria-selected="false" aria-controls="n-b" id="n-tb" tabIndex={-1}>Overview</button>
-              <button role="tab" aria-selected="false" aria-controls="n-c" id="n-tc" tabIndex={-1}>Usage</button>
-              <button role="tab" aria-selected="false" aria-controls="n-d" id="n-td" tabIndex={-1}>Audit</button>
-              <button role="tab" aria-selected="false" aria-controls="n-e" id="n-te" tabIndex={-1}>Tool approval</button>
+              <button role="tab" aria-selected="true" aria-controls="n-a" id="n-ta">Sessions</button>
+              <button role="tab" aria-selected="false" aria-controls="n-b" id="n-tb" tabIndex={-1}>Replay</button>
+              <button role="tab" aria-selected="false" aria-controls="n-c" id="n-tc" tabIndex={-1}>Capture</button>
             </div>
             <figure className="win" role="tabpanel" tabIndex={0} id="n-a" aria-labelledby="n-ta">
-              <div className="win-bar"><span className="url">console / Govern / Access rules</span><span className="tag">Sample data</span></div>
-              <Shot name="menu" w={1920} h={1140} alt="Ambit console: a narrow rail with four sections (Govern, Evidence, You, Settings) on the left, the pages of Govern next to it, and the list of access rules with the details of one rule on the right." />
-              <figcaption className="cap"><b>The left menu.</b> Four sections. A dot on a section means that something waits for you.</figcaption>
+              <div className="win-bar"><span className="url">console / Evidence / Sessions</span><span className="tag">Sample data</span></div>
+              <Shot name="sessions-cards" dir="console" w={967} h={685} alt="Ambit console, Sessions: a list of sessions as cards, each with the person or agent, the time, the number of steps, the outcome and the tokens." />
+              <figcaption className="cap"><b>Sessions.</b> The calls of one person or agent, grouped, with the outcome of each session.</figcaption>
             </figure>
             <figure className="win" role="tabpanel" tabIndex={0} id="n-b" aria-labelledby="n-tb" hidden>
-              <div className="win-bar"><span className="url">console / Govern / Overview</span><span className="tag">Sample data</span></div>
-              <Shot name="overview" w={2000} h={1320} alt="Ambit console, Overview: a list of what needs you (a model that fails, a key that stops soon, a budget near its limit) and a chart of the calls of the last 7 days." />
-              <figcaption className="cap"><b>Overview.</b> It says what needs you, with a button for each problem, then the calls of 7 days.</figcaption>
+              <div className="win-bar"><span className="url">console / Evidence / Sessions / one session</span><span className="tag">Sample data</span></div>
+              <Shot name="session-replay" dir="console" w={1280} h={1500} alt="Ambit console, the replay of one session: the header with the time, steps, outcome and tokens, the strip of steps and the timeline with a refused and a failed step." />
+              <figcaption className="cap"><b>Replay.</b> Each step in time order. A refused step and a failed step are marked.</figcaption>
             </figure>
             <figure className="win" role="tabpanel" tabIndex={0} id="n-c" aria-labelledby="n-tc" hidden>
-              <div className="win-bar"><span className="url">console / Evidence / Usage</span><span className="tag">Sample data</span></div>
-              <Shot name="usage" w={2000} h={1320} alt="Ambit console, Usage: a period bar and tiles for requests, tokens, estimated cost, refused calls, errors and average time, each with the change from the previous period." />
-              <figcaption className="cap"><b>Usage.</b> Each tile shows the change from the previous period and links to Audit with the same filters.</figcaption>
-            </figure>
-            <figure className="win" role="tabpanel" tabIndex={0} id="n-d" aria-labelledby="n-td" hidden>
-              <div className="win-bar"><span className="url">console / Evidence / Audit</span><span className="tag">Sample data</span></div>
-              <Shot name="audit-refused" w={2000} h={1320} alt="Ambit console, Audit page: the panel of a call that was refused with 403, with the line Why refused: No access rule lets this person use the model, server or tool." />
-              <figcaption className="cap"><b>Audit.</b> Each refused call has a reason. Refused sign-ins and console requests have their own list.</figcaption>
-            </figure>
-            <figure className="win" role="tabpanel" tabIndex={0} id="n-e" aria-labelledby="n-te" hidden>
-              <div className="win-bar"><span className="url">console / Govern / MCP servers / GitHub</span><span className="tag">Sample data</span></div>
-              <Shot name="tool-approval" w={2000} h={1320} alt="Ambit console, the page of an MCP server: a tool waits for approval, and its input schema shows the added lines in green, with the fields that did not change listed as unchanged." />
-              <figcaption className="cap"><b>Tool approval.</b> You approve what you read: every field the approval covers, and what changed since the last approval.</figcaption>
+              <div className="win-bar"><span className="url">console / Settings / Content capture</span><span className="tag">Sample data</span></div>
+              <Shot name="capture" dir="console" w={1280} h={1900} alt="Ambit console, Settings, Content capture: the status line, the list of capture windows, and the form to start a window with the expected reach and what is stored." />
+              <figcaption className="cap"><b>Content capture.</b> Off by default. A window has one scope and one end time, and the form says what is stored before you start it.</figcaption>
             </figure>
           </div>
         </div>

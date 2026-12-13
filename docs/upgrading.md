@@ -97,6 +97,13 @@ changed.
 
 `helm rollback` to 0.8.0 works and loses nothing.
 
+## To the release with a stricter access-log base (0.8.1)
+
+This only matters if you changed the ConfigMap `ambit-access-log-base` yourself. The chart writes it; `ambit-controller` reads it and writes the access-log policies from it.
+
+- **The policies take over only the keys that the chart's base has:** `targetRefs`, and in `frontend.accessLog` the attributes to `add` and `remove` and `otlp`. Any other key in `spec.yaml` (for example a `frontend.tracing` block) is not written into a policy. The controller log says once per change which keys it ignored (`the access-log base has keys the controller does not write into the policy`). The tracing block of a capture window is made by the controller alone.
+- **A service account of Ambit can no longer write the ConfigMap.** An admission policy (`ambit-access-log-fence`) refuses create, update and delete of `ambit-access-log-base` for every service account of the release namespace whose name starts with `ambit-`. Helm, a person and a CI or GitOps account with another name are not affected. If an automation of yours ran as such a service account, give it another name. Change the base through the chart (or `helm upgrade`), not by hand.
+
 ## To the release with checks for the OTLP export (0.8.1)
 
 This only matters if you turned on `evidence.export.otlp` (the copy of the audit records for your monitoring). If it is off, nothing changes.

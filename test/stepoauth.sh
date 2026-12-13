@@ -16,6 +16,7 @@ L=ambitproject.dev/oauth-test=true
 : > "$W/pids"
 cleanup() {
   for p in $(cat "$W/pids" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
+  stop_forwards  # the forward loops of `forward` (test/frontdoor/lib.sh): their PIDs are in $W/forward.pids
   kubectl -n "$NS" delete pod -l "$L" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   kubectl -n kube-system delete pod -l "$L" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   kubectl -n "$NS" delete secret -l "$L" --ignore-not-found >/dev/null 2>&1 || true
@@ -431,7 +432,7 @@ sign_in local admin@ambit.local "$PW"
 mkkey oauth-key mcp; OKEY=$KEY; OKID=$KID
 # Five more keys for the bucket checks (19): a key has its own count of 60 a minute, and a check of one address uses up to 36 calls: every use of a valid key has a key of its own.
 for kl in B C D E F; do mkkey "oauth-key-$kl" mcp; eval "OKEY$kl=\$KEY"; done; KEY=$OKEY
-cleanup_keys() { api DELETE "/api/keys/$OKID" >/dev/null 2>&1 || true; kubectl -n "$NS" delete "accessrules.$G" oauth-time --ignore-not-found >/dev/null 2>&1 || true
+cleanup_keys() { for id in ${KEYIDS[@]+"${KEYIDS[@]}"}; do api DELETE "/api/keys/$id" >/dev/null 2>&1 || true; done; kubectl -n "$NS" delete "accessrules.$G" oauth-time --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" patch "servers.$G" time --type json -p '[{"op":"remove","path":"/spec/frontDoor"}]' >/dev/null 2>&1 || true; }
 trap 'rc=$?; cleanup_keys; cleanup; on_exit "$rc"' EXIT
 PODS=($(pubpods)); [[ ${#PODS[@]} -eq 2 ]] || fail "14 want 2 public gateway pods, have: ${PODS[*]}"

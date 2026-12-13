@@ -13,3 +13,5 @@ site/.docusaurus/
 .vercel/
 dist/
 site/generated-releases/
+__pycache__/
+*.pyc

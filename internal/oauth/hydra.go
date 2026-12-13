@@ -51,8 +51,6 @@ func (h *HydraAdmin) client() *http.Client {
 	return &http.Client{Timeout: 10 * time.Second}
 }
 
-// do sends one request and decodes a JSON answer into out. 404, 409 and 410 (Hydra's answers for an unknown, used or
-// expired challenge) are ErrUnknown; any other status above 299 is an error that carries no body text.
 // request is every call to the admin API: with the service account token of TokenFile (read each time: the kubelet replaces it).
 func (h *HydraAdmin) request(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, method, h.Base+path, body)
@@ -70,6 +68,8 @@ func (h *HydraAdmin) request(ctx context.Context, method, path string, body io.R
 	return req, nil
 }
 
+// do sends one request and decodes a JSON answer into out. 404, 409 and 410 (Hydra's answers for an unknown, used or
+// expired challenge) are ErrUnknown; any other status above 299 is an error that carries no body text.
 func (h *HydraAdmin) do(ctx context.Context, method, path string, body, out any) (int, error) {
 	var rd io.Reader
 	if body != nil {

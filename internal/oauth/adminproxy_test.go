@@ -2,7 +2,9 @@ package oauth
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	authnv1 "k8s.io/api/authentication/v1"
 )
@@ -28,9 +32,12 @@ type fakeReview struct {
 	}
 	err   error
 	calls int
+	mu    sync.Mutex
 }
 
 func (f *fakeReview) review(_ context.Context, tr *authnv1.TokenReview) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls++
 	if f.err != nil {
 		return f.err
@@ -230,5 +237,107 @@ func TestHydraAdminSendsTheTokenOfItsFile(t *testing.T) {
 	h = &HydraAdmin{Base: ps.URL}
 	if _, err := h.KeySet(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("no token file: %v", err)
+	}
+}
+
+// guardCall sends one request with the token through the guard g to a handler that answers 200.
+func guardCall(h http.Handler, token string) int {
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/admin/clients", nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+	h.ServeHTTP(w, r)
+	return w.Code
+}
+
+func okHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
+}
+
+// The guard keeps an accepted review for a short time (the callers send the same token for an hour, on every admin call), so a
+// burst of calls does not become a burst of TokenReviews. A refusal or an error is never kept.
+func TestGuardKeepsAnAcceptedReviewOnly(t *testing.T) {
+	rv := newFakeReview()
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	g := ServiceAccountGuard{Review: rv.review, Audience: AdminAudience, Subjects: []string{authSA, consoleSA}, Now: func() time.Time { return now }}
+	h := g.Wrap(okHandler())
+	for i := 0; i < 5; i++ {
+		if c := guardCall(h, "auth-token"); c != 200 {
+			t.Fatalf("call %d: HTTP %d", i, c)
+		}
+	}
+	if rv.calls != 1 {
+		t.Fatalf("5 calls with one accepted token made %d TokenReviews, want 1", rv.calls)
+	}
+	// a refused token is reviewed every time
+	for i := 0; i < 3; i++ {
+		if c := guardCall(h, "other-sa"); c != 401 {
+			t.Fatalf("refused token: HTTP %d", c)
+		}
+	}
+	if rv.calls != 4 {
+		t.Fatalf("3 calls with a refused token: %d TokenReviews in all, want 4", rv.calls)
+	}
+	// an error of the API server is not kept: the next call asks again and passes
+	rv.err = errors.New("api server down")
+	if c := guardCall(h, "console-token"); c != 503 {
+		t.Fatalf("API server down: HTTP %d", c)
+	}
+	rv.err = nil
+	if c := guardCall(h, "console-token"); c != 200 || rv.calls != 6 {
+		t.Fatalf("after the error: HTTP %d, %d TokenReviews, want 200 and 6", c, rv.calls)
+	}
+	// the kept review ends after guardKeep: the token is reviewed again
+	now = now.Add(guardKeep + time.Second)
+	if c := guardCall(h, "auth-token"); c != 200 || rv.calls != 7 {
+		t.Fatalf("after %v: HTTP %d, %d TokenReviews, want 200 and 7", guardKeep, c, rv.calls)
+	}
+}
+
+// A token that expires before guardKeep is kept only until it expires (exp of the token).
+func TestGuardKeepsAReviewNoLongerThanTheToken(t *testing.T) {
+	rv := newFakeReview()
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, now.Add(5*time.Second).Unix())))
+	tok := "eyJhbGciOiJSUzI1NiJ9." + payload + ".c2ln"
+	rv.tokens[tok] = struct {
+		user string
+		aud  []string
+	}{authSA, []string{AdminAudience}}
+	g := ServiceAccountGuard{Review: rv.review, Audience: AdminAudience, Subjects: []string{authSA}, Now: func() time.Time { return now }}
+	h := g.Wrap(okHandler())
+	guardCall(h, tok)
+	guardCall(h, tok)
+	if rv.calls != 1 {
+		t.Fatalf("kept review not used: %d TokenReviews", rv.calls)
+	}
+	now = now.Add(6 * time.Second)
+	guardCall(h, tok)
+	if rv.calls != 2 {
+		t.Fatalf("a review was kept past the token's expiry: %d TokenReviews, want 2", rv.calls)
+	}
+}
+
+// Many calls at the same time with a valid token all pass.
+func TestGuardManyCallsAtOnce(t *testing.T) {
+	rv := newFakeReview()
+	h := ServiceAccountGuard{Review: rv.review, Audience: AdminAudience, Subjects: []string{authSA, consoleSA}}.Wrap(okHandler())
+	var wg sync.WaitGroup
+	codes := make([]int, 200)
+	for i := range codes {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			tok := "auth-token"
+			if i%2 == 1 {
+				tok = "console-token"
+			}
+			codes[i] = guardCall(h, tok)
+		}(i)
+	}
+	wg.Wait()
+	for i, c := range codes {
+		if c != 200 {
+			t.Fatalf("call %d: HTTP %d", i, c)
+		}
 	}
 }

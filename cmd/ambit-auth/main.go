@@ -98,6 +98,13 @@ func hydraKeys(ctx context.Context, args []string) error {
 	return nil
 }
 
+// adminProxyServer is the proxy's HTTP server: limits on the time to read a request, on idle connections and on the size of the
+// headers (a token is at most 16 KiB), in a container with little memory.
+func adminProxyServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
+}
+
 // hydraAdminProxy passes requests to Hydra's admin API, which listens on the pod's loopback address, only for ambit-auth and the
 // console of this namespace: each request must carry a projected service account token of one of them with the audience
 // ambit-hydra-admin, which the API server checks (TokenReview).
@@ -118,6 +125,8 @@ func hydraAdminProxy(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("no Kubernetes configuration: %w", err)
 	}
+	// client-go's default is 5 requests a second (burst 10); the guard keeps accepted reviews, so this is for new tokens and refusals
+	rc.QPS, rc.Burst = 50, 100
 	kc, err := kubernetes.NewForConfig(rc)
 	if err != nil {
 		return err
@@ -131,7 +140,7 @@ func hydraAdminProxy(ctx context.Context, args []string) error {
 			}
 			return err
 		}}
-	srv := &http.Server{Addr: *listen, Handler: oauth.AdminProxy(target, g), ReadHeaderTimeout: 10 * time.Second}
+	srv := adminProxyServer(*listen, oauth.AdminProxy(target, g))
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	slog.Info("hydra admin proxy ready", "listen", *listen)
 	if err := srv.ListenAndServe(); err != nil && ctx.Err() == nil {

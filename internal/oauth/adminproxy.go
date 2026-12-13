@@ -2,12 +2,16 @@ package oauth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	authnv1 "k8s.io/api/authentication/v1"
@@ -21,19 +25,50 @@ const AdminAudience = "ambit-hydra-admin"
 const podNameExtra = "authentication.kubernetes.io/pod-name"
 
 // ServiceAccountGuard lets a request through only with a service account token that the API server accepts (TokenReview) for
-// Audience, that belongs to one of Subjects and that is bound to a pod (a projected token, not one made with `kubectl create
-// token`). Anything else gets 401; when the API server cannot be asked, 503.
+// Audience, that belongs to one of Subjects and that the API server reports as bound to a pod (the user extra
+// authentication.kubernetes.io/pod-name: a projected token of a pod, or a token requested for a pod with
+// `kubectl create token --bound-object-kind Pod`; a token bound to no pod is refused). Anything else gets 401; when the API
+// server cannot be asked, 503.
+//
+// An accepted token is kept for guardKeep (at most until the token expires), keyed by its SHA-256: the callers send the same
+// token on every admin call, and a TokenReview for each would let a burst of calls use up the client's rate limit. A refusal or
+// an error is never kept. So a token stays accepted for up to guardKeep after its pod is deleted.
 type ServiceAccountGuard struct {
 	Review   func(context.Context, *authnv1.TokenReview) error
 	Audience string
 	Subjects []string
+	Now      func() time.Time // tests; nil is time.Now
 }
 
+const (
+	guardKeep    = 30 * time.Second
+	guardMaxKept = 64 // the callers have one token each per pod: more means something else; all are dropped
+)
+
 func (g ServiceAccountGuard) Wrap(h http.Handler) http.Handler {
+	now := g.Now
+	if now == nil {
+		now = time.Now
+	}
+	var mu sync.Mutex
+	kept := map[[32]byte]time.Time{} // SHA-256 of the token: until when it is accepted
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || tok == "" || len(tok) > 16<<10 {
 			http.Error(w, "no token", http.StatusUnauthorized)
+			return
+		}
+		key := sha256.Sum256([]byte(tok))
+		mu.Lock()
+		until, hit := kept[key]
+		if hit && !now().Before(until) {
+			delete(kept, key)
+			hit = false
+		}
+		mu.Unlock()
+		if hit {
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			h.ServeHTTP(w, r)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -49,9 +84,39 @@ func (g ServiceAccountGuard) Wrap(h http.Handler) http.Handler {
 			http.Error(w, "not allowed", http.StatusUnauthorized)
 			return
 		}
+		until = now().Add(guardKeep)
+		if exp, ok := tokenExpiry(tok); ok && exp.Before(until) {
+			until = exp
+		}
+		mu.Lock()
+		if len(kept) >= guardMaxKept {
+			clear(kept)
+		}
+		kept[key] = until
+		mu.Unlock()
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		h.ServeHTTP(w, r)
 	})
+}
+
+// tokenExpiry reads the exp claim of a JWT without checking it: only to keep an accepted review no longer than the token lives
+// (the API server checked the token itself).
+func tokenExpiry(tok string) (time.Time, bool) {
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 {
+		return time.Time{}, false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return time.Time{}, false
+	}
+	var c struct {
+		Exp int64 `json:"exp"`
+	}
+	if json.Unmarshal(b, &c) != nil || c.Exp == 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(c.Exp, 0), true
 }
 
 // AdminProxy is the only way into Hydra's admin API from outside its pod: Hydra listens on the pod's loopback address, and this

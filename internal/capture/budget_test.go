@@ -46,15 +46,12 @@ func TestLimitsFollowTheMemoryLimit(t *testing.T) {
 
 // The cost of a text counts its decoded tree: an array of numbers is the worst case.
 func TestTextCostCountsTheDecodedTree(t *testing.T) {
-	plain := strings.Repeat("x", 2000)
-	numbers := "[" + strings.Repeat("1,", 999) + "1]" // 2000 bytes
-	if len(plain) != len(numbers) {
-		t.Fatalf("test data: %d and %d bytes", len(plain), len(numbers))
-	}
+	numbers := "[" + strings.Repeat("1,", 999) + "1]" // 2001 bytes
+	plain := strings.Repeat("x", len(numbers))
 	if textCost("") != 0 {
 		t.Error("an empty text costs nothing")
 	}
-	if got := textCost(plain); got != 8000 {
+	if got := textCost(plain); got != 4*int64(len(plain)) {
 		t.Errorf("a plain text costs %d, want 4 times its size", got)
 	}
 	if got := textCost(numbers); got < 40*int64(len(numbers)) {

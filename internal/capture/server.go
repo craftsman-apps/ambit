@@ -133,7 +133,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		Bytes:       c("ambit_capture_bytes_written_total", "Bytes of sealed content written, by window.", "window"),
 		Calls:       c("ambit_capture_calls_stored_total", "Calls stored, by window.", "window"),
 		WriteErrors: c("ambit_capture_write_errors_total", "Writes to ClickHouse that failed; the rows of the write are lost."),
-		Refused:     c("ambit_capture_exports_refused_total", "Exports refused before they were read because the receiver was busy, by reason; the sender may send them again."),
+		Refused:     c("ambit_capture_exports_refused_total", "Exports refused before they were read because the receiver was busy, by reason; the sender may send them again.", "reason"),
 		QueueBytes:  prometheus.NewGauge(prometheus.GaugeOpts{Name: "ambit_capture_queue_bytes", Help: "Text waiting to be processed or written."}),
 	}
 	reg.MustRegister(m.QueueBytes)

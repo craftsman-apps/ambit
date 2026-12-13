@@ -17,8 +17,12 @@ import (
 // API (the proxy hydra-admin in Hydra's pods checks it).
 const AdminAudience = "ambit-hydra-admin"
 
+// podNameExtra is the user extra that the API server adds for a token bound to a pod.
+const podNameExtra = "authentication.kubernetes.io/pod-name"
+
 // ServiceAccountGuard lets a request through only with a service account token that the API server accepts (TokenReview) for
-// Audience and that belongs to one of Subjects. Anything else gets 401; when the API server cannot be asked, 503.
+// Audience, that belongs to one of Subjects and that is bound to a pod (a projected token, not one made with `kubectl create
+// token`). Anything else gets 401; when the API server cannot be asked, 503.
 type ServiceAccountGuard struct {
 	Review   func(context.Context, *authnv1.TokenReview) error
 	Audience string
@@ -40,7 +44,8 @@ func (g ServiceAccountGuard) Wrap(h http.Handler) http.Handler {
 			http.Error(w, "cannot check the token", http.StatusServiceUnavailable)
 			return
 		}
-		if !tr.Status.Authenticated || !slices.Contains(g.Subjects, tr.Status.User.Username) || !slices.Contains(tr.Status.Audiences, g.Audience) {
+		if !tr.Status.Authenticated || !slices.Contains(g.Subjects, tr.Status.User.Username) || !slices.Contains(tr.Status.Audiences, g.Audience) ||
+			len(tr.Status.User.Extra[podNameExtra]) == 0 {
 			http.Error(w, "not allowed", http.StatusUnauthorized)
 			return
 		}

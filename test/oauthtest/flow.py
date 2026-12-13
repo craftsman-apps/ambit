@@ -388,16 +388,16 @@ def allow(bro, body, tick):
     return q if "code" in q else {**q, "_answer": [str(st), url, body[:300]]}
 bs = Browser()
 va, ca_ = pkce(); vbb, cbb = pkce()
-bodyA, urlA = begin(bs, CID, ca_, "state-a", REDIRECT)
-bodyB, urlB = begin(bs, CID, cbb, "state-b", REDIRECT)
-check("4b two pending sign-ins of one platform have a Hydra CSRF cookie each", len(hydra_csrf(bs)) == 2, bs.cookie_names())
+stA, _, bodyA, urlA = bs.follow(authorize_url(CID, ca_, "state-first", REDIRECT))
+stB, _, bodyB, urlB = bs.follow(authorize_url(CID, cbb, "state-second", REDIRECT))
+check("4b two pending sign-ins of one platform have a Hydra CSRF cookie each", len(hydra_csrf(bs)) == 2, (bs.cookie_names(), stA, urlA, bodyA[:200], stB, urlB, bodyB[:200]))
 sA, pageA, uA = to_consent(bs, bodyA, urlA, "alice")
 sB, pageB, uB = to_consent(bs, bodyB, urlB, "alice")
 check("4b same platform: both sign-ins reach their consent page", urllib.parse.urlparse(uA).path == "/consent" and urllib.parse.urlparse(uB).path == "/consent" and sA == sB == 200,
       (sA, uA, pageA[:300], sB, uB, pageB[:300]))
 qB = allow(bs, pageB, ())
 qA = allow(bs, pageA, ("time",))
-check("4b same platform: both finish with their own state (no request_forbidden)", qA.get("state") == ["state-a"] and "code" in qA and qB.get("state") == ["state-b"] and "code" in qB, (qA, qB))
+check("4b same platform: both finish with their own state (no request_forbidden)", qA.get("state") == ["state-first"] and "code" in qA and qB.get("state") == ["state-second"] and "code" in qB, (qA, qB))
 if "code" in qA and "code" in qB:
     s1, t1 = token(CID, grant_type="authorization_code", code=qA["code"][0], redirect_uri=REDIRECT, code_verifier=va, resource=RES)
     s2, t2 = token(CID, grant_type="authorization_code", code=qB["code"][0], redirect_uri=REDIRECT, code_verifier=vbb, resource=RES)

@@ -97,6 +97,18 @@ func renameHydraCSRF(set []string, tag string, now time.Time) []string {
 	return out
 }
 
+// ownCSRF are the names of this sign-in's CSRF cookies in the request. Hydra checks them but does not remove them, so the front
+// removes them when the sign-in ends (the answer goes back to the platform).
+func ownCSRF(r *http.Request, tag string) []string {
+	var out []string
+	for _, c := range r.Cookies() {
+		if _, t, ok := strings.Cut(c.Name, csrfTagSep); ok && t == tag && isHydraCSRF(c.Name) {
+			out = append(out, c.Name)
+		}
+	}
+	return out
+}
+
 // expireCookies removes cookies that the front set (renameHydraCSRF keeps Hydra's path and flags: Path=/, Secure, HttpOnly, Lax).
 func expireCookies(names []string) []string {
 	out := make([]string, 0, len(names))

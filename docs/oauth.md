@@ -654,7 +654,8 @@ See [Alerts](alerts.md): `AmbitHydraNotReady`, `AmbitOAuthTokenErrors`, `AmbitHy
 The **admin API can read Hydra's private keys.** Hydra serves it on the pod's loopback address only (`127.0.0.1:4446`). From outside
 the pod it is reached through the container `hydra-admin` on port 4445 (Service `ambit-hydra-admin`). `hydra-admin` passes a call on only
 when it carries a projected service account token of `ambit-auth` or of the console of the same namespace, with the audience
-`ambit-hydra-admin`; it asks the API server (TokenReview), and removes the token before Hydra sees the call. Everything else gets `401`;
+`ambit-hydra-admin` and bound to a pod (a token made with `kubectl create token` is refused); it asks the API server (TokenReview),
+and removes the token before Hydra sees the call. Everything else gets `401`;
 when the API server cannot be asked, `503`. The admin API is never routed, and the network policy admits only the pods of the two
 callers to port 4445. `hydra-admin` is the only container of Hydra's pods with a token for the API server, and its service account
 may only check tokens. For a task by hand, `kubectl -n ambit-system port-forward pod/ambit-hydra-0 4446` reaches Hydra's admin API

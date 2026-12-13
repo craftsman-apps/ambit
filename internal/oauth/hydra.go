@@ -116,12 +116,6 @@ type LoginRequest struct {
 	Client     Client `json:"client"`
 }
 
-// Ready: Hydra answers on its admin API and accepts this caller's token.
-func (h *HydraAdmin) Ready(ctx context.Context) error {
-	_, err := h.do(ctx, "GET", "/health/ready", nil, nil)
-	return err
-}
-
 func (h *HydraAdmin) GetLogin(ctx context.Context, challenge string) (LoginRequest, error) {
 	var r LoginRequest
 	_, err := h.do(ctx, "GET", "/admin/oauth2/auth/requests/login?login_challenge="+url.QueryEscape(challenge), nil, &r)

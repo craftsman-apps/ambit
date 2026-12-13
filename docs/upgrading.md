@@ -87,8 +87,7 @@ changed.
   `401`: use `kubectl -n ambit-system port-forward pod/ambit-hydra-0 4446` for a task by hand. Hydra's pods must reach the Kubernetes
   API (they check the tokens there): a network policy of your own that limits what leaves the namespace must allow that.
 - **During the upgrade, for about a minute, a sign-in that is in progress can fail once.** While the old and the new pods run side by
-  side, an old `ambit-auth` pod sends no token, and a new Hydra pod answers it with `401`; old `ambit-auth` pods can show as not ready
-  until they are replaced. The person starts the sign-in again from the platform. Platforms that are connected keep working: they
+  side, an old `ambit-auth` pod sends no token, and a new Hydra pod answers it with `401`. The person starts the sign-in again from the platform. Platforms that are connected keep working: they
   refresh their tokens on Hydra's public port, which does not change.
 - **Two sign-ins of the same platform in one browser now both finish.** A sign-in that started before the upgrade still finishes.
 

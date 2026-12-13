@@ -158,3 +158,43 @@ func TestHydraCSRFCookiesAreBounded(t *testing.T) {
 		t.Fatalf("10 open sign-ins and a new one: %d cookies", len(n))
 	}
 }
+
+// Hydra checks its CSRF cookies but does not remove them: when a sign-in ends (the answer goes back to the platform, with a code or
+// an error), the front removes that sign-in's cookies, and only those.
+func TestHydraCSRFCookiesAreRemovedWhenTheSignInEnds(t *testing.T) {
+	e := newEnv(t)
+	b := e.browser()
+	for _, ch := range []string{chA, chB} {
+		e.hydra.authSet = []string{"ory_hydra_login_csrf_1234=login-" + ch[:1] + "; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=Lax",
+			"ory_hydra_consent_csrf_1234=consent-" + ch[:1] + "; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=Lax"}
+		b.do("GET", flowPath(ch), nil, nil)
+	}
+	e.hydra.authSet = nil
+	if n := csrfNames(b); len(n) != 4 {
+		t.Fatalf("two sign-ins, two cookies each: %v", n)
+	}
+	e.hydra.authLoc = "https://chatgpt.com/cb?code=abc&state=s"
+	if w := b.do("GET", e.continuation(flowPath(chA)+"&consent_verifier=v-A"), nil, nil); w.Code != 302 {
+		t.Fatalf("A ends: %d %s", w.Code, w.Body.String())
+	}
+	n := csrfNames(b)
+	if len(n) != 2 || hydraCookies(e.hydra.authCook)["ory_hydra_consent_csrf_1234"] != "consent-A" {
+		t.Fatalf("after A: %v (Hydra got %q)", n, e.hydra.authCook)
+	}
+	for _, name := range n {
+		if b.cookies[name] != "login-B" && b.cookies[name] != "consent-B" {
+			t.Fatalf("A's end removed B's cookie: %v", b.cookies)
+		}
+	}
+	// a step inside the sign-in (to the consent page) removes nothing
+	e.hydra.authLoc = pubURL + "/consent?consent_challenge=x"
+	b.do("GET", e.continuation(flowPath(chB)+"&login_verifier=v-B"), nil, nil)
+	if n := csrfNames(b); len(n) != 2 {
+		t.Fatalf("a step inside B removed cookies: %v", n)
+	}
+	e.hydra.authLoc = "https://chatgpt.com/cb?error=access_denied&state=s"
+	b.do("GET", e.continuation(flowPath(chB)+"&consent_verifier=v-B"), nil, nil)
+	if n := csrfNames(b); len(n) != 0 {
+		t.Fatalf("B ended with an error: %v left", n)
+	}
+}

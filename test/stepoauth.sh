@@ -268,8 +268,9 @@ for p in np-auth np-console; do
 done
 [[ $(reach np-auth-sa "$HKEYS" /var/run/secrets/kubernetes.io/serviceaccount/token) == 401 ]] || fail "3 ambit-auth's account with a token for the API server must get 401 on the admin API"
 # From the node: Hydra's admin API is not on the pod's address (only on its loopback), and the proxy asks for the token.
+# first the proxy port: its 401 shows that the probe works (a failed exec would also print "no")
+c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4445/admin/keys/hydra.jwt.access-token"); [[ "$c" == 401 ]] || fail "3 the admin port from the node, without a token: $c, want 401"
 c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4446/health/ready"); [[ "$c" == no ]] || fail "3 Hydra's admin API answers on the pod address from the node: $c"
-c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4445/admin/keys/hydra.jwt.access-token"); [[ "$c" == 401 || "$c" == no ]] || fail "3 the admin port from the node, without a token: $c, want 401"
 kubectl -n "$NS" delete pod -l "$L" --wait=false >/dev/null; kubectl -n kube-system delete pod np-host --wait=false >/dev/null
 pass "3 Hydra's public port is open to the public Gateway, the controller, ambit-auth and the console only; the admin port to ambit-auth and the console only, and it answers 401 to their labels without their token (also from the node); Hydra's admin API itself is on loopback only"
 
@@ -368,9 +369,7 @@ kubectl -n "$NS" rollout status sts/ambit-hydra --timeout=300s >/dev/null
 for p in ambit-hydra-0 ambit-hydra-1; do
   n=$(kubectl -n "$NS" logs "$p" -c hydra | grep -c 'does not exist yet' || true); [[ "$n" == 0 ]] || fail "9 Hydra of $p created a key set by itself"
 done
-# ambit-auth is ready only while Hydra's admin API accepts its token (through the proxy of the new pods)
-wait_for 90 '[[ $(kubectl -n "$NS" get deploy ambit-auth -o jsonpath="{.status.readyReplicas}") == 2 ]]' || fail "9 ambit-auth is not ready after Hydra restarted"
-pass "9 one pod restarted, then both: the signing key is the same, Hydra created none itself, and ambit-auth reaches the admin API again"
+pass "9 one pod restarted, then both: the signing key is the same, and Hydra created none itself"
 
 # --- 10 · no secret outside a Secret: not in any object of the chart, not in a log
 {

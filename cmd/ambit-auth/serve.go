@@ -182,7 +182,14 @@ func serve(ctx context.Context) error {
 			pctx, c := context.WithTimeout(ctx, 3*time.Second)
 			ok := deny.Fresh() == nil && vc.Ping(pctx).Err() == nil
 			if ok {
-				ok = s.Hydra.Ready(pctx) == nil // with the token: a token that Hydra's proxy refuses makes the pod not ready
+				// Hydra's public port, with no token: a refused admin token or an API server that cannot check it must not take the token
+				// hook (on this pod) away from Hydra, or the refresh of connected platforms stops
+				req, _ := http.NewRequestWithContext(pctx, "GET", env("AMBIT_AUTH_HYDRA_PUBLIC")+"/health/ready", nil)
+				if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 200 {
+					ok = false
+				} else {
+					resp.Body.Close()
+				}
 			}
 			c()
 			ready.Store(ok)

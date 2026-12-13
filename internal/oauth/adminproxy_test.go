@@ -53,6 +53,9 @@ func (f *fakeReview) review(_ context.Context, tr *authnv1.TokenReview) error {
 	tr.Status.Authenticated = true
 	tr.Status.User.Username = t.user
 	tr.Status.Audiences = aud
+	if !strings.HasPrefix(tr.Spec.Token, "unbound-") { // a projected token is bound to its pod
+		tr.Status.User.Extra = map[string]authnv1.ExtraValue{podNameExtra: {"ambit-auth-1"}}
+	}
 	return nil
 }
 
@@ -77,6 +80,10 @@ func newFakeReview() *fakeReview {
 		user string
 		aud  []string
 	}{"system:serviceaccount:ambit-system:ambit-controller", []string{AdminAudience}}
+	f.tokens["unbound-auth"] = struct {
+		user string
+		aud  []string
+	}{authSA, []string{AdminAudience}}
 	f.tokens["other-ns"] = struct {
 		user string
 		aud  []string
@@ -136,6 +143,7 @@ func TestAdminProxyRefusesWithoutTheRightToken(t *testing.T) {
 		"the console's audience":    "Bearer auth-console-aud",
 		"another service account":   "Bearer other-sa",
 		"ambit-auth of another ns":  "Bearer other-ns",
+		"not bound to a pod":        "Bearer unbound-auth",
 		"a token over 16 KiB":       "Bearer " + strings.Repeat("a", 16<<10+1),
 		"lower-case scheme, no tok": "bearer",
 	} {
@@ -198,18 +206,12 @@ func TestHydraAdminSendsTheTokenOfItsFile(t *testing.T) {
 	if _, err := h.KeySet(context.Background(), "hydra.jwt.access-token"); err != nil {
 		t.Fatalf("with the token: %v", err)
 	}
-	if err := h.Ready(context.Background()); err != nil {
-		t.Fatalf("ready with the token: %v", err)
-	}
 	// The kubelet replaces the file: the next call reads the new token.
 	if err := os.WriteFile(file, []byte("made-up"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.KeySet(context.Background(), "hydra.jwt.access-token"); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("with a refused token: %v", err)
-	}
-	if err := h.Ready(context.Background()); err == nil {
-		t.Fatal("ready with a refused token")
 	}
 	// A missing file is a clear error, and nothing is sent.
 	h.TokenFile = filepath.Join(dir, "missing")

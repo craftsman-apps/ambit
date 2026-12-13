@@ -271,9 +271,11 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	ended := false
 	if u, err := url.Parse(loc); loc != "" && err == nil && !s.internalStep(u) {
 		// A response to the platform (it leaves our own pages): code or error, always with our one iss.
 		if u.Query().Has("code") || u.Query().Has("error") {
+			ended = true
 			if u.Query().Has("iss") { // Hydra added its own: never send two
 				s.log().Error("authorize: Hydra sent iss itself")
 				oauthError(w, 502, "server_error", "unexpected answer of the authorization server")
@@ -291,6 +293,11 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	if set := resp.Header.Values("Set-Cookie"); len(set) > 0 {
 		w.Header()["Set-Cookie"] = renameHydraCSRF(set, tag, s.now())
+	}
+	if ended {
+		for _, c := range expireCookies(ownCSRF(r, tag)) {
+			w.Header().Add("Set-Cookie", c)
+		}
 	}
 	if !q.Has("login_verifier") && !q.Has("consent_verifier") && len(others) > csrfMaxOpen {
 		for _, c := range expireCookies(others) {

@@ -54,6 +54,19 @@ func playUntilDone(t *testing.T, ns string, done chan error) {
 				t.Fatal(err)
 			}
 			for _, o := range l.Items {
+				if kind == "AgentgatewayPolicy" { // Accepted with the reason Valid: a policy of an absent backend is accepted only
+					now := time.Now().UTC().Format(time.RFC3339)
+					c := func(typ, reason string) any {
+						return map[string]any{"type": typ, "status": "True", "reason": reason, "message": "ok", "observedGeneration": o.GetGeneration(), "lastTransitionTime": now}
+					}
+					_ = unstructured.SetNestedSlice(o.Object, []any{map[string]any{"controllerName": agentgatewayController,
+						"ancestorRef": map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "ambit"},
+						"conditions":  []any{c("Accepted", "Valid"), c("Attached", "Attached")}}}, "status", "ancestors")
+					if err := envClient.Status().Update(t.Context(), &o); err != nil && !apierrors.IsConflict(err) {
+						t.Fatal(err)
+					}
+					continue
+				}
 				playAgentgateway(t, ns, kind, o.GetName())
 			}
 		}

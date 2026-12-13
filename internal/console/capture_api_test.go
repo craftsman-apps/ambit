@@ -637,13 +637,13 @@ func TestOverviewFlagsAnUnfinishedErasure(t *testing.T) {
 func TestTheOverviewSaysTheRealItemSize(t *testing.T) {
 	for _, tc := range []struct {
 		bytes int64
-		kb    int
-	}{{0, 256}, {1 << 10, 1}, {256 << 10, 256}, {8 << 20, 8192}} {
+		kb    float64
+	}{{0, 256}, {1 << 10, 1}, {256 << 10, 256}, {8 << 20, 8192}, {1536, 1.5}} {
 		f := newCapFix(t)
 		f.win.Settings.MaxItemBytes = tc.bytes
 		ck, _ := f.admin()
 		r := f.req("GET", "/api/capture", ck, nil)
-		if want := fmt.Sprintf(`"maxItemKB":%d,`, tc.kb); r.Code != 200 || !strings.Contains(r.Body.String(), want) {
+		if want := fmt.Sprintf(`"maxItemKB":%v,`, tc.kb); r.Code != 200 || !strings.Contains(r.Body.String(), want) {
 			t.Fatalf("maxItemBytes %d: want %s in %d %s", tc.bytes, want, r.Code, r.Body)
 		}
 	}
@@ -1169,7 +1169,7 @@ func TestEachWrongPasswordOfTheCaptureStepIsARefusalRecord(t *testing.T) {
 		return f.req("POST", "/api/capture/password", ck, map[string]string{"password": pw}).Code
 	}
 	for i := 0; i < 3; i++ {
-		if c := try("wrong-" + strconv.Itoa(i)); c != http.StatusForbidden {
+		if c := try("canary-pw-" + strconv.Itoa(i)); c != http.StatusForbidden {
 			t.Fatalf("wrong try %d: %d", i, c)
 		}
 	}
@@ -1183,9 +1183,9 @@ func TestEachWrongPasswordOfTheCaptureStepIsARefusalRecord(t *testing.T) {
 		}
 	}
 	mu.Unlock()
-	try("wrong-3")
-	try("wrong-4")
-	if c := try("wrong-5"); c != http.StatusTooManyRequests { // the sixth try inside 5 minutes is limited, and recorded
+	try("canary-pw-3")
+	try("canary-pw-4")
+	if c := try("canary-pw-5"); c != http.StatusTooManyRequests { // the sixth try inside 5 minutes is limited, and recorded
 		t.Fatalf("sixth try: %d", c)
 	}
 	mu.Lock()
@@ -1193,7 +1193,7 @@ func TestEachWrongPasswordOfTheCaptureStepIsARefusalRecord(t *testing.T) {
 	if len(got) != 6 || got[5]["ambit.refusal"] != "password-step-limit" || got[5]["ambit.refusal.status"] != "429" {
 		t.Fatalf("%d records, last %v", len(got), got[len(got)-1])
 	}
-	if b, _ := json.Marshal(got); strings.Contains(string(b), "wrong-") || strings.Contains(string(b), "right-password") {
+	if b, _ := json.Marshal(got); strings.Contains(string(b), "canary-pw-") || strings.Contains(string(b), "right-password") {
 		t.Fatalf("a record holds a password: %s", b)
 	}
 }
@@ -1684,6 +1684,51 @@ func TestADownloadKeepsItsPlaceUntilItIsSent(t *testing.T) {
 	}
 }
 
+// blockWriter holds the first write of the body until release is closed, like a client that reads slowly.
+type blockWriter struct {
+	h       http.Header
+	code    int
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockWriter) Header() http.Header  { return b.h }
+func (b *blockWriter) WriteHeader(code int) { b.code = code }
+func (b *blockWriter) Write(p []byte) (int, error) {
+	b.once.Do(func() { close(b.started) })
+	<-b.release
+	return len(p), nil
+}
+
+// While a download is being written to a slow client it keeps its place: another request is answered 503 and writes no record. When the
+// write ends, the next request works.
+func TestADownloadThatIsBeingWrittenKeepsItsPlace(t *testing.T) {
+	f := newCapFix(t)
+	f.cc.ContentBuilds = 1
+	w := f.start()
+	f.content(w, 2)
+	ck, _ := f.admin()
+	bw := &blockWriter{h: http.Header{}, started: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan struct{})
+	go func() { f.srv.ServeHTTP(bw, postCase("/api/capture/windows/"+w+"/download", ck)); close(done) }()
+	select {
+	case <-bw.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the download did not start to write")
+	}
+	records := len(f.store.records_("download"))
+	r := f.req("POST", contentPath(w, spanID(0)), ck, xCase)
+	if r.Code != http.StatusServiceUnavailable || r.Header().Get("Retry-After") == "" || len(f.store.records_("view")) != 0 || len(f.store.records_("download")) != records {
+		t.Fatalf("a request while a download is written: %d %v, %d views", r.Code, r.Header(), len(f.store.records_("view")))
+	}
+	close(bw.release)
+	<-done
+	if r := f.req("POST", contentPath(w, spanID(0)), ck, xCase); r.Code != 200 {
+		t.Fatalf("after the download: %d %s", r.Code, r.Body)
+	}
+}
+
 // The largest step (five parts, each as large as capture.maxItemBytes allows, 8 MiB) is the figure of docs/performance.md. The heap that a
 // view of it needs (the texts opened, then the answer encoded) stays under largestStepMB; two such builds at once would not fit the 128Mi of
 // the console, which is why a console with maxItemBytes of 4Mi or more allows one build at a time.
@@ -1835,6 +1880,17 @@ func TestAnOversizedOrUnknownBodyIsRefusedWithoutARecord(t *testing.T) {
 			r := f.req("POST", path, ck, body)
 			if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), `"code":"bad-request"`) || strings.Contains(r.Body.String(), "answer") {
 				t.Fatalf("%s, %s: %d %s", name, path, r.Code, r.Body)
+			}
+		}
+		// One valid value followed by spaces up to more than 16 KiB, and one valid value followed by a second value, are refused too.
+		for name, raw := range map[string]string{"a valid body and 17 KiB of spaces": `{"case":"x"}` + strings.Repeat(" ", 17<<10), "two values": `{"case":"x"}{"case":"y"}`} {
+			rq := httptest.NewRequest("POST", path, strings.NewReader(raw))
+			rq.Header.Set("Content-Type", "application/json")
+			rq.AddCookie(ck)
+			rec := httptest.NewRecorder()
+			f.srv.ServeHTTP(rec, rq)
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"bad-request"`) {
+				t.Fatalf("%s, %s: %d %s", name, path, rec.Code, rec.Body)
 			}
 		}
 	}

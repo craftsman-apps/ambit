@@ -97,7 +97,7 @@ type CaptureLimits struct {
 	MaxRetentionHours float64 `json:"maxRetentionHours"`
 	MaxWindowHours    float64 `json:"maxWindowHours"`
 	MaxActiveWindows  int     `json:"maxActiveWindows"`
-	MaxItemKB         int     `json:"maxItemKB"`
+	MaxItemKB         float64 `json:"maxItemKB"` // whole for the usual values (1Ki, 256Ki, 8Mi); 1536 bytes are 1.5
 	HourItems         int     `json:"hourItems"`
 	GrantMinutes      int     `json:"grantMinutes"`
 	FreshSeconds      int     `json:"freshSeconds"`
@@ -656,6 +656,8 @@ func (cc *CaptureConsole) recordStopFailed(ctx context.Context, info *startInfo,
 // captureContent is a view (one step) or a download (one session or the whole window).
 func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Session, auth *Auth, download bool) {
 	cc := c.Capture
+	// A client that stops reading must not keep a build place for ever: each write has its own deadline.
+	w = &slowClientWriter{ResponseWriter: w, rc: http.NewResponseController(w)}
 	w.Header().Set("Cache-Control", "no-store")
 	// The answer is text of other people and a file: nothing on it may run or be framed, whatever the browser makes of it.
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; sandbox")
@@ -678,7 +680,14 @@ func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Sessi
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	dec.DisallowUnknownFields() // a misspelled "session" would otherwise download the whole window
-	if err := dec.Decode(&in); err != nil || (!download && in.Session != "") {
+	err := dec.Decode(&in)
+	if err == nil { // one JSON value and nothing after it (a long tail of spaces counts against the 16 KiB too)
+		var tail json.RawMessage
+		if e := dec.Decode(&tail); e != io.EOF {
+			err = errors.New("more than one value")
+		}
+	}
+	if err != nil || (!download && in.Session != "") {
 		msg := `Send {"case": "<case reference>"} in the body.`
 		if download {
 			msg = `Send {"case": "<case reference>"} in the body, and "session" for one session.`
@@ -753,6 +762,22 @@ func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Sessi
 	writeJSON(w, http.StatusOK, map[string]any{"window": res.Window.Name, "step": step, "viewedBy": strings.ToLower(s.Email), "viewedAt": rfc(now), "case": strings.TrimSpace(req.Case),
 		"recorded": true, "earlier": earlier, "itemsLeft": res.Left, "grantUntil": rfc(grant)})
 }
+
+// contentWriteTimeout is how long one write of an answer of content may take.
+const contentWriteTimeout = 5 * time.Minute
+
+// slowClientWriter gives each write its own deadline, so a client that does not read ends the answer (and gives back its build place).
+type slowClientWriter struct {
+	http.ResponseWriter
+	rc *http.ResponseController
+}
+
+func (s *slowClientWriter) Write(p []byte) (int, error) {
+	_ = s.rc.SetWriteDeadline(time.Now().Add(contentWriteTimeout)) // a writer that has no deadline (a test recorder) answers with an error that is ignored
+	return s.ResponseWriter.Write(p)
+}
+
+func (s *slowClientWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 // noRanges says that the file is not sent in ranges (ServeContent announces "bytes", but a range request is answered with the whole file).
 type noRanges struct{ http.ResponseWriter }

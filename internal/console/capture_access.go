@@ -395,8 +395,8 @@ type AccessResult struct {
 	release  func()
 }
 
-// Close gives back the place of the build. A download keeps its place until its file is sent, so the caller closes the result when the
-// answer is done (also when it sent nothing).
+// Close gives back the place of the build. A view or a download keeps its place until its answer is written, so the caller closes the
+// result when the answer is done (also when it sent nothing).
 func (r *AccessResult) Close() {
 	if r != nil && r.release != nil {
 		r.release()
@@ -410,12 +410,19 @@ func (cc *CaptureConsole) Access(ctx context.Context, req AccessRequest) (*Acces
 	if !ok {
 		return nil, accErr(http.StatusServiceUnavailable, "busy", "The console is reading other content right now. Nothing was shown and nothing was recorded. Try again in a few seconds.")
 	}
+	handed := false
+	defer func() {
+		if !handed { // an error, or a panic in the build
+			release()
+		}
+	}()
 	res, aerr := cc.build(ctx, req)
-	if aerr != nil || res.Send == nil { // a view has its content already; a download builds its file while it is sent
-		release()
+	if aerr != nil {
 		return res, aerr
 	}
-	res.release = release
+	// A view holds its opened texts until the answer is encoded and written, and a download builds its file while it is sent: both keep the
+	// place until the caller closes the result.
+	res.release, handed = release, true
 	return res, nil
 }
 

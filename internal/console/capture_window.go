@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -35,11 +36,11 @@ type CaptureSettings struct {
 }
 
 // maxItemKB is the size at which a text is cut, in KB, for the start form.
-func (s CaptureSettings) maxItemKB() int {
+func (s CaptureSettings) maxItemKB() float64 {
 	if s.MaxItemBytes <= 0 {
 		return 256
 	}
-	return max(1, int(s.MaxItemBytes>>10))
+	return math.Round(float64(s.MaxItemBytes)/1024*100) / 100 // 1536 bytes are 1.5 KB
 }
 
 // CaptureWindows starts, stops and ends capture windows. The console is the only writer of a CaptureWindow and of its status

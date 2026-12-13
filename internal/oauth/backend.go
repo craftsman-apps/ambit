@@ -60,27 +60,49 @@ type ConsoleBackend struct {
 	HTTP      *http.Client
 }
 
+// consoleHTTP is the client of every console call when ConsoleBackend.HTTP is not set. One client keeps one pool of connections, so a
+// call does not look up the console's name and connect again (a new client for every call did both, and left each connection open).
+// A console that does not answer must not hold a sign-in or a refresh for long: 3 s to connect, 6 s in all (call keeps the 6 s for both
+// tries). It follows no redirect: the console answers these paths itself, and a lookup error then always means nothing was sent.
+var consoleHTTP = &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	Transport: &http.Transport{DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext, IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 16}}
+
 func (c *ConsoleBackend) call(ctx context.Context, method, path string, body, out any) error {
 	tok, err := os.ReadFile(c.TokenFile)
 	if err != nil {
 		return fmt.Errorf("console token: %w", err)
 	}
-	var rd io.Reader
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second) // one limit for the call, the second try included
+	defer cancel()
+	var b []byte
 	if body != nil {
-		b, _ := json.Marshal(body)
-		rd = bytes.NewReader(b)
+		b, _ = json.Marshal(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.Base+path, rd)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
-	req.Header.Set("Content-Type", "application/json")
 	hc := c.HTTP
-	if hc == nil { // a console that does not answer must not hold a sign-in or a refresh for long: 3 s to connect, 6 s in all
-		hc = &http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext}}
+	if hc == nil {
+		hc = consoleHTTP
 	}
-	resp, err := hc.Do(req)
+	do := func() (*http.Response, error) {
+		var rd io.Reader
+		if body != nil {
+			rd = bytes.NewReader(b)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, c.Base+path, rd)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
+		req.Header.Set("Content-Type", "application/json")
+		return hc.Do(req)
+	}
+	resp, err := do()
+	// A failed name lookup sent nothing, so one more try is safe for every call, the creation of an agent included. The resolver asks
+	// again only after 5 s, later than the 3 s to connect: without this, one lost DNS answer fails the sign-in with a 503 (#888, #891).
+	// The second try has what is left of the 6 s.
+	var dnsErr *net.DNSError
+	if err != nil && errors.As(err, &dnsErr) && ctx.Err() == nil {
+		resp, err = do()
+	}
 	if err != nil {
 		return fmt.Errorf("console: %w", stripURL(err)) // the address holds the person's email
 	}

@@ -409,6 +409,9 @@ jobs:
           kubectl get events -A --sort-by=.lastTimestamp > "$d/events.txt" 2>&1 || true
           kubectl -n ambit-system describe pods > "$d/describe-pods.txt" 2>&1 || true
           kubectl top pods -A > "$d/top-pods.txt" 2>&1 || true
+          # The cluster DNS: CoreDNS's own log, and the kind node's connection tracking counters (drops and failed inserts lose DNS answers; #888).
+          kubectl -n kube-system logs -l k8s-app=kube-dns --prefix --tail=1000 > "$d/log-coredns.txt" 2>&1 || true
+          docker exec ambit-control-plane sh -c 'cat /proc/sys/net/netfilter/nf_conntrack_count /proc/sys/net/netfilter/nf_conntrack_max /proc/net/stat/nf_conntrack' > "$d/conntrack.txt" 2>&1 || true
           cp "$RUNNER_TEMP/prepull.log" "$d/prepull.log" 2>/dev/null || true
           cat "$d/prepull.log" || true
           for pod in $(kubectl -n ambit-system get pods -o name 2>/dev/null); do

@@ -162,6 +162,8 @@ def sign_in(b, client_id, user, challenge=None, state=None, resource=(RES,), tic
     if host == AUTH and urllib.parse.urlparse(url).path == "/consent":
         if not consent:
             return "consent", (st, body, url, v, state)
+        if st != 200:  # the consent page itself failed (for example 503): its answer, not the one of a form without its fields
+            return "page", (st, body, url)
         form = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', body))
         form["action"] = "allow"
         data = list(form.items()) + [("server", t) for t in tick] + [("connection", c) for c in connections]
@@ -196,6 +198,15 @@ def jwt_claims(tok):
 
 
 def exchange(client_id, res):
+    """The code of a sign-in for tokens. A sign-in that returned no code (an error page with its status and body, or an error
+    for the platform) ends the checks with a FAIL line that shows what it returned: the checks after it need the tokens (#891)."""
+    if not isinstance(res, dict) or "code" not in res:
+        at = sys._getframe(1)
+        shown = {k: v for k, v in res.items() if k != "_verifier"} if isinstance(res, dict) else res  # never the PKCE verifier
+        check(f"sign-in at {os.path.basename(at.f_code.co_filename)} line {at.f_lineno} returned no code", False, str(shown)[:1000])
+        e2efail.report(fails)
+        print("FAILED: " + ", ".join(fails), flush=True)
+        sys.exit(1)
     return token(client_id, grant_type="authorization_code", code=res["code"], redirect_uri=REDIRECT, code_verifier=res["_verifier"], resource=RES)
 
 

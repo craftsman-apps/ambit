@@ -76,6 +76,20 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release with newer versions of the OpenTelemetry Collector and Valkey (0.8.1)
+
+No value changes. The collector pod and the Valkey pod restart once.
+
+- **OpenTelemetry Collector 0.161.0 → 0.167.0.** While the collector restarts (a few seconds), the senders retry their audit records for a short time, so a few records can be lost, as in every collector restart. The chart now turns off the batching that the ClickHouse exporter of this version
+  enables by itself, so the batching and the retry queue behave as before (the `batch` processor sends after 2 seconds or at 8,192 records; the retry queue
+  holds up to 64 MiB). The table `otel_logs` keeps its columns, and a table that exists is not changed. A new install creates it with a higher compression level
+  (ZSTD(3) instead of ZSTD(1)).
+- **Valkey 9.1.2 → 9.1.5.** The bundled Valkey keeps nothing on disk, so the restart loses the budget counts of the current minute and the
+  current day, once (the same as in the 0.7.1 upgrade), and an OAuth sign-in that is in progress must start again. With your own Valkey
+  (`limits.valkey.external`), nothing changes.
+
+`helm rollback` to 0.8.0 works. It restarts the bundled Valkey pod once more, with the same loss of counts and sign-ins in progress.
+
 ## To the release with the admin proxy of OAuth sign-in (0.8.1)
 
 This applies only when OAuth sign-in (`oauth.enabled`, experimental) is on. No value and no Secret changes, and the database is not

@@ -65,7 +65,7 @@ pinned_ok() { # the pinned version of the component under test is what runs
 restore() { # the pinned versions, verified; returns 1 when they are not what runs afterwards
   unset AMBIT_CHART AMBIT_EXTRA_VALUES
   crds deploy/crds/ || return 1
-  command helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 6m >/dev/null 2>&1 || return 1
+  helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 6m >/dev/null 2>&1 || return 1  # the lib.sh wrapper: the ports of this cluster
   [[ -z "$FROM" ]] && return 0
   for _ in $(seq 1 60); do pinned_ok && return 0; sleep 3; done
   return 1

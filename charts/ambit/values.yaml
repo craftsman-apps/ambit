@@ -446,7 +446,7 @@ evidence:
       # counted; the ClickHouse path is not touched. The collector's memory limit (evidence.collector.resources) is shared.
       queueBytes: 8388608  # 8 MiB
   collector:
-    image: otel/opentelemetry-collector-contrib:0.161.0@sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1
+    image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
     resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
 
 notifications:
@@ -585,7 +585,7 @@ limits:
   ratelimit:
     image: envoyproxy/ratelimit:63c7e9cc@sha256:f10186a0c94f339326015a955bf1ad5f694addef220b86d0f84e330fcc0f4939
   valkey:
-    image: valkey/valkey:9.1.2@sha256:418652cfb58ef879d4978c33553735d7147016032d5aefaa14c828e611eb9dfd
+    image: valkey/valkey:9.1.5@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
     # The memory the bundled Valkey may use (below its container limit of 128Mi, so that it is never stopped for memory) and what it does
     # when it is full. volatile-ttl removes the keys that expire soonest: OAuth sign-in tickets (11 minutes) and minute rate-limit
     # counters go before the day budget counters, and the gateways keep working. noeviction keeps every key and refuses new writes,

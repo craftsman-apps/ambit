@@ -3,7 +3,7 @@
 # record). Runs the chart's own collector config (helm template) with only the ClickHouse exporter swapped for a file exporter, in
 # the pinned collector image, and sends it OTLP records. No cluster. Needs helm, uv and one of:
 #   docker (CI)              runs the image the chart pins
-#   OTELCOL=/path/otelcol-contrib   a contrib binary of the same version (0.161.0), when Docker is not running
+#   OTELCOL=/path/otelcol-contrib   a contrib binary of the same version (0.167.0), when Docker is not running
 set -euo pipefail
 cd "$(dirname "$0")/.."
 W=$(mktemp -d); cid=""; pid=""

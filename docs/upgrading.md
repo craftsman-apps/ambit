@@ -90,6 +90,10 @@ changed.
   side, an old `ambit-auth` pod sends no token, and a new Hydra pod answers it with `401`. The person starts the sign-in again from the platform. Platforms that are connected keep working: they
   refresh their tokens on Hydra's public port, which does not change.
 - **Two sign-ins of the same platform in one browser now both finish.** A sign-in that started before the upgrade still finishes.
+- **After the upgrade, check that every `ambit-hydra` pod was replaced:** `kubectl -n ambit-system rollout status statefulset/ambit-hydra`
+  must finish, and `kubectl -n ambit-system get pods -l app.kubernetes.io/name=ambit-hydra -o
+  'custom-columns=POD:.metadata.name,CONTAINERS:.spec.containers[*].name'` must show `hydra-admin` for each pod. A pod that was not
+  replaced still runs the 0.8.0 settings.
 
 `helm rollback` to 0.8.0 works and loses nothing.
 

@@ -7,12 +7,16 @@ import (
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
@@ -365,5 +369,83 @@ func TestAuditExportCaptureAccessRowsCountTowardTheLimit(t *testing.T) {
 	resp, body, err = e.get(t, t.Context(), "/api/evidence/audit.zip?from=2026-10-01&to=2026-10-04", e.admin) // 1001
 	if err != nil || resp.StatusCode != 413 {
 		t.Fatalf("over the limit: %v %v %s", resp, err, body)
+	}
+}
+
+// #793: a crash between the audit row and the copy in otel_logs. Both proofs of an expiry and both records of an erasure are written to the
+// audit table and their copies are lost (Emit does nothing, as after a crash). The Audit log export still shows every proof, and no query of
+// the export or of the Audit page reads a capture proof from otel_logs.
+func TestCaptureProofsSurviveALostOtelLogsCopy(t *testing.T) {
+	lost := func(*logspb.LogRecord) {}
+	end := cwNow.Add(-8 * 24 * time.Hour)
+	ex, st, _, _ := expiryFixture(t, endedWindow("cw-a", end, 168*time.Hour))
+	ex.Emit = lost
+	st.rows["cw-a"] = 7
+	if err := ex.Once(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	er, es, keys, _ := eraseFixture(t)
+	er.Emit, er.Now = lost, steppingClock()
+	hash, _ := keys.SubjectHash(t.Context(), "dev.042@corp.example")
+	es.bySubject[hash] = 4
+	if _, err := er.Erase(t.Context(), "admin@example.com", "dev.042@corp.example", "case 7"); err != nil {
+		t.Fatal(err)
+	}
+
+	ch := goodCH(1)
+	e := newEvidenceFixture(t, ch)
+	if err := e.kube.Create(t.Context(), captureWindow("cw-a", v1.CaptureScope{People: []string{"dev.042@corp.example"}}, end.Add(-time.Hour), "case 7", "admin@example.com", v1.CaptureDeleted, 7)); err != nil {
+		t.Fatal(err)
+	}
+	ch.captureTables = 1
+	for _, p := range st.proofs {
+		ch.proofs = append(ch.proofs, []driver.Value{p.Window, p.Action, p.Time, p.RowsBefore, p.RowsAfter})
+	}
+	for _, p := range es.proofs {
+		ch.erasures = append(ch.erasures, []driver.Value{p.Time, p.Action, p.Actor, p.SubjectHash, p.Reason, p.RowsBefore, p.RowsAfter})
+	}
+	day := func(d time.Time) string { return d.Format("2006-01-02") }
+	files, _, _ := auditZip(t, e, "from="+day(cwNow.AddDate(0, 0, -10))+"&to="+day(cwNow.AddDate(0, 0, 10)))
+	w := files["capture-windows.csv"]
+	if len(w) != 2 {
+		t.Fatalf("windows %v", w)
+	}
+	col := map[string]int{}
+	for i, h := range w[0] {
+		col[h] = i
+	}
+	if w[1][col["keys_destroyed_at"]] == "" || w[1][col["rows_deleted_at"]] == "" || w[1][col["rows_before_deletion"]] != "7" || w[1][col["rows_after_deletion"]] != "0" {
+		t.Errorf("the proofs of the window are not shown: %v", w[1])
+	}
+	if got := files["capture-erasures.csv"]; len(got) != 3 || got[1][1] != "erase-started" || got[2][1] != "erased" {
+		t.Errorf("the erasure records are not shown: %v", got)
+	}
+	for _, q := range ch.queries {
+		if strings.Contains(q, "capture-proof") {
+			t.Errorf("the export reads a capture proof from otel_logs: %s", q)
+		}
+	}
+}
+
+// No query of the console reads the copies of the capture proofs in otel_logs (kind capture-proof): every place that shows a proof reads
+// ambit_capture_audit_v1. A new reader of the copies must read the audit table instead.
+func TestNoConsoleQueryReadsTheCaptureProofCopies(t *testing.T) {
+	for _, dir := range []string{"../../internal", "../../cmd"} {
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if strings.Contains(string(b), "'capture-proof'") || (strings.Contains(string(b), "CaptureProofKind") && !strings.HasSuffix(path, "capture_expiry.go")) {
+				t.Errorf("%s reads or names the capture proof copies in otel_logs", path)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }

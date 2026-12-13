@@ -109,6 +109,10 @@ A window also ends by itself at its end time, when its size limit is reached, or
 
 **What the proof records count.** The two proof records of a window are in the capture audit table, and it is the record: the Audit log export reads them from there. `rows_before` of the record `rows-deleted` is the number of rows that were still in the table when the console deleted them. ClickHouse removes expired rows by itself (when it merges parts), so rows that it had removed already are not in the number, and the number is often 0 for a window that was read after its retention. It is not the number of calls or bytes that the window captured. The short copy of each proof in `otel_logs` is sent when the record is written; if the console stops just between the two, the copy is not sent again, and the audit table still has the record.
 
+## The erased people in the API
+
+`GET /api/capture` (admins only) lists the people who were erased from capture in `erased`: one element for each person, `{"at": "...", "by": "..."}` (the time and the admin of the erasure; both are missing when the record of the erasure has expired). The person is never named: the hash is not shown. While an erasure was started and is not finished, its element also has `"unfinished": true`; the field is read-only and is missing when the erasure is done. `POST /api/capture/erase` answers `409` with a plain reason when capture was never turned on, `400` for a mistake in the request, and `500` with the text of the error when a step failed (ask again: every step is safe to repeat). See [Offboarding](../offboarding.md#erasing-a-person-from-capture).
+
 ## Who is told
 
 - **Other admins** can see every start, stop, view and download on the page (counts) and in the capture audit table, and the channel you set in `notifications.*` gets a message for each ([Notifications](../notifications.md)): started, stopped, viewed, downloaded and limit reached. A message never holds text of a call, a case reference or the name of the captured person.

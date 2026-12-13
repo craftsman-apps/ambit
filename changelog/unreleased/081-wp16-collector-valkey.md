@@ -1,0 +1,1 @@
+- Changed: update the OpenTelemetry Collector to 0.167.0 and Valkey to 9.1.5. The audit table `otel_logs` keeps its columns; a new install creates it with a higher compression level (ZSTD(3) instead of ZSTD(1)), and a table that exists is not changed.

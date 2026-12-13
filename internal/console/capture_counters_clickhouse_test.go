@@ -63,6 +63,23 @@ func TestCaptureCountersOnClickHouse(t *testing.T) {
 	insertLog(t, a, t0.Add(6*time.Minute), mcp("tools/call")) // lost: never arrived
 	insertLog(t, a, t0.Add(6*time.Minute), mcp(""))           // lost: no method name
 	insertLog(t, a, t0.Add(6*time.Minute), mcp("tasks/get"))  // lost: a method that is not known to store nothing
+	// An erased person: their rows were deleted and nothing of them is stored again, so their calls are not lost. Another person's call is.
+	keys, _ := newKeys()
+	if err := keys.Provision(ctx, "cw-1"); err != nil {
+		t.Fatal(err)
+	}
+	gone, err := keys.SubjectHash(ctx, "gone@corp.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keys.MarkErased(ctx, gone); err != nil {
+		t.Fatal(err)
+	}
+	for i, email := range []string{"Gone@Corp.example", "gone@corp.example", "other@corp.example"} {
+		m := mark(fmt.Sprintf("%016x", 0x900+i))
+		m["jwt.email"] = email
+		insertLog(t, a, t0.Add(7*time.Minute), m) // the two of the erased person are not lost; the third is
+	}
 	if _, err := a.DB.ExecContext(ctx, "INSERT INTO "+capture.CaptureTable+" (ts, `window`, subject_hash, step_id, part, sealed, expires_at) VALUES (?, 'cw-1', unhex('0102030405060708090a0b0c0d0e0f10'), 'aaaaaaaaaaaaaaaa', 'answer', ?, now() + 3600)", t0.Add(time.Minute), "0123456789"); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +89,7 @@ func TestCaptureCountersOnClickHouse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cc := &CaptureCounters{DB: a.DB, Windows: wins, MaxBytes: 1000, Grace: 2 * time.Minute}
+	cc := &CaptureCounters{DB: a.DB, Windows: wins, Keys: keys, MaxBytes: 1000, Grace: 2 * time.Minute}
 	if err := cc.Once(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -81,8 +98,8 @@ func TestCaptureCountersOnClickHouse(t *testing.T) {
 	if got.Status.Captured.Calls != 1 || got.Status.Captured.Bytes != 10+2*capture.RowCost || got.Status.Captured.People != 1 {
 		t.Fatalf("counts = %+v", got.Status.Captured)
 	}
-	if lost := gaugeValue(t, mCaptureLost, "cw-1"); lost != 5 {
-		t.Fatalf("lost = %v, want 5 (an LLM call, a tool call, an MCP record with no method name and one with another method that never arrived, and one record with no span ID; no MCP request that stores nothing)", lost)
+	if lost := gaugeValue(t, mCaptureLost, "cw-1"); lost != 6 {
+		t.Fatalf("lost = %v, want 6 (an LLM call, a tool call, an MCP record with no method name and one with another method that never arrived, one record with no span ID, and a call of a person who was not erased; no MCP request that stores nothing, no call of an erased person)", lost)
 	}
 	if got.Status.State != v1.CaptureActive {
 		t.Fatalf("state = %s", got.Status.State)

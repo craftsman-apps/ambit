@@ -263,7 +263,7 @@ check(wait(lambda: any(x[2].get("timeUnixNano") == T0 for x in r1.records())), "
 drl, dsl, dr = [x for x in r1.records() if x[2].get("timeUnixNano") == T0][0]
 check("DUP-RES-1" not in json.dumps(r1.got) and "DUP-ATTR-2" not in json.dumps(r1.got), "a second value under a name that is listed twice reached the receiver")
 check(not dr.get("attributes") and not drl["resource"].get("attributes"), f"a name that is listed twice: attributes arrived: {dr.get('attributes')} {drl['resource']}")
-check("DUP-RES-1" in open(s1.ch).read() and "DUP-ATTR-2" in open(s1.ch).read(), "the ClickHouse copy lost the duplicate values")
+check(wait(lambda: "DUP-RES-1" in open(s1.ch).read() and "DUP-ATTR-2" in open(s1.ch).read()), "the ClickHouse copy lost the duplicate values")  # the file stand-in flushes every 200 ms: wait, do not read once
 print("ok a name that is listed twice: the export removes all attributes of that record and resource, ClickHouse keeps them")
 
 # ---- 1c. The top-level fields of a record (#778): the fields that arrive are the ones docs/audit.md lists. Every field of the OTLP messages
@@ -303,7 +303,7 @@ check({snake(k) for k in trl["resource"]} == {"attributes"}, f"a field of the re
 check({snake(k) for k in tsl} == {"scope", "log_records"}, f"a field of the scope group arrived: {sorted(tsl)}")
 check(tsl["scope"] == {}, f"a field of the scope arrived: {tsl['scope']}")
 check("TOP-" not in json.dumps(trl), f"text of a top-level field arrived: {trl}")
-check(all(t in open(s1.ch).read() for t in ("TOP-severity_text", "TOP-event_name", "TOP-schema_url", "TOP-name", "TOP-version")), "the ClickHouse copy lost a top-level field that only the export clears")
+check(wait(lambda: all(t in open(s1.ch).read() for t in ("TOP-severity_text", "TOP-event_name", "TOP-schema_url", "TOP-name", "TOP-version"))), "the ClickHouse copy lost a top-level field that only the export clears")
 print("ok the top-level fields that arrive are the ones docs/audit.md lists:", ", ".join(sorted(top_documented)))
 
 # ---- 2. TLS: a receiver with a bad certificate gets nothing; ClickHouse is not affected

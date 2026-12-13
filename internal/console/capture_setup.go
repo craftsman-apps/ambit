@@ -281,7 +281,7 @@ func RunCaptureTLS(ctx context.Context, kube kubernetes.Interface, ns string, no
 }
 
 // RunCapture creates the capture tables (retrying until ClickHouse answers) and then counts what the windows hold until ctx ends.
-func (a *Audit) RunCapture(ctx context.Context, windows *CaptureWindows, maxBytes int64, auditDays int, retry time.Duration) {
+func (a *Audit) RunCapture(ctx context.Context, windows *CaptureWindows, keys *CaptureKeys, maxBytes int64, auditDays int, retry time.Duration) {
 	for ctx.Err() == nil {
 		err := EnsureCaptureTables(ctx, a.DB, auditDays)
 		if err == nil {
@@ -295,5 +295,5 @@ func (a *Audit) RunCapture(ctx context.Context, windows *CaptureWindows, maxByte
 		}
 	}
 	slog.Info("capture tables ready")
-	(&CaptureCounters{DB: a.DB, Windows: windows, MaxBytes: maxBytes, Grace: 2 * time.Minute}).Run(ctx)
+	(&CaptureCounters{DB: a.DB, Windows: windows, Keys: keys, MaxBytes: maxBytes, Grace: 2 * time.Minute}).Run(ctx)
 }

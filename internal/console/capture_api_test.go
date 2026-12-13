@@ -603,6 +603,24 @@ func TestStartRefusesAnErasedPerson(t *testing.T) {
 	}
 }
 
+// #791: the overview says that an erasure was started and not finished (read-only), and says nothing for a finished one.
+func TestOverviewFlagsAnUnfinishedErasure(t *testing.T) {
+	f := newCapFix(t)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	f.cc.Erased = func(context.Context) ([]ErasedPerson, error) {
+		return []ErasedPerson{{SubjectHash: "aaaa0000aaaa0000aaaa0000aaaa0000", Actor: "sec.lead@corp.example", At: at, Unfinished: true},
+			{SubjectHash: "bbbb0000bbbb0000bbbb0000bbbb0000", Actor: "sec.lead@corp.example", At: at}}, nil
+	}
+	ck, _ := f.admin()
+	r := f.req("GET", "/api/capture", ck, nil)
+	if !strings.Contains(r.Body.String(), `"erased":[{"at":"2026-12-01T09:00:00Z","by":"sec.lead@corp.example","unfinished":true},{"at":"2026-12-01T09:00:00Z","by":"sec.lead@corp.example"}]`) {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if strings.Contains(r.Body.String(), "aaaa0000") {
+		t.Fatal("the overview shows a subject hash")
+	}
+}
+
 // ---- stop ----
 
 func TestStopIsRecordedAndSafeToRepeat(t *testing.T) {

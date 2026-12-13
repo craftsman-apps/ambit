@@ -1730,6 +1730,58 @@ func TestADownloadThatIsBeingWrittenKeepsItsPlace(t *testing.T) {
 	}
 }
 
+// deadlineWriter records the write deadlines that an answer sets (http.ResponseController finds SetWriteDeadline).
+type deadlineWriter struct {
+	http.ResponseWriter
+	deadlines []time.Time
+}
+
+func (d *deadlineWriter) SetWriteDeadline(t time.Time) error {
+	d.deadlines = append(d.deadlines, t)
+	return nil
+}
+
+// One answer has one deadline from its start: a write late in the answer never gets a deadline after the end, so a client that reads a
+// little at a time cannot keep its build place for longer than the total.
+func TestAnAnswerOfContentHasOneTotalDeadline(t *testing.T) {
+	start := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	now := start
+	dw := &deadlineWriter{ResponseWriter: httptest.NewRecorder()}
+	end := start.Add(downloadAnswerTimeout)
+	sw := &slowClientWriter{ResponseWriter: dw, rc: http.NewResponseController(dw), end: end, now: func() time.Time { return now }}
+	for _, at := range []time.Duration{0, 4 * time.Minute, 20 * time.Minute, 29*time.Minute + 59*time.Second, 40 * time.Minute} {
+		now = start.Add(at)
+		if _, err := sw.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		if got := dw.deadlines[len(dw.deadlines)-1]; got.After(end) {
+			t.Fatalf("a write at +%v has the deadline %v, after the end %v", at, got, end)
+		}
+	}
+	if first, last := dw.deadlines[0], dw.deadlines[len(dw.deadlines)-1]; !first.Equal(start.Add(contentWriteTimeout)) || !last.Equal(end) {
+		t.Fatalf("the first deadline is %v and the last %v", first, last)
+	}
+	if viewAnswerTimeout >= downloadAnswerTimeout {
+		t.Fatal("a view may not take as long as a download")
+	}
+}
+
+// One build at a time from capture.maxItemBytes of 2Mi (two builds of 2Mi parts need as much memory as one of 4Mi), two below it; a set
+// number wins.
+func TestTheNumberOfContentBuildsFollowsTheItemSize(t *testing.T) {
+	f := newCapFix(t)
+	for _, tc := range []struct {
+		item int64
+		set  int
+		want int
+	}{{0, 0, 2}, {256 << 10, 0, 2}, {2<<20 - 1, 0, 2}, {2 << 20, 0, 1}, {8 << 20, 0, 1}, {8 << 20, 3, 3}} {
+		f.win.Settings.MaxItemBytes, f.cc.ContentBuilds = tc.item, tc.set
+		if got := f.cc.builds(); got != tc.want {
+			t.Errorf("maxItemBytes %d, set %d: %d builds, want %d", tc.item, tc.set, got, tc.want)
+		}
+	}
+}
+
 // The largest step (five parts, each as large as capture.maxItemBytes allows, 8 MiB) is the figure of docs/performance.md. The heap that a
 // view of it needs (the texts opened, then the answer encoded) stays under largestStepMB; two such builds at once would not fit the 128Mi of
 // the console, which is why a console with maxItemBytes of 4Mi or more allows one build at a time.

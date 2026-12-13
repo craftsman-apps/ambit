@@ -170,7 +170,7 @@ type CaptureConsole struct {
 	HourItems, FileSteps int
 	FileBytes            uint64
 
-	// ContentBuilds is how many views and downloads may build content at the same time (0: 2, or 1 when capture.maxItemBytes is 4Mi or more).
+	// ContentBuilds is how many views and downloads may build content at the same time (0: 2, or 1 when capture.maxItemBytes is 2Mi or more).
 	// A step can hold 5 parts of capture.maxItemBytes, opened and encoded, in the memory of the console (limit 128Mi); a request that finds
 	// every place taken is answered 503 with Retry-After and writes no record.
 	ContentBuilds int
@@ -187,7 +187,7 @@ func (cc *CaptureConsole) builds() int {
 	switch {
 	case cc.ContentBuilds > 0:
 		return cc.ContentBuilds
-	case cc.Windows != nil && cc.Windows.Settings.MaxItemBytes >= 4<<20:
+	case cc.Windows != nil && cc.Windows.Settings.MaxItemBytes >= 2<<20:
 		return 1
 	}
 	return 2

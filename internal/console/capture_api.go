@@ -656,8 +656,12 @@ func (cc *CaptureConsole) recordStopFailed(ctx context.Context, info *startInfo,
 // captureContent is a view (one step) or a download (one session or the whole window).
 func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Session, auth *Auth, download bool) {
 	cc := c.Capture
-	// A client that stops reading must not keep a build place for ever: each write has its own deadline.
-	w = &slowClientWriter{ResponseWriter: w, rc: http.NewResponseController(w)}
+	// A client that reads slowly must not keep a build place for hours: the whole answer has one deadline, fixed at the start.
+	total := viewAnswerTimeout
+	if download {
+		total = downloadAnswerTimeout
+	}
+	w = &slowClientWriter{ResponseWriter: w, rc: http.NewResponseController(w), end: time.Now().Add(total), now: time.Now}
 	w.Header().Set("Cache-Control", "no-store")
 	// The answer is text of other people and a file: nothing on it may run or be framed, whatever the browser makes of it.
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; sandbox")
@@ -763,17 +767,29 @@ func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Sessi
 		"recorded": true, "earlier": earlier, "itemsLeft": res.Left, "grantUntil": rfc(grant)})
 }
 
-// contentWriteTimeout is how long one write of an answer of content may take.
-const contentWriteTimeout = 5 * time.Minute
+// The time that one answer of content may take, from the start of the request: a view, and a download (64 MB of text is about 12 MB of
+// gzip, which a client needs about 7 KB/s for). contentWriteTimeout is how long one write may take inside that time.
+const (
+	viewAnswerTimeout     = 5 * time.Minute
+	downloadAnswerTimeout = 30 * time.Minute
+	contentWriteTimeout   = 5 * time.Minute
+)
 
-// slowClientWriter gives each write its own deadline, so a client that does not read ends the answer (and gives back its build place).
+// slowClientWriter gives every write a deadline that is never later than the end of the answer, so a client that does not read, or reads
+// very slowly, ends the answer and gives back its build place.
 type slowClientWriter struct {
 	http.ResponseWriter
-	rc *http.ResponseController
+	rc  *http.ResponseController
+	end time.Time
+	now func() time.Time
 }
 
 func (s *slowClientWriter) Write(p []byte) (int, error) {
-	_ = s.rc.SetWriteDeadline(time.Now().Add(contentWriteTimeout)) // a writer that has no deadline (a test recorder) answers with an error that is ignored
+	d := s.now().Add(contentWriteTimeout)
+	if d.After(s.end) {
+		d = s.end
+	}
+	_ = s.rc.SetWriteDeadline(d) // a writer that has no deadline (a test recorder) answers with an error that is ignored
 	return s.ResponseWriter.Write(p)
 }
 

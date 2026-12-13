@@ -33,7 +33,7 @@ After a sign-in, reading content opens a **grant of 15 minutes**, tied to your s
 
 ## Who can see capture
 
-Only admins can see that capture is on. Everyone else sees nothing of it.
+Only admins can see that capture is on in the console. Everyone else sees nothing of it, except the people who read the notifications channel, when notifications are set up ([Who is told](#who-is-told)).
 
 - **Windows.** The page **Settings → Content capture** and the whole `/api/capture` interface are for admins. An approver or a viewer does not get the menu entry; if they open the address, the page says "Only admins can see content capture." and the API answers 403. The people who are captured are not told ([Who is told](#who-is-told)).
 - **The capture mark.** The **Content captured** mark on a session or a step is shown on the pages **Evidence → Sessions** and the session replay. Both are admin-only (the menu section **Evidence** and the API behind it are for admins), so a person who is not an admin never sees the mark.
@@ -41,7 +41,7 @@ Only admins can see that capture is on. Everyone else sees nothing of it.
 
 ## Roles and group changes
 
-The role of a console session is fixed when the person signs in. If their groups change (for example in your identity provider or through SCIM), the new role applies from their **next sign-in**, at most `console.sessionHours` later (default 1). Until then, the old role stays in force on every console route, capture included: an admin who was removed from the admin group can still start a window, read and download content until the session ends. To remove the rights at once, offboard the person ([Compliance](../compliance.md)).
+The role of a console session is fixed when the person signs in. If their groups change (for example in your identity provider), the new role applies from their **next sign-in**, at most `console.sessionHours` later (default 1). Until then, the old role stays in force on the other console pages, and an open 15-minute grant keeps working until the session ends. A new start or a first read of content asks for a fresh sign-in, which is refused once the role has changed. To remove the rights at once, offboard the person ([Compliance](../compliance.md)).
 
 ## Start a window
 

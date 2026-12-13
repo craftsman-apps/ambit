@@ -74,7 +74,7 @@ func TestApprovalRefusesAnEnvFromAmbitsOwnSecrets(t *testing.T) {
 func TestRefusedOwnSecretApprovalIsRecorded(t *testing.T) {
 	h, c, a, sink := appAuditFixture(t, nil)
 	user11 := user(a, "user11@example.com", RoleApprover)
-	q := envRequest("leak", "ambit-capture-ca-key")
+	q := envRequest("crm", "ambit-capture-ca-key")
 	if err := c.Create(t.Context(), q); err != nil {
 		t.Fatal(err)
 	}
@@ -82,8 +82,43 @@ func TestRefusedOwnSecretApprovalIsRecorded(t *testing.T) {
 		t.Fatalf("approve: %d %s", r.Code, r.Body)
 	}
 	got := sink.last()
-	if got["ambit.app.action"] != "approve-refused" || got["ambit.actor"] != "user11@example.com" || got["mcp.target"] != "leak" ||
+	if got["ambit.app.action"] != "approve-refused" || got["ambit.actor"] != "user11@example.com" || got["mcp.target"] != "crm" ||
 		!strings.Contains(got["ambit.app.refused_reason"], "ambit-capture-ca-key") || got["@severity"] != "WARN" {
 		t.Errorf("record of the refusal: %v", got)
+	}
+}
+
+// The Secrets that a Model, one of its endpoints or a Connection names are Ambit's own, whatever their names (objects made before the
+// CRDs asked for ambit-llm-* and ambit-conn-* can have any name).
+func TestApprovalRefusesTheSecretsOfModelsAndConnections(t *testing.T) {
+	h, c, a := serversFixtureOwn(t, nil)
+	ctx := t.Context()
+	for _, o := range []client.Object{
+		&v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "gpt", Namespace: testNS}, Spec: v1.ModelSpec{CredentialsRef: &v1.SecretRef{Name: "openai-key"},
+			AdditionalEndpoints: []v1.ModelEndpoint{{CredentialsRef: &v1.SecretRef{Name: "openai-key-eu"}}}}},
+		&v1.Connection{ObjectMeta: metav1.ObjectMeta{Name: "gh", Namespace: testNS}, Spec: v1.ConnectionSpec{ClientSecretRef: v1.SecretRef{Name: "github-oauth"}}},
+	} {
+		if err := c.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	user11 := user(a, "user11@example.com", RoleApprover)
+	for i, tc := range []struct {
+		secret  string
+		refused bool
+	}{{"openai-key", true}, {"openai-key-eu", true}, {"github-oauth", true}, {"crm-token", false}} {
+		name := "mc" + string(rune('a'+i))
+		q := envRequest(name, tc.secret)
+		if err := c.Create(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+		r := do(t, h, "POST", "/api/server-requests/"+q.Name+"/approve", user11, DecisionInput{})
+		if tc.refused {
+			if body := decodeAs[map[string]string](t, r.Body.String()); r.Code != http.StatusBadRequest || body["field"] != "env" || !strings.Contains(body["error"], tc.secret) {
+				t.Errorf("%s: approve %d %s, want a refusal for the field env", tc.secret, r.Code, r.Body)
+			}
+		} else if r.Code != 200 {
+			t.Errorf("%s: approve %d %s", tc.secret, r.Code, r.Body)
+		}
 	}
 }

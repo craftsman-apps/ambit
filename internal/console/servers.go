@@ -945,7 +945,21 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 		return
 	}
 	// The rules of the request form, again: a request made before an upgrade, or with kubectl, never met them.
-	if fe := approvalRefusal(q, c.OwnSecrets); fe != nil {
+	own := c.OwnSecrets
+	if q.Spec.Server.Env != nil { // the Secrets that Models and Connections name are Ambit's own, whatever their names
+		var models v1.ModelList
+		var conns v1.ConnectionList
+		if err := c.Client.List(r.Context(), &models, client.InNamespace(c.Namespace)); err != nil {
+			serverErr(w, err)
+			return
+		}
+		if err := c.Client.List(r.Context(), &conns, client.InNamespace(c.Namespace)); err != nil {
+			serverErr(w, err)
+			return
+		}
+		own = append(slices.Clone(own), v1.ReferencedSecrets(models.Items, conns.Items)...)
+	}
+	if fe := approvalRefusal(q, own); fe != nil {
 		c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, fe.Msg), q)
 		writeFieldErr(w, fe)
 		return

@@ -255,7 +255,7 @@ func TestServerThatNamesAnOwnSecretIsRefusedAndPruned(t *testing.T) {
 	namespace(t, ns)
 	ctx := t.Context()
 	for _, s := range []*v1.Server{
-		serverWithSecret(ns, "leak", "ambit-console-keys"),
+		serverWithSecret(ns, "crm", "ambit-console-keys"),
 		serverWithSecret(ns, "cfg", "acme-hydra-system"),
 		serverWithSecret(ns, "fine", "ambit-customer-mcp"),
 	} {
@@ -272,10 +272,10 @@ func TestServerThatNamesAnOwnSecretIsRefusedAndPruned(t *testing.T) {
 	}
 	reconcileOnce()
 	both := func(name string) (mcp, np error) { return mcpServerOf(ctx, ns, name), netpolOf(ctx, ns, name) }
-	if m, n := both("leak"); !apierrors.IsNotFound(m) || !apierrors.IsNotFound(n) {
+	if m, n := both("crm"); !apierrors.IsNotFound(m) || !apierrors.IsNotFound(n) {
 		t.Errorf("a Server that names Ambit's own Secret has an MCPServer (%v) or a policy (%v)", m, n)
 	}
-	if c := readyOfServer(t, ns, "leak"); c.Status != metav1.ConditionFalse || c.Reason != ReasonSecretRefused ||
+	if c := readyOfServer(t, ns, "crm"); c.Status != metav1.ConditionFalse || c.Reason != ReasonSecretRefused ||
 		!strings.Contains(c.Message, "ambit-console-keys") || !strings.Contains(c.Message, "API_TOKEN") || !strings.Contains(c.Message, "another name") {
 		t.Errorf("condition of the refused Server: %+v", c)
 	}

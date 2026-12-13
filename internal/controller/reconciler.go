@@ -344,7 +344,8 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		return reconcile.Result{}, err
 	}
 	boundServers, refusedServers := BindServers(servers.Items, conns.Items)
-	boundServers, secretRefused := RefuseOwnSecrets(boundServers, r.OwnSecrets)
+	// The Secrets that Models, their endpoints and Connections name are Ambit's own, whatever their names.
+	boundServers, secretRefused := RefuseOwnSecrets(boundServers, append(slices.Clone(r.OwnSecrets), v1.ReferencedSecrets(models.Items, conns.Items)...))
 	boundServers, frontDoorRefused := GateFrontDoor(boundServers)
 	var routers v1.ModelRouterList
 	if err := r.Live.List(ctx, &routers, client.InNamespace(r.Namespace)); err != nil {

@@ -47,3 +47,18 @@ func TestParseOwnSecrets(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestReferencedSecrets(t *testing.T) {
+	models := []Model{
+		{Spec: ModelSpec{CredentialsRef: &SecretRef{Name: "openai-key"}, AdditionalEndpoints: []ModelEndpoint{{CredentialsRef: &SecretRef{Name: "openai-key-eu"}}, {}}}},
+		{Spec: ModelSpec{}}, // no credentials (cloud identity)
+	}
+	conns := []Connection{{Spec: ConnectionSpec{ClientSecretRef: SecretRef{Name: "github-oauth"}}}}
+	got := ReferencedSecrets(models, conns)
+	if len(got) != 3 || got[0] != "openai-key" || got[1] != "openai-key-eu" || got[2] != "github-oauth" {
+		t.Fatalf("got %q", got)
+	}
+	if !OwnSecretRefused("github-oauth", got) || OwnSecretRefused("github-oauth", nil) {
+		t.Error("the names are refused only when they are passed")
+	}
+}

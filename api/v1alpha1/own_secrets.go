@@ -55,3 +55,26 @@ func ParseOwnSecrets(s string) []string {
 	}
 	return out
 }
+
+// ReferencedSecrets are the Secrets that Ambit's own objects name: the credentials of Models and of their additional endpoints, and
+// the client secrets of Connections. They hold provider keys and app client secrets that an image must never get. The CRDs ask for
+// the names ambit-llm-* and ambit-conn-* (so the prefixes above cover them); an object that was made before that rule can name
+// another Secret, and this list covers it. Pass the result as part of `configured` to OwnSecretRefused and ServerOwnSecret.
+func ReferencedSecrets(models []Model, conns []Connection) []string {
+	var out []string
+	add := func(r *SecretRef) {
+		if r != nil && r.Name != "" {
+			out = append(out, r.Name)
+		}
+	}
+	for _, m := range models {
+		add(m.Spec.CredentialsRef)
+		for _, e := range m.Spec.AdditionalEndpoints {
+			add(e.CredentialsRef)
+		}
+	}
+	for _, c := range conns {
+		add(&c.Spec.ClientSecretRef)
+	}
+	return out
+}

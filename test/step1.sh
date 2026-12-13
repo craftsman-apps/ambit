@@ -48,6 +48,62 @@ sign_in local admin@ambit.local "$PW"
 [[ $(me_status) == 200 ]] || fail "5 old password rejected after upgrade and console restart"
 pass "5 password unchanged after helm upgrade and console restart"
 
+# 9 · Dex on the console host: only the paths that browsers and the CLI use, no Range header, only the grants Ambit uses
+dexcode() { # dexcode CURL_ARGS... PATH: the status after at most 3 redirects; the body is in $W/dex, the headers in $W/dexh
+  curl -s -o "$W/dex" -D "$W/dexh" -w '%{http_code}' --max-time 15 --path-as-is -L --max-redirs 3 "${@:1:$#-1}" "$BASE${@: -1}"
+}
+for p in /dex/.well-known/openid-configuration /dex/keys; do
+  [[ $(dexcode "$p") == 200 ]] || fail "9 GET $p on the console host: HTTP $(dexcode "$p")"
+done
+[[ $(dexcode /dex/.well-known/openid-configuration) == 200 ]] && grep -Eq "\"issuer\": *\"$BASE/dex\"" "$W/dex" || fail "9 the discovery document does not name the issuer $BASE/dex: $(head -c 200 "$W/dex")"
+# not routed: the paths that Ambit does not use, and every spelling of them. Each ends in 404 (the console's answer), also after a redirect.
+for p in /dex/userinfo /dex/token/introspect /dex/device /dex/device/code /dex/device/token /dex/logout /dex/healthz /dex /dex/ /dex/userinfo/ /dex/token/ \
+         /dex//userinfo //dex/userinfo /dex/auth/../userinfo /dex/auth/%2e%2e/userinfo /dex/auth/%2E%2E/userinfo /dex/auth/..%2fuserinfo /dex/static/../userinfo \
+         /dex/theme/../token/introspect /dex/authx /dex/callbackx /dex/keys/x /dex/USERINFO /dex/auth%2f..%2fuserinfo; do
+  for m in GET POST; do
+    body=(); [[ "$m" == POST ]] && body=(-d 'token=x')
+    c=$(dexcode -X "$m" -H 'Authorization: Bearer x' "${body[@]}" "$p")
+    [[ "$c" == 404 ]] || fail "9 $m $p on the console host: HTTP $c, want 404: $(head -c 200 "$W/dex")"
+    grep -qi '^www-authenticate:' "$W/dexh" && fail "9 $m $p: an answer with WWW-Authenticate, as Dex gives: $(head -c 200 "$W/dexh")"
+  done
+done
+# a Range header does not reach Dex (a file answers a range with 206 and Content-Range): the answer is the whole file, as without the header
+[[ $(dexcode /dex/static/main.css) == 200 ]] || fail "9 /dex/static/main.css: HTTP $(dexcode /dex/static/main.css)"
+FULL=$(wc -c < "$W/dex")
+for r in 'bytes=0-10' 'bytes=0-1,2-3,4-5,6-7' 'bytes=-5'; do
+  [[ $(dexcode -H "Range: $r" /dex/static/main.css) == 200 ]] || fail "9 /dex/static/main.css with Range $r: HTTP $(dexcode -H "Range: $r" /dex/static/main.css), want 200"
+  grep -qi '^content-range:' "$W/dexh" && fail "9 Range $r reached Dex: $(head -c 300 "$W/dexh")"
+  [[ $(wc -c < "$W/dex") == "$FULL" ]] || fail "9 Range $r: the answer is not the whole file"
+done
+# the grants: no token exchange, no device code, and no password grant without Dex gateway tokens (llm/mcp.jwt.dex)
+for g in urn:ietf:params:oauth:grant-type:token-exchange urn:ietf:params:oauth:grant-type:device_code password; do
+  c=$(dexcode -X POST -d "grant_type=$g" -d client_id=ambit-cli -d subject_token=x -d device_code=x -d username=a -d password=b "/dex/token")
+  [[ "$c" == 400 ]] && grep -q 'unsupported_grant_type' "$W/dex" || fail "9 POST /dex/token with grant_type=$g: HTTP $c $(head -c 200 "$W/dex")"
+done
+pass "9 on the console host: discovery and keys answer; the user info, introspection and device paths and their spellings are 404; a Range header does not reach Dex; token exchange, device code and (without Dex gateway tokens) the password grant are refused"
+
+# 10 · who may reach Dex's web port (NetworkPolicy ambit-dex): the private Gateway, the agentgateway controller, the console and Dex itself.
+# The control is a pod with the Gateway's label: it must get an answer, so the blocked case is the policy and not DNS or the image.
+CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
+dexprobe() { # dexprobe NAME [LABELS]: the HTTP status of Dex's discovery document, from a pod with these labels ("000": no answer in 5 seconds)
+  kubectl -n "$NS" delete pod "$1" --ignore-not-found >/dev/null
+  kubectl -n "$NS" run "$1" --restart=Never --image="$CURL_IMAGE" ${2:+--labels="$2"} --command -- \
+    curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://ambit-dex.$NS.svc:5556/dex/.well-known/openid-configuration" >/dev/null
+  # a blocked request times out, curl exits non-zero and the pod ends Failed: wait for either phase
+  for _ in $(seq 1 120); do
+    [[ $(kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.phase}' 2>/dev/null) =~ ^(Succeeded|Failed)$ ]] && break; sleep 1
+  done
+  kubectl -n "$NS" logs "$1" 2>/dev/null | head -c 3
+  kubectl -n "$NS" delete pod "$1" --wait=false >/dev/null
+}
+for l in gateway.networking.k8s.io/gateway-name=ambit app.kubernetes.io/name=agentgateway app.kubernetes.io/name=ambit-console; do
+  c=$(dexprobe "dex-probe-ok" "$l"); [[ "$c" == 200 ]] || fail "10 a pod with the label $l got no answer from Dex's web port (HTTP $c)"
+done
+for l in "" app.kubernetes.io/name=ambit-router gateway.networking.k8s.io/gateway-name=ambit-public app.kubernetes.io/name=ambit-auth; do
+  c=$(dexprobe "dex-probe-no" "$l"); [[ "$c" == 000 ]] || fail "10 a pod with the label '${l:-none}' reached Dex's web port (HTTP $c)"
+done
+pass "10 Dex's web port answers pods of the private Gateway, the agentgateway controller and the console; a pod without those labels, the public Gateway's label, ambit-router's and ambit-auth's get no answer"
+
 # 8 · the chart renders identically (GitOps rule 6)
 helm template ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml > "$W/r1"
 helm template ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml > "$W/r2"

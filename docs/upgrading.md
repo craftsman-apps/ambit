@@ -125,6 +125,18 @@ This only matters if you turned on `evidence.export.otlp` (the copy of the audit
 
 `helm rollback` to 0.8.0 works and loses nothing.
 
+## To the release with network policies in every mode (0.8.1)
+
+No value changes. The upgrade changes the chart's admission policy `ambit-mcpserver-proxy-accounts` and what `ambit-controller` does with the network policies of image `Server`s.
+
+- **`ambit-controller` writes the policy `ambit-mcp-server-<name>` of each image `Server` first, in every mode.** Before, audit-only mode and a change of access rules that waited for the access log or for the gateway also held back the policies, so after an upgrade a `streamable-http` or `sse` server could stay closed until the change was active.
+- **A refused write of one policy marks only its `Server`.** The condition `Ready` of that `Server` says `ApplyFailed` and names the policy; access rules still become active, and other `Server`s are not affected.
+- **A `Server` that gets a `url`, or is refused, loses its `MCPServer` and its policy.** Before, both stayed, and the pods of the old image kept running. If you change an image `Server` into a remote `Server`, its pods stop.
+- **The pod template of an MCP server's StatefulSet must carry `toolhive: "true"`** when the proxy account of the server writes it (`ambit-mcpserver-proxy-accounts`). ToolHive sets the label on every server it starts, so servers that Ambit starts are not affected. A StatefulSet that you made yourself without the label, and that a proxy account changes, is refused until the new template has it.
+- **Approving a request checks the server name rule again.** A request that was made before the upgrade, or with kubectl, for a server that runs from an image with `streamable-http` or `sse` and has a name that ends in `-proxy` or `-headless` is refused at approval (field `serverName`). The request cannot be changed: deny it, and ask the requester to make a new request under another name. See [Servers with a name that ends in -proxy or -headless](#servers-with-a-name-that-ends-in--proxy-or--headless).
+
+`helm rollback` to the previous release works and loses nothing.
+
 ## To the release with a tighter namespace policy (0.8.0)
 
 - **Each MCP server that runs from an image now accepts connections only from its own proxy pod.** The chart has two network policies for the pods of ToolHive: `ambit-mcp-servers` (the proxy pods: the Gateway, `ambit-controller` and `ambit-console` on port 8080, and no other pod) and `ambit-mcp-servers-backends` (the pods that run the images: no pod). `ambit-controller` adds one policy for each image `Server`, `ambit-mcp-server-<name>`, that admits the proxy pods of that server to its pods (the `mcpPort` of a `streamable-http` or `sse` server; a `stdio` server needs no network path). Before, every proxy pod could reach every other proxy pod and every server pod. During the upgrade, a proxy cannot open new connections to its `streamable-http` or `sse` server pod until the new `ambit-controller` has written the policies and your network plugin enforces them (whether a connection that is already open continues depends on the plugin); `stdio` servers are not affected. Network policies act only with a network plugin that enforces them. An `MCPServer` of your own in the release namespace (not made from a `Server`) that speaks `streamable-http` or `sse` needs a network policy of your own that admits its proxy pods to its server pods. Details: [Network of MCP servers](install.md#network-of-mcp-servers).
@@ -140,7 +152,7 @@ This only matters if you turned on `evidence.export.otlp` (the copy of the audit
 
 **How to see it.** `ambit check` (check H10, health group) names each affected `Server`. Before the upgrade, `kubectl get servers.ambitproject.dev -n ambit-system` shows the names, and the `image` and `transport` fields of the ones to look at.
 
-**How to fix it.** Create the server again under another name, then delete the old one: in the console, request the server again with a name that does not end in `-proxy` or `-headless` (the console no longer proposes such a name; for example "Jira Proxy" becomes `jira-proxy-k3x9`) and, after approval, delete the old one with `kubectl -n ambit-system delete servers.ambitproject.dev <name>` (or remove its file from Git). Update the access rules that name the server.
+**How to fix it.** Create the server again under another name, then delete the old one: in the console, request the server again with a name that does not end in `-proxy` or `-headless` (the console no longer proposes such a name; for example "Jira Proxy" becomes `jira-proxy-k3x9`) and, after approval, delete the old one with `kubectl -n ambit-system delete servers.ambitproject.dev <name>` (or remove its file from Git). Update the access rules that name the server. A request for such a name that is already waiting (made before the upgrade, or with kubectl) is refused when an approver approves it: the error names the field `serverName`. Deny it and ask for a new request under another name.
 
 ## To the release with session fields in the audit record (0.8.0)
 

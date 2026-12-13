@@ -201,11 +201,12 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 	// The access log is evidence: when the windows cannot be read, the policies are written without the block (nothing is captured) and
 	// never held back; the next pass tries again.
 	var cb *captureBlock
+	readFailed := false
 	if add, _, _ := unstructured.NestedSlice(policies[0].Object, "spec", "frontend", "accessLog", "attributes", "add"); r.Capture.Enabled {
-		if cb, err = r.captureBlockFor(ctx, add); err != nil {
+		if cb, err = r.captureBlockFor(ctx, add, true); err != nil {
 			captureErrors.Inc()
 			log.FromContext(ctx).Error(err, "the capture windows could not be read: the access-log policy is written without the tracing block")
-			cb = nil
+			cb, readFailed = nil, true
 		}
 	}
 	var written []gated
@@ -219,6 +220,7 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 			return nil, err
 		}
 		if err := r.Patch(ctx, p, client.Apply, fieldOwner, client.ForceOwnership); err != nil {
+			r.captureNotWritten(ctx, cb)
 			return nil, err
 		}
 		written = append(written, gated{kind: p.GetKind(), name: p.GetName(), generation: p.GetGeneration(), changed: p.GetGeneration() != current.GetGeneration()})
@@ -228,6 +230,10 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 			return nil, err
 		}
 	}
+	if readFailed { // the policies were written without the block: the state must not keep saying "capturing"
+		r.publishBlockRemoved(ctx, captureUnreadable)
+	}
+	r.publishCaptureState(ctx) // after the write: the state says "capturing" only for a block that is in the gateway
 	r.accessLog = &logState{mode: mode, rulesVersion: rulesVersion, fields: fields, lists: lists, listsKnown: true, captureFP: cb.fingerprint()}
 	return written, nil
 }

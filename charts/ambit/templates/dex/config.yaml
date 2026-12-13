@@ -17,9 +17,13 @@ stringData:
       addr: 0.0.0.0:5557
     oauth2:
       skipApprovalScreen: true
+      # Only the grants Ambit uses. Without this list Dex also takes token exchange and the device code grant.
       {{- if and (include "ambit.dexIssuesGatewayTokens" .) .Values.bootstrapAdmin.enabled }}
       # Local accounts get gateway tokens with a username and password (llm/mcp.jwt.dex).
+      grantTypes: [authorization_code, refresh_token, password]
       passwordConnector: local
+      {{- else }}
+      grantTypes: [authorization_code, refresh_token]
       {{- end }}
     {{- if include "ambit.dexIssuesGatewayTokens" . }}
     # Public client for gateway tokens: no secret, as on a laptop it could not be kept secret.

@@ -205,6 +205,45 @@ func TestUnauthenticatedAccess(t *testing.T) {
 	}
 }
 
+// The Gateway sends the console only the /dex/ paths that are not on its Dex allowlist (charts/ambit/templates/routes.yaml). They
+// are 404, with and without a session and for every method: not the sign-in page, not the dashboard, and never a 405 or a
+// redirect that looks like an answer of Dex.
+func TestDexPathsAreNotTheConsoles(t *testing.T) {
+	f := newFakeIssuer(t)
+	ts, c := newTestServer(t, f)
+	paths := []string{"/dex/userinfo", "/dex/token/introspect", "/dex/device/code", "/dex/device", "/dex/auth/../userinfo",
+		"/dex/userinfo/", "/dex/", "/dex//userinfo", "/dex/token/", "/dex/unknown"}
+	check := func(signedIn bool) {
+		t.Helper()
+		for _, p := range paths {
+			for _, m := range []string{"GET", "POST", "HEAD", "PUT"} {
+				req, _ := http.NewRequest(m, ts.URL+p, strings.NewReader("token=x"))
+				resp, err := c.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				// Go's mux cleans a path with dots or double slashes and redirects (301, or 307 for a method with a body): the
+				// address it points to is under /dex/ again, so the next request ends in the same 404.
+				if resp.StatusCode == http.StatusMovedPermanently || resp.StatusCode == http.StatusTemporaryRedirect {
+					if loc := resp.Header.Get("Location"); !strings.HasPrefix(loc, "/dex/") {
+						t.Errorf("signedIn=%v %s %s: redirect to %q, want an address under /dex/", signedIn, m, p, loc)
+					}
+					continue
+				}
+				if resp.StatusCode != http.StatusNotFound {
+					t.Errorf("signedIn=%v %s %s: got %d, want 404", signedIn, m, p, resp.StatusCode)
+				}
+			}
+		}
+	}
+	check(false)
+	if r := signIn(t, ts, c, f, false); r.StatusCode != http.StatusFound {
+		t.Fatalf("sign-in: %d", r.StatusCode)
+	}
+	check(true)
+}
+
 func TestSignInSetsSecureSessionAndMe(t *testing.T) {
 	f := newFakeIssuer(t)
 	ts, c := newTestServer(t, f)

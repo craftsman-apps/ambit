@@ -20,7 +20,7 @@ assert n["podSelector"]["matchLabels"]=={"app.kubernetes.io/name":"ambit-otel-co
 otlp=[i for i in n["ingress"] if i["ports"]==[{"port":4317}]]
 assert len(otlp)==1 and len(otlp[0]["from"])==2, n
 names=set(otlp[0]["from"][0]["podSelector"]["matchExpressions"][0]["values"]) | set(otlp[0]["from"][1]["podSelector"]["matchExpressions"][0]["values"])
-assert names=={"ambit","ambit-guard","ambit-controller","ambit-console","ambit-auth"}, names  # the public gateway only with the front door
+assert names=={"ambit","ambit-guard","ambit-controller","ambit-console","ambit-auth","ambit-hydra"}, names  # the public gateway only with the front door
 assert all("from" not in i for i in n["ingress"] if i["ports"]!=[{"port":4317}]) and [i["ports"] for i in n["ingress"] if "from" not in i]==[[{"port":8888},{"port":13133}]], n' "the collector's OTLP port admits Ambit's own senders only; the metrics and health ports stay open"
 check 'n=one("NetworkPolicy","ambit-console")["spec"]
 assert n["podSelector"]=={"matchLabels":{"app.kubernetes.io/name":"ambit-console"}} and n["policyTypes"]==["Ingress"], n
@@ -150,9 +150,48 @@ check 'e=one("Deployment","ambit-console")["spec"]["template"]["spec"]["containe
 assert {"name":"AMBIT_TEST_HOOKS","value":"true"} in e' "kind values enable the test hooks"
 check 'c=yaml.safe_load(one("Secret","ambit-dex-config")["stringData"]["config.yaml"])
 assert "passwordConnector" not in c["oauth2"] and "staticClients" not in c, c' "no password grant or ambit-cli without jwt.dex"
+# Dex on the console host: an allowlist of the paths that browsers and the CLI use, no Range header, only the grants Ambit uses,
+# and port 5556 only for the pods that need it.
+check 'r=one("HTTPRoute","ambit-console")["spec"]
+assert len(r["rules"])==2, r["rules"]
+dex,rest=r["rules"]
+m=sorted((x.get("method",""),x["path"]["type"],x["path"]["value"]) for x in dex["matches"])
+assert m==[("","Exact","/dex/.well-known/openid-configuration"),("","Exact","/dex/approval"),("","Exact","/dex/keys"),("","PathPrefix","/dex/auth"),
+  ("","PathPrefix","/dex/callback"),("","PathPrefix","/dex/static"),("","PathPrefix","/dex/theme"),("POST","Exact","/dex/token")], m
+assert dex["filters"]==[{"type":"RequestHeaderModifier","requestHeaderModifier":{"remove":["Range"]}}], dex["filters"]
+assert dex["backendRefs"]==[{"name":"ambit-dex","port":5556}], dex["backendRefs"]
+# nothing else of Dex is routed: no path of the other rule is under /dex, and the console rule is the catch-all
+assert rest["matches"]==[{"path":{"type":"PathPrefix","value":"/"}}] and rest["backendRefs"]==[{"name":"ambit-console","port":8080}], rest
+# a path that Dex would answer with a token check must not match the allowlist (a prefix matches whole segments: /dex/auth, /dex/auth/...)
+def routed(path):
+    for x in dex["matches"]:
+        v=x["path"]["value"]
+        if x["path"]["type"]=="Exact" and path==v: return True
+        if x["path"]["type"]=="PathPrefix" and (path==v or path.startswith(v+"/")): return True
+    return False
+for bad in ("/dex","/dex/","/dex/userinfo","/dex/userinfo/","/dex/token/introspect","/dex/token/","/dex/device","/dex/device/code","/dex/device/token","/dex/authx","/dex/callbackx","/dex/keys/x","/dex//userinfo","//dex/userinfo","/dex/healthz","/dex/logout"):
+    assert not routed(bad), bad
+for good in ("/dex/auth","/dex/auth/local","/dex/auth/local/login","/dex/callback","/dex/callback/oidc","/dex/approval","/dex/static/main.css","/dex/theme/styles.css","/dex/keys","/dex/token","/dex/.well-known/openid-configuration"):
+    assert routed(good), good' "Dex on the console host: the paths that browsers and the CLI use, no Range header, nothing else routed"
+check 'c=yaml.safe_load(one("Secret","ambit-dex-config")["stringData"]["config.yaml"])
+assert c["oauth2"]["grantTypes"]==["authorization_code","refresh_token"], c["oauth2"]' "Dex: no password, token exchange or device code grant without gateway tokens"
+check 'n=one("NetworkPolicy","ambit-dex")["spec"]
+assert n["podSelector"]=={"matchLabels":{"app.kubernetes.io/name":"dex"}} and n["policyTypes"]==["Ingress"], n
+web=[i for i in n["ingress"] if i["ports"]==[{"port":5556}]]; grpc=[i for i in n["ingress"] if i["ports"]==[{"port":5557}]]
+assert len(n["ingress"])==2 and len(web)==1 and len(grpc)==1, n
+got=sorted(tuple(f["podSelector"]["matchLabels"].items())[0] for f in web[0]["from"])
+assert got==sorted([("app.kubernetes.io/name","agentgateway"),("app.kubernetes.io/name","ambit-console"),("app.kubernetes.io/name","dex"),("gateway.networking.k8s.io/gateway-name","ambit")]), got
+assert all(set(f)=={"podSelector"} for f in web[0]["from"]), web  # no namespace selector, no IP block: this namespace only
+assert grpc[0]["from"]==[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"ambit-console"}}}], grpc' "Dex's web port is open to the private Gateway, the agentgateway controller, the console and Dex itself only; its gRPC port to the console only"
+check_qs 'c=yaml.safe_load(one("Secret","ambit-dex-config")["stringData"]["config.yaml"])
+assert c["oauth2"]["grantTypes"]==["authorization_code","refresh_token","password"] and c["oauth2"]["passwordConnector"]=="local", c["oauth2"]' "jwt.dex with local accounts: the password grant is listed, token exchange and device code are not"
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set llm.jwt.issuer=https://idp.example.com >/dev/null 2>&1 || { echo "FAIL chart: jwt.dex with jwt.issuer must be refused"; exit 1; }
 nopw=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set bootstrapAdmin.enabled=false)
-grep -q 'ambit-cli' <<<"$nopw" && ! grep -q 'passwordConnector' <<<"$nopw" || { echo "FAIL chart: without local accounts, keep ambit-cli but no password grant"; exit 1; }
+uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+c=yaml.safe_load([d for d in docs if d['kind']=='Secret' and d['metadata']['name']=='ambit-dex-config'][0]['stringData']['config.yaml'])
+assert c['oauth2']['grantTypes']==['authorization_code','refresh_token'] and 'passwordConnector' not in c['oauth2'], c['oauth2']
+assert [x['id'] for x in c['staticClients']]==['ambit-cli'], c['staticClients']" <<<"$nopw" || { echo "FAIL chart: without local accounts, keep the Dex client ambit-cli but no password grant"; exit 1; }
 # Personal API keys (spec 3.1-3.5): both gateways accept keys and JWTs, a Require rule decides, headers are removed.
 for g in llm mcp; do
 check_qs "p=one('AgentgatewayPolicy','ambit-$g-auth')['spec']['traffic']
@@ -717,6 +756,9 @@ check_oa 'n=one("NetworkPolicy","ambit-otel-collector")["spec"]["ingress"][0]["f
 gw=set(n[0]["podSelector"]["matchExpressions"][0]["values"]); names=set(n[1]["podSelector"]["matchExpressions"][0]["values"])
 senders=[d for d in docs if d["kind"]=="Deployment" and any(e.get("name")=="AMBIT_OTLP_ENDPOINT" for c in d["spec"]["template"]["spec"]["containers"] for e in c.get("env",[]))]
 assert {d["metadata"]["name"] for d in senders}>={"ambit-guard","ambit-controller","ambit-console","ambit-auth"}, [d["metadata"]["name"] for d in senders]
+# the front of Hydra'"'"'s pods (container hydra-public) records its refusals too
+senders+=[d for d in docs if d["kind"]=="StatefulSet" and any(e.get("name")=="AMBIT_OTLP_ENDPOINT" for c in d["spec"]["template"]["spec"]["containers"] for e in c.get("env",[]))]
+assert "ambit-hydra" in {d["metadata"]["name"] for d in senders}, [d["metadata"]["name"] for d in senders]
 for d in senders:
     l=d["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/name"]
     assert l in names, (d["metadata"]["name"], l, names)
@@ -740,17 +782,17 @@ check_oa 'v=one("ValidatingAdmissionPolicy","ambit-public-routes")["spec"]["vali
 assert "ambit-auth-hydra" in v and "/oauth2/token" in v and "ambit-hydra-public" in v, v' "the route policy admits the Hydra route as the chart writes it, and no other"
 check_oa 's=one("StatefulSet","ambit-hydra")["spec"]; p=s["template"]["spec"]
 assert s["podManagementPolicy"]=="OrderedReady" and s["replicas"]==2, s
-assert [c["name"] for c in p["initContainers"]]==["check-database","migrate"] and [c["name"] for c in p["containers"]]==["hydra","hydra-keys","hydra-admin"]
+assert [c["name"] for c in p["initContainers"]]==["check-database","migrate"] and [c["name"] for c in p["containers"]]==["hydra","hydra-public","hydra-keys","hydra-admin"]
 for c in p["initContainers"]+p["containers"]:
   assert c["securityContext"]=={"allowPrivilegeEscalation":False,"readOnlyRootFilesystem":True,"capabilities":{"drop":["ALL"]}}, c["name"]
   if "hydra" in c["image"]: assert "@sha256:" in c["image"], c["image"]
 assert p["securityContext"]["runAsNonRoot"] is True and p["automountServiceAccountToken"] is False, p["securityContext"]
 # The DSN and the system secret come from Secrets only, never as a value (the proxy reads only its namespace).
 for c in p["initContainers"]+p["containers"]:
-  for e in c.get("env",[]): assert ("valueFrom" in e and "secretKeyRef" in e["valueFrom"] and "value" not in e) or (c["name"]=="hydra-admin" and e=={"name":"AMBIT_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}}), (c["name"],e)
+  for e in c.get("env",[]): assert ("valueFrom" in e and "secretKeyRef" in e["valueFrom"] and "value" not in e) or (c["name"]=="hydra-admin" and e=={"name":"AMBIT_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}}) or (c["name"]=="hydra-public" and e=={"name":"AMBIT_OTLP_ENDPOINT","value":"ambit-otel-collector:4317"}) or (c["name"]=="hydra" and e in ({"name":"SERVE_PUBLIC_HOST","value":"127.0.0.1"},{"name":"SERVE_PUBLIC_PORT","value":"4443"})), (c["name"],e)
 hy=[c for c in p["containers"] if c["name"]=="hydra"][0]
-assert {e["name"] for e in hy["env"]}=={"DSN","SECRETS_SYSTEM"}, hy["env"]
-assert hy["readinessProbe"]["httpGet"]["port"]=="public" and hy["livenessProbe"]["httpGet"]["port"]=="public" and [c for c in p["containers"] if c["name"]=="hydra-keys"][0]["readinessProbe"]["httpGet"]["path"]=="/readyz"' "Hydra pods start one at a time, check the database first, migrate, run read-only and non-root, and take every secret from a Secret"
+assert {e["name"] for e in hy["env"]}=={"DSN","SECRETS_SYSTEM","SERVE_PUBLIC_HOST","SERVE_PUBLIC_PORT"}, hy["env"]
+assert [c for c in p["containers"] if c["name"]=="hydra-keys"][0]["readinessProbe"]["httpGet"]["path"]=="/readyz"' "Hydra pods start one at a time, check the database first, migrate, run read-only and non-root, and take every secret from a Secret"
 check_oa 'import json
 cm=one("ConfigMap","ambit-hydra")["data"]["hydra.yml"]; c=yaml.safe_load(cm)
 low=cm.lower()
@@ -778,7 +820,16 @@ pdb=one("PodDisruptionBudget","ambit-hydra")["spec"]; assert pdb["minAvailable"]
 check_oa 'p=one("StatefulSet","ambit-hydra")["spec"]["template"]["spec"]; cs={c["name"]:c for c in p["containers"]}
 c=yaml.safe_load(one("ConfigMap","ambit-hydra")["data"]["hydra.yml"])
 assert c["serve"]["admin"]=={"host":"127.0.0.1","port":4446} and c["serve"]["public"]=={"port":4444}, c["serve"]
-assert cs["hydra"]["ports"]==[{"name":"public","containerPort":4444}], cs["hydra"]["ports"]
+# the public API moves to the loopback address by the pod template (not the ConfigMap, which a pod of the old revision reads too)
+assert {"name":"SERVE_PUBLIC_HOST","value":"127.0.0.1"} in cs["hydra"]["env"] and {"name":"SERVE_PUBLIC_PORT","value":"4443"} in cs["hydra"]["env"], cs["hydra"]["env"]
+# Hydra has no port of the pod and no probe (the kubelet reaches the pod address only); the front is in front of it
+assert "ports" not in cs["hydra"] and "readinessProbe" not in cs["hydra"] and "livenessProbe" not in cs["hydra"], cs["hydra"]
+f=cs["hydra-public"]; assert f["command"]==["/ambit-auth","hydra-public-front","--listen=:4444","--public=http://127.0.0.1:4443"] and f["ports"]==[{"name":"public","containerPort":4444}], f
+assert f["readinessProbe"]["httpGet"]=={"path":"/health/ready","port":"public"} and f["lifecycle"]["preStop"]["sleep"]["seconds"]==5, f
+assert f["securityContext"]["readOnlyRootFilesystem"] is True and not f.get("volumeMounts"), f  # no token, no secret, no CA
+assert {"name":"AMBIT_OTLP_ENDPOINT","value":"ambit-otel-collector:4317"} in f["env"], f  # quickstart has evidence on
+assert one("Service","ambit-hydra-public")["spec"]["ports"]==[{"name":"public","port":4444,"targetPort":"public"}]
+assert one("StatefulSet","ambit-hydra")["spec"]["updateStrategy"]=={"type":"RollingUpdate"} and one("StatefulSet","ambit-hydra")["spec"]["podManagementPolicy"]=="OrderedReady"
 assert "--admin=http://127.0.0.1:4446" in cs["hydra-keys"]["command"], cs["hydra-keys"]["command"]
 a=cs["hydra-admin"]; assert a["command"]==["/ambit-auth","hydra-admin-proxy","--listen=:4445","--admin=http://127.0.0.1:4446"] and a["ports"]==[{"name":"admin","containerPort":4445}], a
 # Only the proxy has a token for the API server (TokenReview); Hydra and hydra-keys have none.
@@ -807,9 +858,9 @@ assert r["rules"][0]["backendRefs"]==[{"name":"ambit-auth","port":8080}], r
 # the two routes do not overlap: /oauth2/token, /oauth2/revoke and the key list are Hydra'"'"'s only
 assert not any(x["path"]["value"] in ("/oauth2/token","/oauth2/revoke","/.well-known/jwks.json") for x in r["rules"][0]["matches"])
 p=one("AgentgatewayPolicy","ambit-auth-public-headers")["spec"]
-assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-auth-app"}], p
+assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-auth-app"},{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","name":"ambit-auth-hydra"}], p
 t=p["traffic"]["transformation"]["request"]
-assert t["set"]==[{"name":"x-ambit-client-address","value":"string(source.address)"}] and set(t["remove"])=={"x-forwarded-for","x-real-ip","forwarded"}, t
+assert t["set"]==[{"name":"x-ambit-client-address","value":"string(source.address)"}] and set(t["remove"])=={"x-forwarded-for","x-real-ip","forwarded","baggage"}, t
 v=one("ValidatingAdmissionPolicy","ambit-public-routes")["spec"]["validations"][0]["expression"]
 assert "ambit-auth-app" in v and "GET /login" in v, v' "ambit-auth: exact pages on the sign-in host, the Gateway writes the client address and removes forwarded headers, the route policy admits only this route"
 check_oa 'd=one("Deployment","ambit-auth")["spec"]; p=d["template"]["spec"]

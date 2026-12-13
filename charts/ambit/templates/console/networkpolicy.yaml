@@ -1,4 +1,7 @@
-# Dex's gRPC API can create users and clients, so only the console may reach it.
+# Dex's gRPC API can create users and clients, so only the console may reach it. Dex's web port (5556) is for the private
+# Gateway's pods (they route the sign-in paths to it, and with llm/mcp.jwt.dex read its keys), the agentgateway controller
+# (it reads the keys of the same setting) and the console (the code exchange and the keys). The kubelet's health checks and
+# the CLI's check (a port-forward) do not come through the pod network, which a NetworkPolicy does not limit.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -8,7 +11,14 @@ spec:
     matchLabels: { app.kubernetes.io/name: dex }
   policyTypes: [Ingress]
   ingress:
-    - ports: [{ port: 5556 }]
+    - from:
+        - podSelector: { matchLabels: { gateway.networking.k8s.io/gateway-name: ambit } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: agentgateway } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: ambit-console } }
+        # Dex's own pods: a pod's request to a Service that sends it back to the same pod comes from the pod itself (the
+        # acceptance steps check the Service's address from inside a Dex pod, test/lib.sh sso_settled).
+        - podSelector: { matchLabels: { app.kubernetes.io/name: dex } }
+      ports: [{ port: 5556 }]
     - from:
         - podSelector: { matchLabels: { app.kubernetes.io/name: ambit-console } }
       ports: [{ port: 5557 }]

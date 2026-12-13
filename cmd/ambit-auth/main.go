@@ -6,6 +6,8 @@
 //	ambit-auth hydra-keys       a container of Hydra's pods: keeps the signing key sets at one key, and is the pod's readiness
 //	ambit-auth hydra-admin-proxy a container of Hydra's pods: the only way to Hydra's admin API from outside the pod (ambit-auth
 //	                            and the console, with their service account tokens)
+//	ambit-auth hydra-public-front a container of Hydra's pods: the only way to Hydra's public API from outside the pod; it refuses
+//	                            the token and revoke requests that Hydra must not parse (docs/oauth.md)
 package main
 
 import (
@@ -31,7 +33,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ambit-auth serve | check-database | hydra-keys | hydra-admin-proxy")
+		fmt.Fprintln(os.Stderr, "usage: ambit-auth serve | check-database | hydra-keys | hydra-admin-proxy | hydra-public-front")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -46,6 +48,8 @@ func main() {
 		err = hydraKeys(ctx, os.Args[2:])
 	case "hydra-admin-proxy":
 		err = hydraAdminProxy(ctx, os.Args[2:])
+	case "hydra-public-front":
+		err = hydraPublicFront(ctx, os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

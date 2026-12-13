@@ -131,9 +131,19 @@ evidence:
 
 A receiver that is a collector, as an example (`otlp` receiver with a `debug` or a file exporter): set `endpoint: otel-receiver.monitoring.svc:4317`, `tls.insecure: true` inside your own network, or give it a certificate and set `tls.caSecret`.
 
+**The header Secret and the CA Secret must exist and stay valid.** Create them before you install or restart the collector, and check them when you change them. What a bad setting does:
+
+| Setting | What happens | Does it stop the path to ClickHouse? |
+|---|---|---|
+| `endpoint` that the collector cannot use: with `grpc`, a value that is not `host:port` with a port number (for example `siem.example.com`, `siem.example.com:abc`, or an IPv6 address with a zone ID); with `http`, a value that is not an `http://` or `https://` address with a host, an optional port and an optional path (for example `siem.example.com:4318`) | Helm refuses the install or upgrade and names the value. IPv6 is written as `[::1]:4317` (no zone ID) | No: nothing is installed |
+| A header Secret (or its key) that does not exist | The collector starts and sends the header with an empty value. A receiver that checks the header refuses the records, so the export fails and is counted in `otelcol_exporter_send_failed_log_records`. A receiver that does not check it accepts them without the credential, so check your receiver. ClickHouse gets every record | No |
+| A CA Secret (`tls.caSecret`) that does not exist, or whose `ca.crt` is not a valid PEM file | A Secret that does not exist: the pod cannot mount it and does not start. A `ca.crt` that is not valid PEM: the collector exits at start. Either way it **does not run at all**, so the path to ClickHouse stops too: **audit records are lost, not delayed**, until you fix the Secret, and no alert says that the collector is down. The collector cannot skip one failed exporter, and a later version should keep a missing Secret from stopping it (issue [#883](https://github.com/craftsman-apps/ambit/issues/883)) | **Yes**: until you fix the Secret and restart the collector, the gateway sees failed sends and no audit record is written |
+
+So check `tls.caSecret` first (`kubectl get secret siem-ca -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -noout -subject`). If the collector does not run after a change, read `kubectl describe pod -l app.kubernetes.io/name=ambit-otel-collector` (a Secret that does not exist) and `kubectl logs deploy/ambit-otel-collector` (a `ca.crt` that is not valid PEM: the error names the export). The test `test/collector-export.sh` runs both cases (a missing header Secret and a CA file that is not PEM).
+
 ### The fields that are sent
 
-These are all the fields. **The list is a contract:** a field is added only with a note in the changelog and in this table. The record body is never sent, and neither are the attributes of the scope. Which fields a record has depends on its kind (`ambit.kind`): the gateway's record of a call, the guard's records, the refusal records of the console and the sign-in service, the access snapshot and the app approval records. See [Where the evidence is](compliance.md#where-the-evidence-is) for each kind.
+These are all the fields: the attributes in the tables below, and the other fields of a record in [The other fields of a record](#the-other-fields-of-a-record). **The list is a contract:** a field is added only with a note in the changelog and in these tables. The record body is never sent, and neither are the attributes of the scope. A value under one of these names is a string, a number or a boolean; `jwt.groups` and `ambit.promptGuard` may also be a list of strings. Any other value under a name (a map, bytes, a list of anything else, or a list under another name) is removed, so a later version of a sender cannot send nested content under an allowed name. A bytes element inside such a list of strings is sent as text. A record or a resource that holds the same allowed attribute name twice loses all its attributes in the export (OTLP does not allow a name twice). Which fields a record has depends on its kind (`ambit.kind`): the gateway's record of a call, the guard's records, the refusal records of the console and the sign-in service, the access snapshot and the app approval records. See [Where the evidence is](compliance.md#where-the-evidence-is) for each kind.
 
 | Field | What it holds |
 |---|---|
@@ -212,7 +222,7 @@ These are all the fields. **The list is a contract:** a field is added only with
 | `ambit.app.pull_request` | The pull request of a GitOps approval |
 | `ambit.app.tools` | The tools approved (a JSON array) |
 | `ambit.app.dropped_approvals` | How many old approvals were dropped |
-| `ambit.app.refused_reason` | The reason code of a refused attempt |
+| `ambit.app.refused_reason` | Why the console refused an attempt: a fixed sentence, not a code (for example `role viewer may not add servers directly`). It can name a person or a role |
 | `ambit.test.action` | Console test record: the action |
 | `ambit.test.created` | Whether a test key was made |
 | `ambit.test.key_deleted` | Whether it was deleted |
@@ -229,10 +239,26 @@ The resource attributes that are sent (every other resource attribute is removed
 | `service.name` | The sender (`ambit-guard` and so on, or the gateway) |
 | `service.namespace` | Its namespace |
 
+### The other fields of a record
+
+A record has fields that are not attributes. These are sent, and they hold numbers and IDs only:
+
+| Field | What it holds |
+|---|---|
+| `time_unix_nano` | When the event happened |
+| `observed_time_unix_nano` | When the sender saw it (set by the sender) |
+| `severity_number` | The severity as a number |
+| `trace_id` | The trace ID (16 bytes), when the sender has one |
+| `span_id` | The span ID (8 bytes), when the sender has one |
+| `flags` | The trace flags |
+
+These fields can hold text, so the export empties them: the severity text (`severity_text`), the event name (`event_name`), the name, version and schema URL of the scope, the schema URL of the resource, the entity references of the resource and the counts of dropped attributes. The test `test/collector-export.sh` sets every field of the OTLP messages and fails when a field arrives that this table does not list.
+
 ### What is never sent
 
 - Prompts, answers, tool arguments and tool results. They are not in the audit records at all.
 - Any field that is not in the table above, at any level: the record, the resource, the scope and the body. This includes fields that hold text a person or the gateway wrote: the error text (`error`), the URL path (`url.path`), the reason text of a router (`ambit.routeReason`), the comment and the address of an app request (`ambit.app.comment`, `ambit.app.url`: an address can hold a path or credentials) and the first characters of an invalid key (`ambit.key_prefix`).
+- The text fields of a record: the severity text, the event name, the name, version and schema URL of the scope, and the schema URL of the resource (see [The other fields of a record](#the-other-fields-of-a-record)).
 - The mark that a call was inside a capture window. It is for admins: it is not sent in this export. The Audit log ZIP of the [evidence export](compliance.md#evidence-exports) (admins only) has it as the column `capture_window` of `calls.csv` (the name of the window that covered the call), together with the hashed client session (`session`). `capture_window` is not the `captured` of the Sessions pages, which says that a session has stored content now.
 - Raw session IDs: the session fields are hashes (see [Session fields in the record](#session-fields-in-the-record)).
 
@@ -240,13 +266,13 @@ A receiver therefore gets who (email, groups, key ID), what (server, tool, model
 
 ### When the receiver is slow or down
 
-A slow or dead receiver never blocks or drops the path to ClickHouse. The export has its own pipeline and its own queue of `queueBytes` (8 MiB by default). The queue holds batches while the receiver is slow or a send is tried again. When it is full, the collector drops new batches **of the export only** and counts them: `otelcol_exporter_enqueue_failed_log_records_total` with `exporter="otlp/export"` (or `otlphttp/export`), and `otelcol_exporter_send_failed_log_records_total` for batches that failed after the retries. The export is therefore best effort, like the rest of the audit path: a missing record at your receiver does not prove that nothing happened, and ClickHouse has the full record.
+A slow or dead receiver never blocks or drops the path to ClickHouse. The export has its own pipeline and its own queue of `queueBytes` (8 MiB by default). The queue holds batches while the receiver is slow or a send is tried again. When it is full, the collector drops new batches **of the export only** and counts them: `otelcol_exporter_enqueue_failed_log_records` with `exporter="otlp/export"` (or `otlphttp/export`), and `otelcol_exporter_send_failed_log_records` for batches that failed after the retries. The export is therefore best effort, like the rest of the audit path: a missing record at your receiver does not prove that nothing happened, and ClickHouse has the full record.
 
 The collector has one memory limit (`evidence.collector.resources`), shared by both paths. The default is 256 MiB without the export. **With the export on, the chart sets it to 512 MiB** (only when you have not set `evidence.collector.resources.limits.memory` yourself; a value you set is kept). **Ambit does not check a value you set:** with the export on, a limit below 512 MiB can make the limiters refuse audit records under load, so do not set one lower. Why 512 MiB: the CI test fills the export queue of a receiver that never answers, with 60 MiB of records. At 384 MiB, the heap went over the main limiter's line in 3 of 8 runs and the collector reached its limit in 2 of 8. At 512 MiB, none of 8 runs did, and the smallest margin to the limit was 71 MiB. Without the export the limit stays 256 MiB.
 
 Two memory limiters protect the paths, and they act in this order:
 
-1. The export has its own `memory_limiter/export`. When the heap of the collector reaches 50% of the memory limit, the export refuses new batches and drops them. The count is `otelcol_processor_memory_limiter_refused_log_records_total{processor="memory_limiter/export"}` (it appears after the first refusal); the drops of the export queue are counted in `otelcol_exporter_enqueue_failed_log_records_total`. ClickHouse is not affected.
+1. The export has its own `memory_limiter/export`. When the heap of the collector reaches 50% of the memory limit, the export refuses new batches and drops them. The count is `otelcol_processor_memory_limiter_refused_log_records{processor="memory_limiter/export"}` (it appears after the first refusal); the drops of the export queue are counted in `otelcol_exporter_enqueue_failed_log_records`. ClickHouse is not affected.
 2. The main `memory_limiter` refuses new records for both paths when the heap reaches 55% of the limit (about 282 MiB of heap at 512 MiB). The receiver counts them (`otelcol_receiver_refused_log_records`), the gateway sees a failed send and the alert `AmbitAuditLogsDropped` fires (see [Alerts](alerts.md)). The export limiter is set lower, so a full export queue should not make this one refuse, but the two sample the heap once a second, so a very fast burst can still reach the main limiter: the export reduces the risk, and the alert tells you.
 
 A queued batch takes more heap than its size on the wire (the queue counts the size of the records before compression): in the CI test, a saturated export raised the peak of the collector by 109 to 152 MiB over the same burst without the export, because of the copy and the batches that are being sent again. So a larger `queueBytes` does not give you more records at the receiver once the heap is at 50%: the export drops them earlier. In tests with a queue of 16 MiB or more, a burst of 60 MiB of records with a receiver that never answered sometimes took the heap over the main limiter's line, and audit records were refused or lost, so **`queueBytes` is limited to 1 MiB to 8 MiB** (Helm refuses other values), and the default is 8 MiB, the size that was measured. The test `test/collector-export.sh` runs a receiver that is down for 60 seconds, and a receiver that never answers with more records than the queue holds: ClickHouse got every accepted record, the main limiter refused none, and the collector did not restart.

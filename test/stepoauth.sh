@@ -27,7 +27,8 @@ cleanup() {
 }
 trap 'rc=$?; cleanup; on_exit "$rc"' EXIT
 rnd() { openssl rand -hex "${1:-16}"; }
-oaset() { helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/frontdoor/values.yaml -f test/oauth/values.yaml \
+OACHART=(charts/ambit) # check 21 sets the chart of the previous release for one call
+oaset() { helm upgrade ambit "${OACHART[@]}" -n "$NS" -f charts/ambit/values-kind.yaml -f test/frontdoor/values.yaml -f test/oauth/values.yaml \
   --set frontDoor.rateLimit.perCredentialPerMinute=600 --set frontDoor.rateLimit.perSourcePerMinute=1000 --set frontDoor.rateLimit.perPodPerSecond=200 \
   --set "oauth.signIn.issuer=https://ambit-oauth-idp.$NS.svc" --set "oauth.auth.consoleURL=http://ambit-oauth-console.$NS.svc:8085" \
   ${OARL[@]+"${OARL[@]}"} ${OAREG[@]+"${OAREG[@]}"} --force-conflicts "$@" >/dev/null; }  # --force-conflicts: check 18's Argo CD-style re-apply owns fields of the chart's policies
@@ -69,8 +70,8 @@ IMG=$(kubectl -n "$NS" get deploy ambit-console -o jsonpath='{.spec.template.spe
 # that every later check needs (a server on the front door, a key, the port-forwards, the helpers of the database checks). Check 0 (the install)
 # and check 13 (the removal) are in every part. The sections below are not indented, so that a check keeps its lines.
 case "${OAUTH_PART:-all}" in
-  all) SECTIONS=" infra 12 fd 14 15 16 17 18 19 20 " ;;
-  1) SECTIONS=" infra 12 fd 14 17 18 " ;;
+  all) SECTIONS=" infra 12 fd 14 15 16 17 18 19 20 21 " ;;
+  1) SECTIONS=" infra 12 fd 14 17 18 21 " ;;
   2) SECTIONS=" fd 15 " ;;
   3) SECTIONS=" fd 16 19 20 " ;;
   *) echo "OAUTH_PART must be 1, 2 or 3 (or empty for every check)"; exit 1 ;;
@@ -865,6 +866,38 @@ if runs 20; then
 env GW_PORT=$PA GW_PORTS="$PA,$PB" IDP_PORT=$IDPP CA_FILE="$W/allca.pem" AUTH_HOST=$AUTH MCP_HOST=$PUB IDP_HOST=$IDPH CONSOLE_URL="http://127.0.0.1:$CONP" KUBECTL="kubectl -n $NS" \
   HTTP_TIMEOUT=60 KEY="$OKEY" ONE_TOOL=time_get_current_time GUIDE="$PWD/docs/guides/oauth-mcp-client.md" "${PY[@]}" test/oauthtest/shapes.py || fail "20 the shape checks failed (see FAIL lines above)"
 pass "20 every request shape of the guide works as written"
+fi
+
+# --- 21 · the upgrade from 0.8.0 with the front door on: the chart of 0.8.0 is installed over this one (the old pods, routes and policies, and the
+#         new image, which has the commands of both), then this chart is applied again. The upgrade must be accepted (the route policy of 0.8.0 is
+#         still in the cluster while the new routes are applied), the pods are replaced one at a time, and sign-ins and refreshes work afterwards.
+if runs 21; then
+OACHART=(oci://ghcr.io/craftsman-apps/charts/ambit --version 0.8.0)
+oaset --wait --timeout 10m || fail "21 the chart of 0.8.0 cannot be applied over this one (the test starts from the old shape)"
+OACHART=(charts/ambit)
+kubectl -n "$NS" rollout status sts/ambit-hydra --timeout=300s >/dev/null
+kubectl -n "$NS" rollout status deploy/ambit-auth --timeout=300s >/dev/null
+OLDC=$(kubectl -n "$NS" get sts ambit-hydra -o jsonpath='{.spec.template.spec.containers[*].name}')
+[[ "$OLDC" != *hydra-public* ]] || fail "21 the chart of 0.8.0 has the container hydra-public: the test does not start from the old shape ($OLDC)"
+# a pod count that never reaches zero during the upgrade, sampled in the background
+( while :; do kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-hydra -o json | "${PY[@]}" -c 'import json,sys
+print(sum(1 for p in json.load(sys.stdin)["items"] if not p["metadata"].get("deletionTimestamp") and any(c["type"]=="Ready" and c["status"]=="True" for c in p["status"].get("conditions",[]))))' >> "$W/up-ready" 2>/dev/null; sleep 1; done ) & UPW=$!; echo $UPW >> "$W/pids"
+oaset --wait --timeout 10m || fail "21 the upgrade from the chart of 0.8.0 to this chart was refused or did not finish"
+kubectl -n "$NS" rollout status sts/ambit-hydra --timeout=300s >/dev/null
+kill $UPW 2>/dev/null || true
+NEWC=$(kubectl -n "$NS" get sts ambit-hydra -o jsonpath='{.spec.template.spec.containers[*].name}')
+[[ "$NEWC" == *hydra-public* ]] || fail "21 after the upgrade the Hydra pods have no hydra-public container ($NEWC)"
+[[ $(sort -n "$W/up-ready" | head -1) -ge 1 ]] || fail "21 during the upgrade no Hydra pod was Ready at one moment: $(sort -n "$W/up-ready" | uniq -c | tr '\n' ' ')"
+for h in ambit-hydra-0 ambit-hydra-1; do
+  [[ $(kubectl -n "$NS" get pod $h -o jsonpath='{.spec.containers[*].name}') == *hydra-public* ]] || fail "21 $h was not replaced"
+done
+PODS=($(pubpods)); PA=$(forward "${PODS[0]}")
+IDPP=$(freeport); kubectl -n "$NS" port-forward svc/ambit-oauth-idp "$IDPP:443" >/dev/null 2>&1 & echo $! >> "$W/pids"
+CONP=$(freeport); kubectl -n "$NS" port-forward svc/ambit-oauth-console "$CONP:8085" >/dev/null 2>&1 & echo $! >> "$W/pids"
+wait_for 60 '(exec 3<>"/dev/tcp/127.0.0.1/$IDPP") 2>/dev/null && (exec 3<>"/dev/tcp/127.0.0.1/$CONP") 2>/dev/null' || fail "21 port-forwards"
+wait_for 120 '[[ $(auth "$PA" GET /.well-known/jwks.json) == 200 ]]' || fail "21 the key list is not served after the upgrade"
+flow
+pass "21 the upgrade from the chart of 0.8.0 was accepted in one step, Hydra's pods were replaced with one Ready all the time, and the sign-in flow, tokens and refresh work after it"
 fi
 
 # --- 13 · off again: everything of OAuth goes, the front door stays

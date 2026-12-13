@@ -1,0 +1,204 @@
+package oauth
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+const formType = "application/x-www-form-urlencoded"
+
+func jws(header map[string]any) string {
+	h, _ := json.Marshal(header)
+	return base64.RawURLEncoding.EncodeToString(h) + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"x"}`)) + ".c2ln"
+}
+
+// rawJWS is a compact JWS with the header text as given (not marshalled): for a header that is not valid JSON, or that spells a name oddly.
+func rawJWS(header string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(header)) + ".e30.c2ln"
+}
+
+func (e *env) token(method, path, ctype, body string, hdr map[string]string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	if ctype != "" {
+		r.Header.Set("Content-Type", ctype)
+	}
+	r.Header.Set(ClientAddrHeader, "203.0.113.7")
+	for k, v := range hdr {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	e.handler.ServeHTTP(w, r)
+	return w
+}
+
+// The normal flows pass: the code exchange of a public client, the refresh of a client with a secret, and the revoke of a refresh token and of an
+// access token (a JWT with the header Hydra writes). Hydra gets the body and the query as they came, the client's credentials and the form
+// type, the proto header, and nothing else of the caller's request; the caller gets Hydra's answer as it is.
+func TestTokenFrontPassesTheNormalFlows(t *testing.T) {
+	access := jws(map[string]any{"alg": "RS256", "kid": "k1", "typ": "JWT"})
+	for _, tc := range []struct{ name, path, body, wantBody string }{
+		{"code exchange, public client", "/oauth2/token", "grant_type=authorization_code&client_id=c1&code=ory_ac_abc.def&redirect_uri=https%3A%2F%2Fchatgpt.com%2Fcb&code_verifier=" + strings.Repeat("v", 64), `"access_token":"at"`},
+		{"refresh, client with a secret", "/oauth2/token", "grant_type=refresh_token&refresh_token=ory_rt_abc.def", `"access_token":"at"`},
+		{"revoke a refresh token", "/oauth2/revoke", "token=ory_rt_abc.def&token_type_hint=refresh_token&client_id=c1", ""},
+		{"revoke an access token", "/oauth2/revoke", "token=" + access + "&token_type_hint=access_token&client_id=c1", ""},
+		{"revoke a token with a JWT-looking value that has other header members", "/oauth2/revoke", "token=" + jws(map[string]any{"alg": "RS256", "kid": "k", "typ": "at+jwt", "x5t": "t"}), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			w := e.token("POST", tc.path, formType+"; charset=utf-8", tc.body, map[string]string{"Authorization": "Basic YzE6c2VjcmV0", "Accept": "application/json",
+				"Cookie": "a=b", "Baggage": "k=v", "Traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "X-Forwarded-For": "198.51.100.9"})
+			if w.Code != 200 || !strings.Contains(w.Body.String(), tc.wantBody) {
+				t.Fatalf("got %d %q", w.Code, w.Body.String())
+			}
+			got := e.hydra.lastToken
+			if e.hydra.tokenCalls != 1 || got.Path != tc.path || got.Body != tc.body {
+				t.Errorf("Hydra got %d calls, last %s %q, want 1 call, %s %q", e.hydra.tokenCalls, got.Path, got.Body, tc.path, tc.body)
+			}
+			if got.Header.Get("Authorization") != "Basic YzE6c2VjcmV0" || got.Header.Get("Content-Type") != formType+"; charset=utf-8" || got.Header.Get("X-Forwarded-Proto") != "https" {
+				t.Errorf("Hydra got headers %v", got.Header)
+			}
+			for _, h := range []string{"Cookie", "Baggage", "Traceparent", "X-Forwarded-For", ClientAddrHeader} {
+				if v := got.Header.Get(h); v != "" {
+					t.Errorf("Hydra got %s: %q", h, v)
+				}
+			}
+			if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Pragma") != "no-cache" {
+				t.Errorf("the caller's answer lost Hydra's cache headers: %v", w.Header())
+			}
+		})
+	}
+}
+
+// Hydra's refusals reach the client unchanged: the status, the error body and the challenge for the client's credentials.
+func TestTokenFrontPassesHydrasAnswers(t *testing.T) {
+	for _, status := range []int{400, 401, 500} {
+		e := newEnv(t)
+		e.hydra.tokenStatus = status
+		w := e.token("POST", "/oauth2/token", formType, "grant_type=refresh_token&refresh_token=ory_rt_a.b", nil)
+		want := "invalid_grant"
+		if status == 401 {
+			want = "invalid_client"
+			if w.Header().Get("WWW-Authenticate") == "" {
+				t.Errorf("401: the challenge of Hydra is lost")
+			}
+		}
+		if w.Code != status || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("Hydra %d: the caller got %d %q", status, w.Code, w.Body.String())
+		}
+	}
+}
+
+// What Ambit's clients never use is refused before Hydra sees it, and nothing reaches Hydra. Every refusal is counted and recorded
+// with the reason (area oauth-token) and the caller's address.
+func TestTokenFrontRefusesBeforeHydra(t *testing.T) {
+	big := "token=ory_rt_a.b&padding=" + strings.Repeat("x", tokenBodyMax)
+	for _, tc := range []struct {
+		name, path, ctype, body string
+		status                  int
+		reason                  string
+	}{
+		{"client assertion", "/oauth2/token", formType, "grant_type=authorization_code&client_assertion=" + jws(map[string]any{"alg": "RS256"}), 400, "client-assertion"},
+		{"client assertion type alone", "/oauth2/token", formType, "grant_type=authorization_code&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer", 400, "client-assertion"},
+		{"client assertion on revoke", "/oauth2/revoke", formType, "token=ory_rt_a.b&client_assertion=x", 400, "client-assertion"},
+		{"assertion grant", "/oauth2/token", formType, "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=" + jws(map[string]any{"alg": "RS256"}), 400, "assertion"},
+		{"assertion twice, the second one", "/oauth2/token", formType, "assertion=&assertion=x", 400, "assertion"},
+		{"client assertion in the query", "/oauth2/token?client_assertion=x", formType, "grant_type=refresh_token&refresh_token=ory_rt_a.b", 400, "client-assertion"},
+		{"assertion in the query", "/oauth2/token?assertion=x", formType, "grant_type=refresh_token&refresh_token=ory_rt_a.b", 400, "assertion"},
+		{"revoke: a JWS with a key in its header", "/oauth2/revoke", formType, "token=" + jws(map[string]any{"alg": "RS256", "jwk": map[string]any{"kty": "RSA", "n": "AQAB", "e": "AQAB", "d": "AQAB"}}), 400, "jwk-header"},
+		{"revoke: the member name in capitals", "/oauth2/revoke", formType, "token=" + jws(map[string]any{"alg": "RS256", "JWK": map[string]any{"kty": "RSA"}}), 400, "jwk-header"},
+		{"revoke: the member name escaped in JSON", "/oauth2/revoke", formType, "token=" + rawJWS(`{"alg":"RS256","jwk":{"kty":"RSA"}}`), 400, "jwk-header"},
+		{"revoke: a JWS with a key, in the query", "/oauth2/revoke?token=" + url.QueryEscape(jws(map[string]any{"alg": "RS256", "jwk": map[string]any{"kty": "RSA"}})), formType, "token=ory_rt_a.b", 400, "jwk-header"},
+		{"revoke: a good token first, a bad one second", "/oauth2/revoke", formType, "token=ory_rt_a.b&token=" + jws(map[string]any{"jwk": map[string]any{}}), 400, "jwk-header"},
+		{"revoke: the JSON serialization", "/oauth2/revoke", formType, "token=" + url.QueryEscape(`{"payload":"e30","signatures":[{"protected":"e30","signature":"c2ln"}]}`), 400, "jwk-header"},
+		{"revoke: white space before the JSON serialization", "/oauth2/revoke", formType, "token=" + url.QueryEscape("\n\t {\"payload\":\"e30\"}"), 400, "jwk-header"},
+		{"revoke: a header that is not base64", "/oauth2/revoke", formType, "token=%21%21%21.e30.c2ln", 400, "jwk-header"},
+		{"revoke: a header that is not JSON", "/oauth2/revoke", formType, "token=" + rawJWS("not json"), 400, "jwk-header"},
+		{"revoke: a header that is a JSON list", "/oauth2/revoke", formType, "token=" + rawJWS(`[{"jwk":1}]`), 400, "jwk-header"},
+		{"revoke: padding in the header", "/oauth2/revoke", formType, "token=" + base64.URLEncoding.EncodeToString([]byte(`{"alg":"x","jwk":{}}`)) + ".e30.c2ln", 400, "jwk-header"},
+		{"a body of more than the limit", "/oauth2/revoke", formType, big, 413, "body-size"},
+		{"not a form: JSON", "/oauth2/token", "application/json", `{"grant_type":"refresh_token"}`, 400, "content-type"},
+		{"not a form: no type", "/oauth2/token", "", "grant_type=refresh_token", 400, "content-type"},
+		{"not a form: multipart", "/oauth2/token", "multipart/form-data; boundary=x", "--x--", 400, "content-type"},
+		{"a form that cannot be read", "/oauth2/token", formType, "grant_type=%zz", 400, "bad-form"},
+		{"a semicolon in the form", "/oauth2/token", formType, "grant_type=refresh_token;client_assertion=x", 400, "bad-form"},
+		{"a query that cannot be read", "/oauth2/token?a=%zz", formType, "grant_type=refresh_token", 400, "bad-form"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			got := e.records()
+			w := e.token("POST", tc.path, tc.ctype, tc.body, nil)
+			if w.Code != tc.status || !strings.Contains(w.Body.String(), `"error":"invalid_request"`) {
+				t.Fatalf("got %d %q, want %d invalid_request", w.Code, w.Body.String(), tc.status)
+			}
+			if e.hydra.tokenCalls != 0 {
+				t.Errorf("Hydra got %d calls: the request was not refused before it", e.hydra.tokenCalls)
+			}
+			wantRecord(t, got, map[string]string{"ambit.refusal.area": "oauth-token", "ambit.refusal": tc.reason, "ambit.refusal.source": "203.0.113.7"})
+			for _, v := range (*got)[0] { // reasons and addresses only: nothing of the request
+				if strings.Contains(v, "client_assertion") || strings.Contains(v, "eyJ") {
+					t.Errorf("the record repeats the request: %v", (*got)[0])
+				}
+			}
+		})
+	}
+}
+
+// A body at the limit passes; the limit is on the body, so a big header or query is Gateway business.
+func TestTokenFrontBodyLimit(t *testing.T) {
+	e := newEnv(t)
+	body := "token=ory_rt_a.b&padding=" + strings.Repeat("x", tokenBodyMax-len("token=ory_rt_a.b&padding="))
+	if len(body) != tokenBodyMax {
+		t.Fatal(len(body))
+	}
+	if w := e.token("POST", "/oauth2/revoke", formType, body, nil); w.Code != 200 || e.hydra.tokenCalls != 1 {
+		t.Errorf("a body of exactly the limit: %d, Hydra calls %d", w.Code, e.hydra.tokenCalls)
+	}
+}
+
+// Only POST has a route here, and Hydra's other paths stay unrouted.
+func TestTokenFrontOnlyPostsToTheTwoPaths(t *testing.T) {
+	e := newEnv(t)
+	for _, tc := range []struct{ method, path string }{{"GET", "/oauth2/token"}, {"PUT", "/oauth2/revoke"}, {"POST", "/oauth2/introspect"}, {"POST", "/oauth2/token/"}, {"POST", "/oauth2/register"}} {
+		if w := e.token(tc.method, tc.path, formType, "token=x", nil); w.Code != 404 && w.Code != 405 {
+			t.Errorf("%s %s: %d", tc.method, tc.path, w.Code)
+		}
+	}
+	if e.hydra.tokenCalls != 0 {
+		t.Errorf("Hydra got %d calls", e.hydra.tokenCalls)
+	}
+}
+
+func TestTokenFrontHydraDown(t *testing.T) {
+	e := newEnv(t)
+	e.hsrv.Close()
+	w := e.token("POST", "/oauth2/token", formType, "grant_type=refresh_token&refresh_token=ory_rt_a.b", nil)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "temporarily_unavailable") {
+		t.Errorf("got %d %q", w.Code, w.Body.String())
+	}
+}
+
+// The JWS check on its own: what Hydra issues passes; what carries a key, or what a parser could read differently, does not.
+func TestJWSWithKey(t *testing.T) {
+	for tok, want := range map[string]bool{
+		"":               false,
+		"ory_rt_abc.def": false,
+		"ory_at_abc":     false,
+		"a.b.c.d.e":      false, // five parts: a JWE, which a signed-token parser refuses at once
+		jws(map[string]any{"alg": "RS256", "kid": "k", "typ": "JWT"}): false,
+		jws(map[string]any{"alg": "RS256", "jwk": nil}):               true,
+		jws(map[string]any{"alg": "RS256", "Jwk": 1}):                 true,
+		" " + jws(map[string]any{"alg": "RS256", "jwk": 1}):           true,
+		"{}":     true,
+		" \r\n{": true,
+		"a.b.c":  true, // the header is not base64 of JSON
+	} {
+		if got := jwsWithKey(tok); got != want {
+			t.Errorf("jwsWithKey(%.40q) = %v, want %v", tok, got, want)
+		}
+	}
+}

@@ -114,6 +114,9 @@ func (s *Server) Public() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /.well-known/oauth-authorization-server", s.limited(BucketDiscovery, s.metadata))
 	mux.Handle("GET /oauth2/auth", s.limited(BucketSignIn, s.authorize))
+	// The Gateway counts these two in its own bucket (the token bucket) before the request comes here.
+	mux.HandleFunc("POST /oauth2/token", s.tokenFront)
+	mux.HandleFunc("POST /oauth2/revoke", s.tokenFront)
 	mux.Handle("GET /login", s.limited(BucketSignIn, s.login))
 	mux.Handle("GET /callback", s.limited(BucketSignIn, s.callback))
 	mux.Handle("GET /consent", s.limited(BucketSignIn, s.consentPage))
@@ -333,6 +336,10 @@ func (s *Server) checkAuthorize(q url.Values) (string, string) {
 	}
 	if q.Has("request") || q.Has("request_uri") {
 		return "request_object", "request objects are not supported"
+	}
+	if q.Has("id_token_hint") {
+		// Ambit's platforms never send it, and Hydra would parse it as a JWT before it checks anything else.
+		return "id_token_hint", "id_token_hint is not supported"
 	}
 	switch {
 	case q.Get("response_type") != "code":

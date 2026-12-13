@@ -83,7 +83,13 @@ form does not offer them):
 - `env` is a list of variables. Each has a `name` and either an inline `value` or a `secretKeyRef` (`name` and `key`
   of a Secret in Ambit's namespace). Put a secret value only in a Secret. A Secret key becomes the variable; two
   variables cannot use the same Secret (use one Secret for each). Names that ToolHive sets (`TOOLHIVE_*`,
-  `MCP_TRANSPORT`, `MCP_PORT`, `FASTMCP_PORT`, `MCP_HOST`) are refused. At most 16 variables.
+  `MCP_TRANSPORT`, `MCP_PORT`, `FASTMCP_PORT`, `MCP_HOST`) are refused. At most 16 variables. A variable may not take its value from a
+  Secret that Ambit uses itself: the Secrets that Ambit makes (`ambit-console-keys`, `ambit-initial-admin`, `ambit-clickhouse`,
+  `ambit-router-credentials`, `ambit-dex-config`, `kgateway-xds-cert`, and the names that start with `ambit-capture-`, `ambit-conn-`,
+  `ambit-llm-`, `ambit-key-`, `ambit-sso-` or `sh.helm.release.v1.`) and every Secret that your values name (certificates,
+  database passwords, the OAuth Secrets, the GitOps key, the notification address). Approving such a request is refused (field
+  `env`), and a `Server` that names one is not started: its `Ready` condition says `SecretRefused`. Copy the value into a Secret with
+  another name and use that one.
 - `args` are passed to the container after the image's own command. At most 32.
 
 To list the tools of the server and to bind the Connection to it, set the Connection's `serverURL` to the address of

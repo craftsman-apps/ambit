@@ -135,6 +135,17 @@ No value changes. The upgrade changes the chart's admission policy `ambit-mcpser
 - **The pod template of an MCP server's StatefulSet must carry `toolhive: "true"`** when the proxy account of the server writes it (`ambit-mcpserver-proxy-accounts`). ToolHive sets the label on every server it starts, so servers that Ambit starts are not affected. A StatefulSet that you made yourself without the label, and that a proxy account changes, is refused until the new template has it.
 - **Approving a request checks the server name rule again.** A request that was made before the upgrade, or with kubectl, for a server that runs from an image with `streamable-http` or `sse` and has a name that ends in `-proxy` or `-headless` is refused at approval (field `serverName`). The request cannot be changed: deny it, and ask the requester to make a new request under another name. See [Servers with a name that ends in -proxy or -headless](#servers-with-a-name-that-ends-in--proxy-or--headless).
 
+- **A `Server` whose environment takes a value from a Secret that Ambit uses itself stops on upgrade.** `ambit-controller` removes its
+  `MCPServer` (its pods stop) and its network policy, and its `Ready` condition says `SecretRefused` with the name of the Secret. The
+  list is in [Presets](presets.md#run-a-server-from-an-image): the Secrets that Ambit makes (such as `ambit-console-keys` or the names
+  that start with `ambit-capture-`) and every Secret that your values name (certificates, database passwords, the OAuth Secrets, the
+  GitOps key, the notification address). The chart passes the names from your values to the console and the controller in
+  `AMBIT_OWN_SECRETS`. **Before the upgrade, find such servers** with one command and compare the names it prints with that list:
+  `kubectl -n ambit-system get servers.ambitproject.dev -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.env[*].secretKeyRef.name}{"\n"}{end}'`.
+  **To fix one:** copy the value into a Secret with another name (a Secret of your own, such as `crm-token`), change `spec.env` of the
+  `Server` to that Secret (or remove its file from Git and add it again), and the server starts again. A request that waits for an
+  approver and names such a Secret is refused at approval (field `env`): deny it, and ask for the server again with another Secret.
+
 `helm rollback` to the previous release works and loses nothing.
 
 ## To the release with a tighter namespace policy (0.8.0)

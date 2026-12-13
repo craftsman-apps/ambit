@@ -196,6 +196,36 @@ func TestAdmissionFencesCapture(t *testing.T) {
 	if err := controller.Create(ctx, secret("", "other-")); err != nil {
 		t.Errorf("an unrelated Secret made with generateName was fenced: %v", err)
 	}
+	// The state of the windows (ambit-capture-state) is written by the controller only; the console's service account can write other
+	// ConfigMaps in the namespace, and this is what stops it here (#859). A delete is open: a missing state means "not confirmed".
+	const stateMsg = "only the Ambit controller may write ambit-capture-state"
+	state := func() *corev1.ConfigMap {
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ambit-capture-state", Namespace: admNS}, Data: map[string]string{"state": "{}"}}
+	}
+	for who, c := range map[string]client.Client{"the console": console, "the console without a pod name": noPod, "ambit-capture": capSvc} {
+		if err := c.Create(ctx, state()); !refused(err, stateMsg) {
+			t.Errorf("%s created the state of the windows: %v", who, err)
+		}
+	}
+	if err := controller.Create(ctx, state()); err != nil {
+		t.Fatalf("the controller cannot create the state of the windows: %v", err)
+	}
+	changed := state()
+	changed.Data = map[string]string{"state": `{"capturing":["cw-x"]}`}
+	for who, c := range map[string]client.Client{"the console": console, "the console without a pod name": noPod, "ambit-capture": capSvc} {
+		if err := c.Update(ctx, changed.DeepCopy()); !refused(err, stateMsg) {
+			t.Errorf("%s changed the state of the windows: %v", who, err)
+		}
+	}
+	if err := controller.Update(ctx, changed.DeepCopy()); err != nil {
+		t.Errorf("the controller cannot change the state of the windows: %v", err)
+	}
+	if err := console.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ambit-capture-state-other", Namespace: admNS}}); err != nil {
+		t.Errorf("a ConfigMap with another name was fenced: %v", err)
+	}
+	if err := console.Delete(ctx, state()); err != nil {
+		t.Errorf("a delete of the state of the windows is refused: %v", err)
+	}
 	// Namespace deletion removes objects by collection (no object name in the request): the fence must not stand in its way.
 	if err := cleanup.DeleteAllOf(ctx, &corev1.Secret{}, client.InNamespace(admNS)); err != nil {
 		t.Errorf("namespace cleanup cannot delete Secrets by collection: %v", err)

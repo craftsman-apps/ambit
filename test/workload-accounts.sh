@@ -323,8 +323,9 @@ YAML
   local sk="may take only the Secret keys that its MCPServer names" sx="$NS:wa-sec-proxy-runner"
   local sts_env='s|containers: \[{ name: c,|containers: [{ name: c, env: [{ name: X, valueFrom: { secretKeyRef: { name: wa-sec-other, key: k } } }],|'
   refused "$t: the proxy account of wa-sec: a Secret key that its MCPServer does not name" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed "$sts_env")"
-  # no MCPServer of this name: the Secrets policy has no parameter and allows it, and the proxy policy refuses the Secret of Ambit
-  refused "$t: the proxy account of wa-ghost (no MCPServer): a Secret of Ambit" "may not use a Secret that Ambit uses itself" as "$NS:wa-ghost-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-ghost wa-ghost-sa | sed "${sts_env//wa-sec-other/ambit-console-keys}")"
+  # Policy 5 (a Secret of Ambit) and policy 6 (a Secret key that the MCPServer does not name) both refuse this; the API server reports one
+  # of them. test/chart.sh and the envtest in internal/console check the message of policy 5 on its own.
+  refused "$t: the proxy account of wa-sec: a Secret of Ambit" "denied request" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed "${sts_env//wa-sec-other/ambit-console-keys}")"
   refused "$t: the proxy account of wa-sec: all keys of a Secret" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed 's|containers: \[{ name: c,|containers: [{ name: c, envFrom: [{ secretRef: { name: wa-sec-token } }],|')"
   refused "$t: the proxy account of wa-sec: a Secret volume" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, secret: { secretName: wa-sec-token } }], containers:|')"
   refused "$t: the proxy account of wa-sec: a CSI volume" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, csi: { driver: secrets-store.csi.k8s.io } }], containers:|')"

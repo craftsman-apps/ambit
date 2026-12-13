@@ -131,9 +131,19 @@ evidence:
 
 A receiver that is a collector, as an example (`otlp` receiver with a `debug` or a file exporter): set `endpoint: otel-receiver.monitoring.svc:4317`, `tls.insecure: true` inside your own network, or give it a certificate and set `tls.caSecret`.
 
+**The header Secret and the CA Secret must exist and stay valid.** Create them before you install or restart the collector, and check them when you change them. What a bad setting does:
+
+| Setting | What happens | Does it stop the path to ClickHouse? |
+|---|---|---|
+| `endpoint` with `grpc` that is not `host:port` with a port number (for example `siem.example.com` or `siem.example.com:abc`) | Helm refuses the install or upgrade and names the value. IPv6 is written as `[::1]:4317` | No: nothing is installed |
+| A header Secret (or its key) that does not exist | The collector starts without the header. The receiver refuses the records, so the export fails and is counted in `otelcol_exporter_send_failed_log_records_total` (with `alerts.enabled`, the alert `AmbitAuditLogsDropped` fires). ClickHouse gets every record | No |
+| A CA Secret (`tls.caSecret`) that does not exist, or whose `ca.crt` is not a valid PEM file | The collector cannot start its export and **does not start at all**, so the path to ClickHouse stops too. A collector has no setting that skips one failed exporter | **Yes**: until you fix the Secret and restart the collector, the gateway sees failed sends and no audit record is written |
+
+So check `tls.caSecret` first (`kubectl get secret siem-ca -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -noout -subject`). If the collector stops after a change, read `kubectl logs deploy/ambit-otel-collector` (the error names the export). The test `test/collector-export.sh` runs both cases (a missing header Secret and a CA file that is not PEM).
+
 ### The fields that are sent
 
-These are all the fields. **The list is a contract:** a field is added only with a note in the changelog and in this table. The record body is never sent, and neither are the attributes of the scope. Which fields a record has depends on its kind (`ambit.kind`): the gateway's record of a call, the guard's records, the refusal records of the console and the sign-in service, the access snapshot and the app approval records. See [Where the evidence is](compliance.md#where-the-evidence-is) for each kind.
+These are all the fields: the attributes in the tables below, and the other fields of a record in [The other fields of a record](#the-other-fields-of-a-record). **The list is a contract:** a field is added only with a note in the changelog and in these tables. The record body is never sent, and neither are the attributes of the scope. A value under one of these names is a string, a number or a boolean; `jwt.groups` and `ambit.promptGuard` may also be a list of strings. Any other value under a name (a map, bytes, a list of anything else, or a list under another name) is removed, so a later version of a sender cannot send nested content under an allowed name. Which fields a record has depends on its kind (`ambit.kind`): the gateway's record of a call, the guard's records, the refusal records of the console and the sign-in service, the access snapshot and the app approval records. See [Where the evidence is](compliance.md#where-the-evidence-is) for each kind.
 
 | Field | What it holds |
 |---|---|
@@ -212,7 +222,7 @@ These are all the fields. **The list is a contract:** a field is added only with
 | `ambit.app.pull_request` | The pull request of a GitOps approval |
 | `ambit.app.tools` | The tools approved (a JSON array) |
 | `ambit.app.dropped_approvals` | How many old approvals were dropped |
-| `ambit.app.refused_reason` | The reason code of a refused attempt |
+| `ambit.app.refused_reason` | Why the console refused an attempt: a fixed sentence, not a code (for example `role viewer may not add servers directly`). It can name a person or a role |
 | `ambit.test.action` | Console test record: the action |
 | `ambit.test.created` | Whether a test key was made |
 | `ambit.test.key_deleted` | Whether it was deleted |
@@ -229,10 +239,26 @@ The resource attributes that are sent (every other resource attribute is removed
 | `service.name` | The sender (`ambit-guard` and so on, or the gateway) |
 | `service.namespace` | Its namespace |
 
+### The other fields of a record
+
+A record has fields that are not attributes. These are sent, and they hold numbers and IDs only:
+
+| Field | What it holds |
+|---|---|
+| `time_unix_nano` | When the event happened |
+| `observed_time_unix_nano` | When the collector saw it |
+| `severity_number` | The severity as a number |
+| `trace_id` | The trace ID (16 bytes), when the sender has one |
+| `span_id` | The span ID (8 bytes), when the sender has one |
+| `flags` | The trace flags |
+
+These fields can hold text, so the export empties them: the severity text (`severity_text`), the event name (`event_name`), the name, version and schema URL of the scope, the schema URL of the resource, and the counts of dropped attributes. The test `test/collector-export.sh` sets every field of the OTLP messages and fails when a field arrives that this table does not list.
+
 ### What is never sent
 
 - Prompts, answers, tool arguments and tool results. They are not in the audit records at all.
 - Any field that is not in the table above, at any level: the record, the resource, the scope and the body. This includes fields that hold text a person or the gateway wrote: the error text (`error`), the URL path (`url.path`), the reason text of a router (`ambit.routeReason`), the comment and the address of an app request (`ambit.app.comment`, `ambit.app.url`: an address can hold a path or credentials) and the first characters of an invalid key (`ambit.key_prefix`).
+- The text fields of a record: the severity text, the event name, the name, version and schema URL of the scope, and the schema URL of the resource (see [The other fields of a record](#the-other-fields-of-a-record)).
 - The mark that a call was inside a capture window. It is for admins: it is not sent in this export. The Audit log ZIP of the [evidence export](compliance.md#evidence-exports) (admins only) has it as the column `capture_window` of `calls.csv` (the name of the window that covered the call), together with the hashed client session (`session`). `capture_window` is not the `captured` of the Sessions pages, which says that a session has stored content now.
 - Raw session IDs: the session fields are hashes (see [Session fields in the record](#session-fields-in-the-record)).
 

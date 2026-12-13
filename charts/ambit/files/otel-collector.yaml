@@ -84,10 +84,14 @@ processors:
           {{- end }}
 {{- if include "ambit.export.enabled" . }}
   {{- $f := .Files.Get "files/otel-export-fields.yaml" | fromYaml }}
+  {{- /* The JSON text of a list of strings, as an OTTL string (the backslashes are doubled once more for OTTL). */}}
+  {{- $listRe := `^\\[(\"([^\"\\\\]|\\\\.)*\"(,\"([^\"\\\\]|\\\\.)*\")*)?\\]$` }}
   # The allow-list of evidence.export.otlp (files/otel-export-fields.yaml, docs/audit.md): of the copy that is exported, every
-  # attribute not named is removed, at every level: the record, the resource and the scope. The body is emptied. ClickHouse gets
-  # its records from the other pipeline and is not changed. error_mode propagate: a statement that fails drops the batch from the
-  # export (never sends it unfiltered).
+  # attribute not named is removed, at every level: the record, the resource and the scope. The body is emptied, and so are the other
+  # fields that can hold text (the severity text, the event name, the names and schema URLs of the scope and the resource, the counts
+  # of dropped attributes). The time, the severity number, the trace and span IDs and the flags stay (docs/audit.md, "The other fields
+  # of a record"). ClickHouse gets its records from the other pipeline and is not changed. error_mode propagate: a statement that
+  # fails drops the batch from the export (never sends it unfiltered).
   transform/export:
     error_mode: propagate
     # The resource and scope groups run for every resource and scope, also one that holds no log record.
@@ -95,19 +99,36 @@ processors:
       - context: resource
         statements:
           - keep_keys(resource.attributes, {{ toJson $f.resource }})
+          # keep_keys looks at the top level only: under an allowed name only a string, a number or a boolean stays (a map, bytes or a list could hold anything).
           {{- range $k := $f.resource }}
-          - 'delete_key(resource.attributes, "{{ $k }}") where IsMap(resource.attributes["{{ $k }}"])'
+          - 'delete_key(resource.attributes, "{{ $k }}") where not ({{ include "ambit.export.scalar" (printf "resource.attributes[\"%s\"]" $k) }})'
           {{- end }}
+          - set(resource.schema_url, "")
+          - set(resource.dropped_attributes_count, 0)
       - context: scope
         statements:
           - keep_keys(scope.attributes, [])
+          - set(scope.name, "")
+          - set(scope.version, "")
+          - set(scope.schema_url, "")
+          - set(scope.dropped_attributes_count, 0)
       - context: log
         statements:
           - keep_keys(log.attributes, {{ toJson $f.attributes }})
-          # keep_keys looks at the top level only: a value that is a map could hold anything under an allowed name, so it is removed.
+          # A list is kept only under a name of the lists key, and only as a list of strings (the pattern is the JSON text of such a list; an
+          # element that is bytes is written as text by the second statement). Every other name: a string, a number or a boolean only.
           {{- range $k := $f.attributes }}
-          - 'delete_key(log.attributes, "{{ $k }}") where IsMap(log.attributes["{{ $k }}"])'
+          {{- $v := printf "log.attributes[\"%s\"]" $k }}
+          {{- if has $k $f.lists }}
+          - 'delete_key(log.attributes, "{{ $k }}") where not ({{ include "ambit.export.scalar" $v }} or (IsList({{ $v }}) and IsMatch(String({{ $v }}), "{{ $listRe }}")))'
+          - 'set({{ $v }}, ParseJSON(String({{ $v }}))) where IsList({{ $v }})'
+          {{- else }}
+          - 'delete_key(log.attributes, "{{ $k }}") where not ({{ include "ambit.export.scalar" $v }})'
           {{- end }}
+          {{- end }}
+          - set(log.severity_text, "")
+          - set(log.event_name, "")
+          - set(log.dropped_attributes_count, 0)
           - set(log.body, "")
   # Starts to refuse the export copy at 50% of the container's memory as heap (the main limiter: 55%), to lower the risk that a full
   # export queue makes the main memory_limiter refuse the gateway's records. It does not guarantee it: both sample once a second.

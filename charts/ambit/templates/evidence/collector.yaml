@@ -4,6 +4,11 @@
 {{- if and (hasPrefix "http://" (lower (.endpoint | toString))) (not .tls.insecure) }}{{ fail "evidence.export.otlp.endpoint uses http:// : set evidence.export.otlp.tls.insecure=true or use https://" }}{{ end }}
 {{- if and (eq .protocol "grpc") (contains "://" (.endpoint | toString)) }}{{ fail "evidence.export.otlp.endpoint with protocol grpc is host:port, without http:// or https://" }}{{ end }}
 {{- if not .endpoint }}{{ fail "evidence.export.otlp.enabled needs evidence.export.otlp.endpoint" }}{{ end }}
+{{- /* A gRPC endpoint without a port makes the collector refuse its configuration, and the path to ClickHouse stops with it. The pattern is a host name, an IPv4 address or a bracketed IPv6 address, then a port from 1 to 65535. */}}
+{{- if and (eq .protocol "grpc") .endpoint (not (contains "://" (.endpoint | toString))) }}
+{{- $ep := .endpoint | toString }}
+{{- if or (not (regexMatch `^([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\]):[0-9]{1,5}$` $ep)) (gt (regexFind "[0-9]+$" $ep | atoi) 65535) (eq (regexFind "[0-9]+$" $ep | atoi) 0) }}{{ fail (printf "evidence.export.otlp.endpoint with protocol grpc must be host:port with a numeric port from 1 to 65535 (for example siem.example.com:4317 or [::1]:4317), not %q" $ep) }}{{ end }}
+{{- end }}
 {{- end }}{{ end }}
 {{- if .Values.evidence.enabled }}
 {{- $config := tpl (.Files.Get "files/otel-collector.yaml") . }}
@@ -39,10 +44,12 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ include "ambit.clickhouse.passwordSecret" . }}, key: password } }
             {{- if include "ambit.export.enabled" . }}
             {{- with .Values.evidence.export.otlp }}
-            # Header values come from Secrets that already exist; the config file holds only the variable name.
+            # Header values come from Secrets that already exist; the config file holds only the variable name. optional: a Secret that is
+            # missing must not keep the pod from starting (the path to ClickHouse would stop): the header is then empty, the receiver
+            # refuses the export, and the failed export is counted (docs/audit.md).
             {{- range $i, $h := .headers }}
             - name: AMBIT_EXPORT_HEADER_{{ $i }}
-              valueFrom: { secretKeyRef: { name: {{ $h.secret | quote }}, key: {{ $h.key | quote }} } }
+              valueFrom: { secretKeyRef: { name: {{ $h.secret | quote }}, key: {{ $h.key | quote }}, optional: true } }
             {{- end }}
             {{- end }}
             {{- end }}

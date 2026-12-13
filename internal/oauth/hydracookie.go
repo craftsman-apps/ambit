@@ -97,12 +97,23 @@ func renameHydraCSRF(set []string, tag string, now time.Time) []string {
 	return out
 }
 
-// ownCSRF are the names of this sign-in's CSRF cookies in the request. Hydra checks them but does not remove them, so the front
-// removes them when the sign-in ends (the answer goes back to the platform).
-func ownCSRF(r *http.Request, tag string) []string {
+// usedCSRF are the names of this sign-in's CSRF cookie that Hydra checks in this request: the login cookie on the return from
+// the login step (login_verifier), the consent cookie on the return from the consent step (consent_verifier). Hydra does not
+// remove them, so the front does, after Hydra's answer. Only the one just checked: two tabs of the same link share a tag, and the
+// other tab may still need its cookie of the other step.
+func usedCSRF(r *http.Request, q url.Values, tag string) []string {
+	base := ""
+	switch {
+	case q.Has("login_verifier"):
+		base = hydraCSRF[0]
+	case q.Has("consent_verifier"):
+		base = hydraCSRF[1]
+	default:
+		return nil
+	}
 	var out []string
 	for _, c := range r.Cookies() {
-		if _, t, ok := strings.Cut(c.Name, csrfTagSep); ok && t == tag && isHydraCSRF(c.Name) {
+		if n, t, ok := strings.Cut(c.Name, csrfTagSep); ok && t == tag && strings.HasPrefix(n, base) {
 			out = append(out, c.Name)
 		}
 	}

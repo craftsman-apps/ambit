@@ -239,12 +239,12 @@ probe() { # probe NAME [label=value ...]: a pod that can run Python, with the gi
   kubectl -n "${PROBE_NS:-$NS}" delete pod "$n" --ignore-not-found --wait=true >/dev/null 2>&1 || true
   kubectl -n "${PROBE_NS:-$NS}" run "$n" --image="$PYI" --restart=Never --labels="$(IFS=,; echo "ambitproject.dev/oauth-test=true${*:+,$*}")" ${PROBE_ARGS:-} --command -- sleep 600 >/dev/null
 }
-reach() { # reach POD URL [TOKEN_FILE]: prints the HTTP status, or "no" (no connection within 4 s). With TOKEN_FILE (in the pod): sent as a bearer token.
+reach() { # reach POD URL [TOKEN_FILE]: prints the HTTP status, or "no" (no connection within 4 s), or "exec-failed". With TOKEN_FILE (in the pod): sent as a bearer token.
   kubectl -n "${PROBE_NS:-$NS}" exec "$1" -- python -c 'import sys,urllib.request,urllib.error
 h={"Authorization":"Bearer "+open(sys.argv[2]).read().strip()} if len(sys.argv)>2 else {}
 try: print(urllib.request.urlopen(urllib.request.Request(sys.argv[1],headers=h), timeout=4).status)
 except urllib.error.HTTPError as e: print(e.code)
-except Exception as e: print("no")' "$2" ${3:+"$3"} 2>/dev/null || echo no
+except Exception as e: print("no")' "$2" ${3:+"$3"} 2>/dev/null || echo exec-failed
 }
 HPUB=http://ambit-hydra-public:4444/health/ready; HADM=http://ambit-hydra-admin:4445/health/ready; HKEYS=http://ambit-hydra-admin:4445/admin/keys/hydra.jwt.access-token
 probe np-other; probe np-auth app.kubernetes.io/name=ambit-auth; probe np-gw gateway.networking.k8s.io/gateway-name=ambit-public
@@ -268,7 +268,6 @@ for p in np-auth np-console; do
 done
 [[ $(reach np-auth-sa "$HKEYS" /var/run/secrets/kubernetes.io/serviceaccount/token) == 401 ]] || fail "3 ambit-auth's account with a token for the API server must get 401 on the admin API"
 # From the node: Hydra's admin API is not on the pod's address (only on its loopback), and the proxy asks for the token.
-# first the proxy port: its 401 shows that the probe works (a failed exec would also print "no")
 c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4445/admin/keys/hydra.jwt.access-token"); [[ "$c" == 401 ]] || fail "3 the admin port from the node, without a token: $c, want 401"
 c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4446/health/ready"); [[ "$c" == no ]] || fail "3 Hydra's admin API answers on the pod address from the node: $c"
 kubectl -n "$NS" delete pod -l "$L" --wait=false >/dev/null; kubectl -n kube-system delete pod np-host --wait=false >/dev/null

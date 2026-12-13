@@ -31,6 +31,18 @@ When you press **Start capture** (or open content for the first time), the conso
 
 After a sign-in, reading content opens a **grant of 15 minutes**, tied to your session. Signing out, a revoked session, or a restart of the console ends it.
 
+## Who can see capture
+
+Only admins can see that capture is on. Everyone else sees nothing of it.
+
+- **Windows.** The page **Settings → Content capture** and the whole `/api/capture` interface are for admins. An approver or a viewer does not get the menu entry; if they open the address, the page says "Only admins can see content capture." and the API answers 403. The people who are captured are not told ([Who is told](#who-is-told)).
+- **The capture mark.** The **Content captured** mark on a session or a step is shown on the pages **Evidence → Sessions** and the session replay. Both are admin-only (the menu section **Evidence** and the API behind it are for admins), so a person who is not an admin never sees the mark.
+- **Content.** Reading and downloading content is admin-only too, and needs the fresh sign-in described above.
+
+## Roles and group changes
+
+The role of a console session is fixed when the person signs in. If their groups change (for example in your identity provider or through SCIM), the new role applies from their **next sign-in**, at most `console.sessionHours` later (default 1). Until then, the old role stays in force on every console route, capture included: an admin who was removed from the admin group can still start a window, read and download content until the session ends. To remove the rights at once, offboard the person ([Compliance](../compliance.md)).
+
 ## Start a window
 
 1. Open **Settings → Content capture**.

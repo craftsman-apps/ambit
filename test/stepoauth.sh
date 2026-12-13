@@ -187,10 +187,10 @@ done
 # (internal/oauth/tokenfront.go), and every refusal is a line in that container's log (and a record, with the collector) that names the
 # reason and the client, never the assertion or the token.
 JWKHEAD=$(printf '{"alg":"RS256","jwk":{"kty":"RSA","n":"AQAB","e":"AQAB"}}' | openssl base64 -A | tr '+/' '-_' | tr -d '=').e30.c2ln
-for t in "/oauth2/token|client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer&client_assertion=$JWKHEAD&grant_type=authorization_code&client_id=front-test" \
-         "/oauth2/token|grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=$JWKHEAD&client_id=front-test" \
-         "/oauth2/revoke|client_assertion=$JWKHEAD&token=x&client_id=front-test" \
-         "/oauth2/revoke|token=$JWKHEAD&client_id=front-test" "/oauth2/revoke|token=ory_rt_made-up.x&token=$JWKHEAD&client_id=front-test"; do
+for t in "/oauth2/token|client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer&client_assertion=$JWKHEAD&grant_type=authorization_code&client_id=0b1c2d3e-aaaa-bbbb-cccc-1234567890ab" \
+         "/oauth2/token|grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=$JWKHEAD&client_id=0b1c2d3e-aaaa-bbbb-cccc-1234567890ab" \
+         "/oauth2/revoke|client_assertion=$JWKHEAD&token=x&client_id=0b1c2d3e-aaaa-bbbb-cccc-1234567890ab" \
+         "/oauth2/revoke|token=$JWKHEAD&client_id=0b1c2d3e-aaaa-bbbb-cccc-1234567890ab" "/oauth2/revoke|token=ory_rt_made-up.x&token=$JWKHEAD&client_id=0b1c2d3e-aaaa-bbbb-cccc-1234567890ab"; do
   p=${t%%|*}; b=${t#*|}
   c=$(auth "$PA" POST "$p" --data-raw "$b"); grep -q '"error":"invalid_request"' "$W/au" && [[ "$c" == 400 ]] || fail "2 POST $p with a client assertion, an assertion or a key in the token header: HTTP $c $(head -c 200 "$W/au")"
 done
@@ -199,7 +199,7 @@ head -c 40000 /dev/zero | tr '\0' x > "$W/big"
 c=$(auth "$PA" POST /oauth2/revoke --data-urlencode "token@$W/big"); [[ "$c" == 413 ]] || fail "2 POST /oauth2/revoke with a body of 40 KB: HTTP $c, want 413"
 c=$(auth "$PA" POST /oauth2/token --data-raw "grant_type=refresh_token&refresh_token=ory_rt_made-up.x&client_id=nobody"); [[ "$c" == 400 || "$c" == 401 ]] && grep -q '"error"' "$W/au" || fail "2 POST /oauth2/token with an unknown client: HTTP $c, want Hydra's error: $(head -c 200 "$W/au")"
 FRONTLOG=$(for h in ambit-hydra-0 ambit-hydra-1; do kubectl -n "$NS" logs "$h" -c hydra-public 2>/dev/null; done)
-grep -q 'oauth-token' <<<"$FRONTLOG" && grep -q 'client-assertion' <<<"$FRONTLOG" && grep -q 'jwk-header' <<<"$FRONTLOG" && grep -q 'front-test' <<<"$FRONTLOG" || fail "2 the refusals of the front are not in the log of hydra-public with the area, the reason and the client"
+grep -q 'oauth-token' <<<"$FRONTLOG" && grep -q 'client-assertion' <<<"$FRONTLOG" && grep -q 'jwk-header' <<<"$FRONTLOG" && grep -q '0b1c2d3e-aaaa-bbbb-cccc-1234567890ab' <<<"$FRONTLOG" || fail "2 the refusals of the front are not in the log of hydra-public with the area, the reason and the client"
 ! grep -q 'eyJ\|ory_rt_made-up' <<<"$FRONTLOG" || fail "2 the log of hydra-public repeats a refused assertion or token"
 for p in /oauth2/register /.well-known/openid-configuration /userinfo /oauth2/device/auth /oauth2/device/verify /oauth2/sessions/logout /oauth2/fallbacks/error \
          /oauth2/fallbacks/consent /admin/keys/hydra.jwt.access-token /admin/clients /health/ready /health/alive /version /metrics/prometheus / /mcp /hooks/token /internal/stop /metrics /healthz \
@@ -297,7 +297,7 @@ done
 [[ $(reach np-auth "http://ambit-hydra-public:4443/health/ready") == no ]] || fail "3 Hydra's public API answers on port 4443 from ambit-auth's pod, past the front"
 # The front is reached on the Service: it refuses a client assertion for a caller inside the cluster too, and passes the health and key set endpoints
 c=$(kubectl -n "$NS" exec np-auth -- python -c 'import urllib.request,urllib.error
-r=urllib.request.Request("http://ambit-hydra-public:4444/oauth2/token",data=b"grant_type=authorization_code&client_assertion=x&client_id=front-test",headers={"Content-Type":"application/x-www-form-urlencoded"})
+r=urllib.request.Request("http://ambit-hydra-public:4444/oauth2/token",data=b"grant_type=authorization_code&client_assertion=x&client_id=0b1c2d3e-aaaa-bbbb-cccc-1234567890ab",headers={"Content-Type":"application/x-www-form-urlencoded"})
 try: print(urllib.request.urlopen(r,timeout=4).status)
 except urllib.error.HTTPError as e: print(e.code)' 2>/dev/null || echo exec-failed)
 [[ "$c" == 400 ]] || fail "3 a client assertion sent to the Service ambit-hydra-public:4444 from inside the cluster: $c, want 400 from the front"

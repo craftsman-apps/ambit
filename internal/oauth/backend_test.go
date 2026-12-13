@@ -133,3 +133,16 @@ func TestConsoleCallsShareOneConnection(t *testing.T) {
 		t.Fatalf("%d requests on %d connections: the calls must share one connection (each new one is a new DNS lookup)", requests.Load(), conns.Load())
 	}
 }
+
+func TestConsoleCallFollowsNoRedirect(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Redirect(w, r, "http://ambit-console.invalid/internal/oauth/v1/agents", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(srv.Close)
+	c := &ConsoleBackend{Base: srv.URL, TokenFile: consoleTokenFile(t)} // the shared client
+	if _, err := c.CreateAgent(context.Background(), AgentInput{Owner: "alice@acme.test", Platform: "chatgpt", GrantID: "g-1"}); err == nil || requests.Load() != 1 {
+		t.Fatalf("a redirect must be an error, with one request and no second try: %d requests, %v", requests.Load(), err)
+	}
+}

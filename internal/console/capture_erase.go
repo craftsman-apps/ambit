@@ -172,11 +172,17 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	sort.Slice(todo, func(i, j int) bool { return todo[i].SubjectHash < todo[j].SubjectHash })
+	// One person whose mark cannot be written does not hold back the others; the error is returned at the end, and the next try does them all again.
+	var errs []error
+	marked := todo[:0:0]
 	for _, p := range todo {
 		if err := e.Keys.MarkErased(ctx, p.SubjectHash); err != nil {
-			return 0, fmt.Errorf("mark the person as erased: %w", err)
+			errs = append(errs, fmt.Errorf("mark the person as erased: %w", err))
+			continue
 		}
+		marked = append(marked, p)
 	}
+	todo = marked
 	select { // the receiver reads the marks every 5 seconds: the same wait as in Erase
 	case <-ctx.Done():
 		return 0, ctx.Err()
@@ -189,19 +195,20 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 	done := 0
 	for _, p := range todo {
 		before, after, err := e.Store.EraseSubject(ctx, p.SubjectHash)
+		if err == nil && after != 0 {
+			err = fmt.Errorf("%d rows of a person are still in the capture table after the deletion; it is tried again", after)
+		}
+		if err == nil {
+			err = e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofErased, Actor: p.Actor, SubjectHash: p.SubjectHash, Reason: p.Reason,
+				RowsBefore: before, RowsAfter: after, Detail: ResumedDetail})
+		}
 		if err != nil {
-			return done, err
-		}
-		if after != 0 {
-			return done, fmt.Errorf("%d rows of a person are still in the capture table after the deletion; it is tried again", after)
-		}
-		if err := e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofErased, Actor: p.Actor, SubjectHash: p.SubjectHash, Reason: p.Reason,
-			RowsBefore: before, RowsAfter: after, Detail: ResumedDetail}); err != nil {
-			return done, err
+			errs = append(errs, err)
+			continue
 		}
 		done++
 	}
-	return done, nil
+	return done, errors.Join(errs...)
 }
 
 // RunResume calls Resume until it works once (ClickHouse may not answer at the start), with the wait of the window sweep between tries.

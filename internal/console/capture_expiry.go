@@ -408,8 +408,8 @@ func (s ClickHouseCaptureStore) CountRows(ctx context.Context, window string) (u
 }
 
 // DeleteRows drops the partitions of the window (one for each day), and deletes what is left. ClickHouse refuses DROP PARTITION for a
-// partition over max_partition_size_to_drop (50 GB by default; a window can hold up to 1 TiB). The statement sets the limit to 0 for itself
-// (a query setting since ClickHouse 23.12). A drop that is refused anyway (an older server, or a profile that forbids the setting) is not the
+// partition over max_partition_size_to_drop (50 GB by default; a window can hold up to 1 TiB). A refused drop is tried again with the limit set to 0 for
+// the statement (a query setting since ClickHouse 23.12). A drop that is refused anyway (an older server, or a profile that forbids the setting) is not the
 // end: the rows that are left are deleted with the synchronous ALTER ... DELETE, which has no size limit (it rewrites the parts, so it is slower).
 func (s ClickHouseCaptureStore) DeleteRows(ctx context.Context, window string) error {
 	rows, err := s.DB.QueryContext(ctx, "SELECT DISTINCT partition_id FROM system.parts WHERE database = currentDatabase() AND `table` = ? AND active AND startsWith(partition, ?)",
@@ -432,9 +432,13 @@ func (s ClickHouseCaptureStore) DeleteRows(ctx context.Context, window string) e
 	}
 	var dropErrs []error
 	for _, id := range ids { // a partition ID is a hash in hex: it holds no quote
-		if _, err := s.DB.ExecContext(ctx, "ALTER TABLE "+capture.CaptureTable+" DROP PARTITION ID '"+id+"' SETTINGS max_partition_size_to_drop = 0"); err != nil {
-			slog.Warn("capture: a partition of the window could not be dropped; its rows are deleted instead", "window", window, "partition", id, "err", err)
-			dropErrs = append(dropErrs, fmt.Errorf("drop the partition of window %s: %w", window, err))
+		// The plain statement first: a profile that fixes the setting would refuse the second one for every partition.
+		drop := "ALTER TABLE " + capture.CaptureTable + " DROP PARTITION ID '" + id + "'"
+		if _, err := s.DB.ExecContext(ctx, drop); err != nil {
+			if _, err2 := s.DB.ExecContext(ctx, drop+" SETTINGS max_partition_size_to_drop = 0"); err2 != nil {
+				slog.Warn("capture: a partition of the window could not be dropped; its rows are deleted instead", "window", window, "partition", id, "err", err2)
+				dropErrs = append(dropErrs, fmt.Errorf("drop the partition of window %s: %w", window, errors.Join(err, err2)))
+			}
 		}
 	}
 	if n, err := s.CountRows(ctx, window); err != nil || n == 0 {

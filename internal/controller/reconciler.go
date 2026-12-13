@@ -102,8 +102,10 @@ type Reconciler struct {
 	captureNext      time.Time                   // the next start or end of a capture window, as this pass read them (single worker, no lock)
 	captureAttach    captureAttachState          // how long agentgateway has had to attach the TLS policy of ambit-capture (single worker, no lock)
 	captureReport    *capture.State              // which windows in force are in the filter, as the last captureBlockFor saw it; nil: not computed
-	captureSent      string                      // the state last published in the ConfigMap, without its time ("" before the first)
 	deletions        func(context.Context) error // this pass's deletions of objects no longer generated; urgent runs them
+
+	captureAttachRestored bool              // the check of the TLS policy was read back from ambit-capture-state (once per process)
+	captureLogged         map[string]string // windows the log said are not in the gateway's filter, with the reason: said again only when it changes
 }
 
 // How often the tools of a running server are read again by default: servers may add or change tools.
@@ -275,7 +277,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: r.Namespace, Name: "all"}}}
 	})
 	offboarded := predicate.NewPredicateFuncs(func(o client.Object) bool {
-		return o.GetName() == OffboardedConfigMap || o.GetName() == AccessLogBase || o.GetName() == StopsConfigMap
+		return o.GetName() == OffboardedConfigMap || o.GetName() == AccessLogBase || o.GetName() == StopsConfigMap || o.GetName() == capture.StateConfigMap
 	})
 	b := ctrl.NewControllerManagedBy(mgr).Named("ambit").
 		Watches(&corev1.ConfigMap{}, all, builder.WithPredicates(offboarded)).

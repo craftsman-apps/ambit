@@ -62,7 +62,7 @@ func createCaptureTLS(t *testing.T, ns, sni string, accepted bool) *unstructured
 	return p
 }
 
-// acceptCaptureTLS writes agentgateway's verdict on the policy's current generation.
+// acceptCaptureTLS writes agentgateway's verdict on the policy's current generation: accepted and attached.
 func acceptCaptureTLS(t *testing.T, ns string) {
 	t.Helper()
 	o, err := genGet(t.Context(), ns, "AgentgatewayPolicy", capture.TLSPolicy)
@@ -71,8 +71,10 @@ func acceptCaptureTLS(t *testing.T, ns string) {
 	}
 	c := map[string]any{"type": "Accepted", "status": "True", "reason": "Valid", "message": "ok", "observedGeneration": o.GetGeneration(),
 		"lastTransitionTime": time.Now().UTC().Format(time.RFC3339)}
+	a := map[string]any{"type": "Attached", "status": "True", "reason": "Attached", "message": "ok", "observedGeneration": o.GetGeneration(),
+		"lastTransitionTime": time.Now().UTC().Format(time.RFC3339)}
 	_ = unstructured.SetNestedSlice(o.Object, []any{map[string]any{"controllerName": agentgatewayController,
-		"ancestorRef": map[string]any{"group": "", "kind": "Service", "name": "ambit-capture"}, "conditions": []any{c}}}, "status", "ancestors")
+		"ancestorRef": map[string]any{"group": "", "kind": "Service", "name": "ambit-capture"}, "conditions": []any{c, a}}}, "status", "ancestors")
 	if err := envClient.Status().Update(t.Context(), o); err != nil {
 		t.Fatal(err)
 	}

@@ -151,7 +151,7 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 	// never held back; the next pass tries again.
 	var cb *captureBlock
 	if add, _, _ := unstructured.NestedSlice(policies[0].Object, "spec", "frontend", "accessLog", "attributes", "add"); r.Capture.Enabled {
-		if cb, err = r.captureBlockFor(ctx, add); err != nil {
+		if cb, err = r.captureBlockFor(ctx, add, true); err != nil {
 			captureErrors.Inc()
 			log.FromContext(ctx).Error(err, "the capture windows could not be read: the access-log policy is written without the tracing block")
 			cb = nil

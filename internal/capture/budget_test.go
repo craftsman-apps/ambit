@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	tracev1 "go.opentelemetry.io/proto/otlp/trace/v1"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/tap"
 
@@ -281,34 +282,32 @@ func TestWriteFenceDropsTheBatchWhenTheKeysAreStale(t *testing.T) {
 	}
 }
 
-// The place of an export is kept until its handler has returned, also when the client resets the stream after it sent the whole message;
-// a stream that ends before its handler starts gives the place back at once.
-func TestExportSlotIsGivenBackWhenTheHandlerReturns(t *testing.T) {
+// The place of an export is kept until its RPC has ended (after the handler), also when the client resets the stream after it sent the whole
+// message; a stream that ends before gRPC has started the RPC gives the place back at once.
+func TestExportSlotIsGivenBackWhenTheRPCEnds(t *testing.T) {
 	srv := &Server{Limits: Limits{Texts: 1 << 20, Rows: 1 << 20, MaxMessage: 1 << 20, MaxExports: 2}, Metrics: NewMetrics(prometheus.NewRegistry())}
+	var st slotStats
 	streamCtx, reset := context.WithCancel(context.Background())
 	ctx, err := srv.tap(streamCtx, &tap.Info{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	inHandler, finish := make(chan struct{}), make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, _ = srv.slotInterceptor(ctx, nil, nil, func(context.Context, any) (any, error) { close(inHandler); <-finish; return nil, nil })
-	}()
-	<-inHandler
-	reset() // the client resets the stream while Export still holds the message
+	ctx = st.TagRPC(ctx, &stats.RPCTagInfo{}) // gRPC starts the RPC: the handler runs from here
+	reset()                                   // the client resets the stream while Export still holds the message
 	time.Sleep(50 * time.Millisecond)
 	if n := srv.exports.Load(); n != 1 {
-		t.Fatalf("exports = %d after a reset during the handler, want 1", n)
+		t.Fatalf("exports = %d after a reset during the RPC, want 1", n)
 	}
-	close(finish)
-	<-done
+	st.HandleRPC(ctx, &stats.End{})
 	if n := srv.exports.Load(); n != 0 {
-		t.Fatalf("exports = %d after the handler returned, want 0", n)
+		t.Fatalf("exports = %d after the RPC ended, want 0", n)
+	}
+	st.HandleRPC(ctx, &stats.End{}) // an RPC ends once; a second end changes nothing
+	if n := srv.exports.Load(); n != 0 {
+		t.Fatalf("exports = %d after a second end", n)
 	}
 
-	// A stream that ends before its handler starts.
+	// A stream that ends before its RPC starts.
 	early, cancel := context.WithCancel(context.Background())
 	if _, err := srv.tap(early, &tap.Info{}); err != nil {
 		t.Fatal(err)
@@ -318,6 +317,6 @@ func TestExportSlotIsGivenBackWhenTheHandlerReturns(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if n := srv.exports.Load(); n != 0 {
-		t.Fatalf("exports = %d after a stream ended before its handler, want 0", n)
+		t.Fatalf("exports = %d after a stream ended before its RPC, want 0", n)
 	}
 }

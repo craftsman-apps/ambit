@@ -14,6 +14,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/tap"
 )
@@ -145,7 +147,9 @@ func (s *Server) GRPC(creds credentials.TransportCredentials) *grpc.Server {
 	// A few streams at a time: each export can be MaxMessage, and the text of all of them is held in memory. tap refuses an export
 	// before its message is read when the receiver is busy.
 	s.defaults()
-	opts := []grpc.ServerOption{grpc.MaxRecvMsgSize(s.Limits.MaxMessage), grpc.MaxConcurrentStreams(8), grpc.InTapHandle(s.tap), grpc.UnaryInterceptor(s.slotInterceptor)}
+	opts := []grpc.ServerOption{grpc.MaxRecvMsgSize(s.Limits.MaxMessage), grpc.MaxConcurrentStreams(8), grpc.InTapHandle(s.tap), grpc.StatsHandler(slotStats{}),
+		// A connection lives at most 10 minutes: a new one is checked against the CA as it is then (a client certificate is checked at the handshake only).
+		grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionAge: 10 * time.Minute, MaxConnectionAgeGrace: 30 * time.Second})}
 	if creds != nil {
 		opts = append(opts, grpc.Creds(creds))
 	}
@@ -178,10 +182,11 @@ func (s *Server) tap(ctx context.Context, _ *tap.Info) (context.Context, error) 
 		return ctx, status.Error(codes.Unavailable, "ambit-capture reads as many exports as it can")
 	}
 	slot := &exportSlot{s: s}
-	// The slot is given back when the handler returns (slotInterceptor): a client that sends a whole message and resets the stream
-	// must not free it while Export still holds the message. A stream that ends before its handler starts gives it back here.
+	// The slot is given back when the RPC has ended (slotStats), that is after the handler has returned: a client that sends a whole message
+	// and resets the stream must not free it while Export still holds the message. A stream that ends before gRPC has started the RPC gives
+	// it back here.
 	context.AfterFunc(ctx, func() {
-		if !slot.running.Load() {
+		if !slot.began.Load() {
 			slot.release()
 		}
 	})
@@ -192,20 +197,30 @@ type exportSlotKey struct{}
 
 // exportSlot is the place of one export among the exports that are read at the same time; it is given back once.
 type exportSlot struct {
-	s       *Server
-	running atomic.Bool // the handler has started
-	once    sync.Once
+	s     *Server
+	began atomic.Bool // gRPC has started the RPC: the end of the RPC gives the slot back
+	once  sync.Once
 }
 
 func (e *exportSlot) release() { e.once.Do(func() { e.s.exports.Add(-1) }) }
 
-// slotInterceptor keeps the slot of an export until its handler has returned.
-func (s *Server) slotInterceptor(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+// slotStats keeps the slot of an export until its RPC has ended: stats.End comes after the handler has returned.
+type slotStats struct{}
+
+func (slotStats) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context { return ctx }
+func (slotStats) HandleConn(context.Context, stats.ConnStats)                       {}
+func (slotStats) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context {
 	if slot, ok := ctx.Value(exportSlotKey{}).(*exportSlot); ok {
-		slot.running.Store(true)
-		defer slot.release()
+		slot.began.Store(true)
 	}
-	return handler(ctx, req)
+	return ctx
+}
+func (slotStats) HandleRPC(ctx context.Context, st stats.RPCStats) {
+	if _, ok := st.(*stats.End); ok {
+		if slot, ok := ctx.Value(exportSlotKey{}).(*exportSlot); ok {
+			slot.release()
+		}
+	}
 }
 
 // keysFresh says that the public keys were read lately (Keys that cannot go stale, such as the ones of a test, are always fresh).

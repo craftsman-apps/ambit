@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -65,7 +67,7 @@ const captureAttachWait = 30 * time.Second
 // 2 min, 4 min, then 5 min at most. The controller tries again after it, so it does not give up for ever and does not flip the block
 // on and off at every pass.
 func captureAttachBackoff(failures int) time.Duration {
-	return min(captureAttachWait<<max(failures-1, 0), 5*time.Minute)
+	return min(captureAttachWait<<min(max(failures-1, 0), 4), 5*time.Minute) // the shift is capped: a long run of failures must not overflow it
 }
 
 // captureAttachState is the check of one generation of the TLS policy.
@@ -74,6 +76,32 @@ type captureAttachState struct {
 	since    time.Time // when the block was written for this check (zero: not running)
 	failures int       // checks in a row that ended without Attached
 	retryAt  time.Time // until then the block is held back after a failed check (zero: not held back)
+}
+
+// check is the state as ambit-capture-state keeps it (nil: no check is running and none is held back).
+func (s captureAttachState) check() *capture.AttachCheck {
+	if s.since.IsZero() && s.retryAt.IsZero() && s.failures == 0 {
+		return nil
+	}
+	return &capture.AttachCheck{Generation: s.gen, Since: s.since, Failures: s.failures, RetryAt: s.retryAt}
+}
+
+// captureAttachLimit is the longest hold the controller accepts from a stored state: its own backoff never goes beyond it.
+const captureAttachLimit = 5 * time.Minute
+
+// captureWaiting is the reason the state gives while the probe block is in the gateway and agentgateway has not attached the policy yet.
+const captureWaiting = "Waiting for agentgateway to attach the TLS policy of ambit-capture; nothing is captured until it has."
+
+// captureApplying is the reason while the controller does not write the policies yet (it restarted while a change of rules waits at the
+// gate): nothing is written, so nothing is captured.
+const captureApplying = "The controller has restarted and a change of rules is still being applied; the window captures when that is done."
+
+// captureUnreadable is the reason when the windows or the TLS policy cannot be read.
+const captureUnreadable = "The capture windows or the TLS policy of ambit-capture could not be read; the block is removed until they can."
+
+// captureAttachLate is the reason after the check failed.
+func captureAttachLate(retryAt time.Time) string {
+	return "agentgateway did not attach the TLS policy of ambit-capture in time; the controller tries again at " + retryAt.UTC().Format(time.RFC3339) + "."
 }
 
 // captureBlock is what the access-log policies get while a window is in force.
@@ -103,39 +131,51 @@ func (r *Reconciler) captureSync(ctx context.Context) {
 	if r.accessLog == nil {
 		return
 	}
-	var base corev1.ConfigMap
-	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: AccessLogBase}, &base); err != nil {
+	cb, ok, err := r.captureBlockNow(ctx, r.accessLog.listsKnown)
+	if !ok {
 		return
 	}
-	p, err := accessLogPolicy(&base, "", "", nil)
-	if err != nil {
-		return
-	}
-	add, _, _ := unstructured.NestedSlice(p.Object, "spec", "frontend", "accessLog", "attributes", "add")
-	cb, err := r.captureBlockFor(ctx, add)
 	if err != nil {
 		// The windows or the TLS policy cannot be read: a block that may no longer be allowed does not stay (the next pass writes it
 		// again when it is).
 		log.FromContext(ctx).Error(err, "capture: the tracing block is removed until the windows and the TLS policy can be read")
-		if r.dropCaptureBlock(ctx) {
-			r.accessLog.captureFP = ""
-		}
+		r.removeCaptureBlock(ctx)
+		r.publishBlockRemoved(ctx, captureUnreadable)
 		return
 	}
 	if cb.fingerprint() == r.accessLog.captureFP {
+		r.publishCaptureState(ctx)
 		return
 	}
-	if r.accessLog.captureFP == captureFPUnknown && !r.accessLog.listsKnown {
+	if !r.accessLog.listsKnown {
 		// Restored while other rules wait at the gate: writing the whole policy now would pair the rules in force with the fields of the
-		// new ones. Only what must not stay is removed; the steps of that change write the rest.
-		if (cb == nil || cb.probe) && r.dropCaptureBlock(ctx) { // a probe is not the block that may stay
-			r.accessLog.captureFP = ""
+		// new ones. Only what must not stay is removed; the steps of that change write the rest. The guard depends on this state, not on
+		// the fingerprint: a dropped block sets the fingerprint to "", and the next pass must not write the policy then (#861).
+		if cb == nil || cb.probe { // a probe is not the block that may stay
+			r.removeCaptureBlock(ctx)
 		}
+		r.publishCaptureState(ctx)
 		return
 	}
 	if _, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields); err != nil {
 		log.FromContext(ctx).Error(err, "the capture windows changed and the access-log policy could not be written; the next pass tries again")
 	}
+}
+
+// captureBlockNow is captureBlockFor with the base access-log policy read first. ok is false when the base cannot be read (nothing to
+// compare with: no answer). writes says whether this pass writes the policy: see captureBlockFor.
+func (r *Reconciler) captureBlockNow(ctx context.Context, writes bool) (cb *captureBlock, ok bool, err error) {
+	var base corev1.ConfigMap
+	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: AccessLogBase}, &base); err != nil {
+		return nil, false, nil
+	}
+	p, err := accessLogPolicy(&base, "", "", nil)
+	if err != nil {
+		return nil, false, nil
+	}
+	add, _, _ := unstructured.NestedSlice(p.Object, "spec", "frontend", "accessLog", "attributes", "add")
+	cb, err = r.captureBlockFor(ctx, add, writes)
+	return cb, true, err
 }
 
 // dropCaptureBlock removes the tracing block and the mark from the live access-log policies and says whether none is left.
@@ -172,13 +212,15 @@ func (r *Reconciler) dropCaptureBlock(ctx context.Context) bool {
 
 // captureBlockFor reads the windows and returns the tracing block for the policies (nil: none in force, or capture off). The next
 // time the set changes by itself (a start or an end) is kept in r.captureNext. add is the access-log attributes of a policy: the
-// identity expressions are the ones the audit record uses.
-func (r *Reconciler) captureBlockFor(ctx context.Context, add []any) (*captureBlock, error) {
+// identity expressions are the ones the audit record uses. writes says whether the caller writes the policy now: a caller that does not
+// (a restored state with rules waiting at the gate) gets the block it would write, and the state and the gauge say that nothing is
+// captured yet.
+func (r *Reconciler) captureBlockFor(ctx context.Context, add []any, writes bool) (*captureBlock, error) {
 	if !r.Capture.Enabled {
 		return nil, nil
 	}
-	r.captureReport = nil // set again by every path that knows the windows; a failed read publishes nothing
-	defer func() { r.publishCaptureState(ctx) }()
+	r.captureReport = nil // set again by every path that knows the windows; a failed read publishes nothing. The caller publishes it
+	// after the policies are written, so the state never says "capturing" for a block that is not in the gateway.
 	var list v1.CaptureWindowList
 	if err := r.Live.List(ctx, &list, client.InNamespace(r.Namespace)); err != nil {
 		return nil, fmt.Errorf("read capture windows: %w", err)
@@ -198,6 +240,8 @@ func (r *Reconciler) captureBlockFor(ctx context.Context, add []any) (*captureBl
 		captureSkipped.Set(0)
 		captureTLSReady.Set(1)
 		r.captureAttach = captureAttachState{}
+		r.captureLogged = nil
+		r.captureHeldLogged = ""
 		r.captureReport = &capture.State{}
 		return nil, nil
 	}
@@ -216,9 +260,7 @@ func (r *Reconciler) captureBlockFor(ctx context.Context, add []any) (*captureBl
 	rendered := capture.Render(active, id, wire, r.Capture.MaxActive)
 	captureInForce.Set(float64(len(rendered.Included)))
 	captureSkipped.Set(float64(len(rendered.Skipped)))
-	for name, why := range rendered.Skipped { // never silent: the calls of this window are not captured
-		log.FromContext(ctx).Info("a capture window is not in the gateway's filter; its calls are not captured", "window", name, "why", why)
-	}
+	r.logSkippedWindows(ctx, rendered.Skipped)
 	report := &capture.State{NotCapturing: map[string]string{}}
 	for name, why := range rendered.Skipped {
 		report.NotCapturing[name] = "The window is not in the gateway's filter: " + why
@@ -227,9 +269,12 @@ func (r *Reconciler) captureBlockFor(ctx context.Context, add []any) (*captureBl
 		for _, name := range rendered.Included {
 			report.NotCapturing[name] = why
 		}
+		report.Attach = r.captureAttach.check()
 		r.captureReport = report
 	}
 	if len(rendered.Included) == 0 {
+		r.captureAttach = captureAttachState{} // nothing to attach for: no check, no hold
+		r.captureHeldLogged = ""
 		r.captureReport = report
 		return nil, nil
 	}
@@ -244,28 +289,83 @@ func (r *Reconciler) captureBlockFor(ctx context.Context, add []any) (*captureBl
 	if why != "" {
 		captureTLSReady.Set(0)
 		r.captureAttach = captureAttachState{}
-		log.FromContext(ctx).Info("capture windows are in force but no tracing block is written, so nothing is captured: "+why, "policy", capture.TLSPolicy)
+		if r.captureHeldLogged != why { // once per change, like the skipped windows
+			log.FromContext(ctx).Info("capture windows are in force but no tracing block is written, so nothing is captured: "+why, "policy", capture.TLSPolicy)
+			r.captureHeldLogged = why
+		}
 		held("The hop to the receiver of the content is not protected yet: " + why + ".")
 		return nil, nil
 	}
+	r.captureHeldLogged = ""
 	if attached {
 		r.captureAttach = captureAttachState{gen: gen}
 	} else {
 		captureTLSReady.Set(0) // nothing is captured until the policy is attached, so this is "not ready" and the alert can fire
+		if !writes {           // no probe is written now, so the wait for its attachment does not run either
+			held(captureApplying)
+			return &captureBlock{tracing: capture.ProbeTracing(r.Capture.Service, r.Capture.Port), probe: true}, nil
+		}
 		if why := r.captureAttachWait(ctx, gen); why != "" {
 			held(why)
 			return nil, nil
 		}
-		held("Waiting for agentgateway to attach the TLS policy of ambit-capture; nothing is captured until it has.")
+		held(captureWaiting)
 		return &captureBlock{tracing: capture.ProbeTracing(r.Capture.Service, r.Capture.Port), probe: true}, nil
+	}
+	block := &captureBlock{
+		tracing: capture.Tracing(rendered, id, r.Capture.Service, r.Capture.Port, r.Capture.MaxItemBytes),
+		mark:    map[string]any{"name": capture.MarkAttr, "expression": rendered.Window},
+	}
+	if !writes {
+		// Conservative: a block from before the restart may still be in the gateway and capture, but this process has not written the policy
+		// and cannot say that it is the block of these windows. The state says "not capturing" until the steps of the change have run (#861).
+		captureTLSReady.Set(0)
+		held(captureApplying)
+		return block, nil
 	}
 	captureTLSReady.Set(1)
 	report.Capturing = rendered.Included
+	report.Attach = r.captureAttach.check()
 	r.captureReport = report
-	return &captureBlock{
-		tracing: capture.Tracing(rendered, id, r.Capture.Service, r.Capture.Port, r.Capture.MaxItemBytes),
-		mark:    map[string]any{"name": capture.MarkAttr, "expression": rendered.Window},
-	}, nil
+	return block, nil
+}
+
+// logSkippedWindows says, once per change, which windows in force are not in the gateway's filter (never silent: their calls are not
+// captured). The same window with the same reason is not said again on every pass (#869); a window that is in the filter again, or a new
+// reason, is a change.
+func (r *Reconciler) logSkippedWindows(ctx context.Context, skipped map[string]string) {
+	for name, why := range skipped {
+		if r.captureLogged[name] == why {
+			continue
+		}
+		log.FromContext(ctx).Info("a capture window is not in the gateway's filter; its calls are not captured", "window", name, "why", why)
+	}
+	r.captureLogged = maps.Clone(skipped)
+}
+
+// captureNotWritten corrects the state when the real block was computed but a policy could not be written: the state said "capturing"
+// before the write, and a failed write leaves a gateway without the block (or with only one of the two).
+func (r *Reconciler) captureNotWritten(ctx context.Context, cb *captureBlock) {
+	rep := r.captureReport
+	if cb != nil && cb.probe {
+		r.publishCaptureState(ctx) // the wait for the attachment runs for the Gateway that has the probe: it is kept
+		return
+	}
+	if cb == nil || rep == nil || len(rep.Capturing) == 0 {
+		return
+	}
+	captureTLSReady.Set(0)
+	next := *rep
+	next.NotCapturing = maps.Clone(rep.NotCapturing)
+	if next.NotCapturing == nil {
+		next.NotCapturing = map[string]string{}
+	}
+	for _, name := range rep.Capturing {
+		next.NotCapturing[name] = "The access-log policy of the gateway could not be written; the controller tries again."
+	}
+	next.Capturing = nil
+	r.captureReport = &next
+	r.publishCaptureState(ctx)
 }
 
 // applyCapture puts the tracing block and the in-scope mark into one access-log policy. The block exists only while a window is in
@@ -288,6 +388,7 @@ func applyCapture(p *unstructured.Unstructured, cb *captureBlock) error {
 // times itself, so this only adds the tracing block at the start of a window and removes it after the end.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	r.captureNext = time.Time{}
+	r.captureDeadline(ctx) // before anything that can fail: a pass that stops early must not leave the probe in the gateway
 	res, err := r.reconcileAll(ctx, req)
 	return r.withCaptureRequeue(res), err
 }
@@ -308,8 +409,11 @@ func (r *Reconciler) withCaptureRequeue(res reconcile.Result) reconcile.Result {
 // captureTLSProblem says why the hop to ambit-capture is not protected ("" when it is): the chart's AgentgatewayPolicy on the Service must
 // exist, name the CA and the TLS host name, and be accepted by agentgateway at its current generation. A policy that was deleted or
 // edited makes the controller remove the block on its next pass (the policies are watched). An error is a failed read, not an answer.
-// attached says whether agentgateway also reports the policy as Attached at that generation (no Attached condition at all counts as
-// attached: an agentgateway that does not report it, see the follow-up issue on this); gen is the generation the answer is about.
+// agentgateway reports the policy on a Service with one entry in status.ancestors for each Gateway that refers to the Service (here: through the
+// tracing block of its access-log policy), and with an entry "StatusSummary" (no kind) when a target is not attached. So the policy is
+// attached only when it is Accepted=Valid in every entry at the current generation, and each Gateway that gets the block has its own entry
+// with Attached=True at that generation: a Gateway that is not in the list has not attached it yet. A missing Attached condition is not
+// attached (#858). attached is that answer; gen is the generation it is about.
 func (r *Reconciler) captureTLSProblem(ctx context.Context) (why string, attached bool, gen int64, err error) {
 	p := &unstructured.Unstructured{}
 	p.SetGroupVersionKind(schema.GroupVersionKind{Group: "agentgateway.dev", Version: "v1alpha1", Kind: "AgentgatewayPolicy"})
@@ -320,11 +424,12 @@ func (r *Reconciler) captureTLSProblem(ctx context.Context) (why string, attache
 		return "", false, 0, fmt.Errorf("read the TLS policy of ambit-capture: %w", err)
 	}
 	refs, _, _ := unstructured.NestedSlice(p.Object, "spec", "targetRefs")
-	onService := false
+	_, hasSelectors, _ := unstructured.NestedFieldNoCopy(p.Object, "spec", "targetSelectors")
+	onService := len(refs) == 1 && !hasSelectors // another target would put its Gateways in the status of this policy
 	for _, ref := range refs {
 		// A sectionName would limit the policy to one port of the Service.
-		if m, _ := ref.(map[string]any); m["kind"] == "Service" && m["name"] == r.Capture.Service && m["sectionName"] == nil {
-			onService = true
+		if m, _ := ref.(map[string]any); !(m["kind"] == "Service" && m["name"] == r.Capture.Service && m["sectionName"] == nil) {
+			onService = false
 		}
 	}
 	sni, _, _ := unstructured.NestedString(p.Object, "spec", "backend", "tls", "sni")
@@ -334,7 +439,7 @@ func (r *Reconciler) captureTLSProblem(ctx context.Context) (why string, attache
 	case skipsVerify:
 		return "the policy " + capture.TLSPolicy + " sets insecureSkipVerify, so the certificate would not be checked", false, 0, nil
 	case !onService:
-		return "the policy " + capture.TLSPolicy + " does not target the Service " + r.Capture.Service, false, 0, nil
+		return "the policy " + capture.TLSPolicy + " does not target the Service " + r.Capture.Service + " alone", false, 0, nil
 	case sni != capture.ReceiverHost(r.Capture.Service, r.Namespace):
 		return "the policy " + capture.TLSPolicy + " does not name the host name of ambit-capture as sni (the certificate would not be checked against it)", false, 0, nil
 	case !onlyCA(cas):
@@ -342,18 +447,61 @@ func (r *Reconciler) captureTLSProblem(ctx context.Context) (why string, attache
 	}
 	gen = p.GetGeneration()
 	entries, _, _ := unstructured.NestedSlice(p.Object, "status", "ancestors")
+	seen, attached := false, true
+	gateways := map[string]bool{} // each Gateway that gets the block: has an attached entry
+	for _, name := range r.captureGateways() {
+		gateways[name] = false
+	}
 	for _, e := range entries {
 		em, _ := e.(map[string]any)
 		if em["controllerName"] != agentgatewayController {
 			continue
 		}
+		seen = true
 		conds, _ := em["conditions"].([]any)
-		if c := findCond(conds, "Accepted"); c != nil && c["status"] == "True" && c["reason"] == "Valid" && observed(c) >= gen {
-			att := findCond(conds, "Attached")
-			return "", att == nil || (att["status"] == "True" && observed(att) >= gen), gen, nil
+		if c := findCond(conds, "Accepted"); c == nil || c["status"] != "True" || c["reason"] != "Valid" || observed(c) != gen {
+			return "agentgateway has not accepted the policy " + capture.TLSPolicy + " at its current generation", false, gen, nil
+		}
+		att := findCond(conds, "Attached")
+		if att == nil || att["status"] != "True" || observed(att) != gen {
+			attached = false
+			continue
+		}
+		if ref, _ := em["ancestorRef"].(map[string]any); isGateway(ref, r.Namespace) {
+			name, _ := ref["name"].(string)
+			if _, ok := gateways[name]; ok {
+				gateways[name] = true
+			}
 		}
 	}
-	return "agentgateway has not accepted the policy " + capture.TLSPolicy + " at its current generation", false, gen, nil
+	if !seen {
+		return "agentgateway has not accepted the policy " + capture.TLSPolicy + " at its current generation", false, gen, nil
+	}
+	for _, ok := range gateways {
+		attached = attached && ok
+	}
+	return "", attached, gen, nil
+}
+
+// captureGateways are the Gateways whose access-log policies get the block: the private one, and the public one when the front door is on.
+func (r *Reconciler) captureGateways() []string {
+	gw := "ambit"
+	if r.Activation != nil && r.Activation.Gateway != "" {
+		gw = r.Activation.Gateway
+	}
+	if r.PublicGateway != "" {
+		return []string{gw, r.PublicGateway}
+	}
+	return []string{gw}
+}
+
+// isGateway says whether an ancestor reference names a Gateway of the namespace (group and kind default to the Gateway API's, the
+// namespace to the policy's).
+func isGateway(ref map[string]any, namespace string) bool {
+	group, _ := ref["group"].(string)
+	kind, hasKind := ref["kind"].(string)
+	ns, hasNs := ref["namespace"].(string)
+	return (group == "" || group == "gateway.networking.k8s.io") && (!hasKind || kind == "Gateway") && (!hasNs || ns == namespace)
 }
 
 // captureAttachWait decides, for a policy that is Accepted but not yet Attached, whether the probe block may be written now. It returns
@@ -369,7 +517,7 @@ func (r *Reconciler) captureAttachWait(ctx context.Context, gen int64) string {
 	}
 	r.captureWake(s.retryAt)
 	if now.Before(s.retryAt) {
-		return "agentgateway did not attach the TLS policy of ambit-capture in time; the controller tries again at " + s.retryAt.UTC().Format(time.RFC3339) + "."
+		return captureAttachLate(s.retryAt)
 	}
 	if s.since.IsZero() {
 		s.since, s.retryAt = now, time.Time{}
@@ -383,7 +531,171 @@ func (r *Reconciler) captureAttachWait(ctx context.Context, gen int64) string {
 	r.captureWake(s.retryAt)
 	log.FromContext(ctx).Info("agentgateway did not attach the policy "+capture.TLSPolicy+" within "+captureAttachWait.String()+" of the tracing block: the block is removed, so nothing is captured, and the controller tries again later",
 		"failures", s.failures, "retryAt", s.retryAt.UTC().Format(time.RFC3339))
-	return "agentgateway did not attach the TLS policy of ambit-capture in time; the controller tries again at " + s.retryAt.UTC().Format(time.RFC3339) + "."
+	return captureAttachLate(s.retryAt)
+}
+
+// captureDeadline runs at the start of a pass, before anything that can fail, and keeps a block that must not be there away from the
+// gateway when a pass that stops early would leave it (#857, #786): the policy of the receiver is missing, changed or not accepted; or it
+// is not attached (for every Gateway) and no probe is running for it, so that only a probe may be in the gateway; or the 30 seconds for
+// the attachment are over. A restart does not start the wait again: the check is kept in ambit-capture-state and read back after a restart,
+// and the live policy says whether it is still the same generation and still not attached. When the wait is over, the failure is
+// counted, the block is removed and the state says so.
+func (r *Reconciler) captureDeadline(ctx context.Context) {
+	if !r.Capture.Enabled {
+		return
+	}
+	r.restoreCaptureAttach(ctx)
+	why, attached, gen, err := r.captureTLSProblem(ctx)
+	s := &r.captureAttach
+	now := r.now()
+	running := gen == s.gen && !s.since.IsZero()
+	var reason string
+	switch {
+	case err != nil:
+		reason = captureUnreadable
+	case why != "":
+		reason = "The hop to the receiver of the content is not protected yet: " + why + "."
+	case attached:
+		return
+	case running && now.Sub(s.since) < captureAttachWait:
+		r.captureWake(s.since.Add(captureAttachWait))
+		if !r.captureContentBlockLive(ctx) {
+			return // only a probe is in the gateway: it exports nothing and may stay
+		}
+		reason = captureWaiting // a write of the probe failed after the real block was there: the clock does not make it harmless
+	case running:
+		r.captureAttachWait(ctx, gen) // counts the failure, sets the retry time and the wake-up
+		reason = captureAttachLate(r.captureAttach.retryAt)
+	default: // not attached, and no probe is running for this generation: a hold, or a real block that lost its attachment
+		reason = captureWaiting
+		if gen == s.gen && now.Before(s.retryAt) { // a hold that is over is the pass's to end: a wake-up for a past time would loop
+			r.captureWake(s.retryAt)
+			reason = captureAttachLate(s.retryAt)
+		}
+	}
+	r.removeCaptureBlock(ctx)
+	r.publishBlockRemoved(ctx, reason)
+}
+
+// removeCaptureBlock takes the block out of the live policies and remembers what is there: no block ("" fingerprint), or, when only one
+// policy could be cleaned, a state that no block equals, so that the next sync writes both again.
+func (r *Reconciler) removeCaptureBlock(ctx context.Context) bool {
+	clean := r.dropCaptureBlock(ctx)
+	if r.accessLog != nil {
+		r.accessLog.captureFP = map[bool]string{true: "", false: captureFPUnknown}[clean]
+	}
+	return clean
+}
+
+// captureContentBlockLive says whether an access-log policy has a tracing block that can export content (anything but the probe, whose
+// filter is false) or the in-scope mark. A read that fails says yes: the block does not stay on a guess.
+func (r *Reconciler) captureContentBlockLive(ctx context.Context) bool {
+	names := []string{AccessLogPolicy}
+	if r.PublicGateway != "" {
+		names = append(names, PublicAccessLogPolicy)
+	}
+	for _, name := range names {
+		cur := &unstructured.Unstructured{}
+		cur.SetGroupVersionKind(AgentgatewayPolicyGVK)
+		if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name}, cur); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return true
+		}
+		if tr, _, _ := unstructured.NestedMap(cur.Object, "spec", "frontend", "tracing"); len(tr) != 0 && tr["filter"] != "false" {
+			return true
+		}
+		add, _, _ := unstructured.NestedSlice(cur.Object, "spec", "frontend", "accessLog", "attributes", "add")
+		if slices.ContainsFunc(add, func(a any) bool { m, _ := a.(map[string]any); return m["name"] == capture.MarkAttr }) {
+			return true
+		}
+	}
+	return false
+}
+
+// restoreCaptureAttach reads the check back from ambit-capture-state once per process. The stored state is not trusted beyond the
+// controller's own limits: another writer (the chart's admission policy stops it) can not make the wait longer than a check of the
+// controller itself would be.
+func (r *Reconciler) restoreCaptureAttach(ctx context.Context) {
+	if r.captureAttachRestored {
+		return
+	}
+	var cm corev1.ConfigMap
+	err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: capture.StateConfigMap}, &cm)
+	if err != nil && !apierrors.IsNotFound(err) {
+		log.FromContext(ctx).Error(err, "the state of the capture windows could not be read; the next pass tries again")
+		return
+	}
+	r.captureAttachRestored = true
+	if err != nil || !r.captureAttach.since.IsZero() {
+		return
+	}
+	st, err := capture.DecodeState(cm.Data[capture.StateKey])
+	if err != nil || st.Attach == nil {
+		return
+	}
+	now, a := r.now(), st.Attach
+	r.captureAttach = captureAttachState{gen: a.Generation, failures: min(max(a.Failures, 0), 16)}
+	if !a.Since.IsZero() {
+		r.captureAttach.since = a.Since
+		if a.Since.After(now) {
+			r.captureAttach.since = now
+		}
+	}
+	if !a.RetryAt.IsZero() { // a check that runs and a hold are never both: the hold wins
+		r.captureAttach.retryAt, r.captureAttach.since = a.RetryAt, time.Time{}
+		if limit := now.Add(captureAttachLimit); a.RetryAt.After(limit) {
+			r.captureAttach.retryAt = limit
+		}
+	}
+}
+
+// publishBlockRemoved says in ambit-capture-state, without reading the windows (the pass that failed may be the one that cannot), that the
+// block was removed: the windows that were capturing, or waiting for the attachment, are not capturing, with the reason, and the check is
+// as it is now. The next full pass writes the rest. Nothing is written when the state already says so.
+func (r *Reconciler) publishBlockRemoved(ctx context.Context, reason string) {
+	var cm corev1.ConfigMap
+	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: capture.StateConfigMap}, &cm); err != nil {
+		return // nothing was published yet: the pass writes it
+	}
+	st, err := capture.DecodeState(cm.Data[capture.StateKey])
+	if err != nil {
+		return
+	}
+	if len(st.Capturing) > 0 || len(st.NotCapturing) > 0 {
+		captureTLSReady.Set(0) // a window is in force and its block is not
+	}
+	before := st
+	before.At = time.Time{}
+	was, _ := before.Encode()
+	st.Attach = r.captureAttach.check()
+	if st.NotCapturing == nil {
+		st.NotCapturing = map[string]string{}
+	}
+	for _, name := range st.Capturing {
+		st.NotCapturing[name] = reason
+	}
+	st.Capturing = nil
+	for name, why := range st.NotCapturing {
+		if why == captureWaiting || strings.HasPrefix(why, "agentgateway did not attach the TLS policy") {
+			st.NotCapturing[name] = reason
+		}
+	}
+	now := st
+	now.At = time.Time{}
+	if is, _ := now.Encode(); is == was {
+		return
+	}
+	st.At = r.now()
+	text, err := st.Encode()
+	if err != nil {
+		return
+	}
+	cm.Data = map[string]string{capture.StateKey: text}
+	if err := r.Update(ctx, &cm); err != nil {
+		log.FromContext(ctx).Error(err, "the state of the capture windows could not be written; the next pass tries again")
+	}
 }
 
 // captureWake asks for a pass at t (zero: none).
@@ -404,19 +716,16 @@ func onlyCA(refs []any) bool {
 
 // publishCaptureState writes ambit-capture-state, which says to the console which windows in force are in the gateway's filter and why the
 // others are not (an admin sees "not capturing" and the reason on the window, never an Active window that stores nothing). It writes
-// only when the content changed. A failed write is logged; the next pass tries again.
+// only when the content differs from what the ConfigMap holds now, not from what this process wrote last: another writer's change is
+// repaired at the next pass (#859). A failed write is logged; the next pass tries again.
 func (r *Reconciler) publishCaptureState(ctx context.Context) {
 	rep := r.captureReport
 	if !r.Capture.Enabled || rep == nil {
 		return
 	}
-	key, err := capture.State{Capturing: rep.Capturing, NotCapturing: rep.NotCapturing}.Encode() // without a time: the same state is the same text
-	if err != nil || key == r.captureSent {
-		return
-	}
-	next := *rep
-	next.At = r.now()
-	text, err := next.Encode()
+	want := *rep
+	want.At = time.Time{} // without a time: the same state is the same text
+	key, err := want.Encode()
 	if err != nil {
 		return
 	}
@@ -426,8 +735,23 @@ func (r *Reconciler) publishCaptureState(ctx context.Context) {
 		log.FromContext(ctx).Error(err, "the state of the capture windows could not be read; the next pass tries again")
 		return
 	}
+	missing := apierrors.IsNotFound(err)
+	if err == nil && len(cm.Data) == 1 {
+		if live, derr := capture.DecodeState(cm.Data[capture.StateKey]); derr == nil {
+			live.At = time.Time{}
+			if liveKey, _ := live.Encode(); liveKey == key {
+				return
+			}
+		}
+	}
+	next := *rep
+	next.At = r.now()
+	text, err := next.Encode()
+	if err != nil {
+		return
+	}
 	cm.Data = map[string]string{capture.StateKey: text}
-	if apierrors.IsNotFound(err) {
+	if missing {
 		cm.Name, cm.Namespace = capture.StateConfigMap, r.Namespace
 		cm.Labels = map[string]string{"app.kubernetes.io/managed-by": accessLogManager}
 		err = r.Create(ctx, &cm)
@@ -436,7 +760,5 @@ func (r *Reconciler) publishCaptureState(ctx context.Context) {
 	}
 	if err != nil {
 		log.FromContext(ctx).Error(err, "the state of the capture windows could not be written; the next pass tries again")
-		return
 	}
-	r.captureSent = key
 }

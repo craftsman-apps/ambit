@@ -25,9 +25,20 @@ func setCaptureTLSStatus(t *testing.T, ns, attached string) {
 			"lastTransitionTime": time.Now().UTC().Format(time.RFC3339)}
 	}
 	reason := map[string]string{"True": "Attached", "False": "Pending"}[attached]
-	_ = unstructured.SetNestedSlice(o.Object, []any{map[string]any{"controllerName": agentgatewayController,
-		"ancestorRef": map[string]any{"group": "agentgateway.dev", "kind": "Gateway", "name": "StatusSummary"},
-		"conditions":  []any{cond("Accepted", "True", "Valid"), cond("Attached", attached, reason)}}}, "status", "ancestors")
+	// As agentgateway writes it: an attached policy has one entry for each Gateway that refers to the Service; one that is not attached
+	// has the entry "StatusSummary" (no kind) and the reason.
+	entry := func(ref map[string]any) any {
+		return map[string]any{"controllerName": agentgatewayController, "ancestorRef": ref,
+			"conditions": []any{cond("Accepted", "True", "Valid"), cond("Attached", attached, reason)}}
+	}
+	entries := []any{entry(map[string]any{"group": "agentgateway.dev", "name": "StatusSummary"})}
+	if attached == "True" {
+		entries = nil
+		for _, gw := range []string{"ambit", "ambit-public"} {
+			entries = append(entries, entry(map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": gw, "namespace": ns}))
+		}
+	}
+	_ = unstructured.SetNestedSlice(o.Object, entries, "status", "ancestors")
 	if err := envClient.Status().Update(t.Context(), o); err != nil {
 		t.Fatal(err)
 	}

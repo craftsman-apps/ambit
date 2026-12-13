@@ -104,6 +104,8 @@ type Reconciler struct {
 	captureReport    *capture.State              // which windows in force are in the filter, as the last captureBlockFor saw it; nil: not computed
 	captureSent      string                      // the state last published in the ConfigMap, without its time ("" before the first)
 	deletions        func(context.Context) error // this pass's deletions of objects no longer generated; urgent runs them
+
+	baseDroppedLogged string // the keys of ambit-access-log-base the log said are not taken over: said again only when they change
 }
 
 // How often the tools of a running server are read again by default: servers may add or change tools.

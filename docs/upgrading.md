@@ -76,6 +76,20 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release with newer versions of the OpenTelemetry Collector and Valkey (0.8.1)
+
+No value changes. The collector pod and the Valkey pod restart once.
+
+- **OpenTelemetry Collector 0.161.0 → 0.167.0.** While the collector restarts (a few seconds), the senders retry their audit records for a short time, so a few records can be lost, as in every collector restart. The chart now turns off the batching that the ClickHouse exporter of this version
+  enables by itself, so the batching and the retry queue behave as before (the `batch` processor sends after 2 seconds or at 8,192 records; the retry queue
+  holds up to 64 MiB). The table `otel_logs` keeps its columns, and a table that exists is not changed. A new install creates it with a higher compression level
+  (ZSTD(3) instead of ZSTD(1)).
+- **Valkey 9.1.2 → 9.1.5.** The bundled Valkey keeps nothing on disk, so the restart loses the budget counts of the current minute and the
+  current day, once (the same as in the 0.7.1 upgrade), and an OAuth sign-in that is in progress must start again. With your own Valkey
+  (`limits.valkey.external`), nothing changes.
+
+`helm rollback` to 0.8.0 works. It restarts the bundled Valkey pod once more, with the same loss of counts and sign-ins in progress.
+
 ## To the release with the admin proxy of OAuth sign-in (0.8.1)
 
 This applies only when OAuth sign-in (`oauth.enabled`, experimental) is on. No value and no Secret changes, and the database is not
@@ -105,6 +119,10 @@ Only for installs with `capture.enabled: true`. Nothing to do, and no new Helm v
 - **Windows that are active during the upgrade lose the calls of those seconds.** The calls are in the audit trail and the loss check shows them as lost; their content cannot be read later. Start the upgrade outside a window you cannot afford to lose calls in.
 - **If capture stays at "not capturing" after the upgrade,** read `kubectl -n <namespace> get secret ambit-capture-client` (it must exist) and the status of the policy: `kubectl -n <namespace> get agentgatewaypolicy ambit-capture-tls -o yaml` (`Accepted` and `Attached` must be true). A policy that cannot read the Secret is not accepted.
 
+## To the release where a capture window counts 32 bytes for each row (0.8.1)
+
+Nothing to do. `capture.maxBytesPerWindow` counts the sealed bytes of a window and a fixed cost for each row. Before 0.8.1 the cost was 128 bytes for each row; it is 32 bytes now, which is close to what a row takes on disk (about 29 bytes, see [Performance](performance.md#storage-per-call)). **Windows that exist at the upgrade stop later:** the console counts the rows that are stored again with the new cost, so a window that was close to its limit counts less now and runs on until it reaches the limit by the new count. With the same limit, a window takes about a third more calls and disk before it stops (it stopped at about 73 percent of the limit by disk use before; it stops at about 100 percent now). If your disk was sized to the old stop point, lower `capture.maxBytesPerWindow` by the same share.
+
 ## To the release with a stricter access-log base (0.8.1)
 
 This only matters if you changed the ConfigMap `ambit-access-log-base` yourself. The chart writes it; `ambit-controller` reads it and writes the access-log policies from it.
@@ -120,6 +138,18 @@ This only matters if you turned on `evidence.export.otlp` (the copy of the audit
 - **The export now empties more fields of each record.** The severity text, the event name, the name, version and schema URL of the scope, the schema URL of the resource and the counts of dropped attributes are empty in the copy. The time, the severity number, the trace and span IDs and the flags stay. If a rule or a dashboard at your receiver reads one of the emptied fields (for example the scope name), change it before you upgrade. The list is in [The other fields of a record](audit.md#the-other-fields-of-a-record).
 - **A value under a listed field name must be a string, a number or a boolean** (`jwt.groups` and `ambit.promptGuard` may also be a list of strings). Any other value is removed from the copy. Ambit's own senders do not send such values, so you should see no change.
 - **A header Secret that does not exist no longer stops the collector.** The export then sends an empty header, and a receiver that checks it refuses the records. A CA Secret (`tls.caSecret`) that does not exist or is not valid PEM still stops the whole collector, and audit records are lost until it is fixed (issue [#883](https://github.com/craftsman-apps/ambit/issues/883)). Check both Secrets before the upgrade: see [Send records to your monitoring](audit.md#send-records-to-your-monitoring).
+
+## To the release that routes only the sign-in paths Ambit uses (0.8.1)
+
+- **Dex: only the paths that people and the CLI use are routed on the console host.** The sign-in (`/dex/auth`, `/dex/callback`, `/dex/approval`), the pages (`/dex/static`, `/dex/theme`), the discovery document, the signing keys and `POST /dex/token` work as before. Every other path under `/dex/` (for example `/dex/userinfo`, `/dex/token/introspect` and the device flow) now answers 404, and the `Range` header is removed from requests to Dex. If a tool of yours calls one of those paths, tell us in an issue. The list is in [What of Dex is reachable](install.md#what-of-dex-is-reachable).
+- **Dex accepts fewer grants.** Authorization code and refresh stay; the password grant stays with local accounts and `llm.jwt.dex` or `mcp.jwt.dex`. Token exchange and the device code grant are off.
+- **Dex's web port is open to fewer pods.** The private Gateway's pods, the agentgateway controller, the console and Dex's own pods reach it; other pods of your cluster get no answer. If a pod of your own reads Dex's signing keys, add a network policy of your own for it.
+- **With OAuth sign-in on (`oauth.enabled`):** a new container, `hydra-public`, in the `ambit-hydra` pods now serves port 4444 (the Service `ambit-hydra-public`, the route and the network policy stay as they are), and Hydra's own public API listens on the pod's loopback address. `hydra-public` checks `POST /oauth2/token` and `POST /oauth2/revoke` before Hydra, passes on only the health endpoints, the key list and the authorize front of `ambit-auth`, and answers `404` to everything else (a tool of your own that called another path of Hydra's public API on port 4444 gets `404`). `ambit-auth` also refuses `id_token_hint` on `/oauth2/auth` now, and the Gateway removes the `baggage` header on the sign-in host. A platform that uses the client authentication methods `none` or `client_secret_basic` (all that Ambit registers) sees no change. A request that carries `client_assertion`, `client_assertion_type` or `assertion`, a form of another type than `application/x-www-form-urlencoded`, a body of more than 32 KiB, or a revoked `token` that is a signed JWT with a key in its header gets `400` with `invalid_request` (`413` for the body).
+- **Each refused token or revoke request is recorded** (area `oauth-token`) with the reason, the OAuth client ID when the request names one and the caller's address, never the token or the assertion. The records go to the collector when `evidence.enabled` is on (the collector's network policy now admits the `ambit-hydra` pods), and every refusal is also a line in the log of the container `hydra-public`. See [Compliance](compliance.md).
+- **Hydra's pods are replaced one at a time.** The pod template changes, so Kubernetes replaces `ambit-hydra-1`, waits until it is Ready, and only then replaces `ambit-hydra-0`; a pod is Ready when Hydra answers `/health/ready` (the database included) through `hydra-public`. With the default of two replicas one pod serves all the time. With `oauth.hydra.replicas=1` the one pod is replaced, and token requests get `503` until the new pod is Ready. The kubelet's probes and Hydra's health endpoints work through `hydra-public`: a tool of your own that called Hydra's health endpoints on port 4444 sees no change; `kubectl port-forward pod/ambit-hydra-0 4443` shows Hydra's own port for a task by hand.
+- **The `hydra` container has no probe of its own any more** (the kubelet can reach only the pod's own address, and Hydra no longer listens there). A Hydra process that stops is restarted; one that hangs makes the pod not Ready.
+
+`helm rollback` to 0.8.0 works and loses nothing.
 
 ## To the release with a tighter namespace policy (0.8.0)
 

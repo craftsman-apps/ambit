@@ -63,7 +63,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999 }
       containers:
         - name: valkey
-          image: valkey/valkey:9.1.2@sha256:418652cfb58ef879d4978c33553735d7147016032d5aefaa14c828e611eb9dfd
+          image: valkey/valkey:9.1.5@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
           env:
             - name: VK_PASSWORD  # for valkey-cli in the test (REDISCLI_AUTH); the server reads its config file
               valueFrom: { secretKeyRef: { name: ext-passwords, key: valkey } }

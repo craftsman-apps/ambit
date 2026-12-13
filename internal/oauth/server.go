@@ -334,6 +334,10 @@ func (s *Server) checkAuthorize(q url.Values) (string, string) {
 	if q.Has("request") || q.Has("request_uri") {
 		return "request_object", "request objects are not supported"
 	}
+	if q.Has("id_token_hint") {
+		// Ambit's platforms never send it, and Hydra would parse it as a JWT before it checks anything else.
+		return "id_token_hint", "id_token_hint is not supported"
+	}
 	switch {
 	case q.Get("response_type") != "code":
 		return "response_type", "only response_type=code is supported"

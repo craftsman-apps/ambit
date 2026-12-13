@@ -23,7 +23,9 @@ exporters:
     create_schema: true
     # While ClickHouse refuses writes, failed batches wait here for a retry. Capped in bytes: unbounded,
     # this queue grew until the collector was killed at its memory limit (24-hour soak, 2026-10-01).
-    sending_queue: { enabled: true, sizer: bytes, queue_size: 67108864 }
+    # Batching stays in the batch processor (2 s): the exporter's own queue batching (on by default since collector 0.167.0)
+    # is off, so that one queue entry stays one batch and the queue size above keeps its meaning.
+    sending_queue: { enabled: true, sizer: bytes, queue_size: 67108864, batch: { enabled: false } }
     retry_on_failure: { enabled: true }
   {{- if include "ambit.export.enabled" . }}
   {{- with .Values.evidence.export.otlp }}

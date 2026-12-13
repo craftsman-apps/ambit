@@ -9,8 +9,9 @@ import "fmt"
 const TLSPolicy = "ambit-capture-tls"
 
 // RowCost is what a row counts against capture.maxBytesPerWindow besides its sealed bytes: the other columns, and a reference row or a row
-// that says "no key" or "masking failed" has no sealed bytes at all. The receiver and the console count the same way.
-const RowCost = 128
+// that says "no key" or "masking failed" has no sealed bytes at all. The receiver and the console count the same way, and both read this
+// constant (docs/performance.md says how the value was measured: about 29 bytes for each row on disk, so 32).
+const RowCost = 32
 
 // CAConfigMap is the ConfigMap with the CA that the policy names (made by the console).
 const CAConfigMap = "ambit-capture-ca"

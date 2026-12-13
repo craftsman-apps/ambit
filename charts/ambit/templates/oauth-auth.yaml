@@ -261,10 +261,11 @@ apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata: { name: ambit-auth-public-headers }
 spec:
-  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-auth-app }]
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-auth-app }, { group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-auth-hydra }]
   traffic:
     transformation:
       request:
         set: [{ name: x-ambit-client-address, value: "string(source.address)" }]
-        remove: [x-forwarded-for, x-real-ip, forwarded]
+        # baggage: Hydra and ambit-auth would read it (OpenTelemetry propagation) and nothing of Ambit sends it.
+        remove: [x-forwarded-for, x-real-ip, forwarded, baggage]
 {{- end }}

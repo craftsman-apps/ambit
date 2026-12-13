@@ -17,6 +17,7 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/capture"
 	"github.com/craftsman-apps/ambit/internal/console/notify"
+	"github.com/craftsman-apps/ambit/internal/refusal"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -306,7 +307,7 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 		set := cc.Windows.Settings
 		o := CaptureOverview{Enabled: set.Enabled, Windows: views, Erased: []ErasedAnswer{}, Settings: CaptureLimits{
 			RetentionHours: set.Retention.Hours(), MaxRetentionHours: set.MaxRetention.Hours(), MaxWindowHours: set.MaxWindow.Hours(), MaxActiveWindows: set.MaxActive,
-			MaxItemKB: 256, HourItems: cc.hourItems(), GrantMinutes: int(GrantDuration.Minutes()), FreshSeconds: int(StepUpWindow.Seconds()), FileSteps: cc.fileSteps(), FileMB: int(cc.fileBytes() >> 20)}}
+			MaxItemKB: set.maxItemKB(), HourItems: cc.hourItems(), GrantMinutes: int(GrantDuration.Minutes()), FreshSeconds: int(StepUpWindow.Seconds()), FileSteps: cc.fileSteps(), FileMB: int(cc.fileBytes() >> 20)}}
 		for _, e := range erased {
 			o.Erased = append(o.Erased, ErasedAnswer{At: rfc(e.At), By: e.Actor, Unfinished: e.Unfinished})
 		}
@@ -538,9 +539,11 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 			slog.Error("capture: the password step could not check the password") // no password, and no error text that could quote it
 			writeErr(w, http.StatusBadGateway, "The password could not be checked. Try again.")
 		case retry > 0:
+			noteRefused(r.Context(), refusal.ConsoleSignIn, "password-step-limit", "") // a try inside the lock-out is a refusal too
 			w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
 			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many wrong passwords. Try again in " + humanUntil(retry) + ".", "code": "too-many"})
 		case !ok:
+			noteRefused(r.Context(), refusal.ConsoleSignIn, "wrong-password", "") // one refusal record for each wrong try, like the other sign-in refusals
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "The password is not right.", "code": "wrong-password"})
 		default:
 			auth.Sessions.SetPassword(s.ID, auth.clock())
@@ -704,9 +707,13 @@ func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Sessi
 		if aerr.Status == http.StatusTooManyRequests {
 			w.Header().Set("Retry-After", "60")
 		}
+		if aerr.Code == "busy" {
+			w.Header().Set("Retry-After", "5")
+		}
 		writeJSON(w, aerr.Status, map[string]string{"error": aerr.Msg, "code": aerr.Code})
 		return
 	}
+	defer res.Close() // a download keeps its place for the build until the file is sent
 	// The session may have ended while the record was written (a sign-out or a revocation): then nothing leaves. The record stays.
 	if _, alive := auth.Sessions.Proof(s.ID); !alive {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Your session ended. Nothing was shown. Sign in again.", "code": "session-ended"})

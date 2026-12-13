@@ -12,7 +12,7 @@ import { forbiddenText } from "@/lib/detail";
 import { bytes } from "@/lib/savings";
 import { num } from "@/lib/sessions";
 import {
-  CaptureError, FORM_SENTENCES, FORM_SENTENCE_LIST, HOUR, MAX_REASON, MAX_VALUES, SCOPE_KINDS, dateOf, hoursWords, left, parseUTC, parseValues, scopeWords,
+  CaptureError, FORM_SENTENCES, formSentenceList, HOUR, MAX_REASON, MAX_VALUES, SCOPE_KINDS, dateOf, hoursWords, left, parseUTC, parseValues, scopeWords,
   startBody, startProblems, stateTone, stepUpHref, timeUsed, utcText, when, type CaptureLimits, type CaptureOverview, type Reach, type ScopeKind, type StartForm, type WindowView,
 } from "@/lib/capture";
 import { reachOf, startWindow, stopWindow, useCapture, useCaptureWindow } from "@/lib/capture-data";
@@ -268,7 +268,7 @@ function StartCard({ o, onStarted }: { o: CaptureOverview; onStarted: (w: Window
           <b>What is stored, and what is not</b>
           <ul className="grid list-disc gap-1 pl-5 text-small">
             <li>New prompt messages, answers, tool arguments and tool results of the calls in scope, in this time. Masked, then encrypted. Any admin can read and download them after a fresh sign-in.</li>
-            {FORM_SENTENCE_LIST.map((s) => <li key={s}>{s}</li>)}
+            {formSentenceList(limits.maxItemKB).map((s) => <li key={s}>{s}</li>)}
           </ul>
         </div>
         <div className={`${notice} border-warn bg-warn-soft`} data-testid="capture-masking"><span>{FORM_SENTENCES.masking}</span></div>

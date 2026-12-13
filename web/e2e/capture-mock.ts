@@ -27,7 +27,7 @@ export const STOPPED = win({ name: "cw-4402", state: "Stopped", stateWhy: "Stopp
   calls: 20, bytes: 400_000, views: 0, downloads: 0, canStop: false, stoppedBy: "ops.admin-4@corp.example", stoppedAt: iso(T0 - 3_600_000) });
 
 export type CaptureMock = {
-  windows?: object[]; enabled?: boolean; fresh?: boolean; bootstrap?: boolean; hourItems?: number; erased?: { value: string; at: string; by: string }[];
+  windows?: object[]; enabled?: boolean; fresh?: boolean; bootstrap?: boolean; hourItems?: number; maxItemKB?: number; erased?: { value: string; at: string; by: string }[];
   contentStatus?: number; contentCode?: string; contentText?: string; downloadStatus?: number; downloadCode?: string; startStatus?: number; startCode?: string; startError?: string;
   stopFails?: boolean; reachAvailable?: boolean; delayMs?: number;
 };
@@ -39,7 +39,7 @@ export function overview(c: CaptureMock, windows: any[]) {
   const on = windows.filter((w) => w.state === "Active").length;
   return {
     enabled: c.enabled !== false,
-    settings: { retentionHours: 168, maxRetentionHours: 720, maxWindowHours: 168, maxActiveWindows: 3, maxItemKB: 256, hourItems: 200, grantMinutes: 15, freshSeconds: 300, fileSteps: 2000, fileMB: 64 },
+    settings: { retentionHours: 168, maxRetentionHours: 720, maxWindowHours: 168, maxActiveWindows: 3, maxItemKB: c.maxItemKB ?? 256, hourItems: 200, grantMinutes: 15, freshSeconds: 300, fileSteps: 2000, fileMB: 64 },
     status: c.enabled === false ? "Content capture is off." : on > 0 ? `${on} window${on === 1 ? "" : "s"} on · the next one ends in 1 day 22 h` : "No window is on. No content is stored.",
     active: on,
     access: { bootstrap: !!c.bootstrap, fresh: c.fresh !== false, ...(c.fresh === false ? { freshCode: c.bootstrap ? "password-step" : "fresh-sign-in" } : { freshUntil: iso(Date.now() + 240_000) }), itemsLeft: c.hourItems ?? 200 },

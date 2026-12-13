@@ -243,10 +243,16 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 400, "invalid_request", "bad request")
 		return
 	}
-	for _, h := range []string{"Cookie", "User-Agent", "Accept", "Accept-Language"} {
+	for _, h := range []string{"User-Agent", "Accept", "Accept-Language"} {
 		if v := r.Header.Values(h); len(v) > 0 {
 			req.Header[h] = v
 		}
+	}
+	// Hydra's CSRF cookies are kept per sign-in (hydracookie.go): Hydra gets this sign-in's under its own name.
+	tag := signInTag(q)
+	cookie, others := hydraCookieHeader(r, tag)
+	if cookie != "" {
+		req.Header.Set("Cookie", cookie)
 	}
 	req.Header.Set("X-Forwarded-Proto", "https")
 	resp, err := s.front.Do(req)
@@ -282,6 +288,14 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		w.Header()[k] = v
+	}
+	if set := resp.Header.Values("Set-Cookie"); len(set) > 0 {
+		w.Header()["Set-Cookie"] = renameHydraCSRF(set, tag, s.now())
+	}
+	if !q.Has("login_verifier") && !q.Has("consent_verifier") && len(others) > csrfMaxOpen {
+		for _, c := range expireCookies(others) {
+			w.Header().Add("Set-Cookie", c)
+		}
 	}
 	if loc != "" {
 		w.Header().Set("Location", loc)

@@ -235,6 +235,33 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 			t.Errorf("%s must be refused, got %v", what, err)
 		}
 	}
+	// The new pod template has to carry toolhive=true (the network policies of the MCP servers select it); the old one is judged as before.
+	const msgToolhive = "has to carry the label toolhive=true"
+	for what, x := range map[string]*appsv1.StatefulSet{
+		"a pod template without toolhive": podCase(func(x *appsv1.StatefulSet) { delete(x.Spec.Template.Labels, "toolhive") }),
+		"toolhive=false":                  podCase(func(x *appsv1.StatefulSet) { x.Spec.Template.Labels["toolhive"] = "false" }),
+		"toolhive=yes":                    podCase(func(x *appsv1.StatefulSet) { x.Spec.Template.Labels["toolhive"] = "yes" }),
+	} {
+		if _, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, x, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, msgToolhive) {
+			t.Errorf("%s must be refused on update, got %v", what, err)
+		}
+	}
+	noLabel := sts(admNS, "nolabel", "nolabel-sa")
+	delete(noLabel.Spec.Template.Labels, "toolhive")
+	if _, err := admClient(t, cfg, "system:serviceaccount:"+admNS+":nolabel-proxy-runner", "").AppsV1().StatefulSets(admNS).Create(ctx, noLabel, metav1.CreateOptions{DryRun: []string{"All"}}); !refused(err, msgToolhive) {
+		t.Errorf("a new StatefulSet without toolhive=true must be refused, got %v", err)
+	}
+	// A StatefulSet made before without the label (by an admin) is not locked: the proxy may change it to one that has the label.
+	oldNoLabel := sts(admNS, "oldlabel", "oldlabel-sa")
+	delete(oldNoLabel.Spec.Template.Labels, "toolhive")
+	must(admin.Create(ctx, oldNoLabel))
+	oldProxy := admClient(t, cfg, "system:serviceaccount:"+admNS+":oldlabel-proxy-runner", "")
+	if _, err := oldProxy.AppsV1().StatefulSets(admNS).Update(ctx, oldNoLabel, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, msgToolhive) {
+		t.Errorf("an update that keeps the template without toolhive=true must be refused, got %v", err)
+	}
+	if _, err := oldProxy.AppsV1().StatefulSets(admNS).Update(ctx, sts(admNS, "oldlabel", "oldlabel-sa"), metav1.UpdateOptions{}); err != nil {
+		t.Errorf("an update of an old template to one with toolhive=true must be accepted, got %v", err)
+	}
 	other2 := sts(admNS, "app2", "app2-sa")
 	other2.Spec.Selector.MatchLabels = map[string]string{"app": "ambit-clickhouse"}
 	other2.Spec.Template.Labels["app"] = "ambit-clickhouse"

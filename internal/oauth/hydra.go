@@ -9,15 +9,19 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
 
 // HydraAdmin is the part of Hydra's admin API that ambit-auth uses. The admin port can read Hydra's private keys: only
-// this process and the console may reach it (NetworkPolicy ambit-hydra).
+// this process and the console may reach it (NetworkPolicy ambit-hydra), and only with their service account token.
 type HydraAdmin struct {
 	Base string
 	HTTP *http.Client
+	// TokenFile is a projected service account token (audience AdminAudience), read for every call: the kubelet replaces it.
+	// Empty: no token is sent.
+	TokenFile string
 }
 
 // pathOnly drops the query: it holds Hydra's challenges and verifiers, which never go into a log.
@@ -64,6 +68,13 @@ func (h *HydraAdmin) do(ctx context.Context, method, path string, body, out any)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	if h.TokenFile != "" {
+		tok, err := os.ReadFile(h.TokenFile)
+		if err != nil {
+			return 0, fmt.Errorf("hydra admin: the service account token: %w", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
+	}
 	resp, err := h.client().Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("hydra admin: %w", stripURL(err))
@@ -103,6 +114,12 @@ type LoginRequest struct {
 	Challenge  string `json:"challenge"`
 	RequestURL string `json:"request_url"`
 	Client     Client `json:"client"`
+}
+
+// Ready: Hydra answers on its admin API and accepts this caller's token.
+func (h *HydraAdmin) Ready(ctx context.Context) error {
+	_, err := h.do(ctx, "GET", "/health/ready", nil, nil)
+	return err
 }
 
 func (h *HydraAdmin) GetLogin(ctx context.Context, challenge string) (LoginRequest, error) {

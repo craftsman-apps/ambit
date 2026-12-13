@@ -4,14 +4,18 @@
 //	ambit-auth check-database   an init container of Hydra's pods: the DSN, the server and the role (exit 1: not usable)
 //	ambit-auth serve            the sign-in host (docs/oauth.md)
 //	ambit-auth hydra-keys       a container of Hydra's pods: keeps the signing key sets at one key, and is the pod's readiness
+//	ambit-auth hydra-admin-proxy a container of Hydra's pods: the only way to Hydra's admin API from outside the pod (ambit-auth
+//	                            and the console, with their service account tokens)
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"sync/atomic"
@@ -19,11 +23,15 @@ import (
 	"time"
 
 	"github.com/craftsman-apps/ambit/internal/oauth"
+	authnv1 "k8s.io/api/authentication/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ambit-auth serve | check-database | hydra-keys")
+		fmt.Fprintln(os.Stderr, "usage: ambit-auth serve | check-database | hydra-keys | hydra-admin-proxy")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -36,6 +44,8 @@ func main() {
 		err = serve(ctx)
 	case "hydra-keys":
 		err = hydraKeys(ctx, os.Args[2:])
+	case "hydra-admin-proxy":
+		err = hydraAdminProxy(ctx, os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
@@ -66,7 +76,7 @@ func checkDatabase(ctx context.Context, args []string) error {
 
 func hydraKeys(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("hydra-keys", flag.ExitOnError)
-	admin := fs.String("admin", "http://127.0.0.1:4445", "Hydra's admin API in this pod")
+	admin := fs.String("admin", "http://127.0.0.1:4446", "Hydra's admin API in this pod (loopback only)")
 	listen := fs.String("listen", ":8082", "address of the readiness endpoint /readyz")
 	_ = fs.Parse(args)
 	var ready atomic.Bool
@@ -82,6 +92,48 @@ func hydraKeys(ctx context.Context, args []string) error {
 			slog.Info(msg, "ready", true)
 		}
 	})
+	if err := srv.ListenAndServe(); err != nil && ctx.Err() == nil {
+		return err
+	}
+	return nil
+}
+
+// hydraAdminProxy passes requests to Hydra's admin API, which listens on the pod's loopback address, only for ambit-auth and the
+// console of this namespace: each request must carry a projected service account token of one of them with the audience
+// ambit-hydra-admin, which the API server checks (TokenReview).
+func hydraAdminProxy(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("hydra-admin-proxy", flag.ExitOnError)
+	admin := fs.String("admin", "http://127.0.0.1:4446", "Hydra's admin API in this pod (loopback only)")
+	listen := fs.String("listen", ":4445", "address of the proxy")
+	_ = fs.Parse(args)
+	ns := os.Getenv("AMBIT_NAMESPACE")
+	if ns == "" {
+		return errors.New("AMBIT_NAMESPACE is needed")
+	}
+	target, err := url.Parse(*admin)
+	if err != nil || target.Host == "" {
+		return fmt.Errorf("--admin %q is not an address", *admin)
+	}
+	rc, err := rest.InClusterConfig()
+	if err != nil {
+		return fmt.Errorf("no Kubernetes configuration: %w", err)
+	}
+	kc, err := kubernetes.NewForConfig(rc)
+	if err != nil {
+		return err
+	}
+	g := oauth.ServiceAccountGuard{Audience: oauth.AdminAudience,
+		Subjects: []string{"system:serviceaccount:" + ns + ":ambit-auth", "system:serviceaccount:" + ns + ":ambit-console"},
+		Review: func(ctx context.Context, tr *authnv1.TokenReview) error {
+			out, err := kc.AuthenticationV1().TokenReviews().Create(ctx, tr, metav1.CreateOptions{})
+			if err == nil {
+				tr.Status = out.Status
+			}
+			return err
+		}}
+	srv := &http.Server{Addr: *listen, Handler: oauth.AdminProxy(target, g), ReadHeaderTimeout: 10 * time.Second}
+	go func() { <-ctx.Done(); _ = srv.Close() }()
+	slog.Info("hydra admin proxy ready", "listen", *listen)
 	if err := srv.ListenAndServe(); err != nil && ctx.Err() == nil {
 		return err
 	}

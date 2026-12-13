@@ -653,7 +653,9 @@ uv run --no-project --with pyyaml python -c "import sys,yaml
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 bad=[(d['kind'],d['metadata']['name']) for d in docs if d['kind']!='ValidatingAdmissionPolicy' and any(x in d['metadata']['name'] for x in ('ambit-hydra','ambit-auth'))]
 g=[l['name'] for d in docs if d['kind']=='Gateway' and d['metadata']['name']=='ambit-public' for l in d['spec']['listeners']]
-assert not bad and g==['https'], (bad,g)" <<<"$fd" || { echo "FAIL chart: nothing of OAuth is rendered by default"; exit 1; }
+assert not bad and g==['https'], (bad,g)
+c=[d for d in docs if d['kind']=='Deployment' and d['metadata']['name']=='ambit-console'][0]['spec']['template']['spec']
+assert 'hydra-admin' not in yaml.safe_dump(c), 'the console has no Hydra token without OAuth'" <<<"$fd" || { echo "FAIL chart: nothing of OAuth is rendered by default"; exit 1; }
 oa=$(oat) || { echo "FAIL chart: the OAuth values must render"; exit 1; }
 check_oa() { uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
@@ -688,17 +690,17 @@ check_oa 'v=one("ValidatingAdmissionPolicy","ambit-public-routes")["spec"]["vali
 assert "ambit-auth-hydra" in v and "/oauth2/token" in v and "ambit-hydra-public" in v, v' "the route policy admits the Hydra route as the chart writes it, and no other"
 check_oa 's=one("StatefulSet","ambit-hydra")["spec"]; p=s["template"]["spec"]
 assert s["podManagementPolicy"]=="OrderedReady" and s["replicas"]==2, s
-assert [c["name"] for c in p["initContainers"]]==["check-database","migrate"] and [c["name"] for c in p["containers"]]==["hydra","hydra-keys"]
+assert [c["name"] for c in p["initContainers"]]==["check-database","migrate"] and [c["name"] for c in p["containers"]]==["hydra","hydra-keys","hydra-admin"]
 for c in p["initContainers"]+p["containers"]:
   assert c["securityContext"]=={"allowPrivilegeEscalation":False,"readOnlyRootFilesystem":True,"capabilities":{"drop":["ALL"]}}, c["name"]
   if "hydra" in c["image"]: assert "@sha256:" in c["image"], c["image"]
 assert p["securityContext"]["runAsNonRoot"] is True and p["automountServiceAccountToken"] is False, p["securityContext"]
-# The DSN and the system secret come from Secrets only, never as a value.
+# The DSN and the system secret come from Secrets only, never as a value (the proxy reads only its namespace).
 for c in p["initContainers"]+p["containers"]:
-  for e in c.get("env",[]): assert "valueFrom" in e and "secretKeyRef" in e["valueFrom"] and "value" not in e, (c["name"],e)
+  for e in c.get("env",[]): assert ("valueFrom" in e and "secretKeyRef" in e["valueFrom"] and "value" not in e) or (c["name"]=="hydra-admin" and e=={"name":"AMBIT_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}}), (c["name"],e)
 hy=[c for c in p["containers"] if c["name"]=="hydra"][0]
 assert {e["name"] for e in hy["env"]}=={"DSN","SECRETS_SYSTEM"}, hy["env"]
-assert hy["readinessProbe"]["httpGet"]["port"]=="admin" and [c for c in p["containers"] if c["name"]=="hydra-keys"][0]["readinessProbe"]["httpGet"]["path"]=="/readyz"' "Hydra pods start one at a time, check the database first, migrate, run read-only and non-root, and take every secret from a Secret"
+assert hy["readinessProbe"]["httpGet"]["port"]=="public" and hy["livenessProbe"]["httpGet"]["port"]=="public" and [c for c in p["containers"] if c["name"]=="hydra-keys"][0]["readinessProbe"]["httpGet"]["path"]=="/readyz"' "Hydra pods start one at a time, check the database first, migrate, run read-only and non-root, and take every secret from a Secret"
 check_oa 'import json
 cm=one("ConfigMap","ambit-hydra")["data"]["hydra.yml"]; c=yaml.safe_load(cm)
 low=cm.lower()
@@ -723,6 +725,30 @@ assert sorted(list(f["podSelector"]["matchLabels"].values())[0] for f in pub["fr
 assert sorted(list(f["podSelector"]["matchLabels"].values())[0] for f in adm["from"])==["ambit-auth","ambit-console"], adm
 assert len(n["ingress"])==2, n
 pdb=one("PodDisruptionBudget","ambit-hydra")["spec"]; assert pdb["minAvailable"]==1' "Hydra: ClusterIP Services, the admin port only for ambit-auth and the console, the public port only for the public Gateway, the controller, ambit-auth and the console (the public key list)"
+check_oa 'p=one("StatefulSet","ambit-hydra")["spec"]["template"]["spec"]; cs={c["name"]:c for c in p["containers"]}
+c=yaml.safe_load(one("ConfigMap","ambit-hydra")["data"]["hydra.yml"])
+assert c["serve"]["admin"]=={"host":"127.0.0.1","port":4446} and c["serve"]["public"]=={"port":4444}, c["serve"]
+assert cs["hydra"]["ports"]==[{"name":"public","containerPort":4444}], cs["hydra"]["ports"]
+assert "--admin=http://127.0.0.1:4446" in cs["hydra-keys"]["command"], cs["hydra-keys"]["command"]
+a=cs["hydra-admin"]; assert a["command"]==["/ambit-auth","hydra-admin-proxy","--listen=:4445","--admin=http://127.0.0.1:4446"] and a["ports"]==[{"name":"admin","containerPort":4445}], a
+# Only the proxy has a token for the API server (TokenReview); Hydra and hydra-keys have none.
+api="/var/run/secrets/kubernetes.io/serviceaccount"
+assert a["volumeMounts"]==[{"name":"kube-api","mountPath":api,"readOnly":True}], a["volumeMounts"]
+assert not any(m["mountPath"]==api or m["name"]=="kube-api" for n in ("hydra","hydra-keys") for m in cs[n].get("volumeMounts",[])), cs
+kv=[v for v in p["volumes"] if v["name"]=="kube-api"][0]["projected"]["sources"]
+assert "audience" not in kv[0]["serviceAccountToken"] and kv[1]["configMap"]["name"]=="kube-root-ca.crt", kv
+assert one("Service","ambit-hydra-admin")["spec"]["ports"]==[{"name":"admin","port":4445,"targetPort":"admin"}]
+subj=one("ClusterRoleBinding","ambit-system-ambit-console-tokenreview")["subjects"]
+assert sorted(x["name"] for x in subj)==["ambit-console","ambit-hydra"] and all(x["namespace"]=="ambit-system" for x in subj), subj
+# The two callers send a token for the proxy (audience ambit-hydra-admin), read from a projected volume.
+for d in ("ambit-auth","ambit-console"):
+  t=one("Deployment",d)["spec"]["template"]["spec"]; k=[x for x in t["containers"] if x["name"] in ("ambit-auth","console")][0]
+  env={e["name"]:e.get("value") for e in k["env"]}
+  f=env["AMBIT_AUTH_HYDRA_ADMIN_TOKEN_FILE" if d=="ambit-auth" else "AMBIT_HYDRA_ADMIN_TOKEN_FILE"]
+  assert f=="/var/run/ambit/hydra-admin/token", (d,f)
+  assert {"name":"hydra-admin-token","mountPath":"/var/run/ambit/hydra-admin","readOnly":True} in k["volumeMounts"], d
+  v=[x for x in t["volumes"] if x["name"]=="hydra-admin-token"][0]["projected"]["sources"]
+  assert v==[{"serviceAccountToken":{"audience":"ambit-hydra-admin","expirationSeconds":3600,"path":"token"}}], (d,v)' "Hydra's admin API: on loopback only, reached through the proxy hydra-admin (the Service and the network policy stay on port 4445), which alone may check tokens; ambit-auth and the console send a token with the audience ambit-hydra-admin"
 check_oa 'r=one("HTTPRoute","ambit-auth-app")["spec"]
 assert r["parentRefs"]==[{"name":"ambit-public","sectionName":"https-auth"}] and r["hostnames"]==["auth.localtest.me"] and len(r["rules"])==1, r
 m=sorted((x["method"],x["path"]["type"],x["path"]["value"]) for x in r["rules"][0]["matches"])

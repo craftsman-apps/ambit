@@ -24,7 +24,7 @@ while the entry is there), with 5 minutes to spare for clocks and for the policy
 {{- $issuer := printf "https://%s" $fd.authHost }}
 {{- $img := printf "%s:%s" .Values.console.image.repository (.Values.console.image.tag | default .Chart.AppVersion) }}
 {{- $hydraConfig := dict
-  "serve" (dict "public" (dict "port" 4444) "admin" (dict "port" 4445) "cookies" (dict "same_site_mode" "Lax"))
+  "serve" (dict "public" (dict "port" 4444) "admin" (dict "host" "127.0.0.1" "port" 4446) "cookies" (dict "same_site_mode" "Lax"))
   "urls" (dict "self" (dict "issuer" $issuer "public" $issuer) "login" (printf "%s/login" $issuer) "consent" (printf "%s/consent" $issuer) "error" (printf "%s/error" $issuer))
   "strategies" (dict "access_token" "jwt")
   "ttl" (dict "access_token" (printf "%dm" (int $o.accessTokenMinutes)) "refresh_token" (printf "%dh" (mul 24 (int $o.refreshTokenIdleDays))) "auth_code" "1m" "login_consent_request" "10m")
@@ -110,10 +110,12 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ $db.dsnSecret.name | quote }}, key: {{ $db.dsnSecret.key | quote }} } }
             - name: SECRETS_SYSTEM
               valueFrom: { secretKeyRef: { name: {{ $h.systemSecret.name | quote }}, key: {{ $h.systemSecret.key | quote }} } }
-          ports: [{ name: public, containerPort: 4444 }, { name: admin, containerPort: 4445 }]
+          # The admin API listens on 127.0.0.1:4446 only: from outside the pod it is reached through hydra-admin (below).
+          ports: [{ name: public, containerPort: 4444 }]
           # Hydra's readiness includes the database: with the database down, no pod is Ready and the gateway answers 503.
-          readinessProbe: { httpGet: { path: /health/ready, port: admin }, periodSeconds: 3 }
-          livenessProbe: { httpGet: { path: /health/alive, port: admin }, periodSeconds: 10, failureThreshold: 6 }
+          # Hydra answers /health/* on its public port too.
+          readinessProbe: { httpGet: { path: /health/ready, port: public }, periodSeconds: 3 }
+          livenessProbe: { httpGet: { path: /health/alive, port: public }, periodSeconds: 10, failureThreshold: 6 }
           # Removed from the Services at deletion; this wait lets the gateways see that before SIGTERM.
           lifecycle: { preStop: { sleep: { seconds: 5 } } }
           volumeMounts: [{ name: config, mountPath: /etc/hydra, readOnly: true }, { name: ca, mountPath: /ca, readOnly: true }, { name: tmp, mountPath: /tmp }]
@@ -124,12 +126,31 @@ spec:
         - name: hydra-keys
           image: {{ $img | quote }}
           imagePullPolicy: {{ .Values.console.image.pullPolicy }}
-          command: [/ambit-auth, hydra-keys]
+          command: [/ambit-auth, hydra-keys, --admin=http://127.0.0.1:4446]
           ports: [{ name: keys, containerPort: 8082 }]
           readinessProbe: { httpGet: { path: /readyz, port: keys }, periodSeconds: 3 }
           securityContext: {{ $sc }}
           resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
+        # The admin API for the rest of the cluster (Service ambit-hydra-admin): a request passes only with the service account token
+        # of ambit-auth or the console of this namespace (audience ambit-hydra-admin), which the API server checks (TokenReview).
+        # The token is removed before Hydra sees the request. Only this container has a token for the API server.
+        - name: hydra-admin
+          image: {{ $img | quote }}
+          imagePullPolicy: {{ .Values.console.image.pullPolicy }}
+          command: [/ambit-auth, hydra-admin-proxy, --listen=:4445, --admin=http://127.0.0.1:4446]
+          env:
+            - { name: AMBIT_NAMESPACE, valueFrom: { fieldRef: { fieldPath: metadata.namespace } } }
+          ports: [{ name: admin, containerPort: 4445 }]
+          volumeMounts: [{ name: kube-api, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true }]
+          securityContext: {{ $sc }}
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
       volumes:
+        - name: kube-api
+          projected:
+            sources:
+              - serviceAccountToken: { expirationSeconds: 3607, path: token }
+              - configMap: { name: kube-root-ca.crt, items: [{ key: ca.crt, path: ca.crt }] }
+              - downwardAPI: { items: [{ path: namespace, fieldRef: { fieldPath: metadata.namespace } }] }
         - name: config
           configMap: { name: ambit-hydra }
         - name: ca
@@ -147,7 +168,8 @@ spec:
   selector: { app.kubernetes.io/name: ambit-hydra }
   ports: [{ name: public, port: 4444, targetPort: public }]
 ---
-# The admin API can read Hydra's private keys: it is never routed, and only ambit-auth and the console may call it.
+# The admin API can read Hydra's private keys: it is never routed, and only ambit-auth and the console may call it, with their
+# service account tokens (container hydra-admin).
 apiVersion: v1
 kind: Service
 metadata: { name: ambit-hydra-admin }
@@ -166,7 +188,8 @@ spec:
 {{- end }}
 ---
 # Who may reach Hydra. Public port 4444: the public Gateway's pods (token, revoke, JWKS), agentgateway's controller
-# (it fetches the JWKS) and ambit-auth (the authorize front). Admin port 4445: ambit-auth and the console only. Every other pod is refused.
+# (it fetches the JWKS) and ambit-auth (the authorize front). Admin port 4445: ambit-auth and the console only (each call also needs
+# their service account token). Every other pod is refused.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: { name: ambit-hydra }

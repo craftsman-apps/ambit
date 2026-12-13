@@ -35,12 +35,13 @@ export const FORM_SENTENCES = {
   agents: "A person scope and a group scope also capture the calls of the person's agents.",
   model: "A model scope matches the model that served the call, after a fallback: to capture everything sent to a model, list it and the models it falls back to.",
   time: "The window is from the start up to, but not including, the end. A call counts by its start time: a call that starts before the end is captured even if it ends after it.",
-  cut: "An item over 256 KB is cut, and the text says where.",
   result: "A tool result over 2 MiB is never captured: the gateway refuses it.",
   masking: "Masking finds patterns: emails, card numbers, national ID numbers, keys. Names, code and business text can stay readable.",
   alone: "The window starts at once. No second person approves it. The start, each stop, each view and each download are recorded with your name. The captured person is not told.",
 } as const;
-export const FORM_SENTENCE_LIST: string[] = [FORM_SENTENCES.agents, FORM_SENTENCES.model, FORM_SENTENCES.time, FORM_SENTENCES.cut, FORM_SENTENCES.result];
+// The size at which an item is cut is capture.maxItemBytes of the install: the console says it in KB (maxItemKB), and the sentence is built from it.
+export const cutSentence = (maxItemKB: number) => `An item over ${maxItemKB} KB is cut, and the text says where.`;
+export const formSentenceList = (maxItemKB: number): string[] => [FORM_SENTENCES.agents, FORM_SENTENCES.model, FORM_SENTENCES.time, cutSentence(maxItemKB), FORM_SENTENCES.result];
 
 export const SCOPE_KINDS: [ScopeKind, string, string][] = [
   ["people", "Person", "People (1 to 20), by email"], ["groups", "Group", "Groups (1 to 20)"], ["agents", "Agent", "Agents (1 to 20)"],

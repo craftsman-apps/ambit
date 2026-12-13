@@ -13,7 +13,7 @@ Read this before you turn capture on.
 - **A downloaded file is outside Ambit's control.** The retention and the key destruction cover the stored rows, not a file on someone's disk. Whoever downloads a file must delete it when the retention ends. Each download is recorded.
 - **You may need a legal basis.** Capture is a way to process personal data. Ask your data protection officer before you use it. [Compliance](../compliance.md) lists what Ambit stores.
 
-What is **not** captured: images and files that a model reads, embeddings, the raw request to the model provider, and a tool result over 2 MiB (the gateway refuses it, with or without capture). A text over 256 KB is cut and marked as cut. If the masking fails for a text, that text is not stored.
+What is **not** captured: images and files that a model reads, embeddings, the raw request to the model provider, and a tool result over 2 MiB (the gateway refuses it, with or without capture). A text over `capture.maxItemBytes` (256 KB by default) is cut and marked as cut. If the masking fails for a text, that text is not stored.
 
 ## Before you start
 
@@ -25,9 +25,9 @@ What is **not** captured: images and files that a model reads, embeddings, the r
 
 When you press **Start capture** (or open content for the first time), the console may send you through the sign-in again and bring you back to the same page, with the form as you left it.
 
-- The console measures the 5 minutes itself. Dex, the sign-in service that Ambit ships, does not tell the console when you signed in, so the console starts a new sign-in, requires you to come back within 5 minutes, and checks that you are the same person (the same subject and email) as before. If your identity provider does send the time of the sign-in, it must be within 5 minutes too.
+- The console measures the 5 minutes itself. Dex, the sign-in service that Ambit ships, does not tell the console when you signed in, so the console starts a new sign-in, requires you to come back within 5 minutes, and checks that you are the same person (the same subject and email) as before. If your identity provider does send the time of the sign-in, it must be within 5 minutes too, and the console counts from that time. If it does not (Dex), the console counts from the **start** of the step-up (the sign-in that the page asks for before you read content), not from the moment you came back: a sign-in that took 4 minutes leaves you 1 minute before the next sign-in is needed.
 - **If your upstream single sign-on session is still active, you may pass without typing a password.** Your identity provider can sign you in again from its own session. A stolen console cookie alone does not pass: the sign-in has to come back through your provider. Dex's local password login asks for the password every time.
-- The **bootstrap admin** (the local account that Ambit makes at install) has no identity provider. It types its **password again** instead. The console checks it once, keeps nothing, and allows 5 wrong tries in 5 minutes.
+- The **bootstrap admin** (the local account that Ambit makes at install) has no identity provider. It types its **password again** instead. The console checks it once, keeps nothing, and allows 5 wrong tries in 5 minutes. Each wrong try is a refusal record, like the other refused sign-ins (area `console-sign-in`, reason `wrong-password`); a try inside the lock-out is recorded with the reason `password-step-limit`. Neither holds the password.
 
 After a sign-in, reading content opens a **grant of 15 minutes**, tied to your session. Signing out, a revoked session, or a restart of the console ends it.
 
@@ -53,7 +53,7 @@ The role of a console session is fixed when the person signs in. If their groups
    - A person scope and a group scope also capture the calls of the person's agents.
    - A model scope matches the model that served the call, after a fallback. To capture everything sent to a model, list it and the models it falls back to.
    - The window is from the start up to, but not including, the end. A call counts by its start time.
-   - An item over 256 KB is cut. A tool result over 2 MiB is never captured.
+   - An item over the size of `capture.maxItemBytes` (256 KB by default; the form shows your value) is cut. A tool result over 2 MiB is never captured.
    - Masking finds patterns. Names, code and business text can stay readable.
 6. Press **Start capture**. The window is **Active** at once.
 
@@ -80,6 +80,8 @@ The case reference is sent in the body of the request (`POST`), never in the add
 
 **The limit.** Each admin can read at most **200 steps per hour**, views and downloads together. A step counts again each time you open it. When the limit stops you, the page says so, the channel gets an event, and a new sign-in starts a new count. The count is kept in the memory of **one console replica**: a restart of the console, or a second replica, starts a count of its own. The limit slows down copying in bulk; it is not a strict ceiling in a cluster that runs more than one console.
 
+**Busy console.** The console builds at most **2 views or downloads at the same time** (1 when `capture.maxItemBytes` is `2Mi` or more), because one step can be large and the console has a memory limit (see [Performance](../performance.md#content-download-capture)). A request that finds both places taken is answered `503` with the code `busy` and a `Retry-After` header of 5 seconds. Nothing is read, recorded or counted against your 200 steps for it. Press the button again after a few seconds. A view or a download keeps its place until its answer is written; an answer has at most 5 minutes (a view) or 30 minutes (a download) from its start, and a client that is slower ends it and gives the place back.
+
 ## Download
 
 On the replay, **Download content** saves **one session**. On the page of a window (`/settings/capture/<window name>`), **Download the whole window** saves the content of the window.
@@ -91,6 +93,7 @@ Before the file is made, the page shows a line you must accept: *the copy is out
 - **Each next line** is one step: `type`, `step`, `ts`, `kind`, `actor`, `server`, `tool`, `model`, `outcome`, `call_id` and `parts`. A part has `part` (`prompt-message`, `answer`, `tool-calls`, `arguments` or `result`), `text`, `plain_bytes`, `cut` and `masked_places`. A step with no stored text has empty `parts` and a `reason`.
 - The text is **exactly what is stored** (masked). There is no way to ask for the unmasked text.
 - A file has at most **2,000 steps** and **64 MB** of uncompressed text. A larger selection is refused. Download one session at a time instead.
+- The file is built twice (once for the record, once while it is sent), both times with the same time for the retention. The console compares each line with the first pass before it sends it. If the window changed in between (a step arrived or was erased), the connection ends **before the file is whole**; the record then names a file that you did not get. Download again.
 - The record of the download, with the **SHA-256 of the file**, is written before the file is sent. Count the steps too: a whole-window download counts every step against your 200 steps per hour, so a window with more than 200 captured steps can only be read session by session.
 
 ## Stop a window
@@ -126,6 +129,8 @@ A window also ends by itself at its end time, when its size limit is reached, or
 | The page sends you to sign in and comes back | This is the sign-in of the last 5 minutes. Press the button again. |
 | "Reading content needs the password again" (bootstrap admin) | Type the password in the box. |
 | "The record of this view could not be written" | The capture audit table did not answer. Nothing was shown. Try again in a minute. |
+| "The console is reading other content right now" (`503`, `busy`) | Other views or downloads use both places. Try again after a few seconds. |
+| A download stops before it is whole (the file is shorter than announced) | The window changed while the file was sent (a step arrived or was erased). Download again; the console logs it. |
 | "You have read 200 steps in the last hour" | Sign in again to start a new count, or read fewer steps. |
 | "…was erased from capture" | The person cannot be captured again. |
 | "An erasure that … started … is not finished" | The console stopped in the middle of an erasure. It finishes the rows in the capture table when it starts again. To do all of it now (the Sessions rows too), erase the person again with the same email address: every step is safe to repeat. |

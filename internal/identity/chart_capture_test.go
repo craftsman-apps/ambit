@@ -95,6 +95,19 @@ func TestCaptureOnRendersTheFencesAndFlags(t *testing.T) {
 	if v := consoleWindowVerbs(t, docs); len(v) != 5 || !slices.Contains(v, any("create")) {
 		t.Errorf("the console may %v capture windows with capture on", v)
 	}
+	// The console gets the item size of the receiver (the start form says it) and a memory limit for its Go heap: 80 % of the container's 128Mi.
+	env := map[string]string{}
+	var limit any
+	for _, c := range get(t, find(t, docs, "Deployment", "ambit-console"), "spec", "template", "spec", "containers").([]any) {
+		for _, e := range c.(map[string]any)["env"].([]any) {
+			m := e.(map[string]any)
+			env[m["name"].(string)], _ = m["value"].(string)
+		}
+		limit = get(t, c.(map[string]any), "resources", "limits", "memory")
+	}
+	if env["AMBIT_CAPTURE_MAX_ITEM_BYTES"] != "65536" || env["GOMEMLIMIT"] != "102MiB" || limit != "128Mi" {
+		t.Errorf("the console has max item bytes %q, GOMEMLIMIT %q, memory limit %v", env["AMBIT_CAPTURE_MAX_ITEM_BYTES"], env["GOMEMLIMIT"], limit)
+	}
 	role := find(t, docs, "Role", "ambit-controller")
 	found := false
 	for _, r := range get(t, role, "rules").([]any) {

@@ -81,6 +81,14 @@ func captureSettingsFromEnv() (console.CaptureSettings, error) {
 	if c.MaxActive < 1 || c.MaxActive > 10 {
 		return c, fmt.Errorf("AMBIT_CAPTURE_MAX_ACTIVE is %d; it must be 1 to 10", c.MaxActive)
 	}
+	c.MaxItemBytes = 256 << 10
+	if v := os.Getenv("AMBIT_CAPTURE_MAX_ITEM_BYTES"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 1<<10 || n > 8<<20 {
+			return c, fmt.Errorf("AMBIT_CAPTURE_MAX_ITEM_BYTES is %q; it must be a number of bytes from 1 KiB to 8 MiB", v)
+		}
+		c.MaxItemBytes = n
+	}
 	c.MaxBytes = 2 << 30
 	if v := os.Getenv("AMBIT_CAPTURE_MAX_BYTES_PER_WINDOW"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)

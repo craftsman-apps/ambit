@@ -17,6 +17,7 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/capture"
 	"github.com/craftsman-apps/ambit/internal/console/notify"
+	"github.com/craftsman-apps/ambit/internal/refusal"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -96,7 +97,7 @@ type CaptureLimits struct {
 	MaxRetentionHours float64 `json:"maxRetentionHours"`
 	MaxWindowHours    float64 `json:"maxWindowHours"`
 	MaxActiveWindows  int     `json:"maxActiveWindows"`
-	MaxItemKB         int     `json:"maxItemKB"`
+	MaxItemKB         float64 `json:"maxItemKB"` // whole for the usual values (1Ki, 256Ki, 8Mi); 1536 bytes are 1.5
 	HourItems         int     `json:"hourItems"`
 	GrantMinutes      int     `json:"grantMinutes"`
 	FreshSeconds      int     `json:"freshSeconds"`
@@ -306,7 +307,7 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 		set := cc.Windows.Settings
 		o := CaptureOverview{Enabled: set.Enabled, Windows: views, Erased: []ErasedAnswer{}, Settings: CaptureLimits{
 			RetentionHours: set.Retention.Hours(), MaxRetentionHours: set.MaxRetention.Hours(), MaxWindowHours: set.MaxWindow.Hours(), MaxActiveWindows: set.MaxActive,
-			MaxItemKB: 256, HourItems: cc.hourItems(), GrantMinutes: int(GrantDuration.Minutes()), FreshSeconds: int(StepUpWindow.Seconds()), FileSteps: cc.fileSteps(), FileMB: int(cc.fileBytes() >> 20)}}
+			MaxItemKB: set.maxItemKB(), HourItems: cc.hourItems(), GrantMinutes: int(GrantDuration.Minutes()), FreshSeconds: int(StepUpWindow.Seconds()), FileSteps: cc.fileSteps(), FileMB: int(cc.fileBytes() >> 20)}}
 		for _, e := range erased {
 			o.Erased = append(o.Erased, ErasedAnswer{At: rfc(e.At), By: e.Actor, Unfinished: e.Unfinished})
 		}
@@ -538,9 +539,11 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 			slog.Error("capture: the password step could not check the password") // no password, and no error text that could quote it
 			writeErr(w, http.StatusBadGateway, "The password could not be checked. Try again.")
 		case retry > 0:
+			noteRefused(r.Context(), refusal.ConsoleSignIn, "password-step-limit", "") // a try inside the lock-out is a refusal too
 			w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
 			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many wrong passwords. Try again in " + humanUntil(retry) + ".", "code": "too-many"})
 		case !ok:
+			noteRefused(r.Context(), refusal.ConsoleSignIn, "wrong-password", "") // one refusal record for each wrong try, like the other sign-in refusals
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "The password is not right.", "code": "wrong-password"})
 		default:
 			auth.Sessions.SetPassword(s.ID, auth.clock())
@@ -653,6 +656,12 @@ func (cc *CaptureConsole) recordStopFailed(ctx context.Context, info *startInfo,
 // captureContent is a view (one step) or a download (one session or the whole window).
 func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Session, auth *Auth, download bool) {
 	cc := c.Capture
+	// A client that reads slowly must not keep a build place for hours: the whole answer has one deadline, fixed at the start.
+	total := viewAnswerTimeout
+	if download {
+		total = downloadAnswerTimeout
+	}
+	w = &slowClientWriter{ResponseWriter: w, rc: http.NewResponseController(w), end: time.Now().Add(total), now: time.Now}
 	w.Header().Set("Cache-Control", "no-store")
 	// The answer is text of other people and a file: nothing on it may run or be framed, whatever the browser makes of it.
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; sandbox")
@@ -675,7 +684,14 @@ func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Sessi
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	dec.DisallowUnknownFields() // a misspelled "session" would otherwise download the whole window
-	if err := dec.Decode(&in); err != nil || (!download && in.Session != "") {
+	err := dec.Decode(&in)
+	if err == nil { // one JSON value and nothing after it (a long tail of spaces counts against the 16 KiB too)
+		var tail json.RawMessage
+		if e := dec.Decode(&tail); e != io.EOF {
+			err = errors.New("more than one value")
+		}
+	}
+	if err != nil || (!download && in.Session != "") {
 		msg := `Send {"case": "<case reference>"} in the body.`
 		if download {
 			msg = `Send {"case": "<case reference>"} in the body, and "session" for one session.`
@@ -704,9 +720,13 @@ func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Sessi
 		if aerr.Status == http.StatusTooManyRequests {
 			w.Header().Set("Retry-After", "60")
 		}
+		if aerr.Code == "busy" {
+			w.Header().Set("Retry-After", "5")
+		}
 		writeJSON(w, aerr.Status, map[string]string{"error": aerr.Msg, "code": aerr.Code})
 		return
 	}
+	defer res.Close() // a download keeps its place for the build until the file is sent
 	// The session may have ended while the record was written (a sign-out or a revocation): then nothing leaves. The record stays.
 	if _, alive := auth.Sessions.Proof(s.ID); !alive {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Your session ended. Nothing was shown. Sign in again.", "code": "session-ended"})
@@ -746,6 +766,34 @@ func (c *Catalog) captureContent(w http.ResponseWriter, r *http.Request, s Sessi
 	writeJSON(w, http.StatusOK, map[string]any{"window": res.Window.Name, "step": step, "viewedBy": strings.ToLower(s.Email), "viewedAt": rfc(now), "case": strings.TrimSpace(req.Case),
 		"recorded": true, "earlier": earlier, "itemsLeft": res.Left, "grantUntil": rfc(grant)})
 }
+
+// The time that one answer of content may take, from the start of the request: a view, and a download (64 MB of text is about 12 MB of
+// gzip, which a client needs about 7 KB/s for). contentWriteTimeout is how long one write may take inside that time.
+const (
+	viewAnswerTimeout     = 5 * time.Minute
+	downloadAnswerTimeout = 30 * time.Minute
+	contentWriteTimeout   = 5 * time.Minute
+)
+
+// slowClientWriter gives every write a deadline that is never later than the end of the answer, so a client that does not read, or reads
+// very slowly, ends the answer and gives back its build place.
+type slowClientWriter struct {
+	http.ResponseWriter
+	rc  *http.ResponseController
+	end time.Time
+	now func() time.Time
+}
+
+func (s *slowClientWriter) Write(p []byte) (int, error) {
+	d := s.now().Add(contentWriteTimeout)
+	if d.After(s.end) {
+		d = s.end
+	}
+	_ = s.rc.SetWriteDeadline(d) // a writer that has no deadline (a test recorder) answers with an error that is ignored
+	return s.ResponseWriter.Write(p)
+}
+
+func (s *slowClientWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 // noRanges says that the file is not sent in ranges (ServeContent announces "bytes", but a range request is answered with the whole file).
 type noRanges struct{ http.ResponseWriter }

@@ -277,7 +277,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: r.Namespace, Name: "all"}}}
 	})
 	offboarded := predicate.NewPredicateFuncs(func(o client.Object) bool {
-		return o.GetName() == OffboardedConfigMap || o.GetName() == AccessLogBase || o.GetName() == StopsConfigMap || o.GetName() == capture.StateConfigMap
+		return o.GetName() == OffboardedConfigMap || o.GetName() == AccessLogBase || o.GetName() == StopsConfigMap
 	})
 	b := ctrl.NewControllerManagedBy(mgr).Named("ambit").
 		Watches(&corev1.ConfigMap{}, all, builder.WithPredicates(offboarded)).

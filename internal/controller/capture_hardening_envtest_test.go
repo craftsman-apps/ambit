@@ -550,3 +550,54 @@ func TestCaptureRealBlockWithoutTheFrontDoorNeedsThePrivateGateway(t *testing.T)
 		t.Fatal("a real block for a policy that is attached to another Gateway only")
 	}
 }
+
+// A probe clock that runs does not make a real block harmless: when the real block is in the gateway and the policy is not attached (a write
+// of the probe failed), the block goes at the start of the next pass.
+func TestCaptureRealBlockIsRemovedWhileAProbeClockRuns(t *testing.T) {
+	g := newAttachRig(t, "ambit-capture-clock-real")
+	setCaptureTLSStatus(t, g.ns, "True")
+	if block, _ := g.pass(0); block != "real" {
+		t.Fatalf("block %q, want the real block", block)
+	}
+	setCaptureTLSStatus(t, g.ns, "False") // the attachment is lost
+	cur, _ := genGet(t.Context(), g.ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	g.r.captureAttach = captureAttachState{gen: cur.GetGeneration(), since: g.clock} // the clock of a probe that was never written
+	fail := true
+	g.r.Live = failModels{Reader: envClient, fail: &fail}
+	g.clock = g.clock.Add(5 * time.Second)
+	if _, err := g.r.Reconcile(t.Context(), reconcile.Request{}); err == nil {
+		t.Fatal("the pass did not stop before the capture step")
+	}
+	if a, b := g.blockOf(AccessLogPolicy), g.blockOf(PublicAccessLogPolicy); a == "real" || b == "real" {
+		t.Fatalf("the real block %q %q stayed while the probe clock ran", a, b)
+	}
+}
+
+// failWindows makes a list of capture windows fail.
+type failWindows struct{ client.Reader }
+
+func (f failWindows) List(ctx context.Context, l client.ObjectList, o ...client.ListOption) error {
+	if _, ok := l.(*v1.CaptureWindowList); ok {
+		return errors.New("list failed")
+	}
+	return f.Reader.List(ctx, l, o...)
+}
+
+// The windows cannot be read: the block is removed (it may no longer be allowed), and the state does not keep saying "capturing".
+func TestCaptureStateSaysNotCapturingWhenTheWindowsCannotBeRead(t *testing.T) {
+	g := newAttachRig(t, "ambit-capture-unreadable")
+	setCaptureTLSStatus(t, g.ns, "True")
+	if block, _ := g.pass(0); block != "real" {
+		t.Fatalf("block %q, want the real block", block)
+	}
+	g.r.Live = failWindows{Reader: envClient}
+	if err := g.r.urgent(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := g.blockOf(AccessLogPolicy), g.blockOf(PublicAccessLogPolicy); a != "" || b != "" {
+		t.Fatalf("the block %q %q stayed although the windows cannot be read", a, b)
+	}
+	if st := publishedState(t, g.ns); len(st.Capturing) != 0 {
+		t.Errorf("the published state is %+v: the block is gone", st)
+	}
+}

@@ -96,6 +96,9 @@ const captureWaiting = "Waiting for agentgateway to attach the TLS policy of amb
 // gate): nothing is written, so nothing is captured.
 const captureApplying = "The controller has restarted and a change of rules is still being applied; the window captures when that is done."
 
+// captureUnreadable is the reason when the windows or the TLS policy cannot be read.
+const captureUnreadable = "The capture windows or the TLS policy of ambit-capture could not be read; the block is removed until they can."
+
 // captureAttachLate is the reason after the check failed.
 func captureAttachLate(retryAt time.Time) string {
 	return "agentgateway did not attach the TLS policy of ambit-capture in time; the controller tries again at " + retryAt.UTC().Format(time.RFC3339) + "."
@@ -138,6 +141,7 @@ func (r *Reconciler) captureSync(ctx context.Context) {
 		log.FromContext(ctx).Error(err, "capture: the tracing block is removed until the windows and the TLS policy can be read")
 		if r.dropCaptureBlock(ctx) {
 			r.accessLog.captureFP = ""
+			r.publishBlockRemoved(ctx, captureUnreadable)
 		}
 		return
 	}
@@ -541,14 +545,17 @@ func (r *Reconciler) captureDeadline(ctx context.Context) {
 	var reason string
 	switch {
 	case err != nil:
-		reason = "The TLS policy of ambit-capture could not be read; the block is removed until it can."
+		reason = captureUnreadable
 	case why != "":
 		reason = "The hop to the receiver of the content is not protected yet: " + why + "."
 	case attached:
 		return
 	case running && now.Sub(s.since) < captureAttachWait:
-		r.captureWake(s.since.Add(captureAttachWait)) // the probe may stay: it exports nothing
-		return
+		r.captureWake(s.since.Add(captureAttachWait))
+		if !r.captureContentBlockLive(ctx) {
+			return // only a probe is in the gateway: it exports nothing and may stay
+		}
+		reason = captureWaiting // a write of the probe failed after the real block was there: the clock does not make it harmless
 	case running:
 		r.captureAttachWait(ctx, gen) // counts the failure, sets the retry time and the wake-up
 		reason = captureAttachLate(r.captureAttach.retryAt)
@@ -565,6 +572,33 @@ func (r *Reconciler) captureDeadline(ctx context.Context) {
 		r.accessLog.captureFP = ""
 	}
 	r.publishBlockRemoved(ctx, reason)
+}
+
+// captureContentBlockLive says whether an access-log policy has a tracing block that can export content (anything but the probe, whose
+// filter is false) or the in-scope mark. A read that fails says yes: the block does not stay on a guess.
+func (r *Reconciler) captureContentBlockLive(ctx context.Context) bool {
+	names := []string{AccessLogPolicy}
+	if r.PublicGateway != "" {
+		names = append(names, PublicAccessLogPolicy)
+	}
+	for _, name := range names {
+		cur := &unstructured.Unstructured{}
+		cur.SetGroupVersionKind(AgentgatewayPolicyGVK)
+		if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name}, cur); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return true
+		}
+		if tr, _, _ := unstructured.NestedMap(cur.Object, "spec", "frontend", "tracing"); len(tr) != 0 && tr["filter"] != "false" {
+			return true
+		}
+		add, _, _ := unstructured.NestedSlice(cur.Object, "spec", "frontend", "accessLog", "attributes", "add")
+		if slices.ContainsFunc(add, func(a any) bool { m, _ := a.(map[string]any); return m["name"] == capture.MarkAttr }) {
+			return true
+		}
+	}
+	return false
 }
 
 // restoreCaptureAttach reads the check back from ambit-capture-state once per process. The stored state is not trusted beyond the

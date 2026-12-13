@@ -46,6 +46,8 @@ type fakeHydra struct {
 	tokenCalls  int
 	lastToken   tokenCall
 	tokenStatus int
+	// the paths that the front passes on without a check (health, key set): the last call
+	lastPass tokenCall
 	// onAdd is told the ticket of every login and consent request that a test adds: newEnv opens it, as the front and the callback do for a real sign-in
 	onAdd func(ticket string)
 }
@@ -105,6 +107,9 @@ func (f *fakeHydra) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			reply(200, map[string]any{"access_token": "at", "token_type": "bearer", "expires_in": 900})
 		}
+	case p == "/health/ready" || p == "/health/alive" || p == "/.well-known/jwks.json":
+		f.lastPass = tokenCall{Path: p, Query: r.URL.RawQuery, Body: string(raw), Header: r.Header.Clone()}
+		reply(200, map[string]string{"status": "ok"})
 	case p == "/oauth2/auth":
 		f.lastAuth = r.URL.RawQuery
 		f.authCook = r.Header.Get("Cookie")

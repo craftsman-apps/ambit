@@ -114,9 +114,6 @@ func (s *Server) Public() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /.well-known/oauth-authorization-server", s.limited(BucketDiscovery, s.metadata))
 	mux.Handle("GET /oauth2/auth", s.limited(BucketSignIn, s.authorize))
-	// The Gateway counts these two in its own bucket (the token bucket) before the request comes here.
-	mux.HandleFunc("POST /oauth2/token", s.tokenFront)
-	mux.HandleFunc("POST /oauth2/revoke", s.tokenFront)
 	mux.Handle("GET /login", s.limited(BucketSignIn, s.login))
 	mux.Handle("GET /callback", s.limited(BucketSignIn, s.callback))
 	mux.Handle("GET /consent", s.limited(BucketSignIn, s.consentPage))

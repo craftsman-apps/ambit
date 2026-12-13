@@ -24,7 +24,7 @@ while the entry is there), with 5 minutes to spare for clocks and for the policy
 {{- $issuer := printf "https://%s" $fd.authHost }}
 {{- $img := printf "%s:%s" .Values.console.image.repository (.Values.console.image.tag | default .Chart.AppVersion) }}
 {{- $hydraConfig := dict
-  "serve" (dict "public" (dict "port" 4444) "admin" (dict "host" "127.0.0.1" "port" 4446) "cookies" (dict "same_site_mode" "Lax"))
+  "serve" (dict "public" (dict "host" "127.0.0.1" "port" 4443) "admin" (dict "host" "127.0.0.1" "port" 4446) "cookies" (dict "same_site_mode" "Lax"))
   "urls" (dict "self" (dict "issuer" $issuer "public" $issuer) "login" (printf "%s/login" $issuer) "consent" (printf "%s/consent" $issuer) "error" (printf "%s/error" $issuer))
   "strategies" (dict "access_token" "jwt")
   "ttl" (dict "access_token" (printf "%dm" (int $o.accessTokenMinutes)) "refresh_token" (printf "%dh" (mul 24 (int $o.refreshTokenIdleDays))) "auth_code" "1m" "login_consent_request" "10m")
@@ -110,17 +110,34 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ $db.dsnSecret.name | quote }}, key: {{ $db.dsnSecret.key | quote }} } }
             - name: SECRETS_SYSTEM
               valueFrom: { secretKeyRef: { name: {{ $h.systemSecret.name | quote }}, key: {{ $h.systemSecret.key | quote }} } }
-          # The admin API listens on 127.0.0.1:4446 only: from outside the pod it is reached through hydra-admin (below).
-          ports: [{ name: public, containerPort: 4444 }]
-          # Hydra's readiness includes the database: with the database down, no pod is Ready and the gateway answers 503.
-          # Hydra answers /health/* on its public port too.
-          readinessProbe: { httpGet: { path: /health/ready, port: public }, periodSeconds: 3 }
-          livenessProbe: { httpGet: { path: /health/alive, port: public }, periodSeconds: 10, failureThreshold: 6 }
+          # Both APIs listen on the pod's loopback address (public 127.0.0.1:4443, admin 127.0.0.1:4446): from outside the pod they are
+          # reached through hydra-public and hydra-admin (below). No probe here: the kubelet reaches the pod's own address only. The
+          # pod's readiness is hydra-public (Hydra's /health/ready, which includes the database) and hydra-keys; a Hydra process that
+          # stops is restarted by the kubelet.
           # Removed from the Services at deletion; this wait lets the gateways see that before SIGTERM.
           lifecycle: { preStop: { sleep: { seconds: 5 } } }
           volumeMounts: [{ name: config, mountPath: /etc/hydra, readOnly: true }, { name: ca, mountPath: /ca, readOnly: true }, { name: tmp, mountPath: /tmp }]
           securityContext: {{ $sc }}
           resources: {{- toYaml $h.resources | nindent 12 }}
+        # Hydra's public API for the rest of the cluster (Service ambit-hydra-public, port 4444): the token and revoke requests are
+        # checked first (no client assertion, no assertion grant, no JWS key in a revoked token, a limited body), and every refusal is
+        # recorded like ambit-auth's. All other requests (the health endpoints, the key set, ambit-auth's authorize front) pass as
+        # they are. It is the pod's readiness through Hydra's /health/ready: a pod whose Hydra or database is down receives no request.
+        - name: hydra-public
+          image: {{ $img | quote }}
+          imagePullPolicy: {{ .Values.console.image.pullPolicy }}
+          command: [/ambit-auth, hydra-public-front, --listen=:4444, --public=http://127.0.0.1:4443]
+          {{- if .Values.evidence.enabled }}
+          env:
+            # Refused token and revoke requests go to otel_logs through the collector (kind refusal, area oauth-token).
+            - { name: AMBIT_OTLP_ENDPOINT, value: "ambit-otel-collector:4317" }
+          {{- end }}
+          ports: [{ name: public, containerPort: 4444 }]
+          readinessProbe: { httpGet: { path: /health/ready, port: public }, periodSeconds: 3 }
+          # Removed from the Services at deletion; this wait lets the gateways see that before SIGTERM.
+          lifecycle: { preStop: { sleep: { seconds: 5 } } }
+          securityContext: {{ $sc }}
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
         # Keeps the signing key sets at exactly one key (creates the first key) and is the pod's readiness: a pod
         # whose key set is missing or holds two keys is not Ready, so it receives no token request.
         - name: hydra-keys
@@ -187,8 +204,8 @@ spec:
     matchLabels: { app.kubernetes.io/name: ambit-hydra }
 {{- end }}
 ---
-# Who may reach Hydra. Public port 4444: the public Gateway's pods (token, revoke, JWKS), agentgateway's controller
-# (it fetches the JWKS) and ambit-auth (the authorize front). Admin port 4445: ambit-auth and the console only (each call also needs
+# Who may reach Hydra. Public port 4444 (container hydra-public, in front of Hydra): the public Gateway's pods (token, revoke, JWKS),
+# agentgateway's controller (it fetches the JWKS) and ambit-auth (the authorize front). Hydra's own ports are on the loopback address. Admin port 4445: ambit-auth and the console only (each call also needs
 # their service account token). Every other pod is refused.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -276,7 +293,7 @@ spec:
               emptyDir: { medium: Memory, sizeLimit: 16Mi }
 {{- end }}
 ---
-# The sign-in host's routes to Hydra: three exact paths with their methods. Everything else of Hydra (registration,
+# The sign-in host's routes to Hydra (to container hydra-public, which checks token and revoke requests first): three exact paths with their methods. Everything else of Hydra (registration,
 # discovery, userinfo, the admin API, health) has no route and answers 404. The sign-in pages are routes of ambit-auth.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

@@ -223,7 +223,7 @@ reaches `ambit-auth`. An IPv6 caller counts by its /64 in `ambit-auth` (by its *
 Two places count, with the same numbers:
 
 1. **The Gateway** (policy `ambit-public-source-limit`) counts first, in the ratelimit service and Valkey, **shared by every Gateway pod**. It counts
-   every request, also one that no route serves or that is refused, and it covers Hydra's own endpoints (`/oauth2/token`), which do not pass `ambit-auth`.
+   every request, also one that no route serves or that is refused, and it covers Hydra's own endpoints (`/oauth2/token`), which do not pass `ambit-auth` (they pass `hydra-public`, which counts nothing).
    See [Rate limits](front-door.md#rate-limits) for how it works and what it does not cover.
 2. **`ambit-auth`** counts the pages again (the second line, for when the ratelimit service is down): in Valkey, shared by its replicas. If Valkey does not
    answer either, each replica counts for itself: a limit never disappears.
@@ -643,13 +643,22 @@ See [Alerts](alerts.md): `AmbitHydraNotReady`, `AmbitOAuthTokenErrors`, `AmbitHy
 
 | Object | What it is |
 |---|---|
-| `StatefulSet ambit-hydra` (2 pods) | Hydra v26.2.0 (image pinned by digest). Init containers: `check-database`, `migrate` (`hydra migrate sql up`). Containers: `hydra`, `hydra-keys` (below), `hydra-admin` (the way to the admin API, below). |
+| `StatefulSet ambit-hydra` (2 pods) | Hydra v26.2.0 (image pinned by digest). Init containers: `check-database`, `migrate` (`hydra migrate sql up`). Containers: `hydra`, `hydra-public` (the way to the public API, below), `hydra-keys` (below), `hydra-admin` (the way to the admin API, below). |
 | `Service ambit-hydra-public` (4444), `Service ambit-hydra-admin` (4445) | ClusterIP only. |
-| `NetworkPolicy ambit-hydra` | Port 4444: the public Gateway's pods, agentgateway's controller (it fetches the keys), `ambit-auth` (its authorize front) and the console (the public key list, for the status of the signing keys). Port 4445: `ambit-auth` and the console only, and each call also needs their service account token (below). Every other pod is refused. |
+| `NetworkPolicy ambit-hydra` | Port 4444 (container `hydra-public`): the public Gateway's pods, agentgateway's controller (it fetches the keys), `ambit-auth` (its authorize front) and the console (the public key list, for the status of the signing keys). Port 4445: `ambit-auth` and the console only, and each call also needs their service account token (below). Every other pod is refused. |
 | `Deployment ambit-auth` (2 pods), `Service ambit-auth`, `NetworkPolicy ambit-auth` | The sign-in pages, registration and the token hook. Stateless. Port 8080 (pages) is open to the public Gateway's pods only, 8081 (token hook) to Hydra's pods only, 8082 (health, metrics) to the cluster. It reads two ConfigMaps by name (`ambit-offboarded`, `ambit-agent-stops`) and writes nothing in Kubernetes. |
 | `HTTPRoute ambit-auth-app` | The pages: `GET /.well-known/oauth-authorization-server`, `/oauth2/auth`, `/login`, `/callback`, `/consent`, `/error`, `POST /consent`, `POST /register`. |
-| `HTTPRoute ambit-auth-hydra` | On the sign-in host, three exact paths: `POST /oauth2/token`, `POST /oauth2/revoke`, `GET /.well-known/jwks.json`. Everything else of Hydra (registration, discovery, user info, device flow, sessions, health, the admin API) has no route and answers 404. |
+| `HTTPRoute ambit-auth-hydra` | On the sign-in host, three exact paths: `POST /oauth2/token`, `POST /oauth2/revoke`, `GET /.well-known/jwks.json`, all to `hydra-public`. Everything else of Hydra (registration, discovery, user info, device flow, sessions, health, the admin API) has no route and answers 404. |
 | `PodDisruptionBudget ambit-hydra` | One pod stays up during a drain. |
+
+Hydra's **public API** listens on the pod's loopback address too (`127.0.0.1:4443`). The container `hydra-public` listens on port 4444
+(Service `ambit-hydra-public`) and checks the two requests that make Hydra parse a token: `POST /oauth2/token` and `POST /oauth2/revoke`.
+Ambit's clients use the client authentication methods `none` and `client_secret_basic`, so `hydra-public` refuses a request that
+carries `client_assertion`, `client_assertion_type` or `assertion`, a form of another type than `application/x-www-form-urlencoded`,
+a body of more than 32 KiB, and a revoked `token` that is a JWS with a key (`jwk`) in its header, with `400` and `invalid_request`
+(`413` for the body), before Hydra reads it. It passes the rest on as it is, and Hydra's answer too. Every refusal is recorded like
+`ambit-auth`'s (area `oauth-token`, see [Compliance](compliance.md)): the reason, the OAuth client ID when the request names one and
+the caller's address, never the token or the assertion. The pod is Ready when Hydra answers `/health/ready` through `hydra-public`.
 
 The **admin API can read Hydra's private keys.** Hydra serves it on the pod's loopback address only (`127.0.0.1:4446`). From outside
 the pod it is reached through the container `hydra-admin` on port 4445 (Service `ambit-hydra-admin`). `hydra-admin` passes a call on only

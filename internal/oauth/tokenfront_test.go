@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/craftsman-apps/ambit/internal/refusal"
 )
 
 const formType = "application/x-www-form-urlencoded"
@@ -32,7 +34,8 @@ func (e *env) token(method, path, ctype, body string, hdr map[string]string) *ht
 		r.Header.Set(k, v)
 	}
 	w := httptest.NewRecorder()
-	e.handler.ServeHTTP(w, r)
+	u, _ := url.Parse(e.hsrv.URL)
+	(&PublicFront{Hydra: u, Refusals: e.srv.Refusals}).Handler().ServeHTTP(w, r) // e.srv.Refusals: set by e.records()
 	return w
 }
 
@@ -160,16 +163,64 @@ func TestTokenFrontBodyLimit(t *testing.T) {
 	}
 }
 
-// Only POST has a route here, and Hydra's other paths stay unrouted.
-func TestTokenFrontOnlyPostsToTheTwoPaths(t *testing.T) {
+// The paths that are not the two checked ones are passed on as they are, to Hydra's public API only: the health endpoints (the kubelet's
+// probes and ambit-auth's readiness), the key set, and a GET or PUT to the two paths (Hydra answers them). The baggage header does not
+// pass; the proto header does.
+func TestPublicFrontPassesTheRest(t *testing.T) {
 	e := newEnv(t)
-	for _, tc := range []struct{ method, path string }{{"GET", "/oauth2/token"}, {"PUT", "/oauth2/revoke"}, {"POST", "/oauth2/introspect"}, {"POST", "/oauth2/token/"}, {"POST", "/oauth2/register"}} {
-		if w := e.token(tc.method, tc.path, formType, "token=x", nil); w.Code != 404 && w.Code != 405 {
-			t.Errorf("%s %s: %d", tc.method, tc.path, w.Code)
+	for _, p := range []string{"/health/ready", "/health/alive", "/.well-known/jwks.json"} {
+		r := httptest.NewRequest("GET", p+"?x=1", nil)
+		r.Header.Set("Baggage", "k=v")
+		r.Header.Set("X-Forwarded-Proto", "https")
+		r.Header.Set("Accept", "application/json")
+		w := httptest.NewRecorder()
+		u, _ := url.Parse(e.hsrv.URL)
+		(&PublicFront{Hydra: u}).Handler().ServeHTTP(w, r)
+		got := e.hydra.lastPass
+		if w.Code != 200 || got.Path != p || got.Query != "x=1" || got.Header.Get("Baggage") != "" || got.Header.Get("X-Forwarded-Proto") != "https" || got.Header.Get("Accept") != "application/json" {
+			t.Errorf("%s: %d, Hydra got %+v", p, w.Code, got)
 		}
 	}
 	if e.hydra.tokenCalls != 0 {
-		t.Errorf("Hydra got %d calls", e.hydra.tokenCalls)
+		t.Errorf("a pass-through counted as a token call: %d", e.hydra.tokenCalls)
+	}
+	// a GET to /oauth2/token is not a token request: Hydra gets it as it is and answers
+	if w := e.token("GET", "/oauth2/token", "", "", nil); w.Code == http.StatusBadRequest && strings.Contains(w.Body.String(), "invalid_request") {
+		t.Errorf("a GET to the token path was checked as a token request: %q", w.Body.String())
+	}
+}
+
+// The record of a refusal has the OAuth client ID when the request names one (the form field, or the user name of the Basic
+// credentials), and never the assertion, the token or the secret. An ID that is not a plain short ID is not shown.
+func TestPublicFrontRecordsTheClient(t *testing.T) {
+	bad := "grant_type=authorization_code&client_assertion=" + jws(map[string]any{"alg": "RS256"})
+	for _, tc := range []struct {
+		name, body, auth, want string
+	}{
+		{"field", bad + "&client_id=0b1c2d3e-aaaa-bbbb-cccc-1234567890ab", "", "0b1c2d3e-aaaa-bbbb-cccc-1234567890ab"},
+		{"basic", bad, "Basic " + base64.StdEncoding.EncodeToString([]byte("c1:s3cr3t-value")), "c1"},
+		{"none", bad, "", ""},
+		{"not a plain ID", bad + "&client_id=" + url.QueryEscape("a b<script>"), "", "(not shown)"},
+		{"a token as the ID", bad + "&client_id=ory_rt_abc.def", "", "(not shown)"},
+		{"too long", bad + "&client_id=" + strings.Repeat("a", 101), "", "(not shown)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			got := e.records()
+			hdr := map[string]string{}
+			if tc.auth != "" {
+				hdr["Authorization"] = tc.auth
+			}
+			if w := e.token("POST", "/oauth2/token", formType, tc.body, hdr); w.Code != 400 {
+				t.Fatalf("got %d", w.Code)
+			}
+			wantRecord(t, got, map[string]string{"ambit.refusal.area": refusal.OAuthToken, "ambit.refusal": "client-assertion", "ambit.refusal.client": tc.want, "ambit.refusal.source": "203.0.113.7"})
+			for k, v := range (*got)[0] {
+				if strings.Contains(v, "eyJ") || strings.Contains(v, "s3cr3t") || strings.Contains(v, "ory_rt_") {
+					t.Errorf("the record repeats the request in %s: %q", k, v)
+				}
+			}
+		})
 	}
 }
 

@@ -6,56 +6,111 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 	"unicode"
 
 	"github.com/craftsman-apps/ambit/internal/refusal"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
 // tokenBodyMax is the largest body of a token or revoke request that the front passes on. A real request is a few hundred
 // bytes (a code, a verifier, a redirect address, a client ID); a revoked access token is a JWT of a few KiB at most.
 const tokenBodyMax = 32 << 10
 
-var mTokenFront = promauto.NewCounterVec(prometheus.CounterOpts{Name: "ambit_auth_token_refused_total",
-	Help: "Token and revoke requests refused before Hydra, by reason."}, []string{"reason"})
+// PublicFront is the container hydra-public of each Hydra pod: it listens on Hydra's public port (4444) and Hydra itself listens
+// on the pod's loopback address, so nothing reaches Hydra's public API without passing here. It is the front of Hydra's
+// /oauth2/token and /oauth2/revoke, as authorize is the front of /oauth2/auth. Ambit's clients use the client authentication
+// methods none and client_secret_basic, so a request that carries a client assertion (client_assertion, client_assertion_type)
+// or a grant assertion (assertion) is refused here: Hydra would parse that JWT before it looks up the client, and a crafted one
+// costs it a lot of work. A revoke request whose token is a JWS that carries a key in its header (jwk) is refused for the same
+// reason. The body is limited. Everything else on those two paths is passed on unchanged (the body bytes, the query and the
+// headers that the OAuth endpoints use), and so is Hydra's answer. Every other request (the health endpoints for the kubelet,
+// the key set of the Gateway's token check, ambit-auth's own calls) is passed on as it is, without the baggage header.
+//
+// Each refusal is recorded like ambit-auth's refusals (area oauth-token): the reason, the caller's address as the Gateway wrote
+// it, and the OAuth client ID when the request names one. Never the token, the assertion or any other value of the request.
+type PublicFront struct {
+	Hydra    *url.URL // Hydra's public API in this pod (loopback)
+	Refusals *refusal.Recorder
+	Log      *slog.Logger // nil: slog.Default()
+	Client   *http.Client // nil: a client with a 15 second timeout that does not follow redirects
 
-// tokenFront is the front of Hydra's /oauth2/token and /oauth2/revoke, as authorize is the front of /oauth2/auth. Ambit's
-// clients use the client authentication methods none and client_secret_basic, so a request that carries a client assertion
-// (client_assertion, client_assertion_type) or a grant assertion (assertion) is refused here: Hydra would parse that JWT
-// before it looks up the client, and a crafted one costs it a lot of work. A revoke request whose token is a JWS that
-// carries a key in its header (jwk) is refused for the same reason. The body is limited. Everything else is passed on
-// unchanged (the body bytes, the query and the headers that the OAuth endpoints use), and so is Hydra's answer.
-func (s *Server) tokenFront(w http.ResponseWriter, r *http.Request) {
-	refuse := func(status int, reason, code, msg string) {
-		mTokenFront.WithLabelValues(reason).Inc()
-		s.log().Info("token request refused", "reason", reason, "path", r.URL.Path)
-		s.refuseAt(r, refusal.OAuthToken, reason, status)
-		oauthError(w, status, code, msg)
+	once  sync.Once
+	proxy *httputil.ReverseProxy
+}
+
+func (f *PublicFront) log() *slog.Logger {
+	if f.Log != nil {
+		return f.Log
+	}
+	return slog.Default()
+}
+
+// Handler is the front's HTTP handler.
+func (f *PublicFront) Handler() http.Handler {
+	f.once.Do(func() {
+		if f.Client == nil {
+			f.Client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		}
+		f.proxy = &httputil.ReverseProxy{
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.SetURL(f.Hydra)
+				pr.Out.Header.Del("Baggage")
+				// Rewrite mode drops the caller's X-Forwarded-* headers; Hydra needs the proto (ambit-auth and the Gateway set it).
+				if v := pr.In.Header.Get("X-Forwarded-Proto"); v != "" {
+					pr.Out.Header.Set("X-Forwarded-Proto", v)
+				}
+			},
+			// Not the default error log: it quotes the address, and the query holds Hydra's challenges.
+			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+				f.log().Error("hydra public front: Hydra did not answer", "path", r.URL.Path)
+				http.Error(w, "Hydra did not answer", http.StatusBadGateway)
+			},
+		}
+	})
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /oauth2/token", f.token)
+	mux.HandleFunc("POST /oauth2/revoke", f.token)
+	mux.Handle("/", f.proxy)
+	return mux
+}
+
+func (f *PublicFront) token(w http.ResponseWriter, r *http.Request) {
+	var client string
+	refuse := func(status int, reason, msg string) {
+		f.log().Info("token request refused", "reason", reason, "path", r.URL.Path)
+		key, _ := ClientKeyBits(r, 64)
+		if f.Refusals != nil {
+			f.Refusals.Refused(refusal.Event{Area: refusal.OAuthToken, Reason: strings.ReplaceAll(reason, "_", "-"), Source: key, Client: client, Status: status})
+		}
+		oauthError(w, status, "invalid_request", msg)
 	}
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/x-www-form-urlencoded" {
-		refuse(http.StatusBadRequest, "content_type", "invalid_request", "the request must be application/x-www-form-urlencoded")
+		refuse(http.StatusBadRequest, "content_type", "the request must be application/x-www-form-urlencoded")
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, tokenBodyMax))
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
-			refuse(http.StatusRequestEntityTooLarge, "body_size", "invalid_request", "the request is too large")
+			refuse(http.StatusRequestEntityTooLarge, "body_size", "the request is too large")
 		} else {
-			refuse(http.StatusBadRequest, "body", "invalid_request", "the request body cannot be read")
+			refuse(http.StatusBadRequest, "body", "the request body cannot be read")
 		}
 		return
 	}
+	client = requestClientID(r, body)
 	if reason, msg := checkTokenRequest(r.URL.Path, r.URL.RawQuery, body); reason != "" {
-		refuse(http.StatusBadRequest, reason, "invalid_request", msg)
+		refuse(http.StatusBadRequest, reason, msg)
 		return
 	}
-	target := s.HydraPub + r.URL.Path
+	target := f.Hydra.String() + r.URL.Path
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
@@ -72,9 +127,9 @@ func (s *Server) tokenFront(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	req.Header.Set("X-Forwarded-Proto", "https") // the Gateway ends TLS: Hydra must know the request came in over HTTPS
-	resp, err := s.front.Do(req)
+	resp, err := f.Client.Do(req)
 	if err != nil {
-		s.log().Error("token: Hydra did not answer")
+		f.log().Error("token: Hydra did not answer")
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the authorization server is not available")
 		return
 	}
@@ -87,6 +142,33 @@ func (s *Server) tokenFront(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, io.LimitReader(resp.Body, 1<<20))
+}
+
+// requestClientID is the OAuth client ID that a token or revoke request names (the client_id field, or the user name of the Basic
+// credentials), for the record of a refusal. A client ID is public, but this one comes from a request that may be refused for
+// being made up, so only a plain short ID is kept: anything else (and anything that looks like a token) is "(not shown)".
+func requestClientID(r *http.Request, body []byte) string {
+	id := ""
+	if form, err := url.ParseQuery(string(body)); err == nil {
+		id = form.Get("client_id")
+	}
+	if id == "" {
+		if u, _, ok := r.BasicAuth(); ok {
+			id, _ = url.QueryUnescape(u)
+		}
+	}
+	if id == "" {
+		return ""
+	}
+	if len(id) > 100 || strings.HasPrefix(id, "ory_") {
+		return "(not shown)"
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~", c)) {
+			return "(not shown)"
+		}
+	}
+	return id
 }
 
 // checkTokenRequest returns a short reason (a metric label) and a message for a token or revoke request that is refused, or "".

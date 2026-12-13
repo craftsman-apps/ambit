@@ -183,6 +183,24 @@ done
 for p in /oauth2/token /oauth2/revoke; do
   c=$(auth "$PA" POST "$p" -d x=y); [[ "$c" == 400 || "$c" == 401 ]] && grep -q '"error"' "$W/au" || fail "2 POST $p without a client: HTTP $c $(head -c 200 "$W/au")"
 done
+# token and revoke pass the container hydra-public of Hydra's pod first: what Ambit's clients never use is refused there, before Hydra
+# (internal/oauth/tokenfront.go), and every refusal is a line in that container's log (and a record, with the collector) that names the
+# reason and the client, never the assertion or the token.
+JWKHEAD=$(printf '{"alg":"RS256","jwk":{"kty":"RSA","n":"AQAB","e":"AQAB"}}' | openssl base64 -A | tr '+/' '-_' | tr -d '=').e30.c2ln
+for t in "/oauth2/token|client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer&client_assertion=$JWKHEAD&grant_type=authorization_code&client_id=front-test" \
+         "/oauth2/token|grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=$JWKHEAD&client_id=front-test" \
+         "/oauth2/revoke|client_assertion=$JWKHEAD&token=x&client_id=front-test" \
+         "/oauth2/revoke|token=$JWKHEAD&client_id=front-test" "/oauth2/revoke|token=ory_rt_made-up.x&token=$JWKHEAD&client_id=front-test"; do
+  p=${t%%|*}; b=${t#*|}
+  c=$(auth "$PA" POST "$p" --data-raw "$b"); grep -q '"error":"invalid_request"' "$W/au" && [[ "$c" == 400 ]] || fail "2 POST $p with a client assertion, an assertion or a key in the token header: HTTP $c $(head -c 200 "$W/au")"
+done
+c=$(auth "$PA" POST /oauth2/token -H 'Content-Type: application/json' -d '{"grant_type":"refresh_token"}'); [[ "$c" == 400 ]] && grep -q '"error":"invalid_request"' "$W/au" || fail "2 POST /oauth2/token as JSON: HTTP $c $(head -c 200 "$W/au")"
+head -c 40000 /dev/zero | tr '\0' x > "$W/big"
+c=$(auth "$PA" POST /oauth2/revoke --data-urlencode "token@$W/big"); [[ "$c" == 413 ]] || fail "2 POST /oauth2/revoke with a body of 40 KB: HTTP $c, want 413"
+c=$(auth "$PA" POST /oauth2/token --data-raw "grant_type=refresh_token&refresh_token=ory_rt_made-up.x&client_id=nobody"); [[ "$c" == 400 || "$c" == 401 ]] && grep -q '"error"' "$W/au" || fail "2 POST /oauth2/token with an unknown client: HTTP $c, want Hydra's error: $(head -c 200 "$W/au")"
+FRONTLOG=$(for h in ambit-hydra-0 ambit-hydra-1; do kubectl -n "$NS" logs "$h" -c hydra-public 2>/dev/null; done)
+grep -q 'oauth-token' <<<"$FRONTLOG" && grep -q 'client-assertion' <<<"$FRONTLOG" && grep -q 'jwk-header' <<<"$FRONTLOG" && grep -q 'front-test' <<<"$FRONTLOG" || fail "2 the refusals of the front are not in the log of hydra-public with the area, the reason and the client"
+! grep -q 'eyJ\|ory_rt_made-up' <<<"$FRONTLOG" || fail "2 the log of hydra-public repeats a refused assertion or token"
 for p in /oauth2/register /.well-known/openid-configuration /userinfo /oauth2/device/auth /oauth2/device/verify /oauth2/sessions/logout /oauth2/fallbacks/error \
          /oauth2/fallbacks/consent /admin/keys/hydra.jwt.access-token /admin/clients /health/ready /health/alive /version /metrics/prometheus / /mcp /hooks/token /internal/stop /metrics /healthz \
          /oauth2//token /oauth2/token/ /OAUTH2/token '/oauth2/%74oken' /oauth2/./token /oauth2/x/../token /LOGIN /login/ /callback/ /consent/ /register/ /oauth2/auth/; do
@@ -208,7 +226,7 @@ c=$(command curl -s -o "$W/au" -w '%{http_code}' --max-time 15 --cacert "$W/ca.p
 c=$(command curl -sk -o "$W/au" -w '%{http_code}' --max-time 15 --resolve "other.localtest.me:$PA:127.0.0.1" "https://other.localtest.me:$PA/.well-known/jwks.json" || true)
 [[ "$c" == 404 || "$c" == 000 ]] || fail "2 the JWKS under another host name: HTTP $c"
 c=$(auth "$PA" GET /.well-known/jwks.json -H 'Host: console.localtest.me'); [[ "$c" == 404 ]] || fail "2 Host header console.localtest.me under the sign-in name: HTTP $c"
-pass "2 on the sign-in host: JWKS (GET), token and revoke (POST) reach Hydra; 70 other paths, methods and path variants and other host names are 404"
+pass "2 on the sign-in host: JWKS (GET) reaches Hydra, token and revoke (POST) reach it through hydra-public, which refuses client assertions, assertion grants, a key in the revoked token's header, other form types and a body of 40 KB, and logs each refusal; 70 other paths, methods and path variants and other host names are 404"
 
 # the admission policy: a change of the Hydra route that opens more than the chart wrote is refused (server-side dry run)
 for patch in '[{"op":"add","path":"/spec/rules/0/filters/-","value":{"type":"URLRewrite","urlRewrite":{"path":{"type":"ReplaceFullPath","replaceFullPath":"/admin/keys/hydra.jwt.access-token"}}}}]' \
@@ -271,6 +289,16 @@ done
 # From the node: Hydra's admin API is not on the pod's address (only on its loopback), and the proxy asks for the token.
 c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4445/admin/keys/hydra.jwt.access-token"); [[ "$c" == 401 ]] || fail "3 the admin port from the node, without a token: $c, want 401"
 c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4446/health/ready"); [[ "$c" == no ]] || fail "3 Hydra's admin API answers on the pod address from the node: $c"
+# Hydra's own public API is on loopback too: from the node and from ambit-auth's pod only the front (4444) answers
+c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4443/health/ready"); [[ "$c" == no ]] || fail "3 Hydra's public API answers on the pod address from the node, past the front: $c"
+[[ $(reach np-auth "http://ambit-hydra-public:4443/health/ready") == no ]] || fail "3 Hydra's public API answers on port 4443 from ambit-auth's pod, past the front"
+# The front is reached on the Service: it refuses a client assertion for a caller inside the cluster too, and passes the health and key set endpoints
+c=$(kubectl -n "$NS" exec np-auth -- python -c 'import urllib.request,urllib.error
+r=urllib.request.Request("http://ambit-hydra-public:4444/oauth2/token",data=b"grant_type=authorization_code&client_assertion=x&client_id=front-test",headers={"Content-Type":"application/x-www-form-urlencoded"})
+try: print(urllib.request.urlopen(r,timeout=4).status)
+except urllib.error.HTTPError as e: print(e.code)' 2>/dev/null || echo exec-failed)
+[[ "$c" == 400 ]] || fail "3 a client assertion sent to the Service ambit-hydra-public:4444 from inside the cluster: $c, want 400 from the front"
+[[ $(reach np-auth "http://ambit-hydra-public:4444/health/alive") == 200 && $(reach np-auth "http://ambit-hydra-public:4444/.well-known/jwks.json") == 200 ]] || fail "3 the front must pass Hydra's health and key set endpoints"
 kubectl -n "$NS" delete pod -l "$L" --wait=false >/dev/null; kubectl -n kube-system delete pod np-host --wait=false >/dev/null
 pass "3 Hydra's public port is open to the public Gateway, the controller, ambit-auth and the console only; the admin port to ambit-auth and the console only, and it answers 401 to their labels without their token (also from the node); Hydra's admin API itself is on loopback only"
 
@@ -370,6 +398,19 @@ for p in ambit-hydra-0 ambit-hydra-1; do
   n=$(kubectl -n "$NS" logs "$p" -c hydra | grep -c 'does not exist yet' || true); [[ "$n" == 0 ]] || fail "9 Hydra of $p created a key set by itself"
 done
 pass "9 one pod restarted, then both: the signing key is the same, and Hydra created none itself"
+# A rolling update (what a Helm upgrade does to the pods) takes one pod at a time, and the next one only after the first is Ready again (its
+# readiness is the front's /health/ready through Hydra): at every moment of it one pod is Ready, and the token requests that reach the
+# Service are not refused.
+kubectl -n "$NS" rollout restart sts/ambit-hydra >/dev/null
+LOW=2; N=0
+until kubectl -n "$NS" rollout status sts/ambit-hydra --timeout=1s >/dev/null 2>&1; do
+  R=$(kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-hydra -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' | grep -c True || true)
+  (( R < LOW )) && LOW=$R
+  (( ++N < 400 )) || fail "9 the rolling update of Hydra's pods did not finish in 400 s"
+  sleep 1
+done
+(( LOW >= 1 )) || fail "9 during the rolling update of Hydra's pods no pod was Ready at one moment (both restarted at the same time)"
+pass "9 a rolling update of Hydra's pods keeps one pod Ready all the time (lowest count seen: $LOW)"
 
 # --- 10 · no secret outside a Secret: not in any object of the chart, not in a log
 {

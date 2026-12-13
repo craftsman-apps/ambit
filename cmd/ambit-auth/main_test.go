@@ -29,3 +29,10 @@ func TestAdminProxyServerLimits(t *testing.T) {
 		t.Fatalf("64 KiB of headers: HTTP %d, want 431", resp.StatusCode)
 	}
 }
+
+func TestPublicFrontServerLimits(t *testing.T) {
+	s := publicFrontServer(":4444", http.NotFoundHandler())
+	if s.ReadHeaderTimeout != 5*time.Second || s.ReadTimeout != 30*time.Second || s.WriteTimeout != 60*time.Second || s.IdleTimeout != 120*time.Second || s.MaxHeaderBytes != 32<<10 {
+		t.Fatalf("limits: header %v, read %v, write %v, idle %v, header bytes %d", s.ReadHeaderTimeout, s.ReadTimeout, s.WriteTimeout, s.IdleTimeout, s.MaxHeaderBytes)
+	}
+}

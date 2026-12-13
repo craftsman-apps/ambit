@@ -28,6 +28,10 @@ frontend:
     otlp:
       protocol: GRPC
       backendRef: { name: ambit-otel-collector, port: 4317 }
+      url: https://collector.example/v1/logs
+      filter: "true"
+      attributes:
+        add: [{ name: prompt, expression: "llm.prompt" }]
 `
 
 func TestAccessLogPolicyDropsKeysTheControllerDoesNotOwn(t *testing.T) {
@@ -47,6 +51,10 @@ func TestAccessLogPolicyDropsKeysTheControllerDoesNotOwn(t *testing.T) {
 	if len(al) != 2 || al["attributes"] == nil || al["otlp"] == nil {
 		t.Fatalf("accessLog has the keys %v, want attributes and otlp", keysOf(al))
 	}
+	ot, _, _ := unstructured.NestedMap(al, "otlp")
+	if len(ot) != 2 || ot["protocol"] == nil || ot["backendRef"] == nil {
+		t.Fatalf("otlp has the keys %v, want protocol and backendRef only (the keys the chart writes)", keysOf(ot))
+	}
 	at, _, _ := unstructured.NestedMap(al, "attributes")
 	if len(at) != 2 || at["add"] == nil || at["remove"] == nil {
 		t.Fatalf("attributes has the keys %v, want add and remove", keysOf(at))
@@ -63,7 +71,8 @@ func TestAccessLogPolicyDropsKeysTheControllerDoesNotOwn(t *testing.T) {
 
 func TestBaseDroppedNamesEveryKeyThatIsNotTaken(t *testing.T) {
 	got := baseDropped(baseConfigMap(baseWithForeignKeys))
-	want := []string{"backend", "frontend.accessLog.attributes.other", "frontend.accessLog.filter", "frontend.tracing"}
+	want := []string{"backend", "frontend.accessLog.attributes.other", "frontend.accessLog.filter", "frontend.accessLog.otlp.attributes",
+		"frontend.accessLog.otlp.filter", "frontend.accessLog.otlp.url", "frontend.tracing"}
 	if !slices.Equal(got, want) {
 		t.Errorf("dropped %v, want %v", got, want)
 	}

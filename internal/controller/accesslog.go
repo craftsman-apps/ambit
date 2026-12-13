@@ -54,7 +54,7 @@ var baseOwned = map[string]any{
 	"frontend": map[string]any{
 		"accessLog": map[string]any{
 			"attributes": map[string]any{"add": nil, "remove": nil},
-			"otlp":       nil,
+			"otlp":       map[string]any{"protocol": nil, "backendRef": nil}, // the keys the chart writes; not url, attributes or filter
 		},
 	},
 }
@@ -246,7 +246,8 @@ func (r *Reconciler) logBaseDropped(ctx context.Context, base *corev1.ConfigMap)
 	}
 	r.baseDroppedLogged = dropped
 	if dropped != "" {
-		log.FromContext(ctx).Info("the access-log base has keys the controller does not write into the policy; they are ignored", "keys", dropped, "configMap", AccessLogBase)
+		// logr has no warning level: this is an Error without an error value, so that it is seen (nothing is wrong with the policy; the base is not as the chart writes it).
+		log.FromContext(ctx).Error(nil, "the access-log base has keys the controller does not write into the policy; they are ignored", "keys", dropped, "configMap", AccessLogBase)
 	}
 }
 

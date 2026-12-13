@@ -197,6 +197,18 @@ A download of captured content (`capture.enabled`) holds one step in the console
 - **What the figure holds**: two gzip writers of the two passes (a little over 1 MB each) and the largest step. One step is at most five parts of 8 MiB (the largest text the receiver keeps), so a step of the largest size needs about 40 MB for a moment; the figure above is for steps of 330 KB.
 - **What this is not**: the figure is measured in one Go process with a fake store, not in a container on a cluster with ClickHouse. It does not include the console's usual memory or ClickHouse's answer buffer for one step's rows.
 
+## Capture receiver memory
+
+`ambit-capture` keeps the text of a call in memory until it is masked. Its two budgets follow `capture.memoryLimitMiB`: 20 percent for texts that wait to be masked, counted with the size of the tree that masking builds (about 4 times the text, and about 85 times for a long array of numbers), and 20 percent for sealed rows that wait to be written. A single export is at most the limit divided by 16 (at most 64 MiB), and 2 to 16 exports are read at the same time. These are the rules the unit tests check (`TestLimitsFollowTheMemoryLimit`); the factors are estimates that err on the high side, not measurements of a running pod. The numbers for 256, 1024 and 4096 MiB are in [Concepts](concepts.md#sessions-and-capture).
+
+| `capture.memoryLimitMiB` | Texts waiting | Rows waiting | Largest export | Exports read at once |
+|---|---|---|---|---|
+| 256 | 51 MiB | 51 MiB | 16 MiB | 2 |
+| 1024 (default) | 205 MiB | 205 MiB | 64 MiB | 2 |
+| 4096 | 819 MiB | 819 MiB | 64 MiB | 6 |
+
+Before this change both budgets were fixed at 256 MiB and each connection could read 8 exports of 64 MiB, whatever the limit.
+
 ## Storage per call
 
 How much ClickHouse disk one call record needs, measured on 2026-12-10 with the test `TestStorageMeasure` (`internal/console/storage_measure_test.go`). The sizing table in [Install](install.md#clickhouse-disk-size) uses these numbers.

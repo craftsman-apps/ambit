@@ -59,7 +59,7 @@ func TestCaptureOffChangesNothingRunning(t *testing.T) {
 			t.Errorf("%s %s is rendered with capture off", d["kind"], name)
 		}
 	}
-	for _, name := range []string{"ambit-capture-writer", "ambit-capture-keys-writer"} {
+	for _, name := range []string{"ambit-capture-writer", "ambit-capture-keys-writer", "ambit-capture-state-writer"} {
 		find(t, docs, "ValidatingAdmissionPolicy", name)
 		find(t, docs, "ValidatingAdmissionPolicyBinding", name)
 	}
@@ -82,7 +82,7 @@ func TestCaptureOffChangesNothingRunning(t *testing.T) {
 
 func TestCaptureOnRendersTheFencesAndFlags(t *testing.T) {
 	docs := render(t, "--set", "capture.enabled=true", "--set", "evidence.enabled=true", "--set", "capture.maxActiveWindows=4", "--set", "capture.maxItemBytes=64Ki")
-	for _, name := range []string{"ambit-capture-writer", "ambit-capture-keys-writer"} {
+	for _, name := range []string{"ambit-capture-writer", "ambit-capture-keys-writer", "ambit-capture-state-writer"} {
 		find(t, docs, "ValidatingAdmissionPolicy", name)
 		find(t, docs, "ValidatingAdmissionPolicyBinding", name)
 	}

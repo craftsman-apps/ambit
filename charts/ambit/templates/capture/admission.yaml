@@ -112,3 +112,47 @@ spec:
   validationActions: [Deny]
   matchResources:
     namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }
+---
+# What the controller says about the windows in force (the ConfigMap ambit-capture-state): which are in the gateway's filter, why the others
+# are not, and the check of the TLS policy of ambit-capture. The console shows it on the window ("capturing" or "not capturing") and the
+# controller reads its own check back from it after a restart, so only the controller may write it. The console's service account can
+# write other ConfigMaps in the namespace (RBAC cannot limit a write to one name for a create), and this policy is what stops it here.
+# A delete is the controller's too (and the namespace's cleanup): the state holds the time the controller gave agentgateway to attach the TLS
+# policy, and a deleted state would give a probe that is still in the gateway another 30 seconds after a restart.
+# The pattern is ambit-agent-ack-writer (keys/admission.yaml). A cluster admin can still change the policy itself.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-capture-state-writer
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [configmaps] # all ConfigMaps, judged by name below: a delete by collection names no object, so resourceNames would not match it
+  variables:
+    # The object's name. A delete by collection has no name in the request: the old object has it (as in ambit-capture-keys-writer).
+    - name: name
+      expression: >-
+        request.operation == "CREATE" ?
+          (has(object.metadata.name) ? object.metadata.name : "") :
+          (has(request.name) && request.name != "" ? request.name : (has(oldObject.metadata.name) ? oldObject.metadata.name : ""))
+  validations:
+    - expression: >-
+        variables.name != "ambit-capture-state" ||
+        request.userInfo.username == "system:serviceaccount:{{ $ns }}:ambit-controller" ||
+        (request.operation == "DELETE" &&
+        request.userInfo.username in ["system:serviceaccount:kube-system:namespace-controller", "system:serviceaccount:kube-system:generic-garbage-collector"])
+      message: "only the Ambit controller may write ambit-capture-state"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-capture-state-writer
+spec:
+  policyName: ambit-capture-state-writer
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }

@@ -61,11 +61,18 @@ type rig struct {
 	cancel context.CancelFunc
 }
 
-func newRig(t *testing.T, ws ...v1.CaptureWindow) *rig {
+func newRig(t *testing.T, ws ...v1.CaptureWindow) *rig { return newRigLimits(t, Limits{}, ws...) }
+
+// newRigLimits starts the receiver with the given limits (the zero value: the default of the chart).
+func newRigLimits(t *testing.T, limits Limits, ws ...v1.CaptureWindow) *rig {
 	t.Helper()
 	p, keys := newProc(t, "w1")
 	sink := &memSink{}
-	srv := &Server{Windows: fakeWindows{ws: ws}, Processor: p, Sink: sink, Metrics: NewMetrics(prometheus.NewRegistry()), Now: func() time.Time { return t0 }}
+	if limits == (Limits{}) { // the budgets of the default, with room for the many exports that tests send one after the other
+		limits = LimitsFor(DefaultMemoryLimitMiB)
+		limits.MaxExports = 16
+	}
+	srv := &Server{Windows: fakeWindows{ws: ws}, Processor: p, Sink: sink, Metrics: NewMetrics(prometheus.NewRegistry()), Now: func() time.Time { return t0 }, Limits: limits}
 	ctx, cancel := context.WithCancel(context.Background())
 	srv.Start(ctx)
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -166,6 +173,9 @@ func TestServerAccepts64MiBAndRefusesMore(t *testing.T) {
 	}
 	if _, err := r.client.Export(context.Background(), export(spans...)); err != nil {
 		t.Fatalf("a 60 MiB export was refused: %v", err)
+	}
+	for i := 0; i < 600 && r.srv.inflight.Load() != 0; i++ { // the first export is done with: a receiver that is still busy refuses before it reads
+		time.Sleep(50 * time.Millisecond)
 	}
 	for i := 0; i < 300; i++ {
 		spans = append(spans, span(1, t0, str(AttrCompletion, big)))

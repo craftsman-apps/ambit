@@ -54,6 +54,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	memoryMiB, err := strconv.Atoi(envOr("AMBIT_CAPTURE_MEMORY_LIMIT_MIB", strconv.Itoa(capture.DefaultMemoryLimitMiB)))
+	if err != nil || memoryMiB < 1 {
+		return fmt.Errorf("AMBIT_CAPTURE_MEMORY_LIMIT_MIB must be a number of MiB")
+	}
 	scheme := runtime.NewScheme()
 	_ = v1.AddToScheme(scheme)
 	cfg := ctrl.GetConfigOrDie()
@@ -91,6 +95,7 @@ func run() error {
 		Processor:         &capture.Processor{Masker: capture.Both{Personal: masker}, Keys: keys, MaxItem: int(maxItem)},
 		Sink:              sink,
 		MaxBytesPerWindow: maxWindow,
+		Limits:            capture.LimitsFor(memoryMiB),
 		Metrics:           capture.NewMetrics(reg),
 		Stored: func(window string) int64 {
 			active, _ := windows.Active()

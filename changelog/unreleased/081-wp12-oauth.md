@@ -1,0 +1,2 @@
+- OAuth sign-in (experimental): Hydra's admin API now listens inside its pods only. A new container, `hydra-admin`, serves port 4445 and passes a call on only with the service account token of `ambit-auth` or the console. A tool of your own that called `ambit-hydra-admin:4445` directly gets `401`; see [Upgrading](docs/upgrading.md).
+- OAuth sign-in (experimental): two sign-ins of the same platform in one browser now both finish. Before, the second one made the first fail with `request_forbidden`.

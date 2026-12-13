@@ -17,6 +17,7 @@ L=ambitproject.dev/oauth-test=true
 cleanup() {
   for p in $(cat "$W/pids" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
   kubectl -n "$NS" delete pod -l "$L" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  kubectl -n kube-system delete pod -l "$L" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   kubectl -n "$NS" delete secret -l "$L" --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" delete statefulset,deployment,service,configmap -l "$L" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   kubectl -n "$NS" delete pvc -l "$L" --ignore-not-found --wait=false >/dev/null 2>&1 || true
@@ -36,11 +37,12 @@ OARL=(--set oauth.rateLimit.discoveryPerMinute=100000 --set oauth.rateLimit.sign
 # oaset_real: the same, with the real console behind ambit-auth (the stand-in is for the sign-in checks of step 12)
 oaset_real() { oaset --set "oauth.auth.consoleURL=" "$@"; }
 freeport() { "${PY[@]}" -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
-# adm POD METHOD PATH [json]: Hydra's admin API in one pod, through a port-forward. Prints the HTTP status; the body is in $W/adm.
+# adm POD METHOD PATH [json]: Hydra's admin API in one pod, through a port-forward to its loopback port 4446 (no token: a port-forward
+# needs the right to forward ports in this namespace). Prints the HTTP status; the body is in $W/adm.
 adm() {
   local pod=$1 m=$2 p=$3 port pid code
   port=$(freeport)
-  kubectl -n "$NS" port-forward "pod/$pod" "$port:4445" >/dev/null 2>&1 & pid=$!
+  kubectl -n "$NS" port-forward "pod/$pod" "$port:4446" >/dev/null 2>&1 & pid=$!
   for _ in $(seq 1 40); do (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break; sleep 0.3; done
   code=$(command curl -s -o "$W/adm" -w '%{http_code}' --max-time 20 -X "$m" ${4:+-H 'Content-Type: application/json' -d "$4"} "http://127.0.0.1:$port$p" || true)
   kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
@@ -231,29 +233,45 @@ done
 kubectl -n "$NS" patch httproute ambit-auth-hydra --type json -p '[{"op":"replace","path":"/spec/rules/0/name","value":"token"}]' --dry-run=server >/dev/null 2>&1 || fail "2 a change that keeps the chart's route was refused"
 pass "2 the route policy refuses a rewrite, a mirror, another header edit, another backend or port, an extra or a missing path, a wildcard host and another listener"
 
-# --- 3 · who may reach Hydra (NetworkPolicy)
-probe() { # probe NAME [label=value ...]: a pod that can run Python, with the given labels
+# --- 3 · who may reach Hydra (NetworkPolicy), and what the admin port asks for (a token of ambit-auth or the console)
+probe() { # probe NAME [label=value ...]: a pod that can run Python, with the given labels (PROBE_ARGS: more kubectl run arguments)
   local n=$1; shift
-  kubectl -n "$NS" delete pod "$n" --ignore-not-found --wait=true >/dev/null 2>&1 || true
-  kubectl -n "$NS" run "$n" --image="$PYI" --restart=Never --labels="$(IFS=,; echo "ambitproject.dev/oauth-test=true${*:+,$*}")" --command -- sleep 600 >/dev/null
+  kubectl -n "${PROBE_NS:-$NS}" delete pod "$n" --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  kubectl -n "${PROBE_NS:-$NS}" run "$n" --image="$PYI" --restart=Never --labels="$(IFS=,; echo "ambitproject.dev/oauth-test=true${*:+,$*}")" ${PROBE_ARGS:-} --command -- sleep 600 >/dev/null
 }
-reach() { # reach POD URL: prints 200, or the failure ("no" after 4 s)
-  kubectl -n "$NS" exec "$1" -- python -c 'import sys,urllib.request
-try: print(urllib.request.urlopen(sys.argv[1], timeout=4).status)
-except Exception as e: print("no")' "$2" 2>/dev/null || echo no
+reach() { # reach POD URL [TOKEN_FILE]: prints the HTTP status, or "no" (no connection within 4 s). With TOKEN_FILE (in the pod): sent as a bearer token.
+  kubectl -n "${PROBE_NS:-$NS}" exec "$1" -- python -c 'import sys,urllib.request,urllib.error
+h={"Authorization":"Bearer "+open(sys.argv[2]).read().strip()} if len(sys.argv)>2 else {}
+try: print(urllib.request.urlopen(urllib.request.Request(sys.argv[1],headers=h), timeout=4).status)
+except urllib.error.HTTPError as e: print(e.code)
+except Exception as e: print("no")' "$2" ${3:+"$3"} 2>/dev/null || echo no
 }
-HPUB=http://ambit-hydra-public:4444/health/ready; HADM=http://ambit-hydra-admin:4445/health/ready
+HPUB=http://ambit-hydra-public:4444/health/ready; HADM=http://ambit-hydra-admin:4445/health/ready; HKEYS=http://ambit-hydra-admin:4445/admin/keys/hydra.jwt.access-token
 probe np-other; probe np-auth app.kubernetes.io/name=ambit-auth; probe np-gw gateway.networking.k8s.io/gateway-name=ambit-public
 probe np-agw app.kubernetes.io/name=agentgateway; probe np-private gateway.networking.k8s.io/gateway-name=ambit; probe np-console app.kubernetes.io/name=ambit-console
+# ambit-auth's label and service account, with the token of that account for the API server (not for Hydra's admin API)
+PROBE_ARGS='--overrides={"spec":{"serviceAccountName":"ambit-auth"}}' probe np-auth-sa app.kubernetes.io/name=ambit-auth
+# a process in the host network of the node of ambit-hydra-0 (network policies do not limit what a pod receives from its own node)
+HN=$(kubectl -n "$NS" get pod ambit-hydra-0 -o jsonpath='{.spec.nodeName}'); HIP=$(kubectl -n "$NS" get pod ambit-hydra-0 -o jsonpath='{.status.podIP}')
+PROBE_NS=kube-system PROBE_ARGS="--overrides={\"spec\":{\"hostNetwork\":true,\"nodeName\":\"$HN\"}}" probe np-host
 kubectl -n "$NS" wait pod -l "$L" --for=condition=Ready --timeout=180s >/dev/null
+kubectl -n kube-system wait pod np-host --for=condition=Ready --timeout=180s >/dev/null
 [[ $(reach np-other "$HPUB") == no && $(reach np-other "$HADM") == no ]] || fail "3 an unrelated pod reaches Hydra"
 [[ $(reach np-private "$HPUB") == no && $(reach np-private "$HADM") == no ]] || fail "3 a pod of the private Gateway reaches Hydra"
 [[ $(reach np-gw "$HPUB") == 200 && $(reach np-gw "$HADM") == no ]] || fail "3 the public Gateway must reach 4444 and not 4445"
 [[ $(reach np-agw "$HPUB") == 200 && $(reach np-agw "$HADM") == no ]] || fail "3 agentgateway's controller must reach 4444 and not 4445"
-[[ $(reach np-auth "$HADM") == 200 && $(reach np-auth "$HPUB") == 200 ]] || fail "3 ambit-auth must reach 4445 and 4444 (the authorize front)"
-[[ $(reach np-console "$HADM") == 200 && $(reach np-console "$HPUB") == 200 ]] || fail "3 the console must reach 4445 (the admin API) and 4444 (the public key list)"
-kubectl -n "$NS" delete pod -l "$L" --wait=false >/dev/null
-pass "3 Hydra's public port is open to the public Gateway and the controller only; the admin port to ambit-auth and the console only (ambit-auth also reaches the public port, for its authorize front, and the console, for the public key list)"
+[[ $(reach np-auth "$HPUB") == 200 ]] || fail "3 ambit-auth must reach 4444 (the authorize front)"
+[[ $(reach np-console "$HPUB") == 200 ]] || fail "3 the console must reach 4444 (the public key list)"
+# The label opens the port, and the admin API still refuses: no token, or a token that is not for Hydra's admin API.
+for p in np-auth np-console; do
+  [[ $(reach $p "$HADM") == 401 && $(reach $p "$HKEYS") == 401 ]] || fail "3 a pod with the label of ambit-auth or the console and no token: $p got $(reach $p "$HKEYS"), want 401"
+done
+[[ $(reach np-auth-sa "$HKEYS" /var/run/secrets/kubernetes.io/serviceaccount/token) == 401 ]] || fail "3 ambit-auth's account with a token for the API server must get 401 on the admin API"
+# From the node: Hydra's admin API is not on the pod's address (only on its loopback), and the proxy asks for the token.
+c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4446/health/ready"); [[ "$c" == no ]] || fail "3 Hydra's admin API answers on the pod address from the node: $c"
+c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4445/admin/keys/hydra.jwt.access-token"); [[ "$c" == 401 || "$c" == no ]] || fail "3 the admin port from the node, without a token: $c, want 401"
+kubectl -n "$NS" delete pod -l "$L" --wait=false >/dev/null; kubectl -n kube-system delete pod np-host --wait=false >/dev/null
+pass "3 Hydra's public port is open to the public Gateway, the controller, ambit-auth and the console only; the admin port to ambit-auth and the console only, and it answers 401 to their labels without their token (also from the node); Hydra's admin API itself is on loopback only"
 
 # --- 4 · the database check, one pod per case (the init container of Hydra's pods, run alone)
 want pg17 ok 'postgresMajor=17' "$(dsn 17)"
@@ -350,14 +368,16 @@ kubectl -n "$NS" rollout status sts/ambit-hydra --timeout=300s >/dev/null
 for p in ambit-hydra-0 ambit-hydra-1; do
   n=$(kubectl -n "$NS" logs "$p" -c hydra | grep -c 'does not exist yet' || true); [[ "$n" == 0 ]] || fail "9 Hydra of $p created a key set by itself"
 done
-pass "9 one pod restarted, then both: the signing key is the same, and Hydra created none itself"
+# ambit-auth is ready only while Hydra's admin API accepts its token (through the proxy of the new pods)
+wait_for 90 '[[ $(kubectl -n "$NS" get deploy ambit-auth -o jsonpath="{.status.readyReplicas}") == 2 ]]' || fail "9 ambit-auth is not ready after Hydra restarted"
+pass "9 one pod restarted, then both: the signing key is the same, Hydra created none itself, and ambit-auth reaches the admin API again"
 
 # --- 10 · no secret outside a Secret: not in any object of the chart, not in a log
 {
   helm get manifest ambit -n "$NS"
   # not the test's own pods: check pods of step 4 carry a DSN as a plain value on purpose
   kubectl -n "$NS" get configmap,statefulset,deployment,pod -l '!ambitproject.dev/oauth-test' -o yaml
-  for p in ambit-hydra-0 ambit-hydra-1; do for c in check-database migrate hydra hydra-keys; do kubectl -n "$NS" logs "$p" -c "$c" 2>&1 || true; done; done
+  for p in ambit-hydra-0 ambit-hydra-1; do for c in check-database migrate hydra hydra-keys hydra-admin; do kubectl -n "$NS" logs "$p" -c "$c" 2>&1 || true; done; done
 } > "$W/everything"
 for s in "$HP" "$SU" "$SP" "$SYS"; do ! grep -q "$s" "$W/everything" || fail "10 a password or key shows in the chart's objects or in a log"; done
 pass "10 the database password, the superuser password and the system secret are in no ConfigMap, StatefulSet, pod spec, Helm manifest or log"
@@ -432,7 +452,7 @@ fi
 if runs 14; then
 # A token with a valid signature but two audiences: the test signs it with Hydra's own key (read through a port-forward to the Hydra pod, which the
 # NetworkPolicy does not stop) and a small signer built from test/oauthtest (check 3 of gateway.py, "audience").
-HAP=$(freeport); kubectl -n "$NS" port-forward pod/ambit-hydra-0 "$HAP:4445" >/dev/null 2>&1 & echo $! >> "$W/pids"
+HAP=$(freeport); kubectl -n "$NS" port-forward pod/ambit-hydra-0 "$HAP:4446" >/dev/null 2>&1 & echo $! >> "$W/pids"
 wait_for 30 '(exec 3<>"/dev/tcp/127.0.0.1/$HAP") 2>/dev/null' || fail "14 port-forward to Hydra's admin port"
 curl -s "http://127.0.0.1:$HAP/admin/keys/hydra.jwt.access-token" | uv run --no-project python -c 'import json,sys;json.dump(json.load(sys.stdin)["keys"][0],open(sys.argv[1],"w"))' "$W/signing.jwk" || fail "14 the signing key could not be read"
 chmod 600 "$W/signing.jwk"; go build -o "$W/oauthmint" ./test/oauthtest || fail "14 build the test signer"

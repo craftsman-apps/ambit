@@ -259,7 +259,7 @@ func run(ctx context.Context) error {
 		// than a token lives (15 minutes).
 		keySvc.RevokeGrants = keySvc.RevokeAgentGrants
 		if h := os.Getenv("AMBIT_HYDRA_ADMIN"); h != "" {
-			hydra = &oauth.HydraAdmin{Base: h}
+			hydra = &oauth.HydraAdmin{Base: h, TokenFile: os.Getenv("AMBIT_HYDRA_ADMIN_TOKEN_FILE")}
 		}
 	}
 	go console.RunLeader(ctx, kube, ns, podName, keySvc.StartTerm, keySvc.EndTerm)

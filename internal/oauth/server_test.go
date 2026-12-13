@@ -32,9 +32,11 @@ type fakeHydra struct {
 	rejected map[string]string         // challenge -> error code
 	clients  map[string]map[string]any
 	seq      int
-	authLoc  string // what the fake /oauth2/auth answers with as Location
-	failRejt bool   // a reject call fails (Hydra answers 500)
-	lastAuth string // the query of the last request to /oauth2/auth
+	authLoc  string   // what the fake /oauth2/auth answers with as Location
+	failRejt bool     // a reject call fails (Hydra answers 500)
+	lastAuth string   // the query of the last request to /oauth2/auth
+	authSet  []string // Set-Cookie headers of the next answers of /oauth2/auth (like Hydra's CSRF cookies)
+	authCook string   // the Cookie header of the last request to /oauth2/auth
 	// onAdd is told the ticket of every login and consent request that a test adds: newEnv opens it, as the front and the callback do for a real sign-in
 	onAdd func(ticket string)
 }
@@ -79,6 +81,10 @@ func (f *fakeHydra) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case p == "/oauth2/auth":
 		f.lastAuth = r.URL.RawQuery
+		f.authCook = r.Header.Get("Cookie")
+		for _, c := range f.authSet {
+			w.Header().Add("Set-Cookie", c)
+		}
 		if f.authLoc != "" {
 			w.Header().Set("Location", f.authLoc)
 			w.WriteHeader(302)

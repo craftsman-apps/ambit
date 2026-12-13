@@ -243,10 +243,13 @@ func TestAdmissionFencesCapture(t *testing.T) {
 	if err := controller.Create(ctx, state()); err != nil {
 		t.Fatalf("the controller cannot create the state for the collection delete: %v", err)
 	}
-	for who, c := range map[string]client.Client{"the console": console, "ambit-capture": capSvc} {
-		if err := c.DeleteAllOf(ctx, &corev1.ConfigMap{}, client.InNamespace(admNS)); !refused(err, stateMsg) {
-			t.Errorf("%s deleted the state of the windows by collection: %v", who, err)
-		}
+	// The console may delete the other ConfigMaps of the namespace, so only the state policy can refuse it. ambit-capture may not delete
+	// the capture keys either, so which policy answers first depends on the order of the objects: any refusal is enough for it.
+	if err := console.DeleteAllOf(ctx, &corev1.ConfigMap{}, client.InNamespace(admNS)); !refused(err, stateMsg) {
+		t.Errorf("the console deleted the state of the windows by collection: %v", err)
+	}
+	if err := capSvc.DeleteAllOf(ctx, &corev1.ConfigMap{}, client.InNamespace(admNS)); err == nil {
+		t.Error("ambit-capture deleted ConfigMaps by collection, the state of the windows with them")
 	}
 	if err := root.Get(ctx, client.ObjectKeyFromObject(state()), &corev1.ConfigMap{}); err != nil {
 		t.Errorf("the state of the windows is gone after a refused collection delete: %v", err)

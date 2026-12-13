@@ -131,10 +131,17 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE, DELETE]
-        resources: [configmaps]
-        resourceNames: [ambit-capture-state] # by name: a ConfigMap of this name without a label is fenced too
+        resources: [configmaps] # all ConfigMaps, judged by name below: a delete by collection names no object, so resourceNames would not match it
+  variables:
+    # The object's name. A delete by collection has no name in the request: the old object has it (as in ambit-capture-keys-writer).
+    - name: name
+      expression: >-
+        request.operation == "CREATE" ?
+          (has(object.metadata.name) ? object.metadata.name : "") :
+          (has(request.name) && request.name != "" ? request.name : (has(oldObject.metadata.name) ? oldObject.metadata.name : ""))
   validations:
     - expression: >-
+        variables.name != "ambit-capture-state" ||
         request.userInfo.username == "system:serviceaccount:{{ $ns }}:ambit-controller" ||
         (request.operation == "DELETE" &&
         request.userInfo.username in ["system:serviceaccount:kube-system:namespace-controller", "system:serviceaccount:kube-system:generic-garbage-collector"])

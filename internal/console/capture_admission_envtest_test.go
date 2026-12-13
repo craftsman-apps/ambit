@@ -197,7 +197,7 @@ func TestAdmissionFencesCapture(t *testing.T) {
 		t.Errorf("an unrelated Secret made with generateName was fenced: %v", err)
 	}
 	// The state of the windows (ambit-capture-state) is written by the controller only; the console's service account can write other
-	// ConfigMaps in the namespace, and this is what stops it here (#859). A delete is open: a missing state means "not confirmed".
+	// ConfigMaps in the namespace, and this is what stops it here (#859). A delete is fenced too: a missing state would give a probe another 30 seconds after a restart.
 	const stateMsg = "only the Ambit controller may write ambit-capture-state"
 	state := func() *corev1.ConfigMap {
 		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ambit-capture-state", Namespace: admNS}, Data: map[string]string{"state": "{}"}}
@@ -237,6 +237,19 @@ func TestAdmissionFencesCapture(t *testing.T) {
 	}
 	if err := controller.Delete(ctx, state()); err != nil {
 		t.Errorf("the controller cannot delete the state of the windows: %v", err)
+	}
+	// A delete by collection has no object name in the request: the policy judges the old object, so the console cannot remove the state
+	// this way either (the state is made again by the controller first).
+	if err := controller.Create(ctx, state()); err != nil {
+		t.Fatalf("the controller cannot create the state for the collection delete: %v", err)
+	}
+	for who, c := range map[string]client.Client{"the console": console, "ambit-capture": capSvc} {
+		if err := c.DeleteAllOf(ctx, &corev1.ConfigMap{}, client.InNamespace(admNS)); !refused(err, stateMsg) {
+			t.Errorf("%s deleted the state of the windows by collection: %v", who, err)
+		}
+	}
+	if err := root.Get(ctx, client.ObjectKeyFromObject(state()), &corev1.ConfigMap{}); err != nil {
+		t.Errorf("the state of the windows is gone after a refused collection delete: %v", err)
 	}
 	// Namespace deletion removes objects by collection (no object name in the request): the fence must not stand in its way.
 	if err := cleanup.DeleteAllOf(ctx, &corev1.Secret{}, client.InNamespace(admNS)); err != nil {

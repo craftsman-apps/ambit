@@ -213,6 +213,22 @@ func TestCaptureReceiverRender(t *testing.T) {
 	if ca := tlsSpec["caCertificateRefs"].([]any); len(ca) != 1 || ca[0].(map[string]any)["name"] != "ambit-capture-ca" {
 		t.Errorf("caCertificateRefs = %v", ca)
 	}
+	// The gateway presents a client certificate (#787): the Secret the console makes.
+	if m, ok := tlsSpec["mtlsCertificateRef"].([]any); !ok || len(m) != 1 || m[0].(map[string]any)["name"] != "ambit-capture-client" {
+		t.Errorf("mtlsCertificateRef = %v", tlsSpec["mtlsCertificateRef"])
+	}
+	if got := env["AMBIT_CAPTURE_CLIENT_CA"].(map[string]any)["value"]; got != "/etc/ambit/capture-client-ca/ca.crt" {
+		t.Errorf("the receiver is not told the CA of the gateway's certificate: %v", got)
+	}
+	var caVolume bool
+	for _, v := range pod["volumes"].([]any) {
+		if cm, ok := v.(map[string]any)["configMap"].(map[string]any); ok && cm["name"] == "ambit-capture-ca" {
+			caVolume = true
+		}
+	}
+	if !caVolume {
+		t.Error("the CA ConfigMap is not mounted in ambit-capture")
+	}
 }
 
 func TestCaptureNetworkPolicyAdmitsOnlyGatewayPods(t *testing.T) {

@@ -172,7 +172,7 @@ func TestAdmissionFencesCapture(t *testing.T) {
 	}
 	// The receiver's certificate, its CA and its ClickHouse password are the console's too: ambit-capture could not otherwise be trusted
 	// to be the one the gateway sends unmasked content to.
-	for _, name := range []string{"ambit-capture-tls", "ambit-capture-ca-key", "ambit-capture-clickhouse"} {
+	for _, name := range []string{"ambit-capture-tls", "ambit-capture-client", "ambit-capture-ca-key", "ambit-capture-clickhouse"} {
 		for who, c := range map[string]client.Client{"the controller": controller, "ambit-capture": capSvc, "no pod": noPod} {
 			if err := c.Create(ctx, secret(name, "")); !refused(err, keyMsg) {
 				t.Errorf("%s created Secret %s: %v", who, name, err)

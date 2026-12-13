@@ -97,6 +97,14 @@ changed.
 
 `helm rollback` to 0.8.0 works and loses nothing.
 
+## To the release where the gateway presents a client certificate to the capture receiver (0.8.1)
+
+Only for installs with `capture.enabled: true`. Nothing to do, and no new Helm value. `ambit-capture` now takes a connection only with a client certificate that the console's capture CA signed, and the gateway presents one. The console makes it as the new Secret `ambit-capture-client` (the same CA as the certificate of `ambit-capture`; the console renews it 30 days before it ends, and makes it again when it makes a new CA). The `AgentgatewayPolicy` `ambit-capture-tls` names it (`backend.tls.mtlsCertificateRef`), and the pod `ambit-capture` mounts the ConfigMap `ambit-capture-ca`. The admission policy `ambit-capture-keys-writer` lets only the console write the new Secret.
+
+- **Order during the upgrade.** The new `ambit-capture` pod already asks for the certificate, and the console pod that makes the Secret starts at the same time. Until the Secret exists the gateway has no certificate to present: either agentgateway does not attach the policy (the controller then writes no tracing block and a window says "not capturing"), or the receiver refuses the connection. In both cases nothing is stored without the certificate. This lasts a few seconds up to a minute.
+- **Windows that are active during the upgrade lose the calls of those seconds.** The calls are in the audit trail and the loss check shows them as lost; their content cannot be read later. Start the upgrade outside a window you cannot afford to lose calls in.
+- **If capture stays at "not capturing" after the upgrade,** read `kubectl -n <namespace> get secret ambit-capture-client` (it must exist) and the status of the policy: `kubectl -n <namespace> get agentgatewaypolicy ambit-capture-tls -o yaml` (`Accepted` and `Attached` must be true). A policy that cannot read the Secret is not accepted.
+
 ## To the release with a stricter access-log base (0.8.1)
 
 This only matters if you changed the ConfigMap `ambit-access-log-base` yourself. The chart writes it; `ambit-controller` reads it and writes the access-log policies from it.

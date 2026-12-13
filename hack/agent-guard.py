@@ -86,7 +86,7 @@ def expand(word, known):
 
 def split_command(command):
     """Split a command line at ; & | newline ( ) ` $( outside quotes. Returns (segments, heredocs): each heredoc is
-    (the line that starts it, its body). A double quote still splits at $( and `, because those run."""
+    (the line that starts it, its body, first, end): the segments first..end-1 are the ones on that line from the `<<` on. A double quote still splits at $( and `, because those run."""
     segs, heredocs, buf, stack, pending = [], [], [], ["top"], []
     n, i, line_start = len(command), 0, 0
 
@@ -134,7 +134,7 @@ def split_command(command):
             emit()
             if pending:
                 line, pos = command[line_start:i], i + 1
-                for word, strip in pending:
+                for word, strip, first in pending:
                     body = []
                     while pos < n:
                         eol = command.find("\n", pos)
@@ -144,12 +144,12 @@ def split_command(command):
                         if (text.lstrip("\t") if strip else text) == word:
                             break
                         body.append(text)
-                    heredocs.append((line, "\n".join(body)))
+                    heredocs.append((line, "\n".join(body), first, len(segs)))
                 pending.clear()
                 i = pos - 1
             line_start = i + 1
         elif c == "<" and command.startswith("<<", i) and not command.startswith("<<<", i) and (m := HEREDOC.match(command, i)):
-            pending.append((m.group(3), m.group(1) == "-"))
+            pending.append((m.group(3), m.group(1) == "-", len(segs)))
             i = m.end() - 1
         else:
             buf.append(c)
@@ -158,8 +158,9 @@ def split_command(command):
     return segs, heredocs
 
 
-def check_segment(seg, full, depth, known, inherit=None):
-    """`inherit` is (env, clean, unset) of a shell that runs this segment: `KUBECONFIG=f bash -c 'kubectl ...'`."""
+def check_segment(seg, full, depth, known, inherit=None, shells=None):
+    """`inherit` is (env, clean, unset) of a shell that runs this segment: `KUBECONFIG=f bash -c 'kubectl ...'`.
+    `shells` collects (env, clean, unset) of each shell this segment starts, for a heredoc that it reads."""
     try:
         words = shlex.split(seg, comments=False, posix=True)
     except ValueError:
@@ -222,9 +223,9 @@ def check_segment(seg, full, depth, known, inherit=None):
             if script is None:  # `bash test/step5.sh`, `source file`: the name is checked as a command
                 at = seg.find(words[0])
                 script = re.sub(r"""["']""", ";", seg[at + len(words[0]):] if at >= 0 else seg)
-            # A script that names KUBECONFIG (`unset KUBECONFIG`, `export KUBECONFIG=...`) decides on its own.
-            inh = {k: v for k, v in env.items() if k != "KUBECONFIG"} if "KUBECONFIG" in script else env
-            check_command(script, full, depth + 1, known, (inh, clean, unset))
+            if shells is not None:
+                shells.append((dict(env), clean, set(unset)))
+            check_command(script, full, depth + 1, known, shell_env((env, clean, unset), script))
         return
     if cmd not in TEXT_ONLY and re.search(r"kind-ambit(?![\w-])", (text + " " + env_text).lower()):
         raise Refuse("it uses the context kind-ambit, the maintainer's own cluster")
@@ -289,17 +290,30 @@ def need_own_kubeconfig(cmd, args, env, full, clean=False, unset=()):
                  "to the maintainer's cluster. Set KUBECONFIG=<your own file> (or pass --kubeconfig)")
 
 
+def shell_env(run, script):
+    """The (env, clean, unset) that a shell passes to its script. A script that names KUBECONFIG (`unset KUBECONFIG`,
+    `export KUBECONFIG=...`) decides on its own."""
+    env, clean, unset = run
+    return ({k: v for k, v in env.items() if k != "KUBECONFIG"} if "KUBECONFIG" in script else env, clean, unset)
+
+
 def check_command(command, full=None, depth=0, known=None, inherit=None):
     full = command if full is None else full
     known = {} if known is None else known
     segs, heredocs = split_command(command)
-    for seg in segs:
+    shells = [[] for _ in segs]  # per segment: the (env, clean, unset) of each shell it starts
+    for i, seg in enumerate(segs):
         seg = seg.strip()
         if seg:
-            check_segment(seg, full, depth, known, inherit)
-    for line, body in heredocs:  # a heredoc is text, unless a shell reads it: `bash <<EOF`, `cat <<EOF | bash`
+            check_segment(seg, full, depth, known, inherit, shells[i])
+    for line, body, first, end in heredocs:  # a heredoc is text, unless a shell reads it: `bash <<EOF`, `cat <<EOF | bash`
         if depth < 4 and SHELL_WORD.search(line):
-            check_command(body, full, depth + 1, known)
+            # The body runs with the env prefix of the shell that reads it (#734): `KUBECONFIG=f bash <<EOF`, `env -i bash <<EOF`.
+            # The readers are the shells in the segments of that line from the `<<` on; with several, the body must pass for each.
+            # No shell there (`bash x; cat <<EOF`): the body is checked as before, with no prefix.
+            runs = [r for sh in shells[first:end] for r in sh] or [inherit]
+            for r in runs:
+                check_command(body, full, depth + 1, known, r and shell_env(r, body))
 
 
 def main():

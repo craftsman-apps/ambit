@@ -279,10 +279,22 @@ pass "6 refusal records with person and reason: no session (401, address), a vie
 #     no HTTP answer); a pod with the label of each sender gets an HTTP answer from the collector (any status: it is not a gRPC call).
 CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
 otlp_try() { # otlp_try NAME [LABELS]: "R:<http code> <curl exit code>" of an HTTP/2 request to the OTLP port
-  kubectl -n "$NS" run "$1" --rm -i --restart=Never --image="$CURL_IMAGE" ${2:+--labels="$2"} --command -- \
-    curl --http2-prior-knowledge -s -o /dev/null -w 'R:%{http_code} %{exitcode}' --connect-timeout 5 --max-time 8 http://ambit-otel-collector:4317 2>&1 | grep -o 'R:[0-9]* [0-9]*' | tail -1 || true
+  # `kubectl run --rm -i` can print nothing (the pod is removed before its output is read, or the image pull failed), so a
+  # missing result line is tried once more under another pod name. If both tries print none, the answer is the raw output,
+  # so the failure message of the check shows what kubectl said (#853).
+  local out all="" got try
+  for try in 1 2; do
+    out=$(kubectl -n "$NS" run "$1-$try" --rm -i --restart=Never --image="$CURL_IMAGE" ${2:+--labels="$2"} --command -- \
+      curl --http2-prior-knowledge -s -o /dev/null -w 'R:%{http_code} %{exitcode}' --connect-timeout 5 --max-time 8 http://ambit-otel-collector:4317 2>&1) || true
+    got=$(grep -o 'R:[0-9]* [0-9]*' <<<"$out" | tail -1 || true)
+    [[ -n "$got" ]] && { echo "$got"; return 0; }
+    all+="[try $try: ${out:-nothing}] "
+    kubectl -n "$NS" delete pod "$1-$try" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  done
+  echo "no result line from kubectl run, output: $all"
 }
-[[ $(otlp_try otlp-outsider) == "R:000 28" ]] || fail "7 a pod without a sender's label did not time out at the collector's OTLP port"
+got=$(otlp_try otlp-outsider)
+[[ "$got" == "R:000 28" ]] || fail "7 a pod without a sender's label did not time out at the collector's OTLP port: '$got'"
 n=0
 for label in app.kubernetes.io/name=ambit-auth app.kubernetes.io/name=ambit-console app.kubernetes.io/name=ambit-controller app.kubernetes.io/name=ambit-guard gateway.networking.k8s.io/gateway-name=ambit; do
   n=$((n + 1)); got=$(otlp_try "otlp-sender-$n" "$label")

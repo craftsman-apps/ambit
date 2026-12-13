@@ -31,3 +31,5 @@ it has a CA file, whatever the endpoint says). */}}
 
 {{/* "true" when evidence.export.otlp.enabled (the key may be missing: helm upgrade --reuse-values from an older release). */}}
 {{- define "ambit.export.enabled" -}}{{ with (.Values.evidence).export }}{{ with .otlp }}{{ if .enabled }}true{{ end }}{{ end }}{{ end }}{{- end -}}
+{{- /* The OTTL test "this value is a string, a number or a boolean" (a map, bytes, a list and an empty value are not): the argument is the OTTL path. */}}
+{{- define "ambit.export.scalar" -}}IsString({{ . }}) or IsBool({{ . }}) or IsInt({{ . }}) or IsDouble({{ . }}){{- end -}}

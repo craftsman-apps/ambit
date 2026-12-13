@@ -320,17 +320,17 @@ ON=(--set evidence.export.otlp.enabled=true --set evidence.export.otlp.endpoint=
 on=$(ex "${ON[@]}")
 exq 'p=c["service"]["pipelines"]
 assert p["logs"]["exporters"]==["clickhouse","forward/export"] and p["logs"]["processors"]==["memory_limiter","transform/session","batch"], p["logs"]
-assert p["logs/export"]=={"receivers":["forward/export"],"processors":["memory_limiter/export","transform/export","batch/export"],"exporters":["otlp/export"]}, p["logs/export"]
+assert p["logs/export"]=={"receivers":["forward/export"],"processors":["memory_limiter/export","transform/export","groupbyattrs/export","batch/export"],"exporters":["otlp/export"]}, p["logs/export"]
 e=c["exporters"]["otlp/export"]
 assert e["tls"]=={"insecure":False,"ca_file":"/etc/ambit/export-ca/ca.crt"} and e["sending_queue"]["queue_size"]==8388608 and e["sending_queue"]["block_on_overflow"] is False, e
 assert e["headers"]=={"Authorization":"${env:AMBIT_EXPORT_HEADER_0}"}, e
 env=[x for x in dep["containers"][0]["env"] if x["name"]=="AMBIT_EXPORT_HEADER_0"][0]
-assert env["valueFrom"]["secretKeyRef"]=={"name":"siem-token","key":"header"}, env
+assert env["valueFrom"]["secretKeyRef"]=={"name":"siem-token","key":"header","optional":True}, env
 assert {"name":"export-ca","secret":{"secretName":"siem-ca","items":[{"key":"ca.crt","path":"ca.crt"}]}} in dep["volumes"]
 st=c["processors"]["transform/export"]; assert st["error_mode"]=="propagate", st
 g=st["log_statements"]; assert [x["context"] for x in g]==["resource","scope","log"], g
-assert g[0]["statements"][0].startswith("keep_keys(resource.attributes") and g[1]["statements"]==["keep_keys(scope.attributes, [])"], g
-s=g[2]["statements"]; assert s[0].startswith("keep_keys(log.attributes") and s[-1]=="set(log.body, \"\")" and any("IsMap(log.attributes" in x for x in s), s
+assert g[0]["statements"][0].startswith("keep_keys(resource.attributes") and g[1]["statements"][0]=="keep_keys(scope.attributes, [])", g
+s=g[2]["statements"]; assert s[0].startswith("keep_keys(log.attributes") and s[-1]=="set(log.body, \"\")" and any("IsString(log.attributes" in x for x in s), s
 ml=c["processors"]["memory_limiter"]; me=c["processors"]["memory_limiter/export"]
 assert me["limit_percentage"]-me["spike_limit_percentage"] < ml["limit_percentage"]-ml["spike_limit_percentage"], (ml, me)  # the export is refused first
 import json,re
@@ -342,7 +342,7 @@ exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="512Mi", dep[
 exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="768Mi"' "$(ex "${ON[@]}" --set evidence.collector.resources.limits.memory=768Mi)" "a memory limit set by the user is kept"
 exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="256Mi"' "$(ex)" "without the export the collector limit stays 256Mi"
 # the protocol picks the exporter
-exq 'assert "otlphttp/export" in c["exporters"] and c["service"]["pipelines"]["logs/export"]["exporters"]==["otlphttp/export"], c' "$(ex "${ON[@]}" --set evidence.export.otlp.protocol=http)" "protocol http uses the otlphttp exporter"
+exq 'assert "otlphttp/export" in c["exporters"] and c["service"]["pipelines"]["logs/export"]["exporters"]==["otlphttp/export"], c' "$(ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set-string evidence.export.otlp.endpoint=https://siem.example.com:4318)" "protocol http uses the otlphttp exporter"
 # a header value never is a value of the chart: the render holds the Secret's name only (the test passes a token as a value that must not exist)
 ! ex "${ON[@]}" --set evidence.export.otlp.headers[0].value=tok-12345 >/dev/null 2>&1 || { echo "FAIL chart: a header value in the values must be refused"; exit 1; }
 ! ex "${ON[@]}" --set evidence.export.otlp.protocol=udp >/dev/null 2>&1 || { echo "FAIL chart: protocol must be grpc or http"; exit 1; }
@@ -351,6 +351,56 @@ exq 'assert "otlphttp/export" in c["exporters"] and c["service"]["pipelines"]["l
 ! ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set 'evidence.export.otlp.endpoint=http://siem.example.com:4318' >/dev/null 2>&1 || { echo "FAIL chart: http:// needs tls.insecure"; exit 1; }
 ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set 'evidence.export.otlp.endpoint=http://siem.example.com:4318' --set evidence.export.otlp.tls.insecure=true >/dev/null || { echo "FAIL chart: http:// with tls.insecure=true must render"; exit 1; }
 ! ex "${ON[@]}" --set 'evidence.export.otlp.endpoint=https://siem.example.com:4317' >/dev/null 2>&1 || { echo "FAIL chart: grpc endpoint is host:port"; exit 1; }
+# #777: a gRPC endpoint is host:port with a numeric port (the collector does not start without it, and the audit path stops with it).
+# The message is plain and names the value; the check is only for protocol grpc and only with the export on.
+for ep in collector.example.com collector.example.com: collector.example.com:abc :4317 collector.example.com:0 collector.example.com:70000 '[::1]' '[::1]:' ::1:4317 'a:b:4317' '[fe80::1%eth0]:4317' '[fe80::1%25eth0]:4317'; do  # a zone ID: grpc-go cannot dial it, so the collector would not start
+  epout=$(ex "${ON[@]}" --set-string "evidence.export.otlp.endpoint=$ep" 2>&1) && { echo "FAIL chart: grpc endpoint '$ep' must be refused"; exit 1; }
+  grep -q "evidence.export.otlp.endpoint with protocol grpc must be host:port with a numeric port" <<<"$epout" || { echo "FAIL chart: grpc endpoint '$ep' is refused without the plain message: $epout"; exit 1; }
+done
+for ep in collector.example.com:4317 '[::1]:4317' '[2001:db8::1]:4317' 10.0.0.5:4317 siem:1 siem:65535; do
+  ex "${ON[@]}" --set-string "evidence.export.otlp.endpoint=$ep" >/dev/null || { echo "FAIL chart: grpc endpoint '$ep' must render"; exit 1; }
+done
+exq 'assert c["exporters"]["otlp/export"]["endpoint"]=="[::1]:4317"' "$(ex "${ON[@]}" --set-string 'evidence.export.otlp.endpoint=[::1]:4317')" "an IPv6 grpc endpoint reaches the exporter as it is"
+# http: the base address (a port is optional there); an http:// URL with a port works with tls.insecure
+for ep in https://siem.example.com:4318 https://siem.example.com 'https://[::1]:4318' https://siem.example.com:4318/otlp HTTPS://SIEM.example.com:4318; do
+  ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set-string "evidence.export.otlp.endpoint=$ep" >/dev/null || { echo "FAIL chart: http endpoint '$ep' must render"; exit 1; }
+done
+ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set evidence.export.otlp.tls.insecure=true --set-string 'evidence.export.otlp.endpoint=http://10.0.0.5:4318' >/dev/null || { echo "FAIL chart: http://10.0.0.5:4318 with tls.insecure must render"; exit 1; }
+# an http endpoint that the collector cannot parse stops it at start (it builds the URL when the exporter starts): refused with a plain message
+for ep in 10.0.0.1:4318 siem.example.com:4318 '[::1]:4318' https://siem:abc https://siem:0 https://siem:70000 'https://[fe80::1%eth0]:4318' 'https://siem/%zz' ftp://siem.example.com https://siem.example.com:4318? 'https://siem.example.com:4318/a b' https://; do
+  epout=$(ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set-string "evidence.export.otlp.endpoint=$ep" 2>&1) && { echo "FAIL chart: http endpoint '$ep' must be refused"; exit 1; }
+  grep -q "evidence.export.otlp.endpoint with protocol http must be" <<<"$epout" || grep -q "does not match pattern" <<<"$epout" || { echo "FAIL chart: http endpoint '$ep' is refused without the plain message: $epout"; exit 1; }
+done
+# export off: the endpoint is not checked, and the render is the default one
+[ "$(ex --set evidence.export.otlp.endpoint=collector.example.com)" = "$(ex)" ] || { echo "FAIL chart: with the export off, an export endpoint changes the render"; exit 1; }
+# #777: a header Secret that is missing must not stop the pod (the audit path to ClickHouse); the CA Secret cannot be optional (the collector would not start without ca.crt)
+exq 'env=[x for x in dep["containers"][0]["env"] if x["name"]=="AMBIT_EXPORT_HEADER_0"][0]
+assert env["valueFrom"]["secretKeyRef"].get("optional") is True, env
+assert [x for x in dep["volumes"] if x["name"]=="export-ca"][0]["secret"].get("optional") is not True, dep["volumes"]
+assert [x for x in dep["containers"][0]["env"] if x["name"]=="CLICKHOUSE_PASSWORD"][0]["valueFrom"]["secretKeyRef"].get("optional") is not True' "$on" "a missing export header Secret does not stop the collector; the ClickHouse password stays required"
+# TLS on, no CA Secret: the CA of the collector image is used (no ca_file, no volume)
+exq 'assert c["exporters"]["otlp/export"]["tls"]=={"insecure":False}, c["exporters"]["otlp/export"]
+assert all(v["name"]!="export-ca" for v in dep["volumes"]) and all(m["name"]!="export-ca" for m in dep["containers"][0]["volumeMounts"])' "$(ex "${ON[@]}" --set evidence.export.otlp.tls.caSecret=)" "export with TLS and no CA Secret has no ca_file and no CA volume"
+# #778 and #779: the export statements clear the top-level fields that can hold text, and keep only scalar values under an allowed name
+exq 'g=c["processors"]["transform/export"]["log_statements"]
+res,sc,lg=[x["statements"] for x in g]
+for want in ("set(resource.schema_url, \"\")","set(resource.dropped_attributes_count, 0)"): assert want in res, res
+for want in ("set(scope.name, \"\")","set(scope.version, \"\")","set(scope.schema_url, \"\")","set(scope.dropped_attributes_count, 0)"): assert want in sc, sc
+for want in ("set(log.severity_text, \"\")","set(log.event_name, \"\")","set(log.dropped_attributes_count, 0)","set(log.body, \"\")"): assert want in lg, lg
+import json,re
+l=yaml.safe_load(open("charts/ambit/files/otel-export-fields.yaml"))
+assert l["lists"]==["jwt.groups","ambit.promptGuard"] and set(l["lists"])<=set(l["attributes"]), l["lists"]
+assert not any("IsMap" in x for x in lg), "IsMap alone is replaced by the scalar check"
+assert any(x.startswith("delete_matching_keys(log.attributes") and "Len(ParseJSON(" in x for x in lg), "a name listed twice: the attributes of the record are checked"
+assert any(x.startswith("delete_matching_keys(resource.attributes") and "Len(ParseJSON(" in x for x in res), "a name listed twice: the attributes of the resource are checked"
+for k in l["attributes"]:
+    st=[x for x in lg if x.startswith("delete_key(log.attributes, \"%s\") where"%k)]
+    assert len(st)==1, (k, st)
+    for t in ("IsString","IsBool","IsInt","IsDouble"): assert t in st[0], (k, st[0])
+    assert ("IsList" in st[0]) == (k in l["lists"]), (k, st[0])
+for k in ["service.name","service.namespace"]:
+    st=[x for x in res if x.startswith("delete_key(resource.attributes, \"%s\") where"%k)]
+    assert len(st)==1 and all(t in st[0] for t in ("IsString","IsBool","IsInt","IsDouble")), (k, st)' "$on" "the export statements clear the top-level fields that can hold text and keep only scalars (a list of strings for the list fields)"
 ! ex --set evidence.export.otlp.enabled=true >/dev/null 2>&1 || { echo "FAIL chart: the export needs an endpoint"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml --set evidence.enabled=false "${ON[@]}" >/dev/null 2>&1 || { echo "FAIL chart: the export needs evidence.enabled"; exit 1; }
 # Audit-only mode (#81): one value, refused unless enforce or audit, and audit only with the audit store.

@@ -55,7 +55,7 @@ dexcode() { # dexcode CURL_ARGS... PATH: the status after at most 3 redirects; t
 for p in /dex/.well-known/openid-configuration /dex/keys; do
   [[ $(dexcode "$p") == 200 ]] || fail "9 GET $p on the console host: HTTP $(dexcode "$p")"
 done
-[[ $(dexcode /dex/.well-known/openid-configuration) == 200 ]] && grep -q "\"issuer\":\"$BASE/dex\"" "$W/dex" || fail "9 the discovery document does not name the issuer $BASE/dex: $(head -c 200 "$W/dex")"
+[[ $(dexcode /dex/.well-known/openid-configuration) == 200 ]] && grep -Eq "\"issuer\": *\"$BASE/dex\"" "$W/dex" || fail "9 the discovery document does not name the issuer $BASE/dex: $(head -c 200 "$W/dex")"
 # not routed: the paths that Ambit does not use, and every spelling of them. Each ends in 404 (the console's answer), also after a redirect.
 for p in /dex/userinfo /dex/token/introspect /dex/device /dex/device/code /dex/device/token /dex/logout /dex/healthz /dex /dex/ /dex/userinfo/ /dex/token/ \
          /dex//userinfo //dex/userinfo /dex/auth/../userinfo /dex/auth/%2e%2e/userinfo /dex/auth/%2E%2E/userinfo /dex/auth/..%2fuserinfo /dex/static/../userinfo \

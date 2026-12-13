@@ -56,7 +56,7 @@ in_queue() {
   [ "$out" = true ] || [ "$out" = false ] || return 1
   echo "$out"
 }
-errfile=$(mktemp); trap 'rm -f "$errfile"' EXIT
+errfile=$(mktemp) || { echo "ERROR: mktemp failed"; exit 1; }; trap 'rm -f "$errfile"' EXIT
 start=$SECONDS; errors=0; qerrors=0; unqueued=0
 while :; do
   # gh prints hints (a new release, a login notice) on stderr: keep stderr out of the JSON that jq reads.

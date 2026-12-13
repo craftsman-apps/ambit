@@ -111,6 +111,14 @@ changed.
 
 `helm rollback` to 0.8.0 works and loses nothing.
 
+## To the release where the gateway presents a client certificate to the capture receiver (0.8.1)
+
+Only for installs with `capture.enabled: true`. Nothing to do, and no new Helm value. `ambit-capture` now takes a connection only with a client certificate that the console's capture CA signed, and the gateway presents one. The console makes it as the new Secret `ambit-capture-client` (the same CA as the certificate of `ambit-capture`; the console renews it 30 days before it ends, and makes it again when it makes a new CA). The `AgentgatewayPolicy` `ambit-capture-tls` names it (`backend.tls.mtlsCertificateRef`), and the pod `ambit-capture` mounts the ConfigMap `ambit-capture-ca`. The admission policy `ambit-capture-keys-writer` lets only the console write the new Secret.
+
+- **Order during the upgrade.** The new `ambit-capture` pod already asks for the certificate, and the console pod that makes the Secret starts at the same time. Until the Secret exists the gateway has no certificate to present: either agentgateway does not attach the policy (the controller then writes no tracing block and a window says "not capturing"), or the receiver refuses the connection. In both cases nothing is stored without the certificate. This usually lasts less than a minute. If the controller log says that agentgateway did not attach the policy in time, it lasts until the retry time that the log names.
+- **Windows that are active during the upgrade lose the calls of those seconds.** The calls are in the audit trail and the loss check shows them as lost; their content cannot be read later. Start the upgrade outside a window you cannot afford to lose calls in.
+- **If capture stays at "not capturing" after the upgrade,** read `kubectl -n <namespace> get secret ambit-capture-client` (it must exist) and the status of the policy: `kubectl -n <namespace> get agentgatewaypolicy ambit-capture-tls -o yaml` (`Accepted` and `Attached` must be true). A policy that cannot read the Secret is not accepted.
+
 ## To the release where a capture window counts 32 bytes for each row (0.8.1)
 
 Nothing to do. `capture.maxBytesPerWindow` counts the sealed bytes of a window and a fixed cost for each row. Before 0.8.1 the cost was 128 bytes for each row; it is 32 bytes now, which is close to what a row takes on disk (about 29 bytes, see [Performance](performance.md#storage-per-call)). **Windows that exist at the upgrade stop later:** the console counts the rows that are stored again with the new cost, so a window that was close to its limit counts less now and runs on until it reaches the limit by the new count. With the same limit, a window takes about a third more calls and disk before it stops (it stopped at about 73 percent of the limit by disk use before; it stops at about 100 percent now). If your disk was sized to the old stop point, lower `capture.maxBytesPerWindow` by the same share.

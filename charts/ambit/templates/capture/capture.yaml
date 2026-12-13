@@ -55,6 +55,7 @@ spec:
             - name: AMBIT_NAMESPACE
               valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
             - { name: GOMEMLIMIT, value: "{{ div (mul ($c.memoryLimitMiB | default 1024) 80) 100 }}MiB" }
+            - { name: AMBIT_CAPTURE_MEMORY_LIMIT_MIB, value: "{{ $c.memoryLimitMiB | default 1024 }}" }
             - { name: AMBIT_CAPTURE_TLS_CERT, value: /etc/ambit/capture-tls/tls.crt }
             - { name: AMBIT_CAPTURE_TLS_KEY, value: /etc/ambit/capture-tls/tls.key }
             - { name: AMBIT_CAPTURE_MAX_ITEM_BYTES, value: {{ include "ambit.capture.bytes" ($c.maxItemBytes | default "256Ki") | quote }} }

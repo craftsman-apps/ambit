@@ -61,11 +61,14 @@ type rig struct {
 	cancel context.CancelFunc
 }
 
-func newRig(t *testing.T, ws ...v1.CaptureWindow) *rig {
+func newRig(t *testing.T, ws ...v1.CaptureWindow) *rig { return newRigLimits(t, Limits{}, ws...) }
+
+// newRigLimits starts the receiver with the given limits (the zero value: the default of the chart).
+func newRigLimits(t *testing.T, limits Limits, ws ...v1.CaptureWindow) *rig {
 	t.Helper()
 	p, keys := newProc(t, "w1")
 	sink := &memSink{}
-	srv := &Server{Windows: fakeWindows{ws: ws}, Processor: p, Sink: sink, Metrics: NewMetrics(prometheus.NewRegistry()), Now: func() time.Time { return t0 }}
+	srv := &Server{Windows: fakeWindows{ws: ws}, Processor: p, Sink: sink, Metrics: NewMetrics(prometheus.NewRegistry()), Now: func() time.Time { return t0 }, Limits: limits}
 	ctx, cancel := context.WithCancel(context.Background())
 	srv.Start(ctx)
 	lis, err := net.Listen("tcp", "127.0.0.1:0")

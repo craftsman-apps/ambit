@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/craftsman-apps/ambit/internal/capture"
 	"github.com/craftsman-apps/ambit/internal/guard"
@@ -234,5 +235,99 @@ func TestMaskingEscapedLettersInTextThatIsNotJSON(t *testing.T) {
 		if err != nil || n == 0 || strings.Contains(got, "KIAIOSFODNN7") {
 			t.Errorf("%s: %s (%d, %v)", name, got, n, err)
 		}
+	}
+}
+
+// #795: a string that the decoder left with the two characters \n (the text was written out twice, as a log line with a quoted value is
+// when a tool returns it) hides a value that starts a line from every pattern that starts at a word boundary.
+func TestMaskingFindsAValueAfterAnEscapedLineBreakThatTheDecoderLeft(t *testing.T) {
+	for name, c := range map[string]struct{ in, gone string }{
+		"quoted value after a line break": {
+			in:   `[{"type":"text","text":"2026-12-14 INFO started\\nsk-abcdefghijklmnopqrstuvwxyz0123456789 \"used\"\\nlevel=info"}]`,
+			gone: "abcdefghijklmnopqrstuvwxyz0123456789"},
+		"key after a quoted line": {
+			in:   `{"log":"msg=\"deploy\"\\nAKIAIOSFODNN7EXAMPLE"}`,
+			gone: "AKIAIOSFODNN7EXAMPLE"},
+		"card number after a tab": {
+			in:   `{"output":"id\\t4111 1111 1111 1111\\tok"}`,
+			gone: "4111 1111 1111 1111"},
+		"after a carriage return": {
+			in:   `{"output":"a\\r\\nghp_abcdefghijklmnopqrstuvwxyz0123456789"}`,
+			gone: "abcdefghijklmnopqrstuvwxyz0123456789"},
+		"in a key": {
+			in:   `{"x\\nAKIAIOSFODNN7EXAMPLE":1}`,
+			gone: "AKIAIOSFODNN7EXAMPLE"},
+		"written out three times": {
+			in:   `{"output":"a\\\\nsk-abcdefghijklmnopqrstuvwxyz0123456789"}`,
+			gone: "abcdefghijklmnopqrstuvwxyz0123456789"},
+	} {
+		got, n, err := capture.MaskText(context.Background(), realMasker, c.in)
+		if err != nil || n == 0 || strings.Contains(got, c.gone) || !json.Valid([]byte(got)) {
+			t.Errorf("%s: %s (%d, %v)", name, got, n, err)
+		}
+	}
+}
+
+// nest writes doc as a string inside an object, levels times: each level doubles the backslashes.
+func nest(doc string, levels int) string {
+	for i := 0; i < levels; i++ {
+		b, _ := json.Marshal(map[string]string{"d": doc})
+		doc = string(b)
+	}
+	return doc
+}
+
+// A document nested deeper than the limit of inner documents is masked with its escapes written out, at any depth.
+func TestMaskingADocumentNestedDeeperThanTheLimit(t *testing.T) {
+	leaf, _ := json.Marshal(map[string]string{"k": "line\nAKIAIOSFODNN7EXAMPLE\nthe end"})
+	for levels := 1; levels <= 12; levels++ {
+		in := nest(string(leaf), levels)
+		got, n, err := capture.MaskText(context.Background(), realMasker, in)
+		if err != nil || n == 0 || strings.Contains(got, "AKIAIOSFODNN7") || !json.Valid([]byte(got)) {
+			t.Errorf("%d levels: %.200s (%d, %v)", levels, got, n, err)
+		}
+	}
+}
+
+// Texts that have nothing to find are not changed, with or without escapes; a text with a Windows path is not damaged by another finding.
+func TestMaskingPlainTextsStayUnchanged(t *testing.T) {
+	for _, in := range []string{
+		`{"role":"user","content":"a plain line, no escapes at all"}`,
+		`{"role":"user","content":"a line\\nwith an escaped break and nothing to find"}`,
+		`[{"type":"text","text":"C:\\new\\table.txt"}]`,
+		`{"a":"{\"b\":\"x\\\\ny\"}"}`,
+	} {
+		if got, n, err := capture.MaskText(context.Background(), realMasker, in); err != nil || n != 0 || got != in {
+			t.Errorf("%s: got %q, %d, %v", in, got, n, err)
+		}
+	}
+	got, _, err := capture.MaskText(context.Background(), realMasker, `{"john.doe@example.com":1,"path":"C:\\new\\table"}`)
+	if err != nil || !strings.Contains(got, `C:\\new\\table`) {
+		t.Errorf("a path next to a finding was changed: %s (%v)", got, err)
+	}
+}
+
+// A very long text with escapes is masked in a short time, one made to keep changing is refused, and nothing is stored of it.
+func TestMaskingVeryLongEscapedTexts(t *testing.T) {
+	long := strings.Repeat("a log line with a \\\"quoted\\\" value\\n", 10000) + "AKIAIOSFODNN7EXAMPLE" // about 360 KiB
+	for name, in := range map[string]string{
+		"in a string":     `{"output":"` + long + `"}`,
+		"as a cut text":   `[{"role":"user","content":"` + long,
+		"backslashes":     `{"output":"` + strings.Repeat(`\\`, 500000) + `\\nAKIAIOSFODNN7EXAMPLE"}`,
+		"in a doc string": nest(`{"k":"`+long+`"}`, 5),
+	} {
+		start := time.Now()
+		got, n, err := capture.MaskText(context.Background(), realMasker, in)
+		if err != nil || n == 0 || strings.Contains(got, "AKIAIOSFODNN7") {
+			t.Errorf("%s: %d, %v", name, n, err)
+		}
+		if d := time.Since(start); d > 10*time.Second {
+			t.Errorf("%s: took %s", name, d)
+		}
+	}
+	// \u005c is a backslash that makes the next escape: one escape is written out in each round.
+	endless := `\u005c` + strings.Repeat(`u005c`, 100) + ` AKIAIOSFODNN7EXAMPLE`
+	if _, _, err := capture.MaskText(context.Background(), realMasker, `[{"a":"`+endless); err == nil {
+		t.Error("a text that needs more than 32 rounds of unescaping was stored")
 	}
 }

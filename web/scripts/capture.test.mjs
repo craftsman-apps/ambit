@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  CaptureError, FORM_SENTENCES, FORM_SENTENCE_LIST, contentErrorWords, hoursWords, iso, left, parseUTC, parseValues, scopeWords, splitMasks, startBody, startProblems,
+  CaptureError, FORM_SENTENCES, cutSentence, formSentenceList, contentErrorWords, hoursWords, iso, left, parseUTC, parseValues, scopeWords, splitMasks, startBody, startProblems,
   stepUpHref, timeUsed, utcText, when,
 } from "../src/lib/capture.ts";
 
@@ -11,12 +11,16 @@ const NOW = Date.UTC(2026, 11, 7, 10, 0);
 const form = (o = {}) => ({ kind: "people", values: "dev.042@corp.example", end: "2026-12-08 18:00", keepHours: "168", reason: "Case 4417", ...o });
 
 test("the five sentences of P0 and the masking sentence are the words the owner approved", () => {
-  assert.equal(FORM_SENTENCE_LIST.length, 5);
+  assert.equal(formSentenceList(256).length, 5);
   assert.match(FORM_SENTENCES.agents, /person scope and a group scope also capture the calls of the person's agents/);
   assert.match(FORM_SENTENCES.model, /model that served the call, after a fallback/);
   assert.match(FORM_SENTENCES.time, /up to, but not including, the end/);
   assert.match(FORM_SENTENCES.time, /by its start time/);
-  assert.match(FORM_SENTENCES.cut, /256 KB/);
+  // The size comes from capture.maxItemBytes: 1Ki, 256Ki and 8Mi are 1, 256 and 8192 KB.
+  for (const kb of [1, 256, 8192]) {
+    assert.equal(cutSentence(kb), `An item over ${kb} KB is cut, and the text says where.`);
+    assert.ok(formSentenceList(kb).includes(cutSentence(kb)));
+  }
   assert.match(FORM_SENTENCES.result, /2 MiB is never captured/);
   assert.match(FORM_SENTENCES.masking, /^Masking finds patterns/);
 });

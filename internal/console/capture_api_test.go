@@ -1649,8 +1649,8 @@ func TestOnlyTwoContentBuildsRunAtOnce(t *testing.T) {
 	if len(f.store.records_("view")) != 0 {
 		t.Fatal("a request that was refused as busy wrote a record, or a build recorded before it read")
 	}
-	if got := f.cc.limits.left("admin@example.com", 200, f.clock.Now()); got != 200 {
-		t.Fatalf("the refused request used items: %d left", got)
+	if got := f.cc.limits.left("admin@example.com", 200, f.clock.Now()); got != 198 { // the two builds that run hold one item each; the refused request holds none
+		t.Fatalf("the refused request used items: %d left, want 198", got)
 	}
 	f.store.onRows = nil
 	close(release)

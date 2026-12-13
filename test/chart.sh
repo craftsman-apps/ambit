@@ -150,9 +150,44 @@ check 'e=one("Deployment","ambit-console")["spec"]["template"]["spec"]["containe
 assert {"name":"AMBIT_TEST_HOOKS","value":"true"} in e' "kind values enable the test hooks"
 check 'c=yaml.safe_load(one("Secret","ambit-dex-config")["stringData"]["config.yaml"])
 assert "passwordConnector" not in c["oauth2"] and "staticClients" not in c, c' "no password grant or ambit-cli without jwt.dex"
+# Dex on the console host: an allowlist of the paths that browsers and the CLI use, no Range header, only the grants Ambit uses,
+# and port 5556 only for the pods that need it.
+check 'r=one("HTTPRoute","ambit-console")["spec"]
+assert len(r["rules"])==2, r["rules"]
+dex,rest=r["rules"]
+m=sorted((x.get("method",""),x["path"]["type"],x["path"]["value"]) for x in dex["matches"])
+assert m==[("","Exact","/dex/.well-known/openid-configuration"),("","Exact","/dex/approval"),("","Exact","/dex/keys"),("","PathPrefix","/dex/auth"),
+  ("","PathPrefix","/dex/callback"),("","PathPrefix","/dex/static"),("","PathPrefix","/dex/theme"),("POST","Exact","/dex/token")], m
+assert dex["filters"]==[{"type":"RequestHeaderModifier","requestHeaderModifier":{"remove":["Range"]}}], dex["filters"]
+assert dex["backendRefs"]==[{"name":"ambit-dex","port":5556}], dex["backendRefs"]
+# nothing else of Dex is routed: no path of the other rule is under /dex, and the console rule is the catch-all
+assert rest["matches"]==[{"path":{"type":"PathPrefix","value":"/"}}] and rest["backendRefs"]==[{"name":"ambit-console","port":8080}], rest
+# a path that Dex would answer with a token check must not match the allowlist (a prefix matches whole segments: /dex/auth, /dex/auth/...)
+def routed(path):
+    for x in dex["matches"]:
+        v=x["path"]["value"]
+        if x["path"]["type"]=="Exact" and path==v: return True
+        if x["path"]["type"]=="PathPrefix" and (path==v or path.startswith(v+"/")): return True
+    return False
+for bad in ("/dex","/dex/","/dex/userinfo","/dex/userinfo/","/dex/token/introspect","/dex/token/","/dex/device","/dex/device/code","/dex/device/token","/dex/authx","/dex/callbackx","/dex/keys/x","/dex//userinfo","//dex/userinfo","/dex/healthz","/dex/logout"):
+    assert not routed(bad), bad
+for good in ("/dex/auth","/dex/auth/local","/dex/auth/local/login","/dex/callback","/dex/callback/oidc","/dex/approval","/dex/static/main.css","/dex/theme/styles.css","/dex/keys","/dex/token","/dex/.well-known/openid-configuration"):
+    assert routed(good), good' "Dex on the console host: the paths that browsers and the CLI use, no Range header, nothing else routed"
+check 'c=yaml.safe_load(one("Secret","ambit-dex-config")["stringData"]["config.yaml"])
+assert c["oauth2"]["grantTypes"]==["authorization_code","refresh_token"], c["oauth2"]' "Dex: no password, token exchange or device code grant without gateway tokens"
+check 'n=one("NetworkPolicy","ambit-dex")["spec"]
+assert n["podSelector"]=={"matchLabels":{"app.kubernetes.io/name":"dex"}} and n["policyTypes"]==["Ingress"], n
+web=[i for i in n["ingress"] if i["ports"]==[{"port":5556}]]; grpc=[i for i in n["ingress"] if i["ports"]==[{"port":5557}]]
+assert len(n["ingress"])==2 and len(web)==1 and len(grpc)==1, n
+got=sorted(tuple(f["podSelector"]["matchLabels"].items())[0] for f in web[0]["from"])
+assert got==sorted([("app.kubernetes.io/name","agentgateway"),("app.kubernetes.io/name","ambit-console"),("app.kubernetes.io/name","dex"),("gateway.networking.k8s.io/gateway-name","ambit")]), got
+assert all(set(f)=={"podSelector"} for f in web[0]["from"]), web  # no namespace selector, no IP block: this namespace only
+assert grpc[0]["from"]==[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"ambit-console"}}}], grpc' "Dex's web port is open to the private Gateway, the agentgateway controller, the console and Dex itself only; its gRPC port to the console only"
+check_qs 'c=yaml.safe_load(one("Secret","ambit-dex-config")["stringData"]["config.yaml"])
+assert c["oauth2"]["grantTypes"]==["authorization_code","refresh_token","password"] and c["oauth2"]["passwordConnector"]=="local", c["oauth2"]' "jwt.dex with local accounts: the password grant is listed, token exchange and device code are not"
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set llm.jwt.issuer=https://idp.example.com >/dev/null 2>&1 || { echo "FAIL chart: jwt.dex with jwt.issuer must be refused"; exit 1; }
 nopw=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set bootstrapAdmin.enabled=false)
-grep -q 'ambit-cli' <<<"$nopw" && ! grep -q 'passwordConnector' <<<"$nopw" || { echo "FAIL chart: without local accounts, keep ambit-cli but no password grant"; exit 1; }
+grep -q 'ambit-cli' <<<"$nopw" && ! grep -q 'passwordConnector' <<<"$nopw" && ! grep -q 'password\]' <<<"$nopw" || { echo "FAIL chart: without local accounts, keep ambit-cli but no password grant"; exit 1; }
 # Personal API keys (spec 3.1-3.5): both gateways accept keys and JWTs, a Require rule decides, headers are removed.
 for g in llm mcp; do
 check_qs "p=one('AgentgatewayPolicy','ambit-$g-auth')['spec']['traffic']

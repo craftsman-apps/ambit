@@ -350,6 +350,7 @@ func (s *Server) consentPage(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, ErrUnknown) {
 			plain(w, 400, "This consent link is not valid any more. Start again from the platform you are connecting.")
 		} else {
+			s.log().Error("consent: Hydra did not answer", "err", err)
 			plain(w, 503, "Consent is not available now. Try again in a minute.")
 		}
 		return
@@ -364,6 +365,7 @@ func (s *Server) consentPage(w http.ResponseWriter, r *http.Request) {
 		mConsent.WithLabelValues("bad_resource").Inc()
 		bind, _ := cr.Context["bind"].(string) // not empty: bound() asked for it
 		if first, err := s.decideOnce(r.Context(), consentTicket(bind), "consent", ch); err != nil {
+			s.log().Error("consent: the decision could not be stored", "err", err)
 			plain(w, 503, "Consent is not available now. Try again in a minute.")
 			return
 		} else if !first {
@@ -430,6 +432,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		bind, _ := cr.Context["bind"].(string) // not empty: bound() asked for it
 		first, err := s.decideOnce(r.Context(), consentTicket(bind), "consent", ch)
 		if err != nil {
+			s.log().Error("consent: the decision could not be stored", "err", err)
 			plain(w, 503, "Consent is not available now. Try again in a minute.")
 			return false
 		}
@@ -463,6 +466,7 @@ func (s *Server) consentSubmit(w http.ResponseWriter, r *http.Request) {
 	// answers again; a name that is not in that answer is refused, and nothing is created.
 	allowed, err := s.Backend.Servers(r.Context(), cr.Subject, consentGroups(cr))
 	if err != nil {
+		s.log().Error("consent: the console did not answer", "err", err)
 		plain(w, 503, "Consent is not available now. Try again in a minute.")
 		return
 	}

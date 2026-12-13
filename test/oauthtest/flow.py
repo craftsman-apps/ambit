@@ -196,6 +196,14 @@ def jwt_claims(tok):
 
 
 def exchange(client_id, res):
+    """The code of a sign-in for tokens. A sign-in that returned no code (an error page with its status and body, or an error
+    for the platform) ends the checks with a FAIL line that shows what it returned: the checks after it need the tokens (#891)."""
+    if not isinstance(res, dict) or "code" not in res:
+        at = sys._getframe(1)
+        check(f"sign-in at {os.path.basename(at.f_code.co_filename)} line {at.f_lineno} returned no code", False, str(res)[:1000])
+        e2efail.report(fails)
+        print("FAILED: " + ", ".join(fails), flush=True)
+        sys.exit(1)
     return token(client_id, grant_type="authorization_code", code=res["code"], redirect_uri=REDIRECT, code_verifier=res["_verifier"], resource=RES)
 
 

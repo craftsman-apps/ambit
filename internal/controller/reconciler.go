@@ -362,7 +362,9 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		if _, refused := frontDoorRefused[s.Name]; refused && s.Spec.URL == "" {
 			unmarked := s.DeepCopy()
 			unmarked.Spec.FrontDoor = nil
-			res.Objects = append(res.Objects, mcpServer(*unmarked))
+			// Its pods keep running, so the policy that admits its proxy pods stays too (the deletions below remove only the
+			// policy of a Server that is no longer an image Server, or is refused).
+			res.Objects = append(res.Objects, serverNetworkPolicy(*unmarked), mcpServer(*unmarked))
 		}
 	}
 	SetBrokerPaths(res.Objects, boundServers, conns.Items)
@@ -460,6 +462,20 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 	AddConsoleTestClause(res.Objects)
 	AddConsoleTestLLMClause(res.Objects)
 
+	// The network policies of image Servers are written before the gated steps, as the deletions are (#832): audit-only mode
+	// and a change that waits for the gateway must not hold back what lets a server's own pods be reached. A refused write
+	// marks only its Server (#833), so it never stops the activation of the rules.
+	var netpols []*unstructured.Unstructured
+	objects := make([]*unstructured.Unstructured, 0, len(res.Objects))
+	for _, o := range res.Objects {
+		if o.GetKind() == "NetworkPolicy" {
+			netpols = append(netpols, o)
+		} else {
+			objects = append(objects, o)
+		}
+	}
+	res.Objects = objects
+
 	// Ready condition per Ambit object that controls a generated object, keyed "Kind/name".
 	conds := map[string]metav1.Condition{}
 	applyFailed := false
@@ -535,6 +551,20 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		}
 		for name := range frontDoorRefused {
 			if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
+				return err
+			}
+		}
+		// An image Server that became a remote Server (url), or is refused: its MCPServer (and so its pods) and its network
+		// policy go (#834). The policy is the only way in to its pods, and the Server no longer runs from its image.
+		for _, s := range servers.Items {
+			if _, refused := refusedServers[s.Name]; !refused && s.Spec.URL == "" {
+				continue
+			}
+			// An install without ToolHive has no MCPServer kind: then there is nothing to remove.
+			if err := r.deleteOwned(ctx, MCPServerGVK, s.Name); err != nil && !meta.IsNoMatchError(err) {
+				return err
+			}
+			if err := r.deleteOwned(ctx, NetworkPolicyGVK, NetworkPolicyPrefix+s.Name); err != nil {
 				return err
 			}
 		}
@@ -633,6 +663,10 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 	// In audit mode any change of the rules ends the waits: it can make the audit fields too large (#446).
 	r.passRules, r.watchRevocations, r.passAudit = rules.Items, r.Activation != nil, mode == "audit"
 	defer func() { r.deletions, r.passRules, r.watchRevocations, r.passAudit = nil, nil, false, false }()
+	netpolFailed, _, err := r.applyAll(ctx, netpols, conds)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
 	stall, ran, err := r.runSteps(ctx, steps, changing, pending{Mode: mode, RulesVersion: version})
 	if errors.Is(err, errRulesRevoked) {
 		// #430: a removal must not wait for the change in progress (about 5 s with the default settle time, up to 2 x
@@ -694,7 +728,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 	}
 	// A failed apply is retried on its own; otherwise it waits for an unrelated change, and meanwhile the
 	// gateway keeps the old object (e.g. without the refusal of an unpriced model to capped groups).
-	if applyFailed && result.RequeueAfter == 0 {
+	if (applyFailed || netpolFailed) && result.RequeueAfter == 0 {
 		result.RequeueAfter = 10 * time.Second
 	}
 
@@ -932,7 +966,11 @@ func (r *Reconciler) applyAll(ctx context.Context, objs []*unstructured.Unstruct
 			if owner == "" {
 				return applyFailed, written, err
 			}
-			conds[owner] = cond(metav1.ConditionFalse, "ApplyFailed", err.Error())
+			msg := err.Error()
+			if kind == "NetworkPolicy" { // the Server and the rules go on; say what is wrong with this Server
+				msg = fmt.Sprintf("the network policy %s was not written, so the gateway may not reach this server: %s", name, msg)
+			}
+			conds[owner] = cond(metav1.ConditionFalse, "ApplyFailed", msg)
 			applyFailed = true
 			continue
 		}
@@ -1349,8 +1387,13 @@ func controllerOwnerKind(o *unstructured.Unstructured) string {
 
 // deleteGenerated removes one object Ambit generated, if present and owned by Ambit.
 func (r *Reconciler) deleteGenerated(ctx context.Context, kind, name string) error {
+	return r.deleteOwned(ctx, schema.GroupVersionKind{Group: "agentgateway.dev", Version: "v1alpha1", Kind: kind}, name)
+}
+
+// deleteOwned removes one object of any kind that Ambit made, if present.
+func (r *Reconciler) deleteOwned(ctx context.Context, gvk schema.GroupVersionKind, name string) error {
 	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(schema.GroupVersionKind{Group: "agentgateway.dev", Version: "v1alpha1", Kind: kind})
+	u.SetGroupVersionKind(gvk)
 	if err := r.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name}, u); err != nil {
 		return client.IgnoreNotFound(err)
 	}

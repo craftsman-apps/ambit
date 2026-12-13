@@ -225,23 +225,36 @@ func TestErasedPeopleStartsFromTheMarks(t *testing.T) {
 	}
 }
 
-// An erasure that was started and not finished is listed with its flag, also when its mark was not written (the console stopped before it).
+// An erasure that the console started and did not finish (its note in the ConfigMap) is listed with its flag, also when its mark was not written
+// yet. A record of the audit table that says unfinished, with no note, is not listed: only the ConfigMap is trusted.
 func TestErasedPeopleListsAnUnfinishedErasure(t *testing.T) {
 	k, _ := newKeys()
 	ctx := context.Background()
 	if err := k.Provision(ctx, "cw-1"); err != nil {
 		t.Fatal(err)
 	}
-	alice, carol := "aaaa0000aaaa0000aaaa0000aaaa0000", "cccc0000cccc0000cccc0000cccc0000"
+	alice, carol, dave := "aaaa0000aaaa0000aaaa0000aaaa0000", "cccc0000cccc0000cccc0000cccc0000", "dddd0000dddd0000dddd0000dddd0000"
 	if err := k.MarkErased(ctx, alice); err != nil {
 		t.Fatal(err)
 	}
+	for _, h := range []string{alice, carol} {
+		if err := k.MarkErasing(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+	}
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	got, err := ErasedPeople(ctx, k, fakeEraseRecords{
-		alice: {SubjectHash: alice, Actor: "admin@corp.example", At: at, Unfinished: true},
-		carol: {SubjectHash: carol, Actor: "admin@corp.example", At: at.Add(time.Hour), Unfinished: true}, // started, no mark yet
+		alice: {SubjectHash: alice, Actor: "admin@corp.example", At: at},
+		carol: {SubjectHash: carol, Actor: "admin@corp.example", At: at.Add(time.Hour)},                      // noted, no mark yet
+		dave:  {SubjectHash: dave, Actor: "admin@corp.example", At: at.Add(2 * time.Hour), Unfinished: true}, // a row alone
 	})
 	if err != nil || len(got) != 2 || got[0].SubjectHash != alice || !got[0].Unfinished || got[1].SubjectHash != carol || !got[1].Unfinished {
 		t.Fatalf("%+v %v", got, err)
+	}
+	if err := k.ClearErasing(ctx, alice); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = ErasedPeople(ctx, k, fakeEraseRecords{}); len(got) != 2 || got[0].Unfinished && got[0].SubjectHash == alice {
+		t.Fatalf("%+v", got)
 	}
 }

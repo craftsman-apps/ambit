@@ -300,18 +300,17 @@ type ErasedPerson struct {
 	SubjectHash string // hex, as in the ConfigMap key erased.<hash>
 	Actor       string // the admin who erased
 	At          time.Time
-	// Reason is the case number of the newest erase-started record. It is not shown; an erasure that is finished again after a restart keeps it.
-	Reason string
-	// Unfinished: the newest erase-started record has no erased record after it (the console stopped in the middle of the erasure).
+	// Unfinished: in EraseRecords, the newest erase-started record has no erased record after it. In ErasedPeople, the console has a note in the
+	// ConfigMap of an erasure that it started and did not finish (the console stopped in the middle of it).
 	Unfinished bool
 }
 
 // EraseRecords returns the newest erase-started record of each person, by hex subject hash, and whether an erased record came after it. The
 // audit rows expire with evidence.retention; the erased mark in the ConfigMap does not, so ErasedPeople starts from the marks.
 func (s ClickHouseCaptureStore) EraseRecords(ctx context.Context) (map[string]ErasedPerson, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT hex(subject_hash), argMaxIf(actor, time, action = ?), argMaxIf(case_ref, time, action = ?), maxIf(time, action = ?) AS started, maxIf(time, action = ?) AS finished "+
+	rows, err := s.DB.QueryContext(ctx, "SELECT hex(subject_hash), argMaxIf(actor, time, action = ?), maxIf(time, action = ?) AS started, maxIf(time, action = ?) AS finished "+
 		"FROM "+capture.AuditTable+" WHERE action IN (?, ?) GROUP BY subject_hash HAVING countIf(action = ?) > 0",
-		ProofEraseStarted, ProofEraseStarted, ProofEraseStarted, ProofErased, ProofEraseStarted, ProofErased, ProofEraseStarted)
+		ProofEraseStarted, ProofEraseStarted, ProofErased, ProofEraseStarted, ProofErased, ProofEraseStarted)
 	if err != nil {
 		return nil, err
 	}
@@ -320,7 +319,7 @@ func (s ClickHouseCaptureStore) EraseRecords(ctx context.Context) (map[string]Er
 	for rows.Next() {
 		var p ErasedPerson
 		var finished time.Time
-		if err := rows.Scan(&p.SubjectHash, &p.Actor, &p.Reason, &p.At, &finished); err != nil {
+		if err := rows.Scan(&p.SubjectHash, &p.Actor, &p.At, &finished); err != nil {
 			return nil, err
 		}
 		p.SubjectHash = strings.ToLower(p.SubjectHash)
@@ -344,10 +343,15 @@ type eraseRecords interface {
 
 // ErasedPeople lists the people with a permanent erased mark, for the start form and the window page, oldest first. The date and the admin
 // come from the erase-started record while it still exists; when the record has expired, At is zero and Actor is empty (show
-// "erased, date unknown"). A person whose erasure was started and not finished is listed too, with Unfinished set, also when the mark
-// was not written yet.
+// "erased, date unknown"). A person whose erasure the console started and did not finish (its note in the ConfigMap) is listed with
+// Unfinished set. The list starts from the ConfigMap, which only the console writes: a row of the audit table that has no mark and no note
+// is not an erasure and is not listed.
 func ErasedPeople(ctx context.Context, keys *CaptureKeys, records eraseRecords) ([]ErasedPerson, error) {
 	marks, err := keys.ErasedMarks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	notes, err := keys.ErasingMarks(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -357,20 +361,23 @@ func ErasedPeople(ctx context.Context, keys *CaptureKeys, records eraseRecords) 
 		slog.Warn("capture: the records of the erasures could not be read; the erased people are listed without a date", "err", err)
 		recs = nil
 	}
-	out := make([]ErasedPerson, 0, len(marks))
-	marked := make(map[string]bool, len(marks))
-	for _, h := range marks {
-		marked[h] = true
+	unfinished := make(map[string]bool, len(notes))
+	for _, h := range notes {
+		unfinished[h] = true
+	}
+	seen := make(map[string]bool, len(marks)+len(notes))
+	out := make([]ErasedPerson, 0, len(marks)+len(notes))
+	for _, h := range append(append([]string{}, marks...), notes...) {
+		if seen[h] {
+			continue
+		}
+		seen[h] = true
 		p, ok := recs[h]
 		if !ok {
 			p = ErasedPerson{SubjectHash: h}
 		}
+		p.Unfinished = unfinished[h]
 		out = append(out, p)
-	}
-	for h, p := range recs {
-		if p.Unfinished && !marked[h] {
-			out = append(out, p)
-		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
 	return out, nil

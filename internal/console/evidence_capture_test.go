@@ -84,9 +84,9 @@ func TestAuditExportCaptureFiles(t *testing.T) {
 		{"cw-ana", "keys-destroyed", day.Add(3 * time.Hour), uint64(0), uint64(0)},
 	}
 	ch.erasures = [][]driver.Value{
-		{day.Add(4 * time.Hour), "erase-started", "admin@example.com", "00112233445566778899aabbccddeeff", "=CASE-7", uint64(0), uint64(0)},
-		{day.Add(5 * time.Hour), "erased", "admin@example.com", "00112233445566778899aabbccddeeff", "=CASE-7", uint64(7), uint64(0)},
-		{day.Add(6 * time.Hour), "erased", "admin@example.com", "00000000000000000000000000000000", "case-8", uint64(0), uint64(0)}, // before any capture: no hash
+		{day.Add(4 * time.Hour), "erase-started", "admin@example.com", "00112233445566778899aabbccddeeff", "=CASE-7", uint64(0), uint64(0), ""},
+		{day.Add(5 * time.Hour), "erased", "admin@example.com", "00112233445566778899aabbccddeeff", "=CASE-7", uint64(7), uint64(0), ResumedDetail},
+		{day.Add(6 * time.Hour), "erased", "admin@example.com", "00000000000000000000000000000000", "case-8", uint64(0), uint64(0), ""}, // before any capture: no hash
 	}
 
 	ch.windowStats = [][]driver.Value{{"cw-ana", uint64(3), uint64(1)}, {"cw-old", uint64(0), uint64(0)}}
@@ -168,7 +168,7 @@ func TestAuditExportCaptureFiles(t *testing.T) {
 		}
 	}
 	er := files["capture-erasures.csv"]
-	if len(er) != 4 || er[1][1] != "erase-started" || er[2][1] != "erased" || er[2][3] != "00112233445566778899aabbccddeeff" || er[2][5] != "7" || !strings.HasPrefix(er[2][4], "'=") || er[3][3] != "" {
+	if len(er) != 4 || er[1][1] != "erase-started" || er[2][1] != "erased" || er[2][3] != "00112233445566778899aabbccddeeff" || er[2][5] != "7" || er[2][7] != ResumedDetail || er[1][7] != "" || !strings.HasPrefix(er[2][4], "'=") || er[3][3] != "" {
 		t.Errorf("erasures %v", er)
 	}
 	// Never content: no file has a text that a window could have kept, and the erasure has no email (only the hash).
@@ -273,7 +273,7 @@ func TestAuditExportCaptureRowsCountTowardTheLimit(t *testing.T) {
 	ch.count = 998 // calls.csv and the other files
 	e := newEvidenceFixture(t, ch)
 	ch.captureTables = 1
-	ch.erasures = [][]driver.Value{{time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC), "erased", "admin@example.com", "00112233445566778899aabbccddeeff", "c-1", uint64(1), uint64(0)}}
+	ch.erasures = [][]driver.Value{{time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC), "erased", "admin@example.com", "00112233445566778899aabbccddeeff", "c-1", uint64(1), uint64(0), ""}}
 	day := time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
 	if err := e.kube.Create(t.Context(), captureWindow("cw-a", v1.CaptureScope{People: []string{"a@b.co"}}, day, "case", "admin@example.com", v1.CaptureEnded, 1)); err != nil {
 		t.Fatal(err)
@@ -402,7 +402,7 @@ func TestCaptureProofsSurviveALostOtelLogsCopy(t *testing.T) {
 		ch.proofs = append(ch.proofs, []driver.Value{p.Window, p.Action, p.Time, p.RowsBefore, p.RowsAfter})
 	}
 	for _, p := range es.proofs {
-		ch.erasures = append(ch.erasures, []driver.Value{p.Time, p.Action, p.Actor, p.SubjectHash, p.Reason, p.RowsBefore, p.RowsAfter})
+		ch.erasures = append(ch.erasures, []driver.Value{p.Time, p.Action, p.Actor, p.SubjectHash, p.Reason, p.RowsBefore, p.RowsAfter, p.Detail})
 	}
 	day := func(d time.Time) string { return d.Format("2006-01-02") }
 	files, _, _ := auditZip(t, e, "from="+day(cwNow.AddDate(0, 0, -10))+"&to="+day(cwNow.AddDate(0, 0, 10)))

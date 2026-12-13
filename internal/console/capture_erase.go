@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -30,7 +29,7 @@ var ErrCaptureNeverOn = errors.New("Capture was never turned on in this install,
 	"Turn capture on (capture.enabled) before you erase a person from it; the other stores are cleaned by the statements in docs/offboarding.md.")
 
 // ResumedDetail is the detail of an erased record that the console wrote after a restart: only the capture rows were deleted again.
-const ResumedDetail = "finished after a restart of the console: the rows in the capture table only; the person's Sessions rows are deleted only by an erasure that names their email address"
+const ResumedDetail = "finished by the console after a restart: the rows in the capture table only; the person's Sessions rows are deleted only by a new erasure that names their email address; the admin and the case are in the erase-started record"
 
 // CaptureEraseStore is what an erasure uses of ClickHouse, besides the proof records.
 type CaptureEraseStore interface {
@@ -100,7 +99,20 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 		now = e.Now
 	}
 	admin = strings.ToLower(strings.TrimSpace(admin))
+	// The order of the writes: (1) the key erasing.<hash> in the ConfigMap, (2) the record erase-started, (3) the mark erased.<hash>, (4) the
+	// deletions, (5) the record erased, (6) the key is removed. The console stopped after any of them is finished at its next start from the
+	// key (Resume); nothing is deleted before the record (2) exists, and a failed (2) removes the key again.
+	if !noCapture {
+		if err := e.Keys.MarkErasing(ctx, hash); err != nil {
+			return nil, fmt.Errorf("note the erasure: %w", err)
+		}
+	}
 	if err := e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofEraseStarted, Actor: admin, SubjectHash: hash, Reason: reason}); err != nil {
+		if !noCapture {
+			if cerr := e.Keys.ClearErasing(context.WithoutCancel(ctx), hash); cerr != nil {
+				slog.Warn("capture: the note of an erasure that did not start could not be removed (the next start finishes it)", "err", cerr)
+			}
+		}
 		return nil, err
 	}
 	// From here on the erasure goes on when the browser leaves: a half-finished erasure would leave the marker and the rows.
@@ -126,6 +138,11 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 	if err := e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofErased, Actor: admin, SubjectHash: hash, Reason: reason, RowsBefore: before, RowsAfter: after}); err != nil {
 		return nil, err
 	}
+	if !noCapture {
+		if err := e.Keys.ClearErasing(ctx, hash); err != nil { // the erasure is done: a key that stays is removed at the next start
+			slog.Warn("capture: the note of a finished erasure could not be removed", "err", err)
+		}
+	}
 	db := chIdentifier(e.Database)
 	return &EraseResult{CaptureRows: before, SessionRows: steps, Statements: []string{
 		"ALTER TABLE " + db + ".otel_logs DELETE WHERE LogAttributes['jwt.email'] = '" + email + "';",
@@ -148,41 +165,48 @@ func chIdentifier(db string) string {
 
 var plainName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// Resume finishes the capture part of every erasure that was started and not finished (the console stopped after the erase-started record):
-// it sets the erased mark again, waits for the receiver, deletes the person's rows by their hash and writes the erased record. It returns how
-// many erasures it finished. Every step is safe to repeat, and an erasure with an erased record after its start is not touched, so a second
-// call (a second restart) does nothing. The person's email is not kept, so the Sessions rows and the statements of the answer are left: the
-// erased record says so (ResumedDetail), and an erasure that is asked again does them.
+// Resume finishes the capture part of every erasure that the console started and did not finish (it stopped between the first write and the
+// last one of Erase). Only the console's own note counts: the key erasing.<hash> in the ConfigMap, which only the console writes. A row in the
+// audit table alone is not enough, because more people than the console can write to ClickHouse. For each such person it sets the erased mark
+// again, waits for the receiver, deletes the person's rows by their hash and writes the record erased in the name of the console (it never
+// copies an admin or a case from a row it read). A person whose erased record is there already is only cleaned from the notes, so a second
+// start repeats nothing. It returns how many erasures it finished.
+//
+// The person's email is not kept, so the Sessions rows and the statements of the answer are left: the erased record says so (ResumedDetail),
+// and an erasure that is asked again does them.
 func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
+	notes, err := e.Keys.ErasingMarks(ctx)
+	if err != nil || len(notes) == 0 {
+		return 0, err
+	}
 	ready, err := e.Store.Ready(ctx)
 	if err != nil || !ready {
-		return 0, err // no audit table: capture was never turned on, so no erasure was started
+		return 0, err // no audit table: nothing can be proved, and Erase makes the note only after it found the table
 	}
 	recs, err := e.Store.EraseRecords(ctx)
 	if err != nil {
 		return 0, err
 	}
-	var todo []ErasedPerson
-	for _, p := range recs {
-		if p.Unfinished {
-			todo = append(todo, p)
-		}
-	}
-	if len(todo) == 0 {
-		return 0, nil
-	}
-	sort.Slice(todo, func(i, j int) bool { return todo[i].SubjectHash < todo[j].SubjectHash })
-	// One person whose mark cannot be written does not hold back the others; the error is returned at the end, and the next try does them all again.
 	var errs []error
-	marked := todo[:0:0]
-	for _, p := range todo {
-		if err := e.Keys.MarkErased(ctx, p.SubjectHash); err != nil {
+	var todo []string
+	for _, h := range notes {
+		if p, ok := recs[h]; ok && !p.Unfinished {
+			// The erased record is written already (the console stopped before it removed the note).
+			if err := e.Keys.ClearErasing(ctx, h); err != nil {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		// One person whose mark cannot be written does not hold back the others; the error is returned at the end, and the next try does them all again.
+		if err := e.Keys.MarkErased(ctx, h); err != nil {
 			errs = append(errs, fmt.Errorf("mark the person as erased: %w", err))
 			continue
 		}
-		marked = append(marked, p)
+		todo = append(todo, h)
 	}
-	todo = marked
+	if len(todo) == 0 {
+		return 0, errors.Join(errs...)
+	}
 	select { // the receiver reads the marks every 5 seconds: the same wait as in Erase
 	case <-ctx.Done():
 		return 0, ctx.Err()
@@ -193,14 +217,16 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 		now = e.Now
 	}
 	done := 0
-	for _, p := range todo {
-		before, after, err := e.Store.EraseSubject(ctx, p.SubjectHash)
+	for _, h := range todo {
+		before, after, err := e.Store.EraseSubject(ctx, h)
 		if err == nil && after != 0 {
 			err = fmt.Errorf("%d rows of a person are still in the capture table after the deletion; it is tried again", after)
 		}
 		if err == nil {
-			err = e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofErased, Actor: p.Actor, SubjectHash: p.SubjectHash, Reason: p.Reason,
-				RowsBefore: before, RowsAfter: after, Detail: ResumedDetail})
+			err = e.record(ctx, CaptureProof{Time: now().UTC(), Action: ProofErased, Actor: "ambit-console", SubjectHash: h, RowsBefore: before, RowsAfter: after, Detail: ResumedDetail})
+		}
+		if err == nil {
+			err = e.Keys.ClearErasing(ctx, h)
 		}
 		if err != nil {
 			errs = append(errs, err)

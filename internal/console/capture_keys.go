@@ -173,6 +173,17 @@ func (k *CaptureKeys) ErasedFilter(ctx context.Context) (func(email string) bool
 
 // ErasedMarks returns the subject hashes (hex) that have an erased mark in the ConfigMap, sorted. The marks are permanent.
 func (k *CaptureKeys) ErasedMarks(ctx context.Context) ([]string, error) {
+	return k.hashesWithPrefix(ctx, "erased.")
+}
+
+// ErasingMarks returns the subject hashes (hex) of erasures that the console started and has not finished: the console sets the key before its
+// first record and removes it after its last one (MarkErasing, ClearErasing). The ConfigMap is written only by the console, so this list is what
+// a restart may finish; a row in the audit table alone is not. The receiver ignores these keys.
+func (k *CaptureKeys) ErasingMarks(ctx context.Context) ([]string, error) {
+	return k.hashesWithPrefix(ctx, "erasing.")
+}
+
+func (k *CaptureKeys) hashesWithPrefix(ctx context.Context, prefix string) ([]string, error) {
 	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, nil
@@ -182,12 +193,38 @@ func (k *CaptureKeys) ErasedMarks(ctx context.Context) ([]string, error) {
 	}
 	var out []string
 	for key := range cm.Data {
-		if h, ok := strings.CutPrefix(key, "erased."); ok && h != "" {
+		if h, ok := strings.CutPrefix(key, prefix); ok && h != "" {
 			out = append(out, h)
 		}
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// MarkErasing records that an erasure of this person was started. Safe to repeat.
+func (k *CaptureKeys) MarkErasing(ctx context.Context, subjectHash string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.editPubKeys(ctx, func(d map[string]string) bool {
+		if _, ok := d["erasing."+subjectHash]; ok {
+			return false
+		}
+		d["erasing."+subjectHash] = "1"
+		return true
+	})
+}
+
+// ClearErasing removes the record of a started erasure (it is finished, or it never began). Safe to repeat.
+func (k *CaptureKeys) ClearErasing(ctx context.Context, subjectHash string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.editPubKeys(ctx, func(d map[string]string) bool {
+		if _, ok := d["erasing."+subjectHash]; !ok {
+			return false
+		}
+		delete(d, "erasing."+subjectHash)
+		return true
+	})
 }
 
 // editPubKeys changes the ConfigMap with edit (which returns false when it changed nothing), and makes the ConfigMap when it is missing.

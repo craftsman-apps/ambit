@@ -38,7 +38,8 @@ type CaptureErase struct {
 	Store CaptureEraseStore
 	Emit  func(*logspb.LogRecord)
 	// Settle is how long to wait after the marker: ambit-capture reads the marker every 5 seconds (the last one is kept when a read fails), checks
-	// it again before each write, and an insert may take up to 30 seconds, so after this wait no row of the person is written any more.
+	// it again before each write (the keys it uses are at most 20 seconds old, or it stores nothing), and it waits at most 20 seconds for an insert, so after
+	// this wait the receiver writes no row of the person any more. ClickHouse may still commit an insert that the receiver gave up: see the follow-up issue.
 	Settle time.Duration
 	Now    func() time.Time
 }

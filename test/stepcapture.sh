@@ -19,7 +19,7 @@
 #  10 a field is cut at 256 KB: a 10 MB prompt is stored cut, and the calls sent with it are stored
 #  11 the kinds of scope (person, group, agent, server, model), with the same six calls
 #  12 a call that starts before the end of the window and ends after it is stored
-#  13 a prompt of 150,000 Chinese and Japanese characters is stored cut at a character boundary; an email in it is masked
+#  13 a prompt of 150,000 Chinese and Japanese characters is answered, and stored cut at a character boundary and marked as cut; an email in it is masked
 #  14 failures: a receiver that is down loses calls and the loss is counted; ClickHouse down; the receiver with no writable disk
 #  15 the status and the spec of a window can be written by the console only; a scope too long for the gateway's filter is refused
 #  16 the admin who started a window is offboarded: the window stops by itself
@@ -334,8 +334,10 @@ PY
   [[ "$code" == 200 ]] || fail "13 the call failed: HTTP $code $(head -c 200 "$W/llm")"
   wait_for 120 '[[ -n "$(ch "SELECT step_id FROM otel.ambit_capture_v1 WHERE window = '"'$WA'"' AND ts >= parseDateTime64BestEffort('"'$T'"') AND part = '"'prompt-message'"' LIMIT 1")" ]]' || fail "13 the prompt is not stored"
   row=$(ch "SELECT step_id, plain_bytes, cut FROM otel.ambit_capture_v1 WHERE window = '$WA' AND ts >= parseDateTime64BestEffort('$T') AND part = 'prompt-message' LIMIT 1 FORMAT TSV")
-  step=${row%%$'\t'*}; size=$(cut -f2 <<<"$row")
+  step=${row%%$'\t'*}; size=$(cut -f2 <<<"$row"); was_cut=$(cut -f3 <<<"$row")
   (( size <= 262144 )) || fail "13 the stored text has $size bytes, more than 256 KB"
+  # The call was answered (200 above) and the text is stored, and it is cut: the gateway's cut (substring) did not fail on multibyte text, and the whole request was not refused (#785)
+  [[ "$was_cut" == 1 ]] || fail "13 a 450 KB prompt is stored but not marked as cut (cut = $was_cut)"
   [[ "$(read_step "$WA" "$step")" == 200 ]] || fail "13 reading the step: $(head -c 300 "$W/api")"
   text=$(part_text prompt-message)
   printf '%s' "$text" > "$W/stored.txt"   # in a file: one argument of a command line may have 128 KB at most on Linux

@@ -146,7 +146,8 @@ No value changes. The upgrade changes the chart's admission policy `ambit-mcpser
   `Server` to that Secret (or remove its file from Git and add it again), and the server starts again. A request that waits for an
   approver and names such a Secret is refused at approval (field `env`): deny it, and ask for the server again with another Secret.
 
-`helm rollback` to the previous release works and loses nothing.
+`helm rollback` to the previous release works and loses nothing. After a rollback, a `Server` that 0.8.1 refused (`SecretRefused`)
+runs again with that Secret: fix its `spec.env` before you roll back.
 
 ## To the release with a tighter namespace policy (0.8.0)
 

@@ -100,6 +100,14 @@ dex:
 
 The login page shows "Continue with Company sign-in". When it works, set `bootstrapAdmin.enabled: false`. The console then deletes the bootstrap account and its password.
 
+### What of Dex is reachable
+
+On the console host, only the Dex paths that people and the CLI use are routed: `/dex/auth` and `/dex/callback` (the sign-in and the answer of your identity provider), `/dex/approval`, `/dex/static` and `/dex/theme` (the pages), `/dex/.well-known/openid-configuration` and `/dex/keys` (the discovery document and the signing keys), and `POST /dex/token`. Every other path under `/dex/`, for example `/dex/userinfo`, `/dex/token/introspect` and the device flow, answers 404. The `Range` header is removed from the requests to Dex.
+
+Dex accepts only the grants Ambit uses: the authorization code and refresh grants and, with local accounts and `llm.jwt.dex` or `mcp.jwt.dex`, the password grant. Token exchange and the device code grant are off.
+
+Dex's web port (5556) accepts connections from the private Gateway's pods, the agentgateway controller, the console and Dex's own pods only (network policy `ambit-dex`). A pod of your own that must read Dex's signing keys needs a network policy of your own for that. The health check of `ambit status` and the kubelet's probes do not come through the pod network and are not affected.
+
 ### Groups and console roles
 
 Ambit reads the `groups` claim of the token. The claim decides two things:

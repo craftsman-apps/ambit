@@ -342,7 +342,7 @@ exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="512Mi", dep[
 exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="768Mi"' "$(ex "${ON[@]}" --set evidence.collector.resources.limits.memory=768Mi)" "a memory limit set by the user is kept"
 exq 'assert dep["containers"][0]["resources"]["limits"]["memory"]=="256Mi"' "$(ex)" "without the export the collector limit stays 256Mi"
 # the protocol picks the exporter
-exq 'assert "otlphttp/export" in c["exporters"] and c["service"]["pipelines"]["logs/export"]["exporters"]==["otlphttp/export"], c' "$(ex "${ON[@]}" --set evidence.export.otlp.protocol=http)" "protocol http uses the otlphttp exporter"
+exq 'assert "otlphttp/export" in c["exporters"] and c["service"]["pipelines"]["logs/export"]["exporters"]==["otlphttp/export"], c' "$(ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set-string evidence.export.otlp.endpoint=https://siem.example.com:4318)" "protocol http uses the otlphttp exporter"
 # a header value never is a value of the chart: the render holds the Secret's name only (the test passes a token as a value that must not exist)
 ! ex "${ON[@]}" --set evidence.export.otlp.headers[0].value=tok-12345 >/dev/null 2>&1 || { echo "FAIL chart: a header value in the values must be refused"; exit 1; }
 ! ex "${ON[@]}" --set evidence.export.otlp.protocol=udp >/dev/null 2>&1 || { echo "FAIL chart: protocol must be grpc or http"; exit 1; }
@@ -353,17 +353,23 @@ ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set 'evidence.export.ot
 ! ex "${ON[@]}" --set 'evidence.export.otlp.endpoint=https://siem.example.com:4317' >/dev/null 2>&1 || { echo "FAIL chart: grpc endpoint is host:port"; exit 1; }
 # #777: a gRPC endpoint is host:port with a numeric port (the collector does not start without it, and the audit path stops with it).
 # The message is plain and names the value; the check is only for protocol grpc and only with the export on.
-for ep in collector.example.com collector.example.com: collector.example.com:abc :4317 collector.example.com:0 collector.example.com:70000 '[::1]' '[::1]:' ::1:4317 'a:b:4317'; do
+for ep in collector.example.com collector.example.com: collector.example.com:abc :4317 collector.example.com:0 collector.example.com:70000 '[::1]' '[::1]:' ::1:4317 'a:b:4317' '[fe80::1%eth0]:4317' '[fe80::1%25eth0]:4317'; do  # a zone ID: grpc-go cannot dial it, so the collector would not start
   epout=$(ex "${ON[@]}" --set-string "evidence.export.otlp.endpoint=$ep" 2>&1) && { echo "FAIL chart: grpc endpoint '$ep' must be refused"; exit 1; }
   grep -q "evidence.export.otlp.endpoint with protocol grpc must be host:port with a numeric port" <<<"$epout" || { echo "FAIL chart: grpc endpoint '$ep' is refused without the plain message: $epout"; exit 1; }
 done
-for ep in collector.example.com:4317 '[::1]:4317' '[2001:db8::1]:4317' '[fe80::1%eth0]:4317' 10.0.0.5:4317 siem:1 siem:65535; do
+for ep in collector.example.com:4317 '[::1]:4317' '[2001:db8::1]:4317' 10.0.0.5:4317 siem:1 siem:65535; do
   ex "${ON[@]}" --set-string "evidence.export.otlp.endpoint=$ep" >/dev/null || { echo "FAIL chart: grpc endpoint '$ep' must render"; exit 1; }
 done
 exq 'assert c["exporters"]["otlp/export"]["endpoint"]=="[::1]:4317"' "$(ex "${ON[@]}" --set-string 'evidence.export.otlp.endpoint=[::1]:4317')" "an IPv6 grpc endpoint reaches the exporter as it is"
 # http: the base address (a port is optional there); an http:// URL with a port works with tls.insecure
-for ep in https://siem.example.com:4318 https://siem.example.com 'https://[::1]:4318'; do
+for ep in https://siem.example.com:4318 https://siem.example.com 'https://[::1]:4318' https://siem.example.com:4318/otlp HTTPS://SIEM.example.com:4318; do
   ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set-string "evidence.export.otlp.endpoint=$ep" >/dev/null || { echo "FAIL chart: http endpoint '$ep' must render"; exit 1; }
+done
+ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set evidence.export.otlp.tls.insecure=true --set-string 'evidence.export.otlp.endpoint=http://10.0.0.5:4318' >/dev/null || { echo "FAIL chart: http://10.0.0.5:4318 with tls.insecure must render"; exit 1; }
+# an http endpoint that the collector cannot parse stops it at start (it builds the URL when the exporter starts): refused with a plain message
+for ep in 10.0.0.1:4318 siem.example.com:4318 '[::1]:4318' https://siem:abc https://siem:0 https://siem:70000 'https://[fe80::1%eth0]:4318' 'https://siem/%zz' ftp://siem.example.com https://siem.example.com:4318? 'https://siem.example.com:4318/a b' https://; do
+  epout=$(ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set-string "evidence.export.otlp.endpoint=$ep" 2>&1) && { echo "FAIL chart: http endpoint '$ep' must be refused"; exit 1; }
+  grep -q "evidence.export.otlp.endpoint with protocol http must be" <<<"$epout" || grep -q "does not match pattern" <<<"$epout" || { echo "FAIL chart: http endpoint '$ep' is refused without the plain message: $epout"; exit 1; }
 done
 # export off: the endpoint is not checked, and the render is the default one
 [ "$(ex --set evidence.export.otlp.endpoint=collector.example.com)" = "$(ex)" ] || { echo "FAIL chart: with the export off, an export endpoint changes the render"; exit 1; }

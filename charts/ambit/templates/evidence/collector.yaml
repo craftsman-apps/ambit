@@ -7,7 +7,13 @@
 {{- /* A gRPC endpoint without a port makes the collector refuse its configuration, and the path to ClickHouse stops with it. The pattern is a host name, an IPv4 address or a bracketed IPv6 address, then a port from 1 to 65535. */}}
 {{- if and (eq .protocol "grpc") .endpoint (not (contains "://" (.endpoint | toString))) }}
 {{- $ep := .endpoint | toString }}
-{{- if or (not (regexMatch `^([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+(%[A-Za-z0-9._-]+)?\]):[0-9]{1,5}$` $ep)) (gt (regexFind "[0-9]+$" $ep | atoi) 65535) (eq (regexFind "[0-9]+$" $ep | atoi) 0) }}{{ fail (printf "evidence.export.otlp.endpoint with protocol grpc must be host:port with a numeric port from 1 to 65535 (for example siem.example.com:4317 or [::1]:4317), not %q" $ep) }}{{ end }}
+{{- if or (not (regexMatch `^([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\]):[0-9]{1,5}$` $ep)) (gt (regexFind "[0-9]+$" $ep | atoi) 65535) (eq (regexFind "[0-9]+$" $ep | atoi) 0) }}{{ fail (printf "evidence.export.otlp.endpoint with protocol grpc must be host:port with a numeric port from 1 to 65535 (for example siem.example.com:4317 or [::1]:4317), not %q" $ep) }}{{ end }}
+{{- end }}
+{{- /* An http endpoint is a URL: the collector parses it when the exporter starts (as endpoint + "/v1/logs"), and a URL it cannot parse stops it. The pattern is http:// or https://, a host name, an IPv4 address or a bracketed IPv6 address (no zone ID), an optional port from 1 to 65535 and an optional path. */}}
+{{- if and (eq .protocol "http") .endpoint }}
+{{- $ep := .endpoint | toString }}
+{{- $port := regexFind ":[0-9]+(/|$)" $ep | regexFind "[0-9]+" | default "1" | atoi }}
+{{- if or (not (regexMatch `(?i)^https?://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$` $ep)) (gt $port 65535) (eq $port 0) }}{{ fail (printf "evidence.export.otlp.endpoint with protocol http must be http:// or https://, a host name or IP address ([::1] for IPv6, no zone ID), an optional port from 1 to 65535 and an optional path (for example https://siem.example.com:4318), not %q" $ep) }}{{ end }}
 {{- end }}
 {{- end }}{{ end }}
 {{- if .Values.evidence.enabled }}

@@ -971,6 +971,7 @@ func TestDownloadLimitsOfAFile(t *testing.T) {
 
 func TestBulkLimitIsPerAdminAcrossSessionsAndParallelRequests(t *testing.T) {
 	f := newCapFix(t)
+	f.cc.ContentBuilds = 1000 // this test is about the hourly limit; the limit of builds at once has its own test
 	w := f.start()
 	f.content(w, 201)
 	a1, _ := f.adminAgo(0, "admin@example.com")

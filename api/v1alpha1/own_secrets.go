@@ -14,7 +14,8 @@ import (
 var (
 	ownSecretNames = []string{
 		"ambit-console-keys", "ambit-initial-admin", "ambit-clickhouse", "ambit-router-credentials", "ambit-dex-config",
-		"kgateway-xds-cert", // agentgateway's certificate for its control plane
+		"kgateway-xds-cert",                             // agentgateway's certificate for its control plane
+		"ambit-session-key", "ambit-public-session-key", // agentgateway's MCP session keys (the gateway controller makes them)
 	}
 	ownSecretPrefixes = []string{
 		"ambit-capture-", // the CA key, the client certificate, the keys of the windows, the receiver's certificate and its database password

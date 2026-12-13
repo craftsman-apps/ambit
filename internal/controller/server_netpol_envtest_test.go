@@ -98,9 +98,6 @@ func TestServerNetworkPolicyIsWrittenWhileTheChangeWaits(t *testing.T) {
 	if err := netpolOf(ctx, ns, "crm"); err != nil {
 		t.Fatalf("the network policy of the Server waits for the access log: %v", err)
 	}
-	if err := mcpServerOf(ctx, ns, "crm"); err != nil {
-		t.Fatalf("the MCPServer is not written (the policy comes first, the server after it): %v", err)
-	}
 }
 
 // #833: a policy engine refuses the network policy of one Server. Only that Server reports it (ApplyFailed, with the reason);

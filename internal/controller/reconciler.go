@@ -1413,7 +1413,12 @@ func (r *Reconciler) deleteOwned(ctx context.Context, gvk schema.GroupVersionKin
 	if !ownedByAmbit(u) {
 		return nil
 	}
-	return client.IgnoreNotFound(r.Delete(ctx, u))
+	uid := u.GetUID() // delete exactly this object, not one that replaced it since the read
+	err := r.Delete(ctx, u, &client.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		return nil
+	}
+	return err
 }
 
 func generates(objs []*unstructured.Unstructured, kind, name string) bool {

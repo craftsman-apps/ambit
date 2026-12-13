@@ -108,6 +108,8 @@ refuse $'KUBECONFIG=/tmp/own env -i bash <<EOF\nkubectl get pods\nEOF'
 refuse $'KUBECONFIG=/tmp/own env -u KUBECONFIG bash <<EOF\nkubectl get pods\nEOF'
 refuse $'KUBECONFIG=/tmp/own cat <<EOF | FOO=1 bash\nkubectl --context kind-ambit get pods\nEOF'
 refuse $'KUBECONFIG=/tmp/own cat <<EOF | FOO=1 bash\nkubectl get pods\nEOF'   # the variable is for cat, not for bash
+refuse $'KUBECONFIG=/tmp/own bash -c true; bash <<EOF -s\nkubectl get pods\nEOF'   # another shell of the line has the variable
+refuse $'KUBECONFIG=/tmp/own bash -c true; FOO=1 bash <<EOF\nkubectl get pods\nEOF'
 KUBECONFIG=/tmp/own/kubeconfig expect 2 Bash $'env -i bash <<EOF\nkubectl get pods\nEOF'   # the session's own file is not inherited
 KUBECONFIG=/tmp/own/kubeconfig expect 2 Bash $'env -u KUBECONFIG bash <<EOF\nkubectl get pods\nEOF'
 # Refused: a heredoc or -c script that a shell runs, a command after a quoted separator, `env -i` / `env -u`, numeric addresses,
@@ -192,6 +194,7 @@ allow $'KUBECONFIG=/tmp/own bash <<EOF\nkubectl get pods\nEOF'
 allow $'env KUBECONFIG=/tmp/own bash <<EOF\nkubectl get pods\nEOF'
 allow $'FOO=1 KUBECONFIG=/tmp/own bash <<EOF\nkubectl get pods\nbash test/x.sh\nEOF'
 allow $'cat <<EOF | FOO=1 KUBECONFIG=/tmp/own bash\nkubectl get pods\nEOF'
+allow $'bash -c true; KUBECONFIG=/tmp/own bash <<EOF -s\nkubectl get pods\nEOF'
 KUBECONFIG=/tmp/own/kubeconfig expect 0 Bash $'FOO=1 bash <<EOF\nkubectl get pods\nEOF'   # the session's own environment
 allow 'echo "run kubectl get pods; then stop"'
 allow "printf '%s\n' 'kubectl get pods | grep x'"

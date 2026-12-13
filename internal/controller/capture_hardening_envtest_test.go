@@ -601,3 +601,55 @@ func TestCaptureStateSaysNotCapturingWhenTheWindowsCannotBeRead(t *testing.T) {
 		t.Errorf("the published state is %+v: the block is gone", st)
 	}
 }
+
+// A hold that is over, with no pass that reaches the check (no window in the filter), must not ask for a pass every 50 ms.
+func TestCaptureExpiredHoldDoesNotLoop(t *testing.T) {
+	g := newAttachRig(t, "ambit-capture-hold-over")
+	setCaptureTLSStatus(t, g.ns, "False")
+	cur, _ := genGet(t.Context(), g.ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	g.r.captureAttach = captureAttachState{gen: cur.GetGeneration(), failures: 2, retryAt: g.clock.Add(-time.Minute)}
+	g.r.captureAttachRestored = true
+	g.r.captureNext = time.Time{}
+	g.r.captureDeadline(t.Context())
+	if !g.r.captureNext.IsZero() {
+		t.Fatalf("a wake-up for %v was asked for although the hold ended a minute ago", g.r.captureNext)
+	}
+}
+
+// failsPatchOf fails the apply and the patch of one named object.
+type failsPatchOf struct {
+	client.Client
+	name string
+}
+
+func (p failsPatchOf) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	if obj.GetName() == p.name {
+		return errors.New("injected patch failure")
+	}
+	return p.Client.Patch(ctx, obj, patch, opts...)
+}
+
+// Only one of the two policies can be cleaned: the controller does not believe the block is gone, and writes both again at the next sync.
+func TestCaptureHalfRemovedBlockIsWrittenAgain(t *testing.T) {
+	g := newAttachRig(t, "ambit-capture-half-removed")
+	setCaptureTLSStatus(t, g.ns, "True")
+	if block, _ := g.pass(0); block != "real" {
+		t.Fatalf("block %q, want the real block", block)
+	}
+	good := g.r.Live
+	g.r.Live = failWindows{Reader: envClient}
+	g.r.Client = failsPatchOf{Client: envClient, name: PublicAccessLogPolicy}
+	if err := g.r.urgent(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if g.blockOf(AccessLogPolicy) != "" || g.blockOf(PublicAccessLogPolicy) != "real" {
+		t.Fatal("the test expected only the private policy to be cleaned")
+	}
+	g.r.Live, g.r.Client = good, envClient
+	if err := g.r.urgent(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := g.blockOf(AccessLogPolicy), g.blockOf(PublicAccessLogPolicy); a != "real" || b != "real" {
+		t.Fatalf("after the windows can be read again the blocks are %q and %q, want both real", a, b)
+	}
+}

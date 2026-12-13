@@ -139,10 +139,8 @@ func (r *Reconciler) captureSync(ctx context.Context) {
 		// The windows or the TLS policy cannot be read: a block that may no longer be allowed does not stay (the next pass writes it
 		// again when it is).
 		log.FromContext(ctx).Error(err, "capture: the tracing block is removed until the windows and the TLS policy can be read")
-		if r.dropCaptureBlock(ctx) {
-			r.accessLog.captureFP = ""
-			r.publishBlockRemoved(ctx, captureUnreadable)
-		}
+		r.removeCaptureBlock(ctx)
+		r.publishBlockRemoved(ctx, captureUnreadable)
 		return
 	}
 	if cb.fingerprint() == r.accessLog.captureFP {
@@ -153,8 +151,8 @@ func (r *Reconciler) captureSync(ctx context.Context) {
 		// Restored while other rules wait at the gate: writing the whole policy now would pair the rules in force with the fields of the
 		// new ones. Only what must not stay is removed; the steps of that change write the rest. The guard depends on this state, not on
 		// the fingerprint: a dropped block sets the fingerprint to "", and the next pass must not write the policy then (#861).
-		if (cb == nil || cb.probe) && r.dropCaptureBlock(ctx) { // a probe is not the block that may stay
-			r.accessLog.captureFP = ""
+		if cb == nil || cb.probe { // a probe is not the block that may stay
+			r.removeCaptureBlock(ctx)
 		}
 		r.publishCaptureState(ctx)
 		return
@@ -274,6 +272,7 @@ func (r *Reconciler) captureBlockFor(ctx context.Context, add []any, writes bool
 		r.captureReport = report
 	}
 	if len(rendered.Included) == 0 {
+		r.captureAttach = captureAttachState{} // nothing to attach for: no check, no hold
 		r.captureReport = report
 		return nil, nil
 	}
@@ -312,6 +311,8 @@ func (r *Reconciler) captureBlockFor(ctx context.Context, add []any, writes bool
 		mark:    map[string]any{"name": capture.MarkAttr, "expression": rendered.Window},
 	}
 	if !writes {
+		// Conservative: a block from before the restart may still be in the gateway and capture, but this process has not written the policy
+		// and cannot say that it is the block of these windows. The state says "not capturing" until the steps of the change have run (#861).
 		captureTLSReady.Set(0)
 		held(captureApplying)
 		return block, nil
@@ -560,18 +561,24 @@ func (r *Reconciler) captureDeadline(ctx context.Context) {
 		r.captureAttachWait(ctx, gen) // counts the failure, sets the retry time and the wake-up
 		reason = captureAttachLate(r.captureAttach.retryAt)
 	default: // not attached, and no probe is running for this generation: a hold, or a real block that lost its attachment
-		if gen == s.gen {
-			r.captureWake(s.retryAt)
-		}
 		reason = captureWaiting
-		if gen == s.gen && now.Before(s.retryAt) {
+		if gen == s.gen && now.Before(s.retryAt) { // a hold that is over is the pass's to end: a wake-up for a past time would loop
+			r.captureWake(s.retryAt)
 			reason = captureAttachLate(s.retryAt)
 		}
 	}
-	if r.dropCaptureBlock(ctx) && r.accessLog != nil {
-		r.accessLog.captureFP = ""
-	}
+	r.removeCaptureBlock(ctx)
 	r.publishBlockRemoved(ctx, reason)
+}
+
+// removeCaptureBlock takes the block out of the live policies and remembers what is there: no block ("" fingerprint), or, when only one
+// policy could be cleaned, a state that no block equals, so that the next sync writes both again.
+func (r *Reconciler) removeCaptureBlock(ctx context.Context) bool {
+	clean := r.dropCaptureBlock(ctx)
+	if r.accessLog != nil {
+		r.accessLog.captureFP = map[bool]string{true: "", false: captureFPUnknown}[clean]
+	}
+	return clean
 }
 
 // captureContentBlockLive says whether an access-log policy has a tracing block that can export content (anything but the probe, whose

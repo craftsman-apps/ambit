@@ -117,12 +117,15 @@ test("the form: a missing value, a reason that is too long and a past end show t
   await page.getByRole("button", { name: "Start capture" }).click();
   await expect(form.getByRole("alert").first()).toBeVisible();
   await expect(page.getByTestId("still-to-do")).toContainText("still to do");
+  // A press moves the focus to the first mistake one frame later (form.tsx). Wait for it: a fill before it types into the wrong field.
+  await expect(form.getByLabel(/^People/)).toBeFocused();
   await form.getByLabel(/^People/).fill("dev.042@corp.example");
   await form.getByLabel("End (UTC)").fill("2020-01-01 10:00");
   await form.getByLabel("Reason or case number").fill("x".repeat(201));
   await page.getByRole("button", { name: "Start capture" }).click();
   await expect(form).toContainText("The end is already past");
   await expect(form).toContainText("The reason is at most 200 characters. It has 201.");
+  await expect(form.getByLabel("End (UTC)")).toBeFocused(); // the first mistake now
   await form.getByLabel(/^People/).fill(Array.from({ length: 21 }, (_, i) => `p${i}@corp.example`).join("\n"));
   await expect(page.getByTestId("values-count")).toHaveText("21 of 20");
   await expect(form).toContainText("At most 20 values. You gave 21.");

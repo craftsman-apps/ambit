@@ -1,0 +1,32 @@
+{{/* The names that the values give to Secrets that Ambit uses (certificates, database and ClickHouse passwords, the OAuth Secrets, the
+GitOps key, the notification address). The console and the controller refuse a Server whose environment takes a value from one of
+them (AMBIT_OWN_SECRETS; the names that Ambit makes itself are in api/v1alpha1/own_secrets.go). A new value that names a Secret is added
+here; internal/identity/chart_ownsecrets_test.go fails when one is missing. Keys may be missing (helm upgrade --reuse-values). */}}
+{{- define "ambit.ownSecrets" -}}
+{{- $v := .Values -}}
+{{- $ch := (((($v.evidence | default dict).clickhouse | default dict).external) | default dict) -}}
+{{- $ex := (((($v.evidence | default dict).export | default dict).otlp) | default dict) -}}
+{{- $vk := (((($v.limits | default dict).valkey | default dict).external) | default dict) -}}
+{{- $oa := $v.oauth | default dict -}}
+{{- $names := list
+    ($v.console | default dict).caBundleSecret
+    ((($v.gateway | default dict).tls) | default dict).certificateSecret
+    ((($v.frontDoor | default dict).tls) | default dict).certificateSecret
+    $ch.passwordSecret $ch.caSecret
+    (($ex.tls) | default dict).caSecret
+    ((($v.capture | default dict).clickhouse) | default dict).passwordSecret
+    ((($v.notifications | default dict).webhook) | default dict).existingSecret
+    ((($v.gitops | default dict).github) | default dict).privateKeySecret
+    $vk.passwordSecret $vk.caSecret
+    ((($oa.database | default dict).dsnSecret) | default dict).name
+    ((($oa.database | default dict).caSecret) | default dict).name
+    (((($oa.hydra | default dict).systemSecret)) | default dict).name
+    ((($oa.signIn | default dict).clientSecret) | default dict).name
+    ($oa.signIn | default dict).caSecret
+    (($oa.cookieSecret) | default dict).name -}}
+{{- range ($ex.headers | default list) }}{{ $names = append $names .secret }}{{ end -}}
+{{- range (($v.dex | default dict).envVars | default list) }}{{ $names = append $names (((.valueFrom | default dict).secretKeyRef | default dict).name) }}{{ end -}}
+{{- $out := list -}}
+{{- range $names }}{{ if . }}{{ $out = append $out (toString .) }}{{ end }}{{ end -}}
+{{- $out | uniq | sortAlpha | join "," -}}
+{{- end -}}

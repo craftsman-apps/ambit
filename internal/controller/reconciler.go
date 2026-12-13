@@ -52,6 +52,9 @@ const fieldOwner = client.FieldOwner("ambit-controller")
 // models, servers and rules; switch to per-object keys if a namespace ever holds thousands.
 type Reconciler struct {
 	client.Client
+	// OwnSecrets are the names that the install's values give to Ambit's own Secrets (AMBIT_OWN_SECRETS): a Server whose environment
+	// takes a value from one of them, or from the Secrets of v1.OwnSecretRefused, is refused (RefuseOwnSecrets).
+	OwnSecrets []string
 	// Live reads Ambit objects from the API server, not the cache. Status writes are skipped when
 	// nothing changed, and a stale cached status once made that skip keep a wrong Pending forever.
 	Live      client.Reader
@@ -341,6 +344,7 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		return reconcile.Result{}, err
 	}
 	boundServers, refusedServers := BindServers(servers.Items, conns.Items)
+	boundServers, secretRefused := RefuseOwnSecrets(boundServers, r.OwnSecrets)
 	boundServers, frontDoorRefused := GateFrontDoor(boundServers)
 	var routers v1.ModelRouterList
 	if err := r.Live.List(ctx, &routers, client.InNamespace(r.Namespace)); err != nil {
@@ -554,10 +558,17 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 				return err
 			}
 		}
+		for name := range secretRefused {
+			if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
+				return err
+			}
+		}
 		// An image Server that became a remote Server (url), or is refused: its MCPServer (and so its pods) and its network
 		// policy go (#834). The policy is the only way in to its pods, and the Server no longer runs from its image.
 		for _, s := range servers.Items {
-			if _, refused := refusedServers[s.Name]; !refused && s.Spec.URL == "" {
+			_, refused := refusedServers[s.Name]
+			_, refusedSecret := secretRefused[s.Name]
+			if !refused && !refusedSecret && s.Spec.URL == "" {
 				continue
 			}
 			// An install without ToolHive has no MCPServer kind: then there is nothing to remove.
@@ -762,6 +773,8 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		}
 		if msg, ok := refusedServers[s.Name]; ok {
 			c = cond(metav1.ConditionFalse, "ConnectionBound", msg)
+		} else if sc, ok := secretRefused[s.Name]; ok {
+			c = sc
 		} else if fc, ok := frontDoorRefused[s.Name]; ok {
 			c = fc
 		}

@@ -229,3 +229,63 @@ func TestServerThatIsNoLongerAnImageServerLosesItsPolicyAndMCPServer(t *testing.
 		t.Errorf("a policy that Ambit did not make was removed: %v", err)
 	}
 }
+
+func serverWithSecret(ns, name, secret string) *v1.Server {
+	s := imageServer(ns, name)
+	s.Spec.Env = []v1.ServerEnv{{Name: "API_TOKEN", SecretKeyRef: &v1.SecretKeyRef{Name: secret, Key: "token"}}}
+	return s
+}
+
+// #877: a Server whose environment takes a value from one of Ambit's own Secrets does not run: no MCPServer and no network policy,
+// and Ready says SecretRefused, with the Secret's name and what to do. A Server that already runs and then names such a Secret
+// (a name that the install's values give to one) loses its MCPServer and its policy. A normal Secret, also one named ambit-..., is fine.
+func TestServerThatNamesAnOwnSecretIsRefusedAndPruned(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-own-secrets"
+	namespace(t, ns)
+	ctx := t.Context()
+	for _, s := range []*v1.Server{
+		serverWithSecret(ns, "leak", "ambit-console-keys"),
+		serverWithSecret(ns, "cfg", "acme-hydra-system"),
+		serverWithSecret(ns, "fine", "ambit-customer-mcp"),
+	} {
+		if err := envClient.Create(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}}
+	reconcileOnce := func() {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reconcileOnce()
+	both := func(name string) (mcp, np error) { return mcpServerOf(ctx, ns, name), netpolOf(ctx, ns, name) }
+	if m, n := both("leak"); !apierrors.IsNotFound(m) || !apierrors.IsNotFound(n) {
+		t.Errorf("a Server that names Ambit's own Secret has an MCPServer (%v) or a policy (%v)", m, n)
+	}
+	if c := readyOfServer(t, ns, "leak"); c.Status != metav1.ConditionFalse || c.Reason != ReasonSecretRefused ||
+		!strings.Contains(c.Message, "ambit-console-keys") || !strings.Contains(c.Message, "API_TOKEN") || !strings.Contains(c.Message, "another name") {
+		t.Errorf("condition of the refused Server: %+v", c)
+	}
+	// The name from the values is a normal Secret until the controller is told: the Server runs.
+	if m, n := both("cfg"); m != nil || n != nil {
+		t.Fatalf("before the controller knows the name: MCPServer %v, policy %v", m, n)
+	}
+	r.OwnSecrets = []string{"acme-hydra-system"}
+	reconcileOnce()
+	reconcileOnce()
+	if m, n := both("cfg"); !apierrors.IsNotFound(m) || !apierrors.IsNotFound(n) {
+		t.Errorf("a running Server that names a Secret of the values keeps its MCPServer (%v) or policy (%v)", m, n)
+	}
+	if c := readyOfServer(t, ns, "cfg"); c.Reason != ReasonSecretRefused || !strings.Contains(c.Message, "acme-hydra-system") {
+		t.Errorf("condition of the pruned Server: %+v", c)
+	}
+	if m, n := both("fine"); m != nil || n != nil {
+		t.Errorf("a normal Secret: MCPServer %v, policy %v", m, n)
+	}
+	if c := readyOfServer(t, ns, "fine"); c.Reason == ReasonSecretRefused {
+		t.Errorf("a normal Secret is refused: %+v", c)
+	}
+}

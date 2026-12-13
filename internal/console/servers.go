@@ -919,9 +919,13 @@ func (c *Catalog) decide(w http.ResponseWriter, r *http.Request, s Session, q *v
 
 // approvalRefusal is the reason a request cannot be approved as it is written, or nil. The request itself cannot be changed
 // (its spec is fixed), so the way on is a new request.
-func approvalRefusal(q *v1.ServerRequest) *fieldError {
+func approvalRefusal(q *v1.ServerRequest, ownSecrets []string) *fieldError {
 	if v1.ServerNameRefused(q.Spec.ServerName, q.Spec.Server) {
 		return badField("serverName", "The server name %q ends in -proxy or -headless. A server that runs from an image and speaks streamable-http or sse cannot have such a name: its Services would be named like those of another server. Deny this request, and ask the requester to make a new request under another name.", q.Spec.ServerName)
+	}
+	// Only the name of the Secret is named here, never a value.
+	if variable, secret, found := v1.ServerOwnSecret(q.Spec.Server, ownSecrets); found {
+		return badField("env", "The environment variable %q takes its value from the Secret %q, which Ambit uses itself. A server may not use such a Secret. Deny this request, copy the value into a Secret with another name, and ask for the server again with that Secret.", variable, secret)
 	}
 	return nil
 }
@@ -941,7 +945,7 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 		return
 	}
 	// The rules of the request form, again: a request made before an upgrade, or with kubectl, never met them.
-	if fe := approvalRefusal(q); fe != nil {
+	if fe := approvalRefusal(q, c.OwnSecrets); fe != nil {
 		c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, fe.Msg), q)
 		writeFieldErr(w, fe)
 		return

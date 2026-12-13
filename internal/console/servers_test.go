@@ -23,6 +23,12 @@ const (
 
 func serversFixture(t *testing.T) (http.Handler, client.Client, *Auth) {
 	t.Helper()
+	return serversFixtureOwn(t, nil)
+}
+
+// serversFixtureOwn is serversFixture with the Secret names that the install's values give to Ambit's own Secrets.
+func serversFixtureOwn(t *testing.T, ownSecrets []string) (http.Handler, client.Client, *Auth) {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := v1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -36,7 +42,7 @@ func serversFixture(t *testing.T) (http.Handler, client.Client, *Auth) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(timeSrv, engTime).
 		WithStatusSubresource(&v1.Model{}, &v1.AccessRule{}, &v1.Server{}, &v1.ServerRequest{}).Build()
 	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: NewSessionStore()}
-	return NewServer(auth, testSPA, LoginOptions{}, &Catalog{Client: c, Namespace: testNS}), c, auth
+	return NewServer(auth, testSPA, LoginOptions{}, &Catalog{Client: c, Namespace: testNS, OwnSecrets: ownSecrets}), c, auth
 }
 
 func user(a *Auth, email, role string, groups ...string) *http.Cookie {

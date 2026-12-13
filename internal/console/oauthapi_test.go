@@ -35,6 +35,9 @@ func (s *stubReview) Create(_ context.Context, obj client.Object, _ ...client.Cr
 	}
 	tr := obj.(*authnv1.TokenReview)
 	u, ok := s.tokens[tr.Spec.Token]
+	if ok && u.Extra == nil { // a projected token is bound to its pod
+		u.Extra = map[string]authnv1.ExtraValue{"authentication.kubernetes.io/pod-name": {"ambit-auth-1"}}
+	}
 	tr.Status = authnv1.TokenReviewStatus{Authenticated: ok, User: u, Audiences: s.aud[tr.Spec.Token]}
 	return nil
 }

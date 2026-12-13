@@ -76,6 +76,27 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release with the admin proxy of OAuth sign-in (0.8.1)
+
+This applies only when OAuth sign-in (`oauth.enabled`, experimental) is on. No value and no Secret changes, and the database is not
+changed.
+
+- **Hydra's admin API listens inside its pods only.** A new container, `hydra-admin`, in the `ambit-hydra` pods serves port 4445 (the
+  Service `ambit-hydra-admin` and its network policy stay as they are) and passes a call on only with the service account token of
+  `ambit-auth` or the console. `ambit-auth` and the console send it. A tool of your own that called `ambit-hydra-admin:4445` now gets
+  `401`: use `kubectl -n ambit-system port-forward pod/ambit-hydra-0 4446` for a task by hand. Hydra's pods must reach the Kubernetes
+  API (they check the tokens there): a network policy of your own that limits what leaves the namespace must allow that.
+- **During the upgrade, for about a minute, a sign-in that is in progress can fail once.** While the old and the new pods run side by
+  side, an old `ambit-auth` pod sends no token, and a new Hydra pod answers it with `401`. The person starts the sign-in again from the platform. Platforms that are connected keep working: they
+  refresh their tokens on Hydra's public port, which does not change.
+- **Two sign-ins of the same platform in one browser now both finish.** A sign-in that started before the upgrade still finishes.
+- **After the upgrade, check that every `ambit-hydra` pod was replaced:** `kubectl -n ambit-system rollout status statefulset/ambit-hydra`
+  must finish, and `kubectl -n ambit-system get pods -l app.kubernetes.io/name=ambit-hydra -o
+  'custom-columns=POD:.metadata.name,CONTAINERS:.spec.containers[*].name'` must show `hydra-admin` for each pod. A pod that was not
+  replaced still runs the 0.8.0 settings.
+
+`helm rollback` to 0.8.0 works and loses nothing.
+
 ## To the release with checks for the OTLP export (0.8.1)
 
 This only matters if you turned on `evidence.export.otlp` (the copy of the audit records for your monitoring). If it is off, nothing changes.

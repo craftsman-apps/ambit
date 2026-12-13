@@ -9,15 +9,19 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
 
 // HydraAdmin is the part of Hydra's admin API that ambit-auth uses. The admin port can read Hydra's private keys: only
-// this process and the console may reach it (NetworkPolicy ambit-hydra).
+// this process and the console may reach it (NetworkPolicy ambit-hydra), and only with their service account token.
 type HydraAdmin struct {
 	Base string
 	HTTP *http.Client
+	// TokenFile is a projected service account token (audience AdminAudience), read for every call: the kubelet replaces it.
+	// Empty: no token is sent.
+	TokenFile string
 }
 
 // pathOnly drops the query: it holds Hydra's challenges and verifiers, which never go into a log.
@@ -47,6 +51,23 @@ func (h *HydraAdmin) client() *http.Client {
 	return &http.Client{Timeout: 10 * time.Second}
 }
 
+// request is every call to the admin API: with the service account token of TokenFile (read each time: the kubelet replaces it).
+func (h *HydraAdmin) request(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, h.Base+path, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	if h.TokenFile != "" {
+		tok, err := os.ReadFile(h.TokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("hydra admin: the service account token: %w", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
+	}
+	return req, nil
+}
+
 // do sends one request and decodes a JSON answer into out. 404, 409 and 410 (Hydra's answers for an unknown, used or
 // expired challenge) are ErrUnknown; any other status above 299 is an error that carries no body text.
 func (h *HydraAdmin) do(ctx context.Context, method, path string, body, out any) (int, error) {
@@ -58,12 +79,11 @@ func (h *HydraAdmin) do(ctx context.Context, method, path string, body, out any)
 		}
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, h.Base+path, rd)
+	req, err := h.request(ctx, method, path, rd)
 	if err != nil {
 		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
 	resp, err := h.client().Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("hydra admin: %w", stripURL(err))
@@ -209,7 +229,10 @@ func (h *HydraAdmin) ListClients(ctx context.Context, each func(Client) error) e
 		if token != "" {
 			u += "&page_token=" + url.QueryEscape(token)
 		}
-		req, _ := http.NewRequestWithContext(ctx, "GET", h.Base+u, nil)
+		req, err := h.request(ctx, "GET", u, nil)
+		if err != nil {
+			return err
+		}
 		resp, err := h.client().Do(req)
 		if err != nil {
 			return fmt.Errorf("hydra admin: %w", stripURL(err))

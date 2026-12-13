@@ -253,6 +253,19 @@ chtxt = open(s1.ch).read()
 check("MAP-IN-LIST-1" in chtxt and "MAP-IN-LIST-3" in chtxt and "MAP-2" in chtxt, "the ClickHouse copy lost a value that only the export removes")
 print("ok values under an allowed name: scalars stay, a list of strings stays under a list field only, maps, bytes, other lists and numbers in lists are removed")
 
+# ---- 1b2. A name that is listed twice (invalid OTLP, accepted by the collector): the checks read the first value, so the export removes all attributes
+T0 = "1234567890123456789"
+dup = {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "gw"}}, {"key": "service.name", "value": v({"map": "DUP-RES-1"})}]},
+        "scopeLogs": [{"scope": {}, "logRecords": [{"timeUnixNano": T0, "attributes": [{"key": "ambit.key_id", "value": {"stringValue": "123456789012"}},
+            {"key": "ambit.key_id", "value": v({"map": "DUP-ATTR-2"})}, {"key": "ambit.call_id", "value": {"stringValue": "dup-1"}}]}]}]}]}
+ok, _ = post(s1, dup); check(ok, "ingest refused (duplicate names)")
+check(wait(lambda: any(x[2].get("timeUnixNano") == T0 for x in r1.records())), "the receiver did not get the duplicate names record")
+drl, dsl, dr = [x for x in r1.records() if x[2].get("timeUnixNano") == T0][0]
+check("DUP-RES-1" not in json.dumps(r1.got) and "DUP-ATTR-2" not in json.dumps(r1.got), "a second value under a name that is listed twice reached the receiver")
+check(not dr.get("attributes") and not drl["resource"].get("attributes"), f"a name that is listed twice: attributes arrived: {dr.get('attributes')} {drl['resource']}")
+check("DUP-RES-1" in open(s1.ch).read() and "DUP-ATTR-2" in open(s1.ch).read(), "the ClickHouse copy lost the duplicate values")
+print("ok a name that is listed twice: the export removes all attributes of that record and resource, ClickHouse keeps them")
+
 # ---- 1c. The top-level fields of a record (#778): the fields that arrive are the ones docs/audit.md lists. Every field of the OTLP messages
 # is set to a value, so a field that the collector would pass and the filter does not clear shows up here (also after an image update).
 sec2 = doc.split("### The other fields of a record", 1)[1].split("\n### ", 1)[0]
@@ -262,6 +275,8 @@ from google.protobuf.descriptor import FieldDescriptor as FD
 def fill(m):
     """Every field of m that is not a message and not a list gets a value that is not the default."""
     for f in m.DESCRIPTOR.fields:
+        if f.is_repeated and f.message_type is None and f.type == FD.TYPE_STRING: getattr(m, f.name).append("TOP-" + f.name); continue  # a list of names
+        if f.is_repeated and f.message_type is not None and f.name not in ("attributes", "scope_logs", "log_records"): fill(getattr(m, f.name).add()); continue  # for example the entity references of a resource
         if f.is_repeated or f.message_type is not None: continue
         if f.name == "trace_id": setattr(m, f.name, bytes(range(1, 17)))
         elif f.name == "span_id": setattr(m, f.name, bytes(range(1, 9)))
@@ -369,7 +384,7 @@ check(wait(lambda: ch_count(s6) >= 2), "ClickHouse stand-in did not get the reco
 check(wait(lambda: rh.refused >= 1 and metric(s6, "otelcol_exporter_send_failed_log_records", "export") > 0, 30), f"the refused export is not counted (receiver refused {rh.refused})")
 check(not rh.records(), "the receiver kept records that came without its token")
 check(inspect("ambit-export-5", "{{.State.Status}} {{.RestartCount}}") == "running 0", "the collector stopped or restarted without the header Secret")
-print("ok a missing header Secret: the collector runs, ClickHouse has the records, the refused export is counted (otelcol_exporter_send_failed_log_records_total)")
+print("ok a missing header Secret: the collector runs, ClickHouse has the records, the refused export is counted (otelcol_exporter_send_failed_log_records)")
 rh.stop(); subprocess.run(["docker", "rm", "-f", "ambit-export-5"], capture_output=True); containers.remove("ambit-export-5")
 # A CA file that is not valid PEM (or a CA Secret that does not exist: no file): the collector cannot start the export, and it does not start
 # at all, so the path to ClickHouse stops too. The collector has no setting that skips one failed exporter. This check documents that limit

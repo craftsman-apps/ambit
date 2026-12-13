@@ -7,7 +7,7 @@
 {{- /* A gRPC endpoint without a port makes the collector refuse its configuration, and the path to ClickHouse stops with it. The pattern is a host name, an IPv4 address or a bracketed IPv6 address, then a port from 1 to 65535. */}}
 {{- if and (eq .protocol "grpc") .endpoint (not (contains "://" (.endpoint | toString))) }}
 {{- $ep := .endpoint | toString }}
-{{- if or (not (regexMatch `^([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\]):[0-9]{1,5}$` $ep)) (gt (regexFind "[0-9]+$" $ep | atoi) 65535) (eq (regexFind "[0-9]+$" $ep | atoi) 0) }}{{ fail (printf "evidence.export.otlp.endpoint with protocol grpc must be host:port with a numeric port from 1 to 65535 (for example siem.example.com:4317 or [::1]:4317), not %q" $ep) }}{{ end }}
+{{- if or (not (regexMatch `^([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+(%[A-Za-z0-9._-]+)?\]):[0-9]{1,5}$` $ep)) (gt (regexFind "[0-9]+$" $ep | atoi) 65535) (eq (regexFind "[0-9]+$" $ep | atoi) 0) }}{{ fail (printf "evidence.export.otlp.endpoint with protocol grpc must be host:port with a numeric port from 1 to 65535 (for example siem.example.com:4317 or [::1]:4317), not %q" $ep) }}{{ end }}
 {{- end }}
 {{- end }}{{ end }}
 {{- if .Values.evidence.enabled }}

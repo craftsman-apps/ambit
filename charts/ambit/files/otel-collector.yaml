@@ -99,6 +99,9 @@ processors:
       - context: resource
         statements:
           - keep_keys(resource.attributes, {{ toJson $f.resource }})
+          # A name that is listed twice (invalid OTLP, but the collector accepts it) would hide the second value from the checks below, which read the first.
+          # The text of the map is parsed into a map that holds each name once: when the counts differ, every attribute is removed.
+          - 'delete_matching_keys(resource.attributes, ".*") where Len(resource.attributes) != Len(ParseJSON(String(resource.attributes)))'
           # keep_keys looks at the top level only: under an allowed name only a string, a number or a boolean stays (a map, bytes or a list could hold anything).
           {{- range $k := $f.resource }}
           - 'delete_key(resource.attributes, "{{ $k }}") where not ({{ include "ambit.export.scalar" (printf "resource.attributes[\"%s\"]" $k) }})'
@@ -115,6 +118,8 @@ processors:
       - context: log
         statements:
           - keep_keys(log.attributes, {{ toJson $f.attributes }})
+          # The same for a name that is listed twice in the record's attributes.
+          - 'delete_matching_keys(log.attributes, ".*") where Len(log.attributes) != Len(ParseJSON(String(log.attributes)))'
           # A list is kept only under a name of the lists key, and only as a list of strings (the pattern is the JSON text of such a list; an
           # element that is bytes is written as text by the second statement). Every other name: a string, a number or a boolean only.
           {{- range $k := $f.attributes }}
@@ -130,6 +135,11 @@ processors:
           - set(log.event_name, "")
           - set(log.dropped_attributes_count, 0)
           - set(log.body, "")
+  # Builds a new resource for the export copy that holds the attributes only. The transform above cannot reach every field of a resource:
+  # the entity references (a list with a type, key names and a schema URL) have no OTTL path, and this processor does not copy them.
+  # With no keys it only merges records of the same resource. test/collector-export.sh sets every field of the OTLP messages, so a
+  # collector version that copies a new field fails the test.
+  groupbyattrs/export: {}
   # Starts to refuse the export copy at 50% of the container's memory as heap (the main limiter: 55%), to lower the risk that a full
   # export queue makes the main memory_limiter refuse the gateway's records. It does not guarantee it: both sample once a second.
   memory_limiter/export: { check_interval: 1s, limit_percentage: 60, spike_limit_percentage: 10 }
@@ -147,7 +157,7 @@ service:
   pipelines:
     {{- if include "ambit.export.enabled" . }}
     logs: { receivers: [otlp], processors: [memory_limiter, transform/session, batch], exporters: [clickhouse, forward/export] }
-    logs/export: { receivers: [forward/export], processors: [memory_limiter/export, transform/export, batch/export], exporters: [{{ ternary "otlp" "otlphttp" (eq .Values.evidence.export.otlp.protocol "grpc") }}/export] }
+    logs/export: { receivers: [forward/export], processors: [memory_limiter/export, transform/export, groupbyattrs/export, batch/export], exporters: [{{ ternary "otlp" "otlphttp" (eq .Values.evidence.export.otlp.protocol "grpc") }}/export] }
     {{- else }}
     logs: { receivers: [otlp], processors: [memory_limiter, transform/session, batch], exporters: [clickhouse] }
     {{- end }}

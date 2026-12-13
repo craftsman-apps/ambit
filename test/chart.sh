@@ -320,7 +320,7 @@ ON=(--set evidence.export.otlp.enabled=true --set evidence.export.otlp.endpoint=
 on=$(ex "${ON[@]}")
 exq 'p=c["service"]["pipelines"]
 assert p["logs"]["exporters"]==["clickhouse","forward/export"] and p["logs"]["processors"]==["memory_limiter","transform/session","batch"], p["logs"]
-assert p["logs/export"]=={"receivers":["forward/export"],"processors":["memory_limiter/export","transform/export","batch/export"],"exporters":["otlp/export"]}, p["logs/export"]
+assert p["logs/export"]=={"receivers":["forward/export"],"processors":["memory_limiter/export","transform/export","groupbyattrs/export","batch/export"],"exporters":["otlp/export"]}, p["logs/export"]
 e=c["exporters"]["otlp/export"]
 assert e["tls"]=={"insecure":False,"ca_file":"/etc/ambit/export-ca/ca.crt"} and e["sending_queue"]["queue_size"]==8388608 and e["sending_queue"]["block_on_overflow"] is False, e
 assert e["headers"]=={"Authorization":"${env:AMBIT_EXPORT_HEADER_0}"}, e
@@ -357,7 +357,7 @@ for ep in collector.example.com collector.example.com: collector.example.com:abc
   epout=$(ex "${ON[@]}" --set-string "evidence.export.otlp.endpoint=$ep" 2>&1) && { echo "FAIL chart: grpc endpoint '$ep' must be refused"; exit 1; }
   grep -q "evidence.export.otlp.endpoint with protocol grpc must be host:port with a numeric port" <<<"$epout" || { echo "FAIL chart: grpc endpoint '$ep' is refused without the plain message: $epout"; exit 1; }
 done
-for ep in collector.example.com:4317 '[::1]:4317' '[2001:db8::1]:4317' 10.0.0.5:4317 siem:1 siem:65535; do
+for ep in collector.example.com:4317 '[::1]:4317' '[2001:db8::1]:4317' '[fe80::1%eth0]:4317' 10.0.0.5:4317 siem:1 siem:65535; do
   ex "${ON[@]}" --set-string "evidence.export.otlp.endpoint=$ep" >/dev/null || { echo "FAIL chart: grpc endpoint '$ep' must render"; exit 1; }
 done
 exq 'assert c["exporters"]["otlp/export"]["endpoint"]=="[::1]:4317"' "$(ex "${ON[@]}" --set-string 'evidence.export.otlp.endpoint=[::1]:4317')" "an IPv6 grpc endpoint reaches the exporter as it is"
@@ -385,6 +385,8 @@ import json,re
 l=yaml.safe_load(open("charts/ambit/files/otel-export-fields.yaml"))
 assert l["lists"]==["jwt.groups","ambit.promptGuard"] and set(l["lists"])<=set(l["attributes"]), l["lists"]
 assert not any("IsMap" in x for x in lg), "IsMap alone is replaced by the scalar check"
+assert any(x.startswith("delete_matching_keys(log.attributes") and "Len(ParseJSON(" in x for x in lg), "a name listed twice: the attributes of the record are checked"
+assert any(x.startswith("delete_matching_keys(resource.attributes") and "Len(ParseJSON(" in x for x in res), "a name listed twice: the attributes of the resource are checked"
 for k in l["attributes"]:
     st=[x for x in lg if x.startswith("delete_key(log.attributes, \"%s\") where"%k)]
     assert len(st)==1, (k, st)

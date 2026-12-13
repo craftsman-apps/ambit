@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -31,7 +32,8 @@ const tokenBodyMax = 32 << 10
 // costs it a lot of work. A revoke request whose token is a JWS that carries a key in its header (jwk) is refused for the same
 // reason. The body is limited. Everything else on those two paths is passed on unchanged (the body bytes, the query and the
 // headers that the OAuth endpoints use), and so is Hydra's answer. Every other request (the health endpoints for the kubelet,
-// the key set of the Gateway's token check, ambit-auth's own calls) is passed on as it is, without the baggage header.
+// the key set of the Gateway's token check, ambit-auth's authorize front) is passed on as it is, without the baggage header; any other request
+// answers 404.
 //
 // Each refusal is recorded like ambit-auth's refusals (area oauth-token): the reason, the caller's address as the Gateway wrote
 // it, and the OAuth client ID when the request names one. Never the token, the assertion or any other value of the request.
@@ -74,11 +76,33 @@ func (f *PublicFront) Handler() http.Handler {
 			},
 		}
 	})
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /oauth2/token", f.token)
-	mux.HandleFunc("POST /oauth2/revoke", f.token)
-	mux.Handle("/", f.proxy)
-	return mux
+	return http.HandlerFunc(f.serve)
+}
+
+// passed are the requests that go to Hydra as they are: the kubelet's and the Gateway's health checks, the key list, and ambit-auth's
+// authorize front. Every other path answers 404, whatever its spelling: Hydra reads a path with a trailing slash like the one without,
+// so a list of what is checked would be a list of spellings; a list of what passes is not.
+var passed = map[string]bool{"/health/ready": true, "/health/alive": true, "/.well-known/jwks.json": true, "/oauth2/auth": true}
+
+func (f *PublicFront) serve(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Path
+	// the token and revoke paths with any number of trailing slashes (and no other spelling) are what Hydra routes to its handlers
+	switch strings.TrimRight(path, "/") {
+	case "/oauth2/token", "/oauth2/revoke":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			oauthError(w, http.StatusMethodNotAllowed, "invalid_request", "use POST")
+			return
+		}
+		r.URL.Path, r.URL.RawPath = strings.TrimRight(path, "/"), ""
+		f.token(w, r)
+	default:
+		if !passed[path] || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+			http.NotFound(w, r)
+			return
+		}
+		f.proxy.ServeHTTP(w, r)
+	}
 }
 
 func (f *PublicFront) token(w http.ResponseWriter, r *http.Request) {
@@ -144,9 +168,12 @@ func (f *PublicFront) token(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, io.LimitReader(resp.Body, 1<<20))
 }
 
+// clientIDForm is the shape of the client IDs that Hydra makes (a UUID): the only IDs that a record repeats.
+var clientIDForm = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
 // requestClientID is the OAuth client ID that a token or revoke request names (the client_id field, or the user name of the Basic
-// credentials), for the record of a refusal. A client ID is public, but this one comes from a request that may be refused for
-// being made up, so only a plain short ID is kept: anything else (and anything that looks like a token) is "(not shown)".
+// credentials), for the record of a refusal. The request is not authenticated yet and may be made up, and a caller may have put a key
+// or a token in that field: only a UUID, which is what Hydra makes for the clients of ambit-auth, is repeated; any other value is "(not shown)".
 func requestClientID(r *http.Request, body []byte) string {
 	id := ""
 	if form, err := url.ParseQuery(string(body)); err == nil {
@@ -160,13 +187,8 @@ func requestClientID(r *http.Request, body []byte) string {
 	if id == "" {
 		return ""
 	}
-	if len(id) > 100 || strings.HasPrefix(id, "ory_") {
+	if !clientIDForm.MatchString(id) {
 		return "(not shown)"
-	}
-	for _, c := range id {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~", c)) {
-			return "(not shown)"
-		}
 	}
 	return id
 }

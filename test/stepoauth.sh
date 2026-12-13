@@ -290,7 +290,10 @@ done
 c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4445/admin/keys/hydra.jwt.access-token"); [[ "$c" == 401 ]] || fail "3 the admin port from the node, without a token: $c, want 401"
 c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4446/health/ready"); [[ "$c" == no ]] || fail "3 Hydra's admin API answers on the pod address from the node: $c"
 # Hydra's own public API is on loopback too: from the node and from ambit-auth's pod only the front (4444) answers
-c=$(PROBE_NS=kube-system reach np-host "http://$HIP:4443/health/ready"); [[ "$c" == no ]] || fail "3 Hydra's public API answers on the pod address from the node, past the front: $c"
+for h in ambit-hydra-0 ambit-hydra-1; do # the front answers on the pod address (4444), Hydra's own port (4443) does not, on either pod
+  ip=$(kubectl -n "$NS" get pod $h -o jsonpath='{.status.podIP}')
+  c=$(PROBE_NS=kube-system reach np-host "http://$ip:4443/health/ready"); [[ "$c" == no ]] || fail "3 Hydra's public API answers on the pod address of $h from the node, past the front: $c"
+done
 [[ $(reach np-auth "http://ambit-hydra-public:4443/health/ready") == no ]] || fail "3 Hydra's public API answers on port 4443 from ambit-auth's pod, past the front"
 # The front is reached on the Service: it refuses a client assertion for a caller inside the cluster too, and passes the health and key set endpoints
 c=$(kubectl -n "$NS" exec np-auth -- python -c 'import urllib.request,urllib.error
@@ -404,7 +407,9 @@ pass "9 one pod restarted, then both: the signing key is the same, and Hydra cre
 kubectl -n "$NS" rollout restart sts/ambit-hydra >/dev/null
 LOW=2; N=0
 until kubectl -n "$NS" rollout status sts/ambit-hydra --timeout=1s >/dev/null 2>&1; do
-  R=$(kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-hydra -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' | grep -c True || true)
+  # Ready, and not being deleted (a pod that is being deleted is out of the Service's endpoints while its Ready condition is still True)
+  R=$(kubectl -n "$NS" get pods -l app.kubernetes.io/name=ambit-hydra -o json | "${PY[@]}" -c 'import json,sys
+print(sum(1 for p in json.load(sys.stdin)["items"] if not p["metadata"].get("deletionTimestamp") and any(c["type"]=="Ready" and c["status"]=="True" for c in p["status"].get("conditions",[]))))' || echo 0)
   (( R < LOW )) && LOW=$R
   (( ++N < 400 )) || fail "9 the rolling update of Hydra's pods did not finish in 400 s"
   sleep 1

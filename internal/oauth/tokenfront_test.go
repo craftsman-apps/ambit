@@ -163,30 +163,67 @@ func TestTokenFrontBodyLimit(t *testing.T) {
 	}
 }
 
-// The paths that are not the two checked ones are passed on as they are, to Hydra's public API only: the health endpoints (the kubelet's
-// probes and ambit-auth's readiness), the key set, and a GET or PUT to the two paths (Hydra answers them). The baggage header does not
-// pass; the proto header does.
-func TestPublicFrontPassesTheRest(t *testing.T) {
+// What is not a token or revoke request passes only if it is on the list: the health endpoints (the kubelet's probes and ambit-auth's
+// readiness), the key set and the authorize front. They go to Hydra as they are, without the baggage header and with the proto header.
+func TestPublicFrontPassesOnlyTheListed(t *testing.T) {
 	e := newEnv(t)
+	u, _ := url.Parse(e.hsrv.URL)
+	front := (&PublicFront{Hydra: u}).Handler()
 	for _, p := range []string{"/health/ready", "/health/alive", "/.well-known/jwks.json"} {
 		r := httptest.NewRequest("GET", p+"?x=1", nil)
 		r.Header.Set("Baggage", "k=v")
 		r.Header.Set("X-Forwarded-Proto", "https")
 		r.Header.Set("Accept", "application/json")
 		w := httptest.NewRecorder()
-		u, _ := url.Parse(e.hsrv.URL)
-		(&PublicFront{Hydra: u}).Handler().ServeHTTP(w, r)
+		front.ServeHTTP(w, r)
 		got := e.hydra.lastPass
 		if w.Code != 200 || got.Path != p || got.Query != "x=1" || got.Header.Get("Baggage") != "" || got.Header.Get("X-Forwarded-Proto") != "https" || got.Header.Get("Accept") != "application/json" {
 			t.Errorf("%s: %d, Hydra got %+v", p, w.Code, got)
 		}
 	}
-	if e.hydra.tokenCalls != 0 {
-		t.Errorf("a pass-through counted as a token call: %d", e.hydra.tokenCalls)
+	// ambit-auth's authorize front: a GET with its query, and Hydra's redirect and cookies come back as they are
+	w := httptest.NewRecorder()
+	front.ServeHTTP(w, httptest.NewRequest("GET", "/oauth2/auth?client_id=c1&state=s", nil))
+	if w.Code != 302 || e.hydra.lastAuth != "client_id=c1&state=s" {
+		t.Errorf("/oauth2/auth: %d, Hydra got %q", w.Code, e.hydra.lastAuth)
 	}
-	// a GET to /oauth2/token is not a token request: Hydra gets it as it is and answers
-	if w := e.token("GET", "/oauth2/token", "", "", nil); w.Code == http.StatusBadRequest && strings.Contains(w.Body.String(), "invalid_request") {
-		t.Errorf("a GET to the token path was checked as a token request: %q", w.Body.String())
+	e.hydra.tokenCalls = 0
+	for _, tc := range []struct{ method, path string }{
+		{"POST", "/health/ready"}, {"GET", "/health/ready/"}, {"GET", "/health/ready//"}, {"GET", "/HEALTH/ready"}, {"GET", "/oauth2/introspect"}, {"POST", "/oauth2/introspect"},
+		{"GET", "/userinfo"}, {"POST", "/oauth2/register"}, {"GET", "/.well-known/openid-configuration"}, {"GET", "/oauth2/sessions/logout"}, {"GET", "/oauth2/device/auth"},
+		{"GET", "/admin/keys/hydra.jwt.access-token"}, {"GET", "/oauth2/auth/"}, {"GET", "/OAUTH2/token"}, {"POST", "/oauth2/./token"}, {"POST", "/oauth2/x/../token"},
+		{"POST", "//oauth2/token"}, {"POST", "/oauth2//token"}, {"GET", "/"}, {"GET", "/oauth2/auth/../../admin/clients"},
+	} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(tc.method, tc.path, strings.NewReader("token=x"))
+		r.Header.Set("Content-Type", formType)
+		front.ServeHTTP(w, r)
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s %s: %d, want 404", tc.method, tc.path, w.Code)
+		}
+	}
+	if e.hydra.tokenCalls != 0 {
+		t.Errorf("Hydra got %d token calls from requests that are not on the list", e.hydra.tokenCalls)
+	}
+	// the token paths take POST only
+	if w := e.token("GET", "/oauth2/token", "", "", nil); w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET /oauth2/token: %d, want 405", w.Code)
+	}
+}
+
+// Hydra reads /oauth2/token/ like /oauth2/token, so the front must check both, and Hydra gets the path without the slashes.
+func TestTokenFrontChecksTrailingSlashes(t *testing.T) {
+	bad := "grant_type=authorization_code&client_assertion=" + jws(map[string]any{"alg": "RS256"})
+	for _, path := range []string{"/oauth2/token/", "/oauth2/token//", "/oauth2/revoke/", "/oauth2/%74oken", "/oauth2/%74oken/"} {
+		e := newEnv(t)
+		if w := e.token("POST", path, formType, bad, nil); w.Code != 400 || e.hydra.tokenCalls != 0 {
+			t.Errorf("%s with an assertion: %d, Hydra calls %d", path, w.Code, e.hydra.tokenCalls)
+		}
+		e = newEnv(t)
+		if w := e.token("POST", path, formType, "grant_type=refresh_token&refresh_token=ory_rt_a.b", nil); w.Code != 200 || e.hydra.tokenCalls != 1 || strings.Contains(e.hydra.lastToken.Path, "//") ||
+			(e.hydra.lastToken.Path != "/oauth2/token" && e.hydra.lastToken.Path != "/oauth2/revoke") {
+			t.Errorf("%s normal request: %d, Hydra calls %d, path %q", path, w.Code, e.hydra.tokenCalls, e.hydra.lastToken.Path)
+		}
 	}
 }
 
@@ -198,7 +235,9 @@ func TestPublicFrontRecordsTheClient(t *testing.T) {
 		name, body, auth, want string
 	}{
 		{"field", bad + "&client_id=0b1c2d3e-aaaa-bbbb-cccc-1234567890ab", "", "0b1c2d3e-aaaa-bbbb-cccc-1234567890ab"},
-		{"basic", bad, "Basic " + base64.StdEncoding.EncodeToString([]byte("c1:s3cr3t-value")), "c1"},
+		{"basic", bad, "Basic " + base64.StdEncoding.EncodeToString([]byte("0b1c2d3e-aaaa-bbbb-cccc-1234567890ab:s3cr3t-value")), "0b1c2d3e-aaaa-bbbb-cccc-1234567890ab"},
+		{"an API key as the ID", bad + "&client_id=ambit_live_abcdef0123456789", "", "(not shown)"},
+		{"a plain name that is not a UUID", bad + "&client_id=c1", "", "(not shown)"},
 		{"none", bad, "", ""},
 		{"not a plain ID", bad + "&client_id=" + url.QueryEscape("a b<script>"), "", "(not shown)"},
 		{"a token as the ID", bad + "&client_id=ory_rt_abc.def", "", "(not shown)"},

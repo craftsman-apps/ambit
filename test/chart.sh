@@ -187,7 +187,11 @@ check_qs 'c=yaml.safe_load(one("Secret","ambit-dex-config")["stringData"]["confi
 assert c["oauth2"]["grantTypes"]==["authorization_code","refresh_token","password"] and c["oauth2"]["passwordConnector"]=="local", c["oauth2"]' "jwt.dex with local accounts: the password grant is listed, token exchange and device code are not"
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set llm.jwt.issuer=https://idp.example.com >/dev/null 2>&1 || { echo "FAIL chart: jwt.dex with jwt.issuer must be refused"; exit 1; }
 nopw=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set bootstrapAdmin.enabled=false)
-grep -q 'ambit-cli' <<<"$nopw" && ! grep -q 'passwordConnector' <<<"$nopw" && ! grep -q 'password\]' <<<"$nopw" || { echo "FAIL chart: without local accounts, keep ambit-cli but no password grant"; exit 1; }
+uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+c=yaml.safe_load([d for d in docs if d['kind']=='Secret' and d['metadata']['name']=='ambit-dex-config'][0]['stringData']['config.yaml'])
+assert c['oauth2']['grantTypes']==['authorization_code','refresh_token'] and 'passwordConnector' not in c['oauth2'], c['oauth2']
+assert [x['id'] for x in c['staticClients']]==['ambit-cli'], c['staticClients']" <<<"$nopw" || { echo "FAIL chart: without local accounts, keep the Dex client ambit-cli but no password grant"; exit 1; }
 # Personal API keys (spec 3.1-3.5): both gateways accept keys and JWTs, a Require rule decides, headers are removed.
 for g in llm mcp; do
 check_qs "p=one('AgentgatewayPolicy','ambit-$g-auth')['spec']['traffic']
@@ -785,9 +789,9 @@ for c in p["initContainers"]+p["containers"]:
 assert p["securityContext"]["runAsNonRoot"] is True and p["automountServiceAccountToken"] is False, p["securityContext"]
 # The DSN and the system secret come from Secrets only, never as a value (the proxy reads only its namespace).
 for c in p["initContainers"]+p["containers"]:
-  for e in c.get("env",[]): assert ("valueFrom" in e and "secretKeyRef" in e["valueFrom"] and "value" not in e) or (c["name"]=="hydra-admin" and e=={"name":"AMBIT_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}}) or (c["name"]=="hydra-public" and e=={"name":"AMBIT_OTLP_ENDPOINT","value":"ambit-otel-collector:4317"}), (c["name"],e)
+  for e in c.get("env",[]): assert ("valueFrom" in e and "secretKeyRef" in e["valueFrom"] and "value" not in e) or (c["name"]=="hydra-admin" and e=={"name":"AMBIT_NAMESPACE","valueFrom":{"fieldRef":{"fieldPath":"metadata.namespace"}}}) or (c["name"]=="hydra-public" and e=={"name":"AMBIT_OTLP_ENDPOINT","value":"ambit-otel-collector:4317"}) or (c["name"]=="hydra" and e in ({"name":"SERVE_PUBLIC_HOST","value":"127.0.0.1"},{"name":"SERVE_PUBLIC_PORT","value":"4443"})), (c["name"],e)
 hy=[c for c in p["containers"] if c["name"]=="hydra"][0]
-assert {e["name"] for e in hy["env"]}=={"DSN","SECRETS_SYSTEM"}, hy["env"]
+assert {e["name"] for e in hy["env"]}=={"DSN","SECRETS_SYSTEM","SERVE_PUBLIC_HOST","SERVE_PUBLIC_PORT"}, hy["env"]
 assert [c for c in p["containers"] if c["name"]=="hydra-keys"][0]["readinessProbe"]["httpGet"]["path"]=="/readyz"' "Hydra pods start one at a time, check the database first, migrate, run read-only and non-root, and take every secret from a Secret"
 check_oa 'import json
 cm=one("ConfigMap","ambit-hydra")["data"]["hydra.yml"]; c=yaml.safe_load(cm)
@@ -815,7 +819,9 @@ assert len(n["ingress"])==2, n
 pdb=one("PodDisruptionBudget","ambit-hydra")["spec"]; assert pdb["minAvailable"]==1' "Hydra: ClusterIP Services, the admin port only for ambit-auth and the console, the public port only for the public Gateway, the controller, ambit-auth and the console (the public key list)"
 check_oa 'p=one("StatefulSet","ambit-hydra")["spec"]["template"]["spec"]; cs={c["name"]:c for c in p["containers"]}
 c=yaml.safe_load(one("ConfigMap","ambit-hydra")["data"]["hydra.yml"])
-assert c["serve"]["admin"]=={"host":"127.0.0.1","port":4446} and c["serve"]["public"]=={"host":"127.0.0.1","port":4443}, c["serve"]
+assert c["serve"]["admin"]=={"host":"127.0.0.1","port":4446} and c["serve"]["public"]=={"port":4444}, c["serve"]
+# the public API moves to the loopback address by the pod template (not the ConfigMap, which a pod of the old revision reads too)
+assert {"name":"SERVE_PUBLIC_HOST","value":"127.0.0.1"} in cs["hydra"]["env"] and {"name":"SERVE_PUBLIC_PORT","value":"4443"} in cs["hydra"]["env"], cs["hydra"]["env"]
 # Hydra has no port of the pod and no probe (the kubelet reaches the pod address only); the front is in front of it
 assert "ports" not in cs["hydra"] and "readinessProbe" not in cs["hydra"] and "livenessProbe" not in cs["hydra"], cs["hydra"]
 f=cs["hydra-public"]; assert f["command"]==["/ambit-auth","hydra-public-front","--listen=:4444","--public=http://127.0.0.1:4443"] and f["ports"]==[{"name":"public","containerPort":4444}], f

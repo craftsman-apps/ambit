@@ -656,8 +656,8 @@ Hydra's **public API** listens on the pod's loopback address too (`127.0.0.1:444
 Ambit's clients use the client authentication methods `none` and `client_secret_basic`, so `hydra-public` refuses a request that
 carries `client_assertion`, `client_assertion_type` or `assertion`, a form of another type than `application/x-www-form-urlencoded`,
 a body of more than 32 KiB, and a revoked `token` that is a JWS with a key (`jwk`) in its header, with `400` and `invalid_request`
-(`413` for the body), before Hydra reads it. It passes the rest on as it is, and Hydra's answer too. Every refusal is recorded like
-`ambit-auth`'s (area `oauth-token`, see [Compliance](compliance.md)): the reason, the OAuth client ID when the request names one and
+(`413` for the body), before Hydra reads it. Hydra reads `/oauth2/token/` like `/oauth2/token`, so the checks apply to both. It passes on as they are, with Hydra's answer, only `GET /health/ready`, `GET /health/alive`, `GET /.well-known/jwks.json` and `GET /oauth2/auth` (the authorize front of `ambit-auth`); every other request answers `404`. Every refusal is recorded like
+`ambit-auth`'s (area `oauth-token`, see [Compliance](compliance.md)): the reason, the OAuth client ID when the request names one (only a UUID, which is what Hydra makes; any other value is shown as `(not shown)`) and
 the caller's address, never the token or the assertion. The pod is Ready when Hydra answers `/health/ready` through `hydra-public`.
 
 The **admin API can read Hydra's private keys.** Hydra serves it on the pod's loopback address only (`127.0.0.1:4446`). From outside

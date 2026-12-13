@@ -48,9 +48,13 @@ func hydraPublicFront(ctx context.Context, args []string) error {
 		f.Refusals.Send = exp.Send
 	}
 	srv := publicFrontServer(*listen, f.Handler())
+	// ListenAndServe returns as soon as Shutdown closes the listener: wait for Shutdown, which waits for the requests in progress (a token
+	// exchange that Hydra has done must reach the client), or the pod's termination (30 s, of which the preStop sleep is 5 s) cuts it.
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		<-ctx.Done()
-		sc, c := context.WithTimeout(context.Background(), 10*time.Second)
+		sc, c := context.WithTimeout(context.Background(), 15*time.Second)
 		defer c()
 		_ = srv.Shutdown(sc)
 	}()
@@ -58,5 +62,6 @@ func hydraPublicFront(ctx context.Context, args []string) error {
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
 	}
+	<-done
 	return nil
 }

@@ -24,7 +24,7 @@ while the entry is there), with 5 minutes to spare for clocks and for the policy
 {{- $issuer := printf "https://%s" $fd.authHost }}
 {{- $img := printf "%s:%s" .Values.console.image.repository (.Values.console.image.tag | default .Chart.AppVersion) }}
 {{- $hydraConfig := dict
-  "serve" (dict "public" (dict "host" "127.0.0.1" "port" 4443) "admin" (dict "host" "127.0.0.1" "port" 4446) "cookies" (dict "same_site_mode" "Lax"))
+  "serve" (dict "public" (dict "port" 4444) "admin" (dict "host" "127.0.0.1" "port" 4446) "cookies" (dict "same_site_mode" "Lax"))
   "urls" (dict "self" (dict "issuer" $issuer "public" $issuer) "login" (printf "%s/login" $issuer) "consent" (printf "%s/consent" $issuer) "error" (printf "%s/error" $issuer))
   "strategies" (dict "access_token" "jwt")
   "ttl" (dict "access_token" (printf "%dm" (int $o.accessTokenMinutes)) "refresh_token" (printf "%dh" (mul 24 (int $o.refreshTokenIdleDays))) "auth_code" "1m" "login_consent_request" "10m")
@@ -110,6 +110,10 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ $db.dsnSecret.name | quote }}, key: {{ $db.dsnSecret.key | quote }} } }
             - name: SECRETS_SYSTEM
               valueFrom: { secretKeyRef: { name: {{ $h.systemSecret.name | quote }}, key: {{ $h.systemSecret.key | quote }} } }
+            # Hydra's public API moves to the loopback address here, not in hydra.yml: a pod of the old revision reads the same ConfigMap
+            # (it changes before the pods are replaced), and a restart of such a pod must not move its port.
+            - { name: SERVE_PUBLIC_HOST, value: "127.0.0.1" }
+            - { name: SERVE_PUBLIC_PORT, value: "4443" }
           # Both APIs listen on the pod's loopback address (public 127.0.0.1:4443, admin 127.0.0.1:4446): from outside the pod they are
           # reached through hydra-public and hydra-admin (below). No probe here: the kubelet reaches the pod's own address only. The
           # pod's readiness is hydra-public (Hydra's /health/ready, which includes the database) and hydra-keys; a Hydra process that

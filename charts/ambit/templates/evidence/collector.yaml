@@ -84,8 +84,8 @@ spec:
         - { name: export-ca, secret: { secretName: {{ .Values.evidence.export.otlp.tls.caSecret | quote }}, items: [{ key: ca.crt, path: ca.crt }] } }
         {{- end }}
 ---
-# The OTLP port takes records from Ambit's own senders only: the gateways' access logs, and the guard, the controller, the console
-# and the sign-in service. The metrics and health ports stay open to scrapes and probes. A new sender must be added here.
+# The OTLP port takes records from Ambit's own senders only: the gateways' access logs, and the guard, the controller, the console,
+# the sign-in service and the front of its Hydra pods. The metrics and health ports stay open to scrapes and probes. A new sender must be added here.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -97,7 +97,7 @@ spec:
   ingress:
     - from:
         - podSelector: { matchExpressions: [{ key: gateway.networking.k8s.io/gateway-name, operator: In, values: [ambit{{ if (.Values.frontDoor | default dict).enabled }}, ambit-public{{ end }}] }] }
-        - podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [ambit-guard, ambit-controller, ambit-console, ambit-auth] }] }
+        - podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [ambit-guard, ambit-controller, ambit-console, ambit-auth, ambit-hydra] }] }
       ports: [{ port: 4317 }]
     - ports: [{ port: 8888 }, { port: 13133 }]
 ---

@@ -26,6 +26,8 @@ here; internal/identity/chart_ownsecrets_test.go fails when one is missing. Keys
     (($oa.cookieSecret) | default dict).name -}}
 {{- range ($ex.headers | default list) }}{{ $names = append $names .secret }}{{ end -}}
 {{- range (($v.dex | default dict).envVars | default list) }}{{ $names = append $names (((.valueFrom | default dict).secretKeyRef | default dict).name) }}{{ end -}}
+{{- range ((((index $v "toolhive-operator" | default dict).operator) | default dict).env | default list) }}{{ $names = append $names (((.valueFrom | default dict).secretKeyRef | default dict).name) }}{{ end -}}
+{{- range $k, $e := ((((($v.agentgateway | default dict).controller) | default dict)).extraEnv | default dict) }}{{ if kindIs "map" $e }}{{ $names = append $names ((($e.valueFrom | default dict).secretKeyRef | default dict).name) }}{{ end }}{{ end -}}
 {{- $out := list -}}
 {{- range $names }}{{ if . }}{{ $out = append $out (toString .) }}{{ end }}{{ end -}}
 {{- $out | uniq | sortAlpha | join "," -}}

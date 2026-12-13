@@ -35,3 +35,11 @@ gitops:
 limits:
   valkey:
     external: { address: valkey.example.com:6379, passwordSecret: x-valkey-password, caSecret: x-valkey-ca }
+toolhive-operator:
+  operator:
+    env:
+      - { name: X_OPERATOR_SECRET, valueFrom: { secretKeyRef: { name: x-toolhive-operator-env, key: value } } }
+agentgateway:
+  controller:
+    extraEnv:
+      X_CONTROLLER_SECRET: { valueFrom: { secretKeyRef: { name: x-agentgateway-env, key: value } } }

@@ -68,19 +68,21 @@ func TestAdmissionFencesAccessLogBase(t *testing.T) {
 		}
 		return c
 	}
-	const msg = "an Ambit service account may not write ambit-access-log-base"
+	const msg = "a service account of the Ambit namespace may not write ambit-access-log-base"
 	refused := func(err error) bool { return err != nil && strings.Contains(err.Error(), msg) }
 	base := func() *corev1.ConfigMap {
 		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ambit-access-log-base", Namespace: admNS}, Data: map[string]string{"spec.yaml": "targetRefs: []"}}
 	}
+	// Every service account of the release namespace is refused: the ones of Ambit, the ones of other components that run there (the MCP
+	// operator, the gateway's own account, the sign-in) and any other name.
 	ambit := map[string]client.Client{}
-	for _, sa := range []string{"ambit-console", "ambit-controller", "ambit-capture", "ambit-auth", "ambit-guard", "ambit-hydra"} {
+	for _, sa := range []string{"ambit-console", "ambit-controller", "ambit-capture", "ambit-auth", "ambit-guard", "ambit-hydra", "ambit-dex",
+		"ambit-router", "ambit-agentgateway", "toolhive-operator", "deployer"} {
 		ambit[sa] = as("system:serviceaccount:" + admNS + ":" + sa)
 	}
-	// Helm (a person or a CI account), an account of another name in the namespace, an Ambit-named account of another namespace, and
-	// the cleanup of the namespace are not affected.
+	// Helm (a person or a CI account), an account of another namespace (also one named like an Ambit account), and the cleanup of the
+	// namespace are not affected.
 	helm := as("someone")
-	gitops := as("system:serviceaccount:" + admNS + ":deployer")
 	otherNS := as("system:serviceaccount:other:ambit-console")
 	cleanup := as("system:serviceaccount:kube-system:namespace-controller")
 
@@ -113,6 +115,15 @@ func TestAdmissionFencesAccessLogBase(t *testing.T) {
 		if err := c.Update(ctx, changed.DeepCopy()); !refused(err) {
 			t.Errorf("%s changed the base: %v", sa, err)
 		}
+		// A merge patch and a server-side apply reach admission as an update (or a create): they are refused too.
+		if err := c.Patch(ctx, changed.DeepCopy(), client.MergeFrom(base())); !refused(err) {
+			t.Errorf("%s changed the base with a merge patch: %v", sa, err)
+		}
+		applied := changed.DeepCopy()
+		applied.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}
+		if err := c.Patch(ctx, applied, client.Apply, client.FieldOwner("test-"+sa), client.ForceOwnership); !refused(err) {
+			t.Errorf("%s changed the base with a server-side apply: %v", sa, err)
+		}
 		if err := c.Delete(ctx, base()); !refused(err) {
 			t.Errorf("%s deleted the base: %v", sa, err)
 		}
@@ -127,13 +138,19 @@ func TestAdmissionFencesAccessLogBase(t *testing.T) {
 	if err := helm.Update(ctx, changed.DeepCopy()); err != nil {
 		t.Errorf("Helm cannot upgrade the base: %v", err)
 	}
-	if err := gitops.Update(ctx, changed.DeepCopy()); err != nil {
-		t.Errorf("an account named deployer cannot write the base: %v", err)
+	// Helm applies by a merge patch or a server-side apply too.
+	if err := helm.Patch(ctx, base(), client.MergeFrom(changed)); err != nil {
+		t.Errorf("Helm cannot change the base with a merge patch: %v", err)
+	}
+	helmApplied := changed.DeepCopy()
+	helmApplied.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}
+	if err := helm.Patch(ctx, helmApplied, client.Apply, client.FieldOwner("helm"), client.ForceOwnership); err != nil {
+		t.Errorf("Helm cannot change the base with a server-side apply: %v", err)
 	}
 	if err := otherNS.Update(ctx, changed.DeepCopy()); err != nil {
 		t.Errorf("an account of another namespace was fenced: %v", err)
 	}
-	// Other ConfigMaps are not fenced for the Ambit accounts.
+	// Other ConfigMaps are not fenced for these accounts.
 	other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ambit-access-log-base-copy", Namespace: admNS}}
 	if err := ambit["ambit-console"].Create(ctx, other); err != nil {
 		t.Errorf("a ConfigMap with another name was fenced: %v", err)

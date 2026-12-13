@@ -117,8 +117,9 @@ spec:
 # are not, and the check of the TLS policy of ambit-capture. The console shows it on the window ("capturing" or "not capturing") and the
 # controller reads its own check back from it after a restart, so only the controller may write it. The console's service account can
 # write other ConfigMaps in the namespace (RBAC cannot limit a write to one name for a create), and this policy is what stops it here.
-# Anyone may delete it: a missing state means "not confirmed", never "capturing", and the controller writes it again at its next pass.
-# The pattern is ambit-access-mode-writer (keys/admission.yaml). A cluster admin can still change the policy itself.
+# A delete is the controller's too (and the namespace's cleanup): the state holds the time the controller gave agentgateway to attach the TLS
+# policy, and a deleted state would give a probe that is still in the gateway another 30 seconds after a restart.
+# The pattern is ambit-agent-ack-writer (keys/admission.yaml). A cluster admin can still change the policy itself.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -129,12 +130,14 @@ spec:
     resourceRules:
       - apiGroups: [""]
         apiVersions: [v1]
-        operations: [CREATE, UPDATE]
+        operations: [CREATE, UPDATE, DELETE]
         resources: [configmaps]
         resourceNames: [ambit-capture-state] # by name: a ConfigMap of this name without a label is fenced too
   validations:
     - expression: >-
-        request.userInfo.username == "system:serviceaccount:{{ $ns }}:ambit-controller"
+        request.userInfo.username == "system:serviceaccount:{{ $ns }}:ambit-controller" ||
+        (request.operation == "DELETE" &&
+        request.userInfo.username in ["system:serviceaccount:kube-system:namespace-controller", "system:serviceaccount:kube-system:generic-garbage-collector"])
       message: "only the Ambit controller may write ambit-capture-state"
 ---
 apiVersion: admissionregistration.k8s.io/v1

@@ -168,6 +168,7 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 			return nil, err
 		}
 		if err := r.Patch(ctx, p, client.Apply, fieldOwner, client.ForceOwnership); err != nil {
+			r.captureNotWritten(ctx, cb)
 			return nil, err
 		}
 		written = append(written, gated{kind: p.GetKind(), name: p.GetName(), generation: p.GetGeneration(), changed: p.GetGeneration() != current.GetGeneration()})

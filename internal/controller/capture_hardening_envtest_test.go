@@ -26,9 +26,11 @@ import (
 // tlsAncestor is one entry of status.ancestors of ambit-capture-tls as agentgateway writes it. attached is "True", "False", or "" (the
 // condition is missing); notAccepted makes Accepted False.
 type tlsAncestor struct {
-	gateway     string
-	attached    string
-	notAccepted bool
+	gateway       string // "StatusSummary": the entry for a target that is not attached (no kind, group agentgateway.dev)
+	namespace     string // "": the namespace of the policy
+	attached      string
+	notAccepted   bool
+	staleAttached bool // the Attached condition is for an older generation
 }
 
 // setAncestors writes the entries of agentgateway for the policy's current generation.
@@ -46,10 +48,20 @@ func setAncestors(t *testing.T, ns string, ancs ...tlsAncestor) {
 	for _, a := range ancs {
 		conds := []any{cond("Accepted", map[bool]string{true: "False", false: "True"}[a.notAccepted], map[bool]string{true: "Invalid", false: "Valid"}[a.notAccepted])}
 		if a.attached != "" {
-			conds = append(conds, cond("Attached", a.attached, map[string]string{"True": "Attached", "False": "Pending"}[a.attached]))
+			att := cond("Attached", a.attached, map[string]string{"True": "Attached", "False": "Pending"}[a.attached]).(map[string]any)
+			if a.staleAttached {
+				att["observedGeneration"] = o.GetGeneration() - 1
+			}
+			conds = append(conds, att)
 		}
-		entries = append(entries, map[string]any{"controllerName": agentgatewayController,
-			"ancestorRef": map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": a.gateway}, "conditions": conds})
+		ref := map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": a.gateway, "namespace": ns}
+		if a.namespace != "" {
+			ref["namespace"] = a.namespace
+		}
+		if a.gateway == "StatusSummary" {
+			ref = map[string]any{"group": "agentgateway.dev", "name": a.gateway}
+		}
+		entries = append(entries, map[string]any{"controllerName": agentgatewayController, "ancestorRef": ref, "conditions": conds})
 	}
 	_ = unstructured.SetNestedSlice(o.Object, entries, "status", "ancestors")
 	if err := envClient.Status().Update(t.Context(), o); err != nil {
@@ -76,10 +88,15 @@ func TestCaptureRealBlockNeedsEveryAncestorAttached(t *testing.T) {
 		{"both attached", []tlsAncestor{{gateway: "ambit", attached: "True"}, {gateway: "ambit-public", attached: "True"}}, "real", 1},
 		{"one of two attached", []tlsAncestor{{gateway: "ambit", attached: "True"}, {gateway: "ambit-public", attached: "False"}}, "probe", 0},
 		{"one of two attached, the other way", []tlsAncestor{{gateway: "ambit", attached: "False"}, {gateway: "ambit-public", attached: "True"}}, "probe", 0},
+		{"the public Gateway is not listed", []tlsAncestor{{gateway: "ambit", attached: "True"}}, "probe", 0},
+		{"the private Gateway is not listed", []tlsAncestor{{gateway: "ambit-public", attached: "True"}}, "probe", 0},
+		{"a Gateway of another namespace", []tlsAncestor{{gateway: "ambit", attached: "True"}, {gateway: "ambit-public", attached: "True", namespace: "other"}}, "probe", 0},
+		{"both attached, a target is not", []tlsAncestor{{gateway: "ambit", attached: "True"}, {gateway: "ambit-public", attached: "True"}, {gateway: "StatusSummary", attached: "False"}}, "probe", 0},
+		{"only the summary, not attached", []tlsAncestor{{gateway: "StatusSummary", attached: "False"}}, "probe", 0},
 		{"no Attached condition", []tlsAncestor{{gateway: "ambit"}}, "probe", 0},
 		{"no Attached condition on one of two", []tlsAncestor{{gateway: "ambit", attached: "True"}, {gateway: "ambit-public"}}, "probe", 0},
 		{"one of two not accepted", []tlsAncestor{{gateway: "ambit", attached: "True"}, {gateway: "ambit-public", attached: "True", notAccepted: true}}, "", 0},
-		{"one ancestor attached", []tlsAncestor{{gateway: "ambit", attached: "True"}}, "real", 1},
+		{"Attached is for an older generation", []tlsAncestor{{gateway: "ambit", attached: "True", staleAttached: true}, {gateway: "ambit-public", attached: "True"}}, "probe", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newAttachRig(t, "ambit-capture-anc-"+strings.NewReplacer(" ", "-", ",", "").Replace(strings.ToLower(tc.name)))
@@ -282,6 +299,9 @@ func TestCaptureRestoredStateKeepsTheGuardWhenAProbeIsDropped(t *testing.T) {
 				if st := publishedState(t, g.ns); len(st.Capturing) != 0 || st.NotCapturing["cw-attach-a1"] == "" {
 					t.Errorf("pass %d: the published state is %+v: the window is not capturing yet, and the reason is given", pass, st)
 				}
+				if attached == "False" && !g.r.captureAttach.since.IsZero() {
+					t.Errorf("pass %d: the wait for the attachment runs while no probe is written", pass)
+				}
 				// A probe is taken away; a real block of the controller that ran before may stay (it is the one that is allowed).
 				if tr := tracingOf(ctx, t, g.ns, AccessLogPolicy); attached == "False" && len(tr) != 0 {
 					t.Errorf("pass %d: a tracing block is in the policy after the restart: %v", pass, tr)
@@ -397,5 +417,83 @@ func TestCaptureSkippedWindowIsLoggedOncePerChange(t *testing.T) {
 	}
 	if n := lines(); n != 2 {
 		t.Fatalf("after a restart the line was written %d times in total, want 2", n)
+	}
+}
+
+// A policy of the receiver that is deleted, and a pass that fails before the capture step: the block does not stay until a pass reaches
+// the capture step (#786, #857).
+func TestCaptureBlockIsRemovedAtTheStartOfAPassWhenTheTLSPolicyIsGone(t *testing.T) {
+	g := newAttachRig(t, "ambit-capture-gone-early")
+	setCaptureTLSStatus(t, g.ns, "True")
+	if block, _ := g.pass(0); block != "real" {
+		t.Fatalf("block %q, want the real block", block)
+	}
+	cur, _ := genGet(t.Context(), g.ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	if err := envClient.Delete(t.Context(), cur); err != nil {
+		t.Fatal(err)
+	}
+	fail := true
+	g.r.Live = failModels{Reader: envClient, fail: &fail}
+	if _, err := g.r.Reconcile(t.Context(), reconcile.Request{}); err == nil {
+		t.Fatal("the pass did not stop before the capture step")
+	}
+	if a, b := g.blockOf(AccessLogPolicy), g.blockOf(PublicAccessLogPolicy); a != "" || b != "" {
+		t.Fatalf("the block %q %q stayed after the TLS policy was deleted and the pass failed early", a, b)
+	}
+}
+
+// A removal that fails at the deadline (a conflict, an API error) is tried again at the start of the next pass, also when that pass
+// fails early and also after a restart: the check is over, but the probe must still go.
+func TestCaptureProbeRemovalIsTriedAgainWhenItFailedAtTheDeadline(t *testing.T) {
+	g := newAttachRig(t, "ambit-capture-removal-retry")
+	setCaptureTLSStatus(t, g.ns, "False")
+	if block, _ := g.pass(0); block != "probe" {
+		t.Fatalf("block %q, want the probe", block)
+	}
+	g.r.Client = patchFails{Client: envClient, kind: "AgentgatewayPolicy"}
+	g.clock = g.clock.Add(captureAttachWait + time.Second)
+	_, _ = g.r.Reconcile(t.Context(), reconcile.Request{}) // the removal fails
+	if g.blockOf(AccessLogPolicy) != "probe" {
+		t.Fatal("the removal was expected to fail")
+	}
+	g.restart() // the check is over in the stored state; nothing in memory
+	fail := true
+	g.r.Live = failModels{Reader: envClient, fail: &fail}
+	g.clock = g.clock.Add(5 * time.Second)
+	if _, err := g.r.Reconcile(t.Context(), reconcile.Request{}); err == nil {
+		t.Fatal("the pass did not stop before the capture step")
+	}
+	if a, b := g.blockOf(AccessLogPolicy), g.blockOf(PublicAccessLogPolicy); a != "" || b != "" {
+		t.Fatalf("the probe %q %q stayed: the failed removal was not tried again", a, b)
+	}
+}
+
+// A policy of the access log that cannot be written must not leave "capturing" in the state.
+func TestCaptureStateIsCorrectedWhenThePolicyCannotBeWritten(t *testing.T) {
+	g := newAttachRig(t, "ambit-capture-write-fails")
+	setCaptureTLSStatus(t, g.ns, "True")
+	g.r.Client = patchFails{Client: envClient, kind: "AgentgatewayPolicy"}
+	_, _ = g.r.Reconcile(t.Context(), reconcile.Request{})
+	if st := publishedState(t, g.ns); len(st.Capturing) != 0 || st.NotCapturing["cw-attach-a1"] == "" {
+		t.Fatalf("the published state is %+v: the policy was not written, so the window is not capturing", st)
+	}
+	if testutil.ToFloat64(captureTLSReady) != 0 {
+		t.Error("the gauge says the window is captured")
+	}
+}
+
+// Without the front door the private Gateway is the only one that gets the block, and its entry is enough.
+func TestCaptureRealBlockWithoutTheFrontDoorNeedsThePrivateGateway(t *testing.T) {
+	g := newAttachRig(t, "ambit-capture-anc-private")
+	g.r.PublicGateway = ""
+	setAncestors(t, g.ns, tlsAncestor{gateway: "ambit", attached: "True"})
+	reconcileCapture(t, g.r)
+	if g.blockOf(AccessLogPolicy) != "real" {
+		t.Fatal("no real block for a policy that is attached to the only Gateway")
+	}
+	setAncestors(t, g.ns, tlsAncestor{gateway: "ambit-public", attached: "True"})
+	reconcileCapture(t, g.r)
+	if g.blockOf(AccessLogPolicy) == "real" {
+		t.Fatal("a real block for a policy that is attached to another Gateway only")
 	}
 }

@@ -73,8 +73,13 @@ func acceptCaptureTLS(t *testing.T, ns string) {
 		"lastTransitionTime": time.Now().UTC().Format(time.RFC3339)}
 	a := map[string]any{"type": "Attached", "status": "True", "reason": "Attached", "message": "ok", "observedGeneration": o.GetGeneration(),
 		"lastTransitionTime": time.Now().UTC().Format(time.RFC3339)}
-	_ = unstructured.SetNestedSlice(o.Object, []any{map[string]any{"controllerName": agentgatewayController,
-		"ancestorRef": map[string]any{"group": "", "kind": "Service", "name": "ambit-capture"}, "conditions": []any{c, a}}}, "status", "ancestors")
+	// What agentgateway writes for a policy on a Service: one entry for each Gateway that refers to the Service.
+	var entries []any
+	for _, gw := range []string{"ambit", "ambit-public"} {
+		entries = append(entries, map[string]any{"controllerName": agentgatewayController,
+			"ancestorRef": map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": gw, "namespace": ns}, "conditions": []any{c, a}})
+	}
+	_ = unstructured.SetNestedSlice(o.Object, entries, "status", "ancestors")
 	if err := envClient.Status().Update(t.Context(), o); err != nil {
 		t.Fatal(err)
 	}

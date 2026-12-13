@@ -223,8 +223,20 @@ func TestAdmissionFencesCapture(t *testing.T) {
 	if err := console.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ambit-capture-state-other", Namespace: admNS}}); err != nil {
 		t.Errorf("a ConfigMap with another name was fenced: %v", err)
 	}
-	if err := console.Delete(ctx, state()); err != nil {
-		t.Errorf("a delete of the state of the windows is refused: %v", err)
+	// A delete is the controller's (and the namespace's cleanup): a deleted state would give a probe another 30 seconds after a restart.
+	for who, c := range map[string]client.Client{"the console": console, "ambit-capture": capSvc} {
+		if err := c.Delete(ctx, state()); !refused(err, stateMsg) {
+			t.Errorf("%s deleted the state of the windows: %v", who, err)
+		}
+	}
+	if err := cleanup.Delete(ctx, state()); err != nil {
+		t.Errorf("namespace cleanup cannot delete the state of the windows: %v", err)
+	}
+	if err := controller.Create(ctx, state()); err != nil {
+		t.Errorf("the controller cannot create the state again: %v", err)
+	}
+	if err := controller.Delete(ctx, state()); err != nil {
+		t.Errorf("the controller cannot delete the state of the windows: %v", err)
 	}
 	// Namespace deletion removes objects by collection (no object name in the request): the fence must not stand in its way.
 	if err := cleanup.DeleteAllOf(ctx, &corev1.Secret{}, client.InNamespace(admNS)); err != nil {

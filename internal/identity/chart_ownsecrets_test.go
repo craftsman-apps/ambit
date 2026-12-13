@@ -5,6 +5,7 @@ package identity
 // when someone adds a Secret to the chart without adding it to the list or to the helper "ambit.ownSecrets".
 
 import (
+	"encoding/json"
 	"os"
 	"sort"
 	"strings"
@@ -85,6 +86,7 @@ func TestEveryChartSecretIsOnTheOwnSecretsList(t *testing.T) {
 			}
 		}
 		extra := v1.ParseOwnSecrets(configured)
+		checkPolicyCopy(t, what, docs, extra)
 		for _, d := range docs {
 			if d["kind"] == "Secret" {
 				secretRefs(map[string]any{"secretName": get(t, d, "metadata", "name")}, func(n string) { seen[n] = true; checkOwn(t, what, n, extra) })
@@ -186,5 +188,41 @@ func TestEveryValueThatNamesASecretIsSetInTheTestValues(t *testing.T) {
 			t.Errorf("the value %s names a Secret and is not set in test/ownsecrets/values.yaml: add it there with its own name, and to "+
 				"the helper ambit.ownSecrets in charts/ambit/templates/_ownsecrets.tpl", p)
 		}
+	}
+}
+
+// The admission policy ambit-mcpserver-proxy-accounts refuses a StatefulSet of a server proxy that uses a Secret of Ambit's, also when
+// the MCPServer does not exist yet. It holds its own copy of the list: the fixed names and prefixes of api/v1alpha1/own_secrets.go, and
+// the names of AMBIT_OWN_SECRETS.
+func checkPolicyCopy(t *testing.T, what string, docs []map[string]any, extra []string) {
+	t.Helper()
+	pol := find(t, docs, "ValidatingAdmissionPolicy", "ambit-mcpserver-proxy-accounts")
+	var gotNames, gotPrefixes []string
+	for _, v := range get(t, pol, "spec", "variables").([]any) {
+		v := v.(map[string]any)
+		switch v["name"] {
+		case "ownNames":
+			if err := json.Unmarshal([]byte(v["expression"].(string)), &gotNames); err != nil {
+				t.Fatal(err)
+			}
+		case "ownPrefixes":
+			if err := json.Unmarshal([]byte(v["expression"].(string)), &gotPrefixes); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	names, prefixes := v1.OwnSecretLists()
+	wantNames := append(names, extra...)
+	sort.Strings(wantNames)
+	sort.Strings(gotNames)
+	sort.Strings(prefixes)
+	sort.Strings(gotPrefixes)
+	if strings.Join(gotNames, ",") != strings.Join(wantNames, ",") {
+		t.Errorf("%s: the policy ambit-mcpserver-proxy-accounts (charts/ambit/templates/workload-accounts.yaml, $ownNames) has the names %v, "+
+			"and api/v1alpha1/own_secrets.go with AMBIT_OWN_SECRETS has %v", what, gotNames, wantNames)
+	}
+	if strings.Join(gotPrefixes, ",") != strings.Join(prefixes, ",") {
+		t.Errorf("%s: the policy ambit-mcpserver-proxy-accounts (charts/ambit/templates/workload-accounts.yaml, $ownPrefixes) has the prefixes "+
+			"%v, and api/v1alpha1/own_secrets.go has %v", what, gotPrefixes, prefixes)
 	}
 }

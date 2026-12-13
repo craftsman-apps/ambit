@@ -53,6 +53,8 @@ func auditZip(t *testing.T, e *evidenceFixture, query string) (map[string][][]st
 	return out, raw, m
 }
 
+// #793: the proofs (keys-destroyed, rows-deleted, erased) come from the capture audit table only. This fixture has no record in otel_logs at
+// all, so a copy that was lost in a crash between the two writes changes nothing in the files.
 func TestAuditExportCaptureFiles(t *testing.T) {
 	day := time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
 	ch := goodCH(3)

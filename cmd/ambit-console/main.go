@@ -447,7 +447,7 @@ func run(ctx context.Context) error {
 					return err
 				}
 			}
-			go audit.RunCapture(ctx, captureWindows, captureSettings.MaxBytes, callDays, 15*time.Second)
+			go audit.RunCapture(ctx, captureWindows, captureKeys, captureSettings.MaxBytes, callDays, 15*time.Second)
 		}
 	}
 	if captureSettings.Enabled { // the certificate of ambit-capture: made here, and made again 30 days before it ends
@@ -473,7 +473,8 @@ func run(ctx context.Context) error {
 		}
 		captureEmit = emit
 		go (&console.CaptureExpiry{Windows: captureWindows, Keys: captureKeys, Store: store, Emit: emit, Margin: 10 * time.Minute}).Run(ctx)
-		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, Emit: emit, Settle: 45 * time.Second}
+		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, Emit: emit, Settle: 45 * time.Second, Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE")}
+		go captureErase.RunResume(ctx) // an erasure that the last run did not finish is finished by its hash
 	}
 	// Notifications (docs/notifications.md): off unless the chart sets notifications.enabled. The address comes from a Secret
 	// file; no console screen sets it. Nothing starts when it is off.

@@ -146,6 +146,31 @@ func (k *CaptureKeys) MarkErased(ctx context.Context, subjectHash string) error 
 	})
 }
 
+// ErasedFilter returns a function that says whether an email address is a person who was erased from capture (it has an erased mark). The
+// ConfigMap is read once, so one pass over many addresses reads it once.
+func (k *CaptureKeys) ErasedFilter(ctx context.Context) (func(email string) bool, error) {
+	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return func(string) bool { return false }, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	salt, err := base64.StdEncoding.DecodeString(cm.Data["salt"])
+	if err != nil || len(salt) < 16 {
+		return func(string) bool { return false }, nil
+	}
+	marks := map[string]bool{}
+	for key := range cm.Data {
+		if h, ok := strings.CutPrefix(key, "erased."); ok && h != "" {
+			marks[h] = true
+		}
+	}
+	return func(email string) bool {
+		return len(marks) > 0 && marks[capture.SubjectHash(salt, strings.ToLower(strings.TrimSpace(email)))]
+	}, nil
+}
+
 // ErasedMarks returns the subject hashes (hex) that have an erased mark in the ConfigMap, sorted. The marks are permanent.
 func (k *CaptureKeys) ErasedMarks(ctx context.Context) ([]string, error) {
 	cm, err := k.Kube.CoreV1().ConfigMaps(k.Namespace).Get(ctx, capture.PubKeysConfigMap, metav1.GetOptions{})

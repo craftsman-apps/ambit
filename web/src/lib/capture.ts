@@ -19,7 +19,7 @@ export type CaptureLimits = {
 };
 export type CaptureProof = { bootstrap: boolean; fresh: boolean; freshCode?: string; freshUntil?: string; grantUntil?: string; itemsLeft: number };
 export type CaptureOverview = {
-  enabled: boolean; settings: CaptureLimits; status: string; active: number; access: CaptureProof; windows: WindowView[]; erased: { at?: string; by?: string }[];
+  enabled: boolean; settings: CaptureLimits; status: string; active: number; access: CaptureProof; windows: WindowView[]; erased: { at?: string; by?: string; unfinished?: boolean }[];
 };
 export type Reach = { available: boolean; days: number; people?: number; calls?: number; erased: ErasedNote[] };
 export type ContentPart = { part: string; text: string; plain_bytes: number; cut: boolean; masked_places: number; note?: string };

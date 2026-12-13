@@ -2,9 +2,11 @@ package console
 
 import (
 	"context"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/craftsman-apps/ambit/internal/capture"
 )
 
@@ -129,6 +131,27 @@ func TestCaptureEraseOnClickHouse(t *testing.T) {
 		t.Fatalf("erase records: %+v %v", got, err)
 	}
 
+	// #791: the second erase-started has no erased record after it: unfinished, with its admin and case. An erased record after it ends that.
+	if got, _ := s.EraseRecords(ctx); !got[alice].Unfinished || got[alice].Reason != "case" {
+		t.Fatalf("erase records: %+v", got)
+	}
+	if err := s.InsertProof(ctx, CaptureProof{Time: ts.Add(2 * time.Hour), Actor: "second@corp.example", Action: ProofErased, SubjectHash: alice, Reason: "case", Detail: ResumedDetail}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.EraseRecords(ctx); err != nil || got[alice].Unfinished || got[alice].Actor != "second@corp.example" {
+		t.Fatalf("erase records: %+v %v", got, err)
+	}
+	// An erasure with no hash (nothing was captured yet) is never unfinished: there is nothing to finish by hash.
+	if err := s.InsertProof(ctx, CaptureProof{Time: ts, Actor: "second@corp.example", Action: ProofEraseStarted, Reason: "case"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.EraseRecords(ctx); got[noSubjectHash].Unfinished {
+		t.Fatalf("an erasure without a hash is unfinished: %+v", got)
+	}
+	if ok, err := s.Ready(ctx); err != nil || !ok {
+		t.Fatalf("ready: %v %v", ok, err)
+	}
+
 	if _, err := a.DB.ExecContext(ctx, stepsDDL(30, "2026-12-01 00:00:00")[0]); err != nil {
 		t.Fatal(err)
 	}
@@ -144,5 +167,47 @@ func TestCaptureEraseOnClickHouse(t *testing.T) {
 	var left uint64
 	if err := a.DB.QueryRowContext(ctx, "SELECT count() FROM "+stepsTable).Scan(&left); err != nil || left != 1 {
 		t.Fatalf("%d %v", left, err)
+	}
+}
+
+// #792: with a limit of one byte for the partition drop (the session setting), the rows of an expired window are still deleted. The statement
+// of the console sets the limit to 0 for itself; a server that refuses anyway is the case of TestDeleteRowsFallsBackToDeleteWhenTheDropIsRefused.
+func TestCaptureDeleteRowsOverTheDropLimitOnClickHouse(t *testing.T) {
+	a := clickhouseTestDB(t, "capture_counters_test")
+	ctx := context.Background()
+	if err := EnsureCaptureTables(ctx, a.DB, 30); err != nil {
+		t.Fatal(err)
+	}
+	a.DB.ExecContext(ctx, "TRUNCATE TABLE "+capture.CaptureTable)
+	opts := clickhouseOptions(ClickHouse{Addr: os.Getenv("AMBIT_TEST_CLICKHOUSE_ADDR"), User: os.Getenv("AMBIT_TEST_CLICKHOUSE_USER"),
+		Password: os.Getenv("AMBIT_TEST_CLICKHOUSE_PASSWORD"), Database: "capture_counters_test"})
+	opts.Settings = clickhouse.Settings{"max_partition_size_to_drop": 1}
+	tiny := clickhouse.OpenDB(opts)
+	defer tiny.Close()
+	ts := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	for i := 0; i < 20; i++ {
+		if _, err := a.DB.ExecContext(ctx, "INSERT INTO "+capture.CaptureTable+" (ts, `window`, subject_hash, step_id, part, sealed, expires_at) VALUES (?, 'cw-big', unhex('0102030405060708090a0b0c0d0e0f10'), ?, 'answer', 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', now() + 3600)", ts, string(rune('a'+i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := a.DB.QueryContext(ctx, "SELECT DISTINCT partition_id FROM system.parts WHERE database = currentDatabase() AND `table` = ? AND active", capture.CaptureTable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	for rows.Next() {
+		_ = rows.Scan(&id)
+	}
+	rows.Close()
+	// The limit is in force on this connection: a plain drop is refused (the test would prove nothing otherwise).
+	if _, err := tiny.ExecContext(ctx, "ALTER TABLE "+capture.CaptureTable+" DROP PARTITION ID '"+id+"'"); err == nil {
+		t.Fatal("this ClickHouse does not apply max_partition_size_to_drop per connection")
+	}
+	s := ClickHouseCaptureStore{DB: tiny}
+	if err := s.DeleteRows(ctx, "cw-big"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := (ClickHouseCaptureStore{DB: a.DB}).CountRows(ctx, "cw-big"); err != nil || n != 0 {
+		t.Fatalf("%d rows left (%v)", n, err)
 	}
 }

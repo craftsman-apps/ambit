@@ -224,3 +224,24 @@ func TestErasedPeopleStartsFromTheMarks(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// An erasure that was started and not finished is listed with its flag, also when its mark was not written (the console stopped before it).
+func TestErasedPeopleListsAnUnfinishedErasure(t *testing.T) {
+	k, _ := newKeys()
+	ctx := context.Background()
+	if err := k.Provision(ctx, "cw-1"); err != nil {
+		t.Fatal(err)
+	}
+	alice, carol := "aaaa0000aaaa0000aaaa0000aaaa0000", "cccc0000cccc0000cccc0000cccc0000"
+	if err := k.MarkErased(ctx, alice); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	got, err := ErasedPeople(ctx, k, fakeEraseRecords{
+		alice: {SubjectHash: alice, Actor: "admin@corp.example", At: at, Unfinished: true},
+		carol: {SubjectHash: carol, Actor: "admin@corp.example", At: at.Add(time.Hour), Unfinished: true}, // started, no mark yet
+	})
+	if err != nil || len(got) != 2 || got[0].SubjectHash != alice || !got[0].Unfinished || got[1].SubjectHash != carol || !got[1].Unfinished {
+		t.Fatalf("%+v %v", got, err)
+	}
+}

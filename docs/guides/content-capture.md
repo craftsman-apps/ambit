@@ -59,6 +59,8 @@ The role of a console session is fixed when the person signs in. If their groups
 
 The console makes the window name (`cw-` and random letters and digits). You cannot choose it, so a name never holds the name of the captured person. The start is written to the capture audit table **before** the window takes effect. If that write fails, or if the window's key cannot be made, no window is created.
 
+The count of lost calls (`AmbitCaptureCallsLost`) leaves out the calls of people who were erased: their rows were deleted on purpose.
+
 A person who was **erased** from capture (see [Offboarding](../offboarding.md#erasing-a-person-from-capture)) is named on the form, with the date and the admin, and cannot be put in a scope. Nothing of an erased person is ever stored again.
 
 If `capture.maxActiveWindows` windows are already active, a new start is refused.
@@ -101,9 +103,11 @@ A window also ends by itself at its end time, when its size limit is reached, or
 
 | When | What happens |
 |---|---|
-| At the end of the retention | The last rows expire, the console destroys the window's key, deletes the rows and writes two proof records. The window shows **Deleted**, the time the keys were destroyed, and **rows after deletion: 0**. |
+| At the end of the retention | The last rows expire, the console destroys the window's key, deletes the rows and writes two proof records. The window shows **Deleted**, the time the keys were destroyed, and **rows after deletion: 0**. A day of a window that is too large for ClickHouse to drop (over `max_partition_size_to_drop`, 50 GB by default) is deleted row by row instead; this is slower, and the result is the same. |
 | Downloaded copies | The window page shows how many copies were downloaded. They are **not** covered by the deletion. |
-| An erased person | Their rows are deleted from every window and nothing of them is stored again. |
+| An erased person | Their rows are deleted from every window and nothing of them is stored again. If the console stops in the middle of an erasure, the capture page says that an erasure is not finished, and the console finishes it (the rows in the capture table) when it starts again. |
+
+**What the proof records count.** The two proof records of a window are in the capture audit table, and it is the record: the Audit log export reads them from there. `rows_before` of the record `rows-deleted` is the number of rows that were still in the table when the console deleted them. ClickHouse removes expired rows by itself (when it merges parts), so rows that it had removed already are not in the number, and the number is often 0 for a window that was read after its retention. It is not the number of calls or bytes that the window captured. The short copy of each proof in `otel_logs` is sent when the record is written; if the console stops just between the two, the copy is not sent again, and the audit table still has the record.
 
 ## Who is told
 
@@ -120,6 +124,8 @@ A window also ends by itself at its end time, when its size limit is reached, or
 | "The record of this view could not be written" | The capture audit table did not answer. Nothing was shown. Try again in a minute. |
 | "You have read 200 steps in the last hour" | Sign in again to start a new count, or read fewer steps. |
 | "…was erased from capture" | The person cannot be captured again. |
+| "An erasure that … started … is not finished" | The console stopped in the middle of an erasure. It finishes the rows in the capture table when it starts again. To do all of it now (the Sessions rows too), erase the person again with the same email address: every step is safe to repeat. |
+| "Capture was never turned on in this install" (409 on an erasure) | Turn capture on first. Before that, the capture audit table does not exist, so no record of the erasure could be written. |
 | The window is **Active** but says **Not capturing** and gives a reason | The gateway does not run the filter of the window yet (or any more), so no content is stored. After a start this lasts a few seconds. Until agentgateway reports the TLS policy of the receiver as attached, the controller writes only a probe that exports nothing (the content must not travel without that check), and the window says that it waits for the attachment. If the reason says that the gateway did not attach the policy in time, the controller removed the probe and tries again after 30 seconds, then after 1, 2, 4 and at most 5 minutes. The 30 seconds count from the first probe, also when the controller restarts, and the policy must be attached for every Gateway that gets the block. The metric `ambit_capture_tls_policy_ready` is 0 meanwhile and the alert `AmbitCaptureNotCapturing` fires after 5 minutes. Calls made while a window does not capture are not stored and cannot be read later. |
 | Calls are in the audit trail but their content is missing, and `ambit_capture_spans_dropped_total` counts the reason `overloaded` or `too large` | `ambit-capture` has no memory for the text (it keeps 20 percent of `capture.memoryLimitMiB` for texts that wait to be masked, see [Concepts](../concepts.md#sessions-and-capture)). `overloaded`: raise `capture.memoryLimitMiB`, or narrow the windows, or look at Presidio if it answers slowly. `too large`: the text is bigger than the whole budget (a very long array of numbers is the usual case); a larger limit helps. |
 | The same, with the reason `keys not fresh` | `ambit-capture` could not read the ConfigMap of public keys for 20 seconds, so it stores nothing until it can (this keeps an erasure from being missed). Check the API server and the log of `ambit-capture` (`cannot read the public keys`). |

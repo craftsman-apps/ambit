@@ -67,6 +67,9 @@ function Body({ o, started, onStarted }: { o: CaptureOverview; started: WindowVi
       )}
       <Windows o={o} />
       {o.enabled && <StartCard o={o} onStarted={onStarted} />}
+      {o.erased.filter((e) => e.unfinished).map((e, i) => (
+        <p key={i} className="text-small text-warn" role="status" data-testid="capture-erasure-unfinished">An erasure that {e.by || "an admin"} started{e.at ? ` on ${dateOf(e.at)}` : ""} is not finished: the console stopped in the middle of it. The console finishes the capture part when it starts again. To finish all of it now, erase the person again with the same email address.</p>
+      ))}
       {o.erased.length > 0 && (
         <p className="text-small text-muted" data-testid="capture-erased-count">{num(o.erased.length)} {o.erased.length === 1 ? "person was" : "people were"} erased from capture. Nothing of them is stored again, in any window.</p>
       )}

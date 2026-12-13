@@ -102,6 +102,10 @@ func (h *hydraBehind) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b, _ := io.ReadAll(r.Body)
 	h.body = string(b)
 	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path == "/admin/clients" {
+		_, _ = w.Write([]byte(`[]`))
+		return
+	}
 	_, _ = w.Write([]byte(`{"keys":[]}`))
 }
 
@@ -205,6 +209,10 @@ func TestHydraAdminSendsTheTokenOfItsFile(t *testing.T) {
 	h := &HydraAdmin{Base: ps.URL, TokenFile: file}
 	if _, err := h.KeySet(context.Background(), "hydra.jwt.access-token"); err != nil {
 		t.Fatalf("with the token: %v", err)
+	}
+	// every admin call sends it, also the paged list of clients (the clean-up of unused clients)
+	if err := h.ListClients(context.Background(), func(Client) error { return nil }); err != nil {
+		t.Fatalf("list clients with the token: %v", err)
 	}
 	// The kubelet replaces the file: the next call reads the new token.
 	if err := os.WriteFile(file, []byte("made-up"), 0o600); err != nil {

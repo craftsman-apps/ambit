@@ -53,6 +53,23 @@ func (h *HydraAdmin) client() *http.Client {
 
 // do sends one request and decodes a JSON answer into out. 404, 409 and 410 (Hydra's answers for an unknown, used or
 // expired challenge) are ErrUnknown; any other status above 299 is an error that carries no body text.
+// request is every call to the admin API: with the service account token of TokenFile (read each time: the kubelet replaces it).
+func (h *HydraAdmin) request(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, h.Base+path, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	if h.TokenFile != "" {
+		tok, err := os.ReadFile(h.TokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("hydra admin: the service account token: %w", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
+	}
+	return req, nil
+}
+
 func (h *HydraAdmin) do(ctx context.Context, method, path string, body, out any) (int, error) {
 	var rd io.Reader
 	if body != nil {
@@ -62,19 +79,11 @@ func (h *HydraAdmin) do(ctx context.Context, method, path string, body, out any)
 		}
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, h.Base+path, rd)
+	req, err := h.request(ctx, method, path, rd)
 	if err != nil {
 		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	if h.TokenFile != "" {
-		tok, err := os.ReadFile(h.TokenFile)
-		if err != nil {
-			return 0, fmt.Errorf("hydra admin: the service account token: %w", err)
-		}
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
-	}
 	resp, err := h.client().Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("hydra admin: %w", stripURL(err))
@@ -220,7 +229,10 @@ func (h *HydraAdmin) ListClients(ctx context.Context, each func(Client) error) e
 		if token != "" {
 			u += "&page_token=" + url.QueryEscape(token)
 		}
-		req, _ := http.NewRequestWithContext(ctx, "GET", h.Base+u, nil)
+		req, err := h.request(ctx, "GET", u, nil)
+		if err != nil {
+			return err
+		}
 		resp, err := h.client().Do(req)
 		if err != nil {
 			return fmt.Errorf("hydra admin: %w", stripURL(err))

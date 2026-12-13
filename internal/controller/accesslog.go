@@ -178,6 +178,7 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 			return nil, err
 		}
 	}
+	r.publishCaptureState(ctx) // after the write: the state says "capturing" only for a block that is in the gateway
 	r.accessLog = &logState{mode: mode, rulesVersion: rulesVersion, fields: fields, lists: lists, listsKnown: true, captureFP: cb.fingerprint()}
 	return written, nil
 }

@@ -440,6 +440,50 @@ func TestCaptureBlockIsRemovedAtTheStartOfAPassWhenTheTLSPolicyIsGone(t *testing
 	if a, b := g.blockOf(AccessLogPolicy), g.blockOf(PublicAccessLogPolicy); a != "" || b != "" {
 		t.Fatalf("the block %q %q stayed after the TLS policy was deleted and the pass failed early", a, b)
 	}
+	if st := publishedState(t, g.ns); len(st.Capturing) != 0 || st.NotCapturing["cw-attach-a1"] == "" {
+		t.Errorf("the published state is %+v: the block is gone, so the window is not capturing", st)
+	}
+	if testutil.ToFloat64(captureTLSReady) != 0 {
+		t.Error("the gauge says the TLS policy is ready")
+	}
+}
+
+// A Gateway that loses its attachment while the policy is still accepted: the real block does not stay, also when the pass fails early.
+func TestCaptureRealBlockIsRemovedAtTheStartWhenAnAttachmentIsLost(t *testing.T) {
+	g := newAttachRig(t, "ambit-capture-lost-attach")
+	setCaptureTLSStatus(t, g.ns, "True")
+	if block, _ := g.pass(0); block != "real" {
+		t.Fatalf("block %q, want the real block", block)
+	}
+	setAncestors(t, g.ns, tlsAncestor{gateway: "ambit", attached: "True"}) // the public Gateway is gone from the list
+	fail := true
+	g.r.Live = failModels{Reader: envClient, fail: &fail}
+	if _, err := g.r.Reconcile(t.Context(), reconcile.Request{}); err == nil {
+		t.Fatal("the pass did not stop before the capture step")
+	}
+	if a, b := g.blockOf(AccessLogPolicy), g.blockOf(PublicAccessLogPolicy); a == "real" || b == "real" {
+		t.Fatalf("the real block %q %q stayed after an attachment was lost and the pass failed early", a, b)
+	}
+	if st := publishedState(t, g.ns); len(st.Capturing) != 0 {
+		t.Errorf("the published state is %+v: the window is not capturing", st)
+	}
+}
+
+// A policy with another target next to the Service would put the Gateways of that target in its status: only the Service counts.
+func TestCaptureBlockNeedsTheTLSPolicyToTargetOnlyTheService(t *testing.T) {
+	g := newAttachRig(t, "ambit-capture-two-targets")
+	setCaptureTLSStatus(t, g.ns, "True")
+	cur, _ := genGet(t.Context(), g.ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	refs, _, _ := unstructured.NestedSlice(cur.Object, "spec", "targetRefs")
+	refs = append(refs, map[string]any{"group": "", "kind": "Service", "name": "some-other-service"})
+	_ = unstructured.SetNestedSlice(cur.Object, refs, "spec", "targetRefs")
+	if err := envClient.Update(t.Context(), cur); err != nil {
+		t.Fatal(err)
+	}
+	setCaptureTLSStatus(t, g.ns, "True")
+	if block, _ := g.pass(time.Second); block != "" {
+		t.Fatalf("block %q for a policy with two targets, want none", block)
+	}
 }
 
 // A removal that fails at the deadline (a conflict, an API error) is tried again at the start of the next pass, also when that pass
@@ -479,6 +523,15 @@ func TestCaptureStateIsCorrectedWhenThePolicyCannotBeWritten(t *testing.T) {
 	}
 	if testutil.ToFloat64(captureTLSReady) != 0 {
 		t.Error("the gauge says the window is captured")
+	}
+	// A write that keeps failing does not write the state again and again: each write of the ConfigMap wakes the controller (it is
+	// watched), which would skip the backoff of the failed pass.
+	var a, b corev1.ConfigMap
+	_ = envClient.Get(t.Context(), client.ObjectKey{Namespace: g.ns, Name: capture.StateConfigMap}, &a)
+	_, _ = g.r.Reconcile(t.Context(), reconcile.Request{})
+	_ = envClient.Get(t.Context(), client.ObjectKey{Namespace: g.ns, Name: capture.StateConfigMap}, &b)
+	if a.ResourceVersion != b.ResourceVersion {
+		t.Error("the state was written again by a second failed pass")
 	}
 }
 

@@ -159,6 +159,45 @@ spec:
   matchResources:
     namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }
 ---
+# The static part of the access-log policy (ambit-access-log-base) is written by Helm, or by whoever applies the chart. The controller reads
+# it and writes the policies from it; no workload writes it. This refuses every service account of the release namespace (the Ambit ones,
+# and the ones of other components that run there, such as the MCP operator): such an account can often make a new account for itself, so a
+# list of names would not hold. Helm, a person and a CI or GitOps account of another namespace are not affected; neither is the namespace
+# cleanup. A delete by collection has no name in the request: the old object has it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-access-log-fence
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [configmaps]
+  variables:
+    - name: name
+      expression: >-
+        request.operation == "CREATE" ?
+          (has(object.metadata.name) ? object.metadata.name : "") :
+          (has(request.name) && request.name != "" ? request.name : (has(oldObject.metadata.name) ? oldObject.metadata.name : ""))
+  validations:
+    - expression: >-
+        variables.name != "ambit-access-log-base" ||
+        !request.userInfo.username.startsWith("system:serviceaccount:{{ $ns }}:")
+      message: "a service account of the Ambit namespace may not write ambit-access-log-base; Helm writes it"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-access-log-fence
+spec:
+  policyName: ambit-access-log-fence
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $ns }} } }
+---
 # The stop list by its name too (the console writes it): an unlabelled ConfigMap of this name is fenced like a labelled one.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

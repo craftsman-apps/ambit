@@ -241,6 +241,7 @@ func (r *Reconciler) captureBlockFor(ctx context.Context, add []any, writes bool
 		captureTLSReady.Set(1)
 		r.captureAttach = captureAttachState{}
 		r.captureLogged = nil
+		r.captureHeldLogged = ""
 		r.captureReport = &capture.State{}
 		return nil, nil
 	}
@@ -273,6 +274,7 @@ func (r *Reconciler) captureBlockFor(ctx context.Context, add []any, writes bool
 	}
 	if len(rendered.Included) == 0 {
 		r.captureAttach = captureAttachState{} // nothing to attach for: no check, no hold
+		r.captureHeldLogged = ""
 		r.captureReport = report
 		return nil, nil
 	}
@@ -287,10 +289,14 @@ func (r *Reconciler) captureBlockFor(ctx context.Context, add []any, writes bool
 	if why != "" {
 		captureTLSReady.Set(0)
 		r.captureAttach = captureAttachState{}
-		log.FromContext(ctx).Info("capture windows are in force but no tracing block is written, so nothing is captured: "+why, "policy", capture.TLSPolicy)
+		if r.captureHeldLogged != why { // once per change, like the skipped windows
+			log.FromContext(ctx).Info("capture windows are in force but no tracing block is written, so nothing is captured: "+why, "policy", capture.TLSPolicy)
+			r.captureHeldLogged = why
+		}
 		held("The hop to the receiver of the content is not protected yet: " + why + ".")
 		return nil, nil
 	}
+	r.captureHeldLogged = ""
 	if attached {
 		r.captureAttach = captureAttachState{gen: gen}
 	} else {

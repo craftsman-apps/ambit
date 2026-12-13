@@ -420,6 +420,49 @@ func TestCaptureSkippedWindowIsLoggedOncePerChange(t *testing.T) {
 	}
 }
 
+// The line that says the block is held back because of the TLS policy is written once per change, not at every pass.
+func TestCaptureHeldBackLineIsLoggedOncePerChange(t *testing.T) {
+	g := newAttachRig(t, "ambit-capture-held-log")
+	setCaptureTLSStatus(t, g.ns, "True")
+	var out bytes.Buffer
+	ctx := log.IntoContext(t.Context(), zap.New(zap.WriteTo(&out)))
+	lines := func() int {
+		return strings.Count(out.String(), "capture windows are in force but no tracing block is written")
+	}
+	passes := func(n int) {
+		for i := 0; i < n; i++ {
+			g.clock = g.clock.Add(time.Second)
+			if _, err := g.r.Reconcile(ctx, reconcile.Request{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	passes(5)
+	if n := lines(); n != 0 {
+		t.Fatalf("the line was written %d times while the policy is fine", n)
+	}
+	cur, _ := genGet(t.Context(), g.ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	if err := envClient.Delete(t.Context(), cur); err != nil {
+		t.Fatal(err)
+	}
+	passes(50)
+	if n := lines(); n != 1 {
+		t.Fatalf("the line was written %d times in 50 passes, want once\n%s", n, out.String())
+	}
+	// The policy comes back and is lost again: that is a new change, so the line is written once more.
+	createCaptureTLS(t, g.ns, capture.ReceiverHost("ambit-capture", g.ns), false)
+	setCaptureTLSStatus(t, g.ns, "True")
+	passes(5)
+	cur, _ = genGet(t.Context(), g.ns, "AgentgatewayPolicy", capture.TLSPolicy)
+	if err := envClient.Delete(t.Context(), cur); err != nil {
+		t.Fatal(err)
+	}
+	passes(50)
+	if n := lines(); n != 2 {
+		t.Fatalf("the line was written %d times in total, want 2\n%s", n, out.String())
+	}
+}
+
 // A policy of the receiver that is deleted, and a pass that fails before the capture step: the block does not stay until a pass reaches
 // the capture step (#786, #857).
 func TestCaptureBlockIsRemovedAtTheStartOfAPassWhenTheTLSPolicyIsGone(t *testing.T) {

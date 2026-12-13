@@ -106,6 +106,7 @@ type Reconciler struct {
 
 	captureAttachRestored bool              // the check of the TLS policy was read back from ambit-capture-state (once per process)
 	captureLogged         map[string]string // windows the log said are not in the gateway's filter, with the reason: said again only when it changes
+	captureHeldLogged     string            // the reason the log gave for holding the block back because of the TLS policy: said again only when it changes
 }
 
 // How often the tools of a running server are read again by default: servers may add or change tools.

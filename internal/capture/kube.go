@@ -81,7 +81,7 @@ type ConfigMapKeys struct {
 	Namespace string
 	Now       func() time.Time // nil: time.Now
 	snap      atomic.Pointer[keySnapshot]
-	lastOK    atomic.Int64 // unix nanoseconds of the last successful read; 0: never
+	lastOK    atomic.Pointer[time.Time] // the start of the last successful read, with its monotonic reading (a step of the wall clock must not make old keys look new); nil: never
 	once      sync.Once
 }
 
@@ -90,6 +90,7 @@ type ConfigMapKeys struct {
 // only while every receiver reads the ConfigMap at least every 5 seconds, or stops writing.
 const KeysMaxAge = 20 * time.Second
 
+// now is time.Now(), which carries a monotonic reading: Sub then ignores steps of the wall clock. A test clock has none.
 func (c *ConfigMapKeys) now() time.Time {
 	if c.Now != nil {
 		return c.Now()
@@ -100,7 +101,7 @@ func (c *ConfigMapKeys) now() time.Time {
 // Fresh says that the last successful read of the ConfigMap is not older than KeysMaxAge. It is false before the first read.
 func (c *ConfigMapKeys) Fresh() bool {
 	last := c.lastOK.Load()
-	return last != 0 && c.now().Sub(time.Unix(0, last)) <= KeysMaxAge
+	return last != nil && c.now().Sub(*last) <= KeysMaxAge
 }
 
 type keySnapshot struct {
@@ -135,7 +136,7 @@ func (c *ConfigMapKeys) refresh(ctx context.Context) {
 		return
 	}
 	c.snap.Store(parseKeys(cm))
-	c.lastOK.Store(started.UnixNano())
+	c.lastOK.Store(&started)
 }
 
 func parseKeys(cm *corev1.ConfigMap) *keySnapshot {

@@ -56,7 +56,7 @@ func maskJSON(ctx context.Context, m Masker, s string, depth int) (out string, f
 	var ws jsonwalk.Strings
 	ws.Walk(root, func(v any) { root = v }, false, true)
 	// A string that holds a JSON document is opened and masked inside; the rest is masked as it is. A rest text that holds a JSON
-	// document that could not be opened (too deep, or not valid), or an escaped line break (\n, \t, \r) that the decoder left because
+	// document that could not be opened (too deep, or not valid), or a JSON escape (\n, \t, \r, \", \uXXXX) that the decoder left because
 	// the text was written out twice, is masked with its escapes written out, so that a line break is a boundary for the patterns.
 	// If the masker finds nothing in the written-out text, the text stays as it was.
 	done := make([]bool, len(ws.Texts))
@@ -129,19 +129,22 @@ func maskJSON(ctx context.Context, m Masker, s string, depth int) (out string, f
 
 var errKeysCollide = errors.New("two keys mask to the same text")
 
-// writeOut is the text a masker sees for a decoded string or key: a JSON document that is not opened, and a text with an escaped line
-// break, have their escapes written out (see unescapeAll). Any other text is returned as it is.
+// writeOut is the text a masker sees for a decoded string or key: a JSON document that is not opened, and a text that holds a JSON escape,
+// have their escapes written out (see unescapeAll). Any other text is returned as it is.
 func writeOut(s string) (string, error) {
-	if looksLikeJSON(s) || hasEscapedBreak(s) {
+	if looksLikeJSON(s) || hasEscape(s) {
 		return unescapeAll(s)
 	}
 	return s, nil
 }
 
-// hasEscapedBreak says whether s holds the two characters \n, \t or \r.
-func hasEscapedBreak(s string) bool {
-	return strings.Contains(s, `\n`) || strings.Contains(s, `\t`) || strings.Contains(s, `\r`)
-}
+// jsonEscape is a JSON escape: \n \t \r \" \/ \b \f, or \u and four hexadecimal digits. A text that holds one after the decoder has run is
+// written out twice (a log line that a tool returns as a JSON string): a pattern that starts at a word boundary misses a value that follows
+// one of these (\n, \u000a) and a quoted value (\"password\": \"x\").
+var jsonEscape = regexp.MustCompile(`\\(?:[ntr"/bf]|u[0-9a-fA-F]{4})`)
+
+// hasEscape says whether s holds a JSON escape.
+func hasEscape(s string) bool { return jsonEscape.MatchString(s) }
 
 // maxUnescapeRounds is how many times unescapeAll writes out the escapes of a text. Each level of a document inside a string doubles its
 // backslashes, so a text that needs more than this many rounds is not a document anyone wrote by hand.

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -142,5 +143,20 @@ func TestConfigMapKeysWithoutAnyReadAreNotFresh(t *testing.T) {
 	c.Load(context.Background())
 	if c.Fresh() {
 		t.Fatal("fresh although the ConfigMap was never read")
+	}
+}
+
+// The age of the keys is measured on the monotonic clock: the time kept from a read has a monotonic reading, so a step of the wall clock
+// (NTP, a resumed VM) cannot make old keys look new. A test clock has no such reading, so this checks that the real one keeps it.
+func TestConfigMapKeysAgeUsesTheMonotonicClock(t *testing.T) {
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: PubKeysConfigMap, Namespace: "ambit-system"}, Data: map[string]string{"salt": base64.StdEncoding.EncodeToString([]byte("salty"))}}
+	c := &ConfigMapKeys{Client: fake.NewSimpleClientset(cm), Namespace: "ambit-system"} // no test clock: time.Now()
+	c.Load(context.Background())
+	last := c.lastOK.Load()
+	if last == nil || !strings.Contains(last.String(), "m=") {
+		t.Fatalf("the time of the last read has no monotonic reading: %v", last)
+	}
+	if !c.Fresh() {
+		t.Fatal("not fresh right after a read")
 	}
 }

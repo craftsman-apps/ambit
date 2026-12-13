@@ -331,3 +331,31 @@ func TestMaskingVeryLongEscapedTexts(t *testing.T) {
 		t.Error("a text that needs more than 32 rounds of unescaping was stored")
 	}
 }
+
+// A text that was written out twice holds \uXXXX and \" as well as \n: a value after them is found too.
+func TestMaskingFindsAValueAfterOtherEscapesThatTheDecoderLeft(t *testing.T) {
+	for name, c := range map[string]struct{ in, gone string }{
+		"card after \\u000a":           {`{"o":"log\\u000a4111111111111111"}`, "4111111111111111"},
+		"card after \\u0009":           {`{"o":"log\\u00094111111111111111"}`, "4111111111111111"},
+		"cloud key after \\u000a":      {`{"o":"x\\u000aAKIAIOSFODNN7EXAMPLE"}`, "AKIAIOSFODNN7EXAMPLE"},
+		"national id (US)":             {`{"o":"id\\u000a123-45-6789"}`, "123-45-6789"},
+		"national id (KR)":             {`{"o":"id\\u000a900101-1234567"}`, "1234567"},
+		"bearer token":                 {`{"o":"x\\u000aBearer abcdefghijklmnopqrstuvwxyz"}`, "abcdefghijklmnopqrstuvwxyz"},
+		"email after a no-break space": {`{"o":"mail\\u00a0john@example.com"}`, "john@example.com"},
+		"password in a quoted log":     {`{"o":"log: {\\\"password\\\": \\\"hunter2hunter2\\\"} done"}`, "hunter2hunter2"},
+		"api key in a quoted log":      {`{"o":"cfg api_key=\\\"abcd1234efgh5678\\\""}`, "abcd1234efgh5678"},
+		"card in a key":                {`{"x\\u000a4111111111111111":1}`, "4111111111111111"},
+		"escaped slash":                {`{"o":"x\\/AKIAIOSFODNN7EXAMPLE"}`, "AKIAIOSFODNN7EXAMPLE"},
+	} {
+		got, n, err := capture.MaskText(context.Background(), realMasker, c.in)
+		if err != nil || n == 0 || strings.Contains(got, c.gone) || !json.Valid([]byte(got)) {
+			t.Errorf("%s: %s (%d, %v)", name, got, n, err)
+		}
+	}
+	// No escape, or nothing to find: the text stays as it was.
+	for _, in := range []string{`{"o":"a plain log line"}`, `{"o":"quoted \\\"word\\\" and \\u00e9 only"}`, `{"o":"C:\\new\\table"}`} {
+		if got, n, err := capture.MaskText(context.Background(), realMasker, in); err != nil || n != 0 || got != in {
+			t.Errorf("%s: got %q, %d, %v", in, got, n, err)
+		}
+	}
+}

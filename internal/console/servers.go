@@ -917,6 +917,15 @@ func (c *Catalog) decide(w http.ResponseWriter, r *http.Request, s Session, q *v
 	return true
 }
 
+// approvalRefusal is the reason a request cannot be approved as it is written, or nil. The request itself cannot be changed
+// (its spec is fixed), so the way on is a new request.
+func approvalRefusal(q *v1.ServerRequest) *fieldError {
+	if v1.ServerNameRefused(q.Spec.ServerName, q.Spec.Server) {
+		return badField("serverName", "The server name %q ends in -proxy or -headless. A server that runs from an image and speaks streamable-http or sse cannot have such a name: its Services would be named like those of another server. Deny this request, and ask the requester to make a new request under another name.", q.Spec.ServerName)
+	}
+	return nil
+}
+
 func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Session) {
 	var in DecisionInput
 	if !decodeInto(w, r, &in) {
@@ -929,6 +938,12 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 	}
 	q, ok := c.pending(w, r, s, AppApproveRefused)
 	if !ok {
+		return
+	}
+	// The rules of the request form, again: a request made before an upgrade, or with kubectl, never met them.
+	if fe := approvalRefusal(q); fe != nil {
+		c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, fe.Msg), q)
+		writeFieldErr(w, fe)
 		return
 	}
 	srv := &v1.Server{

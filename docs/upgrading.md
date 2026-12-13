@@ -111,6 +111,10 @@ changed.
 
 `helm rollback` to 0.8.0 works and loses nothing.
 
+## To the release where a capture window counts 32 bytes for each row (0.8.1)
+
+Nothing to do. `capture.maxBytesPerWindow` counts the sealed bytes of a window and a fixed cost for each row. Before 0.8.1 the cost was 128 bytes for each row; it is 32 bytes now, which is close to what a row takes on disk (about 29 bytes, see [Performance](performance.md#storage-per-call)). **Windows that exist at the upgrade stop later:** the console counts the rows that are stored again with the new cost, so a window that was close to its limit counts less now and runs on until it reaches the limit by the new count. With the same limit, a window takes about a third more calls and disk before it stops (it stopped at about 73 percent of the limit by disk use before; it stops at about 100 percent now). If your disk was sized to the old stop point, lower `capture.maxBytesPerWindow` by the same share.
+
 ## To the release with a stricter access-log base (0.8.1)
 
 This only matters if you changed the ConfigMap `ambit-access-log-base` yourself. The chart writes it; `ambit-controller` reads it and writes the access-log policies from it.

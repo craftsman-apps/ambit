@@ -119,6 +119,9 @@ type CaptureProof2 struct {
 type ErasedAnswer struct {
 	At string `json:"at,omitempty"`
 	By string `json:"by,omitempty"`
+	// Unfinished is true while the erasure was started and not finished (the console stopped in the middle of it): the console finishes the capture
+	// part at its next start. Read-only; absent (false) for an erasure that is done.
+	Unfinished bool `json:"unfinished,omitempty"`
 }
 
 func rfc(t time.Time) string {
@@ -305,7 +308,7 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 			RetentionHours: set.Retention.Hours(), MaxRetentionHours: set.MaxRetention.Hours(), MaxWindowHours: set.MaxWindow.Hours(), MaxActiveWindows: set.MaxActive,
 			MaxItemKB: 256, HourItems: cc.hourItems(), GrantMinutes: int(GrantDuration.Minutes()), FreshSeconds: int(StepUpWindow.Seconds()), FileSteps: cc.fileSteps(), FileMB: int(cc.fileBytes() >> 20)}}
 		for _, e := range erased {
-			o.Erased = append(o.Erased, ErasedAnswer{At: rfc(e.At), By: e.Actor})
+			o.Erased = append(o.Erased, ErasedAnswer{At: rfc(e.At), By: e.Actor, Unfinished: e.Unfinished})
 		}
 		var next time.Time
 		for _, v := range views {

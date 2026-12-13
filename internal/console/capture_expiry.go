@@ -45,6 +45,8 @@ type CaptureProof struct {
 	RowsAfter  uint64
 	// Downloads is how many downloads of the window's content were recorded (rows-deleted).
 	Downloads uint64
+	// Detail is a plain sentence for the auditor (the column detail of the audit table); it is not copied to otel_logs.
+	Detail string
 }
 
 // CaptureStore is the part of ClickHouse that the expiry and the erasure use. The console reads and deletes there; ambit-capture cannot.
@@ -81,17 +83,36 @@ func expiresAt(w *v1.CaptureWindow, margin time.Duration) time.Time {
 }
 
 // Run expires windows every minute until ctx ends.
+//
+// A pass that fails (for example the CaptureWindow CRD is missing because ambit-crds was not upgraded first) is tried again after a
+// longer wait each time, up to 5 minutes, and logged the first time and at the longest wait, like the window sweep; the first success starts over.
 func (e *CaptureExpiry) Run(ctx context.Context) {
+	failed := 0
 	for {
+		wait := time.Minute
 		if err := e.Once(ctx); err != nil {
-			slog.Error("capture expiry", "err", err)
+			var logIt bool
+			failed++
+			wait, logIt = expiryRetry(failed)
+			if logIt {
+				slog.Error("capture expiry", "err", err, "retry in", wait)
+			}
+		} else {
+			failed = 0
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(time.Minute):
+		case <-time.After(wait):
 		}
 	}
+}
+
+// expiryRetry is the wait after the failed-th failure in a row (1 is the first): at least the normal minute, doubling from the window sweep's
+// 5 seconds, up to 5 minutes. Only the first failure and the longest wait are logged.
+func expiryRetry(failed int) (wait time.Duration, logIt bool) {
+	wait = max(time.Minute, captureRetry(failed-1))
+	return wait, failed == 1 || wait == 5*time.Minute
 }
 
 // Once expires every window that is due.
@@ -279,12 +300,17 @@ type ErasedPerson struct {
 	SubjectHash string // hex, as in the ConfigMap key erased.<hash>
 	Actor       string // the admin who erased
 	At          time.Time
+	// Unfinished: in EraseRecords, the newest erase-started record has no erased record after it. In ErasedPeople, the console has a note in the
+	// ConfigMap of an erasure that it started and did not finish (the console stopped in the middle of it).
+	Unfinished bool
 }
 
-// EraseRecords returns the newest erase-started record of each person, by hex subject hash. The audit rows expire with
-// evidence.retention; the erased mark in the ConfigMap does not, so ErasedPeople starts from the marks.
+// EraseRecords returns the newest erase-started record of each person, by hex subject hash, and whether an erased record came after it. The
+// audit rows expire with evidence.retention; the erased mark in the ConfigMap does not, so ErasedPeople starts from the marks.
 func (s ClickHouseCaptureStore) EraseRecords(ctx context.Context) (map[string]ErasedPerson, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT hex(subject_hash), argMax(actor, time), max(time) FROM "+capture.AuditTable+" WHERE action = ? GROUP BY subject_hash", ProofEraseStarted)
+	rows, err := s.DB.QueryContext(ctx, "SELECT hex(subject_hash), argMaxIf(actor, time, action = ?), maxIf(time, action = ?) AS started, maxIf(time, action = ?) AS finished "+
+		"FROM "+capture.AuditTable+" WHERE action IN (?, ?) GROUP BY subject_hash HAVING countIf(action = ?) > 0",
+		ProofEraseStarted, ProofEraseStarted, ProofErased, ProofEraseStarted, ProofErased, ProofEraseStarted)
 	if err != nil {
 		return nil, err
 	}
@@ -292,13 +318,22 @@ func (s ClickHouseCaptureStore) EraseRecords(ctx context.Context) (map[string]Er
 	out := map[string]ErasedPerson{}
 	for rows.Next() {
 		var p ErasedPerson
-		if err := rows.Scan(&p.SubjectHash, &p.Actor, &p.At); err != nil {
+		var finished time.Time
+		if err := rows.Scan(&p.SubjectHash, &p.Actor, &p.At, &finished); err != nil {
 			return nil, err
 		}
 		p.SubjectHash = strings.ToLower(p.SubjectHash)
+		p.Unfinished = p.At.After(finished) && p.SubjectHash != noSubjectHash
 		out[p.SubjectHash] = p
 	}
 	return out, rows.Err()
+}
+
+// Ready says whether the capture audit table exists (the console makes it when capture is first turned on).
+func (s ClickHouseCaptureStore) Ready(ctx context.Context) (bool, error) {
+	var n uint64
+	err := s.row(ctx, &n, "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = ?", capture.AuditTable)
+	return n > 0, err
 }
 
 // eraseRecords is what ErasedPeople needs of the audit table.
@@ -308,9 +343,15 @@ type eraseRecords interface {
 
 // ErasedPeople lists the people with a permanent erased mark, for the start form and the window page, oldest first. The date and the admin
 // come from the erase-started record while it still exists; when the record has expired, At is zero and Actor is empty (show
-// "erased, date unknown"). A person whose erase-started was written but whose mark was not is not listed.
+// "erased, date unknown"). A person whose erasure the console started and did not finish (its note in the ConfigMap) is listed with
+// Unfinished set. The list starts from the ConfigMap, which only the console writes: a row of the audit table that has no mark and no note
+// is not an erasure and is not listed.
 func ErasedPeople(ctx context.Context, keys *CaptureKeys, records eraseRecords) ([]ErasedPerson, error) {
 	marks, err := keys.ErasedMarks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	notes, err := keys.ErasingMarks(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -320,12 +361,22 @@ func ErasedPeople(ctx context.Context, keys *CaptureKeys, records eraseRecords) 
 		slog.Warn("capture: the records of the erasures could not be read; the erased people are listed without a date", "err", err)
 		recs = nil
 	}
-	out := make([]ErasedPerson, 0, len(marks))
-	for _, h := range marks {
+	unfinished := make(map[string]bool, len(notes))
+	for _, h := range notes {
+		unfinished[h] = true
+	}
+	seen := make(map[string]bool, len(marks)+len(notes))
+	out := make([]ErasedPerson, 0, len(marks)+len(notes))
+	for _, h := range append(append([]string{}, marks...), notes...) {
+		if seen[h] {
+			continue
+		}
+		seen[h] = true
 		p, ok := recs[h]
 		if !ok {
 			p = ErasedPerson{SubjectHash: h}
 		}
+		p.Unfinished = unfinished[h]
 		out = append(out, p)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
@@ -333,9 +384,9 @@ func ErasedPeople(ctx context.Context, keys *CaptureKeys, records eraseRecords) 
 }
 
 func (s ClickHouseCaptureStore) InsertProof(ctx context.Context, p CaptureProof) error {
-	_, err := s.DB.ExecContext(ctx, "INSERT INTO "+capture.AuditTable+" (time, actor, actor_roles, action, `window`, subject_hash, case_ref, rows_before, rows_after, downloads, reason) "+
-		"VALUES (?, ?, ?, ?, ?, unhex(?), ?, ?, ?, ?, ?)", p.Time.UTC(), p.Actor, proofRole(p.Actor), p.Action, p.Window, padHash(p.SubjectHash), p.Reason, p.RowsBefore, p.RowsAfter,
-		uint32(p.Downloads), "")
+	_, err := s.DB.ExecContext(ctx, "INSERT INTO "+capture.AuditTable+" (time, actor, actor_roles, action, `window`, subject_hash, case_ref, rows_before, rows_after, downloads, reason, detail) "+
+		"VALUES (?, ?, ?, ?, ?, unhex(?), ?, ?, ?, ?, ?, ?)", p.Time.UTC(), p.Actor, proofRole(p.Actor), p.Action, p.Window, padHash(p.SubjectHash), p.Reason, p.RowsBefore, p.RowsAfter,
+		uint32(p.Downloads), "", p.Detail)
 	if err != nil {
 		return fmt.Errorf("write the %s record: %w", p.Action, err)
 	}
@@ -352,7 +403,7 @@ func proofRole(actor string) string {
 // padHash is the subject hash for unhex: 32 hex characters, or 32 zeros when there is none (the column is FixedString(16)).
 func padHash(h string) string {
 	if h == "" {
-		return "00000000000000000000000000000000"
+		return noSubjectHash
 	}
 	return h
 }
@@ -363,7 +414,10 @@ func (s ClickHouseCaptureStore) CountRows(ctx context.Context, window string) (u
 	return n, err
 }
 
-// DeleteRows drops the partitions of the window (one for each day), and deletes what is left (nothing is expected).
+// DeleteRows drops the partitions of the window (one for each day), and deletes what is left. ClickHouse refuses DROP PARTITION for a
+// partition over max_partition_size_to_drop (50 GB by default; a window can hold up to 1 TiB). A refused drop is tried again with the limit set to 0 for
+// the statement (a query setting since ClickHouse 23.12). A drop that is refused anyway (an older server, or a profile that forbids the setting) is not the
+// end: the rows that are left are deleted with the synchronous ALTER ... DELETE, which has no size limit (it rewrites the parts, so it is slower).
 func (s ClickHouseCaptureStore) DeleteRows(ctx context.Context, window string) error {
 	rows, err := s.DB.QueryContext(ctx, "SELECT DISTINCT partition_id FROM system.parts WHERE database = currentDatabase() AND `table` = ? AND active AND startsWith(partition, ?)",
 		capture.CaptureTable, "('"+window+"',")
@@ -383,16 +437,22 @@ func (s ClickHouseCaptureStore) DeleteRows(ctx context.Context, window string) e
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	var dropErrs []error
 	for _, id := range ids { // a partition ID is a hash in hex: it holds no quote
-		if _, err := s.DB.ExecContext(ctx, "ALTER TABLE "+capture.CaptureTable+" DROP PARTITION ID '"+id+"'"); err != nil {
-			return fmt.Errorf("drop the partition of window %s: %w", window, err)
+		// The plain statement first: a profile that fixes the setting would refuse the second one for every partition.
+		drop := "ALTER TABLE " + capture.CaptureTable + " DROP PARTITION ID '" + id + "'"
+		if _, err := s.DB.ExecContext(ctx, drop); err != nil {
+			if _, err2 := s.DB.ExecContext(ctx, drop+" SETTINGS max_partition_size_to_drop = 0"); err2 != nil {
+				slog.Warn("capture: a partition of the window could not be dropped; its rows are deleted instead", "window", window, "partition", id, "err", err2)
+				dropErrs = append(dropErrs, fmt.Errorf("drop the partition of window %s: %w", window, errors.Join(err, err2)))
+			}
 		}
 	}
 	if n, err := s.CountRows(ctx, window); err != nil || n == 0 {
 		return err
 	}
 	if _, err := s.DB.ExecContext(ctx, "ALTER TABLE "+capture.CaptureTable+" DELETE WHERE `window` = ? SETTINGS mutations_sync = 2", window); err != nil {
-		return fmt.Errorf("delete the rows of window %s: %w", window, err)
+		return errors.Join(append(dropErrs, fmt.Errorf("delete the rows of window %s: %w", window, err))...)
 	}
 	return nil
 }

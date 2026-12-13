@@ -9,6 +9,7 @@ import (
 
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -150,5 +151,33 @@ func TestBaseDroppedKeysAreLoggedOncePerChange(t *testing.T) {
 	}
 	if n := lines(); n != 2 {
 		t.Fatalf("after a second change the line was written %d times in total, want 2", n)
+	}
+}
+
+// A policy that an older controller wrote from a base with a tracing block (0.6.0 to 0.8.0) loses the block at the first pass of the new
+// controller: it applies the policy without the key, and the key was owned by the same field manager.
+func TestBaseTracingBlockOfAnOlderPolicyIsRemovedByThePass(t *testing.T) {
+	g := newAttachRig(t, "ambit-base-tracing-older")
+	g.r.Capture.Enabled = false
+	var base corev1.ConfigMap
+	if err := envClient.Get(t.Context(), client.ObjectKey{Namespace: g.ns, Name: AccessLogBase}, &base); err != nil {
+		t.Fatal(err)
+	}
+	p, err := accessLogPolicy(&base, "enforce", "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedField(p.Object, map[string]any{"backendRef": map[string]any{"name": "other-collector", "port": int64(4317)}, "randomSampling": "true"}, "spec", "frontend", "tracing"); err != nil {
+		t.Fatal(err)
+	}
+	if err := envClient.Patch(t.Context(), p, client.Apply, fieldOwner, client.ForceOwnership); err != nil {
+		t.Fatal(err)
+	}
+	if tr := tracingOf(t.Context(), t, g.ns, AccessLogPolicy); len(tr) == 0 {
+		t.Fatal("the older policy was not written with a tracing block")
+	}
+	reconcileCapture(t, g.r)
+	if tr := tracingOf(t.Context(), t, g.ns, AccessLogPolicy); len(tr) != 0 {
+		t.Errorf("the tracing block of the older policy is still there after a pass: %v", tr)
 	}
 }

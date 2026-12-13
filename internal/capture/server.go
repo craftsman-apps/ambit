@@ -53,10 +53,30 @@ func LimitsFor(memoryLimitMiB int) Limits {
 // textCost is what a text costs while it waits and while it is masked. The masker decodes it into a tree (maskJSON): a string is held
 // about 3 times (the tree, the list of texts, the masked copy), and every element of an array or object, most of all a number, about 160
 // bytes more (the value, its box, the closure that puts a masked text back, and the entries of two lists). So an array of one-digit
-// numbers costs about 85 times its size. A comma is counted wherever it is, also in a string: the estimate may be too high, not too low.
+// numbers costs about 85 times its size. A comma, a [ and a { are counted wherever they are, also in a string (a deep array of one
+// element has no comma): the estimate may be too high, not too low.
 func textCost(s string) int64 {
-	return 4*int64(len(s)) + 160*int64(strings.Count(s, ","))
+	return 4*int64(len(s)) + 160*int64(strings.Count(s, ",")+strings.Count(s, "[")+strings.Count(s, "{"))
 }
+
+// callOverhead is what a call costs besides its texts: the span, its attributes and the list of windows. A span with no text still
+// waits in the queue, so it is counted.
+const callOverhead = 1024
+
+func callCost(c Call) int64 {
+	n := int64(callOverhead)
+	for _, g := range c.Groups {
+		n += int64(len(g)) + 16
+	}
+	for _, f := range c.Fields {
+		n += textCost(f.Text)
+	}
+	return n
+}
+
+// InsertTimeout is how long one write to ClickHouse may take. The write starts after the last check of the keys (fence), which accepts keys
+// that are up to KeysMaxAge old: the two together stay under the 45 seconds that the console waits after an erasure.
+const InsertTimeout = 20 * time.Second
 
 // Server is the OTLP trace receiver. It answers an export at once and does the work behind it, so a slow masker or a ClickHouse that is
 // down never holds the gateway; what it cannot keep up with it drops and counts.
@@ -192,7 +212,7 @@ func (s *Server) Start(ctx context.Context) {
 	go func() { s.write(ctx); close(s.done) }()
 }
 
-// Close finishes the work that was accepted and writes it (the writer has 30 seconds per write), then returns. Call it after
+// Close finishes the work that was accepted and writes it (the writer has InsertTimeout per write), then returns. Call it after
 // grpc.Server.GracefulStop: nothing may be sent to the receiver after it.
 func (s *Server) Close() {
 	if !s.closed.CompareAndSwap(false, true) {
@@ -222,10 +242,7 @@ func (s *Server) Export(_ context.Context, req *collectortrace.ExportTraceServic
 					rejected++
 					continue
 				}
-				var size int64
-				for _, f := range c.Fields {
-					size += textCost(f.Text)
-				}
+				size := callCost(c)
 				if size > s.Limits.Texts { // refused, not decoded: it could never be held
 					s.Metrics.Dropped.WithLabelValues(TooLarge).Inc()
 					rejected++
@@ -379,13 +396,13 @@ func (s *Server) write(ctx context.Context) {
 		if len(batch) == 0 {
 			return
 		}
-		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), InsertTimeout)
 		err := s.Sink.Insert(wctx, batch)
 		cancel()
 		if err != nil {
 			slog.Error("capture: write failed; the rows are lost", "rows", len(batch), "err", err)
 			s.Metrics.WriteErrors.WithLabelValues().Inc()
-			batch = batch[:0]
+			batch = nil // not batch[:0]: the sealed rows must not stay reachable after their budget was given back
 			return
 		}
 		s.Processor.Commit(batch) // only now can a later prompt point to these messages
@@ -404,7 +421,7 @@ func (s *Server) write(ctx context.Context) {
 		for w, steps := range calls {
 			s.Metrics.Calls.WithLabelValues(w).Add(float64(len(steps)))
 		}
-		batch = batch[:0]
+		batch = nil
 	}
 	for {
 		select {

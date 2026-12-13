@@ -128,13 +128,14 @@ func (c *ConfigMapKeys) Run(ctx context.Context, every time.Duration) {
 func (c *ConfigMapKeys) Load(ctx context.Context) { c.refresh(ctx) }
 
 func (c *ConfigMapKeys) refresh(ctx context.Context) {
+	started := c.now() // the keys are as old as the start of the read: a slow answer does not make an old copy new
 	cm, err := c.Client.CoreV1().ConfigMaps(c.Namespace).Get(ctx, PubKeysConfigMap, metav1.GetOptions{})
 	if err != nil {
 		slog.Warn("capture: cannot read the public keys; the last ones are kept, and nothing is stored when they are older than 20 seconds", "err", err)
 		return
 	}
 	c.snap.Store(parseKeys(cm))
-	c.lastOK.Store(c.now().UnixNano())
+	c.lastOK.Store(started.UnixNano())
 }
 
 func parseKeys(cm *corev1.ConfigMap) *keySnapshot {

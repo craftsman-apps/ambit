@@ -66,7 +66,7 @@ func TestTextCostCountsTheDecodedTree(t *testing.T) {
 // exactly the budget is taken, and one byte more is not.
 func TestExportRefusesATextThatTheBudgetCannotHold(t *testing.T) {
 	masked := atomic.Int64{}
-	r := newRigLimits(t, Limits{Texts: 4096, Rows: 1 << 20, MaxMessage: 1 << 20, MaxExports: 4}, mwindow("w1", v1.CaptureScope{People: []string{"user01@acme.com"}}))
+	r := newRigLimits(t, Limits{Texts: callOverhead + 4096, Rows: 1 << 20, MaxMessage: 1 << 20, MaxExports: 4}, mwindow("w1", v1.CaptureScope{People: []string{"user01@acme.com"}}))
 	r.srv.Processor.Masker = Both{Personal: masker(func(s string) (string, int, error) { masked.Add(1); return s, 0, nil })}
 	in := t0.Add(time.Second)
 	send := func(id byte, text string) {
@@ -75,7 +75,7 @@ func TestExportRefusesATextThatTheBudgetCannotHold(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	send(1, `"`+strings.Repeat("a", 1022)+`"`) // 1024 bytes: 4096, exactly the budget
+	send(1, `"`+strings.Repeat("a", 1022)+`"`) // 1024 bytes: 4096 and the call, exactly the budget
 	r.waitRows(t, 1)
 	send(2, `"`+strings.Repeat("a", 1023)+`"`)        // one byte more
 	numbers := "[" + strings.Repeat("1,", 100) + "1]" // 203 bytes: far under the budget, over it as a tree
@@ -113,16 +113,18 @@ func TestExportEmptyTextCostsNothing(t *testing.T) {
 
 // Texts that do not fit next to the ones that wait are dropped as overloaded (they could fit later), and the bytes are given back.
 func TestExportOverloadGivesTheBytesBack(t *testing.T) {
-	r := newRigLimits(t, Limits{Texts: 10000, Rows: 1 << 20, MaxMessage: 1 << 20, MaxExports: 4}, mwindow("w1", v1.CaptureScope{People: []string{"user01@acme.com"}}))
-	r.srv.Processor.Masker = Both{Personal: masker(func(s string) (string, int, error) { time.Sleep(50 * time.Millisecond); return s, 0, nil })}
+	r := newRigLimits(t, Limits{Texts: 14000, Rows: 1 << 20, MaxMessage: 1 << 20, MaxExports: 4}, mwindow("w1", v1.CaptureScope{People: []string{"user01@acme.com"}}))
+	gate := make(chan struct{}) // the workers wait here until the whole export is admitted
+	r.srv.Processor.Masker = Both{Personal: masker(func(s string) (string, int, error) { <-gate; return s, 0, nil })}
 	in := t0.Add(time.Second)
 	var spans []*tracev1.Span
-	for i := 1; i <= 6; i++ { // 6 texts of 4 * 600 bytes: 4 fit
+	for i := 1; i <= 6; i++ { // 6 calls of 2400 + 1024: 4 fit
 		spans = append(spans, span(byte(i), in, str(WindowAttr, "w1"), str(AttrEmail, "user01@acme.com"), str(AttrCompletion, `"`+strings.Repeat("a", 598)+`"`)))
 	}
 	if _, err := r.client.Export(context.Background(), export(spans...)); err != nil {
 		t.Fatal(err)
 	}
+	close(gate)
 	if r.dropped("overloaded") != 2 {
 		t.Fatalf("overloaded = %v, want 2", r.dropped("overloaded"))
 	}

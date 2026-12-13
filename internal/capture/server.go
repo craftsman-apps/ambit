@@ -148,7 +148,7 @@ func (s *Server) GRPC(creds credentials.TransportCredentials) *grpc.Server {
 	// before its message is read when the receiver is busy.
 	s.defaults()
 	opts := []grpc.ServerOption{grpc.MaxRecvMsgSize(s.Limits.MaxMessage), grpc.MaxConcurrentStreams(8), grpc.InTapHandle(s.tap), grpc.StatsHandler(slotStats{}),
-		// A connection lives at most 10 minutes: a new one is checked against the CA as it is then (a client certificate is checked at the handshake only).
+		// A connection lives about 10 minutes (jitter and grace: up to 11.5): a new one is checked against the CA as it is then (a client certificate is checked at the handshake only).
 		grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionAge: 10 * time.Minute, MaxConnectionAgeGrace: 30 * time.Second})}
 	if creds != nil {
 		opts = append(opts, grpc.Creds(creds))
@@ -171,7 +171,10 @@ func (s *Server) busy() bool {
 
 // tap runs when an export starts, before its message is read. It refuses the export, so that nothing is read for it, when the
 // receiver is busy or already reads as many exports as its memory allows. The code is Unavailable, which an OTLP exporter may send again.
-func (s *Server) tap(ctx context.Context, _ *tap.Info) (context.Context, error) {
+func (s *Server) tap(ctx context.Context, info *tap.Info) (context.Context, error) {
+	if info.FullMethodName != collectortrace.TraceService_Export_FullMethodName { // the receiver has no other method: no place is taken for a call it cannot answer
+		return ctx, status.Error(codes.Unimplemented, "ambit-capture takes trace exports only")
+	}
 	if s.busy() {
 		s.Metrics.Refused.WithLabelValues("busy").Inc()
 		return ctx, status.Error(codes.Unavailable, "ambit-capture is busy")

@@ -10,8 +10,11 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	collectortrace "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	tracev1 "go.opentelemetry.io/proto/otlp/trace/v1"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/tap"
@@ -169,7 +172,7 @@ func TestReceiverReadsOnlyAsManyExportsAsItsMemoryAllows(t *testing.T) {
 		for stream := 0; stream < 8; stream++ {
 			ctx, cancel := context.WithCancel(context.Background())
 			cancels = append(cancels, cancel)
-			if _, err := srv.tap(ctx, &tap.Info{}); err != nil {
+			if _, err := srv.tap(ctx, &tap.Info{FullMethodName: collectortrace.TraceService_Export_FullMethodName}); err != nil {
 				if status.Code(err) != codes.Unavailable {
 					t.Fatalf("refused with %v", err)
 				}
@@ -194,7 +197,7 @@ func TestReceiverReadsOnlyAsManyExportsAsItsMemoryAllows(t *testing.T) {
 	if n := srv.exports.Load(); n != 0 {
 		t.Fatalf("%d exports still counted after all streams ended", n)
 	}
-	if _, err := srv.tap(context.Background(), &tap.Info{}); err != nil {
+	if _, err := srv.tap(context.Background(), &tap.Info{FullMethodName: collectortrace.TraceService_Export_FullMethodName}); err != nil {
 		t.Errorf("a place was not given back: %v", err)
 	}
 }
@@ -288,7 +291,7 @@ func TestExportSlotIsGivenBackWhenTheRPCEnds(t *testing.T) {
 	srv := &Server{Limits: Limits{Texts: 1 << 20, Rows: 1 << 20, MaxMessage: 1 << 20, MaxExports: 2}, Metrics: NewMetrics(prometheus.NewRegistry())}
 	var st slotStats
 	streamCtx, reset := context.WithCancel(context.Background())
-	ctx, err := srv.tap(streamCtx, &tap.Info{})
+	ctx, err := srv.tap(streamCtx, &tap.Info{FullMethodName: collectortrace.TraceService_Export_FullMethodName})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +312,7 @@ func TestExportSlotIsGivenBackWhenTheRPCEnds(t *testing.T) {
 
 	// A stream that ends before its RPC starts.
 	early, cancel := context.WithCancel(context.Background())
-	if _, err := srv.tap(early, &tap.Info{}); err != nil {
+	if _, err := srv.tap(early, &tap.Info{FullMethodName: collectortrace.TraceService_Export_FullMethodName}); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
@@ -319,4 +322,30 @@ func TestExportSlotIsGivenBackWhenTheRPCEnds(t *testing.T) {
 	if n := srv.exports.Load(); n != 0 {
 		t.Fatalf("exports = %d after a stream ended before its RPC, want 0", n)
 	}
+}
+
+// Calls to a method that the receiver does not have take no place: after many of them, a normal export is still accepted.
+func TestCallsToAnUnknownMethodTakeNoPlace(t *testing.T) {
+	r := newRigLimits(t, Limits{Texts: 1 << 24, Rows: 1 << 24, MaxMessage: 1 << 20, MaxExports: 2}, mwindow("w1", v1.CaptureScope{People: []string{"user01@acme.com"}}))
+	conn, err := grpc.NewClient(r.addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for i := 0; i < 10; i++ { // more than MaxExports
+		err := conn.Invoke(context.Background(), "/opentelemetry.proto.collector.logs.v1.LogsService/Export", &collectortrace.ExportTraceServiceRequest{}, &collectortrace.ExportTraceServiceResponse{})
+		if status.Code(err) != codes.Unimplemented {
+			t.Fatalf("call %d to an unknown method: %v", i, err)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := r.srv.exports.Load(); n != 0 {
+		t.Fatalf("exports = %d after calls to an unknown method, want 0", n)
+	}
+	for i := 1; i <= 3; i++ {
+		if _, err := r.client.Export(context.Background(), export(span(byte(i), t0.Add(time.Second), inScope...))); err != nil {
+			t.Fatalf("a normal export after the unknown calls: %v", err)
+		}
+	}
+	r.waitRows(t, 3)
 }

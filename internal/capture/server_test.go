@@ -57,6 +57,7 @@ type rig struct {
 	srv    *Server
 	sink   *memSink
 	client collectortrace.TraceServiceClient
+	addr   string
 	keys   fakeKeys
 	cancel context.CancelFunc
 }
@@ -87,7 +88,7 @@ func newRigLimits(t *testing.T, limits Limits, ws ...v1.CaptureWindow) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close(); g.Stop(); srv.Close(); cancel() })
-	return &rig{srv, sink, collectortrace.NewTraceServiceClient(conn), keys, cancel}
+	return &rig{srv, sink, collectortrace.NewTraceServiceClient(conn), lis.Addr().String(), keys, cancel}
 }
 
 func (r *rig) waitRows(t *testing.T, n int) []Row {

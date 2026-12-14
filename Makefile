@@ -2,7 +2,7 @@ NS ?= ambit-system
 CONTROLLER_GEN_VERSION ?= v0.22.0
 GATEWAY_API_VERSION ?= v1.7.0
 AGENTGATEWAY_VERSION ?= v1.8.1
-TOOLHIVE_VERSION ?= 0.51.4
+TOOLHIVE_VERSION ?= 0.79.1
 ARGOCD_CHART_VERSION ?= 10.9.4
 # API server and etcd binaries for the integration tests (controller-runtime envtest).
 ENVTEST_K8S_VERSION ?= 1.37.0
@@ -92,7 +92,8 @@ image:
 	docker build -t ambit-whoami:dev -f test/whoami/Dockerfile .  # test-only MCP server (step 5)
 	docker build -t ambit-tokenhash:dev -f test/tokenhash/Dockerfile .  # test-only MCP image server (step 5)
 	docker build -t ambit-oauthtest:dev -f test/oauthtest/Dockerfile .  # test-only identity provider and console API (step oauth)
-	kind load docker-image $(IMAGE) ambit-whoami:dev ambit-tokenhash:dev ambit-oauthtest:dev --name $(KIND_CLUSTER)
+	docker build -t ambit-stderrecho:dev -f test/stderrecho/Dockerfile .  # test-only stdio MCP server that writes its input to stderr (step stderr)
+	kind load docker-image $(IMAGE) ambit-whoami:dev ambit-tokenhash:dev ambit-oauthtest:dev ambit-stderrecho:dev --name $(KIND_CLUSTER)
 
 install: $(DEPS) install-crds
 	helm upgrade --install ambit-crds charts/ambit-crds -n $(NS) --create-namespace --wait
@@ -111,7 +112,7 @@ test-presidio:
 	  curl -sf http://127.0.0.1:$(PRESIDIO_PORT)/health >/dev/null && \
 	  AMBIT_PRESIDIO_TEST_URL=http://127.0.0.1:$(PRESIDIO_PORT) go test -count=1 -v -run TestPresidioRecall ./internal/guard'
 
-STEPS ?= 0 1 2 3 3b 3c 4a 4b 4c 4d 5 6 7 8 9 10 12 keys ext args fallback compress savings guardrec guard sa agents agentconn evidence fd platforms rotate refusal capture oauth
+STEPS ?= 0 1 2 3 3b 3c 4a 4b 4c 4d 5 6 7 8 9 10 12 keys ext args fallback compress savings guardrec guard sa agents agentconn stderr evidence fd platforms rotate refusal capture oauth
 # make test            -> every step; make test STEPS=3b -> one step (each sets up what it needs)
 test:
 	@for s in $(STEPS); do ./test/step$$s.sh $(NS) || exit 1; done

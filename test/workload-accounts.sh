@@ -22,7 +22,8 @@ MCP_IMG=ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad140
 AMBIT=${WA_AMBIT:-bin/ambit}
 G=ambitproject.dev
 fail() { echo "FAIL workload-accounts: $*" >&2
-  if [[ -n ${KUBECONFIG:-} ]]; then kubectl get pods -A >&2 || true; kubectl -n "$NS" get events --sort-by=.lastTimestamp 2>/dev/null | tail -n 25 >&2 || true; fi
+  if [[ -n ${KUBECONFIG:-} ]]; then kubectl get pods -A >&2 || true; kubectl -n "$NS" get events --sort-by=.lastTimestamp 2>/dev/null | tail -n 25 >&2 || true
+    kubectl -n "$NS" logs -l toolhive=true --all-containers --prefix --tail=15 >&2 2>/dev/null || true; fi
   exit 1; }
 pass() { echo "PASS: $*"; }
 CREATED=""
@@ -295,6 +296,44 @@ YAML
   local sas; sas=$(kubectl -n "$NS" get pods -o jsonpath='{range .items[*]}{.metadata.name}={.spec.serviceAccountName}{"\n"}{end}' | grep '^wa-time' || true)
   [[ -n $sas ]] && ! grep -qE '=(ambit-|toolhive-operator)' <<<"$sas" || fail "$t: the MCP server's pods run as $sas"
   pass "$t: an MCP server started (ToolHive made its workloads under the policies and the Pod Security level): $(tr '\n' ' ' <<<"$sas")"
+  # The rules of the Role that ToolHive's operator makes for the proxy account (ToolHive 0.79: it may get, watch and patch only its own StatefulSet,
+  # get, patch and delete only its two Services, read pods and attach to <server>-0; made at run time: a chart test cannot pin them): the
+  # list that `kubectl auth can-i --list` shows must equal the expected set, so a resource or a verb that a ToolHive release adds
+  # fails here (issue 822). The rights that every account has (self-review, discovery, and what Kubernetes itself grants to all
+  # service accounts, such as clustertrustbundles) are left out: they are the rows of the account `default`, which has no Role.
+  local want got base
+  rights() { # rights SERVICEACCOUNT: one row "resource{names}: verbs" for each rule that can-i --list shows
+    kubectl -n "$NS" auth can-i --list --as="system:serviceaccount:$NS:$1" | python3 -c '
+import re, sys
+rows = []
+for line in sys.stdin.read().splitlines()[1:]:
+    m = re.match(r"^(\S+)\s+\[(.*?)\]\s+\[(.*?)\]\s+\[(.*?)\]\s*$", line)  # a row without a resource column (a URL) starts with a blank
+    if not m:
+        continue
+    res, _, names, verbs = m.groups()
+    rows.append("%s%s: %s" % (res, "{" + names + "}" if names.strip() else "", ",".join(sorted(verbs.split()))))
+print("\n".join(rows))'
+  }
+  want=$'pods: get,list,watch\npods/attach{wa-time-0}: create,get\nservices{mcp-wa-time-headless}: delete,get,patch\nservices{mcp-wa-time}: delete,get,patch\nstatefulsets.apps{wa-time}: get,patch,watch'
+  base=$(rights default) || fail "$t: kubectl auth can-i --list failed for the account default"
+  got=$(rights wa-time-proxy-runner) || fail "$t: kubectl auth can-i --list failed for the proxy account"
+  got=$(grep -vxF -f <(echo "$base") <<<"$got" || true)
+  want=$(LC_ALL=C sort <<<"$want"); got=$(LC_ALL=C sort <<<"$got")
+  [[ $got == "$want" ]] || { echo "the proxy account's rights:" >&2; echo "$got" >&2; echo "expected:" >&2; echo "$want" >&2; fail "$t: the proxy account of an MCP server has other rights than expected (a ToolHive release changed its Role?)"; }
+  for r in "get secrets" "get configmaps" "create statefulsets" "create services" "create pods" "create pods --subresource=exec" "create rolebindings" "create serviceaccounts"; do
+    [[ $(kubectl -n "$NS" auth can-i $r --as="system:serviceaccount:$NS:wa-time-proxy-runner" 2>&1 || true) == no ]] || fail "$t: the proxy account, can-i $r, is not no"
+  done
+  pass "$t: the Role of the proxy account has exactly the rules that the policies assume (get, watch and patch of its own StatefulSet; get, patch and delete of its two Services; read of pods; attach to its pod), and no Secret, pod, exec or RBAC access"
+  # ToolHive 0.79 makes the StatefulSet and the Services itself (the operator); the proxy only patches them. A patch of its own
+  # StatefulSet is what the policy sees from the proxy, so a refused patch is shown with the Role of the proxy as it is.
+  refused "$t: the proxy account: patch its own StatefulSet to run as another account" "has to run as <server>-sa and may not have a PersistentVolumeClaim" as "$NS:wa-time-proxy-runner" -n "$NS" patch --dry-run=server statefulset wa-time --type=merge -p '{"spec":{"template":{"spec":{"serviceAccountName":"default"}}}}'
+  refused "$t: the proxy account: patch its own StatefulSet with a pod label of another workload" "may carry only the label app=<server>" as "$NS:wa-time-proxy-runner" -n "$NS" patch --dry-run=server statefulset wa-time --type=merge -p '{"spec":{"template":{"metadata":{"labels":{"example.com/x":"other"}}}}}'
+  # The policies must hold also when a release of ToolHive gives its proxy more rights: the checks below bind a wider Role to the account.
+  kubectl -n "$NS" apply -f - >/dev/null <<YAML
+{apiVersion: rbac.authorization.k8s.io/v1, kind: Role, metadata: {name: wa-px-wide}, rules: [{apiGroups: [apps], resources: [statefulsets], verbs: [create, delete, get, list, patch, update, watch]}, {apiGroups: [""], resources: [services], verbs: [create, delete, get, list, patch, update, watch]}, {apiGroups: [""], resources: [pods/attach], verbs: [create, get]}, {apiGroups: [""], resources: [pods], verbs: [get, list, watch]}]}
+---
+{apiVersion: rbac.authorization.k8s.io/v1, kind: RoleBinding, metadata: {name: wa-px-wide}, roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: wa-px-wide}, subjects: [{kind: ServiceAccount, name: wa-time-proxy-runner, namespace: $NS}]}
+YAML
   # The account that ToolHive made for this server's proxy may not make a workload that runs as another component's account.
   # (the proxy policy refuses it as well: either message is a refusal by Ambit's policies)
   refused "$t: the proxy account of the MCP server: StatefulSet as ambit-controller" "ValidatingAdmissionPolicy 'ambit-" as "$NS:wa-time-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time ambit-controller)"
@@ -320,33 +359,6 @@ YAML
   refused "$t: the proxy account: delete the StatefulSet of another workload" "$nm" as "$px" -n "$NS" delete --dry-run=server statefulset wa-ps-victim
   kubectl -n "$NS" delete statefulset wa-ps-victim --ignore-not-found >/dev/null
   pass "$t: the proxy account of the MCP server can make nothing but its own StatefulSet and Services (another name, another account, a PersistentVolumeClaim, pod labels and annotations, Service spec, attach, delete: refused)"
-  # The rules of the Role that ToolHive's operator makes for the proxy account (made at run time: a chart test cannot pin them): the
-  # list that `kubectl auth can-i --list` shows must equal the expected set, so a resource or a verb that a ToolHive release adds
-  # fails here (issue 822). The rights that every account has (self-review, discovery, and what Kubernetes itself grants to all
-  # service accounts, such as clustertrustbundles) are left out: they are the rows of the account `default`, which has no Role.
-  local want got base
-  rights() { # rights SERVICEACCOUNT: one row "resource{names}: verbs" for each rule that can-i --list shows
-    kubectl -n "$NS" auth can-i --list --as="system:serviceaccount:$NS:$1" | python3 -c '
-import re, sys
-rows = []
-for line in sys.stdin.read().splitlines()[1:]:
-    m = re.match(r"^(\S+)\s+\[(.*?)\]\s+\[(.*?)\]\s+\[(.*?)\]\s*$", line)  # a row without a resource column (a URL) starts with a blank
-    if not m:
-        continue
-    res, _, names, verbs = m.groups()
-    rows.append("%s%s: %s" % (res, "{" + names + "}" if names.strip() else "", ",".join(sorted(verbs.split()))))
-print("\n".join(rows))'
-  }
-  want=$'configmaps: get,list,watch\npods: get,list,watch\npods/attach: create,get\npods/log: get\nservices: create,delete,get,list,patch,update,watch\nstatefulsets.apps: create,delete,get,list,patch,update,watch'
-  base=$(rights default) || fail "$t: kubectl auth can-i --list failed for the account default"
-  got=$(rights wa-time-proxy-runner) || fail "$t: kubectl auth can-i --list failed for the proxy account"
-  got=$(grep -vxF -f <(echo "$base") <<<"$got" || true)
-  want=$(LC_ALL=C sort <<<"$want"); got=$(LC_ALL=C sort <<<"$got")
-  [[ $got == "$want" ]] || { echo "the proxy account's rights:" >&2; echo "$got" >&2; echo "expected:" >&2; echo "$want" >&2; fail "$t: the proxy account of an MCP server has other rights than expected (a ToolHive release changed its Role?)"; }
-  for r in "get secrets" "create pods" "create pods --subresource=exec" "create rolebindings" "create serviceaccounts"; do
-    [[ $(kubectl -n "$NS" auth can-i $r --as="system:serviceaccount:$NS:wa-time-proxy-runner" 2>&1 || true) == no ]] || fail "$t: the proxy account, can-i $r, is not no"
-  done
-  pass "$t: the Role of the proxy account has exactly the rules that the policies assume (statefulsets and services; read of pods, pod logs and ConfigMaps; attach), and no Secret, pod, exec or RBAC access"
   kubectl -n "$NS" delete server.$G wa-time --ignore-not-found >/dev/null
 
   # A server that is not stdio (ToolHive makes the two Services) and a server with a Secret key (spec.secrets): the real workloads pass the policies.
@@ -360,6 +372,7 @@ print("\n".join(rows))'
 YAML
   wait_for 300 '[[ $(kubectl -n "$NS" get mcpserver wa-sec -o jsonpath="{.status.phase}") == Ready ]]' || { kubectl -n "$NS" get mcpserver wa-sec -o yaml >&2 || true; fail "$t: the MCP server with a Secret key did not become Ready"; }
   [[ $(kubectl -n "$NS" get sts wa-sec -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="WA_TOKEN")].valueFrom.secretKeyRef.name}') == wa-sec-token ]] || fail "$t: the StatefulSet of wa-sec does not take its Secret key from wa-sec-token"
+  kubectl -n "$NS" create rolebinding wa-px-wide-sec --role=wa-px-wide --serviceaccount="$NS:wa-sec-proxy-runner" >/dev/null   # the wide Role again: the policy, not the Role, is what the checks below show
   local sk="may take only the Secret keys that its MCPServer names" sx="$NS:wa-sec-proxy-runner"
   local sts_env='s|containers: \[{ name: c,|containers: [{ name: c, env: [{ name: X, valueFrom: { secretKeyRef: { name: wa-sec-other, key: k } } }],|'
   refused "$t: the proxy account of wa-sec: a Secret key that its MCPServer does not name" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed "$sts_env")"
@@ -369,11 +382,27 @@ YAML
   refused "$t: the proxy account of wa-sec: all keys of a Secret" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed 's|containers: \[{ name: c,|containers: [{ name: c, envFrom: [{ secretRef: { name: wa-sec-token } }],|')"
   refused "$t: the proxy account of wa-sec: a Secret volume" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, secret: { secretName: wa-sec-token } }], containers:|')"
   refused "$t: the proxy account of wa-sec: a CSI volume" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, csi: { driver: secrets-store.csi.k8s.io } }], containers:|')"
+  # ToolHive 0.79: the operator makes the StatefulSet (0 replicas) first and the proxy patches the pod template in; the patch is what policy 6 sees.
+  refused "$t: the proxy account of wa-sec: patch its real StatefulSet to take a Secret key that its MCPServer does not name" "$sk" as "$sx" -n "$NS" patch --dry-run=server statefulset wa-sec --type=strategic -p '{"spec":{"template":{"spec":{"containers":[{"name":"mcp","env":[{"name":"X","valueFrom":{"secretKeyRef":{"name":"wa-sec-other","key":"k"}}}]}]}}}}'
   pass "$t: an MCP server with a Secret key (spec.secrets) starts; its proxy account may take no other Secret key, no envFrom, no Secret, CSI or NFS volume"
+  # A server that names a Secret of Ambit: the operator's StatefulSet may carry the reference, but it has 0 replicas, and the proxy's patch that would start a
+  # pod is refused by the policies. So the StatefulSet exists, no pod runs, and the MCPServer does not become Ready.
+  kubectl apply -n "$NS" -f - >/dev/null <<YAML
+{apiVersion: toolhive.stacklok.dev/v1beta1, kind: MCPServer, metadata: {name: wa-own}, spec: {image: $MCP_IMG, transport: stdio, secrets: [{name: ambit-console-keys, key: token, targetEnvName: WA_TOKEN}]}}
+YAML
+  wait_for 120 'kubectl -n "$NS" get sts/wa-own' || fail "$t: ToolHive did not make the StatefulSet of the server that names a Secret of Ambit"
+  [[ $(kubectl -n "$NS" get sts wa-own -o jsonpath='{.spec.replicas}') == 0 ]] || fail "$t: the StatefulSet of wa-own has replicas other than 0 before any proxy patch"
+  sleep 60
+  [[ -z $(kubectl -n "$NS" get pod wa-own-0 -o name 2>/dev/null) ]] || fail "$t: a pod wa-own-0 runs for a server that names a Secret of Ambit"
+  [[ $(kubectl -n "$NS" get sts wa-own -o jsonpath='{.spec.replicas}') == 0 ]] || fail "$t: the StatefulSet of wa-own was scaled up"
+  [[ $(kubectl -n "$NS" get mcpserver wa-own -o jsonpath='{.status.phase}') != Ready ]] || fail "$t: the MCPServer that names a Secret of Ambit is Ready"
+  pass "$t: an MCP server that names a Secret of Ambit: its StatefulSet has 0 replicas, no pod runs after 60 seconds, the MCPServer is not Ready"
+  kubectl -n "$NS" delete mcpserver wa-own --ignore-not-found >/dev/null
   kubectl -n "$NS" delete mcpserver wa-http wa-sec --ignore-not-found >/dev/null
+  kubectl -n "$NS" delete rolebinding wa-px-wide wa-px-wide-sec --ignore-not-found >/dev/null; kubectl -n "$NS" delete role wa-px-wide --ignore-not-found >/dev/null
   kubectl -n "$NS" delete secret wa-sec-token --ignore-not-found >/dev/null
   # Issue 868: the restart of every workload below must not meet a StatefulSet of a server that was just deleted.
-  servers_gone "$t" 'wa-time|wa-http|wa-sec'
+  servers_gone "$t" 'wa-time|wa-http|wa-sec|wa-own'
 
   # The LLM router: a ModelRouter of type LLM makes the controller scale ambit-router up; without one it goes back to 0.
   if kubectl -n "$NS" get deploy ambit-router >/dev/null 2>&1; then

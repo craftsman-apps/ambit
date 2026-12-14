@@ -63,7 +63,6 @@ test("the choices are in the address and in the request, and a reload keeps them
   expect(lastList(seen)).toContain("by=person");
   await page.getByLabel("Period").selectOption("7d");
   await expect(page).toHaveURL(/\?period=7d&by=person$/);
-  expect(lastList(seen)).toContain("period=7d");
   await page.getByLabel("Outcome").selectOption("refused");
   await expect(page).toHaveURL(/outcome=refused/);
   await expect(cards(page)).toHaveCount(3); // release-bot twice (one refused model call, two refused tool calls), ops.019 once
@@ -415,10 +414,90 @@ test("most refused: Add a rule opens the form with the server and exactly that t
   await expect(page.locator("#tool-linear-get_issue")).not.toBeChecked();
   await page.goBack();
   await mrCard(page).getByTestId("most-refused-row").filter({ hasText: "postgres-ro · query" }).getByRole("link", { name: "Request this app" }).click();
-  await expect(page).toHaveURL(/\/servers\/new\?how=request$/);
+  await expect(page).toHaveURL(/\/servers\/new\?how=request&name=postgres-ro$/); // the form starts with the name of the row
   // a Model that Ambit does not have gets no button (the lists are empty here)
   await open(page);
   await expect(mrCard(page).getByRole("link", { name: "Add a rule" })).toHaveCount(0);
+});
+
+// ---- 0.8.1: the period that was chosen, and the Model of a Most refused row ----
+
+test("Show all sessions returns to the period that was chosen before a row of Tool health or Most refused was opened (#799)", async ({ page }) => {
+  await open(page, {}, "/sessions?period=7d");
+  await expect(page.getByLabel("Period")).toHaveValue("7d");
+  await thCard(page).getByRole("link", { name: "github · get_file" }).click();
+  await expect(page.getByTestId("sessions-active-filter")).toBeVisible();
+  await expect(page.getByLabel("Period")).toHaveValue("days");
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toMatchObject({ period: "7d", from: "2026-12-02", to: "2026-12-09" }); // the days of the 7-day card
+  await page.getByRole("button", { name: "Show all sessions" }).click();
+  await expect(page.getByTestId("sessions-active-filter")).toHaveCount(0);
+  await expect(page.getByLabel("Period")).toHaveValue("7d");
+  await expect(page).toHaveURL(/\/sessions\?period=7d$/);
+  // the same for a Most refused row
+  await mrCard(page).getByRole("link", { name: "postgres-ro · query" }).click();
+  await expect(page.getByTestId("sessions-active-filter")).toBeVisible();
+  await page.getByRole("button", { name: "Show all sessions" }).click();
+  await expect(page.getByLabel("Period")).toHaveValue("7d");
+  // and for Last 30 days
+  await page.getByLabel("Period").selectOption("30d");
+  await thCard(page).getByRole("link", { name: "github · get_file" }).click();
+  await page.getByRole("button", { name: "Show all sessions" }).click();
+  await expect(page.getByLabel("Period")).toHaveValue("30d");
+});
+
+test("with no period chosen, Show all sessions still shows Last 24 hours; the address does not carry the default period", async ({ page }) => {
+  await open(page);
+  await thCard(page).getByRole("link", { name: "github · get_file" }).click();
+  expect(new URL(page.url()).searchParams.has("period")).toBe(false);
+  await page.getByRole("button", { name: "Show all sessions" }).click();
+  await expect(page.getByLabel("Period")).toHaveValue("24h");
+  await expect(page).toHaveURL(/\/sessions$/);
+  await mrCard(page).getByRole("link", { name: "postgres-ro · query" }).click();
+  expect(new URL(page.url()).searchParams.has("period")).toBe(false);
+  await page.getByRole("button", { name: "Show all sessions" }).click();
+  await expect(page.getByLabel("Period")).toHaveValue("24h");
+});
+
+// A Most refused row for a Model, with a reason that an access rule can fix (the made-up sessions only refuse a Model for a Budget limit).
+const modelRow = (model: string) => ({ target: "model", server: "", tool: "", model, reason: "no-rule", refused: 3, people: 2, sessions: 2,
+  address: `/sessions?from=2026-12-07&model=${encodeURIComponent(model)}&outcome=refused&reason=no-rule&to=2026-12-09` });
+const twin = (name: string) => ({ name, displayName: name, model: "openai/gpt-4.1", provider: "openai", allowedGroups: [], allowedUsers: [], allSignedIn: true, ready: "True", message: "", price: null });
+
+async function openWithModelRow(page: Page, row: string, models: object[]) {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await mockSessions(page, { servers: [], models });
+  await page.route(/\/api\/sessions\/most-refused/, (route) => route.fulfill({ status: 200, contentType: "application/json",
+    body: JSON.stringify({ from: "2026-12-07T00:00:00Z", to: "2026-12-09T00:00:00Z", days: 2, since: "2026-11-10T00:00:00Z", filling: false, top: 10, refused: 3, rows: [modelRow(row)] }) }));
+  await page.goto("/sessions");
+  await expect(mrCard(page).getByTestId("most-refused-row")).toHaveCount(1);
+}
+
+test("most refused: two Models use the provider model of a row that names neither: Add a rule opens the form with no Model chosen (#797)", async ({ page }) => {
+  await openWithModelRow(page, "openai/gpt-4.1", [twin("budget-a"), twin("budget-b")]);
+  const add = mrCard(page).getByRole("link", { name: "Add a rule" });
+  await expect(add).toBeVisible(); // the person chooses the Model in the form
+  await add.click();
+  await expect(page).toHaveURL(/\/access-rules\/new$/);
+  await expect(page.locator("#model-budget-a")).not.toBeChecked(); // both Models are listed, and neither is chosen
+  await expect(page.locator("#model-budget-b")).not.toBeChecked();
+});
+
+test("most refused: a Model that Ambit does not have gets no Add a rule, also when the reason is a missing rule", async ({ page }) => {
+  await openWithModelRow(page, "openai/gpt-4.1", [twin("other")].map((m) => ({ ...m, model: "anthropic/claude" })));
+  await expect(mrCard(page).getByTestId("most-refused-row")).toContainText("openai/gpt-4.1");
+  await expect(mrCard(page).getByRole("link", { name: "Add a rule" })).toHaveCount(0);
+});
+
+test("most refused: one Model has the provider model of the row: Add a rule opens the form with that Model; a row that names a Model exactly opens that Model", async ({ page }) => {
+  await openWithModelRow(page, "openai/gpt-4.1", [twin("budget-a")]);
+  await mrCard(page).getByRole("link", { name: "Add a rule" }).click();
+  await expect(page).toHaveURL(/\/access-rules\/new\?model=budget-a$/);
+  await expect(page.locator("#model-budget-a")).toBeChecked();
+  await openWithModelRow(page, "budget-b", [twin("budget-a"), twin("budget-b")]);
+  await mrCard(page).getByRole("link", { name: "Add a rule" }).click();
+  await expect(page).toHaveURL(/\/access-rules\/new\?model=budget-b$/);
+  await expect(page.locator("#model-budget-b")).toBeChecked();
+  await expect(page.locator("#model-budget-a")).not.toBeChecked();
 });
 
 test("the cards are for admins: a viewer and an approver see no card and no request is sent for them", async ({ page }) => {

@@ -23,6 +23,12 @@ const (
 
 func serversFixture(t *testing.T) (http.Handler, client.Client, *Auth) {
 	t.Helper()
+	return serversFixtureOwn(t, nil)
+}
+
+// serversFixtureOwn is serversFixture with the Secret names that the install's values give to Ambit's own Secrets.
+func serversFixtureOwn(t *testing.T, ownSecrets []string) (http.Handler, client.Client, *Auth) {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := v1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -36,7 +42,7 @@ func serversFixture(t *testing.T) (http.Handler, client.Client, *Auth) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(timeSrv, engTime).
 		WithStatusSubresource(&v1.Model{}, &v1.AccessRule{}, &v1.Server{}, &v1.ServerRequest{}).Build()
 	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: NewSessionStore()}
-	return NewServer(auth, testSPA, LoginOptions{}, &Catalog{Client: c, Namespace: testNS}), c, auth
+	return NewServer(auth, testSPA, LoginOptions{}, &Catalog{Client: c, Namespace: testNS, OwnSecrets: ownSecrets}), c, auth
 }
 
 func user(a *Auth, email, role string, groups ...string) *http.Cookie {
@@ -116,6 +122,50 @@ func TestApprovalNeverCarriesTheFrontDoorSetting(t *testing.T) {
 	}
 	if srv.Spec.FrontDoor != nil {
 		t.Fatalf("the approved server is on the front door: %+v", srv.Spec.FrontDoor)
+	}
+}
+
+// A request made before the upgrade, or with kubectl, never met the name rule of the form: the approval checks it again,
+// names the field, and says how to ask again. A stdio server may have such a name (it has no Services), and a normal name passes.
+func TestApprovalChecksTheServerNameRuleAgain(t *testing.T) {
+	h, c, a := serversFixture(t)
+	user11 := user(a, "user11@example.com", RoleApprover)
+	for _, tc := range []struct {
+		name, transport string
+		refused         bool
+	}{
+		{"crm-proxy", "streamable-http", true},
+		{"crm-headless", "streamable-http", true},
+		{"wiki-proxy", "sse", true},
+		{"wiki-headless", "sse", true},
+		{"jobs-proxy", "stdio", false},
+		{"crm", "streamable-http", false},
+		{"wiki", "sse", false},
+	} {
+		q := &v1.ServerRequest{ObjectMeta: metav1.ObjectMeta{Name: tc.name + "-abc", Namespace: testNS},
+			Spec: v1.ServerRequestSpec{ServerName: tc.name, RequestedBy: "user01@example.com", Server: v1.ServerSpec{Image: echoDigest, Transport: tc.transport}}}
+		if err := c.Create(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
+		r := do(t, h, "POST", "/api/server-requests/"+q.Name+"/approve", user11, DecisionInput{})
+		var srv v1.Server
+		exists := c.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: tc.name}, &srv) == nil
+		if !tc.refused {
+			if r.Code != 200 || !exists {
+				t.Errorf("%s (%s): approve %d %s, server exists %v", tc.name, tc.transport, r.Code, r.Body, exists)
+			}
+			continue
+		}
+		body := decodeAs[map[string]string](t, r.Body.String())
+		if r.Code != http.StatusBadRequest || body["field"] != "serverName" || !strings.Contains(body["error"], "-proxy or -headless") || !strings.Contains(body["error"], "under another name") {
+			t.Errorf("%s (%s): approve %d %s, want a refusal for the field serverName with the hint", tc.name, tc.transport, r.Code, r.Body)
+		}
+		if exists {
+			t.Errorf("%s (%s): the server was created", tc.name, tc.transport)
+		}
+		if err := c.Get(t.Context(), client.ObjectKeyFromObject(q), q); err != nil || q.Status.Decision != "" {
+			t.Errorf("%s: the refused request has a decision: %v %+v", tc.name, err, q.Status)
+		}
 	}
 }
 

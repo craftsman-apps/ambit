@@ -109,6 +109,7 @@ spec:
               valueFrom: { fieldRef: { fieldPath: metadata.name } }
             - name: AMBIT_NAMESPACE
               valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            - { name: AMBIT_OWN_SECRETS, value: {{ include "ambit.ownSecrets" . | quote }} }
             {{- if .Values.console.caBundleSecret }}
             # Go reads every directory in SSL_CERT_DIR: system CAs plus the extra one.
             - { name: SSL_CERT_DIR, value: "/etc/ssl/certs:/etc/ambit/ca" }

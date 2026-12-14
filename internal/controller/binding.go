@@ -37,6 +37,27 @@ func BindServers(servers []v1.Server, conns []v1.Connection) ([]v1.Server, map[s
 	return kept, refused
 }
 
+// ReasonSecretRefused is the Ready reason of a Server whose environment takes a value from one of Ambit's own Secrets.
+const ReasonSecretRefused = "SecretRefused"
+
+// RefuseOwnSecrets drops every image Server whose environment takes a value from one of Ambit's own Secrets (v1.OwnSecretRefused;
+// configured are the names that the install's values give to them), and says why in its Ready condition. The Secret's value is
+// never read, and the message has only its name. A refused Server has no MCPServer and no network policy (the deletions of the
+// reconciler remove the ones it had).
+func RefuseOwnSecrets(servers []v1.Server, configured []string) ([]v1.Server, map[string]metav1.Condition) {
+	var kept []v1.Server
+	refused := map[string]metav1.Condition{}
+	for _, s := range servers {
+		if variable, secret, found := v1.ServerOwnSecret(s.Spec, configured); found {
+			refused[s.Name] = cond(metav1.ConditionFalse, ReasonSecretRefused,
+				"the environment variable "+variable+" takes its value from the Secret "+secret+", which Ambit uses itself, so this server does not run. Copy the value into a Secret with another name and set spec.env to that Secret")
+			continue
+		}
+		kept = append(kept, s)
+	}
+	return kept, refused
+}
+
 // BrokerPath is the extAuth path for one per-user server: destination-checked for a bound Connection.
 func BrokerPath(s v1.Server, bound bool) string {
 	if !bound {

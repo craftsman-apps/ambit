@@ -597,7 +597,7 @@ d=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='NetworkPolicy' 
 r=d['spec']['ingress']
 assert r==[{'from':[{'podSelector':{'matchLabels':{'gateway.networking.k8s.io/gateway-name':'ambit'}}}],'ports':[{'port':8081}]}], r  # no port 8080 rule without the front door, none open to all pods" <<<"$dflt" || { echo "FAIL chart: the ratelimit network policy opens only port 8081, to the gateway pods, without the front door"; exit 1; }
 ! grep -q '/json: the public front door' <<<"$dflt" || { echo "FAIL chart: the ratelimit Service publishes port 8080 only with the front door"; exit 1; }
-! grep -q 'ambit-public' <<<"$dflt" || { echo "FAIL chart: nothing of the front door is rendered by default"; exit 1; }
+! grep -v 'ambit-public-session-key' <<<"$dflt" | grep -q 'ambit-public' || { echo "FAIL chart: nothing of the front door is rendered by default"; exit 1; }
 ! grep -q 'ambit.ingress' <<<"$dflt" || { echo "FAIL chart: no ambit.ingress attribute without the front door"; exit 1; }
 ! grep -q -- '--public-gateway' <<<"$dflt" || { echo "FAIL chart: no controller flag without the front door"; exit 1; }
 fd=$(fdt) || { echo "FAIL chart: the front door values must render"; exit 1; }
@@ -1126,12 +1126,17 @@ assert var('ambit-mcpserver-proxy-accounts','svcType')=='object.spec.?type.orVal
 assert var('ambit-mcpserver-proxy-accounts','svcExternalIPs')=='has(object.spec.externalIPs)'
 assert var('ambit-mcpserver-proxy-accounts','newMetas')=='request.operation == \"DELETE\" ? [] : [object.spec.template.metadata]'
 assert var('ambit-mcpserver-proxy-accounts','podMetas')=='variables.newMetas + (request.operation == \"CREATE\" ? [] : [oldObject.spec.template.metadata])'
-assert [v['expression'] for v in x['validations']]==[
+own=[v for v in x['validations'] if v['message']=='the StatefulSet of an MCP server may not use a Secret that Ambit uses itself']
+assert len(own)==1 and all(t in own[0]['expression'] for t in ['variables.allContainers','secretKeyRef','secretRef','imagePullSecrets','v.secret','s.secret','variables.ownNames','variables.ownPrefixes']), own
+assert var('ambit-mcpserver-proxy-accounts','allContainers')=='variables.podSpec.containers + variables.podSpec.?initContainers.orValue([])'
+assert var('ambit-mcpserver-proxy-accounts','ownPrefixes').startswith('[\"ambit-capture-\"') and 'ambit-console-keys' in var('ambit-mcpserver-proxy-accounts','ownNames')
+assert [v['expression'] for v in x['validations'] if v is not own[0]]==[
  '!variables.proxy || request.kind.kind == \"PodAttachOptions\" || variables.target.metadata.name in (request.kind.kind == \"Service\" ? [\"mcp-\" + variables.server, \"mcp-\" + variables.server + \"-headless\"] : [variables.server])',
  '!variables.proxy || request.kind.kind != \"Service\" || (!variables.server.endsWith(\"-proxy\") && !variables.server.endsWith(\"-headless\"))',
  '!variables.proxy || request.kind.kind != \"PodAttachOptions\" || (request.name.startsWith(variables.server + \"-\") && request.name.substring(size(variables.server) + 1).matches(\"^[0-9]+$\"))',
  '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || (variables.podSpec.?serviceAccountName.orValue(\"\") == variables.server + \"-sa\" && size(variables.claimTemplates) == 0 && !variables.podSpec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) || has(v.ephemeral)))',
  '!variables.proxy || request.kind.kind != \"StatefulSet\" || variables.podMetas.all(m, m.?labels.orValue({}).all(k, k == \"app\" || k == \"toolhive\" || k.startsWith(\"toolhive-\")) && m.?labels.orValue({})[?\"app\"].orValue(\"\") == variables.server) && variables.newMetas.all(m, m.?annotations.orValue({}).all(k, k in [\"kubectl.kubernetes.io/restartedAt\", \"toolhive.stacklok.dev/mcpserver-generation\"]))',
+ '!variables.proxy || request.kind.kind != \"StatefulSet\" || variables.newMetas.all(m, m.?labels.orValue({})[?\"toolhive\"].orValue(\"\") == \"true\")',
  '!variables.proxy || request.kind.kind != \"Service\" || request.operation == \"DELETE\" || (variables.svcSelector == {\"app\": variables.server} && !variables.svcExternalIPs && variables.svcType in [\"ClusterIP\", \"NodePort\"])',
  '!variables.proxy || request.kind.kind != \"Service\" || ((request.operation == \"CREATE\" || oldObject.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)) && (request.operation == \"DELETE\" || object.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)))'], x['validations']
 assert bnd['ambit-mcpserver-proxy-accounts']['matchResources']==bnd['ambit-component-accounts']['matchResources']

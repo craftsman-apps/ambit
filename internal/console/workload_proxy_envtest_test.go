@@ -108,6 +108,7 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		msgAttach = "may attach only to the pods of its own StatefulSet"
 		msgSuffix = "may not make Services for a server whose name ends in -proxy or -headless"
 		msgSecret = "may take only the Secret keys that its MCPServer names"
+		msgOwn    = "may not use a Secret that Ambit uses itself"
 	)
 	refused := func(err error, msg string) bool { return err != nil && strings.Contains(err.Error(), msg) }
 	sts := func(ns, name, account string, volumes ...corev1.Volume) *appsv1.StatefulSet {
@@ -235,6 +236,33 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 			t.Errorf("%s must be refused, got %v", what, err)
 		}
 	}
+	// The new pod template has to carry toolhive=true (the network policies of the MCP servers select it); the old one is judged as before.
+	const msgToolhive = "has to carry the label toolhive=true"
+	for what, x := range map[string]*appsv1.StatefulSet{
+		"a pod template without toolhive": podCase(func(x *appsv1.StatefulSet) { delete(x.Spec.Template.Labels, "toolhive") }),
+		"toolhive=false":                  podCase(func(x *appsv1.StatefulSet) { x.Spec.Template.Labels["toolhive"] = "false" }),
+		"toolhive=yes":                    podCase(func(x *appsv1.StatefulSet) { x.Spec.Template.Labels["toolhive"] = "yes" }),
+	} {
+		if _, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, x, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, msgToolhive) {
+			t.Errorf("%s must be refused on update, got %v", what, err)
+		}
+	}
+	noLabel := sts(admNS, "nolabel", "nolabel-sa")
+	delete(noLabel.Spec.Template.Labels, "toolhive")
+	if _, err := admClient(t, cfg, "system:serviceaccount:"+admNS+":nolabel-proxy-runner", "").AppsV1().StatefulSets(admNS).Create(ctx, noLabel, metav1.CreateOptions{DryRun: []string{"All"}}); !refused(err, msgToolhive) {
+		t.Errorf("a new StatefulSet without toolhive=true must be refused, got %v", err)
+	}
+	// A StatefulSet made before without the label (by an admin) is not locked: the proxy may change it to one that has the label.
+	oldNoLabel := sts(admNS, "oldlabel", "oldlabel-sa")
+	delete(oldNoLabel.Spec.Template.Labels, "toolhive")
+	must(admin.Create(ctx, oldNoLabel))
+	oldProxy := admClient(t, cfg, "system:serviceaccount:"+admNS+":oldlabel-proxy-runner", "")
+	if _, err := oldProxy.AppsV1().StatefulSets(admNS).Update(ctx, oldNoLabel, metav1.UpdateOptions{DryRun: []string{"All"}}); !refused(err, msgToolhive) {
+		t.Errorf("an update that keeps the template without toolhive=true must be refused, got %v", err)
+	}
+	if _, err := oldProxy.AppsV1().StatefulSets(admNS).Update(ctx, sts(admNS, "oldlabel", "oldlabel-sa"), metav1.UpdateOptions{}); err != nil {
+		t.Errorf("an update of an old template to one with toolhive=true must be accepted, got %v", err)
+	}
 	other2 := sts(admNS, "app2", "app2-sa")
 	other2.Spec.Selector.MatchLabels = map[string]string{"app": "ambit-clickhouse"}
 	other2.Spec.Template.Labels["app"] = "ambit-clickhouse"
@@ -347,12 +375,8 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		"another key of the Secret that the MCPServer names": secretCase(func(p *corev1.PodSpec) {
 			p.Containers[0].Env = []corev1.EnvVar{secretRef("demo-token", "other-key")}
 		}),
-		"a Secret key of Ambit": secretCase(func(p *corev1.PodSpec) { p.Containers[0].Env = []corev1.EnvVar{secretRef("ambit-console-keys", "k")} }),
 		"all keys of a Secret": secretCase(func(p *corev1.PodSpec) {
 			p.Containers[0].EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "demo-token"}}}}
-		}),
-		"a Secret key in an init container": secretCase(func(p *corev1.PodSpec) {
-			p.InitContainers = []corev1.Container{{Name: "init", Image: "x", Env: []corev1.EnvVar{secretRef("ambit-console-keys", "k")}}}
 		}),
 		"a Secret volume": secretCase(func(p *corev1.PodSpec) {
 			p.Volumes = []corev1.Volume{volume("s", corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "demo-token"}})}
@@ -372,12 +396,60 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 			t.Errorf("%s must be refused, got %v", what, err)
 		}
 	}
-	// A server whose MCPServer does not exist yet is not limited by the Secrets policy (a missing parameter is allowed); policy 5 still applies.
+	// A Secret that Ambit uses itself: refused by policy 5 also when the MCPServer does not exist yet (policy 6 allows a missing
+	// parameter), and when it does (then either policy may give the message).
 	ghost := admClient(t, cfg, "system:serviceaccount:"+admNS+":ghost-proxy-runner", "")
-	ghostSts := sts(admNS, "ghost", "ghost-sa")
-	ghostSts.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{secretRef("ambit-console-keys", "k")}
-	if _, err := ghost.AppsV1().StatefulSets(admNS).Create(ctx, ghostSts, metav1.CreateOptions{DryRun: []string{"All"}}); err != nil {
-		t.Errorf("a proxy whose MCPServer does not exist is not limited by the Secrets policy: %v", err)
+	ownCase := func(f func(*corev1.PodSpec)) *appsv1.StatefulSet {
+		x := sts(admNS, "ghost", "ghost-sa")
+		f(&x.Spec.Template.Spec)
+		return x
+	}
+	for what, x := range map[string]*appsv1.StatefulSet{
+		"a Secret key of Ambit": ownCase(func(p *corev1.PodSpec) { p.Containers[0].Env = []corev1.EnvVar{secretRef("ambit-console-keys", "k")} }),
+		"a Secret key of a name that Ambit makes with a prefix": ownCase(func(p *corev1.PodSpec) {
+			p.Containers[0].Env = []corev1.EnvVar{secretRef("ambit-llm-openai", "k")}
+		}),
+		"a Secret key in an init container": ownCase(func(p *corev1.PodSpec) {
+			p.InitContainers = []corev1.Container{{Name: "init", Image: "x", Env: []corev1.EnvVar{secretRef("ambit-dex-config", "k")}}}
+		}),
+		"all keys of a Secret of Ambit": ownCase(func(p *corev1.PodSpec) {
+			p.Containers[0].EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "ambit-conn-crm"}}}}
+		}),
+		"a volume of a Secret of Ambit": ownCase(func(p *corev1.PodSpec) {
+			p.Volumes = []corev1.Volume{volume("s", corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "kgateway-xds-cert"}})}
+		}),
+		"a projected volume of a Secret of Ambit": ownCase(func(p *corev1.PodSpec) {
+			p.Volumes = []corev1.Volume{volume("s", corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "ambit-session-key"}}}}}})}
+		}),
+		"an image pull Secret of Ambit": ownCase(func(p *corev1.PodSpec) {
+			p.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "sh.helm.release.v1.ambit.v1"}}
+		}),
+	} {
+		if _, err := ghost.AppsV1().StatefulSets(admNS).Create(ctx, x, metav1.CreateOptions{DryRun: []string{"All"}}); !refused(err, msgOwn) {
+			t.Errorf("%s must be refused by policy 5 when the MCPServer does not exist, got %v", what, err)
+		}
+	}
+	for what, x := range map[string]*appsv1.StatefulSet{
+		"a Secret key of a normal name": ownCase(func(p *corev1.PodSpec) { p.Containers[0].Env = []corev1.EnvVar{secretRef("customer-token", "token")} }),
+		// not on the list: Ambit's names start with ambit-capture-, ambit-conn-, and so on, not with ambit-customer-
+		"a Secret key of a name that starts with ambit- and is not on the list": ownCase(func(p *corev1.PodSpec) {
+			p.Containers[0].Env = []corev1.EnvVar{secretRef("ambit-customer-mcp", "token")}
+		}),
+	} {
+		if _, err := ghost.AppsV1().StatefulSets(admNS).Create(ctx, x, metav1.CreateOptions{DryRun: []string{"All"}}); err != nil {
+			t.Errorf("%s: a proxy whose MCPServer does not exist is not limited by the Secrets policy: %v", what, err)
+		}
+	}
+	for what, x := range map[string]*appsv1.StatefulSet{
+		"a Secret key of Ambit": secretCase(func(p *corev1.PodSpec) { p.Containers[0].Env = []corev1.EnvVar{secretRef("ambit-console-keys", "k")} }),
+		"a Secret key of Ambit in an init container": secretCase(func(p *corev1.PodSpec) {
+			p.InitContainers = []corev1.Container{{Name: "init", Image: "x", Env: []corev1.EnvVar{secretRef("ambit-console-keys", "k")}}}
+		}),
+	} {
+		_, err := proxy.AppsV1().StatefulSets(admNS).Update(ctx, x, metav1.UpdateOptions{DryRun: []string{"All"}})
+		if !refused(err, msgSecret) && !refused(err, msgOwn) {
+			t.Errorf("%s must be refused, got %v", what, err)
+		}
 	}
 
 	// Other objects: another name, another account, no account, a PersistentVolumeClaim volume.

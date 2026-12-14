@@ -64,6 +64,9 @@ refused() { local what=$1 msg=$2 out; shift 2
 allowed() { local what=$1 out; shift; out=$("$@" 2>&1) || fail "$what: it was refused: $out"; }
 wait_for() { local n=$1; shift; for _ in $(seq 1 "$n"); do if eval "$@" >/dev/null 2>&1; then return 0; fi; sleep 1; done; return 1; }
 
+# toolhive_workload: the same, with the pod label toolhive=true that ToolHive sets (the proxy account policy requires it, so a test of
+# another rule of the proxy account has to carry it).
+toolhive_workload() { workload "$@" | sed 's|metadata: { labels: { app: \([a-z-]*\) } }|metadata: { labels: { app: \1, toolhive: "true" } }|'; }
 # workload KIND NAME SERVICEACCOUNT: a manifest that starts no pod (no replicas, parallelism 0, suspended, or no node matches).
 workload() {
   local kind=$1 name=$2 sa=$3
@@ -318,11 +321,14 @@ YAML
   wait_for 300 '[[ $(kubectl -n "$NS" get mcpserver wa-sec -o jsonpath="{.status.phase}") == Ready ]]' || { kubectl -n "$NS" get mcpserver wa-sec -o yaml >&2 || true; fail "$t: the MCP server with a Secret key did not become Ready"; }
   [[ $(kubectl -n "$NS" get sts wa-sec -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="WA_TOKEN")].valueFrom.secretKeyRef.name}') == wa-sec-token ]] || fail "$t: the StatefulSet of wa-sec does not take its Secret key from wa-sec-token"
   local sk="may take only the Secret keys that its MCPServer names" sx="$NS:wa-sec-proxy-runner"
-  local sts_env='s|containers: \[{ name: c,|containers: [{ name: c, env: [{ name: X, valueFrom: { secretKeyRef: { name: ambit-console-keys, key: k } } }],|'
-  refused "$t: the proxy account of wa-sec: a Secret key that its MCPServer does not name" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-sec wa-sec-sa | sed "$sts_env")"
-  refused "$t: the proxy account of wa-sec: all keys of a Secret" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-sec wa-sec-sa | sed 's|containers: \[{ name: c,|containers: [{ name: c, envFrom: [{ secretRef: { name: wa-sec-token } }],|')"
-  refused "$t: the proxy account of wa-sec: a Secret volume" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, secret: { secretName: wa-sec-token } }], containers:|')"
-  refused "$t: the proxy account of wa-sec: a CSI volume" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, csi: { driver: secrets-store.csi.k8s.io } }], containers:|')"
+  local sts_env='s|containers: \[{ name: c,|containers: [{ name: c, env: [{ name: X, valueFrom: { secretKeyRef: { name: wa-sec-other, key: k } } }],|'
+  refused "$t: the proxy account of wa-sec: a Secret key that its MCPServer does not name" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed "$sts_env")"
+  # Policy 5 (a Secret of Ambit) and policy 6 (a Secret key that the MCPServer does not name) both refuse this; the API server reports one
+  # of them. test/chart.sh and the envtest in internal/console check the message of policy 5 on its own.
+  refused "$t: the proxy account of wa-sec: a Secret of Ambit" "denied request" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed "${sts_env//wa-sec-other/ambit-console-keys}")"
+  refused "$t: the proxy account of wa-sec: all keys of a Secret" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed 's|containers: \[{ name: c,|containers: [{ name: c, envFrom: [{ secretRef: { name: wa-sec-token } }],|')"
+  refused "$t: the proxy account of wa-sec: a Secret volume" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, secret: { secretName: wa-sec-token } }], containers:|')"
+  refused "$t: the proxy account of wa-sec: a CSI volume" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, csi: { driver: secrets-store.csi.k8s.io } }], containers:|')"
   pass "$t: an MCP server with a Secret key (spec.secrets) starts; its proxy account may take no other Secret key, no envFrom, no Secret, CSI or NFS volume"
   kubectl -n "$NS" delete mcpserver wa-http wa-sec --ignore-not-found >/dev/null
   kubectl -n "$NS" delete secret wa-sec-token --ignore-not-found >/dev/null

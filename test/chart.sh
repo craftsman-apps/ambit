@@ -304,6 +304,9 @@ helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set
   uv run --no-project --with pyyaml python -c "import sys,yaml
 b=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name']=='ambit-sa-token-secrets'][0]['spec']
 assert b['matchResources']['namespaceSelector']['matchExpressions'][0]['values']==['ambit-system','ambit-system-grants','th2'], b" || { echo "FAIL chart: token Secrets policy must cover the ToolHive operator's namespaces"; exit 1; }
+# mcp.enabled must be a boolean: Helm switches the ToolHive subchart on for any other value, where the scope refusal would not see it.
+! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json mcp.enabled=0 --set toolhive-operator.operator.rbac.scope=cluster >/dev/null 2>&1 || { echo "FAIL chart: mcp.enabled=0 (not a boolean) must be refused"; exit 1; }
+! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json 'mcp.enabled=""' >/dev/null 2>&1 || { echo "FAIL chart: mcp.enabled=\"\" (not a boolean) must be refused"; exit 1; }
 for v in cluster null; do
   msg=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set mcp.enabled=true --set toolhive-operator.operator.rbac.scope=$v 2>&1) && { echo "FAIL chart: toolhive-operator.operator.rbac.scope=$v must be refused"; exit 1; }
   grep -qF 'toolhive-operator.operator.rbac.scope' <<<"$msg" && grep -qF 'Set toolhive-operator.operator.rbac.scope=namespace' <<<"$msg" || { echo "FAIL chart: the refusal of scope=$v must name the value and the fix"; exit 1; }
@@ -1259,6 +1262,15 @@ for d in docs:
       for x in right(r): rights.setdefault(d['metadata']['name'],set()).add(x)
 # the agentgateway controller and the ToolHive operator make the accounts of the gateways and MCP servers they start; nothing else here may
 assert rights=={'agentgateway-ambit-system-deployer':{'serviceaccounts create'},'toolhive-operator-manager-role':{'serviceaccounts create'}}, rights
+# every binding points at a Role or ClusterRole of this render (not at cluster-admin, admin, edit or system:*), no role is aggregated,
+# and the roles that the ToolHive subchart renders are these two
+roles={(d['kind'],d['metadata']['name']) for d in docs if d['kind'] in ('Role','ClusterRole')}
+for d in docs:
+  if d['kind'] in ('RoleBinding','ClusterRoleBinding'): assert (d['roleRef']['kind'],d['roleRef']['name']) in roles, ('binding to a role outside the render', d['metadata']['name'], d['roleRef'])
+  if d['kind'] in ('Role','ClusterRole'):
+    assert 'aggregationRule' not in d, ('aggregated role', d['metadata']['name'])
+    assert not [k for k in d['metadata'].get('labels',{}) if k.startswith('rbac.authorization.k8s.io/aggregate-to-')], ('role that joins an aggregate', d['metadata']['name'])
+assert {r for r in roles if r[1].startswith('toolhive-')}=={('ClusterRole','toolhive-operator-manager-role'),('Role','toolhive-operator-leader-election-role')}, sorted(r for r in roles if r[1].startswith('toolhive-'))
 th=sorted((','.join(sorted(r['apiGroups'])),','.join(sorted(r['resources'])),','.join(sorted(r['verbs']))) for d in docs if d['kind']=='ClusterRole' and d['metadata']['name']=='toolhive-operator-manager-role' for r in d['rules'] if not r.get('resourceNames') and not r.get('nonResourceURLs'))
 assert th==sorted(PIN) and sum(1 for d in docs if d['kind']=='ClusterRole' and d['metadata']['name']=='toolhive-operator-manager-role')==1 and all(not r.get('resourceNames') and not r.get('nonResourceURLs') for d in docs if d['kind']=='ClusterRole' and d['metadata']['name']=='toolhive-operator-manager-role' for r in d['rules']), [x for x in th if x not in PIN]+[x for x in PIN if x not in th]"
 TH_PIN="PIN=[
@@ -1289,6 +1301,31 @@ for m in "''|users|impersonate" "''|groups|impersonate" "''|serviceaccounts|impe
   IFS='|' read -r g r v <<<"$m"
   if (WA_RENDER=$(mutant "$g" "$r" "$v") wa "$TH_PIN
 $ROLE_GUARD" mutant) >/dev/null 2>&1; then echo "FAIL chart: the role guard must refuse a role with $v on $r ($g)"; exit 1; fi
+done
+# Bindings and roles of other kinds: a binding to a built-in role, an aggregated role, a role that joins an aggregate, another ToolHive role.
+mutdoc() { printf '%s\n---\n%s\n' "$oa" "$1"; }
+sa='subjects: [{ kind: ServiceAccount, name: ambit-controller, namespace: ambit-system }]'
+for m in "apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: zz-mutant }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin }
+$sa" "apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: zz-mutant, namespace: ambit-system }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: system:node }
+$sa" "apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: zz-mutant }
+aggregationRule: { clusterRoleSelectors: [{ matchLabels: { zz: yes } }] }
+rules: []" "apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: zz-mutant, labels: { rbac.authorization.k8s.io/aggregate-to-edit: 'true' } }
+rules: []" "apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: toolhive-operator-extra }
+rules: []"; do
+  if (WA_RENDER=$(mutdoc "$m") wa "$TH_PIN
+$ROLE_GUARD" mutant) >/dev/null 2>&1; then echo "FAIL chart: the role guard must refuse: $m"; exit 1; fi
 done
 th_changed=$(uv run --no-project --with pyyaml python -c "import sys,yaml
 docs=list(yaml.safe_load_all(sys.stdin))

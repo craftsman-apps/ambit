@@ -993,6 +993,7 @@ for bucket in ("token","registration","signin","discovery","mcp","bearer"):
     assert "\"%s\"" % bucket in b, (bucket, b)
 assert b.count("request.host")==6 and "\"auth.localtest.me\"" in b and "\"mcp-public.localtest.me\"" in b, b  # the host is part of the choice: the sign-in buckets only on the sign-in host (security review N8)
 assert b.index("request.host")<b.index("\"/oauth2/token\""), b
+assert b.count("request.host.lowerAscii()")==6, b  # a host written in capital letters is the same host (agentgateway v1.8 routes it there): the same bucket, not the mcp bucket
 assert "string(source.address)" in e and "x-forwarded" not in e.lower() and "x-ambit-client-address" not in e.lower() and "forwarded" not in b.lower(), e
 c=yaml.safe_load(one("ConfigMap","ambit-ratelimit-front-door")["data"]["front-door.yaml"])
 got={d["value"]:(d["descriptors"][0]["key"],d["descriptors"][0]["rate_limit"]["unit"],d["descriptors"][0]["rate_limit"]["requests_per_unit"]) for d in c["descriptors"] if d["key"]=="fd_bucket"}

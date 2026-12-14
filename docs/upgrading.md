@@ -102,6 +102,8 @@ v1.6.2) and the agentgateway CRDs v1.8.1 (was v1.7.0). The gateway pod restarts 
 - **Gateway metrics.** The `tool` and `model` labels of agentgateway's metrics keep at most 1,000 distinct values; MCP request metrics have a new `outcome` label.
   A gateway that is called with thousands of different unknown tool names no longer grows its metrics without limit.
 - **A ReferenceGrant is required for cross-namespace backend references of policies.** The chart sets `AGW_BACKEND_REF_GRANT_MODE=route-and-policy` on the agentgateway controller, so a policy that refers to a Service in another namespace needs a `ReferenceGrant` there, as a route always did. Ambit's own policies stay in the release namespace. Ambit needs a grant only for a webhook in another namespace (`llm.promptGuard.webhook.namespace`): create the `ReferenceGrant` described in [Concepts](concepts.md), or the gateway refuses prompts with an error. A policy of your own that refers across namespaces needs one as well.
+- **Host names are matched without regard to letter case.** agentgateway v1.8 serves a request for `AUTH.example.com` on the route of `auth.example.com`. The chart's rate-limit buckets and refusal reasons
+  now compare the host in lower case, so such a request counts in the same bucket as the lower-case name.
 - **The raw session ID stays out of the log.** agentgateway v1.8 adds the standard log attribute `agentgateway.session`. The chart's access-log policy removes it
   (as it does `mcp.session.id`), and the collector deletes it if an older policy is still in force during an upgrade. The audit record keeps `ambit.session.client` and
   `ambit.session.mcp`, the 16-character hashes, as before.

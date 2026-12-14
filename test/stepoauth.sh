@@ -892,6 +892,19 @@ NEWC=$(kubectl -n "$NS" get sts ambit-hydra -o jsonpath='{.spec.template.spec.co
 for h in ambit-hydra-0 ambit-hydra-1; do
   [[ $(kubectl -n "$NS" get pod $h -o jsonpath='{.spec.containers[*].name}') == *hydra-public* ]] || fail "21 $h was not replaced"
 done
+# The agentgateway controller of this chart replaces the pods of the Gateways (they still run the proxy of 0.8.0) some seconds after helm has returned: wait until every
+# pod of ambit-public runs the proxy of this chart and the set of pods stays the same for 20 s, before a port-forward is made to one of them.
+AGWTAG=$(kubectl -n "$NS" get deploy ambit-agentgateway -o jsonpath='{.spec.template.spec.containers[0].image}'); AGWTAG=${AGWTAG##*:}
+wait_for 300 '[[ -n "$(pubpods)" && -z "$(kubectl -n "$NS" get pods -l gateway.networking.k8s.io/gateway-name=ambit-public -o jsonpath="{range .items[*]}{.metadata.deletionTimestamp}|{.spec.containers[0].image}{\"\\n\"}{end}" | grep -vE "^\\|.*:$AGWTAG\$")" ]]' || fail "21 the pods of ambit-public do not run the proxy $AGWTAG after the upgrade"
+kubectl -n "$NS" rollout status deploy/ambit-public --timeout=300s >/dev/null
+prev=""; same=0
+for _ in $(seq 1 60); do
+  cur=$(pubpods)
+  if [[ -n "$cur" && "$cur" == "$prev" ]]; then same=$((same + 1)); else same=0; fi
+  (( same >= 4 )) && break
+  prev=$cur; sleep 5
+done
+(( same >= 4 )) || fail "21 the pods of ambit-public keep changing after the upgrade: $cur"
 PODS=($(pubpods)); PA=$(forward "${PODS[0]}")
 IDPP=$(freeport); kubectl -n "$NS" port-forward svc/ambit-oauth-idp "$IDPP:443" >/dev/null 2>&1 & echo $! >> "$W/pids"
 CONP=$(freeport); kubectl -n "$NS" port-forward svc/ambit-oauth-console "$CONP:8085" >/dev/null 2>&1 & echo $! >> "$W/pids"

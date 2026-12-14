@@ -80,6 +80,8 @@ jobs:
         run: test/otlp-try_test.sh
       - name: The helm wrapper of the step scripts sets console.url and gateway.port on a cluster with its own host port
         run: test/lib-helm_test.sh
+      - name: The step scripts use a local OpenRouter key only with OPENROUTER_USE_KEY=1
+        run: test/lib-key_test.sh
       - name: The e2e matrix of a manual run can be limited to some parts
         run: .github/scripts/e2e-parts_test.sh
       - name: The Scoop and winget steps of the release skip, with exit 0, without their secrets
@@ -368,6 +370,7 @@ jobs:
       - name: Acceptance tests (part ${{ matrix.part.name }})
         run: make test STEPS="${{ matrix.part.steps }}"
         env:
+          OPENROUTER_USE_KEY: "1"  # the repository secret above (free models only); a local run needs this variable to use a key file (#924)
           AMBIT_SKIP_ARGO: "1"  # step 12's Argo CD check needs the GitHub App of step 4c, which CI does not have
           # step 10's soak: samples 15 s apart (metrics-server refreshes every 15 s) from 90 s to about 150 s: 5 samples,
           # the growth check needs 4; 300 s locally.

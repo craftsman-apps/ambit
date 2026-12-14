@@ -444,11 +444,11 @@ spec:
         !variables.proxy || params.metadata.name != variables.server || (
         size(variables.podSpec.?imagePullSecrets.orValue([])) == 0 &&
         variables.podSpec.?volumes.orValue([]).all(v, has(v.emptyDir) || has(v.configMap) || has(v.downwardAPI) ||
-        (has(v.projected) && v.projected.?sources.orValue([]).all(s, has(s.configMap) || has(s.downwardAPI) || has(s.serviceAccountToken) || has(s.clusterTrustBundle)))) &&
+        (has(v.projected) && v.projected.?sources.orValue([]).all(s, has(s.configMap) || has(s.downwardAPI) || (has(s.serviceAccountToken) && !has(s.serviceAccountToken.audience)) || has(s.clusterTrustBundle)))) &&
         variables.containers.all(c, c.?envFrom.orValue([]).all(e, !has(e.secretRef)) &&
         c.?env.orValue([]).all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) ||
         params.?spec.?secrets.orValue([]).exists(s, s.name == e.valueFrom.secretKeyRef.name && s.key == e.valueFrom.secretKeyRef.key))))
-      message: "the StatefulSet of an MCP server may take only the Secret keys that its MCPServer names in spec.secrets, has no imagePullSecrets, and has only emptyDir, configMap, downwardAPI and projected volumes (without a Secret source)"
+      message: "the StatefulSet of an MCP server may take only the Secret keys that its MCPServer names in spec.secrets, has no imagePullSecrets, and has only emptyDir, configMap, downwardAPI and projected volumes (without a Secret source, and a projected token without an audience)"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

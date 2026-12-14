@@ -318,6 +318,35 @@ psl() { helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.ya
 [ "$(psl --set connections.podSecurityLevel=restricted)" = '"restricted"' ] || { echo "FAIL chart: connections.podSecurityLevel=restricted must reach the grants namespace"; exit 1; }
 [ "$(psl --set connections.podSecurityLevel=null)" = '"baseline"' ] || { echo "FAIL chart: an unset connections.podSecurityLevel is baseline"; exit 1; }
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set connections.podSecurityLevel=strict >/dev/null 2>&1 || { echo "FAIL chart: connections.podSecurityLevel must be privileged, baseline or restricted"; exit 1; }
+# Issue 836: the control plane of agentgateway. Its xDS port (9978) is open only to the pods of a Gateway (in the release namespace and in
+# each namespace of agentgateway.rbac.gatewayNamespaces; in every namespace when the list is empty), ambit-controller and ambit-console;
+# the metrics and health ports stay open. The pods are the controller's (the subchart's labels). AGW_UNSAFE_ADMIN_BIND_ADDRESS is never set.
+agwnp() { helm template ambit charts/ambit -n "${NSX:-ambit-system}" -f deploy/quickstart.yaml "$@" | uv run --no-project --with pyyaml python -c "import sys,yaml,json
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+p=[x for x in docs if x['kind']=='NetworkPolicy' and x['metadata']['name']=='ambit-agentgateway-controller']
+assert len(p)==1, len(p)
+p=p[0]; sp=p['spec']
+gw={'podSelector':{'matchExpressions':[{'key':'gateway.networking.k8s.io/gateway-name','operator':'Exists'}]}}
+def ns(n): return {'namespaceSelector':{'matchLabels':{'kubernetes.io/metadata.name':n}},**gw}
+ctl={'podSelector':{'matchLabels':{'app.kubernetes.io/name':'ambit-controller'}}}; con={'podSelector':{'matchLabels':{'app.kubernetes.io/name':'ambit-console'}}}
+assert sp['policyTypes']==['Ingress'], sp
+assert sp['podSelector']=={'matchLabels':{'agentgateway':'agentgateway','app.kubernetes.io/name':json.loads('${NAMEX:-\"agentgateway\"}')}}, sp['podSelector']
+assert 'egress' not in sp and len(sp['ingress'])==2, sp
+xds,open_=sp['ingress']
+assert xds['ports']==[{'port':9978}] and 'from' not in open_ and open_['ports']==[{'port':9092},{'port':9093}], sp['ingress']
+$AGWWANT" || { echo "FAIL chart: ambit-agentgateway-controller: $AGWMSG"; exit 1; }; }
+AGWWANT="assert xds['from']==[gw,ctl,con], xds['from']" AGWMSG="the default policy" agwnp
+AGWWANT="assert xds['from']==[gw,ns('gw2'),ctl,con], xds['from']" AGWMSG="an extra Gateway namespace has its own entry" agwnp --set 'agentgateway.rbac.gatewayNamespaces={ambit-system,gw2}'
+AGWWANT="assert xds['from']==[gw,{'namespaceSelector':{},**gw},ctl,con], xds['from']" AGWMSG="an empty list admits the Gateway pods of every namespace" agwnp --set-json 'agentgateway.rbac.gatewayNamespaces=[]'
+NSX=tenant-a AGWWANT="assert xds['from']==[gw,ns('gw2'),ctl,con] and p['metadata'].get('namespace') in (None,'tenant-a'), xds['from']" AGWMSG="another release namespace" agwnp --set 'agentgateway.rbac.gatewayNamespaces={tenant-a,gw2}' --set 'toolhive-operator.operator.rbac.allowedNamespaces={tenant-a}'
+NAMEX='\"agw\"' AGWWANT="assert xds['from']==[gw,ctl,con]" AGWMSG="the subchart's nameOverride is in the selector" agwnp --set agentgateway.nameOverride=agw
+AGWWANT="assert xds['ports']==[{'port':9978}]" AGWMSG="the policy follows the port values" agwnp --set agentgateway.controller.service.ports.agwGrpc=9978
+# The policy selects the pods that the subchart's Deployment makes (labels and ports), and that Deployment sets no unsafe admin address.
+check_qs "d=one('Deployment','ambit-agentgateway')['spec']['template']
+assert d['metadata']['labels']['agentgateway']=='agentgateway' and d['metadata']['labels']['app.kubernetes.io/name']=='agentgateway', d['metadata']['labels']
+ports={p['name']:p['containerPort'] for p in d['spec']['containers'][0]['ports']}
+assert ports=={'grpc-xds-agw':9978,'health':9093,'metrics':9092}, ports
+assert 'AGW_UNSAFE_ADMIN_BIND_ADDRESS' not in yaml.safe_dump(docs)" "agentgateway controller: the pod labels and ports that the network policy names; AGW_UNSAFE_ADMIN_BIND_ADDRESS is unset"
 # The agentgateway controller writes in the release namespace only (no cluster-wide write binding), and the chart refuses a list without it.
 check_qs "w=[(x['kind'],x['metadata'].get('namespace')) for x in docs if x['kind'] in ('RoleBinding','ClusterRoleBinding') and x['metadata']['name']=='agentgateway-write-role-ambit-system']
 assert w==[('RoleBinding','ambit-system')], w" "agentgateway writes only in the release namespace"
@@ -781,6 +810,7 @@ assert not bad and g==['https'], (bad,g)
 c=[d for d in docs if d['kind']=='Deployment' and d['metadata']['name']=='ambit-console'][0]['spec']['template']['spec']
 assert 'hydra-admin' not in yaml.safe_dump(c), 'the console has no Hydra token without OAuth'" <<<"$fd" || { echo "FAIL chart: nothing of OAuth is rendered by default"; exit 1; }
 oa=$(oat) || { echo "FAIL chart: the OAuth values must render"; exit 1; }
+! grep -q AGW_UNSAFE_ADMIN_BIND_ADDRESS <<<"$oa" || { echo "FAIL chart: AGW_UNSAFE_ADMIN_BIND_ADDRESS must stay unset (OAuth render)"; exit 1; }
 check_oa() { uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
@@ -1183,7 +1213,7 @@ for n in ('ambitSA','parts','operator','proxy','server'):
   assert var('ambit-mcpserver-secrets',n)==var('ambit-mcpserver-proxy-accounts',n), n
 assert var('ambit-mcpserver-secrets','podSpec')=='object.spec.template.spec'
 assert var('ambit-mcpserver-secrets','containers')=='variables.podSpec.containers + variables.podSpec.?initContainers.orValue([])'
-assert [v['expression'] for v in q['validations']]==['!variables.proxy || params.metadata.name != variables.server || ( size(variables.podSpec.?imagePullSecrets.orValue([])) == 0 && variables.podSpec.?volumes.orValue([]).all(v, has(v.emptyDir) || has(v.configMap) || has(v.downwardAPI) || (has(v.projected) && v.projected.?sources.orValue([]).all(s, has(s.configMap) || has(s.downwardAPI) || has(s.serviceAccountToken) || has(s.clusterTrustBundle)))) && variables.containers.all(c, c.?envFrom.orValue([]).all(e, !has(e.secretRef)) && c.?env.orValue([]).all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) || params.?spec.?secrets.orValue([]).exists(s, s.name == e.valueFrom.secretKeyRef.name && s.key == e.valueFrom.secretKeyRef.key))))'], q['validations']
+assert [v['expression'] for v in q['validations']]==['!variables.proxy || params.metadata.name != variables.server || ( size(variables.podSpec.?imagePullSecrets.orValue([])) == 0 && variables.podSpec.?volumes.orValue([]).all(v, has(v.emptyDir) || has(v.configMap) || has(v.downwardAPI) || (has(v.projected) && v.projected.?sources.orValue([]).all(s, has(s.configMap) || has(s.downwardAPI) || (has(s.serviceAccountToken) && !has(s.serviceAccountToken.audience)) || has(s.clusterTrustBundle)))) && variables.containers.all(c, c.?envFrom.orValue([]).all(e, !has(e.secretRef)) && c.?env.orValue([]).all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) || params.?spec.?secrets.orValue([]).exists(s, s.name == e.valueFrom.secretKeyRef.name && s.key == e.valueFrom.secretKeyRef.key))))'], q['validations']
 assert bnd['ambit-mcpserver-secrets']['paramRef']=={'selector':{},'parameterNotFoundAction':'Allow'}, bnd['ambit-mcpserver-secrets']
 assert bnd['ambit-mcpserver-secrets']['matchResources']==bnd['ambit-component-accounts']['matchResources']
 ns=one('Namespace','ambit-system-grants')

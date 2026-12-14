@@ -257,9 +257,10 @@ internal/identity compares them) and the names that the values give. "@" in $isO
 {{- $isOwn := "(@ in variables.ownNames || variables.ownPrefixes.exists(p, @.startsWith(p)))" }}
 # 5. The account of an MCP server proxy (ToolHive: <server>-proxy-runner) changes the StatefulSet of its own MCP server and the
 # two Services in front of it, and attaches to the pods of that StatefulSet, and does nothing else. Since ToolHive 0.79 the operator
-# makes the StatefulSet (a placeholder with no replicas, no Secret reference and no volume) and the two Services, and the Role of the
-# proxy only lets it patch them (and delete the Services); before, the proxy made them. The policy keeps the rules for create as well,
-# so it holds whatever Role a ToolHive release gives its proxy. The account may create, change or
+# makes the StatefulSet first, with 0 replicas and the pod template that the proxy will apply (that template can name Secrets and
+# volumes), and the two Services; no pod runs until the proxy patches the StatefulSet, and that patch is what this policy and policy 6
+# check. The Role of the proxy only lets it patch them (and delete the Services); before, the proxy made them. The policy keeps the
+# rules for create as well, so it holds whatever Role a ToolHive release gives its proxy. The account may create, change or
 # delete only the StatefulSet named <server>, which has to run as <server>-sa, have no PersistentVolumeClaim (a volume, a volume
 # claim template or a generic ephemeral volume), and carry only the pod labels app=<server> and toolhive* and the two pod
 # annotations that ToolHive sets. It may create, change or delete only the Services mcp-<server> and mcp-<server>-headless

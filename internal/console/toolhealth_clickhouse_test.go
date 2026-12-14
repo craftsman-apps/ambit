@@ -338,7 +338,8 @@ func TestCardsCountPeopleByOneRule(t *testing.T) {
 		{"agent", "", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-agent"}, 0},                           // an agent with a token subject and no email
 		{"key", "", rec{"ambit.key_id": "aaaaaaaaaaaa", "ambit.identity": "key", "jwt.sub": "sub-key"}, 0}, // a key with a token subject and no email
 		{"email", "ana@example.com", nil, 1},
-		{"subject", "", rec{"jwt.sub": "sub-only"}, 1}, // a token subject, no email, no agent, no key
+		{"email and agent", "bea@example.com", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-bea"}, 1}, // the email decides, not the agent or the subject
+		{"subject", "", rec{"jwt.sub": "sub-only"}, 1},                                                  // a token subject, no email, no agent, no key
 		{"none", "", nil, 0}, // no email and no subject
 		{"erased", "gone@example.com", rec{"jwt.sub": "sub-gone"}, 1},
 	}

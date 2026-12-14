@@ -307,6 +307,51 @@ func TestKeyRun(t *testing.T) {
 	}
 }
 
+// A list that takes many detail queries (the CSV) holds the slot of its console: a second one waits until the first ends, and a request that ends
+// while it waits leaves at once, without taking the slot (issue 816).
+func TestExportSlotsOneAtATime(t *testing.T) {
+	slots := make(exportSlots, 1)
+	first, err := slots.acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := slots.acquire(gone); err == nil {
+		t.Fatal("a request that has ended took the slot")
+	}
+	first()
+	if _, err := slots.acquire(gone); err == nil { // the slot is free now: a request that has ended still does not take it
+		t.Fatal("a request that has ended took the free slot")
+	}
+	first, _ = slots.acquire(context.Background())
+	got := make(chan func())
+	go func() {
+		release, err := slots.acquire(context.Background())
+		if err != nil {
+			t.Error(err)
+		}
+		got <- release
+	}()
+	select {
+	case <-got:
+		t.Fatal("the second export ran while the first held the slot")
+	case <-time.After(50 * time.Millisecond):
+	}
+	first()
+	select {
+	case release := <-got:
+		release()
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second export did not run after the first ended")
+	}
+	if release, err := slots.acquire(context.Background()); err != nil { // the slot is free again
+		t.Fatal(err)
+	} else {
+		release()
+	}
+}
+
 // A run of hashed keys has a budget for the text of its query too (issue 815): the actors of the keys are in the conditions, so 200 keys with
 // actors over 1.2 KiB must be split, and the text of every query stays under max_query_size (256 KiB). With short actors the run is unchanged.
 func TestKeyRunHashedTextBudget(t *testing.T) {
@@ -339,8 +384,13 @@ func TestKeyRunHashedTextBudget(t *testing.T) {
 					t.Fatalf("run of %d keys, hashed %v", n, hashed)
 				}
 				_, sconds := hashedConds(rest[:n], g)
-				if size := len(strings.Join(sconds, " OR ")); size >= 256<<10 {
-					t.Fatalf("a run of %d hashed keys has %d bytes of conditions (max_query_size is %d)", n, size, 256<<10)
+				if size := len(strings.Join(sconds, " OR ")); size >= sessionsQueryBytes { // the budget (128 KiB) is under max_query_size (256 KiB)
+					t.Fatalf("a run of %d hashed keys has %d bytes of conditions (budget %d, max_query_size %d)", n, size, sessionsQueryBytes, 256<<10)
+				}
+				if c.name == "actors of 1.3 KiB with quotes" || c.name == "short actors" { // the actors under the limit are all in the conditions
+					if got := strings.Count(strings.Join(sconds, " "), "(actor = "); got != n {
+						t.Fatalf("%d conditions for %d keys", got, n)
+					}
 				}
 				queries, total, rest = queries+1, total+n, rest[n:]
 			}

@@ -734,6 +734,25 @@ func keyRun(keys []sessionKey, max int) (n int, hashed bool) {
 	return len(keys), false
 }
 
+// exportSlots limits the lists that run many detail queries at once (the CSV of provider, server and tool): each of them holds sessionsDetailParallel
+// of the ten connections of the console to ClickHouse (the default of clickhouse-go) and about 30 MiB of the memory of ClickHouse for each. A second
+// export waits for the first (admin only, about 3 to 8 seconds each). It stops waiting when the request ends.
+type exportSlots chan struct{}
+
+func (s exportSlots) acquire(ctx context.Context) (release func(), err error) {
+	if err := ctx.Err(); err != nil { // a request that has ended never takes a free slot (select would choose at random)
+		return nil, err
+	}
+	select {
+	case s <- struct{}{}:
+		return func() { <-s }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+var wideExports = make(exportSlots, 1)
+
 // sessionsWide is the list for provider, server and tool: two queries, so that the sums (the servers, the models, the tokens) are not kept for every
 // session of the period but are made only for the sessions of the page. The first finds the sessions (sessionsWideSQL), the second sums them
 // (sessionsDetailSQL). It asks for one row more than limit to tell if another page exists.
@@ -804,6 +823,13 @@ func (a *Audit) sessionsWide(ctx context.Context, by string, g sessionGroup, fro
 		n, hashed := keyRun(keys[lo:], sessionsDetailChunk)
 		runs = append(runs, run{lo, lo + n, hashed})
 		lo += n
+	}
+	if len(runs) > 1 { // a list that takes many detail queries (the CSV): one at a time in this console, the others wait (issue 816)
+		release, err := wideExports.acquire(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		defer release()
 	}
 	parts := make([][]SessionRow, len(runs))
 	eg, ectx := errgroup.WithContext(ctx) // the first error is kept, then the others are cancelled: the error that is returned is the real one

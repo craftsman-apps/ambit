@@ -55,7 +55,7 @@ function Body({ o, started, onStarted }: { o: CaptureOverview; started: WindowVi
   return (
     <>
       <div className={`${notice} ${o.enabled ? "border-line bg-surface" : "border-warn bg-warn-soft"}`} data-testid="capture-status" role="status">
-        <span className="flex items-center gap-2"><i aria-hidden="true" className={`inline-block size-2.5 rounded-full ${open.length > 0 ? "bg-lock" : "bg-line"}`} /><b>{o.status}</b></span>
+        <span className="flex items-center gap-2"><i aria-hidden="true" className={`inline-block size-2.5 rounded-full ${open.length > off ? "bg-lock" : "bg-line"}`} /><b>{o.status}</b></span>
         {off > 0 && <span data-testid="capture-not-capturing">{off === 1 ? "1 active window is not capturing." : `${off} active windows are not capturing.`} Each one below says why.</span>}
         {o.enabled && <span className="text-small text-muted">Outside a window no content is stored.</span>}
         {!o.enabled && <span>Capture is turned off. An administrator of the cluster can turn it on with <code className="font-mono">capture.enabled</code> in the Helm values. Windows that already exist are listed below.</span>}
@@ -115,7 +115,7 @@ function WindowSummary({ w, detail }: { w: WindowView; detail?: boolean }) {
         {off ? <Badge tone="warn" title={w.stateWhy}>Active · not capturing</Badge> : <Badge tone={stateTone(w.state)} title={w.stateWhy}>{w.state}</Badge>}
       </div>
       {off ? (
-        <div className={`${notice} border-warn bg-warn-soft`} role="status" data-testid="window-not-capturing">
+        <div className={`${notice} border-warn bg-warn-soft`} data-testid="window-not-capturing">
           <b>Not capturing</b>
           <span className="[overflow-wrap:anywhere]" data-testid="window-not-capturing-why">{w.notCapturingWhy}</span>
           <span className="text-small">No content is stored until the window is in the gateway's filter.</span>

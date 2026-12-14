@@ -217,6 +217,10 @@ func scopeTest(s v1.CaptureScope, id Identity, wire map[string]string) (string, 
 	case len(s.Servers) > 0 && len(s.People)+len(s.Groups)+len(s.Agents)+len(s.Models) == 0:
 		return "has(mcp.tool) && mcp.tool.target in " + quoteList(s.Servers, false), nil
 	case len(s.Models) > 0 && len(s.People)+len(s.Groups)+len(s.Agents)+len(s.Servers) == 0:
+		// The same check as at the start: the Models can change after it (a window may start later than it was made).
+		if why := ModelScopeProblem(s.Models, wire); why != "" {
+			return "", errors.New(why)
+		}
 		var names []string
 		for _, m := range s.Models {
 			if n := wire[m]; n != "" && !slices.Contains(names, n) {
@@ -271,6 +275,11 @@ func ModelScopeProblem(models []string, wire map[string]string) string {
 		}
 		if len(others) > 0 {
 			sort.Strings(others)
+			for _, o := range others {
+				if strings.Contains(wire[o], "*") {
+					return fmt.Sprintf("Model %s sends the name %q, which Model %s also serves with the wildcard name %q. A window cannot tell the two apart, and a Model with a wildcard name cannot be in a window. Give Model %s a name without a wildcard.", m, w, o, wire[o], o)
+				}
+			}
 			list := strings.Join(others, ", ")
 			if len(others) > 5 {
 				list = strings.Join(others[:5], ", ") + " and " + strconv.Itoa(len(others)-5) + " more"

@@ -394,6 +394,7 @@ test("a window that is not applied says not capturing, with the reason, in the l
   await expect(off.getByTestId("window-not-capturing-why")).toHaveText(NOT_APPLIED_WHY);
   await expect(off.getByTestId("window-why")).toHaveCount(0);
   await expect(page.getByTestId("capture-not-capturing")).toContainText("1 active window is not capturing.");
+  await expect(page.getByTestId("capture-status")).toContainText("1 window on");
   await expect(page.getByTestId("capture-count")).toHaveText("1 on, 1 not on");
   // the applied window shows nothing new
   const on = page.getByTestId("capture-window").filter({ hasText: "cw-4411" });

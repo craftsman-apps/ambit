@@ -43,12 +43,13 @@ export type CaptureSeen = { calls: string[]; started: any[]; stopped: string[]; 
 const json = (route: Route, status: number, body: unknown, headers: Record<string, string> = {}) => route.fulfill({ status, contentType: "application/json", headers, body: JSON.stringify(body) });
 
 export function overview(c: CaptureMock, windows: any[]) {
-  const on = windows.filter((w) => w.state === "Active").length;
+  const active = windows.filter((w) => w.state === "Active");
+  const on = active.filter((w) => w.capturing !== false).length;
   return {
     enabled: c.enabled !== false,
     settings: { retentionHours: 168, maxRetentionHours: 720, maxWindowHours: 168, maxActiveWindows: 3, maxItemKB: c.maxItemKB ?? 256, hourItems: 200, grantMinutes: 15, freshSeconds: 300, fileSteps: 2000, fileMB: 64 },
-    status: c.enabled === false ? "Content capture is off." : on > 0 ? `${on} window${on === 1 ? "" : "s"} on · the next one ends in 1 day 22 h` : "No window is on. No content is stored.",
-    active: on,
+    status: c.enabled === false ? "Content capture is off." : on > 0 ? `${on} window${on === 1 ? "" : "s"} on · the next one ends in 1 day 22 h` : active.length > 0 ? "Off. No content is stored: no active window is in the gateway's filter." : "No window is on. No content is stored.",
+    active: active.length,
     access: { bootstrap: !!c.bootstrap, fresh: c.fresh !== false, ...(c.fresh === false ? { freshCode: c.bootstrap ? "password-step" : "fresh-sign-in" } : { freshUntil: iso(Date.now() + 240_000) }), itemsLeft: c.hourItems ?? 200 },
     windows, erased: (c.erased ?? []).map((e) => ({ at: e.at, by: e.by })),
   };

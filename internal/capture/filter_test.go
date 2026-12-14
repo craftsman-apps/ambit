@@ -420,3 +420,29 @@ func TestModelScopeProblem(t *testing.T) {
 		}
 	}
 }
+
+// The Models can change after a window starts (or before a scheduled window begins): Render checks the scope again, and the controller
+// reports the window as not in the filter.
+func TestModelScopeIsCheckedAgainWhenTheFilterIsMade(t *testing.T) {
+	w := window("cw", v1.CaptureScope{Models: []string{"gpt-mini"}}, t0, t0.Add(time.Hour))
+	alone := map[string]string{"gpt-mini": "gpt-4.1-mini"}
+	if r := Render([]v1.CaptureWindow{w}, testID, alone, 10); len(r.Included) != 1 || r.Skipped["cw"] != "" {
+		t.Fatalf("a unique name: %+v", r)
+	}
+	for name, wire := range map[string]map[string]string{
+		"another Model got the name": {"gpt-mini": "gpt-4.1-mini", "gpt-copy": "gpt-4.1-mini"},
+		"the Model got a wildcard":   {"gpt-mini": "gpt-*"},
+	} {
+		r := Render([]v1.CaptureWindow{w}, testID, wire, 10)
+		if len(r.Included) != 0 || r.Filter != "" || r.Skipped["cw"] == "" {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+}
+
+func TestSharedNameWithAWildcardModelSaysToChangeTheWildcardModel(t *testing.T) {
+	got := ModelScopeProblem([]string{"gpt-mini"}, map[string]string{"gpt-mini": "gpt-4.1-mini", "all-gpt": "gpt-*"})
+	if !strings.Contains(got, "all-gpt") || !strings.Contains(got, "without a wildcard") || strings.Contains(got, "Add the other Model") {
+		t.Fatal(got)
+	}
+}

@@ -48,6 +48,28 @@ runs renew the token without a browser, so the tunnel is needed only for a new s
   include the test account's email address. Check it before you commit.
 - `test/presets/tools/<id>.txt` lists the tool names. A change is reported, not failed.
 
+### Google presets with an External consent screen (not yet run)
+
+This check has not been run. The `make preset-live` runs of the Google presets (2026-10-08) did not use an External
+consent screen. To run it with `make preset-live APP=google-drive` (the callback is `http://127.0.0.1:8765/callback`,
+which Google accepts):
+
+1. Make a new Google Cloud project. Enable Google Drive API and Google Drive MCP API.
+2. In Google Auth Platform, Audience, choose External (publishing status Testing). Add one test user: the account that
+   will sign in. Under Data Access add `https://www.googleapis.com/auth/drive.readonly`.
+3. Under Clients, make a Web application client with the redirect address `http://127.0.0.1:8765/callback` and select
+   "Use this client for an AI-powered agent". Put its Client ID and Client secret into `presets.google-drive` of
+   `~/.config/ambit/presetcheck.json` (copy the file first).
+4. Run `make preset-live APP=google-drive` and sign in as the test user. Expected: Google's unverified-app warning, then
+   `PASS google-drive`.
+5. Remove the tokens of that entry, run the command again and sign in with an account that is not a test user.
+   Expected: Google refuses it (error 403 `access_denied`). Write down the exact text.
+6. Record the date, the consent screen type and the limits Google shows (test users, 7 days) in
+   `docs/presets.md`, and restore the old credentials file if needed.
+
+Checking the same sign-in through the console, with one tool call in Audit, needs a console with an `https` address
+(issue #947). Issue #721 stays open until both are run.
+
 ### Release gate
 
 `go run ./cmd/presetcheck gate` runs in the release workflow, which checks out the full history. It refuses

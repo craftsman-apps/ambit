@@ -264,6 +264,10 @@ Maintainers: see [Preset testing](https://github.com/craftsman-apps/ambit/blob/m
   Keep the app in Testing and add every account that will connect (also your own colleagues) under Audience, Test users. The limits: up to 100 test users; the app stays in
   Testing (it is not verified by Google), so Google shows a warning that the app is not verified; and Google ends a test user's
   consent after 7 days, which also ends the refresh token. The person must then connect the server again in Ambit.
+  This route is **not yet tested end to end with Ambit**: the live checks of the Google presets (2026-10-08) did not use
+  an External consent screen. The limits above come from Google's documentation, not from a run with Ambit. A sign-in by an
+  account that is not in the test-user list is refused by Google ("Access blocked", error 403 `access_denied`);
+  add the account under Audience, Test users, and connect again.
   For longer sessions, publish the app to In production (Audience, Publish app). That removes the 7-day limit, but
   these scopes are sensitive or restricted: Google shows its unverified-app screen until the app passes Google's
   verification (which can take weeks or months), and it allows only 100 new users in total until then.
@@ -274,6 +278,11 @@ Google's text: [Manage App Audience](https://support.google.com/cloud/answer/155
 Workspace MCP servers](https://developers.google.com/workspace/guides/configure-mcp-servers) (it says to select
 External if you cannot select Internal, and to add test users); the 7-day limit also in [Using OAuth 2.0 to Access
 Google APIs](https://developers.google.com/identity/protocols/oauth2) (Refresh token expiration).
+
+**Google needs an `https` redirect address.** Google accepts an `http` redirect address only for `localhost` and
+`127.0.0.1`; every other address must use `https`. Ambit's redirect address is your console address plus
+`/connections/callback`. A console on a local kind cluster (`http://console.localtest.me:8080`) therefore cannot use a
+Google preset. Use a console with an `https` address.
 
 **The Google presets need an OAuth client marked for AI agents.** Google's MCP servers refuse tokens of an OAuth client
 that is not marked as one (enforced since November 2026). In the Google Cloud console, open Google Auth Platform, then

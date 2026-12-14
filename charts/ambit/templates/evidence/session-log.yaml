@@ -16,7 +16,7 @@ spec:
   frontend:
     accessLog:
       attributes:
-        remove: [mcp.session.id]
+        remove: [mcp.session.id, agentgateway.session]
         add:
           - { name: ambit.session.mcp, expression: "sha256.encode(mcp.sessionId).substring(0, 16)" }
 {{- end }}

@@ -80,7 +80,7 @@ processors:
     log_statements:
       - context: log
         statements:
-          {{- range $k := list "ambit.session.client" "ambit.session.mcp" "mcp.session.id" }}
+          {{- range $k := list "ambit.session.client" "ambit.session.mcp" "mcp.session.id" "agentgateway.session" }}
           - 'set(log.attributes["{{ $k }}"], Substring(SHA256(log.attributes["{{ $k }}"]), 0, 16)) where IsString(log.attributes["{{ $k }}"]) and log.attributes["{{ $k }}"] != "" and not IsMatch(log.attributes["{{ $k }}"], "^[0-9a-f]{16}$")'
           - 'delete_key(log.attributes, "{{ $k }}") where log.attributes["{{ $k }}"] != nil and (not IsString(log.attributes["{{ $k }}"]) or not IsMatch(log.attributes["{{ $k }}"], "^[0-9a-f]{16}$"))'
           {{- end }}

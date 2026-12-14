@@ -468,7 +468,7 @@ check_qs 'assert not [x for x in docs if x["kind"]=="AgentgatewayPolicy" and x["
 s=yaml.safe_load(one("ConfigMap","ambit-access-log-base")["data"]["spec.yaml"])
 assert s["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"Gateway","name":"ambit"}], s
 assert [x["name"] for x in s["frontend"]["accessLog"]["attributes"]["add"]]==["jwt.email","jwt.groups","jwt.sub","ambit.key_id","ambit.console_test","ambit.identity","ambit.key_prefix","ambit.agent","ambit.agent_mode","ambit.agent_owner_at_issue","ambit.platform_declared","ambit.grant_id","ambit.token_issuer","ambit.router","ambit.session.client","ambit.session.mcp","ambit.session.program","ambit.request_bytes","ambit.route","ambit.routeReason","ambit.classifier.input_tokens","ambit.classifier.output_tokens"], s
-assert s["frontend"]["accessLog"]["attributes"]["remove"]==["mcp.error.message","mcp.session.id"], s
+assert s["frontend"]["accessLog"]["attributes"]["remove"]==["mcp.error.message","mcp.session.id","agentgateway.session"], s
 ex={x["name"]:x["expression"] for x in s["frontend"]["accessLog"]["attributes"]["add"]}
 prog=ex["ambit.session.program"]  # a fixed list: the words come from the chart, the headers are only looked at, and no header value is copied
 assert all(w in prog for w in ["claude-code","opencode","codex","x-claude-code-session-id","x-opencode-session-id","x-session-id","session-id","thread-id"]) and "user-agent" not in prog.lower() and "substring" not in prog, prog
@@ -478,8 +478,8 @@ assert s["frontend"]["accessLog"]["otlp"]=={"protocol":"GRPC","backendRef":{"nam
 check_qs 'c=yaml.safe_load(one("ConfigMap","ambit-otel-collector")["data"]["config.yaml"])
 assert c["service"]["pipelines"]["logs"]["processors"]==["memory_limiter","transform/session","batch"], c["service"]["pipelines"]
 t=c["processors"]["transform/session"]; st=t["log_statements"][0]["statements"]
-assert t["error_mode"]=="ignore" and t["log_statements"][0]["context"]=="log" and len(st)==6, t
-for k in ("ambit.session.client","ambit.session.mcp","mcp.session.id"):
+assert t["error_mode"]=="ignore" and t["log_statements"][0]["context"]=="log" and len(st)==8, t
+for k in ("ambit.session.client","ambit.session.mcp","mcp.session.id","agentgateway.session"):
     sets=[x for x in st if x.startswith("set(") and f"\"{k}\"" in x]; dels=[x for x in st if x.startswith("delete_key(") and f"\"{k}\"" in x]
     assert len(sets)==1 and sets[0].startswith(f"set(log.attributes[\"{k}\"], Substring(SHA256(log.attributes[\"{k}\"]), 0, 16))"), sets
     assert "IsString(" in sets[0] and "!= \"\"" in sets[0], sets  # an empty value is not hashed
@@ -493,7 +493,7 @@ sl() { helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-k
 out=$(sl --set evidence.enabled=false) check 'p=one("AgentgatewayPolicy","ambit-session-log")["spec"]
 assert p["targetRefs"]==[{"group":"gateway.networking.k8s.io","kind":"Gateway","name":"ambit"}], p
 a=p["frontend"]["accessLog"]["attributes"]
-assert a["remove"]==["mcp.session.id"] and a["add"]==[{"name":"ambit.session.mcp","expression":"sha256.encode(mcp.sessionId).substring(0, 16)"}] and "otlp" not in p["frontend"]["accessLog"], p' "no evidence: the policy ambit-session-log hashes the MCP session ID in the gateway log"
+assert a["remove"]==["mcp.session.id","agentgateway.session"] and a["add"]==[{"name":"ambit.session.mcp","expression":"sha256.encode(mcp.sessionId).substring(0, 16)"}] and "otlp" not in p["frontend"]["accessLog"], p' "no evidence: the policy ambit-session-log hashes the MCP session ID in the gateway log"
 ! grep -q 'name: ambit-session-log' <<<"$(sl --set evidence.enabled=true)" || { echo "FAIL chart: ambit-session-log with evidence.enabled (a second access-log policy)"; exit 1; }
 check_qs 'r=one("Role","ambit-controller")["rules"]
 def can(g,res,verbs): return any(g in x["apiGroups"] and res in x["resources"] and set(verbs)<=set(x["verbs"]) and not x.get("resourceNames") for x in r)

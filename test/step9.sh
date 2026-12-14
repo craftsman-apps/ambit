@@ -128,20 +128,20 @@ kubectl -n "$NS" port-forward "pod/$gwpod" 18020:15020 >/dev/null 2>&1 & pf=$!
 for _ in $(seq 1 20); do command curl -s -o /dev/null localhost:18020/metrics 2>/dev/null && break; sleep 0.5; done
 before=$(restarts)
 mcp_open "$(token user01)"
-bad=$(uv run --no-project python - "$MCP" "$TOK" "$SID" <<'PY'
-import http.client, json, sys, urllib.parse
-u = urllib.parse.urlparse(sys.argv[1]); tok, sid = sys.argv[2], sys.argv[3]
+bad=$(MCP_TOKEN="$TOK" MCP_SESSION="$SID" uv run --no-project python - "$MCP" <<'PY'
+import http.client, json, os, sys, urllib.parse
+u = urllib.parse.urlparse(sys.argv[1]); tok, sid = os.environ["MCP_TOKEN"], os.environ["MCP_SESSION"]
 c = http.client.HTTPConnection(u.hostname, u.port, timeout=30); bad = 0
 for i in range(3000):
     b = json.dumps({"jsonrpc": "2.0", "id": i + 100, "method": "tools/call", "params": {"name": f"time_nosuch_{i}", "arguments": {}}})
     c.request("POST", u.path, b, {"Authorization": "Bearer " + tok, "Mcp-Session-Id": sid, "Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
     r = c.getresponse(); r.read()
-    bad += r.status >= 500
+    bad += r.status != 200  # the guard answers an unknown tool with a JSON-RPC error in a 200; a 401, 429 or 5xx would mean the name was not looked at
 print(bad)
 PY
 )
 n=$(resources); kill $pf 2>/dev/null || true
-[[ "$bad" == 0 ]] || fail "1i $bad of 3000 calls with an unknown tool name were answered 5xx"
+[[ "$bad" == 0 ]] || fail "1i $bad of 3000 calls with an unknown tool name were not answered 200"
 (( n <= 1000 )) || fail "1i the gateway counts $n different resource labels (cap 1000)"
 [[ "$(restarts)" == "$before" ]] || fail "1i a pod restarted: $before -> $(restarts)"
 [[ $(call time_get_current_time '{"timezone":"UTC"}') == ok* ]] || fail "1i the gateway did not answer after 3000 unknown tool names"

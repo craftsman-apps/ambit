@@ -98,15 +98,15 @@ v1.6.2) and the agentgateway CRDs v1.8.1 (was v1.7.0). The gateway pod restarts 
 
 - **`agentgateway.agentgatewayModels.enabled` is removed.** The model API is always on in agentgateway v1.8; a value that is still set is ignored.
 - **Bedrock.** agentgateway v1.8 calls the native Bedrock endpoints. The AWS role of a `bedrock` provider needs `bedrock:InvokeModel` and
-  `bedrock:InvokeModelWithResponseStream` (see [Providers](providers.md)); a role that allows only the `Converse` actions is not enough.
+  `bedrock:InvokeModelWithResponseStream` (see [Providers](providers.md)); a role that allows only the `Converse` actions is not enough. Some requests can still use Converse, and the native endpoints differ from it in some features: read the Bedrock part of the [agentgateway v1.8.0 release notes](https://github.com/agentgateway/agentgateway/releases/tag/v1.8.0) before you upgrade a gateway that serves Bedrock models.
 - **Gateway metrics.** The `tool` and `model` labels of agentgateway's metrics keep at most 1,000 distinct values; MCP request metrics have a new `outcome` label.
   A gateway that is called with thousands of different unknown tool names no longer grows its metrics without limit.
-- **A ReferenceGrant is required for cross-namespace backend references of policies.** The chart sets `AGW_BACKEND_REF_GRANT_MODE=route-and-policy` on the agentgateway controller, so a policy that refers to a Service in another namespace needs a `ReferenceGrant` there, as a route always did. Ambit's own policies stay in the release namespace. This changes only a webhook in another namespace (`llm.promptGuard.webhook.namespace`): create the `ReferenceGrant` described in [Concepts](concepts.md), or the gateway refuses prompts with an error.
+- **A ReferenceGrant is required for cross-namespace backend references of policies.** The chart sets `AGW_BACKEND_REF_GRANT_MODE=route-and-policy` on the agentgateway controller, so a policy that refers to a Service in another namespace needs a `ReferenceGrant` there, as a route always did. Ambit's own policies stay in the release namespace. Ambit needs a grant only for a webhook in another namespace (`llm.promptGuard.webhook.namespace`): create the `ReferenceGrant` described in [Concepts](concepts.md), or the gateway refuses prompts with an error. A policy of your own that refers across namespaces needs one as well.
 - **The raw session ID stays out of the log.** agentgateway v1.8 adds the standard log attribute `agentgateway.session`. The chart's access-log policy removes it
-  (as it does `mcp.session.id`), and the collector hashes it if an older policy is still in force during an upgrade. The audit record keeps `ambit.session.client` and
+  (as it does `mcp.session.id`), and the collector deletes it if an older policy is still in force during an upgrade. The audit record keeps `ambit.session.client` and
   `ambit.session.mcp`, the 16-character hashes, as before.
 
-The upgrade was tested with two gateway replicas under steady MCP traffic (`test/upgrade.sh agentgateway v1.8.1`): 126 requests during the upgrade, none failed. `helm rollback` to 0.8.0 works. Apply the
+The upgrade was tested from the 0.8.0 tree with two gateway replicas under steady MCP traffic (`test/upgrade.sh agentgateway v1.8.1`): 126 MCP `initialize` requests during the upgrade, none failed, and the rollback left a working install. Apply the
 agentgateway CRDs of 0.8.0 again, and leave the Gateway API CRDs at v1.7.0: Gateway API's own admission policy refuses a downgrade of its CRDs, and v1.7.0 works with agentgateway v1.7.0.
 
 ## To the release with the admin proxy of OAuth sign-in (0.8.1)

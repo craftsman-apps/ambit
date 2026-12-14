@@ -478,8 +478,9 @@ assert s["frontend"]["accessLog"]["otlp"]=={"protocol":"GRPC","backendRef":{"nam
 check_qs 'c=yaml.safe_load(one("ConfigMap","ambit-otel-collector")["data"]["config.yaml"])
 assert c["service"]["pipelines"]["logs"]["processors"]==["memory_limiter","transform/session","batch"], c["service"]["pipelines"]
 t=c["processors"]["transform/session"]; st=t["log_statements"][0]["statements"]
-assert t["error_mode"]=="ignore" and t["log_statements"][0]["context"]=="log" and len(st)==8, t
-for k in ("ambit.session.client","ambit.session.mcp","mcp.session.id","agentgateway.session"):
+assert t["error_mode"]=="ignore" and t["log_statements"][0]["context"]=="log" and len(st)==7, t
+assert "delete_key(log.attributes, \"agentgateway.session\")" in st, st  # always deleted, never kept as a hash
+for k in ("ambit.session.client","ambit.session.mcp","mcp.session.id"):
     sets=[x for x in st if x.startswith("set(") and f"\"{k}\"" in x]; dels=[x for x in st if x.startswith("delete_key(") and f"\"{k}\"" in x]
     assert len(sets)==1 and sets[0].startswith(f"set(log.attributes[\"{k}\"], Substring(SHA256(log.attributes[\"{k}\"]), 0, 16))"), sets
     assert "IsString(" in sets[0] and "!= \"\"" in sets[0], sets  # an empty value is not hashed

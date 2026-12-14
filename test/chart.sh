@@ -299,14 +299,43 @@ helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set
   uv run --no-project --with pyyaml python -c "import sys,yaml
 b=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name']=='ambit-sa-token-secrets'][0]['spec']
 assert b['matchResources']['namespaceSelector']['matchExpressions'][0]['values']==['ambit-system','123','gw2'], b" || { echo "FAIL chart: token Secrets policy must cover the grants and extra gateway namespaces as strings"; exit 1; }
+# The ToolHive operator's namespaces are covered too, and the cluster scope (every namespace) is refused instead of left uncovered.
+helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set 'toolhive-operator.operator.rbac.allowedNamespaces={ambit-system,th2}' |
+  uv run --no-project --with pyyaml python -c "import sys,yaml
+b=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='ValidatingAdmissionPolicyBinding' and x['metadata']['name']=='ambit-sa-token-secrets'][0]['spec']
+assert b['matchResources']['namespaceSelector']['matchExpressions'][0]['values']==['ambit-system','ambit-system-grants','th2'], b" || { echo "FAIL chart: token Secrets policy must cover the ToolHive operator's namespaces"; exit 1; }
+# mcp.enabled must be a boolean: Helm switches the ToolHive subchart on for any other value, where the scope refusal would not see it.
+! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json mcp.enabled=0 --set toolhive-operator.operator.rbac.scope=cluster >/dev/null 2>&1 || { echo "FAIL chart: mcp.enabled=0 (not a boolean) must be refused"; exit 1; }
+! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set-json 'mcp.enabled=""' >/dev/null 2>&1 || { echo "FAIL chart: mcp.enabled=\"\" (not a boolean) must be refused"; exit 1; }
+for v in cluster null; do
+  msg=$(helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set mcp.enabled=true --set toolhive-operator.operator.rbac.scope=$v 2>&1) && { echo "FAIL chart: toolhive-operator.operator.rbac.scope=$v must be refused"; exit 1; }
+  grep -qF 'toolhive-operator.operator.rbac.scope' <<<"$msg" && grep -qF 'Set toolhive-operator.operator.rbac.scope=namespace' <<<"$msg" || { echo "FAIL chart: the refusal of scope=$v must name the value and the fix"; exit 1; }
+done
+helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set mcp.enabled=false --set toolhive-operator.operator.rbac.scope=cluster >/dev/null || { echo "FAIL chart: without mcp.enabled the ToolHive scope is not used and must not be refused"; exit 1; }
+# The Pod Security level of the grants namespace where lookup finds nothing (a render without a cluster, as Argo CD does): the value, default baseline.
+psl() { helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml "$@" --show-only templates/connections.yaml | sed -n 's/^ *pod-security.kubernetes.io\/enforce: //p'; }
+[ "$(psl)" = '"baseline"' ] || { echo "FAIL chart: the grants namespace's Pod Security level is baseline by default"; exit 1; }
+[ "$(psl --set connections.podSecurityLevel=restricted)" = '"restricted"' ] || { echo "FAIL chart: connections.podSecurityLevel=restricted must reach the grants namespace"; exit 1; }
+[ "$(psl --set connections.podSecurityLevel=null)" = '"baseline"' ] || { echo "FAIL chart: an unset connections.podSecurityLevel is baseline"; exit 1; }
+! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set connections.podSecurityLevel=strict >/dev/null 2>&1 || { echo "FAIL chart: connections.podSecurityLevel must be privileged, baseline or restricted"; exit 1; }
 # The agentgateway controller writes in the release namespace only (no cluster-wide write binding), and the chart refuses a list without it.
 check_qs "w=[(x['kind'],x['metadata'].get('namespace')) for x in docs if x['kind'] in ('RoleBinding','ClusterRoleBinding') and x['metadata']['name']=='agentgateway-write-role-ambit-system']
 assert w==[('RoleBinding','ambit-system')], w" "agentgateway writes only in the release namespace"
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set 'agentgateway.rbac.gatewayNamespaces={other}' >/dev/null 2>&1 || { echo "FAIL chart: agentgateway.rbac.gatewayNamespaces without the release namespace must be refused"; exit 1; }
-# The console Role never gets deletecollection, or a wildcard, on Secrets or ConfigMaps (admission policies that match by name do not see deletecollection).
-check_qs "for role in [x for x in docs if x['kind']=='Role' and x['metadata']['name']=='ambit-console']:
-  for r in role['rules']:
-    if set(r.get('resources',[]))&{'secrets','configmaps','*'} and (set(r['verbs'])&{'deletecollection','*'} or '*' in r.get('resources',[])): raise AssertionError(r)" "console Role: no deletecollection or wildcard on Secrets or ConfigMaps"
+# No Role or ClusterRole that is bound to the console's service account (not only the Role named ambit-console: also the grants namespace's
+# Role and any later one) gets deletecollection, or a wildcard, on Secrets or ConfigMaps (admission policies that match by name do not see
+# deletecollection). The check also finds the bindings: a Role bound to the console that this test did not know would be caught.
+check_qs "bound=set()
+for b in docs:
+  if b['kind'] in ('RoleBinding','ClusterRoleBinding') and any(s.get('kind')=='ServiceAccount' and s.get('name')=='ambit-console' for s in b.get('subjects') or []):
+    bound.add((b['roleRef']['kind'],b['roleRef']['name']))
+assert ('Role','ambit-console') in bound and ('Role','ambit-console-grants') in bound, bound
+for kind,name in sorted(bound):
+  roles=[x for x in docs if x['kind']==kind and x['metadata']['name']==name]
+  assert roles, (kind,name)
+  for role in roles:
+    for r in role['rules']:
+      if set(r.get('resources',[]))&{'secrets','configmaps','*'} and (set(r['verbs'])&{'deletecollection','*'} or '*' in r.get('resources',[])): raise AssertionError((name,r))" "every Role bound to the console: no deletecollection or wildcard on Secrets or ConfigMaps"
 # The notifications Secret is fenced against the console's service account, and only when notifications are on.
 helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set notifications.enabled=true,notifications.webhook.existingSecret=hook |
   uv run --no-project --with pyyaml python -c "import sys,yaml
@@ -334,6 +363,12 @@ warn='JWTs without an email are accepted; offboarding cannot block them before t
 ! grep -qF "$warn" <<<"$(notes)" || { echo "FAIL chart: no requireEmail warning by default"; exit 1; }
 for g in llm mcp; do
   grep -qF "$warn" <<<"$(notes --set $g.jwt.requireEmail=false)" || { echo "FAIL chart: NOTES must warn when $g.jwt.requireEmail=false"; exit 1; }
+done
+# An empty or unset agentgateway.rbac.gatewayNamespaces (helm upgrade --reuse-values from before 0.8.0) is not refused: NOTES warn.
+gwwarn='agentgateway.rbac.gatewayNamespaces is empty or not set'
+! grep -qF "$gwwarn" <<<"$(notes)" || { echo "FAIL chart: no gatewayNamespaces warning by default"; exit 1; }
+for v in '[]' 'null'; do
+  grep -qF "$gwwarn" <<<"$(notes --set-json "agentgateway.rbac.gatewayNamespaces=$v")" || { echo "FAIL chart: NOTES must warn when agentgateway.rbac.gatewayNamespaces is $v"; exit 1; }
 done
 # The collector is ready only when its pipelines run: the exporter created otel_logs and the OTLP receiver
 # listens. Without a probe, helm --wait passed while it still started, and the first calls' records were lost.
@@ -598,7 +633,7 @@ d=[x for x in yaml.safe_load_all(sys.stdin) if x and x['kind']=='NetworkPolicy' 
 r=d['spec']['ingress']
 assert r==[{'from':[{'podSelector':{'matchLabels':{'gateway.networking.k8s.io/gateway-name':'ambit'}}}],'ports':[{'port':8081}]}], r  # no port 8080 rule without the front door, none open to all pods" <<<"$dflt" || { echo "FAIL chart: the ratelimit network policy opens only port 8081, to the gateway pods, without the front door"; exit 1; }
 ! grep -q '/json: the public front door' <<<"$dflt" || { echo "FAIL chart: the ratelimit Service publishes port 8080 only with the front door"; exit 1; }
-! grep -q 'ambit-public' <<<"$dflt" || { echo "FAIL chart: nothing of the front door is rendered by default"; exit 1; }
+! grep -v 'ambit-public-session-key' <<<"$dflt" | grep -q 'ambit-public' || { echo "FAIL chart: nothing of the front door is rendered by default"; exit 1; }
 ! grep -q 'ambit.ingress' <<<"$dflt" || { echo "FAIL chart: no ambit.ingress attribute without the front door"; exit 1; }
 ! grep -q -- '--public-gateway' <<<"$dflt" || { echo "FAIL chart: no controller flag without the front door"; exit 1; }
 fd=$(fdt) || { echo "FAIL chart: the front door values must render"; exit 1; }
@@ -1128,12 +1163,17 @@ assert var('ambit-mcpserver-proxy-accounts','svcType')=='object.spec.?type.orVal
 assert var('ambit-mcpserver-proxy-accounts','svcExternalIPs')=='has(object.spec.externalIPs)'
 assert var('ambit-mcpserver-proxy-accounts','newMetas')=='request.operation == \"DELETE\" ? [] : [object.spec.template.metadata]'
 assert var('ambit-mcpserver-proxy-accounts','podMetas')=='variables.newMetas + (request.operation == \"CREATE\" ? [] : [oldObject.spec.template.metadata])'
-assert [v['expression'] for v in x['validations']]==[
+own=[v for v in x['validations'] if v['message']=='the StatefulSet of an MCP server may not use a Secret that Ambit uses itself']
+assert len(own)==1 and all(t in own[0]['expression'] for t in ['variables.allContainers','secretKeyRef','secretRef','imagePullSecrets','v.secret','s.secret','variables.ownNames','variables.ownPrefixes']), own
+assert var('ambit-mcpserver-proxy-accounts','allContainers')=='variables.podSpec.containers + variables.podSpec.?initContainers.orValue([])'
+assert var('ambit-mcpserver-proxy-accounts','ownPrefixes').startswith('[\"ambit-capture-\"') and 'ambit-console-keys' in var('ambit-mcpserver-proxy-accounts','ownNames')
+assert [v['expression'] for v in x['validations'] if v is not own[0]]==[
  '!variables.proxy || request.kind.kind == \"PodAttachOptions\" || variables.target.metadata.name in (request.kind.kind == \"Service\" ? [\"mcp-\" + variables.server, \"mcp-\" + variables.server + \"-headless\"] : [variables.server])',
  '!variables.proxy || request.kind.kind != \"Service\" || (!variables.server.endsWith(\"-proxy\") && !variables.server.endsWith(\"-headless\"))',
  '!variables.proxy || request.kind.kind != \"PodAttachOptions\" || (request.name.startsWith(variables.server + \"-\") && request.name.substring(size(variables.server) + 1).matches(\"^[0-9]+$\"))',
  '!variables.proxy || request.kind.kind != \"StatefulSet\" || request.operation == \"DELETE\" || (variables.podSpec.?serviceAccountName.orValue(\"\") == variables.server + \"-sa\" && size(variables.claimTemplates) == 0 && !variables.podSpec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) || has(v.ephemeral)))',
  '!variables.proxy || request.kind.kind != \"StatefulSet\" || variables.podMetas.all(m, m.?labels.orValue({}).all(k, k == \"app\" || k == \"toolhive\" || k.startsWith(\"toolhive-\")) && m.?labels.orValue({})[?\"app\"].orValue(\"\") == variables.server) && variables.newMetas.all(m, m.?annotations.orValue({}).all(k, k in [\"kubectl.kubernetes.io/restartedAt\", \"toolhive.stacklok.dev/mcpserver-generation\"]))',
+ '!variables.proxy || request.kind.kind != \"StatefulSet\" || variables.newMetas.all(m, m.?labels.orValue({})[?\"toolhive\"].orValue(\"\") == \"true\")',
  '!variables.proxy || request.kind.kind != \"Service\" || request.operation == \"DELETE\" || (variables.svcSelector == {\"app\": variables.server} && !variables.svcExternalIPs && variables.svcType in [\"ClusterIP\", \"NodePort\"])',
  '!variables.proxy || request.kind.kind != \"Service\" || ((request.operation == \"CREATE\" || oldObject.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)) && (request.operation == \"DELETE\" || object.metadata.?ownerReferences.orValue([]).all(o, o.kind == \"StatefulSet\" && o.name == variables.server)))'], x['validations']
 assert bnd['ambit-mcpserver-proxy-accounts']['matchResources']==bnd['ambit-component-accounts']['matchResources']
@@ -1189,7 +1229,11 @@ sas={x['metadata']['name'] for x in docs if x['kind']=='ServiceAccount'}
 assert 'ambit-capture' in sas and sas<=comp, sorted(sas-comp)" "workload accounts: the Capture account is protected"
 # RBAC guard for the workload account policies: only these roles write to workload, pod, namespace, token or admission APIs. A new
 # role (or new rights on one of these APIs) must be reviewed against the policies, so this test fails until the list is changed.
-WA_RENDER=$oa wa "W={'create','update','patch','delete','deletecollection','*'}
+# It also sees the rights that let an account become another account or reach beyond its namespace (issue 804): impersonate on
+# users, groups and serviceaccounts, bind and escalate on roles and clusterroles, nodes/proxy, certificatesigningrequests/approval,
+# and serviceaccounts create (a wildcard counts, in the API group that the right belongs to). The rules of the ToolHive operator's
+# role are pinned as a whole: a new ToolHive chart that changes them fails here until a person has read the change.
+ROLE_GUARD="W={'create','update','patch','delete','deletecollection','*'}
 RES={'pods','pods/exec','pods/ephemeralcontainers','pods/attach','serviceaccounts/token','deployments','statefulsets','daemonsets','replicasets','replicationcontrollers','jobs','cronjobs','namespaces','validatingadmissionpolicies','validatingadmissionpolicybindings','validatingwebhookconfigurations','mutatingwebhookconfigurations','*'}
 got={}
 for d in docs:
@@ -1201,7 +1245,98 @@ want={'agentgateway-ambit-system-deployer','toolhive-operator-manager-role','amb
 assert set(got)==want, sorted(got)
 assert got['ambit-controller']==[(['get','list','patch','watch'],['deployments'],['apps'],['ambit-router'])], got['ambit-controller']
 assert all(g[2]==['dex.coreos.com'] for g in got['ambit-dex']), got['ambit-dex']
-assert [g[1] for g in got['agentgateway-ambit-system-deployer']]==[['daemonsets','deployments']], got['agentgateway-ambit-system-deployer']" "workload accounts: only the agentgateway deployer, the ToolHive operator, the Ambit controller (the router, by name) and Dex have write rights on workload, pod, namespace or admission APIs"
+assert [g[1] for g in got['agentgateway-ambit-system-deployer']]==[['daemonsets','deployments']], got['agentgateway-ambit-system-deployer']
+def right(r):
+  v=set(r.get('verbs',[])); res=set(r.get('resources',[])); g=set(r.get('apiGroups',[])); out=set()
+  # Kubernetes matches a resource entry that is *, the name itself, or */<subresource> for the subresource of the name
+  def hit(resources): return any(x=='*' or x in resources or (x.startswith('*/') and any('/' in y and y.split('/',1)[1]==x[2:] for y in resources)) for x in res)
+  def a(groups,resources,verbs): return bool(g&(groups|{'*'})) and hit(resources) and bool(v&(verbs|{'*'}))
+  if a({''},{'users','groups','serviceaccounts'},{'impersonate'}): out.add('impersonate')
+  if a({'rbac.authorization.k8s.io'},{'roles','clusterroles'},{'bind','escalate'}): out.add('bind or escalate')
+  if a({''},{'nodes/proxy'},{'get','create','update','patch','delete'}): out.add('nodes/proxy')
+  if a({'certificates.k8s.io'},{'certificatesigningrequests/approval'},{'update','patch'}): out.add('certificatesigningrequests/approval')
+  if a({''},{'serviceaccounts'},{'create'}): out.add('serviceaccounts create')
+  return out
+rights={}
+for d in docs:
+  if d['kind'] in ('Role','ClusterRole'):
+    for r in d.get('rules',[]):
+      for x in right(r): rights.setdefault(d['metadata']['name'],set()).add(x)
+# the agentgateway controller and the ToolHive operator make the accounts of the gateways and MCP servers they start; nothing else here may
+assert rights=={'agentgateway-ambit-system-deployer':{'serviceaccounts create'},'toolhive-operator-manager-role':{'serviceaccounts create'}}, rights
+# every binding points at a Role or ClusterRole of this render (not at cluster-admin, admin, edit or system:*), no role is aggregated,
+# and the roles that the ToolHive subchart renders are these two
+roles={(d['kind'],d['metadata']['name']) for d in docs if d['kind'] in ('Role','ClusterRole')}
+for d in docs:
+  if d['kind'] in ('RoleBinding','ClusterRoleBinding'): assert (d['roleRef']['kind'],d['roleRef']['name']) in roles, ('binding to a role outside the render', d['metadata']['name'], d['roleRef'])
+  if d['kind'] in ('Role','ClusterRole'):
+    assert 'aggregationRule' not in d, ('aggregated role', d['metadata']['name'])
+    assert not [k for k in d['metadata'].get('labels',{}) if k.startswith('rbac.authorization.k8s.io/aggregate-to-')], ('role that joins an aggregate', d['metadata']['name'])
+assert {r for r in roles if r[1].startswith('toolhive-')}=={('ClusterRole','toolhive-operator-manager-role'),('Role','toolhive-operator-leader-election-role')}, sorted(r for r in roles if r[1].startswith('toolhive-'))
+th=sorted((','.join(sorted(r['apiGroups'])),','.join(sorted(r['resources'])),','.join(sorted(r['verbs']))) for d in docs if d['kind']=='ClusterRole' and d['metadata']['name']=='toolhive-operator-manager-role' for r in d['rules'] if not r.get('resourceNames') and not r.get('nonResourceURLs'))
+assert th==sorted(PIN) and sum(1 for d in docs if d['kind']=='ClusterRole' and d['metadata']['name']=='toolhive-operator-manager-role')==1 and all(not r.get('resourceNames') and not r.get('nonResourceURLs') for d in docs if d['kind']=='ClusterRole' and d['metadata']['name']=='toolhive-operator-manager-role' for r in d['rules']), [x for x in th if x not in PIN]+[x for x in PIN if x not in th]"
+TH_PIN="PIN=[
+  ('','configmaps,persistentvolumeclaims,secrets,serviceaccounts,services','create,delete,get,list,patch,update,watch'),
+  ('','pods','get,list,watch'),
+  ('','pods/attach','create,get'),
+  ('','pods/log','get'),
+  ('apiextensions.k8s.io','customresourcedefinitions','get,list,watch'),
+  ('apiextensions.k8s.io','customresourcedefinitions/status','patch,update'),
+  ('apps','deployments,statefulsets','create,delete,get,list,patch,update,watch'),
+  ('coordination.k8s.io','leases','create,delete,get,list,patch,update,watch'),
+  ('events.k8s.io','events','create,patch'),
+  ('gateway.networking.k8s.io','gateways,httproutes','get,list,watch'),
+  ('rbac.authorization.k8s.io','rolebindings,roles','create,delete,get,list,patch,update,watch'),
+  ('toolhive.stacklok.dev','*','get,list,update'),
+  ('toolhive.stacklok.dev','embeddingservers,mcpauthzconfigs,mcpexternalauthconfigs,mcpgroups,mcpoidcconfigs,mcpregistries,mcpremoteproxies,mcpservers,mcptoolconfigs,mcpwebhookconfigs,virtualmcpservers','create,delete,get,list,patch,update,watch'),
+  ('toolhive.stacklok.dev','embeddingservers/finalizers,mcpauthzconfigs/finalizers,mcpexternalauthconfigs/finalizers,mcpgroups/finalizers,mcpoidcconfigs/finalizers,mcpregistries/finalizers,mcpservers/finalizers,mcptelemetryconfigs/finalizers,mcptoolconfigs/finalizers,mcpwebhookconfigs/finalizers','update'),
+  ('toolhive.stacklok.dev','embeddingservers/status,mcpauthzconfigs/status,mcpexternalauthconfigs/status,mcpgroups/status,mcpoidcconfigs/status,mcpregistries/status,mcpremoteproxies/status,mcpserverentries/status,mcpservers/status,mcptelemetryconfigs/status,mcptoolconfigs/status,mcpwebhookconfigs/status,virtualmcpservers/status','get,patch,update'),
+  ('toolhive.stacklok.dev','mcpserverentries,virtualmcpcompositetooldefinitions','get,list,watch'),
+  ('toolhive.stacklok.dev','mcptelemetryconfigs','get,list,patch,update,watch'),
+]"
+WA_RENDER=$oa wa "$TH_PIN
+$ROLE_GUARD" "workload accounts: only the agentgateway deployer, the ToolHive operator, the Ambit controller (the router, by name) and Dex have write rights on workload, pod, namespace or admission APIs; no role can impersonate, bind, escalate, reach nodes/proxy or approve certificate requests, and only the deployer and the ToolHive operator create service accounts; the ToolHive operator's rules are pinned"
+# One mutation for each right: the guard must refuse the render once a role holds it. A rule in a new Role, and a changed ToolHive rule.
+mutant() { printf '%s\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: { name: zz-mutant }\nrules:\n  - { apiGroups: [%s], resources: [%s], verbs: [%s] }\n' "$oa" "$1" "$2" "$3"; }
+for m in "''|users|impersonate" "''|groups|impersonate" "''|serviceaccounts|impersonate" "rbac.authorization.k8s.io|roles|bind" "rbac.authorization.k8s.io|clusterroles|escalate" "''|nodes/proxy|get" "''|'*/proxy'|get" "certificates.k8s.io|'*/approval'|update" \
+  "certificates.k8s.io|certificatesigningrequests/approval|update" "''|serviceaccounts|create" "'*'|'*'|'*'" "apps|deployments|create"; do
+  IFS='|' read -r g r v <<<"$m"
+  if (WA_RENDER=$(mutant "$g" "$r" "$v") wa "$TH_PIN
+$ROLE_GUARD" mutant) >/dev/null 2>&1; then echo "FAIL chart: the role guard must refuse a role with $v on $r ($g)"; exit 1; fi
+done
+# Bindings and roles of other kinds: a binding to a built-in role, an aggregated role, a role that joins an aggregate, another ToolHive role.
+mutdoc() { printf '%s\n---\n%s\n' "$oa" "$1"; }
+sa='subjects: [{ kind: ServiceAccount, name: ambit-controller, namespace: ambit-system }]'
+for m in "apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: zz-mutant }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin }
+$sa" "apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: zz-mutant, namespace: ambit-system }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: system:node }
+$sa" "apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: zz-mutant }
+aggregationRule: { clusterRoleSelectors: [{ matchLabels: { zz: yes } }] }
+rules: []" "apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: zz-mutant, labels: { rbac.authorization.k8s.io/aggregate-to-edit: 'true' } }
+rules: []" "apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: toolhive-operator-extra }
+rules: []"; do
+  if (WA_RENDER=$(mutdoc "$m") wa "$TH_PIN
+$ROLE_GUARD" mutant) >/dev/null 2>&1; then echo "FAIL chart: the role guard must refuse: $m"; exit 1; fi
+done
+th_changed=$(uv run --no-project --with pyyaml python -c "import sys,yaml
+docs=list(yaml.safe_load_all(sys.stdin))
+for d in docs:
+  if d and d['kind']=='ClusterRole' and d['metadata']['name']=='toolhive-operator-manager-role':
+    [r['verbs'].append('delete') for r in d['rules'] if r['resources']==['pods']]
+print(yaml.safe_dump_all(docs))" <<<"$oa")
+if (WA_RENDER=$th_changed wa "$TH_PIN
+$ROLE_GUARD" mutant) >/dev/null 2>&1; then echo "FAIL chart: the role guard must refuse a changed ToolHive operator rule"; exit 1; fi
 # agentgateway.agentgatewayModels.enabled is removed (the model API is always on in agentgateway v1.8): a value that is still set is ignored.
 models_off=$(sl --set agentgateway.agentgatewayModels.enabled=false) || { echo "FAIL chart: a leftover agentgateway.agentgatewayModels.enabled=false must still render"; exit 1; }
 grep -q 'kind: AgentgatewayModel' <<<"$models_off" && grep -q 'agentgatewaymodels' <<<"$models_off" || { echo "FAIL chart: with agentgateway.agentgatewayModels.enabled=false the model route and the controller's rights on agentgatewaymodels must still be rendered"; exit 1; }

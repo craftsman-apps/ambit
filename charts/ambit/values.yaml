@@ -606,6 +606,10 @@ limits:
 connections:
   # Namespace for users' SaaS grants and the Connections' client secrets. Empty: <release namespace>-grants.
   grantsNamespace: ""
+  # Pod Security level (enforce) of that namespace: privileged, baseline or restricted. Used when the namespace has none yet and
+  # when the chart is rendered without access to the cluster (Argo CD), where the level the namespace has cannot be read: set it
+  # to the level you chose, or each sync sets this one again. A level that Helm can read from the cluster always stays as it is.
+  podSecurityLevel: baseline
 
 # Passed to the ToolHive operator subchart (installed when mcp.enabled). Its CRDs are in deploy/crds.
 toolhive-operator:

@@ -651,6 +651,18 @@ jobs:
           CLI_HTTPS_PORT: "8443"
           CLI_ARCHIVES: "${{ runner.temp }}/images.tar ${{ runner.temp }}/thirdparty/agentgateway.tar"
         run: test/cli-partial.sh
+      # Issue 781: the admission policies for token Secrets and for the notifications Secret, on a new kind cluster without
+      # Ambit (the scripts apply the policies of the chart's templates and test objects only, and refuse a cluster that has
+      # Ambit). The cluster has its own kubeconfig and name, so test/cli-partial.sh above is not affected.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: test/sa-token-secrets.sh and test/notify-secret.sh (admission policies on a cluster without Ambit)
+        run: |
+          export KUBECONFIG="$RUNNER_TEMP/policy.kubeconfig"
+          kind create cluster --name ambit-policy --wait 120s
+          trap 'kind delete cluster --name ambit-policy' EXIT
+          test/sa-token-secrets.sh
+          test/notify-secret.sh
 
   # The release configuration still builds: GoReleaser checks .goreleaser.yaml and builds every archive without
   # publishing; it writes no Homebrew file (the formula comes from scripts/homebrew, Task 17); the linux amd64

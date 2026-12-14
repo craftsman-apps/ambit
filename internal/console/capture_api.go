@@ -312,9 +312,14 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 			o.Erased = append(o.Erased, ErasedAnswer{At: rfc(e.At), By: e.Actor, Unfinished: e.Unfinished})
 		}
 		var next time.Time
+		notCapturing := 0
 		for _, v := range views {
 			if v.State == v1.CaptureActive {
 				o.Active++
+				if v.Capturing != nil && !*v.Capturing {
+					notCapturing++
+					continue
+				}
 				if e, err := time.Parse(time.RFC3339, v.End); err == nil && (next.IsZero() || e.Before(next)) {
 					next = e
 				}
@@ -325,8 +330,11 @@ func (c *Catalog) registerCaptureConsole(mux *http.ServeMux, auth *Auth, read fu
 			o.Status = "Capture is turned off. No prompt, answer or tool content is stored."
 		case o.Active == 0:
 			o.Status = "Off. No prompt, answer or tool content is stored."
+		case o.Active == notCapturing:
+			o.Status = "Off. No prompt, answer or tool content is stored: no active window is in the gateway's filter."
 		default:
-			o.Status = fmt.Sprintf("%d %s on: the first ends in %s.", o.Active, map[bool]string{true: "window", false: "windows"}[o.Active == 1], humanUntil(next.Sub(cc.now())))
+			on := o.Active - notCapturing
+			o.Status = fmt.Sprintf("%d %s on: the first ends in %s.", on, map[bool]string{true: "window", false: "windows"}[on == 1], humanUntil(next.Sub(cc.now())))
 		}
 		o.Access = cc.access(auth, s)
 		writeJSON(w, http.StatusOK, o)

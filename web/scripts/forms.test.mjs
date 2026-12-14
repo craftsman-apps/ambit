@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  accountProblems, agentProblems, appProblems, presetProblems, descriptionProblem, displayNameProblem, groupProblem, keyProblems, listLabels, modelProblems,
+  accountProblems, addressName, agentProblems, appProblems, presetProblems, descriptionProblem, displayNameProblem, groupProblem, keyProblems, listLabels, modelProblems,
   ruleProblems, savedAs, savedAsNote, sentence, serverProblems, slugName,
 } from "../src/lib/forms.ts";
 
@@ -155,4 +155,17 @@ test("presetProblems: the preset's own values come first, then the name and the 
   assert.deepEqual(fieldList(none), ["tenant", "displayName", "clientID", "clientSecret"]);
   assert.equal(none[0].message, "Give Tenant name.");
   assert.deepEqual(presetProblems({ ...ok, placeholders: [] , values: {} }), []);
+});
+
+test("addressName: the form starts with the server name of the page address when the form accepts it, and says why when it does not", () => {
+  assert.deepEqual(addressName(undefined), { name: "", why: "" }); // no name in the address: the old empty form
+  assert.deepEqual(addressName("jira"), { name: "jira", why: "" });
+  assert.deepEqual(addressName("  Postgres (read-only) é  "), { name: "Postgres (read-only) é", why: "" }); // any characters are fine
+  assert.match(addressName("").why, /Give a name/); // an empty name is a mistake, with its reason
+  assert.match(addressName("   ").why, /Give a name/);
+  assert.match(addressName("x".repeat(101)).why, /too long: at most 100 characters \(you typed 101\)/);
+  assert.match(addressName("a\nb").why, /line break or another control character/);
+  assert.equal(addressName("a\nb").name, "");
+  assert.match(addressName("ambit_abcdefghijklmnop").why, /looks like a key/);
+  assert.equal(addressName("ambit_abcdefghijklmnop").name, "");
 });

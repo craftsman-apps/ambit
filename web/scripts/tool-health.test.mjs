@@ -89,3 +89,29 @@ test("buttons: only admins; Add a rule for a listed tool or a known model; Reque
   }
   assert.deepEqual(actions("admin", tool("jira", "search"), {}), { rule: false, request: false }); // not loaded yet: no button
 });
+
+test("rowSearch keeps the period of the page next to the days of the row, so that Show all sessions goes back to it", () => {
+  const a = "/sessions?from=2026-12-04&outcome=refused&to=2026-12-11";
+  assert.deepEqual(rowSearch(a, "7d"), { from: "2026-12-04", outcome: "refused", to: "2026-12-11", period: "7d" });
+  assert.deepEqual(rowSearch(a, "30d"), { from: "2026-12-04", outcome: "refused", to: "2026-12-11", period: "30d" });
+  assert.deepEqual(rowSearch(a, "24h"), { from: "2026-12-04", outcome: "refused", to: "2026-12-11" }); // the default is not written
+  assert.deepEqual(rowSearch(a), { from: "2026-12-04", outcome: "refused", to: "2026-12-11" }); // no period chosen: as before
+  assert.deepEqual(rowSearch(a, "1y"), { from: "2026-12-04", outcome: "refused", to: "2026-12-11" }); // a value that is not a period is not written
+  // The page reads it back: the days narrow the list, the period is what "Show all sessions" returns to.
+  const { state } = readList(rowSearch(a, "7d"));
+  assert.deepEqual([state.period, state.from, state.to], ["7d", "2026-12-04", "2026-12-11"]);
+  assert.equal(readList({ ...state, from: "", to: "" }).state.period, "7d");
+  assert.equal(rowSearch("/sessions?evil=1", "7d"), null);
+});
+
+test("Add a rule: a row that names no Model exactly and fits several Models opens the form with no Model; one match is that Model", () => {
+  const row = (model) => ({ target: "model", server: "", tool: "", model });
+  const two = { models: [{ name: "budget-a", model: "openai/gpt-4.1" }, { name: "budget-b", model: "openai/gpt-4.1" }] };
+  assert.deepEqual(ruleSearch(row("openai/gpt-4.1"), two), { model: undefined }); // two Models use this provider model: no choice is made
+  assert.deepEqual(actions("admin", row("openai/gpt-4.1"), two), { rule: true, request: false }); // the button stays: the person picks the Model in the form
+  assert.deepEqual(ruleSearch(row("openai/gpt-4.1"), { models: [two.models[0]] }), { model: "budget-a" }); // one match
+  assert.deepEqual(ruleSearch(row("budget-b"), two), { model: "budget-b" }); // the row names a Model exactly
+  const own = { models: [{ name: "x", model: "y" }, { name: "b", model: "x" }, { name: "c", model: "x" }] };
+  assert.deepEqual(ruleSearch(row("x"), own), { model: "x" }); // a Model's own name wins over two Models with that provider id
+  assert.deepEqual(actions("admin", row("nobody"), two), { rule: false, request: false });
+});

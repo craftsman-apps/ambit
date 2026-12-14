@@ -3,7 +3,7 @@
 // Relative imports end in .ts because `node --test` cannot resolve the @/ alias.
 import { refusalText } from "./audit-call.ts";
 import { keyShaped } from "./usage.ts";
-import { num, STEP_FILTERS } from "./sessions.ts";
+import { DEFAULTS, num, PERIODS, STEP_FILTERS, type Period } from "./sessions.ts";
 
 // ---- The answers of the API ----
 
@@ -63,22 +63,33 @@ export const maxCalls = (rows: { calls: number }[]) => Math.max(0, ...rows.map((
 // A row's address ("/sessions?...") as the search of the Sessions page. null when it does not hold what the page accepts: a value that looks like a
 // key is never put in an address, so such a row is shown as text.
 const ALLOWED = new Set(["from", "to", "outcome", "reason", ...STEP_FILTERS]);
-export function rowSearch(address: string): Record<string, string> | null {
+// period is the period of the page that holds the card: the row's days replace it in the list, and the address keeps it, so that "Show all sessions"
+// goes back to it (the default period is not written: an address holds only what differs from the defaults).
+export function rowSearch(address: string, period?: Period): Record<string, string> | null {
   if (!address.startsWith("/sessions?")) return null;
   const out: Record<string, string> = {};
   for (const [k, v] of new URLSearchParams(address.slice("/sessions?".length))) {
     if (!ALLOWED.has(k) || keyShaped(v)) return null;
     out[k] = v;
   }
+  if (period && period !== DEFAULTS.period && PERIODS.some(([p]) => p === period)) out.period = period;
   return out;
 }
 
-// A call's model is the name the client asked for or the provider's model id; an access rule lists the Model by its own name. Both are matched.
-const modelOf = (models: Known["models"], called: string) => models?.find((m) => m.name === called) ?? models?.find((m) => m.model === called);
+// A call's model is the name the client asked for or the provider's model id; an access rule lists the Model by its own name. A Model whose own
+// name is the called name wins. Otherwise the Models with that provider model id are the matches: one match is the Model, and more than one is
+// not a choice that the page can make (two Models can use the same provider model), so it names none.
+type Match = { found: boolean; name?: string };
+function modelOf(models: Known["models"], called: string): Match {
+  const own = models?.find((m) => m.name === called);
+  if (own) return { found: true, name: own.name };
+  const same = (models ?? []).filter((m) => m.model === called);
+  return { found: same.length > 0, name: same.length === 1 ? same[0].name : undefined };
+}
 
-// What "Add a rule" opens: the new-rule form with the server and the one tool, or the Model (by its own name).
+// What "Add a rule" opens: the new-rule form with the server and the one tool, or the Model (by its own name; no Model when several fit).
 export function ruleSearch(r: Pick<MostRefusedRow, "target" | "server" | "tool" | "model">, known: Known): { server?: string; tool?: string; model?: string } {
-  return r.target === "model" ? { model: modelOf(known.models, r.model)?.name } : { server: r.server, tool: r.tool };
+  return r.target === "model" ? { model: modelOf(known.models, r.model).name } : { server: r.server, tool: r.tool };
 }
 
 // Which buttons a Most refused row has. Both are for admins (the page is admin only; a viewer never sees them). A tool of a server that Ambit has can
@@ -91,7 +102,7 @@ export function actions(role: string | undefined, r: Pick<MostRefusedRow, "targe
   const none = { rule: false, request: false };
   if (role !== "admin") return none;
   const fixable = !NO_RULE_FIX.has(r.reason ?? "");
-  if (r.target === "model") return { rule: fixable && !!modelOf(known.models, r.model), request: false };
+  if (r.target === "model") return { rule: fixable && modelOf(known.models, r.model).found, request: false };
   if (!known.servers) return none;
   const s = known.servers.find((x) => x.name === r.server);
   return s ? { rule: fixable && s.tools.some((t) => t.name === r.tool), request: false } : { rule: false, request: true };

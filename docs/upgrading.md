@@ -164,6 +164,15 @@ Read this if you install Ambit in another namespace than `ambit-system`, use `he
 
 `helm rollback` to the previous release works and loses nothing.
 
+## To the release with a network policy for the agentgateway controller (0.8.1)
+
+No value changes. The chart adds the network policy `ambit-agentgateway-controller`, and the admission policy `ambit-mcpserver-secrets` changes.
+
+- **Port 9978 (xDS) of the agentgateway controller no longer accepts every pod.** It accepts pods with the label `gateway.networking.k8s.io/gateway-name` (agentgateway sets it on the pods of every gateway it makes) in the release namespace and in each namespace of `agentgateway.rbac.gatewayNamespaces`, and `ambit-controller` and the console. A pod that connects to port 9978 without that label is blocked after the upgrade. If `agentgateway.rbac.gatewayNamespaces` is empty or unset (for example after `helm upgrade --reuse-values` from a release before 0.8.0), the policy admits gateway pods from every namespace: set the list to the namespaces that run your gateways. No other part of the chart connects to it. Your cluster needs a network plugin that enforces NetworkPolicy; with another plugin nothing changes. The ports 9092 and 9093 stay open.
+- **A projected service account token with an `audience` is refused** in the `StatefulSet` of an MCP server's proxy account (`ambit-mcpserver-secrets`). ToolHive sets no audience, so servers that Ambit starts are not affected.
+
+To check after the upgrade, ask for the port from a pod without the label: the connection has to time out (`kubectl -n ambit-system run probe --rm -it --restart=Never --image=curlimages/curl -- curl -m 5 -s -o /dev/null -w '%{time_connect}' http://<pod address of ambit-agentgateway>:9978/` prints `0.000000`).
+
 ## To the release with network policies in every mode (0.8.1)
 
 No value changes. The upgrade changes the chart's admission policy `ambit-mcpserver-proxy-accounts` and what `ambit-controller` does with the network policies of image `Server`s.

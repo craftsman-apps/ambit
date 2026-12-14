@@ -469,11 +469,9 @@ spec:
 {{- end }}
 ---
 # 7. The workloads that the ToolHive operator and the proxy accounts write may not use a Secret that Ambit uses itself. The operator
-# makes the proxy Deployment of an MCPServer and the Deployments of the other ToolHive kinds (MCPRemoteProxy, VirtualMCPServer,
-# MCPRegistry, EmbeddingServer), with the image, environment, volumes and pod template that the object it reconciles asks for (spec.podTemplateSpec, session storage, token exchange,
-# header, registry and image pull Secret fields). Whoever may write such an object in Ambit's namespaces (a person with a custom Role, the
-# Ambit controller's account) therefore decides what the operator writes, and the policies on the object cannot list every field.
-# This policy looks at what the operator writes instead: a Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob or Pod (and its
+# takes the image, environment, volumes, pod template and image pull Secrets of the Deployments it makes (for an MCPServer, MCPRemoteProxy,
+# VirtualMCPServer, MCPRegistry or EmbeddingServer) from the object it reconciles, so the policies on those objects cannot list every field.
+# This policy looks at what the operator writes: a Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob or Pod (and its
 # ephemeral containers) that the operator's account or a proxy account (<server>-proxy-runner) of Ambit's namespaces creates or
 # changes may not take an environment variable with secretKeyRef, envFrom, a Secret volume, a projected Secret source or an image pull
 # Secret that names a Secret of Ambit's own list (the same $ownNames and $ownPrefixes as policy 5), and a ServiceAccount that they write may not

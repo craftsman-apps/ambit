@@ -28,7 +28,7 @@ func TestAdmissionToolHiveWorkloadsMayNotUseAmbitSecrets(t *testing.T) {
 		t.Skip("KUBEBUILDER_ASSETS not set (run make test-go)")
 	}
 	rendered, err := exec.Command("helm", "template", "ambit", "../../charts/ambit", "-n", admNS, "-f", "../../deploy/quickstart.yaml",
-		"--show-only", "templates/workload-accounts.yaml").CombinedOutput()
+		"--set", "toolhive-operator.operator.rbac.allowedNamespaces={ambit-system,th2}", "--show-only", "templates/workload-accounts.yaml").CombinedOutput()
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, rendered)
 	}
@@ -49,15 +49,15 @@ func TestAdmissionToolHiveWorkloadsMayNotUseAmbitSecrets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const otherNS = "someone-elses"
-	for _, ns := range []string{admNS, otherNS} {
+	const otherNS, secondNS = "someone-elses", "th2" // th2: another namespace of the operator's allowedNamespaces
+	for _, ns := range []string{admNS, otherNS, secondNS} {
 		must(admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{"kubernetes.io/metadata.name": ns}}}))
 	}
 	// Everyone may write workloads by RBAC; admission is what is under test. (The policy needs no ToolHive CRD.)
 	must(admin.Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "writers"}, Rules: []rbacv1.PolicyRule{
 		{APIGroups: []string{"apps"}, Resources: []string{"deployments", "statefulsets", "daemonsets", "replicasets"}, Verbs: []string{"*"}},
 		{APIGroups: []string{"batch"}, Resources: []string{"jobs", "cronjobs"}, Verbs: []string{"*"}},
-		{APIGroups: []string{""}, Resources: []string{"pods", "serviceaccounts", "replicationcontrollers"}, Verbs: []string{"*"}}}}))
+		{APIGroups: []string{""}, Resources: []string{"pods", "pods/ephemeralcontainers", "serviceaccounts", "replicationcontrollers"}, Verbs: []string{"*"}}}}))
 	must(admin.Create(ctx, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "writers"}, RoleRef: rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "writers"},
 		Subjects: []rbacv1.Subject{{APIGroup: "rbac.authorization.k8s.io", Kind: "Group", Name: "system:authenticated"}}}))
 	for _, doc := range strings.Split(string(rendered), "\n---") {
@@ -71,6 +71,7 @@ func TestAdmissionToolHiveWorkloadsMayNotUseAmbitSecrets(t *testing.T) {
 
 	operator := admClient(t, cfg, "system:serviceaccount:"+admNS+":toolhive-operator", "")
 	proxy := admClient(t, cfg, "system:serviceaccount:"+admNS+":demo-proxy-runner", "")
+	secondProxy := admClient(t, cfg, "system:serviceaccount:"+secondNS+":demo-proxy-runner", "")
 	person := admClient(t, cfg, "someone", "")
 	controller := admClient(t, cfg, "system:serviceaccount:"+admNS+":ambit-controller", "")
 	elsewhere := admClient(t, cfg, "system:serviceaccount:"+otherNS+":toolhive-operator", "")
@@ -158,6 +159,28 @@ func TestAdmissionToolHiveWorkloadsMayNotUseAmbitSecrets(t *testing.T) {
 		if _, err := who.cl.CoreV1().Pods(admNS).Create(ctx, pod, dry); !refused(err) {
 			t.Errorf("%s, a Pod: %v", who.name, err)
 		}
+		lbl := map[string]string{"a": "b"}
+		ownSpec := podSpec(secretVolume("ambit-console-keys"))
+		tpl := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: lbl}, Spec: ownSpec}
+		ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: admNS}, Spec: appsv1.DaemonSetSpec{Selector: &metav1.LabelSelector{MatchLabels: lbl}, Template: tpl}}
+		if _, err := who.cl.AppsV1().DaemonSets(admNS).Create(ctx, ds, dry); !refused(err) {
+			t.Errorf("%s, a DaemonSet: %v", who.name, err)
+		}
+		rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: admNS}, Spec: appsv1.ReplicaSetSpec{Selector: &metav1.LabelSelector{MatchLabels: lbl}, Template: tpl}}
+		if _, err := who.cl.AppsV1().ReplicaSets(admNS).Create(ctx, rs, dry); !refused(err) {
+			t.Errorf("%s, a ReplicaSet: %v", who.name, err)
+		}
+		cj := &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: admNS}, Spec: batchv1.CronJobSpec{Schedule: "0 0 1 1 *", JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: podSpec(func(s *corev1.PodSpec) {
+			s.RestartPolicy = corev1.RestartPolicyNever
+			secretVolume("ambit-console-keys")(s)
+		})}}}}}
+		if _, err := who.cl.BatchV1().CronJobs(admNS).Create(ctx, cj, dry); !refused(err) {
+			t.Errorf("%s, a CronJob: %v", who.name, err)
+		}
+		rc := &corev1.ReplicationController{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: admNS}, Spec: corev1.ReplicationControllerSpec{Selector: lbl, Template: &tpl}}
+		if _, err := who.cl.CoreV1().ReplicationControllers(admNS).Create(ctx, rc, dry); !refused(err) {
+			t.Errorf("%s, a ReplicationController: %v", who.name, err)
+		}
 		for _, sa := range []*corev1.ServiceAccount{
 			{ObjectMeta: metav1.ObjectMeta{Name: "x-sa", Namespace: admNS}, ImagePullSecrets: []corev1.LocalObjectReference{{Name: "ambit-console-keys"}}},
 			{ObjectMeta: metav1.ObjectMeta{Name: "x-sa", Namespace: admNS}, Secrets: []corev1.ObjectReference{{Name: "ambit-initial-admin"}}},
@@ -166,6 +189,29 @@ func TestAdmissionToolHiveWorkloadsMayNotUseAmbitSecrets(t *testing.T) {
 				t.Errorf("%s, a ServiceAccount: %v", who.name, err)
 			}
 		}
+	}
+
+	// The pods/ephemeralcontainers subresource: a pod that exists (made by a person) gets an ephemeral container with the Secret.
+	_, err = person.CoreV1().Pods(admNS).Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "debugged", Namespace: admNS}, Spec: podSpec(nil)}, metav1.CreateOptions{})
+	must(err)
+	ephemeral := func(env ...corev1.EnvVar) *corev1.Pod {
+		p, err := person.CoreV1().Pods(admNS).Get(ctx, "debugged", metav1.GetOptions{})
+		must(err)
+		p.Spec.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "dbg", Image: "example.com/dbg:1", Env: env}}}
+		return p
+	}
+	for who, cl := range map[string]kubernetes.Interface{"the operator": operator, "a proxy account": proxy} {
+		_, err := cl.CoreV1().Pods(admNS).UpdateEphemeralContainers(ctx, "debugged", ephemeral(secretEnv), metav1.UpdateOptions{})
+		if !refused(err) {
+			t.Errorf("%s, an ephemeral container with the Secret: %v", who, err)
+		}
+	}
+	if _, err := operator.CoreV1().Pods(admNS).UpdateEphemeralContainers(ctx, "debugged", ephemeral(corev1.EnvVar{Name: "X", Value: "y"}), metav1.UpdateOptions{}); err != nil {
+		t.Errorf("the operator, an ephemeral container without a Secret: %v", err)
+	}
+	// A proxy account of another namespace of the operator's allowedNamespaces is covered as well.
+	if _, err := secondProxy.AppsV1().Deployments(secondNS).Create(ctx, deployment(secondNS, "x", podSpec(secretVolume("ambit-console-keys"))), dry); !refused(err) {
+		t.Errorf("a proxy account in %s: %v", secondNS, err)
 	}
 
 	// Not refused: workloads of the operator and the proxies that use no Secret of Ambit's, a Secret of your own, and what the

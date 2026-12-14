@@ -177,8 +177,9 @@ refusals() {
   allowed "$t 1k an account of another namespace (Argo CD, Flux): MCPServer with podTemplateSpec" as "$OTHER:wa-argo" -n "$NS" create -f - <<<"$(mcpserver wa-m8 ', podTemplateSpec: {spec: {containers: [{name: mcp}]}}')"
   kubectl -n "$NS" delete mcpserver wa-m6 wa-m7 wa-m8 --ignore-not-found >/dev/null
   pass "$t 1: no service account of Ambit's namespaces sets serviceAccount, podTemplateSpec or volumes on an MCPServer; people, other namespaces and unchanged fields pass"
-  # 7 · The workloads that ToolHive's operator writes may not use a Secret of Ambit's, whatever ToolHive object asks for it. A person whose
-  # Role has write on the ToolHive objects and no Secret read asks for ambit-console-keys in four ways; the operator's Deployment (or its
+  # 7 · The workloads that ToolHive's operator writes may not use a Secret of Ambit's, whatever ToolHive object asks for it. First dry-runs as
+  # the operator; then, end to end, a person whose
+  # Role has write on the ToolHive objects and no Secret read asks for ambit-console-keys in three ways; the operator's Deployment (or its
   # service account) is refused, and nothing gets the Secret. The same objects with a Secret of the test's own are the controls: the
   # operator makes their Deployments.
   kubectl -n "$NS" apply -f - >/dev/null <<YAML
@@ -191,6 +192,19 @@ YAML
   kubectl -n "$NS" create rolebinding wa-th-person --role=wa-th-person --user=wa-person --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   [[ $(kubectl -n "$NS" auth can-i get secrets --as=wa-person 2>&1 || true) == no ]] || fail "$t 7: the test person can read Secrets"
   kubectl -n "$NS" create secret generic wa-th-token --from-literal=token=not-a-credential --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  # The operator's own writes, as server-side dry-runs with its service account: a Deployment that takes ambit-console-keys as an environment
+  # variable, as a Secret volume and as a projected source, and a service account with it as an image pull Secret, are refused; the same
+  # with a Secret of the test's own passes. (The objects that ask for them are refused earlier, by policy 8: see the end-to-end part below.)
+  local op="$NS:toolhive-operator" m7w="may not use a Secret that Ambit uses itself"
+  dep7() { # dep7 NAME POD-SPEC-EXTRA CONTAINER-EXTRA
+    echo "{apiVersion: apps/v1, kind: Deployment, metadata: {name: $1}, spec: {selector: {matchLabels: {app: $1}}, template: {metadata: {labels: {app: $1}}, spec: {$2 containers: [{name: c, image: busybox $3}]}}}}"; }
+  local own=ambit-console-keys
+  refused "$t 7a the operator: a Deployment with env secretKeyRef of an Ambit Secret" "$m7w" as "$op" -n "$NS" create --dry-run=server -f - <<<"$(dep7 wa-op '' ", env: [{name: X, valueFrom: {secretKeyRef: {name: $own, key: k}}}]")"
+  refused "$t 7b the operator: a Deployment with a Secret volume of an Ambit Secret" "$m7w" as "$op" -n "$NS" create --dry-run=server -f - <<<"$(dep7 wa-op "volumes: [{name: v, secret: {secretName: $own}}]," '')"
+  refused "$t 7c the operator: a Deployment with a projected Secret source of an Ambit Secret" "$m7w" as "$op" -n "$NS" create --dry-run=server -f - <<<"$(dep7 wa-op "volumes: [{name: v, projected: {sources: [{secret: {name: $own}}]}}]," '')"
+  refused "$t 7d the operator: a service account with an image pull Secret of an Ambit Secret" "may not list a Secret that Ambit uses itself" as "$op" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: ServiceAccount, metadata: {name: wa-op-sa}, imagePullSecrets: [{name: $own}]}"
+  allowed "$t 7e the operator: the same Deployment with a Secret of its own" as "$op" -n "$NS" create --dry-run=server -f - <<<"$(dep7 wa-op '' ", env: [{name: X, valueFrom: {secretKeyRef: {name: wa-th-token, key: k}}}]")"
+  allowed "$t 7f the operator: the same service account with an image pull Secret of its own" as "$op" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: ServiceAccount, metadata: {name: wa-op-sa}, imagePullSecrets: [{name: wa-th-token}]}"
   # The policy ambit-toolhive-secret-refs (8 below) refuses these objects before the operator sees them. To show the operator's own guard
   # (policy 7) the binding of policy 8 is taken away for this block and put back at its end.
   kubectl get validatingadmissionpolicybinding ambit-toolhive-secret-refs -o json | python3 -c '
@@ -663,6 +677,45 @@ agw_network() {
   pass "$t: port 9978 of the agentgateway controller admits a gateway pod, the Ambit controller and the console, and not a pod without the gateway label; the ports 9092 and 9093 stay open"
 }
 
+# Objects that ask for one of Ambit's own Secrets, made before an upgrade from 0.8.0 (which has no policy for the operator's writes): a
+# VirtualMCPServer whose podTemplateSpec mounts ambit-console-keys and an MCPServer with an image pull Secret. After the upgrade the
+# operator's writes for them are refused (the log shows it), their spec cannot change, and they are removed. A Deployment that the old
+# operator made for them stays as it is: the policy refuses the operator's changes to it, and it makes no new one.
+pre_upgrade_secret_objects() {
+  kubectl apply -n "$NS" -f - >/dev/null <<YAML
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPGroup
+metadata: { name: wa-pre-grp }
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: VirtualMCPServer
+metadata: { name: wa-pre-vmcp }
+spec: { groupRef: { name: wa-pre-grp }, incomingAuth: { type: anonymous }, podTemplateSpec: { spec: { containers: [{ name: vmcp, volumeMounts: [{ name: k, mountPath: /k }] }], volumes: [{ name: k, secret: { secretName: ambit-console-keys } }] } } }
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServer
+metadata: { name: wa-pre-ips }
+spec: { image: $MCP_IMG, transport: stdio, resourceOverrides: { proxyDeployment: { imagePullSecrets: [{ name: ambit-console-keys }] } } }
+YAML
+  wait_for 300 'kubectl -n "$NS" get deploy wa-pre-vmcp wa-pre-ips' || fail "1 under $PREV: the operator made no Deployments for the objects that name ambit-console-keys"
+  pass "1 under $PREV: an MCPServer (image pull Secret) and a VirtualMCPServer (Secret volume) that name ambit-console-keys exist, with their Deployments (nothing refuses them yet)"
+}
+after_upgrade_secret_objects() {
+  local t=$1 o
+  for o in wa-pre-vmcp wa-pre-ips; do
+    wait_for 300 '[[ $(kubectl -n "$NS" logs deploy/toolhive-operator --tail=-1 2>&1 | grep "$o" | grep -c "ambit-toolhive-workload-secrets") -gt 0 ]]' || { kubectl -n "$NS" logs deploy/toolhive-operator --tail=40 >&2 || true; fail "$t: the operator's log does not show a refused write for $o"; }
+  done
+  allowed "$t: a label on the MCPServer that was made before the upgrade (the spec stays)" kubectl -n "$NS" label mcpserver wa-pre-ips wa=1
+  refused "$t: a change of the spec of that MCPServer" "may not set spec.resourceOverrides.proxyDeployment.imagePullSecrets" kubectl -n "$NS" patch mcpserver wa-pre-ips --type merge -p '{"spec":{"args":["x"]}}'
+  refused "$t: a change of the spec of that VirtualMCPServer" "Ambit does not use VirtualMCPServer" kubectl -n "$NS" patch virtualmcpserver wa-pre-vmcp --type merge -p '{"spec":{"replicas":2}}'
+  kubectl -n "$NS" delete mcpserver wa-pre-ips --ignore-not-found >/dev/null
+  kubectl -n "$NS" delete virtualmcpserver wa-pre-vmcp --ignore-not-found >/dev/null
+  kubectl -n "$NS" delete mcpgroup wa-pre-grp --ignore-not-found >/dev/null
+  wait_for 240 '[[ -z $(kubectl -n "$NS" get deploy -o name | grep -E "^deployment.apps/wa-pre-" || true) ]]' || fail "$t: the Deployments of the objects that were made before the upgrade are still there"
+  servers_gone "$t" 'wa-pre-ips'
+  pass "$t: the operator's writes for the objects that name ambit-console-keys are refused after the upgrade; their spec cannot change; they were removed"
+}
+
 # ---------------------------------------------------------------------------------------------------------------------------
 # 1 · Ambit $PREV with plain Helm (as docs/install.md says), then ambit upgrade
 R=https://github.com/craftsman-apps/ambit/releases/download/v$PREV
@@ -679,11 +732,13 @@ else
   pass "1 Ambit $PREV installed with Helm"
 fi
 mcp_network before "1 under $PREV"
+[[ $PREV != 0.8.* ]] || pre_upgrade_secret_objects
 rc=0; "${A[@]}" upgrade --reuse-values -f "$W/own.yaml" -f "$W/image.yaml" --chart-dir charts --yes > "$W/upgrade.log" 2>&1 || rc=$?
 cat "$W/upgrade.log"
 [[ $rc == 0 || $rc == 3 ]] || fail "1 ambit upgrade from $PREV exited $rc"
 [[ $PREV != 0.7.* ]] || grep -q "✓ Namespace $NS: Pod Security level baseline" "$W/upgrade.log" || fail "1 ambit upgrade did not report the Pod Security level"
 check_installed "1 after ambit upgrade from $PREV"
+[[ $PREV != 0.8.* ]] || after_upgrade_secret_objects "1 after ambit upgrade from $PREV"
 mcp_network after "1 after ambit upgrade from $PREV"
 agw_network "1 after ambit upgrade from $PREV"
 works "1 after ambit upgrade from $PREV"

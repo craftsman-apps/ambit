@@ -133,7 +133,7 @@ func TestPodKindsHaveOnlyReviewedSpecFields(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("spec of %s %v has the properties %v, the reviewed list is %v: a ToolHive upgrade added or removed a property. "+
 					"Read what the operator does with it; if it ends as a reference to a Secret (secretKeyRef, envFrom, a Secret volume, an image pull "+
-					"Secret) in a workload or service account, check that policy 7 (ambit-toolhive-workload-secrets in "+
+					"Secret) in a workload or service account, or gives the account of the workload access to Secrets (a Role the operator writes), check that policy 7 (ambit-toolhive-workload-secrets in "+
 					"charts/ambit/templates/workload-accounts.yaml) sees it; then update the list here", kind, m["name"], got, want)
 			}
 		}

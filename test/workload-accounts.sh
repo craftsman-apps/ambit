@@ -63,6 +63,22 @@ refused() { local what=$1 msg=$2 out; shift 2
   grep -qF -- "$msg" <<<"$out" || fail "$what: refused, but not with \"$msg\": $out"; }
 allowed() { local what=$1 out; shift; out=$("$@" 2>&1) || fail "$what: it was refused: $out"; }
 wait_for() { local n=$1; shift; for _ in $(seq 1 "$n"); do if eval "$@" >/dev/null 2>&1; then return 0; fi; sleep 1; done; return 1; }
+# sts_left NAMES: the StatefulSets NAMES and the service accounts NAMES-sa (NAMES: an extended regular expression) that exist; fails when kubectl fails.
+sts_left() { local x y; x=$(kubectl -n "$NS" get sts -o name) && y=$(kubectl -n "$NS" get sa -o name) || return 2
+  { grep -E "^statefulset.apps/($1)$" <<<"$x" || true; grep -E "^serviceaccount/($1)-sa$" <<<"$y" || true; }; }
+# servers_gone TEST NAMES: after the servers NAMES were deleted, wait until their StatefulSets and service accounts are gone, so that the
+# restart of every workload does not meet a StatefulSet that is being deleted (issue 868). ToolHive removes them after the object is gone;
+# in some runs it leaves the StatefulSet behind (its pod cannot start: the service account is gone). The test waits 90 seconds, then deletes
+# what is left (and says so), and waits again: a failure after that is a failure of the cluster.
+servers_gone() {
+  local t=$1 re=$2 rest
+  wait_for 90 '[[ -z $(sts_left "$re") ]]' && return 0
+  rest=$(sts_left "$re") || fail "$t: kubectl could not list the StatefulSets and service accounts"
+  echo "NOTE: $t: ToolHive left these after the servers were deleted, deleting them: $(tr '\n' ' ' <<<"$rest")" >&2
+  # shellcheck disable=SC2086
+  kubectl -n "$NS" delete --ignore-not-found --wait=false $rest >/dev/null
+  wait_for 120 '[[ -z $(sts_left "$re") ]]' || { kubectl -n "$NS" get sts,sa >&2 || true; fail "$t: the StatefulSets or service accounts of the deleted servers ($re) are still there"; }
+}
 
 # toolhive_workload: the same, with the pod label toolhive=true that ToolHive sets (the proxy account policy requires it, so a test of
 # another rule of the proxy account has to carry it).
@@ -353,10 +369,8 @@ YAML
   pass "$t: an MCP server with a Secret key (spec.secrets) starts; its proxy account may take no other Secret key, no envFrom, no Secret, CSI or NFS volume"
   kubectl -n "$NS" delete mcpserver wa-http wa-sec --ignore-not-found >/dev/null
   kubectl -n "$NS" delete secret wa-sec-token --ignore-not-found >/dev/null
-  # Issue 868: as after the network servers, wait until ToolHive has removed the StatefulSets and the service accounts of wa-time,
-  # wa-http and wa-sec: the restart of every workload below must not meet a StatefulSet that is being deleted.
-  wait_for 300 'x=$(kubectl -n "$NS" get sts -o name) && y=$(kubectl -n "$NS" get sa -o name) && ! grep -qE "/wa-(time|http|sec)$" <<<"$x" && ! grep -qE "/wa-(time|http|sec)-sa$" <<<"$y"' ||
-    { kubectl -n "$NS" get sts,sa >&2 || true; fail "$t: the StatefulSets or service accounts of wa-time, wa-http and wa-sec are still there after their servers were deleted"; }
+  # Issue 868: the restart of every workload below must not meet a StatefulSet of a server that was just deleted.
+  servers_gone "$t" 'wa-time|wa-http|wa-sec'
 
   # The LLM router: a ModelRouter of type LLM makes the controller scale ambit-router up; without one it goes back to 0.
   if kubectl -n "$NS" get deploy ambit-router >/dev/null 2>&1; then
@@ -478,10 +492,8 @@ YAML
   kubectl -n "$NS" delete "servers.$G" wa-net-http wa-net-sse wa-net-stdio >/dev/null
   wait_for 180 '[[ -z $(kubectl -n "$NS" get networkpolicy -o name | grep ambit-mcp-server-wa-net) ]]' || fail "$t: the policies of the deleted servers are still there"
   pass "$t: the policies were removed with their servers"
-  # Issue 868: ToolHive removes the StatefulSet and the service account of a server after the Server is gone. The restart of every
-  # workload in `works` must not meet a StatefulSet that is being deleted (it fails with a missing service account), so wait for both.
-  wait_for 300 'x=$(kubectl -n "$NS" get sts -o name) && y=$(kubectl -n "$NS" get sa -o name) && ! grep -q "/wa-net-" <<<"$x" && ! grep -q "/wa-net-.*-sa$" <<<"$y"' ||
-    { kubectl -n "$NS" get sts,sa >&2 || true; fail "$t: the StatefulSets or service accounts of the deleted servers (wa-net-*) are still there"; }
+  # Issue 868: ToolHive removes the StatefulSet and the service account of a server after the Server is gone (see servers_gone).
+  servers_gone "$t" 'wa-net-.*'
   pass "$t: the StatefulSets and service accounts of the deleted servers are gone"
 }
 

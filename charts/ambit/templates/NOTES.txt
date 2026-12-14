@@ -20,3 +20,9 @@ To enforce: set access.mode: enforce and upgrade.
 WARNING: {{ $g }}.jwt.requireEmail is false. JWTs without an email are accepted; offboarding cannot block them before they expire.
 {{- end }}
 {{- end }}
+{{- $agwRbac := (.Values.agentgateway | default dict).rbac | default dict }}
+{{- if and (not $agwRbac.gatewayNamespaces) (ne (toString $agwRbac.create) "false") }}
+
+WARNING: agentgateway.rbac.gatewayNamespaces is empty or not set (this happens after helm upgrade --reuse-values from a release before 0.8.0). The agentgateway controller can then write in every namespace, and the Ambit policies that name Ambit's namespaces (token Secrets, workload accounts) do not cover the namespaces of its gateways.
+To limit it to this namespace: --set 'agentgateway.rbac.gatewayNamespaces={{ "{" }}{{ .Release.Namespace }}{{ "}" }}'
+{{- end }}

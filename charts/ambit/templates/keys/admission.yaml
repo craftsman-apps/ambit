@@ -15,6 +15,9 @@
 {{- $agwRbac := (.Values.agentgateway | default dict).rbac | default dict }}
 {{- $agw := $agwRbac.gatewayNamespaces }}
 {{- if and $agw (ne (toString $agwRbac.create) "false") (not (has .Release.Namespace $agw)) }}{{ fail (printf "agentgateway.rbac.gatewayNamespaces must include the release namespace %q, or the gateways cannot run here" .Release.Namespace) }}{{ end }}
+{{- /* The ToolHive operator writes workloads too: only the namespace scope keeps it inside allowedNamespaces (the cluster scope is refused). Its subchart default is "cluster", so a missing value is refused as well. */ -}}
+{{- $thRbac := (((index .Values "toolhive-operator") | default dict).operator | default dict).rbac | default dict }}
+{{- if and .Values.mcp.enabled (ne ($thRbac.scope | default "cluster") "namespace") }}{{ fail (printf "toolhive-operator.operator.rbac.scope is %q: Ambit needs \"namespace\". With \"cluster\" the ToolHive operator can start workloads in every namespace, outside Ambit's admission policies. Set toolhive-operator.operator.rbac.scope=namespace and list the namespaces for MCP servers in toolhive-operator.operator.rbac.allowedNamespaces (it must include %q)" ($thRbac.scope | default "cluster") .Release.Namespace) }}{{ end }}
 {{- $console := printf "system:serviceaccount:%s:ambit-console" $ns }}
 {{- $labels := list "ambitproject.dev/key" "ambitproject.dev/key-owner-record" "ambitproject.dev/key-event" "ambitproject.dev/agent" "ambitproject.dev/agent-stops" "ambitproject.dev/oauth-rotation" }}
 # Personal API keys: key Secrets, owner records (Secrets) and key events (ConfigMaps) carry a label that starts with
@@ -248,11 +251,12 @@ spec:
 {{- end }}
 ---
 # Service accounts may not create token Secrets (kubernetes.io/service-account-token) in Ambit's namespaces (the release
-# namespace, the grants namespace and the namespaces of agentgateway.rbac.gatewayNamespaces), and may not change one that
+# namespace, the grants namespace, the namespaces of agentgateway.rbac.gatewayNamespaces and the ToolHive operator's
+# allowedNamespaces: the same list as workload-accounts.yaml), and may not change one that
 # exists. People (installers, cluster admins) still can. On UPDATE two kube-system controllers may still change one (they
 # change only metadata); the token controller fills in tokens as the controller manager, not as a service account.
 {{- $grantsNs := .Values.connections.grantsNamespace | default (printf "%s-grants" .Release.Namespace) }}
-{{- $tokenNs := uniq (concat (list $ns $grantsNs) (($agw | default list))) }}
+{{- $tokenNs := uniq (concat (list $ns $grantsNs) (($agw | default list) | toStrings) (($thRbac.allowedNamespaces | default list) | toStrings)) }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

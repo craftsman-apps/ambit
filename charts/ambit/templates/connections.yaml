@@ -9,9 +9,10 @@ metadata:
   name: {{ $grants }}
   annotations: { helm.sh/resource-policy: keep }
   # Pod Security level (docs/install.md, "Pod Security"); the CLI sets the same on the release namespace. The namespace holds
-  # Secrets, no pods. A level that the namespace already has (an upgrade) stays as it is.
+  # Secrets, no pods. A level that the namespace already has (an upgrade) stays as it is. Where lookup finds nothing (a new
+  # namespace, or a render without cluster access such as Argo CD's) the level is connections.podSecurityLevel (default baseline).
   labels:
-    pod-security.kubernetes.io/enforce: {{ ((((lookup "v1" "Namespace" "" (toString $grants)).metadata | default dict).labels | default dict) | dig "pod-security.kubernetes.io/enforce" "baseline") | quote }}
+    pod-security.kubernetes.io/enforce: {{ ((((lookup "v1" "Namespace" "" (toString $grants)).metadata | default dict).labels | default dict) | dig "pod-security.kubernetes.io/enforce" ((.Values.connections.podSecurityLevel | default "baseline") | toString)) | quote }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

@@ -237,6 +237,21 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 			return out.Usage("-f", err.Error(), "check the values files")
 		}
 	}
+	// -n <namespace>: the two namespace lists follow it, when neither the stored values nor the files set them. With the
+	// stored values reused, the filled values go on top of them as well.
+	if vals == nil {
+		vals = map[string]any{}
+	}
+	filled := fillNamespaceLists(ns, vals)
+	for _, path := range filled {
+		if reuse {
+			if overlay == nil {
+				overlay = map[string]any{}
+			}
+			set(overlay, path, []any{ns})
+		}
+	}
+	noteFilled(p, ns, filled)
 	secrets, err := readSecretFiles(f.secretFiles, vals, p.Redactor())
 	if err != nil {
 		return err
@@ -288,6 +303,7 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 	for _, l := range upgradeLinks(app.ChartVersion, charts.Version) {
 		p.Line("%s", l)
 	}
+	a.warnServerNames(ctx, p, c, h)
 	if f.dryRun {
 		p.Line("%s (dry run)", target)
 	} else if err := kube.Confirm(p, a.stdin(), a.stdinTTY(), a.g.yes, []string{target}, "Upgrade?"); err != nil {
@@ -341,6 +357,27 @@ func (a *app) upgrade(ctx context.Context, f upgradeFlags) error {
 		vals = overlay // the stored values are Helm's to reuse; only the files go on top
 	}
 	return a.applyAndCheck(ctx, p, c, h, charts, vals, plan, update, f.timeout, "upgraded", "ambit upgrade", names, opts)
+}
+
+// warnServerNames shows, before the question, the Servers that check H10 names: a Server that runs from an image, speaks
+// streamable-http or sse and has a name that ends in -proxy or -headless does not start under Ambit's policies (docs/upgrading.md).
+// It says nothing when every name is fine (or there is no Server); a person who may not list Servers sees why the check was skipped.
+func (a *app) warnServerNames(ctx context.Context, p *out.Printer, c *kube.Clients, h helmx.Client) {
+	r, ok := checks.RunID(ctx, a.checksEnv(c, h, nil), "H10")
+	if !ok || r.Status == checks.Pass || r.Status == checks.NA {
+		return
+	}
+	mark := p.Mark("warn")
+	if r.Status == checks.Unknown {
+		mark = "?"
+	}
+	p.Line("%s %s %s", mark, r.ID, r.Message)
+	switch {
+	case r.Status == checks.Fail && r.Next != "":
+		p.Line("  Read %s before you upgrade.", r.Next)
+	case r.Next != "":
+		p.Line("  next: %s", r.Next)
+	}
 }
 
 // upgradeLinks names the sections of docs/upgrading.md for the releases after from, up to to.

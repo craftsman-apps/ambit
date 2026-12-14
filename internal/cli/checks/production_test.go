@@ -325,3 +325,28 @@ func TestP13PodSecurity(t *testing.T) {
 	want(t, one(t, "P13", fx{kubeObjs: nsObj(map[string]string{kube.PodSecurityLabel: "strict"})}), Warn, "treats it as restricted")
 	want(t, one(t, "P13", fx{kubeDenied: true}), Unknown, "cannot get namespaces")
 }
+
+// P14: a list of namespaces for the agentgateway controller, and the namespace scope of the ToolHive operator, pass; an empty or
+// missing list (helm upgrade --reuse-values from before 0.8.0) and the cluster scope warn.
+func TestP14GatewayNamespaces(t *testing.T) {
+	gw := func(v any) map[string]any {
+		return map[string]any{"agentgateway": map[string]any{"rbac": map[string]any{"gatewayNamespaces": v}}}
+	}
+	want(t, one(t, "P14", fx{helm: vals(gw([]any{"ambit-system"}))}), Pass, "write only in the namespaces that the values list")
+	want(t, one(t, "P14", fx{helm: vals(gw([]any{}))}), Warn, "agentgateway.rbac.gatewayNamespaces is empty or not set")
+	want(t, one(t, "P14", fx{helm: vals(gw(nil))}), Warn, "agentgateway.rbac.gatewayNamespaces is empty or not set")
+	want(t, one(t, "P14", fx{helm: vals(map[string]any{})}), Warn, "can write in every namespace")
+	off := map[string]any{"agentgateway": map[string]any{"rbac": map[string]any{"create": false}}}
+	want(t, one(t, "P14", fx{helm: vals(off)}), Pass, "write only in the namespaces")
+	cluster := gw([]any{"ambit-system"})
+	cluster["mcp"] = map[string]any{"enabled": true}
+	cluster["toolhive-operator"] = map[string]any{"operator": map[string]any{"rbac": map[string]any{"scope": "cluster"}}}
+	r := one(t, "P14", fx{helm: vals(cluster)})
+	want(t, r, Warn, `toolhive-operator.operator.rbac.scope is "cluster"`)
+	if !strings.Contains(r.Next, "ambit upgrade -n ambit-system") {
+		t.Errorf("next step %q", r.Next)
+	}
+	cluster["toolhive-operator"] = map[string]any{"operator": map[string]any{"rbac": map[string]any{"scope": "namespace"}}}
+	want(t, one(t, "P14", fx{helm: vals(cluster)}), Pass, "write only in the namespaces")
+	want(t, one(t, "P14", fx{helm: &fakeHelm{err: forbidden}}), Unknown, "cannot get secrets")
+}

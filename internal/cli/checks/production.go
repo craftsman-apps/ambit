@@ -586,3 +586,32 @@ func p13PodSecurity(ctx context.Context, e *Env) Result {
 	}
 	return res(Pass, src, "the Pod Security level is %s", level)
 }
+
+// P14: the controllers that start workloads (the agentgateway controller, the ToolHive operator) write only in Ambit's namespaces. An empty
+// or missing agentgateway.rbac.gatewayNamespaces (helm upgrade --reuse-values from a release before 0.8.0) lets the agentgateway controller
+// write in every namespace; the ToolHive scope "cluster" does the same for the operator. Ambit's admission policies name the listed
+// namespaces, so workloads elsewhere are not covered. A chart of 0.8.1 or later refuses the scope "cluster".
+func p14GatewayNamespaces(_ context.Context, e *Env) Result {
+	_, all, err := e.values()
+	if err != nil {
+		return e.valuesUnknown("values")
+	}
+	const gw, th = "agentgateway.rbac.gatewayNamespaces", "toolhive-operator.operator.rbac.scope"
+	var problems []string
+	if v, _ := get(all, gw); !nonEmptyList(v) && get2(all, "agentgateway.rbac.create") != false {
+		problems = append(problems, gw+" is empty or not set: the agentgateway controller can write in every namespace")
+	}
+	if boolean(all, "mcp.enabled") && str(all, th) != "namespace" {
+		problems = append(problems, fmt.Sprintf("%s is %q: the ToolHive operator can write in every namespace", th, str(all, th)))
+	}
+	if len(problems) > 0 {
+		return res(Warn, "values", "%s", strings.Join(problems, "; ")).
+			next(fmt.Sprintf("helm upgrade ... --set 'agentgateway.rbac.gatewayNamespaces={%s}' --set toolhive-operator.operator.rbac.scope=namespace (or ambit upgrade -n %s, which sets the list); %s", e.Namespace, e.Namespace, installDocs))
+	}
+	return res(Pass, "values", "the agentgateway controller and the ToolHive operator write only in the namespaces that the values list")
+}
+
+func nonEmptyList(v any) bool { l, ok := v.([]any); return ok && len(l) > 0 }
+
+// get2 is the value at path, or nil.
+func get2(m map[string]any, path string) any { v, _ := get(m, path); return v }

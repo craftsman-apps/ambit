@@ -133,6 +133,7 @@ func (a *app) install(ctx context.Context, f installFlags) error {
 	if err != nil {
 		return out.Usage("-f", err.Error(), "check the values files")
 	}
+	noteFilled(p, a.g.namespace, fillNamespaceLists(a.g.namespace, vals))
 	secrets, err := readSecretFiles(f.secretFiles, vals, p.Redactor())
 	if err != nil {
 		return err
@@ -188,6 +189,50 @@ func (a *app) install(ctx context.Context, f installFlags) error {
 
 	// 4-7. Dependency CRDs, charts, wait, production checks.
 	return a.applyAndCheck(ctx, p, c, h, charts, vals, plan, update, f.timeout, "installed", "ambit install", defaultNames, helmx.ApplyOptions{})
+}
+
+// defaultNamespace is the default of -n. The chart's lists of namespaces (below) default to it as well.
+const defaultNamespace = "ambit-system"
+
+// namespaceLists are the two chart values that name the namespaces where the agentgateway controller and the ToolHive
+// operator may write. The chart refuses a list that lacks the release namespace.
+var namespaceLists = []string{"agentgateway.rbac.gatewayNamespaces", "toolhive-operator.operator.rbac.allowedNamespaces"}
+
+// fillNamespaceLists sets each list of namespaceLists to the namespace ns when vals do not set it, so that -n <namespace>
+// is enough for Ambit in another namespace. A value that vals set (also an empty list) stays. In the default namespace
+// the chart's own defaults hold, so nothing is added. It returns the values it set.
+func fillNamespaceLists(ns string, vals map[string]any) []string {
+	if ns == defaultNamespace {
+		return nil
+	}
+	var filled []string
+	for _, path := range namespaceLists {
+		var cur any = vals
+		found := true
+		for _, k := range strings.Split(path, ".") {
+			m, ok := cur.(map[string]any)
+			if !ok {
+				found = false
+				break
+			}
+			if cur, found = m[k]; !found {
+				break
+			}
+		}
+		if found {
+			continue
+		}
+		set(vals, path, []any{ns})
+		filled = append(filled, path)
+	}
+	return filled
+}
+
+// noteFilled tells the person which values -n filled.
+func noteFilled(p *out.Printer, ns string, filled []string) {
+	if len(filled) > 0 {
+		p.Line("-n %s: %s set to [%s] because the values do not set them (the agentgateway controller and the ToolHive operator then write only here)", ns, strings.Join(filled, " and "), ns)
+	}
 }
 
 // relNames are the release names of the charts ambit-crds and ambit.

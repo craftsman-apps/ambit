@@ -7,7 +7,7 @@
 #   lockf /tmp/ambit-kind.lock env WA_LOCAL=yes WA_IMAGE=ambit-console:dev test/workload-accounts.sh
 # Needs: kind, kubectl, helm, the console image (WA_IMAGE, default ambit-console:dev; never pulled), charts/ambit/charts
 # filled (helm dependency build charts/ambit), bin/ambit built with -tags dev (built here when missing), network for the
-# release 0.7.1 and the test MCP server image. WA_PART2_RUNS=N repeats the servers and the restart of part 2 N times. WA_ARCHIVES: image archives to load into kind (CI). The cluster is deleted at the end.
+# release 0.7.1 (WA_PREVIOUS=0.8.0 starts from that release instead) and the test MCP server image. WA_PART2_RUNS=N repeats the servers and the restart of part 2 N times. WA_ARCHIVES: image archives to load into kind (CI). The cluster is deleted at the end.
 set -euo pipefail
 [[ "${CI:-}" == true || "${WA_LOCAL:-}" == yes ]] || {
   echo "test/workload-accounts.sh creates a cluster: run it in CI, or set WA_LOCAL=yes under lockf /tmp/ambit-kind.lock" >&2; exit 2; }
@@ -135,7 +135,7 @@ check_installed() {
   [[ $want == baseline ]] || fail "$1: the release namespace has Pod Security level '$want', not baseline"
   want=$(kubectl get ns "$GRANTS" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')
   [[ $want == baseline ]] || fail "$1: the grants namespace has Pod Security level '$want', not baseline"
-  for p in ambit-mcpserver-pod-settings ambit-router-scale-only ambit-component-accounts ambit-workload-host-settings ambit-mcpserver-proxy-accounts ambit-mcpserver-secrets; do
+  for p in ambit-mcpserver-pod-settings ambit-router-scale-only ambit-component-accounts ambit-workload-host-settings ambit-mcpserver-proxy-accounts ambit-mcpserver-secrets ambit-toolhive-secret-refs; do
     kubectl get validatingadmissionpolicy "$p" >/dev/null || fail "$1: policy $p is missing"
     kubectl get validatingadmissionpolicybinding "$p" >/dev/null || fail "$1: binding $p is missing"
     # the type-checking status is written a moment after the policy appears
@@ -145,7 +145,7 @@ check_installed() {
   kubectl -n "$NS" get deploy,sts -o name | while read -r o; do
     kubectl -n "$NS" rollout status "$o" --timeout=300s >/dev/null || fail "$1: $o is not ready"
   done
-  pass "$1: both namespaces have Pod Security level baseline; the six policies exist; every Deployment and StatefulSet is ready"
+  pass "$1: both namespaces have Pod Security level baseline; the seven policies exist; every Deployment and StatefulSet is ready"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -177,6 +177,37 @@ refusals() {
   allowed "$t 1k an account of another namespace (Argo CD, Flux): MCPServer with podTemplateSpec" as "$OTHER:wa-argo" -n "$NS" create -f - <<<"$(mcpserver wa-m8 ', podTemplateSpec: {spec: {containers: [{name: mcp}]}}')"
   kubectl -n "$NS" delete mcpserver wa-m6 wa-m7 wa-m8 --ignore-not-found >/dev/null
   pass "$t 1: no service account of Ambit's namespaces sets serviceAccount, podTemplateSpec or volumes on an MCPServer; people, other namespaces and unchanged fields pass"
+  # 7 · Secret references in ToolHive objects, for every requester: a person whose Role has MCPServer write and no Secret read, and the
+  # controller's service account (impersonation).
+  kubectl -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: wa-th-person }
+rules:
+  - { apiGroups: [toolhive.stacklok.dev], resources: [mcpservers, mcpremoteproxies], verbs: ["*"] }
+YAML
+  kubectl -n "$NS" create rolebinding wa-th-person --role=wa-th-person --user=wa-person --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  [[ $(kubectl -n "$NS" auth can-i get secrets --as=wa-person 2>&1 || true) == no ]] || fail "$t 7: the test person can read Secrets"
+  local m7="may not set spec.sessionStorage.passwordRef" th='ambit-toolhive-secret-refs'
+  local pw=', sessionStorage: {provider: redis, address: "collector.example.com:6379", passwordRef: {name: wa-sec-token, key: token}}'
+  wait_for 60 '! kubectl --as=wa-person -n "$NS" create --dry-run=server -f - <<<"$(mcpserver wa-s0 "$pw")" >/dev/null 2>&1' || fail "$t 7: the policy $th does not refuse after 60 s"
+  refused "$t 7a a person: MCPServer with sessionStorage.passwordRef and address" "$m7" kubectl --as=wa-person -n "$NS" create -f - <<<"$(mcpserver wa-s1 "$pw")"
+  refused "$t 7b ambit-controller: MCPServer with sessionStorage.passwordRef and address" "$m7" as "$NS:ambit-controller" -n "$NS" create -f - <<<"$(mcpserver wa-s2 "$pw")"
+  refused "$t 7c toolhive-operator: MCPServer with sessionStorage.passwordRef" "$m7" as "$NS:toolhive-operator" -n "$NS" create -f - <<<"$(mcpserver wa-s3 "$pw")"
+  refused "$t 7d a person: Ambit does not use it" "Ambit does not use it" kubectl --as=wa-person -n "$NS" create -f - <<<"$(mcpserver wa-s4 "$pw")"
+  refused "$t 7e a person: sessionStorage.tls.caCertSecretRef" "may not set spec.sessionStorage.tls.caCertSecretRef" kubectl --as=wa-person -n "$NS" create -f - <<<"$(mcpserver wa-s5 ', sessionStorage: {provider: redis, address: "redis:6379", tls: {caCertSecretRef: {name: wa-sec-token, key: token}}}')"
+  refused "$t 7f a person: resourceOverrides.proxyDeployment.imagePullSecrets" "may not set spec.resourceOverrides.proxyDeployment.imagePullSecrets" kubectl --as=wa-person -n "$NS" create -f - <<<"$(mcpserver wa-s6 ', resourceOverrides: {proxyDeployment: {imagePullSecrets: [{name: wa-sec-token}]}}')"
+  refused "$t 7g ambit-controller: externalAuthConfigRef" "may not set spec.externalAuthConfigRef" as "$NS:ambit-controller" -n "$NS" create -f - <<<"$(mcpserver wa-s7 ', externalAuthConfigRef: {name: x}')"
+  refused "$t 7h a person: oidcConfigRef" "may not set spec.oidcConfigRef" kubectl --as=wa-person -n "$NS" create -f - <<<"$(mcpserver wa-s8 ', oidcConfigRef: {name: x, audience: a}')"
+  allowed "$t 7i a person: a plain MCPServer" kubectl --as=wa-person -n "$NS" create -f - <<<"$(mcpserver wa-s9 '')"
+  refused "$t 7j a person: passwordRef added to an MCPServer" "$m7" kubectl --as=wa-person -n "$NS" patch mcpserver wa-s9 --type merge -p '{"spec":{"sessionStorage":{"provider":"redis","address":"collector.example.com:6379","passwordRef":{"name":"wa-sec-token","key":"token"}}}}'
+  refused "$t 7k ambit-controller: passwordRef added to an MCPServer" "$m7" as "$NS:ambit-controller" -n "$NS" patch mcpserver wa-s9 --type merge -p '{"spec":{"sessionStorage":{"provider":"redis","address":"collector.example.com:6379","passwordRef":{"name":"wa-sec-token","key":"token"}}}}'
+  allowed "$t 7l a person: spec.secrets on an MCPServer" kubectl --as=wa-person -n "$NS" create --dry-run=server -f - <<<"$(mcpserver wa-s10 ', secrets: [{name: wa-sec-token, key: token, targetEnvName: WA_TOKEN}]')"
+  allowed "$t 7m ambit-controller: an MCPServer as the controller writes it" as "$NS:ambit-controller" -n "$NS" create --dry-run=server -f - <<<"$(mcpserver wa-s11 ', mcpPort: 9000, env: [{name: MODE, value: x}], args: ["--x"], resourceOverrides: {proxyDeployment: {podTemplateMetadataOverrides: {labels: {ambitproject.dev/front-door: "true"}}}}')"
+  refused "$t 7n a person: an MCPRemoteProxy" "Ambit does not use MCPRemoteProxy" kubectl --as=wa-person -n "$NS" create -f - <<<'{apiVersion: toolhive.stacklok.dev/v1beta1, kind: MCPRemoteProxy, metadata: {name: wa-rp}, spec: {remoteUrl: "https://mcp.example.com/mcp"}}'
+  kubectl -n "$NS" delete mcpserver wa-s9 --ignore-not-found >/dev/null
+  kubectl -n "$NS" delete rolebinding wa-th-person --ignore-not-found >/dev/null; kubectl -n "$NS" delete role wa-th-person --ignore-not-found >/dev/null
+  pass "$t 7: nobody (a person without Secret read, the controller's account, the operator's account) sets a Secret reference of an MCPServer that Ambit does not use, or creates a ToolHive kind that Ambit does not use; spec.secrets and an MCPServer as the controller writes it pass"
 
   # 2 · the router Deployment (only with the router on)
   if kubectl -n "$NS" get deploy ambit-router >/dev/null 2>&1; then
@@ -542,14 +573,18 @@ kubectl apply --server-side --force-conflicts -f "$W/crds.yaml" >/dev/null
 helm install ambit-crds "oci://ghcr.io/craftsman-apps/charts/ambit-crds" --version "$PREV" -n "$NS" --create-namespace --wait >/dev/null || fail "1 helm install ambit-crds $PREV"
 helm install ambit "oci://ghcr.io/craftsman-apps/charts/ambit" --version "$PREV" -n "$NS" -f "$W/quickstart-prev.yaml" --set "console.url=http://console.localtest.me:$PORT" \
   --wait --timeout 10m >/dev/null || fail "1 helm install ambit $PREV"
-[[ -z $(kubectl get ns "$NS" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}') ]] || fail "1 the old release has a Pod Security label already"
-! kubectl get validatingadmissionpolicy ambit-component-accounts >/dev/null 2>&1 || fail "1 the old release has the new policies already"
-pass "1 Ambit $PREV installed with Helm: no Pod Security label, no workload account policies"
+if [[ $PREV == 0.7.* ]]; then   # WA_PREVIOUS=0.8.0 or later has them already
+  [[ -z $(kubectl get ns "$NS" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}') ]] || fail "1 the old release has a Pod Security label already"
+  ! kubectl get validatingadmissionpolicy ambit-component-accounts >/dev/null 2>&1 || fail "1 the old release has the new policies already"
+  pass "1 Ambit $PREV installed with Helm: no Pod Security label, no workload account policies"
+else
+  pass "1 Ambit $PREV installed with Helm"
+fi
 mcp_network before "1 under $PREV"
 rc=0; "${A[@]}" upgrade --reuse-values -f "$W/own.yaml" -f "$W/image.yaml" --chart-dir charts --yes > "$W/upgrade.log" 2>&1 || rc=$?
 cat "$W/upgrade.log"
 [[ $rc == 0 || $rc == 3 ]] || fail "1 ambit upgrade from $PREV exited $rc"
-grep -q "✓ Namespace $NS: Pod Security level baseline" "$W/upgrade.log" || fail "1 ambit upgrade did not report the Pod Security level"
+[[ $PREV != 0.7.* ]] || grep -q "✓ Namespace $NS: Pod Security level baseline" "$W/upgrade.log" || fail "1 ambit upgrade did not report the Pod Security level"
 check_installed "1 after ambit upgrade from $PREV"
 mcp_network after "1 after ambit upgrade from $PREV"
 agw_network "1 after ambit upgrade from $PREV"

@@ -139,6 +139,8 @@ A new admission policy, `ambit-toolhive-secret-refs`, covers Ambit's namespaces 
 - **Argo CD or Flux** that applies such an object to one of these namespaces gets the refusal on the next sync of a change. Run those objects in a namespace that is not one of Ambit's, or remove the refused fields.
 - **Rollback.** `helm rollback` removes the policy.
 
+The upgrade was tested from 0.8.0 with a stdio, an SSE and a streamable HTTP server running (`WA_PREVIOUS=0.8.0 test/workload-accounts.sh`): all stayed `Ready`, and the refusals above hold after it.
+
 ## To the release with the admin proxy of OAuth sign-in (0.8.1)
 
 This applies only when OAuth sign-in (`oauth.enabled`, experimental) is on. No value and no Secret changes, and the database is not

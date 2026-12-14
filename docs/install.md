@@ -446,6 +446,78 @@ If you use the check from [Protect the configuration repository](#protect-the-co
 
 To remove Ambit, run `ambit uninstall` (it asks you to type the context name), or `helm uninstall ambit -n ambit-system`, then `helm uninstall ambit-crds -n ambit-system`. The CRDs carry `helm.sh/resource-policy: keep`, so Helm leaves them, and your objects, in the cluster.
 
+## Rotate Ambit's own Secrets
+
+Rotate a key when you think someone else may have read it, and on a schedule of your own. The Secret `ambit-console-keys` has four keys. The console reads them when it starts, so a change takes effect with a restart of the console. Ambit has no command for this yet: you change the Secret yourself, in the order below. The steps for `ambit-console-keys` are tested in CI (`test/steprotate.sh` runs the commands of the block below).
+
+| Key | What it protects | What people see after you rotate it |
+|---|---|---|
+| `session-key` | The sign-in cookie, the state of an app sign-in in progress, and the signature of the agent records. | Everyone is signed out and signs in again. App sign-ins in progress fail; people start them again. Agent records that carry a signature of the old key are no longer trusted: the console ignores them, and its hourly repair deletes them and the keys of those agents. People create their agents again. **Do not copy old records back**: a record is trusted only when the console wrote it with the current key. |
+| `client-secret` | The secret of the console's client in the sign-in server (Dex). | Nothing, once the console has started again. Sign-in fails from the moment the Secret changes until the console has started again, because Dex still holds the old secret. |
+| `grant-key` | The encryption of the app tokens that people stored when they connected an app (Connections). | Every stored app token can no longer be read. People connect their apps again (the page shows the app as not connected). If the key may have been read, also revoke the old app tokens at each provider: the provider's own page of authorised apps, or its revocation call. |
+| `scim-token` | The bearer token that your identity provider sends for SCIM offboarding. | Calls with the old token are refused with 401 until you put the new token into the identity provider. |
+
+**To rotate all four with one stop of the console**, run these steps in this order. The console is not running between the second and the last step, so nobody can sign in during that time (about one minute).
+
+```sh title="Rotate the four keys of ambit-console-keys"
+NS=ambit-system   # the release namespace
+GRANTS=$NS-grants # connections.grantsNamespace; the default is <release namespace>-grants
+
+# 1. List the agents, so that you can check them and create them again afterwards.
+kubectl -n $NS get configmaps -l ambitproject.dev/agent=true -o jsonpath='{range .items[*]}{.data.agent\.json}{"\n"}{end}'
+
+# 2. Stop the console. (If Argo CD or Flux sets the replicas back, pause its sync of this Deployment first.)
+kubectl -n $NS scale deploy/ambit-console --replicas=0
+kubectl -n $NS wait pod -l app.kubernetes.io/name=ambit-console --for=delete --timeout=120s
+
+# 3. Write the new values. session-key and grant-key are 32 random bytes; the other two are random text.
+b64() { base64 | tr -d '\n'; }
+kubectl -n $NS patch secret ambit-console-keys --type merge -p "{\"data\":{\"session-key\":\"$(openssl rand 32 | b64)\",\"grant-key\":\"$(openssl rand 32 | b64)\",\"client-secret\":\"$(openssl rand -hex 24 | tr -d '\n' | b64)\",\"scim-token\":\"$(openssl rand -hex 24 | tr -d '\n' | b64)\"}}"
+
+# 4. Delete the console's client in Dex. Dex cannot change the secret of a client; the console makes the client again when it starts.
+CLIENT=$(kubectl -n $NS get oauth2clients.dex.coreos.com -o jsonpath='{range .items[?(@.id=="ambit-console")]}{.metadata.name}{end}')
+test -n "$CLIENT" && kubectl -n $NS delete oauth2clients.dex.coreos.com "$CLIENT"
+
+# 5. Delete the stored app tokens. They are encrypted with the old grant-key and cannot be read any more.
+kubectl -n $GRANTS delete secrets -l ambitproject.dev/connection
+
+# 6. Start the console.
+kubectl -n $NS scale deploy/ambit-console --replicas=1
+kubectl -n $NS rollout status deploy/ambit-console --timeout=300s
+```
+
+Then:
+
+1. Sign in to the console. Open **You → Agents**: the list is empty, or has only the agents that people made after the restart. Create again the agents from the list of step 1. The hourly repair may still be about to delete the old records; wait for it or create the new agents under other names.
+2. Read the new SCIM token, and put it into the identity provider's SCIM settings:
+
+   ```sh
+   kubectl -n ambit-system get secret ambit-console-keys -o jsonpath='{.data.scim-token}' | base64 -d
+   ```
+
+3. Tell people to connect their apps again (**You → Connections**).
+
+**To rotate one key**, do step 2, then step 3 with only that key in the patch, then the extra step of the key, then step 6. The extra step of `session-key` is step 1 (before step 2); of `client-secret` it is step 4; of `grant-key` it is step 5; `scim-token` has none. Do not leave out step 4 for `client-secret` or step 5 for `grant-key`: sign-in fails without the first, and the page of connections answers with an error without the second.
+
+### The other Secrets that Ambit uses
+
+These are the Secrets that a `Server` may not take values from ([Presets](presets.md#run-a-server-from-an-image)). Ambit has no tested steps for them: the lines say what makes each one and where its value comes from, so that you change it at its source.
+
+| Secret | What to do |
+|---|---|
+| `ambit-initial-admin` | The password of the bootstrap admin. Delete the Secret and restart the console: it makes a new password, sets it in Dex and writes the Secret again. |
+| `ambit-clickhouse` | The password of the audit store, made once by the console and read by ClickHouse, the collector and the console. A new value needs the same change in the ClickHouse user. With your own ClickHouse (`evidence.clickhouse.external`), change it at its source and in the Secret that your values name. |
+| `ambit-router-credentials` | The controller copies the key of each classifier `Model` into it. Change the key at the provider and in the Secret of the `Model`; the copy follows. |
+| `ambit-dex-config` | Made from your values by the chart. Change the values (the connector secrets) at the identity provider and in your values, then run `helm upgrade`. |
+| `kgateway-xds-cert` | The certificate of the agentgateway control plane. It renews itself (24 hours of life), and the controller asks for a renewal when it did not happen. Nothing to do. |
+| `ambit-session-key`, `ambit-public-session-key` | The MCP session keys of the gateways, made by the gateway controller. They are not login keys. |
+| `ambit-capture-*` | Content capture: the certificates, the keys of the windows and the receiver's database password. The console made them at its first start. |
+| `ambit-conn-*` | The client secret of an app (`Connection`). Change it at the app's provider and in the Secret; stored app tokens may then need people to connect the app again. |
+| `ambit-llm-*` | The key of a model provider. Change it at the provider, then put the new key into the Secret. |
+| `ambit-key-*`, `ambit-sso-*` | Personal and agent keys, and the client secrets of sign-in connectors. Revoke a key in the console and make a new one. Change a connector secret at the identity provider and in the Secret. |
+| `sh.helm.release.v1.*` | Helm's own records of a release. They hold your values: rotate the secrets that your values contain, not these records. |
+| The names that your values give (certificates, database passwords, the OAuth Secrets, the GitOps key, the notification address) | Change the value at its source (the certificate authority, the database, GitHub, and so on), update the Secret, and restart the Deployment that reads it. |
+
 ## Audit-only mode: start before the rules are complete
 
 Ambit refuses everything that no access rule grants. To install first and write the rules afterwards, set `access.mode: audit`. Every signed-in request to a model or an MCP tool then goes through, and each record in the audit store says whether the access rules in force at that moment would have refused it. Every tool is listed to every signed-in person. Sign-in, offboarding, budgets, argument limits and tool approval stay enforced.

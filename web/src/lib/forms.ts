@@ -5,6 +5,8 @@
 // internal/console/testdata/names.json in their tests. The messages here repeat the server's, so a mistake reads
 // the same before and after the request.
 
+import { keyShaped } from "./usage.ts";
+
 export const MAX_DISPLAY_NAME = 100;
 
 // One mistake in one field. missing: the field is empty, so it is only shown once the person has left the field or
@@ -52,6 +54,16 @@ export function displayNameProblem(raw: string, field = "displayName", label = "
   if (n > MAX_DISPLAY_NAME) return { field, label, message: `The ${noun} is too long: at most ${MAX_DISPLAY_NAME} characters (you typed ${n}).` };
   if (control.test(name)) return { field, label, message: `The ${noun} has a line break or another control character. Remove it.` };
   return null;
+}
+
+// The server name that a page address gives (the Most refused card sends the name of the row): the form starts with it when it is a name the
+// form accepts. When it is not, the form starts empty and says why (a value that looks like a key is never used).
+export function addressName(raw: string | undefined): { name: string; why: string } {
+  if (raw === undefined) return { name: "", why: "" };
+  if (keyShaped(raw)) return { name: "", why: "The server name in the page address looks like a key, so it was not used. Type the name of the server." };
+  const p = displayNameProblem(raw);
+  if (p) return { name: "", why: `The server name in the page address cannot be used. ${p.message}` };
+  return { name: raw.trim(), why: "" };
 }
 
 export const required = (field: string, label: string, message: string): Problem => ({ field, label, message, missing: true });

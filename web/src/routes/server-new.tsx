@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { isProposed, sendJSON, useApprovers, useConfig, useConnections, useMe, useRequests, useServers, type PullRequest, type RequestInput } from "@/api";
@@ -7,7 +7,8 @@ import { Crumbs } from "@/components/detail";
 import { Field, inputClass, NameField, SubmitBar, useCreateForm } from "@/components/form";
 import { PullRequestNotice } from "@/components/pull-request";
 import { Shell } from "@/components/shell";
-import { serverProblems } from "@/lib/forms";
+import { addressName, serverProblems, slugName } from "@/lib/forms";
+import { keyShaped } from "@/lib/usage";
 import { cn } from "@/lib/utils";
 
 type How = "add" | "request";
@@ -33,8 +34,15 @@ export function WithdrawButton({ name, serverName, busy = false }: { name: strin
 export function ServerNewPage() {
   const me = useMe().data;
   const admin = me?.role === "admin";
-  const search = useSearch({ strict: false }) as { how?: string };
+  const search = useSearch({ strict: false }) as { how?: string; name?: string };
   const [picked, setPicked] = useState<How | null>(search.how === "request" ? "request" : null);
+  // The name that the address gave, kept as it was when the page opened. A value that looks like a key is taken out of the address at once
+  // (a key is never kept in an address or in the history); the form says that it was not used.
+  const [given] = useState(search.name);
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (keyShaped(search.name)) navigate({ to: "/servers/new", search: (search.how === "request" ? { how: "request" } : {}) as never, replace: true });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const how: How = admin ? (picked ?? "add") : "request";
   const requests = useRequests();
   const mine = (requests.data ?? []).filter((q) => !q.decision && !q.state && q.requestedBy === me?.email);
@@ -60,13 +68,13 @@ export function ServerNewPage() {
             </ul>
           </div>
         )}
-        <ServerForm how={how} admin={admin} onHow={setPicked} />
+        <ServerForm how={how} admin={admin} onHow={setPicked} nameFromAddress={given} />
       </section>
     </Shell>
   );
 }
 
-function ServerForm({ how, admin, onHow }: { how: How; admin: boolean; onHow: (h: How) => void }) {
+function ServerForm({ how, admin, onHow, nameFromAddress }: { how: How; admin: boolean; onHow: (h: How) => void; nameFromAddress?: string }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const config = useConfig().data;
@@ -76,7 +84,8 @@ function ServerForm({ how, admin, onHow }: { how: How; admin: boolean; onHow: (h
   const approvers = useApprovers();
   const [remote, setRemote] = useState(false);
   const [pr, setPR] = useState<PullRequest | null>(null);
-  const [f, setF] = useState<RequestInput>(empty);
+  const fromAddress = useMemo(() => addressName(nameFromAddress), [nameFromAddress]);
+  const [f, setF] = useState<RequestInput>({ ...empty, displayName: fromAddress.name });
   const set = (k: keyof RequestInput) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
   const where = (r: boolean) => { setRemote(r); setF({ ...f, image: "", url: "", connection: "", transport: r ? "streamable-http" : "stdio" }); };
   // The console makes the server's name from the display name; the form sends only the display name.
@@ -117,6 +126,10 @@ function ServerForm({ how, admin, onHow }: { how: How; admin: boolean; onHow: (h
           </div>
         : <p className="text-small text-muted" data-testid="approvers">Could decide on it: {others.slice(0, 5).map((a) => a.email).join(", ")}{others.length > 5 && ` and ${others.length - 5} more`}. These are approvers and admins who signed in in the last 90 days.</p>)}
       {how === "add" && config?.mode === "gitops" && <p className="text-small text-muted">This install uses GitOps: adding the server opens a pull request.</p>}
+      {fromAddress.why && <p role="alert" className="rounded-md border border-bad bg-bad-soft p-3 text-small [overflow-wrap:anywhere]" data-testid="name-from-address">{fromAddress.why}</p>}
+      {fromAddress.name !== "" && taken.has(slugName(fromAddress.name, 40)) && f.displayName === fromAddress.name && (
+        <p role="status" className="rounded-md border border-warn bg-warn-soft p-3 text-small [overflow-wrap:anywhere]" data-testid="name-taken">A server or a request named {slugName(fromAddress.name, 40)} already exists. The form starts with the name {fromAddress.name}; change it, or the console adds four letters or digits to it.</p>
+      )}
       <NameField autoFocus value={f.displayName} onChange={(v) => setF({ ...f, displayName: v })} error={e.displayName ?? e.serverName}
         placeholder={remote ? "Jira" : "Postgres (read-only)"} naming={{ max: 40, fallback: "server", taken }} />
       <fieldset className="space-y-1">

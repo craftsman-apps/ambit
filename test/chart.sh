@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=$(helm template ambit charts/ambit -n ambit-system -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml)
-check() { uv run --no-project --with pyyaml python -c "import sys,yaml
+check() { export -n out; uv run --no-project --with pyyaml python -c "import sys,yaml
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]
 $1" <<<"$out" || { echo "FAIL chart: $2"; exit 1; }; }

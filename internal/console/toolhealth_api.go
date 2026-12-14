@@ -186,7 +186,7 @@ type ToolHealthRow struct {
 	Refused        uint64  `json:"refused"`
 	Over2s         uint64  `json:"over2s"`
 	Over10s        uint64  `json:"over10s"`
-	PeopleAffected uint64  `json:"peopleAffected"` // distinct people (email, else token subject) with at least one failed call
+	PeopleAffected uint64  `json:"peopleAffected"` // distinct people (personDailySQL) with at least one failed call
 	FailedShare    float64 `json:"failedShare"`
 	RefusedShare   float64 `json:"refusedShare"`
 	Over2sShare    float64 `json:"over2sShare"`
@@ -200,9 +200,14 @@ type ToolHealthTotals struct {
 	Failed uint64 `json:"failed"`
 }
 
+// personDailySQL is the person of a call in the daily table. It is the rule of mostRefusedSQL (the Sessions table keeps one actor for each call:
+// the agent, else the key, else the email, else the token subject): the email, else the token subject of a call that has no agent and no key.
+// The subject of an agent's or a key's call, with no email, is no person, on both cards.
+const personDailySQL = `if(email != '', email, if(agent = '' AND key_id = '', subject, ''))`
+
 const toolHealthSQL = `SELECT server, tool, sum(calls), sumIf(calls, outcome = 'failed'), sumIf(calls, outcome = 'refused'),
        sum(calls) - sum(lat_le_2000), sum(calls) - sum(lat_le_10000),
-       uniqExactIf(if(email != '', email, subject), outcome = 'failed' AND (email != '' OR subject != ''))
+       uniqExactIf(` + personDailySQL + `, outcome = 'failed' AND ` + personDailySQL + ` != '')
 FROM ` + callsTable + `
 ` + usageWhere + ` AND tool != ''
 GROUP BY server, tool`
@@ -327,8 +332,8 @@ func (a *Audit) toolHealth(w http.ResponseWriter, r *http.Request, _ Session) {
 
 // ---- Most refused ----
 
-// MostRefusedRow is one target (a tool of a server, or a model) and one reason. People are distinct people (email, else token
-// subject) with a refused call on the row; Sessions are the sessions of the Sessions list (by agent run) that have one.
+// MostRefusedRow is one target (a tool of a server, or a model) and one reason. People are distinct people (the email, else the token
+// subject of a call with no agent and no key; the same rule as Tool health, personDailySQL) with a refused call on the row; Sessions are the sessions of the Sessions list (by agent run) that have one.
 type MostRefusedRow struct {
 	Target   string `json:"target"` // tool or model
 	Server   string `json:"server"`

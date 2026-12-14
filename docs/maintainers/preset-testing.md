@@ -52,21 +52,23 @@ runs renew the token without a browser, so the tunnel is needed only for a new s
 
 Run on 2026-12-14 for `google-drive`: PASS with an External consent screen in Testing state and one test user (an
 account of the same Google Workspace organization as the project). The refusal of an account that is not a test user
-was not run, and neither was a run through the console (issue #947). To repeat it, with `make preset-live
+was not run, and neither was a run through the console (issue #947). To repeat it with `make preset-live
 APP=google-drive` (the callback `http://127.0.0.1:8765/callback` is accepted by Google):
 
 1. Make a new Google Cloud project. Enable Google Drive API and Google Drive MCP API.
 2. In Google Auth Platform, Audience, choose External (publishing status Testing). Add one test user: the account that
-   will sign in. Under Data Access add `https://www.googleapis.com/auth/drive.readonly`. If the console shows an error
-   on a new project, reload: the change is usually saved.
+   will sign in (in the 2026-12-14 run, an account of the same Workspace organization as the project; it saw no
+   unverified-app warning). Under Data Access add `https://www.googleapis.com/auth/drive.readonly`. If the console shows an error
+   on a new project, reload and check whether the change was saved.
 3. Under Clients, make a Web application client with the redirect address `http://127.0.0.1:8765/callback` and select
    "Use this client for an AI-powered agent". Copy `~/.config/ambit/presetcheck.json` first. In its `google-drive`
    entry, put the new Client ID and Client secret and remove `accessToken`, `refreshToken` and `expiry`.
 4. Run `make preset-live APP=google-drive` and sign in as the test user. Expected: the consent page, then
    `PASS google-drive`.
 5. Not run so far: remove the tokens of that entry, run the command again and sign in with an account that is not a
-   test user. Expected: Google refuses it (error 403 `access_denied`); the command ends with `no sign-in within 5
-   minutes`. The run rewrites `test/presets/results.json` and marks it partial; restore it with `git checkout`.
+   test user. Expected: Google refuses it (error 403 `access_denied`). The command reports `the provider refused` if Google
+   redirects back with the error, or ends with `no sign-in within 5 minutes` if it does not. The run rewrites
+   `test/presets/results.json` and marks it partial; restore it with `git checkout test/presets/results.json`.
 6. The limits (100 users over the lifetime of the app, 7 days) come from Google's documentation; this procedure does not
    test the 7 days.
 

@@ -262,17 +262,18 @@ Maintainers: see [Preset testing](https://github.com/craftsman-apps/ambit/blob/m
   Google may also require your Workspace administrators to allow the app for restricted scopes (Gmail and Drive).
 - **External with test users** works for people outside a Workspace organization, or when you have no organization.
   Keep the app in Testing and add every account that will connect (also your own colleagues) under Audience, Test users. The limits: up to 100 test users; the app stays in
-  Testing (it is not verified by Google), so Google shows a warning that the app is not verified; and Google ends a test user's
+  Testing (it is not verified by Google), so Google may show a warning that the app is not verified; and Google ends a test user's
   consent after 7 days, which also ends the refresh token. The person must then connect the server again in Ambit.
   Run on 2026-12-14: the `google-drive` preset passed the live check (`make preset-live`) with an External consent
   screen in Testing state and one test user, an account of the same Google Workspace organization as the project.
   Google showed the consent page without the unverified-app warning for that account; a test user from outside the
   organization may still see it. Google's Audience page showed an "OAuth user cap" of 100 users, counted over the
-  lifetime of the app, and lists `drive.readonly` as a restricted scope. The 7-day limit was not waited for. The refusal of
+  lifetime of the app (a separate limit from the 100 test users), and Google's Data Access page lists `drive.readonly` as a
+  restricted scope. The 7-day limit was not waited for. The refusal of
   an account that is not a test user was **not run**: as Google documents it, that account sees an "Access blocked" page
   (error 403 `access_denied`) and Ambit gets no token; add the account under Audience, Test users, then connect again.
   On a new project Google's console may show an error ("An error occurred while creating the OAuth configuration" or
-  "An error updating your test users has occurred") although the change was saved: reload the page before you try again.
+  "An error updating your test users has occurred") although the change may have been saved (it was in the run): reload the page and check before you try again.
 - **Personal** mode (one Google account, the one that created the app) has no 7-day limit, but no other account can
   sign in.
 
@@ -281,11 +282,11 @@ Workspace MCP servers](https://developers.google.com/workspace/guides/configure-
 External if you cannot select Internal, and to add test users); the 7-day limit also in [Using OAuth 2.0 to Access
 Google APIs](https://developers.google.com/identity/protocols/oauth2) (Refresh token expiration).
 
-**Google's redirect addresses.** For an `http` address Google accepts only `localhost` and `127.0.0.1`; every other
+**Google's redirect addresses.** For an `http` address Google accepts only the loopback addresses (`localhost`, `127.0.0.1` and `[::1]`); every other
 redirect address must use `https`. Ambit's redirect address is your console address plus `/connections/callback`. A
 console on a local kind cluster (`http://console.localtest.me:8080`) therefore cannot use a Google preset: use a console
 with an `https` address. The live check of 2026-12-14 used `http://127.0.0.1:8765/callback`, not the console; a run through
-the console is issue #947.
+the console has not been done yet (issue #947).
 
 **The Google presets need an OAuth client marked for AI agents.** Google's MCP servers refuse tokens of an OAuth client
 that is not marked as one (enforced since November 2026). In the Google Cloud console, open Google Auth Platform, then

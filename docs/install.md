@@ -452,16 +452,20 @@ Rotate a key when you think someone else may have read it, and on a schedule of 
 
 | Key | What it protects | What people see after you rotate it |
 |---|---|---|
-| `session-key` | The sign-in cookie, the state of an app sign-in in progress, and the signature of the agent records. | Everyone is signed out and signs in again. App sign-ins in progress fail; people start them again. Agent records that carry a signature of the old key are no longer trusted: the console ignores them, and its hourly repair deletes them and the keys of those agents. People create their agents again. **Do not copy old records back**: a record is trusted only when the console wrote it with the current key. |
+| `session-key` | The sign-in cookie, the state of an app sign-in in progress, and the signature of the agent records. | Everyone is signed out and signs in again. App sign-ins in progress fail; people start them again. Agent records that carry a signature of the old key are no longer trusted: the console ignores them, and its hourly repair deletes them and the keys of those agents. People create their agents again. With OAuth sign-in, every platform connection ends at its next refresh; people connect the platform again. **Do not copy old records back**: a record is trusted only when the console wrote it with the current key. |
 | `client-secret` | The secret of the console's client in the sign-in server (Dex). | Nothing, once the console has started again. Sign-in fails from the moment the Secret changes until the console has started again, because Dex still holds the old secret. |
-| `grant-key` | The encryption of the app tokens that people stored when they connected an app (Connections). | Every stored app token can no longer be read. People connect their apps again (the page shows the app as not connected). If the key may have been read, also revoke the old app tokens at each provider: the provider's own page of authorised apps, or its revocation call. |
+| `grant-key` | The encryption of the app tokens that people stored when they connected an app (Connections). | Every stored app token can no longer be read. People connect their apps again (the page shows the app as not connected). If the key may have been read, also revoke the old app tokens at each provider: the provider's own page of authorised apps, or change the app's client secret at the provider and in the Connection's Secret, which stops the old refresh tokens from being used. |
 | `scim-token` | The bearer token that your identity provider sends for SCIM offboarding. | Calls with the old token are refused with 401 until you put the new token into the identity provider. |
 
-**To rotate all four with one stop of the console**, run these steps in this order. The console is not running between the second and the last step, so nobody can sign in during that time (about one minute).
+A rotation does not undo what was done with the old key. The keys of the old agents work until the hourly repair deletes them (at most one hour after the restart). If you think someone read the key, also check the Audit page and the API keys list (**Admin → Keys**) for keys, agents and changes that nobody made, and revoke them.
+
+**To rotate all four with one stop of the console**, run these steps in this order. The console is not running between the second and the last step, so nobody can sign in during that time (about one minute). Save the block as a file and run it with `bash -euo pipefail rotate.sh`, so that it stops at the first error.
 
 ```sh title="Rotate the four keys of ambit-console-keys"
-NS=ambit-system   # the release namespace
-GRANTS=$NS-grants # connections.grantsNamespace; the default is <release namespace>-grants
+# The release namespace.
+NS=ambit-system
+# connections.grantsNamespace; the default is <release namespace>-grants.
+GRANTS=$NS-grants
 
 # 1. List the agents, so that you can check them and create them again afterwards.
 kubectl -n $NS get configmaps -l ambitproject.dev/agent=true -o jsonpath='{range .items[*]}{.data.agent\.json}{"\n"}{end}'
@@ -486,13 +490,15 @@ kubectl -n $NS scale deploy/ambit-console --replicas=1
 kubectl -n $NS rollout status deploy/ambit-console --timeout=300s
 ```
 
+If you are not sure that step 2 stopped the console, run `kubectl -n $NS rollout restart deploy/ambit-console` now: a console that kept running holds the old keys in memory.
+
 Then:
 
 1. Sign in to the console. Open **You → Agents**: the list is empty, or has only the agents that people made after the restart. Create again the agents from the list of step 1. The hourly repair may still be about to delete the old records; wait for it or create the new agents under other names.
 2. Read the new SCIM token, and put it into the identity provider's SCIM settings:
 
    ```sh
-   kubectl -n ambit-system get secret ambit-console-keys -o jsonpath='{.data.scim-token}' | base64 -d
+   kubectl -n $NS get secret ambit-console-keys -o jsonpath='{.data.scim-token}' | base64 -d
    ```
 
 3. Tell people to connect their apps again (**You → Connections**).

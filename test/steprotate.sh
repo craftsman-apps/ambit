@@ -9,7 +9,6 @@ set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."
 source test/lib.sh
-G=ambitproject.dev
 GRANTS=$NS-grants
 KC=http://keycloak.localtest.me:$HOST_PORT
 field() { uv run --no-project python -c "import json;d=json.load(open('$W/api'));print($1)"; }
@@ -52,9 +51,9 @@ pass "0 before: admin session and agent $AGENT, SCIM with the token, user01's ap
 
 # 1 · the documented steps, as they stand in docs/install.md
 awk '/^```sh title="Rotate the four keys of ambit-console-keys"$/ {on=1; next} /^```$/ {on=0} on' docs/install.md |
-  sed "s/^NS=ambit-system /NS=$NS /" >"$W/rotate.sh"
+  sed "s/^NS=ambit-system\$/NS=$NS/" >"$W/rotate.sh"
 grep -q 'patch secret ambit-console-keys' "$W/rotate.sh" || fail "1 the documented block was not found in docs/install.md"
-grep -q "^NS=$NS " "$W/rotate.sh" || fail "1 the documented block does not set NS (the script cannot point it at $NS)"
+grep -q "^NS=$NS\$" "$W/rotate.sh" || fail "1 the documented block does not set NS (the script cannot point it at $NS)"
 bash -euo pipefail "$W/rotate.sh" >"$W/rotate.out" 2>&1 || { cat "$W/rotate.out"; fail "1 the documented steps failed"; }
 NEW_KEYS=$(kubectl -n "$NS" get secret ambit-console-keys -o jsonpath='{.data}')
 for k in session-key client-secret grant-key scim-token; do

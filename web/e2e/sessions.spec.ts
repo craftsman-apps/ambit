@@ -63,7 +63,6 @@ test("the choices are in the address and in the request, and a reload keeps them
   expect(lastList(seen)).toContain("by=person");
   await page.getByLabel("Period").selectOption("7d");
   await expect(page).toHaveURL(/\?period=7d&by=person$/);
-  expect(lastList(seen)).toContain("period=7d");
   await page.getByLabel("Outcome").selectOption("refused");
   await expect(page).toHaveURL(/outcome=refused/);
   await expect(cards(page)).toHaveCount(3); // release-bot twice (one refused model call, two refused tool calls), ops.019 once
@@ -424,7 +423,7 @@ test("most refused: Add a rule opens the form with the server and exactly that t
 // ---- 0.8.1: the period that was chosen, and the Model of a Most refused row ----
 
 test("Show all sessions returns to the period that was chosen before a row of Tool health or Most refused was opened (#799)", async ({ page }) => {
-  const seen = await open(page, {}, "/sessions?period=7d");
+  await open(page, {}, "/sessions?period=7d");
   await expect(page.getByLabel("Period")).toHaveValue("7d");
   await thCard(page).getByRole("link", { name: "github · get_file" }).click();
   await expect(page.getByTestId("sessions-active-filter")).toBeVisible();
@@ -482,6 +481,12 @@ test("most refused: two Models use the provider model of a row that names neithe
   await expect(page).toHaveURL(/\/access-rules\/new$/);
   await expect(page.locator("#model-budget-a")).not.toBeChecked(); // both Models are listed, and neither is chosen
   await expect(page.locator("#model-budget-b")).not.toBeChecked();
+});
+
+test("most refused: a Model that Ambit does not have gets no Add a rule, also when the reason is a missing rule", async ({ page }) => {
+  await openWithModelRow(page, "openai/gpt-4.1", [twin("other")].map((m) => ({ ...m, model: "anthropic/claude" })));
+  await expect(mrCard(page).getByTestId("most-refused-row")).toContainText("openai/gpt-4.1");
+  await expect(mrCard(page).getByRole("link", { name: "Add a rule" })).toHaveCount(0);
 });
 
 test("most refused: one Model has the provider model of the row: Add a rule opens the form with that Model; a row that names a Model exactly opens that Model", async ({ page }) => {

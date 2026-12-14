@@ -303,14 +303,18 @@ test.describe("the server name of the page address", () => {
 
   test("a name that the form does not accept leaves the field empty and shows the reason: too long, a control character, a key", async ({ page }) => {
     await setup(page, {});
-    for (const [name, why] of [["x".repeat(101), "too long: at most 100 characters (you typed 101)"], ["a%0Ab", "line break or another control character"], ["ambit_abcdefghijklmnopqrstuvwxyz", "looks like a key"]] as const) {
+    for (const [name, why] of [["x".repeat(101), "too long: at most 100 characters (you typed 101)"], ["a%0Ab", "line break or another control character"], ["ambit_abcdefghijklmnopqrstuvwxyz", "looks like a key"], ["", "Give a name"]] as const) {
       await page.goto(`/servers/new?how=request&name=${name}`);
       await expect(nameField(page)).toHaveValue("");
       await expect(page.getByTestId("name-from-address")).toContainText(why);
     }
+    // a key is not kept in the address or the history
+    await page.goto("/servers/new?how=request&name=ambit_abcdefghijklmnopqrstuvwxyz");
+    await expect(page.getByTestId("name-from-address")).toContainText("looks like a key");
+    await expect(page).toHaveURL(/\/servers\/new\?how=request$/);
   });
 
-  test("the name of the address can be changed and sent with the keyboard alone; the page passes axe in light and dark, and at 390 px", async ({ page }) => {
+  test("the name of the address can be changed and the form sent with Enter; the page passes axe in light and dark, and at 390 px", async ({ page }) => {
     const seen: NonNullable<Setup["seen"]> = [];
     await setup(page, { seen });
     await page.goto("/servers/new?how=request&name=jira");
@@ -326,8 +330,8 @@ test.describe("the server name of the page address", () => {
     await page.keyboard.press("End");
     await page.keyboard.type(" two");
     await page.getByLabel("Image, pinned by digest").fill(digest);
-    await page.getByRole("button", { name: "Send request" }).focus();
-    await page.keyboard.press("Enter");
+    await nameField(page).focus();
+    await page.keyboard.press("Enter"); // Enter in the name field sends the form
     await expect.poll(() => seenPosts(seen).length).toBe(1);
     expect(seenPosts(seen)[0]).toMatchObject({ path: "/api/server-requests", body: { displayName: "jira two" } });
   });

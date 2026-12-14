@@ -107,7 +107,7 @@ print(" ".join(sorted(set(out))))' "$NS")
 [[ -z "$orphans" ]] || fail "C7 NetworkPolicy selectors match no running pod (labels changed?): $orphans"
 pass "C7 every NetworkPolicy selector matches running pods"
 
-# C8 · MCP tool names stay <server>_<tool>, and a tool a person may not use is answered "unknown resource" (code -32602)
+# C8 · MCP tool names stay <server>_<tool>, and a tool a person may not use is answered "unknown resource"
 #      whether or not the person may use its server. The aim of issue 949 is one answer for an unknown server name, an unknown
 #      tool and a denied tool; this check asserts the denied tool.
 tools "$A"

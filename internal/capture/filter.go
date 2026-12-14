@@ -265,7 +265,7 @@ func ModelScopeProblem(models []string, wire map[string]string) string {
 			continue
 		}
 		if strings.Contains(w, "*") {
-			return fmt.Sprintf("Model %s sends the name %q, which has a wildcard. A window follows the name that clients send, so it would also record the calls of every other model that this name matches. Choose a Model that has one exact name.", m, w)
+			return fmt.Sprintf("Model %s sends the name %q, which has a wildcard. A window compares the exact name that clients send, so a name with a wildcard does not match the calls of this Model. Choose a Model that has one exact name.", m, w)
 		}
 		var others []string
 		for o, ow := range wire {

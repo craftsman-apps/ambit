@@ -11,7 +11,7 @@ Each pull request adds a file in changelog/unreleased/ (see its README); the rel
 ## 0.8.1 (2026-12-14)
 
 Ambit 0.8.1 is a patch release. It updates agentgateway to v1.8.1 (with the Gateway API CRDs v1.7.0), ToolHive to 0.79.1, the
-OpenTelemetry Collector to 0.167.0 and Valkey to 9.1.5. It has **security fixes in sign-in, content capture and the
+OpenTelemetry Collector to 0.167.0 and Valkey to 9.1.5, and it is built with Go 1.27.5. It has **security fixes in sign-in, content capture and the
 rules for MCP servers; advisories will be published after the release.** It adds admission policies, closes ports that
 were open to every pod, and fixes problems in content capture, the Sessions page, the chart and the CLI.
 **Read the upgrade notes**: an open MCP session ends during the upgrade, and several rules are stricter than in 0.8.0.
@@ -32,6 +32,7 @@ The agents, the public front door, OAuth sign-in, the injection guard and the Se
   `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`.
 - **ToolHive 0.79.1** (operator and CRDs; it was 0.51.4).
 - **OpenTelemetry Collector 0.167.0** and **Valkey 9.1.5**.
+- **Go 1.27.5** (was 1.27.4) and `golang.org/x/net` v0.64.0 for the images and the CLI.
 
 **New admission policies and network policies**
 
@@ -132,6 +133,7 @@ your Helm values, and lists the sections of [Upgrading](docs/upgrading.md) that 
   attributes). Check a rule at your receiver that reads one of them.
 - **The audit collector and the bundled Valkey restart.** A few audit records that arrive at that moment can be lost, and the budget
   counts of the current minute and day and OAuth sign-ins in progress start again.
+- **PostgreSQL for Hydra (only with OAuth sign-in on).** Keep the PostgreSQL that Hydra uses on the newest minor version of its line (17.12, 16.16 or 15.20 as of 2026-12-14); these minor versions fix security problems.
 - **Server requests and image servers.** Approving a request that names a server name ending in `-proxy` or `-headless`, or a Secret that Ambit uses, is refused. A `Server` that gets a `url`,
   or is refused, loses its `MCPServer`. `ambit upgrade` shows the servers that check H10 names.
 

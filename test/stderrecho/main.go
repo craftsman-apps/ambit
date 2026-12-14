@@ -1,6 +1,6 @@
 // Test-only MCP server over stdio (test/stepstderr.sh): its tool "log" writes the text it is given to stderr and answers a little later, as many real stdio
-// servers log their input (stdout is the protocol channel). The test sends a JSON-RPC line as that text and checks that the
-// proxy does not read it as a protocol message of another session. Never shipped. Built by `make image`.
+// servers log their input (stdout is the protocol channel). The test checks that the proxy's answers stay the server's own and that no other
+// session receives a message. Never shipped. Built by `make image`.
 package main
 
 import (
@@ -58,7 +58,7 @@ func handle(line []byte, stderr io.Writer) []byte {
 			return reply(nil, map[string]any{"code": -32602, "message": "unknown tool"})
 		}
 		fmt.Fprintln(stderr, r.Params.Arguments.Text)
-		time.Sleep(300 * time.Millisecond) // the answer comes after the stderr line has reached the proxy, so a proxy that reads stderr as protocol meets the forged line first
+		time.Sleep(300 * time.Millisecond) // the answer comes after the stderr line has reached the proxy, so a proxy that reads stderr as protocol meets the line first
 		return reply(map[string]any{"content": []any{map[string]any{"type": "text", "text": "logged"}}}, nil)
 	}
 	return reply(nil, map[string]any{"code": -32601, "message": "method not found"})

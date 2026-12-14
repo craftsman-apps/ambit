@@ -125,7 +125,8 @@ pass "1h a task-augmented tools/call came back masked and no task was created; t
 #      different `resource` labels, no gateway or guard pod restarts, and the gateway still answers. A pod that cannot be read fails the check.
 gwpods=$(kubectl -n "$NS" get pod -l gateway.networking.k8s.io/gateway-name=ambit -o jsonpath='{.items[*].metadata.name}')
 [[ -n "$gwpods" ]] || fail "1i no gateway pod"
-restarts() { kubectl -n "$NS" get pods -o jsonpath='{range .items[*]}{.metadata.name}={.status.containerStatuses[0].restartCount} {end}'; }
+# Pods that are being deleted are left out: a Deployment that was restarted earlier (the mock servers) can still have its old pod in the list.
+restarts() { kubectl -n "$NS" get pods -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}={{with .status.containerStatuses}}{{(index . 0).restartCount}}{{else}}-{{end}} {{end}}{{end}}'; }
 pfs=(); ports=(); port=18020
 for gp in $gwpods; do kubectl -n "$NS" port-forward "pod/$gp" "$port:15020" >/dev/null 2>&1 & pfs+=($!); ports+=($port); port=$((port+1)); done
 stop_pf() { for x in "${pfs[@]}"; do kill "$x" 2>/dev/null || true; done; }

@@ -353,6 +353,10 @@ YAML
   pass "$t: an MCP server with a Secret key (spec.secrets) starts; its proxy account may take no other Secret key, no envFrom, no Secret, CSI or NFS volume"
   kubectl -n "$NS" delete mcpserver wa-http wa-sec --ignore-not-found >/dev/null
   kubectl -n "$NS" delete secret wa-sec-token --ignore-not-found >/dev/null
+  # Issue 868: as after the network servers, wait until ToolHive has removed the StatefulSets and the service accounts of wa-time,
+  # wa-http and wa-sec: the restart of every workload below must not meet a StatefulSet that is being deleted.
+  wait_for 300 'x=$(kubectl -n "$NS" get sts -o name) && y=$(kubectl -n "$NS" get sa -o name) && ! grep -qE "/wa-(time|http|sec)$" <<<"$x" && ! grep -qE "/wa-(time|http|sec)-sa$" <<<"$y"' ||
+    { kubectl -n "$NS" get sts,sa >&2 || true; fail "$t: the StatefulSets or service accounts of wa-time, wa-http and wa-sec are still there after their servers were deleted"; }
 
   # The LLM router: a ModelRouter of type LLM makes the controller scale ambit-router up; without one it goes back to 0.
   if kubectl -n "$NS" get deploy ambit-router >/dev/null 2>&1; then

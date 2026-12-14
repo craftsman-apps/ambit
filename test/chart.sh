@@ -320,7 +320,7 @@ psl() { helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.ya
 ! helm template ambit charts/ambit -n ambit-system -f deploy/quickstart.yaml --set connections.podSecurityLevel=strict >/dev/null 2>&1 || { echo "FAIL chart: connections.podSecurityLevel must be privileged, baseline or restricted"; exit 1; }
 # Issue 836: the control plane of agentgateway. Its xDS port (9978) is open only to the pods of a Gateway (in the release namespace and in
 # each namespace of agentgateway.rbac.gatewayNamespaces; in every namespace when the list is empty), ambit-controller and ambit-console;
-# the metrics and health ports stay open. The pods are the controller's (the subchart's labels). AGW_UNSAFE_ADMIN_BIND_ADDRESS is never set.
+# the metrics and health ports stay open. The pods are the controller's (the subchart's labels). AGW_UNSAFE_ADMIN_BIND_ADDRESS and AGW_XDS_AUTH are never set (xDS authentication stays on its default).
 agwnp() { helm template ambit charts/ambit -n "${NSX:-ambit-system}" -f deploy/quickstart.yaml "$@" | uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 p=[x for x in docs if x['kind']=='NetworkPolicy' and x['metadata']['name']=='ambit-agentgateway-controller']
@@ -348,7 +348,8 @@ check_qs "d=one('Deployment','ambit-agentgateway')['spec']['template']
 assert d['metadata']['labels']['agentgateway']=='agentgateway' and d['metadata']['labels']['app.kubernetes.io/name']=='agentgateway', d['metadata']['labels']
 ports={p['name']:p['containerPort'] for p in d['spec']['containers'][0]['ports']}
 assert ports=={'grpc-xds-agw':9978,'health':9093,'metrics':9092}, ports
-assert 'AGW_UNSAFE_ADMIN_BIND_ADDRESS' not in yaml.safe_dump(docs)" "agentgateway controller: the pod labels and ports that the network policy names; AGW_UNSAFE_ADMIN_BIND_ADDRESS is unset"
+assert 'AGW_UNSAFE_ADMIN_BIND_ADDRESS' not in yaml.safe_dump(docs)
+assert 'AGW_XDS_AUTH' not in yaml.safe_dump(docs)" "agentgateway controller: the pod labels and ports that the network policy names; AGW_UNSAFE_ADMIN_BIND_ADDRESS and AGW_XDS_AUTH are unset"
 # The agentgateway controller writes in the release namespace only (no cluster-wide write binding), and the chart refuses a list without it.
 check_qs "w=[(x['kind'],x['metadata'].get('namespace')) for x in docs if x['kind'] in ('RoleBinding','ClusterRoleBinding') and x['metadata']['name']=='agentgateway-write-role-ambit-system']
 assert w==[('RoleBinding','ambit-system')], w" "agentgateway writes only in the release namespace"
@@ -813,6 +814,7 @@ c=[d for d in docs if d['kind']=='Deployment' and d['metadata']['name']=='ambit-
 assert 'hydra-admin' not in yaml.safe_dump(c), 'the console has no Hydra token without OAuth'" <<<"$fd" || { echo "FAIL chart: nothing of OAuth is rendered by default"; exit 1; }
 oa=$(oat) || { echo "FAIL chart: the OAuth values must render"; exit 1; }
 ! grep -q AGW_UNSAFE_ADMIN_BIND_ADDRESS <<<"$oa" || { echo "FAIL chart: AGW_UNSAFE_ADMIN_BIND_ADDRESS must stay unset (OAuth render)"; exit 1; }
+! grep -q AGW_XDS_AUTH <<<"$oa" || { echo "FAIL chart: AGW_XDS_AUTH must stay unset (OAuth render)"; exit 1; }
 check_oa() { uv run --no-project --with pyyaml python -c "import sys,yaml,json
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
 def one(kind,name): return [x for x in docs if x['kind']==kind and x['metadata']['name']==name][0]

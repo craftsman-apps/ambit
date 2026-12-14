@@ -479,7 +479,9 @@ spec:
 # Secret that names a Secret of Ambit's own list (the same $ownNames and $ownPrefixes as policy 5), and a ServiceAccount that they write may not
 # list one in imagePullSecrets or secrets (the pods of an MCP server run as the account <server>-sa that the operator makes). Other Secrets
 # stay possible (a Secret key through spec.secrets of an MCPServer, limited by policy 6; a Secret of your own that an MCPServer or another
-# ToolHive object names). The pods that the Kubernetes controllers make from a checked workload carry the checked pod template.
+# ToolHive object names). The StatefulSet that the operator makes first for an MCPServer (0 replicas, with the pod template that the proxy will
+# apply) is checked too, so a server that names a Secret of Ambit's own gets no StatefulSet at all. The pods that the Kubernetes controllers make
+# from a checked workload carry the checked pod template.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

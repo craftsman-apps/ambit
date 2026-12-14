@@ -1974,3 +1974,28 @@ func TestTheAnswerToAGetOfContentIsNotCached(t *testing.T) {
 		t.Fatalf("%d records were written by refused requests", n-before)
 	}
 }
+
+// A window that the controller has not put into the gateway's filter is not "on": the headline of the overview counts only the windows that
+// capture, and says so when none does.
+func TestTheOverviewStatusDoesNotCountAWindowThatDoesNotCapture(t *testing.T) {
+	f := newCapFix(t)
+	name := f.start()
+	ck, _ := f.admin()
+	status := func(st capture.State) string {
+		f.cc.State = func(context.Context) (capture.State, error) { return st, nil }
+		var o struct {
+			Status string `json:"status"`
+			Active int    `json:"active"`
+		}
+		if err := json.Unmarshal(f.req("GET", "/api/capture", ck, nil).Body.Bytes(), &o); err != nil || o.Active != 1 {
+			t.Fatalf("%v active=%d", err, o.Active)
+		}
+		return o.Status
+	}
+	if got := status(capture.State{NotCapturing: map[string]string{name: "The window is not in the gateway's filter: 12 windows are active."}}); !strings.HasPrefix(got, "Off.") || !strings.Contains(got, "no active window is in the gateway's filter") {
+		t.Fatalf("not applied: %q", got)
+	}
+	if got := status(capture.State{Capturing: []string{name}}); !strings.HasPrefix(got, "1 window on") {
+		t.Fatalf("applied: %q", got)
+	}
+}

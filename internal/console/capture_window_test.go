@@ -322,3 +322,57 @@ func TestCaptureSweepBacksOff(t *testing.T) {
 		t.Errorf("many failures: %v", got)
 	}
 }
+
+func modelObject(name, wire string) *v1.Model {
+	return &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNS}, Spec: v1.ModelSpec{Provider: "OpenAI", Model: wire}}
+}
+
+func TestStartModelScope(t *testing.T) {
+	for name, tc := range map[string]struct {
+		models []string
+		extra  []client.Object
+		want   string // "" starts the window
+	}{
+		"unique model":                {[]string{"gpt-mini"}, nil, ""},
+		"wildcard name":               {[]string{"all-gpt"}, []client.Object{modelObject("all-gpt", "gpt-*")}, "wildcard"},
+		"name that another Model has": {[]string{"gpt-mini"}, []client.Object{modelObject("gpt-mini-eu", "gpt-4.1-mini")}, "gpt-mini-eu"},
+		"both Models named":           {[]string{"gpt-mini", "gpt-mini-eu"}, []client.Object{modelObject("gpt-mini-eu", "gpt-4.1-mini")}, ""},
+	} {
+		c, _ := captureFixture(t, nil, tc.extra...)
+		req := goodRequest()
+		req.Scope = v1.CaptureScope{Models: tc.models}
+		_, err := c.Start(t.Context(), req)
+		if tc.want == "" {
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		var in *CaptureInputError
+		if !errors.As(err, &in) || !strings.Contains(in.Msg, tc.want) {
+			t.Errorf("%s: %v, want a reason with %q", name, err, tc.want)
+		}
+		if ws, _ := c.Windows(t.Context()); len(ws) != 0 {
+			t.Errorf("%s: a refused start stored a window", name)
+		}
+	}
+}
+
+func TestPersonScopeStartsWhenAWildcardModelExists(t *testing.T) {
+	// The model check looks at a model scope only: a person scope starts although a Model has a wildcard name.
+	c, _ := captureFixture(t, nil, modelObject("all-gpt", "gpt-*"))
+	if _, err := c.Start(t.Context(), goodRequest()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPersonPlusModelScopeIsStillRefused(t *testing.T) {
+	c, _ := captureFixture(t, nil)
+	req := goodRequest()
+	req.Scope = v1.CaptureScope{People: []string{"dev.042@corp.example"}, Models: []string{"gpt-mini"}}
+	_, err := c.Start(t.Context(), req)
+	var in *CaptureInputError
+	if !errors.As(err, &in) || !strings.Contains(in.Msg, "exactly one kind") {
+		t.Fatalf("%v, want the one-kind reason", err)
+	}
+}

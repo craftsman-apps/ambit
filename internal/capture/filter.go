@@ -217,6 +217,10 @@ func scopeTest(s v1.CaptureScope, id Identity, wire map[string]string) (string, 
 	case len(s.Servers) > 0 && len(s.People)+len(s.Groups)+len(s.Agents)+len(s.Models) == 0:
 		return "has(mcp.tool) && mcp.tool.target in " + quoteList(s.Servers, false), nil
 	case len(s.Models) > 0 && len(s.People)+len(s.Groups)+len(s.Agents)+len(s.Servers) == 0:
+		// The same check as at the start: the Models can change after it (a window may start later than it was made).
+		if why := ModelScopeProblem(s.Models, wire); why != "" {
+			return "", errors.New(why)
+		}
 		var names []string
 		for _, m := range s.Models {
 			if n := wire[m]; n != "" && !slices.Contains(names, n) {
@@ -230,6 +234,60 @@ func scopeTest(s v1.CaptureScope, id Identity, wire map[string]string) (string, 
 		return "has(llm.requestModel) && llm.requestModel in " + quoteList(names, false), nil
 	}
 	return "", errors.New("a window has exactly one of people, groups, agents, servers or models")
+}
+
+// wireMatches follows agentgateway's match.model, as the controller does: exact, "*", a suffix wildcard "gpt-*" or a prefix wildcard
+// "*-latest".
+func wireMatches(pattern, name string) bool {
+	switch {
+	case pattern == "*":
+		return true
+	case strings.HasSuffix(pattern, "*"):
+		return strings.HasPrefix(name, strings.TrimSuffix(pattern, "*"))
+	case strings.HasPrefix(pattern, "*"):
+		return strings.HasSuffix(name, strings.TrimPrefix(pattern, "*"))
+	}
+	return pattern == name
+}
+
+// ModelScopeProblem says, in plain words, why a model scope would record calls of a Model it does not name, or "" when it is safe.
+// The gateway's filter compares the name that clients send (a Model's spec.model), so a wildcard name matches every model it covers,
+// and a name that another Model also serves (exactly or by a wildcard) puts both Models into the window. wire maps Model object
+// names to the name clients send; a name that is not in wire is left to the controller (it reports an unknown model).
+func ModelScopeProblem(models []string, wire map[string]string) string {
+	named := map[string]bool{}
+	for _, m := range models {
+		named[m] = true
+	}
+	for _, m := range models {
+		w := wire[m]
+		if w == "" {
+			continue
+		}
+		if strings.Contains(w, "*") {
+			return fmt.Sprintf("Model %s sends the name %q, which has a wildcard. A window compares the exact name that clients send, so a name with a wildcard does not match the calls of this Model. Choose a Model that has one exact name.", m, w)
+		}
+		var others []string
+		for o, ow := range wire {
+			if !named[o] && ow != "" && wireMatches(ow, w) {
+				others = append(others, o)
+			}
+		}
+		if len(others) > 0 {
+			sort.Strings(others)
+			for _, o := range others {
+				if strings.Contains(wire[o], "*") {
+					return fmt.Sprintf("Model %s sends the name %q, which Model %s also serves with the wildcard name %q. A window cannot tell the two apart, and a Model with a wildcard name cannot be in a window. Give Model %s a name without a wildcard.", m, w, o, wire[o], o)
+				}
+			}
+			list := strings.Join(others, ", ")
+			if len(others) > 5 {
+				list = strings.Join(others[:5], ", ") + " and " + strconv.Itoa(len(others)-5) + " more"
+			}
+			return fmt.Sprintf("Model %s sends the name %q, which Model %s also serves. A window follows the name that clients send, so it would record the calls of both. Add the other Model to the window, or give the Models different names.", m, w, list)
+		}
+	}
+	return ""
 }
 
 // Attributes are the span attributes of the tracing block: the content (each cut at itemBytes in the gateway, with the full size

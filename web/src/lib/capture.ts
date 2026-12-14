@@ -12,6 +12,8 @@ export type WindowView = {
   name: string; state: WindowState | string; stateWhy: string; scope: Scope; scopeKind: ScopeKind | string; start: string; end: string; retentionHours: number;
   reason: string; startedBy: string; startedAt: string; stoppedBy?: string; stoppedAt?: string; calls: number; bytes: number; people: number;
   views: number; downloads: number; contentUntil: string; keysDestroyedAt?: string; rowsAfterDeletion?: number; canStop: boolean; erased?: ErasedNote[];
+  // Set only for an Active window inside its time: false when the controller has not put the window into the gateway's filter (notCapturingWhy says why).
+  capturing?: boolean; notCapturingWhy?: string;
 };
 export type CaptureLimits = {
   retentionHours: number; maxRetentionHours: number; maxWindowHours: number; maxActiveWindows: number; maxItemKB: number; hourItems: number;
@@ -54,6 +56,8 @@ export const HOUR = 3_600_000;
 
 export const stateWords: Record<string, string> = { Active: "Active", Ended: "Ended", Stopped: "Stopped", Deleted: "Deleted" };
 export const stateTone = (s: string): "ok" | undefined => (s === "Active" ? "ok" : undefined);
+// An Active window that the controller cannot apply: it records nothing, so the page must not show it as on.
+export const notCapturing = (w: Pick<WindowView, "state" | "capturing">): boolean => w.state === "Active" && w.capturing === false;
 
 // ---- The start form ----
 

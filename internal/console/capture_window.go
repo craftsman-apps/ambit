@@ -173,6 +173,9 @@ func (c *CaptureWindows) Start(ctx context.Context, req StartRequest) (*v1.Captu
 	if err != nil {
 		return nil, err
 	}
+	if why := capture.ModelScopeProblem(req.Scope.Models, wire); why != "" {
+		return nil, inputErr("%s", why)
+	}
 	if err := capture.Fits(live, w, id, wire, s.MaxActive); err != nil {
 		return nil, inputErr("The gateway cannot take this window together with the active ones: %s. Use fewer values, or wait for a window to end.", strings.TrimPrefix(err.Error(), capture.ErrNotIncluded.Error()+": "))
 	}

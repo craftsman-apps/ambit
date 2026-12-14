@@ -388,3 +388,35 @@ func TestIdentityFromAccessLog(t *testing.T) {
 		t.Fatal("a base without ambit.agent must be refused")
 	}
 }
+
+func TestModelScopeProblem(t *testing.T) {
+	wire := map[string]string{
+		"gpt-mini": "gpt-4.1-mini", "gpt-mini-copy": "gpt-4.1-mini", "claude": "claude-sonnet-4",
+		"all-o3": "o3-*", "star": "*", "latest": "*-latest", "small": "small-latest",
+	}
+	withoutStar := map[string]string{}
+	for k, v := range wire {
+		if k != "star" {
+			withoutStar[k] = v
+		}
+	}
+	for name, tc := range map[string]struct {
+		models []string
+		wire   map[string]string
+		want   string // a part of the reason, "" for no problem
+	}{
+		"unique name":                 {[]string{"claude"}, withoutStar, ""},
+		"wildcard suffix":             {[]string{"all-o3"}, withoutStar, "wildcard"},
+		"wildcard star":               {[]string{"star"}, wire, "wildcard"},
+		"wildcard prefix":             {[]string{"latest"}, withoutStar, "wildcard"},
+		"same name, other not named":  {[]string{"gpt-mini"}, withoutStar, "gpt-mini-copy"},
+		"same name, both named":       {[]string{"gpt-mini", "gpt-mini-copy"}, withoutStar, ""},
+		"served by a wildcard Model":  {[]string{"small"}, withoutStar, "latest"},
+		"unknown Model is left alone": {[]string{"nope"}, withoutStar, ""},
+	} {
+		got := ModelScopeProblem(tc.models, tc.wire)
+		if tc.want == "" && got != "" || tc.want != "" && !strings.Contains(got, tc.want) {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+}

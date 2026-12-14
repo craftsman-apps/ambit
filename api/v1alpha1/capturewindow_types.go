@@ -78,7 +78,7 @@ type CaptureScope struct {
 	// +listType=set
 	// +optional
 	Servers []string `json:"servers,omitempty"`
-	// Models are Model names (object names); the controller maps each to the name clients send.
+	// Models are Model names (object names). A window follows the name that clients send (spec.model of the Model), so a Model whose name has a wildcard, or whose name another Model also serves, is refused when the window starts unless every Model with that name is listed.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=20
 	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`

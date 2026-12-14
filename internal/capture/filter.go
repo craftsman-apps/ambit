@@ -232,6 +232,55 @@ func scopeTest(s v1.CaptureScope, id Identity, wire map[string]string) (string, 
 	return "", errors.New("a window has exactly one of people, groups, agents, servers or models")
 }
 
+// wireMatches follows agentgateway's match.model, as the controller does: exact, "*", a suffix wildcard "gpt-*" or a prefix wildcard
+// "*-latest".
+func wireMatches(pattern, name string) bool {
+	switch {
+	case pattern == "*":
+		return true
+	case strings.HasSuffix(pattern, "*"):
+		return strings.HasPrefix(name, strings.TrimSuffix(pattern, "*"))
+	case strings.HasPrefix(pattern, "*"):
+		return strings.HasSuffix(name, strings.TrimPrefix(pattern, "*"))
+	}
+	return pattern == name
+}
+
+// ModelScopeProblem says, in plain words, why a model scope would record calls of a Model it does not name, or "" when it is safe.
+// The gateway's filter compares the name that clients send (a Model's spec.model), so a wildcard name matches every model it covers,
+// and a name that another Model also serves (exactly or by a wildcard) puts both Models into the window. wire maps Model object
+// names to the name clients send; a name that is not in wire is left to the controller (it reports an unknown model).
+func ModelScopeProblem(models []string, wire map[string]string) string {
+	named := map[string]bool{}
+	for _, m := range models {
+		named[m] = true
+	}
+	for _, m := range models {
+		w := wire[m]
+		if w == "" {
+			continue
+		}
+		if strings.Contains(w, "*") {
+			return fmt.Sprintf("Model %s sends the name %q, which has a wildcard. A window follows the name that clients send, so it would also record the calls of every other model that this name matches. Choose a Model that has one exact name.", m, w)
+		}
+		var others []string
+		for o, ow := range wire {
+			if !named[o] && ow != "" && wireMatches(ow, w) {
+				others = append(others, o)
+			}
+		}
+		if len(others) > 0 {
+			sort.Strings(others)
+			list := strings.Join(others, ", ")
+			if len(others) > 5 {
+				list = strings.Join(others[:5], ", ") + " and " + strconv.Itoa(len(others)-5) + " more"
+			}
+			return fmt.Sprintf("Model %s sends the name %q, which Model %s also serves. A window follows the name that clients send, so it would record the calls of both. Add the other Model to the window, or give the Models different names.", m, w, list)
+		}
+	}
+	return ""
+}
+
 // Attributes are the span attributes of the tracing block: the content (each cut at itemBytes in the gateway, with the full size
 // beside it; agentgateway's size() counts bytes and substring() counts characters, so a cut field may hold up to four times
 // itemBytes of multibyte text: ambit-capture cuts again, by bytes), the identity the receiver checks, the call ID and the window.

@@ -26,12 +26,19 @@ export const DELETED = win({ name: "cw-4398", state: "Deleted", stateWhy: "Delet
 export const STOPPED = win({ name: "cw-4402", state: "Stopped", stateWhy: "Stopped by ops.admin-4@corp.example at 2026-12-07T08:00:00Z: enough was seen.", scope: { people: ["dev.042@corp.example"] }, scopeKind: "people",
   calls: 20, bytes: 400_000, views: 0, downloads: 0, canStop: false, stoppedBy: "ops.admin-4@corp.example", stoppedAt: iso(T0 - 3_600_000) });
 
+// An Active window that the controller cannot put into the gateway's filter: the console answers capturing=false with the reason, and the
+// state text it writes.
+export const NOT_APPLIED_WHY = "The window is not in the gateway's filter: 12 windows are active and the filter can hold 10.";
+export const NOT_APPLIED = win({ name: "cw-4420", scope: { models: ["gpt-mini"] }, scopeKind: "models", capturing: false, notCapturingWhy: NOT_APPLIED_WHY,
+  stateWhy: `Not capturing: ${NOT_APPLIED_WHY} No content is stored until the window is in the gateway's filter.`, reason: "Case 4420: model review", calls: 0, bytes: 0, people: 0, views: 0, downloads: 0 });
+export const APPLIED = win({ name: "cw-4411", capturing: true });
+
 export type CaptureMock = {
   windows?: object[]; enabled?: boolean; fresh?: boolean; bootstrap?: boolean; hourItems?: number; maxItemKB?: number; erased?: { value: string; at: string; by: string }[];
   contentStatus?: number; contentCode?: string; contentText?: string; downloadStatus?: number; downloadCode?: string; startStatus?: number; startCode?: string; startError?: string;
   stopFails?: boolean; reachAvailable?: boolean; delayMs?: number;
 };
-export type CaptureSeen = { calls: string[]; started: any[]; stopped: string[]; contentCases: string[]; downloads: any[]; contentUrls: string[]; passwords: number; reaches: any[] };
+export type CaptureSeen = { calls: string[]; started: any[]; stopped: string[]; contentCases: string[]; downloads: any[]; contentUrls: string[]; passwords: number; reaches: any[]; windows: any[] };
 
 const json = (route: Route, status: number, body: unknown, headers: Record<string, string> = {}) => route.fulfill({ status, contentType: "application/json", headers, body: JSON.stringify(body) });
 
@@ -58,8 +65,9 @@ export function capturedWorld() {
 }
 
 export async function mockCapture(page: Page, c: CaptureMock = {}): Promise<CaptureSeen> {
-  const seen: CaptureSeen = { calls: [], started: [], stopped: [], contentCases: [], downloads: [], contentUrls: [], passwords: 0, reaches: [] };
-  const windows: any[] = (c.windows ?? [ACTIVE, DELETED]).map((w) => ({ ...w }));
+  const seen: CaptureSeen = { calls: [], started: [], stopped: [], contentCases: [], downloads: [], contentUrls: [], passwords: 0, reaches: [], windows: [] };
+  const windows: any[] = seen.windows;
+  windows.push(...(c.windows ?? [ACTIVE, DELETED]).map((w) => ({ ...w })));
   let fresh = c.fresh !== false;
   let views = 0;
   await page.route(/\/api\/capture/, async (route) => {

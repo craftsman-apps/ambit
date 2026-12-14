@@ -12,7 +12,7 @@ import { forbiddenText } from "@/lib/detail";
 import { bytes } from "@/lib/savings";
 import { num } from "@/lib/sessions";
 import {
-  CaptureError, FORM_SENTENCES, formSentenceList, HOUR, MAX_REASON, MAX_VALUES, SCOPE_KINDS, dateOf, hoursWords, left, parseUTC, parseValues, scopeWords,
+  CaptureError, FORM_SENTENCES, formSentenceList, HOUR, MAX_REASON, MAX_VALUES, SCOPE_KINDS, dateOf, hoursWords, left, notCapturing, parseUTC, parseValues, scopeWords,
   startBody, startProblems, stateTone, stepUpHref, timeUsed, utcText, when, type CaptureLimits, type CaptureOverview, type Reach, type ScopeKind, type StartForm, type WindowView,
 } from "@/lib/capture";
 import { reachOf, startWindow, stopWindow, useCapture, useCaptureWindow } from "@/lib/capture-data";
@@ -51,10 +51,12 @@ export function CapturePage() {
 
 function Body({ o, started, onStarted }: { o: CaptureOverview; started: WindowView | null; onStarted: (w: WindowView) => void }) {
   const open = o.windows.filter((w) => w.state === "Active");
+  const off = open.filter(notCapturing).length;
   return (
     <>
       <div className={`${notice} ${o.enabled ? "border-line bg-surface" : "border-warn bg-warn-soft"}`} data-testid="capture-status" role="status">
         <span className="flex items-center gap-2"><i aria-hidden="true" className={`inline-block size-2.5 rounded-full ${open.length > 0 ? "bg-lock" : "bg-line"}`} /><b>{o.status}</b></span>
+        {off > 0 && <span data-testid="capture-not-capturing">{off === 1 ? "1 active window is not capturing." : `${off} active windows are not capturing.`} Each one below says why.</span>}
         {o.enabled && <span className="text-small text-muted">Outside a window no content is stored.</span>}
         {!o.enabled && <span>Capture is turned off. An administrator of the cluster can turn it on with <code className="font-mono">capture.enabled</code> in the Helm values. Windows that already exist are listed below.</span>}
       </div>
@@ -80,7 +82,7 @@ function Body({ o, started, onStarted }: { o: CaptureOverview; started: WindowVi
 // ---- The list ----
 
 function Windows({ o }: { o: CaptureOverview }) {
-  const on = o.windows.filter((w) => w.state === "Active").length;
+  const on = o.windows.filter((w) => w.state === "Active" && !notCapturing(w)).length;
   return (
     <section className="space-y-2 rounded-md border border-line p-3" aria-labelledby="windows-h">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -104,14 +106,21 @@ function WindowSummary({ w, detail }: { w: WindowView; detail?: boolean }) {
   const leftMs = until - now;
   const active = w.state === "Active";
   const deleted = w.state === "Deleted";
+  const off = notCapturing(w);
   return (
     <div className="grid gap-2">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         {detail ? <span className="font-mono font-semibold">{w.name}</span>
           : <Link to="/settings/capture/$name" params={{ name: w.name }} className={`${back} font-mono font-semibold`}>{w.name}</Link>}
-        <Badge tone={stateTone(w.state)} title={w.stateWhy}>{w.state}</Badge>
+        {off ? <Badge tone="warn" title={w.stateWhy}>Active · not capturing</Badge> : <Badge tone={stateTone(w.state)} title={w.stateWhy}>{w.state}</Badge>}
       </div>
-      <p className="text-small text-muted" data-testid="window-why">{w.stateWhy}</p>
+      {off ? (
+        <div className={`${notice} border-warn bg-warn-soft`} role="status" data-testid="window-not-capturing">
+          <b>Not capturing</b>
+          <span className="[overflow-wrap:anywhere]" data-testid="window-not-capturing-why">{w.notCapturingWhy}</span>
+          <span className="text-small">No content is stored until the window is in the gateway's filter.</span>
+        </div>
+      ) : <p className="text-small text-muted" data-testid="window-why">{w.stateWhy}</p>}
       {w.erased && w.erased.length > 0 && w.erased.map((e) => (
         <p key={e.value} className="text-small text-warn" data-testid="window-erased">{e.value} was erased on {dateOf(e.at) || "a date that is not known"} by {e.by || "an admin (not known)"}. Nothing of them is captured.</p>
       ))}

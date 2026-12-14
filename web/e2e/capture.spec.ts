@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { signInIfLive } from "./detail-mock";
-import { capturedWorld, mockCapture, type CaptureMock, type CaptureSeen, win } from "./capture-mock";
+import { APPLIED, capturedWorld, mockCapture, NOT_APPLIED, NOT_APPLIED_WHY, type CaptureMock, type CaptureSeen, win } from "./capture-mock";
 import { b64, mockSessions } from "./sessions-mock";
 import { FORM_SENTENCES, formSentenceList } from "../src/lib/capture";
 
@@ -382,6 +382,71 @@ test("the whole-window download from the window page uses no session", async ({ 
   expect((await file).suggestedFilename()).toBe("ambit-capture-cw-4411-all.jsonl.gz");
   expect(seen.downloads[0]).toEqual({ case: "Case 4411" });
   expect(seen.contentUrls).toEqual(["/api/capture/windows/cw-4411/download"]);
+});
+
+// ---- A window that the controller cannot apply (0.8.1, #784) ----
+
+test("a window that is not applied says not capturing, with the reason, in the list and on its page", async ({ page }) => {
+  await open(page, "/settings/capture", { windows: [NOT_APPLIED, APPLIED] });
+  const off = page.getByTestId("capture-window").filter({ hasText: "cw-4420" });
+  await expect(off.getByText("Active · not capturing")).toBeVisible();
+  await expect(off.getByTestId("window-not-capturing")).toContainText("Not capturing");
+  await expect(off.getByTestId("window-not-capturing-why")).toHaveText(NOT_APPLIED_WHY);
+  await expect(off.getByTestId("window-why")).toHaveCount(0);
+  await expect(page.getByTestId("capture-not-capturing")).toContainText("1 active window is not capturing.");
+  await expect(page.getByTestId("capture-count")).toHaveText("1 on, 1 not on");
+  // the applied window shows nothing new
+  const on = page.getByTestId("capture-window").filter({ hasText: "cw-4411" });
+  await expect(on.getByTestId("window-not-capturing")).toHaveCount(0);
+  await expect(on.getByTestId("window-why")).toBeVisible();
+  await expect(on.getByText("not capturing")).toHaveCount(0);
+  await page.goto("/settings/capture/cw-4420");
+  await expect(page.getByTestId("window-not-capturing-why")).toHaveText(NOT_APPLIED_WHY);
+  await expect(page.getByText("Active · not capturing")).toBeVisible();
+});
+
+test("an applied window and a window without the field show no not-capturing text", async ({ page }) => {
+  await open(page, "/settings/capture", { windows: [APPLIED] });
+  await expect(page.getByTestId("capture-window")).toHaveCount(1);
+  await expect(page.getByTestId("window-not-capturing")).toHaveCount(0);
+  await expect(page.getByTestId("capture-not-capturing")).toHaveCount(0);
+  await page.goto("/settings/capture/cw-4411");
+  await expect(page.getByTestId("window-not-capturing")).toHaveCount(0);
+});
+
+test("a window that the controller applies later goes back to the normal view", async ({ page }) => {
+  const seen = await open(page, "/settings/capture/cw-4420", { windows: [NOT_APPLIED] });
+  await expect(page.getByTestId("window-not-capturing")).toBeVisible();
+  Object.assign(seen.windows[0], { capturing: true, notCapturingWhy: undefined, stateWhy: "Capturing until 2026-12-09T09:00:00Z." });
+  await page.reload();
+  await expect(page.getByTestId("window-not-capturing")).toHaveCount(0);
+  await expect(page.getByTestId("window-why")).toHaveText("Capturing until 2026-12-09T09:00:00Z.");
+  await expect(page.getByText("Active · not capturing")).toHaveCount(0);
+});
+
+test("the not-capturing text passes axe in both colours at 390 px and has no sideways scroll", async ({ page }) => {
+  await open(page, "/settings/capture", { windows: [NOT_APPLIED, APPLIED] }, undefined, PHONE);
+  await expect(page.getByTestId("window-not-capturing")).toBeVisible();
+  expect(await noSideways(page)).toBe(true);
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await page.goto("/settings/capture/cw-4420");
+  await expect(page.getByTestId("window-not-capturing")).toBeVisible();
+  expect(await noSideways(page)).toBe(true);
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+});
+
+test("a window that is not applied can be opened and its stop confirm reached with the keyboard", async ({ page }) => {
+  const seen = await open(page, "/settings/capture", { windows: [NOT_APPLIED] });
+  await page.getByRole("link", { name: "cw-4420" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/settings\/capture\/cw-4420$/);
+  await expect(page.getByTestId("window-not-capturing")).toBeVisible();
+  await page.getByRole("button", { name: "Stop now, window cw-4420" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Keep it running" })).toBeFocused();
+  expect(seen.stopped).toEqual([]);
 });
 
 // ---- Phone, colours, keyboard ----

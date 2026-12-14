@@ -1,0 +1,2 @@
+- Capture: a model window is refused when the Model sends a name with a wildcard, or when another Model that is not in the window sends the same name, because the window would record the calls of other models. The reason names the Models.
+- Capture: the window page shows an Active window that the controller cannot apply (too many windows, a filter that is too long, an unknown model) as "Active · not capturing", with the reason, in the list and on the window page.

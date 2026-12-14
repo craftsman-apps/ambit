@@ -686,6 +686,29 @@ func keyCost(k sessionKey) (param, text int) {
 	return len(url.QueryEscape(keyTuple(0, k))) + len("%2C") + 3, len(chQuote(k.pact)) + 200
 }
 
+// hashCost is what a hashed key adds to the text of its query: its actor (a longer one than sessionsHashActor is left out) and the time.
+func hashCost(k sessionKey) int {
+	if len(k.pact) > sessionsHashActor {
+		return 200
+	}
+	return len(chQuote(k.pact)) + 200
+}
+
+// hashedConds is the page parameter and the conditions on the steps of a hashed run: the actor of a key is in the conditions only when it is
+// not longer than sessionsHashActor (the steps of the others are read for the time only).
+func hashedConds(keys []sessionKey, g sessionGroup) (tuples, sconds []string) {
+	short := slices.Clone(keys)
+	tuples = make([]string, len(keys))
+	for i, k := range keys {
+		tuples[i] = fmt.Sprintf("(%d,%d,%d,%d)", i, k.hash, k.from, k.to)
+		if len(k.pact) > sessionsHashActor {
+			short[i].pact = ""
+		}
+	}
+	_, sconds = pageKeys(short, g)
+	return tuples, sconds
+}
+
 // keyRun is how many of the first keys one query takes (at most max, at least one), and whether they are hashed: a key that is over a budget by
 // itself is hashed, with the keys of its kind that follow it; the others are taken while the budgets hold.
 func keyRun(keys []sessionKey, max int) (n int, hashed bool) {
@@ -693,8 +716,10 @@ func keyRun(keys []sessionKey, max int) (n int, hashed bool) {
 		p, q := keyCost(k)
 		return p > sessionsParamBytes || q > sessionsQueryBytes
 	}
-	if big(keys[0]) {
-		for n = 1; n < len(keys) && n < max && big(keys[n]); n++ {
+	if big(keys[0]) { // the actors of a hashed run are in the text of its query too (hashedConds): the same budget holds
+		text := hashCost(keys[0])
+		for n = 1; n < len(keys) && n < max && big(keys[n]) && text+hashCost(keys[n]) <= sessionsQueryBytes; n++ {
+			text += hashCost(keys[n])
 		}
 		return n, true
 	}
@@ -810,15 +835,7 @@ func (a *Audit) sessionsDetail(ctx context.Context, by string, g sessionGroup, k
 	sql := sessionsDetailSQL
 	if hashed {
 		sql = sessionsDetailHashSQL
-		short := slices.Clone(keys)
-		tuples = make([]string, len(keys))
-		for i, k := range keys {
-			tuples[i] = fmt.Sprintf("(%d,%d,%d,%d)", i, k.hash, k.from, k.to)
-			if len(k.pact) > sessionsHashActor {
-				short[i].pact = ""
-			}
-		}
-		_, sconds = pageKeys(short, g)
+		tuples, sconds = hashedConds(keys, g)
 	} else {
 		tuples, sconds = pageKeys(keys, g)
 	}

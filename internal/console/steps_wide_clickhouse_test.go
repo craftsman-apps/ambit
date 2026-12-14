@@ -307,6 +307,60 @@ func TestKeyRun(t *testing.T) {
 	}
 }
 
+// A run of hashed keys has a budget for the text of its query too (issue 815): the actors of the keys are in the conditions, so 200 keys with
+// actors over 1.2 KiB must be split, and the text of every query stays under max_query_size (256 KiB). With short actors the run is unchanged.
+func TestKeyRunHashedTextBudget(t *testing.T) {
+	g := sessionGroups["tool"]
+	build := func(n int, actor func(i int) string) []sessionKey {
+		keys := make([]sessionKey, n)
+		for i := range keys {
+			keys[i] = sessionKey{grp: "crm · " + hostileNames("h", 1, 300_000)[0], ingress: "private", pact: actor(i), from: int64(i) * 1e9, to: int64(i)*1e9 + 5, hash: uint64(i)}
+		}
+		return keys
+	}
+	for _, c := range []struct {
+		name      string
+		actor     func(int) string
+		oneRun    bool // the 200 keys are one query
+		splitInto int  // at least this many queries when not one run
+	}{
+		{"short actors", func(int) string { return "ana@example.com" }, true, 0},
+		{"no actor", func(int) string { return "" }, true, 0},
+		{"actors of 1.3 KiB with quotes", func(i int) string { return strings.Repeat("'", 1300) + fmt.Sprint(i) }, false, 2},
+		{"actors of the limit, all quotes", func(i int) string { return strings.Repeat("'", sessionsHashActor) }, false, 10},
+		{"actors over the limit are left out", func(i int) string { return strings.Repeat("\\", 100_000) }, true, 0},
+		{"each actor different and long", func(i int) string { return fmt.Sprintf("agent-%03d-%s", i, strings.Repeat("é", 1900)) }, false, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rest, queries, total := build(200, c.actor), 0, 0
+			for len(rest) > 0 {
+				n, hashed := keyRun(rest, sessionsDetailChunk)
+				if !hashed || n < 1 {
+					t.Fatalf("run of %d keys, hashed %v", n, hashed)
+				}
+				_, sconds := hashedConds(rest[:n], g)
+				if size := len(strings.Join(sconds, " OR ")); size >= 256<<10 {
+					t.Fatalf("a run of %d hashed keys has %d bytes of conditions (max_query_size is %d)", n, size, 256<<10)
+				}
+				queries, total, rest = queries+1, total+n, rest[n:]
+			}
+			if total != 200 {
+				t.Fatalf("%d keys in the runs, want 200", total)
+			}
+			if c.oneRun && queries != 1 {
+				t.Fatalf("%d queries, want 1", queries)
+			}
+			if !c.oneRun && queries < c.splitInto {
+				t.Fatalf("%d queries, want at least %d", queries, c.splitInto)
+			}
+		})
+	}
+	// a hashed key that is the last of its kind and the only key
+	if n, hashed := keyRun(build(1, func(int) string { return "x" }), sessionsDetailChunk); n != 1 || !hashed {
+		t.Fatalf("one key: %d, %v", n, hashed)
+	}
+}
+
 // A tool name that is too long to send in a query, or that grows when it is written, does not fail the list: the sessions are the ones of the
 // query of the release before, the sums are right, the card fields are cleared only for the sessions whose key was not sent, and the CSV has them all.
 func TestStepsWideHostileNames(t *testing.T) {

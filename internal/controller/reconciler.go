@@ -1339,7 +1339,7 @@ func acceptedCondition(o *unstructured.Unstructured) metav1.Condition {
 		}
 	}
 	return cond(metav1.ConditionUnknown, "Pending",
-		"waiting for agentgateway to accept the model; if this lasts, check agentgateway.agentgatewayModels.enabled")
+		"waiting for agentgateway to accept the model; if this lasts, check that the agentgateway controller is running")
 }
 
 // controllerOwnerKind is the Kind of the Ambit object that controls o, or "".

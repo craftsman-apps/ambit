@@ -13,6 +13,7 @@ spec:
         - name: whoami
           image: ambit-whoami:dev
           imagePullPolicy: Never
+          env: [{ name: ISSUER, value: "http://keycloak.localtest.me:8080/realms/saas" }]  # the test rewrites 8080 to its own host port
           ports: [{ containerPort: 8080 }]
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
 ---

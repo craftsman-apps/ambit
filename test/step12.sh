@@ -217,7 +217,7 @@ uv run --no-project python -c 'import json;print(json.dumps({"model":"smart","us
 uv run --no-project python -c 'import json;print(json.dumps({"model":"mock/unpriced","user":"load","messages":[{"role":"user","content":"hello"}]}))' > "$W/b-direct.json"
 # built once: `go run` compiles first, and on a slow runner the load then started after the change below
 go build -o "$W/load" ./test/load || fail "7 build the load tool"
-load() { "$W/load" -rate 20 -duration "$1" -warmup 0s -token-file "$LT" -body-file "$W/b-smart.json" -body-file2 "$W/b-direct.json" -answers-file "$2"; }
+load() { "$W/load" -url "$LLM/chat/completions" -rate 20 -duration "$1" -warmup 0s -token-file "$LT" -body-file "$W/b-smart.json" -body-file2 "$W/b-direct.json" -answers-file "$2"; }
 # a) one edit changes the category's meaning (description → new hash) and its target (lines): a label made under
 #    H1 may only reach H1's target, one made under H2 only H2's target
 fresh; echo "$M" > "$LT"

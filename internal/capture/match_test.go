@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -133,6 +134,31 @@ func TestACallThatEndsAfterTheWindowIsStored(t *testing.T) {
 		got, _ := Matching(fakeWindows{ws: []v1.CaptureWindow{w}}, mcall(func(x *Call) { x.Start = c.start }))
 		if len(got) != c.want {
 			t.Errorf("%s: %d windows, want %d", name, len(got), c.want)
+		}
+	}
+}
+
+// A model window that the controller leaves out (another Model sends the same name, or the name has a wildcard) stores nothing: a call that
+// another window exports is not also stored in it.
+func TestAModelWindowThatIsNotSafeStoresNothingFromAnotherWindowsExport(t *testing.T) {
+	person := mwindow("w1", v1.CaptureScope{People: []string{"user01@acme.com"}})
+	model := mwindow("w2", v1.CaptureScope{Models: []string{"gpt-mini"}})
+	call := mcall(func(c *Call) { c.Model = "gpt-4.1-mini" })
+	for name, tc := range map[string]struct {
+		wire map[string]string
+		want []string
+	}{
+		"unique name: both windows store the call": {map[string]string{"gpt-mini": "gpt-4.1-mini"}, []string{"w1", "w2"}},
+		"another Model has the same name":          {map[string]string{"gpt-mini": "gpt-4.1-mini", "gpt-copy": "gpt-4.1-mini"}, []string{"w1"}},
+		"the Model has a wildcard name":            {map[string]string{"gpt-mini": "gpt-*"}, []string{"w1"}},
+	} {
+		got, _ := Matching(fakeWindows{ws: []v1.CaptureWindow{person, model}, wire: tc.wire}, call)
+		var names []string
+		for _, w := range got {
+			names = append(names, w.Name)
+		}
+		if !slices.Equal(names, tc.want) {
+			t.Errorf("%s: %v, want %v", name, names, tc.want)
 		}
 	}
 }

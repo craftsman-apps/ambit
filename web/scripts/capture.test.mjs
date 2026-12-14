@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  CaptureError, FORM_SENTENCES, cutSentence, formSentenceList, contentErrorWords, hoursWords, iso, left, parseUTC, parseValues, scopeWords, splitMasks, startBody, startProblems,
+  CaptureError, FORM_SENTENCES, cutSentence, formSentenceList, contentErrorWords, hoursWords, iso, left, notCapturing, parseUTC, parseValues, scopeWords, splitMasks, startBody, startProblems,
   stepUpHref, timeUsed, utcText, when,
 } from "../src/lib/capture.ts";
 
@@ -133,4 +133,11 @@ test("timeUsed: 0 before the start, 1 after the end, a share between", () => {
   assert.equal(timeUsed(w, Date.UTC(2026, 11, 7, 10)), 0.5);
   assert.equal(timeUsed(w, Date.UTC(2026, 11, 7, 12)), 1);
   assert.equal(timeUsed({ ...w, end: w.start }, Date.UTC(2026, 11, 7, 10)), 0);
+});
+
+test("an Active window with capturing=false is not capturing; a window without the field, or with true, is", () => {
+  assert.equal(notCapturing({ state: "Active", capturing: false }), true);
+  assert.equal(notCapturing({ state: "Active", capturing: true }), false);
+  assert.equal(notCapturing({ state: "Active" }), false);
+  assert.equal(notCapturing({ state: "Ended", capturing: false }), false);
 });

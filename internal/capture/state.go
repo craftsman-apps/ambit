@@ -8,7 +8,7 @@ import (
 
 // StateConfigMap is the ConfigMap in which the controller says which windows are in the gateway's tracing filter and why the others are
 // not. The controller writes it; the console reads it to tell an admin that a window is Active but not capturing. It holds window names
-// and plain reasons only: never a person, a scope or a text of a call.
+// and plain reasons only: never a person or a text of a call (a reason may name Models).
 const StateConfigMap = "ambit-capture-state"
 
 // StateKey is the key of the JSON in StateConfigMap.

@@ -388,3 +388,61 @@ func TestIdentityFromAccessLog(t *testing.T) {
 		t.Fatal("a base without ambit.agent must be refused")
 	}
 }
+
+func TestModelScopeProblem(t *testing.T) {
+	wire := map[string]string{
+		"gpt-mini": "gpt-4.1-mini", "gpt-mini-copy": "gpt-4.1-mini", "claude": "claude-sonnet-4",
+		"all-o3": "o3-*", "star": "*", "latest": "*-latest", "small": "small-latest",
+	}
+	withoutStar := map[string]string{}
+	for k, v := range wire {
+		if k != "star" {
+			withoutStar[k] = v
+		}
+	}
+	for name, tc := range map[string]struct {
+		models []string
+		wire   map[string]string
+		want   string // a part of the reason, "" for no problem
+	}{
+		"unique name":                 {[]string{"claude"}, withoutStar, ""},
+		"wildcard suffix":             {[]string{"all-o3"}, withoutStar, "wildcard"},
+		"wildcard star":               {[]string{"star"}, wire, "wildcard"},
+		"wildcard prefix":             {[]string{"latest"}, withoutStar, "wildcard"},
+		"same name, other not named":  {[]string{"gpt-mini"}, withoutStar, "gpt-mini-copy"},
+		"same name, both named":       {[]string{"gpt-mini", "gpt-mini-copy"}, withoutStar, ""},
+		"served by a wildcard Model":  {[]string{"small"}, withoutStar, "latest"},
+		"unknown Model is left alone": {[]string{"nope"}, withoutStar, ""},
+	} {
+		got := ModelScopeProblem(tc.models, tc.wire)
+		if tc.want == "" && got != "" || tc.want != "" && !strings.Contains(got, tc.want) {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// The Models can change after a window starts (or before a scheduled window begins): Render checks the scope again, and the controller
+// reports the window as not in the filter.
+func TestModelScopeIsCheckedAgainWhenTheFilterIsMade(t *testing.T) {
+	w := window("cw", v1.CaptureScope{Models: []string{"gpt-mini"}}, t0, t0.Add(time.Hour))
+	alone := map[string]string{"gpt-mini": "gpt-4.1-mini"}
+	if r := Render([]v1.CaptureWindow{w}, testID, alone, 10); len(r.Included) != 1 || r.Skipped["cw"] != "" {
+		t.Fatalf("a unique name: %+v", r)
+	}
+	for name, wire := range map[string]map[string]string{
+		"another Model got the name": {"gpt-mini": "gpt-4.1-mini", "gpt-copy": "gpt-4.1-mini"},
+		"the Model got a wildcard":   {"gpt-mini": "gpt-*"},
+	} {
+		r := Render([]v1.CaptureWindow{w}, testID, wire, 10)
+		if len(r.Included) != 0 || r.Filter != "" || r.Skipped["cw"] == "" {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+}
+
+func TestSharedNameWithAWildcardModelSaysToChangeTheWildcardModel(t *testing.T) {
+	got := ModelScopeProblem([]string{"gpt-mini"}, map[string]string{"gpt-mini": "gpt-4.1-mini", "all-gpt": "gpt-*"})
+	if !strings.Contains(got, "all-gpt") || !strings.Contains(got, "without a wildcard") || strings.Contains(got, "Add the other Model") {
+		t.Fatal(got)
+	}
+}

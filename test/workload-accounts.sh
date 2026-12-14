@@ -236,7 +236,8 @@ YAML
   [[ $(kubectl -n "$NS" get deploy wa-th-pw-ok -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="THV_SESSION_REDIS_PASSWORD")].valueFrom.secretKeyRef.name}') == wa-th-token ]] || fail "$t 7: the proxy Deployment of the control does not take its session password from wa-th-token"
   wait_for 300 'kubectl -n "$NS" get sa wa-th-pw-own-proxy-runner wa-th-vmcp-own-vmcp' || fail "$t 7: the operator made no service accounts for the refused objects"
   for o in wa-th-vmcp-own wa-th-pw-own wa-th-ips-own; do
-    wait_for 180 'kubectl -n "$NS" logs deploy/toolhive-operator --tail=-1 2>&1 | grep "$o" | grep -q "ambit-toolhive-workload-secrets"' || fail "$t 7: the operator's log does not show the refusal of its write for $o"
+    # grep -c reads the whole log: with pipefail, grep -q would end the pipeline early and report a failure when the log is long.
+    wait_for 180 '[[ $(kubectl -n "$NS" logs deploy/toolhive-operator --tail=-1 2>&1 | grep "$o" | grep -c "ambit-toolhive-workload-secrets") -gt 0 ]]' || { kubectl -n "$NS" logs deploy/toolhive-operator --tail=40 >&2 || true; fail "$t 7: the operator's log does not show the refusal of its write for $o"; }
   done
   [[ -z $(kubectl -n "$NS" get deploy,sts,pods -o name | grep -E '^[a-z.]+/wa-th-(vmcp-own|pw-own|ips-own)' | grep -v '^statefulset' || true) ]] || fail "$t 7: a Deployment or pod exists for an object that asked for Secrets of Ambit's"
   local holders

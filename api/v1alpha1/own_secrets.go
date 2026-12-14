@@ -27,8 +27,8 @@ var (
 	}
 )
 
-// OwnSecretLists returns the fixed names and prefixes of the list above. The chart's admission policy ambit-mcpserver-proxy-accounts
-// holds a copy; internal/identity/chart_ownsecrets_test.go compares the copy with these lists.
+// OwnSecretLists returns the fixed names and prefixes of the list above. The chart's admission policies ambit-mcpserver-proxy-accounts
+// and ambit-toolhive-workload-secrets hold a copy; internal/identity/chart_ownsecrets_test.go compares the copy with these lists.
 func OwnSecretLists() (names, prefixes []string) {
 	return slices.Clone(ownSecretNames), slices.Clone(ownSecretPrefixes)
 }

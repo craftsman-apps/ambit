@@ -243,6 +243,7 @@ The release page also lists the SBOM of every CLI archive and of each image plat
 - Changed: the admission policy `ambit-mcpserver-secrets` refuses a projected service account token with an `audience` in the StatefulSet of an MCP server's proxy account.
 - Changed: the contracts check C8 (`test/contracts.sh`) asserts that a denied tool is answered `unknown resource` on a server the person may use and on one the person may not use. Issue #949 aims at one answer for an unknown server name, an unknown tool and a denied tool.
 - Build: the images and the CLI are built with Go 1.27.5 and `golang.org/x/net` v0.64.0 (were Go 1.27.4 and v0.63.0).
+- Changed: update ToolHive to 0.79.1. Apply the new CRDs first (`ambit upgrade` does). The ToolHive operator now makes the StatefulSet and the Services of an MCP server, and refuses to change one that another object owns (the `MCPServer` shows the phase `Failed`, reason `ResourceNotOwned`). The proxy account of an MCP server has a narrower Role: it can no longer read pod logs and ConfigMaps. The proxy pod of every image server restarts once, which ends its open MCP sessions.
 
 ## 0.8.0 (2026-12-12)
 

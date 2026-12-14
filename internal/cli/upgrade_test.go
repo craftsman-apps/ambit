@@ -301,7 +301,7 @@ func TestUpgradeLinksFrom071To080NameTheSections(t *testing.T) {
 // The 0.8.1 notes are printed when upgrading from 0.8.0, the agentgateway note among them, with the anchor the docs site makes.
 func TestUpgradeLinksFrom080To081NameTheSections(t *testing.T) {
 	got := upgradeLinks("0.8.0", "0.8.1")
-	if len(got) != 12 { // the line that introduces them, and the eleven sections of 0.8.1
+	if len(got) != 13 { // the line that introduces them, and the twelve sections of 0.8.1
 		t.Fatalf("links = %q", got)
 	}
 	want := "To the release with agentgateway v1.8.1 and Gateway API v1.7.0 (0.8.1): https://ambitproject.dev/docs/upgrading#to-the-release-with-agentgateway-v181-and-gateway-api-v170-081"

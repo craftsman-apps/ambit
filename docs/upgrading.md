@@ -90,6 +90,25 @@ No value changes. The collector pod and the Valkey pod restart once.
 
 `helm rollback` to 0.8.0 works. It restarts the bundled Valkey pod once more, with the same loss of counts and sign-ins in progress.
 
+## To the release with agentgateway v1.8.1 and Gateway API v1.7.0 (0.8.1)
+
+Upgrade the dependency CRDs first, then `ambit-crds`, then `ambit`, as always; `ambit upgrade` does all three in this order. If you apply the CRDs yourself
+(`kubectl apply --server-side --force-conflicts -f deploy/crds/`), do that step first: this release needs the **Gateway API CRDs v1.7.0** (the standard install, was
+v1.6.2) and the agentgateway CRDs v1.8.1 (was v1.7.0). The gateway pod restarts once. No Ambit value or Secret changes.
+
+- **`agentgateway.agentgatewayModels.enabled` is removed.** The model API is always on in agentgateway v1.8; a value that is still set is ignored.
+- **Bedrock.** agentgateway v1.8 calls the native Bedrock endpoints. The AWS role of a `bedrock` provider needs `bedrock:InvokeModel` and
+  `bedrock:InvokeModelWithResponseStream` (see [Providers](providers.md)); a role that allows only the `Converse` actions is not enough.
+- **Gateway metrics.** The `tool` and `model` labels of agentgateway's metrics keep at most 1,000 distinct values; MCP request metrics have a new `outcome` label.
+  A gateway that is called with thousands of different unknown tool names no longer grows its metrics without limit.
+- **A ReferenceGrant is required for cross-namespace backend references of policies.** The chart sets `AGW_BACKEND_REF_GRANT_MODE=route-and-policy` on the agentgateway controller, so a policy that refers to a Service in another namespace needs a `ReferenceGrant` there, as a route always did. Ambit's own policies stay in the release namespace. This changes only a webhook in another namespace (`llm.promptGuard.webhook.namespace`): create the `ReferenceGrant` described in [Concepts](concepts.md), or the gateway refuses prompts with an error.
+- **The raw session ID stays out of the log.** agentgateway v1.8 adds the standard log attribute `agentgateway.session`. The chart's access-log policy removes it
+  (as it does `mcp.session.id`), and the collector hashes it if an older policy is still in force during an upgrade. The audit record keeps `ambit.session.client` and
+  `ambit.session.mcp`, the 16-character hashes, as before.
+
+The upgrade was tested with two gateway replicas under steady MCP traffic (`test/upgrade.sh agentgateway v1.8.1`): 126 requests during the upgrade, none failed. `helm rollback` to 0.8.0 works. Apply the
+agentgateway CRDs of 0.8.0 again, and leave the Gateway API CRDs at v1.7.0: Gateway API's own admission policy refuses a downgrade of its CRDs, and v1.7.0 works with agentgateway v1.7.0.
+
 ## To the release with the admin proxy of OAuth sign-in (0.8.1)
 
 This applies only when OAuth sign-in (`oauth.enabled`, experimental) is on. No value and no Secret changes, and the database is not

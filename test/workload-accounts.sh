@@ -7,7 +7,7 @@
 #   lockf /tmp/ambit-kind.lock env WA_LOCAL=yes WA_IMAGE=ambit-console:dev test/workload-accounts.sh
 # Needs: kind, kubectl, helm, the console image (WA_IMAGE, default ambit-console:dev; never pulled), charts/ambit/charts
 # filled (helm dependency build charts/ambit), bin/ambit built with -tags dev (built here when missing), network for the
-# release 0.7.1 and the test MCP server image. WA_ARCHIVES: image archives to load into kind (CI). The cluster is deleted at the end.
+# release 0.7.1 and the test MCP server image. WA_PART2_RUNS=N repeats the servers and the restart of part 2 N times. WA_ARCHIVES: image archives to load into kind (CI). The cluster is deleted at the end.
 set -euo pipefail
 [[ "${CI:-}" == true || "${WA_LOCAL:-}" == yes ]] || {
   echo "test/workload-accounts.sh creates a cluster: run it in CI, or set WA_LOCAL=yes under lockf /tmp/ambit-kind.lock" >&2; exit 2; }
@@ -531,9 +531,12 @@ cat "$W/install.log"
 [[ $rc == 0 || $rc == 3 ]] || fail "2 ambit install exited $rc"
 grep -q "✓ Namespace $NS: Pod Security level baseline" "$W/install.log" || fail "2 ambit install did not report the Pod Security level"
 check_installed "2 after a fresh ambit install"
-mcp_network before "2 after a fresh ambit install"
-mcp_network after "2 after a fresh ambit install"
-agw_network "2 after a fresh ambit install"
-works "2 after a fresh ambit install"
+# WA_PART2_RUNS=5 repeats the servers, their deletion and the restart of every workload (issue 868 was a race between them).
+for i in $(seq 1 "${WA_PART2_RUNS:-1}"); do
+  mcp_network before "2 after a fresh ambit install (run $i)"
+  mcp_network after "2 after a fresh ambit install (run $i)"
+  agw_network "2 after a fresh ambit install (run $i)"
+  works "2 after a fresh ambit install (run $i)"
+done
 refusals "2 after a fresh ambit install"
 echo "PASS: workload-accounts"

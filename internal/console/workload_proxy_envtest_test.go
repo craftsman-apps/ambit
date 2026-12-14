@@ -384,6 +384,9 @@ spec: {image: example.com/mcp:1, transport: stdio, secrets: `+secrets+`}}`), &u.
 		"a projected volume with a Secret": secretCase(func(p *corev1.PodSpec) {
 			p.Volumes = []corev1.Volume{volume("s", corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "demo-token"}}}}}})}
 		}),
+		"a projected token with an audience": secretCase(func(p *corev1.PodSpec) {
+			p.Volumes = []corev1.Volume{volume("tok", corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "t", Audience: "https://vault.example.com"}}}}})}
+		}),
 		"an image pull Secret": secretCase(func(p *corev1.PodSpec) { p.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "registry-creds"}} }),
 		"a CSI volume": secretCase(func(p *corev1.PodSpec) {
 			p.Volumes = []corev1.Volume{volume("c", corev1.VolumeSource{CSI: &corev1.CSIVolumeSource{Driver: "secrets-store.csi.k8s.io"}})}

@@ -470,7 +470,7 @@ spec:
 ---
 # 7. The workloads that the ToolHive operator and the proxy accounts write may not use a Secret that Ambit uses itself. The operator
 # takes the image, environment, volumes, pod template and image pull Secrets of the Deployments it makes (for an MCPServer, MCPRemoteProxy,
-# VirtualMCPServer, MCPRegistry or EmbeddingServer) from the object it reconciles, so the policies on those objects cannot list every field.
+# VirtualMCPServer, MCPRegistry or EmbeddingServer) from the object it reconciles, so the policies on the object cannot list every field.
 # This policy looks at what the operator writes: a Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob or Pod (and its
 # ephemeral containers) that the operator's account or a proxy account (<server>-proxy-runner) of Ambit's namespaces creates or
 # changes may not take an environment variable with secretKeyRef, envFrom, a Secret volume, a projected Secret source or an image pull
@@ -561,7 +561,7 @@ spec:
 # whose spec can name a Secret or give a service account access to Secrets (EmbeddingServer, MCPExternalAuthConfig, MCPOIDCConfig,
 # MCPRegistry, MCPRemoteProxy, MCPServerEntry, MCPTelemetryConfig, MCPWebhookConfig, VirtualMCPServer) may not be created, and an existing
 # one may change its metadata (the operator sets finalizers) but not its spec. An MCPServer that already has such a field stays as it is
-# while its spec does not change; delete the field first. An object without a spec (no ToolHive CRD requires one) has nothing to refuse.
+# while its spec does not change; delete the field first. An MCPServer without a spec has none of the fields to refuse; an object of the other kinds without a spec is refused like any other.
 # The ToolHive operator updates these objects too, and changes only metadata and status. Policy 7 is the guard on what the operator writes;
 # this policy keeps the objects that ask for such workloads out of Ambit's namespaces.
 # internal/controller/toolhive_secret_refs_test.go fails when a ToolHive upgrade adds a property to the spec of a kind that makes pods
@@ -585,7 +585,7 @@ spec:
       expression: request.operation == "UPDATE" && object.?spec == oldObject.?spec
   validations:
     - expression: >-
-        variables.server || variables.unchanged || !object.?spec.hasValue()
+        variables.server || variables.unchanged
       messageExpression: >-
         "Ambit does not use " + request.kind.kind + ", and its spec can name a Secret or give a service account access to Secrets: it may not be created in Ambit's namespaces, and its spec may not change"
     - expression: >-

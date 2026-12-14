@@ -140,7 +140,7 @@ Two new admission policies cover Ambit's namespaces (the release namespace, the 
 - **These ToolHive kinds are now refused in Ambit's namespaces:** `EmbeddingServer`, `MCPExternalAuthConfig`, `MCPOIDCConfig`, `MCPRegistry`, `MCPRemoteProxy`, `MCPServerEntry`, `MCPTelemetryConfig`, `MCPWebhookConfig` and `VirtualMCPServer`. Objects made before the upgrade keep running and may change metadata only. `MCPGroup`, `MCPToolConfig`, `MCPAuthzConfig` and `VirtualMCPCompositeToolDefinition` are not affected.
 - **Workloads that already exist.** A Deployment that the operator made before the upgrade for such an object stays as it is; the policy refuses the operator's changes to it, so it is not updated either. Delete the ToolHive object (or the Deployment) that asked for one of Ambit's own Secrets.
 - **Argo CD or Flux** that applies such an object to one of these namespaces gets the refusal on the next sync of a change. Run those objects in a namespace that is not one of Ambit's, or remove the refused fields.
-- **An `MCPServer` or another ToolHive object without a `spec`** (the CRDs do not require one) no longer makes the policy `ambit-mcpserver-pod-settings` fail; its operator updates, such as removing a finalizer, pass.
+- **An `MCPServer` without a `spec`** (the CRD does not require one) no longer makes the policy `ambit-mcpserver-pod-settings` fail; the operator's updates of it, such as removing a finalizer, pass.
 - **Rollback.** `helm rollback` removes both policies.
 
 The upgrade was tested from 0.8.0 with a stdio, an SSE and a streamable HTTP server running (`WA_PREVIOUS=0.8.0 test/workload-accounts.sh`): all stayed `Ready`, and the refusals above hold after it.

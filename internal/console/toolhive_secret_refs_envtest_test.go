@@ -267,6 +267,18 @@ func TestAdmissionRefusesSecretRefsInToolHiveObjects(t *testing.T) {
 	if err := person.Create(ctx, noSpec("MCPServer", "new-nospec-server")); err != nil {
 		t.Errorf("a new MCPServer without a spec: %v", err)
 	}
+	// A new object of a refused kind is refused without a spec as well, for every requester.
+	for _, r := range requesters {
+		for _, kind := range []string{"VirtualMCPServer", "MCPRemoteProxy"} {
+			name := "new-nospec-" + strings.ToLower(kind) + "-" + strings.ToLower(strings.Fields(r.name)[len(strings.Fields(r.name))-1])
+			if err := r.cl.Create(ctx, noSpec(kind, name)); !refused(err, "Ambit does not use "+kind) {
+				t.Errorf("%s: a new %s without a spec: %v", r.name, kind, err)
+			}
+		}
+	}
+	if err := operator.Create(ctx, noSpec("VirtualMCPServer", "new-nospec-vmcp-operator")); !refused(err, "Ambit does not use VirtualMCPServer") {
+		t.Errorf("the operator: a new VirtualMCPServer without a spec: %v", err)
+	}
 	must(admin.Get(ctx, client.ObjectKeyFromObject(legacyServer), legacyServer))
 	legacyServer.SetLabels(map[string]string{"touched": "yes"})
 	if err := operator.Update(ctx, legacyServer); err != nil {

@@ -106,7 +106,7 @@ func TestToolHiveCRDsHaveOnlyReviewedKinds(t *testing.T) {
 	sort.Strings(want)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the ToolHive CRDs define %v, the reviewed kinds are %v: read what the operator makes for the new or removed kind. If it makes a "+
-			"workload, add it to reviewedPodKindSpecFields here; then update the list", got, want)
+			"workload, or gives the account of the workload access to Secrets (a Role the operator writes), add it to reviewedPodKindSpecFields here and check policies 7 and 8 in charts/ambit/templates/workload-accounts.yaml; then update the list", got, want)
 	}
 }
 

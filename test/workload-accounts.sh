@@ -268,7 +268,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata: { name: wa-th-field }
 rules:
-  - { apiGroups: [toolhive.stacklok.dev], resources: [mcpservers, mcpremoteproxies], verbs: ["*"] }
+  - { apiGroups: [toolhive.stacklok.dev], resources: [mcpservers, mcpremoteproxies, virtualmcpservers, mcpgroups], verbs: ["*"] }
 YAML
   kubectl -n "$NS" create rolebinding wa-th-field --role=wa-th-field --user=wa-field-person --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   [[ $(kubectl -n "$NS" auth can-i get secrets --as=wa-field-person 2>&1 || true) == no ]] || fail "$t 8: the test person can read Secrets"
@@ -289,6 +289,7 @@ YAML
   allowed "$t 8l a person: spec.secrets on an MCPServer" kubectl --as=wa-field-person -n "$NS" create --dry-run=server -f - <<<"$(mcpserver wa-s10 ', secrets: [{name: wa-sec-token, key: token, targetEnvName: WA_TOKEN}]')"
   allowed "$t 8m ambit-controller: an MCPServer as the controller writes it" as "$NS:ambit-controller" -n "$NS" create --dry-run=server -f - <<<"$(mcpserver wa-s11 ', mcpPort: 9000, env: [{name: MODE, value: x}], args: ["--x"], resourceOverrides: {proxyDeployment: {podTemplateMetadataOverrides: {labels: {ambitproject.dev/front-door: "true"}}}}')"
   refused "$t 8n a person: an MCPRemoteProxy" "Ambit does not use MCPRemoteProxy" kubectl --as=wa-field-person -n "$NS" create -f - <<<'{apiVersion: toolhive.stacklok.dev/v1beta1, kind: MCPRemoteProxy, metadata: {name: wa-rp}, spec: {remoteUrl: "https://mcp.example.com/mcp"}}'
+  refused "$t 8o a person: a VirtualMCPServer with the default outgoing authentication" "Ambit does not use VirtualMCPServer" kubectl --as=wa-field-person -n "$NS" create -f - <<<'{apiVersion: toolhive.stacklok.dev/v1beta1, kind: VirtualMCPServer, metadata: {name: wa-vmcp-default}, spec: {groupRef: {name: wa-grp}, incomingAuth: {type: anonymous}}}'
   kubectl -n "$NS" delete mcpserver wa-s9 --ignore-not-found >/dev/null
   kubectl -n "$NS" delete rolebinding wa-th-field --ignore-not-found >/dev/null; kubectl -n "$NS" delete role wa-th-field --ignore-not-found >/dev/null
   pass "$t 8: nobody (a person without Secret read, the controller's account, the operator's account) sets a Secret reference of an MCPServer that Ambit does not use, or creates a ToolHive kind that Ambit does not use; spec.secrets and an MCPServer as the controller writes it pass"

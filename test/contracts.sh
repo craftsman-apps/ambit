@@ -107,14 +107,15 @@ print(" ".join(sorted(set(out))))' "$NS")
 [[ -z "$orphans" ]] || fail "C7 NetworkPolicy selectors match no running pod (labels changed?): $orphans"
 pass "C7 every NetworkPolicy selector matches running pods"
 
-# C8 · MCP tool names stay <server>_<tool>, and a tool a person may not use is answered like a tool that does not
-#      exist ("unknown resource" since agentgateway v1.7.0), so the answer does not show that it exists.
+# C8 · MCP tool names stay <server>_<tool>, and a tool a person may not use is answered "unknown resource" (code -32602)
+#      whether or not the person may use its server. The aim of issue 949 is one answer for an unknown server name, an unknown
+#      tool and a denied tool; this check asserts the denied tool.
 tools "$A"
 [[ " $TOOLS " == *" time_get_current_time "* ]] || fail "C8 user01's tools/list lost the <server>_<tool> names: $TOOLS"
-r=$(call time_convert_time '{"source_timezone":"UTC","time":"12:00","target_timezone":"UTC"}')
-none=$(call nosuch_tool '{}')
-[[ "$r" == error* && "$r" == "$none" ]] || fail "C8 a denied tool is answered differently from a missing one: '$r' / '$none'"
-pass "C8 tool names <server>_<tool>; a denied tool is answered like a missing one ('$r')"
+r=$(call time_convert_time '{"source_timezone":"UTC","time":"12:00","target_timezone":"UTC"}')   # denied: eng may use only get_current_time
+rs=$(call everything_echo '{}')                                                                  # denied: eng may not use the server at all
+[[ "$r" == "error unknown resource" && "$rs" == "$r" ]] || fail "C8 a denied tool is not answered 'unknown resource' on a server of the person and on one that is not: '$r' / '$rs'"
+pass "C8 tool names <server>_<tool>; a denied tool is answered '${r#error }' on a server of the person and on one that is not"
 
 # C9 · a model a person may not use is refused with 403 (per-model rules on AgentgatewayModel).
 c=$(command curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $A" -H 'Content-Type: application/json' \

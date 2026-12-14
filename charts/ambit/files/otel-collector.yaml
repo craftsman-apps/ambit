@@ -84,6 +84,9 @@ processors:
           - 'set(log.attributes["{{ $k }}"], Substring(SHA256(log.attributes["{{ $k }}"]), 0, 16)) where IsString(log.attributes["{{ $k }}"]) and log.attributes["{{ $k }}"] != "" and not IsMatch(log.attributes["{{ $k }}"], "^[0-9a-f]{16}$")'
           - 'delete_key(log.attributes, "{{ $k }}") where log.attributes["{{ $k }}"] != nil and (not IsString(log.attributes["{{ $k }}"]) or not IsMatch(log.attributes["{{ $k }}"], "^[0-9a-f]{16}$"))'
           {{- end }}
+          # agentgateway.session is the standard attribute of agentgateway v1.8 with the raw session of the call (the access-log policy removes it;
+          # this is the second line, for an older policy during an upgrade). Nothing reads it, so it is deleted, whatever its value.
+          - 'delete_key(log.attributes, "agentgateway.session")'
 {{- if include "ambit.export.enabled" . }}
   {{- $f := .Files.Get "files/otel-export-fields.yaml" | fromYaml }}
   {{- /* The JSON text of a list of strings, as an OTTL string (the backslashes are doubled once more for OTTL). */}}

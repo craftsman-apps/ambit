@@ -153,11 +153,13 @@ $PATTERNS
     rejectMessage: '$MSG'
     webhook: { service: mock-llm, namespace: $HNS, port: 8080 }"
 fresh
-# Without a ReferenceGrant: not asserted (agentgateway decides); the result is printed. In CI (agentgateway v1.7.0) the policy
-# was accepted and the gateway still called the webhook without a grant.
+# Without a ReferenceGrant the gateway does not call the webhook (the chart sets AGW_BACKEND_REF_GRANT_MODE=route-and-policy; with
+# agentgateway v1.7.0 it did call it): the prompt fails closed (a 5xx; 503 in the test) and the webhook sees no call.
 sleep 20
-nogrant="policy accepted: $(accepted agentgatewaypolicy ambit-llm-guard && echo yes || echo no); WEBHOOK-REJECT prompt: $(chat "$M" 'WEBHOOK-REJECT this'); webhook calls: $(hookhits)"
+nogrant_code=$(chat "$M" 'WEBHOOK-REJECT this')
+nogrant="policy accepted: $(accepted agentgatewaypolicy ambit-llm-guard && echo yes || echo no); WEBHOOK-REJECT prompt: $nogrant_code; webhook calls: $(hookhits)"
 echo "2b without a ReferenceGrant: $nogrant"
+[[ "$nogrant_code" == 5* && "$(hookhits)" == 0 ]] || fail "2b without a ReferenceGrant the gateway must not call the webhook and must not answer the prompt: $nogrant"
 kubectl apply -f - >/dev/null <<EOF2
 apiVersion: gateway.networking.k8s.io/v1beta1
 kind: ReferenceGrant

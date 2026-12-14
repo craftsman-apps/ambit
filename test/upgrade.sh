@@ -4,6 +4,7 @@
 #   COMPONENT  agentgateway | toolhive (VERSION = chart version, CRDs included)
 #              clickhouse | collector | ratelimit | valkey (VERSION = image, pinned by digest if you can)
 #              dex (VERSION = image tag)
+#   GATEWAY_API_CRDS=<file>  (environment, agentgateway only) the Gateway API CRDs that the candidate needs, applied with its own CRDs
 #   STEPS      acceptance steps to run on the candidate; default: every step and the console UI tests
 #              (4c only when the GitHub App key exists)
 # Order: baseline on the pinned versions → state created there → upgrade with 2 gateway replicas under
@@ -64,7 +65,9 @@ pinned_ok() { # the pinned version of the component under test is what runs
 }
 restore() { # the pinned versions, verified; returns 1 when they are not what runs afterwards
   unset AMBIT_CHART AMBIT_EXTRA_VALUES
-  crds deploy/crds/ || return 1
+  if [[ -n "${GATEWAY_API_CRDS:-}" ]]; then  # a Gateway API version is never moved back (its safe-upgrades policy refuses it); the rollback of Ambit leaves it
+    for f in deploy/crds/*.yaml; do [[ $f == */gateway-api-standard-* ]] || crds "$f" || return 1; done
+  else crds deploy/crds/ || return 1; fi
   helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 6m >/dev/null 2>&1 || return 1  # the lib.sh wrapper: the ports of this cluster
   [[ -z "$FROM" ]] && return 0
   for _ in $(seq 1 60); do pinned_ok && return 0; sleep 3; done
@@ -112,6 +115,8 @@ PY
     mkdir -p "$CAND/crds"
     if [[ "$COMP" == agentgateway ]]; then
       command helm template agentgateway-crds oci://cr.agentgateway.dev/charts/agentgateway-crds --version "$VER" > "$CAND/crds/agentgateway.yaml"
+      # A new agentgateway minor version may need a newer Gateway API: GATEWAY_API_CRDS=<file> applies that file with the candidate.
+      [[ -n "${GATEWAY_API_CRDS:-}" ]] && cp "$GATEWAY_API_CRDS" "$CAND/crds/gateway-api.yaml"
     else
       command helm template toolhive-operator-crds oci://ghcr.io/stacklok/toolhive/toolhive-operator-crds --version "$VER" > "$CAND/crds/toolhive.yaml"
     fi

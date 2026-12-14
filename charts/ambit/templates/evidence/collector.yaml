@@ -134,7 +134,8 @@ data:
           # The text of an MCP server's JSON-RPC error can hold personal data the guard never sees (issue 335):
           # never stored or logged. mcp.error.code stays. mcp.session.id (the gateway's own, raw MCP session ID) is replaced by
           # ambit.session.mcp below, which is already a hash: the raw ID is neither in this record nor in the gateway's pod log.
-          remove: [mcp.error.message, mcp.session.id]
+          # agentgateway.session (a standard attribute that agentgateway v1.8 fills with the raw session of the call) is removed too.
+          remove: [mcp.error.message, mcp.session.id, agentgateway.session]
           add:
             {{- $v := include "ambit.identity.validKey" . }}{{ $p := include "ambit.identity.presented" . }}
             - { name: jwt.email, expression: {{ include "ambit.identity.logEmail" . | quote }} }

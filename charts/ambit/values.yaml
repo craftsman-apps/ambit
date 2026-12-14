@@ -628,11 +628,12 @@ agentgateway:
     # The namespaces where the agentgateway controller may write (Gateways, certificates). Empty means every namespace.
     # Must be the namespace Ambit is installed in; the chart refuses to render if it is set and lacks that namespace.
     gatewayNamespaces: [ambit-system]
-  # AgentgatewayModel is on by default since v1.6.0; kept explicit because Ambit cannot work without it.
-  # Ambit needs it: per-model authorization only works on AgentgatewayModel, because route-level
-  # authorization runs before the gateway reads the requested model.
-  agentgatewayModels:
-    enabled: true
+  controller:
+    extraEnv:
+      # Require a ReferenceGrant for a cross-namespace backend reference of a policy, as for a route (agentgateway's default asks for it
+      # for routes only). Ambit's own policies refer to Services in the release namespace; a webhook in another namespace
+      # (llm.promptGuard.webhook.namespace) needs a ReferenceGrant there (docs/concepts.md).
+      AGW_BACKEND_REF_GRANT_MODE: route-and-policy
   resources:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { memory: 256Mi }

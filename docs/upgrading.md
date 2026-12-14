@@ -90,6 +90,27 @@ No value changes. The collector pod and the Valkey pod restart once.
 
 `helm rollback` to 0.8.0 works. It restarts the bundled Valkey pod once more, with the same loss of counts and sign-ins in progress.
 
+## To the release with agentgateway v1.8.1 and Gateway API v1.7.0 (0.8.1)
+
+Upgrade the dependency CRDs first, then `ambit-crds`, then `ambit`, as always; `ambit upgrade` does all three in this order. If you apply the CRDs yourself
+(`kubectl apply --server-side --force-conflicts -f deploy/crds/`), do that step first: this release needs the **Gateway API CRDs v1.7.0** (the standard install, was
+v1.6.2) and the agentgateway CRDs v1.8.1 (was v1.7.0). The gateway pod restarts once. No Secret changes; one Ambit value is removed (`agentgateway.agentgatewayModels.enabled`) and one default is added (`agentgateway.controller.extraEnv.AGW_BACKEND_REF_GRANT_MODE`, below).
+
+- **`agentgateway.agentgatewayModels.enabled` is removed.** The model API is always on in agentgateway v1.8; a value that is still set is ignored.
+- **Bedrock.** agentgateway v1.8 calls the native Bedrock endpoints. The AWS role of a `bedrock` provider needs `bedrock:InvokeModel` and
+  `bedrock:InvokeModelWithResponseStream` (see [Providers](providers.md)); a role that allows only the `Converse` actions is not enough. Some requests can still use Converse, and the native endpoints differ from it in some features: read the Bedrock part of the [agentgateway v1.8.0 release notes](https://github.com/agentgateway/agentgateway/releases/tag/v1.8.0) before you upgrade a gateway that serves Bedrock models.
+- **Gateway metrics.** The `tool` and `model` labels of agentgateway's metrics keep at most 1,000 distinct values; MCP request metrics have a new `outcome` label.
+- **A ReferenceGrant is required for cross-namespace backend references of policies.** The chart sets `AGW_BACKEND_REF_GRANT_MODE=route-and-policy` on the agentgateway controller, so a policy that refers to a Service in another namespace needs a `ReferenceGrant` there, as a route always did. Ambit's own policies stay in the release namespace. Ambit needs a grant only for a webhook in another namespace (`llm.promptGuard.webhook.namespace`): create the `ReferenceGrant` described in [Concepts](concepts.md), or the gateway refuses prompts with an error. A policy of your own that refers across namespaces needs one as well. With `helm upgrade --reuse-values` the new default is not applied: add `--set agentgateway.controller.extraEnv.AGW_BACKEND_REF_GRANT_MODE=route-and-policy`.
+- **An open MCP session stops working while the servers of the gateway differ from those at its start.** In agentgateway v1.8, after a `Server` is created or deleted, the next request of a session that started before gets HTTP 404 `session not found`; the client has to start a new session, as the MCP specification says (in v1.7 an open session went on). A client that does not do this must be restarted or reconnected.
+- **Host names are matched without regard to letter case.** agentgateway v1.8 serves a request for `AUTH.example.com` on the route of `auth.example.com`. The chart's rate-limit buckets and refusal reasons
+  now compare the host in lower case, so such a request counts in the same bucket as the lower-case name.
+- **The raw session ID stays out of the log.** agentgateway v1.8 adds the standard log attribute `agentgateway.session`. The chart's access-log policy removes it
+  (as it does `mcp.session.id`), and the collector deletes it if an older policy is still in force during an upgrade. The audit record keeps `ambit.session.client` and
+  `ambit.session.mcp`, the 16-character hashes, as before.
+
+The upgrade was tested from the 0.8.0 tree with two gateway replicas under steady MCP traffic (`test/upgrade.sh agentgateway v1.8.1`): 126 MCP `initialize` requests during the upgrade, none failed, and the rollback left a working install. Apply the
+agentgateway CRDs of 0.8.0 again, and leave the Gateway API CRDs at v1.7.0: Gateway API's own admission policy refuses a downgrade of its CRDs, and v1.7.0 works with agentgateway v1.7.0.
+
 ## To the release with the admin proxy of OAuth sign-in (0.8.1)
 
 This applies only when OAuth sign-in (`oauth.enabled`, experimental) is on. No value and no Secret changes, and the database is not

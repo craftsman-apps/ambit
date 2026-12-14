@@ -40,7 +40,7 @@ fi
 uv run --no-project python - "$W/out.jsonl" "$PORT" "$W/collector.log" <<'PY' || { echo "FAIL collector-session (collector log: $( { [[ -n "$cid" ]] && docker logs "$cid" 2>&1 || cat "$W/collector.log" 2>/dev/null; } | tail -c 600))"; exit 1; }
 import hashlib, json, sys, time, urllib.request
 out, port = sys.argv[1], sys.argv[2]
-C, M, G = "ambit.session.client", "ambit.session.mcp", "mcp.session.id"
+C, M, G, A = "ambit.session.client", "ambit.session.mcp", "mcp.session.id", "agentgateway.session"
 UUID = "7f1c2b3a-1111-4222-8333-444455556666"
 LONG = "x" * 1_000_000
 hh = lambda s: hashlib.sha256(s.encode()).hexdigest()[:16]
@@ -63,6 +63,8 @@ cases = {
     "int":       {C: 12345, M: True},
     "int16":     {C: 1234567890123456},          # an integer of 16 digits looks like 16 hex characters as text
     "gateway":   {G: "mcp-session-AbC-123"},      # the gateway's own raw field (an older gateway policy still sends it)
+    "standard":  {A: "mcp-session-AbC-123", "ambit.agent": "keep"},  # agentgateway v1.8's standard attribute holds the raw session (the policy removes it; this is the second line)
+    "standard16": {A: "0123456789abcdef"},        # a raw value that looks like a hash is deleted too
     "array":     {C: ["a", "b"]},
     "long":      {C: LONG},
     "hex16":     {C: "0123456789abcdef"},          # already 16 hex characters: the gateway's own hash, kept (not hashed twice)
@@ -103,6 +105,7 @@ assert C not in got["int"] and M not in got["int"], got["int"]                  
 assert C not in got["array"], got["array"]
 assert C not in got["int16"], got["int16"]                                        # an integer that looks like 16 hex characters is deleted, not kept
 assert got["gateway"][G] == h("mcp-session-AbC-123"), got["gateway"]             # the gateway's own field is hashed too
+assert A not in got["standard"] and A not in got["standard16"] and got["standard"]["ambit.agent"] == "keep", got  # agentgateway.session is deleted, whatever its value
 assert got["long"][C] == h(LONG), "a 1 MB value is hashed, not kept"
 assert got["hex16"][C] == "0123456789abcdef", got["hex16"]                       # 16 hex characters: kept as it is (a hash is never hashed twice)
 assert got["hashed"][C] == h(UUID) and got["hashed"][M] == h("mcp-session-AbC-123"), got["hashed"]  # the gateway's hash equals shasum of the ID, unchanged

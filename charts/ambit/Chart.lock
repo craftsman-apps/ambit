@@ -1,9 +1,9 @@
 dependencies:
 - name: agentgateway
   repository: oci://cr.agentgateway.dev/charts
-  version: v1.7.0
+  version: v1.8.1
 - name: toolhive-operator
   repository: oci://ghcr.io/stacklok/toolhive
   version: 0.51.4
-digest: sha256:f519e9a16dbf235f87e1f29d45892acdbd3ed4756912373a589822f7f37b52c1
-generated: "2026-11-10T08:51:01.704348+09:00"
+digest: sha256:11baba7c9ab6afde36572f37ab4852085bc9998129fab088885e89dee56ee0a5
+generated: "2026-12-14T05:51:27.375151+09:00"

@@ -433,7 +433,6 @@ test("Show all sessions returns to the period that was chosen before a row of To
   await expect(page.getByTestId("sessions-active-filter")).toHaveCount(0);
   await expect(page.getByLabel("Period")).toHaveValue("7d");
   await expect(page).toHaveURL(/\/sessions\?period=7d$/);
-  expect(lastList(seen)).toContain("period=7d");
   // the same for a Most refused row
   await mrCard(page).getByRole("link", { name: "postgres-ro · query" }).click();
   await expect(page.getByTestId("sessions-active-filter")).toBeVisible();

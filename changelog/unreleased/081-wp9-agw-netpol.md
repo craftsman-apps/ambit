@@ -1,2 +1,0 @@
-- Changed: port 9978 (xDS) of the agentgateway controller accepts only gateway pods (label `gateway.networking.k8s.io/gateway-name`, in the release namespace and in `agentgateway.rbac.gatewayNamespaces`), `ambit-controller` and the console (new network policy `ambit-agentgateway-controller`); ports 9092 and 9093 stay open. A pod that connected to 9978 without the label is blocked.
-- Changed: the admission policy `ambit-mcpserver-secrets` refuses a projected service account token with an `audience` in the StatefulSet of an MCP server's proxy account.

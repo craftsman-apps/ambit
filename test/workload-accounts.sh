@@ -135,7 +135,7 @@ check_installed() {
   [[ $want == baseline ]] || fail "$1: the release namespace has Pod Security level '$want', not baseline"
   want=$(kubectl get ns "$GRANTS" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')
   [[ $want == baseline ]] || fail "$1: the grants namespace has Pod Security level '$want', not baseline"
-  for p in ambit-mcpserver-pod-settings ambit-router-scale-only ambit-component-accounts ambit-workload-host-settings ambit-mcpserver-proxy-accounts ambit-mcpserver-secrets ambit-toolhive-workload-secrets; do
+  for p in ambit-mcpserver-pod-settings ambit-router-scale-only ambit-component-accounts ambit-workload-host-settings ambit-mcpserver-proxy-accounts ambit-mcpserver-secrets ambit-toolhive-workload-secrets ambit-toolhive-secret-refs; do
     kubectl get validatingadmissionpolicy "$p" >/dev/null || fail "$1: policy $p is missing"
     kubectl get validatingadmissionpolicybinding "$p" >/dev/null || fail "$1: binding $p is missing"
     # the type-checking status is written a moment after the policy appears
@@ -145,7 +145,7 @@ check_installed() {
   kubectl -n "$NS" get deploy,sts -o name | while read -r o; do
     kubectl -n "$NS" rollout status "$o" --timeout=300s >/dev/null || fail "$1: $o is not ready"
   done
-  pass "$1: both namespaces have Pod Security level baseline; the seven policies exist; every Deployment and StatefulSet is ready"
+  pass "$1: both namespaces have Pod Security level baseline; the eight policies exist; every Deployment and StatefulSet is ready"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -249,6 +249,37 @@ print(" ".join(bad))')
   servers_gone "$t 7" 'wa-th-pw-ok|wa-th-pw-own|wa-th-ips-own'
   kubectl -n "$NS" delete rolebinding wa-th-person --ignore-not-found >/dev/null; kubectl -n "$NS" delete role wa-th-person --ignore-not-found >/dev/null
   kubectl -n "$NS" delete secret wa-th-token --ignore-not-found >/dev/null
+  # 8 · Secret references in ToolHive objects, for every requester: a person whose Role has MCPServer write and no Secret read, and the
+  # controller's service account (impersonation).
+  kubectl -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: wa-th-field }
+rules:
+  - { apiGroups: [toolhive.stacklok.dev], resources: [mcpservers, mcpremoteproxies], verbs: ["*"] }
+YAML
+  kubectl -n "$NS" create rolebinding wa-th-field --role=wa-th-field --user=wa-field-person --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  [[ $(kubectl -n "$NS" auth can-i get secrets --as=wa-field-person 2>&1 || true) == no ]] || fail "$t 8: the test person can read Secrets"
+  local m7="may not set spec.sessionStorage.passwordRef" th='ambit-toolhive-secret-refs'
+  local pw=', sessionStorage: {provider: redis, address: "collector.example.com:6379", passwordRef: {name: wa-sec-token, key: token}}'
+  wait_for 60 '! kubectl --as=wa-field-person -n "$NS" create --dry-run=server -f - <<<"$(mcpserver wa-s0 "$pw")" >/dev/null 2>&1' || fail "$t 8: the policy $th does not refuse after 60 s"
+  refused "$t 8a a person: MCPServer with sessionStorage.passwordRef and address" "$m7" kubectl --as=wa-field-person -n "$NS" create -f - <<<"$(mcpserver wa-s1 "$pw")"
+  refused "$t 8b ambit-controller: MCPServer with sessionStorage.passwordRef and address" "$m7" as "$NS:ambit-controller" -n "$NS" create -f - <<<"$(mcpserver wa-s2 "$pw")"
+  refused "$t 8c toolhive-operator: MCPServer with sessionStorage.passwordRef" "$m7" as "$NS:toolhive-operator" -n "$NS" create -f - <<<"$(mcpserver wa-s3 "$pw")"
+  refused "$t 8d a person: Ambit does not use it" "Ambit does not use it" kubectl --as=wa-field-person -n "$NS" create -f - <<<"$(mcpserver wa-s4 "$pw")"
+  refused "$t 8e a person: sessionStorage.tls.caCertSecretRef" "may not set spec.sessionStorage.tls.caCertSecretRef" kubectl --as=wa-field-person -n "$NS" create -f - <<<"$(mcpserver wa-s5 ', sessionStorage: {provider: redis, address: "redis:6379", tls: {caCertSecretRef: {name: wa-sec-token, key: token}}}')"
+  refused "$t 8f a person: resourceOverrides.proxyDeployment.imagePullSecrets" "may not set spec.resourceOverrides.proxyDeployment.imagePullSecrets" kubectl --as=wa-field-person -n "$NS" create -f - <<<"$(mcpserver wa-s6 ', resourceOverrides: {proxyDeployment: {imagePullSecrets: [{name: wa-sec-token}]}}')"
+  refused "$t 8g ambit-controller: externalAuthConfigRef" "may not set spec.externalAuthConfigRef" as "$NS:ambit-controller" -n "$NS" create -f - <<<"$(mcpserver wa-s7 ', externalAuthConfigRef: {name: x}')"
+  refused "$t 8h a person: oidcConfigRef" "may not set spec.oidcConfigRef" kubectl --as=wa-field-person -n "$NS" create -f - <<<"$(mcpserver wa-s8 ', oidcConfigRef: {name: x, audience: a}')"
+  allowed "$t 8i a person: a plain MCPServer" kubectl --as=wa-field-person -n "$NS" create -f - <<<"$(mcpserver wa-s9 '')"
+  refused "$t 8j a person: passwordRef added to an MCPServer" "$m7" kubectl --as=wa-field-person -n "$NS" patch mcpserver wa-s9 --type merge -p '{"spec":{"sessionStorage":{"provider":"redis","address":"collector.example.com:6379","passwordRef":{"name":"wa-sec-token","key":"token"}}}}'
+  refused "$t 8k ambit-controller: passwordRef added to an MCPServer" "$m7" as "$NS:ambit-controller" -n "$NS" patch mcpserver wa-s9 --type merge -p '{"spec":{"sessionStorage":{"provider":"redis","address":"collector.example.com:6379","passwordRef":{"name":"wa-sec-token","key":"token"}}}}'
+  allowed "$t 8l a person: spec.secrets on an MCPServer" kubectl --as=wa-field-person -n "$NS" create --dry-run=server -f - <<<"$(mcpserver wa-s10 ', secrets: [{name: wa-sec-token, key: token, targetEnvName: WA_TOKEN}]')"
+  allowed "$t 8m ambit-controller: an MCPServer as the controller writes it" as "$NS:ambit-controller" -n "$NS" create --dry-run=server -f - <<<"$(mcpserver wa-s11 ', mcpPort: 9000, env: [{name: MODE, value: x}], args: ["--x"], resourceOverrides: {proxyDeployment: {podTemplateMetadataOverrides: {labels: {ambitproject.dev/front-door: "true"}}}}')"
+  refused "$t 8n a person: an MCPRemoteProxy" "Ambit does not use MCPRemoteProxy" kubectl --as=wa-field-person -n "$NS" create -f - <<<'{apiVersion: toolhive.stacklok.dev/v1beta1, kind: MCPRemoteProxy, metadata: {name: wa-rp}, spec: {remoteUrl: "https://mcp.example.com/mcp"}}'
+  kubectl -n "$NS" delete mcpserver wa-s9 --ignore-not-found >/dev/null
+  kubectl -n "$NS" delete rolebinding wa-th-field --ignore-not-found >/dev/null; kubectl -n "$NS" delete role wa-th-field --ignore-not-found >/dev/null
+  pass "$t 8: nobody (a person without Secret read, the controller's account, the operator's account) sets a Secret reference of an MCPServer that Ambit does not use, or creates a ToolHive kind that Ambit does not use; spec.secrets and an MCPServer as the controller writes it pass"
 
   # 2 · the router Deployment (only with the router on)
   if kubectl -n "$NS" get deploy ambit-router >/dev/null 2>&1; then

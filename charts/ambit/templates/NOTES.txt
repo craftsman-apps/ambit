@@ -21,7 +21,8 @@ WARNING: {{ $g }}.jwt.requireEmail is false. JWTs without an email are accepted;
 {{- end }}
 {{- end }}
 {{- $agwRbac := (.Values.agentgateway | default dict).rbac | default dict }}
-{{- if and (not $agwRbac.gatewayNamespaces) (ne (toString $agwRbac.create) "false") }}
+{{- /* the subchart reads rbac.create as a truth value: only the boolean false (or an empty value) turns the RBAC off */ -}}
+{{- if and (not $agwRbac.gatewayNamespaces) (or (kindIs "invalid" $agwRbac.create) $agwRbac.create) }}
 
 WARNING: agentgateway.rbac.gatewayNamespaces is empty or not set (this happens after helm upgrade --reuse-values from a release before 0.8.0). The agentgateway controller can then write in every namespace, and the Ambit policies that name Ambit's namespaces (token Secrets, workload accounts) do not cover the namespaces of its gateways.
 To limit it to this namespace: --set 'agentgateway.rbac.gatewayNamespaces={{ "{" }}{{ .Release.Namespace }}{{ "}" }}'

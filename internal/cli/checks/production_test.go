@@ -343,7 +343,7 @@ func TestP14GatewayNamespaces(t *testing.T) {
 	cluster["toolhive-operator"] = map[string]any{"operator": map[string]any{"rbac": map[string]any{"scope": "cluster"}}}
 	r := one(t, "P14", fx{helm: vals(cluster)})
 	want(t, r, Warn, `toolhive-operator.operator.rbac.scope is "cluster"`)
-	if !strings.Contains(r.Next, "ambit upgrade -n ambit-system") {
+	if !strings.Contains(r.Next, "--set toolhive-operator.operator.rbac.scope=namespace") || strings.Contains(r.Next, "gatewayNamespaces") {
 		t.Errorf("next step %q", r.Next)
 	}
 	cluster["toolhive-operator"] = map[string]any{"operator": map[string]any{"rbac": map[string]any{"scope": "namespace"}}}

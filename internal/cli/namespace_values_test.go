@@ -272,3 +272,15 @@ func TestNamespaceListsRenderWithTheRealChart(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A key that the values set (also to null, with a parent that is null) is the person's: nothing is filled over it.
+func TestFillNamespaceListsKeepsNullParents(t *testing.T) {
+	v := map[string]any{"toolhive-operator": map[string]any{"operator": map[string]any{"rbac": nil}}, "agentgateway": map[string]any{"rbac": map[string]any{"gatewayNamespaces": nil}}}
+	if got := fillNamespaceLists("acme", v); len(got) != 0 {
+		t.Fatalf("filled %v over null values: %v", got, v)
+	}
+	v = map[string]any{"agentgateway": map[string]any{"image": map[string]any{"tag": "x"}}}
+	if got := fillNamespaceLists("acme", v); len(got) != 2 || lookup(v, "agentgateway.image.tag") != "x" {
+		t.Fatalf("filled %v: %v", got, v)
+	}
+}

@@ -1243,7 +1243,9 @@ assert all(g[2]==['dex.coreos.com'] for g in got['ambit-dex']), got['ambit-dex']
 assert [g[1] for g in got['agentgateway-ambit-system-deployer']]==[['daemonsets','deployments']], got['agentgateway-ambit-system-deployer']
 def right(r):
   v=set(r.get('verbs',[])); res=set(r.get('resources',[])); g=set(r.get('apiGroups',[])); out=set()
-  def a(groups,resources,verbs): return bool(g&(groups|{'*'})) and bool(res&(resources|{'*'})) and bool(v&(verbs|{'*'}))
+  # Kubernetes matches a resource entry that is *, the name itself, or */<subresource> for the subresource of the name
+  def hit(resources): return any(x=='*' or x in resources or (x.startswith('*/') and any('/' in y and y.split('/',1)[1]==x[2:] for y in resources)) for x in res)
+  def a(groups,resources,verbs): return bool(g&(groups|{'*'})) and hit(resources) and bool(v&(verbs|{'*'}))
   if a({''},{'users','groups','serviceaccounts'},{'impersonate'}): out.add('impersonate')
   if a({'rbac.authorization.k8s.io'},{'roles','clusterroles'},{'bind','escalate'}): out.add('bind or escalate')
   if a({''},{'nodes/proxy'},{'get','create','update','patch','delete'}): out.add('nodes/proxy')
@@ -1282,7 +1284,7 @@ WA_RENDER=$oa wa "$TH_PIN
 $ROLE_GUARD" "workload accounts: only the agentgateway deployer, the ToolHive operator, the Ambit controller (the router, by name) and Dex have write rights on workload, pod, namespace or admission APIs; no role can impersonate, bind, escalate, reach nodes/proxy or approve certificate requests, and only the deployer and the ToolHive operator create service accounts; the ToolHive operator's rules are pinned"
 # One mutation for each right: the guard must refuse the render once a role holds it. A rule in a new Role, and a changed ToolHive rule.
 mutant() { printf '%s\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: { name: zz-mutant }\nrules:\n  - { apiGroups: [%s], resources: [%s], verbs: [%s] }\n' "$oa" "$1" "$2" "$3"; }
-for m in "''|users|impersonate" "''|groups|impersonate" "''|serviceaccounts|impersonate" "rbac.authorization.k8s.io|roles|bind" "rbac.authorization.k8s.io|clusterroles|escalate" "''|nodes/proxy|get" \
+for m in "''|users|impersonate" "''|groups|impersonate" "''|serviceaccounts|impersonate" "rbac.authorization.k8s.io|roles|bind" "rbac.authorization.k8s.io|clusterroles|escalate" "''|nodes/proxy|get" "''|'*/proxy'|get" "certificates.k8s.io|'*/approval'|update" \
   "certificates.k8s.io|certificatesigningrequests/approval|update" "''|serviceaccounts|create" "'*'|'*'|'*'" "apps|deployments|create"; do
   IFS='|' read -r g r v <<<"$m"
   if (WA_RENDER=$(mutant "$g" "$r" "$v") wa "$TH_PIN

@@ -597,16 +597,18 @@ func p14GatewayNamespaces(_ context.Context, e *Env) Result {
 		return e.valuesUnknown("values")
 	}
 	const gw, th = "agentgateway.rbac.gatewayNamespaces", "toolhive-operator.operator.rbac.scope"
-	var problems []string
+	var problems, fixes []string
 	if v, _ := get(all, gw); !nonEmptyList(v) && get2(all, "agentgateway.rbac.create") != false {
 		problems = append(problems, gw+" is empty or not set: the agentgateway controller can write in every namespace")
+		fixes = append(fixes, fmt.Sprintf("--set 'agentgateway.rbac.gatewayNamespaces={%s}' (add the namespaces of your own gateways)", e.Namespace))
 	}
 	if boolean(all, "mcp.enabled") && str(all, th) != "namespace" {
 		problems = append(problems, fmt.Sprintf("%s is %q: the ToolHive operator can write in every namespace", th, str(all, th)))
+		fixes = append(fixes, "--set "+th+"=namespace (and list the namespaces for MCP servers in toolhive-operator.operator.rbac.allowedNamespaces)")
 	}
 	if len(problems) > 0 {
 		return res(Warn, "values", "%s", strings.Join(problems, "; ")).
-			next(fmt.Sprintf("helm upgrade ... --set 'agentgateway.rbac.gatewayNamespaces={%s}' --set toolhive-operator.operator.rbac.scope=namespace (or ambit upgrade -n %s, which sets the list); %s", e.Namespace, e.Namespace, installDocs))
+			next("helm upgrade --reuse-values " + strings.Join(fixes, " ") + " (or put the values in the file of ambit upgrade -f); " + installDocs)
 	}
 	return res(Pass, "values", "the agentgateway controller and the ToolHive operator write only in the namespaces that the values list")
 }

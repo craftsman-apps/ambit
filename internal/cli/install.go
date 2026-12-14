@@ -207,12 +207,12 @@ func fillNamespaceLists(ns string, vals map[string]any) []string {
 	}
 	var filled []string
 	for _, path := range namespaceLists {
+		// A key that is present counts as set, also a null one or a parent that is not a map: the person's value is not ours to rewrite.
 		var cur any = vals
 		found := true
 		for _, k := range strings.Split(path, ".") {
 			m, ok := cur.(map[string]any)
-			if !ok {
-				found = false
+			if !ok { // a parent that is present but is not a map (for example null)
 				break
 			}
 			if cur, found = m[k]; !found {

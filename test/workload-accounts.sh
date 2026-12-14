@@ -501,18 +501,18 @@ YAML
   # ToolHive 0.79: the operator makes the StatefulSet (0 replicas) first and the proxy patches the pod template in; the patch is what policy 6 sees.
   refused "$t: the proxy account of wa-sec: patch its real StatefulSet to take a Secret key that its MCPServer does not name" "$sk" as "$sx" -n "$NS" patch --dry-run=server statefulset wa-sec --type=strategic -p '{"spec":{"template":{"spec":{"containers":[{"name":"mcp","env":[{"name":"X","valueFrom":{"secretKeyRef":{"name":"wa-sec-other","key":"k"}}}]}]}}}}'
   pass "$t: an MCP server with a Secret key (spec.secrets) starts; its proxy account may take no other Secret key, no envFrom, no Secret, CSI or NFS volume"
-  # A server that names a Secret of Ambit: the operator's StatefulSet may carry the reference, but it has 0 replicas, and the proxy's patch that would start a
-  # pod is refused by the policies. So the StatefulSet exists, no pod runs, and the MCPServer does not become Ready.
+  # A server that names a Secret of Ambit: the operator's write of its StatefulSet is refused by ambit-toolhive-workload-secrets (a StatefulSet
+  # that the operator did make would have 0 replicas, and the proxy's patch that would start a pod is refused by the policies). So no pod runs,
+  # and the MCPServer does not become Ready.
   kubectl apply -n "$NS" -f - >/dev/null <<YAML
 {apiVersion: toolhive.stacklok.dev/v1beta1, kind: MCPServer, metadata: {name: wa-own}, spec: {image: $MCP_IMG, transport: stdio, secrets: [{name: ambit-console-keys, key: token, targetEnvName: WA_TOKEN}]}}
 YAML
-  wait_for 120 'kubectl -n "$NS" get sts/wa-own' || fail "$t: ToolHive did not make the StatefulSet of the server that names a Secret of Ambit"
-  [[ $(kubectl -n "$NS" get sts wa-own -o jsonpath='{.spec.replicas}') == 0 ]] || fail "$t: the StatefulSet of wa-own has replicas other than 0 before any proxy patch"
+  wait_for 180 '[[ $(kubectl -n "$NS" logs deploy/toolhive-operator --tail=-1 2>&1 | grep wa-own | grep -c "ambit-toolhive-workload-secrets") -gt 0 ]]' || fail "$t: the operator's log does not show the refusal of its write for the server that names a Secret of Ambit"
   sleep 60
+  [[ -z $(kubectl -n "$NS" get sts wa-own -o jsonpath='{.spec.replicas}' 2>/dev/null | grep -vx 0 || true) ]] || fail "$t: the StatefulSet of wa-own has replicas other than 0"
   [[ -z $(kubectl -n "$NS" get pod wa-own-0 -o name 2>/dev/null) ]] || fail "$t: a pod wa-own-0 runs for a server that names a Secret of Ambit"
-  [[ $(kubectl -n "$NS" get sts wa-own -o jsonpath='{.spec.replicas}') == 0 ]] || fail "$t: the StatefulSet of wa-own was scaled up"
   [[ $(kubectl -n "$NS" get mcpserver wa-own -o jsonpath='{.status.phase}') != Ready ]] || fail "$t: the MCPServer that names a Secret of Ambit is Ready"
-  pass "$t: an MCP server that names a Secret of Ambit: its StatefulSet has 0 replicas, no pod runs after 60 seconds, the MCPServer is not Ready"
+  pass "$t: an MCP server that names a Secret of Ambit: the operator's write is refused, no pod runs after 60 seconds, the MCPServer is not Ready"
   kubectl -n "$NS" delete mcpserver wa-own --ignore-not-found >/dev/null
   kubectl -n "$NS" delete mcpserver wa-http wa-sec --ignore-not-found >/dev/null
   kubectl -n "$NS" delete rolebinding wa-px-wide wa-px-wide-sec --ignore-not-found >/dev/null; kubectl -n "$NS" delete role wa-px-wide --ignore-not-found >/dev/null

@@ -70,7 +70,7 @@ func TestChartsDepsBuilt(t *testing.T) {
 	if c.DepsBuilt() {
 		t.Fatal("an empty dependency folder is not built")
 	}
-	os.WriteFile(filepath.Join(deps, "toolhive-operator-0.51.4.tgz"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(deps, "toolhive-operator-0.79.1.tgz"), []byte("x"), 0o644)
 	if c.DepsBuilt() {
 		t.Fatal("one of two dependencies is not built")
 	}

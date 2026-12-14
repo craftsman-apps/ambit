@@ -15,7 +15,7 @@ metadata:
   name: ambit-agentgateway-controller
 spec:
   podSelector:
-    matchLabels: { agentgateway: agentgateway, app.kubernetes.io/name: {{ $agw.nameOverride | default "agentgateway" | quote }} }
+    matchLabels: { agentgateway: agentgateway, app.kubernetes.io/name: {{ $agw.nameOverride | default "agentgateway" | trunc 63 | trimSuffix "-" | quote }} }
   policyTypes: [Ingress]
   ingress:
     - from:

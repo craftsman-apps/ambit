@@ -333,14 +333,16 @@ assert sp['policyTypes']==['Ingress'], sp
 assert sp['podSelector']=={'matchLabels':{'agentgateway':'agentgateway','app.kubernetes.io/name':json.loads('${NAMEX:-\"agentgateway\"}')}}, sp['podSelector']
 assert 'egress' not in sp and len(sp['ingress'])==2, sp
 xds,open_=sp['ingress']
-assert xds['ports']==[{'port':9978}] and 'from' not in open_ and open_['ports']==[{'port':9092},{'port':9093}], sp['ingress']
+pp=json.loads('${AGWPORTS:-[9978,9092,9093]}')
+assert xds['ports']==[{'port':pp[0]}] and 'from' not in open_ and open_['ports']==[{'port':pp[1]},{'port':pp[2]}], sp['ingress']
 $AGWWANT" || { echo "FAIL chart: ambit-agentgateway-controller: $AGWMSG"; exit 1; }; }
 AGWWANT="assert xds['from']==[gw,ctl,con], xds['from']" AGWMSG="the default policy" agwnp
 AGWWANT="assert xds['from']==[gw,ns('gw2'),ctl,con], xds['from']" AGWMSG="an extra Gateway namespace has its own entry" agwnp --set 'agentgateway.rbac.gatewayNamespaces={ambit-system,gw2}'
 AGWWANT="assert xds['from']==[gw,{'namespaceSelector':{},**gw},ctl,con], xds['from']" AGWMSG="an empty list admits the Gateway pods of every namespace" agwnp --set-json 'agentgateway.rbac.gatewayNamespaces=[]'
 NSX=tenant-a AGWWANT="assert xds['from']==[gw,ns('gw2'),ctl,con] and p['metadata'].get('namespace') in (None,'tenant-a'), xds['from']" AGWMSG="another release namespace" agwnp --set 'agentgateway.rbac.gatewayNamespaces={tenant-a,gw2}' --set 'toolhive-operator.operator.rbac.allowedNamespaces={tenant-a}'
 NAMEX='\"agw\"' AGWWANT="assert xds['from']==[gw,ctl,con]" AGWMSG="the subchart's nameOverride is in the selector" agwnp --set agentgateway.nameOverride=agw
-AGWWANT="assert xds['ports']==[{'port':9978}]" AGWMSG="the policy follows the port values" agwnp --set agentgateway.controller.service.ports.agwGrpc=9978
+NAMEX='\"agw\"' AGWWANT="assert xds['from']==[gw,ctl,con]" AGWMSG="the subchart's nameOverride is trimmed of a trailing hyphen as the subchart does" agwnp --set agentgateway.nameOverride=agw-
+AGWPORTS='[19978,19092,19093]' AGWWANT="pass" AGWMSG="the policy follows the port values" agwnp --set agentgateway.controller.service.ports.agwGrpc=19978 --set agentgateway.controller.service.ports.metrics=19092 --set agentgateway.controller.service.ports.health=19093
 # The policy selects the pods that the subchart's Deployment makes (labels and ports), and that Deployment sets no unsafe admin address.
 check_qs "d=one('Deployment','ambit-agentgateway')['spec']['template']
 assert d['metadata']['labels']['agentgateway']=='agentgateway' and d['metadata']['labels']['app.kubernetes.io/name']=='agentgateway', d['metadata']['labels']

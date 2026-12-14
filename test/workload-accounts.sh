@@ -316,7 +316,8 @@ for line in sys.stdin.read().splitlines()[1:]:
         continue
     res, _, names, verbs = m.groups()
     rows.append("%s%s: %s" % (res, "{" + names + "}" if names.strip() else "", ",".join(sorted(verbs.split()))))
-print("\n".join(sorted(rows)))')
+print("\n".join(rows))')
+  want=$(LC_ALL=C sort <<<"$want"); got=$(LC_ALL=C sort <<<"$got")
   [[ $got == "$want" ]] || { echo "the proxy account's rights:" >&2; echo "$got" >&2; echo "expected:" >&2; echo "$want" >&2; fail "$t: the proxy account of an MCP server has other rights than expected (a ToolHive release changed its Role?)"; }
   for r in "get secrets" "create pods" "create pods --subresource=exec" "create rolebindings" "create serviceaccounts"; do
     [[ $(kubectl -n "$NS" auth can-i $r --as="system:serviceaccount:$NS:wa-time-proxy-runner" 2>&1 || true) == no ]] || fail "$t: the proxy account, can-i $r, is not no"
@@ -470,7 +471,7 @@ YAML
   pass "$t: the policies were removed with their servers"
   # Issue 868: ToolHive removes the StatefulSet and the service account of a server after the Server is gone. The restart of every
   # workload in `works` must not meet a StatefulSet that is being deleted (it fails with a missing service account), so wait for both.
-  wait_for 300 '[[ -z $(kubectl -n "$NS" get sts -o name | grep "/wa-net-") && -z $(kubectl -n "$NS" get sa -o name | grep "/wa-net-.*-sa$") ]]' ||
+  wait_for 300 'x=$(kubectl -n "$NS" get sts -o name) && y=$(kubectl -n "$NS" get sa -o name) && ! grep -q "/wa-net-" <<<"$x" && ! grep -q "/wa-net-.*-sa$" <<<"$y"' ||
     { kubectl -n "$NS" get sts,sa >&2 || true; fail "$t: the StatefulSets or service accounts of the deleted servers (wa-net-*) are still there"; }
   pass "$t: the StatefulSets and service accounts of the deleted servers are gone"
 }

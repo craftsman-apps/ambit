@@ -708,6 +708,9 @@ after_upgrade_secret_objects() {
   allowed "$t: a label on the MCPServer that was made before the upgrade (the spec stays)" kubectl -n "$NS" label mcpserver wa-pre-ips wa=1
   refused "$t: a change of the spec of that MCPServer" "may not set spec.resourceOverrides.proxyDeployment.imagePullSecrets" kubectl -n "$NS" patch mcpserver wa-pre-ips --type merge -p '{"spec":{"args":["x"]}}'
   refused "$t: a change of the spec of that VirtualMCPServer" "Ambit does not use VirtualMCPServer" kubectl -n "$NS" patch virtualmcpserver wa-pre-vmcp --type merge -p '{"spec":{"replicas":2}}'
+  # The Deployments that the 0.8.0 operator made stay as they are (the state that docs/upgrading.md describes).
+  [[ $(kubectl -n "$NS" get deploy wa-pre-vmcp -o jsonpath='{.spec.template.spec.volumes[*].secret.secretName}') == *ambit-console-keys* ]] || fail "$t: the Deployment wa-pre-vmcp no longer names ambit-console-keys"
+  [[ $(kubectl -n "$NS" get deploy wa-pre-ips -o jsonpath='{.spec.template.spec.imagePullSecrets[*].name}') == *ambit-console-keys* ]] || fail "$t: the Deployment wa-pre-ips no longer names ambit-console-keys"
   kubectl -n "$NS" delete mcpserver wa-pre-ips --ignore-not-found >/dev/null
   kubectl -n "$NS" delete virtualmcpserver wa-pre-vmcp --ignore-not-found >/dev/null
   kubectl -n "$NS" delete mcpgroup wa-pre-grp --ignore-not-found >/dev/null

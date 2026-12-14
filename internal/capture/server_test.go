@@ -57,6 +57,7 @@ type rig struct {
 	srv    *Server
 	sink   *memSink
 	client collectortrace.TraceServiceClient
+	addr   string
 	keys   fakeKeys
 	cancel context.CancelFunc
 }
@@ -87,7 +88,7 @@ func newRigLimits(t *testing.T, limits Limits, ws ...v1.CaptureWindow) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close(); g.Stop(); srv.Close(); cancel() })
-	return &rig{srv, sink, collectortrace.NewTraceServiceClient(conn), keys, cancel}
+	return &rig{srv, sink, collectortrace.NewTraceServiceClient(conn), lis.Addr().String(), keys, cancel}
 }
 
 func (r *rig) waitRows(t *testing.T, n int) []Row {
@@ -161,6 +162,45 @@ func TestServerStopsAtTheByteLimit(t *testing.T) {
 	}
 	if testutil.ToFloat64(r.srv.Metrics.NotStored.WithLabelValues("size limit")) != 1 || len(r.sink.got()) != 0 {
 		t.Fatal("a full window kept writing")
+	}
+}
+
+// #839: a row counts its sealed bytes and RowCost. With a limit of one row and a byte over, the second call is stored (the window holds
+// L + RowCost) and the third is not (it holds twice that). The console counts the same way (TestRowCostIsOneConstantOf32).
+func TestServerCountsARowAtItsSealedBytesAndRowCost(t *testing.T) {
+	r := newRig(t, mwindow("w1", v1.CaptureScope{People: []string{"user01@acme.com"}}))
+	written := func(n int64) {
+		t.Helper()
+		for i := 0; i < 300; i++ {
+			r.srv.mu.Lock()
+			got := r.srv.written["w1"]
+			r.srv.mu.Unlock()
+			if got == n {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("the receiver counts %d bytes, want %d", r.srv.written["w1"], n)
+	}
+	send := func(id byte) {
+		t.Helper()
+		if _, err := r.client.Export(context.Background(), export(span(id, t0.Add(time.Second), inScope...))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(1)
+	l := int64(len(r.waitRows(t, 1)[0].Sealed))
+	written(l + RowCost)
+	r.srv.MaxBytesPerWindow = l + RowCost + 1
+	send(2)
+	r.waitRows(t, 2)
+	written(2 * (l + RowCost))
+	send(3)
+	for i := 0; i < 100 && testutil.ToFloat64(r.srv.Metrics.NotStored.WithLabelValues("size limit")) == 0; i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if testutil.ToFloat64(r.srv.Metrics.NotStored.WithLabelValues("size limit")) != 1 || len(r.sink.got()) != 2 {
+		t.Fatalf("the window did not stop after two rows: %d rows", len(r.sink.got()))
 	}
 }
 

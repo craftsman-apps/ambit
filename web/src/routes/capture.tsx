@@ -12,7 +12,7 @@ import { forbiddenText } from "@/lib/detail";
 import { bytes } from "@/lib/savings";
 import { num } from "@/lib/sessions";
 import {
-  CaptureError, FORM_SENTENCES, FORM_SENTENCE_LIST, HOUR, MAX_REASON, MAX_VALUES, SCOPE_KINDS, dateOf, hoursWords, left, parseUTC, parseValues, scopeWords,
+  CaptureError, FORM_SENTENCES, formSentenceList, HOUR, MAX_REASON, MAX_VALUES, SCOPE_KINDS, dateOf, hoursWords, left, parseUTC, parseValues, scopeWords,
   startBody, startProblems, stateTone, stepUpHref, timeUsed, utcText, when, type CaptureLimits, type CaptureOverview, type Reach, type ScopeKind, type StartForm, type WindowView,
 } from "@/lib/capture";
 import { reachOf, startWindow, stopWindow, useCapture, useCaptureWindow } from "@/lib/capture-data";
@@ -67,6 +67,9 @@ function Body({ o, started, onStarted }: { o: CaptureOverview; started: WindowVi
       )}
       <Windows o={o} />
       {o.enabled && <StartCard o={o} onStarted={onStarted} />}
+      {o.erased.filter((e) => e.unfinished).map((e, i) => (
+        <p key={i} className="text-small text-warn" role="status" data-testid="capture-erasure-unfinished">An erasure that {e.by || "an admin"} started{e.at ? ` on ${dateOf(e.at)}` : ""} is not finished: the console stopped in the middle of it. The console finishes the capture part when it starts again. To finish all of it now, erase the person again with the same email address.</p>
+      ))}
       {o.erased.length > 0 && (
         <p className="text-small text-muted" data-testid="capture-erased-count">{num(o.erased.length)} {o.erased.length === 1 ? "person was" : "people were"} erased from capture. Nothing of them is stored again, in any window.</p>
       )}
@@ -265,7 +268,7 @@ function StartCard({ o, onStarted }: { o: CaptureOverview; onStarted: (w: Window
           <b>What is stored, and what is not</b>
           <ul className="grid list-disc gap-1 pl-5 text-small">
             <li>New prompt messages, answers, tool arguments and tool results of the calls in scope, in this time. Masked, then encrypted. Any admin can read and download them after a fresh sign-in.</li>
-            {FORM_SENTENCE_LIST.map((s) => <li key={s}>{s}</li>)}
+            {formSentenceList(limits.maxItemKB).map((s) => <li key={s}>{s}</li>)}
           </ul>
         </div>
         <div className={`${notice} border-warn bg-warn-soft`} data-testid="capture-masking"><span>{FORM_SENTENCES.masking}</span></div>

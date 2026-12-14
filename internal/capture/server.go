@@ -14,6 +14,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/tap"
 )
@@ -145,7 +147,9 @@ func (s *Server) GRPC(creds credentials.TransportCredentials) *grpc.Server {
 	// A few streams at a time: each export can be MaxMessage, and the text of all of them is held in memory. tap refuses an export
 	// before its message is read when the receiver is busy.
 	s.defaults()
-	opts := []grpc.ServerOption{grpc.MaxRecvMsgSize(s.Limits.MaxMessage), grpc.MaxConcurrentStreams(8), grpc.InTapHandle(s.tap)}
+	opts := []grpc.ServerOption{grpc.MaxRecvMsgSize(s.Limits.MaxMessage), grpc.MaxConcurrentStreams(8), grpc.InTapHandle(s.tap), grpc.StatsHandler(slotStats{}),
+		// A connection lives about 10 minutes (jitter and grace: up to 11.5): a new one is checked against the CA as it is then (a client certificate is checked at the handshake only).
+		grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionAge: 10 * time.Minute, MaxConnectionAgeGrace: 30 * time.Second})}
 	if creds != nil {
 		opts = append(opts, grpc.Creds(creds))
 	}
@@ -167,7 +171,10 @@ func (s *Server) busy() bool {
 
 // tap runs when an export starts, before its message is read. It refuses the export, so that nothing is read for it, when the
 // receiver is busy or already reads as many exports as its memory allows. The code is Unavailable, which an OTLP exporter may send again.
-func (s *Server) tap(ctx context.Context, _ *tap.Info) (context.Context, error) {
+func (s *Server) tap(ctx context.Context, info *tap.Info) (context.Context, error) {
+	if info.FullMethodName != collectortrace.TraceService_Export_FullMethodName { // the receiver has no other method: no place is taken for a call it cannot answer
+		return ctx, status.Error(codes.Unimplemented, "ambit-capture takes trace exports only")
+	}
 	if s.busy() {
 		s.Metrics.Refused.WithLabelValues("busy").Inc()
 		return ctx, status.Error(codes.Unavailable, "ambit-capture is busy")
@@ -177,8 +184,46 @@ func (s *Server) tap(ctx context.Context, _ *tap.Info) (context.Context, error) 
 		s.Metrics.Refused.WithLabelValues("too many exports").Inc()
 		return ctx, status.Error(codes.Unavailable, "ambit-capture reads as many exports as it can")
 	}
-	context.AfterFunc(ctx, func() { s.exports.Add(-1) }) // the context of a stream ends with the stream
-	return ctx, nil
+	slot := &exportSlot{s: s}
+	// The slot is given back when the RPC has ended (slotStats), that is after the handler has returned: a client that sends a whole message
+	// and resets the stream must not free it while Export still holds the message. A stream that ends before gRPC has started the RPC gives
+	// it back here.
+	context.AfterFunc(ctx, func() {
+		if !slot.began.Load() {
+			slot.release()
+		}
+	})
+	return context.WithValue(ctx, exportSlotKey{}, slot), nil
+}
+
+type exportSlotKey struct{}
+
+// exportSlot is the place of one export among the exports that are read at the same time; it is given back once.
+type exportSlot struct {
+	s     *Server
+	began atomic.Bool // gRPC has started the RPC: the end of the RPC gives the slot back
+	once  sync.Once
+}
+
+func (e *exportSlot) release() { e.once.Do(func() { e.s.exports.Add(-1) }) }
+
+// slotStats keeps the slot of an export until its RPC has ended: stats.End comes after the handler has returned.
+type slotStats struct{}
+
+func (slotStats) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context { return ctx }
+func (slotStats) HandleConn(context.Context, stats.ConnStats)                       {}
+func (slotStats) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context {
+	if slot, ok := ctx.Value(exportSlotKey{}).(*exportSlot); ok {
+		slot.began.Store(true)
+	}
+	return ctx
+}
+func (slotStats) HandleRPC(ctx context.Context, st stats.RPCStats) {
+	if _, ok := st.(*stats.End); ok {
+		if slot, ok := ctx.Value(exportSlotKey{}).(*exportSlot); ok {
+			slot.release()
+		}
+	}
 }
 
 // keysFresh says that the public keys were read lately (Keys that cannot go stale, such as the ones of a test, are always fresh).

@@ -81,6 +81,14 @@ func captureSettingsFromEnv() (console.CaptureSettings, error) {
 	if c.MaxActive < 1 || c.MaxActive > 10 {
 		return c, fmt.Errorf("AMBIT_CAPTURE_MAX_ACTIVE is %d; it must be 1 to 10", c.MaxActive)
 	}
+	c.MaxItemBytes = 256 << 10
+	if v := os.Getenv("AMBIT_CAPTURE_MAX_ITEM_BYTES"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 1<<10 || n > 8<<20 {
+			return c, fmt.Errorf("AMBIT_CAPTURE_MAX_ITEM_BYTES is %q; it must be a number of bytes from 1 KiB to 8 MiB", v)
+		}
+		c.MaxItemBytes = n
+	}
 	c.MaxBytes = 2 << 30
 	if v := os.Getenv("AMBIT_CAPTURE_MAX_BYTES_PER_WINDOW"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -447,7 +455,7 @@ func run(ctx context.Context) error {
 					return err
 				}
 			}
-			go audit.RunCapture(ctx, captureWindows, captureSettings.MaxBytes, callDays, 15*time.Second)
+			go audit.RunCapture(ctx, captureWindows, captureKeys, captureSettings.MaxBytes, callDays, 15*time.Second)
 		}
 	}
 	if captureSettings.Enabled { // the certificate of ambit-capture: made here, and made again 30 days before it ends
@@ -473,7 +481,8 @@ func run(ctx context.Context) error {
 		}
 		captureEmit = emit
 		go (&console.CaptureExpiry{Windows: captureWindows, Keys: captureKeys, Store: store, Emit: emit, Margin: 10 * time.Minute}).Run(ctx)
-		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, Emit: emit, Settle: 45 * time.Second}
+		captureErase = &console.CaptureErase{Keys: captureKeys, Store: store, Emit: emit, Settle: 45 * time.Second, Database: os.Getenv("AMBIT_CLICKHOUSE_DATABASE")}
+		go captureErase.RunResume(ctx) // an erasure that the last run did not finish is finished by its hash
 	}
 	// Notifications (docs/notifications.md): off unless the chart sets notifications.enabled. The address comes from a Secret
 	// file; no console screen sets it. Nothing starts when it is off.

@@ -26,6 +26,8 @@ spec:
           ports: [{ name: http, containerPort: 8080 }, { name: broker, containerPort: 8082 }, { name: tools, containerPort: 8083 }{{ if or .Values.evidence.enabled (.Values.notifications | default dict).enabled }}, { name: metrics, containerPort: 8084 }{{ end }}{{ if (.Values.oauth | default dict).enabled }}, { name: oauth, containerPort: 8085 }{{ end }}]
           env:
             - { name: AMBIT_PUBLIC_URL, value: {{ .Values.console.url | quote }} }
+            # 80 % of the memory limit below (as capture and protection): the collector works harder before the container is stopped.
+            - { name: GOMEMLIMIT, value: "102MiB" }
             {{- if (.Values.oauth | default dict).enabled }}
             # The internal API for ambit-auth (docs/oauth.md); only ambit-auth's service account token is accepted.
             - { name: AMBIT_OAUTH_ADDR, value: ":8085" }
@@ -45,6 +47,7 @@ spec:
             - { name: AMBIT_CAPTURE_MAX_RETENTION, value: {{ $capture.maxRetention | quote }} }
             - { name: AMBIT_CAPTURE_MAX_WINDOW, value: {{ $capture.maxWindow | quote }} }
             - { name: AMBIT_CAPTURE_MAX_ACTIVE, value: {{ $capture.maxActiveWindows | quote }} }
+            - { name: AMBIT_CAPTURE_MAX_ITEM_BYTES, value: {{ include "ambit.capture.bytes" ($capture.maxItemBytes | default "256Ki") | quote }} }
             - { name: AMBIT_CAPTURE_MAX_BYTES_PER_WINDOW, value: {{ include "ambit.capture.bytes" ($capture.maxBytesPerWindow | default "2Gi") | quote }} }
             {{- end }}
             - { name: AMBIT_DEX_GRPC, value: "ambit-dex:5557" }

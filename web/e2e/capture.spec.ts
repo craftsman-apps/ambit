@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { signInIfLive } from "./detail-mock";
 import { capturedWorld, mockCapture, type CaptureMock, type CaptureSeen, win } from "./capture-mock";
 import { b64, mockSessions } from "./sessions-mock";
-import { FORM_SENTENCES, FORM_SENTENCE_LIST } from "../src/lib/capture";
+import { FORM_SENTENCES, formSentenceList } from "../src/lib/capture";
 
 // Content capture (0.8.0, P6b): the Settings page (list, start form, Stop now), the window page, and the content panel and download in the
 // session replay. Every /api call is answered by sessions-mock.ts and capture-mock.ts. Run one file against the local Vite server that Playwright
@@ -102,14 +102,24 @@ test("capture off: the page says how to turn it on and has no start form", async
 test("the form shows every sentence of P0 and the masking sentence", async ({ page }) => {
   await open(page, "/settings/capture");
   const form = page.getByTestId("capture-start");
-  expect(FORM_SENTENCE_LIST).toHaveLength(5);
-  for (const s of FORM_SENTENCE_LIST) await expect(form.getByTestId("capture-sentences")).toContainText(s);
+  expect(formSentenceList(256)).toHaveLength(5);
+  for (const s of formSentenceList(256)) await expect(form.getByTestId("capture-sentences")).toContainText(s);
   await expect(form.getByTestId("capture-masking")).toHaveText(FORM_SENTENCES.masking);
   await expect(form).toContainText(FORM_SENTENCES.alone);
   await expect(form.getByTestId("capture-sentences")).toContainText("person's agents");
   await expect(form.getByTestId("capture-sentences")).toContainText("256 KB");
   await expect(form.getByTestId("capture-sentences")).toContainText("2 MiB");
 });
+
+// The sentence about the size of an item is built from capture.maxItemBytes: the console says it as maxItemKB.
+for (const kb of [1, 256, 8192]) {
+  test(`the form says that an item over ${kb} KB is cut`, async ({ page }) => {
+    await open(page, "/settings/capture", { maxItemKB: kb });
+    const sentences = page.getByTestId("capture-start").getByTestId("capture-sentences");
+    await expect(sentences).toContainText(`An item over ${kb} KB is cut, and the text says where.`);
+    for (const other of [1, 256, 8192].filter((k) => k !== kb)) await expect(sentences).not.toContainText(`An item over ${other} KB is cut`);
+  });
+}
 
 test("the form: a missing value, a reason that is too long and a past end show their reasons, and the button says what is still to do", async ({ page }) => {
   await open(page, "/settings/capture");

@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -27,6 +28,8 @@ import (
 //	Secret    ambit-capture-clickhouse   the password of the receiver's ClickHouse user (bundled ClickHouse only)
 //	Secret    ambit-capture-ca-key       the private key of the CA (console only; ambit-capture never sees it)
 //	Secret    ambit-capture-tls          the certificate and key of ambit-capture (tls.crt, tls.key)
+//	Secret    ambit-capture-client       the certificate and key that the gateway presents to ambit-capture (tls.crt, tls.key); the TLS policy
+//	                                     names it (mtlsCertificateRef), and ambit-capture takes a connection only with a certificate of the CA
 //	ConfigMap ambit-capture-ca           the CA certificate (ca.crt), which the gateway checks the certificate against
 //
 // The admission policy ambit-capture-keys-writer lets only the console write them.
@@ -34,6 +37,7 @@ const (
 	CaptureClickHouseSecret = "ambit-capture-clickhouse"
 	captureCAKeySecret      = "ambit-capture-ca-key"
 	CaptureTLSSecret        = "ambit-capture-tls"
+	CaptureClientSecret     = "ambit-capture-client"
 	CaptureCAConfigMap      = "ambit-capture-ca"
 	captureRenewBefore      = 30 * 24 * time.Hour
 )
@@ -84,21 +88,38 @@ func EnsureCaptureTLS(ctx context.Context, kube kubernetes.Interface, ns string,
 			return err
 		}
 	}
-	cur, err := secrets.Get(ctx, CaptureTLSSecret, metav1.GetOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
+	if err := ensureLeaf(ctx, secrets, CaptureTLSSecret, func(crt []byte) bool { return leafOK(crt, caCert, ns, now) },
+		func() ([]byte, []byte, error) { return newLeaf(caKey, caCert, ns, now) }); err != nil {
 		return err
 	}
-	if err == nil && leafOK(cur.Data["tls.crt"], caCert, ns, now) {
-		return ensureCAConfigMap(ctx, kube, ns, caCertPEM)
-	}
-	crt, key, err := newLeaf(caKey, caCert, ns, now)
-	if err != nil {
-		return err
-	}
-	if err := putSecret(ctx, secrets, CaptureTLSSecret, map[string][]byte{"tls.crt": crt, "tls.key": key}); err != nil {
+	if err := ensureLeaf(ctx, secrets, CaptureClientSecret, func(crt []byte) bool { return clientLeafOK(crt, caCert, now) },
+		func() ([]byte, []byte, error) { return newClientLeaf(caKey, caCert, now) }); err != nil {
 		return err
 	}
 	return ensureCAConfigMap(ctx, kube, ns, caCertPEM)
+}
+
+// ensureLeaf makes the certificate in Secret name when it is missing or ok says it is not good any more (the CA changed, it has less than
+// 30 days left, or it is of an older version of Ambit).
+func ensureLeaf(ctx context.Context, secrets interface {
+	Get(context.Context, string, metav1.GetOptions) (*corev1.Secret, error)
+	Create(context.Context, *corev1.Secret, metav1.CreateOptions) (*corev1.Secret, error)
+	Update(context.Context, *corev1.Secret, metav1.UpdateOptions) (*corev1.Secret, error)
+}, name string, ok func(crt []byte) bool, issue func() (crt, key []byte, err error)) error {
+	cur, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	if err == nil && ok(cur.Data["tls.crt"]) {
+		if _, kerr := tls.X509KeyPair(cur.Data["tls.crt"], cur.Data["tls.key"]); kerr == nil {
+			return nil
+		}
+	}
+	crt, key, err := issue()
+	if err != nil {
+		return err
+	}
+	return putSecret(ctx, secrets, name, map[string][]byte{"tls.crt": crt, "tls.key": key})
 }
 
 func readCA(ctx context.Context, kube kubernetes.Interface, ns string) (keyPEM, certPEM []byte, err error) {
@@ -179,6 +200,45 @@ func newLeaf(caKey *ecdsa.PrivateKey, ca *x509.Certificate, ns string, now time.
 		return nil, nil, err
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd}), nil
+}
+
+// CaptureClientName is the name in the client certificate of the gateway. ambit-capture checks the CA and the use of the certificate, not the name.
+const CaptureClientName = "ambit-capture-gateway"
+
+// newClientLeaf makes the certificate that the gateway presents to ambit-capture: the same CA, and the use ClientAuth only.
+func newClientLeaf(caKey *ecdsa.PrivateKey, ca *x509.Certificate, now time.Time) (crt, key []byte, err error) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	tpl := &x509.Certificate{SerialNumber: serial(), Subject: pkix.Name{CommonName: CaptureClientName},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(1, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, ca, &k.PublicKey, caKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	kd, err := x509.MarshalECPrivateKey(k)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd}), nil
+}
+
+// clientLeafOK: the certificate is signed by this CA, is good for a client, and has more than 30 days left.
+func clientLeafOK(crt []byte, ca *x509.Certificate, now time.Time) bool {
+	b, _ := pem.Decode(crt)
+	if b == nil {
+		return false
+	}
+	c, err := x509.ParseCertificate(b.Bytes)
+	if err != nil || c.NotAfter.Sub(now) < captureRenewBefore || now.Before(c.NotBefore) {
+		return false
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(ca)
+	_, err = c.Verify(x509.VerifyOptions{Roots: pool, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+	return err == nil
 }
 
 // leafOK: the certificate is signed by this CA, holds the names, and has more than 30 days left.
@@ -281,7 +341,7 @@ func RunCaptureTLS(ctx context.Context, kube kubernetes.Interface, ns string, no
 }
 
 // RunCapture creates the capture tables (retrying until ClickHouse answers) and then counts what the windows hold until ctx ends.
-func (a *Audit) RunCapture(ctx context.Context, windows *CaptureWindows, maxBytes int64, auditDays int, retry time.Duration) {
+func (a *Audit) RunCapture(ctx context.Context, windows *CaptureWindows, keys *CaptureKeys, maxBytes int64, auditDays int, retry time.Duration) {
 	for ctx.Err() == nil {
 		err := EnsureCaptureTables(ctx, a.DB, auditDays)
 		if err == nil {
@@ -295,5 +355,5 @@ func (a *Audit) RunCapture(ctx context.Context, windows *CaptureWindows, maxByte
 		}
 	}
 	slog.Info("capture tables ready")
-	(&CaptureCounters{DB: a.DB, Windows: windows, MaxBytes: maxBytes, Grace: 2 * time.Minute}).Run(ctx)
+	(&CaptureCounters{DB: a.DB, Windows: windows, Keys: keys, MaxBytes: maxBytes, Grace: 2 * time.Minute}).Run(ctx)
 }

@@ -56,3 +56,28 @@ func TestServiceSettingsFromEnv(t *testing.T) {
 		})
 	}
 }
+
+// capture.maxItemBytes reaches the console as AMBIT_CAPTURE_MAX_ITEM_BYTES (bytes, from the chart); it is 1 KiB to 8 MiB, default 256 KiB.
+func TestCaptureMaxItemBytesFromEnv(t *testing.T) {
+	for name, c := range map[string]struct {
+		value string
+		want  int64
+		fail  bool
+	}{
+		"default":    {"", 256 << 10, false},
+		"1Ki":        {"1024", 1 << 10, false},
+		"256Ki":      {"262144", 256 << 10, false},
+		"8Mi":        {"8388608", 8 << 20, false},
+		"below 1Ki":  {"1023", 0, true},
+		"above 8Mi":  {"8388609", 0, true},
+		"not number": {"256Ki", 0, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("AMBIT_CAPTURE_MAX_ITEM_BYTES", c.value)
+			got, err := captureSettingsFromEnv()
+			if (err != nil) != c.fail || (!c.fail && got.MaxItemBytes != c.want) {
+				t.Fatalf("got %d, %v", got.MaxItemBytes, err)
+			}
+		})
+	}
+}

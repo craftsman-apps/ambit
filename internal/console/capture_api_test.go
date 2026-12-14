@@ -28,6 +28,7 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/capture"
 	"github.com/craftsman-apps/ambit/internal/console/notify"
+	"github.com/craftsman-apps/ambit/internal/refusal"
 	"github.com/klauspost/compress/zstd"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -79,6 +80,8 @@ type memAccess struct {
 	failInsert bool
 	views      []CaptureViewRef
 	onInsert   func(CaptureAccess) // called while the record is written (a test ends the session here)
+	ats        map[time.Time]bool  // the times that the reads gave for the retention
+	onRows     func()              // called at the start of Rows, without the lock (a test holds a build here)
 }
 
 func (m *memAccess) InsertAccess(_ context.Context, a CaptureAccess) error {
@@ -106,10 +109,14 @@ func (m *memAccess) records_(action string) []CaptureAccess {
 	return out
 }
 
-func (m *memAccess) pick(window string, steps []string) []CaptureRow {
+func (m *memAccess) pick(window string, steps []string, at time.Time) []CaptureRow {
+	if m.ats == nil {
+		m.ats = map[time.Time]bool{}
+	}
+	m.ats[at] = true
 	var out []CaptureRow
 	for _, r := range m.rows {
-		if !r.Expires.After(m.clock.Now()) {
+		if !r.Expires.After(at) {
 			continue
 		}
 		if steps != nil && !hasStr(steps, r.StepID) {
@@ -129,7 +136,7 @@ func hasStr(l []string, s string) bool {
 	return false
 }
 
-func (m *memAccess) Count(_ context.Context, window string, steps []string) (CaptureCount, error) {
+func (m *memAccess) Count(_ context.Context, window string, steps []string, at time.Time) (CaptureCount, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.down {
@@ -137,7 +144,7 @@ func (m *memAccess) Count(_ context.Context, window string, steps []string) (Cap
 	}
 	var c CaptureCount
 	seen, items, subj := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	for _, r := range m.pick(window, steps) {
+	for _, r := range m.pick(window, steps, at) {
 		seen[r.StepID], subj[r.SubjectHash] = true, true
 		if r.Note == "" || r.Note == capture.NoteReference {
 			items[r.StepID] = true
@@ -151,16 +158,19 @@ func (m *memAccess) Count(_ context.Context, window string, steps []string) (Cap
 	return c, nil
 }
 
-func (m *memAccess) Rows(_ context.Context, window string, steps []string) ([]CaptureRow, error) {
+func (m *memAccess) Rows(_ context.Context, window string, steps []string, at time.Time) ([]CaptureRow, error) {
+	if m.onRows != nil {
+		m.onRows()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.down {
 		return nil, errors.New("clickhouse is down")
 	}
-	return m.pick(window, steps), nil
+	return m.pick(window, steps, at), nil
 }
 
-func (m *memAccess) StepIDs(_ context.Context, window string, steps []string) ([]string, error) {
+func (m *memAccess) StepIDs(_ context.Context, window string, steps []string, at time.Time) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.down {
@@ -168,7 +178,7 @@ func (m *memAccess) StepIDs(_ context.Context, window string, steps []string) ([
 	}
 	var out []string
 	seen := map[string]bool{}
-	for _, r := range m.pick(window, steps) {
+	for _, r := range m.pick(window, steps, at) {
 		if !seen[r.StepID] {
 			seen[r.StepID] = true
 			out = append(out, r.StepID)
@@ -177,11 +187,11 @@ func (m *memAccess) StepIDs(_ context.Context, window string, steps []string) ([
 	return out, nil
 }
 
-func (m *memAccess) References(_ context.Context, window string, want []CaptureRef) ([]CaptureRow, error) {
+func (m *memAccess) References(_ context.Context, window string, want []CaptureRef, at time.Time) ([]CaptureRow, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []CaptureRow
-	for _, r := range m.pick(window, nil) {
+	for _, r := range m.pick(window, nil, at) {
 		for _, w := range want {
 			if r.Note == "" && r.SubjectHash == w.SubjectHash && r.MsgHash == w.MsgHash {
 				out = append(out, r)
@@ -257,6 +267,7 @@ type capFix struct {
 	win   *CaptureWindows
 	k     client.Client
 	store *memAccess
+	cat   *Catalog
 	notes *recNotes
 	steps *fakeSteps
 	clock *capClock
@@ -281,7 +292,7 @@ func newCapFix(t *testing.T) *capFix {
 	auth := &Auth{codec: Codec{Key: []byte("0123456789abcdef0123456789abcdef")}, ttl: time.Hour, Sessions: NewSessionStore(), now: clock.Now}
 	cat := &Catalog{Client: k, Namespace: testNS, Capture: cc}
 	enc, _ := zstd.NewWriter(nil)
-	return &capFix{t: t, srv: NewServer(auth, testSPA, LoginOptions{}, cat), auth: auth, cc: cc, win: win, k: k, store: store, notes: notes, steps: steps, clock: clock, keys: keys, enc: enc}
+	return &capFix{t: t, srv: NewServer(auth, testSPA, LoginOptions{}, cat), cat: cat, auth: auth, cc: cc, win: win, k: k, store: store, notes: notes, steps: steps, clock: clock, keys: keys, enc: enc}
 }
 
 // admin returns an admin session whose last fresh sign-in is at the fixture's clock now.
@@ -600,6 +611,41 @@ func TestStartRefusesAnErasedPerson(t *testing.T) {
 	ws := f.req("GET", "/api/capture/windows", ck, nil)
 	if !strings.Contains(ws.Body.String(), `"erased":[{"value":"dev.042@corp.example","at":"2026-12-01T09:00:00Z","by":"sec.lead@corp.example"}]`) {
 		t.Fatalf("%s", ws.Body)
+	}
+}
+
+// #791: the overview says that an erasure was started and not finished (read-only), and says nothing for a finished one.
+func TestOverviewFlagsAnUnfinishedErasure(t *testing.T) {
+	f := newCapFix(t)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	f.cc.Erased = func(context.Context) ([]ErasedPerson, error) {
+		return []ErasedPerson{{SubjectHash: "aaaa0000aaaa0000aaaa0000aaaa0000", Actor: "sec.lead@corp.example", At: at, Unfinished: true},
+			{SubjectHash: "bbbb0000bbbb0000bbbb0000bbbb0000", Actor: "sec.lead@corp.example", At: at}}, nil
+	}
+	ck, _ := f.admin()
+	r := f.req("GET", "/api/capture", ck, nil)
+	if !strings.Contains(r.Body.String(), `"erased":[{"at":"2026-12-01T09:00:00Z","by":"sec.lead@corp.example","unfinished":true},{"at":"2026-12-01T09:00:00Z","by":"sec.lead@corp.example"}]`) {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if strings.Contains(r.Body.String(), "aaaa0000") {
+		t.Fatal("the overview shows a subject hash")
+	}
+}
+
+// capture.maxItemBytes (1Ki to 8Mi) is the size at which the gateway cuts a text. The overview says it in KB, and the start form's sentence is
+// built from that number.
+func TestTheOverviewSaysTheRealItemSize(t *testing.T) {
+	for _, tc := range []struct {
+		bytes int64
+		kb    float64
+	}{{0, 256}, {1 << 10, 1}, {256 << 10, 256}, {8 << 20, 8192}, {1536, 1.5}} {
+		f := newCapFix(t)
+		f.win.Settings.MaxItemBytes = tc.bytes
+		ck, _ := f.admin()
+		r := f.req("GET", "/api/capture", ck, nil)
+		if want := fmt.Sprintf(`"maxItemKB":%v,`, tc.kb); r.Code != 200 || !strings.Contains(r.Body.String(), want) {
+			t.Fatalf("maxItemBytes %d: want %s in %d %s", tc.bytes, want, r.Code, r.Body)
+		}
 	}
 }
 
@@ -925,6 +971,7 @@ func TestDownloadLimitsOfAFile(t *testing.T) {
 
 func TestBulkLimitIsPerAdminAcrossSessionsAndParallelRequests(t *testing.T) {
 	f := newCapFix(t)
+	f.cc.ContentBuilds = 1000 // this test is about the hourly limit; the limit of builds at once has its own test
 	w := f.start()
 	f.content(w, 201)
 	a1, _ := f.adminAgo(0, "admin@example.com")
@@ -1099,6 +1146,56 @@ func TestPasswordStepLimitsWrongAttempts(t *testing.T) {
 	}
 	if ok, _, _ := p.Verify(t.Context(), strings.Repeat("x", 300)); ok {
 		t.Fatal("a 300-character password")
+	}
+}
+
+// Each wrong password of the capture password step is a refusal record (area console-sign-in, reason wrong-password), like the other
+// sign-in refusals; a try inside the lock-out is recorded too. No record holds the password.
+func TestEachWrongPasswordOfTheCaptureStepIsARefusalRecord(t *testing.T) {
+	f := newCapFix(t)
+	f.cc.Password = &PasswordStep{Check: func(_ context.Context, pw string) (bool, error) { return pw == "right-password", nil }, Now: f.clock.Now}
+	var mu sync.Mutex
+	var got []map[string]string
+	f.cat.Refusals = &refusal.Recorder{Send: func(rec *logspb.LogRecord) {
+		m := map[string]string{}
+		for _, kv := range rec.Attributes {
+			m[kv.Key] = kv.Value.GetStringValue()
+		}
+		mu.Lock()
+		got = append(got, m)
+		mu.Unlock()
+	}}
+	ck, _ := f.adminAgo(time.Hour, BootstrapEmail)
+	try := func(pw string) int {
+		return f.req("POST", "/api/capture/password", ck, map[string]string{"password": pw}).Code
+	}
+	for i := 0; i < 3; i++ {
+		if c := try("canary-pw-" + strconv.Itoa(i)); c != http.StatusForbidden {
+			t.Fatalf("wrong try %d: %d", i, c)
+		}
+	}
+	mu.Lock()
+	if len(got) != 3 {
+		t.Fatalf("%d refusal records for 3 wrong passwords: %v", len(got), got)
+	}
+	for _, m := range got {
+		if m["ambit.refusal.area"] != refusal.ConsoleSignIn || m["ambit.refusal"] != "wrong-password" || m["ambit.refusal.status"] != "403" || m["ambit.actor"] != BootstrapEmail {
+			t.Fatalf("record %v", m)
+		}
+	}
+	mu.Unlock()
+	try("canary-pw-3")
+	try("canary-pw-4")
+	if c := try("canary-pw-5"); c != http.StatusTooManyRequests { // the sixth try inside 5 minutes is limited, and recorded
+		t.Fatalf("sixth try: %d", c)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 6 || got[5]["ambit.refusal"] != "password-step-limit" || got[5]["ambit.refusal.status"] != "429" {
+		t.Fatalf("%d records, last %v", len(got), got[len(got)-1])
+	}
+	if b, _ := json.Marshal(got); strings.Contains(string(b), "canary-pw-") || strings.Contains(string(b), "right-password") {
+		t.Fatalf("a record holds a password: %s", b)
 	}
 }
 
@@ -1285,8 +1382,8 @@ type racyStore struct {
 	between func()
 }
 
-func (r racyStore) Count(ctx context.Context, window string, steps []string) (CaptureCount, error) {
-	c, err := r.memAccess.Count(ctx, window, steps)
+func (r racyStore) Count(ctx context.Context, window string, steps []string, at time.Time) (CaptureCount, error) {
+	c, err := r.memAccess.Count(ctx, window, steps, at)
 	if r.between != nil {
 		r.between()
 	}
@@ -1462,6 +1559,284 @@ func TestAFileThatChangesAfterItsRecordIsNotWhole(t *testing.T) {
 	}
 }
 
+// The text of a step changes after the record, and the new text has the same length: a file of the same size and another hash would be whole
+// but would not be the file of the record. The second pass compares each line with the first pass, so the line is not sent and the
+// connection ends.
+func TestAFileOfTheSameLengthWithAChangedLineIsNotSent(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 3)
+	f.store.onInsert = func(a CaptureAccess) {
+		if a.Action == "download" {
+			n := len(f.store.rows)
+			f.seal(w, spanID(1), capture.PartAnswer, 0, "", "answer 7 for [email masked]") // "answer 1 for ..." has the same length
+			f.store.rows[1] = f.store.rows[n]
+			f.store.rows = f.store.rows[:n]
+		}
+	}
+	ck, _ := f.admin()
+	r := f.req("POST", "/api/capture/windows/"+w+"/download", ck, xCase)
+	rec := f.store.records_("download")
+	if len(rec) != 1 {
+		t.Fatalf("%d records", len(rec))
+	}
+	n, _ := strconv.Atoi(r.Header().Get("Content-Length"))
+	if n == 0 || r.Body.Len() >= n {
+		t.Fatalf("announced %s, sent %d: the client holds a whole file that the record does not describe", r.Header().Get("Content-Length"), r.Body.Len())
+	}
+	if sum := sha256.Sum256(r.Body.Bytes()); hex.EncodeToString(sum[:]) == rec[0].FileSHA256 {
+		t.Fatal("a file with the hash of the record was sent although a line changed")
+	}
+}
+
+// Both passes of a download measure the retention at one time. A row that passes its retention between the two passes does not change the
+// file: it is whole and has the hash of the record. (With the clock of the database in each pass, the second pass would miss the row.)
+func TestBothPassesOfADownloadUseOneTimeForTheRetention(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 3)
+	f.store.onInsert = func(a CaptureAccess) {
+		if a.Action == "download" {
+			f.clock.add(8 * 24 * time.Hour) // every row is past its retention (7 days) from now on
+		}
+	}
+	ck, _ := f.admin()
+	r := f.req("POST", "/api/capture/windows/"+w+"/download", ck, xCase)
+	rec := f.store.records_("download")
+	if r.Code != 200 || len(rec) != 1 {
+		t.Fatalf("%d, %d records", r.Code, len(rec))
+	}
+	if n, _ := strconv.Atoi(r.Header().Get("Content-Length")); n == 0 || r.Body.Len() != n {
+		t.Fatalf("announced %s, sent %d", r.Header().Get("Content-Length"), r.Body.Len())
+	}
+	if sum := sha256.Sum256(r.Body.Bytes()); hex.EncodeToString(sum[:]) != rec[0].FileSHA256 {
+		t.Fatal("the file is not the one of the record")
+	}
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	if len(f.store.ats) != 1 {
+		t.Fatalf("the reads used %d different times for the retention: %v", len(f.store.ats), f.store.ats)
+	}
+}
+
+// At most ContentBuilds builds run at once. A request that finds every place taken is answered 503 with Retry-After, before anything is
+// read or recorded; when a build ends, the next request works.
+func TestOnlyTwoContentBuildsRunAtOnce(t *testing.T) {
+	f := newCapFix(t)
+	f.cc.ContentBuilds = 2
+	w := f.start()
+	f.seal(w, spanID(0), capture.PartResult, 0, "", strings.Repeat("a", 1<<20))
+	ck, _ := f.admin()
+	entered, release := make(chan struct{}, 3), make(chan struct{})
+	f.store.onRows = func() {
+		entered <- struct{}{}
+		<-release
+	}
+	codes := make(chan int, 2)
+	for i := 0; i < 2; i++ {
+		go func() { codes <- f.req("POST", contentPath(w, spanID(0)), ck, xCase).Code }()
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("two builds did not start")
+		}
+	}
+	r := f.req("POST", contentPath(w, spanID(0)), ck, xCase)
+	if r.Code != http.StatusServiceUnavailable || r.Header().Get("Retry-After") == "" || !strings.Contains(r.Body.String(), `"code":"busy"`) {
+		t.Fatalf("third request: %d %v %s", r.Code, r.Header(), r.Body)
+	}
+	if len(f.store.records_("view")) != 0 {
+		t.Fatal("a request that was refused as busy wrote a record, or a build recorded before it read")
+	}
+	if got := f.cc.limits.left("admin@example.com", 200, f.clock.Now()); got != 198 { // the two builds that run hold one item each; the refused request holds none
+		t.Fatalf("the refused request used items: %d left, want 198", got)
+	}
+	f.store.onRows = nil
+	close(release)
+	for i := 0; i < 2; i++ {
+		if c := <-codes; c != 200 {
+			t.Fatalf("a build that held its place answered %d", c)
+		}
+	}
+	if r := f.req("POST", contentPath(w, spanID(0)), ck, xCase); r.Code != 200 {
+		t.Fatalf("after the builds ended: %d %s", r.Code, r.Body)
+	}
+}
+
+// A download keeps its place until its file is sent, and gives it back when it is done (also when the client leaves).
+func TestADownloadKeepsItsPlaceUntilItIsSent(t *testing.T) {
+	f := newCapFix(t)
+	f.cc.ContentBuilds = 1
+	w := f.start()
+	f.content(w, 2)
+	ck, _ := f.admin()
+	gone := &goneWriter{h: http.Header{}}
+	f.srv.ServeHTTP(gone, postCase("/api/capture/windows/"+w+"/download", ck))
+	if f.cc.building != 0 {
+		t.Fatalf("%d builds still hold a place after the download", f.cc.building)
+	}
+	if r := f.req("POST", "/api/capture/windows/"+w+"/download", ck, xCase); r.Code != 200 {
+		t.Fatalf("the next download: %d %s", r.Code, r.Body)
+	}
+	if f.cc.building != 0 {
+		t.Fatalf("%d builds still hold a place", f.cc.building)
+	}
+}
+
+// blockWriter holds the first write of the body until release is closed, like a client that reads slowly.
+type blockWriter struct {
+	h       http.Header
+	code    int
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockWriter) Header() http.Header  { return b.h }
+func (b *blockWriter) WriteHeader(code int) { b.code = code }
+func (b *blockWriter) Write(p []byte) (int, error) {
+	b.once.Do(func() { close(b.started) })
+	<-b.release
+	return len(p), nil
+}
+
+// While a download is being written to a slow client it keeps its place: another request is answered 503 and writes no record. When the
+// write ends, the next request works.
+func TestADownloadThatIsBeingWrittenKeepsItsPlace(t *testing.T) {
+	f := newCapFix(t)
+	f.cc.ContentBuilds = 1
+	w := f.start()
+	f.content(w, 2)
+	ck, _ := f.admin()
+	bw := &blockWriter{h: http.Header{}, started: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan struct{})
+	go func() { f.srv.ServeHTTP(bw, postCase("/api/capture/windows/"+w+"/download", ck)); close(done) }()
+	select {
+	case <-bw.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the download did not start to write")
+	}
+	records := len(f.store.records_("download"))
+	r := f.req("POST", contentPath(w, spanID(0)), ck, xCase)
+	if r.Code != http.StatusServiceUnavailable || r.Header().Get("Retry-After") == "" || len(f.store.records_("view")) != 0 || len(f.store.records_("download")) != records {
+		t.Fatalf("a request while a download is written: %d %v, %d views", r.Code, r.Header(), len(f.store.records_("view")))
+	}
+	close(bw.release)
+	<-done
+	if r := f.req("POST", contentPath(w, spanID(0)), ck, xCase); r.Code != 200 {
+		t.Fatalf("after the download: %d %s", r.Code, r.Body)
+	}
+}
+
+// deadlineWriter records the write deadlines that an answer sets (http.ResponseController finds SetWriteDeadline).
+type deadlineWriter struct {
+	http.ResponseWriter
+	deadlines []time.Time
+}
+
+func (d *deadlineWriter) SetWriteDeadline(t time.Time) error {
+	d.deadlines = append(d.deadlines, t)
+	return nil
+}
+
+// One answer has one deadline from its start: a write late in the answer never gets a deadline after the end, so a client that reads a
+// little at a time cannot keep its build place for longer than the total.
+func TestAnAnswerOfContentHasOneTotalDeadline(t *testing.T) {
+	start := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	now := start
+	dw := &deadlineWriter{ResponseWriter: httptest.NewRecorder()}
+	end := start.Add(downloadAnswerTimeout)
+	sw := &slowClientWriter{ResponseWriter: dw, rc: http.NewResponseController(dw), end: end, now: func() time.Time { return now }}
+	for _, at := range []time.Duration{0, 4 * time.Minute, 20 * time.Minute, 29*time.Minute + 59*time.Second, 40 * time.Minute} {
+		now = start.Add(at)
+		if _, err := sw.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		if got := dw.deadlines[len(dw.deadlines)-1]; got.After(end) {
+			t.Fatalf("a write at +%v has the deadline %v, after the end %v", at, got, end)
+		}
+	}
+	if first, last := dw.deadlines[0], dw.deadlines[len(dw.deadlines)-1]; !first.Equal(start.Add(contentWriteTimeout)) || !last.Equal(end) {
+		t.Fatalf("the first deadline is %v and the last %v", first, last)
+	}
+	if viewAnswerTimeout >= downloadAnswerTimeout {
+		t.Fatal("a view may not take as long as a download")
+	}
+}
+
+// One build at a time from capture.maxItemBytes of 2Mi (two builds of 2Mi parts need as much memory as one of 4Mi), two below it; a set
+// number wins.
+func TestTheNumberOfContentBuildsFollowsTheItemSize(t *testing.T) {
+	f := newCapFix(t)
+	for _, tc := range []struct {
+		item int64
+		set  int
+		want int
+	}{{0, 0, 2}, {256 << 10, 0, 2}, {2<<20 - 1, 0, 2}, {2 << 20, 0, 1}, {8 << 20, 0, 1}, {8 << 20, 3, 3}} {
+		f.win.Settings.MaxItemBytes, f.cc.ContentBuilds = tc.item, tc.set
+		if got := f.cc.builds(); got != tc.want {
+			t.Errorf("maxItemBytes %d, set %d: %d builds, want %d", tc.item, tc.set, got, tc.want)
+		}
+	}
+}
+
+// The largest step (five parts, each as large as capture.maxItemBytes allows, 8 MiB) is the figure of docs/performance.md. The heap that a
+// view of it needs (the texts opened, then the answer encoded) stays under largestStepMB; two such builds at once would not fit the 128Mi of
+// the console, which is why a console with maxItemBytes of 4Mi or more allows one build at a time.
+const largestStepMB = 130
+
+func TestTheLargestStepStaysUnderItsFigure(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	rng := rand.New(rand.NewSource(3))
+	for _, part := range []string{capture.PartPrompt, capture.PartAnswer, capture.PartToolCalls, capture.PartArguments, capture.PartResult} {
+		b := make([]byte, 8<<20)
+		for i := range b {
+			b[i] = byte('a' + rng.Intn(26))
+		}
+		f.seal(w, spanID(0), part, 0, "", string(b))
+	}
+	ck, _ := f.admin()
+	r := postCase(contentPath(w, spanID(0)), ck)
+	dw := &discardWriter{h: http.Header{}}
+	old := debug.SetGCPercent(5)
+	defer debug.SetGCPercent(old)
+	goruntime.GC()
+	var base goruntime.MemStats
+	goruntime.ReadMemStats(&base)
+	var peak atomic.Uint64
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		var m goruntime.MemStats
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			goruntime.ReadMemStats(&m)
+			if m.HeapInuse > peak.Load() {
+				peak.Store(m.HeapInuse)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	f.srv.ServeHTTP(dw, r)
+	close(stop)
+	<-done
+	grown := int64(peak.Load()) - int64(base.HeapInuse)
+	t.Logf("the largest step: status %d, answer %d MB, heap grew %d MB", dw.code, dw.n>>20, grown>>20)
+	if dw.code != 200 || dw.n < 40<<20 {
+		t.Fatalf("status %d, %d bytes", dw.code, dw.n)
+	}
+	if grown > largestStepMB<<20 {
+		t.Fatalf("the heap grew by %d MB for the largest step; docs/performance.md says %d MB", grown>>20, largestStepMB)
+	}
+}
+
 // A client that goes away ends the build: the request returns, and nothing waits for a reader that is gone.
 func TestAClientThatLeavesEndsTheBuild(t *testing.T) {
 	f := newCapFix(t)
@@ -1540,5 +1915,62 @@ func TestOnlyAPostWithTheCaseInTheBodyReadsContent(t *testing.T) {
 	r := f.req("POST", "/api/capture/windows/"+w+"/download", ck, xCase)
 	if r.Code != 200 || r.Header().Get("Accept-Ranges") != "none" {
 		t.Fatalf("%d, Accept-Ranges %q", r.Code, r.Header().Get("Accept-Ranges"))
+	}
+}
+
+// A body of more than 16 KiB, or with a key that is not known, is refused with 400 bad-request before anything is read: no record is written.
+func TestAnOversizedOrUnknownBodyIsRefusedWithoutARecord(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 2)
+	ck, _ := f.admin()
+	before := len(f.store.records)
+	for _, path := range []string{"/api/capture/windows/" + w + "/download", contentPath(w, spanID(0))} {
+		for name, body := range map[string]map[string]any{
+			"a body over 16 KiB": {"case": strings.Repeat("x", 17<<10)},
+			"an unknown key":     {"case": "x", "sesion": "agent-run/x/2026-12-07T09:00:00Z"},
+		} {
+			r := f.req("POST", path, ck, body)
+			if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), `"code":"bad-request"`) || strings.Contains(r.Body.String(), "answer") {
+				t.Fatalf("%s, %s: %d %s", name, path, r.Code, r.Body)
+			}
+		}
+		// One valid value followed by spaces up to more than 16 KiB, and one valid value followed by a second value, are refused too.
+		for name, raw := range map[string]string{"a valid body and 17 KiB of spaces": `{"case":"x"}` + strings.Repeat(" ", 17<<10), "two values": `{"case":"x"}{"case":"y"}`} {
+			rq := httptest.NewRequest("POST", path, strings.NewReader(raw))
+			rq.Header.Set("Content-Type", "application/json")
+			rq.AddCookie(ck)
+			rec := httptest.NewRecorder()
+			f.srv.ServeHTTP(rec, rq)
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"bad-request"`) {
+				t.Fatalf("%s, %s: %d %s", name, path, rec.Code, rec.Body)
+			}
+		}
+	}
+	if n := len(f.store.records); n != before {
+		t.Fatalf("%d records were written by refused requests", n-before)
+	}
+	if n := len(f.store.records_("download")) + len(f.store.records_("view")); n != 0 {
+		t.Fatalf("%d view or download records", n)
+	}
+}
+
+// The 405 answer to a GET or HEAD of the content and download paths is not cached, and writes no record.
+func TestTheAnswerToAGetOfContentIsNotCached(t *testing.T) {
+	f := newCapFix(t)
+	w := f.start()
+	f.content(w, 1)
+	ck, _ := f.admin()
+	before := len(f.store.records)
+	for _, path := range []string{"/api/capture/windows/" + w + "/download", contentPath(w, spanID(0))} {
+		for _, method := range []string{"GET", "HEAD"} {
+			r := f.req(method, path, ck, nil)
+			if r.Code != http.StatusMethodNotAllowed || r.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("%s %s: %d, Cache-Control %q", method, path, r.Code, r.Header().Get("Cache-Control"))
+			}
+		}
+	}
+	if n := len(f.store.records); n != before {
+		t.Fatalf("%d records were written by refused requests", n-before)
 	}
 }

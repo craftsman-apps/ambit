@@ -1323,7 +1323,7 @@ TH_PIN="PIN=[
   ('rbac.authorization.k8s.io','rolebindings,roles','create,delete,get,list,patch,update,watch'),
   ('toolhive.stacklok.dev','*','get,list,update'),
   ('toolhive.stacklok.dev','embeddingservers,mcpauthzconfigs,mcpexternalauthconfigs,mcpgroups,mcpoidcconfigs,mcpregistries,mcpremoteproxies,mcpservers,mcptoolconfigs,mcpwebhookconfigs,virtualmcpservers','create,delete,get,list,patch,update,watch'),
-  ('toolhive.stacklok.dev','embeddingservers/finalizers,mcpauthzconfigs/finalizers,mcpexternalauthconfigs/finalizers,mcpgroups/finalizers,mcpoidcconfigs/finalizers,mcpregistries/finalizers,mcpservers/finalizers,mcptelemetryconfigs/finalizers,mcptoolconfigs/finalizers,mcpwebhookconfigs/finalizers','update'),
+  ('toolhive.stacklok.dev','embeddingservers/finalizers,mcpauthzconfigs/finalizers,mcpexternalauthconfigs/finalizers,mcpgroups/finalizers,mcpoidcconfigs/finalizers,mcpregistries/finalizers,mcpremoteproxies/finalizers,mcpservers/finalizers,mcptelemetryconfigs/finalizers,mcptoolconfigs/finalizers,mcpwebhookconfigs/finalizers,virtualmcpservers/finalizers','update'),
   ('toolhive.stacklok.dev','embeddingservers/status,mcpauthzconfigs/status,mcpexternalauthconfigs/status,mcpgroups/status,mcpoidcconfigs/status,mcpregistries/status,mcpremoteproxies/status,mcpserverentries/status,mcpservers/status,mcptelemetryconfigs/status,mcptoolconfigs/status,mcpwebhookconfigs/status,virtualmcpservers/status','get,patch,update'),
   ('toolhive.stacklok.dev','mcpserverentries,virtualmcpcompositetooldefinitions','get,list,watch'),
   ('toolhive.stacklok.dev','mcptelemetryconfigs','get,list,patch,update,watch'),

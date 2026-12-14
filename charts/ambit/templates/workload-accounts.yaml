@@ -255,12 +255,16 @@ internal/identity compares them) and the names that the values give. "@" in $isO
 {{- $ownNames := concat (list "ambit-console-keys" "ambit-initial-admin" "ambit-clickhouse" "ambit-router-credentials" "ambit-dex-config" "kgateway-xds-cert" "ambit-session-key" "ambit-public-session-key") (without (splitList "," (include "ambit.ownSecrets" .)) "") }}
 {{- $ownPrefixes := list "ambit-capture-" "ambit-conn-" "ambit-llm-" "ambit-key-" "ambit-sso-" "sh.helm.release.v1." }}
 {{- $isOwn := "(@ in variables.ownNames || variables.ownPrefixes.exists(p, @.startsWith(p)))" }}
-# 5. The account of an MCP server proxy (ToolHive: <server>-proxy-runner) creates the StatefulSet of its own MCP server and the
-# two Services in front of it, and attaches to the pods of that StatefulSet, and does nothing else. It may create, change or
+# 5. The account of an MCP server proxy (ToolHive: <server>-proxy-runner) changes the StatefulSet of its own MCP server and the
+# two Services in front of it, and attaches to the pods of that StatefulSet, and does nothing else. Since ToolHive 0.79 the operator
+# makes the StatefulSet first, with 0 replicas and the pod template that the proxy will apply (that template can name Secrets and
+# volumes), and the two Services; no pod runs until the proxy patches the StatefulSet, and that patch is what this policy and policy 6
+# check. The Role of the proxy only lets it patch them (and delete the Services); before, the proxy made them. The policy keeps the
+# rules for create as well, so it holds whatever Role a ToolHive release gives its proxy. The account may create, change or
 # delete only the StatefulSet named <server>, which has to run as <server>-sa, have no PersistentVolumeClaim (a volume, a volume
 # claim template or a generic ephemeral volume), and carry only the pod labels app=<server> and toolhive* and the two pod
 # annotations that ToolHive sets. It may create, change or delete only the Services mcp-<server> and mcp-<server>-headless
-# (ToolHive v0.51.4 names; the operator makes the proxy's own Service, mcp-<server>-proxy), which select app=<server>, are of type
+# (ToolHive v0.79 names; the operator makes the proxy's own Service, mcp-<server>-proxy), which select app=<server>, are of type
 # ClusterIP (or NodePort, which ToolHive uses for a host port) and have no externalIPs. ToolHive makes each of these two Services
 # with the StatefulSet as its owner; a Service that another object owns is not touched. The operator's own account is never taken
 # for a proxy account, also when its name ends in -proxy-runner. The proxy of a server whose name ends in -proxy or -headless may

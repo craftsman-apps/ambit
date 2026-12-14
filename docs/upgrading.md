@@ -112,6 +112,25 @@ v1.6.2) and the agentgateway CRDs v1.8.1 (was v1.7.0). The gateway pod restarts 
 The upgrade was tested from the 0.8.0 tree with two gateway replicas under steady MCP traffic (`test/upgrade.sh agentgateway v1.8.1`): 126 MCP `initialize` requests during the upgrade, none failed, and the rollback left a working install. Apply the
 agentgateway CRDs of 0.8.0 again, and leave the Gateway API CRDs at v1.7.0: Gateway API's own admission policy refuses a downgrade of its CRDs, and v1.7.0 works with agentgateway v1.7.0.
 
+## To the release with ToolHive 0.79.1 (0.8.1)
+
+Upgrade the dependency CRDs first, then `ambit-crds`, then `ambit`, as always; `ambit upgrade` does all three in this order. If you apply the CRDs yourself
+(`kubectl apply --server-side --force-conflicts -f deploy/crds/`), do that step first: this release needs the ToolHive CRDs 0.79.1 (was 0.51.4). The `MCPServer` CRD
+(`toolhive.stacklok.dev/v1beta1`) only gains the optional field `spec.instructions`; the served versions are the same. No value changes and no Secret changes. The ToolHive
+operator pod restarts once, and so does the proxy pod of every MCP server that runs from an image.
+
+- **The operator makes the StatefulSet and the Services of an MCP server.** Before, the proxy of the server made them. Now the operator makes the StatefulSet (without replicas at first)
+  and the Services `mcp-<server>` and `mcp-<server>-headless`, and the proxy then fills in the pod template. The objects of a server that runs before the upgrade keep their owners and are not made again.
+- **The operator refuses to change a workload that it does not own.** If a StatefulSet or Service with the name of an `MCPServer`'s child exists and has another owner (or none), the `MCPServer`
+  has the phase `Failed` with the reason `ResourceNotOwned`. Delete the object that is in the way; the operator then makes its own. Do not let a GitOps tool delete or take over the StatefulSets and Services
+  that the operator makes (they carry an owner reference to the `MCPServer`).
+- **The proxy has a narrower Role.** The account `<server>-proxy-runner` may now only get, watch and patch its own StatefulSet, get, patch and delete its two Services, read pods, and attach to the pod `<server>-0`.
+  It can no longer create objects, read pod logs or read ConfigMaps. Ambit's admission policies `ambit-mcpserver-proxy-accounts` and `ambit-mcpserver-secrets` apply to the proxy's patches as before.
+- **Open MCP sessions of an image server end** when its proxy pod restarts (a few seconds; HTTP 404 or the error "Session not found"); the client starts a new session. A request that arrives while the proxy is replaced can fail once (HTTP 500).
+- **Rollback.** `helm rollback` to 0.8.0 brings back ToolHive 0.51.4; apply the 0.8.0 ToolHive CRDs again first. The servers that ran before the upgrade keep working after the rollback.
+
+The upgrade was tested from the tree with ToolHive 0.51.4 with two stdio servers and one streamable-http server running (`test/upgrade.sh toolhive 0.79.1`): every `MCPServer` stayed `Ready` (none was `Failed`), their StatefulSets and Services kept their owners, 162 `initialize` requests during the upgrade gave one HTTP 500, and an MCP session that was open before the upgrade ended, as described above. The rollback left a working install.
+
 ## To the release with the admin proxy of OAuth sign-in (0.8.1)
 
 This applies only when OAuth sign-in (`oauth.enabled`, experimental) is on. No value and no Secret changes, and the database is not

@@ -91,7 +91,7 @@ form does not offer them):
   Ambit components takes from the subcharts (agentgateway and the ToolHive operator), and every Secret that a `Model`, one of its
   `additionalEndpoints` or a `Connection` points to. Approving such a request is refused (field
   `env`), and a `Server` that names one is not started: its `Ready` condition says `SecretRefused`. Copy the value into a Secret with
-  another name and use that one.
+  another name and use that one. To change the value of one of Ambit's own Secrets, see [Rotate Ambit's own Secrets](install.md#rotate-ambits-own-secrets).
 - `args` are passed to the container after the image's own command. At most 32.
 
 To list the tools of the server and to bind the Connection to it, set the Connection's `serverURL` to the address of

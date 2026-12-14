@@ -96,7 +96,7 @@ Each part runs on its own runner and its own kind cluster. Measured in the merge
 | b | 8 fallback | 15 (16) | 15 (16) |
 | c | 10 keys 9 compress sa | 16 (17) | 16 (17) |
 | d | 12 ext savings evidence | 13 (15) | 13 (15) |
-| e | 4a 4b 4c 4d 5 6 7 guard fd platforms | 17 (18) | 17 (18) |
+| e | 4a 4b 4c 4d 5 6 7 guard fd platforms rotate | 17 (18) | 18 (19) |
 | f | agents agentconn | 17 (18) | 17 (18) |
 | g | oauth | 32 (35) | removed |
 | g1 | oauth1: checks 1 to 10, 12, 14, 17, 18 | | 12 |

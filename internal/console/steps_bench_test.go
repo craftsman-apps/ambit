@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -95,6 +96,15 @@ func waitForMerges(t *testing.T, a *Audit) {
 			idle = 0
 		}
 	}
+}
+
+// serverMemory is the MemoryTracking of the whole ClickHouse server (system.metrics): the memory that its limit counts. It is 0 when it cannot be read.
+func serverMemory(ctx context.Context, a *Audit) uint64 {
+	var v uint64
+	if err := a.DB.QueryRowContext(ctx, "SELECT toUInt64(value) FROM system.metrics WHERE metric = 'MemoryTracking'").Scan(&v); err != nil {
+		return 0
+	}
+	return v
 }
 
 func medianOf(d []time.Duration) time.Duration {
@@ -206,34 +216,62 @@ func TestSessionsQueryCost(t *testing.T) {
 		t.Logf("%s: %d rows", stepsTable, rows)
 	}
 	benchStart := time.Now().Add(-2 * time.Second)
+	t.Logf("MEMORY the server holds %d bytes (MemoryTracking) when the queries start, with the seed merged and no query running", serverMemory(ctx, a))
 	mux := stepsMux(a)
 	// The queries that a request runs (a list: the list query, for provider, server and tool also the detail query, and the query of the card
 	// fields; a replay: one) are found again in system.query_log by the time they ended: it is inside the time of the request. A request that
 	// fails runs fewer queries, and the others keep their own.
+	// base and peak are the MemoryTracking of the whole server (system.metrics: the caches, the code, the merges and every query that runs) before
+	// the request and the highest value seen while it ran (a sample every 50 ms). A query that ClickHouse stops at its total memory limit
+	// (issue 816) has little memory of its own: the baseline says what the rest of the server held.
 	type window struct {
-		name     string
-		from, to time.Time
+		name       string
+		from, to   time.Time
+		base, peak uint64
 	}
 	var windows []window
-	timed := func(name string, f func()) {
+	stopped := 0 // requests that did not answer 200
+	track := func(name string, f func()) {
+		base := serverMemory(ctx, a)
+		stop, peak := make(chan struct{}), make(chan uint64)
+		go func() {
+			hi := base
+			for tick := time.NewTicker(50 * time.Millisecond); ; {
+				select {
+				case <-tick.C:
+					hi = max(hi, serverMemory(ctx, a))
+				case <-stop:
+					tick.Stop()
+					peak <- hi
+					return
+				}
+			}
+		}()
 		t0 := time.Now()
 		f()
-		windows = append(windows, window{name, t0, time.Now()})
+		end := time.Now()
+		close(stop)
+		windows = append(windows, window{name, t0, end, base, <-peak})
 	}
-	get := func(path, comment string) (time.Duration, int) {
-		defer func(t0 time.Time) { windows = append(windows, window{comment, t0, time.Now()}) }(time.Now())
-		r := httptest.NewRequest("GET", path, nil)
-		rec := httptest.NewRecorder()
-		t0 := time.Now()
-		mux.ServeHTTP(rec, r)
-		if rec.Code != http.StatusOK {
-			t.Errorf("%s: %d %s", path, rec.Code, rec.Body) // the other cases are measured all the same
-			return time.Hour, 0
-		}
-		if strings.Contains(rec.Body.String(), `"cardFieldsMissing":true`) {
-			t.Errorf("RESULT %s: the card fields were not read (the page query failed or ran over %d s)", path, sessionsPageSeconds)
-		}
-		return time.Since(t0), rec.Body.Len()
+	timed := track
+	get := func(path, comment string) (d time.Duration, n int) {
+		track(comment, func() {
+			r := httptest.NewRequest("GET", path, nil)
+			rec := httptest.NewRecorder()
+			t0 := time.Now()
+			mux.ServeHTTP(rec, r)
+			if rec.Code != http.StatusOK {
+				stopped++
+				t.Errorf("%s: %d %s (MemoryTracking of the server just after: %d bytes)", path, rec.Code, rec.Body, serverMemory(ctx, a)) // the other cases are measured all the same
+				d, n = time.Hour, 0
+				return
+			}
+			if strings.Contains(rec.Body.String(), `"cardFieldsMissing":true`) {
+				t.Errorf("RESULT %s: the card fields were not read (the page query failed or ran over %d s)", path, sessionsPageSeconds)
+			}
+			d, n = time.Since(t0), rec.Body.Len()
+		})
+		return d, n
 	}
 	type result struct {
 		name  string
@@ -284,6 +322,61 @@ func TestSessionsQueryCost(t *testing.T) {
 			}
 			results = append(results, result{"list 7d by " + by + ", " + c.name, ds, benchList7dOther})
 		}
+	}
+	// Three administrators export the CSV by tool at the same time, and another person opens a list of 24 hours in the meantime (issue 816, part 2).
+	// With 3 slots every export runs its detail queries at once (3 of the 10 connections each, so the three hold 9); with 1 slot (exportSlots, the
+	// default) the second and the third wait. The probe is the time of the list of the other person and the highest memory of the server.
+	for _, slots := range []int{3, 1} {
+		saved := wideExports
+		wideExports = make(exportSlots, slots)
+		var mu sync.Mutex
+		var exportTimes, probeTimes []time.Duration
+		failed := 0
+		timed(fmt.Sprintf("steps-exports-%d-slots", slots), func() {
+			var wg sync.WaitGroup
+			done := make(chan struct{})
+			for i := 0; i < 3; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					rec, t0 := httptest.NewRecorder(), time.Now()
+					mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/sessions?period=7d&by=tool&format=csv", nil))
+					mu.Lock()
+					defer mu.Unlock()
+					exportTimes = append(exportTimes, time.Since(t0))
+					if rec.Code != http.StatusOK {
+						failed++
+					}
+				}()
+			}
+			go func() { wg.Wait(); close(done) }()
+			time.Sleep(500 * time.Millisecond)
+			for probing := true; probing; {
+				select {
+				case <-done:
+					probing = false
+				default:
+					rec, t0 := httptest.NewRecorder(), time.Now()
+					mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/sessions?period=24h&by=person&limit=50", nil))
+					mu.Lock()
+					probeTimes = append(probeTimes, time.Since(t0))
+					if rec.Code != http.StatusOK {
+						failed++
+					}
+					mu.Unlock()
+				}
+			}
+		})
+		w := windows[len(windows)-1]
+		slices.Sort(exportTimes)
+		slices.Sort(probeTimes)
+		if len(probeTimes) == 0 {
+			probeTimes = []time.Duration{0}
+		}
+		t.Logf("EXPORTS %d slots: 3 exports took %v; %d lists of the other person took at most %v (median %v); %d requests did not answer 200; server memory before %d, highest %d",
+			slots, exportTimes, len(probeTimes), probeTimes[len(probeTimes)-1].Round(time.Millisecond), medianOf(probeTimes).Round(time.Millisecond), failed, w.base, w.peak)
+		stopped += failed
+		wideExports = saved
 	}
 	// the session of 6 days is in the list of 7 days with all its steps and its guard records (one call in nine); a list of 24 hours has
 	// the part of it that is in those 24 hours (a session is cut at the period), so the page query of that list reads 24 hours for it
@@ -397,7 +490,7 @@ WHERE type = 'QueryFinish' AND log_comment IN ('ambit-sessions-list', 'ambit-ses
 		}
 		matched++
 		c := windows[i].name + suffix[comment]
-		t.Logf("QUERYLOG %-36s read_rows %9d read_bytes %11d memory %11d", c, rr, rb, mem)
+		t.Logf("QUERYLOG %-36s read_rows %9d read_bytes %11d memory %11d  server before %11d, highest %11d", c, rr, rb, mem, windows[i].base, windows[i].peak)
 		if mem > benchMemoryMax {
 			t.Errorf("QUERYLOG %s: %d bytes of memory, over %d", c, mem, benchMemoryMax)
 		}
@@ -405,6 +498,31 @@ WHERE type = 'QueryFinish' AND log_comment IN ('ambit-sessions-list', 'ambit-ses
 			t.Errorf("QUERYLOG %s: %d bytes of memory, over the %d of design 2.5", c, mem, benchMemoryOther)
 		}
 	}
+	if err := qr.Err(); err != nil {
+		t.Logf("system.query_log: %v", err)
+	}
+	// the queries that ClickHouse stopped at its memory limit (code 241), with the memory of the server before the request and at its highest
+	er, err := a.DB.QueryContext(ctx, `SELECT log_comment, toUnixTimestamp64Micro(event_time_microseconds), memory_usage, query_duration_ms FROM system.query_log
+WHERE type = 'ExceptionWhileProcessing' AND exception_code = 241 AND query LIKE '%`+stepsTable+`%' AND event_time >= toDateTime(`+strconv.FormatInt(benchStart.Unix(), 10)+`) ORDER BY event_time_microseconds`)
+	if err != nil {
+		t.Logf("system.query_log: %v", err)
+		return
+	}
+	defer er.Close()
+	memoryStops := 0
+	for er.Next() {
+		var comment string
+		var at int64
+		var mem, ms uint64
+		_ = er.Scan(&comment, &at, &mem, &ms)
+		memoryStops++
+		name := "(not a request of this test)"
+		if i := slices.IndexFunc(windows, func(w window) bool { return !time.UnixMicro(at).Before(w.from) && !time.UnixMicro(at).After(w.to) }); i >= 0 {
+			name = fmt.Sprintf("%s: server before %d, highest %d", windows[i].name, windows[i].base, windows[i].peak)
+		}
+		t.Logf("STOPPED %s query %s after %d ms, with %d bytes of its own: %s", comment, time.UnixMicro(at).UTC().Format("15:04:05.000"), ms, mem, name)
+	}
+	t.Logf("STOPPED %d requests did not answer 200; ClickHouse stopped %d queries at its total memory limit (code 241) in this run", stopped, memoryStops)
 }
 
 // TestStepsBackfillCost measures the one-time copy on the database that TestSessionsQueryCost seeded (AMBIT_STEPS_BENCH_SEEDED=1): it

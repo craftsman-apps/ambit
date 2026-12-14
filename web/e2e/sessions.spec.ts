@@ -322,7 +322,7 @@ test("tool health: failed, refused and slow shares with a bar and the exact numb
   await expect(files.getByText("Refused", { exact: true })).toBeVisible();
   await expect(page.getByTestId("tool-health-note")).toContainText("75 tool calls to 7 tools, 2 failed. Days are whole UTC days: Last 24 hours is yesterday and today.");
   await expect(page.getByTestId("tool-health-people")).toHaveCount(2);
-  await expect(page.getByTestId("tool-health-people").first()).toHaveAttribute("title", /People or agents .* counted by email .* A call with neither/);
+  await expect(page.getByTestId("tool-health-people").first()).toHaveAttribute("title", /People with .* counted by email .* no agent and no key/);
 });
 
 test("tool health: a row opens the sessions with a failed call to the tool, for the days of the card, and the same sessions are listed", async ({ page }) => {

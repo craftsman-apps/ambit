@@ -74,7 +74,10 @@ servers_gone() {
   local t=$1 re=$2 rest
   wait_for 90 '[[ -z $(sts_left "$re") ]]' && return 0
   rest=$(sts_left "$re") || fail "$t: kubectl could not list the StatefulSets and service accounts"
-  echo "NOTE: $t: ToolHive left these after the servers were deleted, deleting them: $(tr '\n' ' ' <<<"$rest")" >&2
+  echo "NOTE: $t: ToolHive left these after the servers were deleted (issue 939), deleting them: $(tr '\n' ' ' <<<"$rest")" >&2
+  for o in $rest; do  # what the issue asks for: the owners, finalizers and age of the leftover object
+    [[ $o == statefulset.apps/* ]] && { echo "NOTE: $o: $(kubectl -n "$NS" get "$o" -o jsonpath='created {.metadata.creationTimestamp} ownerReferences {.metadata.ownerReferences} finalizers {.metadata.finalizers} ready {.status.readyReplicas}' 2>&1)" >&2; kubectl -n "$NS" get events --field-selector "involvedObject.name=${o#*/}" >&2 || true; }
+  done
   # shellcheck disable=SC2086
   kubectl -n "$NS" delete --ignore-not-found --wait=false $rest >/dev/null
   wait_for 120 '[[ -z $(sts_left "$re") ]]' || { kubectl -n "$NS" get sts,sa >&2 || true; fail "$t: the StatefulSets or service accounts of the deleted servers ($re) are still there"; }

@@ -130,6 +130,15 @@ operator pod restarts once, and so does the proxy pod of every MCP server that r
 
 The upgrade was tested from the tree with ToolHive 0.51.4 with two stdio servers and one streamable-http server running (`test/upgrade.sh toolhive 0.79.1`): every `MCPServer` stayed `Ready` (none was `Failed`), their StatefulSets and Services kept their owners, 162 `initialize` requests during the upgrade gave one HTTP 500, and an MCP session that was open before the upgrade ended, as described above. The rollback left a working install.
 
+## To the release that refuses Secret references in ToolHive objects (0.8.1)
+
+A new admission policy, `ambit-toolhive-secret-refs`, covers Ambit's namespaces (the release namespace, the grants namespace, `agentgateway.rbac.gatewayNamespaces` and the ToolHive operator's `allowedNamespaces`), for every requester. Nothing changes for the objects that Ambit makes: it sets none of the refused fields and uses none of the refused kinds. No value changes.
+
+- **An `MCPServer` may not set** `spec.sessionStorage.passwordRef`, `spec.sessionStorage.tls.caCertSecretRef`, `spec.resourceOverrides.proxyDeployment.imagePullSecrets`, `spec.oidcConfigRef`, `spec.externalAuthConfigRef`, `spec.authServerRef`, `spec.webhookConfigRef` or `spec.telemetryConfigRef`. If you created `MCPServer` objects in Ambit's namespaces yourself with these fields, the policy now refuses changes to them: such an object keeps running, and its metadata may change, but its spec may not until you remove the field. `spec.secrets` is not affected.
+- **These ToolHive kinds may not be created** in Ambit's namespaces: `EmbeddingServer`, `MCPExternalAuthConfig`, `MCPOIDCConfig`, `MCPRegistry`, `MCPRemoteProxy`, `MCPServerEntry`, `MCPTelemetryConfig`, `MCPWebhookConfig` and `VirtualMCPServer`. An object of these kinds that exists before the upgrade keeps running; its metadata may change, but its spec may not. `MCPGroup`, `MCPToolConfig`, `MCPAuthzConfig` and `VirtualMCPCompositeToolDefinition` are not affected.
+- **Argo CD or Flux** that applies such an object to one of these namespaces gets the refusal on the next sync of a change. Run those objects in a namespace that is not one of Ambit's, or remove the refused fields.
+- **Rollback.** `helm rollback` removes the policy.
+
 ## To the release with the admin proxy of OAuth sign-in (0.8.1)
 
 This applies only when OAuth sign-in (`oauth.enabled`, experimental) is on. No value and no Secret changes, and the database is not

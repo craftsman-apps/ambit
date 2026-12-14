@@ -1,9 +1,9 @@
 {{- /*
-Which service accounts Ambit's workloads may run as. Six admission policies (one only with the LLM router, one only with mcp.enabled). "A service account of Ambit's namespaces" is a
+Which service accounts Ambit's workloads may run as, and which Secret references ToolHive objects may have. Seven admission policies (one only with the LLM router, one only with mcp.enabled). "A service account of Ambit's namespaces" is a
 service account that lives in the release namespace, the grants namespace, a namespace of agentgateway.rbac.gatewayNamespaces or one of
 the ToolHive operator's allowedNamespaces:
 Ambit's own components and any other account there. People, the installer, Argo CD or Flux (other namespaces) and the
-kube-system controllers are never refused by these policies. Reads are never refused.
+kube-system controllers are never refused by policies 1 to 6 (policy 7 applies to every requester). Reads are never refused.
 */ -}}
 {{- $ns := .Release.Namespace }}
 {{- $agwRbac := (.Values.agentgateway | default dict).rbac | default dict }}
@@ -466,3 +466,74 @@ spec:
   matchResources:
     namespaceSelector: {{ $nsSelector }}
 {{- end }}
+---
+# 7. Secret references in ToolHive objects, for every requester (people, the installer and tools in other namespaces as well as
+# service accounts). The ToolHive operator writes the proxy Deployment of an MCPServer, its service accounts and its RunConfig, and
+# takes Secret keys for them from fields of the MCPServer that policies 5 and 6 do not see (they limit the StatefulSet that the proxy
+# writes). Ambit's own MCP servers take a Secret key only through spec.secrets (internal/controller/compile_mcp.go, mcpServer, sets
+# none of the fields below), and policies 5 and 6 limit what that key can be. So an MCPServer may not set a field that names a
+# Secret, or that refers to another ToolHive object that can: spec.sessionStorage.passwordRef, spec.sessionStorage.tls.caCertSecretRef,
+# spec.resourceOverrides.proxyDeployment.imagePullSecrets, spec.oidcConfigRef, spec.externalAuthConfigRef, spec.authServerRef,
+# spec.webhookConfigRef and spec.telemetryConfigRef. (The CRD sets no default for any of them or for their parents, so a field that
+# is not in the request is not in the object either.) The kinds that Ambit does not use and whose spec can name a Secret
+# (EmbeddingServer, MCPExternalAuthConfig, MCPOIDCConfig, MCPRegistry, MCPRemoteProxy, MCPServerEntry, MCPTelemetryConfig,
+# MCPWebhookConfig, VirtualMCPServer) may not be created, and an existing one may change its metadata (the operator sets finalizers)
+# but not its spec. An MCPServer that already has such a field stays as it is while its spec does not change; delete the field first.
+# The ToolHive operator updates these objects too, and changes only metadata and status. internal/controller/toolhive_secret_refs_test.go
+# fails when a ToolHive upgrade adds a property to the MCPServer spec or a kind, so that this list is reviewed.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ambit-toolhive-secret-refs
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [toolhive.stacklok.dev]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [mcpservers, embeddingservers, mcpexternalauthconfigs, mcpoidcconfigs, mcpregistries, mcpremoteproxies, mcpserverentries, mcptelemetryconfigs, mcpwebhookconfigs, virtualmcpservers]
+  variables:
+    - name: server
+      expression: request.kind.kind == "MCPServer"
+    - name: unchanged
+      expression: request.operation == "UPDATE" && object.spec == oldObject.spec
+  validations:
+    - expression: >-
+        variables.server || variables.unchanged
+      messageExpression: >-
+        "Ambit does not use " + request.kind.kind + ", and its spec can name a Secret: it may not be created in Ambit's namespaces, and its spec may not change"
+    - expression: >-
+        !variables.server || variables.unchanged || !object.spec.?sessionStorage.?passwordRef.hasValue()
+      message: "an MCPServer in Ambit's namespaces may not set spec.sessionStorage.passwordRef: it names a Secret, and Ambit does not use it (Ambit's MCP servers take Secret keys only through spec.secrets)"
+    - expression: >-
+        !variables.server || variables.unchanged || !object.spec.?sessionStorage.?tls.?caCertSecretRef.hasValue()
+      message: "an MCPServer in Ambit's namespaces may not set spec.sessionStorage.tls.caCertSecretRef: it names a Secret, and Ambit does not use it (Ambit's MCP servers take Secret keys only through spec.secrets)"
+    - expression: >-
+        !variables.server || variables.unchanged || size(object.spec.?resourceOverrides.?proxyDeployment.?imagePullSecrets.orValue([])) == 0
+      message: "an MCPServer in Ambit's namespaces may not set spec.resourceOverrides.proxyDeployment.imagePullSecrets: it names a Secret, and Ambit does not use it (Ambit's MCP servers take Secret keys only through spec.secrets)"
+    - expression: >-
+        !variables.server || variables.unchanged || !object.spec.?oidcConfigRef.hasValue()
+      message: "an MCPServer in Ambit's namespaces may not set spec.oidcConfigRef: it refers to an object that can name a Secret, and Ambit does not use it"
+    - expression: >-
+        !variables.server || variables.unchanged || !object.spec.?externalAuthConfigRef.hasValue()
+      message: "an MCPServer in Ambit's namespaces may not set spec.externalAuthConfigRef: it refers to an object that can name a Secret, and Ambit does not use it"
+    - expression: >-
+        !variables.server || variables.unchanged || !object.spec.?authServerRef.hasValue()
+      message: "an MCPServer in Ambit's namespaces may not set spec.authServerRef: it refers to an object that can name a Secret, and Ambit does not use it"
+    - expression: >-
+        !variables.server || variables.unchanged || !object.spec.?webhookConfigRef.hasValue()
+      message: "an MCPServer in Ambit's namespaces may not set spec.webhookConfigRef: it refers to an object that can name a Secret, and Ambit does not use it"
+    - expression: >-
+        !variables.server || variables.unchanged || !object.spec.?telemetryConfigRef.hasValue()
+      message: "an MCPServer in Ambit's namespaces may not set spec.telemetryConfigRef: it refers to an object that can name a Secret, and Ambit does not use it"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ambit-toolhive-secret-refs
+spec:
+  policyName: ambit-toolhive-secret-refs
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: {{ $nsSelector }}

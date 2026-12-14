@@ -83,7 +83,7 @@ const routeTree = rootRoute.addChildren([
   }),
   createRoute({
     getParentRoute: () => rootRoute, path: "/servers/new", component: ServerNewPage,
-    validateSearch: (s: Record<string, unknown>): { how?: "request" } => ({ how: s.how === "request" ? "request" : undefined }),
+    validateSearch: (s: Record<string, unknown>): { how?: "request"; name?: string } => ({ how: s.how === "request" ? "request" : undefined, name: typeof s.name === "string" && s.name !== "" ? s.name : undefined }),
   }),
   createRoute({ getParentRoute: () => rootRoute, path: "/servers/$name", component: ServerPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/settings/sign-in", component: SSOPage }),

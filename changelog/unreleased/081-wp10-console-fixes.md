@@ -1,0 +1,3 @@
+- Sessions: **Show all sessions**, after a row of Tool health or Most refused was opened, goes back to the period that was chosen before (for example Last 7 days), not to Last 24 hours. The address keeps the period next to the days of the row.
+- Most refused: **Add a rule** for a model row opens the form with no Model chosen when two or more Models use the same provider model and the row names none of them (before, the first one was chosen).
+- Most refused: **Request this app** opens the request form with the server name of the row. The page address `/servers/new` takes a new field `name`; a name that the form does not accept is not used, and the form says why.

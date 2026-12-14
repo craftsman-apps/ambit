@@ -22,7 +22,8 @@ MCP_IMG=ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad140
 AMBIT=${WA_AMBIT:-bin/ambit}
 G=ambitproject.dev
 fail() { echo "FAIL workload-accounts: $*" >&2
-  if [[ -n ${KUBECONFIG:-} ]]; then kubectl get pods -A >&2 || true; kubectl -n "$NS" get events --sort-by=.lastTimestamp 2>/dev/null | tail -n 25 >&2 || true; fi
+  if [[ -n ${KUBECONFIG:-} ]]; then kubectl get pods -A >&2 || true; kubectl -n "$NS" get events --sort-by=.lastTimestamp 2>/dev/null | tail -n 25 >&2 || tr
+    kubectl -n "$NS" logs -l toolhive=true --all-containers --prefix --tail=15 >&2 2>/dev/null || true; fi
   exit 1; }
 pass() { echo "PASS: $*"; }
 CREATED=""

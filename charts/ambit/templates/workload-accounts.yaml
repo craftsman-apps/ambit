@@ -536,8 +536,8 @@ spec:
       message: "a workload that the ToolHive operator or an MCP server proxy writes may not use a Secret that Ambit uses itself"
     - expression: >-
         !variables.writer || !variables.account ||
-        (object.?imagePullSecrets.orValue([]).all(r, !{{ $isOwn | replace "@" `r.?name.orValue("")` }}) &&
-        object.?secrets.orValue([]).all(r, !{{ $isOwn | replace "@" `r.?name.orValue("")` }}))
+        (dyn(object).?imagePullSecrets.orValue([]).all(r, !{{ $isOwn | replace "@" `r.?name.orValue("")` }}) &&
+        dyn(object).?secrets.orValue([]).all(r, !{{ $isOwn | replace "@" `r.?name.orValue("")` }}))
       message: "a service account that the ToolHive operator or an MCP server proxy writes may not list a Secret that Ambit uses itself"
 ---
 apiVersion: admissionregistration.k8s.io/v1

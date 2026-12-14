@@ -1237,7 +1237,7 @@ vs=t['validations']
 assert len(vs)==2 and vs[0]['message']=='a workload that the ToolHive operator or an MCP server proxy writes may not use a Secret that Ambit uses itself', vs
 assert all(x in vs[0]['expression'] for x in ['variables.containers','secretKeyRef','e.secretRef','variables.spec.?imagePullSecrets','v.secret','s.secret','variables.ownNames','variables.ownPrefixes']) and vs[0]['expression'].startswith('!variables.writer || variables.account || (')
 assert vs[1]['message']=='a service account that the ToolHive operator or an MCP server proxy writes may not list a Secret that Ambit uses itself'
-assert all(x in vs[1]['expression'] for x in ['object.?imagePullSecrets','object.?secrets','variables.ownNames','variables.ownPrefixes']) and vs[1]['expression'].startswith('!variables.writer || !variables.account ||')
+assert all(x in vs[1]['expression'] for x in ['dyn(object).?imagePullSecrets','dyn(object).?secrets','variables.ownNames','variables.ownPrefixes']) and vs[1]['expression'].startswith('!variables.writer || !variables.account ||')
 assert bnd['ambit-toolhive-workload-secrets']['matchResources']==bnd['ambit-component-accounts']['matchResources']
 ns=one('Namespace','ambit-system-grants')
 assert ns['metadata']['labels']['pod-security.kubernetes.io/enforce']=='baseline', ns" "workload accounts: the seven policies, their expressions and bindings, and the grants namespace level"

@@ -302,21 +302,26 @@ YAML
   kubectl -n "$NS" delete statefulset wa-ps-victim --ignore-not-found >/dev/null
   pass "$t: the proxy account of the MCP server can make nothing but its own StatefulSet and Services (another name, another account, a PersistentVolumeClaim, pod labels and annotations, Service spec, attach, delete: refused)"
   # The rules of the Role that ToolHive's operator makes for the proxy account (made at run time: a chart test cannot pin them): the
-  # whole list that `kubectl auth can-i --list` shows must equal the expected set, so a resource or a verb that a ToolHive release adds
-  # fails here (issue 822). The rights that every account has (the three self-review resources and the non-resource URLs) are left out.
-  local want got
-  want=$'configmaps: get,list,watch\npods: get,list,watch\npods/attach: create,get\npods/log: get\nservices: create,delete,get,list,patch,update,watch\nstatefulsets.apps: create,delete,get,list,patch,update,watch'
-  got=$(kubectl -n "$NS" auth can-i --list --as="system:serviceaccount:$NS:wa-time-proxy-runner" | python3 -c '
+  # list that `kubectl auth can-i --list` shows must equal the expected set, so a resource or a verb that a ToolHive release adds
+  # fails here (issue 822). The rights that every account has (self-review, discovery, and what Kubernetes itself grants to all
+  # service accounts, such as clustertrustbundles) are left out: they are the rows of the account `default`, which has no Role.
+  local want got base
+  rights() { # rights SERVICEACCOUNT: one row "resource{names}: verbs" for each rule that can-i --list shows
+    kubectl -n "$NS" auth can-i --list --as="system:serviceaccount:$NS:$1" | python3 -c '
 import re, sys
-skip = {"selfsubjectreviews.authentication.k8s.io", "selfsubjectaccessreviews.authorization.k8s.io", "selfsubjectrulesreviews.authorization.k8s.io"}
 rows = []
 for line in sys.stdin.read().splitlines()[1:]:
     m = re.match(r"^(\S+)\s+\[(.*?)\]\s+\[(.*?)\]\s+\[(.*?)\]\s*$", line)  # a row without a resource column (a URL) starts with a blank
-    if not m or m.group(1) in skip:
+    if not m:
         continue
     res, _, names, verbs = m.groups()
     rows.append("%s%s: %s" % (res, "{" + names + "}" if names.strip() else "", ",".join(sorted(verbs.split()))))
-print("\n".join(rows))')
+print("\n".join(rows))'
+  }
+  want=$'configmaps: get,list,watch\npods: get,list,watch\npods/attach: create,get\npods/log: get\nservices: create,delete,get,list,patch,update,watch\nstatefulsets.apps: create,delete,get,list,patch,update,watch'
+  base=$(rights default) || fail "$t: kubectl auth can-i --list failed for the account default"
+  got=$(rights wa-time-proxy-runner) || fail "$t: kubectl auth can-i --list failed for the proxy account"
+  got=$(grep -vxF -f <(echo "$base") <<<"$got" || true)
   want=$(LC_ALL=C sort <<<"$want"); got=$(LC_ALL=C sort <<<"$got")
   [[ $got == "$want" ]] || { echo "the proxy account's rights:" >&2; echo "$got" >&2; echo "expected:" >&2; echo "$want" >&2; fail "$t: the proxy account of an MCP server has other rights than expected (a ToolHive release changed its Role?)"; }
   for r in "get secrets" "create pods" "create pods --subresource=exec" "create rolebindings" "create serviceaccounts"; do

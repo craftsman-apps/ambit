@@ -1203,6 +1203,8 @@ assert [g[1] for g in got['agentgateway-ambit-system-deployer']]==[['daemonsets'
 # agentgateway.agentgatewayModels.enabled is removed (the model API is always on in agentgateway v1.8): a value that is still set is ignored.
 models_off=$(sl --set agentgateway.agentgatewayModels.enabled=false) || { echo "FAIL chart: a leftover agentgateway.agentgatewayModels.enabled=false must still render"; exit 1; }
 grep -q 'kind: AgentgatewayModel' <<<"$models_off" && grep -q 'agentgatewaymodels' <<<"$models_off" || { echo "FAIL chart: with agentgateway.agentgatewayModels.enabled=false the model route and the controller's rights on agentgatewaymodels must still be rendered"; exit 1; }
+# A policy's cross-namespace backendRef needs a ReferenceGrant, as a route's does (AGW_BACKEND_REF_GRANT_MODE; the default asks for routes only).
+grep -A1 -E 'name: AGW_BACKEND_REF_GRANT_MODE$' <<<"$models_off" | grep -q 'value: "route-and-policy"' || { echo "FAIL chart: the agentgateway controller must run with AGW_BACKEND_REF_GRANT_MODE=route-and-policy"; exit 1; }
 ! grep -rq 'agentgatewayModels' charts/ambit/values.yaml || { echo "FAIL chart: agentgatewayModels is still in values.yaml"; exit 1; }
 rm -f "$W2"
 echo "PASS chart"

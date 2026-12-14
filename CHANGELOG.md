@@ -184,7 +184,7 @@ The release page also lists the SBOM of every CLI archive and of each image plat
   gateway (#410).
 - **Google presets: Google's MCP servers refuse tokens of an OAuth client that is not marked "Use this client for an
   AI-powered agent"** (Google Auth Platform, Clients). Mark your client, and enable both the product's API and its MCP
-  API in the same Google Cloud project. A Google preset needs a console that Google accepts as a redirect address (https, or localhost); a console on a local kind cluster cannot use one. See [MCP servers and apps](docs/presets.md).
+  API in the same Google Cloud project. A Google preset needs a console that Google accepts as a redirect address (https, or localhost); a console on a local kind cluster cannot use one, and a run through the console has not been done yet (#947). See [MCP servers and apps](docs/presets.md).
 - winget and Scoop are not available until the maintainers set them up; the release then skips them with a notice. On
   Windows, use `install.ps1` or npm.
 - The Databricks and PagerDuty presets were not verified again and are not offered in the console (#244).
@@ -241,6 +241,8 @@ The release page also lists the SBOM of every CLI archive and of each image plat
 - The role guard test of the chart also sees the rights `impersonate`, `bind`, `escalate`, `nodes/proxy`, `certificatesigningrequests/approval` and `serviceaccounts` create, and pins the rules of the ToolHive operator's role. CI runs `test/sa-token-secrets.sh` and `test/notify-secret.sh` on a kind cluster.
 - Changed: port 9978 (xDS) of the agentgateway controller accepts only gateway pods (label `gateway.networking.k8s.io/gateway-name`, in the release namespace and in `agentgateway.rbac.gatewayNamespaces`), `ambit-controller` and the console (new network policy `ambit-agentgateway-controller`); ports 9092 and 9093 stay open. A pod that connected to 9978 without the label is blocked.
 - Changed: the admission policy `ambit-mcpserver-secrets` refuses a projected service account token with an `audience` in the StatefulSet of an MCP server's proxy account.
+- Changed: the contracts check C8 (`test/contracts.sh`) asserts that a denied tool is answered `unknown resource` on a server the person may use and on one the person may not use. Issue #949 aims at one answer for an unknown server name, an unknown tool and a denied tool.
+- Build: the images and the CLI are built with Go 1.27.5 and `golang.org/x/net` v0.64.0 (were Go 1.27.4 and v0.63.0).
 
 ## 0.8.0 (2026-12-12)
 

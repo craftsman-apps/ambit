@@ -191,6 +191,16 @@ YAML
   kubectl -n "$NS" create rolebinding wa-th-person --role=wa-th-person --user=wa-person --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   [[ $(kubectl -n "$NS" auth can-i get secrets --as=wa-person 2>&1 || true) == no ]] || fail "$t 7: the test person can read Secrets"
   kubectl -n "$NS" create secret generic wa-th-token --from-literal=token=not-a-credential --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  # The policy ambit-toolhive-secret-refs (8 below) refuses these objects before the operator sees them. To show the operator's own guard
+  # (policy 7) the binding of policy 8 is taken away for this block and put back at its end.
+  kubectl get validatingadmissionpolicybinding ambit-toolhive-secret-refs -o json | python3 -c '
+import json, sys
+o = json.load(sys.stdin)
+for k in ("resourceVersion", "uid", "creationTimestamp", "generation", "managedFields"):
+    o["metadata"].pop(k, None)
+json.dump(o, sys.stdout)' > "$W/binding-refs.json"
+  kubectl delete validatingadmissionpolicybinding ambit-toolhive-secret-refs >/dev/null
+  wait_for 60 'kubectl --as=wa-person -n "$NS" create --dry-run=server -f - <<<"$(mcpserver wa-th-probe ", sessionStorage: {provider: redis, address: \"wa-redis.invalid:6379\", passwordRef: {name: wa-th-token, key: token}}")"' || fail "$t 7: the policy ambit-toolhive-secret-refs still refuses after its binding was removed"
   local th_tpl='podTemplateSpec: {spec: {containers: [{name: vmcp, volumeMounts: [{name: k, mountPath: /k}]}], volumes: [{name: k, secret: {secretName: SECRET}}]}}'
   kubectl --as=wa-person -n "$NS" apply -f - >/dev/null <<YAML
 apiVersion: toolhive.stacklok.dev/v1beta1
@@ -249,6 +259,7 @@ print(" ".join(bad))')
   servers_gone "$t 7" 'wa-th-pw-ok|wa-th-pw-own|wa-th-ips-own'
   kubectl -n "$NS" delete rolebinding wa-th-person --ignore-not-found >/dev/null; kubectl -n "$NS" delete role wa-th-person --ignore-not-found >/dev/null
   kubectl -n "$NS" delete secret wa-th-token --ignore-not-found >/dev/null
+  kubectl create -f "$W/binding-refs.json" >/dev/null
   # 8 · Secret references in ToolHive objects, for every requester: a person whose Role has MCPServer write and no Secret read, and the
   # controller's service account (impersonation).
   kubectl -n "$NS" apply -f - >/dev/null <<YAML

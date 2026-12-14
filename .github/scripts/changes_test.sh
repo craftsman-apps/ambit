@@ -30,6 +30,7 @@ check "the failure report script and its test" "" .github/scripts/e2e-failures.s
 check "quickstart script" "build quickstart" test/quickstart.sh
 check "cli-local script" "build cli_kind" test/cli-local.sh
 check "workload-accounts script" "build cli_kind" test/workload-accounts.sh
+check "policy scripts of cli-partial" "build cli_kind" test/sa-token-secrets.sh test/notify-secret.sh
 check "alert rules" "build" test/alerts/tests.yaml
 check "ci.yml" "$ALL" .github/workflows/ci.yml
 check "this script" "$ALL" .github/scripts/changes.sh

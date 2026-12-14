@@ -402,6 +402,8 @@ func (a *app) init(_ context.Context, f initFlags, outGiven bool) error {
 		return &out.Error{What: "ambit init stopped", Why: err.Error(), Next: "run ambit init again"}
 	}
 	ns := a.g.namespace
+	filled := fillNamespaceLists(ns, r.vals) // -n <namespace>: the namespace lists follow it
+	r.settings += len(filled)
 	header := fmt.Sprintf("# Values for ambit install, written by ambit init %s on %s.\n# Edit freely; ambit init does not read this file back. Every setting: the chart's values.yaml.\n",
 		version, time.Now().UTC().Format("2006-01-02"))
 	body, err := yaml.Marshal(r.vals)
@@ -436,6 +438,7 @@ func (a *app) init(_ context.Context, f initFlags, outGiven bool) error {
 		p.Line("%s %s", p.Mark("warn"), w)
 	}
 	p.Line("Wrote %s (%d settings).", valuesPath, r.settings)
+	noteFilled(p, ns, filled)
 	if gitopsFiles {
 		printArgoNext(p, r.gitops)
 	}

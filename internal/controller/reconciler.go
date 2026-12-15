@@ -540,7 +540,9 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		// with the version of the new rules).
 		same := published.Data["mode"] == mode && published.Data["rulesVersion"] == version
 		r.accessLog = &logState{mode: published.Data["mode"], rulesVersion: published.Data["rulesVersion"], listsKnown: same, listsUnread: same, captureFP: captureFPUnknown}
-		if published.Data["mode"] == "audit" { // the current rules' fields: the published ones are not kept
+		// The current rules' fields: the published ones are not kept. Only when these are the rules in force: while other rules wait at
+		// the gate, the fields of this pass are those of rules that are not in force yet (#887).
+		if same && published.Data["mode"] == "audit" {
 			r.accessLog.fields = fields
 		}
 		// A restart while the lists changed: the access log in force has the lists of before, and the steps may not write it.

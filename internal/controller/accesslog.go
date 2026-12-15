@@ -395,7 +395,7 @@ func (r *Reconciler) urgent(ctx context.Context) error {
 		if apierrors.IsNotFound(err) {
 			// The access log is evidence: a write that fails never holds back what comes after (the rules of the change). The
 			// steps of the pass write it again.
-			if _, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields); err != nil {
+			if err := r.restoreAccessLog(ctx); err != nil {
 				log.FromContext(ctx).Error(err, "the access log policy was deleted and could not be written again; the next pass tries again")
 			}
 			return nil
@@ -404,6 +404,26 @@ func (r *Reconciler) urgent(ctx context.Context) error {
 			return err
 		}
 	}
+	return nil
+}
+
+// restoreAccessLog writes the access-log policy again after it was deleted, with the mode and rules version it was last written with.
+// A missing policy is evidence that must exist at once. But after a restart that finds a rule change waiting at the gate
+// (listsKnown false) the fields of the rules in force are not known: the audit fields and the refusal reasons that this pass holds are
+// those of the rules that are not in force yet. The policy is then written without them (the base, the mode and the rules version in
+// force), and the state stays "not known": the steps of that change write the rest, and nothing else writes it before (#887).
+func (r *Reconciler) restoreAccessLog(ctx context.Context) error {
+	if r.accessLog.listsKnown {
+		_, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields)
+		return err
+	}
+	pendingRefusal := r.refusal
+	r.refusal = nil // refusalFields then returns nothing: its reasons are made from the rules of this pass
+	defer func() { r.refusal = pendingRefusal }()
+	if _, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, nil); err != nil {
+		return err
+	}
+	r.accessLog.listsKnown, r.accessLog.listsUnread = false, false // writeAccessLog says "known": this write is not the whole policy
 	return nil
 }
 

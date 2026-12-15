@@ -375,3 +375,57 @@ func TestAuditOnlyPassPrunesServersBeforeTheBaseIsRead(t *testing.T) {
 		}
 	}
 }
+
+// failDelete fails the deletion of the object with the given name, as an API server that refuses one object would.
+type failDelete struct {
+	client.Client
+	name string
+}
+
+func (f failDelete) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	if obj.GetName() == f.name && obj.GetObjectKind().GroupVersionKind().Kind == "MCPServer" {
+		return errors.New("the deletion of " + f.name + " failed")
+	}
+	return f.Client.Delete(ctx, obj, opts...)
+}
+
+// One removal that fails does not stop the others: the error is returned after every other object of every other Server was removed.
+func TestPruneServersTriesEveryRemoval(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-netpol-prune-each"
+	gateFixture(t, ns)
+	ctx := t.Context()
+	for _, name := range []string{"moved-a", "moved-b"} {
+		if err := envClient.Create(ctx, imageServer(ns, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}}
+	if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	var servers v1.ServerList
+	if err := envClient.List(ctx, &servers, client.InNamespace(ns)); err != nil {
+		t.Fatal(err)
+	}
+	for i := range servers.Items {
+		servers.Items[i].Spec.Image, servers.Items[i].Spec.Transport, servers.Items[i].Spec.MCPPort = "", "", 0
+		servers.Items[i].Spec.URL = "https://crm.example.com/mcp"
+	}
+	r.Client = failDelete{envClient, "moved-a"}
+	err := r.pruneServers(ctx, servers.Items, nil, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "the deletion of moved-a failed") {
+		t.Fatalf("pruneServers says %v, want the failed deletion", err)
+	}
+	if err := mcpServerOf(ctx, ns, "moved-b"); !apierrors.IsNotFound(err) {
+		t.Errorf("the MCPServer of the other Server is still there: %v", err)
+	}
+	for _, name := range []string{"moved-a", "moved-b"} {
+		if err := netpolOf(ctx, ns, name); !apierrors.IsNotFound(err) {
+			t.Errorf("the network policy of %s is still there after the failed removal of another object: %v", name, err)
+		}
+	}
+	if err := mcpServerOf(ctx, ns, "moved-a"); err != nil {
+		t.Errorf("the MCPServer whose deletion failed is gone: %v", err)
+	}
+}

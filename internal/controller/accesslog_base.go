@@ -3,10 +3,17 @@ package controller
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
+	"github.com/google/cel-go/common"
+	"github.com/google/cel-go/common/ast"
+	"github.com/google/cel-go/common/operators"
+	"github.com/google/cel-go/common/types"
+	"github.com/google/cel-go/parser"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -81,19 +88,47 @@ func refuseContentAttributes(spec map[string]any) []baseChange {
 	}
 	var changes []baseChange
 	kept := make([]any, 0, len(add))
-	for _, a := range add {
-		m, _ := a.(map[string]any)
-		if expr, isString := m["expression"].(string); isString {
-			if why := readsContent(expr); why != "" {
-				changes = append(changes, baseChange{Key: attributeKey(m["name"]), Action: "refused", Reason: why})
-				continue
+	for i, a := range add {
+		m, isMap := a.(map[string]any)
+		expr, isString := m["expression"].(string)
+		why := ""
+		switch {
+		case !isMap:
+			why = "the entry is not a map"
+		case !isString:
+			why = "the expression is not a string"
+		default:
+			why = readsContent(expr)
+		}
+		if why != "" {
+			key := "frontend.accessLog.attributes.add[" + strconv.Itoa(i) + "]"
+			if isMap {
+				key = attributeKey(m["name"])
 			}
+			changes = append(changes, baseChange{Key: key, Action: "refused", Reason: why})
+			continue
 		}
 		kept = append(kept, a)
 	}
 	if len(changes) > 0 {
 		_ = unstructured.SetNestedSlice(spec, kept, "frontend", "accessLog", "attributes", "add")
 	}
+	return changes
+}
+
+// privateGateway is the Gateway of the private traffic that ambit-access-log is aimed at (the chart's Gateway; the same default as the
+// activation gate and the capture block). The controller writes targetRefs itself: a base that names another Gateway would leave this one
+// without an access log.
+const privateGateway = "ambit"
+
+// setGatewayTarget writes targetRefs from the controller's own Gateway name and returns the change when the base said something else.
+func setGatewayTarget(spec map[string]any) []baseChange {
+	want := []any{map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": privateGateway}}
+	var changes []baseChange
+	if have, present := spec["targetRefs"]; present && !sameJSON(have, want) {
+		changes = append(changes, baseChange{Key: "targetRefs", Action: "replaced"})
+	}
+	spec["targetRefs"] = want
 	return changes
 }
 
@@ -149,165 +184,266 @@ func sameJSON(a, b any) bool {
 	return reflect.DeepEqual(norm(a), norm(b))
 }
 
-// celToken is one piece of a CEL expression, as far as the check needs it.
-type celToken struct {
-	kind byte // 'i' identifier, 's' string literal, 'e' string literal with an escape, '.', '[', ']', '(', ')', '?' or 'o' (anything else)
-	text string
+var celParser = sync.OnceValues(func() (*parser.Parser, error) {
+	return parser.NewParser(parser.Macros(parser.AllMacros...), parser.EnableOptionalSyntax(true), parser.EnableIdentEscapeSyntax(true))
+})
+
+// credentialPaths are the attributes of the CEL context that hold a credential: what the gateway sends to a backend (the key of a
+// provider), and the headers of the connection. Like contentPaths, they may not be read, nor the object that holds one (#984).
+var credentialPaths = [][]string{{"upstreamCalls"}, {"source", "connectHeaders"}}
+
+// headerObjects hold the headers of a call. As a whole they are refused (they hold the credentials of the caller); one header is read by
+// a constant name that is not in secretHeaders.
+var headerObjects = [][]string{{"request", "headers"}, {"response", "headers"}}
+
+var secretHeaders = map[string]bool{"authorization": true, "proxy-authorization": true, "cookie": true, "set-cookie": true, "x-api-key": true}
+
+// boundedHeaders are the credential headers that the chart's own attributes read to tell an Ambit key from a token and to name the key
+// (its first 10 characters). They may be tested or cut short, and nothing else (see boundedUse).
+var boundedHeaders = map[string]bool{"authorization": true, "x-api-key": true}
+
+// keyPrefixLength is the longest part of a credential header that an attribute may read.
+const keyPrefixLength = 10
+
+// guardrailFields are the only fields of an element of guardrails that may be read: the others hold the text of a webhook.
+var guardrailFields = map[string]bool{"phase": true, "guard": true, "action": true}
+
+// readsContent says why an expression may not be an attribute of the access log: what it reads of contentPaths and credentialPaths, or
+// that it is not valid CEL. "" means it reads none. The expression is parsed as agentgateway parses it (the same CEL grammar), and the
+// tree is walked: for each identifier the chain of field selections and constant-string indexes above it is the attribute that is read.
+func readsContent(expr string) (why string) {
+	defer func() {
+		if recover() != nil {
+			why = "it is not valid CEL"
+		}
+	}()
+	p, err := celParser()
+	if err != nil {
+		return "the CEL parser cannot start: " + err.Error()
+	}
+	parsed, errs := p.Parse(common.NewTextSource(expr))
+	if parsed == nil || len(errs.GetErrors()) > 0 {
+		return "it is not valid CEL"
+	}
+	w := &celWalker{}
+	w.visit(parsed.Expr(), false)
+	return w.why
 }
 
-// scanCEL splits an expression into tokens. ok is false when it cannot (a string that does not end): the expression is then refused.
-func scanCEL(expr string) (toks []celToken, ok bool) {
-	isIdent := func(c byte) bool {
-		return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+type celWalker struct {
+	why     string
+	aliases map[string]bool // iteration variables over guardrails: the elements of guardrails
+}
+
+func (w *celWalker) refuse(why string) {
+	if w.why == "" {
+		w.why = why
 	}
-	for i := 0; i < len(expr); {
-		c := expr[i]
+}
+
+// chain returns the attribute that e reads when e is an identifier with selections and indexes above it (a.b, a.?b, a["b"], a[?"b"]):
+// the names in order, "*" for an index that is not a constant string. extra are the index expressions, which are read as values.
+// presence is true for has(<chain>).
+func (w *celWalker) chain(e ast.Expr) (segs []string, extra []ast.Expr, presence, ok bool) {
+	switch e.Kind() {
+	case ast.IdentKind:
+		return []string{strings.TrimPrefix(e.AsIdent(), ".")}, nil, false, true
+	case ast.SelectKind:
+		sel := e.AsSelect()
+		segs, extra, _, ok = w.chain(sel.Operand())
+		if !ok {
+			return nil, nil, false, false
+		}
+		return append(segs, sel.FieldName()), extra, sel.IsTestOnly(), true
+	case ast.CallKind:
+		c := e.AsCall()
+		if c.IsMemberFunction() || len(c.Args()) != 2 {
+			return nil, nil, false, false
+		}
+		switch c.FunctionName() {
+		case operators.OptSelect, operators.Index, operators.OptIndex:
+			segs, extra, _, ok = w.chain(c.Args()[0])
+			if !ok {
+				return nil, nil, false, false
+			}
+			idx := c.Args()[1]
+			if idx.Kind() == ast.LiteralKind {
+				if name, isString := idx.AsLiteral().(types.String); isString {
+					return append(segs, string(name)), extra, false, true
+				}
+			}
+			return append(segs, "*"), append(extra, idx), false, true
+		}
+	}
+	return nil, nil, false, false
+}
+
+// judge refuses a chain that reads content or a credential, or the whole object that holds one. presence (has(<chain>)) may name an
+// object that holds one, because it reads nothing of it.
+func (w *celWalker) judge(segs []string, presence, bounded bool) {
+	root := segs[0]
+	if w.aliases[root] {
+		if len(segs) != 2 || !guardrailFields[segs[1]] {
+			w.refuse("it reads a guardrail other than its phase, guard and action")
+		}
+		return
+	}
+	if root == "guardrails" {
+		w.refuse("it reads guardrails other than by phase, guard and action (the other fields hold the text of a webhook)")
+		return
+	}
+	for _, set := range []struct {
+		paths [][]string
+		what  string // after the path: what it is
+	}{{contentPaths, ""}, {credentialPaths, ", a credential"}} {
+		for _, path := range set.paths {
+			n := min(len(segs), len(path))
+			match := true
+			for i := 0; i < n && match; i++ {
+				match = segs[i] == "*" || segs[i] == path[i]
+			}
+			switch {
+			case !match:
+			case len(segs) >= len(path):
+				w.refuse("it reads " + strings.Join(path, ".") + set.what)
+			case !presence:
+				w.refuse("it uses the whole object " + strings.Join(segs, ".") + ", which holds content or a credential")
+			}
+		}
+	}
+	for _, path := range headerObjects {
+		if len(segs) < 2 || segs[0] != path[0] || segs[1] != path[1] {
+			continue
+		}
 		switch {
-		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
-			i++
-		case c == '/' && i+1 < len(expr) && expr[i+1] == '/': // a comment to the end of the line: CEL drops it
-			for i < len(expr) && expr[i] != '\n' {
-				i++
-			}
-		case c == '"' || c == '\'':
-			raw := len(toks) > 0 && toks[len(toks)-1].kind == 'i' && (toks[len(toks)-1].text == "r" || toks[len(toks)-1].text == "R") &&
-				i > 0 && isIdent(expr[i-1])
-			if raw {
-				toks = toks[:len(toks)-1]
-			}
-			quote := string(c)
-			if strings.HasPrefix(expr[i:], strings.Repeat(quote, 3)) {
-				quote = strings.Repeat(quote, 3)
-			}
-			j := i + len(quote)
-			var b strings.Builder
-			kind := byte('s')
-			for ; ; j++ {
-				if j >= len(expr) {
-					return nil, false
-				}
-				if strings.HasPrefix(expr[j:], quote) {
-					break
-				}
-				if expr[j] == '\\' && !raw && j+1 < len(expr) {
-					j++
-					kind = 'e' // an escape (\x62 is b): the text is not the value, so it is never taken as a fixed name
-				}
-				b.WriteByte(expr[j])
-			}
-			toks = append(toks, celToken{kind, b.String()})
-			i = j + len(quote)
-		case c == '`': // a quoted identifier
-			j := strings.IndexByte(expr[i+1:], '`')
-			if j < 0 {
-				return nil, false
-			}
-			toks = append(toks, celToken{'i', expr[i+1 : i+1+j]})
-			i += j + 2
-		case c >= '0' && c <= '9': // a number: digits, a dot and letters belong to it
-			j := i
-			for j < len(expr) && (isIdent(expr[j]) || expr[j] == '.' && j+1 < len(expr) && expr[j+1] >= '0' && expr[j+1] <= '9') {
-				j++
-			}
-			toks = append(toks, celToken{'o', expr[i:j]})
-			i = j
-		case isIdent(c):
-			j := i
-			for j < len(expr) && isIdent(expr[j]) {
-				j++
-			}
-			toks = append(toks, celToken{'i', expr[i:j]})
-			i = j
-		case strings.IndexByte(".[]()?", c) >= 0:
-			toks = append(toks, celToken{c, string(c)})
-			i++
-		default:
-			toks = append(toks, celToken{'o', string(c)})
-			i++
+		case len(segs) == 2 && !presence:
+			w.refuse("it uses all the " + path[0] + " headers, which hold credentials")
+		case len(segs) >= 3 && segs[2] == "*":
+			w.refuse("it reads a header by a name that is not a constant")
+		case len(segs) >= 3 && secretHeaders[strings.ToLower(segs[2])] && !(bounded && boundedHeaders[strings.ToLower(segs[2])]):
+			w.refuse("it reads a header that holds a credential: " + strings.ToLower(segs[2]))
 		}
 	}
-	return toks, true
 }
 
-// readsContent says why an expression may not be an attribute of the access log: what it reads of contentPaths, or that it cannot be
-// checked. "" means it reads none. It follows every chain of selections from an identifier (a.b, a["b"], a.?b), the way agentgateway reads
-// them; an index that is not a string literal (llm[x]) on an object that holds content is refused as well.
-func readsContent(expr string) string {
-	toks, ok := scanCEL(expr)
-	if !ok {
-		return "the expression cannot be read: a string does not end"
+// boundedUse reads a call whose operand may be a credential header (boundedHeaders) that is only tested or cut short, and says whether
+// it did. The operand of these calls is read as bounded: the header may be the operand itself, or a value that is chosen (a ternary) or
+// changed by replace() with constant strings, because the chart's attributes write it that way. These are all the uses there are:
+//   - "name" in request.headers (a test that a header is there; the constant string is the name),
+//   - x.startsWith("constant"), size(x), x.size(), type(x),
+//   - x.substring(0, n) with integer constants and n of keyPrefixLength at most.
+//
+// Any other use of such a header is refused (judge): as a value, as an argument, in a comprehension, concatenated, or by a computed index.
+func (w *celWalker) boundedUse(c ast.CallExpr, bounded bool) bool {
+	args := c.Args()
+	isString := func(e ast.Expr) bool { _, ok := e.AsLiteral().(types.String); return e.Kind() == ast.LiteralKind && ok }
+	isInt := func(e ast.Expr) (int64, bool) {
+		n, ok := e.AsLiteral().(types.Int)
+		return int64(n), e.Kind() == ast.LiteralKind && ok
 	}
-	for i := 0; i+1 < len(toks); i++ { // also as a method (x.variables()): the evaluator resolves a method call to a global function
-		if toks[i].kind == 'i' && toks[i].text == "variables" && toks[i+1].kind == '(' {
-			return "it calls variables(), which reads every attribute of the call"
+	switch name := c.FunctionName(); {
+	case name == operators.In && len(args) == 2 && isString(args[0]):
+		if segs, _, _, ok := w.chain(args[1]); ok && len(segs) == 2 && slices.ContainsFunc(headerObjects, func(h []string) bool { return h[0] == segs[0] && h[1] == segs[1] }) {
+			return true // the test reads no value
+		}
+	case name == operators.Conditional && len(args) == 3 && bounded:
+		w.visit(args[0], false)
+		w.visit(args[1], true)
+		w.visit(args[2], true)
+		return true
+	case name == "replace" && c.IsMemberFunction() && len(args) == 2 && isString(args[0]) && isString(args[1]) && bounded:
+		w.visit(c.Target(), true)
+		return true
+	case name == "startsWith" && c.IsMemberFunction() && len(args) == 1 && isString(args[0]):
+		w.visit(c.Target(), true)
+		return true
+	case name == "size" && c.IsMemberFunction() && len(args) == 0:
+		w.visit(c.Target(), true)
+		return true
+	case (name == "size" || name == "type") && !c.IsMemberFunction() && len(args) == 1:
+		w.visit(args[0], true)
+		return true
+	case name == "substring" && c.IsMemberFunction() && len(args) == 2:
+		if from, ok := isInt(args[0]); ok && from == 0 {
+			if to, ok := isInt(args[1]); ok && to >= 0 && to <= keyPrefixLength {
+				w.visit(c.Target(), true)
+				return true
+			}
 		}
 	}
-	for i := 0; i < len(toks); i++ {
-		if toks[i].kind != 'i' || i > 0 && toks[i-1].kind == '.' || i > 1 && toks[i-1].kind == '?' && toks[i-2].kind == '.' {
-			continue // a field of something (a.b, a.?b), not an object of the context
-		}
-		segs := []string{toks[i].text}
-		j, dynamic := i+1, false
-	chain:
-		for j < len(toks) {
-			k := j
-			switch toks[k].kind {
-			case '.':
-				k++
-				if k < len(toks) && toks[k].kind == '?' {
-					k++
-				}
-				if k >= len(toks) || toks[k].kind != 'i' {
-					break chain
-				}
-				segs = append(segs, toks[k].text)
-				j = k + 1
-			case '[':
-				k++
-				if k < len(toks) && toks[k].kind == '?' {
-					k++
-				}
-				if k+1 < len(toks) && toks[k].kind == 's' && toks[k+1].kind == ']' {
-					segs = append(segs, toks[k].text)
-					j = k + 2
-					continue
-				}
-				dynamic = true
-				break chain
-			default:
-				break chain
-			}
-		}
-		for _, f := range contentPaths {
-			if hasPrefix(segs, f) {
-				return "it reads " + strings.Join(f, ".")
-			}
-			// The chain ends on an object that holds content: the whole object is read (has(llm.x) tests one field and is not this).
-			if len(segs) < len(f) && hasPrefix(f, segs) && !presenceTest(toks, i, j) {
-				return "it reads the whole object " + strings.Join(segs, ".") + ", which holds " + strings.Join(f, ".")
-			}
-			if dynamic && len(segs) < len(f) && hasPrefix(f, segs) {
-				return "it reads " + strings.Join(segs, ".") + " by an index that is not a fixed name"
-			}
-		}
-		i = j - 1
-	}
-	return ""
+	return false
 }
 
-func hasPrefix(s, prefix []string) bool {
-	if len(s) < len(prefix) {
-		return false
+// visit reads e as a value. bounded is true when e is the operand of a use that may read a credential header (boundedUse).
+func (w *celWalker) visit(e ast.Expr, bounded bool) {
+	if w.why != "" {
+		return
 	}
-	for i := range prefix {
-		if s[i] != prefix[i] {
-			return false
+	if segs, extra, presence, ok := w.chain(e); ok {
+		w.judge(segs, presence, bounded)
+		for _, x := range extra {
+			w.visit(x, false)
+		}
+		return
+	}
+	switch e.Kind() {
+	case ast.SelectKind:
+		w.visit(e.AsSelect().Operand(), false)
+	case ast.CallKind:
+		c := e.AsCall()
+		// Both are refused also as a method (x.variables()): a method call resolves to a function of the same name.
+		switch c.FunctionName() {
+		case "variables":
+			w.refuse("it calls variables(), which reads every attribute of the call")
+		case "unredacted":
+			w.refuse("it calls unredacted(), which shows a value that the gateway hides")
+		}
+		if w.boundedUse(c, bounded) {
+			return
+		}
+		if c.IsMemberFunction() {
+			w.visit(c.Target(), false)
+		}
+		for _, a := range c.Args() {
+			w.visit(a, false)
+		}
+	case ast.ListKind:
+		for _, x := range e.AsList().Elements() {
+			w.visit(x, false)
+		}
+	case ast.MapKind:
+		for _, en := range e.AsMap().Entries() {
+			m := en.AsMapEntry()
+			w.visit(m.Key(), false)
+			w.visit(m.Value(), false)
+		}
+	case ast.StructKind:
+		for _, f := range e.AsStruct().Fields() {
+			w.visit(f.AsStructField().Value(), false)
+		}
+	case ast.ComprehensionKind:
+		c := e.AsComprehension()
+		var added []string
+		if segs, _, presence, ok := w.chain(c.IterRange()); ok && !presence && len(segs) == 1 && segs[0] == "guardrails" {
+			// guardrails.map(g, g.phase) and the like: g is an element, and only its allowed fields may be read.
+			if w.aliases == nil {
+				w.aliases = map[string]bool{}
+			}
+			for _, v := range []string{c.IterVar(), c.IterVar2()} {
+				if v != "" && !w.aliases[v] {
+					w.aliases[v] = true
+					added = append(added, v)
+				}
+			}
+		} else {
+			w.visit(c.IterRange(), false)
+		}
+		w.visit(c.AccuInit(), false)
+		w.visit(c.LoopCondition(), false)
+		w.visit(c.LoopStep(), false)
+		w.visit(c.Result(), false)
+		for _, v := range added {
+			delete(w.aliases, v)
 		}
 	}
-	return true
-}
-
-// presenceTest is true for has(<chain>): the tokens [from, to) are the whole chain, and it stands alone inside the call.
-func presenceTest(toks []celToken, from, to int) bool {
-	return from >= 2 && to < len(toks) && toks[from-2].kind == 'i' && toks[from-2].text == "has" && toks[from-1].kind == '(' && toks[to].kind == ')'
 }

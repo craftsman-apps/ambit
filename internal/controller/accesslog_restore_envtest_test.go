@@ -42,6 +42,7 @@ func TestDeletedAccessLogIsWrittenAgainWithoutTheFieldsOfPendingRules(t *testing
 			g.r.accessLog = &logState{mode: "audit", rulesVersion: "rules-before", listsKnown: known, listsUnread: known, captureFP: captureFPUnknown}
 			if known {
 				g.r.accessLog.fields = inForce
+				g.r.accessLog.refusal = g.r.refusal // a restart with the same rules keeps the reasons of this pass (reconciler.go)
 			}
 			for _, pol := range []string{AccessLogPolicy, PublicAccessLogPolicy} {
 				p := &unstructured.Unstructured{}
@@ -204,4 +205,39 @@ func (f failListsRead) Get(ctx context.Context, key client.ObjectKey, obj client
 		return errors.New("forbidden")
 	}
 	return f.Reader.Get(ctx, key, obj, opts...)
+}
+
+// F6: a state that is known but keeps no refusal reasons is not paired with the reasons of the pass (they may be those of a change that
+// waits): the missing policy is written without any field, like a state that is not known.
+func TestRestoreWithNoKeptReasonsTakesNoReasonsFromThePass(t *testing.T) {
+	g := newAttachRig(t, "ambit-restore-noreasons")
+	ctx := t.Context()
+	if _, err := g.r.writeAccessLog(ctx, "audit", "rules-before", nil); err != nil {
+		t.Fatal(err)
+	}
+	g.restart()
+	g.r.Capture.Enabled = false
+	g.r.refusal = refusalWithLimit("pending-rule-marker")
+	g.r.accessLog = &logState{mode: "audit", rulesVersion: "rules-before", listsKnown: true, captureFP: captureFPUnknown}
+	deletePolicy(t, g.ns, AccessLogPolicy)
+	if err := g.r.urgent(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p, err := genGet(ctx, g.ns, "AgentgatewayPolicy", AccessLogPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(p.Object["spec"])
+	if got := attributes(p); strings.Contains(string(b), "pending-rule-marker") || got["ambit.limit"] != "" || got[RefusalAttr] != "" {
+		t.Errorf("the restored policy carries the reasons of the pass: %v", got)
+	}
+	// A rewrite of a state with no reasons writes none either.
+	g.r.accessLog = &logState{mode: "audit", rulesVersion: "rules-before", listsKnown: true, captureFP: captureFPUnknown}
+	if err := g.r.rewriteAccessLog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = genGet(ctx, g.ns, "AgentgatewayPolicy", AccessLogPolicy)
+	if b, _ := json.Marshal(p.Object["spec"]); strings.Contains(string(b), "pending-rule-marker") {
+		t.Errorf("the rewritten policy carries the reasons of the pass")
+	}
 }

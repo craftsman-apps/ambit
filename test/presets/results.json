@@ -1,6 +1,6 @@
 {
-  "date": "2026-12-11T19:11:33.04395Z",
-  "commit": "d59d509323d189acf960fd27f806a3695d378775",
+  "date": "2026-12-15T06:13:15.907059Z",
+  "commit": "d6029e541fb7260a1c13603db117b8d8d60da2ea",
   "catalogHash": "0663c40dce06a3b9f6b30e428c61d3415826754b7d595305f9a0594ab71e1f72",
   "presets": [
     {
@@ -263,12 +263,13 @@
         "get_workflow_run_once_status",
         "invite_users",
         "invoke_process_planner",
+        "invoke_workflow_expert",
         "invoke_workflow_reader",
         "invoke_workflow_updater",
-        "list_action_items",
         "list_actions",
         "list_agents_in_account",
         "list_automations",
+        "list_meeting_action_items",
         "list_upcoming_meetings",
         "list_users_and_teams",
         "list_workspaces",
@@ -447,6 +448,7 @@
       "pass": true,
       "tools": [
         "comment-on-design",
+        "confirm-video-upload-rights",
         "copy-design",
         "create-brand-template-draft",
         "create-design",
@@ -527,6 +529,7 @@
       "version": 1,
       "pass": true,
       "tools": [
+        "crm_property_history",
         "discover_hubspot_schema",
         "get_aeo_metrics",
         "get_campaign_attribution_reports",

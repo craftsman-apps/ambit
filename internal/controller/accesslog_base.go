@@ -26,11 +26,17 @@ const (
 	BaseChangesAnnotation = "ambitproject.dev/access-log-base-changes"
 )
 
+// contentPathsVersion is the agentgateway version contentPaths was read from. A test fails when the chart pins another one: read schema/cel.md
+// of the new version again, change contentPaths if it needs it, then change this value.
+const contentPathsVersion = "v1.8.1"
+
 // contentPaths are the attributes of agentgateway's CEL context that hold the content of a call: what a person typed, what a model or a
 // tool answered, and the bodies they were in. An attribute of the access log (frontend.accessLog.attributes.add) may not read them, and
 // may not read a whole object that holds one of them (llm, mcp, mcp.tool, request, response).
 //
-// Read from agentgateway v1.8.1 (schema/cel.md, the CEL context schema at tag v1.8.1, the version that charts/ambit/Chart.yaml pins). The
+// The function variables() returns every attribute as one value, so it is refused as well (readsContent).
+//
+// Read from agentgateway v1.8.1 (schema/cel.md, the CEL context schema at tag v1.8.1, the version that charts/ambit/Chart.yaml pins; see contentPathsVersion). The
 // attributes that say how a call went (llm.requestModel, the token counts, mcp.tool.name, mcp.tool.target, request.headers, ...) are not
 // content and stay allowed. Read the list again when the agentgateway version changes (make verify-upgrade COMPONENT=agentgateway).
 var contentPaths = [][]string{
@@ -104,9 +110,11 @@ func setCollectorTarget(spec map[string]any) []baseChange {
 		changes = append(changes, baseChange{Key: key, Action: "replaced"})
 	}
 	otlp["backendRef"] = want
-	if _, ok := otlp["protocol"]; !ok {
-		otlp["protocol"] = "GRPC" // the collector's port 4317 speaks gRPC
+	// The collector's port 4317 speaks gRPC only: a base that says another protocol would send OTLP/HTTP to it and lose the export.
+	if have, present := otlp["protocol"]; present && have != "GRPC" {
+		changes = append(changes, baseChange{Key: "frontend.accessLog.otlp.protocol", Action: "replaced"})
 	}
+	otlp["protocol"] = "GRPC"
 	_ = unstructured.SetNestedMap(spec, otlp, "frontend", "accessLog", "otlp")
 	return changes
 }
@@ -143,7 +151,7 @@ func sameJSON(a, b any) bool {
 
 // celToken is one piece of a CEL expression, as far as the check needs it.
 type celToken struct {
-	kind byte // 'i' identifier, 's' string literal, '.', '[', ']', '(', ')', '?' or 'o' (anything else)
+	kind byte // 'i' identifier, 's' string literal, 'e' string literal with an escape, '.', '[', ']', '(', ')', '?' or 'o' (anything else)
 	text string
 }
 
@@ -157,6 +165,10 @@ func scanCEL(expr string) (toks []celToken, ok bool) {
 		switch {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
 			i++
+		case c == '/' && i+1 < len(expr) && expr[i+1] == '/': // a comment to the end of the line: CEL drops it
+			for i < len(expr) && expr[i] != '\n' {
+				i++
+			}
 		case c == '"' || c == '\'':
 			raw := len(toks) > 0 && toks[len(toks)-1].kind == 'i' && (toks[len(toks)-1].text == "r" || toks[len(toks)-1].text == "R") &&
 				i > 0 && isIdent(expr[i-1])
@@ -169,6 +181,7 @@ func scanCEL(expr string) (toks []celToken, ok bool) {
 			}
 			j := i + len(quote)
 			var b strings.Builder
+			kind := byte('s')
 			for ; ; j++ {
 				if j >= len(expr) {
 					return nil, false
@@ -178,10 +191,11 @@ func scanCEL(expr string) (toks []celToken, ok bool) {
 				}
 				if expr[j] == '\\' && !raw && j+1 < len(expr) {
 					j++
+					kind = 'e' // an escape (\x62 is b): the text is not the value, so it is never taken as a fixed name
 				}
 				b.WriteByte(expr[j])
 			}
-			toks = append(toks, celToken{'s', b.String()})
+			toks = append(toks, celToken{kind, b.String()})
 			i = j + len(quote)
 		case c == '`': // a quoted identifier
 			j := strings.IndexByte(expr[i+1:], '`')
@@ -226,6 +240,9 @@ func readsContent(expr string) string {
 	for i := 0; i < len(toks); i++ {
 		if toks[i].kind != 'i' || i > 0 && toks[i-1].kind == '.' || i > 1 && toks[i-1].kind == '?' && toks[i-2].kind == '.' {
 			continue // a field of something (a.b, a.?b), not an object of the context
+		}
+		if toks[i].text == "variables" && i+1 < len(toks) && toks[i+1].kind == '(' {
+			return "it calls variables(), which reads every attribute of the call"
 		}
 		segs := []string{toks[i].text}
 		j, dynamic := i+1, false

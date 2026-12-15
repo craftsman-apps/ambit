@@ -1,11 +1,14 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // #887: after a restart that finds a rule change waiting at the gate (listsKnown false), a deleted access-log policy is written again at
@@ -90,4 +93,115 @@ func TestDeletedAccessLogIsWrittenAgainWithoutTheFieldsOfPendingRules(t *testing
 			}
 		})
 	}
+}
+
+func refusalWithLimit(mark string) *refusalStatic {
+	return &refusalStatic{
+		private: RefusalInput{Enforce: true, MCPExpr: mark, MCPScope: "true"},
+		public:  RefusalInput{Enforce: true, Public: true, MCPExpr: mark, MCPScope: "true"},
+		limits:  []any{map[string]any{"name": "ambit.limit", "expression": `"` + mark + `"`}},
+	}
+}
+
+func deletePolicy(t *testing.T, ns, name string) {
+	t.Helper()
+	p := &unstructured.Unstructured{}
+	p.SetGroupVersionKind(AgentgatewayPolicyGVK)
+	p.SetNamespace(ns)
+	p.SetName(name)
+	if err := envClient.Delete(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Only the policy that is missing is written again: the other one keeps the fields it has (the front door's policy and the private one are
+// separate Gateways, and one of them may still serve under the audit rules in force).
+func TestRestoreWritesOnlyTheMissingPolicy(t *testing.T) {
+	g := newAttachRig(t, "ambit-restore-one")
+	ctx := t.Context()
+	inForce := []any{map[string]any{"name": "ambit.wouldRefuse", "expression": `"rule-before"`}}
+	g.r.refusal = refusalWithLimit("in-force-marker")
+	if _, err := g.r.writeAccessLog(ctx, "audit", "rules-before", inForce); err != nil {
+		t.Fatal(err)
+	}
+	g.restart()
+	g.r.Capture.Enabled = false
+	g.r.refusal = refusalWithLimit("pending-rule-marker")
+	g.r.accessLog = &logState{mode: "audit", rulesVersion: "rules-before", listsKnown: false, captureFP: captureFPUnknown}
+	before, _ := genGet(ctx, g.ns, "AgentgatewayPolicy", AccessLogPolicy)
+	deletePolicy(t, g.ns, PublicAccessLogPolicy)
+	if err := g.r.urgent(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := genGet(ctx, g.ns, "AgentgatewayPolicy", AccessLogPolicy)
+	if before.GetResourceVersion() != after.GetResourceVersion() || attributes(after)["ambit.wouldRefuse"] == "" {
+		t.Errorf("the private policy that was not missing was written again: %v", attributes(after))
+	}
+	pub, err := genGet(ctx, g.ns, "AgentgatewayPolicy", PublicAccessLogPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(pub.Object["spec"]); strings.Contains(string(b), "pending-rule-marker") || attributes(pub)["ambit.rulesVersion"] != `"rules-before"` {
+		t.Errorf("the restored public policy: %v", attributes(pub))
+	}
+}
+
+// With the same rules known, a change that waits at the gate has already replaced the pass's refusal reasons. The restored policy has the
+// reasons it was written with, next to the rules version it was written with.
+func TestRestoreKeepsTheReasonsOfTheRulesInForceWhileAChangeWaits(t *testing.T) {
+	g := newAttachRig(t, "ambit-restore-reasons")
+	g.r.Capture.Enabled = false
+	ctx := t.Context()
+	g.r.refusal = refusalWithLimit("in-force-marker")
+	if _, err := g.r.writeAccessLog(ctx, "enforce", "rules-a", nil); err != nil {
+		t.Fatal(err)
+	}
+	g.r.refusal = refusalWithLimit("pending-rule-marker") // the pass of rules B: the gate waits
+	deletePolicy(t, g.ns, AccessLogPolicy)
+	if err := g.r.urgent(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p, err := genGet(ctx, g.ns, "AgentgatewayPolicy", AccessLogPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(p.Object["spec"])
+	if strings.Contains(string(b), "pending-rule-marker") || !strings.Contains(string(b), "in-force-marker") || attributes(p)["ambit.rulesVersion"] != `"rules-a"` {
+		t.Errorf("the restored policy mixes the rules in force with the reasons of the change that waits: %v", attributes(p))
+	}
+	if g.r.refusal.limits[0].(map[string]any)["expression"] != `"pending-rule-marker"` {
+		t.Errorf("the pass's refusal reasons were not given back")
+	}
+}
+
+// The reads of the refusal lists do not hold back a restore that writes no reasons.
+func TestRestoreDoesNotNeedTheRefusalLists(t *testing.T) {
+	g := newAttachRig(t, "ambit-restore-lists")
+	g.r.Capture.Enabled = false
+	ctx := t.Context()
+	if _, err := g.r.writeAccessLog(ctx, "enforce", "rules-a", nil); err != nil {
+		t.Fatal(err)
+	}
+	g.restart()
+	g.r.Capture.Enabled = false
+	g.r.Live = failListsRead{envClient}
+	g.r.refusal = refusalWithLimit("pending-rule-marker")
+	g.r.accessLog = &logState{mode: "enforce", rulesVersion: "rules-a", listsKnown: false, captureFP: captureFPUnknown}
+	deletePolicy(t, g.ns, AccessLogPolicy)
+	if err := g.r.urgent(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := genGet(ctx, g.ns, "AgentgatewayPolicy", AccessLogPolicy); err != nil {
+		t.Fatalf("the policy was not written again: %v", err)
+	}
+}
+
+// failListsRead fails the reads of the offboarded and stopped lists.
+type failListsRead struct{ client.Reader }
+
+func (f failListsRead) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if key.Name == OffboardedConfigMap || key.Name == StopsConfigMap {
+		return errors.New("forbidden")
+	}
+	return f.Reader.Get(ctx, key, obj, opts...)
 }

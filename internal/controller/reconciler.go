@@ -441,8 +441,9 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 	var inputs map[string]string
 	if mode == "audit" {
 		// Removals first: a Server that changed to a url or was refused loses its MCPServer and network policy whatever the reads below say.
+		// A removal that fails does not stop the pass here (the removals of the gate run again and report it, as in the other modes).
 		if err := r.pruneServers(ctx, servers.Items, refusedServers, secretRefused, frontDoorRefused); err != nil {
-			return reconcile.Result{}, err
+			logger.Error(err, "remove the objects of the Servers that are refused or run from a url; the removals of the pass try again")
 		}
 		room, base, err := r.auditRoom(ctx)
 		if err != nil {
@@ -586,8 +587,11 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 		r.accessLog = &logState{mode: published.Data["mode"], rulesVersion: published.Data["rulesVersion"], listsKnown: same, listsUnread: same, captureFP: captureFPUnknown}
 		// The current rules' fields: the published ones are not kept. Only when these are the rules in force: while other rules wait at
 		// the gate, the fields of this pass are those of rules that are not in force yet (#887).
-		if same && published.Data["mode"] == "audit" {
-			r.accessLog.fields = fields
+		if same {
+			r.accessLog.refusal = r.refusal // the reasons of these rules too
+			if published.Data["mode"] == "audit" {
+				r.accessLog.fields = fields
+			}
 		}
 		// A restart while the lists changed: the access log in force has the lists of before, and the steps may not write it.
 		r.syncRefusalListsOrLog(ctx)

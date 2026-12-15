@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/yaml"
 )
 
 // A base with keys the controller does not own: the policy takes over only the targets, the attributes to add and remove and the OTLP
@@ -114,6 +116,8 @@ func TestReadsContent(t *testing.T) {
 		// An expression that cannot be read is refused: it could hide a read.
 		`"abc + llm.prompt`, "llm.`prompt", `r"\" + request.body + "`, `"a" + request.body + "b"`,
 		`has(llm.prompt)`,
+		// A function that reads the whole context, and a comment that does not hide anything.
+		`variables()`, `toJson(variables())`, `variables().llm`, "jwt.email // a \"note\n + request.body", "flatten(llm)",
 	}
 	for _, e := range refused {
 		if why := readsContent(e); why == "" {
@@ -126,6 +130,7 @@ func TestReadsContent(t *testing.T) {
 		`request.headers["content-length"]`, `request.headers["x-body"]`, `request.path`, `request.host`, `response.code`, `response.headers["x"]`,
 		`sha256.encode(request.agent.session).substring(0, 16)`, `guardrails.map(g, g.phase + ":" + g.guard + ":" + g.action)`,
 		`has(backend.name) ? request.headers["x-ambit-route"] : ""`, `metadata.ambit_requested_model`, `"llm.prompt"`, `'request.body'`,
+		"jwt.email // \"note", "\"a\" // it says request.body\n + \"b\"", `has(variables)`, `"variables()"`,
 		`"a" + "b"`, `apiKey.groups`, `(has(jwt.sub) ? jwt.sub : "")`, `mcp.tool.name.lowerAscii()`, `a.llm.prompt`, `1.5 + 2`,
 	}
 	for _, e := range allowed {
@@ -209,6 +214,15 @@ func TestAccessLogPolicyTakesTheChartsBaseAsItIs(t *testing.T) {
 	if c := baseChanges(baseConfigMap(strings.Replace(testBase, "port: 4317", "port: 4317.0", 1))); len(c) != 0 {
 		t.Errorf("the same collector is reported as changed: %v", c)
 	}
+	// The collector's port speaks gRPC only: another protocol in the base is replaced, and said.
+	p, err = accessLogPolicy(baseConfigMap(strings.Replace(testBase, "protocol: GRPC", "protocol: HTTP", 1)), "enforce", "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proto, _, _ := unstructured.NestedString(p.Object, "spec", "frontend", "accessLog", "otlp", "protocol"); proto != "GRPC" ||
+		!strings.Contains(p.GetAnnotations()[BaseChangesAnnotation], "frontend.accessLog.otlp.protocol: replaced") {
+		t.Errorf("protocol %q, annotation %q", proto, p.GetAnnotations()[BaseChangesAnnotation])
+	}
 	noOTLP := "targetRefs: []\nfrontend:\n  accessLog:\n    attributes:\n      add: []\n"
 	p, err = accessLogPolicy(baseConfigMap(noOTLP), "enforce", "x", nil)
 	if err != nil {
@@ -242,4 +256,42 @@ func TestBaseChangesAreLoggedOncePerChange(t *testing.T) {
 	if n := strings.Count(out.String(), "the access-log base was changed by the controller"); n != 2 {
 		t.Fatalf("after a change back and forth the line was written %d times, want 2", n)
 	}
+}
+
+// An escape in the name of an index is not the name: "bo\x64y" is body. It is never taken as a fixed name.
+func TestReadsContentRefusesEscapedIndexNames(t *testing.T) {
+	for _, e := range []string{`request["bo\x64y"]`, `request["body"]`, `llm["pro\155pt"]`, `mcp.tool["arg\x75ments"]`, `request["body"` + ` + ""]`} {
+		if readsContent(e) == "" {
+			t.Errorf("%q is allowed, want it refused", e)
+		}
+	}
+	// An escape in a value that is not a name does no harm.
+	for _, e := range []string{`request.headers["x\ty"]`, `"a\nb"`, `has(request.headers["x\x41"]) ? "yes" : "no"`} {
+		if why := readsContent(e); why != "" {
+			t.Errorf("%q is refused (%s), want it allowed", e, why)
+		}
+	}
+}
+
+// The list of content attributes was read from one version of agentgateway. A new version of the chart's dependency needs a new reading.
+func TestContentPathsAreReadFromThePinnedAgentgateway(t *testing.T) {
+	b, err := os.ReadFile("../../charts/ambit/Chart.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chart struct {
+		Dependencies []struct{ Name, Version string }
+	}
+	if err := yaml.Unmarshal(b, &chart); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range chart.Dependencies {
+		if d.Name == "agentgateway" {
+			if d.Version != contentPathsVersion {
+				t.Fatalf("the chart pins agentgateway %s, and contentPaths (accesslog_base.go) was read from %s: read schema/cel.md of %s again, update the list and contentPathsVersion", d.Version, contentPathsVersion, d.Version)
+			}
+			return
+		}
+	}
+	t.Fatal("charts/ambit/Chart.yaml has no agentgateway dependency")
 }

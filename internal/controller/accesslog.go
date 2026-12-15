@@ -219,6 +219,11 @@ func (r *Reconciler) accessMode() string {
 // version (Helm deletes that one after an upgrade; the watch then writes it again), and with a public Gateway
 // its own policy ambit-public-access-log. No base: no policy. No public Gateway: the public policy is removed.
 func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion string, fields []any) ([]gated, error) {
+	return r.writeAccessLogOnly(ctx, mode, rulesVersion, fields, nil)
+}
+
+// writeAccessLogOnly is writeAccessLog for the policies named in only (nil: every policy). The others are left as they are.
+func (r *Reconciler) writeAccessLogOnly(ctx context.Context, mode, rulesVersion string, fields []any, only []string) ([]gated, error) {
 	var base corev1.ConfigMap
 	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: AccessLogBase}, &base); err != nil {
 		return nil, client.IgnoreNotFound(err)
@@ -226,9 +231,12 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 	r.logBaseDropped(ctx, &base)
 	// The reasons of refusals (ambit.refusal, ambit.limit): the lists of offboarded people and stopped agents are read now,
 	// so that every write of the policy carries the lists as they are.
-	lists, err := r.refusalLists(ctx)
-	if err != nil {
-		return nil, err
+	var lists refusalLists
+	var err error
+	if r.refusal != nil { // no refusal reasons to write (a restore without them): the lists are not needed
+		if lists, err = r.refusalLists(ctx); err != nil {
+			return nil, err
+		}
 	}
 	all, publicFields := r.refusalFields(&base, lists)
 	policies, err := accessLogPolicies(&base, mode, rulesVersion, append(slices.Clone(fields), all...), publicFields, r.PublicGateway)
@@ -249,6 +257,9 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 	}
 	var written []gated
 	for _, p := range policies {
+		if only != nil && !slices.Contains(only, p.GetName()) {
+			continue
+		}
 		if err := applyCapture(p, cb); err != nil {
 			return nil, err
 		}
@@ -272,7 +283,7 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 		r.publishBlockRemoved(ctx, captureUnreadable)
 	}
 	r.publishCaptureState(ctx) // after the write: the state says "capturing" only for a block that is in the gateway
-	r.accessLog = &logState{mode: mode, rulesVersion: rulesVersion, fields: fields, lists: lists, listsKnown: true, captureFP: cb.fingerprint()}
+	r.accessLog = &logState{mode: mode, rulesVersion: rulesVersion, fields: fields, refusal: r.refusal, lists: lists, listsKnown: true, captureFP: cb.fingerprint()}
 	return written, nil
 }
 
@@ -355,7 +366,10 @@ func baseID(b *corev1.ConfigMap) string { return string(b.UID) + "/" + b.Resourc
 type logState struct {
 	mode, rulesVersion string
 	fields             []any
-	lists              refusalLists // the offboarded people and stopped agents it carries
+	// refusal is what the refusal reasons and limit fields of the policy were made from: the rules it was written with, not the ones of a
+	// change that waits at the gate (nil: restored after a restart, or none).
+	refusal *refusalStatic
+	lists   refusalLists // the offboarded people and stopped agents it carries
 	// listsKnown: this process wrote the policy, or restored its state from the mode in force (same mode, so its fields are right).
 	// A state restored from another mode (a restart that switches the mode) has no fields to write again: the steps of the
 	// change write the policy.
@@ -388,39 +402,59 @@ func (r *Reconciler) urgent(ctx context.Context) error {
 	if r.PublicGateway != "" {
 		names = append(names, PublicAccessLogPolicy)
 	}
+	var missing []string
 	for _, name := range names {
 		current := &unstructured.Unstructured{}
 		current.SetGroupVersionKind(AgentgatewayPolicyGVK)
 		err := r.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: name}, current)
 		if apierrors.IsNotFound(err) {
-			// The access log is evidence: a write that fails never holds back what comes after (the rules of the change). The
-			// steps of the pass write it again.
-			if err := r.restoreAccessLog(ctx); err != nil {
-				log.FromContext(ctx).Error(err, "the access log policy was deleted and could not be written again; the next pass tries again")
-			}
-			return nil
-		}
-		if err != nil {
+			missing = append(missing, name)
+		} else if err != nil {
 			return err
+		}
+	}
+	if len(missing) > 0 {
+		// The access log is evidence: a write that fails never holds back what comes after (the rules of the change). The
+		// steps of the pass write it again.
+		if err := r.restoreAccessLog(ctx, missing); err != nil {
+			log.FromContext(ctx).Error(err, "the access log policy was deleted and could not be written again; the next pass tries again")
 		}
 	}
 	return nil
 }
 
-// restoreAccessLog writes the access-log policy again after it was deleted, with the mode and rules version it was last written with.
-// A missing policy is evidence that must exist at once. But after a restart that finds a rule change waiting at the gate
-// (listsKnown false) the fields of the rules in force are not known: the audit fields and the refusal reasons that this pass holds are
-// those of the rules that are not in force yet. The policy is then written without them (the base, the mode and the rules version in
-// force), and the state stays "not known": the steps of that change write the rest, and nothing else writes it before (#887).
-func (r *Reconciler) restoreAccessLog(ctx context.Context) error {
-	if r.accessLog.listsKnown {
-		_, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields)
+// rewriteAccessLog writes the policies again with the values they were last written with, and with the refusal reasons of those rules, not
+// the ones of a change that waits at the gate (r.refusal is the pass's: it is set before the steps run). With no reasons kept (a state that
+// was restored after a restart with the same rules, or by a test) the pass's are right.
+func (r *Reconciler) rewriteAccessLog(ctx context.Context) error {
+	if st := r.accessLog; st.refusal != nil {
+		pending := r.refusal
+		r.refusal = st.refusal
+		defer func() { r.refusal = pending }()
+	}
+	_, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields)
+	return err
+}
+
+// restoreAccessLog writes the access-log policies named in missing again after they were deleted, with the mode and rules version they were
+// last written with. A missing policy is evidence that must exist at once. Fields of rules that are not in force yet never go with it: the
+// refusal reasons and limit fields are those the policy was written with (not the ones of a change that waits at the gate), and after a
+// restart that finds a change waiting (listsKnown false) the fields of the rules in force are not known at all. The policy is then written
+// without any (the base, the mode and the rules version in force), only the ones that are missing (the other policy keeps its fields), and
+// the state stays "not known": the steps of that change write the rest, and nothing else writes it before (#887).
+func (r *Reconciler) restoreAccessLog(ctx context.Context, missing []string) error {
+	st := r.accessLog
+	pending := r.refusal
+	defer func() { r.refusal = pending }()
+	if st.listsKnown {
+		if st.refusal != nil { // the reasons of the rules the policy was written with, not those of the change that waits
+			r.refusal = st.refusal
+		}
+		_, err := r.writeAccessLogOnly(ctx, st.mode, st.rulesVersion, st.fields, missing)
 		return err
 	}
-	pendingRefusal := r.refusal
-	r.refusal = nil // refusalFields then returns nothing: its reasons are made from the rules of this pass
-	defer func() { r.refusal = pendingRefusal }()
-	if _, err := r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, nil); err != nil {
+	r.refusal = nil
+	if _, err := r.writeAccessLogOnly(ctx, st.mode, st.rulesVersion, nil, missing); err != nil {
 		return err
 	}
 	r.accessLog.listsKnown, r.accessLog.listsUnread = false, false // writeAccessLog says "known": this write is not the whole policy
@@ -464,8 +498,7 @@ func (r *Reconciler) syncRefusalLists(ctx context.Context) error {
 	if err != nil || (now.equal(r.accessLog.lists) && !r.accessLog.listsUnread) {
 		return err
 	}
-	_, err = r.writeAccessLog(ctx, r.accessLog.mode, r.accessLog.rulesVersion, r.accessLog.fields)
-	return err
+	return r.rewriteAccessLog(ctx)
 }
 
 // publishMode writes ambit-access-mode: the mode and the rules version in force, each with the time it last

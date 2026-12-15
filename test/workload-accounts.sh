@@ -497,6 +497,38 @@ YAML
   wait_for 300 'kubectl -n "$NS" get sts/wa-http svc/mcp-wa-http svc/mcp-wa-http-headless' || fail "$t: ToolHive did not make the StatefulSet and the two Services of a streamable-http server"
   [[ $(kubectl -n "$NS" get svc mcp-wa-http -o jsonpath='{.spec.selector.app}') == wa-http ]] || fail "$t: the Service mcp-wa-http does not select app=wa-http"
   pass "$t: an MCP server of transport streamable-http: ToolHive made its StatefulSet and both Services under the policies"
+  # The name rule for servers that end in -proxy or -headless (issue 916) holds only for sse and streamable-http, because ToolHive makes the
+  # Services mcp-<name> and mcp-<name>-headless only for these (0.79.1). A stdio server makes only the operator's proxy Service, mcp-<name>-proxy,
+  # so a stdio server named wa-st-proxy makes mcp-wa-st-proxy-proxy and nothing that another server's name could make. If a ToolHive release
+  # makes the backend Services for stdio too, this check fails: then the rule in api/v1alpha1/server_names.go has to cover stdio.
+  kubectl apply -n "$NS" -f - >/dev/null <<YAML
+{apiVersion: toolhive.stacklok.dev/v1beta1, kind: MCPServer, metadata: {name: wa-st-proxy}, spec: {image: $MCP_IMG, transport: stdio}}
+YAML
+  wait_for 300 '[[ $(kubectl -n "$NS" get mcpserver wa-st-proxy -o jsonpath="{.status.phase}") == Ready ]]' || { kubectl -n "$NS" get mcpserver wa-st-proxy -o yaml >&2 || true; fail "$t: the stdio MCP server whose name ends in -proxy did not become Ready"; }
+  [[ $(kubectl -n "$NS" get svc -o name | grep '^service/mcp-wa-st-proxy' | LC_ALL=C sort | tr '\n' ' ') == "service/mcp-wa-st-proxy-proxy " ]] ||
+    fail "$t: the Services of a stdio server named wa-st-proxy are $(kubectl -n "$NS" get svc -o name | grep '^service/mcp-wa-st-proxy' | tr '\n' ' '), want only service/mcp-wa-st-proxy-proxy"
+  pass "$t: a stdio MCP server whose name ends in -proxy starts, and ToolHive makes only its proxy Service (mcp-wa-st-proxy-proxy): the name rule for -proxy and -headless needs only sse and streamable-http"
+  # The deletion of an MCPServer removes the Services mcp-<name> and mcp-<name>-headless by name, but not one that something else owns, or an
+  # unowned one without the labels of ToolHive's own (ToolHive 0.79.1 checks this; before, it deleted by name). A stdio server shows it too:
+  # ToolHive tries these two names for every transport.
+  kubectl -n "$NS" create configmap wa-guard-owner >/dev/null
+  local owner_uid; owner_uid=$(kubectl -n "$NS" get configmap wa-guard-owner -o jsonpath='{.metadata.uid}')
+  kubectl -n "$NS" apply -f - >/dev/null <<YAML
+{apiVersion: v1, kind: Service, metadata: {name: mcp-wa-guard}, spec: {ports: [{port: 80}]}}
+---
+{apiVersion: v1, kind: Service, metadata: {name: mcp-wa-guard-headless, ownerReferences: [{apiVersion: v1, kind: ConfigMap, name: wa-guard-owner, uid: "$owner_uid", controller: true}]}, spec: {ports: [{port: 80}]}}
+YAML
+  kubectl apply -n "$NS" -f - >/dev/null <<YAML
+{apiVersion: toolhive.stacklok.dev/v1beta1, kind: MCPServer, metadata: {name: wa-guard}, spec: {image: $MCP_IMG, transport: stdio}}
+YAML
+  wait_for 300 '[[ $(kubectl -n "$NS" get mcpserver wa-guard -o jsonpath="{.status.phase}") == Ready ]]' || { kubectl -n "$NS" get mcpserver wa-guard -o yaml >&2 || true; fail "$t: the MCP server next to the Services of another owner did not become Ready"; }
+  kubectl -n "$NS" delete mcpserver wa-guard --wait=true --timeout=180s >/dev/null || fail "$t: the MCP server wa-guard was not deleted"
+  for n in mcp-wa-guard mcp-wa-guard-headless; do
+    kubectl -n "$NS" get svc "$n" >/dev/null 2>&1 || fail "$t: the deletion of the MCPServer wa-guard removed the Service $n, which it does not own"
+  done
+  pass "$t: the deletion of an MCPServer leaves alone a Service of its name that another object owns (mcp-wa-guard-headless) and one that nothing owns and that ToolHive did not label (mcp-wa-guard)"
+  kubectl -n "$NS" delete svc mcp-wa-guard mcp-wa-guard-headless --ignore-not-found >/dev/null
+  kubectl -n "$NS" delete configmap wa-guard-owner --ignore-not-found >/dev/null
   kubectl apply -n "$NS" -f - >/dev/null <<YAML
 {apiVersion: toolhive.stacklok.dev/v1beta1, kind: MCPServer, metadata: {name: wa-sec}, spec: {image: $MCP_IMG, transport: stdio, secrets: [{name: wa-sec-token, key: token, targetEnvName: WA_TOKEN}]}}
 YAML
@@ -528,11 +560,11 @@ YAML
   [[ $(kubectl -n "$NS" get mcpserver wa-own -o jsonpath='{.status.phase}') != Ready ]] || fail "$t: the MCPServer that names a Secret of Ambit is Ready"
   pass "$t: an MCP server that names a Secret of Ambit: the operator's write is refused, no pod runs after 60 seconds, the MCPServer is not Ready"
   kubectl -n "$NS" delete mcpserver wa-own --ignore-not-found >/dev/null
-  kubectl -n "$NS" delete mcpserver wa-http wa-sec --ignore-not-found >/dev/null
+  kubectl -n "$NS" delete mcpserver wa-http wa-sec wa-st-proxy --ignore-not-found >/dev/null
   kubectl -n "$NS" delete rolebinding wa-px-wide wa-px-wide-sec --ignore-not-found >/dev/null; kubectl -n "$NS" delete role wa-px-wide --ignore-not-found >/dev/null
   kubectl -n "$NS" delete secret wa-sec-token --ignore-not-found >/dev/null
   # Issue 868: the restart of every workload below must not meet a StatefulSet of a server that was just deleted.
-  servers_gone "$t" 'wa-time|wa-http|wa-sec|wa-own'
+  servers_gone "$t" 'wa-time|wa-http|wa-sec|wa-own|wa-st-proxy|wa-guard'
 
   # The LLM router: a ModelRouter of type LLM makes the controller scale ambit-router up; without one it goes back to 0.
   if kubectl -n "$NS" get deploy ambit-router >/dev/null 2>&1; then

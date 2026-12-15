@@ -3,7 +3,7 @@ name: scorecard
 # in README.md. With publish_results the Scorecard API accepts only the steps below in the job, no workflow-level env or
 # defaults and no write permission at the workflow level. The result is also uploaded to Security > Code scanning.
 on:
-  push: { branches: [main] }
+  push: { branches: [main, pueding/090-ap1-project-checks] }  # TEMPORARY: branch test
   branch_protection_rule: {}
   schedule: [{ cron: "41 5 * * 1" }]
 permissions: {}

@@ -295,7 +295,7 @@ wait_until 60 '[[ $(hash_now) != "$H0" ]]' >/dev/null || fail "9 timeout change 
 # could not stop or kill it).
 signal() {
   local cid node; cid=$(kubectl -n "$NS" get pod "$POD" -o jsonpath='{.status.containerStatuses[0].containerID}'); cid=${cid#containerd://}
-  node=$(kind_node 2>&1) || { echo "$node"; return 1; }
+  node=$(kind_node 2>"$W/kindnode") || { cat "$W/kindnode"; return 1; }
   docker exec "$node" sh -c "kill -$1 \$(crictl inspect --output go-template --template '{{.info.pid}}' $cid)"
 }
 restore_faults() {

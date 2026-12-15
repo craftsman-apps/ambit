@@ -100,7 +100,7 @@ pass "3 user09 -> '$m'; user01 -> '$a' (no cross-user token)"
 #      each person's own token reaches the container, and the tools are listed for each person. The image
 #      (test/tokenhash) is loaded on the node by `make image`; a Server names an image by digest, so the
 #      node's digest for it is read and given a name that the digest reference finds.
-node=$(kind_node 2>&1) || fail "3b $node"
+node=$(kind_node 2>"$W/kindnode") || fail "3b $(<"$W/kindnode")"
 dg=$(docker exec "$node" ctr -n k8s.io images ls "name~=ambit-tokenhash:dev" | awk 'NR==2{print $3}')  # REF TYPE DIGEST ...
 [[ "$dg" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "3b the node has no digest for ambit-tokenhash:dev (run make image): '$dg'"
 docker exec "$node" ctr -n k8s.io images tag --force docker.io/library/ambit-tokenhash:dev "docker.io/library/ambit-tokenhash@$dg" >/dev/null
@@ -205,6 +205,12 @@ cleanup_preset  # leftovers of an interrupted run
 sign_in keycloak user10 user10-test-pass
 CODE=$(api POST /api/apps/from-preset "{\"operation\":\"s5p$(date +%s)\",\"preset\":\"whoami-test\",\"version\":1,\"name\":\"whoami-p\",\"displayName\":\"Who am I (preset)\",\"clientID\":\"ambit-connect\",\"clientSecret\":\"saas-test-client-secret\",\"values\":{}}")
 [[ $CODE == 201 ]] || fail "7 add from preset: HTTP $CODE $(cat "$W/api")"
+# The test preset names Keycloak on host port 8080 (internal/presets/testing.yaml): on a cluster with its own host port the
+# Connection is changed to that port before anyone connects, so no request goes to port 8080 of this computer (#926).
+if [[ "$HOST_PORT" != 8080 ]]; then
+  kubectl -n "$NS" patch "connections.$G" whoami-p --type merge -p "$(printf '{"spec":{"authorizationURL":"%s","tokenURL":"%s","revocationURL":"%s"}}' \
+    "$KC/realms/saas/protocol/openid-connect/auth" "$KC/realms/saas/protocol/openid-connect/token" "$KC/realms/saas/protocol/openid-connect/revoke")" >/dev/null
+fi
 kubectl -n "$NS" wait "servers.$G" whoami-p --for=condition=Ready --timeout=120s >/dev/null || fail "7 whoami-p not Ready"
 connect_app whoami-p user01 user01-saas-pass
 CODE=$(api PUT /api/servers/whoami-p/tool-reader '{}')

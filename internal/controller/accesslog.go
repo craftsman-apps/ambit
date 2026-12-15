@@ -283,7 +283,11 @@ func (r *Reconciler) writeAccessLogOnly(ctx context.Context, mode, rulesVersion 
 		r.publishBlockRemoved(ctx, captureUnreadable)
 	}
 	r.publishCaptureState(ctx) // after the write: the state says "capturing" only for a block that is in the gateway
-	r.accessLog = &logState{mode: mode, rulesVersion: rulesVersion, fields: fields, refusal: r.refusal, lists: lists, listsKnown: true, captureFP: cb.fingerprint()}
+	fp := cb.fingerprint()
+	if only != nil { // the policies that were not written may hold another capture block: the next capture sync writes both again
+		fp = captureFPUnknown
+	}
+	r.accessLog = &logState{mode: mode, rulesVersion: rulesVersion, fields: fields, refusal: r.refusal, lists: lists, listsKnown: true, captureFP: fp}
 	return written, nil
 }
 

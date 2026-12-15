@@ -329,20 +329,21 @@ func (r *Reconciler) recordServerRemoval(next handler.EventHandler) handler.Even
 // only the Servers of this pass, not the access-log base: audit-only mode runs it before the reads that it needs, so that a failed read
 // never holds the removal back (#917).
 func (r *Reconciler) pruneServers(ctx context.Context, servers []v1.Server, refusedServers map[string]string, secretRefused, frontDoorRefused map[string]metav1.Condition) error {
+	var errs []error // each deletion is tried: one that fails does not hold back the others
 	// Objects of refused Servers: no general prune exists, and owner references only collect on Server deletion.
 	for name := range refusedServers {
 		if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 	for name := range frontDoorRefused {
 		if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 	for name := range secretRefused {
 		if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 	// An image Server that became a remote Server (url), or is refused: its MCPServer (and so its pods) and its network
@@ -355,13 +356,13 @@ func (r *Reconciler) pruneServers(ctx context.Context, servers []v1.Server, refu
 		}
 		// An install without ToolHive has no MCPServer kind: then there is nothing to remove.
 		if err := r.deleteOwned(ctx, MCPServerGVK, s.Name); err != nil && !meta.IsNoMatchError(err) {
-			return err
+			errs = append(errs, err)
 		}
 		if err := r.deleteOwned(ctx, NetworkPolicyGVK, NetworkPolicyPrefix+s.Name); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {

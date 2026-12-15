@@ -237,12 +237,14 @@ func readsContent(expr string) string {
 	if !ok {
 		return "the expression cannot be read: a string does not end"
 	}
+	for i := 0; i+1 < len(toks); i++ { // also as a method (x.variables()): the evaluator resolves a method call to a global function
+		if toks[i].kind == 'i' && toks[i].text == "variables" && toks[i+1].kind == '(' {
+			return "it calls variables(), which reads every attribute of the call"
+		}
+	}
 	for i := 0; i < len(toks); i++ {
 		if toks[i].kind != 'i' || i > 0 && toks[i-1].kind == '.' || i > 1 && toks[i-1].kind == '?' && toks[i-2].kind == '.' {
 			continue // a field of something (a.b, a.?b), not an object of the context
-		}
-		if toks[i].text == "variables" && i+1 < len(toks) && toks[i+1].kind == '(' {
-			return "it calls variables(), which reads every attribute of the call"
 		}
 		segs := []string{toks[i].text}
 		j, dynamic := i+1, false

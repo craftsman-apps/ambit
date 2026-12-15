@@ -117,7 +117,7 @@ func TestReadsContent(t *testing.T) {
 		`"abc + llm.prompt`, "llm.`prompt", `r"\" + request.body + "`, `"a" + request.body + "b"`,
 		`has(llm.prompt)`,
 		// A function that reads the whole context, and a comment that does not hide anything.
-		`variables()`, `toJson(variables())`, `variables().llm`, "jwt.email // a \"note\n + request.body", "flatten(llm)",
+		`variables()`, `jwt.email.variables()`, `jwt.?email.variables()`, `toJson(variables())`, `variables().llm`, "jwt.email // a \"note\n + request.body", "flatten(llm)",
 	}
 	for _, e := range refused {
 		if why := readsContent(e); why == "" {

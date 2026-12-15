@@ -279,6 +279,20 @@ A queued batch takes more heap than its size on the wire (the queue counts the s
 
 **Use HTTPS, and a receiver that does not redirect.** With `protocol: http`, the collector follows up to 10 redirects from the receiver and sends the configured headers (and, for a 307 or 308, also the records) again to the new address, whatever its host or scheme. A receiver or a load balancer that redirects to another address would get your token and the records. Use an endpoint that answers directly, or use `grpc`, which does not follow redirects.
 
+## Attributes that are never added to the access log
+
+The access log is not under the controls of the [capture windows](concepts.md#sessions-and-capture): every call has a row, and the rows are kept for the retention time. For this reason the controller leaves the content of a call out of it. The static part of the access-log policy is the ConfigMap `ambit-access-log-base`; if an attribute in its `frontend.accessLog.attributes.add` reads one of the values below, the controller does not write that attribute into the policy, writes the line `the access-log base was changed by the controller` into its log, and names the attribute and what it reads in the annotation `ambitproject.dev/access-log-base-changes` of the policy. An expression that the controller cannot read (a string that does not end), or that reads a whole object that holds one of these values (`llm`, `mcp`, `mcp.tool`, `request`, `response`), is refused too.
+
+| Value | What it holds |
+|---|---|
+| `request.body`, `request.bodyPrefix`, `response.body`, `response.bodyPrefix` | the body of the HTTP request or response |
+| `llm.prompt`, `llm.completion`, `llm.toolCalls`, `llmRequest` | what was sent to a model, what it answered, the tool calls it made (with their arguments), the raw request |
+| `mcp.tool.arguments`, `mcp.tool.result`, `mcp.tool.error` | the arguments, the result and the error of a tool call |
+| `mcp.toolsList`, `mcp.promptsList`, `mcp.resourcesList`, `mcp.resourceTemplatesList`, `mcp.params`, `mcp.result` | the lists and the payloads of an MCP request or answer |
+| `callout` | the answer of a policy callout |
+
+Attributes that say how a call went stay allowed, for example `llm.requestModel`, the token counts, `mcp.tool.name`, `mcp.sessionId`, `request.path` and `response.code`. The list was read from the CEL attributes of agentgateway v1.8.1 and is checked again at each agentgateway update. The collector target is fixed as well: `frontend.accessLog.otlp.backendRef` is always the collector Service of the chart.
+
 ## Sessions (experimental)
 
 The console shows sessions on the **Sessions** page (**Evidence → Sessions**) and the steps of one session as a replay: see [The Sessions page](console.md#the-sessions-page). The page uses the two endpoints below.

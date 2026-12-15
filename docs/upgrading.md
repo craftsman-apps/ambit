@@ -76,6 +76,14 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
+## To the release where the controller writes the collector target of the access log (0.9.0)
+
+This only matters if you changed the ConfigMap `ambit-access-log-base` yourself. The chart writes it; `ambit-controller` writes the access-log policies from it. If you never edited it, nothing changes.
+
+- **`otlp.backendRef` is the controller's own value.** The policies always send the access log to the collector Service of the chart (`ambit-otel-collector`, port 4317). A different `frontend.accessLog.otlp.backendRef` in the ConfigMap is replaced. If the key is missing, the controller writes it, and writes `protocol: GRPC` when that is missing too.
+- **An attribute in `frontend.accessLog.attributes.add` that reads the content of a call is left out of the policy.** This covers the prompt and the answer of a model, the arguments and the result of a tool, and the bodies of a request or a response. The list is in [Audit](audit.md#attributes-that-are-never-added-to-the-access-log). The other attributes of the base stay.
+- **The change is visible.** The policies `ambit-access-log` and `ambit-public-access-log` carry the annotation `ambitproject.dev/access-log-base-changes`, with one entry for each key that was replaced, refused or ignored (`kubectl -n ambit-system get agentgatewaypolicy ambit-access-log -o jsonpath='{.metadata.annotations}'`). The controller log says it once for each change. A base as the chart writes it has no annotation.
+
 ## To the release with newer versions of the OpenTelemetry Collector and Valkey (0.8.2)
 
 No value changes. The collector pod and the Valkey pod restart once.

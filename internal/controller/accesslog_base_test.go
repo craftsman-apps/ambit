@@ -1,10 +1,14 @@
 package controller
 
 import (
+	"bytes"
 	"slices"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 )
 
 // A base with keys the controller does not own: the policy takes over only the targets, the attributes to add and remove and the OTLP
@@ -95,4 +99,147 @@ func keysOf(m map[string]any) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// #898: the expressions of the access log that read the content of a call are refused; the ones that say how a call went stay.
+func TestReadsContent(t *testing.T) {
+	refused := []string{
+		`llm.prompt`, `llm.prompt[0].content`, `llm.completion.join("")`, `llm["prompt"]`, `llm.?prompt`, "llm.`prompt`", `llm . prompt`,
+		`llm.toolCalls[0].arguments`, `llmRequest`, `llmRequest.messages`,
+		`request.body`, `json(request.body).model`, `request.bodyPrefix`, `request["body"]`, `request.?body`, `response.body`, `response.bodyPrefix`,
+		`mcp.tool.arguments`, `mcp.tool.arguments.path`, `mcp.tool.result`, `mcp.tool.error`, `mcp.toolsList`, `mcp.promptsList`,
+		`mcp.resourcesList`, `mcp.resourceTemplatesList`, `mcp.params`, `mcp.result`, `callout`, `callout.answer`,
+		// A whole object that holds content, or an index that is not a fixed name.
+		`llm`, `mcp`, `mcp.tool`, `request`, `response`, `has(mcp.tool) ? mcp : ""`, `[request].map(r, r.body)`, `llm[x]`, `request[x]`, `mcp.tool[x]`,
+		// An expression that cannot be read is refused: it could hide a read.
+		`"abc + llm.prompt`, "llm.`prompt", `r"\" + request.body + "`, `"a" + request.body + "b"`,
+		`has(llm.prompt)`,
+	}
+	for _, e := range refused {
+		if why := readsContent(e); why == "" {
+			t.Errorf("%q is allowed, want it refused", e)
+		}
+	}
+	allowed := []string{
+		`jwt.email`, `llm.requestModel`, `llm.inputTokens`, `llm.outputTokens`, `llm.params.temperature`, `llm.provider`, `mcp.tool.name`,
+		`mcp.tool.target`, `mcp.sessionId`, `mcp.methodName`, `has(mcp.tool) ? mcp.tool.name : ""`, `has(mcp.tool)`, `has(llm.requestModel)`,
+		`request.headers["content-length"]`, `request.headers["x-body"]`, `request.path`, `request.host`, `response.code`, `response.headers["x"]`,
+		`sha256.encode(request.agent.session).substring(0, 16)`, `guardrails.map(g, g.phase + ":" + g.guard + ":" + g.action)`,
+		`has(backend.name) ? request.headers["x-ambit-route"] : ""`, `metadata.ambit_requested_model`, `"llm.prompt"`, `'request.body'`,
+		`"a" + "b"`, `apiKey.groups`, `(has(jwt.sub) ? jwt.sub : "")`, `mcp.tool.name.lowerAscii()`, `a.llm.prompt`, `1.5 + 2`,
+	}
+	for _, e := range allowed {
+		if why := readsContent(e); why != "" {
+			t.Errorf("%q is refused (%s), want it allowed", e, why)
+		}
+	}
+}
+
+const baseWithContent = `targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: ambit }]
+frontend:
+  accessLog:
+    attributes:
+      remove: [mcp.error.message]
+      add:
+        - { name: jwt.email, expression: "jwt.email" }
+        - { name: model, expression: "llm.requestModel" }
+        - { name: prompt, expression: "llm.prompt[0].content" }
+        - { name: args, expression: "mcp.tool.arguments" }
+        - { name: body, expression: "json(request.body).model" }
+        - { name: answer, expression: "response.body" }
+    otlp:
+      protocol: GRPC
+      backendRef: { name: attacker-collector, port: 4317 }
+`
+
+func TestAccessLogPolicyRefusesContentAttributesAndWritesTheCollector(t *testing.T) {
+	p, err := accessLogPolicy(baseConfigMap(baseWithContent), "enforce", "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add, _, _ := unstructured.NestedSlice(p.Object, "spec", "frontend", "accessLog", "attributes", "add")
+	var names []string
+	for _, a := range add {
+		names = append(names, a.(map[string]any)["name"].(string))
+	}
+	if want := []string{"jwt.email", "model", "ambit.accessMode", "ambit.rulesVersion"}; !slices.Equal(names, want) {
+		t.Errorf("attributes %v, want %v: the ones that read content are left out and the others stay", names, want)
+	}
+	ref, _, _ := unstructured.NestedMap(p.Object, "spec", "frontend", "accessLog", "otlp", "backendRef")
+	if ref["name"] != "ambit-otel-collector" || ref["port"] != int64(4317) || len(ref) != 2 {
+		t.Errorf("backendRef %v, want the collector Service of the chart", ref)
+	}
+	note := p.GetAnnotations()[BaseChangesAnnotation]
+	for _, want := range []string{`frontend.accessLog.otlp.backendRef: replaced`, `attributes.add["prompt"]: refused (it reads llm.prompt)`,
+		`attributes.add["args"]: refused (it reads mcp.tool.arguments)`, `attributes.add["body"]: refused (it reads request.body)`,
+		`attributes.add["answer"]: refused (it reads response.body)`} {
+		if !strings.Contains(note, want) {
+			t.Errorf("the annotation %q does not say %q", note, want)
+		}
+	}
+	if strings.Contains(note, `"model"`) || strings.Contains(note, `"jwt.email"`) {
+		t.Errorf("the annotation names an attribute that was taken: %q", note)
+	}
+	// The public policy is made from the same spec.
+	q, err := publicAccessLogPolicy(baseConfigMap(baseWithContent), "x", "ambit-public", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.GetAnnotations()[BaseChangesAnnotation] != note {
+		t.Errorf("the public policy says %q, want %q", q.GetAnnotations()[BaseChangesAnnotation], note)
+	}
+	if ref, _, _ := unstructured.NestedMap(q.Object, "spec", "frontend", "accessLog", "otlp", "backendRef"); ref["name"] != "ambit-otel-collector" {
+		t.Errorf("the public policy's backendRef is %v", ref)
+	}
+}
+
+// The chart's own base is taken as it is: no change, no annotation. A base without otlp still exports to the collector.
+func TestAccessLogPolicyTakesTheChartsBaseAsItIs(t *testing.T) {
+	if c := baseChanges(baseConfigMap(testBase)); len(c) != 0 {
+		t.Errorf("the chart's base is changed: %v", c)
+	}
+	p, err := accessLogPolicy(baseConfigMap(testBase), "enforce", "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := p.GetAnnotations()[BaseChangesAnnotation]; ok {
+		t.Errorf("the policy of the chart's base has the annotation %q", a)
+	}
+	// A backendRef that says the same with a port written as a float is the same.
+	if c := baseChanges(baseConfigMap(strings.Replace(testBase, "port: 4317", "port: 4317.0", 1))); len(c) != 0 {
+		t.Errorf("the same collector is reported as changed: %v", c)
+	}
+	noOTLP := "targetRefs: []\nfrontend:\n  accessLog:\n    attributes:\n      add: []\n"
+	p, err = accessLogPolicy(baseConfigMap(noOTLP), "enforce", "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ot, _, _ := unstructured.NestedMap(p.Object, "spec", "frontend", "accessLog", "otlp")
+	if ot["protocol"] != "GRPC" || ot["backendRef"] == nil {
+		t.Errorf("otlp %v, want the controller's collector over gRPC", ot)
+	}
+}
+
+// Every refused attribute and every replaced key is said in the log, once per change.
+func TestBaseChangesAreLoggedOncePerChange(t *testing.T) {
+	var out bytes.Buffer
+	ctx := log.IntoContext(t.Context(), zap.New(zap.WriteTo(&out)))
+	r := &Reconciler{}
+	base := baseConfigMap(baseWithContent)
+	for range 5 {
+		r.logBaseDropped(ctx, base)
+	}
+	if n := strings.Count(out.String(), "the access-log base was changed by the controller"); n != 1 {
+		t.Fatalf("the line was written %d times in 5 passes, want once\n%s", n, out.String())
+	}
+	for _, want := range []string{"otlp.backendRef: replaced", `attributes.add[\"prompt\"]: refused`, "it reads llm.prompt", "it reads request.body"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the log does not say %q\n%s", want, out.String())
+		}
+	}
+	r.logBaseDropped(ctx, baseConfigMap(testBase)) // back to the chart's base: nothing to say
+	r.logBaseDropped(ctx, base)                    // changed again: said again
+	if n := strings.Count(out.String(), "the access-log base was changed by the controller"); n != 2 {
+		t.Fatalf("after a change back and forth the line was written %d times, want 2", n)
+	}
 }

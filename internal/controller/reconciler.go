@@ -112,6 +112,7 @@ type Reconciler struct {
 	captureHeldLogged     string            // the reason the log gave for holding the block back because of the TLS policy: said again only when it changes
 
 	baseDroppedLogged string // the keys of ambit-access-log-base the log said are not taken over: said again only when they change
+	baseChangedLogged string // what the log said the controller replaced or refused in ambit-access-log-base: said again only when it changes
 }
 
 // How often the tools of a running server are read again by default: servers may add or change tools.

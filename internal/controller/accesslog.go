@@ -94,14 +94,36 @@ func baseDropped(base *corev1.ConfigMap) []string {
 	return dropped
 }
 
+// baseSpec is the spec the policy takes from the base: only the keys the controller owns, the collector target written by the
+// controller itself, and no attribute that reads the content of a call (#898). changes says what was not taken as it is.
+func baseSpec(base *corev1.ConfigMap) (map[string]any, []baseChange, error) {
+	var spec map[string]any
+	if err := yaml.Unmarshal([]byte(base.Data["spec.yaml"]), &spec); err != nil {
+		return nil, nil, fmt.Errorf("%s: spec.yaml: %w", AccessLogBase, err)
+	}
+	spec, dropped := pruneBaseSpec(spec, baseOwned, "")
+	var changes []baseChange
+	for _, k := range dropped {
+		changes = append(changes, baseChange{Key: k, Action: "ignored"})
+	}
+	changes = append(changes, refuseContentAttributes(spec)...)
+	changes = append(changes, setCollectorTarget(spec)...)
+	return spec, changes, nil
+}
+
+// baseChanges is what the policy does not take from the base as it is (nothing when the base cannot be read).
+func baseChanges(base *corev1.ConfigMap) []baseChange {
+	_, changes, _ := baseSpec(base)
+	return changes
+}
+
 // accessLogPolicy is the base spec with ambit.accessMode, ambit.rulesVersion and the audit fields (audit mode only)
 // appended, owned by the base ConfigMap: evidence turned off removes the ConfigMap, and with it the policy.
 func accessLogPolicy(base *corev1.ConfigMap, mode, rulesVersion string, fields []any) (*unstructured.Unstructured, error) {
-	var spec map[string]any
-	if err := yaml.Unmarshal([]byte(base.Data["spec.yaml"]), &spec); err != nil {
-		return nil, fmt.Errorf("%s: spec.yaml: %w", AccessLogBase, err)
+	spec, changes, err := baseSpec(base)
+	if err != nil {
+		return nil, err
 	}
-	spec, _ = pruneBaseSpec(spec, baseOwned, "")
 	add, ok, _ := unstructured.NestedSlice(spec, "frontend", "accessLog", "attributes", "add")
 	if !ok {
 		return nil, fmt.Errorf("%s: spec.yaml has no frontend.accessLog.attributes.add", AccessLogBase)
@@ -115,8 +137,24 @@ func accessLogPolicy(base *corev1.ConfigMap, mode, rulesVersion string, fields [
 	}
 	p := generated("agentgateway.dev/v1alpha1", "AgentgatewayPolicy", AccessLogPolicy, base.Namespace, spec)
 	p.SetLabels(map[string]string{"app.kubernetes.io/managed-by": accessLogManager})
+	if len(changes) > 0 { // the state of the policy says that the base was changed (#898)
+		p.SetAnnotations(map[string]string{BaseChangesAnnotation: describeChanges(changes)})
+	}
 	p.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: base.Name, UID: base.UID}})
 	return p, nil
+}
+
+// describeChanges is the text of the annotation and of the log line: one entry for each change, at most 1500 bytes long.
+func describeChanges(changes []baseChange) string {
+	parts := make([]string, len(changes))
+	for i, c := range changes {
+		parts[i] = c.String()
+	}
+	out := strings.Join(parts, "; ")
+	if len(out) > 1500 {
+		out = out[:1500] + "; and more (see the log of the controller)"
+	}
+	return out
 }
 
 // publicAccessLogPolicy is the access-log policy of the public Gateway: the base's policy aimed at that Gateway, with
@@ -238,16 +276,31 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 	return written, nil
 }
 
-// logBaseDropped says once per change which keys of the base are not taken over into the policy.
+// logBaseDropped says once per change which keys of the base are not taken over into the policy, and which of its values the controller
+// replaced or refused (#898).
 func (r *Reconciler) logBaseDropped(ctx context.Context, base *corev1.ConfigMap) {
-	dropped := strings.Join(baseDropped(base), ", ")
-	if dropped == r.baseDroppedLogged {
-		return
+	changes := baseChanges(base)
+	var ignored, changed []string
+	for _, c := range changes {
+		if c.Action == "ignored" {
+			ignored = append(ignored, c.Key)
+		} else {
+			changed = append(changed, c.String())
+		}
 	}
-	r.baseDroppedLogged = dropped
-	if dropped != "" {
-		// logr has no warning level: this is an Error without an error value, so that it is seen (nothing is wrong with the policy; the base is not as the chart writes it).
-		log.FromContext(ctx).Error(nil, "the access-log base has keys the controller does not write into the policy; they are ignored", "keys", dropped, "configMap", AccessLogBase)
+	if dropped := strings.Join(ignored, ", "); dropped != r.baseDroppedLogged {
+		r.baseDroppedLogged = dropped
+		if dropped != "" {
+			// logr has no warning level: this is an Error without an error value, so that it is seen (nothing is wrong with the policy; the base is not as the chart writes it).
+			log.FromContext(ctx).Error(nil, "the access-log base has keys the controller does not write into the policy; they are ignored", "keys", dropped, "configMap", AccessLogBase)
+		}
+	}
+	if text := strings.Join(changed, "; "); text != r.baseChangedLogged {
+		r.baseChangedLogged = text
+		if text != "" {
+			log.FromContext(ctx).Error(nil, "the access-log base was changed by the controller before it was written into the policy: the collector target is the controller's own, and an attribute that reads the content of a call is left out; see the annotation "+BaseChangesAnnotation+" of the policy",
+				"changes", text, "configMap", AccessLogBase)
+		}
 	}
 }
 

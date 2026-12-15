@@ -270,7 +270,7 @@ test.describe("accessibility and phone width", () => {
   });
 });
 
-// ---- 0.8.1 (#798): the page address field `name`: Most refused sends the server name of the row ----
+// ---- 0.8.2 (#798): the page address field `name`: Most refused sends the server name of the row ----
 
 test.describe("the server name of the page address", () => {
   const nameField = (page: import("@playwright/test").Page) => page.getByLabel("Name", { exact: true });

@@ -590,7 +590,7 @@ func p13PodSecurity(ctx context.Context, e *Env) Result {
 // P14: the controllers that start workloads (the agentgateway controller, the ToolHive operator) write only in Ambit's namespaces. An empty
 // or missing agentgateway.rbac.gatewayNamespaces (helm upgrade --reuse-values from a release before 0.8.0) lets the agentgateway controller
 // write in every namespace; the ToolHive scope "cluster" does the same for the operator. Ambit's admission policies name the listed
-// namespaces, so workloads elsewhere are not covered. A chart of 0.8.1 or later refuses the scope "cluster".
+// namespaces, so workloads elsewhere are not covered. A chart of 0.8.2 or later refuses the scope "cluster".
 func p14GatewayNamespaces(_ context.Context, e *Env) Result {
 	_, all, err := e.values()
 	if err != nil {

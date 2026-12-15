@@ -384,7 +384,7 @@ test("the whole-window download from the window page uses no session", async ({ 
   expect(seen.contentUrls).toEqual(["/api/capture/windows/cw-4411/download"]);
 });
 
-// ---- A window that the controller cannot apply (0.8.1, #784) ----
+// ---- A window that the controller cannot apply (0.8.2, #784) ----
 
 test("a window that is not applied says not capturing, with the reason, in the list and on its page", async ({ page }) => {
   await open(page, "/settings/capture", { windows: [NOT_APPLIED, APPLIED] });

@@ -76,7 +76,7 @@ the upgrade, `ambit status --local` shows `guard: on`, and the pod `ambit-guard`
 `enabled: false` in the file. The same recipe works for any value in the chart's `values.yaml`. For the public front door
 on a local cluster, see [On a local cluster](front-door.md#on-a-local-cluster).
 
-## To the release with newer versions of the OpenTelemetry Collector and Valkey (0.8.1)
+## To the release with newer versions of the OpenTelemetry Collector and Valkey (0.8.2)
 
 No value changes. The collector pod and the Valkey pod restart once.
 
@@ -90,7 +90,7 @@ No value changes. The collector pod and the Valkey pod restart once.
 
 `helm rollback` to 0.8.0 works. It restarts the bundled Valkey pod once more, with the same loss of counts and sign-ins in progress.
 
-## To the release with agentgateway v1.8.1 and Gateway API v1.7.0 (0.8.1)
+## To the release with agentgateway v1.8.1 and Gateway API v1.7.0 (0.8.2)
 
 Upgrade the dependency CRDs first, then `ambit-crds`, then `ambit`, as always; `ambit upgrade` does all three in this order. If you apply the CRDs yourself
 (`kubectl apply --server-side --force-conflicts -f deploy/crds/`), do that step first: this release needs the **Gateway API CRDs v1.7.0** (the standard install, was
@@ -112,7 +112,7 @@ v1.6.2) and the agentgateway CRDs v1.8.1 (was v1.7.0). The gateway pod restarts 
 The upgrade was tested from the 0.8.0 tree with two gateway replicas under steady MCP traffic (`test/upgrade.sh agentgateway v1.8.1`): 126 MCP `initialize` requests during the upgrade, none failed, and the rollback left a working install. Apply the
 agentgateway CRDs of 0.8.0 again, and leave the Gateway API CRDs at v1.7.0: Gateway API's own admission policy refuses a downgrade of its CRDs, and v1.7.0 works with agentgateway v1.7.0.
 
-## To the release with ToolHive 0.79.1 (0.8.1)
+## To the release with ToolHive 0.79.1 (0.8.2)
 
 Upgrade the dependency CRDs first, then `ambit-crds`, then `ambit`, as always; `ambit upgrade` does all three in this order. If you apply the CRDs yourself
 (`kubectl apply --server-side --force-conflicts -f deploy/crds/`), do that step first: this release needs the ToolHive CRDs 0.79.1 (was 0.51.4). The `MCPServer` CRD
@@ -131,7 +131,7 @@ operator pod restarts once, and so does the proxy pod of every MCP server that r
 
 The upgrade was tested from the tree with ToolHive 0.51.4 with two stdio servers and one streamable-http server running (`test/upgrade.sh toolhive 0.79.1`): every `MCPServer` stayed `Ready` (none was `Failed`), their StatefulSets and Services kept their owners, 162 `initialize` requests during the upgrade gave one HTTP 500, and an MCP session that was open before the upgrade ended, as described above. The rollback left a working install.
 
-## To the release where ToolHive workloads may not use Ambit's own Secrets (0.8.1)
+## To the release where ToolHive workloads may not use Ambit's own Secrets (0.8.2)
 
 Two new admission policies cover Ambit's namespaces (the release namespace, the grants namespace, `agentgateway.rbac.gatewayNamespaces` and the ToolHive operator's `allowedNamespaces`). No value changes, and nothing changes for the objects that Ambit makes: it sets none of the refused fields and uses none of the refused kinds.
 
@@ -145,7 +145,7 @@ Two new admission policies cover Ambit's namespaces (the release namespace, the 
 
 The upgrade was tested from 0.8.0 with a stdio, an SSE and a streamable HTTP server running (`WA_PREVIOUS=0.8.0 test/workload-accounts.sh`): all stayed `Ready`, and the refusals above hold after it.
 
-## To the release with the admin proxy of OAuth sign-in (0.8.1)
+## To the release with the admin proxy of OAuth sign-in (0.8.2)
 
 This applies only when OAuth sign-in (`oauth.enabled`, experimental) is on. No value and no Secret changes, and the database is not
 changed.
@@ -166,7 +166,7 @@ changed.
 
 `helm rollback` to 0.8.0 works and loses nothing.
 
-## To the release where the gateway presents a client certificate to the capture receiver (0.8.1)
+## To the release where the gateway presents a client certificate to the capture receiver (0.8.2)
 
 Only for installs with `capture.enabled: true`. Nothing to do, and no new Helm value. `ambit-capture` now takes a connection only with a client certificate that the console's capture CA signed, and the gateway presents one. The console makes it as the new Secret `ambit-capture-client` (the same CA as the certificate of `ambit-capture`; the console renews it 30 days before it ends, and makes it again when it makes a new CA). The `AgentgatewayPolicy` `ambit-capture-tls` names it (`backend.tls.mtlsCertificateRef`), and the pod `ambit-capture` mounts the ConfigMap `ambit-capture-ca`. The admission policy `ambit-capture-keys-writer` lets only the console write the new Secret.
 
@@ -174,18 +174,18 @@ Only for installs with `capture.enabled: true`. Nothing to do, and no new Helm v
 - **Windows that are active during the upgrade lose the calls of those seconds.** The calls are in the audit trail and the loss check shows them as lost; their content cannot be read later. Start the upgrade outside a window you cannot afford to lose calls in.
 - **If capture stays at "not capturing" after the upgrade,** read `kubectl -n <namespace> get secret ambit-capture-client` (it must exist) and the status of the policy: `kubectl -n <namespace> get agentgatewaypolicy ambit-capture-tls -o yaml` (`Accepted` and `Attached` must be true). A policy that cannot read the Secret is not accepted.
 
-## To the release where a capture window counts 32 bytes for each row (0.8.1)
+## To the release where a capture window counts 32 bytes for each row (0.8.2)
 
-Nothing to do. `capture.maxBytesPerWindow` counts the sealed bytes of a window and a fixed cost for each row. Before 0.8.1 the cost was 128 bytes for each row; it is 32 bytes now, which is close to what a row takes on disk (about 29 bytes, see [Performance](performance.md#storage-per-call)). **Windows that exist at the upgrade stop later:** the console counts the rows that are stored again with the new cost, so a window that was close to its limit counts less now and runs on until it reaches the limit by the new count. With the same limit, a window takes about a third more calls and disk before it stops (it stopped at about 73 percent of the limit by disk use before; it stops at about 100 percent now). If your disk was sized to the old stop point, lower `capture.maxBytesPerWindow` by the same share.
+Nothing to do. `capture.maxBytesPerWindow` counts the sealed bytes of a window and a fixed cost for each row. Before 0.8.2 the cost was 128 bytes for each row; it is 32 bytes now, which is close to what a row takes on disk (about 29 bytes, see [Performance](performance.md#storage-per-call)). **Windows that exist at the upgrade stop later:** the console counts the rows that are stored again with the new cost, so a window that was close to its limit counts less now and runs on until it reaches the limit by the new count. With the same limit, a window takes about a third more calls and disk before it stops (it stopped at about 73 percent of the limit by disk use before; it stops at about 100 percent now). If your disk was sized to the old stop point, lower `capture.maxBytesPerWindow` by the same share.
 
-## To the release with a stricter access-log base (0.8.1)
+## To the release with a stricter access-log base (0.8.2)
 
 This only matters if you changed the ConfigMap `ambit-access-log-base` yourself. The chart writes it; `ambit-controller` reads it and writes the access-log policies from it.
 
 - **The policies take over only the keys that the chart's base has:** `targetRefs`, and in `frontend.accessLog` the attributes to `add` and `remove`, and `otlp.protocol` and `otlp.backendRef`. Any other key in `spec.yaml` (for example a `frontend.tracing` block, or `otlp.url`) is not written into a policy. The controller log says once per change which keys it ignored (`the access-log base has keys the controller does not write into the policy`), at error level and without the values. There is no supported way to add a tracing block: capture windows are the only way that content leaves the gateway. A hand edit of the base is also replaced by the chart's text at every `helm upgrade`.
 - **A service account of the Ambit namespace can no longer write the ConfigMap.** An admission policy (`ambit-access-log-fence`) refuses create, update and delete of `ambit-access-log-base` for every service account of the release namespace, whatever its name (the ones of Ambit, and the ones of other components that run there). Helm, a person and a CI or GitOps account of another namespace are not affected. Change the base through the chart (`helm upgrade`), not by hand. Write access to ConfigMaps in the Ambit namespace is admin access: a person who has it can change what the gateway records.
 
-## To the release with checks for the OTLP export (0.8.1)
+## To the release with checks for the OTLP export (0.8.2)
 
 This only matters if you turned on `evidence.export.otlp` (the copy of the audit records for your monitoring). If it is off, nothing changes.
 
@@ -194,7 +194,7 @@ This only matters if you turned on `evidence.export.otlp` (the copy of the audit
 - **A value under a listed field name must be a string, a number or a boolean** (`jwt.groups` and `ambit.promptGuard` may also be a list of strings). Any other value is removed from the copy. Ambit's own senders do not send such values, so you should see no change.
 - **A header Secret that does not exist no longer stops the collector.** The export then sends an empty header, and a receiver that checks it refuses the records. A CA Secret (`tls.caSecret`) that does not exist or is not valid PEM still stops the whole collector, and audit records are lost until it is fixed (issue [#883](https://github.com/craftsman-apps/ambit/issues/883)). Check both Secrets before the upgrade: see [Send records to your monitoring](audit.md#send-records-to-your-monitoring).
 
-## To the release that routes only the sign-in paths Ambit uses (0.8.1)
+## To the release that routes only the sign-in paths Ambit uses (0.8.2)
 
 - **Dex: only the paths that people and the CLI use are routed on the console host.** The sign-in (`/dex/auth`, `/dex/callback`, `/dex/approval`), the pages (`/dex/static`, `/dex/theme`), the discovery document, the signing keys and `POST /dex/token` work as before. Every other path under `/dex/` (for example `/dex/userinfo`, `/dex/token/introspect` and the device flow) now answers 404, and the `Range` header is removed from requests to Dex. If a tool of yours calls one of those paths, tell us in an issue. The list is in [What of Dex is reachable](install.md#what-of-dex-is-reachable).
 - **Dex accepts fewer grants.** Authorization code and refresh stay; the password grant stays with local accounts and `llm.jwt.dex` or `mcp.jwt.dex`. Token exchange and the device code grant are off.
@@ -206,7 +206,7 @@ This only matters if you turned on `evidence.export.otlp` (the copy of the audit
 
 `helm rollback` to 0.8.0 works and loses nothing.
 
-## To the release with a wider token Secret rule and a Pod Security value (0.8.1)
+## To the release with a wider token Secret rule and a Pod Security value (0.8.2)
 
 Read this if you install Ambit in another namespace than `ambit-system`, use `helm upgrade --reuse-values`, or let Argo CD render the chart.
 
@@ -219,7 +219,7 @@ Read this if you install Ambit in another namespace than `ambit-system`, use `he
 
 `helm rollback` to the previous release works and loses nothing.
 
-## To the release with a network policy for the agentgateway controller (0.8.1)
+## To the release with a network policy for the agentgateway controller (0.8.2)
 
 No value changes. The chart adds the network policy `ambit-agentgateway-controller`, and the admission policy `ambit-mcpserver-secrets` changes.
 
@@ -228,7 +228,7 @@ No value changes. The chart adds the network policy `ambit-agentgateway-controll
 
 To check after the upgrade, ask for the port from a pod without the label: the connection has to time out (`kubectl -n ambit-system run probe --rm -it --restart=Never --image=curlimages/curl -- curl -m 5 -s -o /dev/null -w '%{time_connect}' http://<pod address of ambit-agentgateway>:9978/` prints `0.000000`).
 
-## To the release with network policies in every mode (0.8.1)
+## To the release with network policies in every mode (0.8.2)
 
 No value changes. The upgrade changes the chart's admission policy `ambit-mcpserver-proxy-accounts` and what `ambit-controller` does with the network policies of image `Server`s.
 
@@ -249,14 +249,14 @@ No value changes. The upgrade changes the chart's admission policy `ambit-mcpser
   `Server` to that Secret (or remove its file from Git and add it again), and the server starts again. A request that waits for an
   approver and names such a Secret is refused at approval (field `env`): deny it, and ask for the server again with another Secret.
 
-`helm rollback` to the previous release works and loses nothing. After a rollback, a `Server` that 0.8.1 refused (`SecretRefused`)
+`helm rollback` to the previous release works and loses nothing. After a rollback, a `Server` that 0.8.2 refused (`SecretRefused`)
 runs again with that Secret: fix its `spec.env` before you roll back.
 
 ## To the release with a tighter namespace policy (0.8.0)
 
 - **Each MCP server that runs from an image now accepts connections only from its own proxy pod.** The chart has two network policies for the pods of ToolHive: `ambit-mcp-servers` (the proxy pods: the Gateway, `ambit-controller` and `ambit-console` on port 8080, and no other pod) and `ambit-mcp-servers-backends` (the pods that run the images: no pod). `ambit-controller` adds one policy for each image `Server`, `ambit-mcp-server-<name>`, that admits the proxy pods of that server to its pods (the `mcpPort` of a `streamable-http` or `sse` server; a `stdio` server needs no network path). Before, every proxy pod could reach every other proxy pod and every server pod. During the upgrade, a proxy cannot open new connections to its `streamable-http` or `sse` server pod until the new `ambit-controller` has written the policies and your network plugin enforces them (whether a connection that is already open continues depends on the plugin); `stdio` servers are not affected. Network policies act only with a network plugin that enforces them. An `MCPServer` of your own in the release namespace (not made from a `Server`) that speaks `streamable-http` or `sse` needs a network policy of your own that admits its proxy pods to its server pods. Details: [Network of MCP servers](install.md#network-of-mcp-servers).
 - **Service accounts can no longer create or change service-account token Secrets** in the release namespace, the grants namespace and the namespaces in `agentgateway.rbac.gatewayNamespaces` (admission policy `ambit-sa-token-secrets`). If one of your own tools makes or changes such a Secret there, it is refused now (two Kubernetes cleanup controllers in kube-system may still change one). People with their own Kubernetes access are not affected.
-- **The agentgateway controller writes only in the release namespace.** The chart sets `agentgateway.rbac.gatewayNamespaces` to `[ambit-system]`. Change it if Ambit is installed in another namespace; the chart refuses a list that lacks the release namespace. With `helm upgrade --reuse-values` the new default is not applied: add `--set 'agentgateway.rbac.gatewayNamespaces={<release namespace>}'`. With `ambit upgrade -n <namespace>` (0.8.1 and later), the CLI sets the list to `[<namespace>]` when your values do not set it; with an older CLI, put `agentgateway: { rbac: { gatewayNamespaces: [<release namespace>] } }` in the values file (`-f`). Gateways of your own in other namespaces then stop working; add their namespaces to the list.
+- **The agentgateway controller writes only in the release namespace.** The chart sets `agentgateway.rbac.gatewayNamespaces` to `[ambit-system]`. Change it if Ambit is installed in another namespace; the chart refuses a list that lacks the release namespace. With `helm upgrade --reuse-values` the new default is not applied: add `--set 'agentgateway.rbac.gatewayNamespaces={<release namespace>}'`. With `ambit upgrade -n <namespace>` (0.8.2 and later), the CLI sets the list to `[<namespace>]` when your values do not set it; with an older CLI, put `agentgateway: { rbac: { gatewayNamespaces: [<release namespace>] } }` in the values file (`-f`). Gateways of your own in other namespaces then stop working; add their namespaces to the list.
 
 - **The release namespace and the grants namespace get a Pod Security level.** `ambit upgrade` sets the label `pod-security.kubernetes.io/enforce=baseline` on the release namespace (after `ambit-crds`, before `ambit`) unless the namespace already has that label; the chart sets it on the grants namespace unless that namespace already has one. With Helm only, run `kubectl label namespace <release namespace> pod-security.kubernetes.io/enforce=baseline` once. `ambit upgrade --dry-run` says that it would set it. Pods that run now keep running; a pod that a controller creates later must pass `baseline` (no privileged container, host namespace, host port, `hostPath` volume or added capability). The CLI prints the running pods that the level would refuse. Your own workloads in the namespace that need more: see [Pod Security and service accounts](install.md#pod-security-and-service-accounts).
 - **Six admission policies limit which service accounts workloads can run as** (`ambit-mcpserver-pod-settings`, `ambit-router-scale-only` with the LLM router on, `ambit-component-accounts`, `ambit-workload-host-settings`, `ambit-mcpserver-proxy-accounts`, `ambit-mcpserver-secrets` with `mcp.enabled`). They refuse a service account of the release namespace, the grants namespace, `agentgateway.rbac.gatewayNamespaces` or the ToolHive operator's `allowedNamespaces` that sets `serviceAccount`, `podTemplateSpec` or `volumes` on an `MCPServer`, that changes more than `spec.replicas` of `ambit-router` (the Ambit controller only), that starts a workload as the service account of an Ambit component, or that starts a workload with a privileged container, a host namespace, a host path, a host port or an added capability, and the account that ToolHive makes for an MCP server's proxy may create only that server's own StatefulSet (running as `<server>-sa`, with no PersistentVolumeClaim volume, its own pod labels and annotations, and the Secret keys that the `MCPServer` names in `spec.secrets`), its two Services (which select only that server's pods) and attach to its pods. This includes the pods that agentgateway and ToolHive make for gateways and MCP servers of your own: if one needs a host setting (for example a `hostPath` volume for the SPIRE socket), its controller can no longer create or update it. Use the SPIFFE CSI driver instead, or run it in a namespace that is not one of Ambit's (this holds for an `MCPServer` of your own that sets its own `serviceAccount`, a volume claim, other pod labels or annotations, or a Secret volume as well). People, Argo CD and Flux in other namespaces, and the `kube-system` controllers are not affected. Ambit's own components are not affected either. Details and the list of accounts: [Pod Security and service accounts](install.md#pod-security-and-service-accounts).
@@ -265,7 +265,7 @@ runs again with that Secret: fix its `spec.env` before you roll back.
 
 **What happens.** A `Server` that runs from an image and speaks `streamable-http` or `sse` makes ToolHive create two Services for it, `mcp-<name>` and `mcp-<name>-headless`, and the ToolHive operator makes a third, `mcp-<name>-proxy`, for every server. A server named `docs-proxy` would make a Service named like the proxy Service of the server `docs`. The admission policy `ambit-mcpserver-proxy-accounts` therefore refuses the Services of a server whose name ends in `-proxy` or `-headless`. After the upgrade, such a server does not start again: the proxy of the server fails when it restarts, and the `MCPServer` stays without its Services. `stdio` servers and servers that you add by URL are not affected, and a server that runs now keeps running until its proxy restarts.
 
-**How to see it.** `ambit check` (check H10, health group) names each affected `Server`. From 0.8.1, `ambit upgrade` runs the same check and shows the names, with the link to this section, before it asks `Upgrade?` (also with `--dry-run`). Before the upgrade, `kubectl get servers.ambitproject.dev -n ambit-system` shows the names, and the `image` and `transport` fields of the ones to look at.
+**How to see it.** `ambit check` (check H10, health group) names each affected `Server`. From 0.8.2, `ambit upgrade` runs the same check and shows the names, with the link to this section, before it asks `Upgrade?` (also with `--dry-run`). Before the upgrade, `kubectl get servers.ambitproject.dev -n ambit-system` shows the names, and the `image` and `transport` fields of the ones to look at.
 
 **How to fix it.** Create the server again under another name, then delete the old one: in the console, request the server again with a name that does not end in `-proxy` or `-headless` (the console no longer proposes such a name; for example "Jira Proxy" becomes `jira-proxy-k3x9`) and, after approval, delete the old one with `kubectl -n ambit-system delete servers.ambitproject.dev <name>` (or remove its file from Git). Update the access rules that name the server. A request for such a name that is already waiting (made before the upgrade, or with kubectl) is refused when an approver approves it: the error names the field `serverName`. Deny it and ask for a new request under another name.
 

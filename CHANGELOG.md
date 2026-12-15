@@ -8,9 +8,9 @@ For upgrade steps in detail, read [docs/upgrading.md](docs/upgrading.md).
 
 Each pull request adds a file in changelog/unreleased/ (see its README); the release assembles them here.
 
-## 0.8.1 (2026-12-15)
+## 0.8.2 (2026-12-15)
 
-Ambit 0.8.1 is a patch release. It updates agentgateway to v1.8.1 (with the Gateway API CRDs v1.7.0), ToolHive to 0.79.1, the
+Ambit 0.8.2 is a patch release. **0.8.1 was tagged but never published: the release workflow stopped at the preset gate.** Upgrade from 0.8.0 to 0.8.2. It updates agentgateway to v1.8.1 (with the Gateway API CRDs v1.7.0), ToolHive to 0.79.1, the
 OpenTelemetry Collector to 0.167.0 and Valkey to 9.1.5, and it is built with Go 1.27.5. It has **security fixes in sign-in, content capture and the
 rules for MCP servers; advisories will be published after the release.** It adds admission policies, closes ports that
 were open to every pod, and fixes problems in content capture, the Sessions page, the chart and the CLI.
@@ -86,7 +86,7 @@ The agents, the public front door, OAuth sign-in, the injection guard and the Se
 Run `ambit upgrade` (or `ambit upgrade --local`). It upgrades the dependency CRDs, then `ambit-crds`, then `ambit`, keeps
 your Helm values, and lists the sections of [Upgrading](docs/upgrading.md) that apply. With Helm only, keep that order
 (the Gateway API CRDs v1.7.0 and the agentgateway CRDs first, then `ambit-crds`, then `ambit`). If you use the
-`ambit validate` workflow, raise its image tag to `0.8.1`. These behaviours change:
+`ambit validate` workflow, raise its image tag to `0.8.2`. These behaviours change:
 
 - **Open MCP sessions end during the upgrade.** The gateway pod restarts once and the proxy pod of every MCP server that
   runs from an image restarts once. The client starts a new session (HTTP 404 "session not found"); a request that
@@ -109,7 +109,7 @@ your Helm values, and lists the sections of [Upgrading](docs/upgrading.md) that 
   remove the field. Give an MCP server a Secret key through `spec.secrets`.
 - **A `Server` that takes an environment value from a Secret that Ambit uses itself stops** (`Ready` says `SecretRefused`;
   its pods and network policy are removed). Find them before the upgrade with the command in
-  [Upgrading](docs/upgrading.md#to-the-release-with-network-policies-in-every-mode-081).
+  [Upgrading](docs/upgrading.md#to-the-release-with-network-policies-in-every-mode-082).
 - **Service accounts of the release namespace can no longer write the ConfigMap `ambit-access-log-base`**; change it with
   `helm upgrade`. A key in it that the chart does not carry is ignored.
 - **Port 9978 of the agentgateway controller accepts only gateway pods** (label `gateway.networking.k8s.io/gateway-name`),
@@ -146,7 +146,7 @@ your Helm values, and lists the sections of [Upgrading](docs/upgrading.md) that 
 With cosign 3 or newer:
 
 ```sh
-cosign verify ghcr.io/craftsman-apps/ambit-console:0.8.1 \
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.8.2 \
   --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -238,7 +238,7 @@ The release page also lists the SBOM of every CLI archive and of each image plat
 - Approval of a server request checks the server name rule again: a request made before the upgrade, or with kubectl, for an image server with `streamable-http` or `sse` and a name that ends in `-proxy` or `-headless` is refused, with the field `serverName` and the way to ask again under another name.
 - MCP servers: a `Server` may not take an environment value from a Secret that Ambit uses itself (the Secrets that Ambit makes, and every Secret that the values name). Approving a request that does is refused (field `env`), and a `Server` that does is not started: its `Ready` condition says `SecretRefused`, and its pods and network policy are removed. A `Server` that names such a Secret stops on upgrade; see [Upgrading](docs/upgrading.md) for the command that finds them and the fix.
 - Docs: [Rotate Ambit's own Secrets](docs/install.md#rotate-ambits-own-secrets) gives the steps, in order, to change the four keys of `ambit-console-keys` (`session-key`, `client-secret`, `grant-key`, `scim-token`) and says what people see afterwards. An acceptance step (`test/steprotate.sh`) runs the documented commands. The page also has one line for each other Secret that Ambit uses.
-- Token Secret rule: the admission policy `ambit-sa-token-secrets` also covers the namespaces in `toolhive-operator.operator.rbac.allowedNamespaces`. The chart refuses `toolhive-operator.operator.rbac.scope` other than `namespace` when `mcp.enabled` is true, and warns (the notes of `helm install` and `helm upgrade`, and the new check P14 of `ambit check`) when `agentgateway.rbac.gatewayNamespaces` is empty or not set, for example after `helm upgrade --reuse-values` from a release before 0.8.0. See [Upgrading](docs/upgrading.md#to-the-release-with-a-wider-token-secret-rule-and-a-pod-security-value-081).
+- Token Secret rule: the admission policy `ambit-sa-token-secrets` also covers the namespaces in `toolhive-operator.operator.rbac.allowedNamespaces`. The chart refuses `toolhive-operator.operator.rbac.scope` other than `namespace` when `mcp.enabled` is true, and warns (the notes of `helm install` and `helm upgrade`, and the new check P14 of `ambit check`) when `agentgateway.rbac.gatewayNamespaces` is empty or not set, for example after `helm upgrade --reuse-values` from a release before 0.8.0. See [Upgrading](docs/upgrading.md#to-the-release-with-a-wider-token-secret-rule-and-a-pod-security-value-082).
 - `ambit init`, `ambit install` and `ambit upgrade` with `-n <namespace>` (not `ambit-system`) set `agentgateway.rbac.gatewayNamespaces` and `toolhive-operator.operator.rbac.allowedNamespaces` to that namespace when your values do not set them, and print a line that says so. A list that your values set stays as it is.
 - New value `connections.podSecurityLevel` (default `baseline`): the Pod Security level of the grants namespace where the chart cannot read the level that the namespace has, for example under Argo CD, which renders without access to the cluster. Set it to your level so that a sync does not replace it. See [Pod Security and service accounts](docs/install.md#pod-security-and-service-accounts).
 - `ambit upgrade` shows, before it asks, the `Server`s that check H10 names (a name that ends in `-proxy` or `-headless`), with the link to the upgrade note.

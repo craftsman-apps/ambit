@@ -1,6 +1,6 @@
 package controller
 
-// The network policy of each image Server (ambit-mcp-server-<name>) in every mode and on every path (0.8.1: #832, #833, #834).
+// The network policy of each image Server (ambit-mcp-server-<name>) in every mode and on every path (0.8.2: #832, #833, #834).
 
 import (
 	"context"

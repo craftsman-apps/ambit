@@ -1,6 +1,6 @@
 package controller
 
-// Hardening of the capture attach check (0.8.1, package 1: #786, #857, #858, #859, #861, #869). The cases are against a real API server
+// Hardening of the capture attach check (0.8.2, package 1: #786, #857, #858, #859, #861, #869). The cases are against a real API server
 // (envtest); plain `go test` skips them.
 
 import (

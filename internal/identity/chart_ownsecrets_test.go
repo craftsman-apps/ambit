@@ -1,7 +1,7 @@
 package identity
 
 // The list of Ambit's own Secrets (api/v1alpha1/own_secrets.go, with the names that the chart passes in AMBIT_OWN_SECRETS) has to
-// cover every Secret that the chart makes or names. A Server may not take a value from one of them (0.8.1, #877). These tests fail
+// cover every Secret that the chart makes or names. A Server may not take a value from one of them (0.8.2, #877). These tests fail
 // when someone adds a Secret to the chart without adding it to the list or to the helper "ambit.ownSecrets".
 
 import (

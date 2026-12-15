@@ -31,13 +31,13 @@ It shows the target cluster and asks first, then installs the dependency CRDs, t
 
 ## Install with Helm only
 
-Install the dependency CRDs, the Ambit CRDs, and then Ambit. This page installs 0.8.1. To install another release, replace `0.8.1` with it.
+Install the dependency CRDs, the Ambit CRDs, and then Ambit. This page installs 0.8.2. To install another release, replace `0.8.2` with it.
 
 ```sh
-R=https://github.com/craftsman-apps/ambit/releases/download/v0.8.1
+R=https://github.com/craftsman-apps/ambit/releases/download/v0.8.2
 curl -fsSLO $R/crds.yaml
 kubectl apply --server-side -f crds.yaml
-helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version 0.8.1 -n ambit-system --create-namespace --wait
+helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version 0.8.2 -n ambit-system --create-namespace --wait
 kubectl label namespace ambit-system pod-security.kubernetes.io/enforce=baseline
 ```
 
@@ -68,7 +68,7 @@ protection:
 The chart refuses to render with `llm.enabled` or `mcp.enabled` and no token issuer. Add the settings from [Tokens for the gateways](#tokens-for-the-gateways) to this file before you install.
 
 ```sh
-helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.8.1 -n ambit-system -f values.yaml --wait --timeout 10m
+helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.8.2 -n ambit-system -f values.yaml --wait --timeout 10m
 ```
 
 `console.host` must be the host of `console.url`. Point DNS for the three hosts at the gateway's Service (`kubectl -n ambit-system get service`; with `gateway.service.type: LoadBalancer` it has an external address).
@@ -276,7 +276,7 @@ jobs:
       - name: ambit validate
         run: |
           docker run --rm -v "$PWD:/repo:ro" --entrypoint /ambit \
-            ghcr.io/craftsman-apps/ambit-console:0.8.1 validate /repo/ambit
+            ghcr.io/craftsman-apps/ambit-console:0.8.2 validate /repo/ambit
 ```
 
 With the example above, the check fails on the merged rule (`set groups, users or allSignedIn: true`) and the merge queue does not merge it. The test `TestMergeResultOfTwoValidChangesIsRefused` in `internal/validate` runs this case with `git merge-file`.
@@ -334,7 +334,7 @@ sha256sum --check --ignore-missing checksums.txt   # on macOS: shasum -a 256 --c
 **The console image.** The signature is bound to the release workflow. The command fails for an image that the workflow did not build on a `v*` tag:
 
 ```sh
-cosign verify ghcr.io/craftsman-apps/ambit-console:0.8.1 \
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.8.2 \
   --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -347,8 +347,8 @@ cosign verify ghcr.io/craftsman-apps/ambit-console:0.8.1 \
 The image also carries its SBOM and its build provenance in the registry. The cosign signature covers both, because they are part of the image that it signs:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.8.1 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.8.1 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.8.2 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.8.2 --format '{{ json .Provenance }}'
 ```
 
 The SBOM is not a separate cosign attestation. It is one of the records inside the signed image index, and the index lists it by digest, so any change to it changes the digest that the signature covers. A separate attestation would add no protection. It would also be large: the SPDX document of one platform is 1.8 MB (136 KB compressed), and the Sigstore transparency log (Rekor) stores an attestation body only up to 100 KiB, so the log would record only a hash of the SBOM, and the SBOM itself would be in the registry only. The release check of every release reads the SBOM, the provenance and the signature by the image digest, not by the tag.

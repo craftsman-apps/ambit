@@ -420,7 +420,7 @@ test("most refused: Add a rule opens the form with the server and exactly that t
   await expect(mrCard(page).getByRole("link", { name: "Add a rule" })).toHaveCount(0);
 });
 
-// ---- 0.8.1: the period that was chosen, and the Model of a Most refused row ----
+// ---- 0.8.2: the period that was chosen, and the Model of a Most refused row ----
 
 test("Show all sessions returns to the period that was chosen before a row of Tool health or Most refused was opened (#799)", async ({ page }) => {
   await open(page, {}, "/sessions?period=7d");

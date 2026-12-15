@@ -294,8 +294,9 @@ wait_until 60 '[[ $(hash_now) != "$H0" ]]' >/dev/null || fail "9 timeout change 
 # Linux ignores SIGSTOP and SIGKILL sent to a namespace's PID 1 from inside it (found 2026-10-07: a debug container
 # could not stop or kill it).
 signal() {
-  local cid; cid=$(kubectl -n "$NS" get pod "$POD" -o jsonpath='{.status.containerStatuses[0].containerID}'); cid=${cid#containerd://}
-  docker exec "${KIND_CLUSTER:-ambit}-control-plane" sh -c "kill -$1 \$(crictl inspect --output go-template --template '{{.info.pid}}' $cid)"
+  local cid node; cid=$(kubectl -n "$NS" get pod "$POD" -o jsonpath='{.status.containerStatuses[0].containerID}'); cid=${cid#containerd://}
+  node=$(kind_node 2>"$W/kindnode") || { cat "$W/kindnode"; return 1; }
+  docker exec "$node" sh -c "kill -$1 \$(crictl inspect --output go-template --template '{{.info.pid}}' $cid)"
 }
 restore_faults() {
   [[ -n "${POD:-}" ]] && signal CONT >/dev/null 2>&1 || true

@@ -30,10 +30,38 @@ def redact(x):
     return re.sub(r"eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*|ory_[a-z]{2}_[A-Za-z0-9_.\-]+", "<token>", str(x))
 
 
+diagnosed = False
+
+
+def diagnose():
+    """Once, at the first failed check: what the ratelimit service and the public Gateway logged in the last two minutes. A request that
+    the Gateway answers by itself (reason=DirectResponse, no route) with 400 is a refusal by its source limit, which asks the ratelimit
+    service; the pods of both are replaced by later checks, so their logs are not in the diagnostics of the CI run (#927)."""
+    global diagnosed
+    if diagnosed:
+        return
+    diagnosed = True
+    def logs(selector):
+        try:
+            r = subprocess.run(KUBECTL + ["logs", "-l", selector, "--since=2m", "--all-containers", "--prefix", "--tail=400"], capture_output=True, text=True, timeout=60)
+            return r.stdout.splitlines()
+        except Exception as e:
+            return [f"(no log: {e})"]
+    cut = lambda l: re.sub(r"((?:login|consent)_verifier|ambit_sig|consent_challenge|code_challenge|state)=[^&\s]+", r"\1=<x>", l)[:360]
+    print("DIAG ratelimit (warnings and errors):", flush=True)
+    for l in [l for l in logs("app.kubernetes.io/name=ambit-ratelimit") if "level=warn" in l or "level=error" in l][-15:]:
+        print("DIAG  " + cut(l), flush=True)
+    print("DIAG public Gateway (answered by itself):", flush=True)
+    for l in [l for l in logs("gateway.networking.k8s.io/gateway-name=ambit-public") if "reason=DirectResponse" in l][-15:]:
+        f = lambda k: (re.search(r"\b" + k + r"=(\S+)", l) or [None, "?"])[1]
+        print("DIAG  " + " ".join([l.split("\t")[0].split("] ")[-1], f("http.method"), cut(f("http.path"))[:100], "status=" + f("http.status"), "route=" + ("yes" if " route=" in l else "none")]), flush=True)
+
+
 def check(name, cond, detail=""):
     print(("PASS " if cond else "FAIL ") + name + ("" if cond else f": {redact(detail)}"), flush=True)
     if not cond:
         fails.append(name)
+        diagnose()
 
 
 def b64(b): return base64.urlsafe_b64encode(b).rstrip(b"=").decode()

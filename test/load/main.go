@@ -129,7 +129,7 @@ func dispatch(ticks <-chan time.Time, stop <-chan struct{}, start time.Time, dur
 }
 
 func main() {
-	url := flag.String("url", "http://llm.localtest.me:8080/v1/chat/completions", "endpoint")
+	url := flag.String("url", "", "endpoint (required: there is no default, so a run never reaches a cluster that its caller did not name)")
 	rate := flag.Float64("rate", 20, "requests per second")
 	dur := flag.Duration("duration", 10*time.Minute, "total run time")
 	warm := flag.Duration("warmup", 2*time.Minute, "excluded from results")
@@ -140,6 +140,10 @@ func main() {
 	var extra headers
 	flag.Var(&extra, "header", "extra request header, Name: value (repeatable)")
 	flag.Parse()
+	if *url == "" {
+		fmt.Fprintln(os.Stderr, "load: -url is required (the endpoint of the cluster under test, for example http://<host>:<port>/v1/chat/completions)")
+		os.Exit(2)
+	}
 	var bodies [][]byte
 	for _, f := range []string{*bodyFile, *bodyFile2} {
 		if f == "" {

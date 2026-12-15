@@ -6,7 +6,10 @@
 #              dex (VERSION = image tag)
 #   GATEWAY_API_CRDS=<file>  (environment, agentgateway only) the Gateway API CRDs that the candidate needs, applied with its own CRDs
 #   STEPS      acceptance steps to run on the candidate; default: every step and the console UI tests
-#              (4c only when the GitHub App key exists)
+#              (4c only when the GitHub App key exists). Not these five, which the script refuses before it calls the
+#              cluster (run them alone, on a fresh install): audit (it reinstalls Ambit), oauth1, oauth2 and oauth3
+#              (they apply objects with the field manager argocd-controller, which later block Helm, so the restore at the
+#              rollback fails with a conflict), capture (it keeps state between runs; a second run fails on an erased user)
 # Order: baseline on the pinned versions → state created there → upgrade with 2 gateway replicas under
 # traffic → that state still works → contracts → steps and UI → roll back (verified) → contracts again.
 # One run at a time (a ConfigMap lock). Whatever happens, the cleanup stops the traffic, restores the pinned
@@ -18,6 +21,16 @@ ALL="0 1 2 3 3b 3c 4a 4b 4c 4d 5 6 7 8 9 10 12 ext args ui"  # add new steps her
 no4c=""
 [[ -s "$HOME/.config/ambit/github-app.pem" ]] || { ALL=${ALL/ 4c / }; no4c=1; }
 STEPS=${3:-$ALL}
+for s in $STEPS; do
+  case "$s" in
+    audit) why="it reinstalls Ambit" ;;
+    oauth1 | oauth2 | oauth3) why="it applies objects with the field manager argocd-controller, which later block Helm (the restore at the rollback fails with a conflict)" ;;
+    capture) why="it keeps state between runs (a second run fails on an erased user)" ;;
+    *) continue ;;
+  esac
+  echo "FAIL: test/upgrade.sh cannot run the step '$s': $why. Run it alone on a fresh install: test/step$s.sh" >&2
+  exit 2
+done
 NS=ambit-system
 cd "$(dirname "$0")/.."
 source test/lib.sh
@@ -256,7 +269,8 @@ else failed=$((failed + 1)); note "contracts     FAIL  $(grep '^FAIL' <<<"$out" 
 for s in $STEPS; do
   if [[ "$s" == ui ]]; then
     pw=$(kubectl -n "$NS" get secret ambit-initial-admin -o jsonpath='{.data.password}' | base64 -d)
-    if out=$(cd web && AMBIT_E2E_CONTEXT="kind-${KIND_CLUSTER:-ambit}" AMBIT_ADMIN_PASSWORD="$pw" npx playwright test 2>&1); then note "ui            PASS  $(grep -o '[0-9]* passed' <<<"$out" | tail -1)"
+    if ! ctx=$(kind_context 2>"$W/kindnode"); then failed=$((failed + 1)); note "ui            FAIL  $(<"$W/kindnode")"; continue; fi
+    if out=$(cd web && AMBIT_E2E_CONTEXT="$ctx" AMBIT_ADMIN_PASSWORD="$pw" npx playwright test 2>&1); then note "ui            PASS  $(grep -o '[0-9]* passed' <<<"$out" | tail -1)"
     else failed=$((failed + 1)); note "ui            FAIL  $(grep -E '^\s+[0-9]+ failed|✘' <<<"$out" | head -2 | tr -s ' ')"; fi
     continue
   fi

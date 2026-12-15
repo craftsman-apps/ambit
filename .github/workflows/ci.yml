@@ -80,6 +80,10 @@ jobs:
         run: test/otlp-try_test.sh
       - name: The helm wrapper of the step scripts sets console.url and gateway.port on a cluster with its own host port
         run: test/lib-helm_test.sh
+      - name: The kind node of the step scripts comes from the current kubectl context, never from a default cluster name
+        run: test/lib-kindnode_test.sh
+      - name: test/upgrade.sh refuses the steps that cannot run inside it, before any cluster call
+        run: test/upgrade-steps_test.sh
       - name: The step scripts use a local OpenRouter key only with OPENROUTER_USE_KEY=1
         run: test/lib-key_test.sh
       - name: The e2e matrix of a manual run can be limited to some parts

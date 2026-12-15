@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -101,5 +103,22 @@ func TestCauseSummaryLists(t *testing.T) {
 	}
 	if causeSummary(nil, 5) != "" {
 		t.Fatal("no errors, no line")
+	}
+}
+
+// TestMissingURL runs main without -url (this test binary, started again as the tool): it must exit with code 2 and
+// a message that names -url, and it must not send any request.
+func TestMissingURL(t *testing.T) {
+	if os.Getenv("LOAD_TEST_RUN_MAIN") == "1" {
+		os.Args = []string{"load", "-duration", "1s"}
+		main()
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestMissingURL$")
+	cmd.Env = append(os.Environ(), "LOAD_TEST_RUN_MAIN=1")
+	out, err := cmd.CombinedOutput()
+	ee, ok := err.(*exec.ExitError)
+	if !ok || ee.ExitCode() != 2 || !strings.Contains(string(out), "-url is required") {
+		t.Fatalf("want exit code 2 and a message about -url, got %v: %s", err, out)
 	}
 }

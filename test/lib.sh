@@ -1,5 +1,6 @@
 # Shared helpers for the step tests. Source after setting NS.
 BASE=${BASE:-http://console.localtest.me:8080}
+source "$(dirname "${BASH_SOURCE[0]}")/kindnode.sh"   # kind_node, kind_context: from the current kubectl context, never a default name (#953)
 # url_port URL: the port of the URL's authority as a number (08080 is 8080), empty without one.
 url_port() { local a=${1#*://}; a=${a%%[/?#]*}; a=${a##*@}; [[ "$a" == *:* && "${a##*:}" =~ ^[0-9]+$ ]] && echo $((10#${a##*:})) || true; }
 # HOST_PORT: the host port of the cluster these tests run against; the gateway, Keycloak and MCP addresses below follow it.
@@ -51,9 +52,10 @@ trap 'on_exit $?' EXIT
 # the chart with candidate subcharts, AMBIT_EXTRA_VALUES a values file with candidate images. Every
 # "helm upgrade ambit charts/ambit" in the steps goes through here; unset, nothing changes.
 helm() {
-  local a args=()
+  local a args=() tls=
   for a in "$@"; do
     case "$a" in test/keycloak/values-sso.yaml|test/tls/values-tls.yaml) a=$(rendered "$a") ;; esac
+    [[ "$a" == *values-tls.yaml ]] && tls=1
     args+=("$a")
   done
   set -- "${args[@]}"
@@ -63,7 +65,14 @@ helm() {
     # A cluster with its own port: console.url follows BASE (`ambit check` and the console build their addresses from it).
     # gateway.port follows the host port too: pods reach *.localtest.me:<host port> (CoreDNS sends it to the gateway
     # Service), so Dex cannot reach Keycloak while the Service listens on 8080 only. https (step 3c) keeps the chart's own values.
-    local own=(); [[ "$BASE" == http://* && "$HOST_PORT" != 8080 ]] && own=(--set "console.url=$BASE" --set "gateway.port=$HOST_PORT")
+    # An https upgrade (step 3c, test/tls/values-tls.yaml) keeps the https console.url of its values file (rendered with this
+    # cluster's https host port); gateway.tls.port follows that port, because the redirect from http names it (#926).
+    local own=()
+    if [[ -n "$tls" ]]; then
+      [[ "$HOST_PORT" != 8080 ]] && own+=(--set "gateway.port=$HOST_PORT")
+      [[ "${HTTPS_PORT:-8443}" != 8443 ]] && own+=(--set "gateway.tls.port=$HTTPS_PORT")
+    elif [[ "$BASE" == http://* && "$HOST_PORT" != 8080 ]]; then own=(--set "console.url=$BASE" --set "gateway.port=$HOST_PORT")
+    fi
     command helm "${args[@]}" ${AMBIT_EXTRA_VALUES:+-f "$AMBIT_EXTRA_VALUES"} ${own[@]+"${own[@]}"}
   else
     command helm "$@"

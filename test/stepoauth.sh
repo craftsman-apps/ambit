@@ -361,7 +361,7 @@ pa=$(await mig-a); pb=$(await mig-b)
 # Hydra v26.2.0 can fail both runs of an empty database that start together (a race on its first table): what matters is that a
 # run on its own then succeeds, as the retry of a pod's init container does
 echo "  two at the same time: $pa and $pb"
-for m in mig-a mig-b; do [[ $(phase_of $m) == Succeeded ]] || kubectl -n "$NS" logs $m 2>&1 | grep -iE "SQLSTATE|level=error" | head -2 | cut -c1-200; done
+for m in mig-a mig-b; do [[ $(phase_of $m) == Succeeded ]] || kubectl -n "$NS" logs $m 2>&1 | grep -iE "SQLSTATE|level=error" | head -2 | cut -c1-200 | sed "s/^/  (expected, from the migration of this check that failed: $m) /"; done
 mig mig-c
 [[ $(await mig-c) == Succeeded ]] || fail "6 a repeat of the migration must succeed whatever the first two did: $(kubectl -n "$NS" logs mig-c | tail -c 400)"
 pass "6 two migrations of an empty PostgreSQL 15 database started together: $pa and $pb (they may fail if they overlap: the pods start one at a time); a run on its own then succeeds"

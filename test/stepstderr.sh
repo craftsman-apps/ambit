@@ -17,7 +17,7 @@ trap 'rc=$?; cleanup; on_exit $rc' EXIT
 command -v jq >/dev/null || fail "stderr: jq is needed"
 
 ensure_llm_setup "$NS"
-node=${KIND_NODE:-${KIND_CLUSTER:-ambit}-control-plane}
+node=$(kind_node 2>&1) || fail "stderr 0 $node"
 dg=$(docker exec "$node" ctr -n k8s.io images ls "name~=ambit-stderrecho:dev" | awk 'NR==2{print $3}')  # REF TYPE DIGEST ...
 [[ "$dg" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "stderr 0 the node has no digest for ambit-stderrecho:dev (run make image): '$dg'"
 docker exec "$node" ctr -n k8s.io images tag --force docker.io/library/ambit-stderrecho:dev "docker.io/library/ambit-stderrecho@$dg" >/dev/null

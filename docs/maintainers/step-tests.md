@@ -14,15 +14,25 @@ run it on a cluster of your own, with its own host ports.
 ```
 export KUBECONFIG=<your cluster's kubeconfig>
 export BASE=http://console.localtest.me:18080
-lockf /tmp/ambit-kind.lock sh -c 'make image install && test/step7.sh'
+lockf /tmp/ambit-kind.lock sh -c 'KIND_CLUSTER=<your cluster name> make image install && test/step7.sh'
 ```
+
+`make` loads the image into the kind cluster named by `KIND_CLUSTER` (default `ambit`, the shared local cluster), so set it for `make`.
+The step scripts need no such variable.
 
 | Variable | Used by | Meaning |
 |---|---|---|
 | `BASE` | all scripts | Console address with the host port of your cluster. Default: port 8080, which is refused. |
 | `KEYCLOAK`, `MCP`, `AMBIT_LLM_URL` | scripts that call them | Only to override an address. Default: the same host with the port of `BASE`. |
-| `AMBIT_HTTPS_PORT` | `test/step3c.sh` | The https host port of your cluster. Needed unless `BASE` is on port 8080. |
+| `AMBIT_HTTPS_PORT` | `test/step3c.sh` | The https host port of your cluster. Needed unless `BASE` is on port 8080. The script installs with `gateway.tls.port` set to it, so the redirect from http names the same port. |
 | `AMBIT_HOST_PORT` | `test/step0.sh` | The host port of your cluster (step 0 does not source `test/lib.sh`). |
+| `KIND_NODE`, `KIND_CLUSTER` | scripts that run a command in the kind node (`test/step5.sh`, `test/step12.sh`, `test/stepcompress.sh`, `test/stepstderr.sh`, `test/prepull.sh`) | Normally not set: see below. |
+
+The kind node (the container `<name>-control-plane`) comes from the current kubectl context of your kubeconfig, which
+`kind create cluster` names `kind-<name>`. No script has a default cluster name, so a script never touches a cluster that
+its own kubeconfig does not name. `kind_node` in `test/kindnode.sh` takes `KIND_NODE` first, then `KIND_CLUSTER`, then the
+current context; when the context is not `kind-<name>` and neither variable is set, the script stops with a message
+(GitHub Actions uses its cluster `ambit`). `test/upgrade.sh` takes the context for the UI tests the same way.
 
 `helm upgrade ambit charts/ambit` in the scripts sets `console.url` to `BASE` on your cluster, because `ambit check --deep`
 takes the address of its test call from it.

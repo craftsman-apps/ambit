@@ -123,7 +123,7 @@ wait
 for i in 1 2; do [[ $(cat "$W/mem$i") -gt 0 && $(cat "$W/mem$i") -lt $((4000 * 1024 / 4)) ]] || fail "8 result $i was not shortened: $(cat "$W/mem$i")"; done
 [[ $(restarts) == "$before" ]] || fail "8 ambit-guard restarted: $(kubectl -n "$NS" get pod -l "$GUARD" -o jsonpath='{.items[0].status.containerStatuses[0].lastState}')"
 cid=$(kubectl -n "$NS" get pod -l "$GUARD" -o jsonpath='{.items[0].status.containerStatuses[0].containerID}'); cid=${cid#*://}
-node=${KIND_NODE:-${KIND_CLUSTER:-ambit}-control-plane}
+node=$(kind_node 2>&1) || fail "8 $node"
 # The kernel's peak counter is memory.peak (cgroup v2, Linux 5.19 or later) or memory.max_usage_in_bytes (cgroup v1).
 # The cgroup directory can appear a moment after the pod is Ready, so the lookup retries for 15 s.
 peak=$(docker exec "$node" sh -c '

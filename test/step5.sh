@@ -100,7 +100,7 @@ pass "3 user09 -> '$m'; user01 -> '$a' (no cross-user token)"
 #      each person's own token reaches the container, and the tools are listed for each person. The image
 #      (test/tokenhash) is loaded on the node by `make image`; a Server names an image by digest, so the
 #      node's digest for it is read and given a name that the digest reference finds.
-node=${KIND_NODE:-${KIND_CLUSTER:-ambit}-control-plane}
+node=$(kind_node 2>&1) || fail "3b $node"
 dg=$(docker exec "$node" ctr -n k8s.io images ls "name~=ambit-tokenhash:dev" | awk 'NR==2{print $3}')  # REF TYPE DIGEST ...
 [[ "$dg" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "3b the node has no digest for ambit-tokenhash:dev (run make image): '$dg'"
 docker exec "$node" ctr -n k8s.io images tag --force docker.io/library/ambit-tokenhash:dev "docker.io/library/ambit-tokenhash@$dg" >/dev/null

@@ -43,7 +43,7 @@ while IFS= read -r f; do
     test/cli-local.sh | test/cli-partial.sh | test/cli-install.sh | test/workload-accounts.sh | test/gitops/init-argocd.sh | test/gitops/gitserve.go) add build cli_kind ;;
     test/sa-token-secrets.sh | test/notify-secret.sh) add build cli_kind ;;  # run by cli-partial on a kind cluster without Ambit
     test/quickstart.sh) add build quickstart ;;
-    test/lib.sh) add build quickstart e2e ;;
+    test/lib.sh | test/kindnode.sh) add build quickstart e2e ;;
     test/chart.sh | test/alerts.sh | test/alerts/*) add build ;;
     test/llm/objects.yaml | test/mcp/objects.yaml) add build cli_unit e2e ;;  # internal/validate test
     test/*) add build e2e ;;

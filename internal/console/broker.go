@@ -81,8 +81,8 @@ func (b *Broker) bound(w http.ResponseWriter, r *http.Request) {
 // that is not the gateway). An agent gets a token only when its record is readable and active, is a person-mode agent
 // of this very person, and lists the connection (the person's consent). Every other case gives no token (fail closed).
 func (b *Broker) agentAllowed(r *http.Request, email, connName string) (bool, string) {
-	vals, present := r.Header[http.CanonicalHeaderKey(agentHeader)]
-	if !present || len(vals) != 1 {
+	vals := r.Header.Values(agentHeader)
+	if len(vals) != 1 {
 		return false, "the gateway did not say which agent is calling, so no token is given"
 	}
 	name := vals[0] // exactly as the gateway sent it: no trimming, so that a padded marker is not the marker

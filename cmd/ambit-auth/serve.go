@@ -160,7 +160,7 @@ func serve(ctx context.Context) error {
 		rates[bucket] = oauth.Rate{Limit: n, Window: time.Minute}
 	}
 	local := &oauth.MemLimiter{}
-	s := &oauth.Server{Cfg: cfg, Sealer: sealer, Hydra: &oauth.HydraAdmin{Base: env("AMBIT_AUTH_HYDRA_ADMIN")}, HydraPub: env("AMBIT_AUTH_HYDRA_PUBLIC"),
+	s := &oauth.Server{Cfg: cfg, Sealer: sealer, Hydra: &oauth.HydraAdmin{Base: env("AMBIT_AUTH_HYDRA_ADMIN"), TokenFile: env("AMBIT_AUTH_HYDRA_ADMIN_TOKEN_FILE")}, HydraPub: env("AMBIT_AUTH_HYDRA_PUBLIC"),
 		Backend: &oauth.ConsoleBackend{Base: env("AMBIT_AUTH_CONSOLE_URL"), TokenFile: env("AMBIT_AUTH_CONSOLE_TOKEN_FILE")},
 		Deny:    deny, IdP: idp, Clients: &oauth.ValkeyRegistry{C: vc, Prefix: "ambit:oauth:"},
 		Limits: &oauth.Limits{Shared: &oauth.ValkeyLimiter{C: vc, Prefix: "ambit:oauth:"}, Local: local, Rates: rates}}
@@ -182,7 +182,9 @@ func serve(ctx context.Context) error {
 			pctx, c := context.WithTimeout(ctx, 3*time.Second)
 			ok := deny.Fresh() == nil && vc.Ping(pctx).Err() == nil
 			if ok {
-				req, _ := http.NewRequestWithContext(pctx, "GET", env("AMBIT_AUTH_HYDRA_ADMIN")+"/health/ready", nil)
+				// Hydra's public port, with no token: a refused admin token or an API server that cannot check it must not take the token
+				// hook (on this pod) away from Hydra, or the refresh of connected platforms stops
+				req, _ := http.NewRequestWithContext(pctx, "GET", env("AMBIT_AUTH_HYDRA_PUBLIC")+"/health/ready", nil)
 				if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 200 {
 					ok = false
 				} else {

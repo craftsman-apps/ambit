@@ -144,7 +144,7 @@ serviceAccounts:
 
 agents:
   # Agents (console: Agents): a hosted assistant that calls MCP tools with its own key, for one person (person mode) or
-  # on its own (itself mode: a service account with an owner). EXPERIMENTAL in 0.7.x: the API and the key fields may
+  # on its own (itself mode: a service account with an owner). EXPERIMENTAL in 0.8.x: the API and the key fields may
   # change in a later release with an upgrade note (docs/agents.md). false: creating agents and agent keys is refused; the keys
   # that exist keep working until they end.
   enabled: true
@@ -215,7 +215,7 @@ mcp:
     requireEmail: true
 
 frontDoor:
-  # EXPERIMENTAL in 0.7.x (docs/front-door.md): a second, public Gateway (ambit-public) for hosted agents. HTTPS only, one
+  # EXPERIMENTAL in 0.8.x (docs/front-door.md): a second, public Gateway (ambit-public) for hosted agents. HTTPS only, one
   # host, one route (/mcp), API keys only. The console, Dex and the LLM host are never reachable on it. Off by default.
   # Needs mcp.enabled, apiKeys.enabled, limits.enabled (shared rate limits), evidence.enabled (audit) and a certificate.
   enabled: false
@@ -254,7 +254,7 @@ frontDoor:
     failureMode: FailOpen
 
 oauth:
-  # EXPERIMENTAL in 0.7.x (docs/oauth.md): sign in with the company account from hosted AI platforms, with standards-based
+  # EXPERIMENTAL in 0.8.x (docs/oauth.md): sign in with the company account from hosted AI platforms, with standards-based
   # OAuth for MCP clients. Ory Hydra issues the tokens; it needs a PostgreSQL database that you run (15 to 17, TLS, backups).
   # Off by default. Needs frontDoor.enabled, frontDoor.authHost, oauth.database and oauth.hydra.systemSecret.
   enabled: false
@@ -446,7 +446,7 @@ evidence:
       # counted; the ClickHouse path is not touched. The collector's memory limit (evidence.collector.resources) is shared.
       queueBytes: 8388608  # 8 MiB
   collector:
-    image: otel/opentelemetry-collector-contrib:0.161.0@sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1
+    image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
     resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
 
 notifications:
@@ -585,7 +585,7 @@ limits:
   ratelimit:
     image: envoyproxy/ratelimit:63c7e9cc@sha256:f10186a0c94f339326015a955bf1ad5f694addef220b86d0f84e330fcc0f4939
   valkey:
-    image: valkey/valkey:9.1.2@sha256:418652cfb58ef879d4978c33553735d7147016032d5aefaa14c828e611eb9dfd
+    image: valkey/valkey:9.1.5@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
     # The memory the bundled Valkey may use (below its container limit of 128Mi, so that it is never stopped for memory) and what it does
     # when it is full. volatile-ttl removes the keys that expire soonest: OAuth sign-in tickets (11 minutes) and minute rate-limit
     # counters go before the day budget counters, and the gateways keep working. noeviction keeps every key and refuses new writes,
@@ -606,6 +606,10 @@ limits:
 connections:
   # Namespace for users' SaaS grants and the Connections' client secrets. Empty: <release namespace>-grants.
   grantsNamespace: ""
+  # Pod Security level (enforce) of that namespace: privileged, baseline or restricted. Used when the namespace has none yet and
+  # when the chart is rendered without access to the cluster (Argo CD), where the level the namespace has cannot be read: set it
+  # to the level you chose, or each sync sets this one again. A level that Helm can read from the cluster always stays as it is.
+  podSecurityLevel: baseline
 
 # Passed to the ToolHive operator subchart (installed when mcp.enabled). Its CRDs are in deploy/crds.
 toolhive-operator:
@@ -624,11 +628,12 @@ agentgateway:
     # The namespaces where the agentgateway controller may write (Gateways, certificates). Empty means every namespace.
     # Must be the namespace Ambit is installed in; the chart refuses to render if it is set and lacks that namespace.
     gatewayNamespaces: [ambit-system]
-  # AgentgatewayModel is on by default since v1.6.0; kept explicit because Ambit cannot work without it.
-  # Ambit needs it: per-model authorization only works on AgentgatewayModel, because route-level
-  # authorization runs before the gateway reads the requested model.
-  agentgatewayModels:
-    enabled: true
+  controller:
+    extraEnv:
+      # Require a ReferenceGrant for a cross-namespace backend reference of a policy, as for a route (agentgateway's default asks for it
+      # for routes only). Ambit's own policies refer to Services in the release namespace; a webhook in another namespace
+      # (llm.promptGuard.webhook.namespace) needs a ReferenceGrant there (docs/concepts.md).
+      AGW_BACKEND_REF_GRANT_MODE: route-and-policy
   resources:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { memory: 256Mi }

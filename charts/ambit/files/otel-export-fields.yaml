@@ -8,6 +8,11 @@ resource:
   - service.name
   - service.namespace
 # The scope attributes are never sent.
+# The fields that may also be a list of strings (the gateway writes them as lists). Every other name holds a string, a number or a
+# boolean: any other value under it is removed (files/otel-collector.yaml). Each name here is also in the list below.
+lists:
+  - jwt.groups
+  - ambit.promptGuard
 attributes:
   # Every record
   - ambit.kind

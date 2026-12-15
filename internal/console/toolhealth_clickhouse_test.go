@@ -321,3 +321,72 @@ func TestCardsMostRefusedDayEdges(t *testing.T) {
 		}
 	}
 }
+
+// Both cards count a person by one rule (issue 800): the email, else the token subject of a call that has no agent and no key. Six callers each
+// fail one call and are refused one call of their own tool; People of Most refused and People affected of Tool health must be the same number,
+// and the number the rule says. The last case is a person who was erased (their rows deleted from the three tables), next to one who was not.
+func TestCardsCountPeopleByOneRule(t *testing.T) {
+	a := cardsDB(t)
+	ctx := context.Background()
+	t0 := stepsT0
+	callers := []struct {
+		name  string
+		email string
+		extra rec
+		want  uint64
+	}{
+		{"agent", "", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-agent"}, 0},                           // an agent with a token subject and no email
+		{"key", "", rec{"ambit.key_id": "aaaaaaaaaaaa", "ambit.identity": "key", "jwt.sub": "sub-key"}, 0}, // a key with a token subject and no email
+		{"email", "ana@example.com", nil, 1},
+		{"email and agent", "bea@example.com", rec{"ambit.agent": "grok-bot", "jwt.sub": "sub-bea"}, 1}, // the email decides, not the agent or the subject
+		{"subject", "", rec{"jwt.sub": "sub-only"}, 1},                                                  // a token subject, no email, no agent, no key
+		{"none", "", nil, 0}, // no email and no subject
+		{"erased", "gone@example.com", rec{"jwt.sub": "sub-gone"}, 1},
+	}
+	for i, c := range callers {
+		tool := "t-" + c.name
+		at := t0.Add(time.Duration(i) * time.Hour)
+		insertLog(t, a, at, gwMCP("crm", tool, "tools/call", c.email, "502", with(rec{"error": "upstream failed"}, c.extra)))
+		insertLog(t, a, at.Add(time.Second), gwMCP("crm", tool, "tools/call", c.email, "403", with(rec{"ambit.refusal": "no-rule"}, c.extra)))
+	}
+	// the erased person's tool also has a call of a person who stays; then the erased person's rows go from the raw records and both tables
+	at := t0.Add(10 * time.Hour)
+	insertLog(t, a, at, gwMCP("crm", "t-erased", "tools/call", "stays@example.com", "502", rec{"error": "upstream failed"}))
+	insertLog(t, a, at.Add(time.Second), gwMCP("crm", "t-erased", "tools/call", "stays@example.com", "403", rec{"ambit.refusal": "no-rule"}))
+	for _, stmt := range []string{
+		"ALTER TABLE otel_logs DELETE WHERE LogAttributes['jwt.email'] = 'gone@example.com' SETTINGS mutations_sync = 2",
+		"ALTER TABLE " + callsTable + " DELETE WHERE email = 'gone@example.com' SETTINGS mutations_sync = 2",
+		"ALTER TABLE " + stepsTable + " DELETE WHERE email = 'gone@example.com' OR actor = 'gone@example.com' SETTINGS mutations_sync = 2",
+	} {
+		if _, err := a.DB.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := stepsMux(a)
+	health := getJSON[toolHealthAnswer](t, mux, "/api/sessions/tool-health?top=100&"+stepsDay, 200)
+	refused := getJSON[mostRefusedAnswer](t, mux, "/api/sessions/most-refused?top=100&"+stepsDay, 200)
+	for _, c := range callers {
+		tool := "t-" + c.name
+		var h, r []uint64
+		for _, x := range health.Tools {
+			if x.Tool == tool {
+				h = append(h, x.PeopleAffected)
+			}
+		}
+		for _, x := range refused.Rows {
+			if x.Tool == tool {
+				r = append(r, x.People)
+			}
+		}
+		if len(h) != 1 || len(r) != 1 {
+			t.Fatalf("%s: %d rows in Tool health, %d in Most refused", tool, len(h), len(r))
+		}
+		want := c.want
+		if c.name == "erased" {
+			want = 1 // only the person who stays
+		}
+		if h[0] != want || r[0] != want {
+			t.Errorf("%s: Tool health counts %d people, Most refused %d, the rule says %d", tool, h[0], r[0], want)
+		}
+	}
+}

@@ -20,6 +20,12 @@ if [[ -z "${CI:-}" && "${AMBIT_ALLOW_DEFAULT_PORT:-}" != 1 ]]; then
     exit 1
   fi
 fi
+# Real model calls are opt-in (#924): the local provider key file is used only with OPENROUTER_USE_KEY=1 (the CI job sets it, with the
+# repository secret). Otherwise OPENROUTER_KEY_FILE is replaced by a path that does not exist, so no key is copied into a test cluster
+# and the checks that need the real provider are skipped (HAVE_KEY=false).
+if [[ "${OPENROUTER_USE_KEY:-}" == 1 ]]; then OPENROUTER_KEY_FILE=${OPENROUTER_KEY_FILE:-$HOME/.config/ambit/openrouter-api-key}
+else OPENROUTER_KEY_FILE=/nonexistent/no-key; fi
+export OPENROUTER_KEY_FILE
 export MOCK_PORT=8080   # the port the mock servers listen on inside their pods (not a host port)
 CURL_CA=${CURL_CA:-}   # set to a CA file when BASE is https with a private CA
 W=$(mktemp -d)

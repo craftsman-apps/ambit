@@ -12,6 +12,8 @@ export type WindowView = {
   name: string; state: WindowState | string; stateWhy: string; scope: Scope; scopeKind: ScopeKind | string; start: string; end: string; retentionHours: number;
   reason: string; startedBy: string; startedAt: string; stoppedBy?: string; stoppedAt?: string; calls: number; bytes: number; people: number;
   views: number; downloads: number; contentUntil: string; keysDestroyedAt?: string; rowsAfterDeletion?: number; canStop: boolean; erased?: ErasedNote[];
+  // Set only for an Active window inside its time: false when the controller has not put the window into the gateway's filter (notCapturingWhy says why).
+  capturing?: boolean; notCapturingWhy?: string;
 };
 export type CaptureLimits = {
   retentionHours: number; maxRetentionHours: number; maxWindowHours: number; maxActiveWindows: number; maxItemKB: number; hourItems: number;
@@ -19,7 +21,7 @@ export type CaptureLimits = {
 };
 export type CaptureProof = { bootstrap: boolean; fresh: boolean; freshCode?: string; freshUntil?: string; grantUntil?: string; itemsLeft: number };
 export type CaptureOverview = {
-  enabled: boolean; settings: CaptureLimits; status: string; active: number; access: CaptureProof; windows: WindowView[]; erased: { at?: string; by?: string }[];
+  enabled: boolean; settings: CaptureLimits; status: string; active: number; access: CaptureProof; windows: WindowView[]; erased: { at?: string; by?: string; unfinished?: boolean }[];
 };
 export type Reach = { available: boolean; days: number; people?: number; calls?: number; erased: ErasedNote[] };
 export type ContentPart = { part: string; text: string; plain_bytes: number; cut: boolean; masked_places: number; note?: string };
@@ -35,12 +37,13 @@ export const FORM_SENTENCES = {
   agents: "A person scope and a group scope also capture the calls of the person's agents.",
   model: "A model scope matches the model that served the call, after a fallback: to capture everything sent to a model, list it and the models it falls back to.",
   time: "The window is from the start up to, but not including, the end. A call counts by its start time: a call that starts before the end is captured even if it ends after it.",
-  cut: "An item over 256 KB is cut, and the text says where.",
   result: "A tool result over 2 MiB is never captured: the gateway refuses it.",
   masking: "Masking finds patterns: emails, card numbers, national ID numbers, keys. Names, code and business text can stay readable.",
   alone: "The window starts at once. No second person approves it. The start, each stop, each view and each download are recorded with your name. The captured person is not told.",
 } as const;
-export const FORM_SENTENCE_LIST: string[] = [FORM_SENTENCES.agents, FORM_SENTENCES.model, FORM_SENTENCES.time, FORM_SENTENCES.cut, FORM_SENTENCES.result];
+// The size at which an item is cut is capture.maxItemBytes of the install: the console says it in KB (maxItemKB), and the sentence is built from it.
+export const cutSentence = (maxItemKB: number) => `An item over ${maxItemKB} KB is cut, and the text says where.`;
+export const formSentenceList = (maxItemKB: number): string[] => [FORM_SENTENCES.agents, FORM_SENTENCES.model, FORM_SENTENCES.time, cutSentence(maxItemKB), FORM_SENTENCES.result];
 
 export const SCOPE_KINDS: [ScopeKind, string, string][] = [
   ["people", "Person", "People (1 to 20), by email"], ["groups", "Group", "Groups (1 to 20)"], ["agents", "Agent", "Agents (1 to 20)"],
@@ -53,6 +56,8 @@ export const HOUR = 3_600_000;
 
 export const stateWords: Record<string, string> = { Active: "Active", Ended: "Ended", Stopped: "Stopped", Deleted: "Deleted" };
 export const stateTone = (s: string): "ok" | undefined => (s === "Active" ? "ok" : undefined);
+// An Active window that the controller cannot apply: it records nothing, so the page must not show it as on.
+export const notCapturing = (w: Pick<WindowView, "state" | "capturing">): boolean => w.state === "Active" && w.capturing === false;
 
 // ---- The start form ----
 

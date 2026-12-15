@@ -1,9 +1,9 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { signInIfLive } from "./detail-mock";
-import { capturedWorld, mockCapture, type CaptureMock, type CaptureSeen, win } from "./capture-mock";
+import { APPLIED, capturedWorld, mockCapture, NOT_APPLIED, NOT_APPLIED_WHY, type CaptureMock, type CaptureSeen, win } from "./capture-mock";
 import { b64, mockSessions } from "./sessions-mock";
-import { FORM_SENTENCES, FORM_SENTENCE_LIST } from "../src/lib/capture";
+import { FORM_SENTENCES, formSentenceList } from "../src/lib/capture";
 
 // Content capture (0.8.0, P6b): the Settings page (list, start form, Stop now), the window page, and the content panel and download in the
 // session replay. Every /api call is answered by sessions-mock.ts and capture-mock.ts. Run one file against the local Vite server that Playwright
@@ -102,8 +102,8 @@ test("capture off: the page says how to turn it on and has no start form", async
 test("the form shows every sentence of P0 and the masking sentence", async ({ page }) => {
   await open(page, "/settings/capture");
   const form = page.getByTestId("capture-start");
-  expect(FORM_SENTENCE_LIST).toHaveLength(5);
-  for (const s of FORM_SENTENCE_LIST) await expect(form.getByTestId("capture-sentences")).toContainText(s);
+  expect(formSentenceList(256)).toHaveLength(5);
+  for (const s of formSentenceList(256)) await expect(form.getByTestId("capture-sentences")).toContainText(s);
   await expect(form.getByTestId("capture-masking")).toHaveText(FORM_SENTENCES.masking);
   await expect(form).toContainText(FORM_SENTENCES.alone);
   await expect(form.getByTestId("capture-sentences")).toContainText("person's agents");
@@ -111,18 +111,31 @@ test("the form shows every sentence of P0 and the masking sentence", async ({ pa
   await expect(form.getByTestId("capture-sentences")).toContainText("2 MiB");
 });
 
+// The sentence about the size of an item is built from capture.maxItemBytes: the console says it as maxItemKB.
+for (const kb of [1, 256, 8192]) {
+  test(`the form says that an item over ${kb} KB is cut`, async ({ page }) => {
+    await open(page, "/settings/capture", { maxItemKB: kb });
+    const sentences = page.getByTestId("capture-start").getByTestId("capture-sentences");
+    await expect(sentences).toContainText(`An item over ${kb} KB is cut, and the text says where.`);
+    for (const other of [1, 256, 8192].filter((k) => k !== kb)) await expect(sentences).not.toContainText(`An item over ${other} KB is cut`);
+  });
+}
+
 test("the form: a missing value, a reason that is too long and a past end show their reasons, and the button says what is still to do", async ({ page }) => {
   await open(page, "/settings/capture");
   const form = page.getByRole("form", { name: "Start a capture window" });
   await page.getByRole("button", { name: "Start capture" }).click();
   await expect(form.getByRole("alert").first()).toBeVisible();
   await expect(page.getByTestId("still-to-do")).toContainText("still to do");
+  // A press moves the focus to the first mistake one frame later (form.tsx). Wait for it: a fill before it types into the wrong field.
+  await expect(form.getByLabel(/^People/)).toBeFocused();
   await form.getByLabel(/^People/).fill("dev.042@corp.example");
   await form.getByLabel("End (UTC)").fill("2020-01-01 10:00");
   await form.getByLabel("Reason or case number").fill("x".repeat(201));
   await page.getByRole("button", { name: "Start capture" }).click();
   await expect(form).toContainText("The end is already past");
   await expect(form).toContainText("The reason is at most 200 characters. It has 201.");
+  await expect(form.getByLabel("End (UTC)")).toBeFocused(); // the first mistake now
   await form.getByLabel(/^People/).fill(Array.from({ length: 21 }, (_, i) => `p${i}@corp.example`).join("\n"));
   await expect(page.getByTestId("values-count")).toHaveText("21 of 20");
   await expect(form).toContainText("At most 20 values. You gave 21.");
@@ -369,6 +382,72 @@ test("the whole-window download from the window page uses no session", async ({ 
   expect((await file).suggestedFilename()).toBe("ambit-capture-cw-4411-all.jsonl.gz");
   expect(seen.downloads[0]).toEqual({ case: "Case 4411" });
   expect(seen.contentUrls).toEqual(["/api/capture/windows/cw-4411/download"]);
+});
+
+// ---- A window that the controller cannot apply (0.8.2, #784) ----
+
+test("a window that is not applied says not capturing, with the reason, in the list and on its page", async ({ page }) => {
+  await open(page, "/settings/capture", { windows: [NOT_APPLIED, APPLIED] });
+  const off = page.getByTestId("capture-window").filter({ hasText: "cw-4420" });
+  await expect(off.getByText("Active · not capturing")).toBeVisible();
+  await expect(off.getByTestId("window-not-capturing")).toContainText("Not capturing");
+  await expect(off.getByTestId("window-not-capturing-why")).toHaveText(NOT_APPLIED_WHY);
+  await expect(off.getByTestId("window-why")).toHaveCount(0);
+  await expect(page.getByTestId("capture-not-capturing")).toContainText("1 active window is not capturing.");
+  await expect(page.getByTestId("capture-status")).toContainText("1 window on");
+  await expect(page.getByTestId("capture-count")).toHaveText("1 on, 1 not on");
+  // the applied window shows nothing new
+  const on = page.getByTestId("capture-window").filter({ hasText: "cw-4411" });
+  await expect(on.getByTestId("window-not-capturing")).toHaveCount(0);
+  await expect(on.getByTestId("window-why")).toBeVisible();
+  await expect(on.getByText("not capturing")).toHaveCount(0);
+  await page.goto("/settings/capture/cw-4420");
+  await expect(page.getByTestId("window-not-capturing-why")).toHaveText(NOT_APPLIED_WHY);
+  await expect(page.getByText("Active · not capturing")).toBeVisible();
+});
+
+test("an applied window and a window without the field show no not-capturing text", async ({ page }) => {
+  await open(page, "/settings/capture", { windows: [APPLIED] });
+  await expect(page.getByTestId("capture-window")).toHaveCount(1);
+  await expect(page.getByTestId("window-not-capturing")).toHaveCount(0);
+  await expect(page.getByTestId("capture-not-capturing")).toHaveCount(0);
+  await page.goto("/settings/capture/cw-4411");
+  await expect(page.getByTestId("window-not-capturing")).toHaveCount(0);
+});
+
+test("a window that the controller applies later goes back to the normal view", async ({ page }) => {
+  const seen = await open(page, "/settings/capture/cw-4420", { windows: [NOT_APPLIED] });
+  await expect(page.getByTestId("window-not-capturing")).toBeVisible();
+  Object.assign(seen.windows[0], { capturing: true, notCapturingWhy: undefined, stateWhy: "Capturing until 2026-12-09T09:00:00Z." });
+  await page.reload();
+  await expect(page.getByTestId("window-not-capturing")).toHaveCount(0);
+  await expect(page.getByTestId("window-why")).toHaveText("Capturing until 2026-12-09T09:00:00Z.");
+  await expect(page.getByText("Active · not capturing")).toHaveCount(0);
+});
+
+test("the not-capturing text passes axe in both colours at 390 px and has no sideways scroll", async ({ page }) => {
+  await open(page, "/settings/capture", { windows: [NOT_APPLIED, APPLIED] }, undefined, PHONE);
+  await expect(page.getByTestId("window-not-capturing")).toBeVisible();
+  expect(await noSideways(page)).toBe(true);
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await page.goto("/settings/capture/cw-4420");
+  await expect(page.getByTestId("window-not-capturing")).toBeVisible();
+  expect(await noSideways(page)).toBe(true);
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+});
+
+test("a window that is not applied can be opened and its stop confirm reached with the keyboard", async ({ page }) => {
+  const seen = await open(page, "/settings/capture", { windows: [NOT_APPLIED] });
+  await page.getByRole("link", { name: "cw-4420" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/settings\/capture\/cw-4420$/);
+  await expect(page.getByTestId("window-not-capturing")).toBeVisible();
+  await page.getByRole("button", { name: "Stop now, window cw-4420" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Keep it running" })).toBeFocused();
+  expect(seen.stopped).toEqual([]);
 });
 
 // ---- Phone, colours, keyboard ----

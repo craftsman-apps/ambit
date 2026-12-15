@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Badge, MiniBar, Vz } from "@/components/viz";
 import { useMostRefused } from "@/lib/sessions-data";
 import { keyShaped } from "@/lib/usage";
-import { num, type ListState } from "@/lib/sessions";
+import { num, type ListState, type Period } from "@/lib/sessions";
 
 const plural = (n: number, one: string, many: string) => `${num(n)} ${n === 1 ? one : many}`;
 import { actions, daysWords, reasonWords, rowSearch, ruleSearch, type MostRefusedRow } from "@/lib/tool-health";
@@ -32,7 +32,7 @@ export function MostRefusedCard({ st, after }: { st: ListState; after: boolean }
             {res.data.filling && <p role="status" className="mt-1 rounded-md border border-warn bg-warn-soft p-2" data-testid="most-refused-filling">Older calls are still being copied into the sessions table, so earlier refusals may be missing for now.</p>}
             {res.data.rows.length === 0 ? <div className="py-2" data-testid="most-refused-empty"><Empty>No refused calls in this period.</Empty></div> : (
               <ul className="mt-1" aria-label="Most refused, most refusals first" data-testid="most-refused-rows">
-                {res.data.rows.map((r) => <Row key={`${r.server}\u0000${r.tool}\u0000${r.model}\u0000${r.reason}`} r={r} rows={res.data.rows} role={me?.role}
+                {res.data.rows.map((r) => <Row key={`${r.server}\u0000${r.tool}\u0000${r.model}\u0000${r.reason}`} r={r} rows={res.data.rows} role={me?.role} period={st.period}
                   known={{ servers: servers.data, models: models.data }} />)}
               </ul>
             )}
@@ -46,9 +46,9 @@ export function MostRefusedCard({ st, after }: { st: ListState; after: boolean }
   );
 }
 
-function Row({ r, rows, role, known }: { r: MostRefusedRow; rows: MostRefusedRow[]; role: string | undefined; known: Parameters<typeof actions>[2] }) {
+function Row({ r, rows, role, known, period }: { r: MostRefusedRow; rows: MostRefusedRow[]; role: string | undefined; period: Period; known: Parameters<typeof actions>[2] }) {
   const label = r.target === "model" ? r.model : [r.server, r.tool].filter(Boolean).join(" · ");
-  const search = [r.server, r.tool, r.model].some(keyShaped) ? null : rowSearch(r.address);
+  const search = [r.server, r.tool, r.model].some(keyShaped) ? null : rowSearch(r.address, period);
   const a = actions(role, r, known);
   const max = { refused: Math.max(...rows.map((x) => x.refused)), people: Math.max(...rows.map((x) => x.people)), sessions: Math.max(...rows.map((x) => x.sessions)) };
   const link = "text-accent-text underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-text";
@@ -70,7 +70,7 @@ function Row({ r, rows, role, known }: { r: MostRefusedRow; rows: MostRefusedRow
       {(a.rule || a.request) && (
         <div className="flex flex-wrap gap-2">
           {a.rule && <Button variant="outline" className="w-auto" asChild><Link to="/access-rules/new" search={ruleSearch(r, known) as never}>Add a rule</Link></Button>}
-          {a.request && <Button variant="outline" className="w-auto" asChild><Link to="/servers/new" search={{ how: "request" } as never}>Request this app</Link></Button>}
+          {a.request && <Button variant="outline" className="w-auto" asChild><Link to="/servers/new" search={(keyShaped(r.server) || !r.server ? { how: "request" } : { how: "request", name: r.server }) as never}>Request this app</Link></Button>}
         </div>
       )}
     </li>

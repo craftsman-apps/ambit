@@ -30,7 +30,9 @@ func stepFilter(steps []string) (string, []any) {
 	return " AND step_id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(steps)), ",") + ")", args
 }
 
-const captureLive = " AND expires_at > now()"
+// captureLive keeps the rows that are not past their retention at one moment the caller gives (its argument), not at the clock of the database:
+// a download reads the file twice and both reads must see the same rows.
+const captureLive = " AND expires_at > ?"
 
 func (s ClickHouseCaptureStore) InsertAccess(ctx context.Context, a CaptureAccess) error {
 	at := a.AuthTime
@@ -53,10 +55,10 @@ func (s ClickHouseCaptureStore) InsertAccess(ctx context.Context, a CaptureAcces
 	return nil
 }
 
-func (s ClickHouseCaptureStore) Count(ctx context.Context, window string, steps []string) (CaptureCount, error) {
+func (s ClickHouseCaptureStore) Count(ctx context.Context, window string, steps []string, at time.Time) (CaptureCount, error) {
 	where, args := stepFilter(steps)
 	rows, err := s.DB.QueryContext(ctx, "SELECT uniqExact(step_id), uniqExactIf(step_id, note IN ('', ?)), sum(toUInt64(plain_bytes)), uniqExact(subject_hash), toUnixTimestamp(max(expires_at)) FROM "+
-		capture.CaptureTable+" WHERE `window` = ?"+captureLive+where, append([]any{capture.NoteReference, window}, args...)...)
+		capture.CaptureTable+" WHERE `window` = ?"+captureLive+where, append([]any{capture.NoteReference, window, at.UTC()}, args...)...)
 	if err != nil {
 		return CaptureCount{}, err
 	}
@@ -98,10 +100,10 @@ func scanCaptureRows(rows interface {
 	return out, rows.Err()
 }
 
-func (s ClickHouseCaptureStore) Rows(ctx context.Context, window string, steps []string) ([]CaptureRow, error) {
+func (s ClickHouseCaptureStore) Rows(ctx context.Context, window string, steps []string, at time.Time) ([]CaptureRow, error) {
 	where, args := stepFilter(steps)
 	rows, err := s.DB.QueryContext(ctx, "SELECT "+captureRowColumns+" FROM "+capture.CaptureTable+" WHERE `window` = ?"+captureLive+where+" ORDER BY ts, step_id, part, seq",
-		append([]any{window}, args...)...)
+		append([]any{window, at.UTC()}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -109,10 +111,10 @@ func (s ClickHouseCaptureStore) Rows(ctx context.Context, window string, steps [
 	return scanCaptureRows(rows)
 }
 
-func (s ClickHouseCaptureStore) StepIDs(ctx context.Context, window string, steps []string) ([]string, error) {
+func (s ClickHouseCaptureStore) StepIDs(ctx context.Context, window string, steps []string, at time.Time) ([]string, error) {
 	where, args := stepFilter(steps)
 	rows, err := s.DB.QueryContext(ctx, "SELECT step_id FROM "+capture.CaptureTable+" WHERE `window` = ?"+captureLive+where+" GROUP BY step_id ORDER BY min(ts), step_id",
-		append([]any{window}, args...)...)
+		append([]any{window, at.UTC()}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +130,7 @@ func (s ClickHouseCaptureStore) StepIDs(ctx context.Context, window string, step
 	return out, rows.Err()
 }
 
-func (s ClickHouseCaptureStore) References(ctx context.Context, window string, want []CaptureRef) ([]CaptureRow, error) {
+func (s ClickHouseCaptureStore) References(ctx context.Context, window string, want []CaptureRef, at time.Time) ([]CaptureRow, error) {
 	seen := map[CaptureRef]bool{}
 	var pairs []string
 	for _, w := range want {
@@ -142,7 +144,7 @@ func (s ClickHouseCaptureStore) References(ctx context.Context, window string, w
 		return nil, nil
 	}
 	rows, err := s.DB.QueryContext(ctx, "SELECT "+captureRowColumns+" FROM "+capture.CaptureTable+" WHERE `window` = ? AND note = '' AND length(sealed) > 0"+captureLive+
-		" AND (subject_hash, msg_hash) IN ("+strings.Join(pairs, ",")+") ORDER BY ts", window)
+		" AND (subject_hash, msg_hash) IN ("+strings.Join(pairs, ",")+") ORDER BY ts", window, at.UTC())
 	if err != nil {
 		return nil, err
 	}

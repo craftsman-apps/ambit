@@ -76,7 +76,7 @@ const gwBundle = `apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   name: gateways.gateway.networking.k8s.io
-  annotations: {gateway.networking.k8s.io/bundle-version: v1.6.2}
+  annotations: {gateway.networking.k8s.io/bundle-version: v1.7.0}
 spec:
   group: gateway.networking.k8s.io
   versions: [{name: v1, served: true}]
@@ -94,8 +94,8 @@ func TestR6ThirdPartyCRDs(t *testing.T) {
 		return crd("gateways.gateway.networking.k8s.io", "gateway.networking.k8s.io", true, map[string]string{gatewayAPIVersionAnnotation: v}, "v1")
 	}
 	want(t, one(t, "R6", fx{bundle: gwBundle}), Pass, "no third-party CRDs yet")
-	want(t, one(t, "R6", fx{bundle: gwBundle, ctrlObjs: []runtime.Object{gw("v1.6.2")}}), Pass, "1 third-party CRDs are present")
-	want(t, one(t, "R6", fx{bundle: gwBundle, ctrlObjs: []runtime.Object{gw("v1.2.0")}}), Fail, "is Gateway API v1.2.0, v1.6.2 is required")
+	want(t, one(t, "R6", fx{bundle: gwBundle, ctrlObjs: []runtime.Object{gw("v1.7.0")}}), Pass, "1 third-party CRDs are present")
+	want(t, one(t, "R6", fx{bundle: gwBundle, ctrlObjs: []runtime.Object{gw("v1.2.0")}}), Fail, "is Gateway API v1.2.0, v1.7.0 is required")
 	old := crd("mcpservers.toolhive.stacklok.dev", "toolhive.stacklok.dev", true, nil, "v1alpha1")
 	want(t, one(t, "R6", fx{bundle: gwBundle, ctrlObjs: []runtime.Object{old}}), Fail, "does not serve v1beta1")
 	want(t, one(t, "R6", fx{bundle: gwBundle, ctrlDenied: true}), Unknown, "cannot get customresourcedefinitions")

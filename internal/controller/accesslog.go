@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -45,6 +46,54 @@ const (
 	accessLogManager = "ambit-controller" // app.kubernetes.io/managed-by of the policy: not Helm's any more
 )
 
+// baseOwned is the part of the base's spec.yaml that the policy takes over; nil means the whole subtree. Every other key of the base is
+// dropped: the controller builds the rest itself (the tracing block of a capture window above all), so a block that someone put into the
+// ConfigMap never reaches a Gateway.
+var baseOwned = map[string]any{
+	"targetRefs": nil,
+	"frontend": map[string]any{
+		"accessLog": map[string]any{
+			"attributes": map[string]any{"add": nil, "remove": nil},
+			"otlp":       map[string]any{"protocol": nil, "backendRef": nil}, // the keys the chart writes; not url, attributes or filter
+		},
+	},
+}
+
+// pruneBaseSpec keeps of spec only what allowed names and says which keys it dropped, as paths ("frontend.tracing"), in order.
+func pruneBaseSpec(spec map[string]any, allowed map[string]any, prefix string) (map[string]any, []string) {
+	out := map[string]any{}
+	var dropped []string
+	for _, k := range slices.Sorted(maps.Keys(spec)) {
+		path := prefix + k
+		sub, ok := allowed[k]
+		switch child, isMap := spec[k].(map[string]any); {
+		case !ok:
+			dropped = append(dropped, path)
+		case sub == nil || !isMap:
+			if sub != nil { // the base has a value where a map of owned keys is expected: not taken over
+				dropped = append(dropped, path)
+				continue
+			}
+			out[k] = spec[k]
+		default:
+			kept, d := pruneBaseSpec(child, sub.(map[string]any), path+".")
+			out[k] = kept
+			dropped = append(dropped, d...)
+		}
+	}
+	return out, dropped
+}
+
+// baseDropped lists the keys of the base's spec.yaml that the policy does not take over (nothing when it cannot be read).
+func baseDropped(base *corev1.ConfigMap) []string {
+	var spec map[string]any
+	if yaml.Unmarshal([]byte(base.Data["spec.yaml"]), &spec) != nil {
+		return nil
+	}
+	_, dropped := pruneBaseSpec(spec, baseOwned, "")
+	return dropped
+}
+
 // accessLogPolicy is the base spec with ambit.accessMode, ambit.rulesVersion and the audit fields (audit mode only)
 // appended, owned by the base ConfigMap: evidence turned off removes the ConfigMap, and with it the policy.
 func accessLogPolicy(base *corev1.ConfigMap, mode, rulesVersion string, fields []any) (*unstructured.Unstructured, error) {
@@ -52,6 +101,7 @@ func accessLogPolicy(base *corev1.ConfigMap, mode, rulesVersion string, fields [
 	if err := yaml.Unmarshal([]byte(base.Data["spec.yaml"]), &spec); err != nil {
 		return nil, fmt.Errorf("%s: spec.yaml: %w", AccessLogBase, err)
 	}
+	spec, _ = pruneBaseSpec(spec, baseOwned, "")
 	add, ok, _ := unstructured.NestedSlice(spec, "frontend", "accessLog", "attributes", "add")
 	if !ok {
 		return nil, fmt.Errorf("%s: spec.yaml has no frontend.accessLog.attributes.add", AccessLogBase)
@@ -135,6 +185,7 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: AccessLogBase}, &base); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
+	r.logBaseDropped(ctx, &base)
 	// The reasons of refusals (ambit.refusal, ambit.limit): the lists of offboarded people and stopped agents are read now,
 	// so that every write of the policy carries the lists as they are.
 	lists, err := r.refusalLists(ctx)
@@ -150,11 +201,12 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 	// The access log is evidence: when the windows cannot be read, the policies are written without the block (nothing is captured) and
 	// never held back; the next pass tries again.
 	var cb *captureBlock
+	readFailed := false
 	if add, _, _ := unstructured.NestedSlice(policies[0].Object, "spec", "frontend", "accessLog", "attributes", "add"); r.Capture.Enabled {
-		if cb, err = r.captureBlockFor(ctx, add); err != nil {
+		if cb, err = r.captureBlockFor(ctx, add, true); err != nil {
 			captureErrors.Inc()
 			log.FromContext(ctx).Error(err, "the capture windows could not be read: the access-log policy is written without the tracing block")
-			cb = nil
+			cb, readFailed = nil, true
 		}
 	}
 	var written []gated
@@ -168,6 +220,7 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 			return nil, err
 		}
 		if err := r.Patch(ctx, p, client.Apply, fieldOwner, client.ForceOwnership); err != nil {
+			r.captureNotWritten(ctx, cb)
 			return nil, err
 		}
 		written = append(written, gated{kind: p.GetKind(), name: p.GetName(), generation: p.GetGeneration(), changed: p.GetGeneration() != current.GetGeneration()})
@@ -177,8 +230,25 @@ func (r *Reconciler) writeAccessLog(ctx context.Context, mode, rulesVersion stri
 			return nil, err
 		}
 	}
+	if readFailed { // the policies were written without the block: the state must not keep saying "capturing"
+		r.publishBlockRemoved(ctx, captureUnreadable)
+	}
+	r.publishCaptureState(ctx) // after the write: the state says "capturing" only for a block that is in the gateway
 	r.accessLog = &logState{mode: mode, rulesVersion: rulesVersion, fields: fields, lists: lists, listsKnown: true, captureFP: cb.fingerprint()}
 	return written, nil
+}
+
+// logBaseDropped says once per change which keys of the base are not taken over into the policy.
+func (r *Reconciler) logBaseDropped(ctx context.Context, base *corev1.ConfigMap) {
+	dropped := strings.Join(baseDropped(base), ", ")
+	if dropped == r.baseDroppedLogged {
+		return
+	}
+	r.baseDroppedLogged = dropped
+	if dropped != "" {
+		// logr has no warning level: this is an Error without an error value, so that it is seen (nothing is wrong with the policy; the base is not as the chart writes it).
+		log.FromContext(ctx).Error(nil, "the access-log base has keys the controller does not write into the policy; they are ignored", "keys", dropped, "configMap", AccessLogBase)
+	}
 }
 
 // accessLogPolicies is the policy of every Gateway: ambit-access-log, and with a public Gateway ambit-public-access-log.

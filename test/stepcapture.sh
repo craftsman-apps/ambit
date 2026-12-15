@@ -10,7 +10,7 @@
 #   4 window boundaries [start, end): a call before the start and one after the end are not stored, one inside is
 #   5 a person who is erased: later calls are not stored (an erasure is for good: run this section once on a cluster; a second run on
 #     the same cluster is refused at the start of the window, because the person cannot be put in a scope again)
-#   6 the network and the rights: a pod that is not the gateway cannot reach the receiver; the receiver's ClickHouse user can only
+#   6 the network and the rights: a pod that is not the gateway cannot reach the receiver, and a pod with the gateway's label but no client certificate is refused; the receiver's ClickHouse user can only
 #     insert; its account cannot read Secrets
 #   7 expiry (the window's times are moved into the past, the only way to reach the expiry in a test): the key Secret is gone,
 #     the rows are gone, rows-deleted is recorded once with 0 rows after, the window is Deleted, a second pass changes nothing
@@ -19,7 +19,7 @@
 #  10 a field is cut at 256 KB: a 10 MB prompt is stored cut, and the calls sent with it are stored
 #  11 the kinds of scope (person, group, agent, server, model), with the same six calls
 #  12 a call that starts before the end of the window and ends after it is stored
-#  13 a prompt of 150,000 Chinese and Japanese characters is stored cut at a character boundary; an email in it is masked
+#  13 a prompt of 150,000 Chinese and Japanese characters is answered, and stored cut at a character boundary and marked as cut; an email in it is masked
 #  14 failures: a receiver that is down loses calls and the loss is counted; ClickHouse down; the receiver with no writable disk
 #  15 the status and the spec of a window can be written by the console only; a scope too long for the gateway's filter is refused
 #  16 the admin who started a window is offboarded: the window stops by itself
@@ -334,8 +334,10 @@ PY
   [[ "$code" == 200 ]] || fail "13 the call failed: HTTP $code $(head -c 200 "$W/llm")"
   wait_for 120 '[[ -n "$(ch "SELECT step_id FROM otel.ambit_capture_v1 WHERE window = '"'$WA'"' AND ts >= parseDateTime64BestEffort('"'$T'"') AND part = '"'prompt-message'"' LIMIT 1")" ]]' || fail "13 the prompt is not stored"
   row=$(ch "SELECT step_id, plain_bytes, cut FROM otel.ambit_capture_v1 WHERE window = '$WA' AND ts >= parseDateTime64BestEffort('$T') AND part = 'prompt-message' LIMIT 1 FORMAT TSV")
-  step=${row%%$'\t'*}; size=$(cut -f2 <<<"$row")
+  step=${row%%$'\t'*}; size=$(cut -f2 <<<"$row"); was_cut=$(cut -f3 <<<"$row")
   (( size <= 262144 )) || fail "13 the stored text has $size bytes, more than 256 KB"
+  # The call was answered (200 above) and the text is stored, and it is cut: the gateway's cut (substring) did not fail on multibyte text, and the whole request was not refused (#785)
+  [[ "$was_cut" == 1 ]] || fail "13 a 450 KB prompt is stored but not marked as cut (cut = $was_cut)"
   [[ "$(read_step "$WA" "$step")" == 200 ]] || fail "13 reading the step: $(head -c 300 "$W/api")"
   text=$(part_text prompt-message)
   printf '%s' "$text" > "$W/stored.txt"   # in a file: one argument of a command line may have 128 KB at most on Linux
@@ -463,6 +465,8 @@ fi
 # 6 · the network and the rights
 if want 6; then SECTION=6
   [[ "$(pod_curl app=outsider "https://ambit-capture.$NS.svc.cluster.local:4317" -k)" == 000 ]] || fail "6 a pod that is not the gateway reached the receiver on 4317"
+  # A pod with the label of the gateway may connect (the NetworkPolicy lets it), but without the gateway's client certificate the handshake fails (#787).
+  [[ "$(pod_curl gateway.networking.k8s.io/gateway-name=ambit "https://ambit-capture.$NS.svc.cluster.local:4317" -k)" == 000 ]] || fail "6 a pod with the gateway's label but no client certificate got an answer from the receiver on 4317"
   # the password of the receiver's ClickHouse user is in the environment of the ClickHouse pod (chart: clickhouse-capture-user.xml)
   chc() { kubectl -n "$NS" exec "$CH_POD" -- sh -c 'clickhouse-client --user ambit_capture --password "$AMBIT_CAPTURE_CLICKHOUSE_PASSWORD" -q "$0"' "$1"; }
   [[ "$(chc "CHECK GRANT INSERT ON otel.ambit_capture_v1")" == 1 ]] || fail "6 the receiver's ClickHouse user cannot insert into ambit_capture_v1"
@@ -473,7 +477,7 @@ if want 6; then SECTION=6
   [[ "$(chc "CHECK GRANT ALTER ON otel.ambit_capture_v1")" == 0 && "$(chc "CHECK GRANT DROP ON otel.ambit_capture_v1")" == 0 ]] || fail "6 the receiver's ClickHouse user may alter or drop"
   [[ "$(kubectl -n "$NS" auth can-i get secrets --as "system:serviceaccount:$NS:ambit-capture")" == no ]] || fail "6 the account of the receiver can read Secrets"
   [[ "$(kubectl -n "$NS" auth can-i create capturewindows."$G" --as "system:serviceaccount:$NS:ambit-capture")" == no ]] || fail "6 the account of the receiver can create windows"
-  pass "6 a pod outside the gateway cannot connect to 4317; the receiver's ClickHouse user has INSERT only; its account cannot read Secrets or write windows"
+  pass "6 a pod outside the gateway cannot connect to 4317, and one with its label but no client certificate cannot finish the handshake; the receiver's ClickHouse user has INSERT only; its account cannot read Secrets or write windows"
 fi
 
 # 7 · expiry. TEST ONLY: it takes a security control away for a few seconds, so it runs on a kind cluster of the test and nowhere else.

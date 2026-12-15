@@ -37,6 +37,9 @@ type Catalog struct {
 	Namespace string
 	// GitOps is set in GitOps mode: changes become pull requests instead of cluster writes.
 	GitOps *GitOps
+	// OwnSecrets are the names that the install's values give to Ambit's own Secrets (AMBIT_OWN_SECRETS); a server may not take a
+	// value from them or from the Secrets of v1.OwnSecretRefused.
+	OwnSecrets []string
 	// Version is the installed Ambit version, reported by /api/config.
 	Version string
 	// ArgoApplication (namespace/name) is the Argo CD Application that syncs the repository; the change

@@ -45,6 +45,7 @@ func config(suffix string) string {
 
 func main() {
 	suffix := flag.String("suffix", "", "reported in the answer")
+	sse := flag.Bool("sse", false, "speak the SSE transport (GET /sse) instead of streamable HTTP")
 	flag.Parse()
 	s := mcp.NewServer(&mcp.Implementation{Name: "tokenhash", Version: "1"}, nil)
 	mcp.AddTool(s, &mcp.Tool{Name: "token_hash", Description: "Reports a hash of the bearer token that reached this server"},
@@ -56,12 +57,20 @@ func main() {
 			}
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 		})
-	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true})
-	log.Fatal(http.ListenAndServe(":8080", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	log.Fatal(http.ListenAndServe(":8080", handler(s, *sse)))
+}
+
+// handler answers MCP over streamable HTTP, or over SSE when sse is set, to a request with a bearer token and 401 to any other.
+func handler(s *mcp.Server, sse bool) http.Handler {
+	var h http.Handler = mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true})
+	if sse {
+		h = mcp.NewSSEHandler(func(*http.Request) *mcp.Server { return s }, nil)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 			http.Error(w, "missing bearer token", http.StatusUnauthorized)
 			return
 		}
 		h.ServeHTTP(w, r)
-	})))
+	})
 }

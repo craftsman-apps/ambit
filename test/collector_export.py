@@ -23,7 +23,7 @@ TOKEN = "tok-9f3a7c1e5b-secret"
 containers, servers = [], []
 post_why = []  # why each post that was not answered with 200 failed: "HTTP 503", or the name of the exception (a timeout)
 
-subprocess.run(["docker", "rm", "-f"] + [f"ambit-export-{n}" for n in ("1", "2", "3", "4", "4a", "4b", "recv", "grpc")], capture_output=True)  # left over from a run that stopped
+subprocess.run(["docker", "rm", "-f"] + [f"ambit-export-{n}" for n in ("1", "2", "3", "4", "4a", "4b", "5", "6", "recv", "grpc")], capture_output=True)  # left over from a run that stopped
 def fail(m): print("FAIL collector-export:", m); cleanup(); sys.exit(1)
 def check(c, m):
     if not c: fail(m)
@@ -62,8 +62,8 @@ os.chmod(W / "ca.crt", 0o644)
 
 # ---- the test receiver
 class Receiver:
-    def __init__(self, cert, delay=0.0):
-        self.got, self.headers, self.delay, self.port = [], [], delay, port()
+    def __init__(self, cert, delay=0.0, token=None):
+        self.got, self.headers, self.delay, self.port, self.refused = [], [], delay, port(), 0  # token: answer 401 to any other Authorization header
         outer = self
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a): pass
@@ -71,6 +71,8 @@ class Receiver:
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 if self.headers.get("Content-Encoding") == "gzip": body = gzip.decompress(body)
                 time.sleep(outer.delay)
+                if token is not None and self.headers.get("Authorization") != token:
+                    outer.refused += 1; self.send_response(401); self.send_header("Content-Length", "0"); self.end_headers(); return
                 m = pb.ExportLogsServiceRequest(); m.ParseFromString(body)
                 outer.got.append(MessageToDict(m)); outer.headers.append(dict(self.headers))
                 self.send_response(200); self.send_header("Content-Type", "application/x-protobuf"); self.send_header("Content-Length", "0"); self.end_headers()
@@ -100,7 +102,7 @@ def render(*sets):
     return cm, dep, docs
 EXPORT = ["evidence.export.otlp.enabled=true", "evidence.export.otlp.protocol=http", "evidence.export.otlp.headers[0].name=Authorization",
           "evidence.export.otlp.headers[0].secret=siem-token", "evidence.export.otlp.headers[0].key=header"]
-def start_sender(name, rport, extra=(), ca=True, memory=None, export=True):
+def start_sender(name, rport, extra=(), ca=True, memory=None, export=True, header=True, ca_file=None, ready=True):
     sets = (EXPORT + [f"evidence.export.otlp.endpoint=https://{HOST}:{rport}"] if export else []) + list(extra)
     if ca and export: sets.append("evidence.export.otlp.tls.caSecret=siem-ca")
     cm, dep, _ = render(*sets)
@@ -113,15 +115,17 @@ def start_sender(name, rport, extra=(), ca=True, memory=None, export=True):
     (d / "config.yaml").write_text(yaml.safe_dump(c)); (d / "ch.jsonl").write_text(""); os.chmod(d / "ch.jsonl", 0o666)
     p_in, p_m = port(), port()
     args = ["docker", "run", "-d", "--name", name, "--memory", memory, "--memory-swap", memory, "--add-host", f"{HOST}:host-gateway", "--user", f"{os.getuid()}:{os.getgid()}",
-            "-p", f"127.0.0.1:{p_in}:4318", "-p", f"127.0.0.1:{p_m}:8888", "-v", f"{d}:/w", "-e", f"AMBIT_EXPORT_HEADER_0={TOKEN}"]
-    if ca: args += ["-v", f"{W/'ca.crt'}:/etc/ambit/export-ca/ca.crt:ro"]
+            "-p", f"127.0.0.1:{p_in}:4318", "-p", f"127.0.0.1:{p_m}:8888", "-v", f"{d}:/w"]
+    if header: args += ["-e", f"AMBIT_EXPORT_HEADER_0={TOKEN}"]  # without it: a header Secret that does not exist (the chart marks it optional, so the variable is not set)
+    if ca: args += ["-v", f"{ca_file or W/'ca.crt'}:/etc/ambit/export-ca/ca.crt:ro"]
     sh(*args, dep["spec"]["template"]["spec"]["containers"][0]["image"], "--config=/w/config.yaml"); containers.append(name)
+    if not ready: return types_ns(name=name, inp=p_in, metrics=p_m, ch=d / "ch.jsonl", cm=cm)
     empty = urllib.request.Request(f"http://127.0.0.1:{p_in}/v1/logs", data=b'{"resourceLogs":[]}', headers={"Content-Type": "application/json"})
     for _ in range(80):
         try:
             if urllib.request.urlopen(empty, timeout=5).status == 200: break
         except Exception: time.sleep(0.5)
-    else: fail(f"{name}: the collector did not become ready: " + sh("docker", "logs", name))
+    else: fail(f"{name}: the collector did not become ready: " + subprocess.run(["docker", "logs", name], capture_output=True, text=True).stderr[-800:])
     return types_ns(name=name, inp=p_in, metrics=p_m, ch=d / "ch.jsonl", cm=cm)
 class types_ns:
     def __init__(self, **k): self.__dict__.update(k)
@@ -129,9 +133,12 @@ class types_ns:
 def v(x):
     if isinstance(x, bool): return {"boolValue": x}
     if isinstance(x, int): return {"intValue": str(x)}
+    if isinstance(x, float): return {"doubleValue": x}
+    if isinstance(x, tuple): return {"bytesValue": x[1]}  # ("bytes", base64 text)
+    if isinstance(x, dict): return {"kvlistValue": {"values": [{"key": "inner", "value": {"stringValue": x["map"]}}]}}
     if isinstance(x, list): return {"arrayValue": {"values": [v(i) for i in x]}}
     return {"stringValue": x}
-def kv(d): return [{"key": k, "value": ({"kvlistValue": {"values": [{"key": "inner", "value": {"stringValue": x["map"]}}]}} if isinstance(x, dict) else v(x))} for k, x in d.items()]
+def kv(d): return [{"key": k, "value": v(x)} for k, x in d.items()]
 def batch(recs, res=None, scope=None):
     return {"resourceLogs": [{"resource": {"attributes": kv(res or {})}, "scopeLogs": [{"scope": {"name": "t", "attributes": kv(scope or {})},
             "logRecords": [{"timeUnixNano": str(time.time_ns()), "body": {"stringValue": b}, "attributes": kv(a)} for b, a in recs]}]}]}
@@ -162,6 +169,18 @@ def metric(s, prefix, label=None):
 def inspect(name, f): return sh("docker", "inspect", "-f", f, name).strip()
 def logs(s): return subprocess.run(["docker", "logs", s.name], capture_output=True, text=True); 
 def attrs(r): return {a["key"]: list(a["value"].values())[0] for a in r.get("attributes", [])}
+def pv(x):
+    """An AnyValue as MessageToDict shows it -> the python form of v(): a list, ("bytes", text), {"map": ...} or a scalar."""
+    (k, y), = x.items()
+    if k == "arrayValue": return [pv(i) for i in y.get("values", [])]
+    if k == "kvlistValue": return {"map": y["values"][0]["value"]["stringValue"]}
+    if k == "bytesValue": return ("bytes", y)
+    if k == "intValue": return int(y)
+    return y
+def typed(r): return {a["key"]: pv(a["value"]) for a in r.get("attributes", []) if a["value"]}
+def post_pb(s, msg):
+    req = urllib.request.Request(f"http://127.0.0.1:{s.inp}/v1/logs", data=msg.SerializeToString(), headers={"Content-Type": "application/x-protobuf"})
+    return urllib.request.urlopen(req, timeout=30).status == 200
 
 # ---- 0. The list in the chart and the list in the docs are the same
 fields = yaml.safe_load((ROOT / "charts/ambit/files/otel-export-fields.yaml").read_text())
@@ -210,6 +229,82 @@ for t in ["PROMPT-TEXT-1", "ANSWER-TEXT-2", "ARGS-TEXT-3", "RESULT-TEXT-4", "SEC
 check(all(hd.get("Authorization") == TOKEN for hd in r1.headers), f"the header: {[hd.get('Authorization') for hd in r1.headers]}")
 lg = logs(s1); check(TOKEN not in lg.stdout + lg.stderr, "the header value is in the collector log")
 print("ok allow-list at every level, session fields, header from the environment, TLS with the CA; ClickHouse copy is complete")
+
+# ---- 1b. A value under an allowed name is a string, a number or a boolean (#779). A list stays only under a list field and only of strings.
+G = ("bytes", "aGVsbG8gc2VjcmV0")  # "hello secret"
+CASES = [  # (record id, attributes sent, attributes expected at the receiver, besides ambit.call_id)
+    ("a1", {"jwt.sub": [{"map": "MAP-IN-LIST-1"}], "ambit.key_id": G, "ambit.agent": ["x", "y"], "mcp.target": [["nested"]], "route": {"map": "MAP-2"}}, {}),
+    ("a2", {"jwt.groups": ["g1", "g2"], "ambit.promptGuard": ["request:regex:reject"], "jwt.email": "ana@example.com"},
+            {"jwt.groups": ["g1", "g2"], "ambit.promptGuard": ["request:regex:reject"], "jwt.email": "ana@example.com"}),
+    ("a3", {"jwt.groups": [{"map": "MAP-IN-LIST-3"}], "ambit.promptGuard": [1, 2], "http.status": 200, "ambit.wouldRefuse": True, "duration": 1.5},
+            {"http.status": 200, "ambit.wouldRefuse": True, "duration": 1.5}),
+    ("a4", {"jwt.groups": [G, "g"], "ambit.promptGuard": [["a"]]}, {"jwt.groups": [G[1], "g"]}),  # bytes in a list: the receiver gets text, never bytes
+    ("a5", {"jwt.groups": [], "ambit.router": "", "jwt.sub": 7, "ambit.limit": False}, {"jwt.groups": [], "ambit.router": "", "jwt.sub": 7, "ambit.limit": False}),
+    ("a6", {"jwt.groups": "[\"g1\"]", "ambit.promptGuard": ["quote\" and \\ and é"], "ambit.agent": G}, {"jwt.groups": "[\"g1\"]", "ambit.promptGuard": ["quote\" and \\ and é"]}),
+    ("a7", {"jwt.groups": [1], "ambit.promptGuard": [True], "ambit.limit_group": [G]}, {}),
+]
+ok, _ = post(s1, batch([("", {"ambit.call_id": cid, **a}) for cid, a, _ in CASES])); check(ok, "ingest refused (value types)")
+check(wait(lambda: len([x for x in r1.records() if attrs(x[2]).get("ambit.call_id") in {c[0] for c in CASES}]) >= len(CASES)), "the receiver did not get the value type records")
+got1b = {attrs(x[2])["ambit.call_id"]: typed(x[2]) for x in r1.records() if attrs(x[2]).get("ambit.call_id") in {c[0] for c in CASES}}
+for cid, sent, want in CASES: check(got1b[cid] == {"ambit.call_id": cid, **want}, f"value types {cid}: sent {sent}, the receiver got {got1b[cid]}, wanted {want}")
+check("MAP-IN-LIST-1" not in json.dumps(r1.got) and "MAP-IN-LIST-3" not in json.dumps(r1.got) and "MAP-2" not in json.dumps(r1.got), "a map under an allowed name reached the receiver")
+check(wait(lambda: ch_count(s1) >= 2 + len(CASES)), "ClickHouse stand-in did not get the value type records")
+chtxt = open(s1.ch).read()
+check("MAP-IN-LIST-1" in chtxt and "MAP-IN-LIST-3" in chtxt and "MAP-2" in chtxt, "the ClickHouse copy lost a value that only the export removes")
+print("ok values under an allowed name: scalars stay, a list of strings stays under a list field only, maps, bytes, other lists and numbers in lists are removed")
+
+# ---- 1b2. A name that is listed twice (invalid OTLP, accepted by the collector): the checks read the first value, so the export removes all attributes
+T0 = "1234567890123456789"
+dup = {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "gw"}}, {"key": "service.name", "value": v({"map": "DUP-RES-1"})}]},
+        "scopeLogs": [{"scope": {}, "logRecords": [{"timeUnixNano": T0, "attributes": [{"key": "ambit.key_id", "value": {"stringValue": "123456789012"}},
+            {"key": "ambit.key_id", "value": v({"map": "DUP-ATTR-2"})}, {"key": "ambit.call_id", "value": {"stringValue": "dup-1"}}]}]}]}]}
+ok, _ = post(s1, dup); check(ok, "ingest refused (duplicate names)")
+check(wait(lambda: any(x[2].get("timeUnixNano") == T0 for x in r1.records())), "the receiver did not get the duplicate names record")
+drl, dsl, dr = [x for x in r1.records() if x[2].get("timeUnixNano") == T0][0]
+check("DUP-RES-1" not in json.dumps(r1.got) and "DUP-ATTR-2" not in json.dumps(r1.got), "a second value under a name that is listed twice reached the receiver")
+check(not dr.get("attributes") and not drl["resource"].get("attributes"), f"a name that is listed twice: attributes arrived: {dr.get('attributes')} {drl['resource']}")
+check(wait(lambda: "DUP-RES-1" in open(s1.ch).read() and "DUP-ATTR-2" in open(s1.ch).read()), "the ClickHouse copy lost the duplicate values")  # the file stand-in flushes every 200 ms: wait, do not read once
+print("ok a name that is listed twice: the export removes all attributes of that record and resource, ClickHouse keeps them")
+
+# ---- 1c. The top-level fields of a record (#778): the fields that arrive are the ones docs/audit.md lists. Every field of the OTLP messages
+# is set to a value, so a field that the collector would pass and the filter does not clear shows up here (also after an image update).
+sec2 = doc.split("### The other fields of a record", 1)[1].split("\n### ", 1)[0]
+top_documented = set(re.findall(r"^\| `([a-z_]+)` \|", sec2, re.M))
+check(top_documented, "docs/audit.md has no table of the other fields of a record")
+from google.protobuf.descriptor import FieldDescriptor as FD
+def fill(m):
+    """Every field of m that is not a message and not a list gets a value that is not the default."""
+    for f in m.DESCRIPTOR.fields:
+        if f.is_repeated and f.message_type is None and f.type == FD.TYPE_STRING: getattr(m, f.name).append("TOP-" + f.name); continue  # a list of names
+        if f.is_repeated and f.message_type is not None and f.name not in ("attributes", "scope_logs", "log_records"): fill(getattr(m, f.name).add()); continue  # for example the entity references of a resource
+        if f.is_repeated or f.message_type is not None: continue
+        if f.name == "trace_id": setattr(m, f.name, bytes(range(1, 17)))
+        elif f.name == "span_id": setattr(m, f.name, bytes(range(1, 9)))
+        elif f.type == FD.TYPE_STRING: setattr(m, f.name, "TOP-" + f.name)
+        elif f.type == FD.TYPE_BYTES: setattr(m, f.name, b"TOP-" + f.name.encode())
+        elif f.type == FD.TYPE_BOOL: setattr(m, f.name, True)
+        elif f.type == FD.TYPE_ENUM: setattr(m, f.name, f.enum_type.values[-1].number if f.name != "severity_number" else 9)
+        elif f.type == FD.TYPE_FIXED64: setattr(m, f.name, 1700000000000000000)
+        else: setattr(m, f.name, 7)
+    return m
+top = pb.ExportLogsServiceRequest(); rl = top.resource_logs.add(); fill(rl); fill(rl.resource)
+rl.resource.attributes.add(key="service.name").value.string_value = "gw"
+sl = rl.scope_logs.add(); fill(sl); fill(sl.scope); lr = sl.log_records.add(); fill(lr)
+lr.body.string_value = "TOP-BODY"; lr.attributes.add(key="ambit.call_id").value.string_value = "top-1"
+check(post_pb(s1, top), "ingest refused (top-level fields)")
+check(wait(lambda: any(attrs(x[2]).get("ambit.call_id") == "top-1" for x in r1.records())), "the receiver did not get the top-level fields record")
+trl, tsl, tr = [x for x in r1.records() if attrs(x[2]).get("ambit.call_id") == "top-1"][0]
+snake = lambda k: re.sub(r"[A-Z]", lambda m: "_" + m.group(0).lower(), k)
+sent_top = {snake(k) for k in tr} - {"attributes", "body"}
+check(sent_top == top_documented, f"the fields of a record that arrive ({sorted(sent_top)}) are not the ones docs/audit.md lists ({sorted(top_documented)}): only at the receiver {sorted(sent_top - top_documented)}, only in the docs {sorted(top_documented - sent_top)}")
+check(tr.get("body", {}).get("stringValue", "") == "", f"the body arrived: {tr.get('body')}")
+check({snake(k) for k in trl} == {"resource", "scope_logs"}, f"a field of the resource group arrived: {sorted(trl)}")
+check({snake(k) for k in trl["resource"]} == {"attributes"}, f"a field of the resource arrived: {trl['resource']}")
+check({snake(k) for k in tsl} == {"scope", "log_records"}, f"a field of the scope group arrived: {sorted(tsl)}")
+check(tsl["scope"] == {}, f"a field of the scope arrived: {tsl['scope']}")
+check("TOP-" not in json.dumps(trl), f"text of a top-level field arrived: {trl}")
+check(wait(lambda: all(t in open(s1.ch).read() for t in ("TOP-severity_text", "TOP-event_name", "TOP-schema_url", "TOP-name", "TOP-version"))), "the ClickHouse copy lost a top-level field that only the export clears")
+print("ok the top-level fields that arrive are the ones docs/audit.md lists:", ", ".join(sorted(top_documented)))
 
 # ---- 2. TLS: a receiver with a bad certificate gets nothing; ClickHouse is not affected
 rb = Receiver("bad"); s2 = start_sender("ambit-export-2", rb.port, extra=["evidence.export.otlp.timeout=2s", "evidence.export.otlp.retry.initialInterval=1s", "evidence.export.otlp.retry.maxInterval=1s", "evidence.export.otlp.retry.maxElapsedTime=3s"])
@@ -279,6 +374,27 @@ for qb, nm in ((None, "ambit-export-4"),):  # the default queue, which is also t
     check(peak < 512, f"peak memory {peak:.0f} MiB")
     print(f"ok saturation (queue {qb or 'default'}): {acc} of {sent} accepted, all {ch_count(s4)} in the ClickHouse copy, {dropped:.0f} export records dropped and counted, queue {q:.0f} of {cap:.0f} bytes, peak memory {peak:.0f} MiB of 512 (without the export: {peak0:.0f} MiB), the main memory_limiter refused none, no restart")
     rs.stop(); subprocess.run(["docker", "rm", "-f", nm], capture_output=True); containers.remove(nm)
+
+# ---- 4b. A bad export setting must not stop the path to ClickHouse (#777)
+# A header Secret that does not exist: the chart marks the variable optional, so the pod starts without it (here: the variable is not set).
+# The receiver refuses the empty header, the export fails and is counted, and ClickHouse gets every record.
+rh = Receiver("good", token=TOKEN); s6 = start_sender("ambit-export-5", rh.port, header=False, extra=["evidence.export.otlp.timeout=2s", "evidence.export.otlp.retry.initialInterval=1s", "evidence.export.otlp.retry.maxInterval=1s", "evidence.export.otlp.retry.maxElapsedTime=3s"])
+ok, _ = post(s6, batch([("", {**CALL, "ambit.call_id": "nohdr-1"}), ("", {**CALL, "ambit.call_id": "nohdr-2"})])); check(ok, "ingest refused (no header Secret)")
+check(wait(lambda: ch_count(s6) >= 2), "ClickHouse stand-in did not get the records while the header Secret is missing")
+check(wait(lambda: rh.refused >= 1 and metric(s6, "otelcol_exporter_send_failed_log_records", "export") > 0, 30), f"the refused export is not counted (receiver refused {rh.refused})")
+check(not rh.records(), "the receiver kept records that came without its token")
+check(inspect("ambit-export-5", "{{.State.Status}} {{.RestartCount}}") == "running 0", "the collector stopped or restarted without the header Secret")
+print("ok a missing header Secret: the collector runs, ClickHouse has the records, the refused export is counted (otelcol_exporter_send_failed_log_records)")
+rh.stop(); subprocess.run(["docker", "rm", "-f", "ambit-export-5"], capture_output=True); containers.remove("ambit-export-5")
+# A CA file that is not valid PEM (or a CA Secret that does not exist: no file): the collector cannot start the export, and it does not start
+# at all, so the path to ClickHouse stops too. The collector has no setting that skips one failed exporter. This check documents that limit
+# (docs/audit.md says it); if a later collector starts without the export, it fails, and the docs and the chart check can change.
+(W / "bad-ca.crt").write_text("this is not a PEM file\n"); os.chmod(W / "bad-ca.crt", 0o644)
+start_sender("ambit-export-6", 1, ca_file=W / "bad-ca.crt", ready=False)
+check(wait(lambda: inspect("ambit-export-6", "{{.State.Status}}") == "exited", 40), "the collector with a CA file that is not PEM still runs: update docs/audit.md (the failure mode is gone)")
+check(inspect("ambit-export-6", "{{.State.ExitCode}}") != "0" and "otlphttp/export" in logs(types_ns(name="ambit-export-6")).stderr, "the collector with a bad CA file did not stop with an error about the export")
+print("ok a CA file that is not valid PEM stops the collector at start (the limit that docs/audit.md names)")
+subprocess.run(["docker", "rm", "-f", "ambit-export-6"], capture_output=True); containers.remove("ambit-export-6")
 
 # ---- 5. gRPC smoke test: a collector as the receiver
 RC = {"receivers": {"otlp": {"protocols": {"grpc": {"endpoint": "0.0.0.0:4317"}}}}, "exporters": {"file": {"path": "/w/recv.jsonl", "flush_interval": "200ms"}},

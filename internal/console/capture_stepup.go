@@ -20,7 +20,7 @@ import (
 //     that supports them honours). The callback must come back within StepUpWindow of the start with the same state and nonce, and for
 //     the same person (same sub and email as the live session).
 //   - A token that has auth_time must have it within StepUpWindow. A token without it is accepted only when the identity provider is this
-//     install's own Dex (AuthConfig.TokenMayLackAuthTime).
+//     install's own Dex (AuthConfig.TokenMayLackAuthTime); its fresh time is then the start of the step-up, not the time of the callback.
 //   - A stolen console cookie alone does not pass: the thief has no identity-provider session. An identity provider session that is
 //     still active in the admin's browser may sign them in again without typing a password (Dex's local password login asks every time).
 //
@@ -113,6 +113,10 @@ func (a *Auth) finishStepUp(w http.ResponseWriter, r *http.Request, tx loginTx, 
 		return
 	case authTime != 0:
 		fresh = signInTime(now, authTime)
+	case tx.At > 0 && tx.At <= now.Unix():
+		// No auth_time: the person signed in at some time between the start of this flow and now, and the console cannot tell when. It counts
+		// from the start, the earliest possible time, so a slow sign-in does not make the proof younger than it may be.
+		fresh = time.Unix(tx.At, 0)
 	}
 	a.Sessions.SetFresh(cur.ID, fresh)
 	http.Redirect(w, r, tx.Return, http.StatusFound)

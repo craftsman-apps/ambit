@@ -1,0 +1,45 @@
+# Every feature of the chart that creates or names a Secret, each with its own Secret name. Used by the test that keeps the list of
+# Ambit's own Secrets (api/v1alpha1/own_secrets.go) and the chart in step (internal/identity/chart_ownsecrets_test.go). Not an install.
+# Needs the values of deploy/quickstart.yaml, test/frontdoor/values.yaml and test/oauth/values.yaml too.
+console:
+  caBundleSecret: x-console-ca
+gateway:
+  tls: { enabled: true, certificateSecret: x-gateway-tls }
+frontDoor:
+  tls: { certificateSecret: x-front-door-tls }
+dex:
+  envVars:
+    - { name: X_CONNECTOR_SECRET, valueFrom: { secretKeyRef: { name: x-dex-env, key: value } } }
+evidence:
+  clickhouse:
+    external:
+      host: clickhouse.example.com
+      passwordSecret: x-clickhouse-password
+      caSecret: x-clickhouse-ca
+  export:
+    otlp:
+      enabled: true
+      endpoint: siem.example.com:4317
+      headers: [{ name: Authorization, secret: x-siem-token, key: header }]
+      tls: { caSecret: x-siem-ca }
+capture:
+  enabled: true
+  clickhouse: { passwordSecret: x-capture-clickhouse-password }
+notifications:
+  enabled: true
+  webhook: { existingSecret: x-notify-webhook, key: url }
+gitops:
+  enabled: true
+  repository: acme/platform-config
+  github: { appID: "1", privateKeySecret: x-github-app }
+limits:
+  valkey:
+    external: { address: valkey.example.com:6379, passwordSecret: x-valkey-password, caSecret: x-valkey-ca }
+toolhive-operator:
+  operator:
+    env:
+      - { name: X_OPERATOR_SECRET, valueFrom: { secretKeyRef: { name: x-toolhive-operator-env, key: value } } }
+agentgateway:
+  controller:
+    extraEnv:
+      X_CONTROLLER_SECRET: { valueFrom: { secretKeyRef: { name: x-agentgateway-env, key: value } } }

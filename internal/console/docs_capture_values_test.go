@@ -46,3 +46,16 @@ func TestDocsNameOnlyCaptureValuesThatExist(t *testing.T) {
 		}
 	}
 }
+
+// #794 (2): the guide says what rows_before of a proof counts, so that an auditor does not read a 0 as "nothing was captured".
+func TestDocsSayWhatRowsBeforeCounts(t *testing.T) {
+	b, err := os.ReadFile("../../docs/guides/content-capture.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"`rows_before`", "still in the table when the console deleted them", "not the number of calls or bytes"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("docs/guides/content-capture.md does not say %q", want)
+		}
+	}
+}

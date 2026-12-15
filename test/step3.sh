@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Step 3a acceptance: Model + AccessRule -> ambit-controller -> AgentgatewayModel with per-model access.
 # Journeys A2 (only one group may use an expensive model) and U3 (a denied user sees why).
-# Needs ~/.config/ambit/openrouter-api-key for the calls that reach OpenRouter; they use free models only.
+# Needs ~/.config/ambit/openrouter-api-key and OPENROUTER_USE_KEY=1 for the calls that reach OpenRouter; they use free models only.
 set -euo pipefail
 NS=${1:-ambit-system}
 cd "$(dirname "$0")/.."

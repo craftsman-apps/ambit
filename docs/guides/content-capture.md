@@ -13,7 +13,7 @@ Read this before you turn capture on.
 - **A downloaded file is outside Ambit's control.** The retention and the key destruction cover the stored rows, not a file on someone's disk. Whoever downloads a file must delete it when the retention ends. Each download is recorded.
 - **You may need a legal basis.** Capture is a way to process personal data. Ask your data protection officer before you use it. [Compliance](../compliance.md) lists what Ambit stores.
 
-What is **not** captured: images and files that a model reads, embeddings, the raw request to the model provider, and a tool result over 2 MiB (the gateway refuses it, with or without capture). A text over 256 KB is cut and marked as cut. If the masking fails for a text, that text is not stored.
+What is **not** captured: images and files that a model reads, embeddings, the raw request to the model provider, and a tool result over 2 MiB (the gateway refuses it, with or without capture). A text over `capture.maxItemBytes` (256 KB by default) is cut and marked as cut. If the masking fails for a text, that text is not stored.
 
 ## Before you start
 
@@ -25,11 +25,23 @@ What is **not** captured: images and files that a model reads, embeddings, the r
 
 When you press **Start capture** (or open content for the first time), the console may send you through the sign-in again and bring you back to the same page, with the form as you left it.
 
-- The console measures the 5 minutes itself. Dex, the sign-in service that Ambit ships, does not tell the console when you signed in, so the console starts a new sign-in, requires you to come back within 5 minutes, and checks that you are the same person (the same subject and email) as before. If your identity provider does send the time of the sign-in, it must be within 5 minutes too.
+- The console measures the 5 minutes itself. Dex, the sign-in service that Ambit ships, does not tell the console when you signed in, so the console starts a new sign-in, requires you to come back within 5 minutes, and checks that you are the same person (the same subject and email) as before. If your identity provider does send the time of the sign-in, it must be within 5 minutes too, and the console counts from that time. If it does not (Dex), the console counts from the **start** of the step-up (the sign-in that the page asks for before you read content), not from the moment you came back: a sign-in that took 4 minutes leaves you 1 minute before the next sign-in is needed.
 - **If your upstream single sign-on session is still active, you may pass without typing a password.** Your identity provider can sign you in again from its own session. A stolen console cookie alone does not pass: the sign-in has to come back through your provider. Dex's local password login asks for the password every time.
-- The **bootstrap admin** (the local account that Ambit makes at install) has no identity provider. It types its **password again** instead. The console checks it once, keeps nothing, and allows 5 wrong tries in 5 minutes.
+- The **bootstrap admin** (the local account that Ambit makes at install) has no identity provider. It types its **password again** instead. The console checks it once, keeps nothing, and allows 5 wrong tries in 5 minutes. Each wrong try is a refusal record, like the other refused sign-ins (area `console-sign-in`, reason `wrong-password`); a try inside the lock-out is recorded with the reason `password-step-limit`. Neither holds the password.
 
 After a sign-in, reading content opens a **grant of 15 minutes**, tied to your session. Signing out, a revoked session, or a restart of the console ends it.
+
+## Who can see capture
+
+Only admins can see that capture is on in the console. Everyone else sees nothing of it, except the people who read the notifications channel, when notifications are set up ([Who is told](#who-is-told)).
+
+- **Windows.** The page **Settings → Content capture** and the whole `/api/capture` interface are for admins. An approver or a viewer does not get the menu entry; if they open the address, the page says "Only admins can see content capture." and the API answers 403. The people who are captured are not told ([Who is told](#who-is-told)).
+- **The capture mark.** The **Content captured** mark on a session or a step is shown on the pages **Evidence → Sessions** and the session replay. Both are admin-only (the menu section **Evidence** and the API behind it are for admins), so a person who is not an admin never sees the mark.
+- **Content.** Reading and downloading content is admin-only too, and needs the fresh sign-in described above.
+
+## Roles and group changes
+
+The role of a console session is fixed when the person signs in. If their groups change (for example in your identity provider), the new role applies from their **next sign-in**, at most `console.sessionHours` later (default 1). Until then, the old role stays in force on the other console pages, and an open 15-minute grant keeps working until the session ends. A new start or a first read of content asks for a fresh sign-in, which is refused once the role has changed. To remove the rights at once, offboard the person ([Compliance](../compliance.md)).
 
 ## Start a window
 
@@ -40,12 +52,15 @@ After a sign-in, reading content opens a **grant of 15 minutes**, tied to your s
 5. Read the sentences under the form. They say what the window does:
    - A person scope and a group scope also capture the calls of the person's agents.
    - A model scope matches the model that served the call, after a fallback. To capture everything sent to a model, list it and the models it falls back to.
+   - A model scope follows the name that clients send (`spec.model` of the Model). The console refuses a start (HTTP 400) when a listed Model sends a name with a wildcard such as `gpt-*`, because a window compares the exact name that clients send, so a name with a wildcard matches no call of that Model. It also refuses when another Model that is not listed sends the same name, exactly or by a wildcard, because the window would record the calls of both. The reason names the Models. List every Model with that name, or give the Models different names. The controller checks this again when it makes the gateway's filter: if a Model changes after the start and the window would record other models, the window is not applied and says **Not capturing** with the reason.
    - The window is from the start up to, but not including, the end. A call counts by its start time.
-   - An item over 256 KB is cut. A tool result over 2 MiB is never captured.
+   - An item over the size of `capture.maxItemBytes` (256 KB by default; the form shows your value) is cut. A tool result over 2 MiB is never captured.
    - Masking finds patterns. Names, code and business text can stay readable.
 6. Press **Start capture**. The window is **Active** at once.
 
 The console makes the window name (`cw-` and random letters and digits). You cannot choose it, so a name never holds the name of the captured person. The start is written to the capture audit table **before** the window takes effect. If that write fails, or if the window's key cannot be made, no window is created.
+
+The count of lost calls (`AmbitCaptureCallsLost`) leaves out the calls of people who were erased: their rows were deleted on purpose.
 
 A person who was **erased** from capture (see [Offboarding](../offboarding.md#erasing-a-person-from-capture)) is named on the form, with the date and the admin, and cannot be put in a scope. Nothing of an erased person is ever stored again.
 
@@ -66,6 +81,8 @@ The case reference is sent in the body of the request (`POST`), never in the add
 
 **The limit.** Each admin can read at most **200 steps per hour**, views and downloads together. A step counts again each time you open it. When the limit stops you, the page says so, the channel gets an event, and a new sign-in starts a new count. The count is kept in the memory of **one console replica**: a restart of the console, or a second replica, starts a count of its own. The limit slows down copying in bulk; it is not a strict ceiling in a cluster that runs more than one console.
 
+**Busy console.** The console builds at most **2 views or downloads at the same time** (1 when `capture.maxItemBytes` is `2Mi` or more), because one step can be large and the console has a memory limit (see [Performance](../performance.md#content-download-capture)). A request that finds both places taken is answered `503` with the code `busy` and a `Retry-After` header of 5 seconds. Nothing is read, recorded or counted against your 200 steps for it. Press the button again after a few seconds. A view or a download keeps its place until its answer is written; an answer has at most 5 minutes (a view) or 30 minutes (a download) from its start, and a client that is slower ends it and gives the place back.
+
 ## Download
 
 On the replay, **Download content** saves **one session**. On the page of a window (`/settings/capture/<window name>`), **Download the whole window** saves the content of the window.
@@ -77,6 +94,7 @@ Before the file is made, the page shows a line you must accept: *the copy is out
 - **Each next line** is one step: `type`, `step`, `ts`, `kind`, `actor`, `server`, `tool`, `model`, `outcome`, `call_id` and `parts`. A part has `part` (`prompt-message`, `answer`, `tool-calls`, `arguments` or `result`), `text`, `plain_bytes`, `cut` and `masked_places`. A step with no stored text has empty `parts` and a `reason`.
 - The text is **exactly what is stored** (masked). There is no way to ask for the unmasked text.
 - A file has at most **2,000 steps** and **64 MB** of uncompressed text. A larger selection is refused. Download one session at a time instead.
+- The file is built twice (once for the record, once while it is sent), both times with the same time for the retention. The console compares each line with the first pass before it sends it. If the window changed in between (a step arrived or was erased), the connection ends **before the file is whole**; the record then names a file that you did not get. Download again.
 - The record of the download, with the **SHA-256 of the file**, is written before the file is sent. Count the steps too: a whole-window download counts every step against your 200 steps per hour, so a window with more than 200 captured steps can only be read session by session.
 
 ## Stop a window
@@ -89,9 +107,15 @@ A window also ends by itself at its end time, when its size limit is reached, or
 
 | When | What happens |
 |---|---|
-| At the end of the retention | The last rows expire, the console destroys the window's key, deletes the rows and writes two proof records. The window shows **Deleted**, the time the keys were destroyed, and **rows after deletion: 0**. |
+| At the end of the retention | The last rows expire, the console destroys the window's key, deletes the rows and writes two proof records. The window shows **Deleted**, the time the keys were destroyed, and **rows after deletion: 0**. A day of a window that is too large for ClickHouse to drop (over `max_partition_size_to_drop`, 50 GB by default) is deleted row by row instead; this is slower, and the result is the same. |
 | Downloaded copies | The window page shows how many copies were downloaded. They are **not** covered by the deletion. |
-| An erased person | Their rows are deleted from every window and nothing of them is stored again. |
+| An erased person | Their rows are deleted from every window and nothing of them is stored again. If the console stops in the middle of an erasure, the capture page says that an erasure is not finished, and the console finishes it (the rows in the capture table) when it starts again, and the export shows in the column `detail` that only the capture rows were done. |
+
+**What the proof records count.** The two proof records of a window are in the capture audit table, and it is the record: the Audit log export reads them from there. `rows_before` of the record `rows-deleted` is the number of rows that were still in the table when the console deleted them. ClickHouse removes expired rows by itself (when it merges parts), so rows that it had removed already are not in the number, and the number is often 0 for a window that was read after its retention. It is not the number of calls or bytes that the window captured. The short copy of each proof in `otel_logs` is sent when the record is written; if the console stops just between the two, the copy is not sent again, and the audit table still has the record.
+
+## The erased people in the API
+
+`GET /api/capture` (admins only) lists the people who were erased from capture in `erased`: one element for each person, `{"at": "...", "by": "..."}` (the time and the admin of the erasure; both are missing when the record of the erasure has expired). The person is never named: the hash is not shown. While an erasure was started and is not finished, its element also has `"unfinished": true`; the field is read-only and is missing when the erasure is done. `POST /api/capture/erase` answers `409` with a plain reason when capture was never turned on, `400` for a mistake in the request, and `500` with the text of the error when a step failed (ask again: every step is safe to repeat). See [Offboarding](../offboarding.md#erasing-a-person-from-capture).
 
 ## Who is told
 
@@ -106,7 +130,13 @@ A window also ends by itself at its end time, when its size limit is reached, or
 | The page sends you to sign in and comes back | This is the sign-in of the last 5 minutes. Press the button again. |
 | "Reading content needs the password again" (bootstrap admin) | Type the password in the box. |
 | "The record of this view could not be written" | The capture audit table did not answer. Nothing was shown. Try again in a minute. |
+| "The console is reading other content right now" (`503`, `busy`) | Other views or downloads use both places. Try again after a few seconds. |
+| A download stops before it is whole (the file is shorter than announced) | The window changed while the file was sent (a step arrived or was erased). Download again; the console logs it. |
 | "You have read 200 steps in the last hour" | Sign in again to start a new count, or read fewer steps. |
 | "…was erased from capture" | The person cannot be captured again. |
-| The window is **Active** but says **Not capturing** and gives a reason | The gateway does not run the filter of the window yet (or any more), so no content is stored. After a start this lasts a few seconds. Until agentgateway reports the TLS policy of the receiver as attached, the controller writes only a probe that exports nothing (the content must not travel without that check), and the window says that it waits for the attachment. If the reason says that the gateway did not attach the policy in time, the controller removed the probe and tries again after 30 seconds, then after 1, 2, 4 and at most 5 minutes. The metric `ambit_capture_tls_policy_ready` is 0 meanwhile and the alert `AmbitCaptureNotCapturing` fires after 5 minutes. Calls made while a window does not capture are not stored and cannot be read later. |
+| "An erasure that … started … is not finished" | The console stopped in the middle of an erasure. It finishes the rows in the capture table when it starts again. To do all of it now (the Sessions rows too), erase the person again with the same email address: every step is safe to repeat. |
+| "Capture was never turned on in this install" (409 on an erasure) | Turn capture on first. Before that, the capture audit table does not exist, so no record of the erasure could be written. |
+| The window is **Active** but says **Not capturing** and gives a reason (the badge says **Active · not capturing**, the window has a warning block, and the status line at the top counts these windows) | The gateway does not run the filter of the window yet (or any more), so no content is stored. The controller also writes this when it cannot apply a window: too many windows for the gateway's filter, a filter that is too long, or a model that does not exist. After a start this lasts a few seconds. Until agentgateway reports the TLS policy of the receiver as attached, the controller writes only a probe that exports nothing (the content must not travel without that check), and the window says that it waits for the attachment. If the reason says that the gateway did not attach the policy in time, the controller removed the probe and tries again after 30 seconds, then after 1, 2, 4 and at most 5 minutes. The 30 seconds count from the first probe, also when the controller restarts, and the policy must be attached for every Gateway that gets the block. The metric `ambit_capture_tls_policy_ready` is 0 meanwhile and the alert `AmbitCaptureNotCapturing` fires after 5 minutes. Calls made while a window does not capture are not stored and cannot be read later. |
+| Calls are in the audit trail but their content is missing, and `ambit_capture_spans_dropped_total` counts the reason `overloaded` or `too large` | `ambit-capture` has no memory for the text (it keeps 20 percent of `capture.memoryLimitMiB` for texts that wait to be masked, see [Concepts](../concepts.md#sessions-and-capture)). `overloaded`: raise `capture.memoryLimitMiB`, or narrow the windows, or look at Presidio if it answers slowly. `too large`: the text is bigger than the whole budget (a very long array of numbers is the usual case); a larger limit helps. |
+| The same, with the reason `keys not fresh` | `ambit-capture` could not read the ConfigMap of public keys for 20 seconds, so it stores nothing until it can (this keeps an erasure from being missed). Check the API server and the log of `ambit-capture` (`cannot read the public keys`). |
 | A step has the badge but no text | The text is past its retention, was cut out by the masking, or is in an earlier step of the window (the page says so). |

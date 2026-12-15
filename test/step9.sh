@@ -100,6 +100,84 @@ errres=$(raw_call crm_lookup_fail_result '{"id":"42"}')
   fail "1f an error result was not masked: $errres"
 pass "1f a tool error returned as a result (isError true) came back masked"
 
+# 1h · MCP tasks (specification 2025-11-25): a tools/call that asks to run as a task still comes back through the guard, masked, and
+#      tasks/get, tasks/result, tasks/cancel and tasks/list give no tool result (agentgateway v1.8 answers them with an error). If this
+#      check ever fails, a tool result can reach the client without the guard: do not change the expected text, change the guard.
+taskcall=$(mcp_send '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"crm_get_customer","arguments":{"id":"42"},"task":{"ttl":60000}}}')
+[[ "$taskcall" == *'<NATIONAL_ID>'* && "$taskcall" != *900101-1234567* && "$taskcall" != *minsu.kim* ]] || fail "1h a task-augmented call was not masked: $taskcall"
+taskid=$(uv run --no-project python -c 'import json,sys
+try: print(json.loads(sys.argv[1])["result"]["task"]["taskId"])
+except Exception: print("")' "$taskcall")
+# "time+no-such-task" has the shape of a task ID (<server>+<id>), so agentgateway reaches Ambit's authorization with it; the others fail earlier, as a bad ID.
+for id in "${taskid:-none}" no-such-task time+no-such-task; do
+  for m in tasks/get tasks/result tasks/cancel; do
+    r=$(mcp_send "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"$m\",\"params\":{\"taskId\":\"$id\"}}")
+    [[ "$r" == *'"error"'* && "$r" != *'"result"'* && "$r" != *Minsu* && "$r" != *900101* ]] || fail "1h $m $id was not refused: $r"
+  done
+done
+r=$(mcp_send '{"jsonrpc":"2.0","id":10,"method":"tasks/list","params":{}}')
+[[ "$r" == *'"error"'* && "$r" != *'"result"'* ]] || fail "1h tasks/list was not refused: $r"
+pass "1h a task-augmented tools/call came back masked and no task was created; tasks/get, tasks/result, tasks/cancel and tasks/list were refused"
+
+# 1i · the metrics label cap check: agentgateway v1.8 keeps the label values of its MCP metrics at 1,000 (METRICS_LABEL_VALUE_LIMIT). 3,000
+#      calls with 3,000 different tool names of an existing server: every gateway pod's /metrics is read before and after; together the pods
+#      counted at least 3,000 more tools/call requests (so the metric was read and the calls were counted), no pod has more than 1,000
+#      different `resource` labels, no gateway or guard pod restarts, and the gateway still answers. A pod that cannot be read fails the check.
+gwpods=$(kubectl -n "$NS" get pod -l gateway.networking.k8s.io/gateway-name=ambit -o jsonpath='{.items[*].metadata.name}')
+[[ -n "$gwpods" ]] || fail "1i no gateway pod"
+# Pods that are being deleted are left out: a Deployment that was restarted earlier (the mock servers) can still have its old pod in the list.
+restarts() { kubectl -n "$NS" get pods -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}={{with .status.containerStatuses}}{{(index . 0).restartCount}}{{else}}-{{end}} {{end}}{{end}}'; }
+pfs=(); ports=(); port=18020
+for gp in $gwpods; do kubectl -n "$NS" port-forward "pod/$gp" "$port:15020" >/dev/null 2>&1 & pfs+=($!); ports+=($port); port=$((port+1)); done
+stop_pf() { for x in "${pfs[@]}"; do kill "$x" 2>/dev/null || true; done; }
+# scrape: one line per gateway pod, "<tools/call requests counted> <different resource labels>", or "FAIL FAIL" if /metrics cannot be read
+scrape() {
+  for pt in "${ports[@]}"; do
+    m=""
+    for _ in $(seq 1 20); do m=$(command curl -sf --max-time 10 "localhost:$pt/metrics" 2>/dev/null) && [[ -n "$m" ]] && break; m=""; sleep 0.5; done
+    if [[ -z "$m" ]]; then echo "FAIL FAIL"; continue; fi
+    printf '%s' "$m" | uv run --no-project python -c 'import re, sys
+n = 0.0; res = set()
+for l in sys.stdin.read().splitlines():
+    if l.startswith("agentgateway_mcp_requests_total{"):
+        lab = l[l.index("{") + 1:l.rindex("}")]
+        if "method=\"tools/call\"" in lab: n += float(l.rsplit(" ", 1)[1])
+        m = re.search(r"resource=\"([^\"]*)\"", lab)
+        if m: res.add(m.group(1))
+print(int(n), len(res))'
+  done
+}
+before_m=$(scrape)
+before=$(restarts)
+mcp_open "$(token user01)"
+bad=$(MCP_TOKEN="$TOK" MCP_SESSION="$SID" uv run --no-project python - "$MCP" <<'PY'
+import http.client, json, os, sys, urllib.parse
+u = urllib.parse.urlparse(sys.argv[1]); tok, sid = os.environ["MCP_TOKEN"], os.environ["MCP_SESSION"]
+c = http.client.HTTPConnection(u.hostname, u.port, timeout=30); bad = 0
+for i in range(3000):
+    b = json.dumps({"jsonrpc": "2.0", "id": i + 100, "method": "tools/call", "params": {"name": f"time_nosuch_{i}", "arguments": {}}})
+    c.request("POST", u.path, b, {"Authorization": "Bearer " + tok, "Mcp-Session-Id": sid, "Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+    r = c.getresponse(); r.read()
+    bad += r.status != 200  # the guard answers an unknown tool with a JSON-RPC error in a 200; a 401, 429 or 5xx would mean the name was not looked at
+print(bad)
+PY
+)
+after_m=$(scrape); stop_pf
+cap=$(BEFORE="$before_m" AFTER="$after_m" uv run --no-project python -c 'import os
+b = [l.split() for l in os.environ["BEFORE"].splitlines()]; a = [l.split() for l in os.environ["AFTER"].splitlines()]
+if not a or len(a) != len(b) or any("FAIL" in x for x in a + b): print("ERR /metrics of a gateway pod could not be read: before=%s after=%s" % (b, a)); raise SystemExit
+grew = sum(int(x[0]) - int(y[0]) for x, y in zip(a, b)); most = max(int(x[1]) for x in a)
+if grew < 3000: print("ERR the gateway pods counted %d more tools/call requests (3000 were sent)" % grew)
+elif most < 1: print("ERR no resource label in the metrics of any pod")
+elif most > 1000: print("ERR a gateway pod counts %d different resource labels (cap 1000)" % most)
+else: print("OK %d %d" % (grew, most))')
+[[ "$bad" == 0 ]] || fail "1i $bad of 3000 calls with an unknown tool name were not answered 200"
+[[ "$cap" == OK* ]] || fail "1i $cap"
+[[ "$(restarts)" == "$before" ]] || fail "1i a pod restarted: $before -> $(restarts)"
+[[ $(call time_get_current_time '{"timezone":"UTC"}') == ok* ]] || fail "1i the gateway did not answer after 3000 unknown tool names"
+read -r grew most <<<"${cap#OK }"
+pass "1i metrics label cap check: 3000 calls with different unknown tool names, counted $grew more tools/call requests over $(wc -w <<<"$gwpods" | tr -d ' ') gateway pod(s), at most $most resource labels on a pod (cap 1000), no pod restarted, the gateway still answers"
+
 # 1g · issue 82: the injection guard (protection.injectionGuard) finds prompt-injection text in a result, after masking.
 #      The chart renders the value into the guard's AMBIT_INJECTION_GUARD variable (test/chart.sh checks that); here the
 #      variable is set on the running guard. Modes: audit records and changes nothing, reject withholds, mask replaces.

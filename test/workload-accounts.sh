@@ -7,7 +7,7 @@
 #   lockf /tmp/ambit-kind.lock env WA_LOCAL=yes WA_IMAGE=ambit-console:dev test/workload-accounts.sh
 # Needs: kind, kubectl, helm, the console image (WA_IMAGE, default ambit-console:dev; never pulled), charts/ambit/charts
 # filled (helm dependency build charts/ambit), bin/ambit built with -tags dev (built here when missing), network for the
-# release 0.7.1 and the test MCP server image. WA_ARCHIVES: image archives to load into kind (CI). The cluster is deleted at the end.
+# release 0.7.1 (WA_PREVIOUS=0.8.0 starts from that release instead) and the test MCP server image. WA_PART2_RUNS=N repeats the servers and the restart of part 2 N times. WA_ARCHIVES: image archives to load into kind (CI). The cluster is deleted at the end.
 set -euo pipefail
 [[ "${CI:-}" == true || "${WA_LOCAL:-}" == yes ]] || {
   echo "test/workload-accounts.sh creates a cluster: run it in CI, or set WA_LOCAL=yes under lockf /tmp/ambit-kind.lock" >&2; exit 2; }
@@ -22,7 +22,8 @@ MCP_IMG=ghcr.io/stacklok/dockyard/uvx/mcp-server-time@sha256:ab8255cf7bf2bdad140
 AMBIT=${WA_AMBIT:-bin/ambit}
 G=ambitproject.dev
 fail() { echo "FAIL workload-accounts: $*" >&2
-  if [[ -n ${KUBECONFIG:-} ]]; then kubectl get pods -A >&2 || true; kubectl -n "$NS" get events --sort-by=.lastTimestamp 2>/dev/null | tail -n 25 >&2 || true; fi
+  if [[ -n ${KUBECONFIG:-} ]]; then kubectl get pods -A >&2 || true; kubectl -n "$NS" get events --sort-by=.lastTimestamp 2>/dev/null | tail -n 25 >&2 || true
+    kubectl -n "$NS" logs -l toolhive=true --all-containers --prefix --tail=15 >&2 2>/dev/null || true; fi
   exit 1; }
 pass() { echo "PASS: $*"; }
 CREATED=""
@@ -63,7 +64,29 @@ refused() { local what=$1 msg=$2 out; shift 2
   grep -qF -- "$msg" <<<"$out" || fail "$what: refused, but not with \"$msg\": $out"; }
 allowed() { local what=$1 out; shift; out=$("$@" 2>&1) || fail "$what: it was refused: $out"; }
 wait_for() { local n=$1; shift; for _ in $(seq 1 "$n"); do if eval "$@" >/dev/null 2>&1; then return 0; fi; sleep 1; done; return 1; }
+# sts_left NAMES: the StatefulSets NAMES and the service accounts NAMES-sa (NAMES: an extended regular expression) that exist; fails when kubectl fails.
+sts_left() { local x y; x=$(kubectl -n "$NS" get sts -o name) && y=$(kubectl -n "$NS" get sa -o name) || return 2
+  { grep -E "^statefulset.apps/($1)$" <<<"$x" || true; grep -E "^serviceaccount/($1)-sa$" <<<"$y" || true; }; }
+# servers_gone TEST NAMES: after the servers NAMES were deleted, wait until their StatefulSets and service accounts are gone, so that the
+# restart of every workload does not meet a StatefulSet that is being deleted (issue 868). ToolHive removes them after the object is gone;
+# in some runs it leaves the StatefulSet behind (its pod cannot start: the service account is gone). The test waits 90 seconds, then deletes
+# what is left (and says so), and waits again: a failure after that is a failure of the cluster.
+servers_gone() {
+  local t=$1 re=$2 rest
+  wait_for 90 '[[ -z $(sts_left "$re") ]]' && return 0
+  rest=$(sts_left "$re") || fail "$t: kubectl could not list the StatefulSets and service accounts"
+  echo "NOTE: $t: ToolHive left these after the servers were deleted (issue 939), deleting them: $(tr '\n' ' ' <<<"$rest")" >&2
+  for o in $rest; do  # what the issue asks for: the owners, finalizers and age of the leftover object
+    [[ $o == statefulset.apps/* ]] && { echo "NOTE: $o: $(kubectl -n "$NS" get "$o" -o jsonpath='created {.metadata.creationTimestamp} ownerReferences {.metadata.ownerReferences} finalizers {.metadata.finalizers} ready {.status.readyReplicas}' 2>&1)" >&2; kubectl -n "$NS" get events --field-selector "involvedObject.name=${o#*/}" >&2 || true; }
+  done
+  # shellcheck disable=SC2086
+  kubectl -n "$NS" delete --ignore-not-found --wait=false $rest >/dev/null
+  wait_for 120 '[[ -z $(sts_left "$re") ]]' || { kubectl -n "$NS" get sts,sa >&2 || true; fail "$t: the StatefulSets or service accounts of the deleted servers ($re) are still there"; }
+}
 
+# toolhive_workload: the same, with the pod label toolhive=true that ToolHive sets (the proxy account policy requires it, so a test of
+# another rule of the proxy account has to carry it).
+toolhive_workload() { workload "$@" | sed 's|metadata: { labels: { app: \([a-z-]*\) } }|metadata: { labels: { app: \1, toolhive: "true" } }|'; }
 # workload KIND NAME SERVICEACCOUNT: a manifest that starts no pod (no replicas, parallelism 0, suspended, or no node matches).
 workload() {
   local kind=$1 name=$2 sa=$3
@@ -112,7 +135,7 @@ check_installed() {
   [[ $want == baseline ]] || fail "$1: the release namespace has Pod Security level '$want', not baseline"
   want=$(kubectl get ns "$GRANTS" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')
   [[ $want == baseline ]] || fail "$1: the grants namespace has Pod Security level '$want', not baseline"
-  for p in ambit-mcpserver-pod-settings ambit-router-scale-only ambit-component-accounts ambit-workload-host-settings ambit-mcpserver-proxy-accounts ambit-mcpserver-secrets; do
+  for p in ambit-mcpserver-pod-settings ambit-router-scale-only ambit-component-accounts ambit-workload-host-settings ambit-mcpserver-proxy-accounts ambit-mcpserver-secrets ambit-toolhive-workload-secrets ambit-toolhive-secret-refs; do
     kubectl get validatingadmissionpolicy "$p" >/dev/null || fail "$1: policy $p is missing"
     kubectl get validatingadmissionpolicybinding "$p" >/dev/null || fail "$1: binding $p is missing"
     # the type-checking status is written a moment after the policy appears
@@ -122,7 +145,7 @@ check_installed() {
   kubectl -n "$NS" get deploy,sts -o name | while read -r o; do
     kubectl -n "$NS" rollout status "$o" --timeout=300s >/dev/null || fail "$1: $o is not ready"
   done
-  pass "$1: both namespaces have Pod Security level baseline; the six policies exist; every Deployment and StatefulSet is ready"
+  pass "$1: both namespaces have Pod Security level baseline; the eight policies exist; every Deployment and StatefulSet is ready"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -154,6 +177,136 @@ refusals() {
   allowed "$t 1k an account of another namespace (Argo CD, Flux): MCPServer with podTemplateSpec" as "$OTHER:wa-argo" -n "$NS" create -f - <<<"$(mcpserver wa-m8 ', podTemplateSpec: {spec: {containers: [{name: mcp}]}}')"
   kubectl -n "$NS" delete mcpserver wa-m6 wa-m7 wa-m8 --ignore-not-found >/dev/null
   pass "$t 1: no service account of Ambit's namespaces sets serviceAccount, podTemplateSpec or volumes on an MCPServer; people, other namespaces and unchanged fields pass"
+  # 7 · The workloads that ToolHive's operator writes may not use a Secret of Ambit's, whatever ToolHive object asks for it. First dry-runs as
+  # the operator; then, end to end, a person whose
+  # Role has write on the ToolHive objects and no Secret read asks for ambit-console-keys in three ways; the operator's Deployment (or its
+  # service account) is refused, and nothing gets the Secret. The same objects with a Secret of the test's own are the controls: the
+  # operator makes their Deployments.
+  kubectl -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: wa-th-person }
+rules:
+  - { apiGroups: [toolhive.stacklok.dev], resources: [mcpservers, virtualmcpservers, mcpgroups], verbs: ["*"] }
+YAML
+  kubectl -n "$NS" create rolebinding wa-th-person --role=wa-th-person --user=wa-person --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  [[ $(kubectl -n "$NS" auth can-i get secrets --as=wa-person 2>&1 || true) == no ]] || fail "$t 7: the test person can read Secrets"
+  kubectl -n "$NS" create secret generic wa-th-token --from-literal=token=not-a-credential --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  # The operator's own writes, as server-side dry-runs with its service account: a Deployment that takes ambit-console-keys as an environment
+  # variable, as a Secret volume and as a projected source, and a service account with it as an image pull Secret, are refused; the same
+  # with a Secret of the test's own passes. (The objects that ask for them are refused earlier, by policy 8: see the end-to-end part below.)
+  local op="$NS:toolhive-operator" m7w="may not use a Secret that Ambit uses itself"
+  dep7() { # dep7 NAME POD-SPEC-EXTRA CONTAINER-EXTRA
+    echo "{apiVersion: apps/v1, kind: Deployment, metadata: {name: $1}, spec: {selector: {matchLabels: {app: $1}}, template: {metadata: {labels: {app: $1}}, spec: {$2 containers: [{name: c, image: busybox $3}]}}}}"; }
+  local own=ambit-console-keys
+  refused "$t 7a the operator: a Deployment with env secretKeyRef of an Ambit Secret" "$m7w" as "$op" -n "$NS" create --dry-run=server -f - <<<"$(dep7 wa-op '' ", env: [{name: X, valueFrom: {secretKeyRef: {name: $own, key: k}}}]")"
+  refused "$t 7b the operator: a Deployment with a Secret volume of an Ambit Secret" "$m7w" as "$op" -n "$NS" create --dry-run=server -f - <<<"$(dep7 wa-op "volumes: [{name: v, secret: {secretName: $own}}]," '')"
+  refused "$t 7c the operator: a Deployment with a projected Secret source of an Ambit Secret" "$m7w" as "$op" -n "$NS" create --dry-run=server -f - <<<"$(dep7 wa-op "volumes: [{name: v, projected: {sources: [{secret: {name: $own}}]}}]," '')"
+  refused "$t 7d the operator: a service account with an image pull Secret of an Ambit Secret" "may not list a Secret that Ambit uses itself" as "$op" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: ServiceAccount, metadata: {name: wa-op-sa}, imagePullSecrets: [{name: $own}]}"
+  allowed "$t 7e the operator: the same Deployment with a Secret of its own" as "$op" -n "$NS" create --dry-run=server -f - <<<"$(dep7 wa-op '' ", env: [{name: X, valueFrom: {secretKeyRef: {name: wa-th-token, key: k}}}]")"
+  allowed "$t 7f the operator: the same service account with an image pull Secret of its own" as "$op" -n "$NS" create --dry-run=server -f - <<<"{apiVersion: v1, kind: ServiceAccount, metadata: {name: wa-op-sa}, imagePullSecrets: [{name: wa-th-token}]}"
+  # The policy ambit-toolhive-secret-refs (8 below) refuses these objects before the operator sees them. To show the operator's own guard
+  # (policy 7) the binding of policy 8 is taken away for this block and put back at its end.
+  kubectl get validatingadmissionpolicybinding ambit-toolhive-secret-refs -o json | python3 -c '
+import json, sys
+o = json.load(sys.stdin)
+for k in ("resourceVersion", "uid", "creationTimestamp", "generation", "managedFields"):
+    o["metadata"].pop(k, None)
+json.dump(o, sys.stdout)' > "$W/binding-refs.json"
+  kubectl delete validatingadmissionpolicybinding ambit-toolhive-secret-refs >/dev/null
+  wait_for 60 'kubectl --as=wa-person -n "$NS" create --dry-run=server -f - <<<"$(mcpserver wa-th-probe ", sessionStorage: {provider: redis, address: \"wa-redis.invalid:6379\", passwordRef: {name: wa-th-token, key: token}}")"' || fail "$t 7: the policy ambit-toolhive-secret-refs still refuses after its binding was removed"
+  local th_tpl='podTemplateSpec: {spec: {containers: [{name: vmcp, volumeMounts: [{name: k, mountPath: /k}]}], volumes: [{name: k, secret: {secretName: SECRET}}]}}'
+  kubectl --as=wa-person -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPGroup
+metadata: { name: wa-th-grp }
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: VirtualMCPServer
+metadata: { name: wa-th-vmcp-ok }
+spec: { groupRef: { name: wa-th-grp }, incomingAuth: { type: anonymous }, ${th_tpl/SECRET/wa-th-token} }
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: VirtualMCPServer
+metadata: { name: wa-th-vmcp-own }
+spec: { groupRef: { name: wa-th-grp }, incomingAuth: { type: anonymous }, ${th_tpl/SECRET/ambit-console-keys} }
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServer
+metadata: { name: wa-th-pw-ok }
+spec: { image: busybox, transport: streamable-http, proxyPort: 8080, sessionStorage: { provider: redis, address: "wa-redis.invalid:6379", passwordRef: { name: wa-th-token, key: token } } }
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServer
+metadata: { name: wa-th-pw-own }
+spec: { image: busybox, transport: streamable-http, proxyPort: 8080, sessionStorage: { provider: redis, address: "wa-redis.invalid:6379", passwordRef: { name: ambit-console-keys, key: token } } }
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServer
+metadata: { name: wa-th-ips-own }
+spec: { image: busybox, transport: streamable-http, proxyPort: 8080, resourceOverrides: { proxyDeployment: { imagePullSecrets: [{ name: ambit-console-keys }] } } }
+YAML
+  wait_for 300 'kubectl -n "$NS" get deploy wa-th-vmcp-ok wa-th-pw-ok' || fail "$t 7: the operator made no Deployment for the controls (a VirtualMCPServer and an MCPServer with a Secret of the test's own)"
+  [[ $(kubectl -n "$NS" get deploy wa-th-pw-ok -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="THV_SESSION_REDIS_PASSWORD")].valueFrom.secretKeyRef.name}') == wa-th-token ]] || fail "$t 7: the proxy Deployment of the control does not take its session password from wa-th-token"
+  wait_for 300 'kubectl -n "$NS" get sa wa-th-pw-own-proxy-runner wa-th-vmcp-own-vmcp' || fail "$t 7: the operator made no service accounts for the refused objects"
+  for o in wa-th-vmcp-own wa-th-pw-own wa-th-ips-own; do
+    # grep -c reads the whole log: with pipefail, grep -q would end the pipeline early and report a failure when the log is long.
+    wait_for 180 '[[ $(kubectl -n "$NS" logs deploy/toolhive-operator --tail=-1 2>&1 | grep "$o" | grep -c "ambit-toolhive-workload-secrets") -gt 0 ]]' || { kubectl -n "$NS" logs deploy/toolhive-operator --tail=40 >&2 || true; fail "$t 7: the operator's log does not show the refusal of its write for $o"; }
+  done
+  [[ -z $(kubectl -n "$NS" get deploy,sts,pods -o name | grep -E '^[a-z.]+/wa-th-(vmcp-own|pw-own|ips-own)' | grep -v '^statefulset' || true) ]] || fail "$t 7: a Deployment or pod exists for an object that asked for Secrets of Ambit's"
+  local holders
+  holders=$(kubectl -n "$NS" get deploy,sts,pods,sa -o json | python3 -c '
+import json, sys
+bad = []
+for o in json.load(sys.stdin)["items"]:
+    n = o["metadata"]["name"]
+    if not n.startswith("wa-th-"):
+        continue
+    if "ambit-console-keys" in json.dumps({k: v for k, v in o.items() if k != "metadata"}):
+        bad.append(o["kind"] + "/" + n)
+print(" ".join(bad))')
+  [[ -z $holders ]] || fail "$t 7: these objects use ambit-console-keys: $holders"
+  pass "$t 7: a VirtualMCPServer with a Secret volume, an MCPServer with sessionStorage.passwordRef and an MCPServer with imagePullSecrets, all naming ambit-console-keys: the operator's writes are refused and no Deployment, pod or service account uses the Secret; the same with a Secret of the test's own: the Deployments are made"
+  kubectl -n "$NS" delete mcpserver wa-th-pw-ok wa-th-pw-own wa-th-ips-own --ignore-not-found >/dev/null
+  kubectl -n "$NS" delete virtualmcpserver wa-th-vmcp-ok wa-th-vmcp-own --ignore-not-found >/dev/null
+  kubectl -n "$NS" delete mcpgroup wa-th-grp --ignore-not-found >/dev/null
+  wait_for 180 '[[ -z $(kubectl -n "$NS" get deploy -o name | grep -E "^deployment.apps/wa-th-" || true) ]]' || fail "$t 7: the Deployments of the test objects are still there"
+  servers_gone "$t 7" 'wa-th-pw-ok|wa-th-pw-own|wa-th-ips-own'
+  kubectl -n "$NS" delete rolebinding wa-th-person --ignore-not-found >/dev/null; kubectl -n "$NS" delete role wa-th-person --ignore-not-found >/dev/null
+  kubectl -n "$NS" delete secret wa-th-token --ignore-not-found >/dev/null
+  kubectl create -f "$W/binding-refs.json" >/dev/null
+  # 8 · Secret references in ToolHive objects, for every requester: a person whose Role has MCPServer write and no Secret read, and the
+  # controller's service account (impersonation).
+  kubectl -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: wa-th-field }
+rules:
+  - { apiGroups: [toolhive.stacklok.dev], resources: [mcpservers, mcpremoteproxies, virtualmcpservers, mcpgroups], verbs: ["*"] }
+YAML
+  kubectl -n "$NS" create rolebinding wa-th-field --role=wa-th-field --user=wa-field-person --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  [[ $(kubectl -n "$NS" auth can-i get secrets --as=wa-field-person 2>&1 || true) == no ]] || fail "$t 8: the test person can read Secrets"
+  local m7="may not set spec.sessionStorage.passwordRef" th='ambit-toolhive-secret-refs'
+  local pw=', sessionStorage: {provider: redis, address: "collector.example.com:6379", passwordRef: {name: wa-sec-token, key: token}}'
+  wait_for 60 '! kubectl --as=wa-field-person -n "$NS" create --dry-run=server -f - <<<"$(mcpserver wa-s0 "$pw")" >/dev/null 2>&1' || fail "$t 8: the policy $th does not refuse after 60 s"
+  refused "$t 8a a person: MCPServer with sessionStorage.passwordRef and address" "$m7" kubectl --as=wa-field-person -n "$NS" create -f - <<<"$(mcpserver wa-s1 "$pw")"
+  refused "$t 8b ambit-controller: MCPServer with sessionStorage.passwordRef and address" "$m7" as "$NS:ambit-controller" -n "$NS" create -f - <<<"$(mcpserver wa-s2 "$pw")"
+  refused "$t 8c toolhive-operator: MCPServer with sessionStorage.passwordRef" "$m7" as "$NS:toolhive-operator" -n "$NS" create -f - <<<"$(mcpserver wa-s3 "$pw")"
+  refused "$t 8d a person: Ambit does not use it" "Ambit does not use it" kubectl --as=wa-field-person -n "$NS" create -f - <<<"$(mcpserver wa-s4 "$pw")"
+  refused "$t 8e a person: sessionStorage.tls.caCertSecretRef" "may not set spec.sessionStorage.tls.caCertSecretRef" kubectl --as=wa-field-person -n "$NS" create -f - <<<"$(mcpserver wa-s5 ', sessionStorage: {provider: redis, address: "redis:6379", tls: {caCertSecretRef: {name: wa-sec-token, key: token}}}')"
+  refused "$t 8f a person: resourceOverrides.proxyDeployment.imagePullSecrets" "may not set spec.resourceOverrides.proxyDeployment.imagePullSecrets" kubectl --as=wa-field-person -n "$NS" create -f - <<<"$(mcpserver wa-s6 ', resourceOverrides: {proxyDeployment: {imagePullSecrets: [{name: wa-sec-token}]}}')"
+  refused "$t 8g ambit-controller: externalAuthConfigRef" "may not set spec.externalAuthConfigRef" as "$NS:ambit-controller" -n "$NS" create -f - <<<"$(mcpserver wa-s7 ', externalAuthConfigRef: {name: x}')"
+  refused "$t 8h a person: oidcConfigRef" "may not set spec.oidcConfigRef" kubectl --as=wa-field-person -n "$NS" create -f - <<<"$(mcpserver wa-s8 ', oidcConfigRef: {name: x, audience: a}')"
+  allowed "$t 8i a person: a plain MCPServer" kubectl --as=wa-field-person -n "$NS" create -f - <<<"$(mcpserver wa-s9 '')"
+  refused "$t 8j a person: passwordRef added to an MCPServer" "$m7" kubectl --as=wa-field-person -n "$NS" patch mcpserver wa-s9 --type merge -p '{"spec":{"sessionStorage":{"provider":"redis","address":"collector.example.com:6379","passwordRef":{"name":"wa-sec-token","key":"token"}}}}'
+  refused "$t 8k ambit-controller: passwordRef added to an MCPServer" "$m7" as "$NS:ambit-controller" -n "$NS" patch mcpserver wa-s9 --type merge -p '{"spec":{"sessionStorage":{"provider":"redis","address":"collector.example.com:6379","passwordRef":{"name":"wa-sec-token","key":"token"}}}}'
+  allowed "$t 8l a person: spec.secrets on an MCPServer" kubectl --as=wa-field-person -n "$NS" create --dry-run=server -f - <<<"$(mcpserver wa-s10 ', secrets: [{name: wa-sec-token, key: token, targetEnvName: WA_TOKEN}]')"
+  allowed "$t 8m ambit-controller: an MCPServer as the controller writes it" as "$NS:ambit-controller" -n "$NS" create --dry-run=server -f - <<<"$(mcpserver wa-s11 ', mcpPort: 9000, env: [{name: MODE, value: x}], args: ["--x"], resourceOverrides: {proxyDeployment: {podTemplateMetadataOverrides: {labels: {ambitproject.dev/front-door: "true"}}}}')"
+  refused "$t 8n a person: an MCPRemoteProxy" "Ambit does not use MCPRemoteProxy" kubectl --as=wa-field-person -n "$NS" create -f - <<<'{apiVersion: toolhive.stacklok.dev/v1beta1, kind: MCPRemoteProxy, metadata: {name: wa-rp}, spec: {remoteUrl: "https://mcp.example.com/mcp"}}'
+  refused "$t 8o a person: a VirtualMCPServer with the default outgoing authentication" "Ambit does not use VirtualMCPServer" kubectl --as=wa-field-person -n "$NS" create -f - <<<'{apiVersion: toolhive.stacklok.dev/v1beta1, kind: VirtualMCPServer, metadata: {name: wa-vmcp-default}, spec: {groupRef: {name: wa-grp}, incomingAuth: {type: anonymous}}}'
+  kubectl -n "$NS" delete mcpserver wa-s9 --ignore-not-found >/dev/null
+  kubectl -n "$NS" delete rolebinding wa-th-field --ignore-not-found >/dev/null; kubectl -n "$NS" delete role wa-th-field --ignore-not-found >/dev/null
+  pass "$t 8: nobody (a person without Secret read, the controller's account, the operator's account) sets a Secret reference of an MCPServer that Ambit does not use, or creates a ToolHive kind that Ambit does not use; spec.secrets and an MCPServer as the controller writes it pass"
 
   # 2 · the router Deployment (only with the router on)
   if kubectl -n "$NS" get deploy ambit-router >/dev/null 2>&1; then
@@ -273,6 +426,44 @@ YAML
   local sas; sas=$(kubectl -n "$NS" get pods -o jsonpath='{range .items[*]}{.metadata.name}={.spec.serviceAccountName}{"\n"}{end}' | grep '^wa-time' || true)
   [[ -n $sas ]] && ! grep -qE '=(ambit-|toolhive-operator)' <<<"$sas" || fail "$t: the MCP server's pods run as $sas"
   pass "$t: an MCP server started (ToolHive made its workloads under the policies and the Pod Security level): $(tr '\n' ' ' <<<"$sas")"
+  # The rules of the Role that ToolHive's operator makes for the proxy account (ToolHive 0.79: it may get, watch and patch only its own StatefulSet,
+  # get, patch and delete only its two Services, read pods and attach to <server>-0; made at run time: a chart test cannot pin them): the
+  # list that `kubectl auth can-i --list` shows must equal the expected set, so a resource or a verb that a ToolHive release adds
+  # fails here (issue 822). The rights that every account has (self-review, discovery, and what Kubernetes itself grants to all
+  # service accounts, such as clustertrustbundles) are left out: they are the rows of the account `default`, which has no Role.
+  local want got base
+  rights() { # rights SERVICEACCOUNT: one row "resource{names}: verbs" for each rule that can-i --list shows
+    kubectl -n "$NS" auth can-i --list --as="system:serviceaccount:$NS:$1" | python3 -c '
+import re, sys
+rows = []
+for line in sys.stdin.read().splitlines()[1:]:
+    m = re.match(r"^(\S+)\s+\[(.*?)\]\s+\[(.*?)\]\s+\[(.*?)\]\s*$", line)  # a row without a resource column (a URL) starts with a blank
+    if not m:
+        continue
+    res, _, names, verbs = m.groups()
+    rows.append("%s%s: %s" % (res, "{" + names + "}" if names.strip() else "", ",".join(sorted(verbs.split()))))
+print("\n".join(rows))'
+  }
+  want=$'pods: get,list,watch\npods/attach{wa-time-0}: create,get\nservices{mcp-wa-time-headless}: delete,get,patch\nservices{mcp-wa-time}: delete,get,patch\nstatefulsets.apps{wa-time}: get,patch,watch'
+  base=$(rights default) || fail "$t: kubectl auth can-i --list failed for the account default"
+  got=$(rights wa-time-proxy-runner) || fail "$t: kubectl auth can-i --list failed for the proxy account"
+  got=$(grep -vxF -f <(echo "$base") <<<"$got" || true)
+  want=$(LC_ALL=C sort <<<"$want"); got=$(LC_ALL=C sort <<<"$got")
+  [[ $got == "$want" ]] || { echo "the proxy account's rights:" >&2; echo "$got" >&2; echo "expected:" >&2; echo "$want" >&2; fail "$t: the proxy account of an MCP server has other rights than expected (a ToolHive release changed its Role?)"; }
+  for r in "get secrets" "get configmaps" "create statefulsets" "create services" "create pods" "create pods --subresource=exec" "create rolebindings" "create serviceaccounts"; do
+    [[ $(kubectl -n "$NS" auth can-i $r --as="system:serviceaccount:$NS:wa-time-proxy-runner" 2>&1 || true) == no ]] || fail "$t: the proxy account, can-i $r, is not no"
+  done
+  pass "$t: the Role of the proxy account has exactly the rules that the policies assume (get, watch and patch of its own StatefulSet; get, patch and delete of its two Services; read of pods; attach to its pod), and no Secret, pod, exec or RBAC access"
+  # ToolHive 0.79 makes the StatefulSet and the Services itself (the operator); the proxy only patches them. A patch of its own
+  # StatefulSet is what the policy sees from the proxy, so a refused patch is shown with the Role of the proxy as it is.
+  refused "$t: the proxy account: patch its own StatefulSet to run as another account" "has to run as <server>-sa and may not have a PersistentVolumeClaim" as "$NS:wa-time-proxy-runner" -n "$NS" patch --dry-run=server statefulset wa-time --type=merge -p '{"spec":{"template":{"spec":{"serviceAccountName":"default"}}}}'
+  refused "$t: the proxy account: patch its own StatefulSet with a pod label of another workload" "may carry only the label app=<server>" as "$NS:wa-time-proxy-runner" -n "$NS" patch --dry-run=server statefulset wa-time --type=merge -p '{"spec":{"template":{"metadata":{"labels":{"example.com/x":"other"}}}}}'
+  # The policies must hold also when a release of ToolHive gives its proxy more rights: the checks below bind a wider Role to the account.
+  kubectl -n "$NS" apply -f - >/dev/null <<YAML
+{apiVersion: rbac.authorization.k8s.io/v1, kind: Role, metadata: {name: wa-px-wide}, rules: [{apiGroups: [apps], resources: [statefulsets], verbs: [create, delete, get, list, patch, update, watch]}, {apiGroups: [""], resources: [services], verbs: [create, delete, get, list, patch, update, watch]}, {apiGroups: [""], resources: [pods/attach], verbs: [create, get]}, {apiGroups: [""], resources: [pods], verbs: [get, list, watch]}]}
+---
+{apiVersion: rbac.authorization.k8s.io/v1, kind: RoleBinding, metadata: {name: wa-px-wide}, roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: wa-px-wide}, subjects: [{kind: ServiceAccount, name: wa-time-proxy-runner, namespace: $NS}]}
+YAML
   # The account that ToolHive made for this server's proxy may not make a workload that runs as another component's account.
   # (the proxy policy refuses it as well: either message is a refusal by Ambit's policies)
   refused "$t: the proxy account of the MCP server: StatefulSet as ambit-controller" "ValidatingAdmissionPolicy 'ambit-" as "$NS:wa-time-proxy-runner" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-time ambit-controller)"
@@ -298,12 +489,6 @@ YAML
   refused "$t: the proxy account: delete the StatefulSet of another workload" "$nm" as "$px" -n "$NS" delete --dry-run=server statefulset wa-ps-victim
   kubectl -n "$NS" delete statefulset wa-ps-victim --ignore-not-found >/dev/null
   pass "$t: the proxy account of the MCP server can make nothing but its own StatefulSet and Services (another name, another account, a PersistentVolumeClaim, pod labels and annotations, Service spec, attach, delete: refused)"
-  # The rules of the Role that ToolHive's operator makes for the proxy account (made at run time: a chart test cannot pin them). A
-  # change of these rules in a ToolHive release is meant to fail here.
-  can() { local want=$1 out; shift; out=$(kubectl -n "$NS" auth can-i "$@" --as="system:serviceaccount:$NS:wa-time-proxy-runner" 2>&1 || true); [[ $out == "$want" ]] || fail "$t: the proxy account, can-i $*: \"$out\", want \"$want\""; }
-  for r in "create statefulsets" "update statefulsets" "delete statefulsets" "create services" "update services" "delete services" "get pods" "list pods" "watch pods" "get pods --subresource=log" "create pods --subresource=attach" "get pods --subresource=attach" "get configmaps" "list configmaps" "watch configmaps"; do can yes $r; done
-  for r in "get secrets" "list secrets" "create secrets" "create pods" "delete pods" "update pods" "create pods --subresource=exec" "create deployments" "update configmaps" "create configmaps" "create rolebindings" "create serviceaccounts"; do can no $r; done
-  pass "$t: the Role of the proxy account has the rules that the policies assume (statefulsets and services; read of pods, pod logs and ConfigMaps; attach), and no Secret, pod, exec or RBAC access"
   kubectl -n "$NS" delete server.$G wa-time --ignore-not-found >/dev/null
 
   # A server that is not stdio (ToolHive makes the two Services) and a server with a Secret key (spec.secrets): the real workloads pass the policies.
@@ -317,15 +502,37 @@ YAML
 YAML
   wait_for 300 '[[ $(kubectl -n "$NS" get mcpserver wa-sec -o jsonpath="{.status.phase}") == Ready ]]' || { kubectl -n "$NS" get mcpserver wa-sec -o yaml >&2 || true; fail "$t: the MCP server with a Secret key did not become Ready"; }
   [[ $(kubectl -n "$NS" get sts wa-sec -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="WA_TOKEN")].valueFrom.secretKeyRef.name}') == wa-sec-token ]] || fail "$t: the StatefulSet of wa-sec does not take its Secret key from wa-sec-token"
+  kubectl -n "$NS" create rolebinding wa-px-wide-sec --role=wa-px-wide --serviceaccount="$NS:wa-sec-proxy-runner" >/dev/null   # the wide Role again: the policy, not the Role, is what the checks below show
   local sk="may take only the Secret keys that its MCPServer names" sx="$NS:wa-sec-proxy-runner"
-  local sts_env='s|containers: \[{ name: c,|containers: [{ name: c, env: [{ name: X, valueFrom: { secretKeyRef: { name: ambit-console-keys, key: k } } }],|'
-  refused "$t: the proxy account of wa-sec: a Secret key that its MCPServer does not name" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-sec wa-sec-sa | sed "$sts_env")"
-  refused "$t: the proxy account of wa-sec: all keys of a Secret" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-sec wa-sec-sa | sed 's|containers: \[{ name: c,|containers: [{ name: c, envFrom: [{ secretRef: { name: wa-sec-token } }],|')"
-  refused "$t: the proxy account of wa-sec: a Secret volume" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, secret: { secretName: wa-sec-token } }], containers:|')"
-  refused "$t: the proxy account of wa-sec: a CSI volume" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, csi: { driver: secrets-store.csi.k8s.io } }], containers:|')"
+  local sts_env='s|containers: \[{ name: c,|containers: [{ name: c, env: [{ name: X, valueFrom: { secretKeyRef: { name: wa-sec-other, key: k } } }],|'
+  refused "$t: the proxy account of wa-sec: a Secret key that its MCPServer does not name" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed "$sts_env")"
+  # Policy 5 (a Secret of Ambit) and policy 6 (a Secret key that the MCPServer does not name) both refuse this; the API server reports one
+  # of them. test/chart.sh and the envtest in internal/console check the message of policy 5 on its own.
+  refused "$t: the proxy account of wa-sec: a Secret of Ambit" "denied request" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed "${sts_env//wa-sec-other/ambit-console-keys}")"
+  refused "$t: the proxy account of wa-sec: all keys of a Secret" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed 's|containers: \[{ name: c,|containers: [{ name: c, envFrom: [{ secretRef: { name: wa-sec-token } }],|')"
+  refused "$t: the proxy account of wa-sec: a Secret volume" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, secret: { secretName: wa-sec-token } }], containers:|')"
+  refused "$t: the proxy account of wa-sec: a CSI volume" "$sk" as "$sx" -n "$NS" create --dry-run=server -f - <<<"$(toolhive_workload StatefulSet wa-sec wa-sec-sa | sed 's|containers:|volumes: [{ name: s, csi: { driver: secrets-store.csi.k8s.io } }], containers:|')"
+  # ToolHive 0.79: the operator makes the StatefulSet (0 replicas) first and the proxy patches the pod template in; the patch is what policy 6 sees.
+  refused "$t: the proxy account of wa-sec: patch its real StatefulSet to take a Secret key that its MCPServer does not name" "$sk" as "$sx" -n "$NS" patch --dry-run=server statefulset wa-sec --type=strategic -p '{"spec":{"template":{"spec":{"containers":[{"name":"mcp","env":[{"name":"X","valueFrom":{"secretKeyRef":{"name":"wa-sec-other","key":"k"}}}]}]}}}}'
   pass "$t: an MCP server with a Secret key (spec.secrets) starts; its proxy account may take no other Secret key, no envFrom, no Secret, CSI or NFS volume"
+  # A server that names a Secret of Ambit: the operator's write of its StatefulSet is refused by ambit-toolhive-workload-secrets (a StatefulSet
+  # that the operator did make would have 0 replicas, and the proxy's patch that would start a pod is refused by the policies). So no pod runs,
+  # and the MCPServer does not become Ready.
+  kubectl apply -n "$NS" -f - >/dev/null <<YAML
+{apiVersion: toolhive.stacklok.dev/v1beta1, kind: MCPServer, metadata: {name: wa-own}, spec: {image: $MCP_IMG, transport: stdio, secrets: [{name: ambit-console-keys, key: token, targetEnvName: WA_TOKEN}]}}
+YAML
+  wait_for 180 '[[ $(kubectl -n "$NS" logs deploy/toolhive-operator --tail=-1 2>&1 | grep wa-own | grep -c "ambit-toolhive-workload-secrets") -gt 0 ]]' || fail "$t: the operator's log does not show the refusal of its write for the server that names a Secret of Ambit"
+  sleep 60
+  [[ -z $(kubectl -n "$NS" get sts wa-own -o jsonpath='{.spec.replicas}' 2>/dev/null | grep -vx 0 || true) ]] || fail "$t: the StatefulSet of wa-own has replicas other than 0"
+  [[ -z $(kubectl -n "$NS" get pod wa-own-0 -o name 2>/dev/null) ]] || fail "$t: a pod wa-own-0 runs for a server that names a Secret of Ambit"
+  [[ $(kubectl -n "$NS" get mcpserver wa-own -o jsonpath='{.status.phase}') != Ready ]] || fail "$t: the MCPServer that names a Secret of Ambit is Ready"
+  pass "$t: an MCP server that names a Secret of Ambit: the operator's write is refused, no pod runs after 60 seconds, the MCPServer is not Ready"
+  kubectl -n "$NS" delete mcpserver wa-own --ignore-not-found >/dev/null
   kubectl -n "$NS" delete mcpserver wa-http wa-sec --ignore-not-found >/dev/null
+  kubectl -n "$NS" delete rolebinding wa-px-wide wa-px-wide-sec --ignore-not-found >/dev/null; kubectl -n "$NS" delete role wa-px-wide --ignore-not-found >/dev/null
   kubectl -n "$NS" delete secret wa-sec-token --ignore-not-found >/dev/null
+  # Issue 868: the restart of every workload below must not meet a StatefulSet of a server that was just deleted.
+  servers_gone "$t" 'wa-time|wa-http|wa-sec|wa-own'
 
   # The LLM router: a ModelRouter of type LLM makes the controller scale ambit-router up; without one it goes back to 0.
   if kubectl -n "$NS" get deploy ambit-router >/dev/null 2>&1; then
@@ -376,13 +583,13 @@ YAML
 # A probe pod takes the labels of a proxy pod (a test may: it is an administrator) and asks for the status of an HTTP address:
 # 000 is a connection that timed out. The test image server (test/tokenhash, loaded by make image) listens on 8080.
 CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
-probe_code() { # probe_code POD LABELS URL
-  local pod=$1 labels=$2 url=$3  # not n: wait_for has a local n, and its command is evaluated inside it
+probe_code() { # probe_code POD LABELS URL [CURL_FORMAT]: the HTTP status (000: no connection), or with a format such as %{time_connect} (0.000000: no connection)
+  local pod=$1 labels=$2 url=$3 fmt=${4:-%\{http_code\}}  # not n: wait_for has a local n, and its command is evaluated inside it
   kubectl -n "$NS" delete pod "$pod" --ignore-not-found --wait=true >/dev/null
   kubectl -n "$NS" run "$pod" --restart=Never --image="$CURL_IMAGE" --labels="$labels" --command -- \
-    curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" >/dev/null
+    curl -s -o /dev/null -w "$fmt" --max-time 5 "$url" >/dev/null
   wait_for 240 '[[ $(kubectl -n "$NS" get pod "$pod" -o jsonpath="{.status.phase}") =~ ^(Succeeded|Failed)$ ]]' || { kubectl -n "$NS" describe pod "$pod" >&2 || true; fail "probe pod $pod did not finish"; }
-  kubectl -n "$NS" logs "$pod" | head -c 3
+  kubectl -n "$NS" logs "$pod" | head -c 12
   kubectl -n "$NS" delete pod "$pod" --wait=false >/dev/null
 }
 mcp_network() {
@@ -402,36 +609,114 @@ apiVersion: $G/v1alpha1
 kind: Server
 metadata: { name: wa-net-stdio }
 spec: { displayName: Net stdio, image: $MCP_IMG, transport: stdio }
+---
+apiVersion: $G/v1alpha1
+kind: Server
+metadata: { name: wa-net-sse }
+spec: { displayName: Net sse, image: docker.io/library/ambit-tokenhash@$dg, transport: sse, mcpPort: 8080, args: ["-sse"] }
 YAML
     # The test image answers 401 to a request without a token, so its Server is not Ready (the controller cannot read its tools
     # without a Connection): wait for its pods instead. The stdio server is Ready.
     kubectl -n "$NS" wait "servers.$G" wa-net-stdio --for=condition=Ready --timeout=420s >/dev/null || { kubectl -n "$NS" get "servers.$G" -o yaml >&2 || true; fail "$t: the stdio server did not become Ready"; }
-    wait_for 420 '[[ $(kubectl -n "$NS" get pod -l app=wa-net-http,toolhive=true -o jsonpath="{.items[0].status.phase}") == Running && $(kubectl -n "$NS" get pod -l app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-http -o jsonpath="{.items[0].status.phase}") == Running ]]' ||
-      { kubectl -n "$NS" get pods >&2 || true; fail "$t: the pods of the http server do not run"; }
-    pass "$t: an http server (streamable-http) and a stdio server run"
+    local s
+    for s in http sse; do
+      wait_for 420 '[[ $(kubectl -n "$NS" get pod -l app=wa-net-'$s',toolhive=true -o jsonpath="{.items[0].status.phase}") == Running && $(kubectl -n "$NS" get pod -l app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-'$s' -o jsonpath="{.items[0].status.phase}") == Running ]]' ||
+        { kubectl -n "$NS" get pods >&2 || true; fail "$t: the pods of the $s server do not run"; }
+    done
+    pass "$t: an http server (streamable-http), an sse server and a stdio server run"
     return
   fi
   # after: the servers still run, and the controller made one policy for each
   kubectl -n "$NS" wait "servers.$G" wa-net-stdio --for=condition=Ready --timeout=420s >/dev/null || fail "$t: the stdio server is not Ready"
-  kubectl -n "$NS" wait pod -l app=wa-net-http,toolhive=true --for=condition=Ready --timeout=300s >/dev/null || fail "$t: the pod of the http server is not Ready"
-  wait_for 180 'kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-http ambit-mcp-server-wa-net-stdio' || fail "$t: the controller made no network policy for the servers"
+  local s
+  for s in http sse; do
+    kubectl -n "$NS" wait pod -l app=wa-net-$s,toolhive=true --for=condition=Ready --timeout=300s >/dev/null || fail "$t: the pod of the $s server is not Ready"
+  done
+  wait_for 180 'kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-http ambit-mcp-server-wa-net-sse ambit-mcp-server-wa-net-stdio' || fail "$t: the controller made no network policy for the servers"
   [[ $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-http -o jsonpath='{.spec.ingress[0].ports[0].port}') == 8080 ]] || fail "$t: the policy of the http server does not admit its port"
   [[ -z $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-stdio -o jsonpath='{.spec.ingress}') ]] || fail "$t: the policy of the stdio server admits a connection"
-  local ip; ip=$(kubectl -n "$NS" get pod -l app=wa-net-http,toolhive=true -o jsonpath='{.items[0].status.podIP}')
-  local pip; pip=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-http -o jsonpath='{.items[0].status.podIP}')
-  [[ -n $ip && -n $pip ]] || fail "$t: the pods of wa-net-http have no address ($ip, $pip)"
-  local own="app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-http,toolhive=true"
-  local other="app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-stdio,toolhive=true"
-  local c
-  c=$(probe_code wa-probe-own "$own" "http://$ip:8080/"); [[ $c =~ ^[1-5][0-9][0-9]$ ]] || fail "$t: the proxy of wa-net-http does not reach its own server pod"
-  c=$(probe_code wa-probe-other "$other" "http://$ip:8080/"); [[ $c == 000 ]] || fail "$t: the proxy of another server reached the server pod of wa-net-http (status $c)"
-  c=$(probe_code wa-probe-peer "$other" "http://$pip:8080/"); [[ $c == 000 ]] || fail "$t: the proxy of another server reached the proxy pod of wa-net-http (status $c)"
-  c=$(probe_code wa-probe-plain "probe=plain" "http://$ip:8080/"); [[ $c == 000 ]] || fail "$t: a pod without labels reached the server pod of wa-net-http (status $c)"
-  c=$(probe_code wa-probe-plain-proxy "probe=plain" "http://$pip:8080/"); [[ $c == 000 ]] || fail "$t: a pod without labels reached the proxy pod of wa-net-http (status $c)"
-  pass "$t: the proxy of wa-net-http reaches its own server pod; the proxy of another server and a pod without labels reach neither its server pod nor its proxy pod"
-  kubectl -n "$NS" delete "servers.$G" wa-net-http wa-net-stdio >/dev/null
+  # the http server and the sse server (issue 835: the sse transport has its own endpoint, /sse) get the same checks
+  local ip pip own other c
+  other="app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-stdio,toolhive=true"
+  for s in http sse; do
+    [[ $(kubectl -n "$NS" get networkpolicy ambit-mcp-server-wa-net-$s -o jsonpath='{.spec.ingress[0].ports[0].port}') == 8080 ]] || fail "$t: the policy of the $s server does not admit its port"
+    ip=$(kubectl -n "$NS" get pod -l app=wa-net-$s,toolhive=true -o jsonpath='{.items[0].status.podIP}')
+    pip=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-$s -o jsonpath='{.items[0].status.podIP}')
+    [[ -n $ip && -n $pip ]] || fail "$t: the pods of wa-net-$s have no address ($ip, $pip)"
+    own="app.kubernetes.io/name=mcpserver,app.kubernetes.io/instance=wa-net-$s,toolhive=true"
+    c=$(probe_code wa-probe-own "$own" "http://$ip:8080/"); [[ $c =~ ^[1-5][0-9][0-9]$ ]] || fail "$t: the proxy of wa-net-$s does not reach its own server pod (status $c)"
+    c=$(probe_code wa-probe-other "$other" "http://$ip:8080/"); [[ $c == 000 ]] || fail "$t: the proxy of another server reached the server pod of wa-net-$s (status $c)"
+    c=$(probe_code wa-probe-peer "$other" "http://$pip:8080/"); [[ $c == 000 ]] || fail "$t: the proxy of another server reached the proxy pod of wa-net-$s (status $c)"
+    c=$(probe_code wa-probe-plain "probe=plain" "http://$ip:8080/"); [[ $c == 000 ]] || fail "$t: a pod without labels reached the server pod of wa-net-$s (status $c)"
+    c=$(probe_code wa-probe-plain-proxy "probe=plain" "http://$pip:8080/"); [[ $c == 000 ]] || fail "$t: a pod without labels reached the proxy pod of wa-net-$s (status $c)"
+    pass "$t: the proxy of wa-net-$s reaches its own server pod; the proxy of another server and a pod without labels reach neither its server pod nor its proxy pod"
+  done
+  kubectl -n "$NS" delete "servers.$G" wa-net-http wa-net-sse wa-net-stdio >/dev/null
   wait_for 180 '[[ -z $(kubectl -n "$NS" get networkpolicy -o name | grep ambit-mcp-server-wa-net) ]]' || fail "$t: the policies of the deleted servers are still there"
   pass "$t: the policies were removed with their servers"
+  # Issue 868: ToolHive removes the StatefulSet and the service account of a server after the Server is gone (see servers_gone).
+  servers_gone "$t" 'wa-net-.*'
+  pass "$t: the StatefulSets and service accounts of the deleted servers are gone"
+}
+
+# The control plane of the gateways (issue 836): port 9978 (xDS) of the agentgateway controller admits only the pods of a gateway
+# (label gateway.networking.k8s.io/gateway-name), the Ambit controller and the console; the ports 9092 and 9093 stay open to every pod.
+# A probe pod reports the time that the connection took (0.000000: no connection): the xDS port speaks gRPC, not HTTP.
+agw_network() {
+  local t=$1 ip c port
+  ip=$(kubectl -n "$NS" get pod -l agentgateway=agentgateway,app.kubernetes.io/name=agentgateway -o jsonpath='{.items[0].status.podIP}')
+  [[ -n $ip ]] || fail "$t: the agentgateway controller pod has no address"
+  kubectl -n "$NS" get networkpolicy ambit-agentgateway-controller >/dev/null || fail "$t: the chart made no network policy for the agentgateway controller"
+  c=$(probe_code wa-agw-gateway "gateway.networking.k8s.io/gateway-name=wa-probe" "http://$ip:9978/" '%{time_connect}'); [[ $c != 0.000000 && -n $c ]] || fail "$t: a pod with the gateway label cannot open port 9978 of the agentgateway controller (a gateway would get no configuration)"
+  c=$(probe_code wa-agw-controller "app.kubernetes.io/name=ambit-controller" "http://$ip:9978/" '%{time_connect}'); [[ $c != 0.000000 && -n $c ]] || fail "$t: a pod with the label of the Ambit controller cannot open port 9978"
+  c=$(probe_code wa-agw-console "app.kubernetes.io/name=ambit-console" "http://$ip:9978/" '%{time_connect}'); [[ $c != 0.000000 && -n $c ]] || fail "$t: a pod with the label of the Ambit console cannot open port 9978"
+  c=$(probe_code wa-agw-plain "probe=plain" "http://$ip:9978/" '%{time_connect}'); [[ $c == 0.000000 ]] || fail "$t: a pod without the gateway label opened port 9978 of the agentgateway controller (time $c)"
+  for port in 9092 9093; do
+    c=$(probe_code wa-agw-plain "probe=plain" "http://$ip:$port/" '%{time_connect}'); [[ $c != 0.000000 && -n $c ]] || fail "$t: a pod without labels cannot open port $port of the agentgateway controller"
+  done
+  pass "$t: port 9978 of the agentgateway controller admits a gateway pod, the Ambit controller and the console, and not a pod without the gateway label; the ports 9092 and 9093 stay open"
+}
+
+# Objects that ask for one of Ambit's own Secrets, made before an upgrade from 0.8.0 (which has no policy for the operator's writes): a
+# VirtualMCPServer whose podTemplateSpec mounts ambit-console-keys and an MCPServer with an image pull Secret. After the upgrade the
+# operator's writes for them are refused (the log shows it), their spec cannot change, and they are removed. A Deployment that the old
+# operator made for them stays as it is: the policy refuses the operator's changes to it, and it makes no new one.
+pre_upgrade_secret_objects() {
+  kubectl apply -n "$NS" -f - >/dev/null <<YAML
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPGroup
+metadata: { name: wa-pre-grp }
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: VirtualMCPServer
+metadata: { name: wa-pre-vmcp }
+spec: { groupRef: { name: wa-pre-grp }, incomingAuth: { type: anonymous }, podTemplateSpec: { spec: { containers: [{ name: vmcp, volumeMounts: [{ name: k, mountPath: /k }] }], volumes: [{ name: k, secret: { secretName: ambit-console-keys } }] } } }
+---
+apiVersion: toolhive.stacklok.dev/v1beta1
+kind: MCPServer
+metadata: { name: wa-pre-ips }
+spec: { image: $MCP_IMG, transport: stdio, resourceOverrides: { proxyDeployment: { imagePullSecrets: [{ name: ambit-console-keys }] } } }
+YAML
+  wait_for 300 'kubectl -n "$NS" get deploy wa-pre-vmcp wa-pre-ips' || fail "1 under $PREV: the operator made no Deployments for the objects that name ambit-console-keys"
+  pass "1 under $PREV: an MCPServer (image pull Secret) and a VirtualMCPServer (Secret volume) that name ambit-console-keys exist, with their Deployments (nothing refuses them yet)"
+}
+after_upgrade_secret_objects() {
+  local t=$1 o
+  for o in wa-pre-vmcp wa-pre-ips; do
+    wait_for 300 '[[ $(kubectl -n "$NS" logs deploy/toolhive-operator --tail=-1 2>&1 | grep "$o" | grep -c "ambit-toolhive-workload-secrets") -gt 0 ]]' || { kubectl -n "$NS" logs deploy/toolhive-operator --tail=40 >&2 || true; fail "$t: the operator's log does not show a refused write for $o"; }
+  done
+  allowed "$t: a label on the MCPServer that was made before the upgrade (the spec stays)" kubectl -n "$NS" label mcpserver wa-pre-ips wa=1
+  refused "$t: a change of the spec of that MCPServer" "may not set spec.resourceOverrides.proxyDeployment.imagePullSecrets" kubectl -n "$NS" patch mcpserver wa-pre-ips --type merge -p '{"spec":{"args":["x"]}}'
+  refused "$t: a change of the spec of that VirtualMCPServer" "Ambit does not use VirtualMCPServer" kubectl -n "$NS" patch virtualmcpserver wa-pre-vmcp --type merge -p '{"spec":{"replicas":2}}'
+  # The Deployments that the 0.8.0 operator made stay as they are (the state that docs/upgrading.md describes).
+  [[ $(kubectl -n "$NS" get deploy wa-pre-vmcp -o jsonpath='{.spec.template.spec.volumes[*].secret.secretName}') == *ambit-console-keys* ]] || fail "$t: the Deployment wa-pre-vmcp no longer names ambit-console-keys"
+  [[ $(kubectl -n "$NS" get deploy wa-pre-ips -o jsonpath='{.spec.template.spec.imagePullSecrets[*].name}') == *ambit-console-keys* ]] || fail "$t: the Deployment wa-pre-ips no longer names ambit-console-keys"
+  kubectl -n "$NS" delete mcpserver wa-pre-ips --ignore-not-found >/dev/null
+  kubectl -n "$NS" delete virtualmcpserver wa-pre-vmcp --ignore-not-found >/dev/null
+  kubectl -n "$NS" delete mcpgroup wa-pre-grp --ignore-not-found >/dev/null
+  wait_for 240 '[[ -z $(kubectl -n "$NS" get deploy -o name | grep -E "^deployment.apps/wa-pre-" || true) ]]' || fail "$t: the Deployments of the objects that were made before the upgrade are still there"
+  servers_gone "$t" 'wa-pre-ips'
+  pass "$t: the operator's writes for the objects that name ambit-console-keys are refused after the upgrade; their spec cannot change; they were removed"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -442,16 +727,23 @@ kubectl apply --server-side --force-conflicts -f "$W/crds.yaml" >/dev/null
 helm install ambit-crds "oci://ghcr.io/craftsman-apps/charts/ambit-crds" --version "$PREV" -n "$NS" --create-namespace --wait >/dev/null || fail "1 helm install ambit-crds $PREV"
 helm install ambit "oci://ghcr.io/craftsman-apps/charts/ambit" --version "$PREV" -n "$NS" -f "$W/quickstart-prev.yaml" --set "console.url=http://console.localtest.me:$PORT" \
   --wait --timeout 10m >/dev/null || fail "1 helm install ambit $PREV"
-[[ -z $(kubectl get ns "$NS" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}') ]] || fail "1 the old release has a Pod Security label already"
-! kubectl get validatingadmissionpolicy ambit-component-accounts >/dev/null 2>&1 || fail "1 the old release has the new policies already"
-pass "1 Ambit $PREV installed with Helm: no Pod Security label, no workload account policies"
+if [[ $PREV == 0.7.* ]]; then   # WA_PREVIOUS=0.8.0 or later has them already
+  [[ -z $(kubectl get ns "$NS" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}') ]] || fail "1 the old release has a Pod Security label already"
+  ! kubectl get validatingadmissionpolicy ambit-component-accounts >/dev/null 2>&1 || fail "1 the old release has the new policies already"
+  pass "1 Ambit $PREV installed with Helm: no Pod Security label, no workload account policies"
+else
+  pass "1 Ambit $PREV installed with Helm"
+fi
 mcp_network before "1 under $PREV"
+[[ $PREV != 0.8.* ]] || pre_upgrade_secret_objects
 rc=0; "${A[@]}" upgrade --reuse-values -f "$W/own.yaml" -f "$W/image.yaml" --chart-dir charts --yes > "$W/upgrade.log" 2>&1 || rc=$?
 cat "$W/upgrade.log"
 [[ $rc == 0 || $rc == 3 ]] || fail "1 ambit upgrade from $PREV exited $rc"
-grep -q "✓ Namespace $NS: Pod Security level baseline" "$W/upgrade.log" || fail "1 ambit upgrade did not report the Pod Security level"
+[[ $PREV != 0.7.* ]] || grep -q "✓ Namespace $NS: Pod Security level baseline" "$W/upgrade.log" || fail "1 ambit upgrade did not report the Pod Security level"
 check_installed "1 after ambit upgrade from $PREV"
+[[ $PREV != 0.8.* ]] || after_upgrade_secret_objects "1 after ambit upgrade from $PREV"
 mcp_network after "1 after ambit upgrade from $PREV"
+agw_network "1 after ambit upgrade from $PREV"
 works "1 after ambit upgrade from $PREV"
 refusals "1 after ambit upgrade from $PREV"
 
@@ -465,8 +757,12 @@ cat "$W/install.log"
 [[ $rc == 0 || $rc == 3 ]] || fail "2 ambit install exited $rc"
 grep -q "✓ Namespace $NS: Pod Security level baseline" "$W/install.log" || fail "2 ambit install did not report the Pod Security level"
 check_installed "2 after a fresh ambit install"
-mcp_network before "2 after a fresh ambit install"
-mcp_network after "2 after a fresh ambit install"
-works "2 after a fresh ambit install"
+# WA_PART2_RUNS=5 repeats the servers, their deletion and the restart of every workload (issue 868 was a race between them).
+for i in $(seq 1 "${WA_PART2_RUNS:-1}"); do
+  mcp_network before "2 after a fresh ambit install (run $i)"
+  mcp_network after "2 after a fresh ambit install (run $i)"
+  agw_network "2 after a fresh ambit install (run $i)"
+  works "2 after a fresh ambit install (run $i)"
+done
 refusals "2 after a fresh ambit install"
 echo "PASS: workload-accounts"

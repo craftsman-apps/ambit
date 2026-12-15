@@ -31,13 +31,13 @@ It shows the target cluster and asks first, then installs the dependency CRDs, t
 
 ## Install with Helm only
 
-Install the dependency CRDs, the Ambit CRDs, and then Ambit. This page installs 0.8.0. To install another release, replace `0.8.0` with it.
+Install the dependency CRDs, the Ambit CRDs, and then Ambit. This page installs 0.8.2. To install another release, replace `0.8.2` with it.
 
 ```sh
-R=https://github.com/craftsman-apps/ambit/releases/download/v0.8.0
+R=https://github.com/craftsman-apps/ambit/releases/download/v0.8.2
 curl -fsSLO $R/crds.yaml
 kubectl apply --server-side -f crds.yaml
-helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version 0.8.0 -n ambit-system --create-namespace --wait
+helm install ambit-crds oci://ghcr.io/craftsman-apps/charts/ambit-crds --version 0.8.2 -n ambit-system --create-namespace --wait
 kubectl label namespace ambit-system pod-security.kubernetes.io/enforce=baseline
 ```
 
@@ -68,7 +68,7 @@ protection:
 The chart refuses to render with `llm.enabled` or `mcp.enabled` and no token issuer. Add the settings from [Tokens for the gateways](#tokens-for-the-gateways) to this file before you install.
 
 ```sh
-helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.8.0 -n ambit-system -f values.yaml --wait --timeout 10m
+helm install ambit oci://ghcr.io/craftsman-apps/charts/ambit --version 0.8.2 -n ambit-system -f values.yaml --wait --timeout 10m
 ```
 
 `console.host` must be the host of `console.url`. Point DNS for the three hosts at the gateway's Service (`kubectl -n ambit-system get service`; with `gateway.service.type: LoadBalancer` it has an external address).
@@ -99,6 +99,16 @@ dex:
 ```
 
 The login page shows "Continue with Company sign-in". When it works, set `bootstrapAdmin.enabled: false`. The console then deletes the bootstrap account and its password.
+
+### What of Dex is reachable
+
+On the console host, only the Dex paths that people and the CLI use are routed: `/dex/auth` and `/dex/callback` (the sign-in and the answer of your identity provider), `/dex/approval`, `/dex/static` and `/dex/theme` (the pages), `/dex/.well-known/openid-configuration` and `/dex/keys` (the discovery document and the signing keys), and `POST /dex/token`. Every other path under `/dex/`, for example `/dex/userinfo`, `/dex/token/introspect` and the device flow, answers 404. The `Range` header is removed from the requests to Dex.
+
+Dex accepts only the grants Ambit uses: the authorization code and refresh grants and, with local accounts and `llm.jwt.dex` or `mcp.jwt.dex`, the password grant. Token exchange and the device code grant are off.
+
+Dex's web port (5556) accepts connections from the private Gateway's pods, the agentgateway controller, the console and Dex's own pods only (network policy `ambit-dex`). A pod of your own that must read Dex's signing keys needs a network policy of your own for that. The health check of `ambit status` and the kubelet's probes do not come through the pod network and are not affected.
+
+The xDS port of the agentgateway controller (9978, where the gateways fetch their configuration) accepts connections from pods with the label `gateway.networking.k8s.io/gateway-name` in the release namespace, from `ambit-controller` and from the console only (network policy `ambit-agentgateway-controller`). For each other namespace in `agentgateway.rbac.gatewayNamespaces` the policy admits gateway pods of that namespace too (an empty or unset `agentgateway.rbac.gatewayNamespaces`, for example after `helm upgrade --reuse-values` from a release before 0.8.0, admits them from every namespace: set the list to the namespaces that run your gateways). The metrics and health ports (9092 and 9093) stay open. A pod of your own that must read the gateways' configuration needs a network policy of your own for port 9978.
 
 ### Groups and console roles
 
@@ -266,7 +276,7 @@ jobs:
       - name: ambit validate
         run: |
           docker run --rm -v "$PWD:/repo:ro" --entrypoint /ambit \
-            ghcr.io/craftsman-apps/ambit-console:0.8.0 validate /repo/ambit
+            ghcr.io/craftsman-apps/ambit-console:0.8.2 validate /repo/ambit
 ```
 
 With the example above, the check fails on the merged rule (`set groups, users or allSignedIn: true`) and the merge queue does not merge it. The test `TestMergeResultOfTwoValidChangesIsRefused` in `internal/validate` runs this case with `git merge-file`.
@@ -324,7 +334,7 @@ sha256sum --check --ignore-missing checksums.txt   # on macOS: shasum -a 256 --c
 **The console image.** The signature is bound to the release workflow. The command fails for an image that the workflow did not build on a `v*` tag:
 
 ```sh
-cosign verify ghcr.io/craftsman-apps/ambit-console:0.8.0 \
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.8.2 \
   --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -337,8 +347,8 @@ cosign verify ghcr.io/craftsman-apps/ambit-console:0.8.0 \
 The image also carries its SBOM and its build provenance in the registry. The cosign signature covers both, because they are part of the image that it signs:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.8.0 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.8.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.8.2 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/craftsman-apps/ambit-console:0.8.2 --format '{{ json .Provenance }}'
 ```
 
 The SBOM is not a separate cosign attestation. It is one of the records inside the signed image index, and the index lists it by digest, so any change to it changes the digest that the signature covers. A separate attestation would add no protection. It would also be large: the SPDX document of one platform is 1.8 MB (136 KB compressed), and the Sigstore transparency log (Rekor) stores an attestation body only up to 100 KiB, so the log would record only a hash of the SBOM, and the SBOM itself would be in the registry only. The release check of every release reads the SBOM, the provenance and the signature by the image digest, not by the tag.
@@ -376,9 +386,9 @@ The chart always installs the admission policy that lets only the console write 
 
 Ambit limits what can run in its namespaces: the release namespace (`ambit-system`), the grants namespace (`<release namespace>-grants`), the namespaces in `agentgateway.rbac.gatewayNamespaces` and the namespaces in the ToolHive operator's `allowedNamespaces`.
 
-**Pod Security level.** `ambit install`, `ambit upgrade` and `ambit local up` set the label `pod-security.kubernetes.io/enforce=baseline` on the release namespace, and the chart sets it on the grants namespace. The level `baseline` refuses privileged containers, host namespaces, host ports and `hostPath` volumes, and it allows only a short list of added capabilities. Every pod of Ambit, ToolHive, agentgateway, Dex, ClickHouse, the collector and the guard passes it, and so does the MCP server pod that ToolHive starts for a `Server`. The level `restricted` is not used: the agentgateway controller and the gateway pods that it starts have no `seccompProfile`, which `restricted` requires. If the namespace already has this label, the CLI leaves it as it is, so a stricter or looser level that you chose stays; it prints the level it found and warns when that level is `privileged`. `ambit check` (P13) reports the level too. With Helm only, set it yourself, as in [Install with Helm only](#install-with-helm-only). Pods that already run are not stopped by a label; a pod that a controller creates later is checked.
+**Pod Security level.** `ambit install`, `ambit upgrade` and `ambit local up` set the label `pod-security.kubernetes.io/enforce=baseline` on the release namespace, and the chart sets it on the grants namespace (the level of the value `connections.podSecurityLevel`, `baseline` by default; see below for Argo CD). The level `baseline` refuses privileged containers, host namespaces, host ports and `hostPath` volumes, and it allows only a short list of added capabilities. Every pod of Ambit, ToolHive, agentgateway, Dex, ClickHouse, the collector and the guard passes it, and so does the MCP server pod that ToolHive starts for a `Server`. The level `restricted` is not used: the agentgateway controller and the gateway pods that it starts have no `seccompProfile`, which `restricted` requires. If the namespace already has this label, the CLI leaves it as it is, so a stricter or looser level that you chose stays; it prints the level it found and warns when that level is `privileged`. `ambit check` (P13) reports the level too. With Helm only, set it yourself, as in [Install with Helm only](#install-with-helm-only). Pods that already run are not stopped by a label; a pod that a controller creates later is checked.
 
-**Six admission policies** (always installed, except the router policy, which needs `llm.enabled` and `routing.router.enabled`, and the MCP Secrets policy, which needs `mcp.enabled`). "A service account of Ambit's namespaces" is a service account that lives in one of the namespaces above (or in another namespace of the ToolHive operator's `allowedNamespaces`), for example `ambit-controller`, `toolhive-operator` or the agentgateway controller. People with their own Kubernetes access, tools that run in other namespaces (Argo CD, Flux, a CI job) and the Kubernetes controllers in `kube-system` are not limited by them.
+**Eight admission policies** (always installed, except the router policy, which needs `llm.enabled` and `routing.router.enabled`, and the MCP Secrets policy, which needs `mcp.enabled`). "A service account of Ambit's namespaces" is a service account that lives in one of the namespaces above (or in another namespace of the ToolHive operator's `allowedNamespaces`), for example `ambit-controller`, `toolhive-operator` or the agentgateway controller. People with their own Kubernetes access, tools that run in other namespaces (Argo CD, Flux, a CI job) and the Kubernetes controllers in `kube-system` are not limited by them.
 
 | Policy | Rule |
 |---|---|
@@ -386,18 +396,21 @@ Ambit limits what can run in its namespaces: the release namespace (`ambit-syste
 | `ambit-router-scale-only` | The Ambit controller may change only `spec.replicas` of the Deployment `ambit-router` (it scales the router): not its pod template, selector, strategy, finalizers, owner references, labels or annotations, and at most `routing.router.replicas` replicas. |
 | `ambit-component-accounts` | A service account of Ambit's namespaces may not create or change a workload (Deployment, StatefulSet, DaemonSet, ReplicaSet, ReplicationController, Job, CronJob or Pod, also its ephemeral containers) so that it runs as the service account of an Ambit component: `ambit-console`, `ambit-controller`, `ambit-dex`, `ambit-router`, `ambit-guard`, `ambit-hydra`, `ambit-auth`, `ambit-capture`, the accounts of the agentgateway controller and of the ToolHive operator (also when you rename them in the values) and the account of each gateway that Ambit declares (`ambit`, and `ambit-public` with the front door). Only the agentgateway controller creates the gateway workloads. A workload that already runs as one of these accounts may be changed only when its pod template (pod spec, labels and annotations) and its account stay the same. |
 | `ambit-workload-host-settings` | A service account of Ambit's namespaces may not create or change a workload (the same kinds as above) so that its pods have a privileged container, host networking, host PID or IPC, a `hostPath` volume, a host port or an added capability outside the list of the level `baseline`. This holds also where the namespace has no Pod Security level (Helm only, Argo CD files from an older release, the other gateway namespaces). Your own pods follow the namespace label only. Gateways (`AgentgatewayParameters`) and `MCPServer`s of your own are turned into pods by agentgateway and ToolHive, so the policy applies to them: one that needs a host setting (a `hostPath` volume such as the SPIRE socket, host networking, a host port, a privileged container) is refused when its controller creates or updates it. Use the SPIFFE CSI driver instead of `hostPath`, or run that gateway or MCP server in a namespace that is not one of Ambit's. |
-| `ambit-mcpserver-proxy-accounts` | The service account that ToolHive makes for the proxy of an MCP server (`<server>-proxy-runner`), when it lives in Ambit's namespaces, may create, change or delete only the StatefulSet named `<server>` and only the Services `mcp-<server>` and `mcp-<server>-headless` (ToolHive v0.51.4 makes the two Services for the SSE and streamable HTTP transports), and may attach only to the pods `<server>-<number>`. That StatefulSet has to run as `<server>-sa`, may have no PersistentVolumeClaim (no `persistentVolumeClaim` or generic `ephemeral` volume, no volume claim template), and its pods may carry only the label `app: <server>`, labels that start with `toolhive`, and the two annotations that ToolHive sets (`kubectl.kubernetes.io/restartedAt`, `toolhive.stacklok.dev/mcpserver-generation`); the policy checks the pod labels of the old object of a change or deletion as well. Each of the two Services has to select `app: <server>`, be of type `ClusterIP` or `NodePort`, and have no `externalIPs`; the proxy may not change a Service that another object owns, such as the proxy Service that the operator makes. The proxy of a server whose name ends in `-proxy` or `-headless` may not make Services (their names would be those of another server), so a server of the SSE or streamable HTTP transport with such a name does not start; a `stdio` server with such a name does. This is what ToolHive creates for every MCP server that Ambit starts. An `MCPServer` of your own that sets a `spec.serviceAccount` other than `<server>-sa`, or a pod template with other labels, annotations or a volume claim, does not start in Ambit's namespaces: run it in another namespace. |
-| `ambit-mcpserver-secrets` (with `mcp.enabled`) | The StatefulSet of an MCP server may take a Secret key only when the `MCPServer` of the same name lists it in `spec.secrets` (an environment variable with `secretKeyRef`; `envFrom` with a Secret and `imagePullSecrets` are refused), and has only `emptyDir`, `configMap`, `downwardAPI` and `projected` volumes (a projected volume without a Secret source). The policy reads the `MCPServer` as its parameter, so it needs the `MCPServer` CRD that comes with ToolHive's CRDs (the dependency CRDs that `ambit install` and `ambit upgrade` apply; not the `ambit-crds` chart). While the CRD is missing, the API server refuses StatefulSet writes in Ambit's namespaces (other namespaces are not affected); after you apply the CRD again, the policy limits them again within about half a minute. A removed CRD can go unnoticed until the next restart of the API server. A proxy account whose `MCPServer` does not exist is limited only by the policy above. |
+| `ambit-mcpserver-proxy-accounts` | The service account that ToolHive makes for the proxy of an MCP server (`<server>-proxy-runner`), when it lives in Ambit's namespaces, may create, change or delete only the StatefulSet named `<server>` and only the Services `mcp-<server>` and `mcp-<server>-headless` (ToolHive v0.79 makes the two Services for the SSE and streamable HTTP transports; its operator makes the StatefulSet first, with 0 replicas and the pod template that the proxy will apply (it can name Secrets and volumes), and the Services; no pod runs until the proxy patches the StatefulSet, and that patch is what this policy and the policy for Secrets check, so the Role of the proxy has no `create`; the policy holds for `create` as well, whatever Role a ToolHive release gives the proxy), and may attach only to the pods `<server>-<number>`. That StatefulSet has to run as `<server>-sa`, may have no PersistentVolumeClaim (no `persistentVolumeClaim` or generic `ephemeral` volume, no volume claim template), and its pod template has to carry the label `toolhive: "true"` (the network policies of the MCP servers select it, so every pod of a server is covered), and its pods may carry only the label `app: <server>`, labels that start with `toolhive`, and the two annotations that ToolHive sets (`kubectl.kubernetes.io/restartedAt`, `toolhive.stacklok.dev/mcpserver-generation`); the policy checks the pod labels of the old object of a change or deletion as well. Each of the two Services has to select `app: <server>`, be of type `ClusterIP` or `NodePort`, and have no `externalIPs`; the proxy may not change a Service that another object owns, such as the proxy Service that the operator makes. The proxy of a server whose name ends in `-proxy` or `-headless` may not make Services (their names would be those of another server), so a server of the SSE or streamable HTTP transport with such a name does not start; a `stdio` server with such a name does. This is what ToolHive creates for every MCP server that Ambit starts. An `MCPServer` of your own that sets a `spec.serviceAccount` other than `<server>-sa`, or a pod template with other labels, annotations or a volume claim, does not start in Ambit's namespaces: run it in another namespace. |
+| `ambit-mcpserver-secrets` (with `mcp.enabled`) | The StatefulSet of an MCP server may take a Secret key only when the `MCPServer` of the same name lists it in `spec.secrets` (an environment variable with `secretKeyRef`; `envFrom` with a Secret and `imagePullSecrets` are refused), and has only `emptyDir`, `configMap`, `downwardAPI` and `projected` volumes (a projected volume without a Secret source, and a projected service account token only without an `audience`: ToolHive sets none). The policy reads the `MCPServer` as its parameter, so it needs the `MCPServer` CRD that comes with ToolHive's CRDs (the dependency CRDs that `ambit install` and `ambit upgrade` apply; not the `ambit-crds` chart). While the CRD is missing, the API server refuses StatefulSet writes in Ambit's namespaces (other namespaces are not affected); after you apply the CRD again, the policy limits them again within about half a minute. A removed CRD can go unnoticed until the next restart of the API server. A proxy account whose `MCPServer` does not exist is limited only by the policy above. |
+| `ambit-toolhive-workload-secrets` | A Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob or Pod (and its ephemeral containers) that the ToolHive operator's account or the proxy account of an MCP server (`<server>-proxy-runner`) writes in Ambit's namespaces may not use a Secret that Ambit uses itself (the same list as `ambit-mcpserver-proxy-accounts`): not as an environment variable with `secretKeyRef`, with `envFrom`, as a Secret volume, as a projected Secret source or as an image pull Secret; a ServiceAccount that they write may not list one in `imagePullSecrets` or `secrets`. The policy looks at what the operator writes, so it holds whichever ToolHive object asks for it (`MCPServer`, `MCPRemoteProxy`, `VirtualMCPServer`, `MCPRegistry`, `EmbeddingServer`) and whoever may write that object. Other Secrets stay possible, as does `spec.secrets` of an `MCPServer`. Ambit does not use its own Secrets this way. |
+| `ambit-toolhive-secret-refs` | In Ambit's namespaces, for every requester, an `MCPServer` may not set a field that names a Secret or refers to another ToolHive object that can: `spec.sessionStorage.passwordRef`, `spec.sessionStorage.tls.caCertSecretRef`, `spec.resourceOverrides.proxyDeployment.imagePullSecrets`, `spec.oidcConfigRef`, `spec.externalAuthConfigRef`, `spec.authServerRef`, `spec.webhookConfigRef` and `spec.telemetryConfigRef`. An `MCPServer` takes Secret keys only through `spec.secrets` (limited by the two policies above). These ToolHive kinds may not be created, and an existing object of them may change its metadata but not its spec: `EmbeddingServer`, `MCPExternalAuthConfig`, `MCPOIDCConfig`, `MCPRegistry`, `MCPRemoteProxy`, `MCPServerEntry`, `MCPTelemetryConfig`, `MCPWebhookConfig` and `VirtualMCPServer`. An `MCPServer` that already has one of the fields may change its metadata, not its spec, until you remove the field. Ambit does not set these fields and does not use these kinds. The message names the field or the kind and says that Ambit does not use it. |
 
 **If you run your own workloads in these namespaces:**
 
 - A pod that needs more than `baseline` allows (a privileged container, `hostPath`) is refused when it is created. Run such workloads in another namespace. If you must keep them here, set the label yourself before you install (`kubectl label namespace ambit-system pod-security.kubernetes.io/enforce=privileged --overwrite`); then Ambit's namespace has no Pod Security limit. `ambit install` and `ambit upgrade` print the running pods that the level would refuse when they set it.
+- An `MCPServer` that sets one of the fields of `ambit-toolhive-secret-refs`, and an object of the ToolHive kinds listed there, is refused in these namespaces, whoever creates it. Give an MCP server a Secret key through `spec.secrets`. A workload that ToolHive writes for an `MCPServer` of yours may not use one of Ambit's own Secrets (`ambit-toolhive-workload-secrets`): the operator's write is refused and the object shows the error. Use a Secret of your own.
 - A tool that runs as a service account in the release namespace and creates an `MCPServer` with `podTemplateSpec`, or a workload that runs as one of the accounts above, is refused. Run the tool in another namespace, or create the object with your own Kubernetes account.
-- An `MCPServer` of your own in these namespaces runs as the account `<server>-sa` that ToolHive makes for it, uses no PersistentVolumeClaim volume, adds no pod labels or annotations of its own, takes Secrets only through `spec.secrets` and mounts no Secret, CSI or NFS volume (`ambit-mcpserver-proxy-accounts`, `ambit-mcpserver-secrets`), and, for the SSE and streamable HTTP transports, its name does not end in `-proxy` or `-headless`. One that needs more runs in another namespace.
-- The policies limit what the proxy account of an MCP server may write. They do not limit what it may read: ToolHive gives each proxy account read access to the pods, the pod logs and the ConfigMaps of its namespace, so the proxies of MCP servers that share a namespace can read each other's pod logs. Run MCP servers that must not see each other in separate namespaces (add each to the ToolHive operator's `allowedNamespaces`).
+- An `MCPServer` of your own in these namespaces runs as the account `<server>-sa` that ToolHive makes for it, uses no PersistentVolumeClaim volume, adds no pod labels or annotations of its own (ToolHive's `toolhive: "true"` label is required), takes Secrets only through `spec.secrets` and mounts no Secret, CSI or NFS volume (`ambit-mcpserver-proxy-accounts`, `ambit-mcpserver-secrets`), and, for the SSE and streamable HTTP transports, its name does not end in `-proxy` or `-headless`. One that needs more runs in another namespace.
+- The policies limit what the proxy account of an MCP server may write. They do not limit what it may read: ToolHive gives each proxy account read access to the pods of its namespace (get, list and watch; since 0.79 no pod logs and no ConfigMaps), so the proxies of MCP servers that share a namespace can read each other's pod specs, including the arguments and environment variables of the servers. Run MCP servers that must not see each other in separate namespaces (add each to the ToolHive operator's `allowedNamespaces`).
 - Do not start your own workloads with the service account of an Ambit component. Give them an account of their own.
-- Argo CD and Flux that run in another namespace and apply Ambit's chart or your own objects are not affected. The Argo CD files that `ambit init --gitops argocd` writes set the Pod Security level on the release namespace (`managedNamespaceMetadata` of the `ambit-crds` Application); change it there if you want another level. Argo CD renders the chart without access to the cluster, so it also sets `baseline` on the grants namespace again at each sync.
-- The chart sets the Pod Security level only on the grants namespace, and only when it has none. The other namespaces in `agentgateway.rbac.gatewayNamespaces` are yours: set `pod-security.kubernetes.io/enforce` on them in the same way (the policy `ambit-workload-host-settings` already covers workloads of Ambit's accounts there).
+- Argo CD and Flux that run in another namespace and apply Ambit's chart or your own objects are not affected. The Argo CD files that `ambit init --gitops argocd` writes set the Pod Security level on the release namespace (`managedNamespaceMetadata` of the `ambit-crds` Application); change it there if you want another level. Argo CD renders the chart without access to the cluster, so it also sets the level of `connections.podSecurityLevel` (`baseline` by default) on the grants namespace again at each sync: set that value to the level you chose.
+- The chart sets the Pod Security level only on the grants namespace, and only when it has none. When Helm can read the namespace, the label it has stays. When the chart is rendered without access to the cluster (Argo CD), it cannot read the label, so it writes `connections.podSecurityLevel` (`privileged`, `baseline` or `restricted`; default `baseline`) at each sync: set this value in the values of the Application to the level you chose, or each sync replaces it. The other namespaces in `agentgateway.rbac.gatewayNamespaces` are yours: set `pod-security.kubernetes.io/enforce` on them in the same way (the policy `ambit-workload-host-settings` already covers workloads of Ambit's accounts there).
 
 ### Network of MCP servers
 
@@ -406,10 +419,10 @@ With `mcp.enabled`, ToolHive runs two kinds of pods for an image `Server`: a **p
 | Pod | Admits | Policy |
 |---|---|---|
 | proxy pod of a server | the Gateway, `ambit-controller` and `ambit-console` on port 8080; the public Gateway on port 8080, for a server on the [front door](front-door.md) only | `ambit-mcp-servers` and `ambit-mcp-servers-front-door` (chart) |
-| server pod of an image | the proxy pods of the same server, on its `mcpPort`, or 8080 without one (`streamable-http` and `sse` only) | `ambit-mcp-server-<name>` (`ambit-controller` makes one for each image `Server` and removes it with the `Server`) |
+| server pod of an image | the proxy pods of the same server, on its `mcpPort`, or 8080 without one (`streamable-http` and `sse` only) | `ambit-mcp-server-<name>` (`ambit-controller` makes one for each image `Server`; it removes it with the `Server`, and when the `Server` becomes a remote `Server` (it gets a `url`) or is refused) |
 | any server pod, before its policy exists | no pod | `ambit-mcp-servers-backends` (chart) |
 
-A proxy pod therefore reaches the server pod of its own server and no other proxy pod or server pod. A `stdio` server has no network path: ToolHive attaches to its process through the Kubernetes API. Network policies add up, so do not add a policy that admits all proxy pods to the server pods. An `MCPServer` of your own in the release namespace needs a policy of your own for its server pods (the one of `Server` objects covers only the servers that Ambit starts). `ambit-controller` creates and removes the policies `ambit-mcp-server-<name>` in the release namespace, so it needs the right to manage NetworkPolicies there (the chart's Role has it); if an admission or policy engine of yours refuses these writes, the image `Server`s show `ApplyFailed` and their pods stay closed. The policies limit incoming connections only; connections from a server to the internet are not limited.
+A proxy pod therefore reaches the server pod of its own server and no other proxy pod or server pod. A `stdio` server has no network path: ToolHive attaches to its process through the Kubernetes API. Network policies add up, so do not add a policy that admits all proxy pods to the server pods. An `MCPServer` of your own in the release namespace needs a policy of your own for its server pods (the one of `Server` objects covers only the servers that Ambit starts). `ambit-controller` creates and removes the policies `ambit-mcp-server-<name>` in the release namespace, so it needs the right to manage NetworkPolicies there (the chart's Role has it). It writes them first in each pass, before the steps that wait for the gateway, so [audit-only mode](guides/audit-only.md) and a change of access rules that is not yet active do not hold them back. When it removes an image `Server`'s `MCPServer` (the `Server` became a remote `Server`, or is refused), it removes the policy too. If an admission or policy engine of yours refuses the write of one policy, only that `Server` shows `ApplyFailed` (its condition names the policy and the reason) and its pods stay closed; the other `Server`s and the activation of access rules are not affected. The policies limit incoming connections only; connections from a server to the internet are not limited.
 
 ## Upgrade and uninstall
 
@@ -438,6 +451,84 @@ If you use the check from [Protect the configuration repository](#protect-the-co
 
 To remove Ambit, run `ambit uninstall` (it asks you to type the context name), or `helm uninstall ambit -n ambit-system`, then `helm uninstall ambit-crds -n ambit-system`. The CRDs carry `helm.sh/resource-policy: keep`, so Helm leaves them, and your objects, in the cluster.
 
+## Rotate Ambit's own Secrets
+
+Rotate a key when you think someone else may have read it, and on a schedule of your own. The Secret `ambit-console-keys` has four keys. The console reads them when it starts, so a change takes effect with a restart of the console. Ambit has no command for this yet: you change the Secret yourself, in the order below. The steps for `ambit-console-keys` are tested in CI (`test/steprotate.sh` runs the commands of the block below).
+
+| Key | What it protects | What people see after you rotate it |
+|---|---|---|
+| `session-key` | The sign-in cookie, the state of an app sign-in in progress, and the signature of the agent records. | Everyone is signed out and signs in again. App sign-ins in progress fail; people start them again. Agent records that carry a signature of the old key are no longer trusted: the console ignores them, and its hourly repair deletes them and the keys of those agents. People create their agents again. With OAuth sign-in, every platform connection ends at its next refresh; people connect the platform again. **Do not copy old records back**: a record is trusted only when the console wrote it with the current key. |
+| `client-secret` | The secret of the console's client in the sign-in server (Dex). | Nothing, once the console has started again. Sign-in fails from the moment the Secret changes until the console has started again, because Dex still holds the old secret. |
+| `grant-key` | The encryption of the app tokens that people stored when they connected an app (Connections). | Every stored app token can no longer be read. People connect their apps again (the page shows the app as not connected). If the key may have been read, also revoke the old app tokens at each provider: the provider's own page of authorised apps, or change the app's client secret at the provider and in the Connection's Secret, which stops the old refresh tokens from being used. |
+| `scim-token` | The bearer token that your identity provider sends for SCIM offboarding. | Calls with the old token are refused with 401 until you put the new token into the identity provider. |
+
+A rotation does not undo what was done with the old key. The keys of the old agents work until the hourly repair deletes them (at most one hour after the restart). If you think someone read the key, also check the Audit page and the API keys list (**Admin → Keys**) for keys, agents and changes that nobody made, and revoke them.
+
+**To rotate all four with one stop of the console**, run these steps in this order. The console is not running between the second and the last step, so nobody can sign in during that time (about one minute). Save the block as a file and run it with `bash -euo pipefail rotate.sh`, so that it stops at the first error.
+
+```sh title="Rotate the four keys of ambit-console-keys"
+# The release namespace.
+NS=ambit-system
+# connections.grantsNamespace; the default is <release namespace>-grants.
+GRANTS=$NS-grants
+
+# 1. List the agents, so that you can check them and create them again afterwards.
+kubectl -n $NS get configmaps -l ambitproject.dev/agent=true -o jsonpath='{range .items[*]}{.data.agent\.json}{"\n"}{end}'
+
+# 2. Stop the console. (If Argo CD or Flux sets the replicas back, pause its sync of this Deployment first.)
+kubectl -n $NS scale deploy/ambit-console --replicas=0
+kubectl -n $NS wait pod -l app.kubernetes.io/name=ambit-console --for=delete --timeout=120s
+
+# 3. Write the new values. session-key and grant-key are 32 random bytes; the other two are random text.
+b64() { base64 | tr -d '\n'; }
+kubectl -n $NS patch secret ambit-console-keys --type merge -p "{\"data\":{\"session-key\":\"$(openssl rand 32 | b64)\",\"grant-key\":\"$(openssl rand 32 | b64)\",\"client-secret\":\"$(openssl rand -hex 24 | tr -d '\n' | b64)\",\"scim-token\":\"$(openssl rand -hex 24 | tr -d '\n' | b64)\"}}"
+
+# 4. Delete the console's client in Dex. Dex cannot change the secret of a client; the console makes the client again when it starts.
+CLIENT=$(kubectl -n $NS get oauth2clients.dex.coreos.com -o jsonpath='{range .items[?(@.id=="ambit-console")]}{.metadata.name}{end}')
+test -n "$CLIENT" && kubectl -n $NS delete oauth2clients.dex.coreos.com "$CLIENT"
+
+# 5. Delete the stored app tokens. They are encrypted with the old grant-key and cannot be read any more.
+kubectl -n $GRANTS delete secrets -l ambitproject.dev/connection
+
+# 6. Start the console.
+kubectl -n $NS scale deploy/ambit-console --replicas=1
+kubectl -n $NS rollout status deploy/ambit-console --timeout=300s
+```
+
+If you are not sure that step 2 stopped the console, run `kubectl -n $NS rollout restart deploy/ambit-console` now: a console that kept running holds the old keys in memory.
+
+Then:
+
+1. Sign in to the console. Open **You → Agents**: the list is empty, or has only the agents that people made after the restart. Create again the agents from the list of step 1. The hourly repair may still be about to delete the old records; wait for it or create the new agents under other names.
+2. Read the new SCIM token, and put it into the identity provider's SCIM settings:
+
+   ```sh
+   kubectl -n $NS get secret ambit-console-keys -o jsonpath='{.data.scim-token}' | base64 -d
+   ```
+
+3. Tell people to connect their apps again (**You → Connections**).
+
+**To rotate one key**, do step 2, then step 3 with only that key in the patch, then the extra step of the key, then step 6. The extra step of `session-key` is step 1 (before step 2); of `client-secret` it is step 4; of `grant-key` it is step 5; `scim-token` has none. Do not leave out step 4 for `client-secret` or step 5 for `grant-key`: sign-in fails without the first, and the page of connections answers with an error without the second.
+
+### The other Secrets that Ambit uses
+
+These are the Secrets that a `Server` may not take values from ([Presets](presets.md#run-a-server-from-an-image)). Ambit has no tested steps for them: the lines say what makes each one and where its value comes from, so that you change it at its source.
+
+| Secret | What to do |
+|---|---|
+| `ambit-initial-admin` | The password of the bootstrap admin. Delete the Secret and restart the console: it makes a new password, sets it in Dex and writes the Secret again. |
+| `ambit-clickhouse` | The password of the audit store, made once by the console and read by ClickHouse, the collector and the console. A new value needs the same change in the ClickHouse user. With your own ClickHouse (`evidence.clickhouse.external`), change it at its source and in the Secret that your values name. |
+| `ambit-router-credentials` | The controller copies the key of each classifier `Model` into it. Change the key at the provider and in the Secret of the `Model`; the copy follows. |
+| `ambit-dex-config` | Made from your values by the chart. Change the values (the connector secrets) at the identity provider and in your values, then run `helm upgrade`. |
+| `kgateway-xds-cert` | The certificate of the agentgateway control plane. It renews itself (24 hours of life), and the controller asks for a renewal when it did not happen. Nothing to do. |
+| `ambit-session-key`, `ambit-public-session-key` | The MCP session keys of the gateways, made by the gateway controller. They are not login keys. |
+| `ambit-capture-*` | Content capture: the certificates, the keys of the windows and the receiver's database password. The console made them at its first start. |
+| `ambit-conn-*` | The client secret of an app (`Connection`). Change it at the app's provider and in the Secret; stored app tokens may then need people to connect the app again. |
+| `ambit-llm-*` | The key of a model provider. Change it at the provider, then put the new key into the Secret. |
+| `ambit-key-*`, `ambit-sso-*` | Personal and agent keys, and the client secrets of sign-in connectors. Revoke a key in the console and make a new one. Change a connector secret at the identity provider and in the Secret. |
+| `sh.helm.release.v1.*` | Helm's own records of a release. They hold your values: rotate the secrets that your values contain, not these records. |
+| The names that your values give (certificates, database passwords, the OAuth Secrets, the GitOps key, the notification address) | Change the value at its source (the certificate authority, the database, GitHub, and so on), update the Secret, and restart the Deployment that reads it. |
+
 ## Audit-only mode: start before the rules are complete
 
 Ambit refuses everything that no access rule grants. To install first and write the rules afterwards, set `access.mode: audit`. Every signed-in request to a model or an MCP tool then goes through, and each record in the audit store says whether the access rules in force at that moment would have refused it. Every tool is listed to every signed-in person. Sign-in, offboarding, budgets, argument limits and tool approval stay enforced.
@@ -464,7 +555,7 @@ Helm refuses `audit` when `evidence.enabled` is `false`. Only a change of this v
 - `protection.enabled` is `true` if you use MCP servers, for tool pinning and masking of personal data.
 - Turn on `alerts.enabled` if you run the Prometheus Operator. See [Alerts](alerts.md).
 - Turn on `notifications.enabled` to get a message in a team channel when something waits for an admin. Keep the channel outside the control of the console admins. See [Notifications](notifications.md).
-- Ambit refuses service-account token Secrets (`kubernetes.io/service-account-token`) that a service account creates or changes in its namespaces (two Kubernetes cleanup controllers in kube-system may still change one; the release namespace, the grants namespace and the namespaces in `agentgateway.rbac.gatewayNamespaces`), with the admission policy `ambit-sa-token-secrets`. A person with their own Kubernetes access can still create one. The agentgateway controller writes only in the release namespace (`agentgateway.rbac.gatewayNamespaces`).
+- Ambit refuses service-account token Secrets (`kubernetes.io/service-account-token`) that a service account creates or changes in its namespaces (two Kubernetes cleanup controllers in kube-system may still change one; the release namespace, the grants namespace, the namespaces in `agentgateway.rbac.gatewayNamespaces` and the ToolHive operator's `allowedNamespaces`), with the admission policy `ambit-sa-token-secrets`. A person with their own Kubernetes access can still create one. The agentgateway controller writes only in the release namespace (`agentgateway.rbac.gatewayNamespaces`), and the ToolHive operator only in its `allowedNamespaces`: the chart refuses `toolhive-operator.operator.rbac.scope: cluster`, and `ambit check` (P14) warns when `gatewayNamespaces` is empty (it happens after `helm upgrade --reuse-values` from a release before 0.8.0). With `-n <namespace>`, `ambit init`, `ambit install` and `ambit upgrade` set both lists to that namespace when your values do not set them.
 - The release namespace has a Pod Security level (`kubectl get namespace ambit-system --show-labels` shows `pod-security.kubernetes.io/enforce`), and no workload of yours runs there as the service account of an Ambit component ([Pod Security and service accounts](#pod-security-and-service-accounts)).
 - The console runs as one replica (`console.replicas` must be 1). It is briefly unavailable during an upgrade. LLM and MCP requests keep working.
 - Provider credentials are in Secrets. `Model` objects hold only the Secret name, so they are safe in Git.

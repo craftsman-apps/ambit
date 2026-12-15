@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -357,9 +358,23 @@ func TestConnectTestCallFailureKeepsTheConfig(t *testing.T) {
 	}
 	// A gateway that is not there.
 	r := newRig(t)
-	dead := httptest.NewServer(http.NotFoundHandler())
-	url := dead.URL
-	dead.Close()
+	// Not a closed port: another test of the package can take a port that was just freed (#840). This listener stays open until the
+	// test ends and closes every connection at once, so the call fails and no other server can answer it.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	url := "http://" + ln.Addr().String()
 	code := r.run("connect", "claude-code", "--url", url, "--model", "m", "--key-file", r.keyFile(), "--yes")
 	if code != 1 || !strings.Contains(r.stdout.String(), "cannot reach "+url) {
 		t.Fatalf("code %d\n%s%s", code, r.stdout.String(), r.stderr.String())

@@ -44,6 +44,8 @@ type CaptureCounters struct {
 	MaxBytes int64
 	// Grace is how long a record may take to reach ClickHouse before a missing span counts as lost.
 	Grace time.Duration
+	// Keys tells which callers were erased from capture: their calls have no rows by design, so they are not lost (nil: every missing call counts).
+	Keys *CaptureKeys
 }
 
 // Run counts every 30 seconds until ctx ends.
@@ -71,6 +73,16 @@ func (c *CaptureCounters) Once(ctx context.Context) error {
 		return fmt.Errorf("count the stored content: %w", err)
 	}
 	var errs []error
+	erased := func(string) bool { return false }
+	if c.Keys != nil {
+		f, err := c.Keys.ErasedFilter(ctx)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("read the erased people (the lost calls are not counted this time): %w", err))
+			erased = nil
+		} else {
+			erased = f
+		}
+	}
 	for _, w := range ws {
 		if w.Status.State == v1.CaptureDeleted {
 			continue
@@ -91,7 +103,10 @@ func (c *CaptureCounters) Once(ctx context.Context) error {
 				}
 			}
 		}
-		if lost, err := c.lost(ctx, w); err != nil {
+		if erased == nil {
+			continue
+		}
+		if lost, err := c.lost(ctx, w, erased); err != nil {
 			errs = append(errs, err)
 		} else {
 			mCaptureLost.WithLabelValues(w.Name).Set(float64(lost))
@@ -102,8 +117,13 @@ func (c *CaptureCounters) Once(ctx context.Context) error {
 
 type held struct{ calls, bytes, people int64 }
 
+// heldSQL counts what each window holds. A row counts its sealed bytes and capture.RowCost, the same as ambit-capture counts it.
+func heldSQL() string {
+	return fmt.Sprintf("SELECT `window`, uniqExact(step_id), sum(length(sealed)) + %d * count(), uniqExact(subject_hash) FROM %s GROUP BY `window`", capture.RowCost, capture.CaptureTable)
+}
+
 func (c *CaptureCounters) held(ctx context.Context) (map[string]held, error) {
-	rows, err := c.DB.QueryContext(ctx, fmt.Sprintf("SELECT `window`, uniqExact(step_id), sum(length(sealed)) + %d * count(), uniqExact(subject_hash) FROM %s GROUP BY `window`", capture.RowCost, capture.CaptureTable))
+	rows, err := c.DB.QueryContext(ctx, heldSQL())
 	if err != nil {
 		return nil, err
 	}
@@ -120,8 +140,10 @@ func (c *CaptureCounters) held(ctx context.Context) (map[string]held, error) {
 	return out, rows.Err()
 }
 
-// lost counts the in-scope calls of the window whose span never reached the capture table. Calls that are younger than Grace are left out.
-func (c *CaptureCounters) lost(ctx context.Context, w v1.CaptureWindow) (int64, error) {
+// lost counts the in-scope calls of the window whose span never reached the capture table. Calls that are younger than Grace are left out,
+// and so are the calls of people who were erased from capture (erased says it for an email address): their rows were deleted, and nothing of
+// them is stored again.
+func (c *CaptureCounters) lost(ctx context.Context, w v1.CaptureWindow, erased func(email string) bool) (int64, error) {
 	now := c.Windows.now()
 	from, to := w.Spec.Start.Time, w.Spec.End.Time
 	if limit := now.Add(-c.Grace); to.After(limit) {
@@ -141,17 +163,22 @@ func (c *CaptureCounters) lost(ctx context.Context, w v1.CaptureWindow) (int64, 
 	// An anti join, not "span.id NOT IN (SELECT ...)": on ClickHouse 26.3 the collector's otel_logs table has text indexes on the keys and
 	// values of LogAttributes, and a NOT IN subquery on a LogAttributes value fails there with "Not-ready Set is passed as the second argument
 	// for function 'notIn'" (code 49), so no loss was ever counted. A record without a span ID has no partner and is counted.
-	const q = "SELECT count() FROM (SELECT LogAttributes['span.id'] AS sid FROM otel_logs WHERE Timestamp >= fromUnixTimestamp64Nano(?) AND Timestamp < fromUnixTimestamp64Nano(?) " +
-		"AND LogAttributes['" + capture.MarkAttr + "'] = ? AND NOT (LogAttributes['protocol'] = 'mcp' AND (startsWith(LogAttributes['mcp.method.name'], 'notifications/') OR LogAttributes['mcp.method.name'] IN (" + noContentMCPMethods + "))) ) AS l LEFT ANTI JOIN (SELECT DISTINCT step_id FROM " + capture.CaptureTable + " WHERE `window` = ?) AS c ON l.sid = c.step_id"
+	const q = "SELECT l.email, count() FROM (SELECT LogAttributes['span.id'] AS sid, lower(LogAttributes['jwt.email']) AS email FROM otel_logs WHERE Timestamp >= fromUnixTimestamp64Nano(?) AND Timestamp < fromUnixTimestamp64Nano(?) " +
+		"AND LogAttributes['" + capture.MarkAttr + "'] = ? AND NOT (LogAttributes['protocol'] = 'mcp' AND (startsWith(LogAttributes['mcp.method.name'], 'notifications/') OR LogAttributes['mcp.method.name'] IN (" + noContentMCPMethods + "))) ) AS l LEFT ANTI JOIN (SELECT DISTINCT step_id FROM " + capture.CaptureTable + " WHERE `window` = ?) AS c ON l.sid = c.step_id GROUP BY l.email"
 	rows, err := c.DB.QueryContext(ctx, q, from.UnixNano(), to.UnixNano(), w.Name, w.Name)
 	if err != nil {
 		return 0, fmt.Errorf("count lost calls of %s: %w", w.Name, err)
 	}
 	defer rows.Close()
 	var n int64
-	if rows.Next() {
-		if err := rows.Scan(&n); err != nil {
+	for rows.Next() {
+		var email string
+		var count int64
+		if err := rows.Scan(&email, &count); err != nil {
 			return 0, err
+		}
+		if email == "" || !erased(email) {
+			n += count
 		}
 	}
 	return n, rows.Err()

@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -297,5 +298,134 @@ func TestServerThatNamesAnOwnSecretIsRefusedAndPruned(t *testing.T) {
 	}
 	if c := readyOfServer(t, ns, "fine"); c.Reason == ReasonSecretRefused {
 		t.Errorf("a normal Secret is refused: %+v", c)
+	}
+}
+
+// failBaseRead fails the read of the access-log base ConfigMap, as an API server that is slow or refuses it would.
+type failBaseRead struct{ client.Reader }
+
+func (f failBaseRead) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if key.Name == AccessLogBase {
+		return errors.New("the read of the access-log base failed")
+	}
+	return f.Reader.Get(ctx, key, obj, opts...)
+}
+
+// #917: in audit-only mode the pass reads the access-log base before it compiles the audit fields. A Server that changed to a url, and one
+// that is refused, lose their MCPServer and network policy before that read, so a failed read does not keep them.
+func TestAuditOnlyPassPrunesServersBeforeTheBaseIsRead(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-netpol-prune-audit"
+	gateFixture(t, ns)
+	ctx := t.Context()
+	for _, name := range []string{"keep", "moved", "bound"} {
+		if err := envClient.Create(ctx, imageServer(ns, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := envClient.Create(ctx, boundConn(ns)); err != nil {
+		t.Fatal(err)
+	}
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}}
+	if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil { // the Servers run (enforce mode); then the mode is audit-only
+		t.Fatal(err)
+	}
+	r.AccessMode = "audit"
+	for _, name := range []string{"keep", "moved", "bound"} {
+		if err := netpolOf(ctx, ns, name); err != nil {
+			t.Fatalf("the policy of %s before the change: %v", name, err)
+		}
+		if err := mcpServerOf(ctx, ns, name); err != nil {
+			t.Fatalf("the MCPServer of %s before the change: %v", name, err)
+		}
+	}
+	for name, f := range map[string]func(*v1.Server){
+		"moved": func(s *v1.Server) {
+			s.Spec.Image, s.Spec.Transport, s.Spec.MCPPort, s.Spec.URL = "", "", 0, "https://crm.example.com/mcp"
+		},
+		"bound": func(s *v1.Server) { s.Spec.Connection = "gh" },
+	} {
+		var s v1.Server
+		if err := envClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &s); err != nil {
+			t.Fatal(err)
+		}
+		f(&s)
+		if err := envClient.Update(ctx, &s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.Live = failBaseRead{envClient}
+	if _, err := r.Reconcile(ctx, reconcile.Request{}); err == nil || !strings.Contains(err.Error(), "the read of the access-log base failed") {
+		t.Fatalf("the pass says %v, want the failed read (it stops: the audit fields cannot be made)", err)
+	}
+	for _, name := range []string{"moved", "bound"} {
+		if err := netpolOf(ctx, ns, name); !apierrors.IsNotFound(err) {
+			t.Errorf("the policy of %s is still there after the pass with the failed read: %v", name, err)
+		}
+		if err := mcpServerOf(ctx, ns, name); !apierrors.IsNotFound(err) {
+			t.Errorf("the MCPServer of %s is still there after the pass with the failed read: %v", name, err)
+		}
+	}
+	for _, name := range []string{"keep"} {
+		if err := netpolOf(ctx, ns, name); err != nil {
+			t.Errorf("the policy of %s was removed: %v", name, err)
+		}
+		if err := mcpServerOf(ctx, ns, name); err != nil {
+			t.Errorf("the MCPServer of %s was removed: %v", name, err)
+		}
+	}
+}
+
+// failDelete fails the deletion of the object with the given name, as an API server that refuses one object would.
+type failDelete struct {
+	client.Client
+	name string
+}
+
+func (f failDelete) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	if obj.GetName() == f.name && obj.GetObjectKind().GroupVersionKind().Kind == "MCPServer" {
+		return errors.New("the deletion of " + f.name + " failed")
+	}
+	return f.Client.Delete(ctx, obj, opts...)
+}
+
+// One removal that fails does not stop the others: the error is returned after every other object of every other Server was removed.
+func TestPruneServersTriesEveryRemoval(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-netpol-prune-each"
+	gateFixture(t, ns)
+	ctx := t.Context()
+	for _, name := range []string{"moved-a", "moved-b"} {
+		if err := envClient.Create(ctx, imageServer(ns, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}}
+	if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	var servers v1.ServerList
+	if err := envClient.List(ctx, &servers, client.InNamespace(ns)); err != nil {
+		t.Fatal(err)
+	}
+	for i := range servers.Items {
+		servers.Items[i].Spec.Image, servers.Items[i].Spec.Transport, servers.Items[i].Spec.MCPPort = "", "", 0
+		servers.Items[i].Spec.URL = "https://crm.example.com/mcp"
+	}
+	r.Client = failDelete{envClient, "moved-a"}
+	err := r.pruneServers(ctx, servers.Items, nil, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "the deletion of moved-a failed") {
+		t.Fatalf("pruneServers says %v, want the failed deletion", err)
+	}
+	if err := mcpServerOf(ctx, ns, "moved-b"); !apierrors.IsNotFound(err) {
+		t.Errorf("the MCPServer of the other Server is still there: %v", err)
+	}
+	for _, name := range []string{"moved-a", "moved-b"} {
+		if err := netpolOf(ctx, ns, name); !apierrors.IsNotFound(err) {
+			t.Errorf("the network policy of %s is still there after the failed removal of another object: %v", name, err)
+		}
+	}
+	if err := mcpServerOf(ctx, ns, "moved-a"); err != nil {
+		t.Errorf("the MCPServer whose deletion failed is gone: %v", err)
 	}
 }

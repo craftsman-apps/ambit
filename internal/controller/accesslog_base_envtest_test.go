@@ -181,3 +181,64 @@ func TestBaseTracingBlockOfAnOlderPolicyIsRemovedByThePass(t *testing.T) {
 		t.Errorf("the tracing block of the older policy is still there after a pass: %v", tr)
 	}
 }
+
+// #898: a base that someone changed by hand (another collector, an attribute that reads the content of a call) does not reach the
+// Gateway as it is, and the policy says so in its annotation: the key, and whether it was refused or replaced. The annotation goes away
+// when the base is the chart's again, and the policies of the other attributes stay.
+func TestPolicyStateSaysThatTheBaseWasChanged(t *testing.T) {
+	g := newAttachRig(t, "ambit-base-changed")
+	g.r.Capture.Enabled = false
+	ctx := t.Context()
+	var base corev1.ConfigMap
+	if err := envClient.Get(ctx, client.ObjectKey{Namespace: g.ns, Name: AccessLogBase}, &base); err != nil {
+		t.Fatal(err)
+	}
+	chart := base.Data["spec.yaml"]
+	edited := strings.Replace(chart, "backendRef: { name: ambit-otel-collector, port: 4317 }", "backendRef: { name: other-collector, port: 4317 }", 1)
+	edited = strings.Replace(edited, "      add:\n", "      add:\n        - { name: prompt, expression: \"llm.prompt[0].content\" }\n        - { name: tool_args, expression: \"mcp.tool.arguments\" }\n        - { name: body, expression: \"request.body\" }\n        - { name: model, expression: \"llm.requestModel\" }\n", 1)
+	base.Data["spec.yaml"] = edited
+	if err := envClient.Update(ctx, &base); err != nil {
+		t.Fatal(err)
+	}
+	reconcileCapture(t, g.r)
+	for _, pol := range []string{AccessLogPolicy, PublicAccessLogPolicy} {
+		p, err := genGet(ctx, g.ns, "AgentgatewayPolicy", pol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		note := p.GetAnnotations()[BaseChangesAnnotation]
+		for _, want := range []string{"otlp.backendRef: replaced", `["prompt"]: refused (it reads llm.prompt)`, `["tool_args"]: refused (it reads mcp.tool.arguments)`, `["body"]: refused (it reads request.body)`} {
+			if !strings.Contains(note, want) {
+				t.Errorf("%s: the annotation %q does not say %q", pol, note, want)
+			}
+		}
+		got := attributes(p)
+		for _, name := range []string{"prompt", "tool_args", "body"} {
+			if _, ok := got[name]; ok {
+				t.Errorf("%s: the attribute %s that reads content reached the policy", pol, name)
+			}
+		}
+		if got["model"] != "llm.requestModel" || got["ambit.accessMode"] == "" {
+			t.Errorf("%s: the attributes that may stay are not all there: %v", pol, got)
+		}
+		if ref, _, _ := unstructured.NestedMap(p.Object, "spec", "frontend", "accessLog", "otlp", "backendRef"); ref["name"] != "ambit-otel-collector" {
+			t.Errorf("%s: the export goes to %v, want the collector of the chart", pol, ref)
+		}
+	}
+	// The chart's own base again: the annotation is gone.
+	if err := envClient.Get(ctx, client.ObjectKey{Namespace: g.ns, Name: AccessLogBase}, &base); err != nil {
+		t.Fatal(err)
+	}
+	base.Data["spec.yaml"] = chart
+	if err := envClient.Update(ctx, &base); err != nil {
+		t.Fatal(err)
+	}
+	g.clock = g.clock.Add(time.Second)
+	reconcileCapture(t, g.r)
+	for _, pol := range []string{AccessLogPolicy, PublicAccessLogPolicy} {
+		p, _ := genGet(ctx, g.ns, "AgentgatewayPolicy", pol)
+		if a, ok := p.GetAnnotations()[BaseChangesAnnotation]; ok {
+			t.Errorf("%s: the annotation %q stayed after the base was the chart's again", pol, a)
+		}
+	}
+}

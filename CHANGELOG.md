@@ -8,6 +8,250 @@ For upgrade steps in detail, read [docs/upgrading.md](docs/upgrading.md).
 
 Each pull request adds a file in changelog/unreleased/ (see its README); the release assembles them here.
 
+## 0.8.1 (2026-12-15)
+
+Ambit 0.8.1 is a patch release. It updates agentgateway to v1.8.1 (with the Gateway API CRDs v1.7.0), ToolHive to 0.79.1, the
+OpenTelemetry Collector to 0.167.0 and Valkey to 9.1.5, and it is built with Go 1.27.5. It has **security fixes in sign-in, content capture and the
+rules for MCP servers; advisories will be published after the release.** It adds admission policies, closes ports that
+were open to every pod, and fixes problems in content capture, the Sessions page, the chart and the CLI.
+**Read the upgrade notes**: an open MCP session ends during the upgrade, and several rules are stricter than in 0.8.0.
+The agents, the public front door, OAuth sign-in, the injection guard and the Sessions API are still experimental.
+
+### What is new
+
+**Security fixes**
+
+- Security fixes in sign-in (Dex and the experimental OAuth sign-in), in content capture, and in the rules that limit MCP
+  servers and the namespaces of Ambit. Advisories will be published after the release. Some of these fixes change what
+  you see: they are listed in the upgrade notes.
+
+**Upstream updates**
+
+- **agentgateway v1.8.1** and the **Gateway API CRDs v1.7.0** (the standard install). The Helm value
+  `agentgateway.agentgatewayModels.enabled` is removed. The AWS role of a Bedrock provider needs
+  `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`.
+- **ToolHive 0.79.1** (operator and CRDs; it was 0.51.4).
+- **OpenTelemetry Collector 0.167.0** and **Valkey 9.1.5**.
+- **Go 1.27.5** (was 1.27.4) and `golang.org/x/net` v0.64.0 for the images and the CLI.
+
+**New admission policies and network policies**
+
+- `ambit-toolhive-secret-refs` refuses, for every requester in Ambit's namespaces, the fields of an `MCPServer` that name a
+  Secret or another ToolHive object, and the creation of nine ToolHive kinds that Ambit does not use.
+  `ambit-toolhive-workload-secrets` refuses a workload that the ToolHive operator or an MCP server proxy writes with one of
+  Ambit's own Secrets.
+- `ambit-access-log-fence` stops every service account of the release namespace from writing the access-log base
+  ConfigMap. `ambit-capture-state-writer` lets only the controller write the capture state ConfigMap, and
+  `ambit-capture-keys-writer` covers the new capture client certificate.
+- The admission policy `ambit-sa-token-secrets` also covers the namespaces of the ToolHive operator, and
+  `ambit-mcpserver-proxy-accounts` and `ambit-mcpserver-secrets` are stricter. A `Server` whose environment takes a value
+  from a Secret that Ambit uses itself is not started (`SecretRefused`).
+- New network policy `ambit-agentgateway-controller`: port 9978 of the agentgateway controller accepts only gateway
+  pods, `ambit-controller` and the console.
+
+**Content capture and Sessions**
+
+- The gateway presents a client certificate to `ambit-capture`, which refuses a connection without one. The receiver keeps
+  its memory inside `capture.memoryLimitMiB`, stores nothing when its keys are older than 20 seconds, and finds more
+  hidden values when it masks. The controller writes the gateway's capture settings only when the receiver's TLS policy
+  is attached. A row counts 32 bytes (was 128) against `capture.maxBytesPerWindow`.
+- An erasure that stopped half way is finished at the next start. Views and downloads of captured text are limited to
+  two at a time and have a deadline. A window that is Active but cannot be applied says "Active · not capturing" with
+  the reason.
+- Sessions: **Show all sessions** keeps the chosen period, **Add a rule** and **Request this app** fill in the form from
+  the row, Tool health and Most refused count people by one rule, and the list by provider, server or tool no longer
+  fails (502) with very long names. The CSV export of that list runs one at a time.
+
+**Chart and CLI fixes**
+
+- New value `connections.podSecurityLevel`. `ambit init`, `ambit install` and `ambit upgrade` with `-n <namespace>` set the
+  two namespace lists of the chart. The chart refuses `toolhive-operator.operator.rbac.scope` other than `namespace`, and
+  warns (new check P14) when `agentgateway.rbac.gatewayNamespaces` is empty. `ambit upgrade` shows the servers that check
+  H10 names before it asks.
+- Helm refuses an OTLP export endpoint that the collector cannot use. A missing header Secret of the OTLP export no longer
+  stops the collector.
+- The access-log policies take over only the keys that the chart's base ConfigMap is meant to carry.
+- `ambit-controller` writes the network policy of each image `Server` in every mode, and a refused write marks only its
+  `Server`.
+- OAuth sign-in (experimental): one lost DNS answer no longer fails a sign-in, and two sign-ins of the same platform in
+  one browser both finish.
+
+**Docs**
+
+- A page on rotating Ambit's own Secrets, the Google External consent screen (checked live on 2026-12-14), corrected
+  version labels, and the performance notes for Sessions and capture.
+
+### Upgrade notes
+
+Run `ambit upgrade` (or `ambit upgrade --local`). It upgrades the dependency CRDs, then `ambit-crds`, then `ambit`, keeps
+your Helm values, and lists the sections of [Upgrading](docs/upgrading.md) that apply. With Helm only, keep that order
+(the Gateway API CRDs v1.7.0 and the agentgateway CRDs first, then `ambit-crds`, then `ambit`). If you use the
+`ambit validate` workflow, raise its image tag to `0.8.1`. These behaviours change:
+
+- **Open MCP sessions end during the upgrade.** The gateway pod restarts once and the proxy pod of every MCP server that
+  runs from an image restarts once. The client starts a new session (HTTP 404 "session not found"); a request that
+  arrives while a proxy is replaced can fail once (HTTP 500). Do the upgrade at a quiet time.
+- **With agentgateway v1.8, an open MCP session can also end when an MCP server is created or deleted.** The next request of
+  a session that started before gets HTTP 404 `session not found`, and the client has to start a new session, as the MCP
+  specification says. A client that does not do this must be reconnected.
+- **ToolHive 0.79.1.** The operator now makes the StatefulSet and the Services of an MCP server. If an object with one of
+  these names has another owner, the `MCPServer` shows the phase `Failed` with the reason `ResourceNotOwned`: delete the
+  object that is in the way. The proxy account of a server can no longer create objects or read pod logs and ConfigMaps.
+  Check after the upgrade that no `MCPServer` is `Failed`. `helm rollback` to 0.8.0 works; apply the 0.8.0 ToolHive CRDs again first.
+- **Two new admission policies for ToolHive objects.** In Ambit's namespaces, `ambit-toolhive-secret-refs` refuses an
+  `MCPServer` that sets `spec.sessionStorage.passwordRef`, `spec.sessionStorage.tls.caCertSecretRef`,
+  `spec.resourceOverrides.proxyDeployment.imagePullSecrets`, `spec.oidcConfigRef`, `spec.externalAuthConfigRef`,
+  `spec.authServerRef`, `spec.webhookConfigRef` or `spec.telemetryConfigRef`, and the creation of `EmbeddingServer`,
+  `MCPExternalAuthConfig`, `MCPOIDCConfig`, `MCPRegistry`, `MCPRemoteProxy`, `MCPServerEntry`, `MCPTelemetryConfig`,
+  `MCPWebhookConfig` and `VirtualMCPServer`. `ambit-toolhive-workload-secrets` refuses a workload or service account that the
+  ToolHive operator or the proxy of an MCP server writes when it uses a Secret that Ambit uses itself. Ambit uses none
+  of these fields or kinds. An object of your own that already has them keeps running, but its spec cannot change until you
+  remove the field. Give an MCP server a Secret key through `spec.secrets`.
+- **A `Server` that takes an environment value from a Secret that Ambit uses itself stops** (`Ready` says `SecretRefused`;
+  its pods and network policy are removed). Find them before the upgrade with the command in
+  [Upgrading](docs/upgrading.md#to-the-release-with-network-policies-in-every-mode-081).
+- **Service accounts of the release namespace can no longer write the ConfigMap `ambit-access-log-base`**; change it with
+  `helm upgrade`. A key in it that the chart does not carry is ignored.
+- **Port 9978 of the agentgateway controller accepts only gateway pods** (label `gateway.networking.k8s.io/gateway-name`),
+  `ambit-controller` and the console. A pod of your own that connects to it is blocked. With an empty
+  `agentgateway.rbac.gatewayNamespaces`, set the list to the namespaces that run your gateways.
+- **The token Secret rule and Pod Security.** `ambit-sa-token-secrets` also covers `toolhive-operator.operator.rbac.allowedNamespaces`. The chart
+  refuses `toolhive-operator.operator.rbac.scope: cluster` when `mcp.enabled` is true: set `scope: namespace`. With Argo CD, set the new
+  value `connections.podSecurityLevel` to your Pod Security level. After `helm upgrade --reuse-values` the new defaults are
+  not applied: set `agentgateway.rbac.gatewayNamespaces` yourself, and
+  `agentgateway.controller.extraEnv.AGW_BACKEND_REF_GRANT_MODE=route-and-policy`.
+- **agentgateway v1.8.1.** A policy that refers to a Service in another namespace needs a `ReferenceGrant` there (Ambit needs one only for
+  a prompt-guard webhook in another namespace). `agentgateway.agentgatewayModels.enabled` is removed. Host names are matched
+  without regard to letter case. A Bedrock role needs the two `bedrock:Invoke...` actions. Apply the Gateway API CRDs v1.7.0 and do not downgrade them.
+- **Dex answers only the paths Ambit uses** (the sign-in, the pages, the discovery document, the signing keys and
+  `POST /dex/token`); every other path under `/dex/` answers 404. Dex accepts only the authorization code, refresh and (with local
+  accounts) password grants, and its web port is open to fewer pods.
+- **Only with OAuth sign-in on (`oauth.enabled`, experimental):** Hydra's admin API listens inside its pods only; a tool of your own
+  that called `ambit-hydra-admin:4445` gets `401`. A new container checks token and revoke requests. For about a minute a sign-in that is in progress can fail once; the
+  person signs in again. Check that every `ambit-hydra` pod was replaced.
+- **Only with content capture on (`capture.enabled`):** the gateway presents a client certificate to `ambit-capture`. Windows that are
+  active during the upgrade lose the calls of that short time. A window that was close to its `capture.maxBytesPerWindow` limit runs
+  longer, because a row counts 32 bytes now.
+- **Only with the OTLP export on:** Helm refuses an endpoint that is not `host:port` (`grpc`) or an `http://` or `https://` address (`http`),
+  and the copy has more fields emptied (the severity text, the event name, the scope and schema fields and the counts of dropped
+  attributes). Check a rule at your receiver that reads one of them.
+- **The audit collector and the bundled Valkey restart.** A few audit records that arrive at that moment can be lost, and the budget
+  counts of the current minute and day and OAuth sign-ins in progress start again.
+- **PostgreSQL for Hydra (only with OAuth sign-in on).** Keep the PostgreSQL that Hydra uses on the newest minor version of its line (17.12, 16.16 or 15.20 as of 2026-12-14); these minor versions fix security problems.
+- **Server requests and image servers.** Approving a request that names a server name ending in `-proxy` or `-headless`, or a Secret that Ambit uses, is refused. A `Server` that gets a `url`,
+  or is refused, loses its `MCPServer`. `ambit upgrade` shows the servers that check H10 names.
+
+### Verify the image signature
+
+With cosign 3 or newer:
+
+```sh
+cosign verify ghcr.io/craftsman-apps/ambit-console:0.8.1 \
+  --certificate-identity-regexp '^https://github.com/craftsman-apps/ambit/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The release page also lists the SBOM of every CLI archive and of each image platform. The commands to check them are in
+[Verify a download](docs/install.md#verify-a-download).
+
+### Known limits and open issues
+
+- **MCP server proxies in one namespace can read each other's pod specs.** The admission policies limit what the proxy
+  account of an MCP server may write. Since ToolHive 0.79 the account can no longer read pod logs and ConfigMaps, but it still reads the
+  pods of its namespace, including the arguments and environment variables of the servers. Run MCP servers that must not see each other in
+  separate namespaces. See [Pod Security and service accounts](docs/install.md#pod-security-and-service-accounts).
+- **Free text that an admin writes is stored as written.** The reason of a capture window and the case reference of a view
+  are not masked, and they appear in the capture records and in the audit export. Do not write personal data in them.
+- **Capture has limits.** One admin can start capture alone, and the captured person is not told. Masking is
+  pattern-based: names, code and business text can stay readable. A file that an admin downloads is outside the retention.
+  Images, embeddings and the raw request to the model provider are not captured, and a call that ends more than five
+  minutes after its window ended is not captured. See [Compliance](docs/compliance.md#limits).
+- **A CA Secret of the OTLP export that does not exist, or is not valid PEM, stops the whole collector**, and audit records are lost until it is fixed (#883).
+- **The Sessions API and the Sessions page are experimental**, and they need `evidence.enabled`. The Tool health table on
+  the MCP server pages is not in this release.
+- **Tool approval limits.** The earlier approvals of tools that a server no longer lists are kept up to 2000 approvals or 256 KiB of stored names
+  and fingerprints (fewer for long names). A tool whose definition is above 32 KiB waits until the server makes it shorter.
+  A decimal number with 16 or more digits in a tool's schema can be read as two neighbouring numbers, so that tool stays hidden.
+- **A per-person server with no reader chosen is not pinned**: its tools pass without approval.
+- **The MCP guard does not see JSON-RPC errors, log and progress notifications, and sampling or elicitation requests
+  from an MCP server**; they reach the client unmasked, because agentgateway sends only successful results to the guard
+  ([agentgateway issue 4245](https://github.com/agentgateway/agentgateway/issues/4245), Ambit #333). This is why a
+  server on the front door needs the written acknowledgment.
+- **Audit is off by default, and delivery of records is best effort** (a record can be dropped). A connection refused
+  before any HTTP request (no PROXY protocol header, a wrong TLS name) is not recorded.
+- **No hosted platform has been tested with a live account**, neither with a key nor with OAuth.
+- OAuth: the person is identified by the email address, so an identity provider that gives an old address to a new
+  person gives that person the old person's grants (#405). Hydra's clean-up leaves two tables that grow by a few MB a day at 1,000 sign-ins a day (#435). To
+  roll back Hydra, restore the database backup (#437).
+- Front door: an MCP session that is already open keeps a server that was taken off the front door until the session
+  ends; its tool calls are still refused (#401). The stop of an agent with a key has not been measured on the public
+  gateway (#410).
+- **Google presets: Google's MCP servers refuse tokens of an OAuth client that is not marked "Use this client for an
+  AI-powered agent"** (Google Auth Platform, Clients). Mark your client, and enable both the product's API and its MCP
+  API in the same Google Cloud project. A Google preset needs a console that Google accepts as a redirect address (https, or localhost); a console on a local kind cluster cannot use one, and a run through the console has not been done yet (#947). See [MCP servers and apps](docs/presets.md).
+- winget and Scoop are not available until the maintainers set them up; the release then skips them with a notice. On
+  Windows, use `install.ps1` or npm.
+- The Databricks and PagerDuty presets were not verified again and are not offered in the console (#244).
+
+### All changes
+
+- OAuth sign-in (experimental): `ambit-auth` asks the console's name once more when a DNS answer does not come within the 3-second connect time, so one lost DNS answer no longer fails a sign-in with "Consent is not available now". It also keeps its connections to the console open and uses them again, instead of a new connection (and a new DNS lookup) for every call; before, each call left a connection open until the pod restarted.
+- Changed: the access-log policies take over only the keys that the chart's `ambit-access-log-base` ConfigMap is meant to carry (the targets, the attributes to add and remove, and `otlp.protocol` and `otlp.backendRef`). Other keys are ignored, and the controller log names them once per change. A new admission policy, `ambit-access-log-fence`, stops every service account of the Ambit namespace from writing that ConfigMap; Helm, people and accounts of other namespaces are not affected.
+- Capture: stricter checks before the gateway sends content. The controller writes the tracing block only when the TLS policy of the receiver is attached for every Gateway that gets it, keeps the 30-second wait across a restart or a failed pass, and only the controller may write the ConfigMap `ambit-capture-state` (a new admission policy, `ambit-capture-state-writer`). A capture window that is not in the gateway's filter is logged once, not on every pass.
+- Sessions: **Show all sessions**, after a row of Tool health or Most refused was opened, goes back to the period that was chosen before (for example Last 7 days), not to Last 24 hours. The address keeps the period next to the days of the row.
+- Most refused: **Add a rule** for a model row opens the form with no Model chosen when two or more Models use the same provider model and the row names none of them (before, the first one was chosen).
+- Most refused: **Request this app** opens the request form with the server name of the row. The page address `/servers/new` takes a new field `name`; a name that the form does not accept is not used, and the form says why.
+- Tool health and Most refused count people by one rule: the email, else the token subject of a call that has no agent and no key. Before, **People affected** of Tool health also counted the token subject of an agent's or a key's call that had no email, so the two cards could show different numbers for the same calls. The card text and the docs say so.
+- Sessions: the list by provider, server or tool no longer fails with an error (502) when a page has up to 200 sessions with very long names and very long actors; the actors in the query text now have a size limit, as the other parts of the query already had.
+- Sessions: the CSV export of the list by provider, server or tool runs one at a time in the console; a second export waits for the first. Three exports at the same moment made other pages slower. The Performance page now says how much memory the Sessions lists and exports need and when to raise the memory of ClickHouse (the default stays 1,536 MiB).
+- OAuth sign-in (experimental): Hydra's admin API now listens inside its pods only. A new container, `hydra-admin`, serves port 4445 and passes a call on only with the service account token of `ambit-auth` or the console. A tool of your own that called `ambit-hydra-admin:4445` directly gets `401`; see [Upgrading](docs/upgrading.md).
+- OAuth sign-in (experimental): two sign-ins of the same platform in one browser now both finish. Before, the second one made the first fail with `request_forbidden`.
+- Text: version labels corrected in the CRD descriptions and the agents tooltip; the capture guide says who can see capture and that a role change applies at the next sign-in.
+- Changed: update agentgateway to v1.8.1 and the Gateway API CRDs to v1.7.0. Apply the new CRDs first (`ambit upgrade` does). `agentgateway.agentgatewayModels.enabled` is removed. The model API is always on in agentgateway v1.8; a value that is still set is ignored. The AWS role of a Bedrock provider needs `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`. The raw session of agentgateway's new `agentgateway.session` log attribute is not stored and not logged. The chart now requires a ReferenceGrant for cross-namespace backend references of policies (as for routes); Ambit needs one only for a prompt-guard webhook in another namespace, and a policy of your own that refers across namespaces needs one as well. agentgateway v1.8 matches host names without regard to letter case; the chart's rate-limit buckets and refusal reasons now compare the host in lower case. An open MCP session now ends (HTTP 404 "session not found"; the client starts a new session) when a Server is created or deleted.
+- Changed: update the OpenTelemetry Collector to 0.167.0 and Valkey to 9.1.5. The audit table `otel_logs` keeps its columns; a new install creates it with a higher compression level (ZSTD(3) instead of ZSTD(1)), and a table that exists is not changed.
+- Sign-in: Dex routes only the paths Ambit uses on the console host (the sign-in, the pages, the discovery document, the signing keys and `POST /dex/token`); every other path under `/dex/` answers 404, the `Range` header is removed, Dex accepts only the grants Ambit uses, and Dex's web port is open to the private Gateway, the agentgateway controller, the console and Dex itself. See [What of Dex is reachable](docs/install.md#what-of-dex-is-reachable) and [Upgrading](docs/upgrading.md).
+- OAuth sign-in (experimental): a new container, `hydra-public`, in each Hydra pod checks `POST /oauth2/token` and `POST /oauth2/revoke` before Hydra and refuses client and grant assertions, other form types, bodies of more than 32 KiB and a revoked JWT with a key in its header; each refusal is recorded (area `oauth-token`, without the token). `ambit-auth` refuses `id_token_hint` on `/oauth2/auth`, and the Gateway removes the `baggage` header on the sign-in host. Hydra's own ports are on the pod's loopback address.
+- Capture: the gateway now presents a client certificate to `ambit-capture`, and `ambit-capture` refuses a connection without a certificate from the console's capture CA. The console makes and renews the new Secret `ambit-capture-client`; no new Helm value and nothing to do. During an upgrade a window may show "not capturing" for a short time, and calls in those seconds are not stored. See [Upgrading](docs/upgrading.md).
+- Capture: `ambit-capture` keeps its memory inside `capture.memoryLimitMiB`. The two budgets (texts that wait to be masked, rows that wait to be written) are now 20 percent of the limit each, a text counts with the size of the tree that masking builds, a busy receiver refuses an export before it reads it (the new metric `ambit_capture_exports_refused_total`), and the largest export and the number of exports read at the same time follow the limit. A new reason `too large` is counted in `ambit_capture_spans_dropped_total`.
+- Capture: `ambit-capture` stores nothing when its last successful read of the public keys and erasure markers is older than 20 seconds (the reason `keys not fresh` is counted), so the wait after an erasure is a guarantee.
+- Capture: masking finds a value after an escaped line break (`\n`, `\t`, `\r`) in a text that was written out twice, and in a document nested deeper than three levels inside a string. A text that needs more than 32 rounds of this is not stored.
+- Capture: the end-to-end test checks that a 150,000-character prompt in Chinese and Japanese is answered and stored cut.
+- Capture: an erasure that the console did not finish (it stopped after writing `erase-started`) is finished at the next start, by the hash of the person (the console notes each erasure it starts and finishes only those): the person is marked, their rows are deleted and the `erased` record is written once, in the name of `ambit-console`, with a note in the new column `detail` of `capture-erasures.csv` that only the capture rows were done. The capture page shows an erasure that is not finished (`GET /api/capture` has a new read-only field `unfinished` on each person of `erased`).
+- Capture: the end of a window whose day is too large for `DROP PARTITION` (`max_partition_size_to_drop`) deletes the rows instead of stopping.
+- Capture: the Audit log export reads the proof records from `ambit_capture_audit_v1`; the copy in `otel_logs` is documented as a copy that can be missing after a crash.
+- Capture: the erase route answers 409 with a plain reason when capture was never turned on, and shows the text of an erasure error; the printed statements use the name of your ClickHouse database; people who were erased are not counted as lost calls; the expiry waits longer after each failure, like the window sweep. The docs say what `rows_before` of a proof counts.
+- Capture: a row counts 32 bytes (was 128) against `capture.maxBytesPerWindow`, which is close to its disk use. Windows stop later; see the upgrade notes.
+- Capture: a download compares each line of the file with the first pass before it sends the line, and both passes measure the retention at one time (not the clock of the database in each pass). When the window changed in between, the connection ends before the file is whole; the file never has another SHA-256 than its record.
+- Capture: the console builds at most 2 views or downloads at the same time (1 when `capture.maxItemBytes` is `2Mi` or more). A request that finds every place taken is answered `503` with `Retry-After` and writes no record. Each answer of content has one deadline (5 minutes for a view, 30 for a download), and the console has a memory limit for its Go heap (`GOMEMLIMIT`, 102MiB). The figure for the largest step in the performance notes is corrected.
+- Capture: when the identity provider sends no `auth_time` (Dex), the fresh sign-in is counted from the start of the step-up, not from its callback.
+- Capture: each wrong password of the local admin's password step is a refusal record (area `console-sign-in`, reason `wrong-password`); a try inside the lock-out is recorded with the reason `password-step-limit`.
+- Capture: `capture.maxItemBytes` reaches the console (`AMBIT_CAPTURE_MAX_ITEM_BYTES`): `GET /api/capture` answers the real `maxItemKB`, and the start form says the real size at which an item is cut.
+- Capture: a model window is refused when the Model sends a name with a wildcard (it matches no call), or when another Model that is not in the window sends the same name (the window would record the calls of both). The reason names the Models. A window that is already active and would now record other models is not applied: it shows as not capturing, with the reason.
+- Capture: the window page shows an Active window that the controller cannot apply (too many windows, a filter that is too long, an unknown model) as "Active · not capturing", with the reason, in the list and on the window page, and the status line counts only the windows that capture.
+- Changed: with the OTLP export of the audit records on (`evidence.export.otlp`), Helm now refuses an endpoint that the collector cannot use: with `grpc`, one that is not `host:port` with a port number (for example `siem.example.com`); with `http`, one that is not an `http://` or `https://` address (for example `siem.example.com:4318`). Before, the install worked and the collector did not start, so the audit path to ClickHouse stopped too. IPv6 is written as `[::1]:4317`, without a zone ID.
+- Changed: a header Secret of the OTLP export that does not exist no longer keeps the collector from starting. The export fails and is counted in `otelcol_exporter_send_failed_log_records`, and ClickHouse still gets every record. A CA Secret (`evidence.export.otlp.tls.caSecret`) that is missing or not valid PEM still stops the collector at start, and audit records are lost until it is fixed (#883). [Send records to your monitoring](docs/audit.md#send-records-to-your-monitoring) says this and lists the checks.
+- Changed: the OTLP export now empties the other fields of a record that can hold text: the severity text, the event name, the name, version and schema URL of the scope, the schema URL of the resource and the counts of dropped attributes. The time, the severity number, the trace and span IDs and the flags stay. The documented list now names them.
+- Changed: under a name of the export's field list, the OTLP export now keeps only a string, a number or a boolean (and, for `jwt.groups` and `ambit.promptGuard`, a list of strings). Any other value under such a name is removed. The Ambit senders do not produce such values.
+- Text: `ambit.app.refused_reason` is a fixed sentence that says why the console refused an attempt, not a code; it can name a person or a role.
+- MCP servers: `ambit-controller` writes the network policy of each image `Server` (`ambit-mcp-server-<name>`) before the steps that wait for the gateway, so audit-only mode and a change of access rules that is not yet active no longer hold it back. A refused write of one policy marks only its `Server` as `ApplyFailed` (the condition names the policy), and access rules still become active. A `Server` that gets a `url`, or is refused, loses its `MCPServer` and its policy.
+- MCP servers: the admission policy `ambit-mcpserver-proxy-accounts` requires the label `toolhive: "true"` on the pod template of an MCP server's StatefulSet, so the network policies of the MCP servers cover every pod of a server.
+- Approval of a server request checks the server name rule again: a request made before the upgrade, or with kubectl, for an image server with `streamable-http` or `sse` and a name that ends in `-proxy` or `-headless` is refused, with the field `serverName` and the way to ask again under another name.
+- MCP servers: a `Server` may not take an environment value from a Secret that Ambit uses itself (the Secrets that Ambit makes, and every Secret that the values name). Approving a request that does is refused (field `env`), and a `Server` that does is not started: its `Ready` condition says `SecretRefused`, and its pods and network policy are removed. A `Server` that names such a Secret stops on upgrade; see [Upgrading](docs/upgrading.md) for the command that finds them and the fix.
+- Docs: [Rotate Ambit's own Secrets](docs/install.md#rotate-ambits-own-secrets) gives the steps, in order, to change the four keys of `ambit-console-keys` (`session-key`, `client-secret`, `grant-key`, `scim-token`) and says what people see afterwards. An acceptance step (`test/steprotate.sh`) runs the documented commands. The page also has one line for each other Secret that Ambit uses.
+- Token Secret rule: the admission policy `ambit-sa-token-secrets` also covers the namespaces in `toolhive-operator.operator.rbac.allowedNamespaces`. The chart refuses `toolhive-operator.operator.rbac.scope` other than `namespace` when `mcp.enabled` is true, and warns (the notes of `helm install` and `helm upgrade`, and the new check P14 of `ambit check`) when `agentgateway.rbac.gatewayNamespaces` is empty or not set, for example after `helm upgrade --reuse-values` from a release before 0.8.0. See [Upgrading](docs/upgrading.md#to-the-release-with-a-wider-token-secret-rule-and-a-pod-security-value-081).
+- `ambit init`, `ambit install` and `ambit upgrade` with `-n <namespace>` (not `ambit-system`) set `agentgateway.rbac.gatewayNamespaces` and `toolhive-operator.operator.rbac.allowedNamespaces` to that namespace when your values do not set them, and print a line that says so. A list that your values set stays as it is.
+- New value `connections.podSecurityLevel` (default `baseline`): the Pod Security level of the grants namespace where the chart cannot read the level that the namespace has, for example under Argo CD, which renders without access to the cluster. Set it to your level so that a sync does not replace it. See [Pod Security and service accounts](docs/install.md#pod-security-and-service-accounts).
+- `ambit upgrade` shows, before it asks, the `Server`s that check H10 names (a name that ends in `-proxy` or `-headless`), with the link to the upgrade note.
+- The role guard test of the chart also sees the rights `impersonate`, `bind`, `escalate`, `nodes/proxy`, `certificatesigningrequests/approval` and `serviceaccounts` create, and pins the rules of the ToolHive operator's role. CI runs `test/sa-token-secrets.sh` and `test/notify-secret.sh` on a kind cluster.
+- Changed: port 9978 (xDS) of the agentgateway controller accepts only gateway pods (label `gateway.networking.k8s.io/gateway-name`, in the release namespace and in `agentgateway.rbac.gatewayNamespaces`), `ambit-controller` and the console (new network policy `ambit-agentgateway-controller`); ports 9092 and 9093 stay open. A pod that connected to 9978 without the label is blocked.
+- Changed: the admission policy `ambit-mcpserver-secrets` refuses a projected service account token with an `audience` in the StatefulSet of an MCP server's proxy account.
+- Changed: the contracts check C8 (`test/contracts.sh`) asserts that a denied tool is answered `unknown resource` on a server the person may use and on one the person may not use. Issue #949 aims at one answer for an unknown server name, an unknown tool and a denied tool.
+- Build: the images and the CLI are built with Go 1.27.5 and `golang.org/x/net` v0.64.0 (were Go 1.27.4 and v0.63.0).
+- Changed: update ToolHive to 0.79.1. Apply the new CRDs first (`ambit upgrade` does). The ToolHive operator now makes the StatefulSet and the Services of an MCP server, and refuses to change one that another object owns (the `MCPServer` shows the phase `Failed`, reason `ResourceNotOwned`). The proxy account of an MCP server has a narrower Role: it can no longer read pod logs and ConfigMaps. The proxy pod of every image server restarts once, which ends its open MCP sessions.
+- Added: the admission policy `ambit-toolhive-workload-secrets` refuses a workload (Deployment, StatefulSet, Job, Pod and the like) or a service account that the ToolHive operator or the proxy of an MCP server writes in Ambit's namespaces when it uses a Secret that Ambit uses itself (an environment variable, `envFrom`, a Secret volume, a projected Secret source or an image pull Secret). Other Secrets and `spec.secrets` of an `MCPServer` are not affected.
+- Added: the admission policy `ambit-toolhive-secret-refs` refuses, in Ambit's namespaces, the fields of an `MCPServer` that name a Secret or refer to another ToolHive object (`spec.sessionStorage.passwordRef`, `spec.sessionStorage.tls.caCertSecretRef`, `spec.resourceOverrides.proxyDeployment.imagePullSecrets`, `spec.oidcConfigRef`, `spec.externalAuthConfigRef`, `spec.authServerRef`, `spec.webhookConfigRef`, `spec.telemetryConfigRef`) and the creation of the ToolHive kinds that Ambit does not use (`EmbeddingServer`, `MCPExternalAuthConfig`, `MCPOIDCConfig`, `MCPRegistry`, `MCPRemoteProxy`, `MCPServerEntry`, `MCPTelemetryConfig`, `MCPWebhookConfig`, `VirtualMCPServer`). Ambit does not set these fields or use these kinds. Objects made before the upgrade keep running and may change metadata only; an `MCPServer` takes Secret keys only through `spec.secrets`.
+- Fixed: the admission policy `ambit-mcpserver-pod-settings` no longer fails on an `MCPServer` without a `spec`.
+
 ## 0.8.0 (2026-12-12)
 
 Ambit 0.8.0 adds the **Sessions** page with a replay of each session, **opt-in content capture**, a **notifications**

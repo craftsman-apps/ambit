@@ -51,6 +51,19 @@ var upgradeNotes = []struct{ version, heading string }{
 	{"0.8.0", "To the release where `evidence.retention` reaches every table (0.8.0)"},
 	{"0.8.0", "To the release with the Sessions API (0.8.0)"},
 	{"0.8.0", "To the release with content capture and its evidence (0.8.0)"},
+	{"0.8.1", "To the release with newer versions of the OpenTelemetry Collector and Valkey (0.8.1)"},
+	{"0.8.1", "To the release with agentgateway v1.8.1 and Gateway API v1.7.0 (0.8.1)"},
+	{"0.8.1", "To the release with ToolHive 0.79.1 (0.8.1)"},
+	{"0.8.1", "To the release where ToolHive workloads may not use Ambit's own Secrets (0.8.1)"},
+	{"0.8.1", "To the release with the admin proxy of OAuth sign-in (0.8.1)"},
+	{"0.8.1", "To the release where the gateway presents a client certificate to the capture receiver (0.8.1)"},
+	{"0.8.1", "To the release where a capture window counts 32 bytes for each row (0.8.1)"},
+	{"0.8.1", "To the release with a stricter access-log base (0.8.1)"},
+	{"0.8.1", "To the release with checks for the OTLP export (0.8.1)"},
+	{"0.8.1", "To the release that routes only the sign-in paths Ambit uses (0.8.1)"},
+	{"0.8.1", "To the release with a wider token Secret rule and a Pod Security value (0.8.1)"},
+	{"0.8.1", "To the release with a network policy for the agentgateway controller (0.8.1)"},
+	{"0.8.1", "To the release with network policies in every mode (0.8.1)"},
 }
 
 type upgradeFlags struct {

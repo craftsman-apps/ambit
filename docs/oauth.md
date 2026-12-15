@@ -451,6 +451,8 @@ down, people cannot connect a platform or refresh a connection. Once the gateway
 token keeps working for up to 15 minutes. Ambit does not install, back up, upgrade or fail over this database. A front door with API
 keys only needs no database.
 
+Keep the PostgreSQL that Hydra uses on the newest minor version of its line (17.12, 16.16 or 15.20 as of 2026-12-14); these minor versions fix security problems.
+
 | Requirement | How Ambit checks it |
 |---|---|
 | PostgreSQL **15, 16 or 17** | The start check reads `server_version_num`. CI runs 17 and 15. |

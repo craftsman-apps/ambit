@@ -1,1 +1,0 @@
-- Text: version labels corrected in the CRD descriptions and the agents tooltip; the capture guide says who can see capture and that a role change applies at the next sign-in.

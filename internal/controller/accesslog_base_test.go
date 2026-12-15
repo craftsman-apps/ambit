@@ -424,11 +424,15 @@ func TestRefuseContentAttributesRefusesEntriesThatAreNotAttributes(t *testing.T)
 		map[string]any{"name": "number", "expression": int64(1)},
 		"text",
 		map[string]any{"name": "missing"},
+		map[string]any{"expression": "jwt.email"},
+		map[string]any{"name": "", "expression": "jwt.email"},
+		map[string]any{"name": strings.Repeat("n", 257), "expression": "jwt.email"},
+		map[string]any{"name": "long", "expression": "jwt.email" + strings.Repeat(" ", 16384)},
 		map[string]any{"name": "model", "expression": "llm.requestModel"},
 	}}}}}
 	changes := refuseContentAttributes(spec)
-	if len(changes) != 3 {
-		t.Fatalf("%d changes %v, want 3", len(changes), changes)
+	if len(changes) != 7 {
+		t.Fatalf("%d changes %v, want 7", len(changes), changes)
 	}
 	for _, c := range changes {
 		if c.Action != "refused" {
@@ -449,7 +453,7 @@ func TestReadsContentBoundsTheCredentialHeaders(t *testing.T) {
 		`request.headers["authorization"].startsWith("Bearer ")`, `size(request.headers["x-api-key"])`, `request.headers["x-api-key"].size() == 49`,
 		`request.headers["x-api-key"].substring(0, 10)`, `request.headers["authorization"].substring(0, 4)`, `request.headers.authorization.substring(0, 0)`,
 		`("x-api-key" in request.headers ? request.headers["x-api-key"] : request.headers["authorization"].replace("Bearer ", "")).substring(0, 10)`,
-		`type(request.headers["x-api-key"]) == string`,
+		`type(request.headers["x-api-key"]) == string`, `request.headers["*"]`,
 	}
 	refused := []string{
 		`request.headers["x-api-key"].substring(0, 11)`, `request.headers["x-api-key"].substring(1, 5)`, `request.headers["x-api-key"].substring(0, x)`,

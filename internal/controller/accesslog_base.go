@@ -90,13 +90,16 @@ func refuseContentAttributes(spec map[string]any) []baseChange {
 	kept := make([]any, 0, len(add))
 	for i, a := range add {
 		m, isMap := a.(map[string]any)
+		name, nameIsString := m["name"].(string)
 		expr, isString := m["expression"].(string)
 		why := ""
 		switch {
 		case !isMap:
 			why = "the entry is not a map"
-		case !isString:
-			why = "the expression is not a string"
+		case !nameIsString || name == "" || utf8.RuneCountInString(name) > 256: // the CRD refuses the whole policy for these
+			why = "the name is not a text of 1 to 256 characters"
+		case !isString || expr == "" || utf8.RuneCountInString(expr) > 16384:
+			why = "the expression is not a text of 1 to 16384 characters"
 		default:
 			why = readsContent(expr)
 		}
@@ -184,6 +187,9 @@ func sameJSON(a, b any) bool {
 	return reflect.DeepEqual(norm(a), norm(b))
 }
 
+// anyName stands in a chain for an index that is not a constant string (no name of a field or a header holds a NUL).
+const anyName = "\x00*"
+
 var celParser = sync.OnceValues(func() (*parser.Parser, error) {
 	return parser.NewParser(parser.Macros(parser.AllMacros...), parser.EnableOptionalSyntax(true), parser.EnableIdentEscapeSyntax(true))
 })
@@ -242,7 +248,7 @@ func (w *celWalker) refuse(why string) {
 }
 
 // chain returns the attribute that e reads when e is an identifier with selections and indexes above it (a.b, a.?b, a["b"], a[?"b"]):
-// the names in order, "*" for an index that is not a constant string. extra are the index expressions, which are read as values.
+// the names in order, anyName for an index that is not a constant string. extra are the index expressions, which are read as values.
 // presence is true for has(<chain>).
 func (w *celWalker) chain(e ast.Expr) (segs []string, extra []ast.Expr, presence, ok bool) {
 	switch e.Kind() {
@@ -272,7 +278,7 @@ func (w *celWalker) chain(e ast.Expr) (segs []string, extra []ast.Expr, presence
 					return append(segs, string(name)), extra, false, true
 				}
 			}
-			return append(segs, "*"), append(extra, idx), false, true
+			return append(segs, anyName), append(extra, idx), false, true
 		}
 	}
 	return nil, nil, false, false
@@ -300,7 +306,7 @@ func (w *celWalker) judge(segs []string, presence, bounded bool) {
 			n := min(len(segs), len(path))
 			match := true
 			for i := 0; i < n && match; i++ {
-				match = segs[i] == "*" || segs[i] == path[i]
+				match = segs[i] == anyName || segs[i] == path[i]
 			}
 			switch {
 			case !match:
@@ -318,7 +324,7 @@ func (w *celWalker) judge(segs []string, presence, bounded bool) {
 		switch {
 		case len(segs) == 2 && !presence:
 			w.refuse("it uses all the " + path[0] + " headers, which hold credentials")
-		case len(segs) >= 3 && segs[2] == "*":
+		case len(segs) >= 3 && segs[2] == anyName:
 			w.refuse("it reads a header by a name that is not a constant")
 		case len(segs) >= 3 && secretHeaders[strings.ToLower(segs[2])] && !(bounded && boundedHeaders[strings.ToLower(segs[2])]):
 			w.refuse("it reads a header that holds a credential: " + strings.ToLower(segs[2]))
@@ -337,6 +343,10 @@ func (w *celWalker) judge(segs []string, presence, bounded bool) {
 func (w *celWalker) boundedUse(c ast.CallExpr, bounded bool) bool {
 	args := c.Args()
 	isString := func(e ast.Expr) bool { _, ok := e.AsLiteral().(types.String); return e.Kind() == ast.LiteralKind && ok }
+	isText := func(e ast.Expr, want string) bool {
+		v, ok := e.AsLiteral().(types.String)
+		return e.Kind() == ast.LiteralKind && ok && string(v) == want
+	}
 	isInt := func(e ast.Expr) (int64, bool) {
 		n, ok := e.AsLiteral().(types.Int)
 		return int64(n), e.Kind() == ast.LiteralKind && ok
@@ -351,7 +361,7 @@ func (w *celWalker) boundedUse(c ast.CallExpr, bounded bool) bool {
 		w.visit(args[1], true)
 		w.visit(args[2], true)
 		return true
-	case name == "replace" && c.IsMemberFunction() && len(args) == 2 && isString(args[0]) && isString(args[1]) && bounded:
+	case name == "replace" && c.IsMemberFunction() && len(args) == 2 && isText(args[0], "Bearer ") && isText(args[1], "") && bounded:
 		w.visit(c.Target(), true)
 		return true
 	case name == "startsWith" && c.IsMemberFunction() && len(args) == 1 && isString(args[0]):

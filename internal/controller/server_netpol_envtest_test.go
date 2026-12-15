@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -297,5 +298,80 @@ func TestServerThatNamesAnOwnSecretIsRefusedAndPruned(t *testing.T) {
 	}
 	if c := readyOfServer(t, ns, "fine"); c.Reason == ReasonSecretRefused {
 		t.Errorf("a normal Secret is refused: %+v", c)
+	}
+}
+
+// failBaseRead fails the read of the access-log base ConfigMap, as an API server that is slow or refuses it would.
+type failBaseRead struct{ client.Reader }
+
+func (f failBaseRead) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if key.Name == AccessLogBase {
+		return errors.New("the read of the access-log base failed")
+	}
+	return f.Reader.Get(ctx, key, obj, opts...)
+}
+
+// #917: in audit-only mode the pass reads the access-log base before it compiles the audit fields. A Server that changed to a url, and one
+// that is refused, lose their MCPServer and network policy before that read, so a failed read does not keep them.
+func TestAuditOnlyPassPrunesServersBeforeTheBaseIsRead(t *testing.T) {
+	needEnv(t)
+	ns := "ambit-netpol-prune-audit"
+	gateFixture(t, ns)
+	ctx := t.Context()
+	for _, name := range []string{"keep", "moved", "bound"} {
+		if err := envClient.Create(ctx, imageServer(ns, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := envClient.Create(ctx, boundConn(ns)); err != nil {
+		t.Fatal(err)
+	}
+	r := &Reconciler{Client: envClient, Live: envClient, Namespace: ns, Route: RouteRef{Name: "ambit-llm"}}
+	if _, err := r.Reconcile(ctx, reconcile.Request{}); err != nil { // the Servers run (enforce mode); then the mode is audit-only
+		t.Fatal(err)
+	}
+	r.AccessMode = "audit"
+	for _, name := range []string{"keep", "moved", "bound"} {
+		if err := netpolOf(ctx, ns, name); err != nil {
+			t.Fatalf("the policy of %s before the change: %v", name, err)
+		}
+		if err := mcpServerOf(ctx, ns, name); err != nil {
+			t.Fatalf("the MCPServer of %s before the change: %v", name, err)
+		}
+	}
+	for name, f := range map[string]func(*v1.Server){
+		"moved": func(s *v1.Server) {
+			s.Spec.Image, s.Spec.Transport, s.Spec.MCPPort, s.Spec.URL = "", "", 0, "https://crm.example.com/mcp"
+		},
+		"bound": func(s *v1.Server) { s.Spec.Connection = "gh" },
+	} {
+		var s v1.Server
+		if err := envClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &s); err != nil {
+			t.Fatal(err)
+		}
+		f(&s)
+		if err := envClient.Update(ctx, &s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.Live = failBaseRead{envClient}
+	if _, err := r.Reconcile(ctx, reconcile.Request{}); err == nil || !strings.Contains(err.Error(), "the read of the access-log base failed") {
+		t.Fatalf("the pass says %v, want the failed read (it stops: the audit fields cannot be made)", err)
+	}
+	for _, name := range []string{"moved", "bound"} {
+		if err := netpolOf(ctx, ns, name); !apierrors.IsNotFound(err) {
+			t.Errorf("the policy of %s is still there after the pass with the failed read: %v", name, err)
+		}
+		if err := mcpServerOf(ctx, ns, name); !apierrors.IsNotFound(err) {
+			t.Errorf("the MCPServer of %s is still there after the pass with the failed read: %v", name, err)
+		}
+	}
+	for _, name := range []string{"keep"} {
+		if err := netpolOf(ctx, ns, name); err != nil {
+			t.Errorf("the policy of %s was removed: %v", name, err)
+		}
+		if err := mcpServerOf(ctx, ns, name); err != nil {
+			t.Errorf("the MCPServer of %s was removed: %v", name, err)
+		}
 	}
 }

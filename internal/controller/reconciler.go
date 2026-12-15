@@ -324,6 +324,46 @@ func (r *Reconciler) recordServerRemoval(next handler.EventHandler) handler.Even
 	}
 }
 
+// pruneServers removes what a Server that is refused, or changed to a url, must not keep: the connection policy of a refused Server, and
+// of an image Server that became a remote Server (url) or is refused, its MCPServer (and so its pods) and its network policy (#834). It reads
+// only the Servers of this pass, not the access-log base: audit-only mode runs it before the reads that it needs, so that a failed read
+// never holds the removal back (#917).
+func (r *Reconciler) pruneServers(ctx context.Context, servers []v1.Server, refusedServers map[string]string, secretRefused, frontDoorRefused map[string]metav1.Condition) error {
+	// Objects of refused Servers: no general prune exists, and owner references only collect on Server deletion.
+	for name := range refusedServers {
+		if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
+			return err
+		}
+	}
+	for name := range frontDoorRefused {
+		if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
+			return err
+		}
+	}
+	for name := range secretRefused {
+		if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
+			return err
+		}
+	}
+	// An image Server that became a remote Server (url), or is refused: its MCPServer (and so its pods) and its network
+	// policy go (#834). The policy is the only way in to its pods, and the Server no longer runs from its image.
+	for _, s := range servers {
+		_, refused := refusedServers[s.Name]
+		_, refusedSecret := secretRefused[s.Name]
+		if !refused && !refusedSecret && s.Spec.URL == "" {
+			continue
+		}
+		// An install without ToolHive has no MCPServer kind: then there is nothing to remove.
+		if err := r.deleteOwned(ctx, MCPServerGVK, s.Name); err != nil && !meta.IsNoMatchError(err) {
+			return err
+		}
+		if err := r.deleteOwned(ctx, NetworkPolicyGVK, NetworkPolicyPrefix+s.Name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
 	logger := log.FromContext(ctx)
 	var models v1.ModelList
@@ -400,6 +440,10 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 	// Audit mode: the inputs of the audit fields besides the AccessRules, as this pass read them.
 	var inputs map[string]string
 	if mode == "audit" {
+		// Removals first: a Server that changed to a url or was refused loses its MCPServer and network policy whatever the reads below say.
+		if err := r.pruneServers(ctx, servers.Items, refusedServers, secretRefused, frontDoorRefused); err != nil {
+			return reconcile.Result{}, err
+		}
 		room, base, err := r.auditRoom(ctx)
 		if err != nil {
 			// The base of the access log is unreadable: the pass stops, but offboarding does not wait for it.
@@ -551,37 +595,8 @@ func (r *Reconciler) reconcileAll(ctx context.Context, _ reconcile.Request) (rec
 	// Deletions never wait for agentgateway: each one removes access or a restriction an admin already removed.
 	// urgent runs them before the steps and on every poll of the gate; they run once more after the steps.
 	r.deletions = func(ctx context.Context) error {
-		// Objects of refused Servers: no general prune exists, and owner references only collect on Server deletion.
-		for name := range refusedServers {
-			if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
-				return err
-			}
-		}
-		for name := range frontDoorRefused {
-			if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
-				return err
-			}
-		}
-		for name := range secretRefused {
-			if err := r.deleteGenerated(ctx, "AgentgatewayPolicy", "ambit-conn-"+name); err != nil {
-				return err
-			}
-		}
-		// An image Server that became a remote Server (url), or is refused: its MCPServer (and so its pods) and its network
-		// policy go (#834). The policy is the only way in to its pods, and the Server no longer runs from its image.
-		for _, s := range servers.Items {
-			_, refused := refusedServers[s.Name]
-			_, refusedSecret := secretRefused[s.Name]
-			if !refused && !refusedSecret && s.Spec.URL == "" {
-				continue
-			}
-			// An install without ToolHive has no MCPServer kind: then there is nothing to remove.
-			if err := r.deleteOwned(ctx, MCPServerGVK, s.Name); err != nil && !meta.IsNoMatchError(err) {
-				return err
-			}
-			if err := r.deleteOwned(ctx, NetworkPolicyGVK, NetworkPolicyPrefix+s.Name); err != nil {
-				return err
-			}
+		if err := r.pruneServers(ctx, servers.Items, refusedServers, secretRefused, frontDoorRefused); err != nil {
+			return err
 		}
 		if len(servers.Items) > 0 { // every Server refused, or none running: no shared backend (or policy) either
 			for _, o := range [][2]string{{"AgentgatewayBackend", MCPBackendName}, {"AgentgatewayPolicy", MCPBackendName + "-access"}} {

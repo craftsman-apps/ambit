@@ -38,6 +38,8 @@ The agents, the public front door, OAuth sign-in, the injection guard and the Se
 
 - `ambit-toolhive-secret-refs` refuses, for every requester in Ambit's namespaces, the fields of an `MCPServer` that name a
   Secret or another ToolHive object, and the creation of nine ToolHive kinds that Ambit does not use.
+  `ambit-toolhive-workload-secrets` refuses a workload that the ToolHive operator or an MCP server proxy writes with one of
+  Ambit's own Secrets.
 - `ambit-access-log-fence` stops every service account of the release namespace from writing the access-log base
   ConfigMap. `ambit-capture-state-writer` lets only the controller write the capture state ConfigMap, and
   `ambit-capture-keys-writer` covers the new capture client certificate.
@@ -96,13 +98,15 @@ your Helm values, and lists the sections of [Upgrading](docs/upgrading.md) that 
   these names has another owner, the `MCPServer` shows the phase `Failed` with the reason `ResourceNotOwned`: delete the
   object that is in the way. The proxy account of a server can no longer create objects or read pod logs and ConfigMaps.
   Check after the upgrade that no `MCPServer` is `Failed`. `helm rollback` to 0.8.0 works; apply the 0.8.0 ToolHive CRDs again first.
-- **New admission policy `ambit-toolhive-secret-refs`.** In Ambit's namespaces it refuses an `MCPServer` that sets
-  `spec.sessionStorage.passwordRef`, `spec.sessionStorage.tls.caCertSecretRef`,
+- **Two new admission policies for ToolHive objects.** In Ambit's namespaces, `ambit-toolhive-secret-refs` refuses an
+  `MCPServer` that sets `spec.sessionStorage.passwordRef`, `spec.sessionStorage.tls.caCertSecretRef`,
   `spec.resourceOverrides.proxyDeployment.imagePullSecrets`, `spec.oidcConfigRef`, `spec.externalAuthConfigRef`,
   `spec.authServerRef`, `spec.webhookConfigRef` or `spec.telemetryConfigRef`, and the creation of `EmbeddingServer`,
   `MCPExternalAuthConfig`, `MCPOIDCConfig`, `MCPRegistry`, `MCPRemoteProxy`, `MCPServerEntry`, `MCPTelemetryConfig`,
-  `MCPWebhookConfig` and `VirtualMCPServer`. Ambit uses none of them. An object of your own that already has them keeps
-  running, but its spec cannot change until you remove the field. Give an MCP server a Secret key through `spec.secrets`.
+  `MCPWebhookConfig` and `VirtualMCPServer`. `ambit-toolhive-workload-secrets` refuses a workload or service account that the
+  ToolHive operator or the proxy of an MCP server writes when it uses a Secret that Ambit uses itself. Ambit uses none
+  of these fields or kinds. An object of your own that already has them keeps running, but its spec cannot change until you
+  remove the field. Give an MCP server a Secret key through `spec.secrets`.
 - **A `Server` that takes an environment value from a Secret that Ambit uses itself stops** (`Ready` says `SecretRefused`;
   its pods and network policy are removed). Find them before the upgrade with the command in
   [Upgrading](docs/upgrading.md#to-the-release-with-network-policies-in-every-mode-081).
@@ -244,6 +248,9 @@ The release page also lists the SBOM of every CLI archive and of each image plat
 - Changed: the contracts check C8 (`test/contracts.sh`) asserts that a denied tool is answered `unknown resource` on a server the person may use and on one the person may not use. Issue #949 aims at one answer for an unknown server name, an unknown tool and a denied tool.
 - Build: the images and the CLI are built with Go 1.27.5 and `golang.org/x/net` v0.64.0 (were Go 1.27.4 and v0.63.0).
 - Changed: update ToolHive to 0.79.1. Apply the new CRDs first (`ambit upgrade` does). The ToolHive operator now makes the StatefulSet and the Services of an MCP server, and refuses to change one that another object owns (the `MCPServer` shows the phase `Failed`, reason `ResourceNotOwned`). The proxy account of an MCP server has a narrower Role: it can no longer read pod logs and ConfigMaps. The proxy pod of every image server restarts once, which ends its open MCP sessions.
+- Added: the admission policy `ambit-toolhive-workload-secrets` refuses a workload (Deployment, StatefulSet, Job, Pod and the like) or a service account that the ToolHive operator or the proxy of an MCP server writes in Ambit's namespaces when it uses a Secret that Ambit uses itself (an environment variable, `envFrom`, a Secret volume, a projected Secret source or an image pull Secret). Other Secrets and `spec.secrets` of an `MCPServer` are not affected.
+- Added: the admission policy `ambit-toolhive-secret-refs` refuses, in Ambit's namespaces, the fields of an `MCPServer` that name a Secret or refer to another ToolHive object (`spec.sessionStorage.passwordRef`, `spec.sessionStorage.tls.caCertSecretRef`, `spec.resourceOverrides.proxyDeployment.imagePullSecrets`, `spec.oidcConfigRef`, `spec.externalAuthConfigRef`, `spec.authServerRef`, `spec.webhookConfigRef`, `spec.telemetryConfigRef`) and the creation of the ToolHive kinds that Ambit does not use (`EmbeddingServer`, `MCPExternalAuthConfig`, `MCPOIDCConfig`, `MCPRegistry`, `MCPRemoteProxy`, `MCPServerEntry`, `MCPTelemetryConfig`, `MCPWebhookConfig`, `VirtualMCPServer`). Ambit does not set these fields or use these kinds. Objects made before the upgrade keep running and may change metadata only; an `MCPServer` takes Secret keys only through `spec.secrets`.
+- Fixed: the admission policy `ambit-mcpserver-pod-settings` no longer fails on an `MCPServer` without a `spec`.
 
 ## 0.8.0 (2026-12-12)
 

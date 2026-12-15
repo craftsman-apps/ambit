@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/craftsman-apps/ambit/internal/capture"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
@@ -19,6 +20,34 @@ type eraseStore struct {
 	bySubject map[string]uint64
 	steps     map[string]uint64
 	order     []string // what happened, in order
+	never     bool     // capture was never turned on: no audit table
+	failRows  error    // EraseSubject fails with it
+}
+
+func (e *eraseStore) Ready(context.Context) (bool, error) { return !e.never, nil }
+
+// EraseRecords reads the proofs the way the audit table does: the newest erase-started of each person, and whether an erased record is later.
+func (e *eraseStore) EraseRecords(context.Context) (map[string]ErasedPerson, error) {
+	out := map[string]ErasedPerson{}
+	finished := map[string]time.Time{}
+	for _, p := range e.proofs {
+		h := padHash(p.SubjectHash)
+		switch p.Action {
+		case ProofEraseStarted:
+			if cur, ok := out[h]; !ok || p.Time.After(cur.At) {
+				out[h] = ErasedPerson{SubjectHash: h, Actor: p.Actor, At: p.Time}
+			}
+		case ProofErased:
+			if p.Time.After(finished[h]) {
+				finished[h] = p.Time
+			}
+		}
+	}
+	for h, p := range out {
+		p.Unfinished = p.At.After(finished[h]) && h != noSubjectHash
+		out[h] = p
+	}
+	return out, nil
 }
 
 func (e *eraseStore) InsertProof(ctx context.Context, p CaptureProof) error {
@@ -27,6 +56,9 @@ func (e *eraseStore) InsertProof(ctx context.Context, p CaptureProof) error {
 }
 func (e *eraseStore) EraseSubject(_ context.Context, h string) (uint64, uint64, error) {
 	e.order = append(e.order, "rows")
+	if e.failRows != nil {
+		return 0, 0, e.failRows
+	}
 	n := e.bySubject[h]
 	delete(e.bySubject, h)
 	return n, 0, nil
@@ -108,6 +140,9 @@ func TestEraseDoesNothingWhenTheFirstRecordFails(t *testing.T) {
 	reader.Load(canceled())
 	if reader.Erased(hash) {
 		t.Fatal("the marker is set")
+	}
+	if left := noteLeft(t, keys); len(left) != 0 { // the note of an erasure that did not begin is removed again
+		t.Fatalf("notes: %v", left)
 	}
 }
 
@@ -195,5 +230,279 @@ func TestEraseWithoutCaptureStillErasesTheSessions(t *testing.T) {
 	}
 	if _, err := kube.CoreV1().ConfigMaps(testNS).Get(context.Background(), capture.PubKeysConfigMap, metav1.GetOptions{}); err == nil {
 		t.Fatal("a marker was written for a person that capture never saw")
+	}
+}
+
+// A clock that moves on at each call, so that a record written later is later (the tests do not wait).
+func steppingClock() func() time.Time {
+	t := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	return func() time.Time { t = t.Add(time.Second); return t }
+}
+
+// The writes of Erase, in order: (1) the note erasing.<hash> in the ConfigMap, (2) the record erase-started, (3) the mark erased.<hash>, (4) the
+// deletion of the rows, (5) the record erased. interrupt does the first n of them, as the console did before it stopped (#791). The record of
+// the step 6 (the note is removed) is the end of Erase.
+func interrupt(t *testing.T, e *CaptureErase, st *eraseStore, keys *CaptureKeys, hash string, n int) {
+	t.Helper()
+	ctx := context.Background()
+	if err := keys.MarkErasing(ctx, hash); err != nil {
+		t.Fatal(err)
+	}
+	if n >= 2 {
+		if err := e.record(ctx, CaptureProof{Time: e.Now().UTC(), Action: ProofEraseStarted, Actor: "sec.lead@corp.example", SubjectHash: hash, Reason: "Case 4411"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n >= 3 {
+		if err := keys.MarkErased(ctx, hash); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n >= 4 {
+		if _, _, err := st.EraseSubject(ctx, hash); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n >= 5 {
+		if err := e.record(ctx, CaptureProof{Time: e.Now().UTC(), Action: ProofErased, Actor: "sec.lead@corp.example", SubjectHash: hash, Reason: "Case 4411", RowsBefore: 4}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.order = nil
+}
+
+func countProofs(st *eraseStore, action string) (n int) {
+	for _, p := range st.proofs {
+		if p.Action == action {
+			n++
+		}
+	}
+	return
+}
+
+func noteLeft(t *testing.T, keys *CaptureKeys) []string {
+	t.Helper()
+	left, err := keys.ErasingMarks(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return left
+}
+
+// #791: a console that stopped after any one of the writes of an erasure finishes it at the next start, by the hash that its own note names:
+// the mark is set, the rows are gone, the note is removed, and there is one erased record (none is added when it was written already). A second
+// start repeats nothing.
+func TestResumeFinishesAnErasureStoppedAfterAnyWrite(t *testing.T) {
+	for n := 1; n <= 5; n++ {
+		e, st, keys, _ := eraseFixture(t)
+		e.Now = steppingClock()
+		hash, _ := keys.SubjectHash(context.Background(), "dev.042@corp.example")
+		st.bySubject[hash] = 4
+		interrupt(t, e, st, keys, hash, n)
+		before := countProofs(st, ProofErased)
+
+		got, err := e.Resume(context.Background())
+		want := 1
+		if n == 5 {
+			want = 0 // the erased record was written: only the note is removed
+		}
+		if err != nil || got != want {
+			t.Fatalf("stopped after write %d: %d %v", n, got, err)
+		}
+		reader := &capture.ConfigMapKeys{Client: keys.Kube, Namespace: testNS}
+		reader.Load(canceled())
+		if !reader.Erased(hash) && n < 5 {
+			t.Fatalf("stopped after write %d: the person is not marked", n)
+		}
+		if st.bySubject[hash] != 0 || len(noteLeft(t, keys)) != 0 {
+			t.Fatalf("stopped after write %d: rows %d, notes %v", n, st.bySubject[hash], noteLeft(t, keys))
+		}
+		if countProofs(st, ProofErased) != 1 || (n < 5 && before != 0) {
+			t.Fatalf("stopped after write %d: %d erased records", n, countProofs(st, ProofErased))
+		}
+		if n < 5 {
+			last := st.proofs[len(st.proofs)-1]
+			// The console signs in its own name: it never copies an admin or a case from a row it read.
+			if last.Action != ProofErased || last.SubjectHash != hash || last.Actor != "ambit-console" || last.Reason != "" || last.RowsAfter != 0 || last.Detail != ResumedDetail {
+				t.Fatalf("stopped after write %d: %+v", n, last)
+			}
+		}
+		st.order = nil
+		for i := 0; i < 2; i++ { // two more starts in a row
+			if got, err := e.Resume(context.Background()); err != nil || got != 0 {
+				t.Fatalf("stopped after write %d, restart %d: %d %v", n, i+2, got, err)
+			}
+		}
+		if len(st.order) != 0 || countProofs(st, ProofErased) != 1 {
+			t.Fatalf("stopped after write %d: a finished erasure was repeated: %v", n, st.order)
+		}
+	}
+}
+
+// A row in the audit table alone is not an erasure of the console: nothing is marked, deleted or proved, and the person is not listed (#791).
+func TestResumeIgnoresAnAuditRowWithoutTheConsolesNote(t *testing.T) {
+	e, st, keys, _ := eraseFixture(t)
+	e.Now = steppingClock()
+	hash, _ := keys.SubjectHash(context.Background(), "dev.042@corp.example")
+	st.bySubject[hash] = 4
+	if err := st.InsertProof(context.Background(), CaptureProof{Time: e.Now().UTC(), Action: ProofEraseStarted, Actor: "someone@corp.example", SubjectHash: hash, Reason: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	st.order = nil
+	if n, err := e.Resume(context.Background()); err != nil || n != 0 {
+		t.Fatalf("%d %v", n, err)
+	}
+	reader := &capture.ConfigMapKeys{Client: keys.Kube, Namespace: testNS}
+	reader.Load(canceled())
+	if reader.Erased(hash) || st.bySubject[hash] != 4 || len(st.order) != 0 || countProofs(st, ProofErased) != 0 {
+		t.Fatalf("a forged record had an effect: marked %v, rows %d, %v, %d erased records", reader.Erased(hash), st.bySubject[hash], st.order, countProofs(st, ProofErased))
+	}
+	if got, err := ErasedPeople(context.Background(), keys, st); err != nil || len(got) != 0 {
+		t.Fatalf("a forged record is listed: %+v %v", got, err)
+	}
+}
+
+// An erased record that exists means nothing is repeated: a whole erasure, then a start. The note is gone at the end of the erasure.
+func TestResumeLeavesAFinishedErasureAlone(t *testing.T) {
+	e, st, keys, _ := eraseFixture(t)
+	e.Now = steppingClock()
+	hash, _ := keys.SubjectHash(context.Background(), "dev.042@corp.example")
+	st.bySubject[hash] = 2
+	if _, err := e.Erase(context.Background(), "sec.lead@corp.example", "dev.042@corp.example", "Case 4411"); err != nil {
+		t.Fatal(err)
+	}
+	if left := noteLeft(t, keys); len(left) != 0 {
+		t.Fatalf("notes after a finished erasure: %v", left)
+	}
+	st.order = nil
+	if n, err := e.Resume(context.Background()); err != nil || n != 0 || len(st.order) != 0 {
+		t.Fatalf("%d %v %v", n, err, st.order)
+	}
+}
+
+// An erasure that failed in the middle (the admin saw the error) leaves the note, so that the next start finishes it.
+func TestAnErasureThatFailsLeavesTheNoteForTheNextStart(t *testing.T) {
+	e, st, keys, _ := eraseFixture(t)
+	e.Now = steppingClock()
+	hash, _ := keys.SubjectHash(context.Background(), "dev.042@corp.example")
+	st.bySubject[hash] = 3
+	st.failRows = errors.New("clickhouse is down")
+	if _, err := e.Erase(context.Background(), "sec.lead@corp.example", "dev.042@corp.example", "Case 4411"); err == nil {
+		t.Fatal("no error")
+	}
+	if left := noteLeft(t, keys); len(left) != 1 || left[0] != hash {
+		t.Fatalf("notes: %v", left)
+	}
+	people, _ := ErasedPeople(context.Background(), keys, st)
+	if len(people) != 1 || !people[0].Unfinished || people[0].Actor != "sec.lead@corp.example" {
+		t.Fatalf("%+v", people)
+	}
+	st.failRows = nil
+	if n, err := e.Resume(context.Background()); err != nil || n != 1 || st.bySubject[hash] != 0 {
+		t.Fatalf("%d %v rows %d", n, err, st.bySubject[hash])
+	}
+	if people, _ = ErasedPeople(context.Background(), keys, st); len(people) != 1 || people[0].Unfinished {
+		t.Fatalf("%+v", people)
+	}
+}
+
+// An erasure again after a finished one that stopped in the middle is unfinished again (the newest erase-started has no erased after it).
+func TestResumeFinishesASecondErasureOfTheSamePerson(t *testing.T) {
+	e, st, keys, _ := eraseFixture(t)
+	e.Now = steppingClock()
+	hash, _ := keys.SubjectHash(context.Background(), "dev.042@corp.example")
+	if _, err := e.Erase(context.Background(), "sec.lead@corp.example", "dev.042@corp.example", "Case 1"); err != nil {
+		t.Fatal(err)
+	}
+	interrupt(t, e, st, keys, hash, 2)
+	if n, err := e.Resume(context.Background()); err != nil || n != 1 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if countProofs(st, ProofErased) != 2 {
+		t.Fatalf("%d erased records", countProofs(st, ProofErased))
+	}
+}
+
+// Edges: nothing started; a person with no rows; capture never turned on; a failed deletion is reported and tried again.
+func TestResumeEdges(t *testing.T) {
+	ctx := context.Background()
+	e, st, keys, _ := eraseFixture(t)
+	e.Now = steppingClock()
+	if n, err := e.Resume(ctx); err != nil || n != 0 || len(st.order) != 0 { // empty
+		t.Fatalf("empty: %d %v %v", n, err, st.order)
+	}
+	hash, _ := keys.SubjectHash(ctx, "norows@corp.example")
+	interrupt(t, e, st, keys, hash, 2) // a person with no rows
+	if n, err := e.Resume(ctx); err != nil || n != 1 {
+		t.Fatalf("no rows: %d %v", n, err)
+	}
+	if last := st.proofs[len(st.proofs)-1]; last.Action != ProofErased || last.RowsBefore != 0 || last.RowsAfter != 0 {
+		t.Fatalf("%+v", last)
+	}
+
+	other, _ := keys.SubjectHash(ctx, "other@corp.example")
+	interrupt(t, e, st, keys, other, 2)
+	st.never = true
+	if n, err := e.Resume(ctx); err != nil || n != 0 || len(st.order) != 0 { // capture was never turned on: nothing to prove
+		t.Fatalf("never on: %d %v %v", n, err, st.order)
+	}
+	st.never = false
+	st.failRows = errors.New("clickhouse is down")
+	before := countProofs(st, ProofErased)
+	if n, err := e.Resume(ctx); err == nil || n != 0 || countProofs(st, ProofErased) != before || len(noteLeft(t, keys)) != 1 {
+		t.Fatalf("failed deletion: %d %v", n, err)
+	}
+	st.failRows = nil
+	if n, err := e.Resume(ctx); err != nil || n != 1 || len(noteLeft(t, keys)) != 0 {
+		t.Fatalf("%d %v", n, err)
+	}
+}
+
+// #794 (1): capture was never turned on: the route answers 409 with a plain reason, and nothing is written.
+func TestEraseRouteAnswers409WhenCaptureWasNeverOn(t *testing.T) {
+	e, st, _, _ := eraseFixture(t)
+	st.never = true
+	h, _, auth := catalogFixture(t)
+	_ = h
+	srv := NewServer(auth, testSPA, LoginOptions{}, &Catalog{Namespace: testNS, Erase: e})
+	r := do(t, srv, "POST", "/api/capture/erase", freshAdmin(auth), map[string]string{"email": "dev.042@corp.example", "reason": "Case 4411"})
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "Capture was never turned on") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	if len(st.order) != 0 {
+		t.Fatalf("something was written: %v", st.order)
+	}
+}
+
+// #794 (1): an error of the erasure reaches the admin with its own text.
+func TestEraseRoutePassesTheErasureError(t *testing.T) {
+	e, st, _, _ := eraseFixture(t)
+	st.failRows = errors.New("delete the rows of the person: the mutation was killed")
+	_, _, auth := catalogFixture(t)
+	srv := NewServer(auth, testSPA, LoginOptions{}, &Catalog{Namespace: testNS, Erase: e})
+	r := do(t, srv, "POST", "/api/capture/erase", freshAdmin(auth), map[string]string{"email": "dev.042@corp.example", "reason": "Case 4411"})
+	if r.Code != http.StatusInternalServerError || !strings.Contains(r.Body.String(), "the mutation was killed") || !strings.Contains(r.Body.String(), "Ask again") {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+}
+
+// #794 (3): the statements name the configured database.
+func TestEraseStatementsUseTheConfiguredDatabase(t *testing.T) {
+	for db, want := range map[string]string{"": "otel", "ambit_prod": "ambit_prod", "my-db": "`my-db`", "a`b": "`a\\`b`"} {
+		e, _, _, _ := eraseFixture(t)
+		e.Database = db
+		res, err := e.Erase(context.Background(), "admin@corp.example", "dev.042@corp.example", "Case 1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		joined := strings.Join(res.Statements, "\n")
+		for _, tbl := range []string{"otel_logs DELETE", "ambit_calls_daily_v3 DELETE"} {
+			if !strings.Contains(joined, "ALTER TABLE "+want+"."+tbl) {
+				t.Errorf("database %q: want %q in\n%s", db, want, joined)
+			}
+		}
+		if db != "" && db != "otel" && strings.Contains(joined, "otel.") {
+			t.Errorf("database %q: the statements still name otel:\n%s", db, joined)
+		}
 	}
 }

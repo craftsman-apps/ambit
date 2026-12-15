@@ -1,0 +1,36 @@
+{{- /*
+The control plane of agentgateway (the subchart's controller). Its xDS port (9978 by default) hands the configuration to the gateways, and the
+Ambit controller and console call it too, so only these pods may open it: the pods of a Gateway (they carry the label
+gateway.networking.k8s.io/gateway-name) in the release namespace and in each namespace of agentgateway.rbac.gatewayNamespaces (in every namespace
+when the list is empty), and the two Ambit pods. The metrics and health ports stay open, like the metrics and health ports of the other
+components. A network policy only adds a limit for the pods it selects; the pods are the controller's (the subchart's labels: agentgateway:
+agentgateway and its chart name, which nameOverride changes).
+*/ -}}
+{{- $agw := .Values.agentgateway | default dict }}
+{{- $ports := (($agw.controller | default dict).service | default dict).ports | default dict }}
+{{- $gwNs := (($agw.rbac | default dict).gatewayNamespaces | default list) | toStrings }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ambit-agentgateway-controller
+spec:
+  podSelector:
+    matchLabels: { agentgateway: agentgateway, app.kubernetes.io/name: {{ $agw.nameOverride | default "agentgateway" | trunc 63 | trimSuffix "-" | quote }} }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchExpressions: [{ key: gateway.networking.k8s.io/gateway-name, operator: Exists }] }
+{{- if not $gwNs }}
+        - namespaceSelector: {}
+          podSelector: { matchExpressions: [{ key: gateway.networking.k8s.io/gateway-name, operator: Exists }] }
+{{- end }}
+{{- range $gwNs }}
+{{- if ne . $.Release.Namespace }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ . | quote }} } }
+          podSelector: { matchExpressions: [{ key: gateway.networking.k8s.io/gateway-name, operator: Exists }] }
+{{- end }}
+{{- end }}
+        - podSelector: { matchLabels: { app.kubernetes.io/name: ambit-controller } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: ambit-console } }
+      ports: [{ port: {{ $ports.agwGrpc | default 9978 }} }]
+    - ports: [{ port: {{ $ports.metrics | default 9092 }} }, { port: {{ $ports.health | default 9093 }} }]

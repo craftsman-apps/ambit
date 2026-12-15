@@ -170,6 +170,9 @@ pass "4 ambit uninstall: no release left; CRDs and the AccessRule stay"
 if [[ -n ${CLI_PREVIOUS:-} ]]; then
   # Start from a cluster as a CLI_PREVIOUS user has it: the newer Ambit CRDs that step 4 kept go first.
   kubectl get crd -o name | grep 'ambitproject.dev$' | xargs kubectl delete --wait >/dev/null || fail "5 delete the kept Ambit CRDs"
+  # Gateway API v1.7.0 and newer ship an admission policy that refuses a downgrade of their CRDs: the older CRDs of CLI_PREVIOUS need it gone.
+  kubectl delete validatingadmissionpolicybinding safe-upgrades.gateway.networking.k8s.io validatingadmissionpolicy safe-upgrades.gateway.networking.k8s.io --ignore-not-found >/dev/null || fail "5 delete the Gateway API upgrade policy"
+  kubectl get crd -o name | grep 'gateway.networking.k8s.io$' | xargs -r kubectl delete --wait >/dev/null || fail "5 delete the kept Gateway API CRDs"
   R=https://github.com/craftsman-apps/ambit/releases/download/v$CLI_PREVIOUS
   curl -fsSL "$R/crds.yaml" -o "$W/crds.yaml" && curl -fsSL "$R/quickstart.yaml" -o "$W/quickstart-prev.yaml" || fail "5 download v$CLI_PREVIOUS"
   kubectl apply --server-side --force-conflicts -f "$W/crds.yaml" >/dev/null

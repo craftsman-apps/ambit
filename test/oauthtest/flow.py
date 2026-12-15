@@ -162,6 +162,8 @@ def sign_in(b, client_id, user, challenge=None, state=None, resource=(RES,), tic
     if host == AUTH and urllib.parse.urlparse(url).path == "/consent":
         if not consent:
             return "consent", (st, body, url, v, state)
+        if st != 200:  # the consent page itself failed (for example 503): its answer, not the one of a form without its fields
+            return "page", (st, body, url)
         form = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', body))
         form["action"] = "allow"
         data = list(form.items()) + [("server", t) for t in tick] + [("connection", c) for c in connections]
@@ -196,6 +198,15 @@ def jwt_claims(tok):
 
 
 def exchange(client_id, res):
+    """The code of a sign-in for tokens. A sign-in that returned no code (an error page with its status and body, or an error
+    for the platform) ends the checks with a FAIL line that shows what it returned: the checks after it need the tokens (#891)."""
+    if not isinstance(res, dict) or "code" not in res:
+        at = sys._getframe(1)
+        shown = {k: v for k, v in res.items() if k != "_verifier"} if isinstance(res, dict) else res  # never the PKCE verifier
+        check(f"sign-in at {os.path.basename(at.f_code.co_filename)} line {at.f_lineno} returned no code", False, str(shown)[:1000])
+        e2efail.report(fails)
+        print("FAILED: " + ", ".join(fails), flush=True)
+        sys.exit(1)
     return token(client_id, grant_type="authorization_code", code=res["code"], redirect_uri=REDIRECT, code_verifier=res["_verifier"], resource=RES)
 
 
@@ -230,6 +241,11 @@ def wait(fn, secs=30, every=1.0):
         except Exception: pass
         time.sleep(every)
     return False
+
+
+def steady():
+    """ambit-auth answers through the Gateway five times in a row (one 200 can come from the one pod that is back)."""
+    return all(Browser().req("GET", base_url("/.well-known/oauth-authorization-server"))[0] == 200 or time.sleep(1) for _ in range(5))
 
 
 def limits_only():
@@ -366,6 +382,44 @@ sc, _ = token(CID, grant_type="authorization_code", code=q1["code"][0], redirect
 check("4 a code is used once", sc in (400, 401), sc)
 sd, _ = token(CID2, grant_type="authorization_code", code=q2["code"][0], redirect_uri=REDIRECT2, code_verifier=v1, resource=RES)
 check("4 a code with another verifier is refused", sd in (400, 401), sd)
+# 4b · two sign-ins of the SAME platform in one browser. Hydra names its CSRF cookie after the client, so the second sign-in replaced the
+#      first one's cookie and the first failed with request_forbidden; Ambit keeps one cookie per sign-in. Steps interleaved: A and B sign
+#      in at the identity provider, then B consents, then A.
+def hydra_csrf(bro): return [n for n in bro.cookie_names() if n.startswith("ory_hydra_login_csrf") or n.startswith("ory_hydra_consent_csrf")]
+def to_consent(bro, body, url, user):
+    st, h, body, url = idp_pick(bro, body, url, user); return st, body, url
+def allow(bro, body, tick):
+    form = dict(re.findall(r'name="(challenge|csrf)" value="([^"]*)"', body)); form["action"] = "allow"
+    data = list(form.items()) + [("server", t) for t in tick]
+    st, h, body = bro.req("POST", base_url("/consent"), urllib.parse.urlencode(data).encode(), {"Origin": ISS, "Content-Type": "application/x-www-form-urlencoded"})
+    if "Location" not in h:
+        return {"_answer": [str(st), body[:300]]}
+    st, h, body, url = bro.follow(urllib.parse.urljoin(base_url("/consent"), h["Location"]))
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+    return q if "code" in q else {**q, "_answer": [str(st), url, body[:300]]}
+bs = Browser()
+va, ca_ = pkce(); vbb, cbb = pkce()
+stA, _, bodyA, urlA = bs.follow(authorize_url(CID, ca_, "state-first", REDIRECT))
+stB, _, bodyB, urlB = bs.follow(authorize_url(CID, cbb, "state-second", REDIRECT))
+check("4b two pending sign-ins of one platform have a Hydra CSRF cookie each", len(hydra_csrf(bs)) == 2, (bs.cookie_names(), stA, urlA, bodyA[:200], stB, urlB, bodyB[:200]))
+sA, pageA, uA = to_consent(bs, bodyA, urlA, "alice")
+sB, pageB, uB = to_consent(bs, bodyB, urlB, "alice")
+check("4b same platform: both sign-ins reach their consent page", urllib.parse.urlparse(uA).path == "/consent" and urllib.parse.urlparse(uB).path == "/consent" and sA == sB == 200,
+      (sA, uA, pageA[:300], sB, uB, pageB[:300]))
+qB = allow(bs, pageB, ())
+qA = allow(bs, pageA, ("time",))
+check("4b same platform: both finish with their own state (no request_forbidden)", qA.get("state") == ["state-first"] and "code" in qA and qB.get("state") == ["state-second"] and "code" in qB, (qA, qB))
+if "code" in qA and "code" in qB:
+    s1, t1 = token(CID, grant_type="authorization_code", code=qA["code"][0], redirect_uri=REDIRECT, code_verifier=va, resource=RES)
+    s2, t2 = token(CID, grant_type="authorization_code", code=qB["code"][0], redirect_uri=REDIRECT, code_verifier=vbb, resource=RES)
+    check("4b same platform: each code works with its own verifier, with the scope of its own consent", s1 == 200 and s2 == 200
+          and jwt_claims(t1["access_token"])["ambit_scope"] == ["time"] and jwt_claims(t2["access_token"])["ambit_scope"] == [], (s1, s2))
+check("4b the used CSRF cookies are gone from the browser", hydra_csrf(bs) == [], bs.cookie_names())
+# an abandoned sign-in (left at the identity provider's page) does not disturb the next one of the same platform
+ab = Browser()
+begin(ab, CID, pkce()[1], "state-abandoned", REDIRECT)
+kind, det = sign_in(ab, CID, "alice", state="state-after")
+check("4b a sign-in that was abandoned does not break the next one of the same platform", kind == "code" and det.get("state") == "state-after", (kind, det))
 
 # ======================================================================================================================
 # 5 · the sign-in at the identity provider: what is refused
@@ -521,7 +575,6 @@ if not os.environ.get("NO_RESTART"):
     kube("rollout", "restart", "deploy/ambit-valkey"); kube("rollout", "status", "deploy/ambit-valkey", "--timeout=180s")
     # the ratelimit service answers 400 until it reconnects to Valkey (docs/front-door.md), and the Gateway passes that on: restart it as check 19 does
     kube("rollout", "restart", "deploy/ambit-ratelimit"); kube("rollout", "status", "deploy/ambit-ratelimit", "--timeout=180s")
-    steady = lambda: all(Browser().req("GET", base_url("/.well-known/oauth-authorization-server"))[0] == 200 or time.sleep(1) for _ in range(5))
     check("7 Valkey restarted (a new pod), and ambit-auth answers again", before != "" and wait(lambda: vpods() not in ("", before) and " " not in vpods()
           and kube("get", "deploy", "ambit-auth", "-o", "jsonpath={.status.readyReplicas}") == "2"
           and steady(), 180), (before, vpods()))
@@ -603,12 +656,21 @@ if os.environ.get("NO_RESTART"):
 time.sleep(1)
 bro = Browser()
 st_, h_, body_, url_ = bro.follow(authorize_url(CID, pkce()[1], "state-restart"))
+# 9b: a second sign-in of the same platform is open too (Hydra's CSRF cookies are per sign-in, in the browser: nothing in the pods)
+body9b, url9b = begin(bro, CID, pkce()[1], "state-restart-b", REDIRECT)
 kube("delete", "pod", "-l", "app.kubernetes.io/name=ambit-auth", "--wait=true")
 kube("rollout", "status", "deploy/ambit-auth", "--timeout=180s")
-wait(lambda: Browser().req("GET", base_url("/.well-known/oauth-authorization-server"))[0] == 200, 60)
+# Both new pods Ready and five answers in a row through the Gateway: one 200 can come from the first pod while the Gateway still sends
+# some requests to an address that is not ready (#681).
+check("9 ambit-auth is back: 2 ready pods and five answers in a row", wait(lambda: kube("get", "deploy", "ambit-auth", "-o", "jsonpath={.status.readyReplicas}") == "2" and steady(), 180),
+      kube("get", "deploy", "ambit-auth", "-o", "jsonpath={.status.readyReplicas}"))
 fin = idp_pick(bro, body_, url_, "alice")
 st, h, body, url = fin
-check("9 the sign-in that was open during the restart of both ambit-auth pods reaches the consent page", urllib.parse.urlparse(url).path == "/consent" and st == 200, (st, url))
+# On a failure the answer's body says who answered: the Gateway (no ready pod) or ambit-auth ("Consent is not available now").
+check("9 the sign-in that was open during the restart of both ambit-auth pods reaches the consent page", urllib.parse.urlparse(url).path == "/consent" and st == 200,
+      (st, url, h.get("Server"), body[:300]))
+q9b = finish(bro, body9b, url9b, "alice", ())
+check("9b a second sign-in of the same platform, open during the restart, finishes after it", q9b.get("state") == ["state-restart-b"] and "code" in q9b, q9b)
 
 print()
 e2efail.report(fails)

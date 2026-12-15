@@ -79,8 +79,29 @@ func (k KubeWindows) Active() ([]v1.CaptureWindow, map[string]string) {
 type ConfigMapKeys struct {
 	Client    kubernetes.Interface
 	Namespace string
+	Now       func() time.Time // nil: time.Now
 	snap      atomic.Pointer[keySnapshot]
+	lastOK    atomic.Pointer[time.Time] // the start of the last successful read, with its monotonic reading (a step of the wall clock must not make old keys look new); nil: never
 	once      sync.Once
+}
+
+// KeysMaxAge is how old the last successful read of the public keys may be before the receiver stores nothing. An erasure marker is
+// written to the ConfigMap by the console, which then waits 45 seconds before it counts the erasure as done: that wait is a guarantee
+// only while every receiver reads the ConfigMap at least every 5 seconds, or stops writing.
+const KeysMaxAge = 20 * time.Second
+
+// now is time.Now(), which carries a monotonic reading: Sub then ignores steps of the wall clock. A test clock has none.
+func (c *ConfigMapKeys) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+// Fresh says that the last successful read of the ConfigMap is not older than KeysMaxAge. It is false before the first read.
+func (c *ConfigMapKeys) Fresh() bool {
+	last := c.lastOK.Load()
+	return last != nil && c.now().Sub(*last) <= KeysMaxAge
 }
 
 type keySnapshot struct {
@@ -108,12 +129,14 @@ func (c *ConfigMapKeys) Run(ctx context.Context, every time.Duration) {
 func (c *ConfigMapKeys) Load(ctx context.Context) { c.refresh(ctx) }
 
 func (c *ConfigMapKeys) refresh(ctx context.Context) {
+	started := c.now() // the keys are as old as the start of the read: a slow answer does not make an old copy new
 	cm, err := c.Client.CoreV1().ConfigMaps(c.Namespace).Get(ctx, PubKeysConfigMap, metav1.GetOptions{})
 	if err != nil {
-		slog.Warn("capture: cannot read the public keys; the last ones are kept", "err", err)
+		slog.Warn("capture: cannot read the public keys; the last ones are kept, and nothing is stored when they are older than 20 seconds", "err", err)
 		return
 	}
 	c.snap.Store(parseKeys(cm))
+	c.lastOK.Store(&started)
 }
 
 func parseKeys(cm *corev1.ConfigMap) *keySnapshot {

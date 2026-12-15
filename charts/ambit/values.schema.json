@@ -2,6 +2,18 @@
   "$schema": "https://json-schema.org/draft-07/schema#",
   "type": "object",
   "properties": {
+    "mcp": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "connections": {
+      "type": "object",
+      "properties": {
+        "podSecurityLevel": { "enum": ["privileged", "baseline", "restricted"] }
+      }
+    },
     "capture": {
       "type": "object",
       "additionalProperties": false,

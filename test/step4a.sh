@@ -138,12 +138,20 @@ AL=$(token user01); : > "$W/probes"
 ( set +e  # one timed-out curl must not end the probe loop (set -e is inherited)
   while :; do
     t0=$(perl -MTime::HiRes=time -e 'printf "%d", time*1000')
-    c=$(command curl -s -m 30 -D "$W/ph" -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $AL" -H 'Content-Type: application/json' \
-      -H 'Accept: application/json, text/event-stream' \
-      -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"r16","version":"1"}}}' "$MCP")
-    sid=$(awk 'tolower($1)=="mcp-session-id:"{print $2}' "$W/ph" | tr -d '\r'); r=fail
-    if [[ "$c" == 200 && -n "$sid" ]] && command curl -s -m 30 -H "Authorization: Bearer $AL" -H "Mcp-Session-Id: $sid" -H 'Content-Type: application/json' \
-      -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' "$MCP" | grep -q get_current_time; then r=ok; fi
+    # agentgateway v1.8 ends a session ("session not found", HTTP 404 on the next request) when the targets of its backend change, as this check does on
+    # purpose; the MCP specification says the client then starts a new session. A probe does the same, once: a session that was in flight at that moment is not a failure.
+    for _ in 1 2; do
+      c=$(command curl -s -m 30 -D "$W/ph" -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $AL" -H 'Content-Type: application/json' \
+        -H 'Accept: application/json, text/event-stream' \
+        -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"r16","version":"1"}}}' "$MCP")
+      sid=$(awk 'tolower($1)=="mcp-session-id:"{print $2}' "$W/ph" | tr -d '\r'); r=fail; body=""
+      if [[ "$c" == 200 && -n "$sid" ]]; then
+        body=$(command curl -s -m 30 -H "Authorization: Bearer $AL" -H "Mcp-Session-Id: $sid" -H 'Content-Type: application/json' \
+          -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' "$MCP")
+        grep -q get_current_time <<<"$body" && r=ok
+      fi
+      [[ "$r" == ok || "$body" != "session not found"* ]] && break
+    done
     echo "$c $r $(( $(perl -MTime::HiRes=time -e 'printf "%d", time*1000') - t0 ))" >> "$W/probes"
   done ) & probes=$!
 kubectl -n "$NS" delete "servers.$G" everything >/dev/null

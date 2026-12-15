@@ -34,7 +34,11 @@ func maskText(ctx context.Context, m Masker, s string) (string, int, error) {
 	if ok {
 		return out, n, nil
 	}
-	return m.Mask(ctx, unescapeText(s))
+	u, err := unescapeAll(s)
+	if err != nil {
+		return "", 0, err
+	}
+	return m.Mask(ctx, u)
 }
 
 // maskJSON masks the strings and keys of the JSON text s. ok is false when s is not one complete JSON value.
@@ -51,9 +55,12 @@ func maskJSON(ctx context.Context, m Masker, s string, depth int) (out string, f
 	found = maskNamedFields(root)
 	var ws jsonwalk.Strings
 	ws.Walk(root, func(v any) { root = v }, false, true)
-	// A string that holds a JSON document is opened and masked inside; the rest is masked as it is.
+	// A string that holds a JSON document is opened and masked inside; the rest is masked as it is. A rest text that holds a JSON
+	// document that could not be opened (too deep, or not valid), or a JSON escape (\n, \t, \r, \", \uXXXX) that the decoder left because
+	// the text was written out twice, is masked with its escapes written out, so that a line break is a boundary for the patterns.
+	// If the masker finds nothing in the written-out text, the text stays as it was.
 	done := make([]bool, len(ws.Texts))
-	var rest []string
+	var rest, written []string
 	var restAt []int
 	for i, t := range ws.Texts {
 		if depth < maxInnerJSON && looksLikeJSON(t) {
@@ -68,22 +75,38 @@ func maskJSON(ctx context.Context, m Masker, s string, depth int) (out string, f
 				continue
 			}
 		}
-		if looksLikeJSON(t) { // a document that could not be opened (too deep, or not valid): its escapes are written out for the patterns
-			t = unescapeText(t)
+		w, err := writeOut(t)
+		if err != nil {
+			return "", 0, false, err
 		}
-		rest, restAt = append(rest, t), append(restAt, i)
+		rest, written, restAt = append(rest, t), append(written, w), append(restAt, i)
 	}
-	all := append(rest, ws.Keys...)
+	keys := make([]string, len(ws.Keys))
+	for j, k := range ws.Keys {
+		w, err := writeOut(k)
+		if err != nil {
+			return "", 0, false, err
+		}
+		keys[j] = w
+	}
+	all := append(append([]string{}, written...), keys...)
 	masked, n, err := maskAll(ctx, m, all)
 	if err != nil {
 		return "", 0, false, err
 	}
 	found += n
 	for j, i := range restAt {
+		if masked[j] == written[j] && written[j] != rest[j] {
+			continue // nothing found in the written-out text: the text stays as it was
+		}
 		ws.Set[i](masked[j])
 	}
 	for j, rename := range ws.Renames {
-		if !rename(masked[len(rest)+j]) {
+		k := masked[len(rest)+j]
+		if k == keys[j] && keys[j] != ws.Keys[j] {
+			k = ws.Keys[j]
+		}
+		if !rename(k) {
 			return "", 0, false, errKeysCollide // two keys mask to the same text: store nothing
 		}
 	}
@@ -105,6 +128,45 @@ func maskJSON(ctx context.Context, m Masker, s string, depth int) (out string, f
 }
 
 var errKeysCollide = errors.New("two keys mask to the same text")
+
+// writeOut is the text a masker sees for a decoded string or key: a JSON document that is not opened, and a text that holds a JSON escape,
+// have their escapes written out (see unescapeAll). Any other text is returned as it is.
+func writeOut(s string) (string, error) {
+	if looksLikeJSON(s) || hasEscape(s) {
+		return unescapeAll(s)
+	}
+	return s, nil
+}
+
+// jsonEscape is a JSON escape: \n \t \r \" \/ \b \f, or \u and four hexadecimal digits. A text that holds one after the decoder has run is
+// written out twice (a log line that a tool returns as a JSON string): a pattern that starts at a word boundary misses a value that follows
+// one of these (\n, \u000a) and a quoted value (\"password\": \"x\").
+var jsonEscape = regexp.MustCompile(`\\(?:[ntr"/bf]|u[0-9a-fA-F]{4})`)
+
+// hasEscape says whether s holds a JSON escape.
+func hasEscape(s string) bool { return jsonEscape.MatchString(s) }
+
+// maxUnescapeRounds is how many times unescapeAll writes out the escapes of a text. Each level of a document inside a string doubles its
+// backslashes, so a text that needs more than this many rounds is not a document anyone wrote by hand.
+const maxUnescapeRounds = 32
+
+var errTooManyEscapes = errors.New("a text with too many levels of escapes")
+
+// unescapeAll writes the escapes out (unescapeText) until the text does not change: a document that sits deeper than maxInnerJSON, or a
+// text that was written out twice, has its line breaks as \\n or \\\\n, and one round leaves a \n behind. A text that still changes
+// after maxUnescapeRounds rounds is an error: nothing is stored of it (the same as a text that cannot be masked).
+func unescapeAll(s string) (string, error) {
+	for i := 0; ; i++ {
+		u := unescapeText(s)
+		if u == s {
+			return s, nil
+		}
+		if i == maxUnescapeRounds {
+			return "", errTooManyEscapes
+		}
+		s = u
+	}
+}
 
 func looksLikeJSON(s string) bool {
 	t := strings.TrimLeft(s, " \t\r\n")
@@ -205,6 +267,7 @@ func unescapeText(s string) string {
 		return s
 	}
 	var b strings.Builder
+	b.Grow(len(s))
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c != '\\' || i+1 >= len(s) {

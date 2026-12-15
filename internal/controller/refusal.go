@@ -133,8 +133,10 @@ func hostIs(h string) string {
 	if h == "" {
 		return "false"
 	}
-	// The host, alone or with a port: "llm.example.com.internal" is another host.
-	return "(request.host != null && (request.host == " + strconv.Quote(h) + " || request.host.startsWith(" + strconv.Quote(h+":") + ")))"
+	// The host, alone or with a port: "llm.example.com.internal" is another host. Host names are not case sensitive, and
+	// agentgateway v1.8 routes "LLM.example.com" to the same route as "llm.example.com": compare the lower case.
+	h = strings.ToLower(h)
+	return "(request.host != null && (request.host.lowerAscii() == " + strconv.Quote(h) + " || request.host.lowerAscii().startsWith(" + strconv.Quote(h+":") + ")))"
 }
 
 // mcpClauses is the rules part of an MCP access expression, "(<clauses>) && (<scope>)": the clauses alone.

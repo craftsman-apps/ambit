@@ -53,7 +53,8 @@ rules:
     verbs: [get, update]
 {{- if (.Values.capture | default dict).enabled }}
   # Capture: the state the controller publishes about the windows in force (which are in the gateway's filter, and why the others
-  # are not), shown on the window. Read only.
+  # are not), shown on the window. The console only reads it. Its RBAC cannot stop a write (the console's account may write
+  # ConfigMaps in the namespace, see "Personal API keys" below): the admission policy ambit-capture-state-writer does.
   - apiGroups: [""]
     resources: [configmaps]
     resourceNames: [ambit-capture-state]

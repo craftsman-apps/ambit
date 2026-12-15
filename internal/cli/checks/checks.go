@@ -62,7 +62,7 @@ var Catalogue = []Check{
 	{"P4", GroupProduction, p4Evidence}, {"P5", GroupProduction, p5Limits}, {"P6", GroupProduction, p6Valkey},
 	{"P7", GroupProduction, p7Protection}, {"P8", GroupProduction, p8Alerts}, {"P9", GroupProduction, p9Console},
 	{"P10", GroupProduction, p10Credentials}, {"P11", GroupProduction, p11AuditMode},
-	{"P12", GroupProduction, p12VerifiedEmail}, {"P13", GroupProduction, p13PodSecurity},
+	{"P12", GroupProduction, p12VerifiedEmail}, {"P13", GroupProduction, p13PodSecurity}, {"P14", GroupProduction, p14GatewayNamespaces},
 }
 
 // Run runs the checks of the given groups. A check that panics becomes an unknown result, so `ambit check`
@@ -76,6 +76,17 @@ func Run(ctx context.Context, e *Env, groups map[string]bool) []Result {
 		rs = append(rs, runOne(ctx, e, c))
 	}
 	return rs
+}
+
+// RunID runs the check with the given ID alone (ok is false when there is none): for a command that needs one check
+// outside its group, such as H10 before `ambit upgrade`.
+func RunID(ctx context.Context, e *Env, id string) (r Result, ok bool) {
+	for _, c := range Catalogue {
+		if c.ID == id {
+			return runOne(ctx, e, c), true
+		}
+	}
+	return Result{}, false
 }
 
 func runOne(ctx context.Context, e *Env, c Check) (r Result) {

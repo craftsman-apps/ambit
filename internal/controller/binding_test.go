@@ -54,3 +54,28 @@ func TestBindServersImageServerBoundToItsProxy(t *testing.T) {
 		t.Fatalf("broker path %q", got)
 	}
 }
+
+// A Model or a Connection that was made before the CRDs asked for the names ambit-llm-* and ambit-conn-* can name any Secret. The
+// reconciler gives those names to RefuseOwnSecrets (the CRDs of an envtest refuse such an object, so this is a unit test).
+func TestRefuseOwnSecretsTakesTheSecretsThatModelsAndConnectionsName(t *testing.T) {
+	models := []v1.Model{{Spec: v1.ModelSpec{CredentialsRef: &v1.SecretRef{Name: "openai-key"},
+		AdditionalEndpoints: []v1.ModelEndpoint{{CredentialsRef: &v1.SecretRef{Name: "openai-key-eu"}}}}}}
+	conns := []v1.Connection{{Spec: v1.ConnectionSpec{ClientSecretRef: v1.SecretRef{Name: "github-oauth"}}}}
+	named := func(name, secret string) v1.Server {
+		return v1.Server{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.ServerSpec{Image: "x@sha256:" + strings.Repeat("a", 64), Transport: "stdio",
+			Env: []v1.ServerEnv{{Name: "T", SecretKeyRef: &v1.SecretKeyRef{Name: secret, Key: "k"}}}}}
+	}
+	servers := []v1.Server{named("a", "openai-key"), named("b", "openai-key-eu"), named("c", "github-oauth"), named("d", "crm-token"), named("e", "ambit-customer-mcp")}
+	kept, refused := RefuseOwnSecrets(servers, v1.ReferencedSecrets(models, conns))
+	if len(kept) != 2 || kept[0].Name != "d" || kept[1].Name != "e" || len(refused) != 3 {
+		t.Fatalf("kept %v, refused %v", kept, refused)
+	}
+	for _, n := range []string{"a", "b", "c"} {
+		if c := refused[n]; c.Reason != ReasonSecretRefused || !strings.Contains(c.Message, "another name") {
+			t.Errorf("%s: %+v", n, c)
+		}
+	}
+	if _, refused := RefuseOwnSecrets(servers, nil); len(refused) != 0 {
+		t.Errorf("without the names of the objects, %v", refused)
+	}
+}

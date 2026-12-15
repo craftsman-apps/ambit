@@ -16,10 +16,10 @@ only (it never uses up the "mcp" limit of the same address), and costs the gatew
 "Rate limits"). */ -}}
 {{- define "ambit.frontdoor.bucket" -}}
 {{- if (.Values.oauth | default dict).enabled -}}
-{{- $auth := .Values.frontDoor.authHost -}}
-{{- $mcp := .Values.frontDoor.host -}}
-{{- $onAuth := printf "(request.host == %q || request.host.startsWith(%q))" $auth (printf "%s:" $auth) -}}
-{{- $onMcp := printf "(request.host == %q || request.host.startsWith(%q))" $mcp (printf "%s:" $mcp) -}}
+{{- $auth := .Values.frontDoor.authHost | lower -}}
+{{- $mcp := .Values.frontDoor.host | lower -}}
+{{- $onAuth := printf "(request.host.lowerAscii() == %q || request.host.lowerAscii().startsWith(%q))" $auth (printf "%s:" $auth) -}}
+{{- $onMcp := printf "(request.host.lowerAscii() == %q || request.host.lowerAscii().startsWith(%q))" $mcp (printf "%s:" $mcp) -}}
 {{ $onAuth }} ? (request.path == "/oauth2/token" || request.path == "/oauth2/revoke" ? "token" : request.path == "/register" ? "registration" : request.path.startsWith("/.well-known/") ? "discovery" : "signin") : {{ $onMcp }} && (request.path.startsWith("/.well-known/") || (request.path == "/mcp" && !("x-api-key" in request.headers) && !("authorization" in request.headers))) ? "discovery" : {{ $onMcp }} && request.path == "/mcp" && !("x-api-key" in request.headers) && "authorization" in request.headers && type(request.headers["authorization"]) == string && size(request.headers["authorization"]) <= 8192 && request.headers["authorization"].matches("^(?i:Bearer) eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*$") ? "bearer" : "mcp"
 {{- else -}}
 "mcp"

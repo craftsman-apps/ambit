@@ -1,6 +1,6 @@
 {{- $o := .Values.oauth | default dict }}
 {{- if $o.enabled }}
-{{- /* ambit-auth (experimental in 0.7.x, docs/oauth.md): the pages of the sign-in host, the registration of clients and
+{{- /* ambit-auth (experimental in 0.8.x, docs/oauth.md): the pages of the sign-in host, the registration of clients and
 Hydra's token hook. Stateless: a pending sign-in is in the person's browser, counters are in Valkey. No Secret is rendered. */ -}}
 {{- $fd := .Values.frontDoor }}
 {{- $si := $o.signIn | default dict }}
@@ -94,6 +94,7 @@ spec:
             - { name: AMBIT_OTLP_ENDPOINT, value: "ambit-otel-collector:4317" }
             {{- end }}
             - { name: AMBIT_AUTH_HYDRA_ADMIN, value: "http://ambit-hydra-admin:4445" }
+            - { name: AMBIT_AUTH_HYDRA_ADMIN_TOKEN_FILE, value: /var/run/ambit/hydra-admin/token }
             - { name: AMBIT_AUTH_HYDRA_PUBLIC, value: "http://ambit-hydra-public:4444" }
             - { name: AMBIT_AUTH_CONSOLE_URL, value: {{ $au.consoleURL | default "http://ambit-console:8085" | quote }} }
             - { name: AMBIT_AUTH_CONSOLE_TOKEN_FILE, value: /var/run/ambit/console/token }
@@ -141,6 +142,8 @@ spec:
           volumeMounts:
             # The pod's identity toward the console, for the console only (audience ambit-console).
             - { name: console-token, mountPath: /var/run/ambit/console, readOnly: true }
+            # The pod's identity toward Hydra's admin API (audience ambit-hydra-admin, checked by the proxy in Hydra's pods).
+            - { name: hydra-admin-token, mountPath: /var/run/ambit/hydra-admin, readOnly: true }
             {{- if and $valkey.address $valkey.tls (include "ambit.valkey.ca" .) }}
             - { name: valkey-ca, mountPath: /etc/ambit/valkey-ca, readOnly: true }
             {{- end }}
@@ -152,6 +155,10 @@ spec:
           projected:
             sources:
               - serviceAccountToken: { audience: ambit-console, expirationSeconds: 3600, path: token }
+        - name: hydra-admin-token
+          projected:
+            sources:
+              - serviceAccountToken: { audience: ambit-hydra-admin, expirationSeconds: 3600, path: token }
         {{- if and $valkey.address $valkey.tls (include "ambit.valkey.ca" .) }}
         - { name: valkey-ca, secret: { secretName: {{ include "ambit.valkey.ca" . | quote }}, items: [{ key: ca.crt, path: ca.crt }] } }
         {{- end }}
@@ -159,7 +166,8 @@ spec:
         - { name: idp-ca, secret: { secretName: {{ $si.caSecret | quote }}, items: [{ key: ca.crt, path: ca.crt }] } }
         {{- end }}
 ---
-# The console may check ambit-auth's token (TokenReview) and nothing more of the cluster's authentication API.
+# The console may check ambit-auth's token, and the proxy in Hydra's pods the tokens of ambit-auth and the console (TokenReview),
+# and nothing more of the cluster's authentication API.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata: { name: {{ .Release.Namespace }}-ambit-console-tokenreview }
@@ -172,7 +180,9 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata: { name: {{ .Release.Namespace }}-ambit-console-tokenreview }
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ .Release.Namespace }}-ambit-console-tokenreview }
-subjects: [{ kind: ServiceAccount, name: ambit-console, namespace: {{ .Release.Namespace }} }]
+subjects:
+  - { kind: ServiceAccount, name: ambit-console, namespace: {{ .Release.Namespace }} }
+  - { kind: ServiceAccount, name: ambit-hydra, namespace: {{ .Release.Namespace }} }
 ---
 # The console's internal API (port 8085) is for ambit-auth only. Its other ports have their own policies (ambit-console for 8080
 # and 8084, ambit-console-broker for 8082 and 8083). Policies add up: a port is open when any policy that selects the pod lists it.
@@ -251,10 +261,11 @@ apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata: { name: ambit-auth-public-headers }
 spec:
-  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-auth-app }]
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-auth-app }, { group: gateway.networking.k8s.io, kind: HTTPRoute, name: ambit-auth-hydra }]
   traffic:
     transformation:
       request:
         set: [{ name: x-ambit-client-address, value: "string(source.address)" }]
-        remove: [x-forwarded-for, x-real-ip, forwarded]
+        # baggage: Hydra and ambit-auth would read it (OpenTelemetry propagation) and nothing of Ambit sends it.
+        remove: [x-forwarded-for, x-real-ip, forwarded, baggage]
 {{- end }}

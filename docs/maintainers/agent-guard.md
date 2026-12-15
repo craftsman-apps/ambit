@@ -63,6 +63,10 @@ export KUBECONFIG=/tmp/w1/kubeconfig && kubectl config current-context && kubect
 A prefix works before the script, before `bash <script>`, after `env`, and before `sh -c '...'`:
 `KUBECONFIG=/tmp/w1/kubeconfig bash test/chart.sh`.
 
+The same prefix counts before a shell that reads a heredoc: in `KUBECONFIG=/tmp/w1/kubeconfig bash <<EOF`, every command in the
+heredoc has that `KUBECONFIG` (and `FOO=1 bash <<EOF` has none, `env -i bash <<EOF` does not inherit the session's). A heredoc
+that is only text (`cat <<EOF`, or `bash <<EOF` with `echo` lines) is allowed.
+
 `export` in one Bash call does not carry to the next call, so set `KUBECONFIG=...` in each command (or start the agent
 session with it set). The host ports 8080 and 8443 stay yours; a worker's own cluster uses other ports (for example
 `curl http://localhost:18080/`).

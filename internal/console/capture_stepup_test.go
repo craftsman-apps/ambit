@@ -214,3 +214,51 @@ func TestStepUpIsBoundToTheSessionAndItsRole(t *testing.T) {
 		}
 	})
 }
+
+// A token without auth_time (this install's own Dex): the fresh time is the start of the step-up, not the time of the callback. A step-up
+// that took 4 minutes then gives a sign-in that is 4 minutes old, and it is no longer fresh 1 minute later.
+func TestStepUpWithoutAuthTimeCountsFromItsStart(t *testing.T) {
+	s := newStepFix(t, true)
+	if r := signIn(t, s.ts, s.c, s.f, false); r.StatusCode != http.StatusFound {
+		t.Fatalf("sign-in: %d", r.StatusCode)
+	}
+	s.clock.add(StepUpWindow + time.Second)
+	q := s.begin("/settings/capture")
+	start := s.clock.Now()
+	s.clock.add(4 * time.Minute)
+	if r := s.callback(q); r.StatusCode != http.StatusFound {
+		t.Fatalf("callback: %d", r.StatusCode)
+	}
+	p, ok := testAuth.Sessions.Proof(s.session().ID)
+	if !ok || p.Fresh.Unix() != start.Unix() {
+		t.Fatalf("the fresh time is %v, the step-up started at %v", p.Fresh, start)
+	}
+	if !s.fresh() {
+		t.Fatal("a sign-in of 4 minutes ago is not fresh")
+	}
+	s.clock.add(time.Minute + 2*time.Second)
+	if s.fresh() {
+		t.Fatal("the proof counts from the callback: it is still fresh 5 minutes after the start")
+	}
+}
+
+// A token with auth_time keeps using it.
+func TestStepUpWithAuthTimeKeepsItsTime(t *testing.T) {
+	s := newStepFix(t, true)
+	if r := signIn(t, s.ts, s.c, s.f, false); r.StatusCode != http.StatusFound {
+		t.Fatalf("sign-in: %d", r.StatusCode)
+	}
+	s.clock.add(StepUpWindow + time.Second)
+	q := s.begin("/settings/capture")
+	s.clock.add(3 * time.Minute)
+	at := s.clock.Now().Add(-90 * time.Second).Unix()
+	s.f.mu.Lock()
+	s.f.claims = map[string]any{"auth_time": at}
+	s.f.mu.Unlock()
+	if r := s.callback(q); r.StatusCode != http.StatusFound {
+		t.Fatalf("callback: %d", r.StatusCode)
+	}
+	if p, ok := testAuth.Sessions.Proof(s.session().ID); !ok || p.Fresh.Unix() != at {
+		t.Fatalf("the fresh time is %v, auth_time is %v", p.Fresh, time.Unix(at, 0))
+	}
+}

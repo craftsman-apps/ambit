@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -30,6 +31,16 @@ type CaptureSettings struct {
 	MaxActive                          int
 	// MaxBytes is capture.maxBytesPerWindow: a window stops when it holds this much (sealed content, in bytes).
 	MaxBytes int64
+	// MaxItemBytes is capture.maxItemBytes (1Ki to 8Mi): the gateway cuts each text here. 0 means the default of 256Ki.
+	MaxItemBytes int64
+}
+
+// maxItemKB is the size at which a text is cut, in KB, for the start form.
+func (s CaptureSettings) maxItemKB() float64 {
+	if s.MaxItemBytes <= 0 {
+		return 256
+	}
+	return math.Round(float64(s.MaxItemBytes)/1024*100) / 100 // 1536 bytes are 1.5 KB
 }
 
 // CaptureWindows starts, stops and ends capture windows. The console is the only writer of a CaptureWindow and of its status
@@ -161,6 +172,9 @@ func (c *CaptureWindows) Start(ctx context.Context, req StartRequest) (*v1.Captu
 	id, wire, err := c.identityAndModels(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if why := capture.ModelScopeProblem(req.Scope.Models, wire); why != "" {
+		return nil, inputErr("%s", why)
 	}
 	if err := capture.Fits(live, w, id, wire, s.MaxActive); err != nil {
 		return nil, inputErr("The gateway cannot take this window together with the active ones: %s. Use fewer values, or wait for a window to end.", strings.TrimPrefix(err.Error(), capture.ErrNotIncluded.Error()+": "))

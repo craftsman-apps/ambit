@@ -56,11 +56,13 @@ in_queue() {
   [ "$out" = true ] || [ "$out" = false ] || return 1
   echo "$out"
 }
+errfile=$(mktemp) || { echo "ERROR: mktemp failed"; exit 1; }; trap 'rm -f "$errfile"' EXIT
 start=$SECONDS; errors=0; qerrors=0; unqueued=0
 while :; do
-  if ! pr=$(gh pr view "$number" --json "$fields" 2>&1) || ! jq -e . >/dev/null 2>&1 <<<"$pr"; then
+  # gh prints hints (a new release, a login notice) on stderr: keep stderr out of the JSON that jq reads.
+  if ! pr=$(gh pr view "$number" --json "$fields" 2>"$errfile") || ! jq -e . >/dev/null 2>&1 <<<"$pr"; then
     errors=$((errors + 1)); unqueued=0
-    [ "$errors" -lt 5 ] || { echo "ERROR #$number: gh failed 5 times in a row: $pr"; exit 1; }
+    [ "$errors" -lt 5 ] || { echo "ERROR #$number: gh failed 5 times in a row: $(cat "$errfile") $pr"; exit 1; }
   else
     errors=0
     # The rollup keeps the jobs of old runs (a run cancelled by a newer push, or by "ready for review"): of each

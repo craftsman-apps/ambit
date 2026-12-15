@@ -53,6 +53,9 @@ func NewServer(a *Auth, spa fs.FS, opts LoginOptions, catalog *Catalog) http.Han
 		http.ServeFileFS(w, r, spa, "index.html")
 	}
 
+	// The Gateway routes only the Dex paths that browsers and the CLI use. The other paths under /dex/ are not Dex's here and
+	// not the console's pages: 404, never the sign-in page and never an answer that looks like Dex's.
+	mux.HandleFunc("/dex/", http.NotFound)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	mux.HandleFunc("GET /auth/login", a.Login)
 	mux.HandleFunc("GET /auth/callback", a.Callback)

@@ -298,6 +298,24 @@ func TestUpgradeLinksFrom071To080NameTheSections(t *testing.T) {
 	}
 }
 
+// The 0.8.2 notes are printed when upgrading from 0.8.0, the agentgateway note among them, with the anchor the docs site makes.
+func TestUpgradeLinksFrom080To081NameTheSections(t *testing.T) {
+	got := upgradeLinks("0.8.0", "0.8.2")
+	if len(got) != 14 { // the line that introduces them, and the thirteen sections of 0.8.2
+		t.Fatalf("links = %q", got)
+	}
+	want := "To the release with agentgateway v1.8.1 and Gateway API v1.7.0 (0.8.2): https://ambitproject.dev/docs/upgrading#to-the-release-with-agentgateway-v181-and-gateway-api-v170-082"
+	if !strings.HasSuffix(got[2], want) {
+		t.Errorf("second link = %q, want it to end with %q", got[2], want)
+	}
+	if len(upgradeLinks("0.8.2", "0.8.2")) != 0 {
+		t.Errorf("a cluster that is on 0.8.2 already gets 0.8.2 notes: %q", upgradeLinks("0.8.2", "0.8.2"))
+	}
+	if len(upgradeLinks("0.7.1", "0.8.0")) != 6 {
+		t.Errorf("a target of 0.8.0 gets 0.8.2 notes: %q", upgradeLinks("0.7.1", "0.8.0"))
+	}
+}
+
 func TestUpgradeLinksNameEachVersionOnce(t *testing.T) {
 	got := upgradeLinks("0.4.0", "0.5.0")
 	if len(got) != 2 || !strings.HasSuffix(got[1], "service accounts (0.5.0): https://ambitproject.dev/docs/upgrading#to-the-release-with-service-accounts-050") {

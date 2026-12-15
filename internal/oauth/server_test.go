@@ -23,6 +23,11 @@ const (
 
 // ---- fakes: Hydra (the admin and public parts ambit-auth uses), the identity provider, the console
 
+type tokenCall struct {
+	Path, Query, Body string
+	Header            http.Header
+}
+
 type fakeHydra struct {
 	mu       sync.Mutex
 	logins   map[string]*LoginRequest
@@ -32,9 +37,17 @@ type fakeHydra struct {
 	rejected map[string]string         // challenge -> error code
 	clients  map[string]map[string]any
 	seq      int
-	authLoc  string // what the fake /oauth2/auth answers with as Location
-	failRejt bool   // a reject call fails (Hydra answers 500)
-	lastAuth string // the query of the last request to /oauth2/auth
+	authLoc  string   // what the fake /oauth2/auth answers with as Location
+	failRejt bool     // a reject call fails (Hydra answers 500)
+	lastAuth string   // the query of the last request to /oauth2/auth
+	authSet  []string // Set-Cookie headers of the next answers of /oauth2/auth (like Hydra's CSRF cookies)
+	authCook string   // the Cookie header of the last request to /oauth2/auth
+	// the token and revoke endpoints: how many calls reached Hydra, the last one, and the status that the next answers have (0: 200)
+	tokenCalls  int
+	lastToken   tokenCall
+	tokenStatus int
+	// the paths that the front passes on without a check (health, key set): the last call
+	lastPass tokenCall
 	// onAdd is told the ticket of every login and consent request that a test adds: newEnv opens it, as the front and the callback do for a real sign-in
 	onAdd func(ticket string)
 }
@@ -71,14 +84,38 @@ func (f *fakeHydra) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(v)
 	}
 	var body map[string]any
+	var raw []byte
 	if r.Body != nil {
-		b, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(b, &body)
+		raw, _ = io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
 	}
 	p := r.URL.Path
 	switch {
+	case (p == "/oauth2/token" || p == "/oauth2/revoke") && r.Method == "POST":
+		f.tokenCalls++
+		f.lastToken = tokenCall{Path: p, Query: r.URL.RawQuery, Body: string(raw), Header: r.Header.Clone()}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
+		switch {
+		case f.tokenStatus == 401:
+			w.Header().Set("WWW-Authenticate", `Basic realm="hydra"`)
+			reply(401, map[string]string{"error": "invalid_client"})
+		case f.tokenStatus != 0:
+			reply(f.tokenStatus, map[string]string{"error": "invalid_grant"})
+		case p == "/oauth2/revoke":
+			w.WriteHeader(200)
+		default:
+			reply(200, map[string]any{"access_token": "at", "token_type": "bearer", "expires_in": 900})
+		}
+	case p == "/health/ready" || p == "/health/alive" || p == "/.well-known/jwks.json":
+		f.lastPass = tokenCall{Path: p, Query: r.URL.RawQuery, Body: string(raw), Header: r.Header.Clone()}
+		reply(200, map[string]string{"status": "ok"})
 	case p == "/oauth2/auth":
 		f.lastAuth = r.URL.RawQuery
+		f.authCook = r.Header.Get("Cookie")
+		for _, c := range f.authSet {
+			w.Header().Add("Set-Cookie", c)
+		}
 		if f.authLoc != "" {
 			w.Header().Set("Location", f.authLoc)
 			w.WriteHeader(302)
@@ -531,6 +568,7 @@ func TestResourceChecks(t *testing.T) {
 		"redirect_uri twice":  func(v url.Values) { v.Add("redirect_uri", "https://claude.ai/cb") },
 		"request object":      func(v url.Values) { v.Set("request", "eyJ") },
 		"request_uri":         func(v url.Values) { v.Set("request_uri", "https://x/y") },
+		"id_token_hint":       func(v url.Values) { v.Set("id_token_hint", "eyJhbGciOiJSUzI1NiJ9.e30.x") },
 		"unknown scope":       func(v url.Values) { v.Set("scope", "mcp admin") },
 		"no client":           func(v url.Values) { v.Del("client_id") },
 	} {

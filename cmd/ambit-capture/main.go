@@ -54,6 +54,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	memoryMiB, err := strconv.Atoi(envOr("AMBIT_CAPTURE_MEMORY_LIMIT_MIB", strconv.Itoa(capture.DefaultMemoryLimitMiB)))
+	if err != nil || memoryMiB < 1 {
+		return fmt.Errorf("AMBIT_CAPTURE_MEMORY_LIMIT_MIB must be a number of MiB")
+	}
 	scheme := runtime.NewScheme()
 	_ = v1.AddToScheme(scheme)
 	cfg := ctrl.GetConfigOrDie()
@@ -91,6 +95,7 @@ func run() error {
 		Processor:         &capture.Processor{Masker: capture.Both{Personal: masker}, Keys: keys, MaxItem: int(maxItem)},
 		Sink:              sink,
 		MaxBytesPerWindow: maxWindow,
+		Limits:            capture.LimitsFor(memoryMiB),
 		Metrics:           capture.NewMetrics(reg),
 		Stored: func(window string) int64 {
 			active, _ := windows.Active()
@@ -164,7 +169,16 @@ func serverTLS() (credentials.TransportCredentials, error) {
 	if _, err := rc.GetCertificate(nil); err != nil {
 		return nil, fmt.Errorf("TLS certificate: %w", err)
 	}
-	return credentials.NewTLS(&tls.Config{GetCertificate: rc.GetCertificate, MinVersion: tls.VersionTLS12, NextProtos: []string{"h2"}}), nil
+	// The gateway must present a certificate from the CA of the console (#787): the CA is the ConfigMap ambit-capture-ca, mounted.
+	caFile := os.Getenv("AMBIT_CAPTURE_CLIENT_CA")
+	if caFile == "" {
+		return nil, fmt.Errorf("AMBIT_CAPTURE_CLIENT_CA is required: the receiver takes content from a client with a certificate only")
+	}
+	ca := &capture.ReloadingCA{File: caFile}
+	if _, err := ca.Pool(); err != nil {
+		return nil, fmt.Errorf("client CA: %w", err)
+	}
+	return credentials.NewTLS(capture.ServerTLSConfig(rc, ca)), nil
 }
 
 func clickhouse() (*capture.ClickHouse, error) {

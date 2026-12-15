@@ -76,8 +76,12 @@ jobs:
           .github/scripts/changed-files_test.sh
       - name: The agent guard hook refuses commands against the maintainer's own cluster, and does nothing without its marker
         run: test/agent-guard_test.sh
+      - name: The OTLP check of the evidence step tries again when kubectl run prints no answer, and shows the raw output
+        run: test/otlp-try_test.sh
       - name: The helm wrapper of the step scripts sets console.url and gateway.port on a cluster with its own host port
         run: test/lib-helm_test.sh
+      - name: The step scripts use a local OpenRouter key only with OPENROUTER_USE_KEY=1
+        run: test/lib-key_test.sh
       - name: The e2e matrix of a manual run can be limited to some parts
         run: .github/scripts/e2e-parts_test.sh
       - name: The Scoop and winget steps of the release skip, with exit 0, without their secrets
@@ -154,7 +158,7 @@ jobs:
         run: |
           set -o pipefail
           curl -sSf http://127.0.0.1:8123/ --data-binary 'CREATE DATABASE IF NOT EXISTS capture_counters_test'
-          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestAuditPeriodOfOneNanosecondAgainstClickHouse TestCaptureCountersOnClickHouse"
+          tests="TestAuditFiltersAgainstClickHouse TestAuditOutcomesAgainstClickHouse TestAuditRefusalReasonsAgainstClickHouse TestAuditPeriodOfOneNanosecondAgainstClickHouse TestCaptureCountersOnClickHouse TestCaptureStoreOnClickHouse TestCaptureEraseOnClickHouse TestCaptureDeleteRowsOverTheDropLimitOnClickHouse"
           go test -count=1 -v -run "^($(echo $tests | tr ' ' '|'))\$" ./internal/console | tee /tmp/clickhouse-tests.log
           for t in $tests; do grep -q -- "--- PASS: $t " /tmp/clickhouse-tests.log || { echo "::error::$t did not run or did not pass"; exit 1; }; done
       - name: Result compression saves tokens (offline tokenizer)
@@ -230,7 +234,8 @@ jobs:
           docker build -t ambit-whoami:dev -f test/whoami/Dockerfile .  # test-only MCP server (step 5)
           docker build -t ambit-tokenhash:dev -f test/tokenhash/Dockerfile .  # test-only MCP image server (step 5)
           docker build -t ambit-oauthtest:dev -f test/oauthtest/Dockerfile .  # test-only identity provider and console API (step oauth)
-          docker save ambit-console:dev ambit-whoami:dev ambit-tokenhash:dev ambit-oauthtest:dev | gzip > "$RUNNER_TEMP/images.tar.gz"
+          docker build -t ambit-stderrecho:dev -f test/stderrecho/Dockerfile .  # test-only stdio MCP server that writes its input to stderr (step stderr)
+          docker save ambit-console:dev ambit-whoami:dev ambit-tokenhash:dev ambit-oauthtest:dev ambit-stderrecho:dev | gzip > "$RUNNER_TEMP/images.tar.gz"
           mkdir -p "$RUNNER_TEMP/thirdparty/charts" && cp charts/ambit/charts/*.tgz "$RUNNER_TEMP/thirdparty/charts/"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -356,7 +361,7 @@ jobs:
       - name: Install Ambit on kind
         run: |
           gunzip -c "$RUNNER_TEMP/images.tar.gz" | docker load
-          kind load docker-image ambit-console:dev ambit-whoami:dev ambit-tokenhash:dev ambit-oauthtest:dev --name ambit
+          kind load docker-image ambit-console:dev ambit-whoami:dev ambit-tokenhash:dev ambit-oauthtest:dev ambit-stderrecho:dev --name ambit
           make kind-up install DEPS=
           df -h / | tail -1
       - name: OpenRouter key (optional repository secret; free models only)
@@ -366,6 +371,7 @@ jobs:
       - name: Acceptance tests (part ${{ matrix.part.name }})
         run: make test STEPS="${{ matrix.part.steps }}"
         env:
+          OPENROUTER_USE_KEY: "1"  # the repository secret above (free models only); a local run needs this variable to use a key file (#924)
           AMBIT_SKIP_ARGO: "1"  # step 12's Argo CD check needs the GitHub App of step 4c, which CI does not have
           # step 10's soak: samples 15 s apart (metrics-server refreshes every 15 s) from 90 s to about 150 s: 5 samples,
           # the growth check needs 4; 300 s locally.
@@ -407,6 +413,9 @@ jobs:
           kubectl get events -A --sort-by=.lastTimestamp > "$d/events.txt" 2>&1 || true
           kubectl -n ambit-system describe pods > "$d/describe-pods.txt" 2>&1 || true
           kubectl top pods -A > "$d/top-pods.txt" 2>&1 || true
+          # The cluster DNS: CoreDNS's own log, and the kind node's connection tracking counters (drops and failed inserts lose DNS answers; #888).
+          kubectl -n kube-system logs -l k8s-app=kube-dns --prefix --tail=1000 > "$d/log-coredns.txt" 2>&1 || true
+          docker exec ambit-control-plane sh -c 'cat /proc/sys/net/netfilter/nf_conntrack_count /proc/sys/net/netfilter/nf_conntrack_max /proc/net/stat/nf_conntrack' > "$d/conntrack.txt" 2>&1 || true
           cp "$RUNNER_TEMP/prepull.log" "$d/prepull.log" 2>/dev/null || true
           cat "$d/prepull.log" || true
           for pod in $(kubectl -n ambit-system get pods -o name 2>/dev/null); do
@@ -643,6 +652,18 @@ jobs:
           CLI_HTTPS_PORT: "8443"
           CLI_ARCHIVES: "${{ runner.temp }}/images.tar ${{ runner.temp }}/thirdparty/agentgateway.tar"
         run: test/cli-partial.sh
+      # Issue 781: the admission policies for token Secrets and for the notifications Secret, on a new kind cluster without
+      # Ambit (the scripts apply the policies of the chart's templates and test objects only, and refuse a cluster that has
+      # Ambit). The cluster has its own kubeconfig and name, so test/cli-partial.sh above is not affected.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: test/sa-token-secrets.sh and test/notify-secret.sh (admission policies on a cluster without Ambit)
+        run: |
+          export KUBECONFIG="$RUNNER_TEMP/policy.kubeconfig"
+          kind create cluster --name ambit-policy --wait 120s
+          trap 'kind delete cluster --name ambit-policy' EXIT
+          test/sa-token-secrets.sh
+          test/notify-secret.sh
 
   # The release configuration still builds: GoReleaser checks .goreleaser.yaml and builds every archive without
   # publishing; it writes no Homebrew file (the formula comes from scripts/homebrew, Task 17); the linux amd64

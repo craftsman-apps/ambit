@@ -336,3 +336,39 @@ func TestRefusalRecordsNoRequestContent(t *testing.T) {
 		}
 	}
 }
+
+// agentgateway v1.8 routes a host written in capital letters to the same route as the lower case name: the host test must be
+// true for both, and false for another name.
+func TestHostIsIgnoresCase(t *testing.T) {
+	env, err := cel.NewEnv(ext.Strings(), cel.Variable("request", cel.DynType))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		configured, host string
+		want             bool
+	}{
+		{"llm.example.com", "llm.example.com", true},
+		{"llm.example.com", "LLM.Example.COM", true},
+		{"llm.example.com", "LLM.example.com:8080", true},
+		{"LLM.example.com", "llm.example.com", true},
+		{"llm.example.com", "llm.example.com.internal", false},
+		{"llm.example.com", "mcp.example.com", false},
+	} {
+		ast, iss := env.Compile(hostIs(tc.configured))
+		if iss.Err() != nil {
+			t.Fatalf("%s: %v", tc.configured, iss.Err())
+		}
+		prg, err := env.Program(ast)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _, err := prg.Eval(map[string]any{"request": map[string]any{"host": tc.host}})
+		if err != nil {
+			t.Fatalf("%s vs %s: %v", tc.configured, tc.host, err)
+		}
+		if out.Value() != tc.want {
+			t.Errorf("hostIs(%q) for host %q = %v, want %v", tc.configured, tc.host, out.Value(), tc.want)
+		}
+	}
+}

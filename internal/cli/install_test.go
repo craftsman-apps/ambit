@@ -306,7 +306,7 @@ func TestInstallDependencyCRDRules(t *testing.T) {
 	r.ctrl = fakeCtrl(nil, gatewayCRD("gateways.gateway.networking.k8s.io", "v1.9.0"), gatewayCRD("httproutes.gateway.networking.k8s.io", "v1.2.0"))
 	r.tty, r.stdin = true, "y\nn\n"
 	code, s := r.run("install", "-f", r.path("values.yaml"))
-	if code != 1 || !strings.Contains(s, "left alone, newer on the cluster: gateways.gateway.networking.k8s.io (v1.9.0 on the cluster, v1.6.2 in ambit)") ||
+	if code != 1 || !strings.Contains(s, "left alone, newer on the cluster: gateways.gateway.networking.k8s.io (v1.9.0 on the cluster, v1.7.0 in ambit)") ||
 		!strings.Contains(s, "These 1 dependency CRDs exist and differ") || !strings.Contains(s, "  httproutes.gateway.networking.k8s.io") ||
 		!strings.Contains(s, "Update these 1 CRDs? [y/N]") || len(r.helm.applied) > 0 {
 		t.Fatalf("answer n: exit %d\n%s", code, s)
@@ -322,7 +322,7 @@ func TestInstallDependencyCRDRules(t *testing.T) {
 	}
 	var hr apiextensionsv1.CustomResourceDefinition
 	r.ctrl.Get(context.Background(), client.ObjectKey{Name: "httproutes.gateway.networking.k8s.io"}, &hr)
-	if hr.Annotations[gatewayBundleVersion] != "v1.6.2" {
+	if hr.Annotations[gatewayBundleVersion] != "v1.7.0" {
 		t.Fatalf("the older Gateway API CRD was not updated: %v", hr.Annotations)
 	}
 }

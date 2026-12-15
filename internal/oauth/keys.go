@@ -20,7 +20,7 @@ var SigningSets = []string{"hydra.jwt.access-token", "hydra.openid.id-token"}
 
 // KeyChecker keeps Hydra's signing sets at one key, through Hydra's admin API (the pod's own, 127.0.0.1).
 type KeyChecker struct {
-	Admin  string // for example http://127.0.0.1:4445
+	Admin  string // for example http://127.0.0.1:4446
 	Client *http.Client
 	Sets   []string
 	// Jitter is the longest wait before a missing set is created: two pods that see the same gap rarely create together.

@@ -14,7 +14,7 @@ description: Every command, flag and exit code of the ambit CLI, the checks of a
 |---|---|---|
 | `--kubeconfig <file>` | `$KUBECONFIG`, else `~/.kube/config` | kubeconfig file |
 | `--context <name>` | the current context | kubeconfig context |
-| `-n`, `--namespace <name>` | `ambit-system` | namespace of the Ambit releases |
+| `-n`, `--namespace <name>` | `ambit-system` | namespace of the Ambit releases. In another namespace, `ambit init`, `ambit install` and `ambit upgrade` also set `agentgateway.rbac.gatewayNamespaces` and `toolhive-operator.operator.rbac.allowedNamespaces` to `[<namespace>]` when your values (for `ambit upgrade`: the stored values and the files) do not set them, and say so. A list that your values set, also an empty one, stays as it is. In `ambit-system` the chart's defaults hold and nothing is added. |
 | `--yes` | off | do not ask for confirmation. Required without a terminal. |
 | `--output text\|json` | `text` | `json` only for `ambit check`, `ambit status` (also `ambit local status`), `ambit version` and `ambit key create`. Then stdout holds only the JSON; other lines go to stderr. A failure prints `{"error": {"what", "why", "next", "code"}}` on stdout, with `code` the exit code. |
 | `--no-color` | off | no colour. Colour is used only on a terminal, and never when `NO_COLOR` is set. |
@@ -278,6 +278,7 @@ Without flags it first prints the summary (see [ambit status](#ambit-status)), t
 | P11 | production | `access.mode` is `enforce` (audit-only mode is a warning, with the days since `modeSince`); with `--deep` in audit mode, it fails when a test call's audit record does not reach the store. A line under it counts the audit-mode call records of the last 24 hours with a missing or failed mark (a warning above 0). While a mode switch or rules change is not active, another line (a warning) names the object agentgateway rejected, the gateway's reason and the next step | values, `ambit-access-mode`, collector metrics; the line reads ClickHouse |
 | P12 | production | an AccessRule's `users` match verified emails only: a warning when `accessRules.usersRequireVerifiedEmail` is false | values |
 | P13 | production | the release namespace has a Pod Security level (`pod-security.kubernetes.io/enforce`); a warning when it has none or `privileged` | Namespace |
+| P14 | production | the agentgateway controller and the ToolHive operator write only in the namespaces that the values list: a warning when `agentgateway.rbac.gatewayNamespaces` is empty or not set (it happens after `helm upgrade --reuse-values` from a release before 0.8.0; the next step of the warning is the `helm upgrade --set` that fixes it), or, with `mcp.enabled`, when `toolhive-operator.operator.rbac.scope` is not `namespace`. Ambit's admission policies name the listed namespaces only | values |
 
 ### Permissions
 
@@ -291,7 +292,7 @@ Prints what this Ambit is and how it is set, on one screen. It is `ambit check -
 Cluster
   context prod-eu (https://1.2.3.4:6443), namespace ambit-system: reachable
 Versions
-  ambit CLI 0.8.0
+  ambit CLI 0.8.2
   installed: ambit 0.6.0, ambit-crds 0.6.0 (deployed)
   the cluster runs an older version than this CLI: run ambit upgrade
 Components: 7 of 8 ready
@@ -469,6 +470,8 @@ For a package manager it asks `Update the CLI? [y/N]` (`--yes` skips it; without
 | `--secret-file`, `--timeout`, `--chart-repo`, `--registry-config` | as for `ambit install` |
 
 Steps: the target and the question (`Upgrade Ambit 0.4.0 → 0.5.0 in context prod-eu (https://1.2.3.4:6443), namespace ambit-system`, the line `Your 3 settings are kept: limits.enabled, ...`, then `Upgrade? [y/N]`; the target is printed also with `--yes`), the preflight, the Secrets, the dependency CRDs (as for install: a newer Gateway API CRD is left alone, an existing CRD that differs is changed only after a question), `ambit-crds`, `ambit`, the wait and the production checks, with the exit codes of install. Before the question it lists the sections of [Upgrading](upgrading.md) for every release between the installed version and the new one. Upgrading to the installed version applies it again (a repair), and says so. It stops with exit 1 when Ambit is not installed in the namespace (`use ambit install`; when a cluster of `ambit local up` exists, the line says `ambit upgrade --local`), when Argo CD or another tool manages it, and when the installed chart is newer than the CLI (`use an ambit CLI of version X, or helm rollback`). The production checklist is skipped when `console.url` is under `localtest.me` (a local try), as in `ambit check`.
+
+**Servers that would not start (check H10).** Before the question, `ambit upgrade` runs check H10 (the same rule as `ambit check`) and names each `Server` that runs from an image, speaks `streamable-http` or `sse` and has a name that ends in `-proxy` or `-headless`, with the link to [the upgrade note](upgrading.md#servers-with-a-name-that-ends-in--proxy-or--headless). It prints nothing when every name is fine or there is no `Server`; when you may not list `Server`s, it prints a line that starts with `?` and says so. It only reads, also with `--dry-run`.
 
 **A local install.** `ambit upgrade --local` is the update command for a cluster that `ambit local up` made: it upgrades both charts, keeps your settings and leaves the model, the rule and your objects as they are. `ambit local up` creates and repairs such a cluster, and applies its quick-start values every time, so it resets a value that you changed; use `ambit upgrade --local` to upgrade. `--local` acts only on a cluster with both marks of `ambit local up`, a state file and a node label (the check of `ambit local down`); on another cluster it stops. On such a cluster a release left in `pending-install` or `pending-upgrade` by an earlier, stopped run is marked failed and upgraded without `--recover-pending` and without the 15-minute wait, as `ambit local up` does it: nobody else works on that cluster. `--local` takes the lock `<name>.lock` of `ambit local up` for the whole run, so a second `upgrade --local`, `local up` or `local down` for the same name stops at once (exit 1) instead of marking the first run's revision as failed. This recovery is available only there. Helm acts on the cluster of your kubeconfig and context: the Helm variables `HELM_KUBEAPISERVER`, `HELM_KUBETOKEN`, `HELM_KUBEASUSER`, `HELM_KUBEASGROUPS`, `HELM_KUBECAFILE`, `HELM_KUBETLS_SERVER_NAME` and `HELM_KUBEINSECURE_SKIP_TLS_VERIFY` are ignored.
 

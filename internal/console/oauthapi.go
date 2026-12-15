@@ -14,6 +14,7 @@ import (
 	v1 "github.com/craftsman-apps/ambit/api/v1alpha1"
 	"github.com/craftsman-apps/ambit/internal/controller"
 	"github.com/craftsman-apps/ambit/internal/identity"
+	"github.com/craftsman-apps/ambit/internal/oauth"
 	authnv1 "k8s.io/api/authentication/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -62,27 +63,9 @@ func reply(w http.ResponseWriter, code int, v any) {
 // guard lets a call through only for ambit-auth's own token. The API server decides (TokenReview); a token with another audience, another
 // service account or no valid signature is refused with 401.
 func (a *OAuthAPI) guard(h http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if tok == "" || tok == r.Header.Get("Authorization") || len(tok) > 16<<10 {
-			http.Error(w, "no token", http.StatusUnauthorized)
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer cancel()
-		tr := &authnv1.TokenReview{Spec: authnv1.TokenReviewSpec{Token: tok, Audiences: []string{a.Audience}}}
-		if err := a.Review.Create(ctx, tr); err != nil {
-			slog.Error("oauth api: token review failed", "err", err)
-			http.Error(w, "cannot check the token", http.StatusServiceUnavailable)
-			return
-		}
-		if !tr.Status.Authenticated || tr.Status.User.Username != a.Subject || !containsStr(tr.Status.Audiences, a.Audience) {
-			http.Error(w, "not allowed", http.StatusUnauthorized)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-		h(w, r)
-	}
+	g := oauth.ServiceAccountGuard{Audience: a.Audience, Subjects: []string{a.Subject},
+		Review: func(ctx context.Context, tr *authnv1.TokenReview) error { return a.Review.Create(ctx, tr) }}
+	return g.Wrap(h).ServeHTTP
 }
 
 func containsStr(l []string, s string) bool {

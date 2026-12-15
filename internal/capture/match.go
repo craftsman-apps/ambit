@@ -25,6 +25,11 @@ func Matches(w *v1.CaptureWindow, c Call, wire map[string]string) bool {
 	case len(s.Servers) > 0:
 		return c.Server != "" && slices.Contains(s.Servers, c.Server)
 	case len(s.Models) > 0:
+		// The controller leaves out a window whose model scope is not safe (see ModelScopeProblem); the receiver does the same, so that a call
+		// that another window exports is not also stored here.
+		if ModelScopeProblem(s.Models, wire) != "" {
+			return false
+		}
 		return c.Model != "" && slices.ContainsFunc(s.Models, func(m string) bool { return wire[m] == c.Model })
 	}
 	return false

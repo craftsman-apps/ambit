@@ -5,6 +5,9 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -85,5 +89,74 @@ func TestKubeWindowsReturnsActiveAndJustEndedWindows(t *testing.T) {
 	}
 	if len(got) != 2 || !names["w1"] || !names["w4"] || wire["gpt-main"] != "openai/gpt-5" {
 		t.Fatalf("windows %v, wire %v", names, wire)
+	}
+}
+
+// The receiver stores nothing when the last successful read of the public keys is older than KeysMaxAge, so that the erasure wait of the
+// console is a guarantee. The first successful read makes it work again.
+func TestConfigMapKeysAreFreshOnlyAfterARecentRead(t *testing.T) {
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: PubKeysConfigMap, Namespace: "ambit-system"}, Data: map[string]string{
+		"salt": base64.StdEncoding.EncodeToString([]byte("salty")),
+	}}
+	cs := fake.NewSimpleClientset(cm)
+	var failing atomic.Bool
+	cs.PrependReactor("get", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+		if failing.Load() {
+			return true, nil, errors.New("the API server does not answer")
+		}
+		return false, nil, nil
+	})
+	now := t0
+	c := &ConfigMapKeys{Client: cs, Namespace: "ambit-system", Now: func() time.Time { return now }}
+	ctx := context.Background()
+	if c.Fresh() {
+		t.Fatal("fresh before the first read")
+	}
+	c.Load(ctx)
+	if !c.Fresh() {
+		t.Fatal("not fresh right after a read")
+	}
+	failing.Store(true)
+	now = t0.Add(KeysMaxAge) // exactly 20 seconds: still fresh
+	c.refresh(ctx)
+	if !c.Fresh() {
+		t.Fatal("not fresh at exactly 20 seconds")
+	}
+	now = t0.Add(KeysMaxAge + time.Second)
+	c.refresh(ctx)
+	if c.Fresh() {
+		t.Fatal("fresh 21 seconds after the last read, with the reads failing")
+	}
+	if string(c.Salt()) != "salty" {
+		t.Error("the last keys must be kept, only not trusted for writes")
+	}
+	failing.Store(false)
+	c.refresh(ctx)
+	if !c.Fresh() {
+		t.Fatal("the first successful read did not make the keys fresh")
+	}
+}
+
+// A receiver whose first read failed has no keys at all: it is not fresh.
+func TestConfigMapKeysWithoutAnyReadAreNotFresh(t *testing.T) {
+	c := &ConfigMapKeys{Client: fake.NewSimpleClientset(), Namespace: "ambit-system"} // no ConfigMap
+	c.Load(context.Background())
+	if c.Fresh() {
+		t.Fatal("fresh although the ConfigMap was never read")
+	}
+}
+
+// The age of the keys is measured on the monotonic clock: the time kept from a read has a monotonic reading, so a step of the wall clock
+// (NTP, a resumed VM) cannot make old keys look new. A test clock has no such reading, so this checks that the real one keeps it.
+func TestConfigMapKeysAgeUsesTheMonotonicClock(t *testing.T) {
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: PubKeysConfigMap, Namespace: "ambit-system"}, Data: map[string]string{"salt": base64.StdEncoding.EncodeToString([]byte("salty"))}}
+	c := &ConfigMapKeys{Client: fake.NewSimpleClientset(cm), Namespace: "ambit-system"} // no test clock: time.Now()
+	c.Load(context.Background())
+	last := c.lastOK.Load()
+	if last == nil || !strings.Contains(last.String(), "m=") {
+		t.Fatalf("the time of the last read has no monotonic reading: %v", last)
+	}
+	if !c.Fresh() {
+		t.Fatal("not fresh right after a read")
 	}
 }

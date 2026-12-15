@@ -56,28 +56,36 @@ func TestCaptureAccessStoreOnClickHouse(t *testing.T) {
 	ins("aaaa000000000001", "prompt-message", "", binary, 10, "now() + 3600")
 	ins("aaaa000000000002", "prompt-message", capture.NoteReference, "", 10, "now() + 3600")
 	ins("aaaa000000000003", "answer", "", "old", 3, "now() - 10")
-	c, err := st.Count(ctx, "cw-1", nil)
+	c, err := st.Count(ctx, "cw-1", nil, now)
 	if err != nil || c.Steps != 2 || c.Items != 2 || c.PlainBytes != 20 || c.Subjects != 1 || c.LastExpiry.Before(now) {
 		t.Fatalf("%+v %v", c, err)
 	}
-	rows, err := st.Rows(ctx, "cw-1", []string{"aaaa000000000001"})
+	rows, err := st.Rows(ctx, "cw-1", []string{"aaaa000000000001"}, now)
 	if err != nil || len(rows) != 1 || string(rows[0].Sealed) != binary || rows[0].SubjectHash != subj || rows[0].MsgHash != msg || rows[0].Masked != 2 || rows[0].Part != "prompt-message" {
 		t.Fatalf("%+v %v", rows, err)
 	}
-	if rows, _ := st.Rows(ctx, "cw-1", nil); len(rows) != 2 {
+	if rows, _ := st.Rows(ctx, "cw-1", nil, now); len(rows) != 2 {
 		t.Fatalf("the expired row was read: %d rows", len(rows))
 	}
-	if ids, err := st.StepIDs(ctx, "cw-1", nil); err != nil || len(ids) != 2 || ids[0] != "aaaa000000000001" || ids[1] != "aaaa000000000002" {
+	// The retention is measured at the time the caller gives, not at the clock of the database: an hour earlier the old row is still there, two hours
+	// later nothing is.
+	if rows, _ := st.Rows(ctx, "cw-1", nil, now.Add(-time.Hour)); len(rows) != 3 {
+		t.Fatalf("at an earlier time the row is not yet past its retention: %d rows", len(rows))
+	}
+	if rows, _ := st.Rows(ctx, "cw-1", nil, now.Add(2*time.Hour)); len(rows) != 0 {
+		t.Fatalf("at a later time every row is past its retention: %d rows", len(rows))
+	}
+	if ids, err := st.StepIDs(ctx, "cw-1", nil, now); err != nil || len(ids) != 2 || ids[0] != "aaaa000000000001" || ids[1] != "aaaa000000000002" {
 		t.Fatalf("the steps, not expired: %v %v", ids, err)
 	}
-	if ids, _ := st.StepIDs(ctx, "cw-1", []string{"a' OR 1=1 --"}); len(ids) != 0 {
+	if ids, _ := st.StepIDs(ctx, "cw-1", []string{"a' OR 1=1 --"}, now); len(ids) != 0 {
 		t.Fatalf("a step ID is a value: %v", ids)
 	}
-	refs, err := st.References(ctx, "cw-1", []CaptureRef{{subj, msg}, {subj, "not hex"}})
+	refs, err := st.References(ctx, "cw-1", []CaptureRef{{subj, msg}, {subj, "not hex"}}, now)
 	if err != nil || len(refs) != 1 || refs[0].StepID != "aaaa000000000001" {
 		t.Fatalf("%+v %v", refs, err)
 	}
-	if rows, _ := st.Rows(ctx, "cw-1", []string{"a' OR 1=1 --"}); len(rows) != 0 {
+	if rows, _ := st.Rows(ctx, "cw-1", []string{"a' OR 1=1 --"}, now); len(rows) != 0 {
 		t.Fatalf("a step ID is a value: %+v", rows)
 	}
 }

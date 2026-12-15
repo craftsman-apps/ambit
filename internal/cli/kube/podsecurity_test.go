@@ -54,10 +54,17 @@ func TestPodSecurityLevelMatchesTheChart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// the chart keeps a level that the namespace has and otherwise sets this one
-	want := `dig "` + PodSecurityLabel + `" "` + PodSecurityLevel + `"`
+	// the chart keeps a level that the namespace has and otherwise sets connections.podSecurityLevel, which is the CLI's level by default
+	want := `dig "` + PodSecurityLabel + `" ((.Values.connections.podSecurityLevel | default "` + PodSecurityLevel + `")`
 	if !strings.Contains(string(b), want) {
 		t.Fatalf("charts/ambit/templates/connections.yaml has no %q on the grants namespace", want)
+	}
+	v, err := os.ReadFile("../../../charts/ambit/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(v), "\n  podSecurityLevel: "+PodSecurityLevel+"\n") {
+		t.Fatalf("charts/ambit/values.yaml does not default connections.podSecurityLevel to %s", PodSecurityLevel)
 	}
 }
 

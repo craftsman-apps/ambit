@@ -269,3 +269,70 @@ test.describe("accessibility and phone width", () => {
     await snap(page, "console-server-add-phone");
   });
 });
+
+// ---- 0.8.2 (#798): the page address field `name`: Most refused sends the server name of the row ----
+
+test.describe("the server name of the page address", () => {
+  const nameField = (page: import("@playwright/test").Page) => page.getByLabel("Name", { exact: true });
+
+  test("a valid name starts the form; the name is shown as typed and the saved-as note names the Kubernetes name", async ({ page }) => {
+    await setup(page, {});
+    await page.goto("/servers/new?how=request&name=" + encodeURIComponent("Postgres (read-only) é"));
+    await expect(nameField(page)).toHaveValue("Postgres (read-only) é");
+    await expect(page.getByTestId("saved-as-name")).toHaveText("postgres-read-only-e");
+    await expect(page.getByTestId("name-from-address")).toHaveCount(0);
+    await expect(page.getByTestId("name-taken")).toHaveCount(0);
+  });
+
+  test("a missing name keeps the old empty form", async ({ page }) => {
+    await setup(page, {});
+    await page.goto("/servers/new?how=request");
+    await expect(nameField(page)).toHaveValue("");
+    await expect(page.getByTestId("name-from-address")).toHaveCount(0);
+    await expect(page.getByTestId("name-taken")).toHaveCount(0);
+    await expect(page.getByTestId("saved-as")).toHaveCount(0);
+  });
+
+  test("a name that is already taken (by a request that waits) starts the form and says so with its reason", async ({ page }) => {
+    await setup(page, {});
+    await page.goto("/servers/new?how=request&name=jira");
+    await expect(nameField(page)).toHaveValue("jira");
+    await expect(page.getByTestId("name-taken")).toContainText("A server or a request named jira already exists");
+    await expect(page.getByTestId("saved-as")).toContainText("The name jira is already used");
+  });
+
+  test("a name that the form does not accept leaves the field empty and shows the reason: too long, a control character, a key", async ({ page }) => {
+    await setup(page, {});
+    for (const [name, why] of [["x".repeat(101), "too long: at most 100 characters (you typed 101)"], ["a%0Ab", "line break or another control character"], ["ambit_abcdefghijklmnopqrstuvwxyz", "looks like a key"], ["", "Give a name"]] as const) {
+      await page.goto(`/servers/new?how=request&name=${name}`);
+      await expect(nameField(page)).toHaveValue("");
+      await expect(page.getByTestId("name-from-address")).toContainText(why);
+    }
+    // a key is not kept in the address or the history
+    await page.goto("/servers/new?how=request&name=ambit_abcdefghijklmnopqrstuvwxyz");
+    await expect(page.getByTestId("name-from-address")).toContainText("looks like a key");
+    await expect(page).toHaveURL(/\/servers\/new\?how=request$/);
+  });
+
+  test("the name of the address can be changed and the form sent with Enter; the page passes axe in light and dark, and at 390 px", async ({ page }) => {
+    const seen: NonNullable<Setup["seen"]> = [];
+    await setup(page, { seen });
+    await page.goto("/servers/new?how=request&name=jira");
+    await expect(page.getByTestId("name-taken")).toBeVisible();
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await page.emulateMedia({ colorScheme: "light" });
+    await nameField(page).focus();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" two");
+    await page.getByLabel("Image, pinned by digest").fill(digest);
+    await nameField(page).focus();
+    await page.keyboard.press("Enter"); // Enter in the name field sends the form
+    await expect.poll(() => seenPosts(seen).length).toBe(1);
+    expect(seenPosts(seen)[0]).toMatchObject({ path: "/api/server-requests", body: { displayName: "jira two" } });
+  });
+});

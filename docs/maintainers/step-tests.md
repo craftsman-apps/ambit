@@ -32,6 +32,23 @@ The test files that name the host (`test/keycloak/keycloak.yaml`, `test/keycloak
 The scripts apply a copy with your ports: `rendered FILE` in `test/lib.sh` writes it, and the `helm` function there
 passes the copy to Helm. In your own commands, apply `"$(rendered test/keycloak/keycloak.yaml)"`, not the file.
 
+## Policy scripts that need a cluster without Ambit
+
+`test/sa-token-secrets.sh` (the admission policy `ambit-sa-token-secrets`) and `test/notify-secret.sh` (`ambit-notify-secret-writer`)
+apply the policies from the chart's templates and a few test objects, not the whole chart. They are not step scripts: they refuse a cluster
+that has Ambit (a policy of the same name, or the console Role), and they need `KUBECONFIG` of a cluster of Kubernetes 1.30 or later.
+
+CI runs both in the job `cli-partial`, on a new kind cluster `ambit-policy` with its own kubeconfig, after `test/cli-partial.sh`. The job runs
+when a file of the chart, the scripts or the image changes (`cli_kind` in `.github/scripts/changes.sh`), also on a draft pull request. On your
+own machine, run them on a cluster of your own, with the lock:
+
+```
+kind create cluster --name ambit-policy --kubeconfig <your own file>
+export KUBECONFIG=<your own file>
+lockf /tmp/ambit-kind.lock sh -c 'test/sa-token-secrets.sh && test/notify-secret.sh'
+kind delete cluster --name ambit-policy
+```
+
 ## What `AMBIT_ALLOW_DEFAULT_PORT=1` does
 
 `test/lib.sh` stops a script when `BASE`, `KEYCLOAK`, `MCP` or `AMBIT_LLM_URL` use port 8080 or 8443, or when the script

@@ -96,6 +96,22 @@ refuse 'KUBECONFIG=/tmp/own env -u KUBECONFIG bash test/x.sh'
 refuse 'KUBECONFIG=/tmp/own bash test/x.sh && bash test/y.sh'
 refuse "KUBECONFIG=/tmp/own sh -c 'unset KUBECONFIG; kubectl get pods'"
 refuse "KUBECONFIG=/tmp/own sh -c 'export KUBECONFIG=~/.kube/config; kubectl get pods'"
+# An env prefix before a heredoc shell counts like one before `bash <script>` (#734): the heredoc body is checked with it.
+refuse $'KUBECONFIG=~/.kube/config bash <<EOF\nkubectl get pods\nEOF'
+refuse $'env KUBECONFIG=~/.kube/config bash <<EOF\nkubectl get pods\nEOF'
+refuse $'FOO=1 bash <<EOF\nkubectl get pods\nEOF'
+refuse $'FOO=1 bash <<EOF\ncurl http://localhost:8080/\nEOF'
+refuse $'FOO=1 bash <<EOF\nbash test/x.sh\nEOF'
+refuse $'KUBECONFIG=/tmp/own bash <<EOF\nunset KUBECONFIG; kubectl get pods\nEOF'
+refuse $'KUBECONFIG=/tmp/own bash <<EOF\nexport KUBECONFIG=~/.kube/config; kubectl get pods\nEOF'
+refuse $'KUBECONFIG=/tmp/own env -i bash <<EOF\nkubectl get pods\nEOF'
+refuse $'KUBECONFIG=/tmp/own env -u KUBECONFIG bash <<EOF\nkubectl get pods\nEOF'
+refuse $'KUBECONFIG=/tmp/own cat <<EOF | FOO=1 bash\nkubectl --context kind-ambit get pods\nEOF'
+refuse $'KUBECONFIG=/tmp/own cat <<EOF | FOO=1 bash\nkubectl get pods\nEOF'   # the variable is for cat, not for bash
+refuse $'KUBECONFIG=/tmp/own bash -c true; bash <<EOF -s\nkubectl get pods\nEOF'   # another shell of the line has the variable
+refuse $'KUBECONFIG=/tmp/own bash -c true; FOO=1 bash <<EOF\nkubectl get pods\nEOF'
+KUBECONFIG=/tmp/own/kubeconfig expect 2 Bash $'env -i bash <<EOF\nkubectl get pods\nEOF'   # the session's own file is not inherited
+KUBECONFIG=/tmp/own/kubeconfig expect 2 Bash $'env -u KUBECONFIG bash <<EOF\nkubectl get pods\nEOF'
 # Refused: a heredoc or -c script that a shell runs, a command after a quoted separator, `env -i` / `env -u`, numeric addresses,
 # addresses and names built from variables of the same command.
 refuse $'bash <<EOF\nkubectl get pods\nEOF'
@@ -171,6 +187,15 @@ allow 'gh pr create --body "docker exec ambit-control-plane is refused"'
 allow 'sed -i s/localhost:8080/localhost:5173/ web/README.md'
 allow 'go test ./...'
 # Allowed: a separator or a heredoc that is only text; an own kubeconfig set with env.
+allow $'bash <<EOF\necho hi\nEOF'
+allow $'FOO=1 bash <<EOF\necho "run kubectl get pods; curl localhost:8080"\nEOF'
+allow $'FOO=1 bash <<\'EOF\'\ncat notes.md\nEOF'
+allow $'KUBECONFIG=/tmp/own bash <<EOF\nkubectl get pods\nEOF'
+allow $'env KUBECONFIG=/tmp/own bash <<EOF\nkubectl get pods\nEOF'
+allow $'FOO=1 KUBECONFIG=/tmp/own bash <<EOF\nkubectl get pods\nbash test/x.sh\nEOF'
+allow $'cat <<EOF | FOO=1 KUBECONFIG=/tmp/own bash\nkubectl get pods\nEOF'
+allow $'bash -c true; KUBECONFIG=/tmp/own bash <<EOF -s\nkubectl get pods\nEOF'
+KUBECONFIG=/tmp/own/kubeconfig expect 0 Bash $'FOO=1 bash <<EOF\nkubectl get pods\nEOF'   # the session's own environment
 allow 'echo "run kubectl get pods; then stop"'
 allow "printf '%s\n' 'kubectl get pods | grep x'"
 allow 'git commit -m "docs: kubectl get pods && helm ls; curl localhost:8080"'

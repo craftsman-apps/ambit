@@ -137,9 +137,11 @@ signs that address, and a request with a changed parameter (another redirect add
 
 **Two sign-ins in one browser** (two platform tabs) work: each has its own short-lived cookie (`__Host-ambit_tx_<handle>`,
 encrypted and authenticated, bound to its own name, deleted when used), and each consent form its own cookie. At most six
-sign-ins are kept per browser. One limit comes from Hydra: it keeps one CSRF cookie per client, so a second sign-in of
-the **same client** in the same browser makes the first one fail (the platform shows an error, and the person connects
-again). Different platforms do not disturb each other.
+sign-ins are kept per browser. Two sign-ins of the **same platform** in one browser work as well: Hydra names its CSRF cookie
+after the client, so `ambit-auth` gives each sign-in a cookie of its own (`ory_hydra_login_csrf_<n>__<tag>` and
+`ory_hydra_consent_csrf_<n>__<tag>`; the tag comes from the client and the PKCE challenge of the sign-in). Hydra gets only the cookie of
+the sign-in that the request belongs to, under its own name. These cookies live at most 10 minutes (the time a sign-in step may take);
+a browser that has more than 10 open sign-ins loses them when it starts a new one.
 
 **The consent page opens only in the browser that signed in.** The callback gives that browser a sealed cookie, and the consent
 page and its form ask for it. A consent link that is copied out of the browser (a message, a log) shows nothing about the
@@ -221,7 +223,7 @@ reaches `ambit-auth`. An IPv6 caller counts by its /64 in `ambit-auth` (by its *
 Two places count, with the same numbers:
 
 1. **The Gateway** (policy `ambit-public-source-limit`) counts first, in the ratelimit service and Valkey, **shared by every Gateway pod**. It counts
-   every request, also one that no route serves or that is refused, and it covers Hydra's own endpoints (`/oauth2/token`), which do not pass `ambit-auth`.
+   every request, also one that no route serves or that is refused, and it covers Hydra's own endpoints (`/oauth2/token`), which do not pass `ambit-auth` (they pass `hydra-public`, which counts nothing).
    See [Rate limits](front-door.md#rate-limits) for how it works and what it does not cover.
 2. **`ambit-auth`** counts the pages again (the second line, for when the ratelimit service is down): in Valkey, shared by its replicas. If Valkey does not
    answer either, each replica counts for itself: a limit never disappears.
@@ -386,8 +388,8 @@ a fraction of a second.
 **What it does.** One admin call replaces the key of **both** signing sets (`hydra.jwt.access-token` and `hydra.openid.id-token`) by a new key
 and ends **every OAuth connection of every platform**: each platform has to connect again, and each person sees the consent page again. This
 cannot be avoided in Hydra v26.2.0: a refreshed access token gets the key ID that its grant was first signed with, which no longer exists
-after a rotation. There is no scheduled rotation in 0.7.x (a key lives until you replace it). Private keys are kept by Hydra in PostgreSQL,
-encrypted with `oauth.hydra.systemSecret`; a hardware or cloud key service is not part of 0.7.x.
+after a rotation. There is no scheduled rotation in 0.8.x (a key lives until you replace it). Private keys are kept by Hydra in PostgreSQL,
+encrypted with `oauth.hydra.systemSecret`; a hardware or cloud key service is not part of 0.8.x.
 
 **Steps**, with `$CONSOLE` the console's address and `$COOKIES` the cookie jar of an admin who is signed in (as in [Agents](agents.md)):
 
@@ -448,6 +450,8 @@ Hydra), and the stolen key stays valid at the gateway. The block is then the onl
 down, people cannot connect a platform or refresh a connection. Once the gateway checks tokens (the next change of this release series), a call that already carries a valid access
 token keeps working for up to 15 minutes. Ambit does not install, back up, upgrade or fail over this database. A front door with API
 keys only needs no database.
+
+Keep the PostgreSQL that Hydra uses on the newest minor version of its line (17.12, 16.16 or 15.20 as of 2026-12-14); these minor versions fix security problems.
 
 | Requirement | How Ambit checks it |
 |---|---|
@@ -641,24 +645,37 @@ See [Alerts](alerts.md): `AmbitHydraNotReady`, `AmbitOAuthTokenErrors`, `AmbitHy
 
 | Object | What it is |
 |---|---|
-| `StatefulSet ambit-hydra` (2 pods) | Hydra v26.2.0 (image pinned by digest). Init containers: `check-database`, `migrate` (`hydra migrate sql up`). Containers: `hydra`, `hydra-keys` (below). |
+| `StatefulSet ambit-hydra` (2 pods) | Hydra v26.2.0 (image pinned by digest). Init containers: `check-database`, `migrate` (`hydra migrate sql up`). Containers: `hydra`, `hydra-public` (the way to the public API, below), `hydra-keys` (below), `hydra-admin` (the way to the admin API, below). |
 | `Service ambit-hydra-public` (4444), `Service ambit-hydra-admin` (4445) | ClusterIP only. |
-| `NetworkPolicy ambit-hydra` | Port 4444: the public Gateway's pods, agentgateway's controller (it fetches the keys), `ambit-auth` (its authorize front) and the console (the public key list, for the status of the signing keys). Port 4445: `ambit-auth` and the console only. Every other pod is refused. |
+| `NetworkPolicy ambit-hydra` | Port 4444 (container `hydra-public`): the public Gateway's pods, agentgateway's controller (it fetches the keys), `ambit-auth` (its authorize front) and the console (the public key list, for the status of the signing keys). Port 4445: `ambit-auth` and the console only, and each call also needs their service account token (below). Every other pod is refused. |
 | `Deployment ambit-auth` (2 pods), `Service ambit-auth`, `NetworkPolicy ambit-auth` | The sign-in pages, registration and the token hook. Stateless. Port 8080 (pages) is open to the public Gateway's pods only, 8081 (token hook) to Hydra's pods only, 8082 (health, metrics) to the cluster. It reads two ConfigMaps by name (`ambit-offboarded`, `ambit-agent-stops`) and writes nothing in Kubernetes. |
 | `HTTPRoute ambit-auth-app` | The pages: `GET /.well-known/oauth-authorization-server`, `/oauth2/auth`, `/login`, `/callback`, `/consent`, `/error`, `POST /consent`, `POST /register`. |
-| `HTTPRoute ambit-auth-hydra` | On the sign-in host, three exact paths: `POST /oauth2/token`, `POST /oauth2/revoke`, `GET /.well-known/jwks.json`. Everything else of Hydra (registration, discovery, user info, device flow, sessions, health, the admin API) has no route and answers 404. |
+| `HTTPRoute ambit-auth-hydra` | On the sign-in host, three exact paths: `POST /oauth2/token`, `POST /oauth2/revoke`, `GET /.well-known/jwks.json`, all to `hydra-public`. Everything else of Hydra (registration, discovery, user info, device flow, sessions, health, the admin API) has no route and answers 404. |
 | `PodDisruptionBudget ambit-hydra` | One pod stays up during a drain. |
 
-The **admin API can read Hydra's private keys, and it has no password of its own.** It is never routed, and the network policy
-admits only the two callers above, **by pod label**. So the rule holds only while nobody who can create pods in the Ambit
-namespace is untrusted (a pod with the label `app.kubernetes.io/name: ambit-auth` would be let in), and only on a cluster
-network that enforces NetworkPolicy (kindnet, Calico, Cilium and the major clouds' policy engines do; check yours, the
-test `test/stepoauth.sh` shows how). Treat the right to create pods in this namespace as the right to read the signing key.
+Hydra's **public API** listens on the pod's loopback address too (`127.0.0.1:4443`). The container `hydra-public` listens on port 4444
+(Service `ambit-hydra-public`) and checks the two requests that make Hydra parse a token: `POST /oauth2/token` and `POST /oauth2/revoke`.
+Ambit's clients use the client authentication methods `none` and `client_secret_basic`, so `hydra-public` refuses a request that
+carries `client_assertion`, `client_assertion_type` or `assertion`, a form of another type than `application/x-www-form-urlencoded`,
+a body of more than 32 KiB, and a revoked `token` that is a JWS with a key (`jwk`) in its header, with `400` and `invalid_request`
+(`413` for the body), before Hydra reads it. Hydra reads `/oauth2/token/` like `/oauth2/token`, so the checks apply to both. It passes on as they are, with Hydra's answer, only `GET /health/ready`, `GET /health/alive`, `GET /.well-known/jwks.json` and `GET /oauth2/auth` (the authorize front of `ambit-auth`); every other request answers `404`. Every refusal is recorded like
+`ambit-auth`'s (area `oauth-token`, see [Compliance](compliance.md)): the reason, the OAuth client ID when the request names one (only a UUID, which is what Hydra makes; any other value is shown as `(not shown)`) and
+the caller's address, never the token or the assertion. The pod is Ready when Hydra answers `/health/ready` through `hydra-public`.
 
-Two more things widen that rule, and neither is a bug of the chart. **First**, a NetworkPolicy does not limit traffic that a pod receives
-from the node it runs on: a process on the node that runs a Hydra pod can reach port 4445 of that pod. **Second**, NetworkPolicies add up:
-another policy in this namespace that admits more pods to Hydra's pods widens the access, whatever this chart says. Whoever can change
-NetworkPolicies, or run a process on the nodes of Hydra's pods, can read the signing key.
+The **admin API can read Hydra's private keys.** Hydra serves it on the pod's loopback address only (`127.0.0.1:4446`). From outside
+the pod it is reached through the container `hydra-admin` on port 4445 (Service `ambit-hydra-admin`). `hydra-admin` passes a call on only
+when it carries a service account token of `ambit-auth` or of the console of the same namespace, for the audience `ambit-hydra-admin`,
+that the API server reports as bound to a pod (the two get such a token as a projected volume; a token that is bound to no pod is
+refused). It asks the API server (TokenReview) and removes the token before Hydra sees the call. Everything else gets `401`; when the
+API server cannot be asked, `503`. An accepted token is remembered for 30 seconds (never past its expiry), so a token stays accepted
+for up to 30 seconds after its pod is gone. The admin API is never routed, and the network policy admits only the pods of the two
+callers to port 4445. `hydra-admin` is the only container of Hydra's pods with a token for the API server, and its service account
+may only check tokens. For a task by hand, `kubectl -n ambit-system port-forward pod/ambit-hydra-0 4446` reaches Hydra's admin API
+directly (that needs the right to forward ports in this namespace).
+
+A token or a label does not protect the admin API from someone who can create pods in the Ambit namespace: such a person can also
+mount the Secrets of the namespace (the database DSN and the system secret, with which the keys can be read from the database) and run
+a pod as `ambit-auth`. Treat the right to create pods in this namespace as the right to read the signing key.
 
 The Kubernetes API refuses any route on the public Gateway that the chart did not write (`ValidatingAdmissionPolicy ambit-public-routes`):
 the name, the exact paths, the backend, the listener, and the exact header filter of each route. The policy checks a route when it is created or changed: a route that already named `ambit-public` before the policy existed is not checked (see "Before you turn it on" in [front-door.md](front-door.md)). A route may not rewrite a path, mirror a
@@ -688,7 +705,7 @@ second key that appears is noticed within that time). If two pods run when a dat
 create a key; both then report two keys, stay out of service, and the log says so: remove one key by hand. It never deletes a key; which key
 to keep is your decision (the pod's log says `key set ... holds 2 keys`).
 
-There is no scheduled key rotation in 0.7.x. After a rotation, refreshed tokens of existing connections carry the old key
+There is no scheduled key rotation in 0.8.x. After a rotation, refreshed tokens of existing connections carry the old key
 ID and are refused until the person connects again (a known defect of Hydra v26.2.0). A key
 rotation is therefore a reconnect of every OAuth connection: the emergency rotation of
 [If a signing key may be stolen](#if-a-signing-key-may-be-stolen) does it in one call, and the token hook refuses the refresh of every older grant.
@@ -745,4 +762,4 @@ registered, last use) and deletes one with `DELETE /api/admin/oauth/clients/{id}
 - The access token claims `email`, `groups`, `ambit_agent`, `ambit_agent_mode`, `ambit_agent_owner_at_issue`,
   `ambit_platform_declared`, `ambit_grant`, `ambit_scope`.
 - Helm values `oauth.signIn.*`, `oauth.cookieSecret`, `oauth.registration.*`, `oauth.auth.*`.
-- The internal console API above, and the command `ambit-auth` (`serve`, `check-database`, `hydra-keys`) in the Ambit image.
+- The internal console API above, and the command `ambit-auth` (`serve`, `check-database`, `hydra-keys`, `hydra-admin-proxy`) in the Ambit image.

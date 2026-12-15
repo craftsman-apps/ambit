@@ -78,7 +78,7 @@ type ServerView struct {
 	// Its tools are usable, but a changed or new tool is not detected (issue 300).
 	ToolPinningOff bool `json:"toolPinningOff"`
 	// FrontDoor: the server is marked for the public front door, acknowledged, and has no per-person sign-in (the
-	// controller's OnFrontDoor; experimental in 0.7.x). It is served there only while the install's front door is on.
+	// controller's OnFrontDoor; experimental in 0.8.x). It is served there only while the install's front door is on.
 	FrontDoor bool `json:"frontDoor"`
 }
 
@@ -917,6 +917,19 @@ func (c *Catalog) decide(w http.ResponseWriter, r *http.Request, s Session, q *v
 	return true
 }
 
+// approvalRefusal is the reason a request cannot be approved as it is written, or nil. The request itself cannot be changed
+// (its spec is fixed), so the way on is a new request.
+func approvalRefusal(q *v1.ServerRequest, ownSecrets []string) *fieldError {
+	if v1.ServerNameRefused(q.Spec.ServerName, q.Spec.Server) {
+		return badField("serverName", "The server name %q ends in -proxy or -headless. A server that runs from an image and speaks streamable-http or sse cannot have such a name: its Services would be named like those of another server. Deny this request, and ask the requester to make a new request under another name.", q.Spec.ServerName)
+	}
+	// Only the name of the Secret is named here, never a value.
+	if variable, secret, found := v1.ServerOwnSecret(q.Spec.Server, ownSecrets); found {
+		return badField("env", "The environment variable %q takes its value from the Secret %q, which Ambit uses itself. A server may not use such a Secret. Deny this request, copy the value into a Secret with another name, and ask for the server again with that Secret.", variable, secret)
+	}
+	return nil
+}
+
 func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Session) {
 	var in DecisionInput
 	if !decodeInto(w, r, &in) {
@@ -929,6 +942,26 @@ func (c *Catalog) approveRequest(w http.ResponseWriter, r *http.Request, s Sessi
 	}
 	q, ok := c.pending(w, r, s, AppApproveRefused)
 	if !ok {
+		return
+	}
+	// The rules of the request form, again: a request made before an upgrade, or with kubectl, never met them.
+	own := c.OwnSecrets
+	if q.Spec.Server.Env != nil { // the Secrets that Models and Connections name are Ambit's own, whatever their names
+		var models v1.ModelList
+		var conns v1.ConnectionList
+		if err := c.Client.List(r.Context(), &models, client.InNamespace(c.Namespace)); err != nil {
+			serverErr(w, err)
+			return
+		}
+		if err := c.Client.List(r.Context(), &conns, client.InNamespace(c.Namespace)); err != nil {
+			serverErr(w, err)
+			return
+		}
+		own = append(slices.Clone(own), v1.ReferencedSecrets(models.Items, conns.Items)...)
+	}
+	if fe := approvalRefusal(q, own); fe != nil {
+		c.recordApp(r.Context(), requestEvent(AppApproveRefused, s, q, fe.Msg), q)
+		writeFieldErr(w, fe)
 		return
 	}
 	srv := &v1.Server{

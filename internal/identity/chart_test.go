@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -13,22 +14,31 @@ type doc = map[string]any
 
 func render(t *testing.T, args ...string) []doc {
 	t.Helper()
+	docs, err := renderErr(args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return docs
+}
+
+// renderErr is render that returns the error of helm (with its output) instead of stopping the test.
+func renderErr(args ...string) ([]doc, error) {
 	a := append([]string{"template", "ambit", "../../charts/ambit", "-n", "ambit-system", "-f", "../../deploy/quickstart.yaml"}, args...)
 	out, err := exec.Command("helm", a...).CombinedOutput()
 	if err != nil {
-		t.Fatalf("helm template: %v\n%s", err, out)
+		return nil, fmt.Errorf("helm template: %v\n%s", err, out)
 	}
 	var docs []doc
 	for _, part := range strings.Split("\n"+string(out), "\n---\n") {
 		var d doc
 		if err := yaml.Unmarshal([]byte(part), &d); err != nil {
-			t.Fatalf("decode: %v\n%s", err, part)
+			return nil, fmt.Errorf("decode: %v\n%s", err, part)
 		}
 		if len(d) > 0 {
 			docs = append(docs, d)
 		}
 	}
-	return docs
+	return docs, nil
 }
 
 // get walks maps by key.

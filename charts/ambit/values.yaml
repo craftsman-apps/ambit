@@ -627,9 +627,13 @@ toolhive-operator:
 # Passed to the agentgateway subchart. Set agentgateway.image.registry for a private registry.
 agentgateway:
   rbac:
-    # The namespaces where the agentgateway controller may write (Gateways, certificates). Empty means every namespace.
+    # The namespaces where the agentgateway controller may write (Gateways, certificates). The chart refuses an empty or unset list
+    # (the controller could then write in every namespace), unless allowAllGatewayNamespaces is true.
     # Must be the namespace Ambit is installed in; the chart refuses to render if it is set and lacks that namespace.
     gatewayNamespaces: [ambit-system]
+    # Set true only on purpose: with an empty gatewayNamespaces the controller may write in every namespace, and Ambit's admission
+    # policies that name Ambit's namespaces do not cover the namespaces of its gateways. Read only when gatewayNamespaces is empty.
+    allowAllGatewayNamespaces: false
   controller:
     extraEnv:
       # Require a ReferenceGrant for a cross-namespace backend reference of a policy, as for a route (agentgateway's default asks for it

@@ -4,3 +4,4 @@
 - Changed: `ambit-capture` stores a call in a window only while the controller lists the window as capturing. A window that says "Active · not capturing" stores nothing, also when a call fits its scope and another window exports it. Upgrade the chart and the image together: see [Upgrading](docs/upgrading.md).
 - Fixed: when a Model's name is changed to the name of a Model in a model-scope window, the controller writes the narrower capture filter before it writes the Models, also in a pass that is not a change of the access rules.
 - Fixed: the check of `ambit-access-log-base` compares the name of a global function without one leading dot, as it does for identifiers.
+- Changed: `capture-erasures.csv` of the Audit log export has a new last column, `erase_id`, the ID of the erasure (empty for records of an older console and for `erased-late`).

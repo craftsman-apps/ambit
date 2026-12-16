@@ -44,18 +44,17 @@ spec:
       {{- if and (include "ambit.export.enabled" .) .Values.evidence.export.otlp.tls.caSecret }}
       initContainers:
         # The CA of the export (evidence.export.otlp.tls.caSecret) is checked here, before the collector starts: a collector that is given a CA
-        # it cannot parse exits at start, and the path to ClickHouse stops with it. This container always writes a configuration fragment (the
-        # CA of the Secret when it is valid, else a throwaway CA that trusts nothing, so the export fails with "unknown authority" and is
-        # counted) and exits 0. The Secret volume is optional: a Secret or a key that does not exist is the same case. It exits non-zero only
-        # when it cannot write into its own empty directory. docs/audit.md.
+        # file it cannot parse exits at start, and the path to ClickHouse stops with it. This container always writes the CA file that the
+        # collector's ca_file names (the certificates of the Secret that the collector accepts, else a throwaway CA that trusts nothing, so the
+        # export fails with "unknown authority" and is counted) and exits 0. The Secret volume is optional: a Secret or a key that does not
+        # exist is the same case. It exits non-zero only when it cannot write into its own empty directory. docs/audit.md.
         - name: export-ca
           image: "{{ .Values.console.image.repository }}:{{ .Values.console.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.console.image.pullPolicy }}
           command: [/ambit-controller, export-ca]
           args:
             - --ca-file=/etc/ambit/export-ca-secret/ca.crt
-            - --exporter={{ ternary "otlp" "otlphttp" (eq .Values.evidence.export.otlp.protocol "grpc") }}/export
-            - --out=/etc/ambit/export-ca/ca.yaml
+            - --out=/etc/ambit/export-ca/ca.crt
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
           resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
           volumeMounts:
@@ -65,12 +64,7 @@ spec:
       containers:
         - name: collector
           image: {{ .Values.evidence.collector.image | quote }}
-          {{- if and (include "ambit.export.enabled" .) .Values.evidence.export.otlp.tls.caSecret }}
-          # The second file holds the export's tls.ca_pem (written by the init container); it is merged over the first.
-          args: [--config=/etc/otel/config.yaml, --config=/etc/ambit/export-ca/ca.yaml]
-          {{- else }}
           args: [--config=/etc/otel/config.yaml]
-          {{- end }}
           env:
             - name: CLICKHOUSE_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ include "ambit.clickhouse.passwordSecret" . }}, key: password } }

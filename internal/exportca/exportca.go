@@ -1,11 +1,13 @@
 // Package exportca is the check that runs before the collector starts (the init container export-ca of ambit-otel-collector). The CA
-// of evidence.export.otlp.tls.caSecret is read here, and the collector gets it as a second configuration file with tls.ca_pem.
+// of evidence.export.otlp.tls.caSecret is read here, and the collector reads the result from its own empty directory
+// (/etc/ambit/export-ca/ca.crt, the path that the collector's ca_file has had since 0.8.0).
 //
-// A collector with a CA that it cannot parse exits at start, and the path to ClickHouse stops with it (the collector cannot skip one
-// failed exporter). So this command never passes on a text that the collector would refuse. When the file is missing, or holds no
-// certificate, the fragment holds a throwaway self-signed CA instead, made now and never written anywhere except as its certificate: the
-// export then fails with "unknown authority" and is counted, and ClickHouse keeps every record. It never falls back to the system
-// roots, which would trust a receiver that the operator did not name.
+// A collector with a CA file that it cannot parse exits at start, and the path to ClickHouse stops with it (the collector cannot skip one
+// failed exporter). So this command writes only certificate blocks that the collector accepts, each one re-encoded as PEM: text around the
+// blocks (comments, other characters) is never passed on. When the file is missing, too large, or holds no such certificate, the output is a
+// throwaway self-signed CA, made now and never written anywhere except as its certificate: the export then fails with "unknown authority"
+// and is counted, and ClickHouse keeps every record. It never falls back to the system roots, which would trust a receiver that the
+// operator did not name.
 package exportca
 
 import (
@@ -25,32 +27,76 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"sigs.k8s.io/yaml"
 )
 
-// Usable says whether the collector accepts text as the CA of an exporter. It is the check of the pinned collector's configtls
-// (x509.CertPool.AppendCertsFromPEM must add at least one certificate), so the two never disagree. A block that is not a certificate
-// is skipped, and a certificate that is not a CA is accepted: configtls does both too.
-func Usable(text []byte) bool { return x509.NewCertPool().AppendCertsFromPEM(text) }
+// MaxInput is the largest ca.crt that is read. A Secret may hold 1 MiB, and ordinary CA bundles are far below this; the limit keeps the
+// memory of this container (64Mi) and the size of its empty directory (1Mi) safe for any input.
+const MaxInput = 512 << 10
 
-// Choose returns the text for tls.ca_pem and, when the file cannot be used, why (the reason names no content of the file).
+// Accepted returns the certificates of text that the collector would trust, each re-encoded as PEM, and how many there are. The rule is
+// the one of x509.CertPool.AppendCertsFromPEM, which the pinned collector's configtls uses: a PEM block of type CERTIFICATE with no
+// headers that x509.ParseCertificate reads. Blocks of any other kind and all text around the blocks are dropped. A certificate that is
+// not a CA is kept: configtls accepts it too.
+func Accepted(text []byte) (string, int) {
+	var out []byte
+	n := 0
+	for len(text) > 0 {
+		var blk *pem.Block
+		blk, text = pem.Decode(text)
+		if blk == nil {
+			break
+		}
+		if blk.Type != "CERTIFICATE" || len(blk.Headers) != 0 {
+			continue
+		}
+		if _, err := x509.ParseCertificate(blk.Bytes); err != nil {
+			continue
+		}
+		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: blk.Bytes})...)
+		n++
+	}
+	return string(out), n
+}
+
+// Choose returns the text for the CA file and, when the file cannot be used, why (the reason names no content of the file).
 func Choose(path string) (caPEM, reason string, err error) {
-	b, rerr := os.ReadFile(path)
+	b, rerr := readLimited(path)
 	switch {
 	case errors.Is(rerr, fs.ErrNotExist):
 		reason = "no ca.crt file (the Secret or its key ca.crt does not exist)"
+	case errors.Is(rerr, errTooLarge):
+		reason = fmt.Sprintf("ca.crt is larger than %d KiB", MaxInput>>10)
 	case rerr != nil:
 		reason = "ca.crt cannot be read"
 	case len(strings.TrimSpace(string(b))) == 0:
 		reason = "ca.crt is empty"
-	case !Usable(b):
-		reason = "ca.crt holds no certificate that can be read as PEM"
 	default:
-		return string(b), "", nil
+		if text, n := Accepted(b); n > 0 {
+			return text, "", nil
+		}
+		reason = "ca.crt holds no certificate that can be read as PEM"
 	}
 	caPEM, err = throwaway()
 	return caPEM, reason, err
+}
+
+var errTooLarge = errors.New("too large")
+
+// readLimited reads at most MaxInput bytes, and fails when the file is longer (it never loads a huge file).
+func readLimited(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, MaxInput+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > MaxInput {
+		return nil, errTooLarge
+	}
+	return b, nil
 }
 
 // throwaway makes a self-signed CA and returns its certificate. Its private key is not kept: it goes out of scope here.
@@ -74,35 +120,28 @@ func throwaway() (string, error) {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), nil
 }
 
-// Run is the command: ambit-controller export-ca --ca-file=... --exporter=otlphttp/export --out=.../ca.yaml
-// It writes the fragment in every case that comes from the operator's input and exits 0. It exits 1 only when the fragment cannot be
-// written (the pod's own empty directory is not writable): the collector could not start without the file anyway, and no collector
-// ever starts with a CA that nobody checked.
+// Run is the command: ambit-controller export-ca --ca-file=... --out=.../ca.crt
+// It writes the CA file in every case that comes from the operator's input and exits 0. It exits 1 only when the file cannot be written
+// (the pod's own empty directory is not writable, or the system cannot make random numbers): the collector could not start without the
+// file anyway (it stops, which is closed), and no collector ever starts with a CA that nobody checked.
 func Run(args []string, stdout, stderr io.Writer) int {
 	fl := flag.NewFlagSet("export-ca", flag.ContinueOnError)
 	fl.SetOutput(stderr)
 	caFile := fl.String("ca-file", "", "the CA file of the Secret (key ca.crt)")
-	exporter := fl.String("exporter", "", "the id of the export exporter in the collector's configuration")
-	out := fl.String("out", "", "the configuration fragment to write")
+	out := fl.String("out", "", "the CA file for the collector to write")
 	if err := fl.Parse(args); err != nil {
 		return 2
 	}
-	if *caFile == "" || *exporter == "" || *out == "" {
-		fmt.Fprintln(stderr, "export-ca: --ca-file, --exporter and --out are required")
+	if *caFile == "" || *out == "" {
+		fmt.Fprintln(stderr, "export-ca: --ca-file and --out are required")
 		return 2
 	}
 	caPEM, reason, err := Choose(*caFile)
 	if err == nil {
-		var frag []byte
-		// The collector expands ${...} in every value of its configuration, and a text that is not a certificate (a comment before the
-		// block, which AppendCertsFromPEM skips) may hold one: "$$" is its way to write a literal "$", so the collector reads the text as it is.
-		frag, err = yaml.Marshal(map[string]any{"exporters": map[string]any{*exporter: map[string]any{"tls": map[string]any{"ca_pem": strings.ReplaceAll(caPEM, "$", "$$")}}}})
-		if err == nil {
-			err = writeFile(*out, frag)
-		}
+		err = writeFile(*out, []byte(caPEM))
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "export-ca: cannot write the configuration fragment %s: %v\n", *out, err)
+		fmt.Fprintf(stderr, "export-ca: cannot write the CA file %s: %v\n", *out, err)
 		return 1
 	}
 	if reason != "" {
@@ -113,7 +152,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// writeFile writes through a temporary file, so the collector never reads half a fragment.
+// writeFile writes through a temporary file, so the collector never reads half a file.
 func writeFile(path string, b []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".export-ca-*")
 	if err != nil {

@@ -428,18 +428,19 @@ exq 'p=c["service"]["pipelines"]
 assert p["logs"]["exporters"]==["clickhouse","forward/export","count/export"] and p["logs"]["processors"]==["memory_limiter","transform/session","batch"], p["logs"]
 assert p["logs/export"]=={"receivers":["forward/export"],"processors":["memory_limiter/export","transform/export","batch/export","groupbyattrs/export"],"exporters":["otlp/export"]}, p["logs/export"]
 e=c["exporters"]["otlp/export"]
-assert e["tls"]=={"insecure":False} and e["sending_queue"]["queue_size"]==8388608 and e["sending_queue"]["block_on_overflow"] is False, e
+assert e["tls"]=={"insecure":False,"ca_file":"/etc/ambit/export-ca/ca.crt"} and e["sending_queue"]["queue_size"]==8388608 and e["sending_queue"]["block_on_overflow"] is False, e
 assert e["headers"]=={"Authorization":"${env:AMBIT_EXPORT_HEADER_0}"}, e
 env=[x for x in dep["containers"][0]["env"] if x["name"]=="AMBIT_EXPORT_HEADER_0"][0]
 assert env["valueFrom"]["secretKeyRef"]=={"name":"siem-token","key":"header","optional":True}, env
-# the CA of the export: an optional Secret volume for the init container, and an empty directory for the fragment it writes (docs/audit.md, #883)
+# the CA of the export: an optional Secret volume for the init container, and an empty directory for the CA file it writes (docs/audit.md, #883).
+# The main config alone always names that file as ca_file (the path of 0.8.x): a collector that starts without the init container never uses the system roots
 assert {"name":"export-ca-secret","secret":{"secretName":"siem-ca","optional":True,"items":[{"key":"ca.crt","path":"ca.crt"}]}} in dep["volumes"], dep["volumes"]
 assert {"name":"export-ca","emptyDir":{"sizeLimit":"1Mi"}} in dep["volumes"], dep["volumes"]
-assert dep["containers"][0]["args"]==["--config=/etc/otel/config.yaml","--config=/etc/ambit/export-ca/ca.yaml"], dep["containers"][0]["args"]
+assert dep["containers"][0]["args"]==["--config=/etc/otel/config.yaml"], dep["containers"][0]["args"]
 assert dep["containers"][0]["volumeMounts"].count({"name":"export-ca","mountPath":"/etc/ambit/export-ca","readOnly":True})==1 and all(m["name"]!="export-ca-secret" for m in dep["containers"][0]["volumeMounts"]), dep["containers"][0]["volumeMounts"]
 ic=dep["initContainers"]; assert [x["name"] for x in ic]==["export-ca"], ic
 ic=ic[0]; ct=dep["containers"]
-assert ic["command"]==["/ambit-controller","export-ca"] and ic["args"]==["--ca-file=/etc/ambit/export-ca-secret/ca.crt","--exporter=otlp/export","--out=/etc/ambit/export-ca/ca.yaml"], ic
+assert ic["command"]==["/ambit-controller","export-ca"] and ic["args"]==["--ca-file=/etc/ambit/export-ca-secret/ca.crt","--out=/etc/ambit/export-ca/ca.crt"] and ic["args"][1]=="--out="+e["tls"]["ca_file"], ic
 assert ic["securityContext"]=={"allowPrivilegeEscalation":False,"readOnlyRootFilesystem":True,"capabilities":{"drop":["ALL"]}}, ic["securityContext"]
 assert dep["securityContext"]["runAsNonRoot"] is True and dep["securityContext"]["seccompProfile"]=={"type":"RuntimeDefault"}, dep["securityContext"]
 assert ic["resources"]=={"requests":{"cpu":"10m","memory":"16Mi"},"limits":{"memory":"64Mi"}}, ic["resources"]
@@ -516,9 +517,10 @@ assert c["exporters"]["prometheus/export"]["endpoint"]=="0.0.0.0:8889" and "coun
 exq 'assert c["exporters"]["otlp/export"]["tls"]=={"insecure":False}, c["exporters"]["otlp/export"]
 assert all(not v["name"].startswith("export-ca") for v in dep["volumes"]) and all(not m["name"].startswith("export-ca") for m in dep["containers"][0]["volumeMounts"])
 assert "initContainers" not in dep and dep["containers"][0]["args"]==["--config=/etc/otel/config.yaml"], dep' "$(ex "${ON[@]}" --set evidence.export.otlp.tls.caSecret=)" "export with TLS and no CA Secret has no init container, no CA volume and one --config"
-# The http protocol names its own exporter in the init container
-exq 'assert dep["initContainers"][0]["args"][1]=="--exporter=otlphttp/export", dep["initContainers"][0]
-assert dep["containers"][0]["args"][1]=="--config=/etc/ambit/export-ca/ca.yaml"' "$(ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set evidence.export.otlp.endpoint=https://siem.example.com:4318)" "the init container of an http export names the http exporter"
+# The http protocol: the same CA file, named by the main config of the http exporter (never the system roots)
+exq 'e=c["exporters"]["otlphttp/export"]
+assert e["tls"]=={"insecure":False,"ca_file":"/etc/ambit/export-ca/ca.crt"} and dep["initContainers"][0]["args"][1]=="--out="+e["tls"]["ca_file"], e
+assert c["service"]["pipelines"]["logs/export"]["exporters"]==["otlphttp/export"] and dep["containers"][0]["args"]==["--config=/etc/otel/config.yaml"]' "$(ex "${ON[@]}" --set evidence.export.otlp.protocol=http --set evidence.export.otlp.endpoint=https://siem.example.com:4318)" "an http export: the main config alone names the CA file, and the init container writes it"
 # #778 and #779: the export statements clear the top-level fields that can hold text, and keep only scalar values under an allowed name
 exq 'g=c["processors"]["transform/export"]["log_statements"]
 res,sc,lg=[x["statements"] for x in g]

@@ -39,8 +39,10 @@ exporters:
     tls:
       insecure: {{ .tls.insecure }}
       {{- if .tls.caSecret }}
-      # tls.ca_pem is not here: the init container export-ca checks the CA of the Secret and writes it into a second configuration file
-      # (a CA that the collector cannot parse would stop it, and the path to ClickHouse with it). docs/audit.md.
+      # The file is written by the init container export-ca (it checks the CA of the Secret: a CA that the collector cannot parse would stop it,
+      # and the path to ClickHouse with it). The path is the one of 0.8.x, so a collector that starts without the init container (an old pod
+      # during an upgrade) reads the Secret there, and one that finds no file stops: it never falls back to the system roots. docs/audit.md.
+      ca_file: /etc/ambit/export-ca/ca.crt
       {{- end }}
     {{- if .headers }}
     headers:

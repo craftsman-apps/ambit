@@ -45,7 +45,7 @@ cleanup() {
   ch "DROP DATABASE IF EXISTS evidence_test SYNC" >/dev/null 2>&1 || true
   if [[ -n "${EXPORT8:-}" ]]; then  # step 8: the export off again, and its test Secret gone
     kubectl -n "$NS" delete secret "$CASEC" --ignore-not-found >/dev/null 2>&1 || true
-    command helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml ${AMBIT_EXTRA_VALUES:+-f "$AMBIT_EXTRA_VALUES"} --wait --timeout 6m >/dev/null 2>&1 || true
+    helm upgrade ambit charts/ambit -n "$NS" -f charts/ambit/values-kind.yaml -f test/keycloak/values-sso.yaml --wait --timeout 6m >/dev/null 2>&1 || true
   fi
 }
 trap 'rc=$?; cleanup; on_exit $rc' EXIT
@@ -354,9 +354,10 @@ wait_for 60 unknown || fail "8 no key: the export did not fail with an unknown a
 kubectl -n "$NS" create secret generic "$CASEC" --from-literal=ca.crt='this is not a PEM file' --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 ca_case "a ca.crt that is not PEM" "no certificate"
 wait_for 60 unknown || fail "8 not PEM: the export did not fail with an unknown authority"
-kubectl -n "$NS" get configmap kube-root-ca.crt -o jsonpath='{.data.ca\.crt}' > "$W/cluster-ca.crt"
+# The cluster's CA behind a comment line with a DEL character and a C1 control character: the check writes the certificate only, and exits 0
+{ printf '# note \177 \302\220\n'; kubectl -n "$NS" get configmap kube-root-ca.crt -o jsonpath='{.data.ca\.crt}'; } > "$W/cluster-ca.crt"
 kubectl -n "$NS" create secret generic "$CASEC" --from-file=ca.crt="$W/cluster-ca.crt" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-ca_case "the cluster's CA" "using the CA of the Secret"
+ca_case "the cluster's CA with control characters before it" "using the CA of the Secret"
 wait_for 60 'kubectl -n "$NS" logs deploy/ambit-otel-collector | grep -q -E "Forbidden|Unauthorized|Not Found|40[134]"' || fail "8 the cluster's CA: the export did not reach the API server: $(kubectl -n "$NS" logs deploy/ambit-otel-collector | grep -i 'export' | tail -2 | cut -c1-400)"
 unknown && fail "8 the cluster's CA: the export still fails with an unknown authority"
 pass "8 an export CA Secret that is missing, has no ca.crt key or has no PEM certificate: the collector stays ready, ClickHouse gets every call, the export fails closed (unknown authority) and is counted; the cluster's own CA is used"

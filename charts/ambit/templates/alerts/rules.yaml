@@ -127,11 +127,15 @@ spec:
         {{- if .Values.evidence.enabled }}
         # The collector (0.167.0) writes its counters without the suffix _total (otelcol_exporter_send_failed_log_records). The pattern takes both
         # forms, so a change of the collector's metric settings does not silence the alert. test/collector_export.py reads the names from a running collector.
-        # The critical alert counts only what is lost for the audit trail: the exporter clickhouse, and the receiver that the senders use (otlp).
-        # A failed OTLP export (AmbitAuditExportFailing below) loses nothing: ClickHouse keeps every record.
+        # The critical alert counts only what is lost for the audit trail: the exporter clickhouse (a failed send, or a batch that did not fit into its
+        # full queue), and the receiver that the senders use (otlp). A failed OTLP export (AmbitAuditExportFailing below) loses nothing: ClickHouse keeps
+        # every record. The collector creates a failure counter at the first failure, so the first burst has no earlier value for increase() to
+        # subtract: the second part of the expression takes a series that did not exist 10 minutes ago, with its value.
         - alert: AmbitAuditLogsDropped
           expr: |
-            sum by (namespace, pod) (increase({__name__=~"otelcol_exporter_send_failed_log_records(_total)?", namespace="{{ $ns }}", exporter="clickhouse"}[10m])) > 0
+            sum by (namespace, pod) (increase({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter="clickhouse"}[10m])) > 0
+              or
+            sum by (namespace, pod) ({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter="clickhouse"} unless {__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter="clickhouse"} offset 10m) > 0
               or
             sum by (namespace, pod) (increase({__name__=~"otelcol_receiver_refused_log_records(_total)?", namespace="{{ $ns }}", receiver="otlp"}[10m])) > 0
           labels: { severity: critical }
@@ -149,6 +153,8 @@ spec:
         - alert: AmbitAuditExportFailing
           expr: |
             sum by (namespace, pod) (increase({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter=~"otlp(http)?/export"}[10m])) > 0
+              or
+            sum by (namespace, pod) ({__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter=~"otlp(http)?/export"} unless {__name__=~"otelcol_exporter_(send_failed|enqueue_failed)_log_records(_total)?", namespace="{{ $ns }}", exporter=~"otlp(http)?/export"} offset 10m) > 0
           labels: { severity: warning }
           annotations:
             summary: "The OTLP export of audit records did not deliver {{`{{ $value | printf \"%.0f\" }}`}} records in the last 10 minutes"

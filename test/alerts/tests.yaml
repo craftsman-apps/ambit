@@ -166,6 +166,51 @@ tests:
             exp_annotations:
               summary: "The OTLP export of audit records did not deliver 11 records in the last 10 minutes"
               description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n ambit-system logs deploy/ambit-otel-collector (the failed sends), and kubectl -n ambit-system logs deploy/ambit-otel-collector -c export-ca (the check of the CA Secret, when tls.caSecret is set)"
+  # The collector creates a failure counter at the first failure (the series does not exist before), and ClickHouse that is slow fills the sending queue
+  # (enqueue_failed, no send_failed). Both must fire the critical alert; the same for the export and the warning. The series start absent here, as the real ones.
+  - interval: 1m
+    input_series:
+      # first failure burst of a ClickHouse send: the series starts at 512 (no earlier value)
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-1",exporter="clickhouse",error_type="Unavailable",error_permanent="false"}'
+        values: '_x5 512x15'
+      # a full ClickHouse queue: only enqueue_failed, also starting at its first count
+      - series: 'otelcol_exporter_enqueue_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-2",exporter="clickhouse"}'
+        values: '_x5 300x15'
+      # the same pod also has failed sends (with the error labels the real series have): the two counters add up, and the rule still evaluates
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-2",exporter="clickhouse",error_type="DeadlineExceeded",error_permanent="false"}'
+        values: '_x5 100x15'
+      # the first failure burst of the export
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-3",exporter="otlp/export",error_type="DeadlineExceeded",error_permanent="false"}'
+        values: '_x5 64x15'
+      # a series that was already there 10 minutes ago and does not change is quiet (its value is an old loss; pod 4 shows it at 14 minutes)
+      - series: 'otelcol_exporter_send_failed_log_records{namespace="ambit-system",pod="ambit-otel-collector-4",exporter="clickhouse",error_type="Unavailable",error_permanent="false"}'
+        values: '9x20'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: AmbitAuditLogsDropped
+        exp_alerts:
+          - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-1 }
+            exp_annotations:
+              summary: "Audit records were lost in the last 10 minutes (512)"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+          - exp_labels: { severity: critical, namespace: ambit-system, pod: ambit-otel-collector-2 }
+            exp_annotations:
+              summary: "Audit records were lost in the last 10 minutes (400)"
+              description: "The collector could not write to ClickHouse, or refused records near its memory limit. Check ClickHouse first: kubectl -n ambit-system logs deploy/ambit-otel-collector"
+      - eval_time: 14m
+        alertname: AmbitAuditExportFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: ambit-system, pod: ambit-otel-collector-3 }
+            exp_annotations:
+              summary: "The OTLP export of audit records did not deliver 64 records in the last 10 minutes"
+              description: "Your monitoring (evidence.export.otlp) misses these records. ClickHouse has every record: the Audit page is complete and nothing is lost. Check the receiver, the header Secret and the CA Secret: kubectl -n ambit-system logs deploy/ambit-otel-collector (the failed sends), and kubectl -n ambit-system logs deploy/ambit-otel-collector -c export-ca (the check of the CA Secret, when tls.caSecret is set)"
+      # 16 minutes after the first value of a series that has not changed since, the first burst is no longer reported
+      - eval_time: 19m
+        alertname: AmbitAuditLogsDropped
+        exp_alerts: []
+      - eval_time: 19m
+        alertname: AmbitAuditExportFailing
+        exp_alerts: []
   # The audit collector has no available pod: critical after 2 minutes. A collector with a pod, and another Deployment with none, do not fire it.
   - interval: 1m
     input_series:

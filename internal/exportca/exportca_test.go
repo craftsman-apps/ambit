@@ -14,8 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"sigs.k8s.io/yaml"
 )
 
 // certPEM makes one self-signed certificate (a CA when ca is true) as PEM text.
@@ -34,7 +32,7 @@ func certPEM(t *testing.T, cn string, ca bool) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
-// run calls Run with the CA file content (nil: no file) and returns the fragment's ca_pem, the exit code and the log.
+// run calls Run with the CA file content (nil: no file) and returns the written CA file, the exit code and the log.
 func run(t *testing.T, content *string) (caPEM string, code int, log string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -47,30 +45,17 @@ func run(t *testing.T, content *string) (caPEM string, code int, log string) {
 			t.Fatal(err)
 		}
 	}
-	out := filepath.Join(dir, "out", "ca.yaml")
+	out := filepath.Join(dir, "out", "ca.crt")
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	var logBuf bytes.Buffer
-	code = Run([]string{"--ca-file=" + in, "--exporter=otlphttp/export", "--out=" + out}, &logBuf, &logBuf)
+	code = Run([]string{"--ca-file=" + in, "--out=" + out}, &logBuf, &logBuf)
 	b, err := os.ReadFile(out)
 	if err != nil {
-		t.Fatalf("no fragment written (exit %d, log %q): %v", code, logBuf.String(), err)
+		t.Fatalf("no CA file written (exit %d, log %q): %v", code, logBuf.String(), err)
 	}
-	var frag struct {
-		Exporters map[string]struct {
-			TLS struct {
-				CAPem string `json:"ca_pem"`
-			} `json:"tls"`
-		} `json:"exporters"`
-	}
-	if err := yaml.UnmarshalStrict(b, &frag); err != nil {
-		t.Fatalf("the fragment is not the expected YAML: %v\n%s", err, b)
-	}
-	if len(frag.Exporters) != 1 {
-		t.Fatalf("the fragment names %d exporters: %s", len(frag.Exporters), b)
-	}
-	return strings.ReplaceAll(frag.Exporters["otlphttp/export"].TLS.CAPem, "$$", "$"), code, logBuf.String() // the collector reads "$$" as "$"
+	return string(b), code, logBuf.String()
 }
 
 // parses is the rule of the pinned collector's configtls (it calls AppendCertsFromPEM and refuses the text when that is false).
@@ -78,14 +63,34 @@ func parses(s string) bool { return x509.NewCertPool().AppendCertsFromPEM([]byte
 
 func ptr(s string) *string { return &s }
 
-func TestFragment(t *testing.T) {
+// certs returns the DER bytes of every certificate that the collector's rule (AppendCertsFromPEM) adds, in order.
+func certs(t *testing.T, s string) []string {
+	t.Helper()
+	var out []string
+	rest := []byte(s)
+	for len(rest) > 0 {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			break
+		}
+		if blk.Type == "CERTIFICATE" && len(blk.Headers) == 0 {
+			if _, err := x509.ParseCertificate(blk.Bytes); err == nil {
+				out = append(out, string(blk.Bytes))
+			}
+		}
+	}
+	return out
+}
+
+func TestCAFile(t *testing.T) {
 	good := certPEM(t, "operator ca", true)
 	leaf := certPEM(t, "not a ca", false)
 	broken := "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
 	cases := []struct {
 		name    string
 		content *string
-		kept    bool   // the operator's text goes into the fragment unchanged
+		kept    bool   // the certificates of the operator's text are in the output, and no other text
 		reason  string // the log says this when the CA is not used
 	}{
 		{"a valid CA", ptr(good), true, ""},
@@ -93,8 +98,15 @@ func TestFragment(t *testing.T) {
 		{"two valid CAs", ptr(good + certPEM(t, "second", true)), true, ""},
 		{"a certificate that is not a CA", ptr(leaf), true, ""}, // configtls accepts it too: the same rule
 		{"one valid and one broken block", ptr(broken + good), true, ""},
-		{"text with ${...} before the certificate", ptr("# ${env:CLICKHOUSE_PASSWORD} ${broken $$ $\n" + good), true, ""},
 		{"a broken block and then a valid one", ptr(good + broken), true, ""},
+		{"text with ${...} before the certificate", ptr("# ${env:CLICKHOUSE_PASSWORD} ${broken $$ $\n" + good), true, ""},
+		{"a valid CA and a DEL character", ptr("# a\x7fb\n" + good), true, ""},
+		{"a valid CA and a C1 control character", ptr("# a\u0090b\u0085c\n" + good), true, ""},
+		{"a valid CA and U+FFFE", ptr("# a\ufffeb\n" + good), true, ""},
+		{"a valid CA and invalid UTF-8", ptr("# a\xff\xfeb\n" + good + "\x00\xc3\x28"), true, ""},
+		{"a valid CA and a NUL character", ptr("\x00\n" + good), true, ""},
+		{"a valid CA and a private key", ptr(good + "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg\n-----END PRIVATE KEY-----\n"), true, ""},
+		{"a valid CA with a header line", ptr("-----BEGIN CERTIFICATE-----\nProc-Type: 4,ENCRYPTED\n\n" + strings.SplitN(good, "\n", 2)[1]), false, "no certificate"},
 		{"a Secret or a key that does not exist (no file)", nil, false, "no ca.crt"},
 		{"empty text", ptr(""), false, "empty"},
 		{"blanks only", ptr(" \n\t\n"), false, "empty"},
@@ -102,6 +114,7 @@ func TestFragment(t *testing.T) {
 		{"only a broken block", ptr(broken), false, "no certificate"},
 		{"a private key and no certificate", ptr("-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg\n-----END PRIVATE KEY-----\n"), false, "no certificate"},
 		{"binary text", ptr("\x00\x01\x02\xff\xfe"), false, "no certificate"},
+		{"a file over the size limit", ptr(strings.Repeat("# filler\n", MaxInput/9+1) + good), false, "larger than 512 KiB"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -110,13 +123,20 @@ func TestFragment(t *testing.T) {
 				t.Fatalf("exit %d, want 0 (an input problem never stops the pod): %s", code, log)
 			}
 			if !parses(got) {
-				t.Fatalf("the collector would refuse the fragment's ca_pem: %q", got)
+				t.Fatalf("the collector would refuse the CA file: %q", got)
 			}
 			if c.kept {
-				if got != *c.content {
-					t.Errorf("the operator's text was changed")
+				// The output holds the certificates that the collector would trust from the input, and nothing else: no comment, no other
+				// character, no key text.
+				if want, have := certs(t, *c.content), certs(t, got); strings.Join(want, "|") != strings.Join(have, "|") {
+					t.Errorf("the certificates differ: %d in the input, %d in the output", len(want), len(have))
 				}
-				if strings.Contains(log, "does not trust") {
+				for _, line := range strings.Split(strings.TrimSpace(got), "\n") {
+					if line != "-----BEGIN CERTIFICATE-----" && line != "-----END CERTIFICATE-----" && strings.Trim(line, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") != "" {
+						t.Errorf("the output has a line that is not base64: %q", line)
+					}
+				}
+				if strings.Contains(log, "trusts nothing") {
 					t.Errorf("log says the CA is not used: %s", log)
 				}
 				return
@@ -133,10 +153,40 @@ func TestFragment(t *testing.T) {
 			if err != nil || !cert.IsCA || cert.Subject.CommonName == "operator ca" {
 				t.Errorf("the replacement is not a throwaway CA: %v %v", err, cert)
 			}
-			if c.content != nil && strings.TrimSpace(*c.content) != "" && strings.Contains(log, strings.TrimSpace(*c.content)) {
+			if c.content != nil && strings.TrimSpace(*c.content) != "" && len(*c.content) < 1000 && strings.Contains(log, strings.TrimSpace(*c.content)) {
 				t.Errorf("the log holds the content of the file: %q", log)
 			}
 		})
+	}
+}
+
+// A bundle just under the limit is used whole, and the output stays far under the 1Mi of the pod's empty directory.
+func TestLargeBundleUnderTheLimit(t *testing.T) {
+	var b strings.Builder
+	one := certPEM(t, "operator ca", true)
+	for b.Len()+len(one) <= MaxInput {
+		b.WriteString(one)
+	}
+	got, code, log := run(t, ptr(b.String()))
+	if code != 0 || strings.Contains(log, "trusts nothing") {
+		t.Fatalf("exit %d, log %q", code, log)
+	}
+	if len(got) > MaxInput || len(got) > 1<<20 {
+		t.Fatalf("the output has %d bytes", len(got))
+	}
+	if n := len(certs(t, got)); n < 100 {
+		t.Fatalf("only %d certificates in the output", n)
+	}
+}
+
+// A file of 1 MiB (the largest a Secret can hold) is not used: the throwaway CA is written, and the exit code is 0.
+func TestOneMiBFileIsRefusedWithThrowawayCA(t *testing.T) {
+	got, code, log := run(t, ptr(strings.Repeat("\x7f\u0090", 512<<10/2)+certPEM(t, "operator ca", true)))
+	if code != 0 || !strings.Contains(log, "larger than") {
+		t.Fatalf("exit %d, log %q", code, log)
+	}
+	if len(got) > 2048 || !parses(got) {
+		t.Fatalf("the output has %d bytes", len(got))
 	}
 }
 
@@ -148,17 +198,17 @@ func TestThrowawayCAIsNew(t *testing.T) {
 	}
 }
 
-// The fragment holds the certificate only: the key of the replacement is never written.
+// The output holds the certificate only: the key of the replacement is never written.
 func TestNoKeyIsWritten(t *testing.T) {
 	dir := t.TempDir()
-	out := filepath.Join(dir, "ca.yaml")
+	out := filepath.Join(dir, "ca.crt")
 	var buf bytes.Buffer
-	if code := Run([]string{"--ca-file=" + filepath.Join(dir, "none"), "--exporter=otlp/export", "--out=" + out}, &buf, &buf); code != 0 {
+	if code := Run([]string{"--ca-file=" + filepath.Join(dir, "none"), "--out=" + out}, &buf, &buf); code != 0 {
 		t.Fatal(code, buf.String())
 	}
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 1 {
-		t.Fatalf("files besides the fragment: %v", entries)
+		t.Fatalf("files besides the CA file: %v", entries)
 	}
 	b, _ := os.ReadFile(out)
 	if bytes.Contains(b, []byte("PRIVATE")) || strings.Contains(buf.String(), "PRIVATE") {
@@ -169,7 +219,7 @@ func TestNoKeyIsWritten(t *testing.T) {
 // The only reason for a non-zero exit: the fragment cannot be written. The message is plain and names no certificate text.
 func TestWriteFailureExitsNonZero(t *testing.T) {
 	var buf bytes.Buffer
-	code := Run([]string{"--ca-file=/nonexistent/ca.crt", "--exporter=otlp/export", "--out=/nonexistent/dir/ca.yaml"}, &buf, &buf)
+	code := Run([]string{"--ca-file=/nonexistent/ca.crt", "--out=/nonexistent/dir/ca.crt"}, &buf, &buf)
 	if code == 0 || !strings.Contains(buf.String(), "cannot write") {
 		t.Fatalf("exit %d, log %q", code, buf.String())
 	}
@@ -177,35 +227,7 @@ func TestWriteFailureExitsNonZero(t *testing.T) {
 
 func TestBadFlags(t *testing.T) {
 	var buf bytes.Buffer
-	if code := Run([]string{"--exporter=otlp/export"}, &buf, &buf); code != 2 {
+	if code := Run([]string{"--out=/tmp/x"}, &buf, &buf); code != 2 {
 		t.Fatalf("exit %d, want 2 for missing flags: %s", code, buf.String())
-	}
-}
-
-// The collector expands ${...} in configuration values: no "$" of the Secret's text may reach it unescaped.
-func TestDollarsAreEscapedInTheFragment(t *testing.T) {
-	dir := t.TempDir()
-	in, out := filepath.Join(dir, "ca.crt"), filepath.Join(dir, "ca.yaml")
-	text := "# ${env:CLICKHOUSE_PASSWORD} ${file:/etc/passwd} $$\n" + certPEM(t, "operator ca", true)
-	if err := os.WriteFile(in, []byte(text), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var buf bytes.Buffer
-	if code := Run([]string{"--ca-file=" + in, "--exporter=otlp/export", "--out=" + out}, &buf, &buf); code != 0 {
-		t.Fatal(code, buf.String())
-	}
-	b, _ := os.ReadFile(out)
-	if bytes.Contains(b, []byte("${")) && !bytes.Contains(b, []byte("$${")) {
-		t.Fatalf("an unescaped ${ is in the fragment:\n%s", b)
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		for i := 0; i < len(line); i++ {
-			if line[i] == '$' { // every dollar sign comes in a pair
-				if i+1 >= len(line) || line[i+1] != '$' {
-					t.Fatalf("a single $ in %q", line)
-				}
-				i++
-			}
-		}
 	}
 }

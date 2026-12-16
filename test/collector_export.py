@@ -106,7 +106,7 @@ def render(*sets):
     return cm, dep, docs
 EXPORT = ["evidence.export.otlp.enabled=true", "evidence.export.otlp.protocol=http", "evidence.export.otlp.headers[0].name=Authorization",
           "evidence.export.otlp.headers[0].secret=siem-token", "evidence.export.otlp.headers[0].key=header"]
-def start_sender(name, rport, extra=(), ca=True, memory=None, export=True, header=True, ca_file=None, ready=True):
+def start_sender(name, rport, extra=(), ca=True, memory=None, export=True, header=True, ca_file=None, ready=True, run_init=True):
     sets = (EXPORT + [f"evidence.export.otlp.endpoint=https://{HOST}:{rport}"] if export else []) + list(extra)
     if ca and export: sets.append("evidence.export.otlp.tls.caSecret=siem-ca")
     cm, dep, _ = render(*sets)
@@ -119,19 +119,25 @@ def start_sender(name, rport, extra=(), ca=True, memory=None, export=True, heade
     (d / "config.yaml").write_text(yaml.safe_dump(c)); (d / "ch.jsonl").write_text(""); os.chmod(d / "ch.jsonl", 0o666)
     cfg_args = ["--config=/w/config.yaml"]
     ca_log = ""
+    ca_mount = []
     if ca and export:
-        # What the pod does: the init container runs its command with the arguments of the chart (the paths are the host's here), and the
-        # collector then gets the fragment as a second --config. The collector's arguments are the chart's, with the same paths mapped to /w.
+        # What the pod does: the init container runs its command with the arguments of the chart (the paths are the host's here) and writes
+        # the CA file into the pod's empty directory; the collector mounts that directory at /etc/ambit/export-ca, where the ca_file of the
+        # main config points. The collector's arguments are the chart's, with the config path mapped to /w.
         pod = dep["spec"]["template"]["spec"]; init = pod["initContainers"][0]
-        assert init["command"] == ["/ambit-controller", "export-ca"] and pod["containers"][0]["args"] == ["--config=/etc/otel/config.yaml", "--config=/etc/ambit/export-ca/ca.yaml"], (init, pod["containers"][0]["args"])
-        src = ca_file or W / "ca.crt"
-        iargs = [{"--ca-file": f"--ca-file={src}", "--out": f"--out={d / 'ca.yaml'}"}.get(a.split("=")[0], a) for a in init["args"]]
-        r = subprocess.run([str(EXPORT_CA), "export-ca"] + iargs, capture_output=True, text=True)
-        check(r.returncode == 0, f"{name}: the init container's command exited {r.returncode}: {r.stderr}")
-        os.chmod(d / "ca.yaml", 0o644); ca_log = r.stdout; cfg_args.append("--config=/w/ca.yaml")
+        assert init["command"] == ["/ambit-controller", "export-ca"] and pod["containers"][0]["args"] == ["--config=/etc/otel/config.yaml"], (init, pod["containers"][0]["args"])
+        assert c["exporters"][[k for k in c["exporters"] if k.endswith("/export")][0]]["tls"]["ca_file"] == "/etc/ambit/export-ca/ca.crt"
+        cad = d / "export-ca"; cad.mkdir(); os.chmod(cad, 0o777)
+        ca_mount = ["-v", f"{cad}:/etc/ambit/export-ca:ro"]
+        if run_init:
+            src = ca_file or W / "ca.crt"
+            iargs = [{"--ca-file": f"--ca-file={src}", "--out": f"--out={cad / 'ca.crt'}"}.get(a.split("=")[0], a) for a in init["args"]]
+            r = subprocess.run([str(EXPORT_CA), "export-ca"] + iargs, capture_output=True, text=True)
+            check(r.returncode == 0, f"{name}: the init container's command exited {r.returncode}: {r.stderr}")
+            os.chmod(cad / "ca.crt", 0o644); ca_log = r.stdout
     p_in, p_m, p_m2 = port(), port(), port()
     args = ["docker", "run", "-d", "--name", name, "--memory", memory, "--memory-swap", memory, "--add-host", f"{HOST}:host-gateway", "--user", f"{os.getuid()}:{os.getgid()}",
-            "-p", f"127.0.0.1:{p_in}:4318", "-p", f"127.0.0.1:{p_m}:8888", "-p", f"127.0.0.1:{p_m2}:8889", "-v", f"{d}:/w"]
+            "-p", f"127.0.0.1:{p_in}:4318", "-p", f"127.0.0.1:{p_m}:8888", "-p", f"127.0.0.1:{p_m2}:8889", "-v", f"{d}:/w"] + ca_mount
     if header: args += ["-e", f"AMBIT_EXPORT_HEADER_0={TOKEN}"]  # without it: a header Secret that does not exist (the chart marks it optional, so the variable is not set)
     sh(*args, dep["spec"]["template"]["spec"]["containers"][0]["image"], *cfg_args); containers.append(name)
     if not ready: return types_ns(name=name, inp=p_in, metrics=p_m, metrics2=p_m2, ch=d / "ch.jsonl", cm=cm, ca_log=ca_log)
@@ -465,7 +471,7 @@ check(inspect("ambit-export-5", "{{.State.Status}} {{.RestartCount}}") == "runni
 print("ok a missing header Secret: the collector runs, ClickHouse has the records, the refused export is counted (otelcol_exporter_send_failed_log_records)")
 rh.stop(); subprocess.run(["docker", "rm", "-f", "ambit-export-5"], capture_output=True); containers.remove("ambit-export-5")
 # ---- 4c. The CA of the export (#883). The chart's init container (export-ca) checks the CA of the Secret before the collector starts, and the
-# collector gets it as a second config file. Whatever the Secret holds, the collector must start and stay ready, ClickHouse must get every record,
+# collector reads the file that it writes (the ca_file of the main config). Whatever the Secret holds, the collector must start and stay ready, ClickHouse must get every record,
 # and the export must either use the operator's CA or fail closed (a CA that trusts nothing: counted, and never the system roots). The rule that
 # decides is the collector's own (AppendCertsFromPEM), so a text that the collector accepts is passed on as it is.
 good_pem, other_pem, leaf_pem = (W / "ca.crt").read_text(), other_cert.public_bytes(serialization.Encoding.PEM).decode(), (W / "good.crt").read_text()
@@ -475,7 +481,8 @@ CA_CASES = [  # (label, file content or None for no file, does the export reach 
     ("two-cas", other_pem + good_pem, True),
     ("valid-and-broken", BROKEN + good_pem, True),
     ("broken-and-valid", good_pem + BROKEN, True),
-    ("dollar-text", "# ${env:AMBIT_EXPORT_HEADER_0} ${broken $$ $\n" + good_pem, True),  # the collector expands ${...} in its configuration: the check escapes it, so the text is read as it is
+    ("dollar-text", "# ${env:AMBIT_EXPORT_HEADER_0} ${broken $$ $\n" + good_pem, True),  # text around the block is dropped: nothing of it reaches the collector
+    ("control-chars", "# a\x7fb \u0090 \ufffe\n" + good_pem, True),  # DEL, a C1 control and U+FFFE next to a valid CA: the CA is used (the check exits 0)
     ("not-a-ca", leaf_pem, True),  # the receiver's own certificate as the only trust anchor: the collector accepts a certificate that is not a CA
     ("other-ca", other_pem, False),  # valid PEM, but not the receiver's CA
     ("no-file", None, False),  # a Secret that does not exist, or a key ca.crt that is missing
@@ -505,6 +512,15 @@ for label, content, exports in CA_CASES:
     check("BEGIN CERTIFICATE" not in sx.ca_log and "this is not a PEM" not in sx.ca_log, f"{label}: the log of the check holds certificate text")
     print(f"ok CA of the export, {label}: collector runs, ClickHouse has both records, " + ("export reaches the receiver" if exports else "export fails and is counted, nothing reaches the receiver"))
     rc.stop(); subprocess.run(["docker", "rm", "-f", nm], capture_output=True); containers.remove(nm)
+
+# A collector that starts without the init container (an old pod during an upgrade, or a chart that does not write the file) finds no CA file and
+# stops: that is closed. It never trusts the system roots (the receiver's CA is not among them, but the pin below is the stop itself).
+rc = Receiver("good"); nm = "ambit-export-ca-no-init"
+sx = start_sender(nm, rc.port, extra=fast, ready=False, run_init=False)
+check(wait(lambda: inspect(nm, "{{.State.Status}}") == "exited", 60), "no init container: the collector did not stop")
+check("ca" in logs(sx).stderr.lower() and not rc.records(), "no init container: the stop has no reason in the log, or records reached the receiver")
+print("ok without the init container the collector stops (closed): no CA file, no system roots")
+rc.stop(); subprocess.run(["docker", "rm", "-f", nm], capture_output=True); containers.remove(nm)
 
 # ---- 5. gRPC smoke test: a collector as the receiver
 RC = {"receivers": {"otlp": {"protocols": {"grpc": {"endpoint": "0.0.0.0:4317"}}}}, "exporters": {"file": {"path": "/w/recv.jsonl", "flush_interval": "200ms"}},

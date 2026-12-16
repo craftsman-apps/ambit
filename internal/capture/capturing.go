@@ -104,8 +104,9 @@ func (c *ConfigMapState) refresh(ctx context.Context) {
 
 // Captures: the window is in the filter now; or its end has passed and it was in the filter until the end. The gateway exports a call when it ends, and a
 // call that started before the end of the window can end up to LateCalls after it, when the controller has taken the window out of the filter
-// already. A window that left the filter before its end (a stop, or a Model that made its scope unsafe) never takes late calls, however shortly before
-// the end it left: the first read that did not list it was before the end. The memory of the reads is kept in this process only, so a receiver that
+// already. A window that left the filter before its end (a stop, or a Model that made its scope unsafe) takes no late calls, when the first read that did
+// not list it was before the end (the time of leaving is known to one read, 2 s, and after a failed read to 4 s). The memory of the reads is kept in this
+// process only, so a receiver that
 // restarted loses the late calls of the windows that just ended (nothing is stored wrongly).
 func (c *ConfigMapState) Captures(w *v1.CaptureWindow) bool {
 	c.mu.Lock()

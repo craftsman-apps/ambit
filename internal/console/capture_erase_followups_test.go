@@ -371,3 +371,104 @@ func TestAnErasureThatRunsHereIsNotStartedTwiceAndNotSwept(t *testing.T) {
 		t.Fatalf("after it ended: %d %v rows %d", n, err, st.bySubject[hash])
 	}
 }
+
+// Review F1: capture is off and the audit table is one of an older release (no erase_id yet): the erase route says "try again" (503) and writes nothing;
+// with no table at all and capture off, it is still "never turned on" (409).
+func TestEraseRouteWithCaptureOffAndATableWithoutTheColumnAnswersStarting(t *testing.T) {
+	e, st, _, _ := eraseFixture(t)
+	e.Enabled = false
+	_, _, auth := catalogFixture(t)
+	srv := NewServer(auth, testSPA, LoginOptions{}, &Catalog{Namespace: testNS, Erase: e})
+	st.noColumn = true
+	r := do(t, srv, "POST", "/api/capture/erase", freshAdmin(auth), map[string]string{"email": "dev.042@corp.example", "reason": "Case 4411"})
+	if r.Code != http.StatusServiceUnavailable || r.Header().Get("Retry-After") != "5" || !strings.Contains(r.Body.String(), `"code":"capture-starting"`) {
+		t.Fatalf("%d %v %s", r.Code, r.Header(), r.Body)
+	}
+	if len(st.order) != 0 || len(st.proofs) != 0 {
+		t.Fatalf("something was written: %v %v", st.order, st.proofs)
+	}
+	st.noColumn, st.never = false, true
+	if r := do(t, srv, "POST", "/api/capture/erase", freshAdmin(auth), map[string]string{"email": "dev.042@corp.example", "reason": "Case 4411"}); r.Code != http.StatusConflict {
+		t.Fatalf("no table: %d %s", r.Code, r.Body)
+	}
+	// The sweep does nothing while the table is not ready, and does not fail.
+	ctx := context.Background()
+	keys := e.Keys
+	h, _ := keys.SubjectHash(ctx, "dev.042@corp.example")
+	if err := keys.MarkErased(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	st.never, st.noColumn = false, true
+	if n, err := e.SweepErased(ctx); err != nil || n != 0 {
+		t.Fatalf("%d %v", n, err)
+	}
+}
+
+// Review F2: an erasure that stopped after its mark. At the console's start the recovery goes first, and the erased record counts the rows; the sweep, which
+// starts after the first attempt, finds nothing and writes no erased-late record.
+func TestRecoveryCountsTheRowsOfAnUnfinishedErasureBeforeTheFirstSweep(t *testing.T) {
+	ctx := context.Background()
+	e, st, keys, _ := eraseFixture(t)
+	e.Now = steppingClock()
+	hash, _ := keys.SubjectHash(ctx, "dev.042@corp.example")
+	st.bySubject[hash] = 7
+	interrupt(t, e, st, keys, hash, 3) // the note, erase-started and the mark; no deletion
+	first := make(chan struct{})
+	done := make(chan struct{})
+	go func() { e.RunResume(ctx, first); close(done) }()
+	<-first
+	<-done
+	if n, err := e.SweepErased(ctx); err != nil || n != 0 {
+		t.Fatalf("sweep: %d %v", n, err)
+	}
+	if countProofs(st, ProofErasedLate) != 0 {
+		t.Fatalf("the rows of the unfinished erasure were recorded as late: %+v", st.proofs)
+	}
+	var erased *CaptureProof
+	for i := range st.proofs {
+		if st.proofs[i].Action == ProofErased {
+			erased = &st.proofs[i]
+		}
+	}
+	if erased == nil || erased.RowsBefore != 7 || erased.EraseID != "e1" {
+		t.Fatalf("%+v", st.proofs)
+	}
+}
+
+// The first attempt closes the channel also when it fails (the sweep must not wait for a recovery that cannot work).
+func TestRunResumeSaysThatItsFirstAttemptIsOverAlsoWhenItFails(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e, st, keys, _ := eraseFixture(t)
+	e.Now = steppingClock()
+	hash, _ := keys.SubjectHash(ctx, "dev.042@corp.example")
+	interrupt(t, e, st, keys, hash, 2)
+	st.failRows = errors.New("clickhouse is down")
+	e.Settle = 0
+	first := make(chan struct{})
+	go e.RunResume(ctx, first)
+	select {
+	case <-first:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first attempt did not end")
+	}
+}
+
+// Review F3: a note that Resume skips because an erasure of that person runs here is an error, so that RunResume tries it again.
+func TestResumeReportsANoteItSkipsBecauseAnErasureRuns(t *testing.T) {
+	ctx := context.Background()
+	e, st, keys, _ := eraseFixture(t)
+	e.Now = steppingClock()
+	hash, _ := keys.SubjectHash(ctx, "dev.042@corp.example")
+	interrupt(t, e, st, keys, hash, 2)
+	if !e.begin(hash) {
+		t.Fatal("begin")
+	}
+	if n, err := e.Resume(ctx); err == nil || n != 0 {
+		t.Fatalf("%d %v", n, err)
+	}
+	e.end(hash)
+	if n, err := e.Resume(ctx); err != nil || n != 1 {
+		t.Fatalf("after the erasure ended: %d %v", n, err)
+	}
+}

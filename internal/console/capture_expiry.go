@@ -356,6 +356,13 @@ func (s ClickHouseCaptureStore) Ready(ctx context.Context) (bool, error) {
 	return n > 0, err
 }
 
+// TableExists says whether the capture audit table exists (with or without erase_id).
+func (s ClickHouseCaptureStore) TableExists(ctx context.Context) (bool, error) {
+	var n uint64
+	err := s.row(ctx, &n, "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = ?", capture.AuditTable)
+	return n > 0, err
+}
+
 // eraseRecords is what ErasedPeople needs of the audit table.
 type eraseRecords interface {
 	EraseRecords(ctx context.Context) (map[string]ErasedPerson, error)

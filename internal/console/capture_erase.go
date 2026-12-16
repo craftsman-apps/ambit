@@ -42,8 +42,11 @@ const ResumedDetail = "finished by the console after a restart: the rows in the 
 // CaptureEraseStore is what an erasure uses of ClickHouse, besides the proof records.
 type CaptureEraseStore interface {
 	InsertProof(ctx context.Context, p CaptureProof) error
-	// Ready says whether the capture audit table exists (it does not when capture was never turned on).
+	// Ready says whether the capture audit table exists with its last column erase_id: a record of an erasure can be written. It is false when
+	// capture was never turned on (no table) and, for a short time, when an older table has not got the column yet.
 	Ready(ctx context.Context) (bool, error)
+	// TableExists says whether the capture audit table exists, with or without the column erase_id.
+	TableExists(ctx context.Context) (bool, error)
 	// EraseRecords returns the newest erase-started record of each person (hex subject hash), and whether an erased record came after it.
 	EraseRecords(ctx context.Context) (map[string]ErasedPerson, error)
 	// EraseSubject deletes the rows of one person (subject hash) in every window and returns how many rows there were before and after.
@@ -133,7 +136,13 @@ func (e *CaptureErase) Erase(ctx context.Context, admin, email, reason string) (
 	if ready, err := e.Store.Ready(ctx); err != nil {
 		return nil, err
 	} else if !ready {
-		if e.Enabled { // the console makes the table a few seconds after capture is turned on (#913, #920)
+		// Capture is on, or the table is there and only its last column is not (an older table that the console is bringing up to date, with capture
+		// off too): try again in a few seconds. Only a table that is not there with capture off means that capture was never turned on (#913, #920).
+		exists, err := e.Store.TableExists(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if e.Enabled || exists {
 			return nil, ErrCaptureStarting
 		}
 		return nil, ErrCaptureNeverOn
@@ -271,7 +280,8 @@ func (e *CaptureErase) Resume(ctx context.Context) (int, error) {
 			continue
 		}
 		// One person whose mark cannot be written does not hold back the others; the error is returned at the end, and the next try does them all again.
-		if !e.begin(h) { // an erasure that an admin asked for in this process is on it
+		if !e.begin(h) { // an erasure that an admin asked for in this process is on it; this note is tried again (the erasure may not start)
+			errs = append(errs, errors.New("an erasure of a person runs in this console; its note is tried again"))
 			continue
 		}
 		if err := e.Keys.MarkErased(ctx, h); err != nil {
@@ -357,6 +367,9 @@ func (e *CaptureErase) SweepErased(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	if ready, err := e.Store.Ready(ctx); err != nil || !ready {
+		if err == nil {
+			slog.Warn("capture: the sweep for rows of erased people waits: the capture audit table is not ready (its column erase_id is added at the console's start)")
+		}
 		return 0, err
 	}
 	late, err := e.Store.EraseLate(ctx, hashes)
@@ -403,10 +416,14 @@ func newEraseID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// RunResume calls Resume until it works once (ClickHouse may not answer at the start), with the wait of the window sweep between tries.
-func (e *CaptureErase) RunResume(ctx context.Context) {
+// RunResume calls Resume until it works once (ClickHouse may not answer at the start), with the wait of the window sweep between tries. first, when it
+// is not nil, is closed after the first attempt, whatever its result.
+func (e *CaptureErase) RunResume(ctx context.Context, first chan<- struct{}) {
 	for failed := 0; ctx.Err() == nil; failed++ {
 		n, err := e.Resume(ctx)
+		if failed == 0 && first != nil {
+			close(first) // the first attempt is over: the sweep may start, so that it does not take the rows of an erasure that the recovery finishes
+		}
 		if err == nil {
 			if n > 0 {
 				slog.Warn("capture: erasures that were not finished before the restart are finished", "erasures", n)
@@ -553,6 +570,7 @@ func (s ClickHouseCaptureStore) EraseLate(ctx context.Context, hashes []string) 
 				errs = append(errs, err)
 				continue
 			} else if running {
+				slog.Info("capture: the rows of an erased person are left to a DELETE that is not done; the next sweep looks again")
 				continue // its rows are on their way out; the next run looks again
 			}
 			var after uint64

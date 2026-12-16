@@ -100,6 +100,7 @@ Only for installs with `capture.enabled: true`. Nothing to do, and no new Helm v
 - **Upgrade the chart and the image together.** The new image with the old chart cannot read the state ConfigMap (the old Role does not name it), and stores nothing.
 - **The audit table has a new column `erase_id`.** The console adds it at its start (`ADD COLUMN IF NOT EXISTS`). Erasures have an ID now, and a record `erased` ends only the `erase-started` with the same ID. An erasure that an older console left unfinished is finished as before.
 - **Two answers are new.** `POST /api/capture/windows` and `POST /api/capture/erase` answer `503` with `Retry-After: 5` and the code `capture-starting` (before: `500 start-failed` and `409`) while capture is turned on and the audit table is not made yet. A script that retries on `503` needs no change.
+- **`capture-erasures.csv` has a new last column, `erase_id`** (the Audit log export): the ID of the erasure, so that an `erased` record can be matched to its `erase-started` record. The earlier columns keep their place.
 
 ## To the release with ToolHive 0.80.0 (0.9.0)
 

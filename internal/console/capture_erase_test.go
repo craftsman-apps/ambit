@@ -21,11 +21,13 @@ type eraseStore struct {
 	steps     map[string]uint64
 	order     []string // what happened, in order
 	never     bool     // capture was never turned on: no audit table
+	noColumn  bool     // the audit table is there, an older one without the column erase_id
 	failRows  error    // EraseSubject fails with it
 	onErase   func()   // called at the start of EraseSubject (a test does what another console does meanwhile)
 }
 
-func (e *eraseStore) Ready(context.Context) (bool, error) { return !e.never, nil }
+func (e *eraseStore) Ready(context.Context) (bool, error)       { return !e.never && !e.noColumn, nil }
+func (e *eraseStore) TableExists(context.Context) (bool, error) { return !e.never, nil }
 
 // EraseRecords reads the proofs the way the audit table does: the newest erase-started of each person, and whether an erased record with its ID
 // (or, for a record without an ID, a later one without an ID) exists.

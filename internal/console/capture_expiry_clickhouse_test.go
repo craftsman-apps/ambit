@@ -240,6 +240,27 @@ func TestCaptureErasureFollowUpsOnClickHouse(t *testing.T) {
 	if ok, err := s.Ready(ctx); err != nil || !ok {
 		t.Fatalf("ready after the console adds the column: %v %v", ok, err)
 	}
+	// Review: a table that is not there. The table exists with the column missing: TableExists is true and Ready false. With no table at all,
+	// ClickHouse's answer over HTTP is recognised (error code 60): EnsureAuditColumn is not an error, and an insert says "table missing" (the start
+	// route's "capture is starting").
+	if ok, err := s.TableExists(ctx); err != nil || !ok {
+		t.Fatalf("table exists: %v %v", ok, err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "DROP TABLE "+capture.AuditTable); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.TableExists(ctx); err != nil || ok {
+		t.Fatalf("table exists after the drop: %v %v", ok, err)
+	}
+	if err := EnsureAuditColumn(ctx, a.DB); err != nil {
+		t.Fatalf("EnsureAuditColumn on a missing table: %v", err)
+	}
+	if _, err := a.DB.ExecContext(ctx, "INSERT INTO "+capture.AuditTable+" (action) VALUES ('start')"); err == nil || !unknownTable(err) {
+		t.Fatalf("an insert into a missing table: %v", err)
+	}
+	if err := EnsureCaptureTables(ctx, a.DB, 30); err != nil {
+		t.Fatal(err)
+	}
 	const alice, bob = "0102030405060708090a0b0c0d0e0f10", "ffffffffffffffffffffffffffffffff"
 	ts := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	insert := func(window, subject string) {

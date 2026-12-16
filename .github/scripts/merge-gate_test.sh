@@ -8,7 +8,7 @@ fails=0
 run() { # run <want rc> <name> [VAR=value...]   (starts from "everything succeeded and is needed")
   local want=$1 name=$2; shift 2
   local rc=0
-  env R_CHANGES=success R_CHANGES_TEST=success R_BUILD=success R_IMAGE=success R_INTEROP=success R_CLI_UNIT=success \
+  env R_CHANGES=success R_CHANGES_TEST=success R_BUILD=success R_IMAGE=success R_INTEROP=success R_CLI_UNIT=success R_CLI_UNIT_MACOS=success \
     R_CLI_LOCAL=success R_CLI_INSTALL=success R_CLI_GITOPS=success R_CLI_K3S=success R_CLI_PARTIAL=success \
     R_CLI_SNAPSHOT=success R_QUICKSTART=success R_E2E=success \
     W_BUILD=true W_INTEROP=true W_CLI_KIND=true W_SNAPSHOT=true W_QUICKSTART=true W_E2E=true DRAFT=false \
@@ -31,6 +31,10 @@ run 1 "draft pull request: cli-local may not be skipped when needed" DRAFT=true 
 run 1 "build skipped although needed" R_BUILD=skipped
 run 1 "image failed" R_IMAGE=failure
 run 1 "cli-unit skipped (it always runs)" R_CLI_UNIT=skipped
+run 1 "the macOS leg of cli-unit failed (both tries)" R_CLI_UNIT_MACOS=failure
+run 1 "the macOS leg of cli-unit was cancelled" R_CLI_UNIT_MACOS=cancelled
+run 1 "the macOS leg of cli-unit skipped (it always runs)" R_CLI_UNIT_MACOS=skipped
+run 1 "the macOS leg of cli-unit has no result" R_CLI_UNIT_MACOS=
 run 1 "changes failed" R_CHANGES=failure
 run 1 "changes-test skipped" R_CHANGES_TEST=skipped
 run 1 "a result that is missing" R_CLI_PARTIAL=
@@ -65,6 +69,8 @@ all_legs > "$JOBS";                                                     run 0 "e
 all_legs | grep -v "e2e (c)" > "$JOBS";                                  run 1 "a leg of e2e is missing although e2e reports success" JOBS_FILE="$JOBS"
 all_legs | sed 's/e2e (e)|success/e2e (e)|cancelled/' > "$JOBS";         run 1 "a leg of e2e was cancelled" JOBS_FILE="$JOBS"
 all_legs | grep -v "windows" > "$JOBS";                                  run 1 "a leg of cli-unit is missing" JOBS_FILE="$JOBS"
+all_legs | grep -v "macos" > "$JOBS";                                    run 1 "the macOS leg of cli-unit is missing" JOBS_FILE="$JOBS"
+all_legs | sed 's/cli-unit (macos-latest)|success/cli-unit (macos-latest)|cancelled/' > "$JOBS"; run 1 "the macOS leg of cli-unit was cancelled although the job reports success" JOBS_FILE="$JOBS"
 all_legs | grep -v "e2e" > "$JOBS";                                      run 0 "e2e skipped on purpose: its legs are not looked for" JOBS_FILE="$JOBS" R_E2E=skipped W_E2E=false
 # a manual run limited to some parts: only those legs are expected
 { all_legs | grep -v "e2e"; echo "e2e (f)|success"; } > "$JOBS";                             run 0 "a manual run of part f: only leg f is expected" JOBS_FILE="$JOBS" E2E_PARTS=f
@@ -80,6 +86,10 @@ for part in $(./e2e-parts.sh | jq -r '.[].name'); do
 done
 # ci.yml takes its matrix from e2e-parts.sh (the one list)
 grep -q 'part: ${{ fromJSON(needs.changes.outputs.e2e_parts) }}' ../workflows/ci.yml && echo "ok   ci.yml: the e2e matrix comes from e2e-parts.sh" || { echo "FAIL ci.yml e2e matrix is not from e2e-parts.sh"; fails=$((fails + 1)); }
+# ci.yml: the check "cli-unit (macos-latest)" comes from the job cli-unit-macos (two tries), not from the cli-unit matrix, and the gate waits for it
+awk '/^  cli-unit-macos:/{f=1} f&&/^    name: cli-unit \(macos-latest\)/{n=1} f&&/^    if: always\(\)/{a=1} END{exit !(n&&a)}' ../workflows/ci.yml && echo "ok   ci.yml: cli-unit-macos is named cli-unit (macos-latest) and always runs" || { echo "FAIL ci.yml cli-unit-macos name or if: always()"; fails=$((fails + 1)); }
+grep -q 'matrix: { os: \[ubuntu-latest, windows-latest\] }' ../workflows/ci.yml && echo "ok   ci.yml: the cli-unit matrix has no macOS leg (cli-unit-macos is that leg)" || { echo "FAIL ci.yml cli-unit matrix"; fails=$((fails + 1)); }
+grep -q 'R_CLI_UNIT_MACOS: ${{ needs.cli-unit-macos.result }}' ../workflows/ci.yml && grep -qE '^    needs: \[.*cli-unit, cli-unit-macos,' ../workflows/ci.yml && echo "ok   ci.yml: the gate needs cli-unit-macos and gets its result" || { echo "FAIL ci.yml gate does not use cli-unit-macos"; fails=$((fails + 1)); }
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"

@@ -316,10 +316,10 @@ Every change and every release is scanned with open-source tools. The scans run 
 | Tool | What it checks | When it runs | Where the result is |
 |---|---|---|---|
 | **govulncheck** (pinned `golang.org/x/vuln/cmd/govulncheck`) | Known vulnerabilities in the Go code of Ambit (`./...`), from the Go vulnerability database. A finding with a call trace into Ambit's code fails the job; a finding that is only in a required module or imported package is listed and does not fail (Dependabot updates modules). | The `build` job of `.github/workflows/ci.yml` on every change, and `.github/workflows/scan.yml` (including releases). | `govulncheck.json`: the artifact `govulncheck` of the build job, and inside `scan-results` from `scan.yml`. |
-| **Trivy** (pinned image) | Every image of the chart: the images of the default values and of `test/scan/values-all.yaml` (every optional component), the images the agentgateway controller and the ToolHive operator start at run time, and the console image of the run. Scanned by digest with `security/ambit.openvex.json` as the VEX file. | `scan.yml`: on a push to `main`, on a pull request that changes the chart, Dockerfile, Go modules, `security/**` or the workflow, weekly, and as `workflow_call` from `release.yml`. | `trivy/*.json` inside the `scan-results` artifact. |
-| **Grype** (pinned image) | The same images, as a second opinion, by digest. Its findings are reported in the summary; the VEX gate uses Trivy. | Same as Trivy. | `grype/*.json` inside `scan-results`. |
+| **Trivy** (pinned image) | Every image of the chart: the images of the default values and of `test/scan/values-all.yaml` (every optional component), the images the agentgateway controller and the ToolHive operator start at run time, and the console image of the run. Scanned by digest for each platform manifest the image has (`linux/amd64` and `linux/arm64`) with `security/ambit.openvex.json` as the VEX file. | `scan.yml`: on a push to `main`, on a pull request that changes the chart, Dockerfile, Go modules, `security/**` or the scan files, weekly, and as `workflow_call` from `release.yml` (and from `ci.yml` on pull requests and merge groups). | `trivy/*.json` inside the `scan-results` artifact, one per image and platform. |
+| **Grype** (pinned image) | The same images and platforms, as a second opinion, by digest. Its findings are reported in the summary; the VEX gate uses Trivy. | Same as Trivy. | `grype/*.json` inside `scan-results`, one per image and platform. |
 | **Kubescape** (pinned image) | What the rendered chart puts in a cluster, against the NSA and MITRE frameworks. The chart is rendered with the default values and with `test/scan/values-all.yaml`; each render is scanned. | Same as Trivy. | `kubescape-default.json` and `kubescape-all.json` inside `scan-results`; each has the score and compliance score per framework in `summaryDetails.frameworks`. |
-| **Kubernetes Pod Security** | Ambit's pods against the `restricted` profile. For each namespace with Ambit pods, a server-side dry run labels the namespace `pod-security.kubernetes.io/enforce=restricted` and the API server's warnings give each pod and rule. | e2e part `a` of `ci.yml` after the install and before the step scripts, and the release run on a kind cluster (package AP8). | `pod-security.json` (`pod-security-a` artifact in e2e; inside `scan-results` in the release run). |
+| **Kubernetes Pod Security** | Ambit's pods against the `restricted` profile. For each namespace with Ambit pods, a server-side dry run labels the namespace `pod-security.kubernetes.io/enforce=restricted`; the API server's warnings are cross-checked with a Pod Security evaluator on every Ambit pod (the API server groups identical warnings, so the evaluator gives each pod and rule; partial coverage fails). | e2e part `a` of `ci.yml` after the install and before the step scripts, and the release run on a kind cluster (package AP8). | `pod-security.json` (`pod-security-a` artifact in e2e; inside `scan-results` in the release run). |
 
 **How a finding is explained.** A Critical or High finding from Trivy fails the scan unless
 `security/ambit.openvex.json` has a statement for that image digest and vulnerability ID. A
@@ -335,11 +335,17 @@ finding whose `action_statement` names its tracking issue passes a pull request 
 and always fails a release; an `affected` statement without an issue fails both. A statement or
 exception is removed when an updated image or chart change fixes the finding.
 
-**Results for the release report.** `scan.yml` writes one JSON file per tool and run and a short
-`scan-summary.json` (counts per tool, Kubescape scores per framework, and the list of explained
-findings) into the `scan-results` artifact. The release workflow calls `scan.yml` on the released
-console image digest and the released chart; a failed scan fails the release and stops the
-channel job. The fields of `scan-summary.json` are listed in
+**Results for the release report.** `scan.yml` runs each collection and gate independently, then
+one final step fails on any failed or missing result. It writes one JSON file per tool, image
+and platform and a short `scan-summary.json` (counts per tool, platforms, Kubescape scores per
+framework, Pod Security status, and the list of explained findings) into the `scan-results`
+artifact; malformed or empty reports are errors and are not counted as clean. The release
+workflow first stages the release image by digest and packages the chart once, calls `scan.yml`
+on that digest and chart archive, and only then promotes the image tag, signs it, pushes the
+same chart archives and creates the GitHub release; the CLI upload/latest promotion and the
+channel and Windows jobs wait for the passing scan. A failed scan fails the release. Until the
+release run on a kind cluster (package AP8) supplies the Pod Security result, the summary shows
+Pod Security as "not run". The fields of `scan-summary.json` are listed in
 [`security/README.md`](https://github.com/craftsman-apps/ambit/blob/main/security/README.md).
 
 ## How fast we follow upstream security fixes

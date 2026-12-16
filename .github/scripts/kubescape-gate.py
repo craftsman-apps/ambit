@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Gate Kubescape JSON reports against security/kubescape-exceptions.json.
 
-A failed control on a resource fails the gate unless an exception in Kubescape's
-postureExceptionPolicy format matches the resource and control and gives a reason.
+Each report must be a valid Kubescape JSON report with both the NSA and MITRE frameworks.
+A failed control on a resource must be covered by an exception for every framework that
+reports the control; a framework-scoped exception covers only that framework. Every exception
+must name kind, name and namespace, one specific control, and give a one-line reason.
 
 Usage: kubescape-gate.py --exceptions security/kubescape-exceptions.json <kubescape.json>...
 """
@@ -44,18 +46,18 @@ def main(argv=None):
         except Exception as err:  # noqa: BLE001
             errors.append(f"{path}: cannot read JSON: {err}")
             continue
+        problems = scanlib.validate_kubescape_report(doc)
+        if problems:
+            errors.append(f"{path}: invalid Kubescape report: {'; '.join(problems)}")
+            continue
         failures = scanlib.kubescape_report(doc)
         for failure in failures:
             checked += 1
             resource = "/".join(x for x in (failure["namespace"], failure["kind"], failure["name"]) if x)
             label = f"{path}: {failure['controlID']} {failure['controlName']} on {resource}"
-            match = None
-            for exception in exceptions:
-                if scanlib.kubescape_exception_match(exception, failure, failure.get("frameworks") or []):
-                    match = exception
-                    break
-            if match is None:
-                errors.append(f"{label}: not in {args.exceptions}")
+            missing, matched = scanlib.kubescape_framework_coverage(exceptions, failure)
+            if missing:
+                errors.append(f"{label}: no exception in {args.exceptions} for framework {', '.join(missing)}")
             else:
                 explained += 1
 

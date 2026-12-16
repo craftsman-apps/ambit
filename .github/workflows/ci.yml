@@ -37,6 +37,7 @@ jobs:
       cli_kind: ${{ steps.changes.outputs.cli_kind }}
       quickstart: ${{ steps.changes.outputs.quickstart }}
       e2e: ${{ steps.changes.outputs.e2e }}
+      scan: ${{ steps.changes.outputs.scan }}
       e2e_parts: ${{ steps.parts.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,6 +59,16 @@ jobs:
         run: |
           matrix=$(.github/scripts/e2e-parts.sh "$PARTS")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  # The reusable scan workflow on pull requests and merge groups (paths from changes.sh; the scan
+  # workflow publishes its own result in scan.yml for push to main, the weekly schedule and releases).
+  scan:
+    needs: changes
+    if: needs.changes.outputs.scan == 'true'
+    permissions: { contents: read }
+    uses: ./.github/workflows/scan.yml
+    with:
+      release: false
 
   # Its own job: a failure here must not skip the jobs that need `changes` (a skipped required job reports success).
   changes-test:
@@ -102,8 +113,16 @@ jobs:
         run: .github/scripts/kubescape-gate_test.sh
       - name: The Pod Security gate fails on a pod and rule that are not in the exceptions file
         run: .github/scripts/pod-security-gate_test.sh
+      - name: The Pod Security parser evaluates every Ambit pod and fails on partial API coverage
+        run: .github/scripts/pod-security-parse_test.sh
+      - name: The release workflow stages the image and chart once and depends on a passing scan
+        run: .github/scripts/release-workflow_test.sh
       - name: The scan summary JSON has each tool's counts, scores and explained findings
         run: .github/scripts/scan-summary_test.sh
+      - name: The scan results check requires one report per image and platform and the final gate fails on any failed step
+        run: .github/scripts/scan-results_test.sh
+      - name: Image digest resolution checks the manifest hash and exact loopback hosts
+        run: .github/scripts/image-digest_test.sh
       - name: The CRD version check refuses a missing or extra CRD file and a Makefile/Chart.yaml mismatch
         run: .github/scripts/crd-versions_test.sh
       - name: No workflow uses an npm token (npm publishes through trusted publishing, #148)
@@ -882,7 +901,7 @@ jobs:
   # (for example e2e for a documentation-only change) counts as passed. The matrix job e2e cannot be required by its
   # part names: skipped, it reports only as "e2e (${{ matrix.part.name }})", and the part names would never arrive.
   merge-gate:
-    needs: [changes, changes-test, build, image, cli-helm-interop, cli-unit, cli-unit-macos, cli-local, cli-install, cli-gitops-init, cli-install-k3s, cli-partial, cli-snapshot, quickstart, e2e]
+    needs: [changes, scan, changes-test, build, image, cli-helm-interop, cli-unit, cli-unit-macos, cli-local, cli-install, cli-gitops-init, cli-install-k3s, cli-partial, cli-snapshot, quickstart, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -892,6 +911,7 @@ jobs:
       R_CHANGES: ${{ needs.changes.result }}
       E2E_PARTS: ${{ github.event_name == 'workflow_dispatch' && inputs.parts != 'all' && inputs.parts || '' }}
       R_CHANGES_TEST: ${{ needs.changes-test.result }}
+      R_SCAN: ${{ needs.scan.result }}
       R_BUILD: ${{ needs.build.result }}
       R_IMAGE: ${{ needs.image.result }}
       R_INTEROP: ${{ needs.cli-helm-interop.result }}
@@ -906,6 +926,7 @@ jobs:
       R_QUICKSTART: ${{ needs.quickstart.result }}
       R_E2E: ${{ needs.e2e.result }}
       W_BUILD: ${{ needs.changes.outputs.build }}
+      W_SCAN: ${{ needs.changes.outputs.scan }}
       W_INTEROP: ${{ needs.changes.outputs.interop }}
       W_CLI_KIND: ${{ needs.changes.outputs.cli_kind }}
       W_SNAPSHOT: ${{ needs.changes.outputs.snapshot }}

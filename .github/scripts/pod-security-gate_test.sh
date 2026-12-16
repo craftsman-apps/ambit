@@ -21,6 +21,16 @@ want() {
 printf '{"profile":"restricted","exceptions":[]}\n' > "$tmp/empty.json"
 cp "$recorded" "$tmp/r.json"
 run "$tmp/r.json" "$tmp/empty.json"; want "a finding not in the file fails" 1
+python3 - "$tmp" "$recorded" <<'PY'
+import json,sys
+tmp,recorded=sys.argv[1:3]
+d=json.load(open(recorded)); d['coverage']['complete']=False; d['coverage']['problems']=['new PodSecurity enforce level only checked against the first 1 of 3 existing pods']
+json.dump(d,open(tmp+'/incomplete.json','w'))
+d=json.load(open(recorded)); d.pop('coverage')
+json.dump(d,open(tmp+'/no-coverage.json','w'))
+PY
+run "$tmp/incomplete.json" "$exc"; want "incomplete Pod Security coverage fails even when excepted" 1
+run "$tmp/no-coverage.json" "$exc"; want "missing Pod Security coverage fails" 1
 python3 - "$tmp" "$recorded" "$exc" <<'PY'
 import json,sys
 tmp,recorded,exc=sys.argv[1:4]

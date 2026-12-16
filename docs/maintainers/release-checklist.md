@@ -37,15 +37,18 @@ deploys nothing.
 3. Push the tag on that commit: `git tag v0.2.0 <commit>` then `git push origin v0.2.0`. The `release` workflow
    publishes the image, the charts and the CLI; the `site` workflow deploys ambitproject.dev from the same commit.
    A prerelease tag (`v0.2.0-rc.1`) publishes to GitHub only and does not deploy the site.
-   The `scan` job of the release workflow calls `.github/workflows/scan.yml` on the released console image
-   digest and chart: govulncheck, Trivy with `security/ambit.openvex.json` (Grype as a second opinion),
-   Kubescape with `security/kubescape-exceptions.json`, and the released chart's images. A failed scan fails
-   the release and stops `cli-channels`. Before pushing the tag, check that every Critical or High finding
-   of the images or a failed Kubescape control has a reviewed statement or exception in `security/` (no
-   `under_investigation` statement: it fails a release). The JSON results and `scan-summary.json` are in
-   the run's `scan-results` artifact for the release report. The release run on a kind cluster (package
-   AP8) also runs the Pod Security restricted check (`.github/scripts/pod-security.sh`) and its
-   `pod-security.json` goes into `scan-results` before the summary is written.
+   The release workflow stages the image by digest and packages the chart once, and the `scan` job
+   calls `.github/workflows/scan.yml` on that staged console image digest and chart archive before any
+   release tag, chart push or GitHub release: govulncheck, Trivy with `security/ambit.openvex.json`
+   (Grype as a second opinion) on both platforms, Kubescape with `security/kubescape-exceptions.json`,
+   and the released chart's images. A failed scan fails the release and stops `publish`, CLI
+   upload/latest promotion, `cli-channels` and `cli-windows`. Before pushing the tag, check that every
+   Critical or High finding of the images or a failed Kubescape control has a reviewed statement or
+   exception in `security/` (no `under_investigation` statement: it fails a release). The JSON results
+   and `scan-summary.json` are in the run's `scan-results` artifact for the release report. The release
+   run on a kind cluster (package AP8) also runs the Pod Security restricted check
+   (`.github/scripts/pod-security.sh`) and its `pod-security.json` goes into `scan-results` before the
+   summary is written; until then the summary records Pod Security as "not run".
 4. Approve the `cli-channels` job (Homebrew, npm, Scoop and winget) after the checksum check passes. Before it
    writes any channel, the job proves with `gh attestation verify` that `checksums.txt` was made by this repository's
    release workflow. Only the highest stable tag reaches the channels: a re-run of an older tag's workflow is not

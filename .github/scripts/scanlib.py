@@ -1,7 +1,7 @@
 """Shared helpers for the scan workflows and their gate tests.
 
 Only the Python standard library is used: the GitHub runners already have python3 and the
-scripts must run without installing packages.
+scripts must run without installing packages (chart-images uses PyYAML separately).
 """
 
 from __future__ import annotations
@@ -11,6 +11,16 @@ import re
 import urllib.parse
 
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
+IMAGE_REF_RE = re.compile(r"^[^@\s]+@sha256:[0-9a-f]{64}$")
+DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+JUSTIFICATIONS = {
+    "component_not_present",
+    "vulnerable_code_not_present",
+    "vulnerable_code_not_in_execute_path",
+    "vulnerable_code_cannot_be_controlled_by_adversary",
+    "protected_by_mitigating_control",
+}
+TRACKING_ISSUE_RE = re.compile(r"github\.com/craftsman-apps/ambit/issues/[0-9]+|(?<![A-Za-z0-9])#[0-9]+")
 
 
 def load_json(path):
@@ -20,8 +30,8 @@ def load_json(path):
 
 # ---------------------------------------------------------------------------
 # Package URLs (PURLs). Trivy matches OpenVEX statements by PURL; the gate
-# uses the same matching rules as Trivy (constraint qualifiers must be present
-# in the target, an empty constraint version matches any version).
+# uses the same matching rules, and requires an OCI product with the exact
+# digest and repository URL (and any arch qualifier must match as well).
 
 
 def parse_purl(value):
@@ -60,7 +70,7 @@ def parse_purl(value):
 
 
 def purl_constraint_matches(constraint, target):
-    """True when target satisfies the constraint PURL (Trivy's PackageURL.Match)."""
+    """True when target satisfies the constraint PURL."""
     if constraint is None or target is None:
         return False
     if constraint["type"] != target["type"]:
@@ -85,6 +95,8 @@ def image_purl_from_trivy(doc):
     if "@" not in ref:
         return None
     repo, digest = ref.rsplit("@", 1)
+    if not DIGEST_RE.fullmatch(digest) or not IMAGE_REF_RE.fullmatch(ref):
+        return None
     repo = repo.lower()
     first, _, remainder = repo.partition("/")
     if "/" in repo and ("." in first or ":" in first or first == "localhost"):
@@ -111,14 +123,13 @@ def normalize_image_ref(ref):
     ref = ref.strip()
     if "@" in ref:
         repo, digest = ref.rsplit("@", 1)
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        if not DIGEST_RE.fullmatch(digest):
             return None
     else:
         repo, _, tag = ref.rpartition(":")
         if not repo or "/" in tag:
             return None
         digest = ""
-    # Drop a tag before @ (repo:tag@sha256:...) so the printed name is repo@digest.
     last = repo.rsplit("/", 1)[-1]
     if ":" in last:
         repo = repo[: repo.rfind(":")]
@@ -145,23 +156,39 @@ def vuln_matches(vex_vuln, vuln_id):
     return vuln_id in [n for n in names if isinstance(n, str)]
 
 
+def valid_statement_product(constraint):
+    """An accepted statement product is an OCI package with an exact digest and repository URL."""
+    if constraint is None:
+        return False
+    if constraint["type"] != "oci":
+        return False
+    if not DIGEST_RE.fullmatch(constraint.get("version") or ""):
+        return False
+    repo = constraint["qualifiers"].get("repository_url")
+    if not isinstance(repo, str) or not repo.strip():
+        return False
+    return True
+
+
 def statement_matches(stmt, vuln_id, image_purl, pkg_purl):
     if not isinstance(stmt, dict):
         return False
     if not vuln_matches(stmt.get("vulnerability") or {}, vuln_id):
         return False
     for product in stmt.get("products") or []:
+        if not isinstance(product, dict):
+            continue
         constraint = parse_purl(product.get("@id"))
-        if constraint is None:
+        if not valid_statement_product(constraint):
+            continue
+        if not purl_constraint_matches(constraint, image_purl):
             continue
         subs = [parse_purl(s.get("@id")) for s in product.get("subcomponents") or []]
-        if purl_constraint_matches(constraint, image_purl):
-            if not subs:
+        if subs:
+            if pkg_purl is not None and any(s and purl_constraint_matches(s, pkg_purl) for s in subs):
                 return True
-            if pkg_purl is not None and any(purl_constraint_matches(s, pkg_purl) for s in subs if s):
-                return True
-        if pkg_purl is not None and not subs and purl_constraint_matches(constraint, pkg_purl):
-            return True
+            continue
+        return True
     return False
 
 
@@ -172,6 +199,41 @@ def match_vex_statements(statements, vuln_id, image_purl, pkg_purl):
         if statement_matches(stmt, vuln_id, image_purl, pkg_purl):
             found = stmt
     return found
+
+
+def names_tracking_issue(stmt):
+    action = stmt.get("action_statement")
+    return isinstance(action, str) and bool(TRACKING_ISSUE_RE.search(action))
+
+
+def classify_vex_statement(stmt, release):
+    """Return ('pass'|'warn'|'error', message) for a finding's matching statement."""
+    if stmt is None:
+        return "error", "no statement"
+    status = stmt.get("status")
+    if status == "not_affected":
+        justification = stmt.get("justification")
+        impact = stmt.get("impact_statement")
+        if justification not in JUSTIFICATIONS:
+            return "error", (
+                f"not_affected statement needs an allowed OpenVEX justification (got {justification!r})"
+            )
+        if not isinstance(impact, str) or not impact.strip():
+            return "error", "not_affected statement needs a non-empty impact_statement"
+        return "pass", "not_affected"
+    if status == "fixed":
+        return "pass", "fixed"
+    if status == "under_investigation":
+        if release:
+            return "error", "statement is under_investigation in a release"
+        return "warn", "statement is under_investigation (a release fails on this)"
+    if status == "affected":
+        if release:
+            return "error", "statement is affected in a release"
+        if names_tracking_issue(stmt):
+            return "warn", "statement is affected and tracks an issue (a release fails on this)"
+        return "error", "affected statement does not name its tracking issue in action_statement"
+    return "error", f"unknown VEX status {status!r}"
 
 
 def _finding_from_vuln(vuln, result):
@@ -185,6 +247,75 @@ def _finding_from_vuln(vuln, result):
         "target": result.get("Target") or "",
         "title": vuln.get("Title") or "",
     }
+
+
+def validate_trivy_report(doc):
+    """Problems that make a Trivy report unusable; an empty list means valid, including zero findings."""
+    problems = []
+    if not isinstance(doc, dict):
+        return ["not a JSON object"]
+    if doc.get("SchemaVersion") != 2:
+        problems.append("SchemaVersion must be 2")
+    artifact = doc.get("ArtifactName")
+    if not isinstance(artifact, str) or not IMAGE_REF_RE.fullmatch(artifact):
+        problems.append("ArtifactName must be repository@sha256:<64 hex>")
+    metadata = doc.get("Metadata")
+    if not isinstance(metadata, dict):
+        return problems + ["Metadata must be an object"]
+    digests = metadata.get("RepoDigests")
+    if not isinstance(digests, list) or not digests or not all(
+        isinstance(d, str) and IMAGE_REF_RE.fullmatch(d) for d in digests
+    ):
+        problems.append("Metadata.RepoDigests must list image references with sha256 digests")
+    config = metadata.get("ImageConfig")
+    if not isinstance(config, dict):
+        problems.append("Metadata.ImageConfig must be an object")
+    else:
+        for key in ("architecture", "os"):
+            if not isinstance(config.get(key), str) or not config[key]:
+                problems.append(f"Metadata.ImageConfig.{key} is missing")
+    results = doc.get("Results")
+    if not isinstance(results, list):
+        problems.append("Results must be a list")
+        return problems
+    for index, result in enumerate(results):
+        if not isinstance(result, dict):
+            problems.append(f"Results[{index}] is not an object")
+            continue
+        for key in ("Vulnerabilities", "ExperimentalModifiedFindings"):
+            if key in result and not isinstance(result[key], list):
+                problems.append(f"Results[{index}].{key} must be a list")
+    return problems
+
+
+def validate_grype_report(doc):
+    problems = []
+    if not isinstance(doc, dict):
+        return ["not a JSON object"]
+    descriptor = doc.get("descriptor")
+    if not isinstance(descriptor, dict) or descriptor.get("name") != "grype":
+        problems.append("descriptor.name must be grype")
+    elif not isinstance(descriptor.get("version"), str) or not descriptor["version"]:
+        problems.append("descriptor.version is missing")
+    source = doc.get("source")
+    target = source.get("target") if isinstance(source, dict) else None
+    if not isinstance(source, dict) or source.get("type") != "image" or not isinstance(target, dict):
+        problems.append("source must be an image report with a target object")
+    else:
+        refs = target.get("repoDigests")
+        user = target.get("userInput")
+        ok_ref = isinstance(user, str) and IMAGE_REF_RE.fullmatch(user)
+        ok_ref = ok_ref or (
+            isinstance(refs, list) and bool(refs) and all(isinstance(r, str) and IMAGE_REF_RE.fullmatch(r) for r in refs)
+        )
+        if not ok_ref:
+            problems.append("source.target has no image reference with a sha256 digest")
+        for key in ("architecture", "os"):
+            if not isinstance(target.get(key), str) or not target[key]:
+                problems.append(f"source.target.{key} is missing")
+    if not isinstance(doc.get("matches"), list):
+        problems.append("matches must be a list")
+    return problems
 
 
 def trivy_report(doc):
@@ -215,6 +346,96 @@ def count_severities(findings):
         key = sev.lower() if sev in SEVERITIES else "unknown"
         counts[key] += 1
     return counts
+
+
+# ---------------------------------------------------------------------------
+# govulncheck JSON stream
+
+
+MAIN_MODULE = "github.com/craftsman-apps/ambit"
+
+
+def load_json_stream(path):
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    decoder = json.JSONDecoder()
+    objects = []
+    index = 0
+    while True:
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index >= len(text):
+            break
+        obj, index = decoder.raw_decode(text, index)
+        objects.append(obj)
+    return objects
+
+
+def validate_govulncheck_stream(objects):
+    problems = []
+    configs = [o["config"] for o in objects if isinstance(o, dict) and isinstance(o.get("config"), dict)]
+    if not configs:
+        return ["no config message"]
+    config = configs[0]
+    if not isinstance(config.get("protocol_version"), str) or not config["protocol_version"]:
+        problems.append("config.protocol_version is missing")
+    if config.get("scanner_name") != "govulncheck":
+        problems.append("config.scanner_name must be govulncheck")
+    if not isinstance(config.get("scanner_version"), str) or not config["scanner_version"]:
+        problems.append("config.scanner_version is missing")
+    for key in ("scan_level", "scan_mode"):
+        if not isinstance(config.get(key), str) or not config[key]:
+            problems.append(f"config.{key} is missing")
+    sboms = [o for o in objects if isinstance(o, dict) and isinstance(o.get("SBOM"), dict)]
+    if not sboms:
+        problems.append("no SBOM message")
+    else:
+        sbom = sboms[0]["SBOM"]
+        if not isinstance(sbom.get("modules"), list) or not sbom["modules"]:
+            problems.append("SBOM.modules is missing")
+        if not isinstance(sbom.get("roots"), list) or not sbom["roots"]:
+            problems.append("SBOM.roots is missing")
+    return problems
+
+
+def govulncheck_report(path, main_module=MAIN_MODULE):
+    """Parse and classify a govulncheck -format json stream. Raises ValueError when invalid."""
+    try:
+        objects = load_json_stream(path)
+    except Exception as err:  # noqa: BLE001
+        raise ValueError(f"cannot parse JSON stream: {err}") from err
+    problems = validate_govulncheck_stream(objects)
+    if problems:
+        raise ValueError("; ".join(problems))
+    findings = [obj["finding"] for obj in objects if isinstance(obj, dict) and "finding" in obj]
+    reachable = []
+    module_level = set()
+    package_level = set()
+    for finding in findings:
+        if not isinstance(finding, dict):
+            continue
+        frames = finding.get("trace") or []
+        first = frames[0] if frames else {}
+        has_symbol = isinstance(first, dict) and bool(first.get("function"))
+        reaches_main = any(
+            isinstance(frame, dict) and frame.get("module") == main_module and bool(frame.get("function"))
+            for frame in frames
+        )
+        osv = finding.get("osv") or ""
+        if has_symbol and reaches_main:
+            reachable.append(finding)
+        elif isinstance(first, dict) and (first.get("package") or first.get("function")):
+            package_level.add(osv)
+        else:
+            module_level.add(osv)
+    reachable_ids = {f.get("osv") for f in reachable}
+    return {
+        "findings": len(findings),
+        "reachable": reachable,
+        "reachableCount": len(reachable),
+        "moduleOnly": sorted(module_level - reachable_ids),
+        "packageOnly": sorted(package_level - reachable_ids - module_level),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -251,11 +472,33 @@ def validate_kubescape_exceptions(entries):
             problems.append(f"{name}: resources must be a non-empty list")
         else:
             for r in resources:
-                if not isinstance(r, dict) or not isinstance(r.get("attributes"), dict) or not r["attributes"]:
+                attrs = r.get("attributes") if isinstance(r, dict) else None
+                if not isinstance(attrs, dict) or not attrs:
                     problems.append(f"{name}: every resource needs an attributes object")
+                    continue
+                for key in ("kind", "name"):
+                    if not isinstance(attrs.get(key), str) or not attrs[key].strip():
+                        problems.append(f"{name}: every resource needs a non-empty {key}")
+                if "namespace" not in attrs or not isinstance(attrs.get("namespace"), str):
+                    problems.append(f"{name}: every resource needs a namespace selector (use \"\" for rendered objects)")
         policies = entry.get("posturePolicies")
         if not isinstance(policies, list) or not policies:
             problems.append(f"{name}: posturePolicies must be a non-empty list")
+        else:
+            for policy in policies:
+                if not isinstance(policy, dict):
+                    problems.append(f"{name}: every posturePolicy must be an object")
+                    continue
+                control_id = policy.get("controlID")
+                control_name = policy.get("controlName")
+                if isinstance(control_id, str) and control_id:
+                    if not re.fullmatch(r"[cC]-[0-9]+", control_id):
+                        problems.append(f"{name}: controlID must be one specific control such as C-0012")
+                elif isinstance(control_name, str) and control_name:
+                    if re.search(r"[.*+?^${}()|[\]\\]", control_name):
+                        problems.append(f"{name}: controlName must be one specific control")
+                else:
+                    problems.append(f"{name}: every posturePolicy needs controlID or controlName")
         reason = entry.get("reason")
         if not isinstance(reason, str) or not reason.strip():
             problems.append(f"{name}: reason is required")
@@ -282,23 +525,20 @@ def _resource_matches(designator, resource):
     return True
 
 
-def _policy_matches(policy, failure, frameworks):
+def _policy_matches_framework(policy, failure, framework):
     control_id = policy.get("controlID")
     control_name = policy.get("controlName")
     framework_name = policy.get("frameworkName")
-    if not control_id and not control_name and not framework_name:
-        return False
     if control_id and not _regex_fullmatch(control_id, failure.get("controlID", "")):
         return False
     if control_name and not _regex_fullmatch(control_name, failure.get("controlName", "")):
         return False
-    if framework_name:
-        if not any(_regex_fullmatch(framework_name, fw) for fw in frameworks):
-            return False
+    if framework_name and not _regex_fullmatch(framework_name, framework):
+        return False
     return True
 
 
-def kubescape_exception_match(exception, failure, frameworks):
+def kubescape_exception_matches(exception, failure, framework):
     resources = exception.get("resources") or []
     resource = {
         "kind": failure.get("kind", ""),
@@ -309,7 +549,27 @@ def kubescape_exception_match(exception, failure, frameworks):
     if not any(isinstance(r, dict) and _resource_matches(r, resource) for r in resources):
         return False
     policies = exception.get("posturePolicies") or []
-    return any(isinstance(p, dict) and _policy_matches(p, failure, frameworks) for p in policies)
+    return any(isinstance(p, dict) and _policy_matches_framework(p, failure, framework) for p in policies)
+
+
+def kubescape_framework_coverage(exceptions, failure):
+    """Return (missing_frameworks, matched_exceptions) per framework of the failure."""
+    frameworks = failure.get("frameworks") or []
+    if not frameworks:
+        return ["(no framework)"], []
+    missing = []
+    matched = []
+    for framework in frameworks:
+        found = None
+        for exception in exceptions:
+            if kubescape_exception_matches(exception, failure, framework):
+                found = exception
+                break
+        if found is None:
+            missing.append(framework)
+        else:
+            matched.append((framework, found))
+    return missing, matched
 
 
 def kubescape_report(doc):
@@ -370,6 +630,38 @@ def kubescape_report(doc):
                 }
             )
     return failures
+
+
+def validate_kubescape_report(doc):
+    problems = []
+    if not isinstance(doc, dict):
+        return ["not a JSON object"]
+    summary = doc.get("summaryDetails")
+    if not isinstance(summary, dict):
+        return ["summaryDetails must be an object"]
+    frameworks = summary.get("frameworks")
+    if not isinstance(frameworks, list):
+        problems.append("summaryDetails.frameworks must be a list")
+    else:
+        names = {}
+        for fw in frameworks:
+            if not isinstance(fw, dict):
+                continue
+            name = fw.get("name")
+            if isinstance(name, str):
+                names[name] = fw
+                if not isinstance(fw.get("controls"), dict):
+                    problems.append(f"framework {name}: controls must be an object")
+                if "score" not in fw or "complianceScore" not in fw:
+                    problems.append(f"framework {name}: score and complianceScore are required")
+        for required in ("NSA", "MITRE"):
+            if required not in names:
+                problems.append(f"framework {required} is missing")
+    if not isinstance(doc.get("results"), list):
+        problems.append("results must be a list")
+    if not isinstance(doc.get("resources"), list):
+        problems.append("resources must be a list")
+    return problems
 
 
 def summarize_kubescape_scores(doc):

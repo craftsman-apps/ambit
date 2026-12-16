@@ -80,7 +80,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "ConfigMap",
-          "name": "ambit-access-log-base"
+          "name": "ambit-access-log-base",
+          "namespace": ""
         }
       }
     ],
@@ -102,7 +103,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-auth"
+          "name": "ambit-auth",
+          "namespace": ""
         }
       }
     ],
@@ -124,7 +126,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-console"
+          "name": "ambit-console",
+          "namespace": ""
         }
       }
     ],
@@ -146,7 +149,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-controller"
+          "name": "ambit-controller",
+          "namespace": ""
         }
       }
     ],
@@ -191,7 +195,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-auth"
+          "name": "ambit-auth",
+          "namespace": ""
         }
       }
     ],
@@ -213,7 +218,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-capture"
+          "name": "ambit-capture",
+          "namespace": ""
         }
       }
     ],
@@ -235,7 +241,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-console"
+          "name": "ambit-console",
+          "namespace": ""
         }
       }
     ],
@@ -257,7 +264,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-controller"
+          "name": "ambit-controller",
+          "namespace": ""
         }
       }
     ],
@@ -279,7 +287,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-guard"
+          "name": "ambit-guard",
+          "namespace": ""
         }
       }
     ],
@@ -301,7 +310,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-otel-collector"
+          "name": "ambit-otel-collector",
+          "namespace": ""
         }
       }
     ],
@@ -323,7 +333,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-ratelimit"
+          "name": "ambit-ratelimit",
+          "namespace": ""
         }
       }
     ],
@@ -345,7 +356,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-router"
+          "name": "ambit-router",
+          "namespace": ""
         }
       }
     ],
@@ -459,7 +471,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "StatefulSet",
-          "name": "ambit-clickhouse"
+          "name": "ambit-clickhouse",
+          "namespace": ""
         }
       }
     ],
@@ -481,7 +494,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "CronJob",
-          "name": "ambit-hydra-janitor"
+          "name": "ambit-hydra-janitor",
+          "namespace": ""
         }
       }
     ],
@@ -526,7 +540,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-controller"
+          "name": "ambit-controller",
+          "namespace": ""
         }
       }
     ],
@@ -594,7 +609,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-auth"
+          "name": "ambit-auth",
+          "namespace": ""
         }
       }
     ],
@@ -616,7 +632,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-capture"
+          "name": "ambit-capture",
+          "namespace": ""
         }
       }
     ],
@@ -638,7 +655,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-console"
+          "name": "ambit-console",
+          "namespace": ""
         }
       }
     ],
@@ -660,7 +678,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-controller"
+          "name": "ambit-controller",
+          "namespace": ""
         }
       }
     ],
@@ -682,7 +701,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-dex"
+          "name": "ambit-dex",
+          "namespace": ""
         }
       }
     ],
@@ -704,7 +724,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-guard"
+          "name": "ambit-guard",
+          "namespace": ""
         }
       }
     ],
@@ -726,7 +747,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-otel-collector"
+          "name": "ambit-otel-collector",
+          "namespace": ""
         }
       }
     ],
@@ -748,7 +770,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-ratelimit"
+          "name": "ambit-ratelimit",
+          "namespace": ""
         }
       }
     ],
@@ -770,7 +793,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-router"
+          "name": "ambit-router",
+          "namespace": ""
         }
       }
     ],
@@ -792,7 +816,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-valkey"
+          "name": "ambit-valkey",
+          "namespace": ""
         }
       }
     ],
@@ -837,7 +862,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "StatefulSet",
-          "name": "ambit-clickhouse"
+          "name": "ambit-clickhouse",
+          "namespace": ""
         }
       }
     ],
@@ -1020,7 +1046,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Namespace",
-          "name": "ambit-system-grants"
+          "name": "ambit-system-grants",
+          "namespace": ""
         }
       }
     ],
@@ -1065,7 +1092,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "CronJob",
-          "name": "ambit-hydra-janitor"
+          "name": "ambit-hydra-janitor",
+          "namespace": ""
         }
       }
     ],
@@ -1110,7 +1138,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-auth"
+          "name": "ambit-auth",
+          "namespace": ""
         }
       }
     ],
@@ -1132,7 +1161,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-capture"
+          "name": "ambit-capture",
+          "namespace": ""
         }
       }
     ],
@@ -1154,7 +1184,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-console"
+          "name": "ambit-console",
+          "namespace": ""
         }
       }
     ],
@@ -1176,7 +1207,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-controller"
+          "name": "ambit-controller",
+          "namespace": ""
         }
       }
     ],
@@ -1198,7 +1230,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-dex"
+          "name": "ambit-dex",
+          "namespace": ""
         }
       }
     ],
@@ -1220,7 +1253,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-guard"
+          "name": "ambit-guard",
+          "namespace": ""
         }
       }
     ],
@@ -1242,7 +1276,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-otel-collector"
+          "name": "ambit-otel-collector",
+          "namespace": ""
         }
       }
     ],
@@ -1264,7 +1299,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-ratelimit"
+          "name": "ambit-ratelimit",
+          "namespace": ""
         }
       }
     ],
@@ -1286,7 +1322,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-router"
+          "name": "ambit-router",
+          "namespace": ""
         }
       }
     ],
@@ -1308,7 +1345,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "Deployment",
-          "name": "ambit-valkey"
+          "name": "ambit-valkey",
+          "namespace": ""
         }
       }
     ],
@@ -1330,7 +1368,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "StatefulSet",
-          "name": "ambit-clickhouse"
+          "name": "ambit-clickhouse",
+          "namespace": ""
         }
       }
     ],
@@ -1352,7 +1391,8 @@
         "designatorType": "Attributes",
         "attributes": {
           "kind": "StatefulSet",
-          "name": "ambit-hydra"
+          "name": "ambit-hydra",
+          "namespace": ""
         }
       }
     ],

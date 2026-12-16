@@ -1,11 +1,14 @@
 name: scan
 # Scans images and the rendered chart on every change that can alter them and on every release.
 #  - push to main: the main branch scan
-#  - pull_request: path-filtered (charts, Dockerfile, Go modules, security files, this workflow)
+#  - pull_request: path-filtered (chart, image, Go modules, security/scan files, this workflow)
 #  - schedule: weekly
-#  - workflow_call: release.yml passes the released console image digest (console_image); the
-#    gates run in release mode (a VEX statement under_investigation fails, --release)
-# Results: artifact scan-results (one JSON file per tool and run, plus scan-summary.json).
+#  - workflow_call: release.yml passes the released console image digest, chart archive version
+#    and release=true; ci.yml calls it on pull requests and merge groups with release=false (the
+#    scan builds this commit's console image and packages the chart).
+# Collection runs first and each step continues on error; policy gates run after collection;
+# one final step fails on any failed/skipped collection or gate, missing report or summary error.
+# Results: artifact scan-results (one JSON file per tool and run/image/platform, plus scan-summary.json).
 on:
   push:
     branches: [main]
@@ -16,15 +19,41 @@ on:
       - go.mod
       - go.sum
       - security/**
+      - test/scan/**
       - .github/workflows/scan.yml
+      - .github/scripts/chart-images.sh
+      - .github/scripts/chart-images_test.sh
+      - .github/scripts/chart-images-parse.py
+      - .github/scripts/image-digest.py
+      - .github/scripts/scanlib.py
+      - .github/scripts/scan-summary.py
+      - .github/scripts/scan-results-check.py
+      - .github/scripts/scan-result.py
+      - .github/scripts/vex-gate.py
+      - .github/scripts/kubescape-gate.py
+      - .github/scripts/govulncheck-gate.py
+      - .github/scripts/pod-security.sh
+      - .github/scripts/pod-security-parse.py
+      - .github/scripts/pod-security-gate.py
   schedule:
     - cron: "17 3 * * 1"
   workflow_call:
     inputs:
       console_image:
-        description: "Released console image as repository@sha256:<digest>"
-        required: true
+        description: "Released console image as repository@sha256:<digest> (workflow_call release)"
+        required: false
         type: string
+        default: ""
+      chart_version:
+        description: "Version of the release-chart artifact to download (workflow_call release)"
+        required: false
+        type: string
+        default: ""
+      release:
+        description: "True for the release run (under_investigation and affected fail); false for ci.yml"
+        required: false
+        type: boolean
+        default: false
 permissions: { contents: read }
 concurrency:
   group: scan-${{ github.ref }}
@@ -33,29 +62,56 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - name: Chart dependencies (third-party subcharts)
+      - name: Download the release chart archive
+        if: ${{ inputs.chart_version != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release-chart, path: chart-dist }
+
+      # Package the chart once (or take the release's package) and pass the same archive to the
+      # image inventory and to Kubescape. The release publishes this exact archive.
+      - name: Chart archive
+        id: chart
+        continue-on-error: true
+        env:
+          INPUT_VERSION: ${{ inputs.chart_version }}
         run: |
-          for n in 1 2 3; do
-            helm dependency build charts/ambit >/dev/null && exit 0
-            [ "$n" = 3 ] && { echo "::error::helm dependency build charts/ambit failed three times"; exit 1; }
-            sleep 15
-          done
+          if [ -n "$INPUT_VERSION" ]; then
+            archive="chart-dist/ambit-$INPUT_VERSION.tgz"
+            [ -f "$archive" ] || { echo "::error::missing $archive"; exit 1; }
+          else
+            n=0
+            until helm dependency build charts/ambit >/dev/null; do
+              n=$((n + 1))
+              [ "$n" -lt 3 ] || { echo "::error::helm dependency build charts/ambit failed three times"; exit 1; }
+              sleep 15
+            done
+            mkdir -p "$RUNNER_TEMP/chart-dist"
+            helm package charts/ambit -d "$RUNNER_TEMP/chart-dist" >/dev/null
+            archive=$(find "$RUNNER_TEMP/chart-dist" -maxdepth 1 -name 'ambit-*.tgz' | head -1)
+          fi
+          echo "CHART_PATH=$archive" >> "$GITHUB_ENV"
 
       - name: Console image of this run
         id: console
+        continue-on-error: true
         env:
           INPUT_CONSOLE_IMAGE: ${{ inputs.console_image }}
+          INPUT_RELEASE: ${{ inputs.release }}
         run: |
+          if [ "$INPUT_RELEASE" = "true" ]; then
+            [ -n "$INPUT_CONSOLE_IMAGE" ] || { echo "::error::a release workflow_call needs console_image"; exit 1; }
+          fi
           if [ -n "$INPUT_CONSOLE_IMAGE" ]; then
-            [[ $INPUT_CONSOLE_IMAGE =~ ^[^@]+@sha256:[0-9a-f]{64}$ ]] || {
-              echo "::error::workflow_call console_image must be repository@sha256:<64 hex>"; exit 1; }
+            python3 .github/scripts/image-digest.py --validate "$INPUT_CONSOLE_IMAGE" \
+              || { echo "::error::console_image must be one single-line repository@sha256:<64 hex>"; exit 1; }
             echo "CONSOLE_IMAGE=$INPUT_CONSOLE_IMAGE" >> "$GITHUB_ENV"
             exit 0
           fi
@@ -74,34 +130,68 @@ jobs:
           digest=$(python3 .github/scripts/image-digest.py localhost:5000/ambit-console:scan)
           echo "CONSOLE_IMAGE=localhost:5000/ambit-console@$digest" >> "$GITHUB_ENV"
 
-      - name: govulncheck (reachable findings fail; module-only findings are listed)
+      - name: govulncheck collection (gate runs after all scanners)
+        id: govulncheck_run
+        if: always()
+        continue-on-error: true
         run: |
           # The embedded front end is built by the build job of ci.yml; govulncheck only compiles
           # the packages, so a placeholder keeps web/embed.go satisfied.
           mkdir -p web/dist && : > web/dist/scan-placeholder
           GOBIN="$RUNNER_TEMP/gobin" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
-          mkdir -p scan-results
-          # -format json exits 0 even when it finds vulnerabilities; the gate decides.
+          mkdir -p scan-results/trivy scan-results/grype scan-results/kubescape
           "$RUNNER_TEMP/gobin/govulncheck" -format json ./... > scan-results/govulncheck.json
-          python3 .github/scripts/govulncheck-gate.py --module github.com/craftsman-apps/ambit scan-results/govulncheck.json
 
       - name: Images of the chart (default values and every optional component)
+        id: images
+        if: always()
+        continue-on-error: true
         run: |
           mkdir -p scan-results/trivy scan-results/grype scan-results/kubescape
-          .github/scripts/chart-images.sh | tee scan-results/images.txt
+          .github/scripts/chart-images.sh > scan-results/images.txt
+          cat scan-results/images.txt
 
-      - name: Trivy images with the OpenVEX file
+      - name: Image and platform targets (linux/amd64 and linux/arm64)
+        id: targets
+        if: always()
+        continue-on-error: true
+        run: |
+          : > scan-results/targets.txt
+          [ -s scan-results/images.txt ] || { echo "::error::no images.txt"; exit 1; }
+          while IFS= read -r image; do
+            [ -n "$image" ] || continue
+            platforms=$(python3 .github/scripts/image-digest.py --platforms "$image") || exit 1
+            found=0
+            while IFS= read -r platform; do
+              case "$platform" in
+                linux/amd64|linux/arm64)
+                  printf '%s\t%s\n' "$image" "$platform" >> scan-results/targets.txt
+                  found=1
+                  ;;
+              esac
+            done <<< "$platforms"
+            [ "$found" = 1 ] || { echo "::error::$image has no linux/amd64 or linux/arm64 platform"; exit 1; }
+          done < scan-results/images.txt
+          sort -u -o scan-results/targets.txt scan-results/targets.txt
+          cat scan-results/targets.txt
+
+      - name: Trivy images for each platform with the OpenVEX file
+        id: trivy
+        if: always()
+        continue-on-error: true
         env:
           TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
         run: |
           mkdir -p "$TRIVY_CACHE" scan-results/trivy
           chmod 0777 "$TRIVY_CACHE" scan-results/trivy
+          [ -s scan-results/targets.txt ] || { echo "::error::no scan targets"; exit 1; }
           i=0
-          while IFS= read -r image; do
+          while IFS=$'\t' read -r image platform; do
             [ -n "$image" ] || continue
             i=$((i + 1))
             base=$(printf '%s' "$image" | sed -E 's#^.*/##; s#@sha256:#-#; s#:.*##')
-            name=$(printf '%02d-%s' "$i" "$base")
+            plat=$(printf '%s' "$platform" | tr '/' '-')
+            name=$(printf '%02d-%s-%s' "$i" "$base" "$plat")
             # The local registry of the console image speaks plain HTTP.
             insecure=()
             case "$image" in localhost:5000/*) insecure=(--insecure) ;; esac
@@ -110,23 +200,28 @@ jobs:
               -v "$PWD/security:/security:ro" \
               -v "$TRIVY_CACHE:/cache" \
               aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
-              image "${insecure[@]}" --quiet --no-progress --platform linux/amd64 --cache-dir /cache \
+              image "${insecure[@]}" --quiet --no-progress --platform "$platform" --cache-dir /cache \
               --format json --vex /security/ambit.openvex.json --scanners vuln --show-suppressed \
               --output "/out/$name.json" "$image"
-          done < scan-results/images.txt
+          done < scan-results/targets.txt
 
-      - name: Grype images (second opinion)
+      - name: Grype images for each platform (second opinion)
+        id: grype
+        if: always()
+        continue-on-error: true
         env:
           GRYPE_CACHE: ${{ runner.temp }}/grype-cache
         run: |
           mkdir -p "$GRYPE_CACHE" scan-results/grype
           chmod 0777 "$GRYPE_CACHE" scan-results/grype
+          [ -s scan-results/targets.txt ] || { echo "::error::no scan targets"; exit 1; }
           i=0
-          while IFS= read -r image; do
+          while IFS=$'\t' read -r image platform; do
             [ -n "$image" ] || continue
             i=$((i + 1))
             base=$(printf '%s' "$image" | sed -E 's#^.*/##; s#@sha256:#-#; s#:.*##')
-            name=$(printf '%02d-%s' "$i" "$base")
+            plat=$(printf '%s' "$platform" | tr '/' '-')
+            name=$(printf '%02d-%s-%s' "$i" "$base" "$plat")
             envs=(-e GRYPE_DB_CACHE_DIR=/cache -e GRYPE_CHECK_FOR_APP_UPDATE=false)
             case "$image" in
               localhost:5000/*)
@@ -136,18 +231,24 @@ jobs:
               -v "$PWD/scan-results/grype:/out" \
               -v "$GRYPE_CACHE:/cache" \
               anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c \
-              -q --platform linux/amd64 -o json --file "/out/$name.json" "$image"
-          done < scan-results/images.txt
+              -q --platform "$platform" -o json --file "/out/$name.json" "$image"
+          done < scan-results/targets.txt
 
       - name: Kubescape (NSA and MITRE) on both rendered value sets
+        id: kubescape
+        if: always()
+        continue-on-error: true
         env:
           KS_CACHE: ${{ runner.temp }}/kubescape-cache
         run: |
+          [ -n "${CHART_PATH:-}" ] && [ -f "$CHART_PATH" ] || { echo "::error::chart archive is missing"; exit 1; }
           renders="$RUNNER_TEMP/kubescape-renders"
-          mkdir -p "$renders/default" "$renders/all" "$KS_CACHE"
+          mkdir -p "$renders/chart" "$renders/default" "$renders/all" "$KS_CACHE"
           chmod 0777 "$KS_CACHE" scan-results scan-results/kubescape
-          helm template ambit charts/ambit -n ambit-system > "$renders/default/manifest.yaml"
-          helm template ambit charts/ambit -n ambit-system -f test/scan/values-all.yaml > "$renders/all/manifest.yaml"
+          tar -xzf "$CHART_PATH" -C "$renders/chart"
+          chart_dir="$renders/chart/ambit"
+          helm template ambit "$chart_dir" -n ambit-system > "$renders/default/manifest.yaml"
+          helm template ambit "$chart_dir" -n ambit-system -f test/scan/values-all.yaml > "$renders/all/manifest.yaml"
           for values in default all; do
             # Run as the runner user: Kubescape writes its JSON with mode 0600, and the
             # artifact upload runs as the runner user.
@@ -155,37 +256,76 @@ jobs:
               -v "$renders/$values:/scan:ro" \
               -v "$PWD/scan-results:/out" \
               -v "$KS_CACHE:/cache" \
-              quay.io/kubescape/kubescape-cli:v4.0.21@sha256:d10c4ead8317bba10834e42cbbb40d1939c55359846eafc95d0bc2cb1ca7fb2e \
+              quay.io/kubescape/kubescape-cli:v4.0.21@sha256:d10c4ead8317bba10834e42c3bbb40d1939c55359846eafc95d0bc2cb1ca7fb2e \
               scan framework nsa,mitre /scan --format json --output "/out/kubescape-$values.json" \
               --cache-dir /cache
           done
 
-      - name: Summary JSON
+      - name: Gate govulncheck findings
+        id: govulncheck_gate
+        if: always()
+        continue-on-error: true
+        run: |
+          python3 .github/scripts/govulncheck-gate.py \
+            --module github.com/craftsman-apps/ambit scan-results/govulncheck.json
+
+      - name: Gate Trivy Critical/High findings against the OpenVEX file
+        id: vex_gate
+        if: always()
+        continue-on-error: true
         env:
-          INPUT_CONSOLE_IMAGE: ${{ inputs.console_image }}
+          INPUT_RELEASE: ${{ inputs.release }}
         run: |
           release_flag=()
-          if [ -n "$INPUT_CONSOLE_IMAGE" ]; then release_flag=(--release); fi
+          if [ "$INPUT_RELEASE" = "true" ]; then release_flag=(--release); fi
+          python3 .github/scripts/vex-gate.py \
+            --vex security/ambit.openvex.json "${release_flag[@]}" scan-results/trivy/*.json
+
+      - name: Gate Kubescape failed controls against the exceptions file
+        id: kubescape_gate
+        if: always()
+        continue-on-error: true
+        run: |
+          python3 .github/scripts/kubescape-gate.py \
+            --exceptions security/kubescape-exceptions.json \
+            scan-results/kubescape-default.json scan-results/kubescape-all.json
+
+      - name: Validate every report against the image and platform targets
+        id: reports
+        if: always()
+        continue-on-error: true
+        run: |
+          python3 .github/scripts/scan-results-check.py \
+            --results-dir scan-results \
+            --targets-file scan-results/targets.txt \
+            --images-file scan-results/images.txt
+
+      - name: Summary JSON
+        id: summary
+        if: always()
+        continue-on-error: true
+        env:
+          INPUT_RELEASE: ${{ inputs.release }}
+          SCAN_OUTCOME_CONSOLE: ${{ steps.console.outcome }}
+          SCAN_OUTCOME_CHART: ${{ steps.chart.outcome }}
+          SCAN_OUTCOME_GOVULNCHECK: ${{ steps.govulncheck_run.outcome }}
+          SCAN_OUTCOME_IMAGES: ${{ steps.images.outcome }}
+          SCAN_OUTCOME_TARGETS: ${{ steps.targets.outcome }}
+          SCAN_OUTCOME_TRIVY: ${{ steps.trivy.outcome }}
+          SCAN_OUTCOME_GRYPE: ${{ steps.grype.outcome }}
+          SCAN_OUTCOME_KUBESCAPE: ${{ steps.kubescape.outcome }}
+          SCAN_OUTCOME_GOVULNCHECK_GATE: ${{ steps.govulncheck_gate.outcome }}
+          SCAN_OUTCOME_VEX_GATE: ${{ steps.vex_gate.outcome }}
+          SCAN_OUTCOME_KUBESCAPE_GATE: ${{ steps.kubescape_gate.outcome }}
+          SCAN_OUTCOME_REPORTS: ${{ steps.reports.outcome }}
+        run: |
+          release_flag=()
+          if [ "$INPUT_RELEASE" = "true" ]; then release_flag=(--release); fi
           python3 .github/scripts/scan-summary.py \
             --results-dir scan-results \
             --vex security/ambit.openvex.json \
             --exceptions security/kubescape-exceptions.json \
             --out scan-results/scan-summary.json "${release_flag[@]}"
-
-      - name: Gate Critical/High Trivy findings against the OpenVEX file
-        env:
-          INPUT_CONSOLE_IMAGE: ${{ inputs.console_image }}
-        run: |
-          release_flag=()
-          if [ -n "$INPUT_CONSOLE_IMAGE" ]; then release_flag=(--release); fi
-          python3 .github/scripts/vex-gate.py \
-            --vex security/ambit.openvex.json "${release_flag[@]}" scan-results/trivy/*.json
-
-      - name: Gate Kubescape failed controls against the exceptions file
-        run: |
-          python3 .github/scripts/kubescape-gate.py \
-            --exceptions security/kubescape-exceptions.json \
-            scan-results/kubescape-default.json scan-results/kubescape-all.json
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -193,3 +333,21 @@ jobs:
           name: scan-results
           path: scan-results
           retention-days: 30
+
+      - name: Scan result (any failed collection, gate, missing report or summary error fails)
+        if: always()
+        env:
+          SCAN_OUTCOME_CONSOLE: ${{ steps.console.outcome }}
+          SCAN_OUTCOME_CHART: ${{ steps.chart.outcome }}
+          SCAN_OUTCOME_GOVULNCHECK: ${{ steps.govulncheck_run.outcome }}
+          SCAN_OUTCOME_IMAGES: ${{ steps.images.outcome }}
+          SCAN_OUTCOME_TARGETS: ${{ steps.targets.outcome }}
+          SCAN_OUTCOME_TRIVY: ${{ steps.trivy.outcome }}
+          SCAN_OUTCOME_GRYPE: ${{ steps.grype.outcome }}
+          SCAN_OUTCOME_KUBESCAPE: ${{ steps.kubescape.outcome }}
+          SCAN_OUTCOME_GOVULNCHECK_GATE: ${{ steps.govulncheck_gate.outcome }}
+          SCAN_OUTCOME_VEX_GATE: ${{ steps.vex_gate.outcome }}
+          SCAN_OUTCOME_KUBESCAPE_GATE: ${{ steps.kubescape_gate.outcome }}
+          SCAN_OUTCOME_REPORTS: ${{ steps.reports.outcome }}
+          SCAN_OUTCOME_SUMMARY: ${{ steps.summary.outcome }}
+        run: python3 .github/scripts/scan-result.py --results-dir scan-results

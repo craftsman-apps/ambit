@@ -83,6 +83,11 @@ def main(argv=None):
         print(f"FAIL pod-security-gate: {args.result}: profile must be restricted")
         return 1
 
+    coverage = result.get("coverage")
+    if not isinstance(coverage, dict) or coverage.get("complete") is not True:
+        detail = "; ".join((coverage or {}).get("problems") or []) if isinstance(coverage, dict) else ""
+        print(f"FAIL pod-security-gate: {args.result}: Pod Security coverage is incomplete: {detail}")
+        return 1
     exceptions = exceptions_doc["exceptions"]
     errors = []
     findings = result.get("findings")

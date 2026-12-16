@@ -28,8 +28,10 @@ while IFS= read -r f; do
     docs/* | site/* | *.md | .gitignore | .github/dependabot.yml) ;;
     .github/workflows/site.yml | .github/workflows/release.yml | .github/workflows/codeql.yml) ;;
     .github/workflows/presets-contract.yml | .github/workflows/ci-cache.yml | .github/workflows/winget-first.yml) ;;
-    .github/workflows/scorecard.yml) ;;
+    .github/workflows/versions.yml | .github/workflows/scorecard.yml) ;;
     .github/scripts/highest-tag.sh | .github/scripts/highest-tag_test.sh) ;;  # release.yml; tested in changes-test
+    .github/scripts/crd-versions.sh) add build ;;  # the CRD version check in build; tested in changes-test
+    .github/scripts/crd-versions_test.sh) ;;  # tested in changes-test
     .github/scripts/e2e-failures.sh | .github/scripts/e2e-failures_test.sh) ;;  # a report for maintainers; tested in changes-test
     .claude/settings.json | hack/agent-guard.sh | hack/agent-guard.py | test/agent-guard_test.sh) ;;  # a hook for agents; tested in changes-test
     # Release packaging: GoReleaser puts LICENSE and NOTICE in every archive.
@@ -40,6 +42,8 @@ while IFS= read -r f; do
     web/*) add $IMAGE ;;
     # internal/cli/checks tests read the charts.
     charts/*) add $IMAGE cli_unit ;;
+    # The versions script and its recorded answers are tested in build.
+    hack/versions.py | hack/versions_test.py | hack/testdata/versions/*) add build ;;
     Dockerfile | .dockerignore | Makefile | hack/*) add $IMAGE ;;
     test/cli-local.sh | test/cli-partial.sh | test/cli-install.sh | test/workload-accounts.sh | test/gitops/init-argocd.sh | test/gitops/gitserve.go) add build cli_kind ;;
     test/sa-token-secrets.sh | test/notify-secret.sh) add build cli_kind ;;  # run by cli-partial on a kind cluster without Ambit

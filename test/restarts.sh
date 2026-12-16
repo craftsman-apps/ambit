@@ -3,33 +3,42 @@
 # the chart defaults (audit on, evidence.enabled true). Steady load from a pod in the cluster:
 #   llm-key  POST /v1/chat/completions through the gateway with a personal API key at RATE req/s
 #   mcp-mask tools/call of crm_get_rows through the gateway and the guard at RATE req/s (default 25 + 25 = 50/s)
-# Every request carries a unique run ID in the x-claude-code-session-id header; the gateway stores its 16-hex SHA-256
-# hash in ambit.session.client of each call record in otel_logs. For each stop the suite:
-#   sends load at steady rate, stops one target, waits until it is Ready again, sends load again, stops the load,
-#   waits for the audit records to arrive (counts stop changing or reach calls sent) and counts:
-#   calls_sent, answered, not_answered, statuses{HTTP code or "0" for a transport error}, records_stored,
-#   lost_records = max(0, calls_sent - records_stored), extra_records = max(0, records_stored - calls_sent),
-#   lost_answered_records = max(0, answered - records_stored).
-# A quiet run first (no pod stopped) checks that records_stored equals calls_sent: pass is false if any record of
-# the quiet run is lost or extra, or if a stop did not record when its pod was ready.
-# Stops one at a time, each by kubectl delete pod, then one container kill through crictl (SIGKILL), as test/step12.sh:
-#   gateway guard collector clickhouse console controller kill:gateway  (STOPS overrides the list)
-# Known behaviour the JSON explains (explanations.console_shutdown_issue_394): the console writes only its own audit
-# records, and after its 10 s shutdown limit it drops records it still holds, counted in
-# ambit_console_audit_send_failures_total{reason="closed"} and alerted by AmbitConsoleAuditSendFailed (issue #394).
-# This suite counts the gateway call records of the load's run ID; the console stop does not write or hold them.
+# Every measured request carries its own session header value <run_id>-<tag>-<n> (x-claude-code-session-id); the
+# gateway stores the first 16 hex characters of its SHA-256 in ambit.session.client of the call record. A window's
+# records are the call records (no ambit.kind) in the window's time range with a non-empty session hash. For each stop:
+#   the suite sends load at steady rate, stops one target, waits until it is Ready again, sends load again, stops the
+#   load, waits for the audit records to arrive (until distinct records reach calls sent, or rows and distinct stay
+#   unchanged for DRAIN_STABLE seconds, longer than the collector retry interval; DRAIN_TIMEOUT at most), then queries
+#   ClickHouse for the rows and distinct session hashes of the window and reports:
+#   calls_sent, answered, not_answered, statuses{HTTP code or "0" for a transport error}, records_stored (rows),
+#   records_distinct, missing_records = max(0, calls_sent - records_distinct), duplicate_records = max(0, rows -
+#   distinct), lost_records = missing_records, extra_distinct_records, lost_answered_records, count_confirmed,
+#   query_errors. A ClickHouse query error is not a zero count: it is counted in query_errors, the count is
+#   unconfirmed when no stable count was reached, and pass is false. A stop whose pod does not become Ready within
+#   READY_TIMEOUT is recorded with its error, its running load is finalized, the JSON is written and the suite exits 0
+#   with pass false.
+# A quiet run first (no pod stopped) checks that calls sent, rows and distinct records are equal: pass is false if a
+# record is missing, duplicated or unconfirmed, or if a stop did not become Ready or recorded an error.
+# Stops one at a time, each by kubectl delete pod, then one container kill through crictl (SIGKILL) on the node of
+# the selected pod, as test/step12.sh: gateway guard collector clickhouse console controller kill:gateway (STOPS
+# overrides the list). Console-originated audit records are not measured (see explanations.console_shutdown_issue_394):
+# known behaviour #394 is that the console drops its own audit records it cannot send after its 10 s shutdown limit,
+# counted in ambit_console_audit_send_failures_total{reason="closed"} and alerted by AmbitConsoleAuditSendFailed; this
+# suite sends gateway traffic only and counts gateway call records.
 # Settings (environment): RATE (25 per path, total 2*RATE), BEFORE (15 s of load before the stop), AFTER (30 s of load
 #   after the pod is Ready and SETTLE), SETTLE (5 s between Ready and the phase change), QUIET (20 s quiet run),
-#   DRAIN_TIMEOUT (120 s to wait for ClickHouse records to settle), READY_TIMEOUT (300 s for a pod to be Ready),
-#   REQUEST_TIMEOUT (10s, a request that takes longer counts as a transport error),
-#   STOPS ("gateway guard collector clickhouse console controller kill:gateway"), CANDIDATE_IMAGE (ambit-console:dev),
-#   CANDIDATE_VERSION (the chart version in charts/ambit/Chart.yaml), OUT ($PWD/results, created when missing).
+#   DRAIN_TIMEOUT (120 s to wait for ClickHouse records to settle), DRAIN_STABLE (35 s unchanged accepted as settled),
+#   READY_TIMEOUT (300 s for a pod to be Ready), REQUEST_TIMEOUT (10s, a request that takes longer counts as a
+#   transport error), STOPS ("gateway guard collector clickhouse console controller kill:gateway"),
+#   CANDIDATE_IMAGE (ambit-console:dev), CANDIDATE_VERSION (the chart version in charts/ambit/Chart.yaml),
+#   OUT ($PWD/results, created when missing). NS must be ambit-system (the test manifests name it).
 # Results: $OUT/restarts.json (raw in $OUT/raw/restarts/). Common top-level fields: suite, pass, reason, previous
 # (null), candidate {chart_version,commit,image}, settings, machine {hostname,runner,os,kernel,arch,cpu_model,
 # cpu_cores,memory_bytes,kind_version,kubernetes_version}, started, finished. Suite fields: quiet{...}, stops[]{id,
-# kind,method,target,pod,run_id,run_id_hash,stop_started,ready_after_seconds,calls_sent,completed,errors,answered,
-# not_answered,statuses,records_stored,lost_records,extra_records,lost_answered_records,by_path,phases}, totals{...},
-# explanations{console_shutdown_issue_394}.
+# kind,method,target,pod,run_id,window_started,window_ended,error,stop_started,ready_after_seconds,calls_sent,
+# completed,errors,answered,not_answered,statuses,records_stored,records_distinct,duplicate_records,missing_records,
+# extra_distinct_records,lost_records,extra_records,lost_answered_records,count_confirmed,query_errors,
+# incomplete_count,by_path,phases}, totals{...}, console_audit_loss_measured (false), match, explanations.
 # Exit code: 0 when the suite ran and wrote its JSON, even when pass is false; non-zero when it could not run
 # (setup error) or could not write the JSON.
 # Run as one locked unit on a quiet machine:
@@ -43,6 +52,8 @@ cd "$(dirname "$0")/.."
 source test/lib.sh
 # shellcheck disable=SC1091
 source test/lib-ap9.sh
+ap9_require_kind_cluster
+[[ "$NS" == ambit-system ]] || fail "restarts.sh needs namespace ambit-system (the test manifests name it), not $NS"
 export OPENROUTER_KEY_FILE=/nonexistent
 G=ambitproject.dev
 RATE=${RATE:-25}
@@ -51,18 +62,21 @@ AFTER=${AFTER:-30}
 SETTLE=${SETTLE:-5}
 QUIET=${QUIET:-20}
 DRAIN_TIMEOUT=${DRAIN_TIMEOUT:-120}
+DRAIN_STABLE=${DRAIN_STABLE:-35}
 READY_TIMEOUT=${READY_TIMEOUT:-300}
 REQUEST_TIMEOUT=${REQUEST_TIMEOUT:-10s}
+MAX_IN_FLIGHT=${MAX_IN_FLIGHT:-512}
 STOPS=${STOPS:-"gateway guard collector clickhouse console controller kill:gateway"}
 CANDIDATE_IMAGE=${CANDIDATE_IMAGE:-ambit-console:dev}
 CANDIDATE_VERSION=${CANDIDATE_VERSION:-$(ap9_chart_version)}
 CURL_IMAGE=curlimages/curl:8.20.0@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
 POD=ap9-restarts-load
 if [[ ! "$RATE" =~ ^[0-9]+$ ]] || (( RATE <= 0 )); then fail "RATE must be a positive whole rate in requests per second per path"; fi
-for v in BEFORE AFTER SETTLE QUIET DRAIN_TIMEOUT READY_TIMEOUT; do
+for v in BEFORE AFTER SETTLE QUIET DRAIN_TIMEOUT DRAIN_STABLE READY_TIMEOUT; do
   [[ "${!v}" =~ ^[0-9]+$ ]] || fail "$v must be a whole number of seconds"
 done
 [[ "$REQUEST_TIMEOUT" =~ ^[0-9]+s$ ]] || fail "REQUEST_TIMEOUT must be seconds such as 10s"
+if [[ ! "$MAX_IN_FLIGHT" =~ ^[0-9]+$ ]] || (( MAX_IN_FLIGHT <= 0 )); then fail "MAX_IN_FLIGHT must be a positive whole number"; fi
 ap9_out_init restarts
 STARTED=$(ap9_now)
 PREFIX="ap9restarts$(date +%s)$$"
@@ -130,15 +144,19 @@ ACCEPT='Accept: application/json, text/event-stream'
 fresh_token() { local t; t=$(token "$1"); [[ -n "$t" ]] || fail "no token for $1"; printf '%s' "$t" | put jwt; }
 # shellcheck disable=SC2016
 mcp_session() {
-  in_pod sh -c 'curl -s -D - -o /dev/null -H "Authorization: Bearer $(cat /tmp/jwt)" -H "Content-Type: application/json" -H "'"$ACCEPT"'" \
-    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"restarts\",\"version\":\"1\"}}}" '"$MCP_GW"' |
-    awk "tolower(\$1)==\"mcp-session-id:\"{print \$2}" | tr -d "\r"'
+  in_pod sh -c 'curl -s -D - -o /dev/null -H "Authorization: Bearer $(cat /tmp/jwt)" -H "Content-Type: application/json" -H "$1" \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"restarts\",\"version\":\"1\"}}}" "$2"' \
+    sh "$ACCEPT" "$MCP_GW" |
+    awk 'tolower($1)=="mcp-session-id:"{print $2}' | tr -d '\r'
 }
-one() {
-  local u=$1 t=$2 b=$3 hs=""; shift 3
-  for x in "$@"; do hs+=" -H '$x'"; done
-  # shellcheck disable=SC2086
-  in_pod sh -c "curl -s -H \"Authorization: Bearer \$(cat /tmp/$t)\" -H 'Content-Type: application/json'$hs -d @/tmp/$b '$u'"
+one() { # url tokenfile body [header...]: the headers go as positional arguments, never inside the sh script
+  local u=$1 t=$2 b=$3
+  shift 3
+  local -a hs=()
+  local x
+  for x in "$@"; do hs+=(-H "$x"); done
+  # shellcheck disable=SC2016
+  in_pod sh -c 'u=$1; t=$2; b=$3; shift 3; exec curl -s -H "Authorization: Bearer $(cat "/tmp/$t")" -H "Content-Type: application/json" "$@" -d @"/tmp/$b" "$u"' sh "$u" "$t" "$b" ${hs[@]+"${hs[@]}"}
 }
 mcp_run_session() {
   local r=""
@@ -166,10 +184,11 @@ start_load() { # path tag runid [sid]
   local -a a
   if [[ "$path" == llm ]]; then
     a=(-url "$LLM_GW" -rate "$RATE" -duration 1h -warmup 0s -token-file /tmp/key -body-file /tmp/llm.json
-      -header "x-claude-code-session-id: $runid" -timeout "$REQUEST_TIMEOUT" -stats-file "$stats")
+      -session-header x-claude-code-session-id -session-prefix "${runid}-${tag}" -timeout "$REQUEST_TIMEOUT" -max-in-flight "$MAX_IN_FLIGHT" -stats-file "$stats")
   else
-    a=(-url "$MCP_GW" -rate "$RATE" -duration 1h -warmup 0s -token-file /tmp/jwt -body-file /tmp/mcp.json
-      -header "$ACCEPT" -header "Mcp-Session-Id: $sid" -header "x-claude-code-session-id: $runid" -timeout "$REQUEST_TIMEOUT" -stats-file "$stats")
+    a=(-url "$MCP_GW" -rate "$RATE" -duration 1h -warmup 0s -token-file /tmp/jwt -body-file /tmp/mcp.json -mcp
+      -header "$ACCEPT" -header "Mcp-Session-Id: $sid" -session-header x-claude-code-session-id -session-prefix "${runid}-${tag}"
+      -timeout "$REQUEST_TIMEOUT" -max-in-flight "$MAX_IN_FLIGHT" -stats-file "$stats")
   fi
   # shellcheck disable=SC2016
   exec_pod sh -c 'out=$1; err=$2; stats=$3; pidf=$4; shift 4; rm -f "$out" "$err" "$stats" "$pidf"; nohup /tmp/load "$@" >"$out" 2>"$err" </dev/null & echo $! >"$pidf"' \
@@ -211,38 +230,64 @@ stop_pair() { # wid phase prefix
   echo "  $wid $phase: llm $l, mcp $m" | tee -a "$RAW/summary.log"
 }
 sum_offered() { python3 -c 'import json,sys; print(sum(json.load(open(p))["offered"] for p in sys.argv[1:]))' "$@"; }
+ap9_time_sql() { python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f"))'; }
 
-# wait_records HASH EXPECTED WID: waits until ClickHouse holds EXPECTED records for the run ID hash, or the count is
-# unchanged for 8 s, or DRAIN_TIMEOUT passes; appends WID<TAB>count to the counts file.
-wait_records() { # hash expected wid
-  local hash=$1 expected=$2 wid=$3 end=$((SECONDS + DRAIN_TIMEOUT)) last=-1 stable=0 count=0
+# wait_records WID EXPECTED WINDOW_STARTED WINDOW_ENDED: queries rows and distinct session hashes in the window's
+# time range. A query error is counted, never turned into 0. The count is confirmed when distinct reaches EXPECTED,
+# or rows and distinct are unchanged for DRAIN_STABLE seconds; DRAIN_TIMEOUT bounds the wait. Appends
+# WID<TAB>rows<TAB>distinct<TAB>confirmed<TAB>query_errors to the counts file (empty counts when no query worked).
+wait_records() { # wid expected window_started window_ended
+  local wid=$1 expected=$2 ws=$3 we=$4
+  local end=$((SECONDS + DRAIN_TIMEOUT)) last="" stable=0 rows="" distinct="" confirmed=false qerr=0 out r d
+  local sql="SELECT count(), uniqExact(LogAttributes['ambit.session.client']) FROM otel.otel_logs WHERE Timestamp >= toDateTime64('$ws', 9, 'UTC') AND Timestamp <= toDateTime64('$we', 9, 'UTC') AND LogAttributes['ambit.kind'] = '' AND mapContains(LogAttributes, 'ambit.session.client') AND LogAttributes['ambit.session.client'] != ''"
   while (( SECONDS < end )); do
-    count=$(ap9_ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.session.client'] = '$hash' AND LogAttributes['ambit.kind'] = ''" || true)
-    [[ "$count" =~ ^[0-9]+$ ]] || count=0
-    (( count >= expected )) && break
-    if [[ "$count" == "$last" ]]; then stable=$((stable + 2)); else stable=0; last=$count; fi
-    (( stable >= 8 )) && break
+    if out=$(ap9_ch "$sql" 2>/dev/null) && [[ -n "$out" ]]; then
+      IFS=$'\t' read -r r d <<<"$out"
+      if [[ "${r:-}" =~ ^[0-9]+$ && "${d:-}" =~ ^[0-9]+$ ]]; then
+        rows=$r; distinct=$d
+        if (( distinct == expected )); then confirmed=true; break; fi
+        if [[ "$r/$d" == "$last" ]]; then stable=$((stable + 2)); else stable=0; last="$r/$d"; fi
+        (( stable >= DRAIN_STABLE )) && { confirmed=true; break; }
+      else
+        qerr=$((qerr + 1)); stable=0; last=""
+      fi
+    else
+      qerr=$((qerr + 1)); stable=0; last=""
+    fi
     sleep 2
   done
-  [[ "$count" =~ ^[0-9]+$ ]] || count=0
-  printf '%s\t%s\n' "$wid" "$count" >> "$RAW/counts.tsv"
-  echo "  $wid: sent=$expected records_stored=$count"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$wid" "${rows:-}" "${distinct:-}" "$confirmed" "$qerr" >> "$RAW/counts.tsv"
+  echo "  $wid: sent=$expected rows=${rows:-?} distinct=${distinct:-?} confirmed=$confirmed query_errors=$qerr"
 }
 
-# --- quiet run: the same count with no pod stopped must lose 0 records
-: > "$RAW/manifest.tsv"; : > "$RAW/stats.tsv"; : > "$RAW/counts.tsv"; : > "$RAW/hashes.tsv"; : > "$RAW/summary.log"
+# --- quiet run: the same count with no pod stopped must lose 0 records and have no duplicates
+: > "$RAW/manifest.tsv"; : > "$RAW/stats.tsv"; : > "$RAW/counts.tsv"; : > "$RAW/summary.log"
 runid="${PREFIX}-quiet"
-hash=$(ap9_sha16 "$runid")
-printf 'quiet\t%s\n' "$hash" >> "$RAW/hashes.tsv"
-printf 'quiet\tquiet\tnone\t\t%s\t\t\t\n' "$runid" >> "$RAW/manifest.tsv"
+printf 'quiet\tquiet\tnone\t\t%s\t\t\t\t\t\t\n' "$runid" >> "$RAW/manifest.tsv"
 echo "=== quiet run (${QUIET}s, no pod stopped)"
 prepare_mcp
+window_started=$(ap9_time_sql)
 start_load llm quiet-base-llm "$runid"
 start_load mcp quiet-base-mcp "$runid" "$SID"
 sleep "$QUIET"
 stop_pair quiet base quiet-base
+window_ended=$(ap9_time_sql)
 expected=$(sum_offered "$RAW/stats/quiet-base-llm.json" "$RAW/stats/quiet-base-mcp.json")
-wait_records "$hash" "$expected" quiet
+wait_records quiet "$expected" "$window_started" "$window_ended"
+# append the window times to the quiet manifest row (the row was written before the times were known)
+python3 - "$RAW/manifest.tsv" quiet "$window_started" "$window_ended" <<'PY'
+import sys
+path, wid, ws, we = sys.argv[1:5]
+lines = open(path).read().splitlines()
+for i, line in enumerate(lines):
+    cols = line.split("\t")
+    if cols[0] == wid:
+        while len(cols) < 11:
+            cols.append("")
+        cols[8], cols[9] = ws, we
+        lines[i] = "\t".join(cols)
+open(path, "w").write("\n".join(lines) + "\n")
+PY
 
 # --- stops: one pod or container at a time
 for spec in $STOPS; do
@@ -257,8 +302,8 @@ for spec in $STOPS; do
     fail "STOPS names gateway, guard, collector, clickhouse, console, controller or kill:<component>, not '$spec'" ;;
   esac
   runid="${PREFIX}-${id}"
-  hash=$(ap9_sha16 "$runid")
-  printf '%s\t%s\n' "$id" "$hash" >> "$RAW/hashes.tsv"
+  echo "=== stop $id ($method on $comp)"
+  prepare_mcp
   pod=$(ap9_pod_for "$comp")
   if [[ -z "$pod" ]]; then
     echo "  pods in $NS: $(kubectl -n "$NS" get pods -o name 2>&1 | tr '\n' ' ')" >&2
@@ -267,61 +312,76 @@ for spec in $STOPS; do
   old_uid=$(ap9_pod_uid "$pod")
   old_restarts=0
   [[ "$method" == crictl-kill ]] && old_restarts=$(ap9_restarts "$pod")
-  echo "=== stop $id ($method on $comp, pod $pod)"
-  prepare_mcp
+  window_started=$(ap9_time_sql)
   start_load llm "$id-during-llm" "$runid"
   start_load mcp "$id-during-mcp" "$runid" "$SID"
   sleep "$BEFORE"
   stop_started=$(ap9_now)
   t0=$(ap9_epoch)
+  stop_error=""
+  ready_pod=""
   if [[ "$method" == delete-pod ]]; then
     kubectl -n "$NS" delete pod "$pod" --wait=false >/dev/null
-    if ! ap9_wait_new_pod "$comp" "$pod" "$old_uid" "$READY_TIMEOUT"; then
-      kubectl -n "$NS" get pods -o wide >&2 || true
-      fail "stop $id: no Ready pod for $comp within ${READY_TIMEOUT}s"
+    if ap9_wait_new_pod "$comp" "$pod" "$old_uid" "$READY_TIMEOUT"; then
+      ready_pod=$AP9_READY_POD
+    else
+      stop_error="pod did not become Ready within ${READY_TIMEOUT}s"
     fi
-    ready_pod=$AP9_READY_POD
   else
-    ap9_crictl_kill "$pod" || fail "crictl kill on $pod failed"
-    if ! ap9_wait_restarted "$pod" "$old_restarts" "$READY_TIMEOUT"; then
-      fail "container kill of $pod: the container did not restart and become Ready within ${READY_TIMEOUT}s"
+    if ! ap9_crictl_kill "$pod"; then
+      stop_error="crictl kill on $pod failed"
+    elif ap9_wait_restarted "$pod" "$old_restarts" "$READY_TIMEOUT"; then
+      ready_pod=$pod
+    else
+      stop_error="container did not restart and become Ready within ${READY_TIMEOUT}s"
     fi
-    ready_pod=$pod
   fi
-  t1=$(ap9_epoch)
-  ready_after=$(python3 -c 'import sys; print(round(float(sys.argv[2]) - float(sys.argv[1]), 2))' "$t0" "$t1")
-  echo "  $id: ready after ${ready_after}s ($ready_pod)"
-  sleep "$SETTLE"
-  stop_pair "$id" during "$id-during"
-  prepare_mcp
-  start_load llm "$id-after-llm" "$runid"
-  start_load mcp "$id-after-mcp" "$runid" "$SID"
-  sleep "$AFTER"
-  stop_pair "$id" after "$id-after"
-  printf '%s\tstop\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$method" "$comp" "$runid" "$stop_started" "$ready_after" "$ready_pod" >> "$RAW/manifest.tsv"
-  expected=$(sum_offered "$RAW/stats/$id-during-llm.json" "$RAW/stats/$id-during-mcp.json" "$RAW/stats/$id-after-llm.json" "$RAW/stats/$id-after-mcp.json")
-  wait_records "$hash" "$expected" "$id"
+  if [[ -z "$stop_error" ]]; then
+    t1=$(ap9_epoch)
+    ready_after=$(python3 -c 'import sys; print(round(float(sys.argv[2]) - float(sys.argv[1]), 2))' "$t0" "$t1")
+    echo "  $id: ready after ${ready_after}s ($ready_pod)"
+    sleep "$SETTLE"
+    stop_pair "$id" during "$id-during"
+    prepare_mcp
+    start_load llm "$id-after-llm" "$runid"
+    start_load mcp "$id-after-mcp" "$runid" "$SID"
+    sleep "$AFTER"
+    stop_pair "$id" after "$id-after"
+  else
+    echo "  $id: STOP FAILED: $stop_error" | tee -a "$RAW/summary.log"
+    ready_after=""
+    stop_pair "$id" during "$id-during"
+  fi
+  window_ended=$(ap9_time_sql)
+  printf '%s\tstop\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$method" "$comp" "$runid" "$stop_started" "$ready_after" "$ready_pod" "$window_started" "$window_ended" "$stop_error" >> "$RAW/manifest.tsv"
+  stats_files=("$RAW/stats/$id-during-llm.json" "$RAW/stats/$id-during-mcp.json")
+  [[ -f "$RAW/stats/$id-after-llm.json" ]] && stats_files+=("$RAW/stats/$id-after-llm.json" "$RAW/stats/$id-after-mcp.json")
+  expected=$(sum_offered "${stats_files[@]}")
+  wait_records "$id" "$expected" "$window_started" "$window_ended"
+  if [[ -n "$stop_error" ]]; then
+    echo "=== stop failed; writing the JSON with pass false"
+    break
+  fi
 done
 
 FINISHED_AT=$(ap9_now)
 CANDIDATE_JSON=$(ap9_candidate_json "$CANDIDATE_VERSION" "$CANDIDATE_IMAGE")
 python3 test/ap9_report.py meta --suite restarts --started "$STARTED" --finished "$FINISHED_AT" --previous null --candidate "$CANDIDATE_JSON" \
   --set rate_per_path="$RATE" --set before_seconds="$BEFORE" --set after_seconds="$AFTER" --set settle_seconds="$SETTLE" \
-  --set quiet_seconds="$QUIET" --set drain_timeout_seconds="$DRAIN_TIMEOUT" --set ready_timeout_seconds="$READY_TIMEOUT" \
-  --set request_timeout="$REQUEST_TIMEOUT" \
-  --set stops="$STOPS" --set candidate_image="$CANDIDATE_IMAGE" --set candidate_version="$CANDIDATE_VERSION" \
+  --set quiet_seconds="$QUIET" --set drain_timeout_seconds="$DRAIN_TIMEOUT" --set drain_stable_seconds="$DRAIN_STABLE" \
+  --set ready_timeout_seconds="$READY_TIMEOUT" --set request_timeout="$REQUEST_TIMEOUT" --set max_in_flight="$MAX_IN_FLIGHT" --set stops="$STOPS" \
+  --set candidate_image="$CANDIDATE_IMAGE" --set candidate_version="$CANDIDATE_VERSION" \
   --set audit="on (chart default)" --set out="$OUT" --out "$RAW/meta.json"
 python3 test/ap9_report.py restarts --manifest "$RAW/manifest.tsv" --stats "$RAW/stats.tsv" --counts "$RAW/counts.tsv" \
-  --hashes "$RAW/hashes.tsv" --meta "$RAW/meta.json" --out "$OUT/restarts.json"
+  --meta "$RAW/meta.json" --out "$OUT/restarts.json"
 python3 - "$OUT/restarts.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 print(f"restarts: pass={d['pass']} reason={d['reason']!r}")
 q = d.get("quiet") or {}
-print(f"  quiet: sent={q.get('calls_sent')} stored={q.get('records_stored')} lost={q.get('lost_records')}")
+print(f"  quiet: sent={q.get('calls_sent')} rows={q.get('records_stored')} distinct={q.get('records_distinct')} missing={q.get('missing_records')} duplicate={q.get('duplicate_records')} confirmed={q.get('count_confirmed')}")
 for s in d.get("stops", []):
-    print(f"  {s['id']}: sent={s['calls_sent']} stored={s['records_stored']} lost={s['lost_records']} "
-          f"lost_answered={s['lost_answered_records']} statuses={s['statuses']} ready={s['ready_after_seconds']}s")
+    print(f"  {s['id']}: sent={s['calls_sent']} rows={s['records_stored']} distinct={s['records_distinct']} missing={s['missing_records']} duplicate={s['duplicate_records']} statuses={s['statuses']} ready={s['ready_after_seconds']}s confirmed={s['count_confirmed']} error={s.get('error')}")
 PY
 # shellcheck disable=SC2034
 FINISHED=1

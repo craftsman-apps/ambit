@@ -4,36 +4,45 @@
 #   1. apply the previous release's dependency CRDs (crds.yaml of its GitHub release), install ambit-crds and ambit
 #      from oci://ghcr.io/craftsman-apps/charts with helm at PREVIOUS;
 #   2. create state: a Model (mock-echo), an AccessRule (model + MCP), a Budget, a Server with approved tools
-#      (time, pinned on first read) and an Agent with a key; check a model call, an MCP tool call, the agent key,
-#      the approved tools, the Budget and that audit records arrive;
-#   3. ambit upgrade to the candidate (dev CLI, --chart-dir AMBIT_CHART_DIR, CANDIDATE_IMAGE loaded in the kind node,
-#      values stored in the release kept): check the same;
+#      (time, pinned on first read) and an Agent with a key; check a model call (a JSON-RPC error or a tool result
+#      with isError is a failure), an MCP tool call, the agent key, the approved tools, the Budget and that audit
+#      records arrive; take immutable reference snapshots of the previous release: the fields owned by the
+#      ambit-controller field manager (including agentgatewaypolicy/ambit-access-log) and the live CRDs;
+#   3. ambit upgrade to the candidate (dev CLI, --chart-dir AMBIT_CHART_DIR, --namespace, CANDIDATE_IMAGE loaded in
+#      the kind node, values stored in the release kept): check the same;
 #   4. roll back with helm rollback ambit <previous revision>, then helm rollback ambit-crds <previous revision>
 #      (the reverse of the upgrade order: dependency CRDs, ambit-crds, ambit), wait for the workloads, check the same
-#      again, that the controller owns its fields again, and that the pre-upgrade audit record is still stored.
-#      Each rollback first tries the plain helm rollback. Only on Helm 4, and only when the plain rollback fails with
-#      field conflicts (a release installed with Helm 4 server-side apply, upgraded by the client-side CLI), the
-#      script records the fields owned by the ambit-controller field manager and retries the same rollback with
-#      --force-conflicts. If a rollback cannot work because of a one-way change (a CRD version or a table change),
-#      the check that failed names it and the extra field one_way_change says so; docs/upgrading.md must already
-#      describe it.
+#      again, that the controller owns the immutable previous-release fields again (with separate diagnostic
+#      snapshots per attempt), that the live CRDs are compatible with the previous release (description-only changes
+#      such as ToolHive 0.80.0 are compatible; missing or structurally changed CRDs are not), that otel_logs is
+#      readable, and that the pre-upgrade audit record is still stored. Each rollback first tries the plain command.
+#      On Helm 4 a Helm-installed release upgraded by the client-side CLI stops plain helm rollback with field
+#      conflicts; the script classifies the conflict: controller access-log policy conflicts follow the documented
+#      controller steps (stop the controller, wait for its pod, delete the policy) and retry plain; only conflicts
+#      with release field managers (helm, ambit, ambit-cli) are retried with --force-conflicts; other conflicts are
+#      not forced. If a rollback cannot work because of a one-way change, a specific incompatibility check (CRD
+#      compatibility or otel_logs readability) fails and one_way_change names it; docs/upgrading.md must describe it.
 # Every check is one row phase/check/pass/detail in $OUT/raw/rollback/checks.tsv (before_upgrade, after_upgrade,
 # after_rollback). Mock model only: OPENROUTER_KEY_FILE=/nonexistent.
 # Settings (environment): PREVIOUS (required, also the first argument; e.g. 0.8.2),
 #   CANDIDATE_IMAGE (ambit-console:dev; built and loaded in the kind node), CANDIDATE_VERSION (charts/ambit/Chart.yaml
 #   version), AMBIT_BIN (bin/ambit; built with -tags dev when missing), AMBIT_CHART_DIR (charts; packed dependencies
 #   needed), PREVIOUS_IMAGE_REPO (ghcr.io/craftsman-apps/ambit-console), PREVIOUS_IMAGE_TAG (PREVIOUS), READY_TIMEOUT
-#   (300 s), CHECK_TIMEOUT (120 s), HELM_TIMEOUT (10m), OUT ($PWD/results, created when missing), NS (ambit-system).
+#   (300 s), CHECK_TIMEOUT (120 s), HELM_TIMEOUT (10m), OUT ($PWD/results, created when missing). NS must be
+#   ambit-system (the test manifests name it); the script checks that its kubeconfig names a local kind cluster.
 # Results: $OUT/rollback.json (raw in $OUT/raw/rollback/). Common top-level fields: suite, pass, reason, previous
 # {chart_version}, candidate {chart_version,commit,image}, settings, machine {hostname,runner,os,kernel,arch,
 # cpu_model,cpu_cores,memory_bytes,kind_version,kubernetes_version}, started, finished. Suite fields: phases{phase:
 # {passed,failed_checks}}, checks[]{phase,check,passed,detail}, rollback{order,previous_revisions,upgraded_revisions,
 # final_revisions,dependency_crds_changed,crd_chart_changed,crd_changed_files,one_way_change,helm{version,major,plain
-# {ambit,ambit-crds}{exit_code,field_conflicts,managers,objects,fields,error,log_file},forced_retry{ambit,
-# ambit-crds:null or same fields},force_conflicts_needed}}, controller_fields{manager,restored,recorded_objects,
-# recorded_fields,missing,snapshot_file,after_file}, upgrade{exit_code,seconds,chart_version,image,candidate_version},
-# rollback_commands{exit_codes,seconds}. The check controller_fields_restored in after_rollback is false when the
-# controller does not own its recorded fields again.
+# {ambit,ambit-crds}{exit_code,outcome,field_conflicts,managers,objects,fields,conflicts,error,log_file},
+# controller_steps{ambit,ambit-crds}{attempted,log_file},plain_retry{... or null},forced_retry{ambit,ambit-crds:
+# null or {attempted,exit_code,outcome,error,log_file}},force_conflicts_attempted,force_conflicts_needed,
+# failure_reasons}}, controller_fields{manager,restored,recorded_objects,recorded_fields,missing,snapshot_file,
+# after_file,diagnostic_snapshots}, upgrade{exit_code,seconds,chart_version,image,candidate_version},
+# rollback_commands{exit_codes,seconds}. Mandatory checks per phase are required by the writer; after_rollback
+# includes rollback_ambit, rollback_ambit_crds, controller_fields_restored,
+# dependency_crds_compatible_with_previous, audit_store_readable and audit_records_survive.
 # pass is true when every check of all three phases passed. Exit code: 0 when the suite ran and wrote its JSON, even
 # when pass is false; non-zero when it could not run (setup error) or could not write the JSON.
 # Run as one locked unit on a quiet, fresh cluster:
@@ -58,6 +67,8 @@ cd "$(dirname "$0")/.."
 source test/lib.sh
 # shellcheck disable=SC1091
 source test/lib-ap9.sh
+ap9_require_kind_cluster
+[[ "$NS" == ambit-system ]] || fail "rollback.sh needs namespace ambit-system (the test manifests name it), not $NS"
 export OPENROUTER_KEY_FILE=/nonexistent
 G=ambitproject.dev
 CANDIDATE_IMAGE=${CANDIDATE_IMAGE:-ambit-console:dev}
@@ -256,7 +267,10 @@ mcp_call_once() { # token tool rid outfile
   code=$(command curl -s -o "$out" -w '%{http_code}' --max-time 60 -H "Authorization: Bearer $tok" -H "Mcp-Session-Id: $sid" -H 'Content-Type: application/json' -H "$ACCEPT" \
     -H "x-claude-code-session-id: $rid" \
     -d "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":{\"timezone\":\"UTC\"}}}" "$MCP")
-  if [[ "$code" == 200 ]] && grep -q '"result"' "$out" && ! grep -q '"error"' "$out"; then echo "HTTP 200 $tool"; return 0; fi
+  if [[ "$code" == 200 ]]; then
+    if detail=$(python3 test/ap9_report.py mcp-check --file "$out" 2>&1); then echo "HTTP 200 $tool"; return 0; fi
+    echo "HTTP $code $detail"; return 1
+  fi
   echo "HTTP $code $(head -c 160 "$out" | tr '\n\t' '  ')"; return 1
 }
 try_mcp_call() {
@@ -318,7 +332,7 @@ state_created_check() {
 }
 
 HASH_BEFORE_MODEL=""
-CTRL_BEFORE=""
+CTRL_BASELINE=""
 controller_check_detail() {
   python3 - "$RAW/controller-fields-check.json" <<'PYCONTROLLER'
 import json, sys
@@ -332,35 +346,6 @@ except Exception as e:
     print("no controller fields check result: %s" % e)
 PYCONTROLLER
 }
-conflict_in_log() {
-  grep -Eqi 'conflict occurred while applying object|Apply failed with [0-9]+ conflicts|field conflict' "$1"
-}
-# helm_rollback_try NAME REVISION: tries the plain helm rollback first. Only on Helm 4, and only when the plain
-# rollback fails with field conflicts, it retries the same rollback with --force-conflicts (taking a snapshot of the
-# controller-owned fields right before the retry). Sets RO_PLAIN_RC, RO_FORCED_RC, RO_FINAL_RC and RO_FORCED_USED.
-helm_rollback_try() {
-  local name=$1 rev=$2
-  local plain_log="$RAW/logs/helm-rollback-$name-plain.log" forced_log="$RAW/logs/helm-rollback-$name-forced.log"
-  rm -f "$forced_log"
-  RO_PLAIN_RC=0; RO_FORCED_RC=""; RO_FINAL_RC=0; RO_FORCED_USED=false
-  helm rollback "$name" "$rev" -n "$NS" --wait --timeout "$HELM_TIMEOUT" > "$plain_log" 2>&1 || RO_PLAIN_RC=$?
-  if [[ "$RO_PLAIN_RC" == 0 ]]; then
-    RO_FINAL_RC=0
-    return 0
-  fi
-  if [[ "$HELM_MAJOR" == 4 ]] && conflict_in_log "$plain_log"; then
-    RO_FORCED_USED=true
-    python3 test/ap9_report.py controller-fields --ns "$NS" --out "$RAW/controller-fields-before-forced-$name.json" >/dev/null 2>&1 || true
-    CTRL_BEFORE="$RAW/controller-fields-before-forced-$name.json"
-    RO_FORCED_RC=0
-    helm rollback "$name" "$rev" -n "$NS" --wait --timeout "$HELM_TIMEOUT" --force-conflicts > "$forced_log" 2>&1 || RO_FORCED_RC=$?
-    RO_FINAL_RC=$RO_FORCED_RC
-    return "$RO_FINAL_RC"
-  fi
-  RO_FINAL_RC=$RO_PLAIN_RC
-  return "$RO_FINAL_RC"
-}
-
 run_phase_checks() { # phase expected_version expected_image
   local phase=$1 expected_ver=$2 expected_img=$3
   local rid_model="rb${PREFIX}-${phase}-model" rid_mcp="rb${PREFIX}-${phase}-mcp" rid_agent="rb${PREFIX}-${phase}-agent"
@@ -407,10 +392,10 @@ run_phase_checks() { # phase expected_version expected_image
   fi
   if [[ "$phase" == after_rollback ]]; then
     local ctrl_ok=false ctrl_detail="" end_s=$((SECONDS + CHECK_TIMEOUT))
-    if [[ -n "$CTRL_BEFORE" && -s "$CTRL_BEFORE" ]]; then
+    if [[ -n "$CTRL_BASELINE" && -s "$CTRL_BASELINE" ]]; then
       while (( SECONDS < end_s )); do
-        if python3 test/ap9_report.py controller-fields --ns "$NS" --out "$RAW/controller-fields-after.json" >/dev/null 2>&1 &&
-          python3 test/ap9_report.py controller-fields-check --before "$CTRL_BEFORE" --after "$RAW/controller-fields-after.json" --out "$RAW/controller-fields-check.json" >/dev/null 2>&1 &&
+        if snapshot_controller_fields "$RAW/controller-fields-after.json" &&
+          python3 test/ap9_report.py controller-fields-check --before "$CTRL_BASELINE" --after "$RAW/controller-fields-after.json" --out "$RAW/controller-fields-check.json" >/dev/null 2>&1 &&
           python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["restored"] else 1)' "$RAW/controller-fields-check.json" 2>/dev/null; then
           ctrl_ok=true
           break
@@ -419,9 +404,43 @@ run_phase_checks() { # phase expected_version expected_image
       done
       ctrl_detail=$(controller_check_detail || true)
     else
-      ctrl_detail="no controller fields snapshot was taken before the rollback"
+      ctrl_detail="no immutable controller fields snapshot was taken on the previous release"
     fi
     record "$phase" controller_fields_restored "$ctrl_ok" "$ctrl_detail"
+    # Compare the live CRDs with the CRD snapshot of the previous release before the upgrade.
+    python3 test/ap9_report.py crds-snapshot --out "$RAW/crds-after.json" >/dev/null 2>&1 || true
+    if python3 test/ap9_report.py crds-check --before "$RAW/crds-previous.json" --after "$RAW/crds-after.json" --out "$RAW/crds-check.json" >/dev/null 2>&1 &&
+      python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["compatible"] else 1)' "$RAW/crds-check.json" 2>/dev/null; then
+      detail=$(python3 - "$RAW/crds-check.json" <<'PYCRDS'
+import json, sys
+d = json.load(open(sys.argv[1]))
+parts = ["%d CRDs" % d.get("after_count", 0)]
+if d.get("changed"):
+    parts.append("description/text-only changes: " + ",".join(d["changed"]))
+if d.get("extra"):
+    parts.append("extra CRDs: " + ",".join(d["extra"]))
+print("live CRDs are compatible with the previous release (" + "; ".join(parts) + ")")
+PYCRDS
+)
+      record "$phase" dependency_crds_compatible_with_previous true "$detail"
+    else
+      detail=$(python3 - "$RAW/crds-check.json" <<'PYCRDS'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    print("CRDs are incompatible with the previous release: structural changes=%s missing=%s extra=%s" % (
+        ",".join(d.get("structural_changes", [])) or "-", ",".join(d.get("missing", [])) or "-", ",".join(d.get("extra", [])) or "-"))
+except Exception as e:
+    print("CRD check failed: %s" % e)
+PYCRDS
+)
+      record "$phase" dependency_crds_compatible_with_previous false "$detail"
+    fi
+    if audit_out=$(ap9_ch "SELECT count() FROM otel.otel_logs" 2>/dev/null) && [[ "$audit_out" =~ ^[0-9]+$ ]]; then
+      record "$phase" audit_store_readable true "otel_logs readable ($audit_out rows)"
+    else
+      record "$phase" audit_store_readable false "otel_logs query failed after rollback"
+    fi
     old=$(ap9_ch "SELECT count() FROM otel.otel_logs WHERE LogAttributes['ambit.session.client'] = '$HASH_BEFORE_MODEL' AND LogAttributes['ambit.kind'] = ''" || true)
     if [[ "$old" =~ ^[0-9]+$ ]] && (( old >= 1 )); then
       record "$phase" audit_records_survive true "pre-upgrade record still stored ($old)"
@@ -448,17 +467,27 @@ PREV_CRDS_REV=$(rev_of ambit-crds)
 [[ -n "$PREV_AMBIT_REV" && -n "$PREV_CRDS_REV" ]] || fail "could not read the previous revisions of ambit and ambit-crds"
 echo "  previous revisions: ambit $PREV_AMBIT_REV, ambit-crds $PREV_CRDS_REV"
 
+# --- immutable reference snapshots of the previous release, before the upgrade: the controller-owned fields and
+# the CRDs. They are never replaced by a later attempt; the after-rollback checks compare against them.
+for _ in $(seq 1 30); do
+  snapshot_controller_fields "$RAW/controller-fields-previous.json"
+  if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if not d.get("missing_required") and not d.get("errors") else 1)' "$RAW/controller-fields-previous.json" 2>/dev/null; then break; fi
+  sleep 2
+done
+CTRL_BASELINE="$RAW/controller-fields-previous.json"
+python3 test/ap9_report.py crds-snapshot --out "$RAW/crds-previous.json" >/dev/null 2>&1 || true
+
 # --- upgrade to the candidate with the CLI
 echo "=== ambit upgrade to candidate $CANDIDATE_VERSION (chart $CHART_VERSION, image $CANDIDATE_IMAGE)"
 UP_START=$(ap9_epoch)
 up_rc=0
-"$AMBIT_BIN" --kubeconfig "$KUBECONFIG" --context "$CTX" upgrade --reuse-values -f "$W/candidate-image.yaml" --chart-dir "$AMBIT_CHART_DIR" --yes \
+"$AMBIT_BIN" --kubeconfig "$KUBECONFIG" --context "$CTX" --namespace "$NS" upgrade --reuse-values -f "$W/candidate-image.yaml" --chart-dir "$AMBIT_CHART_DIR" --yes \
   > "$RAW/logs/ambit-upgrade.log" 2>&1 || up_rc=$?
 UP_SECS=$(python3 -c 'import sys; print(round(float(sys.argv[2]) - float(sys.argv[1]), 1))' "$UP_START" "$(ap9_epoch)")
 NEW_AMBIT_REV=$(rev_of ambit); NEW_CRDS_REV=$(rev_of ambit-crds)
 rb1_rc=skipped; rb2_rc=skipped; RB_SECS=0
-AMB_PLAIN_RC=skipped; AMB_FORCED_RC=""; AMB_FINAL_RC=skipped; AMB_FORCED_USED=false
-CRDS_PLAIN_RC=skipped; CRDS_FORCED_RC=""; CRDS_FINAL_RC=skipped; CRDS_FORCED_USED=false
+AMB_PLAIN_RC=skipped; AMB_PLAIN2_RC=""; AMB_CONTROLLER_STEPS=false; AMB_FORCED_ATTEMPTED=false; AMB_FORCED_RC=""; AMB_FINAL_RC=skipped; AMB_FAIL_REASON=""
+CRDS_PLAIN_RC=skipped; CRDS_PLAIN2_RC=""; CRDS_CONTROLLER_STEPS=false; CRDS_FORCED_ATTEMPTED=false; CRDS_FORCED_RC=""; CRDS_FINAL_RC=skipped; CRDS_FAIL_REASON=""
 if [[ "$up_rc" == 0 || "$up_rc" == 3 ]]; then
   record after_upgrade upgrade_command true "ambit upgrade exit $up_rc in ${UP_SECS}s; attempts: ambit $PREV_AMBIT_REV->$NEW_AMBIT_REV ambit-crds $PREV_CRDS_REV->$NEW_CRDS_REV"
   ap9_wait_ready_all "$READY_TIMEOUT" || true
@@ -469,50 +498,56 @@ else
     record after_upgrade "$c" false "not run: ambit upgrade exited $up_rc"
   done
   echo "=== rollback skipped: ambit upgrade failed"
-  for c in rollback_ambit rollback_ambit_crds model_call mcp_tool_call audit_records_arrive audit_records_survive controller_fields_restored approved_tools_unchanged budget_ready agent_key_works installed_versions console_image; do
+  for c in rollback_ambit rollback_ambit_crds model_call mcp_tool_call audit_records_arrive audit_records_survive controller_fields_restored dependency_crds_compatible_with_previous audit_store_readable approved_tools_unchanged budget_ready agent_key_works installed_versions console_image; do
     record after_rollback "$c" false "not run: ambit upgrade exited $up_rc"
   done
 fi
 
-# --- roll back: ambit first, then ambit-crds (reverse of the upgrade order). Plain rollback first; on Helm 4 with
-# field conflicts, retry with --force-conflicts after recording the fields owned by the controller.
+# --- roll back: ambit first, then ambit-crds (reverse of the upgrade order). Plain rollback first; on Helm 4 field
+# conflicts are classified: controller access-log policy conflicts follow the documented controller steps, only
+# release-owned conflicts are retried with --force-conflicts, and the immutable previous-release controller fields
+# are checked after the rollback.
 if [[ "$up_rc" == 0 || "$up_rc" == 3 ]]; then
   echo "=== rollback to previous release v$PREVIOUS: helm rollback ambit $PREV_AMBIT_REV, then ambit-crds $PREV_CRDS_REV"
   RB_START=$(ap9_epoch)
-  python3 test/ap9_report.py controller-fields --ns "$NS" --out "$RAW/controller-fields-before.json" >/dev/null 2>&1 || true
-  CTRL_BEFORE="$RAW/controller-fields-before.json"
 
   helm_rollback_try ambit "$PREV_AMBIT_REV" || true
-  AMB_PLAIN_RC=$RO_PLAIN_RC; AMB_FORCED_RC=$RO_FORCED_RC; AMB_FINAL_RC=$RO_FINAL_RC; AMB_FORCED_USED=$RO_FORCED_USED
+  AMB_PLAIN_RC=$RO_PLAIN_RC; AMB_PLAIN2_RC=$RO_PLAIN2_RC; AMB_CONTROLLER_STEPS=$RO_CONTROLLER_STEPS
+  AMB_FORCED_ATTEMPTED=$RO_FORCED_ATTEMPTED; AMB_FORCED_RC=$RO_FORCED_RC; AMB_FINAL_RC=$RO_FINAL_RC; AMB_FAIL_REASON=$RO_FAIL_REASON
   rb1_rc=$AMB_FINAL_RC
   if [[ "$rb1_rc" == 0 ]]; then
-    if [[ "$AMB_FORCED_USED" == true ]]; then
+    if [[ "$AMB_FORCED_ATTEMPTED" == true ]]; then
       record after_rollback rollback_ambit true "plain helm rollback exit $AMB_PLAIN_RC (field conflict); --force-conflicts retry exit 0"
+    elif [[ "$AMB_CONTROLLER_STEPS" == true ]]; then
+      record after_rollback rollback_ambit true "plain helm rollback exit $AMB_PLAIN_RC (controller policy conflict); controller steps; plain retry exit $AMB_PLAIN2_RC"
     else
       record after_rollback rollback_ambit true "plain helm rollback exit 0"
     fi
   else
-    if [[ "$AMB_FORCED_USED" == true ]]; then
+    if [[ "$AMB_FORCED_ATTEMPTED" == true ]]; then
       record after_rollback rollback_ambit false "plain helm rollback exit $AMB_PLAIN_RC (field conflict); --force-conflicts retry exit $AMB_FORCED_RC: $(tail -c 180 "$RAW/logs/helm-rollback-ambit-forced.log" | tr '\n\t' '  ')"
     else
-      record after_rollback rollback_ambit false "plain helm rollback exit $AMB_PLAIN_RC: $(tail -c 180 "$RAW/logs/helm-rollback-ambit-plain.log" | tr '\n\t' '  ')"
+      record after_rollback rollback_ambit false "plain helm rollback exit $AMB_PLAIN_RC: ${AMB_FAIL_REASON:-field conflicts}; $(tail -c 160 "$RAW/logs/helm-rollback-ambit-plain.log" | tr '\n\t' '  ')"
     fi
   fi
 
   helm_rollback_try ambit-crds "$PREV_CRDS_REV" || true
-  CRDS_PLAIN_RC=$RO_PLAIN_RC; CRDS_FORCED_RC=$RO_FORCED_RC; CRDS_FINAL_RC=$RO_FINAL_RC; CRDS_FORCED_USED=$RO_FORCED_USED
+  CRDS_PLAIN_RC=$RO_PLAIN_RC; CRDS_PLAIN2_RC=$RO_PLAIN2_RC; CRDS_CONTROLLER_STEPS=$RO_CONTROLLER_STEPS
+  CRDS_FORCED_ATTEMPTED=$RO_FORCED_ATTEMPTED; CRDS_FORCED_RC=$RO_FORCED_RC; CRDS_FINAL_RC=$RO_FINAL_RC; CRDS_FAIL_REASON=$RO_FAIL_REASON
   rb2_rc=$CRDS_FINAL_RC
   if [[ "$rb2_rc" == 0 ]]; then
-    if [[ "$CRDS_FORCED_USED" == true ]]; then
+    if [[ "$CRDS_FORCED_ATTEMPTED" == true ]]; then
       record after_rollback rollback_ambit_crds true "plain helm rollback exit $CRDS_PLAIN_RC (field conflict); --force-conflicts retry exit 0"
+    elif [[ "$CRDS_CONTROLLER_STEPS" == true ]]; then
+      record after_rollback rollback_ambit_crds true "plain helm rollback exit $CRDS_PLAIN_RC (controller policy conflict); controller steps; plain retry exit $CRDS_PLAIN2_RC"
     else
       record after_rollback rollback_ambit_crds true "plain helm rollback exit 0"
     fi
   else
-    if [[ "$CRDS_FORCED_USED" == true ]]; then
+    if [[ "$CRDS_FORCED_ATTEMPTED" == true ]]; then
       record after_rollback rollback_ambit_crds false "plain helm rollback exit $CRDS_PLAIN_RC (field conflict); --force-conflicts retry exit $CRDS_FORCED_RC: $(tail -c 180 "$RAW/logs/helm-rollback-ambit-crds-forced.log" | tr '\n\t' '  ')"
     else
-      record after_rollback rollback_ambit_crds false "plain helm rollback exit $CRDS_PLAIN_RC: $(tail -c 180 "$RAW/logs/helm-rollback-ambit-crds-plain.log" | tr '\n\t' '  ')"
+      record after_rollback rollback_ambit_crds false "plain helm rollback exit $CRDS_PLAIN_RC: ${CRDS_FAIL_REASON:-field conflicts}; $(tail -c 160 "$RAW/logs/helm-rollback-ambit-crds-plain.log" | tr '\n\t' '  ')"
     fi
   fi
   RB_SECS=$(python3 -c 'import sys; print(round(float(sys.argv[2]) - float(sys.argv[1]), 1))' "$RB_START" "$(ap9_epoch)")
@@ -525,17 +560,27 @@ if [[ "$rb1_rc" != 0 || "$rb2_rc" != 0 ]] && [[ "$up_rc" == 0 || "$up_rc" == 3 ]
 fi
 
 # --- extra fields of rollback.json and the JSON itself
-python3 - "$RAW/crd-compare.json" "$RAW/rollback-extra.json" "$PREV_AMBIT_REV" "$PREV_CRDS_REV" "$NEW_AMBIT_REV" "$NEW_CRDS_REV" "$FINAL_AMBIT_REV" "$FINAL_CRDS_REV" "$up_rc" "$UP_SECS" "$rb1_rc" "$rb2_rc" "$RB_SECS" "$CANDIDATE_VERSION" "$CANDIDATE_IMAGE" "$CHART_VERSION" "$HELM_VERSION_SHORT" "$HELM_MAJOR" "$AMB_PLAIN_RC" "$AMB_FORCED_RC" "$AMB_FORCED_USED" "$CRDS_PLAIN_RC" "$CRDS_FORCED_RC" "$CRDS_FORCED_USED" "$CTRL_BEFORE" "$RAW" "$OUT" <<'PYEXTRA'
-import json, os, re, sys
+python3 - "$RAW/crd-compare.json" "$RAW/rollback-extra.json" "$PREV_AMBIT_REV" "$PREV_CRDS_REV" "$NEW_AMBIT_REV" "$NEW_CRDS_REV" "$FINAL_AMBIT_REV" "$FINAL_CRDS_REV" "$up_rc" "$UP_SECS" "$rb1_rc" "$rb2_rc" "$RB_SECS" "$CANDIDATE_VERSION" "$CANDIDATE_IMAGE" "$CHART_VERSION" "$HELM_VERSION_SHORT" "$HELM_MAJOR" "$AMB_PLAIN_RC" "$AMB_PLAIN2_RC" "$AMB_CONTROLLER_STEPS" "$AMB_FORCED_ATTEMPTED" "$AMB_FORCED_RC" "$AMB_FAIL_REASON" "$CRDS_PLAIN_RC" "$CRDS_PLAIN2_RC" "$CRDS_CONTROLLER_STEPS" "$CRDS_FORCED_ATTEMPTED" "$CRDS_FORCED_RC" "$CRDS_FAIL_REASON" "$CTRL_BASELINE" "$RAW" "$OUT" <<'PYEXTRA'
+import glob, json, os, sys
 (crdp, outp, prev_a, prev_c, new_a, new_c, fin_a, fin_c, up_rc, up_s, rb1, rb2, rb_s, cand_v, cand_img,
- chart_v, helm_short, helm_major, amb_plain, amb_forced, amb_used, crds_plain, crds_forced, crds_used,
- ctrl_before, raw_dir, out_dir) = sys.argv[1:28]
+ chart_v, helm_short, helm_major, amb_plain, amb_plain2, amb_steps, amb_forced, amb_forced_rc, amb_fail,
+ crds_plain, crds_plain2, crds_steps, crds_forced, crds_forced_rc, crds_fail, ctrl_baseline, raw_dir, out_dir) = sys.argv[1:34]
 cc = json.load(open(crdp))
 
 def num(x):
     return int(x) if str(x).lstrip("-").isdigit() else x
 
-def parse_log(name, kind, rc):
+def rel(path):
+    return os.path.relpath(path, out_dir)
+
+def read_conflicts(name, kind):
+    path = os.path.join(raw_dir, "logs", "helm-rollback-%s-%s-conflicts.json" % (name, kind))
+    try:
+        return json.load(open(path))
+    except Exception:
+        return {}
+
+def log_error(name, kind, rc):
     path = os.path.join(raw_dir, "logs", "helm-rollback-%s-%s.log" % (name, kind))
     text = ""
     if os.path.exists(path):
@@ -543,67 +588,75 @@ def parse_log(name, kind, rc):
             text = open(path, errors="replace").read()
         except OSError:
             pass
-    norm = text.replace("\\n", "\n").replace('\\"', '"').replace(" && ", "\n")
-    managers = sorted(set(re.findall(r'conflicts? with "([^"]+)"', norm)))
-    objects = sorted(set(re.findall(r'conflict occurred while applying object ([^ :]+)', norm)) |
-                     set(re.findall(r'applying object ([^ :]+)', norm)))
-    fields = sorted({line[2:].strip() for line in norm.splitlines() if line.startswith("- .")})
-    err = ""
-    if str(rc) != "0":
-        lines = norm.splitlines()
-        for line in lines:
-            if line.startswith("Error:"):
-                err = line
-                break
-        if not err:
-            for line in lines:
-                if line.startswith("level="):
-                    err = line
-                    break
-        if not err and text.strip():
-            err = text.strip().splitlines()[-1]
-    return {
-        "log_file": os.path.relpath(path, out_dir),
-        "exit_code": num(rc),
-        "field_conflicts": bool(managers or fields),
-        "managers": managers,
-        "objects": objects[:20],
-        "fields": fields[:40],
-        "error": err.strip()[:320],
-    }
+    if str(rc) == "0":
+        return ""
+    norm = text.replace("\\n", "\n").replace('\\"', '"')
+    for line in norm.splitlines():
+        if line.startswith("Error:") or line.startswith("level="):
+            return line.strip()[:320]
+    return (norm.strip().splitlines()[-1][:320] if norm.strip() else "")
 
-plain = {
-    "ambit": parse_log("ambit", "plain", amb_plain),
-    "ambit-crds": parse_log("ambit-crds", "plain", crds_plain),
-}
-forced = {
-    "ambit": parse_log("ambit", "forced", amb_forced) if amb_used == "true" else None,
-    "ambit-crds": parse_log("ambit-crds", "forced", crds_forced) if crds_used == "true" else None,
-}
+def attempt(name, plain_rc, kind="plain"):
+    rc = plain_rc
+    conf = read_conflicts(name, kind) if kind in ("plain", "plain2") else {}
+    if str(rc) == "0":
+        return {"exit_code": 0, "outcome": "succeeded", "field_conflicts": False, "managers": [], "objects": [],
+                "fields": [], "conflicts": [], "error": "", "log_file": rel(os.path.join(raw_dir, "logs", "helm-rollback-%s-%s.log" % (name, kind)))}
+    path = os.path.join(raw_dir, "logs", "helm-rollback-%s-%s.log" % (name, kind))
+    return {"exit_code": num(rc), "outcome": "failed", "field_conflicts": bool(conf.get("field_conflicts")),
+            "managers": conf.get("managers", []), "objects": conf.get("objects", []), "fields": conf.get("fields", []),
+            "conflicts": conf.get("conflicts", [])[:20], "error": log_error(name, kind, rc),
+            "log_file": rel(path) if os.path.exists(path) else None}
+
+def plain2_obj(name, rc):
+    if rc == "":
+        return None
+    return attempt(name, rc, "plain2")
+
+def forced_obj(name, attempted, rc):
+    if attempted != "true":
+        return None
+    path = os.path.join(raw_dir, "logs", "helm-rollback-%s-forced.log" % name)
+    return {"attempted": True, "exit_code": num(rc), "outcome": "succeeded" if str(rc) == "0" else "failed",
+            "error": log_error(name, "forced", rc), "log_file": rel(path) if os.path.exists(path) else None}
+
+def steps_obj(name, attempted):
+    path = os.path.join(raw_dir, "logs", "helm-rollback-%s-controller-steps.log" % name)
+    return {"attempted": attempted == "true", "log_file": rel(path) if os.path.exists(path) else None}
+
+plain = {"ambit": attempt("ambit", amb_plain), "ambit-crds": attempt("ambit-crds", crds_plain)}
+steps = {"ambit": steps_obj("ambit", amb_steps), "ambit-crds": steps_obj("ambit-crds", crds_steps)}
+plain_retry = {"ambit": plain2_obj("ambit", amb_plain2), "ambit-crds": plain2_obj("ambit-crds", crds_plain2)}
+forced = {"ambit": forced_obj("ambit", amb_forced, amb_forced_rc), "ambit-crds": forced_obj("ambit-crds", crds_forced, crds_forced_rc)}
+forced_attempted = (amb_forced == "true" or crds_forced == "true")
+forced_succeeded = ((amb_forced != "true" or str(amb_forced_rc) == "0") and
+                    (crds_forced != "true" or str(crds_forced_rc) == "0"))
 helm = {
     "version": helm_short,
     "major": int(helm_major) if str(helm_major).isdigit() else None,
     "plain": plain,
+    "controller_steps": steps,
+    "plain_retry": plain_retry,
     "forced_retry": forced,
-    "force_conflicts_needed": bool(amb_used == "true" or crds_used == "true"),
+    "force_conflicts_attempted": forced_attempted,
+    "force_conflicts_needed": bool(forced_attempted and forced_succeeded),
+    "failure_reasons": {"ambit": amb_fail or None, "ambit-crds": crds_fail or None},
 }
-rollback_failed = (rb1 != "0" or rb2 != "0") and up_rc in ("0", "3")
-one_way = None
-if rollback_failed:
-    one_way = "helm rollback did not complete (ambit exit %s, ambit-crds exit %s); check the failed checks and docs/upgrading.md for rollback notes of this release" % (rb1, rb2)
 ctrl = {}
 try:
     ctrl = json.load(open(os.path.join(raw_dir, "controller-fields-check.json")))
 except Exception:
     pass
+diag = sorted(rel(p) for p in glob.glob(os.path.join(raw_dir, "controller-fields-*.json")))
 ctrl_fields = {
     "manager": "ambit-controller",
     "restored": bool(ctrl.get("restored")),
     "recorded_objects": ctrl.get("recorded_objects", 0),
     "recorded_fields": ctrl.get("recorded_fields", 0),
     "missing": (ctrl.get("missing") or [])[:20],
-    "snapshot_file": os.path.relpath(ctrl_before, out_dir) if ctrl_before and os.path.exists(ctrl_before) else None,
-    "after_file": os.path.relpath(os.path.join(raw_dir, "controller-fields-after.json"), out_dir) if os.path.exists(os.path.join(raw_dir, "controller-fields-after.json")) else None,
+    "snapshot_file": rel(ctrl_baseline) if ctrl_baseline and os.path.exists(ctrl_baseline) else None,
+    "after_file": rel(os.path.join(raw_dir, "controller-fields-after.json")) if os.path.exists(os.path.join(raw_dir, "controller-fields-after.json")) else None,
+    "diagnostic_snapshots": diag,
 }
 doc = {
     "rollback": {
@@ -614,7 +667,7 @@ doc = {
         "dependency_crds_changed": cc["dependency_crds_changed"],
         "crd_chart_changed": cc["crd_chart_changed"],
         "crd_changed_files": cc["crd_changed_files"],
-        "one_way_change": one_way,
+        "one_way_change": None,
         "helm": helm,
     },
     "controller_fields": ctrl_fields,

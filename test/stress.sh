@@ -5,21 +5,25 @@
 #   llm-key  POST /v1/chat/completions through the gateway with a personal API key
 #   mcp-mask tools/call of crm_get_rows through the gateway and the guard (masking on)
 # STOP RULE (the same rule for each step of both paths): a step fails when errors/offered > ERROR_RATE_PCT (1 %) or
-# p99 > P99_LIMIT_MS (1000 ms). The path stops at its first failed step. The JSON records every step, the last rate
+# p99 > P99_LIMIT_MS (1000 ms), or when the sender could not sustain the requested rate (requests were lost or the
+# maximum scheduling lag was over 1 s); the load tool records planned, offered, achieved rate and scheduling lag in
+# every stats file. The path stops at its first failed step. The JSON records every step, the last rate
 # that passed, the first rate that failed, and the watched pod that limited the failing step: an OOMKilled or
 # restarted pod of gateway, guard, collector, ClickHouse, console or controller first; otherwise a pod at 80 % or more
 # of its memory or CPU limit; otherwise the pod with the highest CPU peak; otherwise the highest memory peak.
 # Settings (environment): START_RATE (50), MAX_RATE (3200), DURATION (20s, measured part of a step), WARMUP (5s),
-#   REQUEST_TIMEOUT (15s, a request that takes longer counts as an error), ERROR_RATE_PCT (1), P99_LIMIT_MS (1000),
+#   REQUEST_TIMEOUT (15s, a request that takes longer counts as an error), MAX_IN_FLIGHT (2048; a request that
+#   arrives while this many are in flight is dropped and counted as a sender error), ERROR_RATE_PCT (1), P99_LIMIT_MS (1000),
 #   SAMPLE_SECONDS (2, kubectl top interval), PATHS ("llm-key mcp-mask"), CANDIDATE_IMAGE (ambit-console:dev; the
 #   image built and loaded in the kind node), CANDIDATE_VERSION (the chart version in charts/ambit/Chart.yaml),
 #   OUT ($PWD/results, created when missing).
 # Results: $OUT/stress.json (raw measurements in $OUT/raw/stress/). Common top-level fields: suite, pass, reason,
 # previous (null), candidate {chart_version,commit,image}, settings, machine {hostname,runner,os,kernel,arch,
 # cpu_model,cpu_cores,memory_bytes,kind_version,kubernetes_version}, started, finished. Suite fields: rule
-# {max_error_rate_pct,max_p99_ms,fail_if,limiter_rule}, paths.<path> {steps[]{rate,step_seconds,offered,completed,
-# errors,error_rate_pct,p50_ms,p95_ms,p99_ms,statuses,passed,fail_reasons,limiting_pod,pods}, last_passed_rate,
-# first_failed_rate, breaking_point{last_passed_rate,first_failed_rate,limiting_pod}}.
+# {max_error_rate_pct,max_p99_ms,fail_if,limiter_rule}, paths.<path> {steps[]{rate,step_seconds,sender{planned,
+# offered,achieved_rate,max_lag_ms,p99_lag_ms,sustained},offered,completed,errors,error_rate_pct,p50_ms,p95_ms,
+# p99_ms,statuses,passed,fail_reasons,limiting_pod,pods}, last_passed_rate, first_failed_rate,
+# breaking_point{last_passed_rate,first_failed_rate,limiting_pod}}.
 # pass is true when both paths failed at some step (a breaking point was found before MAX_RATE); false otherwise,
 # with reason naming what is missing.
 # Exit code: 0 when the suite ran and wrote its JSON, even when pass is false; non-zero when it could not run
@@ -35,6 +39,8 @@ cd "$(dirname "$0")/.."
 source test/lib.sh
 # shellcheck disable=SC1091
 source test/lib-ap9.sh
+ap9_require_kind_cluster
+[[ "$NS" == ambit-system ]] || fail "stress.sh needs namespace ambit-system (the test manifests name it), not $NS"
 export OPENROUTER_KEY_FILE=/nonexistent
 G=ambitproject.dev
 START_RATE=${START_RATE:-50}
@@ -42,6 +48,7 @@ MAX_RATE=${MAX_RATE:-3200}
 DURATION=${DURATION:-20s}
 WARMUP=${WARMUP:-5s}
 REQUEST_TIMEOUT=${REQUEST_TIMEOUT:-15s}
+MAX_IN_FLIGHT=${MAX_IN_FLIGHT:-2048}
 ERROR_RATE_PCT=${ERROR_RATE_PCT:-1}
 P99_LIMIT_MS=${P99_LIMIT_MS:-1000}
 SAMPLE_SECONDS=${SAMPLE_SECONDS:-2}
@@ -54,6 +61,7 @@ POD=ap9-stress-load
 (( START_RATE > 0 && MAX_RATE >= START_RATE )) || fail "START_RATE must be positive and not above MAX_RATE"
 [[ "$DURATION" =~ ^[0-9]+s$ && "$WARMUP" =~ ^[0-9]+s$ ]] || fail "DURATION and WARMUP must be seconds such as 20s and 5s"
 [[ "$REQUEST_TIMEOUT" =~ ^[0-9]+s$ ]] || fail "REQUEST_TIMEOUT must be seconds such as 15s"
+if [[ ! "$MAX_IN_FLIGHT" =~ ^[0-9]+$ ]] || (( MAX_IN_FLIGHT <= 0 )); then fail "MAX_IN_FLIGHT must be a positive whole number"; fi
 DUR_SECS=${DURATION%s}
 WARM_SECS=${WARMUP%s}
 LOAD_DURATION="$((DUR_SECS + WARM_SECS))s"
@@ -125,9 +133,10 @@ ACCEPT='Accept: application/json, text/event-stream'
 fresh_token() { local t; t=$(token "$1"); [[ -n "$t" ]] || fail "no token for $1"; printf '%s' "$t" | put jwt; }
 # shellcheck disable=SC2016
 mcp_session() {
-  in_pod sh -c 'curl -s -D - -o /dev/null -H "Authorization: Bearer $(cat /tmp/jwt)" -H "Content-Type: application/json" -H "'"$ACCEPT"'" \
-    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"stress\",\"version\":\"1\"}}}" '"$MCP_GW"' |
-    awk "tolower(\$1)==\"mcp-session-id:\"{print \$2}" | tr -d "\r"'
+  in_pod sh -c 'curl -s -D - -o /dev/null -H "Authorization: Bearer $(cat /tmp/jwt)" -H "Content-Type: application/json" -H "$1" \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"stress\",\"version\":\"1\"}}}" "$2"' \
+    sh "$ACCEPT" "$MCP_GW" |
+    awk 'tolower($1)=="mcp-session-id:"{print $2}' | tr -d '\r'
 }
 mcp_run_session() {
   local r=""
@@ -139,11 +148,14 @@ mcp_run_session() {
   done
   fail "no working MCP session through the gateway: ${r:0:300}"
 }
-one() {
-  local u=$1 t=$2 b=$3 hs=""; shift 3
-  for x in "$@"; do hs+=" -H '$x'"; done
-  # shellcheck disable=SC2086
-  in_pod sh -c "curl -s -H \"Authorization: Bearer \$(cat /tmp/$t)\" -H 'Content-Type: application/json'$hs -d @/tmp/$b '$u'"
+one() { # url tokenfile body [header...]: the headers go as positional arguments, never inside the sh script
+  local u=$1 t=$2 b=$3
+  shift 3
+  local -a hs=()
+  local x
+  for x in "$@"; do hs+=(-H "$x"); done
+  # shellcheck disable=SC2016
+  in_pod sh -c 'u=$1; t=$2; b=$3; shift 3; exec curl -s -H "Authorization: Bearer $(cat "/tmp/$t")" -H "Content-Type: application/json" "$@" -d @"/tmp/$b" "$u"' sh "$u" "$t" "$b" ${hs[@]+"${hs[@]}"}
 }
 
 fresh_token user01
@@ -192,12 +204,12 @@ for path in $PATHS; do
     : > "$W/load.err"
     if [[ "$path" == llm-key ]]; then
       line=$(in_pod /tmp/load -url "$LLM_GW" -rate "$rate" -duration "$LOAD_DURATION" -warmup "$WARMUP" -token-file /tmp/key \
-        -body-file /tmp/llm.json -timeout "$REQUEST_TIMEOUT" -short-close -stats-file "$stats_in_pod" 2>"$W/load.err") ||
+        -body-file /tmp/llm.json -timeout "$REQUEST_TIMEOUT" -max-in-flight "$MAX_IN_FLIGHT" -short-close -stats-file "$stats_in_pod" 2>"$W/load.err") ||
         fail "load tool failed on $path at $rate: $(head -c 300 "$W/load.err")"
     else
       # shellcheck disable=SC2086
       line=$(in_pod /tmp/load -url "$MCP_GW" -rate "$rate" -duration "$LOAD_DURATION" -warmup "$WARMUP" -token-file /tmp/jwt \
-        -body-file /tmp/mcp.json -header "$ACCEPT" -header "Mcp-Session-Id: $SID" -timeout "$REQUEST_TIMEOUT" -short-close -stats-file "$stats_in_pod" 2>"$W/load.err") ||
+        -body-file /tmp/mcp.json -header "$ACCEPT" -header "Mcp-Session-Id: $SID" -mcp -timeout "$REQUEST_TIMEOUT" -max-in-flight "$MAX_IN_FLIGHT" -short-close -stats-file "$stats_in_pod" 2>"$W/load.err") ||
         fail "load tool failed on $path at $rate: $(head -c 300 "$W/load.err")"
     fi
     touch "$stopf"; wait "$SPID" 2>/dev/null || true; SPID=""
@@ -229,7 +241,7 @@ CANDIDATE_JSON=$(ap9_candidate_json "$CANDIDATE_VERSION" "$CANDIDATE_IMAGE")
 python3 test/ap9_report.py meta --suite stress --started "$STARTED" --finished "$FINISHED_AT" --previous null --candidate "$CANDIDATE_JSON" \
   --set start_rate="$START_RATE" --set max_rate="$MAX_RATE" --set duration="$DURATION" --set warmup="$WARMUP" \
   --set error_rate_pct="$ERROR_RATE_PCT" --set p99_limit_ms="$P99_LIMIT_MS" --set sample_seconds="$SAMPLE_SECONDS" \
-  --set request_timeout="$REQUEST_TIMEOUT" \
+  --set request_timeout="$REQUEST_TIMEOUT" --set max_in_flight="$MAX_IN_FLIGHT" \
   --set paths="$PATHS" --set candidate_image="$CANDIDATE_IMAGE" --set candidate_version="$CANDIDATE_VERSION" \
   --set audit="on (chart default)" --set out="$OUT" --out "$RAW/meta.json"
 python3 test/ap9_report.py stress --manifest "$RAW/manifest.tsv" --meta "$RAW/meta.json" \

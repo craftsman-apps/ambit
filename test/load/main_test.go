@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"reflect"
@@ -46,34 +48,6 @@ func TestAnswerLine(t *testing.T) {
 	}
 }
 
-// A stop (SIGTERM from a test script whose event is over) ends sending at once; requests in flight still finish.
-func TestDispatchStopsOnSignal(t *testing.T) {
-	ticks, stop := make(chan time.Time), make(chan struct{})
-	start := time.Now()
-	sent := 0
-	done := make(chan int)
-	go func() { done <- dispatch(ticks, stop, start, time.Hour, func(time.Time) { sent++ }) }()
-	for i := 0; i < 3; i++ {
-		ticks <- start.Add(time.Duration(i) * time.Second)
-	}
-	close(stop)
-	if n := <-done; n != 3 || sent != 3 {
-		t.Fatalf("sent %d (returned %d), want 3", sent, n)
-	}
-}
-
-// Without a stop, sending ends after the duration.
-func TestDispatchEndsAfterDuration(t *testing.T) {
-	ticks := make(chan time.Time, 5)
-	start := time.Now()
-	for _, s := range []int{0, 1, 2, 11, 12} {
-		ticks <- start.Add(time.Duration(s) * time.Second)
-	}
-	if n := dispatch(ticks, make(chan struct{}), start, 10*time.Second, func(time.Time) {}); n != 3 {
-		t.Fatalf("sent %d, want 3", n)
-	}
-}
-
 func TestHeaderFlag(t *testing.T) {
 	var h headers
 	if err := h.Set("Mcp-Session-Id: abc:1"); err != nil || len(h) != 1 || h[0] != [2]string{"Mcp-Session-Id", "abc:1"} {
@@ -108,6 +82,182 @@ func TestCauseSummaryLists(t *testing.T) {
 	}
 }
 
+// The -stats-file document: totals over the cohorts, status counts with the codes as text (0 = no HTTP answer),
+// the merged percentiles and the sender schedule.
+func TestStatsDocument(t *testing.T) {
+	sender := senderStats{Planned: 5, Offered: 5, AchievedRate: 50, MaxLagMS: 2, P99LagMS: 5, Sustained: true}
+	doc := statsOf([]int{3, 2}, []int{2, 1}, []int{1, 1}, [][]float64{{10, 20, 30}, {40, 50}}, map[int]int{200: 3, 502: 1, 0: 1}, sender)
+	want := statsDoc{Offered: 5, Completed: 3, Errors: 2, P50MS: 30, P95MS: 50, P99MS: 50,
+		Statuses: map[string]int{"200": 3, "502": 1, "0": 1}, Sender: sender}
+	if !reflect.DeepEqual(doc, want) {
+		t.Fatalf("got %+v, want %+v", doc, want)
+	}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(b); !strings.Contains(s, `"statuses":{"0":1,"200":3,"502":1}`) || !strings.Contains(s, `"sender":{"planned":5,"offered":5`) {
+		t.Fatalf("stats JSON: %s", s)
+	}
+	if empty := statsOf([]int{0}, []int{0}, []int{0}, [][]float64{nil}, map[int]int{}, senderStats{}); empty.P99MS != 0 || len(empty.Statuses) != 0 {
+		t.Fatalf("empty run: %+v", empty)
+	}
+}
+
+// MCP fixtures: a tool refusal (result.isError true) and a JSON-RPC error must not count as a successful call, also
+// with HTTP 200 and no "error" string in the answer; an SSE answer is parsed too.
+func TestMCPFailureFixtures(t *testing.T) {
+	cases := []struct {
+		file   string
+		failed bool
+		want   string
+	}{
+		{"testdata/mcp-ok.json", false, ""},
+		{"testdata/mcp-refusal.json", true, "tool result error: tool refused by the guard"},
+		{"testdata/mcp-rpc-error.json", true, "JSON-RPC error: unknown tool"},
+	}
+	for _, c := range cases {
+		b, err := os.ReadFile(c.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		failed, why := mcpFailure(b)
+		if failed != c.failed || !strings.Contains(why, c.want) {
+			t.Errorf("%s: failed=%v why=%q, want %v %q", c.file, failed, why, c.failed, c.want)
+		}
+	}
+	if failed, why := mcpFailure([]byte("event: message\ndata: " + string(mustRead(t, "testdata/mcp-ok.json")) + "\n\n")); failed {
+		t.Errorf("SSE answer with a result failed: %s", why)
+	}
+	// A 200 with an MCP tool refusal is an error of doRequest, with status 200 kept.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		w.Write(mustRead(t, "testdata/mcp-refusal.json"))
+	}))
+	defer srv.Close()
+	ok, status, _, _, cause := doRequest(srv.Client(), requestSpec{url: srv.URL, body: []byte(`{}`), mcp: true})
+	if ok || status != 200 || !strings.Contains(cause, "tool result error") {
+		t.Fatalf("MCP refusal over HTTP 200: ok=%v status=%d cause=%q", ok, status, cause)
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// A 200 whose body stalls or ends early is an error, and the HTTP status 200 is kept in the status count.
+func TestIncompleteBodyIsError(t *testing.T) {
+	// One answer ends after 5 of its 100 announced bytes; the other stalls after the first byte.
+	early := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(200)
+		w.Write([]byte("part"))
+	}))
+	defer early.Close()
+	ok, status, _, _, cause := doRequest(early.Client(), requestSpec{url: early.URL, body: []byte(`{}`)})
+	if ok || status != 200 || !strings.Contains(cause, "reading the answer") {
+		t.Fatalf("cut-off 200: ok=%v status=%d cause=%q", ok, status, cause)
+	}
+	stall := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(200)
+		w.Write([]byte("{"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		time.Sleep(400 * time.Millisecond)
+	}))
+	defer stall.Close()
+	client := stall.Client()
+	client.Timeout = 100 * time.Millisecond
+	ok, status, _, _, cause = doRequest(client, requestSpec{url: stall.URL, body: []byte(`{}`)})
+	if ok || status != 200 || cause == "" {
+		t.Fatalf("stalled 200: ok=%v status=%d cause=%q", ok, status, cause)
+	}
+}
+
+func TestPlannedMeasuredAndSchedule(t *testing.T) {
+	start := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	// rate 10/s, 1 s total, 0 warm-up: ticks at 100,200,...,1000 ms.
+	interval := 100 * time.Millisecond
+	if got := plannedMeasured(interval, 0, time.Second); got != 10 {
+		t.Fatalf("planned=%d", got)
+	}
+	if got := plannedMeasured(interval, 500*time.Millisecond, time.Second); got != 6 {
+		t.Fatalf("planned measured=%d", got)
+	}
+	// End after duration: fake now jumps past dur; one tick wakes the scheduler, which sends every due tick.
+	now := start.Add(time.Second)
+	ticks := make(chan time.Time, 1)
+	ticks <- now
+	var scheduled []time.Time
+	var measured []bool
+	st := runSchedule(start, interval, time.Second, 0, make(chan struct{}), ticks, func() time.Time { return now },
+		func(sched, sent time.Time, m bool) {
+			scheduled = append(scheduled, sched)
+			measured = append(measured, m)
+		})
+	if len(scheduled) != 10 || st.Offered != 10 || st.Planned != 10 || !st.Sustained {
+		t.Fatalf("sent=%d stats=%+v", len(scheduled), st)
+	}
+	for i, s := range scheduled {
+		if !s.Equal(start.Add(time.Duration(i+1) * interval)) {
+			t.Fatalf("tick %d at %v", i, s)
+		}
+	}
+	// Warm-up ticks are sent but not measured.
+	scheduled = nil
+	measured = nil
+	ticks = make(chan time.Time, 1)
+	ticks <- now
+	st = runSchedule(start, interval, time.Second, 500*time.Millisecond, make(chan struct{}), ticks, func() time.Time { return now },
+		func(sched, sent time.Time, m bool) {
+			scheduled = append(scheduled, sched)
+			measured = append(measured, m)
+		})
+	if len(scheduled) != 10 || st.Offered != 6 || st.Planned != 6 {
+		t.Fatalf("warm-up: sent=%d stats=%+v", len(scheduled), st)
+	}
+	for i := 0; i < 4; i++ {
+		if measured[i] {
+			t.Fatalf("tick %d of warm-up counted as measured", i)
+		}
+	}
+	if !measured[4] {
+		t.Fatal("the tick at the end of the warm-up must be measured")
+	}
+	// Stop ends sending at once.
+	stop := make(chan struct{})
+	close(stop)
+	ticks = make(chan time.Time, 1)
+	ticks <- now
+	st = runSchedule(start, interval, time.Second, 0, stop, ticks, func() time.Time { return now }, func(scheduled, sent time.Time, m bool) {})
+	if st.Offered != 0 || st.Sustained {
+		t.Fatalf("stop: %+v", st)
+	}
+	// A late wakeup catches up with lag recorded (and the callback receives scheduled and actual times).
+	now = start.Add(500 * time.Millisecond)
+	ticks = make(chan time.Time, 2)
+	ticks <- now
+	now = start.Add(2100 * time.Millisecond)
+	ticks <- now
+	var lags []float64
+	st = runSchedule(start, interval, time.Second, 0, make(chan struct{}), ticks, func() time.Time { return now },
+		func(sched, sent time.Time, m bool) {
+			lags = append(lags, float64(sent.Sub(sched).Milliseconds()))
+		})
+	if st.Offered != 10 || st.Planned != 10 || len(lags) != 10 || st.MaxLagMS < 1400 {
+		t.Fatalf("catch-up stats=%+v lags=%v", st, lags)
+	}
+	if st.Sustained {
+		t.Fatal("a wakeup more than 1 s late should not be sustained")
+	}
+}
+
 // TestMissingURL runs main without -url (this test binary, started again as the tool): it must exit with code 2 and
 // a message that names -url, and it must not send any request.
 func TestMissingURL(t *testing.T) {
@@ -122,26 +272,5 @@ func TestMissingURL(t *testing.T) {
 	ee, ok := err.(*exec.ExitError)
 	if !ok || ee.ExitCode() != 2 || !strings.Contains(string(out), "-url is required") {
 		t.Fatalf("want exit code 2 and a message about -url, got %v: %s", err, out)
-	}
-}
-
-// The -stats-file document: totals over the cohorts, status counts with the codes as text (0 = no HTTP answer) and
-// the merged percentiles.
-func TestStatsDocument(t *testing.T) {
-	doc := statsOf([]int{3, 2}, []int{2, 1}, []int{1, 1}, [][]float64{{10, 20, 30}, {40, 50}}, map[int]int{200: 3, 502: 1, 0: 1})
-	want := statsDoc{Offered: 5, Completed: 3, Errors: 2, P50MS: 30, P95MS: 50, P99MS: 50,
-		Statuses: map[string]int{"200": 3, "502": 1, "0": 1}}
-	if !reflect.DeepEqual(doc, want) {
-		t.Fatalf("got %+v, want %+v", doc, want)
-	}
-	b, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s := string(b); !strings.Contains(s, `"statuses":{"0":1,"200":3,"502":1}`) {
-		t.Fatalf("statuses not written as sorted text keys: %s", s)
-	}
-	if empty := statsOf([]int{0}, []int{0}, []int{0}, [][]float64{nil}, map[int]int{}); empty.P99MS != 0 || len(empty.Statuses) != 0 {
-		t.Fatalf("empty run: %+v", empty)
 	}
 }

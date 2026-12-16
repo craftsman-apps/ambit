@@ -48,7 +48,7 @@ var reviewedPodKindSpecFields = map[string][]string{
 }
 
 // Review these for Secret references before you update the list. The kinds in ToolHive's CRDs: the first five make pods; the others
-// make none (reviewed in ToolHive 0.79.1).
+// make none (reviewed in ToolHive 0.80.0).
 var reviewedToolHiveKinds = []string{
 	"MCPServer", "VirtualMCPServer", "MCPRemoteProxy", "MCPRegistry", "EmbeddingServer",
 	"MCPAuthzConfig", "MCPExternalAuthConfig", "MCPGroup", "MCPOIDCConfig", "MCPServerEntry", "MCPTelemetryConfig", "MCPToolConfig",
@@ -58,7 +58,7 @@ var reviewedToolHiveKinds = []string{
 // Review these for Secret references before you update the list. These are the properties anywhere in the MCPServer spec whose
 // name has "secret" in it or ends in "Ref" (the affinity of the proxy Deployment is Kubernetes' own type and not scanned). The
 // policy refuses all of them except spec.secrets (the way that Ambit gives an MCP server a Secret key; policies 5 and 6 limit it)
-// and spec.authzConfigRef, spec.groupRef and spec.toolConfigRef (objects that name no Secret in ToolHive 0.79.1).
+// and spec.authzConfigRef, spec.groupRef and spec.toolConfigRef (objects that name no Secret in ToolHive 0.80.0).
 var reviewedMCPServerSecretFields = []string{
 	"spec.authServerRef",
 	"spec.authzConfigRef",

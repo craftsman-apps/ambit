@@ -62,7 +62,7 @@ func TestTokenFrontPassesTheNormalFlows(t *testing.T) {
 			if e.hydra.tokenCalls != 1 || got.Path != tc.path || got.Body != tc.body {
 				t.Errorf("Hydra got %d calls, last %s %q, want 1 call, %s %q", e.hydra.tokenCalls, got.Path, got.Body, tc.path, tc.body)
 			}
-			if got.Header.Get("Authorization") != "Basic YzE6c2VjcmV0" || got.Header.Get("Content-Type") != formType+"; charset=utf-8" || got.Header.Get("X-Forwarded-Proto") != "https" {
+			if got.Header.Get("Authorization") != "Basic YzE6c2VjcmV0" || got.Header.Get("Content-Type") != formType || got.Header.Get("X-Forwarded-Proto") != "https" {
 				t.Errorf("Hydra got headers %v", got.Header)
 			}
 			for _, h := range []string{"Cookie", "Baggage", "Traceparent", "X-Forwarded-For", ClientAddrHeader} {
@@ -75,6 +75,53 @@ func TestTokenFrontPassesTheNormalFlows(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The caller's Content-Type header is checked and not passed on: Hydra gets the fixed value for every accepted spelling, and never an extra parameter,
+// a different letter case or white space. Every such request still works.
+func TestTokenFrontSendsAFixedContentType(t *testing.T) {
+	for _, ctype := range []string{
+		formType,
+		formType + "; charset=utf-8",
+		formType + ";charset=ISO-8859-1",
+		formType + " ; charset=utf-8 ; boundary=x",
+		formType + "; a=b; c=\"d;e\"",
+		formType + ";",
+		"Application/X-WWW-Form-Urlencoded",
+		"APPLICATION/X-WWW-FORM-URLENCODED; CHARSET=UTF-8",
+		"  " + formType + "  ",
+		"\t" + formType + "\t;\tcharset=utf-8",
+	} {
+		t.Run(ctype, func(t *testing.T) {
+			e := newEnv(t)
+			body := "grant_type=refresh_token&refresh_token=ory_rt_abc.def"
+			w := e.token("POST", "/oauth2/token", ctype, body, nil)
+			if w.Code != 200 || e.hydra.tokenCalls != 1 {
+				t.Fatalf("got %d, Hydra calls %d: %q", w.Code, e.hydra.tokenCalls, w.Body.String())
+			}
+			got := e.hydra.lastToken
+			if v := got.Header.Values("Content-Type"); len(v) != 1 || v[0] != formType {
+				t.Errorf("Hydra got Content-Type %q, want exactly %q", v, formType)
+			}
+			if got.Body != body {
+				t.Errorf("Hydra got the body %q, want %q", got.Body, body)
+			}
+		})
+	}
+	t.Run("a header sent twice", func(t *testing.T) {
+		e := newEnv(t)
+		r := httptest.NewRequest("POST", "/oauth2/token", strings.NewReader("grant_type=refresh_token&refresh_token=ory_rt_abc.def"))
+		r.Header["Content-Type"] = []string{formType + "; charset=utf-8", "text/plain"}
+		u, _ := url.Parse(e.hsrv.URL)
+		w := httptest.NewRecorder()
+		(&PublicFront{Hydra: u, Refusals: e.srv.Refusals}).Handler().ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("got %d: %q", w.Code, w.Body.String())
+		}
+		if v := e.hydra.lastToken.Header.Values("Content-Type"); len(v) != 1 || v[0] != formType {
+			t.Errorf("Hydra got Content-Type %q, want exactly %q", v, formType)
+		}
+	})
 }
 
 // Hydra's refusals reach the client unchanged: the status, the error body and the challenge for the client's credentials.
@@ -126,6 +173,8 @@ func TestTokenFrontRefusesBeforeHydra(t *testing.T) {
 		{"a body of more than the limit", "/oauth2/revoke", formType, big, 413, "body-size"},
 		{"not a form: JSON", "/oauth2/token", "application/json", `{"grant_type":"refresh_token"}`, 400, "content-type"},
 		{"not a form: no type", "/oauth2/token", "", "grant_type=refresh_token", 400, "content-type"},
+		{"form type with a broken parameter", "/oauth2/token", formType + "; charset", "grant_type=refresh_token", 400, "content-type"},
+		{"form type with a second type after it", "/oauth2/token", formType + ", text/plain", "grant_type=refresh_token", 400, "content-type"},
 		{"not a form: multipart", "/oauth2/token", "multipart/form-data; boundary=x", "--x--", 400, "content-type"},
 		{"a form that cannot be read", "/oauth2/token", formType, "grant_type=%zz", 400, "bad-form"},
 		{"a semicolon in the form", "/oauth2/token", formType, "grant_type=refresh_token;client_assertion=x", 400, "bad-form"},

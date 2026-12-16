@@ -24,6 +24,10 @@ import (
 // bytes (a code, a verifier, a redirect address, a client ID); a revoked access token is a JWT of a few KiB at most.
 const tokenBodyMax = 32 << 10
 
+// tokenContentType is the only media type that the front accepts, and the Content-Type value that it sends to Hydra for it: the caller's own
+// header (its spelling, its parameters) is checked and not passed on.
+const tokenContentType = "application/x-www-form-urlencoded"
+
 // PublicFront is the container hydra-public of each Hydra pod: it listens on Hydra's public port (4444) and Hydra itself listens
 // on the pod's loopback address, so nothing reaches Hydra's public API without passing here. It is the front of Hydra's
 // /oauth2/token and /oauth2/revoke, as authorize is the front of /oauth2/auth. Ambit's clients use the client authentication
@@ -31,7 +35,7 @@ const tokenBodyMax = 32 << 10
 // or a grant assertion (assertion) is refused here: Hydra would parse that JWT before it looks up the client, and a crafted one
 // costs it a lot of work. A revoke request whose token is a JWS that carries a key in its header (jwk) is refused for the same
 // reason. The body is limited. Everything else on those two paths is passed on unchanged (the body bytes, the query and the
-// headers that the OAuth endpoints use), and so is Hydra's answer. Every other request (the health endpoints for the kubelet,
+// headers that the OAuth endpoints use: Authorization, Accept and User-Agent; Content-Type is sent as a fixed value, see tokenContentType), and so is Hydra's answer. Every other request (the health endpoints for the kubelet,
 // the key set of the Gateway's token check, ambit-auth's authorize front) is passed on as it is, without the baggage header; any other request
 // answers 404.
 //
@@ -115,7 +119,7 @@ func (f *PublicFront) token(w http.ResponseWriter, r *http.Request) {
 		}
 		oauthError(w, status, "invalid_request", msg)
 	}
-	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/x-www-form-urlencoded" {
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != tokenContentType {
 		refuse(http.StatusBadRequest, "content_type", "the request must be application/x-www-form-urlencoded")
 		return
 	}
@@ -143,9 +147,10 @@ func (f *PublicFront) token(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_request", "bad request")
 		return
 	}
-	// The headers of the OAuth endpoints: the form, and the client's Basic credentials. Nothing else of the caller's request
-	// (no cookie, no forwarded address, no trace or baggage header) reaches Hydra.
-	for _, h := range []string{"Content-Type", "Authorization", "Accept", "User-Agent"} {
+	// The headers of the OAuth endpoints: the form type (a fixed value, not the caller's header), and the client's Basic credentials, Accept and
+	// User-Agent as the caller sent them. Nothing else of the caller's request (no cookie, no forwarded address, no trace or baggage header) reaches Hydra.
+	req.Header.Set("Content-Type", tokenContentType)
+	for _, h := range []string{"Authorization", "Accept", "User-Agent"} {
 		if v := r.Header.Values(h); len(v) > 0 {
 			req.Header[h] = v
 		}

@@ -248,7 +248,7 @@ jobs:
           docker save ambit-console:dev ambit-whoami:dev ambit-tokenhash:dev ambit-oauthtest:dev ambit-stderrecho:dev | gzip > "$RUNNER_TEMP/images.tar.gz"
           mkdir -p "$RUNNER_TEMP/thirdparty/charts" && cp charts/ambit/charts/*.tgz "$RUNNER_TEMP/thirdparty/charts/"
       - name: Flaky retry (a docker build passed only on its second run; the job summary names it)
-        if: steps.images.outputs.flaky == 'true'
+        if: ${{ !cancelled() && steps.images.outputs.flaky == 'true' }}
         run: echo "A docker build failed once and passed on its retry. The job summary has its name and its first error."
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -404,7 +404,7 @@ jobs:
           SOAK_WARMUP: "90"
       # Only when a step above failed and passed on its retry: the step name is what hack/ci-failures.sh counts.
       - name: Flaky retry (a step of this part passed only on its second run; the job summary names it)
-        if: steps.tests.outputs.flaky == 'true'
+        if: ${{ !cancelled() && steps.tests.outputs.flaky == 'true' }}
         run: echo "A step of part ${{ matrix.part.name }} failed once and passed on its retry. The job summary has the step, the failing check and the first error."
       - name: Playwright version
         if: matrix.part.ui
@@ -487,13 +487,13 @@ jobs:
         shell: bash
         run: go test -count=1 -tags dev ./internal/cli/
 
-  # The macOS leg of cli-unit, with one retry for a lost runner. In the 7 days to 2026-12-16, 15 of the 49 failed or
+  # The macOS leg of cli-unit, with one more try when the runner was lost. In the 7 days to 2026-12-16, 15 of the 49 failed or
   # cancelled merge-queue runs lost this leg with "The job was not acquired by Runner of type hosted even after multiple
   # attempts" (GitHub: macOS arm64 capacity; the job waits 15 to 24 minutes and ends cancelled, and the queue then drops the
-  # entry and cancels its other jobs). The first try uses macos-latest (arm64); when it does not pass, the second one runs
-  # once on macos-15-intel, another runner pool. The job `cli-unit (macos-latest)` below is the required check: it passes
-  # when either try passed, and says so in an annotation when the second one was needed. A test that fails on both tries
-  # fails the check. The same steps as cli-unit above.
+  # entry and cancels its other jobs). The first try uses macos-latest (arm64). Only when its job ended cancelled (no runner)
+  # the second try runs once on macos-15-intel, another runner pool. A test that fails on macOS arm64 is NOT run again: it
+  # fails the check, so an arm64 problem cannot pass on Intel. The job `cli-unit (macos-latest)` below is the required check:
+  # it passes when either try passed, and says so in an annotation when the second one was needed. The same steps as cli-unit.
   cli-unit-macos-try1:
     name: cli-unit macos, first try
     needs: changes
@@ -522,7 +522,8 @@ jobs:
   cli-unit-macos-try2:
     name: cli-unit macos, second try
     needs: [changes, cli-unit-macos-try1]
-    if: ${{ always() && needs.changes.outputs.cli_unit == 'true' && needs.cli-unit-macos-try1.result != 'success' }}
+    # A first try that ended cancelled never got a runner. When the whole run is cancelled, cancelled() is true and this job is skipped.
+    if: ${{ !cancelled() && needs.changes.outputs.cli_unit == 'true' && needs.cli-unit-macos-try1.result == 'cancelled' }}
     runs-on: macos-15-intel
     timeout-minutes: 30
     env: { CGO_ENABLED: "0", RUN: "${{ needs.changes.outputs.cli_unit }}" }
@@ -560,18 +561,18 @@ jobs:
       - name: Passed when the first try or the second try passed
         id: result
         run: |
-          echo "first try (macos-latest): $TRY1; second try (macos-15-intel): $TRY2"
+          echo "first try (macos-latest): $TRY1; second try (macos-15-intel, only after a lost runner): $TRY2"
           [ "$TRY1" = success ] && exit 0
-          if [ "$TRY2" = success ]; then
+          if [ "$TRY1" = cancelled ] && [ "$TRY2" = success ]; then
             echo "flaky=true" >> "$GITHUB_OUTPUT"
-            echo "::warning title=flaky retry::cli-unit (macos-latest): the first try ended $TRY1 and the second one passed"
-            echo "- **flaky, passed on its retry:** cli-unit (macos-latest); the first try ended \`$TRY1\`, the second one (macos-15-intel) passed" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=flaky retry::cli-unit (macos-latest): the first try had no runner ($TRY1) and the second one passed"
+            echo "- **flaky, passed on its retry:** cli-unit (macos-latest); the first try had no runner (\`$TRY1\`), the second one (macos-15-intel) passed" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           exit 1
-      - name: Flaky retry (the first try on macOS did not pass; the second one did)
+      - name: Flaky retry (the first try on macOS had no runner; the second one passed)
         if: steps.result.outputs.flaky == 'true'
-        run: echo "The first try ended $TRY1 and the second one passed."
+        run: echo "The first try had no runner ($TRY1) and the second one passed."
 
   # Spec 9.2 cli-local and the redaction and restricted-permission gates of 9.2a, on the branch image.
   # Unlike e2e, this job also runs on draft PRs: it is the proof for changes to the CLI.

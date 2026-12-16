@@ -209,13 +209,15 @@ To count failures per job and step over time, run `hack/ci-failures.sh --days 7`
 from the last 7 days and prints how often each job and step failed, which jobs were cancelled (and whether they ever got
 a runner), and how often a step failed and passed on its retry. Its test is `hack/ci-failures_test.sh`.
 
-**One retry, recorded.** In the merge queue a failed e2e step script, a failed `docker build` of the `image` job, and the
-macOS unit tests run once more (`.github/scripts/retry-once.sh`; the macOS leg, `cli-unit (macos-latest)`, runs its second
-try on `macos-15-intel`, because a job that could not get a runner never starts). A step that passes on its retry still
-passes the job, but it is flaky, not green: the job gets a step named "Flaky retry ..." and an annotation, and the job
-summary names the step, the failing check and the first error. A step that fails twice fails the job. There is never a
-third run. Playwright keeps its own retry of one run for each test. Read the "Flaky retries" table of `hack/ci-failures.sh`
-the same way as the failures: a step that is flaky twice gets an issue and a fix.
+**One retry, recorded.** In the merge queue a failed e2e step script and a failed `docker build` of the `image` job run once
+more (`.github/scripts/retry-once.sh`), in the same job and on the same cluster: a step script that does not restore its state
+when it fails can fail again for that reason, and then it fails the job as before (fix its exit trap). The macOS unit tests are
+not run again after a test failure; only when the job never got a runner (GitHub ends it as cancelled after about 15 minutes)
+does `cli-unit (macos-latest)` try once more, on `macos-15-intel`, so an arm64 problem cannot pass on Intel. A step that
+passes on its retry still passes the job, but it is flaky, not green: the job gets a step named "Flaky retry ..." and an
+annotation, and the job summary names each step, its failing check and its first error. A step that fails twice fails the job.
+There is never a third run. Playwright keeps its own retry of one run for each test. Read the "Flaky retries" table of
+`hack/ci-failures.sh` the same way as the failures: a step that is flaky twice gets an issue and a fix.
 
 **The rule: a step that fails twice gets an issue and a fix. It is not re-run blindly.** Run the script, find the step and
 check, and open a GitHub issue with the step, the check and the two run links. Then fix the cause, or fix the test if the

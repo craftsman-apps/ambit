@@ -31,7 +31,9 @@ case "$*" in
   "api repos/o/r/actions/runs/103/jobs"*) echo '{"jobs":[
     {"name":"e2e (d)","conclusion":"success","steps":[{"name":"Flaky retry (a step of this part passed only on its second run; the job summary names it)","conclusion":"success"}]},
     {"name":"e2e (a)","conclusion":"success","steps":[{"name":"Flaky retry (a step of this part passed only on its second run; the job summary names it)","conclusion":"skipped"}]}]}' ;;
-  "api repos/o/r/actions/runs/104/jobs"*) echo '{"jobs":[{"name":"cli-unit (macos-latest)","conclusion":"cancelled","steps":[]}]}' ;;
+  # run 104: the macOS job never got a runner; e2e (b) had a recovered step and then failed on another one
+  "api repos/o/r/actions/runs/104/jobs"*) echo '{"jobs":[{"name":"cli-unit (macos-latest)","conclusion":"cancelled","steps":[]},
+    {"name":"e2e (b)","conclusion":"failure","steps":[{"name":"Acceptance tests (part b)","conclusion":"failure"},{"name":"Flaky retry (a step of this part passed only on its second run; the job summary names it)","conclusion":"success"}]}]}' ;;
   *) echo "unexpected gh call: $*" >&2; exit 1 ;;
 esac
 GH
@@ -54,6 +56,8 @@ lacks "a cancelled job is not a failed job" '^[0-9]+ +[0-9]+ +e2e \(c\) +Accepta
 has "a job that never started a step: no runner, two runs" '^2 +2 +cli-unit \(macos-latest\) +no runner +104$'
 has "a job cancelled while it ran" '^1 +1 +e2e \(c\) +while it ran +102$'
 has "flaky retries: e2e (d) in two runs" '^2 +2 +e2e \(d\) +103$'
+has "a recovered step counts although the job failed later on another step" '^1 +1 +e2e \(b\) +104$'
+has "and that job is a failure too" '^1 +1 +e2e \(b\) +Acceptance tests \(part b\) +104$'
 lacks "a skipped Flaky retry step is not a retry" 'e2e \(a\) +10[0-9]$'
 lacks "the run before the window is not counted" '105'
 lacks "a run that is still going is not counted" '106'

@@ -13,22 +13,31 @@
 #   - `flaky=true` in the output of the step ($GITHUB_OUTPUT, when it is set): ci.yml then runs a step named "Flaky retry ...",
 #     which hack/ci-failures.sh counts (the jobs API shows steps, not annotations).
 # "failed" is the first `E2E-FAIL step=<step> check=<check>` line of the step scripts (test/lib.sh), or "-" when the
-# command printed none. The first error is the first line that starts with FAIL or names an error, else the last line.
+# command printed none. The first run prints that line as `E2E-RETRIED` (see run() below). The first error is the first line
+# that starts with FAIL or names an error, else the last line.
 # RETRY_PAUSE is the number of seconds between the two runs (default 10).
 set -uo pipefail
 [ $# -ge 2 ] || { echo "usage: $0 LABEL COMMAND [ARG...]" >&2; exit 1; }
 label=$1; shift
-dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
+dir=$(mktemp -d) || exit 1
+trap 'rm -rf "$dir"' EXIT
 
-run() { # run <n>: the command, its output also in $dir/<n>.log; the status of the command, not of tee
-  "$@" 2>&1 | tee "$dir/$n.log"
+# run <n>: the command, its output also in $dir/<n>.log; the status of the command, not of tee. The first run prints its
+# E2E-FAIL lines as E2E-RETRIED: a failure that the retry cleared must not be counted by e2e-failures.sh, which reads the first
+# E2E-FAIL line of the log of a failed job (the step that failed twice).
+run() {
+  if [ "$n" = 1 ]; then
+    "$@" 2>&1 | awk '{ sub(/^E2E-FAIL /, "E2E-RETRIED "); print; fflush() }' | tee "$dir/$n.log"
+  else
+    "$@" 2>&1 | tee "$dir/$n.log"
+  fi
   return "${PIPESTATUS[0]}"
 }
 # one line of plain text for an annotation and the summary: no control characters, no pipe, at most 300 characters
 clean() { tr -d '\000-\010\013-\037' | tr '\n|' ' /' | cut -c1-300; }
 failed_check() {
-  local l; l=$(grep -aom1 'E2E-FAIL step=[^ ]* check=[^ ]*' "$1" | tr -d '\r')
-  [ -n "$l" ] && echo "${l#E2E-FAIL }" || echo "-"
+  local l; l=$(grep -aoEm1 'E2E-(FAIL|RETRIED) step=[^ ]* check=[^ ]*' "$1" | tr -d '\r')
+  [ -n "$l" ] && echo "${l#E2E-* }" || echo "-"
 }
 first_error() {
   local l
@@ -51,7 +60,7 @@ safe_label=$(printf '%s' "$label" | clean)
 if [ "$rc" = 0 ]; then
   echo "FLAKY-RETRY label=$safe_label failed=$failed first-error=$err"
   echo "::warning title=flaky retry::$(printf '%s' "$safe_label failed ($failed) and passed on its retry. First error: $err" | sed 's/%/%25/g')"
-  [ -z "${GITHUB_OUTPUT:-}" ] || echo "flaky=true" >> "$GITHUB_OUTPUT"
+  [ -z "${GITHUB_OUTPUT:-}" ] || echo "flaky=true" >> "$GITHUB_OUTPUT" || echo "::warning::retry-once.sh could not write flaky=true to GITHUB_OUTPUT"
   summary "- **flaky, passed on its retry:** $safe_label; failed check: \`$failed\`; first error: $err"
 else
   failed2=$(failed_check "$dir/2.log")

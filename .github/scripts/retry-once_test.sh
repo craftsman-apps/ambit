@@ -38,6 +38,8 @@ ok "flaky: exit 0" "$rc"
 ok "flaky: two runs" "$([ "$(runs flaky)" = 2 ] && echo 0 || echo 1)"
 ok "flaky: FLAKY-RETRY line names the label, the check and the first error" \
   "$([[ $out == *'FLAKY-RETRY label=e2e part g1 step oauth1 failed=step=oauth check=12 first-error=FAIL 12 the sign-in checks failed'* ]] && echo 0 || echo 1)"
+ok "flaky: the first run's E2E-FAIL lines are printed as E2E-RETRIED, so e2e-failures.sh does not count them" \
+  "$([[ $out == *'E2E-RETRIED step=oauth check=12'* && $out != *'E2E-FAIL'* ]] && echo 0 || echo 1)"
 ok "flaky: a warning annotation" "$([[ $out == *'::warning title=flaky retry::e2e part g1 step oauth1 failed (step=oauth check=12) and passed on its retry'* ]] && echo 0 || echo 1)"
 ok "flaky: the step output says flaky=true (ci.yml runs its Flaky retry step then)" "$(grep -qx 'flaky=true' "$GITHUB_OUTPUT" && echo 0 || echo 1)"
 ok "flaky: the job summary has the part, the check and the first error" \
@@ -47,6 +49,8 @@ ok "flaky: the job summary has the part, the check and the first error" \
 : >"$SUMMARY"; : >"$GITHUB_OUTPUT"
 out=$(./retry-once.sh "e2e part c step 9" "$tmp/fake" red 5 2>&1); rc=$?
 ok "failed twice: exit status 2 of the command" "$([ "$rc" = 2 ] && echo 0 || echo 1)"
+ok "failed twice: only the second run's lines are E2E-FAIL (the first is E2E-RETRIED)" \
+  "$([[ $(grep -c '^E2E-FAIL' <<<"$out") = 2 && $(grep -c '^E2E-RETRIED' <<<"$out") = 2 ]] && echo 0 || echo 1)"
 ok "failed twice: two runs, never a third" "$([ "$(runs red)" = 2 ] && echo 0 || echo 1)"
 ok "failed twice: FAILED-TWICE line, no flaky line" "$([[ $out == *'FAILED-TWICE label=e2e part c step 9'* && $out != *FLAKY-RETRY* ]] && echo 0 || echo 1)"
 ok "failed twice: the job summary says so" "$(grep -q 'failed twice.*e2e part c step 9' "$SUMMARY" && echo 0 || echo 1)"

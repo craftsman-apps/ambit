@@ -116,7 +116,8 @@ test('/why is a small page with a link and a canonical to What we believe', {ski
   const html = readFileSync(file, 'utf8');
   assert.ok(html.includes('href="/blog/what-we-believe"'));
   const canon = [...html.matchAll(/<link[^>]+rel="canonical"[^>]+href="([^"]+)"/g)].map((m) => m[1]);
-  assert.ok(canon.includes('https://ambitproject.dev/blog/what-we-believe'), `/why canonical is ${canon.join(', ')}`);
+  const canonical = canon.map((href) => new URL(href)).find((u) => u.origin === 'https://ambitproject.dev' && u.pathname === '/blog/what-we-believe');
+  assert.ok(canonical, `/why canonical is ${canon.join(', ')}`);
   assert.ok(!html.includes('The Ambit project believes that an AI gateway for a company is seven jobs'), '/why repeats the post text');
 });
 

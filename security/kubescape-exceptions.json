@@ -414,7 +414,7 @@
     "actions": [
       "disable"
     ],
-    "reason": "Dex uses its service account token for its Kubernetes storage CRDs in the release namespace.",
+    "reason": "Dex uses its service account token for its Kubernetes storage CRDs in the release namespace, and the container dex-api uses it to create TokenReviews.",
     "resources": [
       {
         "designatorType": "Attributes",

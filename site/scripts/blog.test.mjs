@@ -155,10 +155,11 @@ test('every release post has the tag release, a version in the front matter that
 });
 
 test('llms.txt lists every published post, the stack page and /why', () => {
+  const urls = new Set([...llms.matchAll(/https?:\/\/[^\s)\]"'<>]+/g)].map((m) => m[0].replace(/[.,;:]+$/, '')));
   for (const p of posts.filter((x) => !x.draft)) {
-    assert.ok(llms.includes(`https://ambitproject.dev${p.permalink}`), `llms.txt does not list ${p.permalink}`);
+    assert.ok(urls.has(`https://ambitproject.dev${p.permalink}`), `llms.txt does not list ${p.permalink}`);
     assert.ok(llms.includes(p.title), `llms.txt does not name ${p.title}`);
   }
-  assert.ok(llms.includes('https://ambitproject.dev/docs/ai-gateway-stack'));
-  assert.ok(llms.includes('https://ambitproject.dev/why'));
+  assert.ok(urls.has('https://ambitproject.dev/docs/ai-gateway-stack'));
+  assert.ok(urls.has('https://ambitproject.dev/why'));
 });

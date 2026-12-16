@@ -51,7 +51,7 @@ export function stackVersionsTable(v = stackVersions()) {
       type: 'tableRow',
       children: cells.map((value) => ({
         type: 'tableCell',
-        children: [{type: 'text', value: index === 0 ? value : value.replace(/\|/g, '\\|')}],
+        children: [{type: 'text', value: index === 0 ? value : value.replace(/\\/g, '\\\\').replace(/\|/g, '\\|')}],
       })),
     })),
   };

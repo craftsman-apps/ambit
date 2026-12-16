@@ -11,12 +11,13 @@ const rewriteLinks = (s) => s.replace(/\]\(docs\/([^)#\s]+)\.md(#[^)\s]*)?\)/g, 
 const postsDir = new URL('../blog/', import.meta.url);
 const releasePost = (version, posts) => posts.find((p) => !p.draft && String(p.release_version) === String(version));
 
+const escapeLinkText = (s) => String(s).replace(/\\/g, '\\\\').replace(/\[/g, '\\[').replace(/\]/g, '\\]');
+
 // One line above that version's changelog with a link to its Blog post, separated by a rule.
 export function postOf(version, posts = readReleasePosts(postsDir)) {
   const post = releasePost(version, posts);
   if (!post) return '';
-  const title = String(post.title).replace(/([\[\]])/g, '\\$1');
-  return `Read the release post: [${title}](${post.permalink})\n\n---\n\n`;
+  return `Read the release post: [${escapeLinkText(post.title)}](${post.permalink})\n\n---\n\n`;
 }
 
 // The description of a release page, for search results: the first sentences of the paragraph that starts with

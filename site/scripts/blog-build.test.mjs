@@ -19,6 +19,11 @@ function htmlFile(permalink) {
   return join(buildDir, `${permalink.replace(/^\//, '')}.html`);
 }
 
+// URLs found in a page, feed, sitemap or text file. Compare whole extracted URLs, not substrings of the file.
+function urlsIn(text) {
+  return new Set([...text.matchAll(/https?:\/\/[^\s)\]"'<>]+/g)].map((m) => m[0].replace(/[.,;:]+$/, '')));
+}
+
 function jsonLd(html) {
   return [...html.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi)]
     .flatMap((m) => {
@@ -85,8 +90,9 @@ test('/blog/rss.xml and /blog/atom.xml exist in the build and list every publish
     assert.ok(existsSync(file), `build/blog/${f} missing`);
     const xml = readFileSync(file, 'utf8');
     assert.ok(xml.includes('<feed') || xml.includes('<rss'), f);
+    const urls = urlsIn(xml);
     for (const post of posts) {
-      assert.ok(xml.includes(`https://ambitproject.dev${post.permalink}`), `${f} misses ${post.permalink}`);
+      assert.ok(urls.has(`https://ambitproject.dev${post.permalink}`), `${f} misses ${post.permalink}`);
     }
   }
 });
@@ -128,12 +134,14 @@ test('docs/ai-gateway-stack is built with the versions table generated from the 
 
 test('the sitemap has every published post and hides the Blog lists; llms.txt in the build lists every post', {skip: !hasBuild && 'run npm run build first'}, () => {
   const sitemap = readFileSync(join(buildDir, 'sitemap.xml'), 'utf8');
-  for (const post of posts) assert.ok(sitemap.includes(`https://ambitproject.dev${post.permalink}`), `sitemap misses ${post.permalink}`);
-  for (const hidden of ['/blog/tags', '/blog/archive', '/blog/page/', '/blog/authors', '/releases/archive', '/releases/page/', '/search']) {
-    assert.ok(!sitemap.includes(`https://ambitproject.dev${hidden}`), `sitemap includes ${hidden}`);
+  const locs = new Set([...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]));
+  for (const post of posts) assert.ok(locs.has(`https://ambitproject.dev${post.permalink}`), `sitemap misses ${post.permalink}`);
+  const paths = [...locs].map((u) => new URL(u).pathname);
+  for (const hidden of ['/blog/tags', '/blog/archive', '/blog/page', '/blog/authors', '/releases/archive', '/releases/page', '/search']) {
+    assert.ok(!paths.some((p) => p === hidden || p.startsWith(`${hidden}/`)), `sitemap includes ${hidden}`);
   }
-  const llms = readFileSync(join(buildDir, 'llms.txt'), 'utf8');
-  for (const post of posts) assert.ok(llms.includes(`https://ambitproject.dev${post.permalink}`), `llms.txt misses ${post.permalink}`);
-  assert.ok(llms.includes('https://ambitproject.dev/docs/ai-gateway-stack'));
-  assert.ok(llms.includes('https://ambitproject.dev/why'));
+  const llms = urlsIn(readFileSync(join(buildDir, 'llms.txt'), 'utf8'));
+  for (const post of posts) assert.ok(llms.has(`https://ambitproject.dev${post.permalink}`), `llms.txt misses ${post.permalink}`);
+  assert.ok(llms.has('https://ambitproject.dev/docs/ai-gateway-stack'));
+  assert.ok(llms.has('https://ambitproject.dev/why'));
 });
